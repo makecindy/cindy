@@ -3049,3 +3049,33 @@ it('adds the roster to an idle Lead’s direct report without changing the saved
   await expect(dispatch('report-2')).resolves.toMatchObject({ ok: true, mode: 'dispatched' });
   expect(JSON.stringify(h.liveSession.send.mock.lastCall?.[0])).not.toContain('团队名单');
 });
+
+it('invokes onDirectSendSettled on both accepted and failed live dispatches', async () => {
+  const settled: string[] = [];
+  const h = createHarness({
+    onDirectSendSettled: (sessionId) => {
+      settled.push(sessionId);
+    },
+  });
+
+  const okRes = await h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({
+    targetSessionId: 'target-session',
+    rawContent: 'first task',
+    source: 'lead',
+    senderLabel: 'Lead',
+    meta: { source: 'test', context: 'settled-ok' },
+  });
+  expect(okRes).toMatchObject({ ok: true, mode: 'dispatched' });
+  expect(settled).toEqual(['target-session']);
+
+  h.liveSession.send.mockRejectedValueOnce(new Error('beforeTurn failed'));
+  const failRes = await h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({
+    targetSessionId: 'target-session',
+    rawContent: 'second task',
+    source: 'lead',
+    senderLabel: 'Lead',
+    meta: { source: 'test', context: 'settled-fail' },
+  });
+  expect(failRes.ok).toBe(false);
+  expect(settled).toEqual(['target-session', 'target-session']);
+});

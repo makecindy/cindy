@@ -64,6 +64,7 @@ const hook = {
     workspaces: required, removedProjects: optional, status: required, lastError: required, binding: required, bindings: required,
     pendingBind: required, serverMultiTeam: required, serverSlackCommunications: optional,
     telegram: required, x: required, feishu: required, discord: required, wecom: required, dingtalk: required,
+    taptap: required,
   } satisfies ResultFields<SlackHookView>,
   'result.hook.binding': { state: required, slackUserId: required, slackUserName: required, message: required,
     authorizeUrl: required, reason: required, installUrl: required, teamName: required } satisfies ResultFields<NonNullable<SlackHookView['binding']>>,
@@ -72,7 +73,7 @@ const hook = {
   'result.hook.pendingBind': { purpose: optional, state: required, message: required, authorizeUrl: required,
     reason: required, installUrl: required, teamId: required, intent: required } satisfies ResultFields<NonNullable<SlackHookView['pendingBind']>>,
   ...lane('result.hook.telegram'), ...lane('result.hook.x'), ...lane('result.hook.feishu'), ...lane('result.hook.discord'),
-  ...lane('result.hook.wecom'), ...lane('result.hook.dingtalk'),
+  ...lane('result.hook.wecom'), ...lane('result.hook.dingtalk'), ...lane('result.hook.taptap'),
 } as const;
 
 const feishuReplyFields = {
@@ -192,6 +193,7 @@ const pairingChannels = [
   'botImConnection:list-adoptable',
   'maker:hook-control:cancel-pending-bind',
   'maker:hook-control:provider-bind-cancel',
+  'maker:hook-control:provider-bind-confirm',
   'maker:hook-control:provider-bind-select',
   'maker:hook-control:provider-bind-start',
   'maker:hook-control:telegram-groups-list',
@@ -221,6 +223,7 @@ const resultFields = {
   'imPersonalChannel:set-project': personalChannelFields,
   'maker:hook-control:cancel-pending-bind': hook,
   'maker:hook-control:provider-bind-cancel': hook,
+  'maker:hook-control:provider-bind-confirm': hook,
   'maker:hook-control:provider-bind-select': hook,
   'maker:hook-control:provider-bind-start': hook,
   'maker:hook-control:telegram-groups-list': {

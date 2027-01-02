@@ -19,6 +19,7 @@ import {
   useState,
   type ClipboardEvent as ReactClipboardEvent,
   type DragEvent as ReactDragEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
   type RefObject,
   type TextareaHTMLAttributes,
 } from 'react';
@@ -53,6 +54,10 @@ import { parseVoiceQuestionSelection, type VoiceQuestionBridge, type VoiceQuesti
 
 const ASK_USER_ANSWER_MAX_HEIGHT_PX = 148;
 const askAnswerMaxHeight = () => ASK_USER_ANSWER_MAX_HEIGHT_PX;
+
+function isImeComposingKeyDown(event: ReactKeyboardEvent<HTMLTextAreaElement>): boolean {
+  return event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229;
+}
 
 interface AutoGrowingAnswerTextareaProps extends Omit<
   TextareaHTMLAttributes<HTMLTextAreaElement>,
@@ -1424,7 +1429,8 @@ function AskUserQuestionForm({
                   e.preventDefault();
                   return;
                 }
-                if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                if (isImeComposingKeyDown(e)) return;
+                if (e.key === 'Enter' && !e.shiftKey) {
                   e.preventDefault();
                   if (isMultiSelect) handleNext();
                   else handleCustomSubmit();
@@ -1926,7 +1932,8 @@ function AskUserQuestionForm({
                     e.preventDefault();
                     return;
                   }
-                  if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                  if (isImeComposingKeyDown(e)) return;
+                  if (e.key === 'Enter' && !e.shiftKey) {
                     e.preventDefault();
                     submitDirectAnswer();
                   }

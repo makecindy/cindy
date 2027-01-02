@@ -524,7 +524,8 @@
       "titleFileRead": "¿Permitir leer archivos?",
       "titleFileWrite": "¿Permitir cambiar archivos?",
       "titleBrowser": "¿Permitir este paso del navegador?",
-      "titlePlugin": "¿Permitir el complemento {{plugin}}?"
+      "titlePlugin": "¿Permitir el complemento {{plugin}}?",
+      "titlePluginRemote": "¿Permitir el complemento {{plugin}} en {{device}}?"
     },
     "ask": {
       "progress": "Pregunta {{current}} de {{total}}",
@@ -628,6 +629,9 @@
       "member": "Miembro"
     },
     "tooMany": "{{kind}}: máximo {{max}}, {{count}} seleccionados. Quita algunos primero.",
+    "payloadTooLarge": "La lista de visibilidad supera los 512 KiB. Elimina algunas entradas e inténtalo de nuevo.",
+    "previousPage": "Página anterior",
+    "nextPage": "Página siguiente",
     "search": "Busca departamentos, nombres de miembros o correos",
     "remove": "Quitar {{name}}",
     "addEmail": "Añadir por correo {{email}}",

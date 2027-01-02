@@ -11,6 +11,7 @@ import { resolveSessionRuntimeAxes, acceptSessionRuntimeMutation, captureSession
   sessionRuntimeControlOwnerEpochMatches, getSessionRuntimeControlSnapshot, remapSessionRuntimeProvider,
   clearSessionRuntimeControlState, applySessionRuntimeOverrideForStart } from '../sessionRuntimeControl';
 import { resolveCatalogRuntimeAxes } from '../sessionControlRuntimeWriter';
+import { isLocalWorkerAcpExit, LOCAL_WORKER_ACP_EXIT_REQUIRED } from '../sessionRuntimeHarnessSelection';
 import { modelGroupCandidateKey } from '../../../shared/modelGroups';
 import { parseScheduledModelBaseline } from '../../../shared/scheduledModelBaseline';
 import { createScheduledModelScope, type ScheduledModelSelection } from '../scheduledModelSelection';
@@ -38,7 +39,11 @@ let codexReselectionAdmission = '';
 let stageAxisAdapter = '';
 let scheduledAxisAdapter = '';
 let workerRuntimeAdapter = '';
+let pendingSelectionStage = '';
 function visit(node: ts.Node) {
+  if (ts.isVariableDeclaration(node) && node.name.getText(source) === 'stagePendingSelection' && node.initializer) {
+    pendingSelectionStage = `const stagePendingSelection = ${node.initializer.getText(source)};`;
+  }
   if (ts.isFunctionDeclaration(node) && node.name?.text === 'readSubscriptionRuntimeSession') {
     subscriptionRuntimeRead = node.getText(source);
   }
@@ -84,8 +89,10 @@ function visit(node: ts.Node) {
     }
   }
   if (ts.isIfStatement(node) && node.expression.getText(source).includes('!internalOptions.applyingUserSelectionOnSend')
-    && node.thenStatement.getText(source).includes('pendingUntilSend: true')) {
-    branches.push(node.getText(source));
+    && (node.thenStatement.getText(source).includes('pendingUntilSend: true')
+      || node.thenStatement.getText(source).includes('return stagePendingSelection()'))) {
+    branches.push(node.thenStatement.getText(source).includes('return stagePendingSelection()')
+      ? `${pendingSelectionStage}\n${node.getText(source)}` : node.getText(source));
   }
   if (ts.isIfStatement(node) && node.thenStatement.getText(source).includes('targetContextWindow = confirmedContextWindow ?? targetContextWindow')) {
     piWindowOverride = node.getText(source);
@@ -156,6 +163,41 @@ function axisCatalogBindings(row: object = {}) {
     throwIpcError: (code: string, message: string) => { throw new Error(`[${code}] ${message}`); },
   };
 }
+
+it('lets the Desktop Lead stage a local ACP exit with its current authority and generation', async () => {
+  const assertCurrent = vi.fn(async () => {});
+  const current = { agentKind: 'acp', model: 'fixture-acp-model' };
+  const next = { agentKind: 'pi', model: 'target' };
+  const receipt = { ok: true, status: 'deferred', effectiveBoundary: 'next_send', generation: 2,
+    effectiveProfile: current, pendingMutation: { generation: 2, source: 'agent', profile: next } };
+  const write = vi.fn(async () => receipt);
+  const setWorkerRuntime = compile(workerRuntimeAdapter, {
+    captureOrcaTaskAuthority: async () => ({ assertCurrent }),
+    orcaTeamService: { resolveWorkerSession: async () => ({ ok: true, sessionId: 'worker-s1', workerId: 'w1' }) },
+    orcaRemoteWorkersForHost: undefined,
+    getSessionRowSnapshot: async () => current,
+    getSessionRuntimeControlSnapshot: () => ({ generation: 1 }),
+    sessionRuntimeGenerationMatches: (_id: string, generation: number) => generation === 1,
+    getSelfDeviceId: () => 'desktop',
+    isLocalWorkerAcpExit, LOCAL_WORKER_ACP_EXIT_REQUIRED,
+    sessionControlService: { setSessionRuntime: write },
+  });
+  const worker = { callerLeadSessionId: 'lead', workerId: 'w1' };
+  const target = { harness: 'pi', model: 'target' };
+  for (const patch of [{ model: 'target' }, { ...target, agentDeviceId: 'remote' }]) {
+    expect(await setWorkerRuntime({ ...worker, patch })).toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
+  }
+  expect(await setWorkerRuntime({ ...worker, expectedGeneration: 0, patch: target }))
+    .toMatchObject({ ok: false, errorCode: 'CONFLICT' });
+  expect(write).not.toHaveBeenCalled();
+
+  expect(await setWorkerRuntime({ ...worker, patch: { ...target, agentDeviceId: 'desktop' } }))
+    .toEqual({ ...receipt, workerId: 'w1', sessionId: 'worker-s1' });
+  expect(write).toHaveBeenCalledExactlyOnceWith({
+    targetSessionId: 'worker-s1', expectedGeneration: 1, beforeMutation: assertCurrent,
+    patch: { ...target, agentDeviceId: null },
+  });
+});
 
 describe('Worker model-group account handoff', () => {
   function setup() {
@@ -874,6 +916,7 @@ describe('Orca model-only picker intent admission', () => {
         agentKind: 'codex', model: 'old', providerId: 'old-provider', effort: 'low', fastMode: false };
       const internalOptions = { source: 'user', applyingUserSelectionOnSend: false };
       const bindings = {
+        stageExplicitAgentSelection: false,
         internalOptions, runtimeStatus, sessionId: 's1', model: 'new', providerId: 'provider',
         targetProviderId: 'provider', effectiveProviderId: 'provider', currentProviderId: 'old-provider',
         agentKind: 'codex', dbToMakerAgentKind: (kind: string) => kind,

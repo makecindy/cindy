@@ -18,6 +18,7 @@ vi.mock('@/utils/useGuardedPush', () => ({ useGuardedPush: () => h.push }));
 vi.mock('@react-native-async-storage/async-storage', () => ({ default: { getItem: h.get, setItem: h.set } }));
 vi.mock('@/session/remoteSessionStore', () => ({ remoteSessionStore: { getSessions: () => h.sessions, getSessionDeviceId: (id: string) => h.sessionDevices.get(id), upsertDeviceSession: h.upsert, rebindCompanionSessionDevice: h.rebind } }));
 import { useTeammateNavigation } from '@/session/useTeammateNavigation';
+import { peekRemoteCollectionReplies } from '@/device-link/remoteResourceAvailability';
 import { beginPendingOpen, cancelWaitingOpen, type RowOpen } from '@/session/pendingOpen';
 import { TaskListTransitionContext, useTaskListTransition } from '@/session/SessionDrawerNavigationContext';
 import { homeNavigationOwner, useHomeMode, useHomeStartupSplashRelease } from '@/session/useHomeMode';
@@ -418,7 +419,9 @@ it('rebinds a stale bot session from an old computer when opening the teammate o
   }];
   h.sessionDevices.set('moved-chat', 'old-mac');
   await render();
-  await act(async () => result.openTeammate(moved));
+  const replyEpochs = new WeakMap([[moved, 4]]);
+  await act(async () => result.openTeammate(moved, { replyEpochs }));
+  expect(peekRemoteCollectionReplies(`${h.user.id}:${h.accountGeneration}`, 'teammates')).toBe(replyEpochs);
   expect(h.rebind).toHaveBeenCalledExactlyOnceWith('new-mini', 'New Mini', expect.objectContaining({ id: 'moved-chat', source: 'bot' }));
   expect(h.push).toHaveBeenCalledExactlyOnceWith({ pathname: '/sessions/[sessionId]', params: {
     sessionId: 'moved-chat', deviceId: 'new-mini', deviceName: 'New Mini', resourceCollectionId: 'teammates', resourceId: 'writer', resourceKind: 'bot',

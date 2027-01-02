@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { createSelectableModelsBroadcast } from '../../maker-host/selectableModelsBroadcastCore.js';
 
 const readMainSource = (...parts: string[]) =>
   readFileSync(resolve(__dirname, '..', '..', ...parts), 'utf8').replace(/\r\n?/g, '\n');
@@ -378,24 +379,22 @@ describe('chat embedding availability wiring', () => {
     expect(bootstrapSource).toContain('rebindChatEmbeddingSettingsWatcher();');
     expect(bootstrapSource).toContain('MAKER_PUSH.CHAT_EMBEDDING_CHANGED');
   });
-  it('keeps provider broadcasts alive when runtime reconciliation throws', () => {
-    const refreshStart = makerHostSource.indexOf(
-      'function refreshSelectableModelsAndBroadcast(payload: Record<string, unknown>): void {',
-    );
-    const refreshEnd = makerHostSource.indexOf(
-      '\n}\n\nsetActiveCatalogChangedListener(',
-      refreshStart,
-    );
-    expect(refreshStart).toBeGreaterThanOrEqual(0);
-    expect(refreshEnd).toBeGreaterThan(refreshStart);
-    const refreshSource = makerHostSource.slice(refreshStart, refreshEnd);
-    expect(refreshSource).toMatch(/try\s*{\s*providerAccessRuntimeRefreshListener\?\.\(\);/);
-    expect(refreshSource).toContain(
-      "desktopMakerLogger.warn('provider access runtime refresh listener failed'",
-    );
-    expect(refreshSource.indexOf('providerAccessRuntimeRefreshListener?.();')).toBeLessThan(
-      refreshSource.indexOf('BrowserWindow.getAllWindows()'),
-    );
+  it.each([
+    ['refreshCapabilities', 'active catalog capabilities refresh failed'],
+    ['refreshProviderAccess', 'provider access runtime refresh listener failed'],
+  ])('keeps provider broadcasts alive when %s throws', (port, message) => {
+    const send = vi.fn();
+    const notifyRemote = vi.fn();
+    const warn = vi.fn();
+    createSelectableModelsBroadcast({
+      refreshCapabilities: () => {}, refreshModelGroups: () => {}, refreshProviderAccess: () => {},
+      windows: () => [{ isDestroyed: () => false, webContents: { send } }],
+      notifyRemote, notifyLocalProviders: () => {}, refreshReferencePricing: () => {}, warn,
+      [port]: () => { throw new Error('reconcile failed'); },
+    })({ revision: 1 });
+    expect(warn).toHaveBeenCalledExactlyOnceWith(message, { error: expect.stringContaining('reconcile failed') });
+    expect(send).toHaveBeenCalledExactlyOnceWith('maker:provider:changed', { revision: 1 });
+    expect(notifyRemote).toHaveBeenCalledExactlyOnceWith('maker:provider:changed', { revision: 1 });
   });
   it('stops unavailable consumers and restores an enabled preference when access returns', () => {
     expect(bootstrapSource).toContain(

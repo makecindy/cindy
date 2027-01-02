@@ -190,7 +190,7 @@ describe('my questions', () => {
 });
 
 describe('messageRenderModel', () => {
-  it('places the read-only file summary after its own answer without exposing paths', () => {
+  it('places the read-only file summary after its own answer without exposing absolute paths', () => {
     const items = buildMobileMessageRenderItems([
       message({ id: 'u1', role: 'user', content: 'Edit', createdAt: at(1) }),
       message({ id: 'steer', role: 'user', content: 'Also rename the heading', createdAt: at(2),
@@ -201,7 +201,7 @@ describe('messageRenderModel', () => {
     const wire = {
       id: 'summary', sessionId: 's1', anchorClientId: 'u1', fileCount: 2,
       additions: 4, deletions: 1, state: 'partial', cwd: '/private/repo',
-      files: [{ path: 'subdir/file.ts' }, { path: 'C:\\private\\other.ts' }],
+      files: [{ path: 'subdir/file.ts', additions: 4, deletions: 1 }, { path: 'C:\\private\\other.ts' }],
       unknownField: { patch: 'omit' },
     };
     const summary = parseMobileTurnChanges(wire, 's1')!;
@@ -210,10 +210,17 @@ describe('messageRenderModel', () => {
     expect(result[answer + 1]).toEqual({
       type: 'turn_changes', key: 'turnchanges-summary', summary: {
         id: 'summary', anchorClientId: 'u1', fileCount: 2, additions: 4, deletions: 1,
-        fileNames: ['file.ts', 'other.ts'], partial: true,
+        files: [{ name: 'file.ts', additions: 4, deletions: 1 }, { name: 'other.ts', additions: 0, deletions: 0 }],
+        partial: true,
       },
     });
     expect(result[answer + 2]?.key).toBe('message-u2');
+    expect(parseMobileTurnChanges({
+      ...wire, fileCount: 4,
+      files: ['README.md', 'music/README.md', 'src/../../outside/README.md', 'music/score.ts'].map((path) => ({ path })),
+    }, 's1')!.files.map(({ name, folder }) => [name, folder])).toEqual([
+      ['README.md', undefined], ['README.md', 'music'], ['README.md', undefined], ['score.ts', undefined],
+    ]);
     expect(parseMobileTurnChanges(wire, 'other-session')).toBeNull();
     expect(parseMobileTurnChanges({ ...wire, fileCount: 0, files: [] }, 's1')).toBeNull();
     expect(parseMobileTurnChanges(undefined, 's1')).toBeNull();

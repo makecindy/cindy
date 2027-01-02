@@ -800,6 +800,35 @@ describe('new task page reads the host project catalog', () => {
       }
     });
 
+    it('reports the last refusal and the total wait when Cindy on the computer stops answering', async () => {
+      const sink = vi.fn();
+      setStructuredDiagnosticSink(sink);
+      try {
+        const invoke = vi.fn<(...args: unknown[]) => Promise<unknown>>()
+          .mockImplementationOnce(async () => {
+            await new Promise((resolve) => setTimeout(resolve, 30_000));
+            throw new Error('UPSTREAM_INVOKE_TIMEOUT');
+          })
+          .mockRejectedValue(new Error('CINDY_UPSTREAM_DISCONNECTED'));
+        const page = await mountRegisteredProjects(invoke, { availability: true });
+        await advance(31_999);
+        expect(invoke).toHaveBeenCalledTimes(2);
+        await advance(1);
+
+        expect(invoke).toHaveBeenCalledTimes(3);
+        expect(page.incomplete).toBe(true);
+        expect(sink).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+          code: 'SYNC_FAILED',
+          meta: {
+            source: 'new-session', phase: 'project-catalog', reason: 'SYNC_PEER_APP_DISCONNECTED',
+            durationMs: 32_000, retryCount: 1,
+          },
+        }));
+      } finally {
+        setStructuredDiagnosticSink(null);
+      }
+    });
+
     it('offers no retry to a computer that cannot list projects', async () => {
       const invoke = vi.fn(async () => { throw Object.assign(new Error('Old host'), { code: 'CHANNEL_NOT_ALLOWED' }); });
       const page = await mountRegisteredProjects(invoke, { availability: true });

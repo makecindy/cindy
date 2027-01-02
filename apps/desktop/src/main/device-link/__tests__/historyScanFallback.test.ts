@@ -36,14 +36,14 @@ describe.each(['\n', '\r\n'])('automatic scan budget fallback owners (%j)', (new
       if (active && current) expect(reconcile).toHaveBeenCalledWith('s', { force: true });
     }
   });
-  it.each([true, false])('Mobile refills only an active unavailable view (active=%s)', (active) => {
-    for (const error of [null, new Error('[CHANNEL_NOT_ALLOWED] Old Host'), new Error('[INTERNAL] transient'), new Error('[UNSUPPORTED_CAPABILITY] History view scan budget exceeded')]) {
+  it.each([true, false])('Mobile refills only an active view that needs plain messages (active=%s)', (active) => {
+    for (const needsRawHistory of [true, false]) {
       const requestSync = vi.fn();
-      callback(mobileSource, '    remoteSyncContextKey,\n  );\n  useEffect(() => {', '\n  }, [historyView.snapshot.error, historyView.view, requestSync]);',
-        ['historyView', 'isHistoryViewUnavailable', 'requestSync'],
-        [{ view: { isActive: () => active }, snapshot: { error } }, isHistoryViewUnavailable, requestSync]);
-      expect(requestSync).toHaveBeenCalledTimes(active && /UNSUPPORTED_CAPABILITY/.test(String(error)) ? 1 : 0);
-      if (active && /UNSUPPORTED_CAPABILITY/.test(String(error))) expect(requestSync).toHaveBeenCalledWith({ reason: 'manual', replaceMessages: true });
+      callback(mobileSource, '    remoteSyncContextKey,\n  );\n  useEffect(() => {', '\n  }, [historyView.needsRawHistory, historyView.view, requestSync]);',
+        ['historyView', 'requestSync'],
+        [{ view: { isActive: () => active }, needsRawHistory }, requestSync]);
+      expect(requestSync).toHaveBeenCalledTimes(active && needsRawHistory ? 1 : 0);
+      if (active && needsRawHistory) expect(requestSync).toHaveBeenCalledWith({ reason: 'manual', replaceMessages: true });
     }
   });
 });

@@ -138,6 +138,7 @@ export function LoginPageView({ intent = 'sign-in', onClose, login, targetLabel,
     recoveringSession = false,
     localSessionBlock,
     hostUnavailableReason = null,
+    hostUnavailableHasMultipleAccounts = false,
     hasAccountDeletionReceipt = false,
     getAccountDeletionStatus,
     clearAccountDeletionReceipt,
@@ -1228,14 +1229,16 @@ export function LoginPageView({ intent = 'sign-in', onClose, login, targetLabel,
       else void dispatch({ type: 'back' });
     };
     if (hostUnavailableReason !== null && !(canStartHostRecoveryLogin && hostRecoveryLoginOpen)) {
-      const keys = hostStartFailureMessageKeys(hostUnavailableReason);
+      const keys = hostStartFailureMessageKeys(hostUnavailableReason, {
+        hasMultipleAccounts: hostUnavailableHasMultipleAccounts,
+      });
       return {
         ssoOrgGroupY: false,
         node: (
           <LoginPanel testId="login-panel-host-unavailable">
             <LoginTitleBlock
               subtitleMaxLines={6}
-              title={t('login.hostUnavailable.title')}
+              title={t(keys.title)}
               subtitle={
                 <>
                   {t(keys.body)}

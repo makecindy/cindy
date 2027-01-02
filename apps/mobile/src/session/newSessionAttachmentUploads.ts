@@ -11,6 +11,7 @@ import { categorizeMobileAttachment, extractRemoteFileExt, mimeTypeForMobileAtta
 import type { RemoteSerializedAttachment } from './types';
 import type { MobileAttachmentHandoff, MobileAttachmentHandoffReleaseOptions, PreparedOutboxAttachment } from './mobileLocalAttachmentUpload';
 import { recordMediaUploadFailureDiagnostic } from '@/debug/structuredDiagnosticEvents';
+import type { UploadFailurePoint } from '@/debug/uploadFailureEvidence';
 
 export async function handoffNewSessionAttachments<T>(
   begin: () => Promise<MobileAttachmentHandoff>,
@@ -69,6 +70,7 @@ export async function uploadRetainedAttachment(
   isCurrent: () => boolean,
   signal?: AbortSignal,
   onPendingTransfer?: (transfer: DurableUploadPendingTransfer | null) => Promise<void> | void,
+  at: UploadFailurePoint = { phase: 'upload' },
 ) {
   const applyAnnotation = (attachment: RemoteSerializedAttachment) =>
     upload.annotated
@@ -92,13 +94,16 @@ export async function uploadRetainedAttachment(
       signal?.removeEventListener('abort', onAbort);
     }
   }
+  at.phase = 'token';
   const token = await getToken();
+  at.phase = 'source';
   if (!isCurrent()) throw new Error('OUTBOX_OWNER_CHANGED');
   let ossPendingTransfer: MobileAttachmentOssPendingTransfer | undefined = upload.pendingTransfer?.kind === 'oss'
     ? { ...upload.pendingTransfer, kind: 'oss' }
     : undefined;
   const attachment = await uploadMobileAttachmentFromFile(upload, durableOutboxUploadUri(record, upload), {
     token,
+    at,
     deviceId: record.deviceId,
     sharedTaskId: parseSharedTaskPeer(record.deviceId)?.sharedTaskId,
     isActive: isCurrent,
@@ -131,6 +136,7 @@ export async function completeCreationAttachments(record: DurableOutboxRecord, d
     record: DurableOutboxRecord,
     source: DurableUpload,
     isCurrent: () => boolean,
+    at: UploadFailurePoint,
   ) => Promise<RemoteSerializedAttachment>;
   update: (record: DurableOutboxRecord, patch: Partial<DurableOutboxRecord>) => Promise<DurableOutboxRecord>;
   discard: (record: DurableOutboxRecord, attachments: RemoteSerializedAttachment[]) => void;
@@ -169,8 +175,9 @@ export async function completeCreationAttachments(record: DurableOutboxRecord, d
         if (index >= pendingUploads.length) return;
         const source = pendingUploads[index]!;
         let attachment: RemoteSerializedAttachment;
+        const at: UploadFailurePoint = { phase: 'upload' };
         try {
-          attachment = await deps.upload(record, source, isUploadCurrent);
+          attachment = await deps.upload(record, source, isUploadCurrent, at);
         } catch (error) {
           const isOwnerChanged =
             error instanceof Error &&
@@ -187,6 +194,7 @@ export async function completeCreationAttachments(record: DurableOutboxRecord, d
               mimeType: source.mimeType,
               sizeBytes: source.size,
               stage: 'outbox',
+              at,
             });
           }
           const formatted = new Error(i18n.t('session.screen.fileUploadFailed', {

@@ -1,4 +1,4 @@
-const WHEN_TO_USE = `Default to plain text or Markdown for ordinary conversation, explanations, progress updates and concise results. Use cindy-ui when charts, interaction, media presentation or structured layout materially improve understanding — typically reports, dashboards, budgets and other figures to compare, trends, the status of several items, and anything the user fills in, picks or submits — or when the user explicitly requests components. Do not wrap plain prose in text or markdown components just for decoration. Keep surrounding prose in Markdown and use components only for the parts that benefit. Follow the user's requested format.`;
+const WHEN_TO_USE = `Default to plain text or Markdown for ordinary conversation, explanations, progress updates and concise results. When a plugin card or view already shows the status or data, reply in Markdown; do not duplicate it in cindy-ui. Use cindy-ui when charts, interaction, media or structured layout materially help — reports, dashboards, comparisons, trends, multi-item overviews, or anything to fill in, pick or submit — or when requested. Do not wrap plain prose in text or markdown components for decoration; keep surrounding prose in Markdown. Follow the user's requested format.`;
 
 const COMPONENT_SYNTAX_GUIDE = `Components and props (no arbitrary HTML, CSS or scripts):
 - button/form: label, and one of set:{stateKey:expression} for local UI changes, send:expression for a user message, or call (see plugin data below). send resolves to a nonempty string (up to 16000 characters), using the same scalar/ref/op expressions as values. The host displays this exact text beside the button; only an explicit click submits it as a visible user message in the current conversation through normal sending/queueing and permissions. Input/selection changes never send or call. Use readable sentences with the selected values, and a clear action label. Layout, wording and controls are yours to compose; no fixed templates. Local set buttons keep their existing behavior. No navigation, recipients or scripts can be specified. Sending is unavailable on read-only surfaces. A failed submission keeps entered values; an accepted submission cannot be repeated unchanged on that device.
@@ -80,9 +80,9 @@ const LOOKUP = `{"name":"get_capabilities","args":{"key":"rich-answers"}}`;
 
 function basicDeliveryPrompt(lookup: string): string {
   return `## Cindy answer delivery
-Create clear answers that delight. Default to Markdown for ordinary prose. When figures to compare, trends, plans, the status of several items, or anything to fill in, pick or submit come up, or the user wants visuals, answer with inline cindy-ui composed into one polished view: stats, charts, tables, steps, tabs, images together, not a lone chart. Follow the user's format and channel rules; use Markdown on channels without component support.
+Default to Markdown for ordinary prose, progress updates and concise results. When a plugin card or view already shows the status or data, reply in Markdown; do not duplicate it in cindy-ui or wrap plain prose in text/markdown nodes. Use inline cindy-ui (stats, charts, tables, steps, tabs, images composed into one view, not a lone chart) for comparisons, trends, plans, multi-item overviews, inputs/forms or requested visuals. Follow user format and channel rules; fall back to Markdown where unsupported.
 
-Write one complete JSON operation per line inside a fenced block opened with \`\`\`cindy-ui and closed with \`\`\`. Each block starts seq:1 and increments by one; its first operation includes version:1. IDs: 1–80 letters/digits/_/-. Create containers before children; omit parent for roots.
+Write one complete JSON operation per line inside a fenced block opened with \`\`\`cindy-ui and closed with \`\`\`. Start seq:1, increment by 1; first op includes version:1. IDs: 1–80 letters/digits/_/-. Create containers before children; omit parent for roots.
 - create: {seq,op:"create",id,kind,parent?,props?}.
 - append: {seq,op:"append",id,text} for text/markdown/heading/code/math/diagram.
 - patch: {seq,op:"patch",id,props} changes supplied properties only; do not repeat the whole block to revise it.
@@ -92,7 +92,7 @@ Basic kinds and props:
 - stack/group: vertical children; row/grid: {columns?,mobileColumns?,weights?}; divider: {}.
 - button: {label,send} submits literal nonempty text (up to 16000 chars) as a user message only on an explicit click; shown beside the button.
 - stat: {label,value,prefix?,suffix?}.
-- chart: {label,variant:"bar"|"line",data:[{label,value}],height?,yMin?,yMax?,includeZero?,decimals?,showValues?}. Values here are numbers. Do not invent data; use supplied or verified values.
+- chart: {label,variant:"bar"|"line",data:[{label,value}],height?,yMin?,yMax?,includeZero?,decimals?,showValues?}. Values are numbers; use supplied or verified data only.
 - image/video/audio: {src,alt?,caption?}. Use existing managed media, task paths or URLs; never invent assets or embed base64. Video takes playable files or YouTube URLs; other webpages are links.
 
 Layout and typography are yours; colors belong to Cindy. No backgrounds or arbitrary colors. Optional props.style: {fontSize?,fontWeight?,lineHeight?,gap?,padding?,width?,maxWidth?,textAlign?,color?}; color uses primary/secondary/tertiary or success/warning/danger. Fit first where the user reads now (last [客户端说明]; initially this computer), readable at 320 px in both modes. Rows/grids stack below 600 px without mobileColumns; layout props and style may use {ref:"$width"} (live answer width, px), and hidden:true omits a node. Split complex diagrams instead of shrinking their labels.
@@ -102,7 +102,7 @@ Example syntax, not a fixed layout; include both fences:
 {"version":1,"seq":1,"op":"create","id":"comparison","kind":"chart","props":{"label":"Example values","variant":"bar","data":[{"label":"A","value":10},{"label":"B","value":15}],"showValues":true}}
 \`\`\`
 
-For interactive inputs, forms, dynamic send expressions, local set/plugin actions, calculations, tables, progress steps, plugin data, SVG, tabs/details or other advanced options, first read the full protocol: ${lookup}; reuse it while in context and do not guess advanced syntax. If lookup fails, basic components still work; say which requested interaction you cannot provide. Components never run scripts; send and plugin actions run only on an explicit user click. Never request credentials.
+For interactive inputs, forms, dynamic send expressions, local set/plugin actions, calculations, tables, progress steps, plugin data, SVG, tabs/details or advanced options, read the full protocol first: ${lookup}; reuse it in context; do not guess advanced syntax. If lookup fails, basic components still work; say which requested interaction you cannot provide. Components never run scripts; send and plugin actions run only on an explicit user click. Never request credentials.
 
 Do not wrap the cindy-ui fence in another code block unless showing source.`
 }

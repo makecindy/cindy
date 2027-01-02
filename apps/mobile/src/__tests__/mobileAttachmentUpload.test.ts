@@ -1,4 +1,6 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { endRemoteAccess } from '@cindy/maker-shared/remote-access-scope';
+import { endSharedTaskAccess } from '@/device-link/remoteAccessTargets';
 import { __testing as authOwnerTesting, rememberMobileAccessToken, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { apiFetchRaw, registerAccountUnavailableHandler } from '@/api/client';
 import { clearMobileAgentNetMediaRoutes, resetMobileAgentNetMediaRoutes } from '@/device-link/agentNetMediaRouteStore';
@@ -156,6 +158,21 @@ describe('mobileAttachmentUpload', () => {
       body: { size: 10, ext: 'png', contentType: 'image/png', sharedTaskId: 'task' },
     }));
   });
+  it.each([
+    ['another computer is revoked', undefined, () => endRemoteAccess('other-device'), 2],
+    ['the shared task is left', 'shared-1', () => endSharedTaskAccess('shared-1'), 1],
+    ['another shared task is left', 'shared-1', () => endSharedTaskAccess('shared-2'), 2],
+  ] as const)('decides whether to retry a presign when %s', async (_name, sharedTaskId, change, attempts) => {
+    const apiFetch = vi.fn(async () => {
+      if (apiFetch.mock.calls.length === 1) setTimeout(change, 0);
+      throw new Error('NETWORK_UNAVAILABLE');
+    });
+    await expect(presignMobileAttachmentUpload({ name: 'file.png', size: 10, mimeType: 'image/png' }, {
+      token: 'synthetic', sharedTaskId, deps: { apiFetch: apiFetch as never },
+    })).rejects.toThrow('NETWORK_UNAVAILABLE');
+    expect(apiFetch).toHaveBeenCalledTimes(attempts);
+  });
+
   it('requests a device-link media presign-put with desktop-compatible file metadata', async () => {
     const apiFetch = vi.fn(async () => ({
       putUrl: 'https://oss.example/upload',

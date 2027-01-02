@@ -723,7 +723,7 @@ if (typeof cindy.companions?.list === 'function') {
   await render();
 }
 
-// The owner answers a companion's question in the plugin's page (agent.targets as well).
+// The user answers a companion's question in the plugin's page (agent.targets as well).
 async function answerFirst(c) {
   const [request] = c.interactions;
   if (!request || request.kind === 'other') return cindy.companions.open({ companionId: c.id, interactionRef: request?.ref });

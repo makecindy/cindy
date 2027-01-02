@@ -23,7 +23,7 @@ describe('verifyRestoredAsyncQuestions', () => {
     raw.exec(`
       CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT NOT NULL, cleared_at INTEGER);
       CREATE TABLE messages (id TEXT PRIMARY KEY, client_id TEXT NOT NULL, session_id TEXT NOT NULL, role TEXT NOT NULL,
-        content TEXT NOT NULL, created_at INTEGER NOT NULL, rewind_at INTEGER);
+        content TEXT NOT NULL, created_at INTEGER NOT NULL, rewind_at INTEGER, agent_meta TEXT);
     `);
     raw.prepare('INSERT INTO sessions (id, status, cleared_at) VALUES (?, ?, ?)').run('s1', status, clearedAt);
     const handle = raw;
@@ -46,9 +46,9 @@ describe('verifyRestoredAsyncQuestions', () => {
         requestId, questions: [{ question: 'Which week?' }], delivery: 'async', status: 'cancelled', ...content,
       }), extra.createdAt ?? 100, extra.rewindAt ?? null);
   }
-  function reply(clientId: string, createdAt = 200, rewindAt: number | null = null) {
-    raw!.prepare('INSERT INTO messages (id, client_id, session_id, role, content, created_at, rewind_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
-      .run(`m${++seq}`, clientId, 's1', 'user', '"answer"', createdAt, rewindAt);
+  function reply(clientId: string, createdAt = 200, rewindAt: number | null = null, agentMeta: string | null = null) {
+    raw!.prepare('INSERT INTO messages (id, client_id, session_id, role, content, created_at, rewind_at, agent_meta) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(`m${++seq}`, clientId, 's1', 'user', '"answer"', createdAt, rewindAt, agentMeta);
   }
   const ref = (clientId: string, requestId: string) => ({ clientId, requestId, until: 9_999 });
   const verified = async (...cards: ReturnType<typeof ref>[]) =>
@@ -102,6 +102,18 @@ describe('verifyRestoredAsyncQuestions', () => {
     raw!.close();
     open('active', 500);
     card('c1', 'q1');
+    expect(await verified(ref('c1', 'q1'))).toEqual([]);
+  });
+
+  it('counts only owner-authored follow-up rows as answering a restored question', async () => {
+    open();
+    card('c1', 'q1');
+    reply('question-reply:followup:q1:guest-shared', 200, null, JSON.stringify({ sharedTaskAuthor: { memberId: 'guest-1' } }));
+    reply('question-reply:followup:q1:guest-channel', 210, null, JSON.stringify({ channelGuestInput: true }));
+    reply('question-reply:followup:q1:malformed', 220, null, '{invalid');
+    reply('question-reply:followup:q1:array', 230, null, '[]');
+    expect(await verified(ref('c1', 'q1'))).toEqual(['c1']);
+    reply('question-reply:followup:q1:owner', 240, null, JSON.stringify({ sourceDevice: { platform: 'desktop' } }));
     expect(await verified(ref('c1', 'q1'))).toEqual([]);
   });
 });

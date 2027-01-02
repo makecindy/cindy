@@ -138,7 +138,8 @@ function ReadTailRow() {
   return <div aria-hidden {...{ [SHARE_EXCLUDE_ATTR]: '' }} className="h-5 shrink-0" />;
 }
 
-function BotGroupMessageText({ pluginShares, authorName, content: source, mentionLabels, members, mentions, serverBacked, authorKind, messageKey, sidebarSessionId, onRichSend, sharing, self, selfActorId, readTail = false, readableLinks = false, resolveInlineAttachment, onOpenInlineAttachment }: {
+function BotGroupMessageText({ pluginCard, pluginShares, authorName, content: source, mentionLabels, members, mentions, serverBacked, authorKind, messageKey, sidebarSessionId, onRichSend, sharing, self, selfActorId, readTail = false, readableLinks = false, resolveInlineAttachment, onOpenInlineAttachment }: {
+  pluginCard?: import('@cindy/maker-shared/botGroupChat').BotGroupPluginCard;
   messageKey?: string;
   sidebarSessionId?: string;
   readableLinks?: boolean;
@@ -158,7 +159,7 @@ function BotGroupMessageText({ pluginShares, authorName, content: source, mentio
   const [textPreview, setTextPreview] = useState(false);
   const { quotes, body } = useMemo(() => authorKind === 'user'
     ? parseBotGroupSelectionQuotes(source) : { quotes: [], body: source }, [authorKind, source]);
-  const preview = useGroupPluginPreview(body, !!pluginShares && (authorKind === 'user' || authorKind === 'bot') && !sharing);
+  const preview = useGroupPluginPreview(body, !!pluginShares && (authorKind === 'user' || authorKind === 'bot') && !sharing, pluginCard);
   const content = preview?.caption ?? body;
   const folded = !sharing && authorKind !== 'bot' && isLongPasteText(content);
   const sender = useMemo(() => onRichSend ? { send: onRichSend } : null, [onRichSend]);
@@ -846,7 +847,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
       <>
         {quote}
         {message.title ? <p className="text-15 font-semibold leading-[1.4] text-[var(--text-primary)] [overflow-wrap:anywhere]">{message.title}</p> : null}
-        {hasText ? <BotGroupMessageText pluginShares={props.pluginShares} self={self} selfActorId={props.selfActorId} authorKind={message.authorKind} authorName={message.authorName} content={message.content} mentionLabels={mentionLabels} members={members} mentions={message.mentions ?? NO_MENTIONS} serverBacked={Boolean(props.reactionGroupId)} sharing={sharing} sidebarSessionId={props.sidebarSessionId} readTail={showTextReadTail} resolveInlineAttachment={inlineAttachments.resolveInlineAttachment} onOpenInlineAttachment={inlineAttachments.openInlineAttachment} /> : null}
+        {hasText ? <BotGroupMessageText pluginCard={message.pluginCard} pluginShares={props.pluginShares} self={self} selfActorId={props.selfActorId} authorKind={message.authorKind} authorName={message.authorName} content={message.content} mentionLabels={mentionLabels} members={members} mentions={message.mentions ?? NO_MENTIONS} serverBacked={Boolean(props.reactionGroupId)} sharing={sharing} sidebarSessionId={props.sidebarSessionId} readTail={showTextReadTail} resolveInlineAttachment={inlineAttachments.resolveInlineAttachment} onOpenInlineAttachment={inlineAttachments.openInlineAttachment} /> : null}
         <BotGroupMessageAttachments attachments={message.attachments ?? []} align="start" readTail={showAttachmentReadTail} onRetryAttachment={retryAttachment} />
         {taskEntries}
         {showEdited ? (
@@ -1140,6 +1141,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
                       {hasText ? (
                         <div className="min-w-0">
                           <BotGroupMessageText
+                            pluginCard={message.pluginCard}
                             pluginShares={props.pluginShares}
                             self={self} selfActorId={props.selfActorId}
                             sharing={sharing}
@@ -1282,7 +1284,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
                     {!share && message.title ? <p className="text-15 font-semibold leading-[1.4] text-[var(--text-primary)] [overflow-wrap:anywhere]">{message.title}</p> : null}
                     {!share && hasText ? (
                       <div className="min-w-0">
-                        <BotGroupMessageText pluginShares={props.pluginShares} self={self} selfActorId={props.selfActorId} sharing={sharing} sidebarSessionId={props.sidebarSessionId} authorKind={message.authorKind} authorName={message.authorName} readableLinks={!self} messageKey={`group:${props.reactionGroupId ?? shareScope}:${message.id}`}
+                        <BotGroupMessageText pluginCard={message.pluginCard} pluginShares={props.pluginShares} self={self} selfActorId={props.selfActorId} sharing={sharing} sidebarSessionId={props.sidebarSessionId} authorKind={message.authorKind} authorName={message.authorName} readableLinks={!self} messageKey={`group:${props.reactionGroupId ?? shareScope}:${message.id}`}
                           onRichSend={sendRich} content={message.content} mentionLabels={mentionLabels} members={members} mentions={message.mentions ?? NO_MENTIONS} serverBacked={Boolean(props.reactionGroupId)}
                           resolveInlineAttachment={inlineAttachments.resolveInlineAttachment} onOpenInlineAttachment={inlineAttachments.openInlineAttachment} />
                       </div>

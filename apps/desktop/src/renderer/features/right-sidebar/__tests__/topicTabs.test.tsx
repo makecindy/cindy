@@ -264,6 +264,15 @@ describe('RightSidebar topic tabs (group & companion DM)', () => {
     }));
   });
 
+  it('shows the sidebar without sliding only when the topic replaces a list', async () => {
+    const animated: Array<boolean | undefined> = [];
+    const off = onRequestRightSidebarVisibility((_visibility, { animate }) => { animated.push(animate); });
+    await openDmThreadTab({ botId: 'bot-swap', rootSessionId: 'dm-swap', rootClientId: 'first', animate: false });
+    await openDmThreadTab({ botId: 'bot-swap', rootSessionId: 'dm-swap', rootClientId: 'second' });
+    off();
+    expect(animated).toEqual([false, undefined]);
+  });
+
   it('hands a simultaneous detached open to the winning window instead of hosting a second copy', async () => {
     mocks.inSidebarWindow = true;
     mocks.inSidebarTabWindow = true;
@@ -1514,5 +1523,15 @@ describe('RightSidebar topic tabs (group & companion DM)', () => {
     });
     expect(getBotGroup).not.toHaveBeenCalled();
     clearBotGroupDetails();
+  });
+
+  it('derives topic keys from bot-group sessionId when tab state omits groupId', () => {
+    const sid = botGroupSidebarSessionId('g-fallback');
+    expect(topicKeyForTab({ kind: 'group-thread', state: { rootId: 'root-1' } }, sid)).toBe(
+      'group-thread:g-fallback:root-1',
+    );
+    expect(topicKeyForTab({ kind: 'group-thread-list', state: {} }, sid)).toBe(
+      'group-thread-list:g-fallback',
+    );
   });
 });

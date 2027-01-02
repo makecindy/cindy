@@ -92,6 +92,11 @@ it('uses the standalone Desktop document generation and refresh writer for signe
   registerPluginMarketIpc();
   const frame = { isDestroyed: () => false, detached: false, frameToken: 'original' };
   const invoke = () => handlers.get('plugin-market:prepare-share')!({ senderFrame: frame, sender: { isDestroyed: () => false, mainFrame: frame } }, id, { includeAttribution: true });
+  const preview = () => handlers.get('plugin-market:public-share-preview')!({ senderFrame: frame, sender: { isDestroyed: () => false, mainFrame: frame } }, result.url);
+  request.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({ kind: 'other' }).mockResolvedValueOnce(result);
+  await expect(preview()).rejects.toThrow();
+  await expect(preview()).resolves.toBeNull();
+  await expect(preview()).resolves.toMatchObject({ pluginId: id });
   for (const mode of ['valid', 'invalidate', 'switch']) {
     request.mockReset(); refresh.mockClear(); clipboard.mockClear();
     request.mockImplementationOnce(async () => {

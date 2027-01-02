@@ -52,6 +52,15 @@
       "max": "Máximo",
       "ultra": "Ultra",
       "persistent": "Persistente"
+    },
+    "codexEffortDescriptions": {
+      "low": "Respostas rápidas com raciocínio leve",
+      "medium": "Equilíbrio entre velocidade e profundidade",
+      "high": "Raciocínio mais profundo para tarefas difíceis",
+      "xhigh": "Raciocínio estendido para problemas complexos",
+      "max": "Raciocínio máximo em um único Agent; não cria Subagents automaticamente",
+      "ultra": "Cria Subagents em paralelo automaticamente para tarefas complexas",
+      "persistent": "Trabalho autônomo prolongado; não cria Subagents automaticamente"
     }
   },
   "contextWindowSwitch": {
@@ -184,6 +193,7 @@
       "limitedUntil": "Sem cota até {{reset}}",
       "belowReserve": "Atingiu a reserva mínima de cota",
       "belowReservePercent": "Atingiu a reserva mínima de cota de {{percent}}%",
+      "quotaUnreadable": "Não foi possível ler a cota deste modelo agora; nada foi enviado para proteger a reserva mínima de cota. Tente mais tarde",
       "tight": "A cota de 5 horas está quase cheia, por isso é ignorada por agora",
       "noVision": "A mensagem tem imagens e esta fonte não consegue vê-las",
       "expiringQuota": "Restam {{left}}% da cota, redefinida a {{reset}}, por isso vai primeiro",

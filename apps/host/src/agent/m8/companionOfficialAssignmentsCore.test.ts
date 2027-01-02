@@ -53,8 +53,8 @@ function officialFixture(t: TestContext) {
 }
 
 const none = () => {};
-const seeded: Assignments = { slack: 'gone', telegram: 'kept', feishu: 'gone', discord: 'kept', x: 'gone', wecom: null, dingtalk: 'gone' };
-const after: Assignments = { slack: null, telegram: 'kept', feishu: null, discord: 'kept', x: null, wecom: null, dingtalk: null };
+const seeded: Assignments = { slack: 'gone', telegram: 'kept', feishu: 'gone', discord: 'kept', x: 'gone', wecom: null, dingtalk: 'gone', taptap: 'gone' };
+const after: Assignments = { slack: null, telegram: 'kept', feishu: null, discord: 'kept', x: null, wecom: null, dingtalk: null, taptap: null };
 
 test('deleting a companion clears only its own assignments on every official channel, X included, and undo puts them back', async t => {
   const f = officialFixture(t);
@@ -65,7 +65,7 @@ test('deleting a companion clears only its own assignments on every official cha
   assert.deepEqual(f.read(), after);
   assert.equal(f.view().xCompanionBotId, null);
   assert.ok((f.view().feishuCardGeneration ?? 0) > generation);
-  assert.deepEqual(f.read(OTHER_ACCOUNT), { slack: 'gone', telegram: null, feishu: null, discord: null, x: 'gone', wecom: null, dingtalk: null });
+  assert.deepEqual(f.read(OTHER_ACCOUNT), { slack: 'gone', telegram: null, feishu: null, discord: null, x: 'gone', wecom: null, dingtalk: null, taptap: null });
   assert.equal(f.state.broadcasts.length, 1);
   await undo(none);
   assert.deepEqual(f.read(), seeded);

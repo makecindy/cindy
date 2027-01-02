@@ -2,6 +2,8 @@ import { contextBridge, ipcRenderer } from 'electron';
 
 import {
   REGION_SCREENSHOT_CHANNEL as C,
+  type CrossDisplayUpdate,
+  type CrossDisplayPreview,
   type RegionRect,
   type RegionScreenshotHit,
   type RegionScreenshotBegin,
@@ -36,6 +38,9 @@ contextBridge.exposeInMainWorld('regionScreenshot', {
   onClear: (callback: () => void): (() => void) => onPayload(C.CLEAR, callback),
   painted: (token: string): void => ipcRenderer.send(C.PAINTED, token),
   focused: (token: string): void => ipcRenderer.send(C.FOCUSED, token),
+  onCrossPreview: (callback: (payload: CrossDisplayPreview) => void) => onPayload(C.CROSS_PREVIEW, callback),
+  crossDisplay: (token: string, update: CrossDisplayUpdate) =>
+    ipcRenderer.invoke(C.CROSS_DISPLAY, token, update),
   selectionStarted: (token: string): void => ipcRenderer.send(C.SELECTION_START, token),
   copyText: (token: string, text: string): void => ipcRenderer.send(C.COPY_TEXT, token, text),
   cancel: (token: string): void => ipcRenderer.send(C.CANCEL, token),

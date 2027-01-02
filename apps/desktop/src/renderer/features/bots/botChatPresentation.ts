@@ -21,6 +21,10 @@ export function resolveBotChatIdentity(
   return binding && binding.sessionId === sessionId ? binding : null;
 }
 
+export function isCompanionMainChat(identity: BotChatIdentity | null): boolean {
+  return identity?.canonicalChat === true && identity.dmThread !== true;
+}
+
 export function isBotOpeningPending(input: {
   invitationStage: string | undefined;
   historyLoaded: boolean;

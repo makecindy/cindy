@@ -176,6 +176,7 @@ async function fixture(t: TestContext, options: { withImage?: boolean } = {}) {
     billingCurrency: async () => 'CNY',
     assertProfileWritable: () => { if (holds.held) throw new Error('PROFILE_HELD'); },
     holdGeneration: () => holds.generation,
+    enqueueSessionWrite: async (_sessionId, _label, write) => write(),
   });
   const assertWritable = () => { if (holds.held) throw new Error('PROFILE_HELD'); };
   const call = media.bind(assertWritable);

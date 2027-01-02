@@ -174,4 +174,22 @@ describe('collapsed sidebar buddies button', () => {
     popper.remove();
     expect(railPanelStore.getSnapshot().openSection).toBe(openSection);
   });
+
+  it('does not revive the buddies tooltip after closing a panel opened from the keyboard', () => {
+    const button = renderBuddiesButton();
+
+    fireEvent.keyDown(document.body, { key: 'Tab' });
+    fireEvent.focus(button);
+    expect(screen.getByRole('tooltip').textContent).toBe('sidebar.tabs.bots');
+
+    fireEvent.keyDown(button, { key: 'ArrowRight' });
+    expect(railPanelStore.getSnapshot().openSection).toBe('teammates');
+
+    fireEvent.blur(button);
+    fireEvent.pointerDown(document.body);
+    fireEvent.mouseDown(document.body);
+    expect(railPanelStore.getSnapshot().openSection).toBeNull();
+    const content = document.querySelector('[data-radix-popper-content-wrapper] [data-state]');
+    expect(content?.getAttribute('data-state') ?? 'closed').toBe('closed');
+  });
 });

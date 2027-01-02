@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import { useRepositoryTrustGeneration } from '@/hooks/useRepositoryTrustGeneration';
 import {
   getDataOwnerGeneration,
   isDataOwnerGenerationCurrent,
@@ -188,6 +189,35 @@ export function useWorkerTeamFavorites({
       },
     };
   };
+
+  const trustGeneration = useRepositoryTrustGeneration();
+  const checkedTrustGeneration = useRef(trustGeneration);
+  useEffect(() => {
+    if (pending || !context || !isCurrent() || checkedTrustGeneration.current === trustGeneration) return;
+    checkedTrustGeneration.current = trustGeneration;
+    const allFlagged = latest.current.members.filter(({ favoriteProjectIssues }) => favoriteProjectIssues?.length);
+    const flagged = allFlagged.filter(({ values }) => !values.executionDeviceId);
+    if (!flagged.length) return;
+    const check = createFavoriteProjectCheck(context);
+    void Promise.all(flagged.map(async (member) => {
+      const snapshot = snapshotForProjectCheck(member);
+      const { fields } = await check(snapshot, true);
+      return [member.id, { values: member.values, fields }] as const;
+    })).then((results) => {
+      if (checkedTrustGeneration.current !== trustGeneration || !isCurrent()) return;
+      const byId = new Map(results);
+      updateMembers((current) => current.map((member) => {
+        const checked = byId.get(member.id);
+        const remaining = checked && member.favoriteProjectIssues?.filter(({ field, value }) =>
+          checked.fields.includes(field) || favoriteFieldValue(checked.values, field) !== value);
+        return !remaining || remaining.length === member.favoriteProjectIssues?.length ? member
+          : { ...member, favoriteProjectIssues: remaining.length ? remaining : undefined };
+      }));
+      if (activeId && flagged.length === allFlagged.length && results.every(([, { fields }]) => !fields.length)) {
+        setMarked((current) => new Set([...current].filter((id) => id !== activeId)));
+      }
+    }, () => undefined);
+  }, [pending, scope, trustGeneration]);
 
   const parkCurrent = (settledMembers: Members) => {
     updateMemory((memory) => parkWorkerTeamDraft(memory, settledMembers, baselineSignature));

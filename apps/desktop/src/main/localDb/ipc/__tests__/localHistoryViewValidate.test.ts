@@ -13,6 +13,7 @@ import type { HistoryViewReaderDependencies } from '../historyViewReader';
 
 const h = vi.hoisted(() => ({
   db: null as unknown,
+  hydrate: null as HistoryViewReaderDependencies<Message>['hydrate'] | null,
   validate: null as ((sessionId: string, ids: string[]) => Promise<void>) | null,
 }));
 
@@ -26,6 +27,7 @@ vi.mock('../historyViewReader', async (importOriginal) => {
   return {
     ...actual,
     createHistoryViewReader: (deps: HistoryViewReaderDependencies<Message>) => {
+      h.hydrate = deps.hydrate;
       h.validate = deps.validate ?? null;
       return actual.createHistoryViewReader(deps);
     },
@@ -123,6 +125,33 @@ describeWithDb('local history view validation', () => {
     beforeEach(() => {
       setPlannerStats(sqlite, stats);
       statements.length = 0;
+    });
+
+    it('hydrates a full page by message key even with short average sessions', async () => {
+      if (!h.hydrate) throw new Error('hydrate dependency was not wired');
+      if (stats === 'analyzed') {
+        sqlite.exec(`UPDATE sqlite_stat1 SET stat = '1177617 251 1' WHERE idx = 'idx_messages_session_created'`);
+        if (sqlite.prepare("SELECT 1 FROM sqlite_master WHERE name = 'sqlite_stat4'").get()) {
+          sqlite.exec("DELETE FROM sqlite_stat4 WHERE tbl = 'messages'");
+        }
+        sqlite.exec('ANALYZE sqlite_schema');
+      }
+      const ids = Array.from({ length: 100 }, (_, i) => 'm-' + (i + 20));
+      const page = await h.hydrate('task', ids);
+      expect(new Set(page.map(row => row.id))).toEqual(new Set(ids));
+      expectKeyLookupsOnly([messagePlans()[0]]);
+      statements.length = 0;
+      const cleared = Array.from({ length: 99 }, (_, i) => 'cm-' + (i + 101));
+      expect(await h.hydrate('cleared', cleared)).toHaveLength(99);
+      expectKeyLookupsOnly([messagePlans()[0]]);
+      statements.length = 0;
+      await validate('task', ids);
+      await validate('cleared', cleared);
+      expectKeyLookupsOnly(messagePlans());
+      for (const id of ['m-5', 'x-0', 'missing']) {
+        await expect(h.hydrate('task', [id])).rejects.toThrow('[NOT_FOUND]');
+      }
+      await expect(h.hydrate('cleared', ['cm-100'])).rejects.toThrow('[NOT_FOUND]');
     });
 
     it('checks stored ids through the primary key', async () => {

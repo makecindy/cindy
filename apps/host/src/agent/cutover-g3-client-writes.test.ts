@@ -28,6 +28,7 @@ import {
   attachAdoptedDesktop,
   authenticatedClientSingleton,
   cutoverScope,
+  recordedCutoverScope,
   retireDesktopTransports,
 } from '../../../desktop/src/main/host-cutover-launch.js';
 import { linuxCutoverPaths, linuxDesktopTarget, publishLinuxRetirement } from '../../../desktop/src/main/linuxCutoverBinding.js';
@@ -151,7 +152,7 @@ function createWindowsCutoverFixture(t: TestContext) {
   const stat = fs.lstatSync(receipt, { bigint: true });
   rdb.exec('CREATE TABLE transport_close(id TEXT PRIMARY KEY, boot TEXT, scope TEXT, identity TEXT, owner TEXT, generation INTEGER)');
   rdb.prepare('INSERT INTO transport_close VALUES (?,?,?,?,?,?)')
-    .run(randomBytes(24).toString('hex'), state.boot, cutoverScope(profile), [stat.dev, stat.ino, stat.birthtimeNs].join('/'), 'example', 1);
+    .run(randomBytes(24).toString('hex'), state.boot, recordedCutoverScope(profile), [stat.ino, stat.birthtimeNs].join('/'), 'example', 1);
   rdb.close();
   const ports: WindowsCutoverPorts = {
     async boot() { return { boot: state.boot, machine: state.machine }; },
@@ -607,8 +608,13 @@ test('G3 security control: real legacy business mutations, hold, and forbidden a
   await assert.rejects(sharedProfileFingerprint(f4.profile), denied);
 
   const f5 = createWindowsCutoverFixture(t);
+  const f5Before = await sharedProfileFingerprint(f5.profile);
   fs.mkdirSync(path.join(f5.profile, 'cindy-versions'), { recursive: true });
-  fs.writeFileSync(path.join(f5.profile, 'cindy-versions', 'selected.json'), '{"id":"v1"}');
+  const selectedPath = path.join(f5.profile, 'cindy-versions', 'selected.json');
+  fs.writeFileSync(selectedPath, '{"id":"original"}\n');
+  assert.notEqual(await sharedProfileFingerprint(f5.profile), f5Before);
+  const hardlinkTarget = path.join(f5.profile, 'cindy-versions', 'selected-link.json');
+  fs.linkSync(selectedPath, hardlinkTarget);
   await assert.rejects(sharedProfileFingerprint(f5.profile), denied);
 
   const f6 = createWindowsCutoverFixture(t);

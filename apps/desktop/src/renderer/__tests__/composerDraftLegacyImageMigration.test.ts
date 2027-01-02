@@ -828,8 +828,14 @@ describe('composer draft local legacy xdt-image:// migration', () => {
     } else {
       expect(getDraft(NEW_MAKER_DRAFT_KEY)?.attachments.map((file) => file.url))
         .toEqual(change === 'the image list' ? [] : [change === 'the image address' ? VALID_BLOB_URL : MIGRATED_BLOB_URL]);
-      await waitFor(async () => expect((await host.store.get(COMPOSER_DRAFT_NEW_SESSION_KEY)).draft?.attachments.map((file) => file.mediaUrl))
-        .toEqual(change === 'the image list' ? [] : [change === 'the image address' ? VALID_BLOB_URL : MIGRATED_BLOB_URL]));
+      await waitFor(async () => {
+        const persisted = (await host.store.get(COMPOSER_DRAFT_NEW_SESSION_KEY)).draft;
+        expect(persisted?.attachments.map((file) => file.mediaUrl))
+          .toEqual(change === 'the image list' ? [] : [change === 'the image address' ? VALID_BLOB_URL : MIGRATED_BLOB_URL]);
+        if (change === 'the annotation') {
+          expect(persisted?.attachments[0]?.annotationStrokes).toEqual([{ points: [{ x: 0, y: 0 }] }]);
+        }
+      });
     }
   });
 });

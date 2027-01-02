@@ -3,8 +3,10 @@ import {
   type DataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
 import { createOwnerScopedLruCache } from '@/lib/ownerScopedCache';
+import { registerUnsentWork } from '@/lib/unsentWork';
 
 const drafts = createOwnerScopedLruCache<string, string>();
+registerUnsentWork('message-edit', () => !drafts.isEmpty());
 
 const sessionPrefix = (sessionId: string): string => `${sessionId}\u0000`;
 const draftKey = (sessionId: string, clientId: string): string =>

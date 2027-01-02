@@ -415,6 +415,19 @@ describe('cross-device send_to_session sender', () => {
     expect(await validateRemoteTaskActionReceipt('mbp', { ...receipt, operation: creationOperation({ ...create, baseRef: 'main' }) })).toBe(false);
   });
 
+  it.each([undefined, 0, true])('requires explicit sparse creation support before sending (%s)', async capability => {
+    const invoke = vi.fn(async () => ({ ok: true as const, result: {
+      taskActionVersion: 1, ordinaryCreateVersion: 1, ordinaryCreateBaseRef: 1, ordinaryCreateSparseProfile: capability,
+    } }));
+    const send = createRemoteSessionHandoff({ invoke, captureAccess: () => () => {} });
+    expect(await send({ deviceId: 'peer', sessionId: 'new-id' }, {
+      message: 'Fix docs', sender: async () => ({ sessionId: 'me' }),
+      create: async () => ({ permissionMode: 'ask', useWorktree: true, sparseProfile: 'docs' }),
+    })).toMatchObject({ ok: false, errorCode: 'REMOTE_UNSUPPORTED' });
+    expect(invoke).toHaveBeenCalledOnce();
+    expect(invoke).toHaveBeenCalledWith('peer', expect.any(String), [expect.objectContaining({ action: 'task-action-capability' })], expect.anything());
+  });
+
   it('leaves the provider computer unknown when an older destination does not report it', async () => {
     const invoke = vi.fn(async (_device: string, _channel: string, args: unknown[]): Promise<InvokeResultPayload> => {
       const wire = args[0] as { action?: string; taskActionReceipt: string };
@@ -887,5 +900,90 @@ describe('cross-device send_to_session sender', () => {
     );
     expect(idleResult).toEqual({ ...accepted, wakeKind: 'already-active' });
     expect(idleResult).not.toHaveProperty('steerFallbackReason');
+  });
+
+  it('enriches remote creation with inherited ACP engine only when target advertises ordinaryCreatePluginEngine', async () => {
+    const baseCreate = { permissionMode: 'ask' as const };
+    const inherited = {
+      agentKind: 'acp' as const,
+      providerId: 'acp-plugin:_root__alpha:main',
+      model: 'alpha-pro',
+      effort: 'high' as const,
+    };
+    const resolveInherited = vi.fn(async () => inherited);
+    let supportsPlugin = false;
+    let sentCreate: unknown;
+    const invoke = vi.fn(async (_device: string, _channel: string, args: unknown[]): Promise<InvokeResultPayload> => {
+      const wire = args[0] as { action?: string; taskActionReceipt: string; create?: unknown };
+      if (wire.action === 'task-action-capability') {
+        return {
+          ok: true,
+          result: {
+            taskActionVersion: 1,
+            ordinaryCreateVersion: 1,
+            ordinaryCreateAutoTitle: 1,
+            ...(supportsPlugin ? { ordinaryCreatePluginEngine: 1 } : {}),
+          },
+        };
+      }
+      issued.push(wire.taskActionReceipt);
+      sentCreate = wire.create;
+      return {
+        ok: true,
+        result: {
+          ...accepted,
+          agentKind: supportsPlugin ? 'acp' : 'codex',
+          wakeKind: 'created',
+          targetSessionId: 'remote-auto-acp',
+          model: supportsPlugin ? 'alpha-pro' : 'default-codex',
+          providerId: supportsPlugin ? inherited.providerId : 'openai',
+          workingDir: '/remote',
+        },
+      };
+    });
+    const send = createRemoteSessionHandoff({ invoke, captureAccess: () => () => {} });
+
+    const legacyResult = await send({ deviceId: 'mbp', sessionId: 'remote-auto-acp' }, {
+      message: 'Run task',
+      sender: async () => ({ sessionId: 'me' }),
+      create: async () => baseCreate,
+      resolveInheritedAcpCreation: resolveInherited,
+    });
+    expect(legacyResult).toMatchObject({ ok: true, agentKind: 'codex', model: 'default-codex' });
+    expect(resolveInherited).not.toHaveBeenCalled();
+    expect(sentCreate).toEqual(baseCreate);
+
+    supportsPlugin = true;
+    const inheritedResult = await send({ deviceId: 'mbp', sessionId: 'remote-auto-acp' }, {
+      message: 'Run task',
+      sender: async () => ({ sessionId: 'me' }),
+      create: async () => baseCreate,
+      resolveInheritedAcpCreation: resolveInherited,
+    });
+    expect(inheritedResult).toMatchObject({
+      ok: true,
+      agentKind: 'acp',
+      providerId: inherited.providerId,
+      model: 'alpha-pro',
+    });
+    expect(resolveInherited).toHaveBeenCalledTimes(1);
+    expect(sentCreate).toEqual({ ...baseCreate, ...inherited });
+    expect(await validateRemoteTaskActionReceipt('mbp', {
+      receiptId: issued.at(-1)!,
+      sessionId: 'me',
+      targetSessionId: 'remote-auto-acp',
+      message: 'Run task',
+      operation: creationOperation({ ...baseCreate, ...inherited }),
+    })).toBe(true);
+
+    const failingResolver = vi.fn(async () => { throw new Error('probe failed'); });
+    const fallbackResult = await send({ deviceId: 'mbp', sessionId: 'remote-auto-acp' }, {
+      message: 'Run task',
+      sender: async () => ({ sessionId: 'me' }),
+      create: async () => baseCreate,
+      resolveInheritedAcpCreation: failingResolver,
+    });
+    expect(fallbackResult).toMatchObject({ ok: true });
+    expect(sentCreate).toEqual(baseCreate);
   });
 });

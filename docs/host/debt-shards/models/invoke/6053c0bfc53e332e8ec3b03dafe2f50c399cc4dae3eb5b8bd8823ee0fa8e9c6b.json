@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "provider-group:command",
+  "row": "| `provider-group:command` | invoke | contract | — | 16 | `provider-group/ipc.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

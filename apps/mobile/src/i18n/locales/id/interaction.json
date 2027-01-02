@@ -520,7 +520,8 @@
       "titleFileRead": "Izinkan membaca berkas?",
       "titleFileWrite": "Izinkan mengubah berkas?",
       "titleBrowser": "Izinkan browser menjalankan langkah ini?",
-      "titlePlugin": "Izinkan Plugin “{{plugin}}”?"
+      "titlePlugin": "Izinkan Plugin “{{plugin}}”?",
+      "titlePluginRemote": "Izinkan Plugin “{{plugin}}” di {{device}}?"
     },
     "ask": {
       "progress": "Pertanyaan {{current}} dari {{total}}",
@@ -624,6 +625,9 @@
       "member": "Anggota"
     },
     "tooMany": "{{kind}}: maksimal {{max}}, {{count}} dipilih. Hapus beberapa terlebih dahulu.",
+    "payloadTooLarge": "Daftar visibilitas melebihi 512 KiB. Hapus beberapa entri dan coba lagi.",
+    "previousPage": "Halaman sebelumnya",
+    "nextPage": "Halaman berikutnya",
     "search": "Cari departemen, nama anggota, atau email",
     "remove": "Hapus {{name}}",
     "addEmail": "Tambahkan melalui email {{email}}",

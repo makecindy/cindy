@@ -65,9 +65,10 @@ function release(at: string) {
 function plugin(at: string) {
   return {
     [at]: shape('pluginId name iconUrl updatedAt market latestSubmission actions localInstanceId',
-      'description displayAuthor authorSettings publisherKind localVersion localInstallation'),
+      'description displayAuthor authorSettings publisherKind localVersion localInstallation listingRevision delistRequest'),
+    [at + '.delistRequest']: shape('status', 'decisionReason'),
     [at + '.authorSettings']: shape('anonymous canEdit'),
-    [at + '.market']: shape('state version releaseId reason'),
+    [at + '.market']: shape('state version releaseId reason', 'name'),
     [at + '.actions']: shape('submitUpdate viewMarket'),
     [at + '.localInstallation|0']: shape('state instanceId version origin enabled'),
     [at + '.localInstallation|1']: shape('state', 'candidates'),
@@ -189,6 +190,7 @@ export const wave4PluginLifecycle = {
       result: { ghost: 'required' } satisfies ResultFields<{ ghost: InstalledGhost }>,
     },
     'plugin-contributions:cancel-review': release('result'),
+    'plugin-contributions:delist': { result: shape('status eventId version submittedAt') },
     'plugin-contributions:review-updates': { 'result[]': shape('pluginId key releaseId version sha256 revision status decidedAt unread') },
     'plugin-contributions:list': { result: shape('plugins nextCursor queriedAt'), ...plugin('result.plugins[]') },
     'plugin-contributions:detail': { result: shape('plugin history nextCursor queriedAt'), ...plugin('result.plugin'),

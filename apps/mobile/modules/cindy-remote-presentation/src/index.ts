@@ -4,7 +4,7 @@ import type { AgentNetIceServer, AgentNetRtcIceTransportPolicy, AgentNetRtcRoute
 export type DeviceThermalState = "nominal" | "fair" | "serious" | "critical" | "unknown";
 
 export type NativeRtcEvent = { id: string } & (
-  | { type: "open" | "route"; route: AgentNetRtcRoute }
+  | { type: "open" | "route"; route: AgentNetRtcRoute; pairType?: string; pairGeneration?: number }
   | { type: "datagram"; frame: Uint8Array }
   | { type: "writable"; ok: boolean }
   | { type: "closed"; reason?: string }

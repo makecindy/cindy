@@ -287,7 +287,7 @@ export function toWorkdirRel(workdir: string, absPath: string): string | null {
 }
 
 export function isAbsolutePathShape(p: string): boolean {
-  return p.startsWith('/') || WIN_ABS_RE.test(p);
+  return p.startsWith('/') || WIN_ABS_RE.test(p) || p.startsWith('\\\\');
 }
 
 export function pathDisplayName(p: string): string {

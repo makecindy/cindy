@@ -253,7 +253,7 @@ async function fixture(context: TestContext, options: FixtureOptions = {}) {
     readOwnerStamp: getActiveDataOwnerPushStamp, isOwnerBoundaryPending };
   const route = createHostIpcRoute(options.hostExecution
     ? { ...routeDeps, ...nativeInternalRoute({ bindings: attachNativeInternalBindings(bindings, [family], ctx) }),
-      unsupported: [...HOST_IPC_ENTRIES, { channel: 'ghosts:live-screen-view:resolve' }].map(item => item.channel).filter(channel => !Object.hasOwn(bindings, channel)) }
+      unsupported: [...HOST_IPC_ENTRIES, { channel: 'ghosts:live-screen-view:resolve' }, { channel: 'remote-desktop:host-service' }].map(item => item.channel).filter(channel => !Object.hasOwn(bindings, channel)) }
     : { ...routeDeps, entries });
   const routeEntries = options.hostExecution ? HOST_IPC_ROUTE_ENTRIES : entries;
 
@@ -596,7 +596,8 @@ async function setupWindows(t: TestContext, port: Partial<Pick<SetupTransferPort
   const unused = (): never => assert.fail('Unexpected migration effect');
   const state = {
     writes: [] as string[], progress: [] as string[], recent: true, now: 100,
-    beforeWrite: async () => {}, beforeLookup: async () => {}, lost: false, generation: 1,
+    beforeWrite: async () => {}, beforeLookup: async () => {}, lost: false, generation: 1, accountGeneration: 5, switching: false,
+    windowOwner: undefined as (() => string | null) | undefined, beforeLooksNew: async () => {},
     writer: undefined as SetupWriter | undefined, installed: new Set<string>(), checks: 0, plansReady: false, afterCheck: async () => {},
   };
   const settingsPath = path.join(f.account, 'portable.json');
@@ -625,7 +626,7 @@ async function setupWindows(t: TestContext, port: Partial<Pick<SetupTransferPort
     localSkills: async () => new Map(), providerIds: async () => new Set(), mcpIds: async () => new Set(),
     builtinTools: async () => new Map(), builtinKeys: () => new Set(), sshHostIds: unused,
     access: () => ({ remoteControlEnabled: false, keepAwake: false }),
-    looksNew: async () => state.recent, legacyMigrated: () => false, checklistItemDone: () => false,
+    looksNew: async () => { await state.beforeLooksNew(); return state.recent; }, legacyMigrated: () => false, checklistItemDone: () => false,
     listDevices: unused, invokeRemote: unused, settingsGroups: [{ id: 'collaboration', settings }, { id: 'layout', settings: layout }],
     readState: () => store.readStrict(), writeState: unused,
     updateState: (edit, check, publishLocked) => store.updateAtomic(({ value }) => edit(value),
@@ -659,7 +660,8 @@ async function setupWindows(t: TestContext, port: Partial<Pick<SetupTransferPort
   });
   let service = createService();
   const bind = () => installSetupWindow({
-    service, owner: original,
+    service, owner: () => state.windowOwner ? state.windowOwner() : original(),
+    accountState: () => ({ generation: state.accountGeneration, boundaryPending: state.switching }),
     capture(sender) {
       const generation = state.generation;
       const check = () => assert.equal(state.generation, generation);
@@ -707,6 +709,64 @@ async function setupWindows(t: TestContext, port: Partial<Pick<SetupTransferPort
   }
   return { ...f, restart, openSettings, settings, settingsPath, openLayout, layoutFile, layoutPath, ledger: path.join(f.account, 'setup-migration-apply.json'), disconnect, a: await window(1), b: await window(2), effects: state };
 }
+
+test('setup guide through the Host refuses a window request made before the account generation moved', async t => {
+  const f = await setupWindows(t);
+  const stale = await f.a.viaProxy(guide, { dataOwnerGeneration: 4 }) as { show: boolean };
+  assert.equal(stale.show, false);
+});
+
+test('setup guide through the Host accepts a window request for the current account generation', async t => {
+  const f = await setupWindows(t);
+  assert.equal((await f.a.viaProxy(guide, { dataOwnerGeneration: 5 }) as { show: boolean }).show, true);
+});
+
+test('setup guide through the Host refuses a window request made while the account is switching', async t => {
+  const f = await setupWindows(t);
+  f.effects.switching = true;
+  f.effects.windowOwner = () => null;
+  assert.deepEqual(await f.a.viaProxy(guide, { dataOwnerGeneration: 5 }), { show: false, migration: false, legacyMigrated: false });
+  await absent(f.migration);
+});
+
+for (const [side, moment] of [
+  ['Host', 'before the last window check'],
+  ['Host', 'while other computers are being read'],
+  ['window', 'before the last window check'],
+] as const) {
+  test('setup guide drops a request when the ' + side + ' account changes ' + moment, async t => {
+    const f = await setupWindows(t);
+    f.effects.windowOwner = () => 'synthetic-a:' + f.effects.accountGeneration;
+    let changed = false;
+    const change = async () => {
+      changed = true;
+      if (side === 'Host') f.switchOwner('synthetic-b');
+      else ++f.effects.accountGeneration;
+    };
+    if (moment === 'before the last window check') f.effects.beforeLooksNew = change;
+    else f.session.onRead = change;
+    await assert.rejects(f.a.invoke(guide, { dataOwnerGeneration: 5 }));
+    assert.equal(changed, true);
+    await absent(f.migration);
+  });
+}
+
+test('setup guide drops a request when only the Host account generation moves while other computers are being read', async t => {
+  const f = await setupWindows(t);
+  const before = getActiveDataOwnerPushStamp();
+  f.effects.windowOwner = () => 'synthetic-a';
+  f.session.onRead = async () => { f.switchOwner('synthetic-a'); };
+  await assert.rejects(f.a.invoke(guide, { dataOwnerGeneration: 5 }));
+  assert.equal(getActiveDataOwnerPushStamp().dataOwnerId, before.dataOwnerId);
+  assert.ok(getActiveDataOwnerPushStamp().ownerGeneration > before.ownerGeneration);
+  await absent(f.migration);
+});
+
+test('setup guide through the Host answers an older window that sends no account generation as before', async t => {
+  const f = await setupWindows(t);
+  assert.equal((await f.a.viaProxy(guide) as { show: boolean }).show, true);
+  assert.equal((await f.a.viaProxy(guide, { recheck: true }) as { show: boolean }).show, true);
+});
 
 test('task-copy:request answers its original window over HTTP with typed migration refusals and stays closed to Device Link', async t => {
   const f = await fixture(t, { services(services) {
@@ -1063,8 +1123,17 @@ test('Cindy file imports publish the approved bytes once and read back after a l
   }
   await rejected(f.a.invoke(cindy, { ticket: f.ui.lastTicket }));
   await fs.writeFile(filename, 'replaced');
-  assert.deepEqual(await f.importFile(f.issue()), { type: 'invalid' });
-  assert.equal(f.ui.broadcasts, 1);
+  let repairPublishes = 0;
+  f.ui.before = async action => {
+    if (action === 'publish') repairPublishes++;
+  };
+  assert.deepEqual(await f.importFile(f.issue()), { type: 'theme', names: ['Mist'] });
+  assert.equal((await read(filename)).colors.surface, '#ffffff');
+  assert.deepEqual((await read(f.index)).themes, [{ id: 'mist', packageSha256: digest, themePath: 'light.json' }]);
+  assert.equal(repairPublishes, 1);
+  assert.equal(f.ui.approvals, 2);
+  assert.equal(f.ui.broadcasts, 2);
+  assert.equal(elapsed.length, 1);
 });
 
 test('Cindy file pending claim and ordinary path bind the selected plugin digest without installing', async t => {
@@ -2251,7 +2320,7 @@ async function hostExecution(t: TestContext,
       return reserved;
     } };
     installSetupWindow({
-      service: window, owner, fence, executionRoot: () => f.account, executionOwner: dataOwner, profile: desktopProfile,
+      service: window, owner, fence, accountState: () => ({ generation: getActiveDataOwnerPushStamp().ownerGeneration, boundaryPending: false }), executionRoot: () => f.account, executionOwner: dataOwner, profile: desktopProfile,
       capture(sender) {
         const check = () => { if ((sender as { isDestroyed(): boolean }).isDestroyed()) throw Error('closed'); };
         return { senderId: sender.id, document: sender, generation: 1, assertCurrent: check, assertDelivery: check };
@@ -3292,7 +3361,7 @@ test('setup apply held on Host after the plugin result returns the role and neve
   assert.equal(again.secrets?.state, 'ready');
   const rest = ['secrets', 'ssh:box'];
   const answer = await fresh.apply({ planId: again.planId, keys: rest, approvedPluginKeys: [] });
-  assert.deepEqual(answer.results, rest.map(key => ({ key, outcome: 'failed', code: 'PRECONDITION_FAILED' })));
+  assert.deepEqual(answer.results, ['ssh:box', 'secrets'].map(key => ({ key, outcome: 'failed', code: 'PRECONDITION_FAILED' })));
   assert.deepEqual([remote.installs, remote.keys, [...remote.builtin.keys()], remote.hosts.length, f.effects.confirms],
     [1, 1, [], 0, 1]);
   assert.deepEqual([f.effects.desktopPlugins, f.effects.sshKeys, f.effects.desktopKeys], [0, 0, []]);

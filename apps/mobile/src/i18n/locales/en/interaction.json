@@ -520,7 +520,8 @@
       "titleFileRead": "Allow reading files?",
       "titleFileWrite": "Allow changing files?",
       "titleBrowser": "Allow this browser step?",
-      "titlePlugin": "Allow the {{plugin}} plugin?"
+      "titlePlugin": "Allow the {{plugin}} plugin?",
+      "titlePluginRemote": "Allow the {{plugin}} plugin on {{device}}?"
     },
     "ask": {
       "progress": "Question {{current}} of {{total}}",
@@ -624,6 +625,9 @@
       "member": "Member"
     },
     "tooMany": "{{kind}}: up to {{max}}, {{count}} selected. Remove some first.",
+    "payloadTooLarge": "The visibility list exceeds 512 KiB. Remove some entries and try again.",
+    "previousPage": "Previous page",
+    "nextPage": "Next page",
     "search": "Search departments, member names or emails",
     "remove": "Remove {{name}}",
     "addEmail": "Add by email {{email}}",

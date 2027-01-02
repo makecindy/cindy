@@ -19,6 +19,11 @@ import { Select } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 import { Tip } from '@/components/ui/tooltip';
 import { useAuth } from '@/contexts/AuthContext';
+import {
+  getDataOwnerGeneration,
+  isDataOwnerIdCurrent,
+  subscribeDataOwnerGeneration,
+} from '@/contexts/dataOwnerGeneration';
 import { createLogger } from '@/lib/logger';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { SETTINGS_HINT, SETTINGS_ROW_LABEL_CLASS, SettingsBlock, SettingsCard, SettingsField, SettingsRow, SettingsSection } from '@/components/ui/settings-rows';
@@ -26,6 +31,7 @@ import { cn } from '@/lib/utils';
 import { extractIpcError } from '@/utils/ipcError';
 import { dictionaryTermKey } from '@cindy/voice-input-core';
 import {
+  DEFAULT_VOICE_INPUT_REFINEMENT_INSTRUCTIONS,
   MAX_VOICE_INPUT_REFINEMENT_INSTRUCTIONS_CHARS,
   MAX_VOICE_INPUT_DICTIONARY_CSV_BYTES,
   getVoiceInputSettings,
@@ -175,7 +181,7 @@ interface VoiceInputCollapsibleTextareaProps {
   expanded: boolean;
   onExpandedChange: (expanded: boolean) => void;
   value: string;
-  onChange: (value: string) => void;
+  onChange: (value: string) => Promise<boolean> | void;
   maxLength: number;
   rows: number;
   ariaLabel: string;
@@ -1128,6 +1134,13 @@ function normalizeVoiceInputSystemPermissions(
   };
 }
 
+const VOICE_INPUT_TEXTAREA_SAVE_DELAY_MS = 600;
+
+function expectedPersistedRefinementInstructions(draft: string, maxLength: number): string {
+  const normalized = draft.replace(/\r\n?/g, '\n').slice(0, maxLength);
+  return normalized.trim().length > 0 ? normalized : DEFAULT_VOICE_INPUT_REFINEMENT_INSTRUCTIONS;
+}
+
 function VoiceInputCollapsibleTextarea({
   id,
   label,
@@ -1144,6 +1157,202 @@ function VoiceInputCollapsibleTextarea({
   collapseLabel,
   className,
 }: VoiceInputCollapsibleTextareaProps) {
+  const [draft, setDraft] = useState(value);
+  const ownerRef = useRef(getDataOwnerGeneration());
+  const ownerRevokedRef = useRef(false);
+  const draftRef = useRef(value);
+  const persistedValueRef = useRef(value);
+  const hasUnsavedEditRef = useRef(false);
+  const isComposingRef = useRef(false);
+  const saveTimerRef = useRef<number | null>(null);
+  const saveAttemptRef = useRef(0);
+  const inFlightSaveRef = useRef<Promise<void> | null>(null);
+  const inFlightTargetRef = useRef<string | null>(null);
+  const isMountedRef = useRef(true);
+  const maxLengthRef = useRef(maxLength);
+  maxLengthRef.current = maxLength;
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
+
+  const isOwnerCurrent = useCallback(() => {
+    if (ownerRevokedRef.current) return false;
+    if (!isDataOwnerIdCurrent(ownerRef.current)) {
+      ownerRevokedRef.current = true;
+      return false;
+    }
+    return true;
+  }, []);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  const clearSaveTimer = useCallback(() => {
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => subscribeDataOwnerGeneration(() => {
+    if (isOwnerCurrent()) return;
+    clearSaveTimer();
+    hasUnsavedEditRef.current = false;
+  }), [clearSaveTimer, isOwnerCurrent]);
+
+  const flushDraft = useCallback((reason: 'debounce' | 'blur' | 'commit'): Promise<void> => {
+    clearSaveTimer();
+    if (!isOwnerCurrent()) {
+      hasUnsavedEditRef.current = false;
+      return Promise.resolve();
+    }
+    if (reason === 'debounce' && isComposingRef.current) return Promise.resolve();
+    if (reason !== 'debounce') {
+      isComposingRef.current = false;
+    }
+    if (!hasUnsavedEditRef.current) {
+      return inFlightSaveRef.current ?? Promise.resolve();
+    }
+    const next = draftRef.current;
+    if (reason === 'debounce' && next.trim().length === 0) return Promise.resolve();
+    hasUnsavedEditRef.current = false;
+    const committedBaseline =
+      inFlightSaveRef.current !== null && inFlightTargetRef.current !== null
+        ? inFlightTargetRef.current
+        : persistedValueRef.current;
+    if (next === committedBaseline) {
+      return inFlightSaveRef.current ?? Promise.resolve();
+    }
+    const attemptId = ++saveAttemptRef.current;
+    inFlightTargetRef.current = next;
+    let saveOutcome: Promise<boolean>;
+    try {
+      saveOutcome = Promise.resolve(onChangeRef.current(next)).then(
+        (saved) => saved !== false,
+        () => false,
+      );
+    } catch {
+      saveOutcome = Promise.resolve(false);
+    }
+    const pending = saveOutcome.then((saved) => {
+      if (saveAttemptRef.current !== attemptId) return;
+      inFlightSaveRef.current = null;
+      inFlightTargetRef.current = null;
+      if (!isOwnerCurrent()) {
+        hasUnsavedEditRef.current = false;
+        return;
+      }
+      if (!saved) {
+        hasUnsavedEditRef.current = draftRef.current !== persistedValueRef.current;
+        return;
+      }
+      if (!isMountedRef.current || hasUnsavedEditRef.current || isComposingRef.current) return;
+      if (
+        reason !== 'debounce' &&
+        next.trim().length === 0 &&
+        persistedValueRef.current === DEFAULT_VOICE_INPUT_REFINEMENT_INSTRUCTIONS &&
+        draftRef.current === next
+      ) {
+        draftRef.current = persistedValueRef.current;
+        setDraft(persistedValueRef.current);
+        return;
+      }
+      if (
+        draftRef.current !== persistedValueRef.current &&
+        persistedValueRef.current === expectedPersistedRefinementInstructions(next, maxLengthRef.current)
+      ) {
+        draftRef.current = persistedValueRef.current;
+        setDraft(persistedValueRef.current);
+      }
+    });
+    inFlightSaveRef.current = pending;
+    return pending;
+  }, [clearSaveTimer, isOwnerCurrent]);
+
+  const scheduleSave = useCallback(() => {
+    clearSaveTimer();
+    if (!isOwnerCurrent() || isComposingRef.current) return;
+    if (draftRef.current.trim().length === 0) return;
+    saveTimerRef.current = window.setTimeout(() => {
+      saveTimerRef.current = null;
+      void flushDraft('debounce');
+    }, VOICE_INPUT_TEXTAREA_SAVE_DELAY_MS);
+  }, [clearSaveTimer, flushDraft, isOwnerCurrent]);
+
+  useEffect(() => {
+    persistedValueRef.current = value;
+    if (
+      !isOwnerCurrent() ||
+      hasUnsavedEditRef.current ||
+      isComposingRef.current
+    ) {
+      return;
+    }
+    if (inFlightSaveRef.current !== null) {
+      if (
+        inFlightTargetRef.current === null ||
+        value !== expectedPersistedRefinementInstructions(inFlightTargetRef.current, maxLength)
+      ) {
+        return;
+      }
+    }
+    if (draftRef.current !== value) {
+      draftRef.current = value;
+      setDraft(value);
+    }
+  }, [value, maxLength, isOwnerCurrent]);
+
+  useEffect(() => {
+    if (!expanded) return;
+    return () => {
+      void flushDraft('commit');
+    };
+  }, [expanded, flushDraft]);
+
+  useEffect(() => {
+    const handleUnloadFlush = () => {
+      void flushDraft('commit');
+    };
+    window.addEventListener('pagehide', handleUnloadFlush);
+    window.addEventListener('beforeunload', handleUnloadFlush);
+    const unsubscribeQuitFlush = window.electronAPI?.voiceInput?.onFlushPendingSettings?.(
+      () => flushDraft('commit'),
+    );
+    return () => {
+      window.removeEventListener('pagehide', handleUnloadFlush);
+      window.removeEventListener('beforeunload', handleUnloadFlush);
+      unsubscribeQuitFlush?.();
+      void flushDraft('commit');
+    };
+  }, [flushDraft]);
+
+  const applyDraft = useCallback((next: string, composing: boolean) => {
+    draftRef.current = next;
+    setDraft(next);
+    if (!isOwnerCurrent()) {
+      hasUnsavedEditRef.current = false;
+      clearSaveTimer();
+      return;
+    }
+    const committedBaseline =
+      inFlightSaveRef.current !== null && inFlightTargetRef.current !== null
+        ? inFlightTargetRef.current
+        : persistedValueRef.current;
+    hasUnsavedEditRef.current = next !== committedBaseline;
+    if (composing || isComposingRef.current) {
+      clearSaveTimer();
+      return;
+    }
+    if (hasUnsavedEditRef.current) {
+      scheduleSave();
+    } else {
+      clearSaveTimer();
+    }
+  }, [clearSaveTimer, isOwnerCurrent, scheduleSave]);
+
   return (
     <SettingsField
       className={className}
@@ -1173,8 +1382,22 @@ function VoiceInputCollapsibleTextarea({
       {expanded ? (
         <textarea data-setting-id={voiceInputSettings.refinementInstructionsLabel.id}
           id={id}
-          value={value}
-          onChange={(event) => onChange(event.currentTarget.value)}
+          value={draft}
+          onCompositionStart={() => {
+            isComposingRef.current = true;
+            clearSaveTimer();
+          }}
+          onCompositionEnd={(event) => {
+            isComposingRef.current = false;
+            applyDraft(event.currentTarget.value, false);
+          }}
+          onChange={(event) => {
+            const composing = 'isComposing' in event.nativeEvent && Boolean(event.nativeEvent.isComposing);
+            applyDraft(event.currentTarget.value, composing);
+          }}
+          onBlur={() => {
+            void flushDraft('blur');
+          }}
           maxLength={maxLength}
           rows={rows}
           aria-label={ariaLabel}

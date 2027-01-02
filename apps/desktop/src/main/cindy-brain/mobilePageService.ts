@@ -6,6 +6,7 @@ import {
   PLUGIN_PAGE_MAX_MESSAGE_BYTES,
   isPluginPageSurface,
   parsePluginMobileDeclaration,
+  type PluginComputerPreviewIntent,
   type PluginPageDocument,
   type PluginPagePoll,
   type PluginPageSurface,
@@ -22,7 +23,7 @@ import { getRemoteOauthContext, notifyOauthCardClosed } from '../plugin-oauth/co
 import type { OauthCardBinding } from '../plugin-oauth/transactions.js';
 import { installedGhostStoragePart } from '../../shared/pluginIdentity.js';
 import { resolvePreferredSystemLocale } from '../../shared/locale.js';
-import { t } from '../i18n.desktop.js';
+import { createMainI18n } from '../i18n.js';
 import { readGhostReadmeFromDir } from './ghostReadme.js';
 import type { GhostReadmeContent } from '@cindy/plugin-protocol';
 import { createPluginResourceProjection } from './pluginResourceProjection.js';
@@ -77,6 +78,10 @@ interface Page {
 }
 interface Dependencies {
   management?: import('./remotePluginManagement.js').RemotePluginManagement;
+  translate?: (key: string, locale?: ReturnType<typeof resolvePreferredSystemLocale>) => string;
+  showLocation?: boolean;
+  taskSettingsEnabled?: boolean;
+  advertiseUiConsent?: boolean;
   list(): InstalledGhost[];
   listOrder?(): ReadonlyMap<string, NonNullable<RemoteCollectionItem['pluginOrder']>>;
   setupAssessment?(id: string): GhostSetupAssessment;
@@ -86,6 +91,7 @@ interface Dependencies {
   revision(ghost: InstalledGhost): string;
   captureOwner(): () => boolean;
   captureController(controllerId: string): () => boolean;
+  opensComputerPreview?(controllerId: string): boolean;
   unread(id: string): { at: number; summary?: string } | null;
   clearUnread(id: string, seenAt: number): void;
   setEnabled(id: string, enabled: boolean): Promise<void>;
@@ -145,9 +151,12 @@ const fail = (message = 'Plugin page is no longer available'): never => {
 const record = (v: unknown): Record<string, unknown> =>
   v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
 
+const defaultTranslate = createMainI18n(() => ['en']).t;
+
 export class MobilePluginPages {
   private readonly pages = new Map<string, Page>();
   private readonly documentSources = new Map<string, Page>();
+  private readonly closing = new Set<Promise<void>>();
   private source(id: string): Page | undefined {
     const page = this.pages.get(id) ?? this.documentSources.get(id);
     return page && (page.documentId ?? page.id) === id ? page : undefined;
@@ -188,7 +197,7 @@ export class MobilePluginPages {
     page.touchedAt = this.now();
     return page;
   }
-  private close(page: Page) {
+  private close(page: Page): Promise<void> {
     this.pages.delete(page.id);
     for (const id of page.documentSources ?? []) this.documentSources.delete(id);
     for (const id of page.authorizations?.keys() ?? []) notifyOauthCardClosed(id);
@@ -200,7 +209,16 @@ export class MobilePluginPages {
       pending.answer(false);
     }
     page.confirms.clear();
-    void this.deps.disconnect(page.plugin, page.id).catch(() => {});
+    const done = Promise.resolve(this.deps.disconnect(page.plugin, page.id)).catch(() => {});
+    this.closing.add(done);
+    void done.finally(() => this.closing.delete(done));
+    return done;
+  }
+  async closeAll(): Promise<void> {
+    await Promise.allSettled([
+      ...[...this.pages.values()].map((page) => this.close(page)),
+      ...this.closing,
+    ]);
   }
   invalidateConfirmations(instanceId: string) {
     for (const page of this.pages.values()) {
@@ -213,11 +231,11 @@ export class MobilePluginPages {
     }
   }
   invalidate() {
-    for (const page of this.pages.values()) {
+    for (const page of [...this.pages.values()]) {
       try {
         this.check(page);
       } catch {
-        this.close(page);
+        if (this.pages.has(page.id)) this.close(page);
       }
     }
   }
@@ -426,21 +444,23 @@ export class MobilePluginPages {
             command.method,
             command.body,
             () => current() && sourceId === (page.documentId ?? page.id),
-            (label, host) =>
-              this.confirm(sourceId, {
+            (label, host) => {
+              const translate = this.deps.translate ?? defaultTranslate;
+              return this.confirm(sourceId, {
                 ghostId: page.plugin,
                 ghostName: ghost.manifest.name,
                 iconDataUrl: ghost.iconDataUrl,
                 body:
-                  t('settings.ghosts.connections.confirmMessage')
+                  translate('settings.ghosts.connections.confirmMessage')
                     .replaceAll('{{name}}', ghost.manifest.name)
                     .replaceAll('{{host}}', host) +
                   '\n\n' +
-                  t('settings.ghosts.connections.confirmDetail').replaceAll('{{label}}', label),
-                confirmText: t('settings.ghosts.connections.confirmAllow'),
-                cancelText: t('settings.ghosts.connections.confirmCancel'),
+                  translate('settings.ghosts.connections.confirmDetail').replaceAll('{{label}}', label),
+                confirmText: translate('settings.ghosts.connections.confirmAllow'),
+                cancelText: translate('settings.ghosts.connections.confirmCancel'),
                 danger: false,
-              }),
+              });
+            },
           ),
         );
       }
@@ -543,7 +563,7 @@ export class MobilePluginPages {
     pluginId: string,
     intent:
       | { kind: 'task'; taskId: string }
-      | { kind: 'preview'; url: string }
+      | { kind: 'preview'; url: string; computer?: PluginComputerPreviewIntent }
       | { kind: 'schedule'; name: string; prompt: string; intervalMs?: number }
       | { kind: 'media'; path: string; mediaKind: 'image' | 'video' },
   ): boolean {
@@ -562,6 +582,14 @@ export class MobilePluginPages {
     } catch {
       return false;
     }
+  }
+  presentPreview(pageId: string, pluginId: string, { url, computer }: { url?: string; computer?: PluginComputerPreviewIntent }): 'computer' | 'page' | null {
+    const page = this.source(pageId);
+    const forComputer = computer && page && this.deps.opensComputerPreview?.(page.controller) ? computer : undefined;
+    const address = url ?? forComputer?.url;
+    if (address === undefined
+      || !this.present(pageId, pluginId, { kind: 'preview', url: address, ...(forComputer ? { computer: forComputer } : {}) })) return null;
+    return forComputer ? 'computer' : 'page';
   }
   notify(pageId: string, pluginId: string, text: string): boolean {
     this.sweep();
@@ -656,15 +684,19 @@ export class MobilePluginPages {
     };
   }
   provider(): RemoteResourceProvider {
+    const translate = this.deps.translate ?? defaultTranslate;
     const projection = createPluginResourceProjection({
       ...this.deps,
       find: id => this.ghost(id),
-      translate: t,
+      translate,
       pages: true,
-      showLocation: true,
+      taskSettings: this.deps.taskSettingsEnabled ?? true,
+      showLocation: this.deps.showLocation ?? true,
     }, this.deps.management ? [
       { id: 'management:snapshot', label: 'Manage plugins' },
-      { id: 'management:ui-consent', label: 'Read pending page consent' },
+      ...(this.deps.advertiseUiConsent !== false
+        ? [{ id: 'management:ui-consent', label: 'Read pending page consent' }]
+        : []),
     ] : undefined);
     return {
       ...projection,

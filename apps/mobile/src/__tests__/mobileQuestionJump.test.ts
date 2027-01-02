@@ -4,8 +4,17 @@ import { createRoot } from 'react-dom/client';
 import { HistoryViewController, projectHistoryView, type HistoryViewPage } from '@cindy/maker-shared/message-window';
 import { expect, it, vi } from 'vitest';
 import {
-  extendMobileQuestionLocation, locateMobileQuestion, MOBILE_QUESTION_NEWER_AUTO_LIMIT,
+  extendMobileQuestionLocation,
+  locateMobileQuestion,
+  MOBILE_QUESTION_NEWER_AUTO_LIMIT,
+  resolveMobileAskQuestionSourceTarget,
 } from '../session/mobileQuestionJump';
+import {
+  collectMobileAskContextSourceMessages,
+  findHistoryMobileAskSourceTarget,
+  findPendingMobileAskSourceTarget,
+  toMobileAskQuestionContextMessages,
+} from '../session/askUserContextMessages';
 import type { RemoteMessage } from '../session/types';
 import { useMobileQuestionReading } from '../session/useMobileQuestionJump';
 import { setMobileDebugSink } from '../debug/mobileDebugLog';
@@ -477,4 +486,308 @@ it('finds a linked early message through the question jump once the first histor
   const result = await locateMobileQuestion(input);
   expect(result?.kind).toBe('section');
   expect(mergeRaw).not.toHaveBeenCalled();
+});
+
+it('collects mobile ask context messages from historyView snapshot even when live rawMessages is empty', async () => {
+  const userMsg = row('u-1', 1, 'user');
+  const draftMsg: RemoteMessage = { ...row('asst-1', 2, 'assistant'), content: 'Draft copy ready' };
+  const askMsg: RemoteMessage = {
+    ...row('ask-1', 3, 'ask_user'),
+    content: { requestId: 'req-1', status: 'pending', questions: [{ id: 'q1', question: 'Send it?' }] },
+  };
+  const laterMsg: RemoteMessage = { ...row('asst-2', 4, 'assistant'), content: 'Continuing other work' };
+  const tail = new HistoryViewController<RemoteMessage>({
+    page: async () => historyPage([userMsg, draftMsg, askMsg, laterMsg], 'older-cursor'),
+    details: async () => ({ version: 1 as const, messages: [], hasMore: false, nextCursor: null }),
+    expanded: async () => {},
+  });
+  await tail.refresh();
+
+  const collected = collectMobileAskContextSourceMessages(tail.getSnapshot(), []);
+  expect(collected.map((entry) => entry.clientId)).toEqual(['u-1', 'asst-1', 'ask-1', 'asst-2']);
+
+  const subagentInternal: RemoteMessage = {
+    ...row('sub-1', 5, 'assistant'),
+    content: 'Subagent note',
+    agentMeta: { parentUuid: 'toolu_01SubagentTest' },
+  };
+  const legacyUuidAssistant: RemoteMessage = {
+    ...row('legacy-1', 5.5, 'assistant'),
+    content: 'Visible legacy transcript reply',
+    agentMeta: { parentUuid: '123e4567-e89b-12d3-a456-426614174000' },
+  };
+  const askTool: RemoteMessage = {
+    ...row('tu-ask', 6, 'tool_use'),
+    content: { toolName: 'AskUserQuestion', toolUseId: 'tu-ask-1', input: {} },
+  };
+  const context = toMobileAskQuestionContextMessages([...collected, subagentInternal, legacyUuidAssistant, askTool]);
+  expect(context.map((entry) => entry.clientId)).toEqual(['u-1', 'asst-1', 'ask-1', 'asst-2', 'legacy-1']);
+});
+
+it('resolves a cold pending ask anchor via around while filtering subagent internals and boundaries', async () => {
+  const userOld = row('u-old', 10, 'user');
+  const draftOld: RemoteMessage = { ...row('asst-old', 11, 'assistant'), content: 'Draft from earlier turn' };
+  const subagentRow: RemoteMessage = {
+    ...row('sub-old', 12, 'assistant'),
+    content: 'Hidden subagent reply',
+    agentMeta: { parentUuid: 'toolu_01SubagentOld' },
+  };
+  const emptyRow: RemoteMessage = { ...row('empty-old', 13, 'assistant'), content: '' };
+  const askOld: RemoteMessage = {
+    ...row('ask-old', 14, 'ask_user'),
+    content: { requestId: 'req-old', status: 'pending', questions: [{ id: 'q1', question: 'Publish now?' }] },
+  };
+  const around = vi.fn(async () => [
+    userOld,
+    draftOld,
+    subagentRow,
+    emptyRow,
+    askOld,
+    row('other-session', 15, 'assistant', 'elsewhere'),
+  ]);
+
+  const resolved = await resolveMobileAskQuestionSourceTarget({
+    anchorClientId: 'ask-old',
+    requestId: 'req-old',
+    questions: [{ id: 'q1', question: 'Publish now?' }],
+    sessionId: 'session',
+    clearedAtMs: null,
+    around,
+    isCurrent: () => true,
+  });
+  expect(around).toHaveBeenCalledExactlyOnceWith('session', 'ask-old', { radius: 20 });
+  expect(resolved).toBe('asst-old');
+
+  const blocked = await resolveMobileAskQuestionSourceTarget({
+    anchorClientId: 'ask-old',
+    requestId: 'req-old',
+    questions: [{ id: 'q1', question: 'Publish now?' }],
+    sessionId: 'session',
+    clearedAtMs: 14_000,
+    around,
+    isCurrent: () => true,
+  });
+  expect(blocked).toBeNull();
+
+  const aroundWithNewerImageAfterClear = vi.fn(async () => [
+    userOld,
+    draftOld,
+    askOld,
+    row('u-after-clear', 20, 'user'),
+    { ...row('tu-after-clear', 21, 'tool_use'), toolUseId: 'call-after', content: { toolName: 'image', input: {} } },
+    {
+      ...row('tr-after-clear', 22, 'tool_result'),
+      toolUseId: 'call-after',
+      content: JSON.stringify({ xdt_media_produced: [`cindy-media://blobs/${'b'.repeat(64)}.png`] }),
+    },
+  ]);
+  const blockedWithNewerImage = await resolveMobileAskQuestionSourceTarget({
+    anchorClientId: 'ask-old',
+    requestId: 'req-old',
+    questions: [{ id: 'q1', question: 'Publish now?' }],
+    sessionId: 'session',
+    clearedAtMs: 15_000,
+    around: aroundWithNewerImageAfterClear,
+    isCurrent: () => true,
+  });
+  expect(blockedWithNewerImage).toBeNull();
+});
+
+it('resolves unloaded pending ask anchors before scanning newer tail images', () => {
+  const imageTail = toMobileAskQuestionContextMessages([
+    row('u-new', 20, 'user'),
+    { ...row('new-image-tool', 21, 'tool_use'), toolUseId: 'call-new', content: { toolName: 'image', input: {} } },
+    {
+      ...row('new-image-result', 22, 'tool_result'),
+      toolUseId: 'call-new',
+      content: JSON.stringify({ xdt_media_produced: [`cindy-media://blobs/${'c'.repeat(64)}.png`] }),
+    },
+  ]);
+  expect(imageTail[2]?.hasImage).toBe(true);
+  expect(
+    findPendingMobileAskSourceTarget(imageTail, {
+      persistId: 'ask-old',
+      requestId: 'req-old',
+      questions: [{ id: 'q1', question: 'Approve the draft?' }],
+      hasUnloadedOlderHistory: true,
+    }),
+  ).toEqual({ clientId: 'ask-old', kind: 'context', resolveAroundAnchor: true });
+
+  const explicitImageCollisionTail = toMobileAskQuestionContextMessages([
+    row('u-new', 20, 'user'),
+    { ...row('asst-new-img', 21, 'assistant'), content: 'Updated ![cover](cover.png)' },
+  ]);
+  expect(
+    findPendingMobileAskSourceTarget(explicitImageCollisionTail, {
+      persistId: 'ask-old',
+      requestId: 'req-old',
+      questions: [{ id: 'q1', question: 'Keep cover.png?' }],
+      hasUnloadedOlderHistory: true,
+    }),
+  ).toEqual({ clientId: 'ask-old', kind: 'context', resolveAroundAnchor: true });
+
+  const toolOnlyImageTail = toMobileAskQuestionContextMessages([
+    { ...row('new-image-tool', 21, 'tool_use'), toolUseId: 'call-new', content: { toolName: 'image', input: {} } },
+    {
+      ...row('new-image-result', 22, 'tool_result'),
+      toolUseId: 'call-new',
+      content: JSON.stringify({ xdt_media_produced: [`cindy-media://blobs/${'d'.repeat(64)}.png`] }),
+    },
+  ]);
+  expect(toolOnlyImageTail[1]?.hasImage).toBe(true);
+  expect(
+    findPendingMobileAskSourceTarget(toolOnlyImageTail, {
+      persistId: 'ask-old',
+      requestId: 'req-old',
+      hasUnloadedOlderHistory: true,
+    }),
+  ).toEqual({ clientId: 'ask-old', kind: 'context', resolveAroundAnchor: true });
+
+  const emptyOnlyTail = toMobileAskQuestionContextMessages([
+    { ...row('asst-empty', 21, 'assistant'), content: '   ' },
+    { ...row('u-hidden-trigger', 22, 'user'), content: '[UI_ACTION_TRIGGER] continue' },
+  ]);
+  expect(emptyOnlyTail[1]?.isSyntheticTrigger).toBe(true);
+  expect(
+    findPendingMobileAskSourceTarget(emptyOnlyTail, {
+      persistId: 'ask-old',
+      requestId: 'req-old',
+      hasUnloadedOlderHistory: true,
+    }),
+  ).toBeNull();
+
+  const syntheticTriggerPendingContext = toMobileAskQuestionContextMessages([
+    { ...row('u-hidden-trigger', 10, 'user'), content: '[UI_ACTION_TRIGGER] continue' },
+    {
+      ...row('ask-synth', 11, 'ask_user'),
+      content: { requestId: 'req-synth', status: 'pending', questions: [{ id: 'q1', question: 'Continue?' }] },
+    },
+    row('u-next', 12, 'user'),
+  ]);
+  expect(
+    findPendingMobileAskSourceTarget(syntheticTriggerPendingContext, {
+      persistId: 'ask-synth',
+      requestId: 'req-synth',
+      hasUnloadedOlderHistory: false,
+    }),
+  ).toBeNull();
+
+  const loadedAnchorWithLaterImage = toMobileAskQuestionContextMessages([
+    row('u-1', 10, 'user'),
+    { ...row('asst-1', 11, 'assistant'), content: 'Original context' },
+    {
+      ...row('ask-1', 12, 'ask_user'),
+      content: { requestId: 'req-1', status: 'pending', questions: [{ id: 'q1', question: 'Ship?' }] },
+    },
+    row('u-2', 20, 'user'),
+    { ...row('later-img-tool', 21, 'tool_use'), toolUseId: 'call-later', content: { toolName: 'image', input: {} } },
+    {
+      ...row('later-img-res', 22, 'tool_result'),
+      toolUseId: 'call-later',
+      content: JSON.stringify({ xdt_media_produced: [`cindy-media://blobs/${'e'.repeat(64)}.png`] }),
+    },
+  ]);
+  expect(
+    findPendingMobileAskSourceTarget(loadedAnchorWithLaterImage, {
+      persistId: 'ask-1',
+      requestId: 'req-1',
+      questions: [{ id: 'q1', question: 'Ship?' }],
+      hasUnloadedOlderHistory: true,
+    }),
+  ).toEqual({ clientId: 'asst-1', kind: 'context' });
+
+  expect(
+    findPendingMobileAskSourceTarget(imageTail, {
+      persistId: 'ask-live',
+      requestId: 'req-live',
+      questions: [{ id: 'q1', question: 'Use this image?' }],
+      hasUnloadedOlderHistory: false,
+    }),
+  ).toEqual({ clientId: 'new-image-tool', kind: 'image' });
+});
+
+it('collects retained snapshot.earlier.windows into ask context and guards missing historical anchors', async () => {
+  const olderUser = row('u-earlier', 1, 'user');
+  const olderImageTool: RemoteMessage = {
+    ...row('earlier-img-tool', 2, 'tool_use'),
+    toolUseId: 'call-earlier',
+    content: { toolName: 'image', input: {} },
+  };
+  const olderImageResult: RemoteMessage = {
+    ...row('earlier-img-res', 3, 'tool_result'),
+    toolUseId: 'call-earlier',
+    content: JSON.stringify({ xdt_media_produced: [`cindy-media://blobs/${'1'.repeat(64)}.png`] }),
+  };
+  const olderAsk: RemoteMessage = {
+    ...row('ask-earlier', 4, 'ask_user'),
+    content: { requestId: 'req-earlier', status: 'answered', questions: [{ id: 'q1', question: 'Keep earlier image?' }] },
+  };
+  const newerUser = row('u-latest', 10, 'user');
+  const newerImageTool: RemoteMessage = {
+    ...row('latest-img-tool', 11, 'tool_use'),
+    toolUseId: 'call-latest',
+    content: { toolName: 'image', input: {} },
+  };
+  const newerImageResult: RemoteMessage = {
+    ...row('latest-img-res', 12, 'tool_result'),
+    toolUseId: 'call-latest',
+    content: JSON.stringify({ xdt_media_produced: [`cindy-media://blobs/${'2'.repeat(64)}.png`] }),
+  };
+  const newerAsk: RemoteMessage = {
+    ...row('ask-latest', 13, 'ask_user'),
+    content: { requestId: 'req-latest', status: 'answered', questions: [{ id: 'q2', question: 'Keep latest image?' }] },
+  };
+
+  const tail = new HistoryViewController<RemoteMessage>({
+    page: async () => historyPage([newerUser, newerImageTool, newerImageResult, newerAsk], 'gap-cursor'),
+    details: async () => ({ version: 1 as const, messages: [], hasMore: false, nextCursor: null }),
+    expanded: async () => {},
+  });
+  await tail.refresh();
+  const baseSnapshot = tail.getSnapshot();
+  const snapshotWithEarlier = {
+    ...baseSnapshot,
+    earlier: {
+      windows: [{
+        items: projectHistoryView([olderUser, olderImageTool, olderImageResult, olderAsk], false),
+        hasMore: false,
+        nextCursor: null,
+      }],
+      loading: false,
+    },
+  };
+
+  const collected = collectMobileAskContextSourceMessages(snapshotWithEarlier, []);
+  expect(collected.map((entry) => entry.clientId)).toEqual([
+    'u-earlier',
+    'earlier-img-tool',
+    'earlier-img-res',
+    'ask-earlier',
+    'u-latest',
+    'latest-img-tool',
+    'latest-img-res',
+    'ask-latest',
+  ]);
+
+  const context = toMobileAskQuestionContextMessages(collected);
+  expect(
+    findHistoryMobileAskSourceTarget(context, {
+      messageClientId: 'ask-earlier',
+      persistId: olderAsk.id,
+      requestId: 'req-earlier',
+      questions: [{ id: 'q1', question: 'Keep earlier image?' }],
+    }),
+  ).toEqual({ clientId: 'earlier-img-tool', kind: 'image' });
+
+  const latestOnlyContext = toMobileAskQuestionContextMessages(
+    collectMobileAskContextSourceMessages(baseSnapshot, []),
+  );
+  expect(
+    findHistoryMobileAskSourceTarget(latestOnlyContext, {
+      messageClientId: 'ask-earlier',
+      persistId: olderAsk.id,
+      requestId: 'req-earlier',
+      questions: [{ id: 'q1', question: 'Keep earlier image?' }],
+    }),
+  ).toBeNull();
 });

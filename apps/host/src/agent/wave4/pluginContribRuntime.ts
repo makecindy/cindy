@@ -171,11 +171,77 @@ function awaitWithSignal<T>(promise: Promise<T>, signal: AbortSignal, onAbort?: 
   });
 }
 
+const MAX_PREPARE_ERROR_CAUSE_DEPTH = 4;
+const MAX_PREPARE_AGGREGATE_ERRORS = 32;
+
+const PRE_CONNECT_TRANSPORT_ERROR_CODES = new Set<string>([
+  'ECONNREFUSED',
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'EAI_NONAME',
+  'EAI_NODATA',
+  'EAI_FAIL',
+  'ENETUNREACH',
+  'ENETDOWN',
+  'EHOSTUNREACH',
+  'EHOSTDOWN',
+  'EADDRNOTAVAIL',
+  'UND_ERR_CONNECT_TIMEOUT',
+  'ERR_TLS_CERT_ALTNAME_INVALID',
+  'CERT_HAS_EXPIRED',
+  'DEPTH_ZERO_SELF_SIGNED_CERT',
+  'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+  'SELF_SIGNED_CERT_IN_CHAIN',
+  'UNABLE_TO_GET_ISSUER_CERT_LOCALLY',
+]);
+
+const CHROMIUM_PRE_CONNECT_ERRORS = new Set<string>([
+  'net::ERR_INTERNET_DISCONNECTED',
+  'net::ERR_NAME_NOT_RESOLVED',
+  'net::ERR_CONNECTION_REFUSED',
+  'net::ERR_ADDRESS_UNREACHABLE',
+  'net::ERR_NETWORK_ACCESS_DENIED',
+  'net::ERR_CERT_COMMON_NAME_INVALID',
+  'net::ERR_CERT_DATE_INVALID',
+  'net::ERR_CERT_AUTHORITY_INVALID',
+]);
+
+function isPrepareNotSentError(error: unknown, depth = 0): boolean {
+  if (error instanceof RequestNotSentError) return true;
+  if (error === null || typeof error !== 'object') return false;
+  try {
+    const value = error as { code?: unknown; errno?: unknown; syscall?: unknown; cause?: unknown };
+    const code = typeof value.code === 'string' ? value.code : typeof value.errno === 'string' ? value.errno : undefined;
+    if (code && (PRE_CONNECT_TRANSPORT_ERROR_CODES.has(code) || (code === 'ETIMEDOUT' && value.syscall === 'connect'))) {
+      return true;
+    }
+    if (error instanceof Error && CHROMIUM_PRE_CONNECT_ERRORS.has(error.message)) {
+      return true;
+    }
+    if (depth >= MAX_PREPARE_ERROR_CAUSE_DEPTH) return false;
+    if (error instanceof AggregateError && Array.isArray(error.errors) && error.errors.length > 0) {
+      return error.errors.length <= MAX_PREPARE_AGGREGATE_ERRORS &&
+        error.errors.every(entry => isPrepareNotSentError(entry, depth + 1));
+    }
+    if (value.cause !== undefined) {
+      return isPrepareNotSentError(value.cause, depth + 1);
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+type SubmissionDispatchHooks = {
+  prepare(): () => void;
+  commit(): void;
+};
+
 export function createHostPluginContribRuntime(ports: HostPluginContribPorts) {
   const reviewing = new AsyncLocalStorage<AuthorReviewContext>();
   const held = new AsyncLocalStorage<HeldRequest>();
   const submissionSignals = new AsyncLocalStorage<AbortSignal>();
-  const submissionDispatchHooks = new AsyncLocalStorage<{ prepare(): void; commit(): void }>();
+  const submissionDispatchHooks = new AsyncLocalStorage<SubmissionDispatchHooks>();
   const flights = new Map<string, AuthorReviewFlight>();
   const reviewFlights = new Map<string, { request: HeldRequest; task: Promise<PluginReviewUpdate[]> }>();
   const pending = new Set<Promise<unknown>>();
@@ -197,15 +263,39 @@ export function createHostPluginContribRuntime(ports: HostPluginContribPorts) {
         return Promise.reject(new RequestNotSentError(abortError(signal)));
       }
       const method = (init?.method ?? 'GET').toUpperCase();
+      let rejectPrepare: (() => void) | undefined;
       if (method === 'POST') {
         const urlStr = typeof input === 'string' || input instanceof URL ? String(input) : input.url;
         try {
           const pathname = new URL(urlStr).pathname;
-          if (pathname.endsWith('/api/plugin-contributions/prepare')) submissionDispatchHooks.getStore()?.prepare();
+          if (pathname.endsWith('/api/plugin-contributions/prepare')) {
+            rejectPrepare = submissionDispatchHooks.getStore()?.prepare();
+          }
           if (/\/api\/plugin-contributions\/operations\/[^/]+\/commit$/.test(pathname)) submissionDispatchHooks.getStore()?.commit();
         } catch {}
       }
-      return ports.fetch(input, signal ? { ...init, signal } : init);
+      const requestInit = signal ? { ...init, signal } : init;
+      if (!rejectPrepare) return ports.fetch(input, requestInit);
+      const clearPrepare = rejectPrepare;
+      let responsePromise: Promise<Response>;
+      try {
+        responsePromise = ports.fetch(input, requestInit);
+      } catch (error) {
+        if (isPrepareNotSentError(error)) clearPrepare();
+        throw error;
+      }
+      return responsePromise.then(
+        response => {
+          if (response.status >= 400 && response.status < 500 && response.status !== 408) {
+            clearPrepare();
+          }
+          return response;
+        },
+        error => {
+          if (isPrepareNotSentError(error)) clearPrepare();
+          throw error;
+        },
+      );
     },
     locale: ports.locale,
     auth: { getAccessToken: ports.auth.accessToken, refresh: ports.auth.refresh, invalidateSession: ports.auth.invalidateSession },
@@ -607,7 +697,13 @@ export function createHostPluginContribRuntime(ports: HostPluginContribPorts) {
     preparedId: string,
     assertCaller?: () => Promise<void>,
     scope?: ContributionRuntimeScope,
-    hooks?: { onPreAdmissionReject?: () => void; onPrepareDispatch?: () => void; onCommitDispatch?: () => void; onSettled?: (operation: ContributionTransferView['operation']) => void },
+    hooks?: {
+      onPreAdmissionReject?: () => void;
+      onPrepareDispatch?: () => void;
+      onPrepareRejected?: () => void;
+      onCommitDispatch?: () => void;
+      onSettled?: (operation: ContributionTransferView['operation']) => void;
+    },
   ) {
     if (closed) throwIpcError('PRECONDITION_FAILED', 'Contribution runtime disposed');
     if (activeSubmissions.has(preparedId)) {
@@ -625,7 +721,17 @@ export function createHostPluginContribRuntime(ports: HostPluginContribPorts) {
       prepared.assertContributionOwner(owner);
       if (controller.signal.aborted) throwIpcError('MUTATION_CANCELLED', 'Submission stopped');
     };
-    const dispatchHooks = { prepare: hooks?.onPrepareDispatch ?? (() => {}), commit: hooks?.onCommitDispatch ?? (() => {}) };
+    let prepareAttempt = 0;
+    const dispatchHooks: SubmissionDispatchHooks = {
+      prepare() {
+        const attempt = ++prepareAttempt;
+        hooks?.onPrepareDispatch?.();
+        return () => {
+          if (attempt === prepareAttempt) hooks?.onPrepareRejected?.();
+        };
+      },
+      commit: hooks?.onCommitDispatch ?? (() => {}),
+    };
     try {
       const view = await submissionSignals.run(controller.signal, () =>
         submissionDispatchHooks.run(dispatchHooks, () =>
@@ -680,6 +786,16 @@ export function createHostPluginContribRuntime(ports: HostPluginContribPorts) {
   async function cancelPluginReview(pluginId: string, release: { releaseId: string; sha256: string; revision: string },
     assertCaller?: () => Promise<void>, scope?: ContributionRuntimeScope) {
     if (!scope) return contributions.cancelPluginReview(pluginId, release, assertCaller);
+    return (await writableQueries(scope, assertCaller)).cancelPluginReview(pluginId, release);
+  }
+
+  async function delistPlugin(input: Parameters<typeof contributions.delistPlugin>[0],
+    assertCaller?: () => Promise<void>, scope?: ContributionRuntimeScope) {
+    if (!scope) return contributions.delistPlugin(input, assertCaller);
+    return (await writableQueries(scope, assertCaller)).delistPlugin(input);
+  }
+
+  async function writableQueries(scope: ContributionRuntimeScope, assertCaller?: () => Promise<void>) {
     const writable = () => {
       scope.assertCurrent();
       if (ports.passive()) throwIpcError('PRECONDITION_FAILED', 'Use the active Cindy instance for publishing');
@@ -719,7 +835,7 @@ export function createHostPluginContribRuntime(ports: HostPluginContribPorts) {
           return ports.fetch(url, init);
         },
       },
-    }).cancelPluginReview(pluginId, release);
+    });
   }
 
   const authorApi = () => new PluginAuthorApi({
@@ -774,7 +890,7 @@ export function createHostPluginContribRuntime(ports: HostPluginContribPorts) {
   }
 
   return { api, prepared: trackedPrepared, reviews: { ...reviews, organizationReviewUpdates: authorReviewUpdates, reviewUpdates, markReviewRead },
-    authorReviewUpdates, contributions: { ...contributions, submitContribution, cancelContribution, abortAllSubmissions, abortForeignSubmissions, cancelPluginReview },
+    authorReviewUpdates, contributions: { ...contributions, submitContribution, cancelContribution, abortAllSubmissions, abortForeignSubmissions, cancelPluginReview, delistPlugin },
     publisher, drainContributions, dispose };
 }
 

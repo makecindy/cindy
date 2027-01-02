@@ -134,3 +134,13 @@ it.each(['unchanged', 'Escape'] as const)('closes the editor without persisting 
   expect(screen.getByRole('button', { name })).toBeTruthy();
   expect(write).not.toHaveBeenCalled();
 });
+
+it('keeps alias draft on composing Escape, then closes after composition ends', () => {
+  const { write } = mount();
+  const input = startRename();
+  fireEvent.change(input, { target: { value: '新别名' } }); fireEvent.compositionStart(input);
+  fireEvent.keyDown(input, { key: 'Escape', isComposing: true }); fireEvent.keyDown(input, { key: 'Escape', keyCode: 229 });
+  expect.soft(screen.queryByRole('textbox', { name: renameLabel })).toBe(input); expect.soft(input.value).toBe('新别名'); expect(write).not.toHaveBeenCalled();
+  fireEvent.compositionEnd(input); fireEvent.keyDown(input, { key: 'Escape' });
+  expect(screen.queryByRole('textbox', { name: renameLabel })).toBeNull(); expect(write).not.toHaveBeenCalled();
+});

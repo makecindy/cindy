@@ -9,6 +9,7 @@ import { messageToCamel } from '../localDb/mapper';
 import { listProvisionalSessionIds } from '../localDb/provisionalSessions';
 import { ordinaryTaskListFilter } from '../localDb/sessionQueries';
 import { isSyntheticTriggerText } from '../../shared/interruptedTurn';
+import { TASK_PR_MARKER } from '../../shared/ghostCardTaskPr.js';
 import { ghostCardRootCallId } from '../../shared/ghost';
 import { readGhostCardSupersededBy } from '@cindy/maker-shared/ghost-card-form';
 import { createLogger } from '../logger.js';
@@ -58,9 +59,10 @@ function prRefColumns() {
   return { ...getTableColumns(sessionPrRefs), priority: manualPrPriority().as('priority') };
 }
 
-let onRefsChanged: ((sessionId: string, client: DbClient) => void) | null = null;
+type PrRefsChanged = (sessionId: string, client: DbClient, pluginTaskPrOnly?: true) => void;
+let onRefsChanged: PrRefsChanged | null = null;
 
-export function setPrRefsChangedListener(cb: (sessionId: string, client: DbClient) => void): void {
+export function setPrRefsChangedListener(cb: PrRefsChanged): void {
   onRefsChanged = cb;
 }
 
@@ -79,7 +81,7 @@ export async function recordPrRefsForMessage(msg: {
     const dbClient = scope?.dbClient ?? getDbClient();
     await reconcilePrRefsForSession(msg.sessionId,
       scope ?? { dbClient, isCurrent: () => getDbClient() === dbClient }, false,
-      { messageId: mentions ? msg.id : null, cards: showsCard });
+      { messageId: mentions ? msg.id : null, cards: showsCard && 'tool_result' });
   } catch (err) {
     if (scope?.commit) throw err;
     log.warn('record pr refs failed', {
@@ -93,7 +95,7 @@ export async function recordPrRefsForCards(sessionId: string): Promise<void> {
     const dbClient = getDbClient();
     await reconcilePrRefsForSession(sessionId,
       { dbClient, isCurrent: () => getDbClient() === dbClient }, false,
-      { messageId: null, cards: true });
+      { messageId: null, cards: 'declaration' });
   } catch (err) {
     log.warn('record card pr refs failed', {
       sessionId, err: err instanceof Error ? err.message : String(err),
@@ -309,6 +311,7 @@ async function readVisibleCardMentions(
   sessionId: string,
   clearedAt: number | null,
   isCurrent: () => boolean,
+  historyChanged: boolean,
 ): Promise<PrMention[]> {
   const db = dbClient.drizzle;
   const cards = await db
@@ -316,8 +319,14 @@ async function readVisibleCardMentions(
     .from(ghostCards)
     .where(and(
       eq(ghostCards.sessionId, sessionId),
-      or(...CARD_PR_ATTR_LIKE.map(pattern => like(ghostCards.html, pattern))),
+      or(
+        ...CARD_PR_ATTR_LIKE.map(pattern => like(ghostCards.html, pattern)),
+        historyChanged ? sql`instr(${ghostCards.html}, ${TASK_PR_MARKER}) > 0` : undefined,
+      ),
     ));
+  if (historyChanged && isCurrent() && cards.some(card => card.html.includes(TASK_PR_MARKER))) {
+    onRefsChanged?.(sessionId, dbClient, true);
+  }
   const declared = cards
     .filter(card => !readGhostCardSupersededBy(card.html))
     .map(card => ({ root: ghostCardRootCallId(card.callId), refs: extractCardPrRefs(card.html) }))
@@ -357,7 +366,7 @@ async function readVisibleCardMentions(
 
 interface ReconcileTarget {
   messageId: string | null;
-  cards: boolean;
+  cards: 'tool_result' | 'declaration' | false;
 }
 
 async function reconcilePrRefsForSession(
@@ -398,7 +407,7 @@ async function reconcilePrRefsForSession(
       .orderBy(asc(messages.createdAt));
     if (!target) invalidateShownCards(dbClient, sessionId);
     const cardMentions = !target || target.cards
-      ? await readVisibleCardMentions(dbClient, sessionId, clearedAt, () => !scope || scope.isCurrent())
+      ? await readVisibleCardMentions(dbClient, sessionId, clearedAt, () => !scope || scope.isCurrent(), target?.cards !== 'declaration')
       : [];
 
     if (scope && !scope.isCurrent()) return;

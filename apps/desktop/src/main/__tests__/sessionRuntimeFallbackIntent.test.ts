@@ -33,6 +33,7 @@ function harness() {
   const pendingCredential = vi.fn(() => ({ model: 'next', providerId: 'openai' }));
   const failed = vi.fn(() => true);
   const readSessionAgentDeviceId = vi.fn<(sessionId: string) => Promise<string | null>>(async () => null);
+  const inheritedRouteExclusions = new Set<string>();
   const query = { from: () => query, where: () => query, limit: async () => [{ status: 'active' }] };
   const groupCandidate = vi.fn(async (): Promise<{ candidate: typeof candidate; bindCommittedRoute?: (profile: typeof candidate) => void } | null> => null);
   const deps = {
@@ -41,6 +42,7 @@ function harness() {
     sessionRuntimeGenerationMatches: (_id: string, expected?: number) => expected === undefined || expected === generation,
     captureSessionRuntimeControlOwnerEpoch: () => 'owner',
     sessionRuntimeControlOwnerEpochMatches: () => true,
+    sessionRuntimeInheritedRouteExclusions: () => inheritedRouteExclusions,
     readSessionRuntimeProfiles: async () => ({ effective: current, control: { generation, pending: null } }),
     hasExplicitSessionTaskModel: async () => false,
     readBotFallbackCandidate: readCandidate,

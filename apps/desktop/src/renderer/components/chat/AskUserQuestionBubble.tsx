@@ -15,6 +15,8 @@ import {
   type AskUserFollowUpEntry,
 } from '@cindy/maker-shared/interaction';
 import { parseToolResultPayload } from '@cindy/maker-shared';
+import { hasSubagentParent } from '@cindy/maker-shared/message-render';
+import { isSyntheticTriggerText } from '@cindy/maker-shared/synthetic-trigger';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { cn } from '@/lib/utils';
@@ -22,9 +24,13 @@ import { makerChatStore, type AskUserQuestionItem, type ChatMessage } from '@/li
 import { ChatImageView } from './ChatImageView';
 import { AskOptionRecommendationBadge } from './AskOptionRecommendation';
 import { repeatIndexes, structuredImageOccurrence } from './ImageGalleryContext';
+import { useUnsentWork } from '@/lib/unsentWork';
 
 export function toAskQuestionContextMessages(messages: readonly ChatMessage[]): AskQuestionContextMessage[] {
-  return messages.map((msg) => {
+  const result: AskQuestionContextMessage[] = [];
+  for (const msg of messages) {
+    if (msg.syntheticPendingSnapshot === true || hasSubagentParent(msg)) continue;
+    if (msg.role === 'tool_use' && (msg.toolName === 'AskUserQuestion' || msg.toolName === 'ExitPlanMode')) continue;
     if (msg.role === 'tool_result') {
       const payload = parseToolResultPayload(msg.content);
       const imageRefs: string[] = [];
@@ -45,24 +51,39 @@ export function toAskQuestionContextMessages(messages: readonly ChatMessage[]): 
           }
         }
       }
-      return {
+      result.push({
         clientId: msg.clientId,
         id: msg.id,
         role: msg.role,
         toolUseId: msg.toolUseId,
         hasImage: imageRefs.length > 0,
         ...(imageRefs.length > 0 ? { imageRefs } : {}),
-      };
+      });
+      continue;
     }
-    return {
+    const imageRefs =
+      msg.role === 'assistant' && msg.images?.length
+        ? msg.images
+            .map((image) => ('url' in image ? image.url || image.originalName : image.originalName || ''))
+            .filter((ref) => ref.trim().length > 0)
+        : [];
+    const isHiddenSyntheticTrigger =
+      msg.role === 'user'
+      && !msg.systemCardType
+      && (msg.isSyntheticTrigger === true || isSyntheticTriggerText(msg.content));
+    result.push({
       clientId: msg.clientId,
       id: msg.id,
       role: msg.role,
       ...(msg.role === 'assistant' ? { text: msg.content } : {}),
+      ...(msg.role === 'assistant' && msg.images?.length ? { hasImage: true } : {}),
+      ...(imageRefs.length > 0 ? { imageRefs } : {}),
       ...(msg.toolUseId ? { toolUseId: msg.toolUseId } : {}),
       ...(msg.askUserRequestId ? { askUserRequestId: msg.askUserRequestId } : {}),
-    };
-  });
+      ...(isHiddenSyntheticTrigger ? { isSyntheticTrigger: true } : {}),
+    });
+  }
+  return result;
 }
 
 interface AskUserQuestionBubbleProps {
@@ -130,36 +151,11 @@ export function AskUserQuestionBubble({
     ],
   );
 
-  if (status !== 'answered' && status !== 'expired') return null;
-  if (classification.items.length === 0) return null;
-
-  const answerImages = status === 'answered' ? (message.askUserImages ?? []) : [];
+  const canRender = (status === 'answered' || status === 'expired') && classification.items.length > 0;
   const allowFollowUp =
     !readOnly &&
     classification.canFollowUp &&
     (Boolean(onFollowUp) || Boolean(sessionId));
-
-  const shared = isSharedTaskPeer(ownerDeviceId) || owned.some(task =>
-    task.sessionId === sessionId && (task.local ? ownerDeviceId === null : task.hostDeviceId === ownerDeviceId),
-  );
-  const collaboratorLabel =
-    classification.answeredCount > 0 && classification.answeredBy?.kind === 'shared_member'
-      ? classification.answeredBy.displayName
-        ? t('chat.askUserQuestion.answeredByCollaboratorNamed', {
-            name: classification.answeredBy.displayName,
-          })
-        : t('chat.askUserQuestion.answeredByCollaborator')
-      : shared && classification.answeredCount > 0 && classification.answeredBy?.kind === 'owner'
-        ? t('chat.askUserQuestion.answeredByOwner')
-        : null;
-
-  const partialLabel =
-    classification.kind === 'partial'
-      ? t('chat.askUserQuestion.partiallyAnswered', {
-          answered: classification.answeredCount,
-          total: classification.items.length,
-        })
-      : null;
 
   const buildFollowUpAnswers = (): Record<string, string> => {
     const result: Record<string, string> = {};
@@ -182,7 +178,35 @@ export function AskUserQuestionBubble({
     return result;
   };
 
-  const hasAnyFollowUpDraft = Object.keys(buildFollowUpAnswers()).length > 0;
+  const hasAnyFollowUpDraft =
+    canRender && followUpOpen && Object.keys(buildFollowUpAnswers()).length > 0;
+  useUnsentWork('question', allowFollowUp && hasAnyFollowUpDraft);
+
+  if (!canRender) return null;
+
+  const answerImages = status === 'answered' ? (message.askUserImages ?? []) : [];
+
+  const shared = isSharedTaskPeer(ownerDeviceId) || owned.some(task =>
+    task.sessionId === sessionId && (task.local ? ownerDeviceId === null : task.hostDeviceId === ownerDeviceId),
+  );
+  const collaboratorLabel =
+    classification.answeredCount > 0 && classification.answeredBy?.kind === 'shared_member'
+      ? classification.answeredBy.displayName
+        ? t('chat.askUserQuestion.answeredByCollaboratorNamed', {
+            name: classification.answeredBy.displayName,
+          })
+        : t('chat.askUserQuestion.answeredByCollaborator')
+      : shared && classification.answeredCount > 0 && classification.answeredBy?.kind === 'owner'
+        ? t('chat.askUserQuestion.answeredByOwner')
+        : null;
+
+  const partialLabel =
+    classification.kind === 'partial'
+      ? t('chat.askUserQuestion.partiallyAnswered', {
+          answered: classification.answeredCount,
+          total: classification.items.length,
+        })
+      : null;
 
   const handleSubmitFollowUp = async () => {
     if (submitting) return;

@@ -167,8 +167,9 @@ export function BotGroupThreadFollow({ nativeHeader = false, following: saved, o
   );
 }
 
-export function BotGroupThreadShare({ groupId, historyRevision, share, mentionContext, resolveMedia, resolveServerMedia, onRetry, messageKey, messageId, onOpenDiagram, interactive = true, active = true, selectable = false, pluginShares }: {
+export function BotGroupThreadShare({ groupId, deviceId, historyRevision, share, mentionContext, resolveMedia, resolveServerMedia, onRetry, messageKey, messageId, onOpenDiagram, interactive = true, active = true, selectable = false, pluginShares }: {
   pluginShares?: boolean;
+  deviceId?: string;
   groupId?: string;
   historyRevision?: string;
   messageKey?: string; messageId?: string;
@@ -180,7 +181,7 @@ export function BotGroupThreadShare({ groupId, historyRevision, share, mentionCo
   const { t } = useTranslation(); const styles = useThemedStyles(makeStyles); const { colors } = useTheme();
   const [attachmentOpenRequest, setAttachmentOpenRequest] = useState<{ id: string; nonce: number } | null>(null);
   const preview = useGroupPluginPreview(share.content, !!pluginShares && share.status === 'available'
-    && (share.authorKind === 'user' || share.authorKind === 'bot'), active);
+    && (share.authorKind === 'user' || share.authorKind === 'bot'), share.pluginCard, active, deviceId);
   const content = preview?.caption ?? share.content;
   const inlineAttachmentIds = useMemo(
     () => (share.status === 'available' && share.attachments.length ? new Set(share.attachments.map(item => item.id)) : undefined),
@@ -199,7 +200,7 @@ export function BotGroupThreadShare({ groupId, historyRevision, share, mentionCo
           </Text>
           {share.attachments.length ? <BotGroupMessageAttachments messageId={share.messageId} roomId={groupId} historyRevision={historyRevision} attachments={share.attachments} align="left" onResolveRemoteMedia={resolveMedia} resolveServerMedia={resolveServerMedia} openRequest={attachmentOpenRequest} /> : null}
           {content ? <BotGroupMarkdownText readOnly selectable={selectable} messageKey={messageKey} messageId={messageId} richContent active={active} interactive={interactive} inlineAttachmentIds={inlineAttachmentIds} onOpenInlineAttachment={inlineAttachmentIds ? openInlineAttachment : undefined} onOpenDiagram={onOpenDiagram} content={content} authorKind={share.authorKind} mentionContext={mentionContext} /> : null}
-          {preview ? <GroupPluginCard {...preview} active={active} interactive={interactive} /> : null}
+          {preview ? <GroupPluginCard {...preview} deviceId={deviceId} active={active} interactive={interactive} /> : null}
         </>}
     </View>
   );

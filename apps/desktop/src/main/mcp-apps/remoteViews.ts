@@ -352,8 +352,16 @@ export class RemoteMcpAppViews {
       view.linkEpoch++;
       view.links.clear();
     }
-    const sent = this.deps.host && input.op === 'message' && view.files ? { ...input,
-      message: rewriteMcpAppFileUrls(input.message, (_url, token) => mcpAppFileUrlPrefix(view.remoteId) + token, view.localId) } : input;
+    let sent = input;
+    if (input.op === 'message') {
+      const { retainedTeardownId, ...messageInput } = input;
+      sent = this.deps.host ? {
+        ...messageInput, retainedTeardownId,
+        message: view.files
+          ? rewriteMcpAppFileUrls(input.message, (_url, token) => mcpAppFileUrlPrefix(view.remoteId) + token, view.localId)
+          : input.message,
+      } : messageInput;
+    }
     const result = await (input.op === 'poll' ? this.poll(view, input, assertDisplayCurrent)
       : this.deps.host && input.op === 'message' ? this.deliver(view, sent, assertDisplayCurrent) : this.forward(view, sent, assertDisplayCurrent));
     this.assertView(view);

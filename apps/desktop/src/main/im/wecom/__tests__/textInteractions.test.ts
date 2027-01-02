@@ -273,3 +273,44 @@ it.each([
   intercept({ senderId: 'user', text: reply } as IMMessageEvent);
   await expect(result).resolves.toMatchObject({ kind, behavior });
 });
+
+it('maps only exact option numbers and preserves digit-prefixed free text for ask_user_question', async () => {
+  let intercept!: (event: IMMessageEvent) => boolean;
+  const im = {
+    onTextMessageIntercept: (handler: typeof intercept) => { intercept = handler; },
+    onStatusChange: vi.fn(),
+    sendMarkdownText: vi.fn(async () => ({ messageId: 'prompt' })),
+    sendText: vi.fn(async () => ({ messageId: 'ack' })),
+  } as unknown as WecomIM;
+  const interactions = new WecomTextInteractions(im);
+  const request: InteractionRequest = {
+    kind: 'ask_user_question',
+    requestId: 'q-exact-option',
+    questions: [
+      {
+        question: '什么时候上线？',
+        options: [{ label: '今天' }, { label: '明天' }, { label: '取消上线' }],
+      },
+    ],
+  };
+
+  for (const [reply, expected] of [
+    ['1', '今天'],
+    [' 2 ', '明天'],
+    ['3 天后再上线', '3 天后再上线'],
+    ['1个都不要', '1个都不要'],
+    ['2点前必须完成', '2点前必须完成'],
+    ['1.5 小时后', '1.5 小时后'],
+    ['0', '0'],
+    ['99', '99'],
+    ['下周', '下周'],
+  ] as const) {
+    const result = interactions.handle('owner', request);
+    await Promise.resolve();
+    expect(intercept({ senderId: 'owner', text: reply } as IMMessageEvent)).toBe(true);
+    await expect(result).resolves.toEqual({
+      kind: 'ask_user_question',
+      answers: { '什么时候上线？': expected },
+    });
+  }
+});

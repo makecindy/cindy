@@ -1,8 +1,11 @@
 import type { AwayGuardFailure } from '../../shared/awayGuard';
 
 export function awayGuardFailure(error: unknown): AwayGuardFailure {
-  return error instanceof Error && error.message === 'DESKTOP_ACCESSIBILITY_REQUIRED'
-    ? 'permission' : 'unavailable';
+  if (error instanceof Error && error.message === 'DESKTOP_ACCESSIBILITY_REQUIRED')
+    return 'permission';
+  if (error instanceof Error && error.message === 'DESKTOP_LOCK_UNAVAILABLE')
+    return 'lockerUnavailable';
+  return 'unavailable';
 }
 
 export interface AwayGuardDeps {

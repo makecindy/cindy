@@ -60,7 +60,7 @@ test('lifecycle worker returns only valid challenges with a JSON response', { ti
     throw new Error('Lifecycle worker receipt was not published');
   })();
   const workerFile = fileURLToPath(new URL('./host-package-lifecycle-worker.ts', import.meta.url));
-  const child = spawn(process.execPath, ['--experimental-strip-types', workerFile, 'unrelated', dir, nonce], { stdio: 'ignore' });
+  const child = spawn(process.execPath, ['--experimental-strip-types', workerFile, 'unrelated', dir, nonce], { stdio: ['pipe', 'ignore', 'ignore'] });
   const closed = once(child, 'close');
   context.after(async () => {
     if (child.exitCode === null && child.signalCode === null) child.kill();
@@ -78,6 +78,54 @@ test('lifecycle worker returns only valid challenges with a JSON response', { ti
   assert.equal(response.headers.get('x-content-type-options'), 'nosniff');
   assert.deepEqual(await response.json(), { pid, role, nonce, challenge });
   assert.deepEqual(await closed, [0, null]);
+});
+
+test('lifecycle worker exits automatically when parent stdin closes or max lifetime expires', { timeout: 10000 }, async context => {
+  const workerFile = fileURLToPath(new URL('./host-package-lifecycle-worker.ts', import.meta.url));
+
+  const pipeDir = await mkdtemp(path.join(os.tmpdir(), 'lifecycle-worker-pipe-'));
+  const pipeSignal = AbortSignal.timeout(5000);
+  const pipeNonce = randomUUID();
+  const pipeReady = (async () => {
+    for await (const event of watch(pipeDir, { signal: pipeSignal })) {
+      if (event.eventType === 'rename' && event.filename === 'unrelated.json') {
+        return JSON.parse(await readFile(path.join(pipeDir, 'unrelated.json'), 'utf8'));
+      }
+    }
+    throw new Error('Lifecycle worker receipt was not published');
+  })();
+  const piped = spawn(process.execPath, ['--experimental-strip-types', workerFile, 'unrelated', pipeDir, pipeNonce], { stdio: ['pipe', 'ignore', 'ignore'] });
+  const pipedClosed = once(piped, 'close');
+  context.after(async () => {
+    if (piped.exitCode === null && piped.signalCode === null) piped.kill();
+    try { await pipedClosed; } finally { await rm(pipeDir, { recursive: true, force: true }); }
+  });
+  await Promise.race([pipeReady, pipedClosed.then(() => { throw new Error('Lifecycle worker exited before readiness'); })]);
+  piped.stdin.end();
+  assert.deepEqual(await pipedClosed, [0, null]);
+
+  const ttlDir = await mkdtemp(path.join(os.tmpdir(), 'lifecycle-worker-ttl-'));
+  const ttlSignal = AbortSignal.timeout(5000);
+  const ttlNonce = randomUUID();
+  const ttlReady = (async () => {
+    for await (const event of watch(ttlDir, { signal: ttlSignal })) {
+      if (event.eventType === 'rename' && event.filename === 'unrelated.json') {
+        return JSON.parse(await readFile(path.join(ttlDir, 'unrelated.json'), 'utf8'));
+      }
+    }
+    throw new Error('Lifecycle worker receipt was not published');
+  })();
+  const timed = spawn(process.execPath, ['--experimental-strip-types', workerFile, 'unrelated', ttlDir, ttlNonce], {
+    stdio: 'ignore',
+    env: { ...process.env, CINDY_LIFECYCLE_WORKER_MAX_LIFETIME_MS: '300' },
+  });
+  const timedClosed = once(timed, 'close');
+  context.after(async () => {
+    if (timed.exitCode === null && timed.signalCode === null) timed.kill();
+    try { await timedClosed; } finally { await rm(ttlDir, { recursive: true, force: true }); }
+  });
+  await Promise.race([ttlReady, timedClosed.then(() => { throw new Error('Lifecycle worker exited before readiness'); })]);
+  assert.deepEqual(await timedClosed, [0, null]);
 });
 
 test('managed stop requires the stopping receipt and a determinate stopped status', () => {

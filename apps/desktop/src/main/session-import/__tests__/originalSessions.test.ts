@@ -1,6 +1,7 @@
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { getTableConfig } from 'drizzle-orm/sqlite-core';
+import { EventEmitter } from 'node:events';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -48,6 +49,13 @@ function setup() {
   setCurrentDbClient(client, 'alice');
   const created: string[] = [];
   installImportRuntime({
+    startProbe: () => Object.assign(new EventEmitter(), {
+      kill: () => true,
+      postMessage(this: EventEmitter, { directory }: { directory: string }) {
+        this.emit('message', { started: true });
+        this.emit('message', { exists: fs.existsSync(directory), worktreeRoot: null });
+      },
+    }),
     sessionCreated: (id: string) => { created.push(id); },
     media: async () => ({ refs: async () => {} }),
   } as unknown as Parameters<typeof installImportRuntime>[0]);

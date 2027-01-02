@@ -1,9 +1,10 @@
 import { app, net } from 'electron';
 import { request as httpRequest } from 'node:http';
 import * as https from 'node:https';
-import { ChatOfflineError } from './chatTransportRecovery.js';
+import { ChatOfflineError, isUnreachableTransportError } from './chatTransportRecovery.js';
 
 export const CHAT_REQUEST_TIMEOUT_MS = 15_000;
+const REPORTED_OFFLINE_RESPONSE_TIMEOUT_MS = 5_000;
 export const CHAT_RESPONSE_MAX_BYTES = 8 * 1024 * 1024;
 
 export interface ChatTransportResponse {
@@ -183,13 +184,35 @@ function performWithNodeHttp(options: ChatHttpRequestOptions): Promise<ChatTrans
   });
 }
 
+async function fetchWhileReportedOffline(url: string, init: RequestInit = {}): Promise<Response> {
+  const attempt = new AbortController();
+  const timer = setTimeout(() => attempt.abort(), REPORTED_OFFLINE_RESPONSE_TIMEOUT_MS);
+  timer.unref?.();
+  try {
+    return await net.fetch(url, {
+      ...init,
+      signal: init.signal ? AbortSignal.any([init.signal, attempt.signal]) : attempt.signal,
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function performWhileReportedOffline(options: ChatHttpRequestOptions): Promise<ChatTransportResponse> {
+  try {
+    return await performWithNetFetch(fetchWhileReportedOffline, options);
+  } catch (error) {
+    throw isUnreachableTransportError(error) ? new ChatOfflineError({ cause: error }) : error;
+  }
+}
+
 export function performChatHttpRequest(options: ChatHttpRequestOptions): Promise<ChatTransportResponse> {
   if (options.fetchImpl) return performWithNetFetch(options.fetchImpl, options);
   const useNetFetch = options.useNetFetch ?? shouldUseElectronNetFetch();
   if (useNetFetch) {
     if (options.method === 'GET' && options.url.protocol === 'https:'
       && /^\/v1\/conversations(?:\/[^/]+\/snapshot)?$/.test(options.url.pathname)
-      && net.isOnline?.() === false) return Promise.reject(new ChatOfflineError());
+      && net.isOnline?.() === false) return performWhileReportedOffline(options);
     return performWithNetFetch((url, init) => net.fetch(url, init), options);
   }
   return performWithNodeHttp(options);

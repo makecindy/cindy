@@ -161,6 +161,45 @@ it('shows official Feishu channel sessions when no self-hosted connection exists
   expect(onSelectTask).toHaveBeenCalledWith('official-feishu-1', null);
 });
 
+it('shows official TapTap sessions under the TapTap name while a plugin connection is still loading its lanes', async () => {
+  const im = installConnections();
+  Object.assign(im, { listLanes: () => new Promise(() => undefined), resetLane: vi.fn() });
+  const channelTasks = (['taptap', 'test-chat'] as const).map((channel) => ({
+    session: {
+      id: `official-${channel}-1`,
+      title: `${channel} session`,
+      status: 'active',
+      source: 'bot',
+      companion: { id: 'bot-1', role: 'channel', channel },
+    },
+    bucket: null,
+    status: null,
+    inboxSection: null,
+    attention: null,
+    unreadDone: false,
+    isRunning: false,
+    automatic: false,
+    activityAt: Date.UTC(2026, 11, 31, 8, 0),
+    workingPhase: null,
+    compactDetail: null,
+    startedAtMs: null,
+  })) as unknown as import('@/features/bots/useBotWorkspaceData').BotWorkspaceTaskItem[];
+  render(
+    <ConfirmDialogProvider>
+      <BotPanelChannelsTab
+        botId="bot-1"
+        botName="Cindy"
+        channelTasks={channelTasks}
+        onSelectTask={vi.fn()}
+        onOpenSettings={vi.fn()}
+      />
+    </ConfirmDialogProvider>,
+  );
+  expect(await screen.findByText('taptap session')).toBeTruthy();
+  expect(screen.getByTestId('bot-glance-channel-group-taptap').textContent).toContain('settings.imBot.apps.taptap');
+  expect(screen.queryByText('test-chat session')).toBeNull();
+});
+
 it('deduplicates self-hosted connection lanes while keeping official channel sessions visible', async () => {
   const selfHostedConnection: BotImConnectionView = {
     id: 'conn-feishu',

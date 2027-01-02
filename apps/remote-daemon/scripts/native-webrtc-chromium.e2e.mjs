@@ -18,6 +18,7 @@ import { remoteDesktopViewerHtml } from '../../../packages/maker-shared/src/remo
 import { RemoteDaemonServer } from '../src/edge/daemonServer.ts';
 import { RemoteDaemonBridgeClient } from '../src/bridgeClient.ts';
 import { createDefaultPlatformAdapter } from '../src/platform/defaultAdapter.ts';
+import { interactionProbe } from './interaction-latency.mjs';
 import { computeDirectorySha256 } from '../src/upgrade/versionedStore.ts';
 
 process.env.CINDY_REMOTE_MEDIA_ALLOW_LOOPBACK_ICE = '1';
@@ -120,17 +121,19 @@ let turnServer;
 let iceRequests = 0;
 let relay;
 let chromiumExtraArgs = [];
+const synthetic = createDefaultPlatformAdapter({
+  synthetic: true,
+  iceServers: [],
+  onInput: (events) => receivedInputs.push(...events),
+});
+const probe = process.env.CINDY_TEST_INTERACTION === '1' ? interactionProbe(synthetic) : null;
 const daemon = new RemoteDaemonServer({
   rootDir: daemonRoot,
   version: '0.1.0',
   initialSettings: { remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] },
   disconnectGraceMs: 250,
   now: () => clock,
-  adapter: { ...createDefaultPlatformAdapter({
-    synthetic: true,
-    iceServers: [],
-    onInput: (events) => receivedInputs.push(...events),
-  }), ...(forceTurn ? { loadIceServers: undefined } : {}) },
+  adapter: { ...(probe?.adapter ?? synthetic), ...(forceTurn ? { loadIceServers: undefined } : {}) },
   onRequestRestart: (targetVersion) => {
     daemonRestarts.push(targetVersion);
   },
@@ -504,6 +507,7 @@ try {
 
   await request([{ op: 'stop', lease }]);
   await page.goto('about:blank');
+  await probe?.prepare(page);
   const fresh = await request([
     { op: 'start', displayId: 'synthetic-1', control: true },
   ]);
@@ -524,6 +528,7 @@ try {
       { kind: 'key', code: 'KeyB', down: true }, { kind: 'key', code: 'KeyB', down: false }],
   })));
   await waitUntil(() => receivedInputs.some(e => e.x === 0.7) && receivedInputs.some(e => e.code === 'KeyB' && !e.down), 'input on fresh connection');
+  const responseMs = await probe?.measure(page);
   desktopV2 = new RemoteDaemonBridgeClient({
     rootDir: daemonRoot,
     kind: 'desktop', desktopStandby: true,
@@ -562,6 +567,7 @@ try {
   console.log(
     JSON.stringify({
       ok: true,
+      responseMs,
       framesAfterReconnect: resumed.framesDecoded, iceRequests, candidate: resumed.localCandidate,
       relayProtocol: resumed.localRelayProtocol,
       framesBeforeUpgrade: beforeUpgrade.framesDecoded,

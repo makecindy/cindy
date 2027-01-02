@@ -65,7 +65,7 @@ function createServiceInvoke(deps) {
     const held = deps.profileHold?.();
 
     if (pathname.startsWith('/api/auth/accounts/')) {
-      if (!context.trustedNativeClient) {
+      if (!context.trustedNativeClient || getDeviceLinkInvokeContext()) {
         return { status: 403, body: { error: 'PERMISSION_DENIED' } };
       }
       if (!deps.authAccounts) {
@@ -80,31 +80,34 @@ function createServiceInvoke(deps) {
       }
       try {
         if (pathname === '/api/auth/accounts/list') {
-          return { status: 200, body: await deps.authAccounts.list() };
+          return { status: 200, body: await deps.authAccounts.list(body, context.accountWindow) };
         }
         if (pathname === '/api/auth/accounts/sync') {
           return { status: 200, body: await deps.authAccounts.sync() };
         }
         if (pathname === '/api/auth/accounts/switch') {
+          const hasSharedField = (key) => Boolean(body && typeof body === 'object' && Object.hasOwn(body, key));
           return { status: 200, body: await deps.authAccounts.switchAccount({
             accountKey: body?.accountKey,
             interruptConfirmed: body?.interruptConfirmed === true,
-          }) };
+            ...(hasSharedField('sharedExecutionConfirmed') && { sharedExecutionConfirmed: body.sharedExecutionConfirmed }),
+            ...(hasSharedField('sharedExecutionReceipt') && { sharedExecutionReceipt: body.sharedExecutionReceipt }),
+          }, context.accountWindow) };
         }
         if (pathname === '/api/auth/accounts/add/begin') {
-          return { status: 200, body: await deps.authAccounts.beginAdd() };
+          return { status: 200, body: await deps.authAccounts.beginAdd(body, context.accountWindow) };
         }
         if (pathname === '/api/auth/accounts/add/action') {
-          return { status: 200, body: await deps.authAccounts.dispatchLoginAction(body?.action) };
+          return { status: 200, body: await deps.authAccounts.dispatchLoginAction(body?.action, context.accountWindow) };
         }
         if (pathname === '/api/auth/accounts/add/state') {
-          return { status: 200, body: await deps.authAccounts.getLoginState() };
+          return { status: 200, body: await deps.authAccounts.getLoginState(context.accountWindow) };
         }
         if (pathname === '/api/auth/accounts/add/captcha-url') {
           return { status: 200, body: await deps.authAccounts.getCaptchaChallengeUrl() };
         }
         if (pathname === '/api/auth/accounts/add/cancel') {
-          return { status: 200, body: await deps.authAccounts.cancelAdd() };
+          return { status: 200, body: await deps.authAccounts.cancelAdd(context.accountWindow) };
         }
         return { status: 404, body: { error: 'not_found' } };
       } catch (error) {
@@ -250,7 +253,10 @@ function createServiceInvoke(deps) {
         return { status: 201, body: await deps.createSession(body) };
     }
     if (url.pathname === '/api/sessions/update') {
-        return { status: 200, body: await deps.updateSession(String(body.sessionId ?? ''), body.patch ?? {}, body.deleteTarget !== undefined ? { deleteTarget: body.deleteTarget } : undefined) };
+        const { deleteTarget, remoteTitle } = body;
+        const options = deleteTarget === undefined && remoteTitle === undefined ? undefined
+          : { ...(deleteTarget !== undefined && { deleteTarget }), ...(remoteTitle !== undefined && { remoteTitle }) };
+        return { status: 200, body: await deps.updateSession(String(body.sessionId ?? ''), body.patch ?? {}, options) };
     }
     if (url.pathname === '/api/sessions/set-effort') {
       const result = body.options !== undefined
@@ -396,6 +402,10 @@ function createServiceInvoke(deps) {
         return { status: 200, body: await deps.getPluginCard(String(body.callId ?? '')) };
     }
     if (url.pathname === '/api/ghosts/cards') {
+        if (body.sessionId && typeof body.sessionId === 'object') {
+            if (!context.trustedNativeClient) throwIpcError('PERMISSION_DENIED', 'A trusted desktop renderer is required');
+            return { status: 200, body: await deps.listPluginCards(body.sessionId) };
+        }
         return { status: 200, body: await deps.listPluginCards(String(body.sessionId ?? '')) };
     }
     if (url.pathname === '/api/ghosts/set-enabled') {
@@ -597,7 +607,10 @@ function createServiceInvoke(deps) {
             },
             getPending: () => deps.interactions.getPending?.(requestId),
         });
-        const accepted = deps.interactions.respond(body.sessionId ? String(body.sessionId) : null, requestId, rawDecision);
+        const accepted = await deps.interactions.respond(body.sessionId ? String(body.sessionId) : null, requestId, rawDecision, {
+            trustedLocalRenderer: context.trustedNativeClient === true,
+            remote: Boolean(getDeviceLinkInvokeContext()),
+        });
         return { status: accepted ? 200 : 404, body: { ok: accepted, accepted } };
     }
     if (url.pathname === '/api/input/projection') {

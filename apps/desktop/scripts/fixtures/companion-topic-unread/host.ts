@@ -64,6 +64,7 @@ export function createCompanionHost(scenario: string, push: Push) {
       }
     }
     ledger.mark(read);
+    if (scenario !== 'upgrade') ledger.seed({ 'thread:topic-minutes': 1, 'thread:topic-report': 1 });
   }
   seed(seedCompanions(scenario, Date.now()));
 
@@ -71,7 +72,14 @@ export function createCompanionHost(scenario: string, push: Push) {
   async function profile(row: typeof schema.botProfiles.$inferSelect, readPositions: ReadonlyMap<string, number>) {
     return readBotProfileProjection(owner, row, row.canonicalSessionId, readPositions.get(row.id) ?? null, {
       isTurnRunning: () => false, readModelChain: async () => [],
-      readTopicActivity: ids => readBotTopicActivity(store, ids, { readPositions, isTurnRunning: () => false, assertCurrent() {} }),
+      async readTopicActivity(ids) {
+        const missingReadPositions = {};
+        const activity = await readBotTopicActivity(store, ids, {
+          readPositions, missingReadPositions, isTurnRunning: () => false, pendingItemIds: () => [], assertCurrent() {},
+        });
+        if (Object.keys(missingReadPositions).length) ledger.seed(missingReadPositions);
+        return activity;
+      },
     });
   }
   const merged = (fromRenderer: Map<string, number>) =>
@@ -126,6 +134,7 @@ export function createCompanionHost(scenario: string, push: Push) {
       push('messages-created', { sessionId, message: message(row) });
     },
     readPositions: () => ledger.load(),
+    acknowledgedPositions: () => ledger.loadAcknowledged(),
     dispose() {
       raw.close();
       rmSync(root, { recursive: true, force: true });

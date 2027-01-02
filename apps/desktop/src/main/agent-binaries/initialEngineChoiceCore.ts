@@ -11,6 +11,7 @@ export interface InitialEngineChoicePromptOptions {
 export interface InitialEngineChoicePorts {
   isQuitting(): boolean;
   needsChoice(): boolean;
+  isUnattended(): boolean;
   isWindows: boolean;
   userDataPath(): string;
   translate(key: string): string;
@@ -26,6 +27,15 @@ export interface InitialEngineChoicePorts {
 
 export function createInitialEngineChoiceRunner(ports: InitialEngineChoicePorts) {
   let inFlight: Promise<boolean> | null = null;
+
+  const useDefaultEngineRoot = (): void => {
+    try {
+      ports.selectInitialEngineRoot('');
+      ports.syncEngineRootProcessMarkers();
+    } catch {
+      ports.onEngineRootError();
+    }
+  };
 
   const run = async (assertTrustedRenderer: () => void): Promise<boolean> => {
     const localChoices = ports.isWindows
@@ -85,6 +95,10 @@ export function createInitialEngineChoiceRunner(ports: InitialEngineChoicePorts)
     ensure(assertTrustedRenderer: () => void): Promise<boolean> {
       if (ports.isQuitting()) return Promise.resolve(false);
       if (!ports.needsChoice()) return Promise.resolve(true);
+      if (ports.isUnattended()) {
+        useDefaultEngineRoot();
+        return Promise.resolve(true);
+      }
       if (!inFlight) {
         inFlight = run(assertTrustedRenderer).finally(() => {
           inFlight = null;

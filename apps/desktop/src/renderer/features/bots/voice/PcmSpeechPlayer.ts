@@ -139,7 +139,8 @@ export class PcmSpeechPlayer implements SpeechPlayer {
           this.sources.delete(source);
           source.disconnect();
         };
-        nextAt = Math.max(nextAt, this.context.currentTime + 0.015);
+        const now = this.context.currentTime;
+        if (!started || nextAt < now) nextAt = now + 0.015;
         const level = Math.min(
           1,
           Math.sqrt(part.reduce((sum, value) => sum + value * value, 0) / part.length) * 5,

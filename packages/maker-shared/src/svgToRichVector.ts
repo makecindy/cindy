@@ -181,6 +181,11 @@ function hslToRgb(h: number, s: number, l: number): [number, number, number] {
   return [f(0) * 255, f(8) * 255, f(4) * 255];
 }
 
+function parseOpacity(value: string): number | undefined {
+  const n = value.endsWith('%') ? Number(value.slice(0, -1)) / 100 : Number(value);
+  return Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : undefined;
+}
+
 function parseColor(raw: string): Rgb | 'current' | 'transparent' | undefined {
   const value = raw.trim().toLowerCase();
   if (value === 'currentcolor') return 'current';
@@ -787,9 +792,8 @@ class Converter {
         case 'opacity':
         case 'fill-opacity':
         case 'stroke-opacity': {
-          const n = value.endsWith('%') ? Number(value.slice(0, -1)) / 100 : Number(value);
-          if (!Number.isFinite(n)) break;
-          const clamped = Math.max(0, Math.min(1, n));
+          const clamped = parseOpacity(value);
+          if (clamped === undefined) break;
           if (name === 'opacity') next.opacity = parent.opacity * clamped;
           else if (name === 'fill-opacity') next.fillOpacity = clamped;
           else next.strokeOpacity = clamped;
@@ -1040,8 +1044,7 @@ class Converter {
     const colors = stops.map((stop) => {
       const decls = this.declarations(stop, attrMap(stop));
       const color = parseColor(decls.get('stop-color') ?? 'black');
-      const opacity = Number(decls.get('stop-opacity') ?? 1);
-      const alpha = Number.isFinite(opacity) ? Math.max(0, Math.min(1, opacity)) : 1;
+      const alpha = parseOpacity(decls.get('stop-opacity') ?? '1') ?? 1;
       if (color === 'transparent') return { r: 0, g: 0, b: 0, a: 0 };
       const rgb = color && color !== 'current' ? color : { r: 0, g: 0, b: 0, a: 1 };
       return { ...rgb, a: rgb.a * alpha };

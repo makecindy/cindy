@@ -341,13 +341,20 @@ export function createSetSessionEffort(ports: {
           'deleted task cannot change runtime effort',
         );
       }
+      assertOwnerCurrent();
+      await agentSwitchPending.restore?.(sessionId);
+      assertOwnerCurrent();
       const userIntent = agentSwitchPending.get(sessionId);
       const resetRouteEffort = taskChoice && effort === '';
-      if (isUserPendingAgentSwitchIntent(userIntent)) {
+      if (userIntent?.rememberAgentSelection || isUserPendingAgentSwitchIntent(userIntent)) {
         if (resetRouteEffort) throwIpcError('PRECONDITION_FAILED', 'The selected route is no longer active');
         assertOwnerCurrent();
         assertSharedTaskCurrent.admit();
         const result = await stagePendingUserRuntimeAxis(sessionId, userIntent, { effort }, assertOwnerCurrent);
+        if (taskChoice && !('superseded' in result && result.superseded)) {
+          assertOwnerCurrent();
+          await rememberTaskEffort?.(sessionId, effort);
+        }
         if (remoteResponse) markRemoteSettingPersistedInsideHandler(remoteResponse);
         return remoteResponse ?? result;
       }
@@ -569,10 +576,13 @@ export function createSetSessionFastMode(ports: {
           'deleted task cannot change runtime Fast mode',
         );
       }
+      assertOwnerCurrent();
+      await agentSwitchPending.restore?.(sessionId);
+      assertOwnerCurrent();
       const userIntent = agentSwitchPending.get(sessionId);
       const isFastAllowed = (target: { providerId?: string | null; agentDeviceId?: string | null }) =>
         !!target.agentDeviceId || createSubscriptionFastPolicy(sessionId, () => target.providerId).isAllowed();
-      if (!isUserPendingAgentSwitchIntent(userIntent) && await updateDeferredRouteFastMode?.(
+      if (!userIntent?.rememberAgentSelection && !isUserPendingAgentSwitchIntent(userIntent) && await updateDeferredRouteFastMode?.(
         sessionId, enabled, () => {
           assertOwnerCurrent();
           assertSharedTaskCurrent.admit();
@@ -581,16 +591,20 @@ export function createSetSessionFastMode(ports: {
         if (remoteResponse) markRemoteSettingPersistedInsideHandler(remoteResponse);
         return remoteResponse;
       }
-      const fastProfile = (await readSessionRuntimeProfiles(sessionId))?.effective;
+      const profiles = await readSessionRuntimeProfiles(sessionId);
+      const pendingSelection = userIntent?.rememberAgentSelection || isUserPendingAgentSwitchIntent(userIntent) ? userIntent : null;
+      const fastProfile = pendingSelection
+        ? { providerId: pendingSelection.providerId,
+            agentDeviceId: pendingSelection.targetAgentDeviceId === undefined
+              ? profiles?.baseline.agentDeviceId : pendingSelection.targetAgentDeviceId }
+        : profiles?.effective;
       assertOwnerCurrent();
       if (!isFastAllowed({ agentDeviceId: fastProfile?.agentDeviceId,
-        providerId: fastProfile?.providerId ?? getSessionProvider(sessionId) })) enabled = false;
-      const pendingSelection = isUserPendingAgentSwitchIntent(userIntent) ? userIntent : null;
+        providerId: pendingSelection ? fastProfile?.providerId : fastProfile?.providerId ?? getSessionProvider(sessionId) })) enabled = false;
       const targetAgentKind = pendingSelection?.targetAgentKind;
       const targetsPluginEngine = (targetAgentKind ?? parseScheduledModelBaseline(runtimeStatus.baseline)?.agentKind
         ?? runtimeStatus.agentKind) === 'acp';
       if (enabled === 'ultrafast' && !targetsPluginEngine) {
-        const profiles = await readSessionRuntimeProfiles(sessionId);
         const profile = pendingSelection && targetAgentKind
           ? { ...pendingSelection, agentKind: targetAgentKind,
               agentDeviceId: pendingSelection.targetAgentDeviceId === undefined
@@ -613,7 +627,7 @@ export function createSetSessionFastMode(ports: {
         }
         assertOwnerCurrent();
       }
-      if (isUserPendingAgentSwitchIntent(userIntent)) {
+      if (userIntent?.rememberAgentSelection || isUserPendingAgentSwitchIntent(userIntent)) {
         assertOwnerCurrent();
         assertSharedTaskCurrent.admit();
         const result = await stagePendingUserRuntimeAxis(sessionId, userIntent, { fastMode: enabled }, assertOwnerCurrent);

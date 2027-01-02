@@ -77,6 +77,28 @@ it('ignores a stale reply from a previous account', async () => {
   expect(hook.result.current.items).toEqual([]);
 });
 
+it('drops a load-more reply for an old cursor once the first-page revalidation has replaced the list', async () => {
+  const named = (name: string) => ({ ...item, name });
+  const deferred = new Map<string, (value: unknown) => void>();
+  mocks.listMarket.mockImplementation(({ cursor }: { cursor?: string }) => {
+    if (mocks.listMarket.mock.calls.length === 1) return Promise.resolve({ success: true, items: [named('first')], nextCursor: 'cursor-old' });
+    return new Promise((resolve) => { deferred.set(cursor ?? 'first-page', resolve); });
+  });
+  const hook = mount();
+  await waitFor(() => expect(hook.result.current.items.map((it) => it.name)).toEqual(['first']));
+  act(() => hook.result.current.reload());
+  await waitFor(() => expect(deferred.has('first-page')).toBe(true));
+  expect(hook.result.current.loading).toBe(false);
+  let loadMoreDone!: Promise<void>;
+  act(() => { loadMoreDone = hook.result.current.loadMore(); });
+  await waitFor(() => expect(deferred.has('cursor-old')).toBe(true));
+  await act(async () => deferred.get('first-page')!({ success: true, items: [named('inserted'), named('first')], nextCursor: 'cursor-new' }));
+  await act(async () => { deferred.get('cursor-old')!({ success: true, items: [named('first'), named('second')], nextCursor: null }); await loadMoreDone; });
+  expect(hook.result.current.items.map((it) => it.name)).toEqual(['inserted', 'first']);
+  expect(hook.result.current.hasMore).toBe(true);
+  expect(hook.result.current.loadingMore).toBe(false);
+});
+
 it('derives download updates for the native author copy using list metadata only', async () => {
   mocks.skills = [{
     id: 'authored', kind: 'skill', name: 'local-folder', registrySkillName: item.name,

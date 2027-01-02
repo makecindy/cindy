@@ -5,6 +5,7 @@ import {
   answeredAsyncQuestionRequestId,
   asyncQuestionNeedsSupplement,
   asyncQuestionReplyDisplayText,
+  clarifyAsyncQuestionReplyForModel,
   codexImportUserContentForDisplay,
   formatAsyncQuestionReplyDisplay,
   formatAsyncQuestionSupplement,
@@ -55,6 +56,7 @@ import {
   sessionScopedPermissionSuggestions,
   sortPendingInteractions,
   visibleAskOptions,
+  type AskQuestionContextMessage,
   type PendingInteractionLike,
 } from '../interaction.js';
 
@@ -257,13 +259,22 @@ describe('interaction shared model', () => {
       .toEqual({ displayText: '> Which layout looks right?', hasAuthoredAnswer: false, isNativeFormat: false });
   });
 
-  it('projects only native reply envelopes in Codex import history and retains authored JSON and attachments', () => {
+  it.each(['original', 'clarified'])('projects %s late replies in Codex import history and retains authored JSON and attachments', (context) => {
     const questions = ['Format?', 'Delimiter?'].map((question, i) => ({
       id: JSON.stringify(['request_user_input_async', 'item', i]), question,
     }));
     const answers = { [questions[0].id]: 'CSV', [questions[1].id]: '[";", ","]' };
-    const wire = formatAsyncQuestionSupplement(questions, answers, { late: true });
-    const imageOnly = { text: formatAsyncQuestionSupplement(questions, {}, { hasAttachments: true }), images: ['image'] };
+    const reply = formatAsyncQuestionSupplement(questions, answers, { late: true });
+    const imageReply = formatAsyncQuestionSupplement(questions, {}, { late: true, hasAttachments: true });
+    const wire = context === 'clarified' ? clarifyAsyncQuestionReplyForModel(reply) : reply;
+    const imageOnly = {
+      text: context === 'clarified' ? clarifyAsyncQuestionReplyForModel(imageReply) : imageReply,
+      images: ['image'],
+    };
+    expect(asyncQuestionReplyDisplayText(wire)).toBe('> Format?\n\nCSV\n\n> Delimiter?\n\n[";", ","]');
+    expect(parseAsyncQuestionReplyWireText(imageOnly.text)).toEqual({
+      displayText: '> Format?\n\n> Delimiter?', hasAuthoredAnswer: false, isNativeFormat: true,
+    });
     for (const id of ['import:imp-codex-session:3', 'codex-import:thread:3']) {
       expect(codexImportUserContentForDisplay(id, wire)).toEqual({ text: '> Format?\n\nCSV\n\n> Delimiter?\n\n[";", ","]' });
       expect(codexImportUserContentForDisplay(id, imageOnly)).toEqual({ text: '> Format?\n\n> Delimiter?', images: imageOnly.images });
@@ -1474,6 +1485,164 @@ describe('interaction shared model', () => {
       messageClientId: 'ask',
       questions: [{ question: markdown }],
     })).toEqual(target);
+  });
+
+  it('respects allowPendingAnchorTarget and excludes empty assistants and hidden synthetic users', () => {
+    const timelineSameTurnAfter: AskQuestionContextMessage[] = [
+      { clientId: 'u-1', role: 'user' },
+      { clientId: 'asst-empty', role: 'assistant', text: '   ' },
+      { clientId: 'ask-pending', role: 'ask_user', askUserRequestId: 'req-1' },
+      { clientId: 'asst-after', role: 'assistant', text: 'Continued in the same turn' },
+      { clientId: 'u-2', role: 'user' },
+    ];
+    expect(
+      findAskQuestionContextTarget(timelineSameTurnAfter, {
+        persistId: 'ask-pending',
+        requestId: 'req-1',
+        isPending: true,
+      }),
+    ).toEqual({ clientId: 'ask-pending', kind: 'context' });
+    expect(
+      findAskQuestionContextTarget(timelineSameTurnAfter, {
+        persistId: 'ask-pending',
+        requestId: 'req-1',
+        isPending: true,
+        allowPendingAnchorTarget: false,
+      }),
+    ).toEqual({ clientId: 'asst-after', kind: 'context' });
+
+    const timelineTurnUserFallback: AskQuestionContextMessage[] = [
+      { clientId: 'u-1', role: 'user' },
+      { clientId: 'asst-empty', role: 'assistant', text: '' },
+      { clientId: 'ask-pending', role: 'ask_user', askUserRequestId: 'req-2' },
+      { clientId: 'u-2', role: 'user' },
+      { clientId: 'asst-next-turn', role: 'assistant', text: 'Reply to turn 2' },
+    ];
+    expect(
+      findAskQuestionContextTarget(timelineTurnUserFallback, {
+        persistId: 'ask-pending',
+        requestId: 'req-2',
+        isPending: true,
+        allowPendingAnchorTarget: false,
+      }),
+    ).toEqual({ clientId: 'u-1', kind: 'context' });
+
+    const timelineSyntheticTriggerTurn: AskQuestionContextMessage[] = [
+      { clientId: 'u-prev', role: 'user' },
+      { clientId: 'asst-prev', role: 'assistant', text: 'Previous turn reply' },
+      { clientId: 'u-synth', role: 'user', isSyntheticTrigger: true },
+      { clientId: 'tu-1', role: 'tool_use', toolUseId: 'call-1' },
+      { clientId: 'ask-synth', role: 'ask_user', askUserRequestId: 'req-synth' },
+      { clientId: 'u-next', role: 'user' },
+      { clientId: 'asst-next', role: 'assistant', text: 'Later turn reply' },
+    ];
+    expect(
+      findAskQuestionContextTarget(timelineSyntheticTriggerTurn, {
+        persistId: 'ask-synth',
+        requestId: 'req-synth',
+        isPending: true,
+        allowPendingAnchorTarget: false,
+      }),
+    ).toEqual({ clientId: 'tu-1', kind: 'context' });
+
+    const timelineSyntheticTriggerWithoutTool: AskQuestionContextMessage[] = [
+      { clientId: 'u-synth-text', role: 'user', text: '[UI_ACTION_TRIGGER] continue' },
+      { clientId: 'ask-synth-empty', role: 'ask_user', askUserRequestId: 'req-synth-empty' },
+      { clientId: 'u-next', role: 'user' },
+    ];
+    expect(
+      findAskQuestionContextTarget(timelineSyntheticTriggerWithoutTool, {
+        persistId: 'ask-synth-empty',
+        requestId: 'req-synth-empty',
+        isPending: true,
+        allowPendingAnchorTarget: false,
+      }),
+    ).toBeNull();
+
+    const timelineOnlyHiddenSyntheticAfter: AskQuestionContextMessage[] = [
+      { clientId: 'u-1', role: 'user' },
+      { clientId: 'asst-1', role: 'assistant', text: 'Draft before question' },
+      { clientId: 'ask-quiet', role: 'ask_user', askUserRequestId: 'req-quiet' },
+      { clientId: 'u-synth-after', role: 'user', isSyntheticTrigger: true },
+    ];
+    expect(
+      findAskQuestionContextTarget(timelineOnlyHiddenSyntheticAfter, {
+        persistId: 'ask-quiet',
+        requestId: 'req-quiet',
+        isPending: true,
+        allowPendingAnchorTarget: false,
+      }),
+    ).toBeNull();
+
+    const timelineImageOnlyAssistant: AskQuestionContextMessage[] = [
+      { clientId: 'u-1', role: 'user' },
+      { clientId: 'asst-img', role: 'assistant', text: '', hasImage: true, imageRefs: ['cindy-media://blobs/a.png'] },
+      { clientId: 'ask-pending', role: 'ask_user', askUserRequestId: 'req-3' },
+      { clientId: 'asst-later', role: 'assistant', text: 'Later text' },
+    ];
+    expect(
+      findAskQuestionContextTarget(timelineImageOnlyAssistant, {
+        persistId: 'ask-pending',
+        requestId: 'req-3',
+        isPending: true,
+        allowPendingAnchorTarget: false,
+      }),
+    ).toEqual({ clientId: 'asst-img', kind: 'image' });
+  });
+
+  it('defers unloaded older pending ask_user lookups to around-anchor resolution and resolves with assumeNewerMessages', () => {
+    const tailPageOnly: AskQuestionContextMessage[] = [
+      { clientId: 'u-recent', role: 'user' },
+      { clientId: 'asst-recent', role: 'assistant', text: 'Recent reply' },
+    ];
+    expect(
+      findAskQuestionContextTarget(tailPageOnly, {
+        persistId: 'ask-old',
+        requestId: 'req-old',
+        isPending: true,
+        hasUnloadedOlderHistory: false,
+        allowPendingAnchorTarget: false,
+      }),
+    ).toBeNull();
+    expect(
+      findAskQuestionContextTarget(tailPageOnly, {
+        persistId: 'ask-old',
+        requestId: 'req-old',
+        isPending: true,
+        hasUnloadedOlderHistory: true,
+        allowPendingAnchorTarget: false,
+      }),
+    ).toEqual({ clientId: 'ask-old', kind: 'context', resolveAroundAnchor: true });
+
+    const boundaryPage: AskQuestionContextMessage[] = [
+      { clientId: 'ask-boundary', role: 'ask_user', askUserRequestId: 'req-boundary' },
+      { clientId: 'u-later', role: 'user' },
+      { clientId: 'asst-later', role: 'assistant', text: 'Later reply' },
+    ];
+    expect(
+      findAskQuestionContextTarget(boundaryPage, {
+        persistId: 'ask-boundary',
+        requestId: 'req-boundary',
+        isPending: true,
+        hasUnloadedOlderHistory: true,
+        allowPendingAnchorTarget: false,
+      }),
+    ).toEqual({ clientId: 'ask-boundary', kind: 'context', resolveAroundAnchor: true });
+
+    const aroundSlice: AskQuestionContextMessage[] = [
+      { clientId: 'u-old', role: 'user' },
+      { clientId: 'asst-old', role: 'assistant', text: 'Original draft before question' },
+      { clientId: 'ask-old', role: 'ask_user', askUserRequestId: 'req-old' },
+    ];
+    expect(
+      findAskQuestionContextTarget(aroundSlice, {
+        persistId: 'ask-old',
+        requestId: 'req-old',
+        isPending: true,
+        assumeNewerMessages: true,
+        allowPendingAnchorTarget: false,
+      }),
+    ).toEqual({ clientId: 'asst-old', kind: 'context' });
   });
 
   it('matches only exact Forge plugin install always-allow suggestions and excludes them from session suggestions', () => {

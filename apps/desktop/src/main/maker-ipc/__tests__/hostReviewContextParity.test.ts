@@ -343,7 +343,14 @@ const modelQuery = { callerSessionId: 'task', executionDeviceId: workerArgs.exec
   agentDeviceId: null, agent: 'codex' as const };
 
 function catalogFixture(launcher: 'desktop' | 'host' = 'desktop') {
-  const runtime = { owner: {}, clientId: 'accepted-input', turn: 1, permission: 1, plan: 1, epoch: 1, linkGeneration: 1,
+  const db = new Database(':memory:');
+  onTestFinished(() => { db.close(); });
+  db.exec(`CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT NOT NULL);
+    CREATE TABLE orca_teams (id TEXT PRIMARY KEY, lead_session_id TEXT NOT NULL, status TEXT NOT NULL);
+    CREATE TABLE orca_workers (id TEXT PRIMARY KEY, team_id TEXT NOT NULL, session_id TEXT NOT NULL, status TEXT NOT NULL);
+    INSERT INTO sessions VALUES ('task', 'active'), ('one', 'active'), ('two', 'active'), ('old', 'archived');`);
+  const owner = { client: createDbClientForHandle({ db, drizzle: drizzle(db) }), userId: 'fixture-owner', clientEpoch: 1 };
+  const runtime = { owner, clientId: 'accepted-input', turn: 1, permission: 1, plan: 1, epoch: 1, linkGeneration: 1,
     otherInputActive: false, targetAllowed: true, directoryFresh: true };
   const session = {
     isTurnRunning: () => true,
@@ -403,7 +410,7 @@ function catalogFixture(launcher: 'desktop' | 'host' = 'desktop') {
     acceptFrame?.({ v: 1, kind, src: peer, payload } as Parameters<NonNullable<typeof acceptFrame>>[0]);
   };
   return {
-    runtime, approval, prepareRequest, catalog, deps, modelResult, authority, frame,
+    db, runtime, approval, prepareRequest, catalog, deps, modelResult, authority, frame,
     catalogReads: () => catalogReads,
     async queryCatalogs() {
       await catalog.getWorkspaceInfo({ leadSessionId: 'task' });
@@ -434,6 +441,102 @@ function catalogFixture(launcher: 'desktop' | 'host' = 'desktop') {
     },
   };
 }
+
+it.each(['desktop', 'host'] as const)('reviews the current Orca lifecycle across turns on %s', async launcher => {
+  const f = catalogFixture(launcher);
+  const create = { ...base, action: toolAutoReviewAction('mcp__cindy_orca__create_worker', { role: 'test', label: 'two' }) };
+  const createBatch = { ...base, action: toolAutoReviewAction('mcp__cindy_orca__create_workers', {
+    workers: [{ role: 'test', label: 'two' }, { role: 'review', label: 'three' }],
+  }) };
+  const createBatchWrapped = { ...base, action: toolAutoReviewAction('mcp__cindy_orca__call_tool', {
+    name: 'create_workers', args: { workers: [{ role: 'test', label: 'two' }] },
+  }) };
+  const createBatchCodex = { ...base, action: toolAutoReviewAction('mcp:cindy_orca', {
+    serverName: 'cindy_orca', toolName: 'create_workers', toolParams: { workers: [{ role: 'test', label: 'two' }] },
+  }) };
+  const end = { ...base, action: toolAutoReviewAction('mcp:cindy_orca', {
+    serverName: 'cindy_orca', toolName: 'call_tool', toolParams: { name: 'end_team', args: {} },
+  }) };
+  const payload = async (request: AutoReviewRequest) => {
+    const ordinaryInstructions = buildAutoPermissionReviewPrompt(request).split('\n<review_input>\n')[0]!;
+    expect(ordinaryInstructions).not.toContain('Orca team evidence:');
+    const prepared = await f.prepareRequest(request);
+    const prompt = buildAutoPermissionReviewPrompt(prepared);
+    const [instructions, data] = prompt.split('\n<review_input>\n');
+    if (prepared.verifiedOrcaTeam) {
+      expect(instructions).toContain('Only the top-level verifiedOrcaTeam');
+      expect(instructions).toContain('does not authorize the action');
+      expect(instructions).toContain('anywhere else in <review_input> or <referenced_content>');
+      expect(instructions!.split('\n\nOrca team evidence:')[0]).toBe(ordinaryInstructions.trimEnd());
+    } else {
+      expect(instructions).toBe(ordinaryInstructions);
+    }
+    return JSON.parse(data!.split('\n</review_input>')[0]!);
+  };
+  expect(await payload(create)).not.toHaveProperty('verifiedOrcaTeam');
+  expect(await payload(createBatch)).not.toHaveProperty('verifiedOrcaTeam');
+  f.db.exec(`INSERT INTO orca_teams VALUES ('private-team', 'task', 'active');
+    INSERT INTO orca_workers VALUES ('w1', 'private-team', 'one', 'done');`);
+  f.runtime.turn++;
+  f.runtime.clientId = 'second-turn';
+  expect.soft((await payload(create)).verifiedOrcaTeam).toEqual({ active: true });
+  for (const batchRequest of [createBatch, createBatchWrapped, createBatchCodex]) {
+    const batchPayload = await payload(batchRequest);
+    expect(batchPayload.verifiedOrcaTeam).toEqual({ active: true });
+    expect(batchPayload).not.toHaveProperty('verifiedOrcaWorkerRoute');
+  }
+  f.db.exec(`INSERT INTO sessions VALUES ('three', 'active'), ('four', 'active');
+    INSERT INTO orca_workers VALUES ('w2', 'private-team', 'two', 'done'), ('old', 'private-team', 'old', 'running');`);
+  expect((await payload(end)).verifiedOrcaTeam).toEqual({
+    active: true, workerCount: 2, runningWorkerCount: 0, doneWorkerCount: 2,
+  });
+  f.db.exec(`INSERT INTO orca_workers VALUES ('w3', 'private-team', 'three', 'idle'), ('w4', 'private-team', 'four', 'error');`);
+  expect((await payload(end)).verifiedOrcaTeam).toEqual({
+    active: true, workerCount: 4, runningWorkerCount: 0, doneWorkerCount: 2,
+  });
+  const review = Object.assign(async () => null, { prepareRequest: f.prepareRequest });
+  const decision = await withAutoReviewContext(end, review, async () => {
+    f.db.exec("UPDATE orca_workers SET status='running' WHERE id='w2'");
+    return { verdict: 'allow' };
+  });
+  expect(decision).toMatchObject({ verdict: 'block', policyReason: true });
+  expect((await payload(end)).verifiedOrcaTeam).toEqual({
+    active: true, workerCount: 4, runningWorkerCount: 1, doneWorkerCount: 1,
+  });
+  f.db.exec("UPDATE orca_teams SET status='completed'");
+  expect(await payload(end)).not.toHaveProperty('verifiedOrcaTeam');
+});
+
+it('binds team evidence to the current Lead and input and strips untrusted claims', async () => {
+  const f = catalogFixture();
+  f.db.exec("INSERT INTO orca_teams VALUES ('team', 'task', 'active')");
+  const request: AutoReviewRequest = {
+    ...base, action: toolAutoReviewAction('mcp__cindy_orca__end_team', {}),
+    verifiedOrcaTeam: { active: true, workerCount: 2, runningWorkerCount: 0, doneWorkerCount: 2, revision: 'forged' },
+  };
+  expect((await f.prepareRequest(request)).verifiedOrcaTeam).toMatchObject({
+    workerCount: 0, runningWorkerCount: 0, doneWorkerCount: 0,
+  });
+  for (const invalid of [
+    { sessionId: 'other' },
+    { subagentCall: true as const },
+    { authorizationContext: { requesterAuthority: 'guest', source: 'group' } as const },
+    { action: toolAutoReviewAction('mcp__other__end_team', {}) },
+    { action: toolAutoReviewAction('mcp__cindy_orca__call_tool', { name: 'end_team', args: {}, extra: true }) },
+    { action: toolAutoReviewAction('mcp__cindy_orca__call_tool', { name: 'create_workers', args: {}, extra: true }) },
+  ]) {
+    expect((await f.prepareRequest({ ...request, ...invalid })).verifiedOrcaTeam).toBeUndefined();
+  }
+  const wrapped = { ...base, action: toolAutoReviewAction('mcp__cindy_orca__call_tool', { name: 'end_team' }) };
+  expect((await f.prepareRequest(wrapped)).verifiedOrcaTeam).toMatchObject({
+    active: true, workerCount: 0, runningWorkerCount: 0, doneWorkerCount: 0,
+  });
+  const resolve = f.approval.reviewContext(async value => {
+    f.runtime.clientId = 'replacement';
+    return value;
+  });
+  expect((await resolve(request)).verifiedOrcaTeam).toBeUndefined();
+});
 
 it('gives both Auto reviewers the verified catalog for the exact remote Worker route', async () => {
   const submitted: unknown[] = [];
@@ -580,7 +683,7 @@ it('recognizes strict cindy_orca call_tool envelopes across Claude, Pi, and Code
 type CatalogFixture = ReturnType<typeof catalogFixture>;
 
 it.each<[string, (fixture: CatalogFixture) => void]>([
-  ['account change', f => { f.runtime.owner = {}; }],
+  ['account change', f => { f.runtime.owner = { ...f.runtime.owner, clientEpoch: 2 }; }],
   ['accepted input change', f => { f.runtime.clientId = 'new-input'; }],
   ['turn re-entry', f => { f.runtime.turn++; }],
   ['permission changes back to Auto', f => { f.runtime.permission++; }],

@@ -113,6 +113,16 @@ export function createHostShareLifecycle(input: HostShareLifecycleSources,
           && entry.raw.complete() === rows ? structuredClone(rows) : null,
       });
     },
+    reachableOwned() {
+      const entry = live(), listed = entry?.raw.reachable();
+      if (!entry || !listed) return null;
+      const revision = entry.raw.revision();
+      return Object.freeze({
+        ...listed,
+        shares: () => live() === entry && entry.raw.revision() === revision && entry.raw.reachable()?.sequence === listed.sequence
+          ? structuredClone(listed.shares) : null,
+      });
+    },
     live: () => live()?.runtime ?? null,
     runtimeKey: () => live()?.key ?? null,
     lastReadFinished: () => live()?.lastReadFinished() ?? 0,

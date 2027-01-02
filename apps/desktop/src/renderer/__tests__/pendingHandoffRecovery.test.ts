@@ -329,6 +329,60 @@ describe('setPending 60s 到期回调边界', () => {
     expect(m.consumePending('s-owner')).toBeNull();
   });
 
+  it('未传 onExpire 的待发首条消息与目标不会在 60 秒后过期，仅在消费或换账号时清空', async () => {
+    vi.useFakeTimers();
+    const m = await loadModule();
+    const attachment = {
+      id: 'att-1',
+      name: 'design.png',
+      path: '/fixture/design.png',
+      ext: 'png',
+      size: 3,
+      category: 'image' as const,
+      mimeType: 'image/png',
+      base64: 'AAAA',
+    };
+    m.setPendingHandoffOwner('owner-a');
+    m.setPending('s-remote-slash', { text: '/fixture-skill 按图改', files: [attachment] });
+    m.setPendingGoal('s-remote-goal', {
+      objective: 'finish release',
+      limits: { maxTurns: 10, budgetTokens: null, noProgressLimit: null },
+    });
+
+    vi.advanceTimersByTime(120_000);
+    expect(m.hasPending('s-remote-slash')).toBe(true);
+    expect(m.consumePending('s-remote-slash')).toMatchObject({
+      text: '/fixture-skill 按图改',
+      files: [attachment],
+    });
+    expect(m.consumePendingGoal('s-remote-goal')).toMatchObject({
+      objective: 'finish release',
+    });
+
+    m.setPending('s-owner-msg', { text: '/fixture-skill 按图改', files: [attachment] });
+    m.setPendingGoal('s-owner-goal', {
+      objective: 'finish release',
+      limits: { maxTurns: null, budgetTokens: null, noProgressLimit: null },
+    });
+    m.setPendingHandoffOwner('owner-b');
+    expect(m.hasPending('s-owner-msg')).toBe(false);
+    expect(m.consumePending('s-owner-msg')).toBeNull();
+    expect(m.consumePendingGoal('s-owner-goal')).toBeNull();
+  });
+
+  it('带 onExpire 的条目被不带 onExpire 的新条目替换后不再按 60 秒删除', async () => {
+    vi.useFakeTimers();
+    const m = await loadModule();
+    const oldExpire = vi.fn();
+    m.setPending('s-replace-no-expire', { text: '/cmd old', onExpire: oldExpire });
+    vi.advanceTimersByTime(30_000);
+    m.setPending('s-replace-no-expire', { text: '/fixture-skill keep' });
+
+    vi.advanceTimersByTime(120_000);
+    expect(oldExpire).not.toHaveBeenCalled();
+    expect(m.consumePending('s-replace-no-expire')?.text).toBe('/fixture-skill keep');
+  });
+
   it('恢复记录支持保存并取回完整草稿（富文本、附件与浏览器评论）', async () => {
     const m = await loadModule();
     const screenshot = { id: 's1', name: 'shot.png', path: '/rehomed/shot.png', ext: 'png', size: 16, category: 'image' as const, mimeType: 'image/png' };

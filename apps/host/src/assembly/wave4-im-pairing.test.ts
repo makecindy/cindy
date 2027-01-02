@@ -32,7 +32,7 @@ import { WebSocketServer } from 'ws';
 import {
   HOOK_FEATURE_PROVIDER_BIND, HOOK_FEATURE_PROVIDER_PREFS, HOOK_FEATURE_PROVIDER_TELEGRAM,
   HOOK_FEATURE_SESSION_PICKER, HOOK_FEATURE_PROVIDER_BEHAVIOR, HOOK_FEATURE_PROVIDER_FEISHU,
-  HOOK_FEATURE_FEISHU_STORE_MULTI_BIND, HOOK_FEATURE_MULTI_TEAM, makeBindState,
+  HOOK_FEATURE_FEISHU_STORE_MULTI_BIND, HOOK_FEATURE_MULTI_TEAM, HOOK_FEATURE_PROVIDER_TAPTAP, makeBindState,
   makeWelcome, makeProviderBindState, makeProviderBindUpdate, makeProviderBindSelection, makeProviderPrefsState,
   makeProviderBehaviorState, parseHookMessage, serializeHookMessage,
 } from '../../../../packages/slack-hook-protocol/src/index.js';
@@ -53,12 +53,14 @@ const entry = entries[0]!;
 const adoptable = 'botImConnection:list-adoptable';
 const start = 'maker:hook-control:provider-bind-start';
 const cancel = 'maker:hook-control:provider-bind-cancel';
+const confirm = 'maker:hook-control:provider-bind-confirm';
 const pending = 'maker:hook-control:cancel-pending-bind';
 const select = 'maker:hook-control:provider-bind-select';
 const groups = 'maker:hook-control:telegram-groups-list';
 const bindRequest = [{ provider: 'feishu' }];
 const selection = [{ provider: 'feishu', bindingId: 'bound-feishu' }];
 const groupRequest = [{ bindingId: 'bound-telegram' }];
+const confirmRequest = [{ provider: 'taptap', attemptId: 'taptap-attempt', principalId: '10001' }];
 
 async function until(check: () => boolean) {
   const end = Date.now() + 10000;
@@ -78,7 +80,7 @@ async function openRelay(t: TestContext) {
   const resume = Promise.withResolvers<void>();
   const gate = { pause: false };
   server.on('connection', (socket, request) => {
-    const provider = request.url === '/feishu' ? 'feishu' : 'telegram';
+    const provider = request.url === '/feishu' ? 'feishu' : request.url === '/taptap' ? 'taptap' : 'telegram';
     const send = (message: Parameters<typeof serializeHookMessage>[0]) => {
       const data = serializeHookMessage(message);
       assert.equal(parseHookMessage(data).ok, true, message.type);
@@ -94,6 +96,22 @@ async function openRelay(t: TestContext) {
       assert.ok(parsed.ok);
       const frame = parsed.message;
       frames.push(frame.type);
+      if (provider === 'taptap') {
+        const player = { ...clear, scopeId: '9001', principalId: '10001', principalName: 'Player One' };
+        if (frame.type === 'hello') {
+          send(makeWelcome({ serverName: 'Local', features: [
+            HOOK_FEATURE_PROVIDER_BIND, HOOK_FEATURE_PROVIDER_PREFS, HOOK_FEATURE_PROVIDER_TAPTAP,
+          ] }));
+          send(makeProviderBindState({ ...player, state: 'awaiting_confirmation', attemptId: 'taptap-attempt',
+            expiresAt: Date.now() + 60000, actions: ['confirm', 'cancel'] }));
+        }
+        if (frame.type === 'provider.bind.confirm') {
+          assert.deepEqual([frame.payload.attemptId, frame.payload.principalId], ['taptap-attempt', '10001']);
+          send(makeProviderBindUpdate({ ...player, replyTo: frame.payload.requestId, state: 'confirmed',
+            bindingId: 'bound-taptap', actions: ['revoke'] }));
+        }
+        return;
+      }
       if (frame.type === 'hello') {
         if (request.url === '/slack') {
           send(makeWelcome({ serverName: 'Local', features: [HOOK_FEATURE_MULTI_TEAM] }));
@@ -137,7 +155,7 @@ async function openRelay(t: TestContext) {
     count: (type: string) => frames.filter(key => key === type).length, resume, gate };
 }
 
-async function fixture(context: TestContext, mode: 'official' | 'slack' = 'official') {
+async function fixture(context: TestContext, mode: 'official' | 'slack' | 'taptap' = 'official') {
   const t = lifoCleanup(context);
   const root = fs.realpathSync.native(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'wave4-pairing-')));
   const profile = path.join(root, 'CindyHost', resolveHostRegion());
@@ -205,6 +223,7 @@ async function fixture(context: TestContext, mode: 'official' | 'slack' = 'offic
   else {
     store.setProviderEnabled('telegram', true);
     store.setProviderEnabled('feishu', true);
+    if (mode === 'taptap') store.setProviderEnabled('taptap', true);
   }
   const inputQueue = { profileHoldGeneration: () => state.generation, profileHoldReason: writable.reason,
     canSettleTurnControls: () => true, isTurnRunning: () => false, hasPendingQueuedWork: () => false };
@@ -218,7 +237,7 @@ async function fixture(context: TestContext, mode: 'official' | 'slack' = 'offic
     publish: eventHub.publish, fetch: unused, createMessage: unused, sessionCreated: unused,
     official: { admission: sessionControlAdmission.current(), isCurrent, accountFingerprint: fingerprint,
       getTelegramUrl: () => relay.url + '/telegram', getFeishuUrl: () => relay.url + '/feishu',
-      getDiscordUrl: () => '', getAuthToken: async () => 'fixture', refreshAuthToken: async () => false,
+      getDiscordUrl: () => '', getTaptapUrl: () => relay.url + '/taptap', getAuthToken: async () => 'fixture', refreshAuthToken: async () => false,
       deviceInfo: () => ({ deviceId: 'local', deviceName: 'Local' }), readHiddenProjects: () => [],
       createDraft: unused, isBusyForArchive: () => false, touchUserSendInDb: unused },
   } as unknown as Parameters<typeof createHostTelegramRuntime>[0]);
@@ -230,7 +249,8 @@ async function fixture(context: TestContext, mode: 'official' | 'slack' = 'offic
   await until(() => {
     const view = manager.snapshot();
     return mode === 'slack' ? view.bindings.length === 1 : view.feishu.binding?.bindingId === 'bound-feishu'
-      && view.telegram.binding?.bindingId === 'bound-telegram';
+      && view.telegram.binding?.bindingId === 'bound-telegram'
+      && (mode !== 'taptap' || view.taptap.binding?.state === 'awaiting_confirmation');
   });
   const { secrets } = createOwnerScopedImSecretStore({ userDataDir: () => profile, ownerStorageKey: () => fingerprint,
     isAvailable: () => true, readOnlyRecovery: true, encrypt: value => credentials.encrypt(value), decrypt: value => credentials.decrypt(value) });
@@ -258,7 +278,7 @@ async function fixture(context: TestContext, mode: 'official' | 'slack' = 'offic
   const manifest = HOST_FAMILY_ASSEMBLY.filter(item => item.family === family);
   assert.equal(manifest.length, 1);
   const bindings = assembleHostFamilies(manifest, assembly)[family];
-  assert.equal(entries.length, 22);
+  assert.equal(entries.length, 23);
   assert.deepEqual(Object.keys(bindings).sort(), entries.map(entry => entry.channel).sort());
   const token = randomUUID();
   const mismatches: string[] = [];
@@ -372,7 +392,7 @@ test('two windows use the same official connection but cannot borrow the other d
   assert.deepEqual(await read(await first.call(adoptable)), { bots: [{ channel: 'telegram', identity: null }] });
   const selected = await hook(second, select, selection);
   assert.equal(selected.feishu.binding?.workingDevice?.isCurrent, true);
-  for (const lane of ['telegram', 'x', 'feishu', 'discord', 'wecom', 'dingtalk'] as const) {
+  for (const lane of ['telegram', 'x', 'feishu', 'discord', 'wecom', 'dingtalk', 'taptap'] as const) {
     assert.deepEqual(selected[lane], JSON.parse(JSON.stringify(f.manager.snapshot()[lane])), `${lane} lane crosses the native route intact`);
   }
   assert.equal(f.relay.count('provider.bind.select'), 1);
@@ -395,6 +415,26 @@ test('cancels a real outstanding Slack bind without revoking the installed team'
   assert.equal(view.pendingBind, null);
   assert.equal(view.bindings[0]?.teamId, 'T1');
   await until(() => f.relay.count('bind.revoke') === 1);
+});
+
+test('confirms a TapTap link only for the attempt and player shown on this computer', async t => {
+  const f = await fixture(t, 'taptap');
+  const first = await f.openWindow();
+  const second = await f.openWindow();
+  await denied(await second.call(confirm, confirmRequest, first.ticket));
+  await denied(await second.call(confirm, [{ ...confirmRequest[0], attemptId: 'other-attempt' }]));
+  await denied(await second.call(confirm, [{ ...confirmRequest[0], principalId: '10002' }]));
+  await denied(await second.call(confirm, [{ ...confirmRequest[0], provider: 'dingtalk' }]));
+  await denied(await second.call(confirm, [{ provider: 'taptap', attemptId: 'taptap-attempt' }]));
+  assert.equal(f.relay.count('provider.bind.confirm'), 0);
+  assert.equal(f.manager.snapshot().taptap.binding?.state, 'awaiting_confirmation');
+  await hook(second, confirm, confirmRequest);
+  await until(() => f.manager.snapshot().taptap.binding?.state === 'confirmed');
+  assert.equal(f.relay.count('provider.bind.confirm'), 1);
+  const { bindingId, principalId, scopeId } = f.manager.snapshot().taptap.binding!;
+  assert.deepEqual({ bindingId, principalId, scopeId }, { bindingId: 'bound-taptap', principalId: '10001', scopeId: '9001' });
+  await denied(await second.call(confirm, confirmRequest));
+  assert.equal(f.relay.count('provider.bind.confirm'), 1);
 });
 
 test('only the confirmed Telegram principal contributes groups from SQLite', async t => {

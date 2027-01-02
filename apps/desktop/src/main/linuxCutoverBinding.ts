@@ -1,5 +1,6 @@
 import { desktopTaskWriter } from './maker-ipc/pluginTaskWriterCore.js';
-import { type Surrender, withSharedRetirement, retirementFileKey } from './sharedTaskRetirementProofCore.js';
+import { restartStableIdentity } from './restartStableIdentityCore.js';
+import { recordedFileKey, type Surrender, withSharedRetirement, retirementFileKey } from './sharedTaskRetirementProofCore.js';
 import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync, type BigIntStats } from 'node:fs';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -30,12 +31,19 @@ export function linuxDesktopLaunchPaths(
   return linuxCutoverPaths(appData, region);
 }
 
-export function ownedDirectory(directory: string) {
+function ownedDirectoryStat(directory: string) {
   const stat = lstatSync(directory, { bigint: true });
   if (realpathSync.native(directory) !== directory || !stat.isDirectory() || !stat.ino || !process.getuid ||
       process.getuid() === 0 || stat.uid !== BigInt(process.getuid()) || (stat.mode & 0o022n)) return refuse();
-  return [stat.dev, stat.ino, stat.birthtimeNs].join('/');
+  return stat;
 }
+
+export function ownedDirectory(directory: string) {
+  const stat = ownedDirectoryStat(directory);
+  return [stat.dev, restartStableIdentity(stat)].join('/');
+}
+
+export function recordedDirectory(directory: string) { return restartStableIdentity(ownedDirectoryStat(directory)); }
 
 function syncDir(directory: string) {
   const fd = openSync(directory, constants.O_NOFOLLOW | constants.O_DIRECTORY | constants.O_RDONLY);
@@ -97,8 +105,8 @@ function pluginBinding(directory: string, receipt: {
   source: string; target: string; boot: string; id: string; registry: string; owner: string; generation: number;
 }) {
   return JSON.stringify(['plugin-task-retirement-v1', receipt.source, receipt.target, receipt.registry,
-    receipt.id, receipt.boot, receipt.owner, receipt.generation, ownedDirectory(directory),
-    retirementFileKey(join(directory, 'record.json'))]);
+    receipt.id, receipt.boot, receipt.owner, receipt.generation, recordedDirectory(directory),
+    recordedFileKey(join(directory, 'record.json'))]);
 }
 
 function boundReceipt(paths: LinuxPaths, directory = paths.receipt) {
@@ -107,8 +115,8 @@ function boundReceipt(paths: LinuxPaths, directory = paths.receipt) {
     if (receipt.version !== 1 || typeof receipt.boot !== 'string' || !receipt.boot.startsWith('linux:') || !uuid.test(receipt.boot.slice(6)) ||
         typeof receipt.owner !== 'string' || !receipt.owner || !Number.isSafeInteger(receipt.generation) ||
         typeof receipt.id !== 'string' || !uuid.test(receipt.id) ||
-        receipt.source === receipt.target || receipt.source !== ownedDirectory(paths.source) || receipt.target !== ownedDirectory(paths.target) ||
-        receipt.registry !== ownedDirectory(join(paths.source, '.dev-instances'))) return refuse();
+        receipt.source === receipt.target || receipt.source !== recordedDirectory(paths.source) || receipt.target !== recordedDirectory(paths.target) ||
+        receipt.registry !== recordedDirectory(join(paths.source, '.dev-instances'))) return refuse();
     const bound = { source: receipt.source, target: receipt.target, boot: receipt.boot, id: receipt.id, registry: receipt.registry,
       ...(receipt.shared === undefined ? {} : { shared: receipt.shared }), owner: receipt.owner, generation: Number(receipt.generation) };
     return { ...bound, plugin: typeof receipt.plugin === 'string' && bound.generation >= 0 &&
@@ -165,7 +173,7 @@ function archivePendingImport(paths: LinuxPaths, backup: string, receipt: Return
       const item = present(from);
       if (!item) continue;
       const to = join(payload, name);
-      if (present(to) || !allowed.has([item.dev, item.ino, item.birthtimeNs].join('/'))) return refuse();
+      if (present(to) || !allowed.has(restartStableIdentity(item))) return refuse();
       renameSync(from, to);
     }
     syncDir(payload);
@@ -197,14 +205,14 @@ function hasWithdrawnReceipt(paths: LinuxPaths) {
     if (!name.startsWith(prefix) || !uuid.test(name.slice(prefix.length))) return false;
     const archive = join(dirname(paths.receipt), name);
     const raw = readLinuxRecord(archive);
-    if (raw.source !== ownedDirectory(paths.source) || raw.target !== ownedDirectory(paths.target) ||
-        raw.registry !== ownedDirectory(join(paths.source, '.dev-instances'))) return false;
+    if (raw.source !== recordedDirectory(paths.source) || raw.target !== recordedDirectory(paths.target) ||
+        raw.registry !== recordedDirectory(join(paths.source, '.dev-instances'))) return false;
     return boundReceipt(paths, archive).id === name.slice(prefix.length) && readLinuxRecord(join(archive, 'withdrawing')).id === raw.id;
   });
 }
 
 function directoryKey(stat: BigIntStats) {
-  return stat.dev + '/' + stat.ino;
+  return stat.dev + ':' + stat.ino;
 }
 
 function presentKey(path: string) {
@@ -213,10 +221,8 @@ function presentKey(path: string) {
 }
 
 function recordedKey(value: unknown) {
-  if (typeof value !== 'string') return refuse();
-  const [dev, ino] = value.split('/');
-  if (!/^-?\d+$/.test(dev ?? '') || !/^-?\d+$/.test(ino ?? '')) return refuse();
-  return dev + '/' + ino;
+  if (typeof value !== 'string' || !/^\d+\/-?\d+$/.test(value)) return refuse();
+  return value;
 }
 
 function physicalLineage(path: string) {
@@ -228,13 +234,14 @@ function physicalLineage(path: string) {
     const resolved = link && statSync(current, { bigint: true, throwIfNoEntry: false });
     if (link && !resolved) return refuse();
     if (resolved) {
-      keys.add(directoryKey(resolved));
+      keys.add(directoryKey(resolved)).add(restartStableIdentity(resolved));
       nearest ??= current;
     }
     if (dirname(current) === current) break;
   }
   if (nearest) for (let current = realpathSync.native(nearest); ; current = dirname(current)) {
-    keys.add(directoryKey(statSync(current, { bigint: true })));
+    const stat = statSync(current, { bigint: true });
+    keys.add(directoryKey(stat)).add(restartStableIdentity(stat));
     if (dirname(current) === current) break;
   }
   return keys;
@@ -301,15 +308,16 @@ export function publishLinuxRetirement(paths: LinuxPaths, profile: string, boot:
     if (pending && !hasWithdrawnReceipt(paths)) return refuse();
     const receipt = withSharedRetirement(profile, paths.target, { id: randomUUID(), boot, owner, generation }, proof);
     const registry = join(profile, '.dev-instances');
-    const bound = { version: 1, ...receipt, source: ownedDirectory(profile), target: ownedDirectory(paths.target),
-      registry: ownedDirectory(registry) };
+    const opened = () => [profile, paths.target, registry].map(ownedDirectory).join();
+    const directories = opened();
+    const bound = { version: 1, ...receipt, source: recordedDirectory(profile), target: recordedDirectory(paths.target),
+      registry: recordedDirectory(registry) };
     const check = () => {
       proof?.assertSurrendered();
       if (verifyPlugin) {
         verifyPlugin();
         desktopTaskWriter.assertRetired();
-        if (generation < 0 || bound.source !== ownedDirectory(profile) || bound.target !== ownedDirectory(paths.target) ||
-            bound.registry !== ownedDirectory(registry)) return refuse();
+        if (generation < 0 || directories !== opened()) return refuse();
       }
     };
     publishRecord(paths.receipt, stage => verifyPlugin ? { ...bound, plugin: pluginBinding(stage, bound) } : bound, check);

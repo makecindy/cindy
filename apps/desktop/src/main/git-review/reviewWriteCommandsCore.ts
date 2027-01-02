@@ -7,13 +7,16 @@ import { enqueueGitRepoWrite } from '../git-snapshot/gitRepoWriteQueue.js';
 import { commitStagedChanges, GitReviewCommitError } from './commitOps.js';
 import { GitReviewPushError, pushBranch } from './pushOps.js';
 import { applyFileBatch, applyHunkSelection, GitReviewStageError } from './stageOps.js';
+import { sameRepoRoot } from './worktreeFingerprint.js';
 import { requireObject, requireString, throwIpcError } from '../utils/ipcValidate.js';
 import { readReviewData, parseTarget } from './readCore.js';
+import { parseOptionalRepoPath, revalidateActiveSelectedReviewRepo } from './multiRepoCore.js';
 import type {
   FileDiff,
   GitReviewDeps,
   ReviewCommitResult,
   ReviewDiffReadOptions,
+  ReviewFileOperationOptions,
   ReviewFileTarget,
   ReviewPushConfirmForce,
   ReviewPushResult,
@@ -59,6 +62,7 @@ async function runQueuedWrite<T>(
     admission?.check(scope.repoRoot, []);
     return enqueueGitRepoWrite(admission?.repoRoot ?? scope.repoRoot, async () => {
       admission?.check(scope.repoRoot ?? undefined, []);
+      await revalidateActiveSelectedReviewRepo(sessionId);
       await assertSessionWriteAllowed(sessionId, deps);
       const result = await task();
       admission?.check(scope.repoRoot ?? undefined, []);
@@ -79,6 +83,9 @@ function mapWriteError(err: unknown): never {
     if (err instanceof GitReviewStageError && err.kind === 'stale') {
       throwIpcError('STALE_DIFF', message);
     }
+    if (err instanceof GitReviewCommitError && err.kind === 'commit-failed') {
+      throwIpcError('COMMIT_FAILED', message);
+    }
     if (err instanceof GitReviewPushError && err.kind === 'lease-expired') {
       throwIpcError('PUSH_LEASE_EXPIRED', message);
     }
@@ -94,7 +101,7 @@ function mapWriteError(err: unknown): never {
 function isForwardableReviewIpcError(err: unknown): err is Error {
   return (
     err instanceof Error &&
-    /\[(INVALID_PARAMS|PRECONDITION_FAILED|STALE_DIFF|PUSH_LEASE_EXPIRED|PUSH_NO_REMOTE|SESSION_RUNNING|SSH_[A-Z_]+)\]/.test(
+    /\[(INVALID_PARAMS|PRECONDITION_FAILED|STALE_DIFF|COMMIT_FAILED|PUSH_LEASE_EXPIRED|PUSH_NO_REMOTE|SESSION_RUNNING|SSH_[A-Z_]+)\]/.test(
       err.message,
     )
   );
@@ -122,14 +129,24 @@ export function createReviewWriteCommands(
     action: ReviewStageAction,
     targets: ReviewFileTarget[],
     deps: GitReviewDeps = defaults,
+    options: ReviewFileOperationOptions = {},
   ): Promise<ReviewStageOperationResult> {
     if (targets.length === 0) throwIpcError('INVALID_PARAMS', 'targets are required');
     try {
       return await runQueuedWrite(acquire, sessionId, deps, async () => {
         const scope = await deps.resolveScope(sessionId);
+        if (action === 'discard' && options.expectedRepoRoot) {
+          if (!scope.repoRoot || !(await sameRepoRoot(scope.repoRoot, options.expectedRepoRoot))) {
+            throw new GitReviewStageError('diff is stale; refresh and retry', undefined, 'stale');
+          }
+        }
         const status = await deps.readStatus(scope);
-        const operation = await applyFileBatch(status.scope, status, action, targets);
-        const data = await readReviewData(sessionId, {}, deps);
+        const operation = await applyFileBatch(status.scope, status, action, targets, options);
+        const data = await readReviewData(
+          sessionId,
+          options.ignoreWhitespace ? { ignoreWhitespace: true } : {},
+          deps,
+        );
         return { data, operation };
       });
     } catch (err) {
@@ -220,21 +237,55 @@ export function createReviewWriteCommands(
   return { runReviewFileStageOperation, runReviewHunkStageOperation, runReviewCommit, runReviewPush };
 }
 
-export function parseTargets(payload: unknown): { sessionId: string; targets: ReviewFileTarget[] } {
+export function parseTargets(payload: unknown): {
+  sessionId: string;
+  targets: ReviewFileTarget[];
+  expectedRepoRoot?: string | null;
+  ignoreWhitespace?: boolean;
+  repoPath?: string;
+} {
   const obj = requireObject(payload);
   const rawTargets = obj.targets;
   if (!Array.isArray(rawTargets)) throwIpcError('INVALID_PARAMS', 'targets must be an array');
+  let expectedRepoRoot: string | null | undefined;
+  if (obj.expectedRepoRoot !== undefined) {
+    if (obj.expectedRepoRoot === null) {
+      expectedRepoRoot = null;
+    } else if (
+      typeof obj.expectedRepoRoot === 'string' &&
+      obj.expectedRepoRoot.length > 0 &&
+      obj.expectedRepoRoot.length <= 4096 &&
+      !obj.expectedRepoRoot.includes('\0')
+    ) {
+      expectedRepoRoot = obj.expectedRepoRoot;
+    } else {
+      throwIpcError('INVALID_PARAMS', 'expectedRepoRoot must be a non-empty string or null');
+    }
+  }
+  let ignoreWhitespace: boolean | undefined;
+  if (obj.ignoreWhitespace !== undefined) {
+    if (typeof obj.ignoreWhitespace !== 'boolean') {
+      throwIpcError('INVALID_PARAMS', 'ignoreWhitespace must be a boolean');
+    }
+    ignoreWhitespace = obj.ignoreWhitespace;
+  }
+  const repoPath = parseOptionalRepoPath(obj);
   return {
     sessionId: requireString(obj.sessionId, 'sessionId'),
     targets: rawTargets.map(parseTarget),
+    ...(expectedRepoRoot !== undefined ? { expectedRepoRoot } : {}),
+    ...(ignoreWhitespace !== undefined ? { ignoreWhitespace } : {}),
+    ...(repoPath !== null ? { repoPath } : {}),
   };
 }
-export function parseCommitPayload(payload: unknown): { sessionId: string; message: string; includeUnstaged: boolean } {
+export function parseCommitPayload(payload: unknown): { sessionId: string; message: string; includeUnstaged: boolean; repoPath?: string } {
   const obj = requireObject(payload);
+  const repoPath = parseOptionalRepoPath(obj);
   return {
     sessionId: requireString(obj.sessionId, 'sessionId'),
     message: requireString(obj.message, 'message'),
     includeUnstaged: obj.includeUnstaged === true,
+    ...(repoPath !== null ? { repoPath } : {}),
   };
 }
 
@@ -242,6 +293,7 @@ export function parsePushPayload(payload: unknown): {
   sessionId: string;
   confirmForce?: ReviewPushConfirmForce;
   syncBeforePush?: boolean;
+  repoPath?: string;
 } {
   const obj = requireObject(payload);
   let confirmForce: ReviewPushConfirmForce | undefined;
@@ -253,10 +305,12 @@ export function parsePushPayload(payload: unknown): {
     };
   }
   const syncBeforePush = obj.syncBeforePush === true ? true : undefined;
+  const repoPath = parseOptionalRepoPath(obj);
   return {
     sessionId: requireString(obj.sessionId, 'sessionId'),
     confirmForce,
     syncBeforePush,
+    ...(repoPath !== null ? { repoPath } : {}),
   };
 }
 

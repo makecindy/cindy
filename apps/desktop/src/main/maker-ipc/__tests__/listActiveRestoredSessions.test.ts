@@ -88,6 +88,23 @@ describe('maker:list-active publishable and restored sessions', () => {
     }]);
   });
 
+  it('includes a released completion only in v2 and keeps the running row on a new turn', async () => {
+    const rows = ['released', 'busy'].map(sessionId => ({
+      sessionId, isTurnRunning: false, activityPhase: 'completed', activityAttention: true,
+      activityCompletionToken: 'done-' + sessionId,
+    }));
+    const handler = createHandler(
+      [{ id: 'busy', agentKind: 'codex', workDir: '/work', isTurnRunning: () => true }],
+      rows,
+      [{ sessionId: 'busy', phase: 'running', attention: false }],
+    );
+    const running = expect.objectContaining({ sessionId: 'busy', isTurnRunning: true, activityPhase: 'running' });
+    expect(await handler({}, { summary: true })).toEqual([running]);
+    expect(await handler({}, { summary: true, snapshotVersion: 2 })).toEqual({
+      format: 'active-sessions-v2', sessions: [running, rows[0]],
+    });
+  });
+
   it('includes closed-runtime unread and silenced-hold rows in v2 without altering legacy responses', async () => {
     const handler = createHandler(
       [{ id: 'live-held', agentKind: 'codex', workDir: '/work', capabilities: undefined, isTurnRunning: () => false }],

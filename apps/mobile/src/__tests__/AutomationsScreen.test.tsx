@@ -65,15 +65,17 @@ vi.mock('react-native', async () => {
     onChangeText?: (v: string) => void;
     placeholder?: string;
     numberOfLines?: number;
+    accessibilityState?: { checked?: boolean };
     autoCapitalize?: string;
     autoCorrect?: boolean;
   };
-  const Box = ({ children, testID, onPress, disabled, numberOfLines }: Props) =>
+  const Box = ({ children, testID, onPress, disabled, numberOfLines, accessibilityState }: Props) =>
     createElement(
       'div',
       {
         'data-testid': testID,
         'data-disabled': disabled ? 'true' : undefined,
+        'aria-checked': accessibilityState?.checked,
         'data-number-of-lines': numberOfLines !== undefined ? String(numberOfLines) : undefined,
         onClick: disabled ? undefined : () => onPress?.(),
       },
@@ -1622,7 +1624,8 @@ describe('AutomationsScreen', () => {
       expect(refreshes).toHaveLength(0);
     });
 
-    it('keeps list status and order unchanged after pausing until the refresh ends', async () => {
+    it('flips the switch at once and keeps the row in place until the refresh ends', async () => {
+      const switchedOn = () => find('automations.switch.sched-1')?.getAttribute('aria-checked') === 'true';
       const rowIds = () =>
         Array.from(container.querySelectorAll('[data-testid^="automations.row."]')).map((el) =>
           el.getAttribute('data-testid'),
@@ -1633,7 +1636,7 @@ describe('AutomationsScreen', () => {
       await flush();
       expect(calls('maker:schedule:pause')).toHaveLength(1);
       expect(calls('maker:schedule:resume')).toHaveLength(0);
-      expect(find('automations.switch.sched-1')).toBeNull();
+      expect(switchedOn()).toBe(false);
       expect(rowIds()).toEqual(['automations.row.sched-1', 'automations.row.win-sched']);
       await click('automations.filter.paused');
       expect(row('sched-1')).toBeNull();
@@ -1641,9 +1644,22 @@ describe('AutomationsScreen', () => {
       expect(rowIds()).toEqual(['automations.row.sched-1', 'automations.row.win-sched']);
       await settleRefresh([{ ...daily, status: 'paused', updatedAt: 2_000 }]);
       expect(rowIds()).toEqual(['automations.row.win-sched', 'automations.row.sched-1']);
-      expect(find('automations.switch.sched-1')).not.toBeNull();
+      expect(switchedOn()).toBe(false);
       await click('automations.filter.paused');
       expect(row('sched-1')).not.toBeNull();
+    });
+
+    it('turns the switch back on when the computer refuses the pause', async () => {
+      const refused = Promise.withResolvers<never>();
+      write = () => refused.promise;
+      const switchedOn = () => find('automations.switch.sched-1')?.getAttribute('aria-checked') === 'true';
+      expect(switchedOn()).toBe(true);
+      await click('automations.switch.sched-1');
+      expect(switchedOn()).toBe(false);
+      await act(async () => refused.reject(new Error('pause refused')));
+      await flush();
+      expect(switchedOn()).toBe(true);
+      expect(h.alert).toHaveBeenCalled();
     });
 
     it('sends one run for repeated taps and unlocks after the refresh ends', async () => {
@@ -2171,6 +2187,30 @@ describe('AutomationsScreen', () => {
       persistentSession: shown,
       silentWhenIdle: shown,
     }));
+  });
+
+  it.each([
+    { presses: 1, expected: { persistentSession: false, targetSessionId: null } },
+    { presses: 2, expected: { persistentSession: true, targetSessionId: 'persist-1' } },
+  ])('saves the reuse binding after $presses presses of the reuse row', async ({ presses, expected }) => {
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+    await act(async () => root.render(
+      <AutomationFormSheet
+        visible
+        mode="edit"
+        initialDeviceId="mac-1"
+        initialSchedule={{ ...optionsSchedule, targetSessionId: 'persist-1' }}
+        targets={[{ deviceId: 'mac-1', deviceName: 'MacBook', online: true }]}
+        onSubmit={onSubmit}
+        onClose={vi.fn()}
+      />,
+    ));
+    await flush();
+    const row = container.querySelector('[data-testid="automations.form.persistent"]')!.parentElement!;
+    for (let press = 0; press < presses; press += 1) await act(async () => row.click());
+    await act(async () => (container.querySelector('[data-testid="automations.form.submit"]') as HTMLButtonElement).click());
+    await flush();
+    expect(onSubmit).toHaveBeenCalledWith('mac-1', expect.objectContaining(expected));
   });
 
   it('disables autocorrect and auto-capitalisation on the automation search field', async () => {

@@ -366,7 +366,7 @@ describe('cindy_scheduler MCP server (in-process smoke)', () => {
     } finally { await h.cleanup(); }
   });
 
-  it('list_tools(category=scheduler) lists all 11 tools by name', async () => {
+  it('list_tools(category=scheduler) lists all 11 tools with top-level param signatures and schema hint', async () => {
     const result = await h.client.callTool({
       name: 'list_tools',
       arguments: { category: 'scheduler' },
@@ -374,9 +374,11 @@ describe('cindy_scheduler MCP server (in-process smoke)', () => {
     const first = (result.content as Array<{ type: string; text: string }>)[0];
     const payload = JSON.parse(first.text) as {
       ok: boolean;
-      tools: { name: string }[];
+      tools: { name: string; params: string[]; description: string }[];
+      hint: string;
     };
     expect(payload.ok).toBe(true);
+    expect(payload.hint).toContain('list_tools({name})');
     const names = payload.tools.map((t) => t.name).sort();
     expect(names).toEqual([
       'schedule_create',
@@ -391,7 +393,73 @@ describe('cindy_scheduler MCP server (in-process smoke)', () => {
       'schedule_silence_current_run',
       'schedule_update',
     ]);
+    const byName = new Map(payload.tools.map((t) => [t.name, t]));
+    expect(byName.get('schedule_get')?.params).toEqual(['id', 'device?']);
+    expect(byName.get('schedule_list_runs')?.params).toEqual(['scheduleId', 'runId?', 'limit?', 'device?']);
+    expect(byName.get('schedule_update')?.params).toContain('id');
+    expect(byName.get('schedule_update')?.params).toContain('name?');
+    expect(byName.get('schedule_create')?.params).toContain('name');
+    expect(byName.get('schedule_create')?.params).toContain('preRunHook?');
+    for (const tool of payload.tools) {
+      expect(Array.isArray(tool.params)).toBe(true);
+    }
     await h.cleanup();
+  });
+
+  it('list_tools(category=scheduler) exposes schedule_set_pre_run_hook params and empty params for argless tools', async () => {
+    await h.cleanup();
+    h = await makeHarness({
+      hookScript: {
+        install: async () => ({
+          command: 'node check.mjs',
+          filePath: '/repo/scripts/schedule-checks/check.mjs',
+          content: 'process.exit(0)',
+          test: {
+            status: 'passed',
+            decision: 'run',
+            exitCode: 0,
+            timedOut: false,
+            aborted: false,
+            durationMs: 1,
+            stdout: '',
+            stderr: '',
+            stdoutTruncated: false,
+            stderrTruncated: false,
+          },
+        }),
+      },
+      webhookManagement: {
+        list: async () => ({ used: 0, limit: 10, endpoints: [] }),
+        release: async () => {},
+        restore: async () => {},
+      },
+    });
+    try {
+      const result = await h.client.callTool({
+        name: 'list_tools',
+        arguments: { category: 'scheduler' },
+      });
+      const payload = JSON.parse((result.content as Array<{ text: string }>)[0]!.text) as {
+        ok: boolean;
+        tools: { name: string; params: string[]; description: string }[];
+      };
+      expect(payload.ok).toBe(true);
+      const byName = new Map(payload.tools.map((t) => [t.name, t]));
+      expect(byName.get('schedule_set_pre_run_hook')?.params).toEqual([
+        'scheduleId?',
+        'script?',
+        'description?',
+        'workingDir?',
+        'scheduleName?',
+        'timeoutMs?',
+      ]);
+      expect(byName.get('schedule_set_pre_run_hook')?.description).toContain('scheduleName');
+      expect(byName.get('schedule_set_pre_run_hook')?.description).toContain('Node ESM');
+      expect(byName.get('schedule_set_pre_run_hook')?.description).toContain('timeoutMs');
+      expect(byName.get('schedule_webhook_list')?.params).toEqual([]);
+    } finally {
+      await h.cleanup();
+    }
   });
 
   it('asks the host before each call and does not run a denied one', async () => {
@@ -2406,6 +2474,7 @@ describe('schedule_set_pre_run_hook — 统一安装通道', () => {
     scheduleName?: string;
     workingDir?: string;
     currentCommand?: string;
+    timeoutMs?: number;
     providerId?: string;
     agentKind?: 'codex' | 'claude-code';
     model?: string;
@@ -2599,8 +2668,8 @@ describe('schedule_set_pre_run_hook — 统一安装通道', () => {
     expect(installCalls[0]).toMatchObject({ workingDir: '/repo' });
   });
 
-  it('传 scheduleId 重挂时保留任务现有 timeoutMs(修改脚本不动超时)', async () => {
-    const { registry, updates } = setup({
+  it('传 scheduleId 重挂时保留任务现有 timeoutMs 并透传给自测(修改脚本不动超时)', async () => {
+    const { registry, installCalls, updates } = setup({
       scheduleRow: {
         id: 'sch-1',
         name: 'PR 巡检',
@@ -2610,6 +2679,8 @@ describe('schedule_set_pre_run_hook — 统一安装通道', () => {
     });
     const env = await callTool(registry, { scheduleId: 'sch-1', script: 'process.exit(2)' });
     expect(env.ok).toBe(true);
+    expect(installCalls[0]).toMatchObject({ timeoutMs: 60_000 });
+    expect(env.data?.timeoutMs).toBe(60_000);
     expect(updates).toEqual([
       {
         id: 'sch-1',
@@ -2618,6 +2689,66 @@ describe('schedule_set_pre_run_hook — 统一安装通道', () => {
         },
       },
     ]);
+  });
+
+  it('传 timeoutMs 且带 scheduleId → 透传自测并更新任务 preRunHook.timeoutMs', async () => {
+    const { registry, installCalls, updates } = setup({
+      scheduleRow: {
+        id: 'sch-1',
+        name: 'PR 巡检',
+        workingDir: '/repo',
+        preRunHook: { command: 'node scripts/schedule-checks/old.mjs', timeoutMs: 60_000 },
+      },
+    });
+    const env = await callTool(registry, {
+      scheduleId: 'sch-1',
+      script: 'process.exit(2)',
+      timeoutMs: 90_000,
+    });
+    expect(env.ok).toBe(true);
+    expect(installCalls[0]).toMatchObject({ timeoutMs: 90_000 });
+    expect(env.data?.timeoutMs).toBe(90_000);
+    expect(updates).toEqual([
+      {
+        id: 'sch-1',
+        patch: {
+          preRunHook: { command: 'node scripts/schedule-checks/x.mjs', timeoutMs: 90_000 },
+        },
+      },
+    ]);
+  });
+
+  it('传 timeoutMs 但不传 scheduleId → 透传自测并在返回中回显 timeoutMs', async () => {
+    const { registry, installCalls, updates } = setup({});
+    const env = await callTool(registry, {
+      script: 'process.exit(2)',
+      scheduleName: 'PR Gate',
+      timeoutMs: 45_000,
+    });
+    expect(env.ok).toBe(true);
+    expect(installCalls[0]).toMatchObject({ scheduleName: 'PR Gate', timeoutMs: 45_000 });
+    expect(env.data?.attached).toBe(false);
+    expect(env.data?.timeoutMs).toBe(45_000);
+    expect(String(env.data?.hint)).toContain('timeoutMs');
+    expect(updates).toHaveLength(0);
+  });
+
+  it('拒绝未知参数(language / name)与非法 timeoutMs，保持 strictObject 校验', async () => {
+    const { registry, installCalls } = setup({});
+    const unknownKeys = await callTool(registry, {
+      script: 'process.exit(0)',
+      language: 'node',
+      name: 'PR Gate',
+    });
+    expect(unknownKeys.ok).toBe(false);
+    expect(unknownKeys.errorCode).toBe('INVALID_ARGS');
+    const badTimeout = await callTool(registry, {
+      script: 'process.exit(0)',
+      timeoutMs: 0,
+    });
+    expect(badTimeout.ok).toBe(false);
+    expect(badTimeout.errorCode).toBe('INVALID_ARGS');
+    expect(installCalls).toHaveLength(0);
   });
 
   it('不传 scheduleId → 只落盘返回 command,不挂载', async () => {

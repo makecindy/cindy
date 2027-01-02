@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { use, useRef, useState } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { i18n } from '@/i18n';
@@ -21,7 +21,11 @@ vi.mock('@/components/markdown/PlaintextEditor', async () => {
     }),
   };
 });
-vi.mock('../MarkdownRenderer', () => ({ MarkdownRenderer: () => <video aria-label="Preview video" tabIndex={0} /> }));
+vi.mock('../MarkdownRenderer', () => ({
+  MarkdownRenderer: ({ content }: { content: string }) => content === '# Retry section'
+    ? <h1 id="retry-section">Retry section</h1>
+    : <video aria-label="Preview video" tabIndex={0} />,
+}));
 vi.mock('../useCopyAsImage', () => ({ useCopyAsImage: () => ({ canAnnotate: false }) }));
 vi.mock('../FileLightbox', () => ({
   FileLightbox: () => state.pendingFile && <PendingFile ready={state.pendingFile} />,
@@ -167,7 +171,7 @@ it('refreshes the open code changes once after the file reload completes and kee
   expect(screen.queryByText(i18n.t('rightSidebar.review.loadingTitle'))).toBeNull();
   expect(screen.getByText('unstaged file.txt v1')).toBeTruthy();
   await act(async () => { reloads.shift()!.resolve({ success: true, data: 'current file v2', size: 16 }); });
-  expect(onRefreshed).toHaveBeenCalledWith(true);
+  expect(onRefreshed).not.toHaveBeenCalled();
   expect(fileDiff).toHaveBeenCalledTimes(4);
   expect(screen.getByRole('status').textContent).toBe(i18n.t('rightSidebar.review.loadingTitle'));
   expect(screen.getByText('unstaged file.txt v1')).toBeTruthy();
@@ -175,6 +179,7 @@ it('refreshes the open code changes once after the file reload completes and kee
   expect(screen.queryByText('unstaged file.txt v2')).toBeNull();
   await act(async () => { staged.resolve(); });
   await screen.findByText('unstaged file.txt v2');
+  expect(onRefreshed).toHaveBeenCalledExactlyOnceWith(true, 1);
   expect(screen.queryByRole('status')).toBeNull();
   expect(screen.getByText('staged file.txt v2')).toBeTruthy();
   expect(screen.queryByText('unstaged file.txt v1')).toBeNull();
@@ -374,6 +379,30 @@ it.each(['before', 'after'])('keeps the preview open when fullscreen exits %s Es
   fireEvent.keyDown(video, { key: 'Escape' });
   await act(async () => { await vi.advanceTimersByTimeAsync(210); });
   expect(close).toHaveBeenCalledOnce();
+});
+
+it('scrolls to the original section after retrying a failed attachment preview', async () => {
+  const readTextFilePreview = vi.fn()
+    .mockResolvedValueOnce({ success: false, reason: 'read_failed' })
+    .mockResolvedValue({ success: true, data: '# Retry section', size: 15 });
+  vi.stubGlobal('electronAPI', { readTextFilePreview });
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    return new DOMRect(0, this.id === 'retry-section' ? 600 : 0, 100, 100);
+  });
+  render(
+    <AttachmentCollectionContext.Provider value={[
+      { id: 'guide', name: 'guide.md', source: '/guide.md', kind: 'markdown' },
+      { id: 'notes', name: 'notes.md', source: '/notes.md', kind: 'markdown' },
+    ]}>
+      <TextLightbox filePath="/guide.md" initialFragment="retry-section" onClose={vi.fn()} />
+    </AttachmentCollectionContext.Provider>,
+  );
+
+  fireEvent.click(await screen.findByRole('button', { name: i18n.t('attachmentPreview.retry') }));
+  const title = await screen.findByRole('heading', { name: 'Retry section' });
+  const viewport = title.closest('[data-text-lightbox-search-root]');
+  await waitFor(() => expect(viewport?.scrollTop).toBe(600));
+  expect(readTextFilePreview).toHaveBeenCalledTimes(2);
 });
 
 it('opens the referenced line in a collection and returns focus even after switching files', async () => {

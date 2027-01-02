@@ -233,7 +233,7 @@ function fetchDeviceProvidersInternal(
 ): Promise<DeviceProvidersPayload> {
   const cached = getCachedDeviceProviders(deviceId);
   if (cached) return Promise.resolve(cached);
-  const fp = freshInflight.get(deviceId);
+  const fp = freshInflight.get(deviceId)?.promise;
   if (fp) {
     return joinProviderRead(
       deviceId,
@@ -334,23 +334,39 @@ export function invalidateDeviceProvidersForRefresh(deviceId: string): void {
   notifyDeviceProvidersGen(deviceId, 'fresh-invalidate');
 }
 
-const freshInflight = new Map<string, Promise<DeviceProvidersPayload>>();
+const freshInflight = new Map<string, { promise: Promise<DeviceProvidersPayload>; foreground: boolean }>();
 
 export async function fetchDeviceProvidersFresh(
   deviceId: string,
   fetcher: DeviceProvidersFetcher,
+  options?: { background?: boolean },
 ): Promise<DeviceProvidersPayload> {
+  const foreground = options?.background === false;
   const fp = freshInflight.get(deviceId);
-  if (fp) return joinProviderRead(deviceId, fp, (fromSuperseded) => fetchDeviceProvidersInternal(deviceId, fetcher, fromSuperseded));
+  if (fp && (!foreground || fp.foreground)) {
+    return joinProviderRead(deviceId, fp.promise, (fromSuperseded) => fetchDeviceProvidersInternal(deviceId, fetcher, fromSuperseded));
+  }
+
+  let bumped = false;
+  if (fp) {
+    freshInflight.delete(deviceId);
+    if (readGeneration.get(fp.promise) === getDeviceProvidersGen(deviceId)) {
+      deviceGen.set(deviceId, (deviceGen.get(deviceId) ?? 0) + 1);
+      notifyDeviceProvidersGen(deviceId, 'fresh-invalidate');
+      bumped = true;
+    }
+  }
 
   const ip = inflight.get(deviceId);
-  if (ip && readGeneration.get(ip) !== getDeviceProvidersGen(deviceId)) {
+  if (!foreground && ip && readGeneration.get(ip) !== getDeviceProvidersGen(deviceId)) {
     return joinProviderRead(deviceId, ip, (fromSuperseded) => fetchDeviceProvidersInternal(deviceId, fetcher, fromSuperseded));
   }
   if (ip) {
     inflight.delete(deviceId);
-    deviceGen.set(deviceId, (deviceGen.get(deviceId) ?? 0) + 1);
-    notifyDeviceProvidersGen(deviceId, 'fresh-invalidate');
+    if (!bumped && readGeneration.get(ip) === getDeviceProvidersGen(deviceId)) {
+      deviceGen.set(deviceId, (deviceGen.get(deviceId) ?? 0) + 1);
+      notifyDeviceProvidersGen(deviceId, 'fresh-invalidate');
+    }
   }
 
   const startGen = deviceGen.get(deviceId) ?? 0;
@@ -370,7 +386,7 @@ export async function fetchDeviceProvidersFresh(
           ? { modelVisibilityOverrides: res.modelVisibilityOverrides }
           : {}),
       };
-      if (freshInflight.get(deviceId) === p) freshInflight.delete(deviceId);
+      if (freshInflight.get(deviceId)?.promise === p) freshInflight.delete(deviceId);
       if (isCurrent()) {
         if (!expiry.remember(deviceId, payload, requestedAt, () => expireDeviceProviders(deviceId))) {
           cache.delete(deviceId);
@@ -385,14 +401,14 @@ export async function fetchDeviceProvidersFresh(
       return payload;
     })
     .catch((error: unknown) => {
-      if (freshInflight.get(deviceId) === p) freshInflight.delete(deviceId);
+      if (freshInflight.get(deviceId)?.promise === p) freshInflight.delete(deviceId);
       if (isCurrent() && !isDeviceProvidersSupersededError(error)) notifyDeviceProvidersError(deviceId, error);
       throw error;
     });
-  freshInflight.set(deviceId, p);
+  freshInflight.set(deviceId, { promise: p, foreground });
   readGeneration.set(p, startGen);
   void p.finally(() => {
-    if (freshInflight.get(deviceId) === p) freshInflight.delete(deviceId);
+    if (freshInflight.get(deviceId)?.promise === p) freshInflight.delete(deviceId);
   }).catch(() => undefined);
   return p;
 }

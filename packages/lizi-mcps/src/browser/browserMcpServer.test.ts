@@ -1984,6 +1984,43 @@ describe('browser · batch, cdp and target-tailored rules', () => {
     length: typeof text === 'number' ? text : text.length, text: typeof text === 'number' ? '' : text,
   } } });
 
+  it('rejects unsupported open and screenshot options with corrections before any batch step runs', async () => {
+    const h = await scripted(() => undefined);
+    try {
+      for (const field of ['background', 'active', 'maxWidth', 'width', 'height', 'path', 'outPath']) {
+        const open = field === 'background' || field === 'active';
+        const args = open
+          ? { action: 'open', url: 'https://a.test/', [field]: false }
+          : { action: 'screenshot', targetId: 't1', [field]: field.endsWith('ath') ? 'test.png' : 800 };
+        const expected = open ? '默认后台打开' : '直接返回图片';
+        const { isError, body } = await h.invoke(args);
+        expect(isError).toBe(true);
+        expect(JSON.stringify(body)).toContain(expected);
+        if (field !== 'outPath') {
+          expect(body.errorCode).toBe('INVALID_ARGS');
+          expect(body.data.validKeys).toContain('action');
+          expect(body.data.validation_errors[0].keys).toEqual([field]);
+        }
+        const batch = await h.invoke({ action: 'batch', steps: [{ action: 'tabs' }, args] });
+        expect(batch.isError).toBe(true);
+        expect(batch.body.message).toContain(expected);
+      }
+      expect(h.calls).toEqual([]);
+    } finally { await h.cleanup(); }
+  });
+
+  it('points to a supported upload target and a recipe identifier before dispatch', async () => {
+    const h = await scripted(() => undefined, { supportsSemanticQueries: () => false });
+    try {
+      const upload = await h.invoke({ action: 'upload', paths: ['/fake/file'], query: { label: 'file' } });
+      expect(upload.body.data.validation_errors[0].message).toContain('inputRef');
+      const recipe = await h.invoke({ action: 'recipe', inputs: { query: 'sample' } });
+      expect(recipe.body.message).toContain('siteguide');
+      expect(recipe.body.message).toContain('recipeId');
+      expect(h.calls).toEqual([]);
+    } finally { await h.cleanup(); }
+  });
+
   it('runs batch steps in order on the tab an earlier step opened and stops at the first failure', async () => {
     const h = await scripted((request) => {
       if (request.action === 'open') return { data: { targetId: 'tab-9', url: 'https://example.test/' } };
@@ -2605,7 +2642,10 @@ describe('browser · batch, cdp and target-tailored rules', () => {
       const proxy = (await listTools(h.client, { topic: 'proxy' })).body.rules['browser-workflow'];
       expect(proxy).not.toContain('proxyAllowedHostnames');
       expect(proxy).toContain('external');
-      expect((await listTools(h.client, { topic: 'upload' })).body.rules['browser-workflow']).toContain('1 GB');
+      const upload = (await listTools(h.client, { topic: 'upload' })).body.rules['browser-workflow'];
+      expect(upload).toContain('1 GB');
+      expect(upload).toContain('UPLOAD_PATH_NOT_ALLOWED');
+      expect(upload).toContain('仅侧边栏支持');
       const unknown = await listTools(h.client, { name: 'navigate' });
       expect(unknown.isError).toBe(true);
       expect(unknown.body).toMatchObject({ ok: false, errorCode: 'UNKNOWN_TOOL', data: { available: ['browser'] } });
@@ -2659,6 +2699,25 @@ describe('browser · batch, cdp and target-tailored rules', () => {
       expect(conflict.body.message).toContain('itemSelector 与已指定的 extract.from 冲突');
       expect(conflict.body.message).toContain('整批未执行');
       expect(h.calls).toHaveLength(0);
+    } finally { await h.cleanup(); }
+  });
+
+  it.each(['snapshot', 'act', 'batch'])('bounds the returned AI tree when the backend ignores limit (%s)', async action => {
+    const first = '- button "Next" [ref=e1]';
+    const refs = { e1: { role: 'button', name: 'Next' }, e2: { role: 'button', name: 'Back' } };
+    const h = await scripted(request => request.action === 'snapshot'
+      ? { data: { format: 'ai', snapshot: first + '\n- button "Back" [ref=e2]', refs, stats: { lines: 2 } } }
+      : undefined);
+    try {
+      const request = { kind: 'scroll' };
+      const { body } = await h.invoke({ targetId: 't1', action, ...(action === 'snapshot'
+        ? { limit: 1 }
+        : { afterSnapshot: { limit: 1 }, ...(action === 'batch' ? { steps: [{ action: 'act', request }] } : { request }) }) });
+      const result = action === 'snapshot' ? body : (action === 'batch' ? body.steps[0] : body).afterSnapshot;
+      expect(result.data.snapshot).toBe(first);
+      expect(result.data.refs).toEqual({ e1: refs.e1 });
+      expect(result.data.truncated).toBe(true);
+      expect(result.data.stats).toBeUndefined();
     } finally { await h.cleanup(); }
   });
 
@@ -2759,13 +2818,13 @@ describe('browser · batch, cdp and target-tailored rules', () => {
 
   it('keeps the browser error code and reason when every read fails', async () => {
     const failure = { ok: false, errorCode: 'BROWSER_RUNTIME_ACTION_FAILED', message: 'ADDRESS_UNVERIFIED: See reason.',
-      data: { error: 'ADDRESS_UNVERIFIED', reason: 'the tab now shows another address' } };
+      data: { error: 'ADDRESS_UNVERIFIED', reason: 'the tab now shows another address', cause: 'PAGE_UNAVAILABLE' } };
     const opened = await scripted((request) => request.action === 'open' ? failure : undefined);
     try {
       const { isError, body } = await opened.invoke({ action: 'read', url: 'https://a.test/' });
       expect(isError).toBe(true);
       expect(body).toMatchObject({ ok: false, errorCode: 'BROWSER_RUNTIME_ACTION_FAILED',
-        data: { error: 'ADDRESS_UNVERIFIED', reason: 'the tab now shows another address' } });
+        data: { error: 'ADDRESS_UNVERIFIED', reason: 'the tab now shows another address', cause: 'PAGE_UNAVAILABLE' } });
       expect(body.pages[0]).toMatchObject({ ok: false, errorCode: 'BROWSER_RUNTIME_ACTION_FAILED', error: 'ADDRESS_UNVERIFIED',
         reason: 'the tab now shows another address' });
     } finally { await opened.cleanup(); }
@@ -2778,7 +2837,9 @@ describe('browser · batch, cdp and target-tailored rules', () => {
       const { isError, body } = await reading.invoke({ action: 'read', targetId: 't1' });
       expect(isError).toBe(true);
       expect(body).toMatchObject({ ok: false, errorCode: 'BROWSER_RUNTIME_ACTION_FAILED', data: { error: 'ADDRESS_UNVERIFIED' } });
-      expect(body.pages[0]).toMatchObject({ ok: false, targetId: 't1', error: 'ADDRESS_UNVERIFIED', reason: 'the tab now shows another address' });
+      expect(body.pages[0]).toMatchObject({
+        ok: false, targetId: 't1', error: 'ADDRESS_UNVERIFIED', reason: 'the tab now shows another address', cause: 'PAGE_UNAVAILABLE',
+      });
     } finally { await reading.cleanup(); }
   });
 });

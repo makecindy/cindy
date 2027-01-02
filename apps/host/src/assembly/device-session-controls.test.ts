@@ -421,6 +421,38 @@ test('a phone sets, reads, pauses, resumes and clears a goal', { timeout: 30_000
   assert.equal(await status(), null);
 });
 
+test('a phone setting a budget-limited goal again keeps usage and waits until limits rise', { timeout: 30_000 }, async t => {
+  const h = await harness(t);
+  type Status = { status: string; objective: string; turnsUsed: number; tokensUsed: number; maxTurns: number | null; startedAt: number } | null;
+  const status = () => h.phone<Status>('maker:goal:get-status', TASK);
+  assert.deepEqual(await h.phone('maker:goal:set', {
+    sessionId: TASK, objective: 'First goal', limits: { maxTurns: 1, budgetTokens: null, noProgressLimit: 2 },
+  }), { ok: true });
+  const live = h.live();
+  const identity = { sessionInstanceId: live.instanceId, sessionTurnGeneration: live.generation,
+    turnOrigin: live.getCurrentTurnOrigin(), turnScope: 'foreground' };
+  live.emit({ type: 'text', data: { text: JSON.stringify({ goal_status: 'continue', reason: 'step 1' }) }, ...identity });
+  live.emit({ type: 'status', data: { isRunning: false, tokenUsage: 150 }, ...identity });
+  live.emit({ type: 'done', data: {}, ...identity });
+  await until(() => h.goalRow()?.status === 'budgetLimited');
+  const limited = (await status())!;
+  assert.deepEqual([limited.turnsUsed, limited.tokensUsed, limited.maxTurns], [1, 150, 1]);
+
+  assert.deepEqual(await h.phone('maker:goal:set', { sessionId: TASK, objective: 'Updated goal' }), { ok: true });
+  const afterReset = (await status())!;
+  assert.deepEqual([afterReset.status, afterReset.objective, afterReset.turnsUsed, afterReset.tokensUsed, afterReset.maxTurns, afterReset.startedAt],
+    ['budgetLimited', 'Updated goal', 1, 150, 1, limited.startedAt]);
+  assert.equal(h.live().sent.length, 1);
+
+  assert.deepEqual(await h.phone('maker:goal:set', {
+    sessionId: TASK, objective: 'Expanded goal', limits: { maxTurns: 2, budgetTokens: null, noProgressLimit: 2 },
+  }), { ok: true });
+  const expanded = (await status())!;
+  assert.deepEqual([expanded.status, expanded.objective, expanded.turnsUsed, expanded.tokensUsed, expanded.maxTurns, expanded.startedAt],
+    ['active', 'Expanded goal', 1, 150, 2, limited.startedAt]);
+  assert.equal(h.live().sent.length, 2);
+});
+
 const edits = (h: Harness, row: AgentInputQueuedMessage): Array<[string, unknown[]]> => [
   ['maker:input:update-content', [TASK, 'mine', phoneEdit(row, 'changed')]],
   ['maker:input:move', [TASK, 'mine', 1]],

@@ -97,6 +97,7 @@ import { Input, Textarea } from '@/components/ui/input';
 import { Slider } from '@/components/ui/slider';
 import { TrackbarRow } from '@/components/ui/trackbar-row';
 import { useSessionQuickSend } from './SessionQuickSendContext';
+import { COMPOSER_IMAGE_PREVIEW_LONG_EDGE } from '../../../shared/composerImagePreview';
 import './rich-answer.css';
 
 export function isInvalidRichImageSource(source: string): boolean {
@@ -121,19 +122,31 @@ const answerIcons = {
   star: Star,
 };
 
+const RICH_STATE_STORAGE_KEY = 'cindy.richAnswer.viewState.v1';
+
 const memory = new RichInteractionMemory({
   async read() {
-    return localStorage.getItem('cindy.richAnswer.viewState.v1');
+    return localStorage.getItem(RICH_STATE_STORAGE_KEY);
+  },
+  readSync() {
+    return localStorage.getItem(RICH_STATE_STORAGE_KEY);
   },
   writeSync(value) {
-    localStorage.setItem('cindy.richAnswer.viewState.v1', value);
+    localStorage.setItem(RICH_STATE_STORAGE_KEY, value);
   },
   async write(value) {
-    localStorage.setItem('cindy.richAnswer.viewState.v1', value);
+    localStorage.setItem(RICH_STATE_STORAGE_KEY, value);
   },
 });
 const submissions = new RichSubmissionController(memory);
 const calls = new RichCallController(memory);
+let mountedRichAnswers = 0;
+const handlePageHide = () => memory.flushSync();
+const handleStorage = (event: StorageEvent) => {
+  if (event.storageArea && event.storageArea !== localStorage) return;
+  if (event.key !== null && event.key !== RICH_STATE_STORAGE_KEY) return;
+  void memory.reload();
+};
 
 function RichCallAction({ node, request, issue, stateKey, receiptKey, ready }: {
   node: RichNode; request?: RichCallRequest; issue?: RichCallIssue; stateKey: string; receiptKey: string; ready: boolean;
@@ -316,6 +329,39 @@ function RichSendAction({ node, text, issue, receiptKey, ready, style }: {
     {choice ? <div className="rich-answer-choice-details">{preview}{messages}</div> : messages}
   </div>;
 }
+export type RichMediaRenderOptions = {
+  preserveOriginal?: boolean;
+};
+
+const RICH_MEDIA_SIZE_KEYS = ['width', 'height', 'minHeight', 'maxHeight'] as const;
+type RichMediaSize = Partial<Record<(typeof RICH_MEDIA_SIZE_KEYS)[number], string | number>>;
+
+function mergeRichMediaSize(
+  inherited: RichMediaSize,
+  visual: ReturnType<typeof richVisualStyle>,
+): RichMediaSize {
+  let next: RichMediaSize | undefined;
+  for (const key of RICH_MEDIA_SIZE_KEYS) {
+    if (visual[key] !== undefined) {
+      next ??= { ...inherited };
+      next[key] = visual[key];
+    }
+  }
+  return next ?? inherited;
+}
+
+function needsOriginalRichMediaSize(size: RichMediaSize, answerWidth: number | undefined): boolean {
+  const { width, height, minHeight, maxHeight } = size;
+  const boundedWidth = width === undefined || width === 'auto'
+    ? (answerWidth ?? 0) <= COMPOSER_IMAGE_PREVIEW_LONG_EDGE
+    : typeof width === 'number' && width <= 480;
+  const boundedMaxHeight = maxHeight === undefined || (typeof maxHeight === 'number' && maxHeight <= 420);
+  const boundedMinHeight = minHeight === undefined || (typeof minHeight === 'number' && minHeight <= 420);
+  const boundedHeight = height === undefined || height === 'auto' ||
+    (typeof height === 'number' && height <= 420 && typeof width === 'number' && width <= 480);
+  return !(boundedWidth && boundedMaxHeight && boundedMinHeight && boundedHeight);
+}
+
 export function RichAnswer({
   source,
   complete,
@@ -327,7 +373,7 @@ export function RichAnswer({
   source: string;
   complete: boolean;
   stateKey: string;
-  renderMedia?: (node: RichNode) => ReactNode;
+  renderMedia?: (node: RichNode, options?: RichMediaRenderOptions) => ReactNode;
   resolveImage?: RichImageResolver;
   renderMarkdown: (source: string, id: string) => ReactNode;
 }) {
@@ -377,7 +423,7 @@ function RichAnswerDocument({
   source: string;
   complete: boolean;
   stateKey: string;
-  renderMedia?: (node: RichNode) => ReactNode;
+  renderMedia?: (node: RichNode, options?: RichMediaRenderOptions) => ReactNode;
   resolveImage?: RichImageResolver;
   renderMarkdown: (source: string, id: string) => ReactNode;
 }) {
@@ -386,17 +432,27 @@ function RichAnswerDocument({
   const doc = useMemo(() => parser.current.update(source, complete), [source, complete]);
   const edited = useSyncExternalStore(memory.subscribe, () => memory.get(stateKey));
   useEffect(() => {
-    void memory.load();
-    const save = () => memory.flushSync();
-    window.addEventListener('pagehide', save);
+    if (mountedRichAnswers === 0) {
+      window.addEventListener('pagehide', handlePageHide);
+      window.addEventListener('storage', handleStorage);
+      void memory.reload();
+    } else {
+      void memory.load();
+    }
+    mountedRichAnswers += 1;
     return () => {
-      window.removeEventListener('pagehide', save);
+      mountedRichAnswers -= 1;
+      if (mountedRichAnswers === 0) {
+        window.removeEventListener('pagehide', handlePageHide);
+        window.removeEventListener('storage', handleStorage);
+      }
       void memory.flush();
     };
   }, []);
   const needsWidth = useMemo(() => {
     if (source.includes(RICH_WIDTH) || source.includes('\\u')) return true;
     for (const node of doc.nodes.values()) {
+      if (node.kind === 'image') return true;
       if (node.kind !== 'row' && node.kind !== 'grid') continue;
       if (typeof richVisualStyle(node, palette).height === 'number') return true;
       const style = node.props.style;
@@ -423,14 +479,22 @@ function RichAnswerDocument({
     }) : found;
   const awaited = richAwaitedResults(doc, rootValues);
   const apply = (node: RichNode, values: RichValues) => memory.set(stateKey, richAction(node, values));
-  const render = (id: string, values: RichValues = rootValues, path = '', width = answerWidth): ReactNode => {
+  const render = (
+    id: string,
+    values: RichValues = rootValues,
+    path = '',
+    width = answerWidth,
+    inheritedMediaSize: RichMediaSize = {},
+    expanded = false,
+  ): ReactNode => {
     const node = nodeAt(id, values);
     if (!node || richHidden(node)) return null;
-    const content = renderContent(id, values, path, width);
-    const result = node.props.expand === true && isValidElement(content)
-      ? <RichExpandable label={richString(node, 'label')} body={(dialogWidth) => renderContent(id, richWithWidth(values, dialogWidth), path, dialogWidth)}>{content}</RichExpandable>
-      : content;
     const visual = richVisualStyle(node, palette);
+    const mediaSize = mergeRichMediaSize(inheritedMediaSize, visual);
+    const content = renderContent(id, values, path, width, mediaSize, expanded);
+    const result = node.props.expand === true && isValidElement(content)
+      ? <RichExpandable label={richString(node, 'label')} body={(dialogWidth) => renderContent(id, richWithWidth(values, dialogWidth), path, dialogWidth, mediaSize, true)}>{content}</RichExpandable>
+      : content;
     if (!isValidElement(result) || !Object.keys(visual).length) return result;
     const element = result as ReactElement<{ style?: CSSProperties }>;
     const media = ['image', 'video', 'audio'].includes(node.kind);
@@ -465,7 +529,14 @@ function RichAnswerDocument({
       } as CSSProperties,
     });
   };
-  const renderContent = (id: string, values: RichValues, path: string, width: number | undefined = answerWidth): ReactNode => {
+  const renderContent = (
+    id: string,
+    values: RichValues,
+    path: string,
+    width: number | undefined = answerWidth,
+    mediaSize: RichMediaSize,
+    expanded: boolean,
+  ): ReactNode => {
     const found = nodeAt(id, values);
     if (!found || richHidden(found)) return null;
     const node = shownNode(found, values);
@@ -494,14 +565,17 @@ function RichAnswerDocument({
       );
     const bind = richString(node, 'bind', id),
       label = richString(node, 'label');
-    const children = node.children.map((child) => <Fragment key={child}>{render(child, values, path, width)}</Fragment>);
+    const children = node.children.map((child) => <Fragment key={child}>{render(child, values, path, width, mediaSize, expanded)}</Fragment>);
     if (['image', 'video', 'audio'].includes(node.kind) && renderMedia) {
       const dynamic = node.props.src !== null && typeof node.props.src === 'object';
       const src = dynamic ? richMediaSource(node, values) : null;
       if (dynamic && !src) return null;
       return (
         <div className="rich-answer-content rich-answer-media">
-          {renderMedia(dynamic ? { ...node, props: { ...node.props, src } } : node)}
+          {renderMedia(
+            dynamic ? { ...node, props: { ...node.props, src } } : node,
+            { preserveOriginal: expanded || needsOriginalRichMediaSize(mediaSize, width) },
+          )}
           {richString(node, 'caption') && (
             <div className="rich-answer-caption">{richString(node, 'caption')}</div>
           )}
@@ -746,7 +820,7 @@ function RichAnswerDocument({
             </div>
             {node.children.map((child) => (
               <div key={child} role="tabpanel" hidden={selected !== child}>
-                {render(child, values, path, width)}
+                {render(child, values, path, width, mediaSize, expanded)}
               </div>
             ))}
           </div>
@@ -762,7 +836,7 @@ function RichAnswerDocument({
               const scope = richRepeatScope(values, as, item, index, items.length);
               return (
                 <div key={index} className="rich-answer-layout rich-answer-stack rich-answer-repeat-item">
-                  {node.children.map((child) => <Fragment key={child}>{render(child, scope, `${path}#${index}`, width)}</Fragment>)}
+                  {node.children.map((child) => <Fragment key={child}>{render(child, scope, `${path}#${index}`, width, mediaSize, expanded)}</Fragment>)}
                 </div>
               );
             })}
@@ -932,7 +1006,41 @@ function RichAnswerDocument({
           )}
         </div>
       )}
+      {doc.issues > 0 && complete && <RejectedBlockSource source={source} />}
     </div>
+  );
+}
+
+function RejectedBlockSource({ source }: { source: string }) {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  const [feedback, setFeedback] = useState<'copied' | 'failed'>();
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(source);
+      setFeedback('copied');
+    } catch {
+      setFeedback('failed');
+    }
+  };
+  return (
+    <details onToggle={event => {
+      setOpen(event.currentTarget.open);
+      setFeedback(undefined);
+    }}>
+      <summary data-chat-copy-exclude className="rich-answer-caption">{t('richAnswer.viewSource')}</summary>
+      {open && <>
+        <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-all select-text rounded-lg bg-[var(--surface)] p-3 text-12">{source}</pre>
+        <div data-chat-copy-exclude className="flex flex-wrap items-center gap-2">
+          <Button type="button" variant="secondary" tone="quiet" compact onClick={copy}>
+            {t('richAnswer.copySource')}
+          </Button>
+          {feedback && <span className="rich-answer-caption" role="status">
+            {feedback === 'copied' ? t('chat.messageActionBar.copied') : t('richAnswer.copySourceFailed')}
+          </span>}
+        </div>
+      </>}
+    </details>
   );
 }
 

@@ -60,7 +60,7 @@ import {
 import { prewarmVoiceInputAudio } from './audioContextPool';
 import { createVoiceInputAudioProfile } from './audioProfile';
 import { startVoiceInputCaptureSession } from './captureSession';
-import { captureEventDiagnostic } from './captureDiagnostics';
+import { captureEventDebugDetails, captureEventDiagnostic } from './captureDiagnostics';
 import { trackPendingVoiceInputRun, type PendingVoiceInputRun } from './pendingVoiceInputRun';
 import { streamRetainedAudioToMain } from './failedAudioReplay';
 import {
@@ -87,6 +87,7 @@ import {
   type EditorTextRange,
 } from './editorRangeMapping';
 import { mapTextTargetWatchRange } from './textTargetDictionaryWatch';
+import { useUnsentWork } from '@/lib/unsentWork';
 import { getVoiceInputErrorMessageKey, VOICE_INPUT_ERROR_CODE_KEYS } from './overlayErrors';
 import {
   hasArmedDetachedVoiceDraft,
@@ -1962,7 +1963,7 @@ export function useVoiceInput(
         if (diagnostic) {
           log.warn('microphone capture failed', diagnostic);
         } else {
-          log.debug('microphone engine', event, details);
+          log.debug('microphone engine', event, captureEventDebugDetails(details));
         }
       },
       getFallbackMessage: formatMicrophoneFallbackMessage,
@@ -2609,6 +2610,9 @@ export function useVoiceInput(
     voiceInputSettings.refinementEnabled,
   ]);
 
+  const isBusy = state === 'listening' || state === 'submitting' || state === 'refining';
+  useUnsentWork('dictation', isBusy);
+
   return {
     state,
     draftText,
@@ -2618,7 +2622,7 @@ export function useVoiceInput(
     canRetryRecognition,
     isListening: state === 'listening',
     isCaptureReady: state === 'listening' && captureReady,
-    isBusy: state === 'listening' || state === 'submitting' || state === 'refining',
+    isBusy,
     speakerFiltered,
     canUndoRefinement,
     undoRefinement,

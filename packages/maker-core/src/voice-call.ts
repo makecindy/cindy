@@ -1204,6 +1204,10 @@ function parseReply(text: string): Action[] {
   }
 }
 
+function normalizeHandoffContent(text: string): string {
+  return text.replace(/\s+/g, " ").trim();
+}
+
 export class VoiceCallContext {
   readonly record: VoiceCallRecord;
   private stopped = false;
@@ -1212,6 +1216,9 @@ export class VoiceCallContext {
   private active: AbortController | undefined;
   private readonly sends = new Map<string, Promise<boolean>>();
   private readonly dispatches = new Map<string, Promise<boolean>>();
+  private readonly dispatchTaskIds = new Map<string, string>();
+  private readonly turnDispatchCounts = new Map<string, number>();
+  private readonly usedTaskIds = new Set<string>();
   private readonly promoted = new Set<string>();
 
   constructor(
@@ -1278,17 +1285,29 @@ export class VoiceCallContext {
     return true;
   }
 
+  handoffNativeTurnWithTaskId(
+    id: string,
+    supplement: string,
+    requestText?: string,
+    delivery?: VoiceCallHandoffDelivery,
+  ): Promise<{ accepted: boolean; taskId?: string }> {
+    const turn = this.record.turns.find(t => t.id === id && t.role === 'user' && t.complete);
+    const override = requestText?.trim();
+    if (override && override.length > 8_000) return Promise.resolve({ accepted: false });
+    return turn && !this.stopped && supplement.length <= 8_000
+      ? this.dispatchWithTaskId(turn, supplement, override || undefined, delivery)
+      : Promise.resolve({ accepted: false });
+  }
+
   handoffNativeTurn(
     id: string,
     supplement: string,
     requestText?: string,
     delivery?: VoiceCallHandoffDelivery,
   ): Promise<boolean> {
-    const turn = this.record.turns.find(t => t.id === id && t.role === 'user' && t.complete);
-    const override = requestText?.trim();
-    if (override && override.length > 8_000) return Promise.resolve(false);
-    return turn && !this.stopped && supplement.length <= 8_000
-      ? this.dispatch(turn, supplement, override || undefined, delivery) : Promise.resolve(false);
+    return this.handoffNativeTurnWithTaskId(id, supplement, requestText, delivery).then(
+      (result) => result.accepted,
+    );
   }
 
   cancelHandoff(id: string): boolean {
@@ -1298,7 +1317,15 @@ export class VoiceCallContext {
     );
     if (idx < 0) return false;
     const [removed] = this.record.handoffs.splice(idx, 1);
-    if (removed) this.dispatches.delete(removed.inputId);
+    if (removed) {
+      this.dispatches.delete(removed.id);
+      for (const [key, taskId] of this.dispatchTaskIds) {
+        if (taskId === removed.id) {
+          this.dispatchTaskIds.delete(key);
+          break;
+        }
+      }
+    }
     this.publish();
     return true;
   }
@@ -1334,7 +1361,7 @@ export class VoiceCallContext {
         if (this.stopped) return false;
         try {
           if (forceHandoff) return await this.dispatch(turn, "");
-          if (this.promoted.has(id)) return this.dispatches.get(id) ?? false;
+          if (this.promoted.has(id)) return this.promotedDispatch(turn) ?? false;
           if (
             this.record.turns.filter((item) => item.role === "user").at(-1) !==
             turn
@@ -1343,7 +1370,7 @@ export class VoiceCallContext {
           await this.respond(turn);
           return true;
         } catch {
-          if (this.promoted.has(id)) return this.dispatches.get(id) ?? false;
+          if (this.promoted.has(id)) return this.promotedDispatch(turn) ?? false;
           if (
             this.stopped ||
             this.record.turns.filter((item) => item.role === "user").at(-1) !==
@@ -1371,33 +1398,92 @@ export class VoiceCallContext {
     return this.dispatch(turn, "");
   }
 
+  private promotedDispatch(turn: VoiceCallTurn): Promise<boolean> | undefined {
+    const taskId = this.dispatchTaskIds.get(this.dispatchKey(turn));
+    return taskId ? this.dispatches.get(taskId) : undefined;
+  }
+
+  private dispatchKey(turn: VoiceCallTurn, overrideOriginal?: string): string {
+    const original = overrideOriginal?.trim() || turn.text;
+    return `${turn.id}\0${normalizeHandoffContent(original)}`;
+  }
+
+  private allocateTaskId(turnId: string): string {
+    let count = this.turnDispatchCounts.get(turnId) ?? 0;
+    for (;;) {
+      count += 1;
+      const candidate =
+        count === 1
+          ? `voice-task:${this.record.callId}:${turnId}`
+          : `voice-task:${this.record.callId}:${count}:${turnId}`;
+      if (
+        !this.usedTaskIds.has(candidate) &&
+        !this.dispatches.has(candidate) &&
+        !this.record.handoffs.some((item) => item.id === candidate)
+      ) {
+        this.turnDispatchCounts.set(turnId, count);
+        this.usedTaskIds.add(candidate);
+        return candidate;
+      }
+    }
+  }
+
   private dispatch(
     turn: VoiceCallTurn,
     supplement: string,
     overrideOriginal?: string,
     delivery?: VoiceCallHandoffDelivery,
   ): Promise<boolean> {
-    const pending = this.dispatches.get(turn.id);
-    if (pending) return pending;
-    const promise = this.dispatchOnce(turn, supplement, overrideOriginal, delivery);
-    this.dispatches.set(turn.id, promise);
+    return this.dispatchWithTaskId(turn, supplement, overrideOriginal, delivery).then(
+      (result) => result.accepted,
+    );
+  }
+
+  private dispatchWithTaskId(
+    turn: VoiceCallTurn,
+    supplement: string,
+    overrideOriginal?: string,
+    delivery?: VoiceCallHandoffDelivery,
+  ): Promise<{ accepted: boolean; taskId?: string }> {
+    if (this.stopped) return Promise.resolve({ accepted: false });
+    const key = this.dispatchKey(turn, overrideOriginal);
+    let taskId = this.dispatchTaskIds.get(key);
+    if (taskId) {
+      const pending = this.dispatches.get(taskId);
+      if (pending) return pending.then((accepted) => ({ accepted, taskId }));
+    } else {
+      if (this.record.handoffs.length >= 2_000) {
+        return Promise.resolve({ accepted: false });
+      }
+      taskId = this.allocateTaskId(turn.id);
+      this.dispatchTaskIds.set(key, taskId);
+    }
+    const assignedId = taskId;
+    const promise = this.dispatchOnce(assignedId, turn, supplement, overrideOriginal, delivery);
+    this.dispatches.set(assignedId, promise);
     void promise.then(
       (ok) => {
-        if (!ok) this.dispatches.delete(turn.id);
+        if (!ok && this.dispatches.get(assignedId) === promise) {
+          this.dispatches.delete(assignedId);
+        }
       },
-      () => this.dispatches.delete(turn.id),
+      () => {
+        if (this.dispatches.get(assignedId) === promise) {
+          this.dispatches.delete(assignedId);
+        }
+      },
     );
-    return promise;
+    return promise.then((accepted) => ({ accepted, taskId: assignedId }));
   }
 
   private async dispatchOnce(
+    id: string,
     turn: VoiceCallTurn,
     supplement: string,
     overrideOriginal?: string,
     delivery?: VoiceCallHandoffDelivery,
   ): Promise<boolean> {
     if (this.stopped) return false;
-    const id = `voice-task:${this.record.callId}:${turn.id}`;
     const previous = this.record.handoffs.find((item) => item.id === id);
     if (previous?.state === "accepted" || previous?.state === "completed")
       return true;
@@ -1421,7 +1507,17 @@ export class VoiceCallContext {
       })
       .catch(() => false);
     handoff.state = accepted ? "accepted" : "failed";
-    if (!accepted) turn.failed = true;
+    if (accepted) {
+      delete turn.failed;
+    } else if (
+      !this.record.handoffs.some(
+        (item) =>
+          item.inputId === turn.id &&
+          (item.state === "accepted" || item.state === "completed"),
+      )
+    ) {
+      turn.failed = true;
+    }
     this.publish();
     return accepted;
   }

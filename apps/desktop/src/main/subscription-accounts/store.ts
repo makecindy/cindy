@@ -21,6 +21,7 @@ import {
 } from '../../shared/subscriptionAccounts.js';
 import { DEFAULT_ROUTE_STRATEGY, routeStrategyOf } from '../../shared/routeStrategy.js';
 import { legacyCodexAccountHome } from '../maker-host/codex-account-path.js';
+import { profileHandoverEpoch } from '../profileHandoverEpoch.js';
 import { getUserDataDir } from '../userDataPath.js';
 
 const legacyProviderIdValid = (id: string) => id !== 'openai' && /^[a-z0-9_-]{1,40}$/.test(id);
@@ -126,7 +127,7 @@ export function normalizePoolFile(raw: unknown): PoolFile {
 }
 const store = createOverrideSettingsFile<PoolFile>({
   filePath: () => ownerScopedUserDataPath('subscription-accounts.json'),
-  scopeKey: activeOwnerScopeKey,
+  scopeKey: () => activeOwnerScopeKey() + profileHandoverEpoch(),
   defaults: { pools: {}, bindings: {} },
   normalize: normalizePoolFile,
   log: desktopMakerLogger,

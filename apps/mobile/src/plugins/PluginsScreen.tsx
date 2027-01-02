@@ -1,6 +1,6 @@
 import { isValidPluginResourceId } from "@cindy/plugin-protocol";
 import { pluginUiApprovalNotice } from "./pluginUiApprovalNotice";
-import { groupPluginShareUrl } from "./groupPluginShare";
+import { groupPluginShareUrl, readPublicGroupPlugin } from "./groupPluginShare";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
@@ -116,6 +116,31 @@ export default function PluginsScreen() {
   const auth = useAuth();
   return <PluginDirectory key={auth.accountGeneration} />;
 }
+function PublicGroupPluginDetails({ pluginId }: { pluginId: string }) {
+  const { t } = useTranslation();
+  const styles = useThemedStyles(makeStyles);
+  const [plugin, setPlugin] = useState<Awaited<ReturnType<typeof readPublicGroupPlugin>> | null>();
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    let current = true;
+    void readPublicGroupPlugin(pluginId).then(
+      item => { if (current) setPlugin(item); },
+      () => { if (current) setPlugin(null); },
+    );
+    return () => { current = false; };
+  }, [pluginId, attempt]);
+  if (plugin === undefined) return <ActivityIndicator />;
+  if (!plugin) return <Pressable accessibilityRole="button" style={styles.button}
+    onPress={() => { setPlugin(undefined); setAttempt(value => value + 1); }}>
+    <Text style={styles.controlText}>{t("plugins.market.readFailed")} · {t("plugins.retry")}</Text>
+  </Pressable>;
+  return <View style={styles.publicPlugin}>
+    <Text style={styles.controlText} numberOfLines={2}>{plugin.name}</Text>
+    <Text style={styles.note} numberOfLines={1}>{[plugin.displayAuthor || plugin.author, plugin.currentRelease.version].filter(Boolean).join(" · ")}</Text>
+    {plugin.description ? <Text style={styles.preview} numberOfLines={5}>{plugin.description}</Text> : null}
+  </View>;
+}
+
 function PluginDirectory() {
   const auth = useAuth(),
     router = useRouter(),
@@ -262,8 +287,9 @@ function PluginDirectory() {
     !!management.state.snapshot &&
     management.state.online;
   const managementAvailable = managementReady && !managementLocked;
-  const publicShareUrl = initialPlugin && !organizationShare && !devices.loading
-    && ["noComputer", "offline", "outdated", "failed"].includes(market.status) ? groupPluginShareUrl(sharedPluginShareId) : undefined;
+  const publicPlugin = initialPlugin && !organizationShare && !devices.loading
+    && ["noComputer", "offline", "outdated", "failed"].includes(market.status) ? initialPlugin : undefined;
+  const publicShareUrl = publicPlugin ? groupPluginShareUrl(sharedPluginShareId) : undefined;
   const marketDetail = selected ? null : market.detail;
   const marketView = {
     ...market,
@@ -747,12 +773,12 @@ function PluginDirectory() {
   const pageNotice = noticeInList ? holderNoticeProps : undefined;
   const showInstalled = !!query.trim() || segment === "installed";
   const showMarket = !!query.trim() || segment === "market";
-  const publicShareLink = showMarket && publicShareUrl ? (
+  const publicShareLink = !showMarket || !publicPlugin || !focused ? null : publicShareUrl ? (
     <Pressable testID="plugins.openGroupShare" accessibilityRole="link" style={styles.button}
       onPress={() => void Linking.openURL(publicShareUrl).catch(() => showSettingsNotice(t("plugins.settingsLinkUnavailable")))}>
       <Text style={styles.controlText}>{t("plugins.openLinkHost", { host: new URL(publicShareUrl).host })}</Text>
     </Pressable>
-  ) : null;
+  ) : <PublicGroupPluginDetails key={publicPlugin} pluginId={publicPlugin} />;
   const installedDirectory = (
     <>
       {androidDirectoryLoading && !items.length ? (
@@ -1582,6 +1608,7 @@ const makeStyles = (c: ThemeColors) =>
       fontWeight: fontWeight.medium,
       color: c.textPrimary,
     },
+    publicPlugin: { padding: spacing.md, gap: spacing.xs },
     preview: {
       fontSize: typeScale.bodySmall,
       lineHeight: lineHeight.bodySmall,

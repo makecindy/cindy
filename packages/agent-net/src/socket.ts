@@ -1,7 +1,8 @@
 import { sealNotification, AgentNetClient, AgentNetUplink } from '@cindy/agent-net-relay/client';
 import { verifyCertificate, verifyDelegation } from '@cindy/agent-net-relay';
+import { notificationCandidates } from './notificationCandidates.js';
 import { AgentNetSocket as PortableSocket } from './portableSocket.js';
-import type { PortableSocketOptions, SocketClient, SocketUplink } from './socketPorts.js';
+import type { PortableSocketOptions, SocketClient, SocketUplink, UplinkOptions } from './socketPorts.js';
 import { isUsableIpv6Candidate, type TransportOptions } from './types.js';
 import { createCoreTransport } from './transport.js';
 import { LanDiscovery } from './lan.js';
@@ -50,11 +51,11 @@ export class AgentNetSocket extends PortableSocket {
     }
   }
 
-  protected override connectUplink(client: SocketClient): Promise<SocketUplink> {
-    if (!this.executorClosed) return client.connect();
+  protected override connectUplink(client: SocketClient, options: UplinkOptions): Promise<SocketUplink> {
+    if (!this.executorClosed) return client.connect(options);
     if (!(client instanceof AgentNetClient) || client.connect !== AgentNetClient.prototype.connect) {
       this.rejectClose!(new Error('AGENT_NET_CLOSE_UNVERIFIED'));
-      return client.connect();
+      return client.connect(options);
     }
     let connected!: (opening: Promise<AgentNetUplink>) => void;
     const attempt = new Promise<AgentNetUplink>(resolve => { connected = resolve; });
@@ -67,7 +68,7 @@ export class AgentNetSocket extends PortableSocket {
       this.relayCloses.delete(receipt);
       this.rejectClose!(error);
     });
-    const opening = client.connect();
+    const opening = client.connect(options);
     connected(opening);
     return opening;
   }
@@ -87,22 +88,13 @@ export class AgentNetSocket extends PortableSocket {
         const client = activeClient as AgentNetClient;
         options.assertCurrent?.();
         let ciphertext = '';
-        const payload = { ...input, title: Array.from(input.title).slice(0, 128).join('') };
-        const attempts: Array<{ lengths: readonly number[]; keepAvatar: boolean }> = payload.sender?.avatar
-          ? [{ lengths: [640, 240, 140, 80], keepAvatar: true }, { lengths: [640, 320, 160, 0], keepAvatar: false }]
-          : [{ lengths: [640, 320, 160, 0], keepAvatar: false }];
-        outer: for (const attempt of attempts) {
-          if (!attempt.keepAvatar && payload.sender?.avatar) {
-            payload.sender = { id: payload.sender.id };
-          }
-          for (const length of attempt.lengths) {
-            payload.body = Array.from(input.body ?? '').slice(0, length).join('');
-            try {
-              ciphertext = sealNotification(client.rootPublicKey, client.certificate.networkId, client.identity, recipient, payload);
-              break outer;
-            } catch (error) {
-              if (!(error instanceof Error) || error.message !== 'NOTIFICATION_TOO_LARGE') throw error;
-            }
+        const envelope = { networkId: client.certificate.networkId, from: client.identity.deviceId, to: recipient.certificate.deviceId };
+        for (const payload of notificationCandidates(input, envelope)) {
+          try {
+            ciphertext = sealNotification(client.rootPublicKey, client.certificate.networkId, client.identity, recipient, payload);
+            break;
+          } catch (error) {
+            if (!(error instanceof Error) || error.message !== 'NOTIFICATION_TOO_LARGE') throw error;
           }
         }
         if (!ciphertext) throw new Error('NOTIFICATION_TOO_LARGE');

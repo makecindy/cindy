@@ -21,6 +21,7 @@ export interface DiscordAdapterPorts {
   ui: ImUiTextPack;
   log: { warn(message: string): void };
   supportsChannelTools: boolean;
+  historyMediaToolsAvailable?: boolean;
 }
 
 export interface DiscordAdapterOptions {
@@ -37,7 +38,11 @@ export function buildDiscordAdapterCore(
   const isCompanion = (): boolean => Boolean(
     typeof options.companionBotId === 'function' ? options.companionBotId() : options.companionBotId,
   );
-  const prepareContext = createDiscordContext(discordIm, options.connectionKey, ports.supportsChannelTools);
+  const prepareContext = createDiscordContext(
+    discordIm,
+    options.connectionKey,
+    ports.historyMediaToolsAvailable ?? ports.supportsChannelTools,
+  );
   return {
     channel: 'discord',
     im: discordIm,

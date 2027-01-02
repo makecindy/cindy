@@ -1,4 +1,6 @@
-import { remoteModelWindowPair } from '@cindy/maker-shared/agent-input-projection';
+import { remoteModelWindowPair, remoteModelVersionMismatch } from '@cindy/maker-shared/agent-input-projection';
+import type { PresenceSnapshot } from '@cindy/device-link';
+import { isProviderShareAgentDeviceId } from './providerShareAgentDevice';
 import { ACP_ACTION_REQUIRED_REASON, ACP_POLICY_REFUSAL_REASON } from '@cindy/maker-shared/error-redaction';
 import { pluginEngineHarnessName } from '@cindy/maker-shared/branding';
 import { useDeadlineNow } from '@/hooks/useDeadlineNow';
@@ -34,7 +36,7 @@ import { describeAgentAuthError } from '@/device-link/remoteStatus';
 import type { InputProjection } from '@/session/types';
 import type { ErrorDiagnosisSource } from '@/session/errorDiagnosisPrompt';
 import { inputProjectionErrorNotice } from '@/session/inputProjectionError';
-import { describeNonRetryableAgentError, localizeAgentError, requiresAgentErrorConfigurationChange, thirdPartyLimitKind, unclassifiedAgentErrorI18nKey } from '@/session/agentErrorI18n';
+import { describeNonRetryableAgentError, hasInputAttachments, localizeAgentError, localizeTurnOutcomeUnknown, requiresAgentErrorConfigurationChange, thirdPartyLimitKind, unclassifiedAgentErrorI18nKey } from '@/session/agentErrorI18n';
 import {
   fontWeight,
   iconSize,
@@ -54,6 +56,9 @@ export interface InlineQueueSectionProps {
   sessionSource?: string | null;
   currentModel?: string | null;
   pendingModel?: string | null;
+  hostDeviceId?: string;
+  agentDeviceId?: string | null;
+  getPresenceSnapshots?: () => readonly Pick<PresenceSnapshot, 'deviceId' | 'online' | 'appVersion'>[];
   providerId?: string | null;
   providerName?: string | null;
   busy?: boolean;
@@ -78,6 +83,9 @@ export function InlineQueueSection({
   sessionSource,
   currentModel,
   pendingModel,
+  hostDeviceId,
+  agentDeviceId,
+  getPresenceSnapshots,
   providerId,
   providerName,
   busy,
@@ -150,7 +158,13 @@ export function InlineQueueSection({
       ? inputProjectionErrorNotice(projection.error, projection)
       : { key: null, windowRefusal: null };
   const modelPair = remoteModelWindowPair(windowRefusal, currentModel, pendingModel);
-  const localizedAgentError = localizeAgentError(
+  const versions = windowRefusal && (modelPair || !windowRefusal.to) && hostDeviceId && agentDeviceId
+    && !isProviderShareAgentDeviceId(agentDeviceId)
+    ? remoteModelVersionMismatch(getPresenceSnapshots?.(), hostDeviceId, agentDeviceId) : null;
+  const failedInput = (projection.recovery as { item?: { chatMessage?: unknown } } | null | undefined)?.item;
+  const localizedAgentError = localizeTurnOutcomeUnknown(
+    projection.errorReason, hasInputAttachments(failedInput) || hasInputAttachments(failedInput?.chatMessage),
+  ) ?? localizeAgentError(
     projection.errorReason,
     projection.toolLoop ?? null,
     projection.error ?? '',
@@ -185,7 +199,7 @@ export function InlineQueueSection({
   const projectionError = projection.error
     ? localizedAgentError
       ?? (projectionErrorKey
-        ? modelPair + t(projectionErrorKey)
+        ? modelPair + t(projectionErrorKey) + (versions ? '\n' + t('message.queue.remoteModelVersions', versions) : '')
         : (describeAgentAuthError(projection.error) ?? t(
           usageLimitResumeAt && unclassifiedErrorKey === 'session.tail.replyFailed'
             ? 'session.tail.usageLimitReached'

@@ -1,0 +1,81 @@
+name: Host system CA check
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: &inputs
+      - '.nvmrc'
+      - 'apps/host/src/tls-system-ca.ts'
+      - 'apps/host/src/tls-system-ca.test.ts'
+      - 'apps/host/src/outbound.mjs'
+      - 'apps/host/src/agent/claude-proxy-runtime.ts'
+      - 'apps/host/scripts/build.mjs'
+      - 'apps/host/scripts/host-package-release.ts'
+      - 'apps/host/scripts/check-host-system-ca.mjs'
+      - 'apps/desktop/src/main/profileHandoverLauncher.ts'
+      - '.github/workflows/host-system-ca-check.yml'
+  push:
+    branches: [main]
+    paths: *inputs
+
+permissions:
+  contents: read
+
+concurrency:
+  group: host-system-ca-check-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  system-ca:
+    name: Host system CA check (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15, windows-latest]
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+      XDT_SKIP_AGENT_BIN_INSTALL: '1'
+    steps:
+      - name: Checkout client
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
+        with:
+          run_install: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile --ignore-scripts
+
+      - name: Generate ephemeral test root CA and server certificate
+        run: node --import tsx apps/host/scripts/check-host-system-ca.mjs --generate-certs "${{ runner.temp }}/cindy-system-ca"
+
+      - name: Install test root CA (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo cp "${{ runner.temp }}/cindy-system-ca/ca.crt" /usr/local/share/ca-certificates/cindy-host-test-ca.crt
+          sudo update-ca-certificates
+
+      - name: Install test root CA (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain "${{ runner.temp }}/cindy-system-ca/ca.crt"
+
+      - name: Install test root CA (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Import-Certificate -FilePath "${{ runner.temp }}\cindy-system-ca\ca.crt" -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
+
+      - name: Verify Host system CA trust and opt-out
+        run: node --import tsx apps/host/scripts/check-host-system-ca.mjs --verify "${{ runner.temp }}/cindy-system-ca"

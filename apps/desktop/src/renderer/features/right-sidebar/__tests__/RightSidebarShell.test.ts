@@ -118,7 +118,8 @@ type RsbBrowserCommand =
   | 'reload'
   | 'close-tab'
   | 'right-tab-prev'
-  | 'right-tab-next';
+  | 'right-tab-next'
+  | 'reopen-closed-tab';
 
 let rsbBrowserCommandListeners: Array<(payload: { command: RsbBrowserCommand }) => void> = [];
 

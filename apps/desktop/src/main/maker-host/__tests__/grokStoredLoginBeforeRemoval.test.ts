@@ -55,10 +55,12 @@ import {
   resetGrokOAuthMemoryCache,
   runGrokOAuthLogin,
   setGrokAuthInvalidatedHandler,
+  setGrokLoginReplacedHandler,
 } from '../grok-oauth-login.desktop.js';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'grok-stored-login-'));
 const signedOut = vi.fn();
+const replaced = vi.fn();
 let round = 0;
 
 const HOUR = 3600_000;
@@ -91,10 +93,15 @@ beforeEach(() => {
   retained.mockClear();
   warned.mockClear();
   signedOut.mockClear();
+  replaced.mockReset();
   resetGrokOAuthMemoryCache();
   setGrokAuthInvalidatedHandler(signedOut);
+  setGrokLoginReplacedHandler(replaced);
 });
-afterEach(() => setGrokAuthInvalidatedHandler(() => {}));
+afterEach(() => {
+  setGrokAuthInvalidatedHandler(() => {});
+  setGrokLoginReplacedHandler(() => {});
+});
 afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
 
 describe.each(['xai', 'xai-second'])('%s: the stored login is read again before it is removed', id => {
@@ -113,9 +120,11 @@ describe.each(['xai', 'xai-second'])('%s: the stored login is read again before 
     put(id, login('new'));
     rejectAfter(() => {});
     const generation = getGrokOAuthCredentialGeneration(id);
+    replaced.mockImplementation(() => { throw new Error('listener failed'); });
 
     await expect(getGrokAccessToken(id)).resolves.toBe('new-access');
 
+    expect(replaced.mock.calls).toEqual([[id]]);
     expect(stored(id)?.access_token).toBe('new-access');
     expect(getGrokOAuthCredentialGeneration(id)).not.toBe(generation);
     expect(hasGrokOAuthLogin(id)).toBe(true);

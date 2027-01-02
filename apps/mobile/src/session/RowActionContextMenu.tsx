@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import type { StyleProp, ViewStyle } from 'react-native';
 import type { LucideIcon } from 'lucide-react-native';
 import { AnchoredPullDownMenu } from '@/platform/chrome/AnchoredPullDownMenu';
@@ -14,7 +14,7 @@ export interface RowAction {
 }
 
 export interface RowActionContextMenuProps {
-  action: RowAction | null;
+  actions: readonly RowAction[];
   onBeforeOpen?(): void;
   layout?: 'row' | 'cell';
   testID?: string;
@@ -23,40 +23,37 @@ export interface RowActionContextMenuProps {
 }
 
 export function RowActionContextMenu({
-  action,
+  actions,
   onBeforeOpen,
   testID,
   style,
   children,
 }: RowActionContextMenuProps) {
   const [open, setOpen] = useState(false);
-  const active = action !== null && !action.disabled;
+  const active = actions.some(action => !action.disabled);
 
   useEffect(() => {
     if (!active && open) setOpen(false);
   }, [active, open]);
 
-  const { id, label, image, icon } = action ?? {};
-  const actions = useMemo<readonly NativePullDownAction[]>(
-    () => (id && label ? [{ id, title: label, image, icon }] : []),
-    [icon, id, image, label],
-  );
+  const items: NativePullDownAction[] = actions.map(({ id, label, image, icon, disabled }) =>
+    ({ id, title: label, image, icon, disabled }));
 
   const handleLongPress = useCallback(() => {
     onBeforeOpen?.();
     setOpen(true);
   }, [onBeforeOpen]);
 
-  if (!action) {
+  if (actions.length === 0) {
     return <>{children({})}</>;
   }
 
   return (
     <AnchoredPullDownMenu
-      actions={actions}
+      actions={items}
       open={open}
       onOpenChange={setOpen}
-      onAction={(selected) => { if (selected === action.id) action.onPress(); }}
+      onAction={(selected) => { actions.find(({ id }) => id === selected)?.onPress(); }}
       style={style}
       testID={testID}
     >

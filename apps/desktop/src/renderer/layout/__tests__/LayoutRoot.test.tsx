@@ -70,7 +70,7 @@ function renderLayoutRoot() {
 
 function rowChildTestIds(): string[] {
   return [...screen.getByTestId('layout-root-content').children].map(
-    (el) => el.getAttribute('data-testid') ?? '?',
+    (el) => el.getAttribute('data-testid') ?? el.firstElementChild?.getAttribute('data-testid') ?? '?',
   );
 }
 
@@ -130,7 +130,12 @@ describe('LayoutRoot · 树驱动的顺序与在场', () => {
       return <div data-testid="p-right" ref={(node) => {
         slot.current = node;
         if (node) node.getBoundingClientRect = () =>
-          new DOMRect(node.previousElementSibling ? 500 : 0, 50, 480, 600);
+          new DOMRect(
+            (node.closest('[data-layout-root-child-id]') ?? node).previousElementSibling ? 500 : 0,
+            50,
+            480,
+            600,
+          );
       }} />;
     }
 
@@ -172,7 +177,7 @@ describe('LayoutRoot · 树驱动的顺序与在场', () => {
       </BuiltinPanelBridgeProvider>,
     );
     const ids = [...screen.getByTestId('layout-root-content').children].map(
-      (el) => el.getAttribute('data-testid') ?? '?',
+      (el) => el.getAttribute('data-testid') ?? el.firstElementChild?.getAttribute('data-testid') ?? '?',
     );
     expect(ids).toEqual(['p-chat']);
   });

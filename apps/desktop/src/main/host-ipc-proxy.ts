@@ -28,6 +28,10 @@ import { isProfileReleaseFailure } from '../shared/ipc-errors.js';
 import { readGhostDisplayLocale, usesHostUiLocale } from '../shared/ghostDisplayLocale.js';
 import type { SupportedLocale } from '../shared/locale.js';
 import { createMainI18n } from './i18n.js';
+import {
+  hasSelectedRepoPath,
+  INELIGIBLE_REVIEW_REPOS_RESULT,
+} from './git-review/multiRepoPath.js';
 import { createRegionalPushDelivery, type RegionalPushDocumentTarget } from './im/regionalPushDelivery.js';
 import type { RegionalClientGate } from './im/regionalClientHandoff.js';
 import type { RegionalControl, RegionalIdentity, RegionalReceipt } from './im/regionalOwnershipCore.js';
@@ -61,6 +65,7 @@ import {
   type HostIpcEntry,
   type HostIpcSchema,
   type HostIpcSenderKind,
+  HOST_GUEST_ADOPTION_CAPABILITY,
   HOST_STARTUP_RESUME_CAPABILITY,
 } from '@cindy/maker-shared/host-ipc-registry';
 
@@ -185,10 +190,12 @@ const FEISHU_CHAT_SETTINGS = [
   'maker:im-chat-settings:resume-members',
 ];
 
-const PRICE_OVERRIDE_V2_CHANNELS = new Set([
+const OPTIONAL_V2_CHANNELS = new Set([
   'maker:model-price-override:get',
   'maker:model-price-override:reset',
   'maker:model-price-override:set',
+  'maker:get-context-usage',
+  'maker:usage:history',
 ]);
 
 const CONTEXT_LIMIT_V2_CHANNELS = new Set([
@@ -203,6 +210,36 @@ const SHARED_PREFS_V2_CHANNELS = [
   'maker:hook-control:shared-prefs-set',
 ];
 
+const DISCARD_V2_CHANNELS = new Set([
+  'git-review:discard-all',
+  'git-review:discard-file',
+]);
+
+const GIT_REVIEW_MULTI_REPO_UPGRADE: Readonly<Record<string, string>> = {
+  'git-review:branch-diff': 'git-review:branch-diff:v2',
+  'git-review:commit': 'git-review:commit:v2',
+  'git-review:commit-diff': 'git-review:commit-diff:v2',
+  'git-review:commits': 'git-review:commits:v2',
+  'git-review:discard-all': 'git-review:discard-all:v3',
+  'git-review:discard-file': 'git-review:discard-file:v3',
+  'git-review:discard-hunk': 'git-review:discard-hunk:v2',
+  'git-review:file-diff': 'git-review:file-diff:v2',
+  'git-review:get': 'git-review:get:v2',
+  'git-review:image-preview': 'git-review:image-preview:v2',
+  'git-review:markdown-preview': 'git-review:markdown-preview:v2',
+  'git-review:open-target': 'git-review:open-target:v2',
+  'git-review:push': 'git-review:push:v2',
+  'git-review:stage-all': 'git-review:stage-all:v2',
+  'git-review:stage-file': 'git-review:stage-file:v2',
+  'git-review:stage-hunk': 'git-review:stage-hunk:v2',
+  'git-review:summary': 'git-review:summary:v2',
+  'git-review:unstage-all': 'git-review:unstage-all:v2',
+  'git-review:unstage-file': 'git-review:unstage-file:v2',
+  'git-review:unstage-hunk': 'git-review:unstage-hunk:v2',
+};
+
+const GIT_REVIEW_MULTI_REPO_REQUIRED_CHANNELS = Object.values(GIT_REVIEW_MULTI_REPO_UPGRADE);
+
 const HOST_STOPPING = 'host_stopping';
 const STARTUP_AUTO_RESUME_SUMMARY = 'local-db:sessions:startup-auto-resume-summary';
 
@@ -215,7 +252,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
   let manifest: { instanceId: string; load: Promise<NegotiatedHost> } | null = null;
   const mismatched = new Set<string>();
   let startupResume: { instance: string; confirmed: boolean } | null = null;
-  const STARTUP_RESUME_DECLARATION = { capabilities: [HOST_STARTUP_RESUME_CAPABILITY] };
+  const STARTUP_RESUME_DECLARATION = { capabilities: [HOST_STARTUP_RESUME_CAPABILITY, HOST_GUEST_ADOPTION_CAPABILITY] };
   const noteStartupResume = (instance: string, capabilities: unknown) => {
     startupResume = { instance, confirmed: Array.isArray(capabilities) && capabilities.includes(HOST_STARTUP_RESUME_CAPABILITY) };
   };
@@ -304,6 +341,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
   }
 
   type DocumentLease = {
+    readonly id: string;
     wireId: string;
     signal: AbortSignal;
     instance: string;
@@ -319,6 +357,10 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     bindWindow?: (generation: number) => ReturnType<HostWindowRoles['open']>;
     isCaptureTraffic?: boolean;
     openedTicket?: Promise<string | null>;
+  };
+  type NativeObservationEntry = {
+    opening: Promise<{ epoch: string } | undefined>;
+    stop(): void;
   };
   type PendingCaptureRetire = {
     readonly id: string;
@@ -336,27 +378,117 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     const random = randomUUID();
     return `${time.slice(0, 8)}-${time.slice(8)}-7${random.slice(15)}`;
   };
+  const NATIVE_OBSERVATION_RETRY_BASE_MS = 1_000;
+  const NATIVE_OBSERVATION_RETRY_MAX_MS = 30_000;
   const documentLeases = new Map<string, DocumentLease>();
-  const nativeObservations = new Map<string, Promise<{ epoch: string } | undefined>>();
-  function observeNativeSettings(id: string, windowSignal: AbortSignal, stream: ModelPageConnection) {
+  const nativeObservations = new Map<string, NativeObservationEntry>();
+  const nativeObservationDrains = new Map<string, Promise<void>>();
+  const nativeObservationRetry = new Map<string, { failures: number; until: number }>();
+  let nativeObservationUnsupportedInstance: string | null = null;
+  function enqueueObservationDrain(key: string, work: Promise<unknown>) {
+    const previous = nativeObservationDrains.get(key) ?? Promise.resolve();
+    const next = previous.then(() => work.then(() => undefined, () => undefined));
+    nativeObservationDrains.set(key, next);
+    void next.finally(() => {
+      if (nativeObservationDrains.get(key) === next) nativeObservationDrains.delete(key);
+    });
+  }
+  function recordObservationFailure(key: string) {
+    const failures = (nativeObservationRetry.get(key)?.failures ?? 0) + 1;
+    const delay = Math.min(NATIVE_OBSERVATION_RETRY_MAX_MS, NATIVE_OBSERVATION_RETRY_BASE_MS * 2 ** (failures - 1));
+    nativeObservationRetry.set(key, { failures, until: Date.now() + delay });
+  }
+  function stopNativeObservation(key: string) {
+    nativeObservationRetry.delete(key);
+    nativeObservations.get(key)?.stop();
+  }
+  function ensureNativeSettingsObservation(lease: DocumentLease) {
     const source = deps.settingsObservation;
-    const key = id + '\0' + stream.id;
-    const signal = AbortSignal.any([windowSignal, stream.signal]);
-    if (!source || signal.aborted || nativeObservations.has(key)) return;
-    let commits: DesktopControlCommits | null = null;
-    try { commits = source.commits(); } catch {}
-    if (!commits) return;
-    const opening = Promise.resolve().then(() => openSettingsObservation(proxy, commits, { id, signal }, () => {
+    const stream = lease.stream;
+    const binding = lease.binding;
+    if (!source || !stream || !binding || lease.isCaptureTraffic || binding.metadata.windowRole !== 'main') return;
+    if (lease.signal.aborted || stream.signal.aborted || connectedLeases.get(lease.id) !== lease) return;
+    if (lease.instance !== instanceId || deps.modelConnection?.() !== stream || deps.isOwnerBoundaryPending?.()) return;
+    const currentOwner = deps.readOwner();
+    if (!currentOwner.canEnterApp || !matchesHostIpcOwnerStamp(lease.owner, currentOwner)) return;
+    if (nativeObservationUnsupportedInstance === lease.instance) return;
+    const key = lease.id + '\0' + stream.id;
+    if (nativeObservations.has(key)) return;
+    const retry = nativeObservationRetry.get(key);
+    if (retry && Date.now() < retry.until) return;
+    const stopController = new AbortController();
+    const signal = AbortSignal.any([lease.signal, stream.signal, stopController.signal]);
+    const previousDrain = nativeObservationDrains.get(key);
+    let active = false;
+    let stopDrain: Promise<void> | undefined;
+    const removeAbortListener = () => { signal.removeEventListener('abort', onAbort); };
+    const clearEntry = () => {
+      if (nativeObservations.get(key) === entry) nativeObservations.delete(key);
+      removeAbortListener();
+    };
+    const onAbort = () => { clearEntry(); };
+    const entry: NativeObservationEntry = {
+      opening: Promise.resolve(undefined),
+      stop() {
+        clearEntry();
+        if (!stopController.signal.aborted) stopController.abort();
+        enqueueObservationDrain(key, entry.opening.then(() => stopDrain, () => stopDrain));
+      },
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    nativeObservations.set(key, entry);
+    const checkScope = () => {
       signal.throwIfAborted();
-      if (deps.modelConnection?.() !== stream) throw createIpcError('PRECONDITION_FAILED', 'Window connection was replaced');
-      if (deps.isOwnerBoundaryPending?.()) throw createIpcError('OWNER_CHANGED', 'Window authorization changed');
-    })).then(observation => ({ epoch: observation.epoch }), error => {
-      if (nativeObservations.get(key) === opening) nativeObservations.delete(key);
-      deps.log?.('device-link settings observation unavailable', { error: (error as { code?: string })?.code ?? 'UNAVAILABLE' });
+      if (connectedLeases.get(lease.id) !== lease || lease.instance !== instanceId || deps.modelConnection?.() !== stream ||
+          (lease.validUntil !== undefined && Date.now() >= lease.validUntil)) {
+        throw createIpcError('PRECONDITION_FAILED', 'Window connection was replaced');
+      }
+      const owner = deps.readOwner();
+      if (deps.isOwnerBoundaryPending?.() || !owner.canEnterApp || !matchesHostIpcOwnerStamp(lease.owner, owner)) {
+        throw createIpcError('OWNER_CHANGED', 'Window authorization changed');
+      }
+    };
+    entry.opening = (async (): Promise<{ epoch: string } | undefined> => {
+      if (previousDrain) await previousDrain;
+      if (signal.aborted || nativeObservations.get(key) !== entry) return undefined;
+      checkScope();
+      const supported = await proxy.supports(deviceLinkSettingsObservation);
+      if (signal.aborted || nativeObservations.get(key) !== entry) return undefined;
+      if (supported === false) {
+        nativeObservationUnsupportedInstance = lease.instance;
+        clearEntry();
+        return undefined;
+      }
+      if (supported !== true) throw createIpcError('PRECONDITION_FAILED', 'Desktop settings observation unavailable');
+      let commits: DesktopControlCommits | null = null;
+      try { commits = source.commits(); } catch {}
+      if (!commits) {
+        recordObservationFailure(key);
+        clearEntry();
+        return undefined;
+      }
+      const observation = await openSettingsObservation(proxy, commits, { id: lease.id, signal }, checkScope, {
+        onStop(_reason, settled) {
+          stopDrain = settled;
+          enqueueObservationDrain(key, settled);
+          if (active) clearEntry();
+        },
+      });
+      if (stopDrain !== undefined || signal.aborted || nativeObservations.get(key) !== entry) {
+        clearEntry();
+        return undefined;
+      }
+      active = true;
+      nativeObservationRetry.delete(key);
+      return { epoch: observation.epoch };
+    })().catch(error => {
+      clearEntry();
+      if (!signal.aborted && !stopController.signal.aborted) {
+        recordObservationFailure(key);
+        deps.log?.('device-link settings observation unavailable', { error: (error as { code?: string })?.code ?? 'UNAVAILABLE' });
+      }
       return undefined;
     });
-    nativeObservations.set(key, opening);
-    signal.addEventListener('abort', () => { if (nativeObservations.get(key) === opening) nativeObservations.delete(key); }, { once: true });
   }
   const relayDocuments = new Map<string, string>();
   const connectedLeases = new Map<string, DocumentLease>();
@@ -394,6 +526,9 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
   function advanceConnection() {
     connectionGeneration += 1;
     pendingCaptureRetires.clear();
+    nativeObservationUnsupportedInstance = null;
+    nativeObservationRetry.clear();
+    for (const entry of [...nativeObservations.values()]) entry.stop();
     for (const lease of connectedLeases.values()) {
       lease.binding?.stop();
       lease.binding = undefined;
@@ -408,11 +543,12 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     binding.check();
     return binding;
   }
-  async function acquireDocument(lease: DocumentLease) {
+  async function acquireDocument(lease: DocumentLease, observeSettings = true) {
     const binding = currentBinding(lease);
     lease.kickRenewal?.();
     const ticket = await lease.ready;
     binding?.check();
+    if (observeSettings) ensureNativeSettingsObservation(lease);
     return { wireId: lease.wireId, ticket, binding };
   }
   function control(id: string, instance: string, owner: HostIpcOwnerView, command: Record<string, unknown>, signal = new AbortController().signal, stream?: ModelPageConnection) {
@@ -427,6 +563,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     lease.timer = undefined;
     lease.kickRenewal = undefined;
     leases.delete(id);
+    if (lease.stream) stopNativeObservation(id + '\0' + lease.stream.id);
     lease.binding?.stop();
     lease.regional?.retire();
     if (lease.stream && lease.isCaptureTraffic) {
@@ -452,7 +589,12 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     if (!lease?.bindWindow || lease.signal !== signal || (lease.validUntil !== undefined && Date.now() >= lease.validUntil))
       throw createIpcError('PERMISSION_DENIED', 'Original window expired');
   }
-  function openDocument(id: string, callerSignal: AbortSignal, instance: string, owner: HostIpcOwnerView, stream?: ModelPageConnection, original = false, requireBinding = false) {
+  function reconnectExpiredStream(target: ModelPageConnection) {
+    if (!target.signal.aborted && deps.modelConnection?.() === target) {
+      deps.reconnectModelStream?.();
+    }
+  }
+  function openDocument(id: string, callerSignal: AbortSignal, instance: string, owner: HostIpcOwnerView, stream?: ModelPageConnection, original = false, requireBinding = false, observeSettings = true) {
     callerSignal.throwIfAborted();
     const signal = deps.windows?.documentSignal?.(id) ?? callerSignal;
     signal.throwIfAborted();
@@ -464,8 +606,12 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
         throw createIpcError('PERMISSION_DENIED', 'Original window changed');
     }
     if (old && !old.signal.aborted && old.instance === instance && old.stream === stream && matchesHostIpcOwnerStamp(old.owner, owner)) {
+      if (stream && old.validUntil !== undefined && Date.now() >= old.validUntil) {
+        reconnectExpiredStream(stream);
+        throw createIpcError('CONNECTION_CANCELLED', 'Window authorization expired');
+      }
       if (requireBinding && !old.bindWindow) throw createIpcError('PERMISSION_DENIED', 'Original Host window unavailable');
-      return acquireDocument(old);
+      return acquireDocument(old, observeSettings);
     }
     if (old) finishDocument(id, 'release', leases);
     const isSameScope = () => !signal.aborted && instance === instanceId
@@ -500,12 +646,11 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
           return reply.status === 200 && typeof ticket === 'string' ? ticket : null;
         }, () => null)
       : undefined;
-    const lease: DocumentLease = { wireId, signal, instance, owner, stream, binding, bindWindow: binding ? bindWindow : undefined, isCaptureTraffic, openedTicket, ready: opened.then(reply => {
+    const lease: DocumentLease = { id, wireId, signal, instance, owner, stream, binding, bindWindow: binding ? bindWindow : undefined, isCaptureTraffic, openedTicket, ready: opened.then(reply => {
       assertCurrent();
       const ticket = (reply.body as { result?: unknown } | null)?.result;
       if (reply.status !== 200 || typeof ticket !== 'string') throw createIpcError('PERMISSION_DENIED', 'Host cannot verify the window lifetime');
       lease.ticket = ticket;
-      if (stream && binding && !isCaptureTraffic && binding.metadata.windowRole === 'main') observeNativeSettings(id, signal, stream);
       let validUntil = lease.validUntil = born + DOCUMENT_LIFETIME_MS;
       let renewing = false;
       const stopRenewal = (allowResume: boolean) => {
@@ -517,10 +662,18 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
           void renew(true);
         } : undefined;
       };
+      const expireConnectedLease = () => {
+        stopRenewal(false);
+        if (stream && isSameScope()) reconnectExpiredStream(stream);
+      };
       const isRetryableStatus = (status: number) => status === 408 || status === 429 || (status >= 500 && status <= 599);
       const scheduleRetry = (allowResumeOnExpiry: boolean) => {
         const remaining = validUntil - Date.now();
         if (remaining <= 1_000) {
+          if (remaining <= 0 && !allowResumeOnExpiry) {
+            expireConnectedLease();
+            return;
+          }
           stopRenewal(allowResumeOnExpiry);
           return;
         }
@@ -544,7 +697,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
           currentBinding(lease);
           const sent = Date.now();
           if (!forced && sent >= validUntil) {
-            stopRenewal(false);
+            expireConnectedLease();
             return;
           }
           sentRenew = true;
@@ -556,14 +709,19 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
           if (result.status === 200) {
             validUntil = lease.validUntil = Math.max(validUntil, sent + DOCUMENT_LIFETIME_MS);
             if (Date.now() >= validUntil) {
-              stopRenewal(false);
+              expireConnectedLease();
               return;
             }
+            ensureNativeSettingsObservation(lease);
             lease.timer = setTimeout(() => { void renew(false); }, DOCUMENT_LIFETIME_MS / 3).unref();
             return;
           }
           if (isRetryableStatus(result.status)) {
             scheduleRetry(true);
+            return;
+          }
+          if (result.status === 403) {
+            expireConnectedLease();
             return;
           }
           stopRenewal(false);
@@ -586,7 +744,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       stream.signal.addEventListener('abort', drop, { once: true, signal });
       void lease.ready.catch(drop);
     }
-    return acquireDocument(lease);
+    return acquireDocument(lease, observeSettings);
   }
 
   function neverOpened(error: unknown): boolean {
@@ -856,19 +1014,44 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       }
     }
     if (entry.channel === 'maker:provider:detect' || entry.channel === 'maker:provider:models-fetch') {
-      const extended = findHostIpcEntry(`${entry.channel}:v2`)!;
-      if (offered.has(extended.channel)) entry = extended;
+      const channel = [`${entry.channel}:v3`, `${entry.channel}:v2`].find(name => offered.has(name));
+      if (channel) entry = findHostIpcEntry(channel)!;
     }
-    if (args[0] === 'feishu' && FEISHU_CHAT_SETTINGS.includes(entry.channel)) {
-      const supportsVideo = FEISHU_CHAT_SETTINGS.every(channel => {
-        const extended = findHostIpcEntry(`${channel}:v2`);
+    if (FEISHU_CHAT_SETTINGS.includes(entry.channel)) {
+      const version = ['v4', 'v3'].find(version => FEISHU_CHAT_SETTINGS.every(channel => {
+        const extended = findHostIpcEntry(`${channel}:${version}`);
         return extended && offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel);
-      });
-      if (supportsVideo) {
-        entry = findHostIpcEntry(`${entry.channel}:v2`)!;
-      } else if (entry.channel === 'maker:im-chat-settings:set' &&
-        args[2] && typeof args[2] === 'object' && 'receiveTopicVideos' in args[2]) {
-        throw unsupported(entry);
+      }));
+      if (version !== 'v4' && entry.channel === 'maker:im-chat-settings:set'
+        && args[2] && typeof args[2] === 'object' && 'inheritedEffort' in args[2]) {
+        throw unsupported(findHostIpcEntry(`${entry.channel}:v4`) ?? entry);
+      }
+      if (version) {
+        entry = findHostIpcEntry(`${entry.channel}:${version}`)!;
+      } else {
+        const usesConnectionId =
+          (entry.channel === 'maker:im-chat-settings:list' && args[1] && typeof args[1] === 'object'
+            && 'connectionId' in args[1] && (args[1] as { connectionId?: unknown }).connectionId != null)
+          || (entry.channel === 'maker:im-chat-settings:set' && args[4] != null)
+          || (entry.channel === 'maker:im-chat-settings:resume-members' && args[3] != null);
+        const usesV3Patch = entry.channel === 'maker:im-chat-settings:set'
+          && args[2] && typeof args[2] === 'object'
+          && ('memberPermission' in args[2] || 'groupActivation' in args[2]);
+        if (args[0] === 'imessage' || usesConnectionId || usesV3Patch) {
+          throw unsupported(findHostIpcEntry(`${entry.channel}:v3`) ?? entry);
+        }
+        if (args[0] === 'feishu') {
+          const supportsVideo = FEISHU_CHAT_SETTINGS.every(channel => {
+            const extended = findHostIpcEntry(`${channel}:v2`);
+            return extended && offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel);
+          });
+          if (supportsVideo) {
+            entry = findHostIpcEntry(`${entry.channel}:v2`)!;
+          } else if (entry.channel === 'maker:im-chat-settings:set' &&
+            args[2] && typeof args[2] === 'object' && 'receiveTopicVideos' in args[2]) {
+            throw unsupported(entry);
+          }
+        }
       }
     }
     if (entry.channel === 'plugin-market:reviews:v3' && !offered.has(entry.channel)) {
@@ -879,14 +1062,20 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       entry = findHostIpcEntry('local-agent:confirmation:answer')!;
     }
     if (entry.channel === 'maker:memory:tidy-status') {
-      const extended = findHostIpcEntry('maker:memory:tidy-status:v2')!;
+      const v3 = findHostIpcEntry('maker:memory:tidy-status:v3')!;
+      const v2 = findHostIpcEntry('maker:memory:tidy-status:v2')!;
+      if (offered.get(v3.channel) === hostIpcFingerprint(v3) && !mismatched.has(v3.channel)) entry = v3;
+      else if (offered.get(v2.channel) === hostIpcFingerprint(v2) && !mismatched.has(v2.channel)) entry = v2;
+    }
+    if (entry.channel === 'maker:mcp:custom:list') {
+      const extended = findHostIpcEntry('maker:mcp:custom:list:v2')!;
       if (offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel)) entry = extended;
     }
     if (entry.channel === 'maker:schedule:test-pre-run-hook') {
       const extended = findHostIpcEntry('maker:schedule:test-pre-run-hook:v2')!;
       if (offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel)) entry = extended;
     }
-    if (PRICE_OVERRIDE_V2_CHANNELS.has(entry.channel)) {
+    if (OPTIONAL_V2_CHANNELS.has(entry.channel)) {
       const extended = findHostIpcEntry(`${entry.channel}:v2`);
       if (extended && offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel)) {
         entry = extended;
@@ -926,6 +1115,50 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       const extended = findHostIpcEntry('local-db:messages:nav-index:v2');
       if (extended && offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel)) {
         entry = extended;
+      }
+    }
+    if (entry.channel === 'git-review:repos') {
+      const reposSupported =
+        offered.get(entry.channel) === hostIpcFingerprint(entry) &&
+        !mismatched.has(entry.channel) &&
+        GIT_REVIEW_MULTI_REPO_REQUIRED_CHANNELS.every(channel => {
+          const target = findHostIpcEntry(channel);
+          return Boolean(target && offered.get(channel) === hostIpcFingerprint(target) && !mismatched.has(channel));
+        });
+      if (!reposSupported) {
+        return { ...INELIGIBLE_REVIEW_REPOS_RESULT, repos: [] };
+      }
+    }
+    if (Object.hasOwn(GIT_REVIEW_MULTI_REPO_UPGRADE, entry.channel) && hasSelectedRepoPath(args[0])) {
+      const extended = findHostIpcEntry(GIT_REVIEW_MULTI_REPO_UPGRADE[entry.channel]!);
+      if (extended && offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel)) {
+        entry = extended;
+      } else {
+        throw unsupported(extended ?? entry);
+      }
+    }
+    if (DISCARD_V2_CHANNELS.has(entry.channel)) {
+      const extended = findHostIpcEntry(`${entry.channel}:v2`);
+      if (extended && offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel)) {
+        entry = extended;
+      } else {
+        const payload = args[0] as {
+          expectedRepoRoot?: unknown;
+          ignoreWhitespace?: unknown;
+          targets?: Array<Record<string, unknown>>;
+        } | undefined;
+        const hasV2Fields = Boolean(
+          payload && typeof payload === 'object' && (
+            payload.expectedRepoRoot !== undefined ||
+            payload.ignoreWhitespace !== undefined ||
+            (Array.isArray(payload.targets) && payload.targets.some(
+              target => target && typeof target === 'object' && target.expected !== undefined,
+            ))
+          ),
+        );
+        if (hasV2Fields) {
+          throw unsupported(extended ?? entry);
+        }
       }
     }
     if (isModelPageChannel(entry.channel) && [MODEL_PAGE, CANCEL_MODEL_PAGE].some(channel =>
@@ -1008,7 +1241,10 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
             relayDocuments.set(caller.id, leaseId);
           }
         }
-        const document = await openDocument(leaseId, caller.signal, instance, owner, stream, false, confirmation && deps.windows !== undefined);
+        const document = await openDocument(
+          leaseId, caller.signal, instance, owner, stream, false, confirmation && deps.windows !== undefined,
+          entry.channel !== deviceLinkSettingsObservation.channel,
+        );
         if (stream && (stream.signal.aborted || deps.modelConnection?.() !== stream))
           throw createIpcError('CONNECTION_CANCELLED', 'Window connection ended');
         caller.signal.throwIfAborted();
@@ -1153,7 +1389,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
   });
   const proxy: HostIpcProxy = {
     async nativeSettingsObservation(document) {
-      const pending = [...nativeObservations].filter(([key]) => key.startsWith(document + '\0')).map(([, opening]) => opening);
+      const pending = [...nativeObservations].filter(([key]) => key.startsWith(document + '\0')).map(([, entry]) => entry.opening);
       return pending.length ? pending[pending.length - 1] : undefined;
     },
     captureWindow: deps.windows?.capture,

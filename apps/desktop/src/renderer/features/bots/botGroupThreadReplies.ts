@@ -13,6 +13,7 @@ export interface BotGroupThreadReplyAttempt {
   text: string;
   draft: string;
   plugin?: ComposerDraft['botGroupPlugin'];
+  pluginSignature?: string;
   clientId: string;
   quoteMessageId?: string;
   quote?: BotGroupQuoteView | null;

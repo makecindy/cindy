@@ -28,6 +28,7 @@ let shown: Set<string>;
 let own: Set<number>;
 let listening: Set<string>;
 let relayed: boolean;
+let previewed: Map<string, string[]>;
 let connections: FakeConnection[];
 let beforeMentions: () => void;
 let duringConnect: () => void;
@@ -40,6 +41,7 @@ beforeEach(() => {
   own = new Set();
   listening = new Set(['127.0.0.1:5173', '127.0.0.1:18800']);
   relayed = false;
+  previewed = new Map();
   connections = [];
   beforeMentions = () => undefined;
   duringConnect = () => undefined;
@@ -48,6 +50,10 @@ beforeEach(() => {
     mentions: async (_sessionId, address) => {
       beforeMentions();
       return shown.has(`${address.host}:${address.port}`);
+    },
+    preview: (_sessionId, address) => {
+      const linkedOrigins = previewed.get(`${address.host}:${address.port}`);
+      return linkedOrigins ? { linkedOrigins } : null;
     },
     ownPort: (port) => own.has(port),
     relayed: () => relayed,
@@ -85,6 +91,39 @@ describe('web tunnel access', () => {
     tasks.set('ssh', { open: true, runsElsewhere: true });
     expect(await code(authorize(5173, LAPTOP, 'localhost', 'ssh'))).toBe('WEB_TUNNEL_RUNS_ELSEWHERE');
     expect(await code(authorize(5173, LAPTOP, '192.0.2.10'))).toBe('WEB_TUNNEL_INVALID');
+  });
+
+  it('keeps task and plugin grants independent at the same address', async () => {
+    const taskGrant = await authorize();
+    await open(taskGrant, 1);
+    previewed.set('localhost:5173', []);
+    const previewGrant = await target.handle(LAPTOP, {
+      action: 'authorize', sessionId: TASK, host: 'localhost', port: 5173, pluginPreview: true,
+    }) as { grantId: string };
+    expect(previewGrant).toEqual({ grantId: expect.any(String), linkedOrigins: [] });
+    expect(previewGrant.grantId).not.toBe(taskGrant);
+    expect(await authorize()).toBe(taskGrant);
+    await open(previewGrant.grantId, 2);
+    previewed.clear();
+    expect(await code(open(previewGrant.grantId, 3))).toBe('WEB_TUNNEL_CLOSED');
+    expect(await code(open(taskGrant, 4))).toBe('ok');
+  });
+
+  it('opens an address a plugin is previewing, also for a task on another host, until the plugin withdraws it', async () => {
+    listening.add('127.0.0.1:8792');
+    tasks.set('ssh', { open: true, runsElsewhere: true });
+    const request = { action: 'authorize', sessionId: 'ssh', host: 'localhost', port: 8792 };
+    expect(await code(target.handle(LAPTOP, request))).toBe('WEB_TUNNEL_RUNS_ELSEWHERE');
+    previewed.set('localhost:8792', ['http://127.0.0.1:8793']);
+    const reply = await target.handle(LAPTOP, { ...request, pluginPreview: true }) as { grantId: string };
+    expect(reply).toEqual({ grantId: expect.any(String), linkedOrigins: ['http://127.0.0.1:8793'] });
+    await expect(open(reply.grantId)).resolves.toEqual({ tunnelId: id(1) });
+    previewed.clear();
+    expect(await code(open(reply.grantId, 2))).toBe('WEB_TUNNEL_CLOSED');
+    expect(connections.at(-1)!.destroyed).toBe(true);
+    previewed.set('localhost:18800', []);
+    own.add(18800);
+    expect(await code(target.handle(LAPTOP, { ...request, port: 18800, sessionId: TASK, pluginPreview: true }))).toBe('WEB_TUNNEL_PORT_BLOCKED');
   });
 
   it('refuses ports that belong to Cindy, also when Cindy takes the port later', async () => {
@@ -175,7 +214,7 @@ describe('web tunnel teardown', () => {
 });
 
 describe('web tunnel limits', () => {
-  it('replaces the oldest unused port and refuses a fifth while all are in use', async () => {
+  it('replaces the oldest unused port and refuses one more while all are in use', async () => {
     const ports = Array.from({ length: WEB_TUNNEL_MAX_PORTS_PER_CONTROLLER + 1 }, (_, index) => 6000 + index);
     for (const port of ports) {
       shown.add(`localhost:${port}`);

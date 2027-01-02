@@ -51,6 +51,21 @@ export function userStagedSelectionProjection(
   return profile ? { generation, source: 'user', profile } : null;
 }
 
+export const LOCAL_WORKER_ACP_EXIT_REQUIRED =
+  'To switch this plugin-engine Worker, specify a built-in agent and model on this computer.';
+
+export function isLocalWorkerAcpExit(patch: {
+  harness?: EngineKind;
+  model?: string;
+  agentDeviceId?: string | null;
+  modelGroup?: string;
+}, selfDeviceId?: string | null): boolean {
+  return (patch.harness === 'claude-code' || patch.harness === 'codex' || patch.harness === 'pi')
+    && Boolean(patch.model?.trim())
+    && !patch.modelGroup
+    && (patch.agentDeviceId == null || patch.agentDeviceId === selfDeviceId);
+}
+
 export function workerModelGroupRouteAxes<Kind extends EngineKind = EngineKind>(
   target: { agentKind: Kind; agentDeviceId: string | null },
   effective: Pick<ToolRuntimeProfile<EngineKind>, 'agentKind' | 'agentDeviceId'> | null | undefined,
@@ -171,6 +186,7 @@ export async function setSessionRuntimeHarness<Kind extends EngineKind>(
         || (targetHarness === 'acp' && targetProviderId !== base.providerId);
       const targetModel = patch.model?.trim()
         || (targetHarness === 'acp' && engineChanged ? 'default' : base.model);
+      const resetAxes = engineChanged && (targetHarness === 'acp' || base.agentKind === 'acp');
       const profile = await deps.resolve(
         {
           ...(patch.agentDeviceId !== undefined || base.agentDeviceId !== undefined
@@ -179,10 +195,10 @@ export async function setSessionRuntimeHarness<Kind extends EngineKind>(
           agentKind: targetHarness,
           model: targetModel,
           providerId: targetProviderId,
-          effort: patch.effort !== undefined ? patch.effort : (engineChanged ? null : base.effort),
+          effort: patch.effort !== undefined ? patch.effort : (resetAxes ? null : base.effort),
           fastMode: patch.fastMode !== undefined
             ? patch.fastMode
-            : (engineChanged ? false : base.fastMode),
+            : (resetAxes ? false : base.fastMode),
         },
         { effort: patch.effort !== undefined, fast: patch.fastMode !== undefined },
       );
@@ -245,6 +261,10 @@ export async function setSessionRuntimeHarness<Kind extends EngineKind>(
       code === 'UNSUPPORTED_CAPABILITY' ||
       code === 'SSH_HARNESS_SWITCH_UNSUPPORTED' ||
       code === 'CREDENTIAL_SWITCH_BUSY' ||
+      code === 'REMOTE_MODEL_SWITCH_ROUTE_CHANGE' ||
+      code === 'REMOTE_PROVIDER_UPDATING' ||
+      code === 'REMOTE_PROVIDER_UNSUPPORTED' ||
+      code === 'REMOTE_NATIVE_OAUTH_UNAVAILABLE' ||
       code === 'PROVIDER_ROUTE_UNAVAILABLE' ||
       code === 'PROVIDER_GROUP_UNAVAILABLE' ||
       code === 'REMOTE_AGENT_DEVICE_UNREACHABLE' ||

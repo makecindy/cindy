@@ -56,6 +56,9 @@ export function ComposerAttachmentTray({
   const pendingStatus = (pending: PendingLocalAttachmentUpload) => {
     const stage = pendingUploadStage(pending);
     if (stage.kind === 'uploading') return t('composer.attachments.uploadingPercent', { percent: stage.percent });
+    if (stage.kind === 'preparing' && pending.hashPercent !== undefined) {
+      return t('composer.attachments.verifyingPercent', { percent: pending.hashPercent });
+    }
     return t(stage.kind === 'processing' ? 'composer.attachments.processing' : 'composer.attachments.preparing');
   };
   return (
@@ -197,9 +200,16 @@ export function ComposerAttachmentTray({
               <Text numberOfLines={1} style={styles.chipText}>
                 {pendingUploadDisplayLabel(pending)}
               </Text>
-              <Text numberOfLines={1} style={styles.chipStatus} testID={`${testIDPrefix}.attachmentPendingStatus`}>
+              <Text numberOfLines={pending.hashPercent === undefined ? 1 : 2} style={styles.chipStatus} testID={`${testIDPrefix}.attachmentPendingStatus`}>
                 {pendingStatus(pending)}
               </Text>
+              {pending.stalled ? (
+                <Text accessibilityLiveRegion="polite" style={styles.chipStatus}>
+                  {onRemovePending && !removeDisabled
+                    ? t('composer.attachments.stalledCancelable')
+                    : t('composer.attachments.stalled')}
+                </Text>
+              ) : null}
             </View>
           )}
           <Pressable

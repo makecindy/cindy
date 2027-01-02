@@ -974,6 +974,7 @@ export const IM_SESSION_SOURCES: ReadonlySet<string> = new Set([
   'wecom',
   'wecom-hook',
   'dingtalk-hook',
+  'taptap-hook',
   'imessage',
 ]);
 
@@ -987,6 +988,7 @@ export function getImSidebarSessionChannel(
     if (session.source === 'discord-hook') return 'discord';
     if (session.source === 'wecom-hook') return 'wecom';
     if (session.source === 'dingtalk-hook') return 'dingtalk';
+    if (session.source === 'taptap-hook') return 'taptap';
     return session.source;
   }
   if (session.source === 'bot' && session.companion?.role === 'channel') {
@@ -1000,6 +1002,17 @@ export function isImSidebarSession(
   session: Pick<RemoteSessionListSessionLike, 'source' | 'imChannel' | 'companion'>,
 ): boolean {
   return getImSidebarSessionChannel(session) !== null;
+}
+
+export function isGroupChatSidebarSession(
+  session: Pick<RemoteSessionListSessionLike, 'source' | 'companion' | 'createdBySession'>,
+): boolean {
+  if (session.source === 'bot' && session.companion?.role === 'group') return true;
+  const origin = session.createdBySession;
+  if (!origin) return false;
+  if (typeof origin.groupId === 'string' && origin.groupId.trim().length > 0) return true;
+  if (typeof origin.groupName === 'string' && origin.groupName.trim().length > 0) return true;
+  return false;
 }
 
 export function belongsInImSidebarGroup(

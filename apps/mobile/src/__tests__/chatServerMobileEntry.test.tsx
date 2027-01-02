@@ -35,7 +35,8 @@ vi.mock('@/session/mobileDurableOutbox', async () => {
   return { mobileDurableOutbox: createDurableOutbox(storage) };
 });
 vi.mock('expo-crypto', () => ({ randomUUID: () => 'fixture-operation-id' }));
-vi.mock('expo-modules-core', () => ({ requireOptionalNativeModule: () => null }));
+vi.mock('expo-modules-core', () => ({ requireOptionalNativeModule: (name: string) => name === 'CindyBackgroundWork'
+  ? { getForegroundState: async () => ({ appState: 'active', windowSceneState: 'foregroundActive' }) } : null }));
 vi.mock('expo-file-system', () => ({ Directory: class {} }));
 vi.mock('expo-file-system/legacy', () => ({
   documentDirectory: 'file:///fixtures/',
@@ -61,12 +62,13 @@ vi.mock('@/device-link/remoteStatus', () => ({ formatRemoteError: String }));
 import { useBotGroupChat } from '@/session/useBotGroupChat';
 import { ApiError, apiFetchRaw } from '@/api/client';
 import { useBotGroupRoster } from '@/session/useBotGroupRoster';
+import { reconcileForegroundStateFromNative, resetAppForegroundStateForTests } from '@/platform/appForegroundState';
 import { botGroupRoute } from '@/session/botGroupNavigation';
 import { mobileDurableOutbox } from '@/session/mobileDurableOutbox';
 import { createDurableOutbox } from '@/session/durableOutbox';
-import { enqueueChatMessage, pendingChatProjection } from '@/chat/chatOutbox';
+import { chatErrorCode, createChatOutboxDelivery, enqueueChatMessage, pendingChatProjection } from '@/chat/chatOutbox';
 import { CHAT_BACKGROUND_SEND_BUDGET_MS, useChatOutboxDelivery } from '@/chat/useChatOutboxDelivery';
-import { createChatOutboxDelivery } from '@/chat/chatOutbox';
+import { beginOutboxBackgroundSend, endOutboxBackgroundSend, hasOutboxBackgroundSend } from '@/session/outboxBackgroundSend';
 import { useChatClient } from '@/chat/useChatServer';
 import { createChatServerClient } from '@/chat/chatServerClient';
 import { forgetChatMessages } from '@/chat/chatMessageCache';
@@ -130,6 +132,35 @@ beforeEach(async () => {
     throw new Error('Unexpected request');
   });
 });
+it.each(['roster', 'group'])('loads the %s when iOS confirms foreground after a background launch', async entry => {
+  h.appState = 'background';
+  showChat = entry === 'group';
+  const close = vi.fn();
+  const opened = vi.fn();
+  vi.stubGlobal('WebSocket', class { constructor() { opened(); } close = close; });
+  try {
+    await render();
+    expect(h.auth.apiFetch).not.toHaveBeenCalled();
+    expect(opened).not.toHaveBeenCalled();
+    await act(async () => {
+      expect(await reconcileForegroundStateFromNative('device-link-init', { force: true })).toBe(true);
+    });
+    expect(h.appState).toBe('background');
+    if (showChat) {
+      expect(chat.state).toMatchObject({ kind: 'ready', group: { messages: [{ content: 'Fixture message' }] } });
+    } else {
+      expect(roster.items.map(row => row.item.ref.id)).toEqual([id]);
+      expect(h.auth.apiFetch.mock.calls.filter(([path]) => path.startsWith('/v1/conversations?'))).toHaveLength(1);
+    }
+    expect(opened).toHaveBeenCalledTimes(1);
+    await act(async () => h.foreground.forEach(fn => fn('background')));
+    expect(close).toHaveBeenCalledTimes(1);
+  } finally {
+    h.appState = 'active';
+    resetAppForegroundStateForTests();
+  }
+});
+
 it('keeps an unchanged direct group timeline stable across refresh and thread hydration', async () => {
   showChat = true; await render();
   const first = chat.state;
@@ -846,6 +877,7 @@ it('keeps an older page when thread summary hydration finishes while it is loadi
   let loading!: Promise<void>;
   await act(async () => { loading = chat.loadOlder!(); });
   expect(chat.loadingOlder).toBe(true);
+  expect(chat.loadOlder!()).toBe(loading);
   await act(async () => { finishPreview([{ ...initial[0], id: '00000000-0000-4000-8000-000000000301', seq: '301', threadRootId: initial[0].id }]); });
   await act(async () => { finishOlder([older]); await loading; });
   expect(chat.state).toMatchObject({ kind: 'ready', group: { hasMoreBefore: false } });
@@ -1079,6 +1111,450 @@ it('keeps a group message receipt that arrives after the background window close
     release();
     h.appState = 'active';
     await act(async () => h.foreground.forEach(fn => fn('active')));
+  }
+});
+
+it('uploads all pending attachments in a background chat window without aborting on item replacement', async () => {
+  const account = getMobileAuthOwner().accountKey;
+  const mediaIds = ['00000000-0000-4000-8000-000000000901', '00000000-0000-4000-8000-000000000902'];
+  let mediaSeq = 0;
+  let releaseFirstPut!: () => void;
+  const firstPutReady = new Promise<void>(resolve => { releaseFirstPut = resolve; });
+  let firstPutStarted!: () => void;
+  const waitFirstPutStarted = new Promise<void>(resolve => { firstPutStarted = resolve; });
+  let firstSignal: AbortSignal | undefined;
+  let putCount = 0;
+  h.put.mockImplementation(async (...args: unknown[]) => {
+    const call = ++putCount;
+    if (call === 1) {
+      firstSignal = (args[4] as { signal?: AbortSignal } | undefined)?.signal;
+      firstPutStarted();
+      await firstPutReady;
+    }
+  });
+  const postedBodies: unknown[] = [];
+  const original = h.auth.apiFetch.getMockImplementation()!;
+  h.auth.apiFetch.mockImplementation(async (path, options) => {
+    if (path.endsWith('/media')) {
+      const idx = mediaSeq++;
+      if (idx === 1) await waitFirstPutStarted;
+      return { id: mediaIds[idx], uploadUrl: `https://upload.example.invalid/${idx + 1}` };
+    }
+    if (path.endsWith('/complete')) return {};
+    if (path.endsWith('/messages') && (options as any)?.method === 'POST') {
+      postedBodies.push((options as any).body.content);
+      return { id: '00000000-0000-4000-8000-000000000903', seq: '2', authorId: self, author: { kind: 'human', name: 'Me' },
+        content: (options as any).body.content, createdAt: '2026-12-16T19:00:00Z', deleted: false, threadRootId: null };
+    }
+    return original(path, options);
+  });
+  const clientId = 'bg-multi-attachment-send';
+  function Bridge() { useChatOutboxDelivery(account); return null; }
+  try {
+    await cacheChatMessages(id, {
+      version: 1,
+      page: {
+        messages: [],
+        snapshot: {
+          room: room as any,
+          members: [{ id: self, kind: 'human', state: 'joined', name: 'Me', ownerActorId: self, ownerName: '', role: 'member', avatar: null }],
+          messages: [],
+          cursor: '1',
+        },
+        hasMore: false,
+      } as any,
+      self,
+      actors: [],
+    });
+    await render(Bridge);
+    h.appState = 'background';
+    await act(async () => h.foreground.forEach(fn => fn('background')));
+    h.bgWorkBegin.mockClear();
+    h.bgWorkEnd.mockClear();
+    await act(async () => {
+      await enqueueChatMessage(mobileDurableOutbox, account, id, {
+        clientId, text: 'two photos', mentions: { all: false, botIds: [] },
+      }, 0, undefined, undefined, {
+        item: buildOutboxItem({
+          clientId, sessionId: id, text: 'two photos', permissionModeAtSend: 'default', readyAttachments: [],
+          claimedUploads: [
+            { localId: 'u0', failed: false, kind: 'image', name: 'first.jpg' },
+            { localId: 'u1', failed: false, kind: 'image', name: 'second.jpg' },
+          ],
+        }),
+        uploads: [
+          { slot: 0, fileName: 'slot-0.jpg', kind: 'image', name: 'first.jpg', size: 12, mimeType: 'image/jpeg' },
+          { slot: 1, fileName: 'slot-1.jpg', kind: 'image', name: 'second.jpg', size: 14, mimeType: 'image/jpeg' },
+        ],
+      });
+    });
+    await waitFirstPutStarted;
+    await vi.waitFor(() => {
+      const row = mobileDurableOutbox.getSnapshot().find(entry => entry.item.clientId === clientId);
+      expect(row?.item.attachmentSlots[1]?.id).toBe(mediaIds[1]);
+    });
+    expect(firstSignal?.aborted).toBe(false);
+    expect(h.bgWorkBegin).toHaveBeenCalledTimes(1);
+    expect(postedBodies).toHaveLength(0);
+    await act(async () => { releaseFirstPut(); });
+    await vi.waitFor(() => expect(postedBodies).toHaveLength(1));
+    expect(postedBodies[0]).toEqual([
+      { type: 'text', text: 'two photos' },
+      { type: 'media', mediaId: mediaIds[0], caption: 'first.jpg' },
+      { type: 'media', mediaId: mediaIds[1], caption: 'second.jpg' },
+    ]);
+    await vi.waitFor(() => expect(mobileDurableOutbox.getSnapshot()).toEqual([]));
+    expect(h.bgWorkEnd).toHaveBeenCalled();
+  } finally {
+    releaseFirstPut?.();
+    h.appState = 'active';
+    await act(async () => h.foreground.forEach(fn => fn('active')));
+  }
+});
+
+it('completes remaining upload slots after transient canRun pause and leaves row clean when paused', async () => {
+  const account = getMobileAuthOwner().accountKey;
+  const clientId = 'transient-upload-pause';
+  const posted: unknown[] = [];
+  const client = createChatServerClient((path, method = 'GET', body) => {
+    if (path.endsWith('/messages') && method === 'POST') {
+      posted.push((body as any).content);
+      return Promise.resolve({ id: '00000000-0000-4000-8000-000000000910', seq: '2', authorId: self,
+        author: { kind: 'human', name: 'Me' }, content: (body as any).content,
+        createdAt: '2026-12-16T19:00:00Z', deleted: false, threadRootId: null });
+    }
+    return h.auth.apiFetch(`/v1${path}`, { method, body, baseUrl: 'https://chat.example.invalid', assertCurrent() {} });
+  });
+  await enqueueChatMessage(mobileDurableOutbox, account, id, {
+    clientId, text: 'four files', mentions: { all: false, botIds: [] },
+  }, 0, undefined, undefined, {
+    item: buildOutboxItem({
+      clientId, sessionId: id, text: 'four files', permissionModeAtSend: 'default', readyAttachments: [],
+      claimedUploads: [0, 1, 2, 3].map(slot => ({ localId: `u${slot}`, failed: false, kind: 'image' as const, name: `f${slot}.jpg` })),
+    }),
+    uploads: [0, 1, 2, 3].map(slot => ({
+      slot, fileName: `slot-${slot}.jpg`, kind: 'image' as const, name: `f${slot}.jpg`, size: 10 + slot, mimeType: 'image/jpeg',
+    })),
+  });
+  let allowRow = true;
+  let uploadedCount = 0;
+  let transientRecover = false;
+  const onRetryScheduled = vi.fn();
+  const runner = createChatOutboxDelivery({
+    store: mobileDurableOutbox,
+    client,
+    current: () => true,
+    canRun: row => {
+      if (!row) return false;
+      if (!allowRow && transientRecover) {
+        transientRecover = false;
+        allowRow = true;
+        return true;
+      }
+      return allowRow;
+    },
+    upload: async (_roomId, upload) => {
+      uploadedCount++;
+      if (uploadedCount === 3) allowRow = false;
+      return { id: `00000000-0000-4000-8000-00000000092${upload.slot}`, name: upload.name, size: upload.size, mimeType: 'image/jpeg', category: 'image', path: '', ext: '.jpg' };
+    },
+    onRetryScheduled,
+    accessLost: forgetChatMessages,
+  });
+  await runner.send(true);
+  expect(posted).toHaveLength(0);
+  expect(onRetryScheduled).not.toHaveBeenCalled();
+  const pausedRow = mobileDurableOutbox.getSnapshot().find(entry => entry.item.clientId === clientId);
+  expect(pausedRow?.state).toBe('queued');
+  expect(pausedRow?.error).toBeUndefined();
+  expect(pausedRow?.item.attachmentSlots.filter(Boolean)).toHaveLength(3);
+
+  allowRow = true;
+  await runner.send(true);
+  expect(posted).toHaveLength(1);
+  expect(posted[0]).toEqual([
+    { type: 'text', text: 'four files' },
+    { type: 'media', mediaId: '00000000-0000-4000-8000-000000000920', caption: 'f0.jpg' },
+    { type: 'media', mediaId: '00000000-0000-4000-8000-000000000921', caption: 'f1.jpg' },
+    { type: 'media', mediaId: '00000000-0000-4000-8000-000000000922', caption: 'f2.jpg' },
+    { type: 'media', mediaId: '00000000-0000-4000-8000-000000000923', caption: 'f3.jpg' },
+  ]);
+
+  const transientClientId = 'transient-flicker-upload';
+  await enqueueChatMessage(mobileDurableOutbox, account, id, {
+    clientId: transientClientId, text: 'flicker four files', mentions: { all: false, botIds: [] },
+  }, 1, undefined, undefined, {
+    item: buildOutboxItem({
+      clientId: transientClientId, sessionId: id, text: 'flicker four files', permissionModeAtSend: 'default', readyAttachments: [],
+      claimedUploads: [0, 1, 2, 3].map(slot => ({ localId: `t${slot}`, failed: false, kind: 'image' as const, name: `t${slot}.jpg` })),
+    }),
+    uploads: [0, 1, 2, 3].map(slot => ({
+      slot, fileName: `slot-${slot}.jpg`, kind: 'image' as const, name: `t${slot}.jpg`, size: 20 + slot, mimeType: 'image/jpeg',
+    })),
+  });
+  let workerFalseCalls = 0;
+  let flickerUploaded = 0;
+  const flickerRunner = createChatOutboxDelivery({
+    store: mobileDurableOutbox,
+    client,
+    current: () => true,
+    canRun: row => {
+      if (!row) return false;
+      if (flickerUploaded === 3 && workerFalseCalls < 3) {
+        workerFalseCalls++;
+        return false;
+      }
+      return true;
+    },
+    upload: async (_roomId, upload) => {
+      flickerUploaded++;
+      return { id: `00000000-0000-4000-8000-00000000095${upload.slot}`, name: upload.name, size: upload.size, mimeType: 'image/jpeg', category: 'image', path: '', ext: '.jpg' };
+    },
+    accessLost: forgetChatMessages,
+  });
+  await flickerRunner.send(true);
+  expect(posted).toHaveLength(2);
+  expect(posted[1]).toEqual([
+    { type: 'text', text: 'flicker four files' },
+    { type: 'media', mediaId: '00000000-0000-4000-8000-000000000950', caption: 't0.jpg' },
+    { type: 'media', mediaId: '00000000-0000-4000-8000-000000000951', caption: 't1.jpg' },
+    { type: 'media', mediaId: '00000000-0000-4000-8000-000000000952', caption: 't2.jpg' },
+    { type: 'media', mediaId: '00000000-0000-4000-8000-000000000953', caption: 't3.jpg' },
+  ]);
+});
+
+it('does not spin in pump when a room head lacks a background window while a later row has one', async () => {
+  const account = getMobileAuthOwner().accountKey;
+  const roomB = '00000000-0000-4000-8000-000000000099';
+  const postedOrder: string[] = [];
+  const original = h.auth.apiFetch.getMockImplementation()!;
+  h.auth.apiFetch.mockImplementation(async (path, options) => {
+    if (path.startsWith('/v1/conversations?')) return [room, { ...room, id: roomB, name: 'Other' }];
+    if (path.endsWith('/messages') && (options as any)?.method === 'POST') {
+      postedOrder.push((options as any).body.operationId);
+      return { id: `msg-${(options as any).body.operationId}`, seq: String(postedOrder.length + 1), authorId: self,
+        author: { kind: 'human', name: 'Me' }, content: (options as any).body.content,
+        createdAt: '2026-12-16T19:00:00Z', deleted: false, threadRootId: null };
+    }
+    return original(path, options);
+  });
+  await enqueueChatMessage(mobileDurableOutbox, account, id, {
+    clientId: 'room-a-head-no-grant', text: 'first', mentions: { all: false, botIds: [] },
+  }, 0);
+  await enqueueChatMessage(mobileDurableOutbox, account, id, {
+    clientId: 'room-a-tail-with-grant', text: 'second', mentions: { all: false, botIds: [] },
+  }, 1);
+  await enqueueChatMessage(mobileDurableOutbox, account, roomB, {
+    clientId: 'room-b-with-grant', text: 'other room', mentions: { all: false, botIds: [] },
+  }, 0);
+  let foreground = false;
+  const granted = new Set(['room-a-tail-with-grant', 'room-b-with-grant']);
+  const client = createChatServerClient((path, method = 'GET', body) =>
+    h.auth.apiFetch(`/v1${path}`, { method, body, baseUrl: 'https://chat.example.invalid', assertCurrent() {} }));
+  const runner = createChatOutboxDelivery({
+    store: mobileDurableOutbox,
+    client,
+    current: () => true,
+    canRun: row => foreground || (row !== undefined && granted.has(row.item.clientId)),
+    accessLost: forgetChatMessages,
+  });
+  await runner.send(true);
+  expect(postedOrder).toEqual(['room-b-with-grant']);
+
+  foreground = true;
+  await runner.send(true);
+  expect(postedOrder).toEqual(['room-b-with-grant', 'room-a-head-no-grant', 'room-a-tail-with-grant']);
+});
+
+it('releases per-row background grants on refusal, unmount, and isolates chat aborts from session grants', async () => {
+  const account = getMobileAuthOwner().accountKey;
+  const original = h.auth.apiFetch.getMockImplementation()!;
+  let releaseHold!: () => void;
+  let holdSignal: AbortSignal | undefined;
+  let holdMode: 'refuse' | 'hold' = 'refuse';
+  h.auth.apiFetch.mockImplementation(async (path, options) => {
+    if (path.endsWith('/messages') && (options as any)?.method === 'POST') {
+      if (holdMode === 'refuse') throw Object.assign(new Error('TOPIC_LOCKED'), { status: 400 });
+      holdSignal = (options as any).signal;
+      await new Promise<void>(resolve => { releaseHold = resolve; });
+      return { id: '00000000-0000-4000-8000-000000000930', seq: '2', authorId: self,
+        author: { kind: 'human', name: 'Me' }, content: (options as any).body.content,
+        createdAt: '2026-12-16T19:00:00Z', deleted: false, threadRootId: null };
+    }
+    return original(path, options);
+  });
+  function Bridge() { useChatOutboxDelivery(account); return null; }
+  const sessionRecord = {
+    version: 1 as const,
+    accountId: account,
+    deviceId: 'peer-device',
+    createdAt: Date.now(),
+    state: 'queued' as const,
+    uploads: [],
+    enqueueStarted: false,
+    item: buildOutboxItem({
+      clientId: 'non-chat-session-grant', sessionId: 'session-1', text: 'desktop msg',
+      permissionModeAtSend: 'default', readyAttachments: [], claimedUploads: [],
+    }),
+  };
+  let endSessionGrant: (() => void) | undefined;
+  try {
+    await render(Bridge);
+    h.appState = 'background';
+    await act(async () => h.foreground.forEach(fn => fn('background')));
+    h.bgWorkBegin.mockClear();
+    h.bgWorkEnd.mockClear();
+
+    const refusedRow = await enqueueChatMessage(mobileDurableOutbox, account, id, {
+      clientId: 'refused-releases-grant', text: 'locked', mentions: { all: false, botIds: [] },
+    }, 0);
+    await vi.waitFor(() => {
+      const latest = mobileDurableOutbox.getSnapshot().find(entry => entry.item.clientId === 'refused-releases-grant');
+      expect(latest?.state).toBe('failed');
+    });
+    expect(hasOutboxBackgroundSend(refusedRow)).toBe(false);
+    expect(h.bgWorkEnd).toHaveBeenCalled();
+    await mobileDurableOutbox.remove(mobileDurableOutbox.getSnapshot().find(entry => entry.item.clientId === 'refused-releases-grant')!);
+
+    await mobileDurableOutbox.add(sessionRecord);
+    endSessionGrant = beginOutboxBackgroundSend(sessionRecord, () => () => {}, async maxMs => ({ budgetMs: maxMs, end: () => {} }));
+    expect(hasOutboxBackgroundSend(sessionRecord)).toBe(true);
+
+    holdMode = 'hold';
+    h.bgWorkEnd.mockClear();
+    await act(async () => {
+      await enqueueChatMessage(mobileDurableOutbox, account, id, {
+        clientId: 'chat-isolated-from-session', text: 'in flight', mentions: { all: false, botIds: [] },
+      }, 1);
+    });
+    await vi.waitFor(() => expect(holdSignal).toBeDefined());
+    expect(holdSignal?.aborted).toBe(false);
+    const inFlightRow = mobileDurableOutbox.getSnapshot().find(entry => entry.item.clientId === 'chat-isolated-from-session')!;
+    expect(hasOutboxBackgroundSend(inFlightRow)).toBe(true);
+
+    endOutboxBackgroundSend(inFlightRow);
+    expect(holdSignal?.aborted).toBe(true);
+    releaseHold?.();
+    await mobileDurableOutbox.remove(mobileDurableOutbox.getSnapshot().find(entry => entry.item.clientId === 'chat-isolated-from-session')!);
+
+    holdSignal = undefined;
+    h.bgWorkEnd.mockClear();
+    await act(async () => {
+      await enqueueChatMessage(mobileDurableOutbox, account, id, {
+        clientId: 'unmount-releases-grant', text: 'before unmount', mentions: { all: false, botIds: [] },
+      }, 2);
+    });
+    await vi.waitFor(() => expect(holdSignal).toBeDefined());
+    const unmountRow = mobileDurableOutbox.getSnapshot().find(entry => entry.item.clientId === 'unmount-releases-grant')!;
+    expect(hasOutboxBackgroundSend(unmountRow)).toBe(true);
+
+    await act(async () => { root?.unmount(); root = undefined; });
+    expect(hasOutboxBackgroundSend(unmountRow)).toBe(false);
+    expect(h.bgWorkEnd).toHaveBeenCalled();
+  } finally {
+    releaseHold?.();
+    endSessionGrant?.();
+    h.appState = 'active';
+    await act(async () => h.foreground.forEach(fn => fn('active')));
+  }
+});
+
+it('opens a background window when retrying a failed chat message right after backgrounding', async () => {
+  const account = getMobileAuthOwner().accountKey;
+  let shouldRefuse = true;
+  const posts = () => h.auth.apiFetch.mock.calls.filter(([path, options]) =>
+    path === `/v1/conversations/${id}/messages` && (options as any)?.method === 'POST');
+  const original = h.auth.apiFetch.getMockImplementation()!;
+  h.auth.apiFetch.mockImplementation(async (path, options) => {
+    if (path.endsWith('/messages') && (options as any)?.method === 'POST') {
+      if (shouldRefuse) throw Object.assign(new Error('TOPIC_LOCKED'), { status: 400 });
+      return { id: '00000000-0000-4000-8000-000000000940', seq: '2', authorId: self,
+        author: { kind: 'human', name: 'Me' }, content: (options as any).body.content,
+        createdAt: '2026-12-16T19:00:00Z', deleted: false, threadRootId: null };
+    }
+    return original(path, options);
+  });
+  function Bridge() { useChatOutboxDelivery(account); return null; }
+  try {
+    await render(Bridge);
+    await act(async () => {
+      await enqueueChatMessage(mobileDurableOutbox, account, id, {
+        clientId: 'retry-after-bg', text: 'retry me', mentions: { all: false, botIds: [] },
+      }, 0);
+    });
+    await vi.waitFor(() => {
+      expect(mobileDurableOutbox.getSnapshot().find(entry => entry.item.clientId === 'retry-after-bg')?.state).toBe('failed');
+    });
+    expect(posts()).toHaveLength(1);
+
+    shouldRefuse = false;
+    h.appState = 'background';
+    await act(async () => h.foreground.forEach(fn => fn('background')));
+    const failedRow = mobileDurableOutbox.getSnapshot().find(entry => entry.item.clientId === 'retry-after-bg')!;
+    await act(async () => {
+      await mobileDurableOutbox.update(failedRow, { state: 'queued', error: undefined });
+    });
+    await vi.waitFor(() => expect(posts()).toHaveLength(2));
+    await vi.waitFor(() => {
+      const confirming = mobileDurableOutbox.getSnapshot().find(entry => entry.item.clientId === 'retry-after-bg');
+      expect(confirming?.state).toBe('confirming');
+      expect(confirming?.chat?.messageId).toBe('00000000-0000-4000-8000-000000000940');
+    });
+  } finally {
+    h.appState = 'active';
+    await act(async () => h.foreground.forEach(fn => fn('active')));
+  }
+});
+
+it('aborts an in-flight background send when a longer shared background lease expires after the per-row window', async () => {
+  const account = getMobileAuthOwner().accountKey;
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+  let postSignal: AbortSignal | undefined;
+  const original = h.auth.apiFetch.getMockImplementation()!;
+  h.auth.apiFetch.mockImplementation(async (path, options) => {
+    if (path.endsWith('/messages') && (options as any)?.method === 'POST') {
+      postSignal = (options as any).signal;
+      return new Promise(() => undefined);
+    }
+    return original(path, options);
+  });
+  const originalBgBegin = h.bgWorkBegin.getMockImplementation()!;
+  const budgets = [5_000, 15_000];
+  h.bgWorkBegin.mockImplementation(async (maxMs: number) => {
+    const budgetMs = budgets.shift() ?? maxMs;
+    return { budgetMs: Math.min(maxMs, budgetMs), end: h.bgWorkEnd };
+  });
+  function Bridge() { useChatOutboxDelivery(account); return null; }
+  try {
+    await render(Bridge);
+    await act(async () => {
+      await enqueueChatMessage(mobileDurableOutbox, account, id, {
+        clientId: 'bg-lease-outlasts-row-grant', text: 'stalled post', mentions: { all: false, botIds: [] },
+      }, 0);
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+    expect(postSignal).toBeDefined();
+    expect(postSignal?.aborted).toBe(false);
+    const row = mobileDurableOutbox.getSnapshot().find(entry => entry.item.clientId === 'bg-lease-outlasts-row-grant')!;
+    expect(hasOutboxBackgroundSend(row)).toBe(true);
+
+    h.appState = 'background';
+    await act(async () => {
+      h.foreground.forEach(fn => fn('background'));
+      await vi.advanceTimersByTimeAsync(4_500);
+    });
+    expect(hasOutboxBackgroundSend(row)).toBe(false);
+    expect(postSignal?.aborted).toBe(false);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+    expect(postSignal?.aborted).toBe(true);
+  } finally {
+    h.bgWorkBegin.mockImplementation(originalBgBegin);
+    h.appState = 'active';
+    await act(async () => h.foreground.forEach(fn => fn('active')));
+    vi.useRealTimers();
   }
 });
 
@@ -2622,14 +3098,66 @@ describe('two-stage topic delivery boundaries', () => {
     await settleChatOutbox(restored, id, new Set([reply]), new Set([reply])); expect(restored.getSnapshot()).toHaveLength(0);
   });
   it.each([
-    ['TOPIC_POST_FORBIDDEN', false], ['THREAD_SHARE_FORBIDDEN', false], ['CONVERSATION_NOT_FOUND', true],
-  ] as const)('treats a 403 %s as losing the room only when membership is gone (%s)', async (code, lost) => {
+    ['TOPIC_POST_FORBIDDEN', 403, false],
+    ['THREAD_SHARE_FORBIDDEN', 403, false],
+    ['ALL_HUMANS_MENTION_FORBIDDEN', 403, false],
+    ['ALL_BOTS_MENTION_DISABLED', 403, false],
+    ['TOPIC_LOCK_FORBIDDEN', 403, false],
+    ['TOPIC_RENAME_FORBIDDEN', 403, false],
+    ['TOPIC_LOCKED', 403, false],
+    ['TOPIC_ROOT_DELETED', 404, false],
+    ['QUOTE_UNAVAILABLE', 404, false],
+    ['MENTION_UNAVAILABLE', 404, false],
+    ['ATTACHMENT_UNAVAILABLE', 404, false],
+    ['MEDIA_NOT_FOUND', 404, false],
+    ['SHARE_UNAVAILABLE', 404, false],
+    ['NOT_MEMBER', 403, true],
+    ['CONVERSATION_NOT_FOUND', 403, true],
+    ['HTTP_403', 403, true],
+    ['HTTP_404', 404, true],
+  ] as const)('treats a %s (%i) as losing the room only when membership is gone (%s)', async (code, status, lost) => {
     const { store, client, runner, accessLost } = await setup();
-    client.send.mockRejectedValueOnce(new ApiError(code, 403, 'refused'));
+    client.send.mockRejectedValueOnce(new ApiError(code, status, 'refused'));
     await runner.run();
     expect(accessLost).toHaveBeenCalledTimes(lost ? 1 : 0);
-    expect(store.getSnapshot()[0]).toMatchObject({ state: 'failed' });
+    expect(store.getSnapshot()[0]).toMatchObject({ state: 'failed', error: code });
     expect(Boolean(store.getSnapshot()[0].suspended)).toBe(lost);
+  });
+
+  it('classifies structured and wrapped SLOWMODE_LIMITED rejections without retry backoff and records cooldown', async () => {
+    const retryAt = Date.now() + 30_000;
+    const onRetryScheduled = vi.fn();
+    let latestCooldown: ReturnType<typeof useMobileBotGroupSlowmodeCooldown> | undefined;
+    function CooldownProbe() {
+      latestCooldown = useMobileBotGroupSlowmodeCooldown({ groupId: id, scope: 'message', intervalSeconds: 30 });
+      return null;
+    }
+    try {
+      await render(CooldownProbe);
+      expect(chatErrorCode(new ApiError('SLOWMODE_LIMITED', 429, 'Slowmode active'))).toBe('SLOWMODE_LIMITED');
+      expect(chatErrorCode(Object.assign(new Error('Request failed: SLOWMODE_LIMITED'), { status: 429, code: 'HTTP_429' }))).toBe('SLOWMODE_LIMITED');
+      expect(chatErrorCode(new ApiError('INVALID_PARAMS', 409, 'Failed with TOPIC_LOCKED'))).toBe('TOPIC_LOCKED');
+
+      const { store, client } = await setup();
+      const runner = createChatOutboxDelivery({
+        store,
+        client: client as never,
+        current: () => true,
+        canRun: () => true,
+        accessLost: async () => {},
+        onRetryScheduled,
+      });
+      client.send.mockRejectedValueOnce(new ApiError('SLOWMODE_LIMITED', 429, 'Slowmode active', { scope: 'message', retryAt }, retryAt));
+      await act(async () => {
+        await runner.run();
+      });
+      expect(onRetryScheduled).not.toHaveBeenCalled();
+      expect(store.getSnapshot()[0]).toMatchObject({ state: 'failed', error: 'SLOWMODE_LIMITED' });
+      expect(latestCooldown?.active).toBe(true);
+      expect(latestCooldown?.remainingMs).toBeGreaterThan(20_000);
+    } finally {
+      await act(async () => { clearMobileBotGroupSlowmodeCooldown(id); });
+    }
   });
 
   it('marks a refused share to the main chat unavailable and keeps sending later messages', async () => {
@@ -2642,6 +3170,16 @@ describe('two-stage topic delivery boundaries', () => {
     await enqueueChatMessage(store, account, id, { clientId: 'next', text: 'next', mentions: { all: false, botIds: [] } }, 0);
     await runner.run();
     expect(client.send.mock.calls.map((call: unknown[]) => (call[1] as { clientId: string }).clientId)).toEqual(['both', 'next']);
+  });
+
+  it('keeps a TOPIC_LOCKED share to the main chat failed and retryable without losing room access', async () => {
+    const { store, client, runner, accessLost } = await setup();
+    client.shareToMain.mockRejectedValueOnce(new ApiError('TOPIC_LOCKED', 403, 'locked'));
+    await runner.run(); await runner.run();
+    expect(client.shareToMain).toHaveBeenCalledOnce();
+    expect(accessLost).not.toHaveBeenCalled();
+    expect(store.getSnapshot()[0].chat?.shareToMain).toMatchObject({ state: 'failed', error: 'THREAD_SHARE_FAILED' });
+    expect(store.getSnapshot()[0].suspended).toBeFalsy();
   });
 
   it('does not adopt a late share receipt into another account', async () => {
@@ -4028,7 +4566,7 @@ describe('foreground group send fast path, concurrency, and backoff', () => {
 
       h.appState = 'background';
       await act(async () => { h.foreground.forEach(fn => fn('background')); });
-      expect(heldSignal?.aborted).toBe(false);
+      expect(heldSignal?.aborted).toBe(true);
       expect(h.bgWorkBegin).toHaveBeenCalled();
       expect(h.bgWorkEnd).toHaveBeenCalled();
 
@@ -4376,5 +4914,348 @@ describe('foreground group send fast path, concurrency, and backoff', () => {
     expect(peekChatMessages(idleRoomId)).toBeNull();
     expect(clientApi.client.peekSnapshot(idleRoomId)).toBeUndefined();
     expect(chat.state.kind).toBe('ready');
+  });
+
+  it('shows other members reactions on snapshot-covered topic replies when opening a group topic', async () => {
+    const otherMemberId = '00000000-0000-4000-8000-000000000801';
+    const rootId = '00000000-0000-4000-8000-000000000802';
+    const replyId = '00000000-0000-4000-8000-000000000803';
+    const members = [
+      { id: self, kind: 'human', state: 'joined', name: 'Me', ownerActorId: self, ownerName: '', role: 'member', avatar: null },
+      { id: otherMemberId, kind: 'human', state: 'joined', name: 'Alex', ownerActorId: otherMemberId, ownerName: '', role: 'member', avatar: null },
+    ];
+    const rootMsg = {
+      id: rootId,
+      seq: '1',
+      authorId: self,
+      author: { kind: 'human', name: 'Me' },
+      content: [{ type: 'text', text: 'Topic root' }],
+      createdAt: '2026-12-20T01:00:00Z',
+      deleted: false,
+      threadRootId: null,
+    };
+    const replyMsg = {
+      id: replyId,
+      seq: '2',
+      authorId: otherMemberId,
+      author: { kind: 'human', name: 'Alex' },
+      content: [{ type: 'text', text: 'Reply inside topic' }],
+      createdAt: '2026-12-20T01:01:00Z',
+      deleted: false,
+      threadRootId: rootId,
+    };
+    const threadPageRequests: string[] = [];
+    h.auth.apiFetch.mockImplementation(async (path: string, options: any) => {
+      options.assertCurrent();
+      if (path === '/v1/me') return { actor: { id: self, kind: 'human' } };
+      if (path === '/v1/actors') return [];
+      if (path.endsWith('/snapshot')) {
+        return {
+          room,
+          members,
+          messages: [replyMsg, rootMsg],
+          reactions: [{ message_id: replyId, emoji: '👍', count: 1, me: false }],
+          cursor: '2',
+        };
+      }
+      if (path === `/v1/conversations/${id}/messages?limit=100`) {
+        return [{ ...rootMsg, replyCount: 1, reactions: [] }];
+      }
+      if (path === `/v1/conversations/${id}/messages/${rootId}`) {
+        return { ...rootMsg, replyCount: 1, reactions: [] };
+      }
+      if (path.includes('/messages?') && path.includes(`threadRootId=${rootId}`)) {
+        threadPageRequests.push(path);
+        return [{ ...replyMsg, reactions: [{ emoji: '👍', count: 1, me: false }] }];
+      }
+      if (path.includes('/changes?')) return { cursor: '2', changes: [] };
+      if (path.endsWith('/plans') || path.includes('/execution-failures?') || path.endsWith('/executions')) return [];
+      return [];
+    });
+
+    showChat = true;
+    threadRootId = undefined;
+    await render();
+    await vi.waitFor(() => {
+      expect(chat.state.kind).toBe('ready');
+      expect(chat.state.kind === 'ready' && chat.state.group.messages.some(message => message.id === rootId)).toBe(true);
+    });
+
+    threadRootId = rootId;
+    await render();
+    await vi.waitFor(() => {
+      expect(chat.state.kind).toBe('ready');
+      expect(chat.state.kind === 'ready' && chat.state.group.messages.some(message => message.id === replyId)).toBe(true);
+    });
+
+    expect(threadPageRequests).toEqual([]);
+    expect(chat.state.kind).toBe('ready');
+    if (chat.state.kind === 'ready') {
+      const renderedReply = chat.state.group.messages.find(message => message.id === replyId);
+      expect(renderedReply?.reactions).toEqual([{ emoji: '👍', count: 1, me: false }]);
+    }
+  });
+
+  it('skips executions and plans on 30s poll for unchanged idle groups while keeping non-idle groups refreshed', async () => {
+    vi.useFakeTimers();
+    try {
+      const activeId = '00000000-0000-4000-8000-000000000812';
+      const activeRoom = { ...room, id: activeId, name: 'Active Group', head: '2' };
+      const idleRoom = { ...room, head: '1' };
+      const original = h.auth.apiFetch.getMockImplementation()!;
+      const sockets: Array<{ onmessage: ((event: { data: string }) => void) | null; send: ReturnType<typeof vi.fn> }> = [];
+      vi.stubGlobal('WebSocket', class {
+        readyState = 1; onmessage = null; onopen = null; onclose = null; onerror = null;
+        send = vi.fn(); close() {}
+        constructor() { sockets.push(this); }
+      });
+      h.auth.apiFetch.mockImplementation(async (path: string, options: any) => {
+        if (path.startsWith('/v1/conversations?')) return [idleRoom, activeRoom];
+        if (path === `/v1/conversations/${id}/snapshot`) return { room: idleRoom, members: [], messages: [], cursor: '1', reads: [] };
+        if (path === `/v1/conversations/${activeId}/snapshot`) return { room: activeRoom, members: [], messages: [], cursor: '2', reads: [] };
+        if (path === `/v1/conversations/${activeId}/executions`) {
+          return [{ id: '00000000-0000-4000-8000-000000000813', epoch: 1, source_message_id: self, bot_id: activeId, requester_id: self, status: 'needs_input' }];
+        }
+        return original(path, options);
+      });
+      await render();
+      await act(async () => { sockets.at(-1)!.onmessage!({ data: JSON.stringify({ type: 'ready', actorId: self }) }); });
+      h.auth.apiFetch.mockClear();
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+      const paths = h.auth.apiFetch.mock.calls.map(([path]) => String(path));
+      expect(paths.some(path => path.includes(`/${id}/executions`) || path.includes(`/${id}/plans`))).toBe(false);
+      expect(paths.some(path => path.includes(`/${activeId}/executions`))).toBe(true);
+      expect(paths.some(path => path.includes(`/${activeId}/plans`))).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('preserves fresher live snapshot metadata when slower disk cache resolves at the same cursor', async () => {
+    const memberA = { id: self, kind: 'human' as const, state: 'joined' as const, name: 'Me', ownerActorId: self, ownerName: '', role: 'owner' as const, avatar: null };
+    const memberB = { id: '00000000-0000-4000-8000-000000000822', kind: 'human' as const, state: 'joined' as const, name: 'Peer', ownerActorId: '00000000-0000-4000-8000-000000000822', ownerName: '', role: 'member' as const, avatar: null };
+    const msg = { id: '00000000-0000-4000-8000-000000000821', seq: '5', authorId: self, author: { kind: 'human' as const, name: 'Me' }, content: [{ type: 'text' as const, text: 'Hi' }], createdAt: '2026-10-09', deleted: false, threadRootId: null };
+    const typedRoom = { ...room, kind: 'group' as const, state: 'joined' as const, response_mode: 'all' as const, speaking_mode: 'auto' as const, head: '5' };
+    const staleSnap = { room: typedRoom, members: [memberA], messages: [msg], cursor: '5', reads: [] };
+    const freshSnap = { room: typedRoom, members: [memberA, memberB], messages: [msg], cursor: '5', reads: [] };
+
+    await cacheChatMessages(id, { version: 1, self, actors: [], page: { snapshot: staleSnap, messages: [msg], before: null } }, true);
+    await flushChatMessageCache();
+    runMemoryPressureReleasers();
+    expect(peekChatMessages(id)).toBeNull();
+
+    let releaseLoad!: () => void;
+    const loadGate = new Promise<void>(resolve => { releaseLoad = resolve; });
+    const original = h.auth.apiFetch.getMockImplementation()!;
+    let firstSnap = true;
+    h.auth.apiFetch.mockImplementation(async (path: string, options: any) => {
+      if (path.startsWith('/v1/conversations?')) return [{ ...room, head: '5' }];
+      if (path === `/v1/conversations/${id}/snapshot`) {
+        if (!firstSnap) await loadGate;
+        firstSnap = false;
+        return freshSnap;
+      }
+      if (path.startsWith(`/v1/conversations/${id}/messages?`)) {
+        await loadGate;
+        return [msg];
+      }
+      return original(path, options);
+    });
+
+    await render();
+    showChat = true;
+    await render();
+    expect(chat.state.kind).toBe('ready');
+    if (chat.state.kind === 'ready') expect(chat.state.group.members).toHaveLength(2);
+    releaseLoad();
+    await render();
+  });
+
+  it('keeps a restored hidden group when /conversations finishes before /conversation-list-state', async () => {
+    h.auth.accountGeneration = 106;
+    let hidden = true;
+    let listRevision = 1;
+    let holdListState: Promise<void> | null = null;
+    const original = h.auth.apiFetch.getMockImplementation()!;
+    h.auth.apiFetch.mockImplementation(async (path: string, options: any) => {
+      if (path === '/v1/me') return { actor: { id: self, kind: 'human' }, capabilities: { conversationListStateVersion: 1 } };
+      if (path.startsWith('/v1/conversation-list-state?')) {
+        if (holdListState) await holdListState;
+        return [{ conversationId: id, hidden, revision: listRevision }];
+      }
+      if (path.startsWith('/v1/conversations?')) return [{ ...room, head: '1' }];
+      return original(path, options);
+    });
+
+    await render();
+    expect(roster.items).toHaveLength(0);
+
+    hidden = false;
+    listRevision += 1;
+    let releaseListState!: () => void;
+    holdListState = new Promise<void>(resolve => { releaseListState = resolve; });
+    h.auth.apiFetch.mockClear();
+    let refreshDone!: Promise<void>;
+    await act(async () => { refreshDone = roster.refresh(); });
+    await vi.waitFor(() => {
+      expect(h.auth.apiFetch.mock.calls.some(([path]) => String(path).startsWith('/v1/conversations?'))).toBe(true);
+    });
+    releaseListState();
+    await act(async () => { await refreshDone; });
+    expect(roster.items.map(row => row.item.ref.id)).toEqual([id]);
+  });
+
+  it('retries failed activity reads on the 30s poll instead of treating undefined activity as idle', async () => {
+    vi.useFakeTimers();
+    try {
+      const original = h.auth.apiFetch.getMockImplementation()!;
+      const sockets: Array<{ onmessage: ((event: { data: string }) => void) | null; send: ReturnType<typeof vi.fn> }> = [];
+      vi.stubGlobal('WebSocket', class {
+        readyState = 1; onmessage = null; onopen = null; onclose = null; onerror = null;
+        send = vi.fn(); close() {}
+        constructor() { sockets.push(this); }
+      });
+      let failPlans = true;
+      h.auth.apiFetch.mockImplementation(async (path: string, options: any) => {
+        if (path.startsWith('/v1/conversations?')) return [{ ...room, head: '1' }];
+        if (path === `/v1/conversations/${id}/snapshot`) return { room: { ...room, head: '1' }, members: [], messages: [], cursor: '1', reads: [] };
+        if (path === `/v1/conversations/${id}/plans`) {
+          if (failPlans) throw new Error('TEMP_UNAVAILABLE');
+          return [{ status: 'waiting', creator_id: self }];
+        }
+        return original(path, options);
+      });
+      await render();
+      await act(async () => { sockets.at(-1)!.onmessage!({ data: JSON.stringify({ type: 'ready', actorId: self }) }); });
+      expect(roster.items.find(row => row.item.ref.id === id)?.item.display.teammateActivity).toBeUndefined();
+
+      failPlans = false;
+      h.auth.apiFetch.mockClear();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30_000);
+        for (let tick = 0; tick < 10; tick += 1) await Promise.resolve();
+      });
+      expect(roster.items.find(row => row.item.ref.id === id)?.item.display.teammateActivity?.phase).toBe('needs-interaction');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('excludes access-lost and archived rooms from intermediate progressive roster updates', async () => {
+    const rooms = Array.from({ length: 5 }, (_, idx) => ({
+      ...room,
+      id: `00000000-0000-4000-8000-${String(860 + idx).padStart(12, '0')}`,
+      name: `Progressive Group ${idx + 1}`,
+      head: '1',
+      updated_at: `2026-10-09T00:00:0${5 - idx}Z`,
+    }));
+    let releaseSecondBatch!: () => void;
+    const holdSecondBatch = new Promise<void>(resolve => { releaseSecondBatch = resolve; });
+    const original = h.auth.apiFetch.getMockImplementation()!;
+    h.auth.apiFetch.mockImplementation(async (path: string, options: any) => {
+      if (path.startsWith('/v1/conversations?')) return rooms;
+      if (path === `/v1/conversations/${rooms[0]!.id}/snapshot`) {
+        throw Object.assign(new Error('FORBIDDEN'), { status: 403 });
+      }
+      if (path === `/v1/conversations/${rooms[1]!.id}/snapshot`) {
+        return { room: { ...rooms[1]!, archived: true }, members: [], messages: [], cursor: '1', reads: [] };
+      }
+      if (path === `/v1/conversations/${rooms[4]!.id}/snapshot`) {
+        await holdSecondBatch;
+        return { room: rooms[4]!, members: [], messages: [], cursor: '1', reads: [] };
+      }
+      const match = path.match(/^\/v1\/conversations\/([^/]+)\/snapshot$/);
+      if (match) {
+        const target = rooms.find(candidate => candidate.id === match[1])!;
+        return { room: target, members: [], messages: [], cursor: '1', reads: [] };
+      }
+      return original(path, options);
+    });
+
+    await render();
+    await vi.waitFor(() => {
+      expect(roster.items.map(row => row.item.ref.id)).toEqual([rooms[2]!.id, rooms[3]!.id, rooms[4]!.id]);
+    });
+
+    await act(async () => {
+      releaseSecondBatch();
+      for (let tick = 0; tick < 10; tick += 1) await Promise.resolve();
+    });
+    expect(roster.items.map(row => row.item.ref.id)).toEqual([rooms[2]!.id, rooms[3]!.id, rooms[4]!.id]);
+  });
+
+  it('discovers a group joined between focus and websocket ready without re-reading unchanged rooms', async () => {
+    const joinedId = '00000000-0000-4000-8000-000000000841';
+    const joinedRoom = { ...room, id: joinedId, name: 'Joined Group', head: '1' };
+    let listRooms = [{ ...room, head: '1' }];
+    const sockets: Array<{ onmessage: ((event: { data: string }) => void) | null; send: ReturnType<typeof vi.fn> }> = [];
+    vi.stubGlobal('WebSocket', class {
+      readyState = 1; onmessage = null; onopen = null; onclose = null; onerror = null;
+      send = vi.fn(); close() {}
+      constructor() { sockets.push(this); }
+    });
+    const original = h.auth.apiFetch.getMockImplementation()!;
+    h.auth.apiFetch.mockImplementation(async (path: string, options: any) => {
+      if (path.startsWith('/v1/conversations?')) return listRooms;
+      if (path === `/v1/conversations/${id}/snapshot`) return { room: { ...room, head: '1' }, members: [], messages: [], cursor: '1', reads: [] };
+      if (path === `/v1/conversations/${joinedId}/snapshot`) return { room: joinedRoom, members: [], messages: [], cursor: '1', reads: [] };
+      return original(path, options);
+    });
+
+    await render();
+    expect(roster.items.map(row => row.item.ref.id)).toEqual([id]);
+
+    listRooms = [{ ...room, head: '1' }, joinedRoom];
+    h.auth.apiFetch.mockClear();
+    await act(async () => {
+      sockets.at(-1)!.onmessage!({ data: JSON.stringify({ type: 'ready', actorId: self }) });
+      for (let tick = 0; tick < 10; tick += 1) await Promise.resolve();
+    });
+    await vi.waitFor(() => {
+      expect(roster.items.map(row => row.item.ref.id)).toEqual([id, joinedId]);
+    });
+    const paths = h.auth.apiFetch.mock.calls.map(([path]) => String(path));
+    expect(paths.some(path => path.includes(`/${id}/snapshot`) || path.includes(`/${id}/executions`))).toBe(false);
+    expect(paths.some(path => path.includes(`/${joinedId}/snapshot`))).toBe(true);
+  });
+
+  it('waits for prefetched activity requests to settle before starting the next batch when snapshots fail', async () => {
+    const rooms = Array.from({ length: 5 }, (_, idx) => ({
+      ...room,
+      id: `00000000-0000-4000-8000-${String(850 + idx).padStart(12, '0')}`,
+      name: `Batch Group ${idx + 1}`,
+      head: '1',
+      updated_at: `2026-10-09T00:00:0${5 - idx}Z`,
+    }));
+    let releaseFirstBatchActivity!: () => void;
+    const holdFirstBatchActivity = new Promise<void>(resolve => { releaseFirstBatchActivity = resolve; });
+    const original = h.auth.apiFetch.getMockImplementation()!;
+    h.auth.apiFetch.mockImplementation(async (path: string, options: any) => {
+      if (path.startsWith('/v1/conversations?')) return rooms;
+      if (path.endsWith('/snapshot')) {
+        throw Object.assign(new Error('SNAPSHOT_DOWN'), { status: 500 });
+      }
+      if (path === `/v1/conversations/${rooms[0]!.id}/executions`) {
+        await holdFirstBatchActivity;
+        return [];
+      }
+      return original(path, options);
+    });
+
+    await render();
+    await vi.waitFor(() => {
+      expect(h.auth.apiFetch.mock.calls.some(([path]) => path === `/v1/conversations/${rooms[0]!.id}/executions`)).toBe(true);
+    });
+    for (let tick = 0; tick < 10; tick += 1) await Promise.resolve();
+    expect(h.auth.apiFetch.mock.calls.some(([path]) => String(path).includes(rooms[4]!.id))).toBe(false);
+
+    await act(async () => {
+      releaseFirstBatchActivity();
+      for (let tick = 0; tick < 10; tick += 1) await Promise.resolve();
+    });
+    await vi.waitFor(() => {
+      expect(h.auth.apiFetch.mock.calls.some(([path]) => path === `/v1/conversations/${rooms[4]!.id}/snapshot`)).toBe(true);
+    });
   });
 });

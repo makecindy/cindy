@@ -137,14 +137,14 @@ const bundle = await build({
       export { SHARED_TASK_CAPABILITY } from './packages/device-link/src/sharedTask.ts';
       export { createSharedTaskApi } from './packages/device-link/src/sharedTaskApi.ts';
       export { startSharedTaskAccessWatch } from './packages/device-link/src/sharedTaskAccessWatch.ts';
-      export { sharedTaskHostPeer } from './packages/device-link/src/sharedTaskPeer.ts';
+      export { sharedTaskHostPeer, parseSharedTaskPeer } from './packages/device-link/src/sharedTaskPeer.ts';
       export { parseAgentNetSharingInvitation } from './packages/agent-net/src/sharingInvitation.ts';
       export { parseSharedTaskInvitationIntent, parseSharedTaskInvitation, sharedTaskInvitationServer, sharedTaskAccountName, buildSharedTaskInvitationLink } from './packages/device-link/src/sharedTaskInvitation.ts';
       export { readOrcaCollabPolicy } from './packages/maker-shared/src/orcaTeam.ts';
       export { isTeammateProjectPath } from './packages/maker-shared/src/teammateProject.ts';
       export { textComposerDocument, composerDocumentFromSerializedMessage, composerDocumentProjectedText, reconcileComposerProjectedText, serializeComposerDocument } from './apps/mobile/src/session/composerDocument.ts';
       export { filterMobileDesktopCommands, parseMobileDesktopCommand, buildLearnStartRequest } from './apps/mobile/src/session/desktopSlashCommands.ts';
-      export { buildQueueRowPresentation, queueItemVisibleText } from './packages/maker-shared/src/queue.ts';
+      export { buildQueueRowPresentation, queueItemVisibleText, queueMoveTargetIndex, queueMoveAnchor, isQueueMoveAnchorStaleError } from './packages/maker-shared/src/queue.ts';
       export { prepareMobileQueuedSessionReferences, prepareMobileQueuedSessionReferencesForSteer } from './apps/mobile/src/session/sessionReferences.ts';
       export { parseGoalCommand } from './packages/maker-shared/src/goalCommand.ts';
       export { detectComposerPluginTrigger, appendComposerPluginTrigger, filterComposerPlugins, placeComposerPlugin } from './apps/mobile/src/session/composerPlugins.ts';

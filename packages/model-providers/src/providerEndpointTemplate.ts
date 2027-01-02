@@ -53,6 +53,12 @@ function recognizeVertexLocation(endpoint: string): string | null {
   return null;
 }
 
+export function vertexPublisherModelsUrl(baseUrl: string): string | undefined {
+  if (!recognizeVertexLocation(baseUrl)) return;
+  const url = new URL(baseUrl);
+  if (!url.port) return url.origin + '/v1beta1/publishers/google/models';
+}
+
 function officialVertexEndpoint(location: string): string {
   if (location === 'global') return VERTEX_GLOBAL_HOST;
   if (VERTEX_MULTIREGION.test(location)) return `https://aiplatform.${location}.rep.googleapis.com`;

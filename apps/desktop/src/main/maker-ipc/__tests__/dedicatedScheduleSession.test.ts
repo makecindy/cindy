@@ -110,7 +110,9 @@ describe('createDedicatedScheduleSessionProvisioner', () => {
     projectDir?: string | null;
     resolveSessionProject?: Parameters<typeof createDedicatedScheduleSessionProvisioner>[0]['resolveSessionProject'];
     resolveGitHubRepos?: (dir: string) => Promise<ReadonlySet<string>>;
-    createWorktree?: (req: { sessionId: string; baseRepo: string; name: string }) => Promise<CreateWorktreeResp>;
+    readRecycleRecord?: Parameters<typeof createDedicatedScheduleSessionProvisioner>[0]['readRecycleRecord'];
+    listBranches?: (repoDir: string) => Promise<{ current: string; branches: string[] }>;
+    createWorktree?: (req: { sessionId: string; baseRepo: string; name: string; sourceBranch: string }) => Promise<CreateWorktreeResp>;
     modelGroupStart?: NonNullable<Parameters<typeof createDedicatedScheduleSessionProvisioner>[0]['modelGroupStart']>;
   } = {}) {
     const broadcastCreated = vi.fn();
@@ -132,6 +134,7 @@ describe('createDedicatedScheduleSessionProvisioner', () => {
       }),
       validateWorkingDir: async (dir) => ({ ok: true as const, dir }),
       ...(opts.resolveGitHubRepos ? { resolveGitHubRepos: opts.resolveGitHubRepos } : {}),
+      readRecycleRecord: opts.readRecycleRecord ?? (async () => null),
       worktree: {
         getForSession: opts.getForSession ?? (() => null),
         listAll: opts.listAllWorktrees ?? (() => []),
@@ -145,7 +148,7 @@ describe('createDedicatedScheduleSessionProvisioner', () => {
             currentBranch: 'main',
           })),
         suggestName: async () => 'pr-follow',
-        listBranches: async () => ({ current: 'main', branches: ['main'] }),
+        listBranches: opts.listBranches ?? (async () => ({ current: 'main', branches: ['main'] })),
         resolveCommit: async () => 'abc123',
         createWorktree: async (req) => {
           if (opts.createWorktree) return opts.createWorktree(req);
@@ -879,5 +882,250 @@ describe('createDedicatedScheduleSessionProvisioner', () => {
     expect(readSourceBinding).not.toHaveBeenCalled();
     expect(prepare).not.toHaveBeenCalled();
     expect(attach).not.toHaveBeenCalled();
+  });
+
+  it('resolves baseRepo instead of inheriting a recycled managed worktree path under useWorktree="auto"', async () => {
+    const baseRepo = path.join(tmpDir, 'xd-games');
+    const recycledWorktree = path.join(baseRepo, '.cindy-worktrees', 'wise-pasteur');
+    await seedSourceSession('src-recycled', {
+      status: 'archived',
+      projectDir: baseRepo,
+      workingDir: recycledWorktree,
+      worktreePath: recycledWorktree,
+    });
+    const createdBaseRepos: string[] = [];
+    const seenGitHubRepoDirs: string[] = [];
+    const h = makeHarness({
+      projectDir: baseRepo,
+      getForSession: () => null,
+      listAllWorktrees: () => [],
+      detectCwd: async (cwd) => {
+        if (posix(cwd) === posix(recycledWorktree)) {
+          return { gitInstalled: true, isGitRepo: false, isInsideWorktree: false };
+        }
+        return { gitInstalled: true, isGitRepo: true, repoRoot: cwd, isInsideWorktree: false, currentBranch: 'main' };
+      },
+      resolveGitHubRepos: async (dir) => {
+        seenGitHubRepoDirs.push(dir);
+        return posix(dir) === posix(baseRepo) ? new Set(['xd/xd-games']) : new Set();
+      },
+      createWorktree: async (req) => {
+        createdBaseRepos.push(req.baseRepo);
+        return {
+          ok: true as const,
+          meta: makeWorktreeMeta(req.sessionId, path.join(req.baseRepo, '.cindy-worktrees', req.name), req.baseRepo),
+        };
+      },
+    });
+
+    const res = await h.provision({
+      sourceSessionId: 'src-recycled',
+      title: 'PR #2377 follow',
+      useWorktree: 'auto',
+      expectedRepo: 'xd/xd-games',
+    });
+
+    expect(res.worktreeStatus).toBe('ready');
+    expect(seenGitHubRepoDirs.map(posix)).toEqual([posix(baseRepo)]);
+    expect(createdBaseRepos.map(posix)).toEqual([posix(baseRepo)]);
+    expect(posix(res.worktreePath)).toBe(posix(path.join(baseRepo, '.cindy-worktrees', 'pr-follow')));
+
+    const db = drizzle(sqlite!, { schema });
+    const [row] = await db.select().from(sessions).where(eq(sessions.id, res.sessionId)).limit(1);
+    expect(posix(row!.workingDir)).toBe(posix(path.join(baseRepo, '.cindy-worktrees', 'pr-follow')));
+    expect(posix(row!.worktreePath)).toBe(posix(path.join(baseRepo, '.cindy-worktrees', 'pr-follow')));
+    expect(posix(row!.workingDir)).not.toBe(posix(recycledWorktree));
+  });
+
+  it('unwraps a recycled managed worktree path via recycle record and when useWorktree=false', async () => {
+    const realBaseRepo = path.join(tmpDir, 'canonical-repo');
+    const recycledWorktree = path.join(tmpDir, 'alias-repo', '.cindy-worktrees', 'wise-pasteur');
+    await seedSourceSession('src-recycled-record', {
+      status: 'archived',
+      projectDir: path.join(tmpDir, 'alias-repo'),
+      workingDir: recycledWorktree,
+      worktreePath: recycledWorktree,
+    });
+    const h = makeHarness({
+      projectDir: path.join(tmpDir, 'alias-repo'),
+      getForSession: () => null,
+      listAllWorktrees: () => [],
+      detectCwd: async (cwd) =>
+        posix(cwd) === posix(recycledWorktree)
+          ? { gitInstalled: true, isGitRepo: false, isInsideWorktree: false }
+          : { gitInstalled: true, isGitRepo: true, repoRoot: cwd, isInsideWorktree: false, currentBranch: 'main' },
+      readRecycleRecord: async (worktreePath, sessionId) =>
+        posix(worktreePath) === posix(recycledWorktree) && sessionId === 'src-recycled-record'
+          ? {
+              version: 1,
+              id: 'a'.repeat(64),
+              generation: 'gen-1',
+              meta: makeWorktreeMeta('src-recycled-record', recycledWorktree, realBaseRepo),
+              requestedAt: new Date().toISOString(),
+              phase: 'removed',
+              attempts: 1,
+              nextAttemptAt: 0,
+            }
+          : null,
+    });
+
+    const res = await h.provision({
+      sourceSessionId: 'src-recycled-record',
+      title: 'No worktree after recycle',
+      useWorktree: false,
+    });
+
+    const db = drizzle(sqlite!, { schema });
+    const [row] = await db.select().from(sessions).where(eq(sessions.id, res.sessionId)).limit(1);
+    expect(posix(row!.workingDir)).toBe(posix(realBaseRepo));
+    expect(row!.worktreePath).toBeNull();
+  });
+
+  it('preserves a live source worktree branch baseline when creating a dedicated worktree', async () => {
+    const baseRepo = path.join(tmpDir, 'live-repo');
+    const sourceWt = path.join(baseRepo, '.cindy-worktrees', 'src-feature');
+    await seedSourceSession('src-live-wt', {
+      projectDir: baseRepo,
+      workingDir: sourceWt,
+      worktreePath: sourceWt,
+    });
+    const createdReqs: Array<{ baseRepo: string; sourceBranch: string }> = [];
+    const h = makeHarness({
+      projectDir: baseRepo,
+      getForSession: (id) =>
+        id === 'src-live-wt' ? { ...makeWorktreeMeta('src-live-wt', sourceWt, baseRepo), branch: 'cindy/feature' } : null,
+      listBranches: async (dir) =>
+        posix(dir) === posix(sourceWt)
+          ? { current: 'cindy/feature', branches: ['main', 'cindy/feature'] }
+          : { current: 'main', branches: ['main'] },
+      createWorktree: async (req) => {
+        createdReqs.push({ baseRepo: req.baseRepo, sourceBranch: req.sourceBranch });
+        return {
+          ok: true as const,
+          meta: makeWorktreeMeta(req.sessionId, path.join(req.baseRepo, '.cindy-worktrees', req.name), req.baseRepo),
+        };
+      },
+    });
+
+    const res = await h.provision({
+      sourceSessionId: 'src-live-wt',
+      title: 'Live baseline follow',
+      useWorktree: 'auto',
+    });
+
+    expect(res.worktreeStatus).toBe('ready');
+    expect(createdReqs).toEqual([{ baseRepo, sourceBranch: 'cindy/feature' }]);
+  });
+
+  it('preserves a nested standalone git repo inside another registered worktree instead of unwrapping to the outer baseRepo', async () => {
+    const outerRepo = path.join(tmpDir, 'outer-repo');
+    const outerWt = path.join(outerRepo, '.cindy-worktrees', 'feature');
+    const nestedRepo = path.join(outerWt, 'plugins', 'official');
+    await seedSourceSession('src-nested-standalone', {
+      projectDir: nestedRepo,
+      workingDir: nestedRepo,
+      worktreePath: null,
+    });
+    const createdReqs: Array<{ baseRepo: string; sourceBranch: string }> = [];
+    const h = makeHarness({
+      projectDir: nestedRepo,
+      getForSession: () => null,
+      listAllWorktrees: () => [makeWorktreeMeta('other-session', outerWt, outerRepo)],
+      detectCwd: async (cwd) => {
+        if (posix(cwd) === posix(nestedRepo)) {
+          return {
+            gitInstalled: true,
+            isGitRepo: true,
+            repoRoot: nestedRepo,
+            isInsideWorktree: false,
+            currentBranch: 'nested-dev',
+          };
+        }
+        return {
+          gitInstalled: true,
+          isGitRepo: true,
+          repoRoot: outerWt,
+          isInsideWorktree: true,
+          currentBranch: 'cindy/feature',
+        };
+      },
+      listBranches: async (dir) =>
+        posix(dir) === posix(nestedRepo)
+          ? { current: 'nested-dev', branches: ['main', 'nested-dev'] }
+          : { current: 'main', branches: ['main'] },
+      createWorktree: async (req) => {
+        createdReqs.push({ baseRepo: req.baseRepo, sourceBranch: req.sourceBranch });
+        return {
+          ok: true as const,
+          meta: makeWorktreeMeta(req.sessionId, path.join(req.baseRepo, '.cindy-worktrees', req.name), req.baseRepo),
+        };
+      },
+    });
+
+    const autoRes = await h.provision({
+      sourceSessionId: 'src-nested-standalone',
+      title: 'Nested standalone auto',
+      useWorktree: 'auto',
+    });
+    expect(autoRes.worktreeStatus).toBe('ready');
+    expect(createdReqs).toEqual([{ baseRepo: nestedRepo, sourceBranch: 'nested-dev' }]);
+
+    const plainRes = await h.provision({
+      sourceSessionId: 'src-nested-standalone',
+      title: 'Nested standalone no worktree',
+      useWorktree: false,
+    });
+    const db = drizzle(sqlite!, { schema });
+    const [plainRow] = await db.select().from(sessions).where(eq(sessions.id, plainRes.sessionId)).limit(1);
+    expect(posix(plainRow!.workingDir)).toBe(posix(nestedRepo));
+    expect(plainRow!.worktreePath).toBeNull();
+  });
+
+  it('unwraps a non-repo subdirectory inside another live registered worktree to its baseRepo', async () => {
+    const outerRepo = path.join(tmpDir, 'outer-repo-subdir');
+    const outerWt = path.join(outerRepo, '.cindy-worktrees', 'feature');
+    const subdir = path.join(outerWt, 'apps', 'desktop');
+    await seedSourceSession('src-outer-subdir', {
+      projectDir: outerRepo,
+      workingDir: subdir,
+      worktreePath: null,
+    });
+    const createdBaseRepos: string[] = [];
+    const h = makeHarness({
+      projectDir: outerRepo,
+      getForSession: () => null,
+      listAllWorktrees: () => [makeWorktreeMeta('other-session', outerWt, outerRepo)],
+      detectCwd: async (cwd) =>
+        posix(cwd) === posix(subdir)
+          ? {
+              gitInstalled: true,
+              isGitRepo: true,
+              repoRoot: outerWt,
+              isInsideWorktree: true,
+              currentBranch: 'cindy/feature',
+            }
+          : {
+              gitInstalled: true,
+              isGitRepo: true,
+              repoRoot: cwd,
+              isInsideWorktree: false,
+              currentBranch: 'main',
+            },
+      createWorktree: async (req) => {
+        createdBaseRepos.push(req.baseRepo);
+        return {
+          ok: true as const,
+          meta: makeWorktreeMeta(req.sessionId, path.join(req.baseRepo, '.cindy-worktrees', req.name), req.baseRepo),
+        };
+      },
+    });
+
+    const res = await h.provision({
+      sourceSessionId: 'src-outer-subdir',
+      title: 'Outer subdir follow',
+      useWorktree: 'auto',
+    });
+    expect(res.worktreeStatus).toBe('ready');
+    expect(createdBaseRepos.map(posix)).toEqual([posix(outerRepo)]);
   });
 });

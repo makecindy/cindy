@@ -2,7 +2,9 @@ import answerPicture from '../../../src/renderer/assets/cindy-share-character.jp
 import answerVideo from '../../../src/renderer/assets/wallpapers/cindy-window.mp4?url';
 import answerAudio from '../../../native/agent-island/sounds/startup-chime.mp3?url';
 import { makerChatStore } from '../../../src/renderer/lib/makerChatStore';
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { botGroupSidebarSessionId, hydrateGroupThreadTabState } from '../../../src/renderer/features/bots/botGroupSidebarSession';
+import { GroupThreadTabBody } from '../../../src/renderer/features/right-sidebar/plugins/group-thread/GroupThreadTabBody';
 import { Link, Route, Routes, useNavigate, useSearchParams } from 'react-router-dom';
 import { setDataOwnerGeneration } from '../../../src/renderer/contexts/dataOwnerGeneration';
 import { AppFrame, ctx, forbid, mountPage, subscription } from '../../ui-page/harness';
@@ -71,6 +73,7 @@ interface GroupData {
   settings?: boolean;
   threadUnread?: boolean;
   threadPanel?: boolean;
+  threadFocusReturn?: boolean;
   threadRowHit?: boolean;
   threadWork?: boolean;
   threadWorkTall?: boolean;
@@ -815,6 +818,15 @@ void mountPage({
       return { ok: true, following };
     };
     const thread = async (input: { rootId: string }) => {
+      if (data.threadFocusReturn) return {
+        ok: true, following, hasMore: false,
+        root: message({ id: input.rootId, sequence: 1, authorName: 'Nana', content: '本周项目进度', createdAt: T0 }),
+        replies: Array.from({ length: 40 }, (_, i) => message({
+          id: 'reply-' + i, sequence: i + 2, threadRootId: input.rootId, authorName: 'Aster',
+          content: '进度更新 ' + (i + 1) + (i === 39 ? ' · 最新回复' : i === 4 ? ' · 历史定位' : ''),
+          createdAt: T0 + (i + 1) * MINUTE,
+        })),
+      };
       if (data.topicPreview) return { ok: true, root: message({ id: input.rootId, content: '请核对这次问题的描述。' }),
         replies: [message({ id: group.lastMessage!.messageId, threadRootId: input.rootId, authorName: 'Cindy', content: group.lastMessage!.preview })], hasMore: false, following: false };
       const root = group.messages.find(m => m.id === input.rootId);
@@ -1011,6 +1023,7 @@ void mountPage({
   },
   render: (ctx) => {
     const data = ctx.data as unknown as GroupData;
+    if (data.threadFocusReturn) return <ThreadFocusReturn />;
     const sidebar = data.controlled && data.sidebar ? (
       <div className="mt-auto flex justify-end p-3"><DeviceConnectionIndicator variant="sidebar" /></div>
     ) : data.topicPreview ? <TopicPreviewSidebar data={data} /> : data.sidebar ? <div className="p-5">{data.workState ? <BotGroupSidebarRow
@@ -1084,6 +1097,23 @@ function SeedProcessNotes() {
   return null;
 }
 
+
+function ThreadFocusReturn() {
+  const [state, setState] = useState(() => hydrateGroupThreadTabState({
+    groupId: 'fixture-group', rootId: 'topic', focusMessageId: 'reply-4', focusNonce: 1,
+  }));
+  return <AppFrame header={false}><Routes>
+    <Route path="/bots/groups/:groupId" element={<>
+      <Link hidden data-testid="leave-group" to="/session/fixture" />
+      <GroupThreadTabBody state={state} ctx={{
+        tabId: 'topic', sessionId: botGroupSidebarSessionId(state.groupId), workdir: '', remoteHostId: null,
+        patchState: patch => setState(prev => hydrateGroupThreadTabState({ ...prev, ...patch as object })),
+        onVisibilityChange: () => () => {}, setCloseInterceptor: () => () => {},
+      }} />
+    </>} />
+    <Route path="/session/fixture" element={<Link data-testid="return-group" to="/bots/groups/fixture-group">Group</Link>} />
+  </Routes></AppFrame>;
+}
 
 function TopicPreviewSidebar({ data }: { data: GroupData }) {
   const navigate = useNavigate();

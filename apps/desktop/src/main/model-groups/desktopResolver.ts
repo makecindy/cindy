@@ -520,7 +520,7 @@ async function warmLocalAccounts(
   };
   await Promise.all([
     ...coldIds.map((providerId) => warmOne(() => readSubscriptionPool(providerId))),
-    ...coldPluginIds.map((providerId) => warmOne(() => warmPluginEnginePoolAccounts(providerId))),
+    ...coldPluginIds.map((providerId) => warmOne(() => warmPluginEnginePoolAccounts(providerId, { background: true }))),
   ]);
 }
 
@@ -651,11 +651,18 @@ function innerQuota(source: { providerId: string; model: string; agentKind: Mode
 }
 
 let sshCodexProvidersReader: ((hostId: string) => Promise<ProviderView[]>) | null = null;
+let remoteCatalogUpdatedNotifier: (() => void) | null = null;
 
 export function registerDesktopSshCodexProvidersReader(
   reader: ((hostId: string) => Promise<ProviderView[]>) | null,
 ): void {
   sshCodexProvidersReader = reader;
+}
+
+export function registerDesktopModelGroupRemoteCatalogUpdatedNotifier(
+  notifier: (() => void) | null,
+): void {
+  remoteCatalogUpdatedNotifier = notifier;
 }
 
 let pluginEnginesSubscribed = false;
@@ -752,7 +759,7 @@ export const desktopModelGroupRuntime = createModelGroupRuntime({
   localPluginEngineAvailable: (providerId, model, accountId, options) =>
     probeLocalPluginEngineCandidateAvailable(providerId, model, accountId, options),
   taskAccount: readDesktopModelGroupTaskAccount,
-  pluginEngines: () => pluginEnginesIpc.listPluginEngineViewsWithDetails(),
+  pluginEngines: () => pluginEnginesIpc.listPluginEngineViewsWithDetails({ allowStaleModels: true }),
   refreshPluginEngineModels: (providerId, model) => pluginEnginesIpc.refreshPluginEngineModelsForAdmission(providerId, model),
   localAgents: () => getPluginModelPickerAgents(),
   harnessInstalled: (agent, agentDeviceId) => isPluginRouteHarnessInstalled(agent, agentDeviceId, async (deviceId, name) => {
@@ -767,6 +774,7 @@ export const desktopModelGroupRuntime = createModelGroupRuntime({
   runningSessions: () => runningSessions(),
   onCommitPick: (candidate) => autoUsageProfileStore.recordPick(candidate),
   onCatalogInvalidated: () => clearInnerGroupCache(),
+  onRemoteCatalogUpdated: () => remoteCatalogUpdatedNotifier?.(),
   onDispose: () => {
     clearInnerGroupCache();
     autoUsageProfileStore.dispose();
@@ -774,8 +782,10 @@ export const desktopModelGroupRuntime = createModelGroupRuntime({
   remoteInvocable: isDesktopRemoteModelSourceAllowed,
   locations: () => readWorkerAgentLocations({ favoriteSources: true }),
   remoteViews: (agentDeviceId) => readDeviceProviderCatalog(remoteBackgroundInvoke, agentDeviceId, { sourceStatus: true }),
-  remotePluginEngines: (agentDeviceId, captureSourceStatus) => readRemotePluginEngines(agentDeviceId, {
-    catalog: true, forAdmission: true, ...(captureSourceStatus ? { live: true, captureSourceStatus } : {}),
+  remotePluginEngines: (agentDeviceId, captureSourceStatus, options) => readRemotePluginEngines(agentDeviceId, {
+    catalog: true,
+    ...(options?.background ? {} : { forAdmission: true }),
+    ...(captureSourceStatus ? { live: true, captureSourceStatus } : {}),
   }),
   pricing: async () => ({ gateway: await getGatewayModelPricing(), reference: getReferenceModelPricing() }),
   listSshCodexProviders: (hostId) => sshCodexProvidersReader ? sshCodexProvidersReader(hostId) : Promise.resolve([]),

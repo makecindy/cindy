@@ -8,6 +8,7 @@ import { useRecentWorkdirs } from '@/hooks/useRecentWorkdirs';
 import { formatPrecreatedWorktreePreservedMessage } from '../../../../shared/remotePrecreatedWorktreeLedger';
 import type { WorktreeStorageOverviewResponse } from '../../../../shared/worktreeWorkspaceClutter';
 import type { PendingRemotePrecreatedWorktree } from '../../../../shared/remotePrecreatedWorktreeLedger';
+import { trustRepository } from '@/lib/__tests__/repositoryTrustFixture';
 
 const confirmMock = vi.hoisted(() => vi.fn<() => Promise<boolean>>());
 const useOptionalConfirmDialogMock = vi.hoisted(() =>
@@ -340,6 +341,22 @@ describe('remote pending worktrees', () => {
 });
 
 describe('worktree storage governance (P2)', () => {
+  it('reads storage again after a repository is trusted', async () => {
+    const empty = { repos: [], totalIdleBytes: 0, safeReclaimableBytes: 0, isMacOs: false };
+    const overview = vi.fn().mockResolvedValueOnce({ ...empty, unavailableCount: 1 }).mockResolvedValue(empty);
+    Object.defineProperty(window, 'electronAPI', {
+      value: { worktreeRecycle: { list: vi.fn().mockResolvedValue([]) }, worktreeStorageOverview: overview },
+      configurable: true,
+    });
+    const view = render(<WorktreeRecycleCard />);
+    await screen.findByText('settings.worktreeStorage.overviewIncomplete');
+    await act(() => trustRepository());
+    await screen.findByText('settings.worktreeStorage.overviewEmpty');
+    view.unmount();
+    await trustRepository();
+    expect(overview).toHaveBeenCalledTimes(2);
+  });
+
   it.each([undefined, 0, 1])('distinguishes an empty scan from an incomplete scan (unavailableCount: %s)', async (unavailableCount) => {
     const overview = vi.fn().mockResolvedValue({
       repos: [], totalIdleBytes: 0, safeReclaimableBytes: 0, isMacOs: false, unavailableCount,

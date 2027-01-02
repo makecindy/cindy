@@ -1287,6 +1287,38 @@ it('keeps one authorized pet across prompt changes, offers a retry on failure an
   expect(page.released).toHaveBeenCalledTimes(2);
 });
 
+it('keeps the same composer pet mounted across session scope switches and resets failed state on switch', async () => {
+  const host = { views: [{ id: 'buddy', title: 'Buddy', resourceUri: 'ui://pet' }],
+    composerPet: { view: 'buddy', width: 48, height: 60, overhang: 12 } };
+  const ghost: InstalledGhost = { enabled: true, dir: '/fixture', approval: { state: 'approved', revision: 'one' },
+    approvedComposerPet: composerPetApproval(host),
+    manifest: { schemaVersion: 3, id: 'buddy', name: 'Buddy', kind: 'chip', entry: 'main.js', version: '1', tools: [],
+      mcpApps: { host, ui: { resources: [{ uri: 'ui://pet', file: 'view.html' }], tools: {} } } } };
+  const anchor = createRef<HTMLDivElement>();
+  const task = (scope: string | null, activity: 'idle' | 'running' = 'running') => <PluginUiProvider><section data-pet-bounds="">
+    <TaskComposerPet scope={scope} activity={activity}>
+      <div ref={anchor}><TaskPetInput anchor={anchor} editor={null} /></div>
+    </TaskComposerPet>
+  </section></PluginUiProvider>;
+  installed.ghosts = [ghost];
+  const view = render(task('session-a', 'running'));
+  const content = await screen.findByText('Local page');
+  expect(page.mounted).toHaveBeenCalledOnce();
+  view.rerender(task('session-b', 'idle'));
+  expect(screen.getByText('Local page')).toBe(content);
+  expect(page.mounted).toHaveBeenCalledOnce();
+  expect(page.released).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText('Fail'));
+  expect(screen.getByRole('alert').textContent).toContain('mcpApps.loadFailed');
+  view.rerender(task('session-c', 'idle'));
+  expect(await screen.findByText('Local page')).toBeTruthy();
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(page.mounted).toHaveBeenCalledTimes(2);
+  view.rerender(task(null, 'idle'));
+  expect(screen.queryByText('Local page')).toBeNull();
+  expect(page.released).toHaveBeenCalledTimes(2);
+});
+
 it.each(['statusbar', 'statusbar.trailing'] as const)('isolates opted-in remote %s status from actions and local controls', async position => {
   const ghost: InstalledGhost = { enabled: true, dir: '/fixture',
     approval: { state: 'approved', revision: 'one' }, manifest: { schemaVersion: 3, id: 'planner', name: 'Planner',

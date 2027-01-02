@@ -35,11 +35,15 @@ export interface TaskPluginItem {
   toolCount: number;
 }
 export class TaskActions {
+  active():boolean;
   pluginTrigger(text:string):string;
   paletteKind(text:string):string;
   palette(text:string):Promise<TaskOption[]>;
   desktopCommand(text:string):Promise<string>;
   refreshQueue():Promise<void>;
+  queueFiles():TaskOption[];
+  changeQueueFile(index:number):TaskOption[];
+  addQueueFiles(kind:string):Promise<TaskOption[]>;
   editQueue(id:string):Promise<string>;
   endQueueEdit():Promise<void>;
   saveQueue(id:string,text:string):Promise<void>;
@@ -79,6 +83,7 @@ export class TaskActions {
   usage(refresh?:boolean): Promise<SessionUsage>;
   plan(on: boolean): Promise<void>;
   goal(action: string, objective: string, limits?:GoalLimits): Promise<GoalState>;
+  goalAfter(goal: GoalState, action: string): GoalState;
   modes():Promise<ModeChoices>;
   openWorker(id:string):Promise<void>;
   workerDirectory(device:string,path:string):Promise<WorkerDirectories>;

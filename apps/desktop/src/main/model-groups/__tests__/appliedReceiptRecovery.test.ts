@@ -124,9 +124,10 @@ it('keeps the confirmed pick when only the blocked input changes and drops it on
   await restored.restore!(sid);
   expect(restored.get(sid)?.modelGroupPickedKey).toBeUndefined();
 });
-it.each(['clear-error', 'clear-refused', 'no-account', 'account-mismatch', 'route-error', 'saved'])(
+it.each(['clear-error', 'clear-refused', 'no-account', 'account-mismatch', 'route-error', 'saved', 'archived'])(
   'replaces a deferred ACP choice together with the task account and dispatch route (%s)', async mode => {
     const { store } = open();
+    const saves = mode === 'saved' || mode === 'archived';
     const acp = { agentKind: 'acp' as const, providerId: 'acp-plugin:test:engine', model: 'same' };
     const route = mode === 'no-account' ? acp : { ...acp, accountId: 'next' };
     const raw = await store.write(sid, { kind: 'route', selection, options: { fastMode: true } });
@@ -138,7 +139,7 @@ it.each(['clear-error', 'clear-refused', 'no-account', 'account-mismatch', 'rout
     const handlers = createModelGroupHandlers({
       runtime: () => { throw Error('Unexpected runtime lookup'); },
       isDeviceLink: () => false, deviceLinkOrigin: () => undefined, routeNotePorts: {} as never,
-      readSessionTarget: async () => ({ ...acp, status: 'active' }),
+      readSessionTarget: async () => ({ ...acp, status: mode === 'archived' ? 'archived' : 'active' }),
       readSessionModelChoice: store.read,
       readTaskAccount: () => account,
       hasLiveSession: () => false, rebuildForAccountChange: vi.fn(),
@@ -160,13 +161,13 @@ it.each(['clear-error', 'clear-refused', 'no-account', 'account-mismatch', 'rout
     const result = handlers.bindSession({ sessionId: sid, selection, route, confirmBinding: true });
     if (mode === 'clear-error') await expect(result).rejects.toThrow('clear failed');
     else if (mode === 'route-error') await expect(result).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
-    else expect((await result)?.deferred === false).toBe(mode === 'saved');
-    const expected = mode === 'saved' ? 'next' : 'previous';
+    else expect((await result)?.deferred === false).toBe(saves);
+    const expected = saves ? 'next' : 'previous';
     expect(account).toBe(expected);
     expect(await readModelGroupRoutedAccount(sid, acp.providerId)).toBe(expected);
     expect(pending).toBe(modelGroupCandidateKey({ ...acp, accountId: expected }));
-    if (mode !== 'saved') expect(readDisk()).toEqual(prior);
-    expect((await store.read(sid))?.raw).toBe(mode === 'saved' ? undefined : raw);
+    if (!saves) expect(readDisk()).toEqual(prior);
+    expect((await store.read(sid))?.raw).toBe(saves ? undefined : raw);
   },
 );
 

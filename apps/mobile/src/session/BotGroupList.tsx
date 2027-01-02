@@ -4,6 +4,7 @@ import { useSyncExternalStore, type ReactNode } from 'react';
 import { View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { resolveRemoteText } from '@cindy/device-link';
+import { prefetchChatMessages } from '@/chat/chatMessageCache';
 import { resolveChatRowPreview } from '@/chat/chatServerClient';
 import { useAuth } from '@/auth/AuthContext';
 import { subscribeRemoteResourceCache, remoteResourceCacheRevision } from '@/device-link/remoteResourceCache';
@@ -85,5 +86,6 @@ export function BotGroupListRow({ row, online, active: selected, last = false, p
     disabled={!online}
     last={last}
     onPress={onPress}
+    onPressIn={!row.host.deviceId && online ? () => prefetchChatMessages(row.item.ref.id) : undefined}
     onLongPress={onLongPress} />;
 }

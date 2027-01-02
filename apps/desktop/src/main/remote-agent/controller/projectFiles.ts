@@ -10,7 +10,7 @@ import { codexHomeDir as resolveCodexHomeDir } from '../../../shared/codexHome.j
 
 import { isShareCredentialPath } from '../credentials';
 import { importTokens, replaceImportTokens } from '../instructionImports';
-import { listManagedSkillFiles, managedSkillDigest } from '../managedSkillDigest';
+import { isIgnoredSkillScanEntry, listManagedSkillFiles, managedSkillDigest } from '../managedSkillDigest';
 import {
   ANCESTOR_INSTRUCTION_FILES,
   ANCESTOR_MARKER_NAMES,
@@ -178,7 +178,7 @@ async function scan(
   const inside = new Set(ancestors).add(realDir);
   for (const entry of entries) {
     if (out.length >= MAX_CANDIDATES) return;
-    if (entry.name === '.git' || entry.name === 'node_modules') continue;
+    if (isIgnoredSkillScanEntry(entry.name)) continue;
     const child = within ? `${within}/${entry.name}` : entry.name;
     const local = path.join(dir, entry.name);
     let isDir = entry.isDirectory();
@@ -401,6 +401,8 @@ export async function collectPersonalConfig(
       ...(containWithinReal ? { containWithinReal } : {}),
     };
     for (const item of items) {
+      if (isIgnoredSkillScanEntry(item.name)) continue;
+      if (root.skills && item.name.startsWith('.')) continue;
       if (skipManaged && isManagedSkillEntry(item.name)) continue;
       const relative = `${root.wire}/${item.name}`;
       if (!isSafeProjectFilePath(relative)) continue;
@@ -428,7 +430,8 @@ export async function collectPersonalConfig(
           continue;
         }
         for (const nested of nestedItems) {
-          if (nested.name === '.git' || nested.name === 'node_modules') continue;
+          if (isIgnoredSkillScanEntry(nested.name)) continue;
+          if (root.skills && nested.name.startsWith('.')) continue;
           if (skipManaged && isManagedSkillEntry(nested.name)) continue;
           const nestedRelative = `${relative}/${nested.name}`;
           if (seenSubEntries.has(nestedRelative) || !isSafeProjectFilePath(nestedRelative)) continue;

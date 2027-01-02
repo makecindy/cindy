@@ -17,11 +17,12 @@ import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import { setSessionRouteLockImplementation } from '../../../desktop/src/main/localDb/sessionRouteLock.ts';
 import { setSessionRuntimeCleanup } from '../../../desktop/src/main/localDb/sessionRuntimeCleanup.ts';
 import { TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE } from '../../../desktop/src/main/localDb/archiveBusyGuard.ts';
-import { withSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
+import { acquireSendToSessionLock, withSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
 import { createSessionRuntimeCleanup } from '../../../desktop/src/main/maker-ipc/sessionRuntimeProjection.ts';
 import { prepareDispatcherReply } from '../../../desktop/src/main/maker-ipc/archivedDispatcherRestoreCore.ts';
 import { projectSessionQueueForInspection } from '../../../desktop/src/main/maker-ipc/sessionQueueInspection.ts';
 import { tagLocalTaskActionDeliveryGuard } from '../../../desktop/src/main/maker-ipc/taskActionAuthorization.ts';
+import { IDLE_ARCHIVE_CANDIDATE_SELECT, IDLE_ARCHIVE_GUARD_SQL } from '../../../desktop/src/main/task-management/eligibility.ts';
 import {
   getPersistedInputClientIds,
   loadAgentInputQueueSnapshotState,
@@ -148,6 +149,7 @@ async function createIsolatedHostFixture(t, options = {}) {
             }
           });
         }
+        if (options.beforeSendReturn) await options.beforeSendReturn(opts.id);
         return res;
       };
       return session;
@@ -365,6 +367,20 @@ async function createIsolatedHostFixture(t, options = {}) {
     wrappedRestoreForSend,
   };
 }
+
+test('scheduler restores an archived task under its existing send lock', async t => {
+  const f = await createIsolatedHostFixture(t);
+  const id = 'scheduled-restore';
+  await f.seedCodexTask(id, { status: 'archived', archivedAt: Date.now() });
+  const release = await acquireSendToSessionLock(id);
+  try {
+    setSessionRouteLockImplementation(async () => assert.fail('attempted to reacquire the scheduler send lock'));
+    await f.taskRestore.restoreArchivedSessionForSend(id, { routeLockHeld: true });
+    assert.deepEqual(await f.readStatus(id), { status: 'active', archivedAt: null });
+  } finally {
+    release();
+  }
+});
 
 test('repro A: archived errored Codex task with delayed CODEX_ACCOUNT_READ_RETRY must not unarchive, persist first input, or execute tools after archive succeeds', { timeout: 20_000 }, async t => {
   let retryAtMs = 0;
@@ -629,6 +645,54 @@ test('control 3: archived dispatcher restores and receives child task result (#2
   assert.equal(childReply.ok, true);
   await waitFor(() => f.toolProbeCalls.some(c => c.sessionId === 'dispatcher-parent'));
   assert.deepEqual((await f.readUserMessages('dispatcher-parent')).map(u => u.clientId), ['q-child-receipt']);
+});
+
+test('existing Host tasks use successful silent handoffs as idle archive activity', { timeout: 20_000 }, async t => {
+  const fastTaskId = 'silent-handoff-completed-before-acceptance';
+  const acceptance = Promise.withResolvers();
+  t.after(() => acceptance.resolve());
+  const f = await createIsolatedHostFixture(t, {
+    autoFinishTurn: false,
+    beforeSendReturn: id => id === fastTaskId ? acceptance.promise : undefined,
+  });
+  const senderId = 'silent-handoff-sender';
+  const cutoff = Date.now() - 1000;
+  await f.seedCodexTask(senderId);
+  for (const [id, outcome] of [['silent-handoff-failed', 'failed'], ['silent-handoff-completed', 'completed'], [fastTaskId, 'completed']]) {
+    await f.seedCodexTask(id);
+    await f.database.exec('UPDATE sessions SET last_activity_at = 100 WHERE id = ?', [id]);
+    const guard = tagLocalTaskActionDeliveryGuard(
+      Object.assign(async () => {}, { onSettled: async () => {} }),
+      { senderSessionId: senderId, senderClearedAt: null, senderClearBoundaryMs: null },
+    );
+    const sent = await f.handoff.send({
+      targetSessionId: id, clientId: `${id}-input`, message: 'Check the project status', delivery: 'queue', silent: true,
+      origin: { kind: 'session', senderSessionId: senderId, displayText: 'Check the project status' },
+      taskActionDeliveryGuard: guard,
+    });
+    assert.equal(sent.ok, true);
+    await waitFor(() => f.toolProbeCalls.some(call => call.sessionId === id));
+    const session = f.maker.getSession(id);
+    session.emit({ type: 'done', source: 'codex', data: { raw: { status: outcome } },
+      sessionTurnGeneration: session.generation, sessionInstanceId: session.instanceId });
+    const readActivity = () => f.database.queryOne(`${IDLE_ARCHIVE_CANDIDATE_SELECT} WHERE s.id = ?`, [id]);
+    if (id === fastTaskId) {
+      assert.equal((await readActivity()).lastActivityAt, 100);
+      acceptance.resolve();
+      await waitFor(async () => (await readActivity()).lastActivityAt > cutoff);
+    }
+    await waitFor(() => !f.queue.isTurnRunning(id));
+    const row = await readActivity();
+    const eligible = await f.database.queryOne(IDLE_ARCHIVE_GUARD_SQL, [id, cutoff, Date.now()]);
+    assert.equal((await f.database.queryOne('SELECT last_activity_at FROM sessions WHERE id = ?', [id])).last_activity_at, 100);
+    if (outcome === 'completed') {
+      assert.ok(row.lastActivityAt > cutoff);
+      assert.equal(eligible, undefined);
+    } else {
+      assert.equal(row.lastActivityAt, 100);
+      assert.deepEqual(eligible, { id });
+    }
+  }
 });
 
 test('control 4: archive_sessions rejects an actively running turn with PRECONDITION_FAILED', { timeout: 20_000 }, async t => {

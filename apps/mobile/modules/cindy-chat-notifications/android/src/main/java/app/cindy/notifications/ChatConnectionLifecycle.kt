@@ -148,6 +148,7 @@ internal class ChatConnectionServiceState {
   private val startGeneration = AtomicLong(0L)
 
   internal var onConfigurationChanged: (() -> Unit)? = null
+  private var stopDeliveredStart: (() -> Unit)? = null
 
   fun configure(value: ChatConnection) {
     if (configuration == value) return
@@ -168,6 +169,20 @@ internal class ChatConnectionServiceState {
   fun onServiceDestroyed() {
     running = false
     onConfigurationChanged = null
+    stopDeliveredStart = null
+  }
+
+  fun onStartDelivered(stop: () -> Unit) {
+    stopDeliveredStart = stop
+  }
+
+  fun stopIfStartDelivered() {
+    stopDeliveredStart?.invoke()
+  }
+
+  fun stop() {
+    clear()
+    stopIfStartDelivered()
   }
 
   fun clear() {
@@ -239,4 +254,26 @@ internal class ChatConnectionServiceState {
       clear()
     }
   }
+}
+
+internal fun resolveChatSocketErrorCode(nestedCode: String?, topLevelCode: String?): String =
+  nestedCode?.takeIf { it.isNotBlank() } ?: topLevelCode?.takeIf { it.isNotBlank() } ?: ""
+
+internal fun isChatSocketAuthErrorCode(code: String?): Boolean {
+  val normalized = code ?: return false
+  return normalized.contains("AUTH", ignoreCase = true)
+    || normalized.contains("TOKEN", ignoreCase = true)
+    || normalized.contains("UNAUTH", ignoreCase = true)
+}
+
+internal fun handleChatSocketError(
+  errCode: String?,
+  token: String,
+  onAuthFailure: (String) -> Unit,
+  closeForReconnect: () -> Unit,
+) {
+  if (isChatSocketAuthErrorCode(errCode)) {
+    onAuthFailure(token)
+  }
+  closeForReconnect()
 }

@@ -13,6 +13,7 @@ export interface UseLoginReturn {
   localSessionBlock?: ReturnType<typeof useAuth>['localSessionBlock'];
   recoveringSession: ReturnType<typeof useAuth>['recoveringSession'];
   hostUnavailableReason: ReturnType<typeof useAuth>['hostUnavailableReason'];
+  hostUnavailableHasMultipleAccounts?: ReturnType<typeof useAuth>['hostUnavailableHasMultipleAccounts'];
   hasAccountDeletionReceipt: boolean;
   getAccountDeletionStatus: ReturnType<typeof useAuth>['getAccountDeletionStatus'];
   clearAccountDeletionReceipt: ReturnType<typeof useAuth>['clearAccountDeletionReceipt'];
@@ -34,6 +35,7 @@ export function useLogin({ autoLoad = true }: { autoLoad?: boolean } = {}): UseL
     recoveringSession,
     localSessionBlock,
     hostUnavailableReason,
+    hostUnavailableHasMultipleAccounts,
     loadLoginState,
     dispatchLoginAction,
     hasAccountDeletionReceipt,
@@ -166,6 +168,7 @@ export function useLogin({ autoLoad = true }: { autoLoad?: boolean } = {}): UseL
     recoveringSession,
     localSessionBlock,
     hostUnavailableReason,
+    hostUnavailableHasMultipleAccounts,
     hasAccountDeletionReceipt,
     getAccountDeletionStatus,
     clearAccountDeletionReceipt,

@@ -175,6 +175,7 @@ function Page() {
 void mountPage({
   route: '/cc-agent/new',
   host: {
+    ...(scene.windowsDesktop ? { platform: 'win32' } : {}),
     appVersion: fleet.devices[0]!.appVersion,
     clientEndpoints: { websiteUrl: 'https://cindy.example.test' },
     deviceLink: {
@@ -267,7 +268,7 @@ void mountPage({
       onChanged: subscription('relayChanged'),
     },
     remoteDesktop: {
-      state: async () => ({ enabled: access.desktop }),
+      state: async () => ({ enabled: access.desktop, ...scene.windowsDesktop }),
       permissions: async () => ({ screenRecording: 'granted', accessibility: permission(access.accessibility) }),
       openPermission: async () => { access.accessibility = true; },
       setEnabled: async (enabled: boolean) => { access.desktop = enabled; },

@@ -99,16 +99,23 @@ export function createWorkspaceJobOwner(ports: WorkspaceJobPorts) {
     function local(botId: string) {
       if (!homes || ports.homes() !== homes || homes.isShadowed(botId) || !homes.isHomeHere(botId)) deny();
     }
-    function write(botId: string) {
+    function writable(botId: string) {
       deliver();
       local(botId);
-      if (!ports.canSchedule()) deny();
       lease.assertCurrent();
       admitted();
     }
-    async function assertLocalBuddy(botId: string, after = () => write(botId)) {
+    function write(botId: string) {
+      writable(botId);
+      if (!ports.canSchedule()) deny();
+    }
+    async function assertLocalBuddy(
+      botId: string,
+      after = () => write(botId),
+      before = () => write(botId),
+    ) {
       if (typeof botId !== 'string' || !botId || botId.length > 200 || !teammateFolderName(botId)) deny();
-      write(botId);
+      before();
       const row = await db.client.queryOne<{ status: string }>('SELECT status FROM bot_profiles WHERE id = ?', [botId]);
       if (!row || row.status === 'deleting') deny();
       after();
@@ -153,12 +160,14 @@ export function createWorkspaceJobOwner(ports: WorkspaceJobPorts) {
         const owner = { ownerId, ownerRoot, scopeKey };
         let parent = '', parentId = '';
         const commands = createWorkspaceMigrationCommands({
-          captureOwner: () => owner, isOwnerCurrent: o => { write(botId); return o === owner; },
-          canSchedule: ports.canSchedule, assertLocalBuddy, relaunch: deny,
+          captureOwner: () => owner, isOwnerCurrent: o => { writable(botId); return o === owner; },
+          canSchedule: ports.canSchedule,
+          assertLocalBuddy: id => assertLocalBuddy(id, () => writable(id), () => writable(id)),
+          relaunch: deny,
           async selectTargetParentDirectory() {
-            write(botId);
-            const selected = await ports.selectTargetParentDirectory(action(() => write(botId)));
-            write(botId);
+            writable(botId);
+            const selected = await ports.selectTargetParentDirectory(action(() => writable(botId)));
+            writable(botId);
             if (!selected) return null;
             if (selected.registration !== registration || !path.isAbsolute(selected.parent)) deny();
             parent = realpathSync.native(selected.parent);
@@ -167,7 +176,7 @@ export function createWorkspaceJobOwner(ports: WorkspaceJobPorts) {
           },
         });
         const result = await commands.chooseTarget(botId, useDefault);
-        write(botId);
+        writable(botId);
         if (!('preview' in result)) return result;
         const { target, grantId } = result.preview;
         const dir = path.dirname(target);
@@ -207,11 +216,15 @@ export function createWorkspaceJobOwner(ports: WorkspaceJobPorts) {
       },
       async restart(botId: string) {
         begin();
-        await assertLocalBuddy(botId);
+        await assertLocalBuddy(botId, () => writable(botId), () => writable(botId));
         if (!ports.relaunchDesktop) deny();
         const status = await workspaceMoveStatus(ownerRoot, botId);
+        if (status.phase !== 'pending') {
+          writable(botId);
+          return { relaunching: false };
+        }
         write(botId);
-        return { relaunching: status.phase === 'pending' && (await restart(botId, false)) === true };
+        return { relaunching: (await restart(botId, false)) === true };
       },
       async startupProgress() {
         begin();

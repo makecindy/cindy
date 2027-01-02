@@ -14,6 +14,7 @@ import {
   formatTurnCostMoney,
   formatTurnCostUsd,
 } from '@/lib/usageFormat';
+import { cacheUsageRateBasis } from '../../../shared/cacheUsageRate';
 import {
   findModelGroupRoute,
   type ModelGroupsConfig,
@@ -773,8 +774,7 @@ export function projectSessionQuotaUsage(input: {
   );
   const initialRouteChange = firstSwitch ? readQuotaRouteChange(firstSwitch) : null;
   let cacheReadTokens = 0;
-  let inputTokens = 0;
-  let cacheCreateTokens = 0;
+  let cacheDenominator = 0;
   let activeSegmentProvider = initialRouteChange ? providerFor(initialRouteChange.from) : null;
 
   for (const [index, msg] of messages.entries()) {
@@ -788,9 +788,9 @@ export function projectSessionQuotaUsage(input: {
     if (msg.role !== 'assistant' || !msg.turnUsageDetails) continue;
     const receiptOrder = index + 1;
     const details = msg.turnUsageDetails;
-    cacheReadTokens += details.cacheReadTokens;
-    inputTokens += details.inputTokens;
-    cacheCreateTokens += details.cacheCreateTokens;
+    const basis = cacheUsageRateBasis(details);
+    cacheReadTokens += basis.read;
+    cacheDenominator += basis.prompt;
 
     const msgProvider =
       providerFor(details) ?? activeSegmentProvider ?? billingProviderFor(details) ?? unknownSource;
@@ -848,7 +848,6 @@ export function projectSessionQuotaUsage(input: {
 
   const observedTokens = tokenFacts.reduce((total, fact) => total + fact.tokens, 0);
   const tokensComplete = historyComplete && recordedSessionTokens <= observedTokens;
-  const cacheDenominator = inputTokens + cacheReadTokens + cacheCreateTokens;
   if (tokensComplete && cacheDenominator > 0) {
     overview.cacheHitRate = cacheReadTokens / cacheDenominator;
   }

@@ -15,6 +15,9 @@ const native = vi.hoisted(() => ({
   discardSnapshot: vi.fn(),
   completeDiscardSnapshotAsync: vi.fn(),
   rejectUnreadableSnapshot: vi.fn(),
+  cancelPendingImports: vi.fn(),
+  consumeOpenFileFailure: vi.fn(),
+  consumeOpenFileFailureReason: vi.fn(),
   getShareContainerUri: vi.fn(),
   addListener: vi.fn(),
 }));
@@ -65,6 +68,8 @@ import {
   clearSharedPayloadsAsync,
   discardSharedPayloads,
   rejectUnreadableSharedPayloads,
+  cancelPendingSharedPayloads,
+  consumeOpenFileFailureReason,
 } from '@/session/incomingShareNative';
 
 beforeEach(() => {
@@ -695,3 +700,52 @@ it.each(['refresh', 'consume', 'late-after-handoff'] as const)(
     }
   },
 );
+
+it('forwards cancelPendingSharedPayloads when native module supports it and consumes stale open-file failure notices on older builds', () => {
+  cancelPendingSharedPayloads();
+  expect(native.cancelPendingImports).toHaveBeenCalledOnce();
+  expect(native.consumeOpenFileFailure).not.toHaveBeenCalled();
+
+  const savedCancel = native.cancelPendingImports;
+  const savedConsume = native.consumeOpenFileFailure;
+  (native as { cancelPendingImports?: () => void }).cancelPendingImports = undefined;
+  try {
+    expect(() => cancelPendingSharedPayloads()).not.toThrow();
+    expect(native.consumeOpenFileFailure).toHaveBeenCalledOnce();
+
+    native.consumeOpenFileFailure.mockImplementationOnce(() => { throw new Error('bridge busy'); });
+    expect(() => cancelPendingSharedPayloads()).not.toThrow();
+
+    (native as { consumeOpenFileFailure?: () => boolean }).consumeOpenFileFailure = undefined;
+    expect(() => cancelPendingSharedPayloads()).not.toThrow();
+  } finally {
+    native.cancelPendingImports = savedCancel;
+    native.consumeOpenFileFailure = savedConsume;
+  }
+});
+
+it.each([
+  ['file_too_large', 'file_too_large'],
+  ['no_space', 'no_space'],
+  ['copy_failed', 'unknown'],
+  ['slot_write_failed', 'unknown'],
+  [null, null],
+])('maps the native open-file failure reason %s to %s', (nativeReason, expected) => {
+  native.consumeOpenFileFailureReason.mockReturnValueOnce(nativeReason);
+  expect(consumeOpenFileFailureReason()).toBe(expected);
+});
+
+it('reports an unknown reason on builds that only know whether a failure happened, and never throws', () => {
+  const savedReason = native.consumeOpenFileFailureReason;
+  (native as { consumeOpenFileFailureReason?: () => string | null }).consumeOpenFileFailureReason = undefined;
+  try {
+    native.consumeOpenFileFailure.mockReturnValueOnce(true);
+    expect(consumeOpenFileFailureReason()).toBe('unknown');
+    native.consumeOpenFileFailure.mockReturnValueOnce(false);
+    expect(consumeOpenFileFailureReason()).toBeNull();
+  } finally {
+    native.consumeOpenFileFailureReason = savedReason;
+  }
+  native.consumeOpenFileFailureReason.mockImplementationOnce(() => { throw new Error('bridge busy'); });
+  expect(consumeOpenFileFailureReason()).toBeNull();
+});

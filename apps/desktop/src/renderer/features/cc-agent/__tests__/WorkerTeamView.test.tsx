@@ -26,6 +26,7 @@ import type { SelectableCompanion } from '../WorkerFormFields';
 import { workerTeamMemberDraft, type WorkerTeamDevice, type WorkerTeamDraft, type WorkerTeamExistingMember, type WorkerTeamLimits } from '../workerTeamDraft';
 import { readNewTaskTeamDraft } from '../newTaskTeamDraft';
 import { favoriteFieldValue, restoreWorkerTeamFavoriteMember, snapshotWorkerTeamMember, workerTeamDraftSignature, type WorkerTeamFavoritesContext } from '../workerTeamFavoriteDraft';
+import { trustRepository } from '@/lib/__tests__/repositoryTrustFixture';
 
 const recognition = vi.hoisted(() => new Map<string, PromiseWithResolvers<string | null>>());
 const liveMembers = vi.hoisted(() => ({
@@ -2707,6 +2708,55 @@ describe('team favorites', () => {
     fireEvent.click(start());
     expect(projectContext).toHaveBeenCalledTimes(checksAfterApply);
     expect(submit).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { field: 'project', settings: { projectPath: '/shared' } },
+    { field: 'worktree', settings: { worktree: { sourceBranch: 'release' } } },
+  ])('clears the $field notice of a saved team once its repository is trusted', async ({ field, settings }) => {
+    const projectContext = setUpFavoriteStorage();
+    const read = projectContext.getMockImplementation()!;
+    await makeFavorite('Shared setup', '/shared/service', settings);
+    openFavorites();
+    await act(async () => fireEvent.click(within(screen.getByRole('navigation')).getByRole('button', { name: 'Shared setup' })));
+    const start = () => screen.getByRole<HTMLButtonElement>('button', { name: 'orca.teamView.start 1' });
+    const notice = () => {
+      const card = screen.getByRole('button', { name: 'orca.createWorker.templates.reviewer.name' });
+      return document.getElementById(card.getAttribute('aria-describedby') ?? '')?.textContent ?? '';
+    };
+    expect(notice()).toBe('orca.teamView.favorites.fix.' + field);
+    expect(start().disabled).toBe(true);
+
+    await act(() => trustRepository('/elsewhere'));
+    expect(notice()).toBe('orca.teamView.favorites.fix.' + field);
+
+    projectContext.mockImplementation(async (lead, directory) => {
+      const result = await read(lead, directory);
+      return directory ? { ...result, baseRepo: '/shared', branch: 'main' } : result;
+    });
+    await act(() => trustRepository());
+    expect(notice()).not.toContain('orca.teamView.favorites.fix.');
+    expect(start().disabled).toBe(false);
+  });
+
+  it('checks a saved team again on reopening when its repository was trusted while the planner was closed', async () => {
+    const projectContext = setUpFavoriteStorage();
+    const read = projectContext.getMockImplementation()!;
+    await makeFavorite('Shared setup', '/shared/service', { projectPath: '/shared' });
+    openFavorites();
+    await act(async () => fireEvent.click(within(screen.getByRole('navigation')).getByRole('button', { name: 'Shared setup' })));
+    const start = () => screen.getByRole<HTMLButtonElement>('button', { name: 'orca.teamView.start 1' });
+    expect(start().disabled).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'orca.teamView.close' }));
+    projectContext.mockImplementation(async (lead, directory) => {
+      const result = await read(lead, directory);
+      return directory ? { ...result, baseRepo: '/shared', branch: 'main' } : result;
+    });
+    const reads = projectContext.mock.calls.length;
+    await act(() => trustRepository());
+    expect(projectContext).toHaveBeenCalledTimes(reads);
+    fireEvent.click(screen.getByRole('button', { name: 'Open planner' }));
+    await waitFor(() => expect(start().disabled).toBe(false));
   });
 
   it('distinguishes a missing companion during refresh from a confirmed mismatch or a replaced draft', () => {

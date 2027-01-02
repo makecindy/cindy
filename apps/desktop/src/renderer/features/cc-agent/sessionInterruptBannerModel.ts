@@ -1,4 +1,4 @@
-import { hasPendingSessionInterruption, type SessionInterruptionState } from '@cindy/maker-shared/session-activity';
+import { pendingSessionInterruptionKind, type SessionInterruptionState } from '@cindy/maker-shared/session-activity';
 
 export type SessionInterruptTruth = boolean | null;
 
@@ -14,5 +14,5 @@ export function resolveSessionInterruptCandidate(
 ): boolean {
   if (input.acked || input.remoteTurnActive) return false;
   if (input.mainTurnActive !== false) return false;
-  return hasPendingSessionInterruption(input.session ?? undefined);
+  return pendingSessionInterruptionKind(input.session ?? undefined) === 'interrupted';
 }

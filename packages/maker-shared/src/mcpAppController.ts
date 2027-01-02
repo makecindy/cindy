@@ -383,15 +383,15 @@ export class McpAppHeightGuard {
   accept(value: number, now = Date.now()): number {
     if (this.locked !== undefined) return this.locked;
     const height = Math.max(80, Math.min(MCP_APP_MAX_HEIGHT, Math.ceil(value)));
-    this.samples = this.samples.filter(sample => now - sample.at < 2_000);
+    this.samples = this.samples.filter(sample => now - sample.at < 4_000);
     const previous = this.samples.at(-1);
     if (!previous || previous.height !== height) this.samples.push({ height, at: now });
-    if (this.samples.length >= 8) {
-      const recent = this.samples.slice(-8).map(sample => sample.height);
+    if (this.samples.length >= 6) {
+      const recent = this.samples.slice(-6).map(sample => sample.height);
       const oscillating = recent.slice(2).every((h, i) =>
         (h - recent[i + 1]) * (recent[i + 1] - recent[i]) < 0);
       if (oscillating) {
-        this.locked = recent[0];
+        this.locked = Math.max(recent[recent.length - 2], recent[recent.length - 1]);
         this.onLock();
         return this.locked;
       }

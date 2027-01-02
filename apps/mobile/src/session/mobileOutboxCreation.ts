@@ -22,6 +22,7 @@ import { settleLateVoiceRefinement } from './lateVoiceRefinement';
 import {
   applyHostModelGroupResult,
   applyHostModelGroupRoute,
+  isHostModelGroupFallbackBlocked,
   bindHostModelGroupSession,
   buildHostModelGroupRouteNote,
   hostModelGroupUnavailableText,
@@ -29,6 +30,7 @@ import {
   resolveHostModelGroupLocationName,
   type HostModelGroupResult,
 } from './hostModelGroups';
+import { resolveCreationOrcaEnable } from './orcaEnableOptions';
 import { seedOutboxSessionHandoff } from './mobileOutboxSessionAdapter';
 import {
   buildRemoteCreateSessionOptions,
@@ -114,7 +116,11 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
     if (isScopedPeer(deviceId) || selection.agentDeviceId || record.creation?.draft.agentDeviceId) throw unavailable();
     const epoch = deps.connectionEpochFor(deviceId);
     const cached = getDeviceFetchEpoch(deviceId) === epoch ? getCachedDeviceProviders(deviceId) : undefined;
-    const catalog = cached ?? await fetchDeviceProvidersFresh(deviceId, () => host.listProviders());
+    const catalog = cached ?? await fetchDeviceProvidersFresh(
+      deviceId,
+      () => host.listProviders(undefined, { background: false }),
+      { background: false },
+    );
     if (deps.connectionEpochFor(deviceId) !== epoch || !deps.canRun(record) || deps.hidden(record)) return false;
     if (!cached) markDeviceFetchEpoch(deviceId, epoch);
     const engine = findPluginEngine(boundByokPickerEngines(deviceId, catalog.mobileBoundByok), selection.providerId);
@@ -200,8 +206,9 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
         resolvedResult = null;
       }
       if (!deps.canRun(currentRecord) || deps.hidden(currentRecord)) return false;
-      if (resolvedResult?.outcome === 'unavailable' && resolvedResult.skipped?.some((entry) =>
-        entry.why === 'belowReserve' || (entry.why === 'limited' && entry.reservePercent !== undefined))) {
+      if (resolvedResult && isHostModelGroupFallbackBlocked(
+        resolvedResult, effectiveDraft, effectiveDraft.providerId ? undefined : getCachedDeviceProviders(currentRecord.deviceId)?.providers,
+      )) {
         throw new OutboxCreationError(
           'model',
           hostModelGroupUnavailableText(resolvedResult, resolvedResult.groupName, i18n.t, locationNameFor(currentRecord.deviceId),
@@ -252,7 +259,7 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
       const authVerdict = await confirmAgentAuth(
         currentRecord.deviceId,
         effectiveDraft.agentKind,
-        () => host.listProviders(),
+        () => host.listProviders(undefined, { background: false }),
       );
       if (authVerdict.unauthenticated) {
         throw new OutboxCreationError('auth', agentAuthGateHint(effectiveDraft.agentKind));
@@ -555,8 +562,8 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
         },
       });
     }
-    const orcaEnable = currentRecord.creation?.orcaEnable;
-    if (orcaEnable && !currentRecord.creation?.collabApplied) {
+    const orcaEnable = resolveCreationOrcaEnable(currentRecord.creation);
+    if (orcaEnable) {
       try {
         await enableOrca(deps.maker(currentRecord), currentRecord.item.sessionId, orcaEnable);
       } catch (error) {
@@ -724,9 +731,10 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
             },
           }
         : {}),
-      ...(record.creation.orcaEnable && !record.creation.collabApplied
-        ? { orcaEnable: record.creation.orcaEnable as unknown as Record<string, unknown> }
-        : {}),
+      ...(() => {
+        const orcaEnable = resolveCreationOrcaEnable(record.creation);
+        return orcaEnable ? { orcaEnable: orcaEnable as unknown as Record<string, unknown> } : {};
+      })(),
       firstMessage: {
         ...firstMessage,
         durableDelivery: true,
@@ -849,7 +857,9 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
       kind: 'accepted',
       projection: response.projection as InputProjection | undefined,
       modelRouteApplied: response.modelRouteApplied === true,
-      orcaApplied: response.orcaApplied === true || Boolean(response.orcaError),
+      orcaApplied: response.orcaApplied === true
+        || Boolean(response.orcaError)
+        || createdSession?.orcaRole === 'lead',
     };
   };
 

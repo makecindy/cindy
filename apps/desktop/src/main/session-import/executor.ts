@@ -13,7 +13,7 @@ import { createLogger } from '../logger.js';
 import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFile.js';
 import { PLUGIN_ENGINE_AGENT_KIND, PLUGIN_ENGINE_DEFAULT_MODEL, type NewTaskPluginEngineSelection, type PluginEngineView } from '../../shared/pluginEngines.js';
 import { normalizeWorkingDirForStorage } from '../../shared/workingDir.js';
-import { checkImportDirectory } from './checkImportDirectory.js';
+import { withImportDirectoryCheck } from './checkImportDirectory.js';
 import { buildImportHandoffMarker } from './handoff.js';
 import { invalidateImportScan, resolveSourceSessions } from './scan.js';
 import { adapterFor } from './sources/index.js';
@@ -571,9 +571,23 @@ function deferImportRecovery(job: Job): void {
   if (jobs.get(job.view.requestId) === job) jobs.delete(job.view.requestId);
 }
 
+async function resolveJobSources(job: Job): Promise<Map<string, SourceSession>> {
+  const { signal } = job.controller;
+  if (signal.aborted) return new Map();
+  const cancelled = Promise.withResolvers<Map<string, SourceSession>>();
+  const cancel = () => cancelled.resolve(new Map());
+  signal.addEventListener('abort', cancel, { once: true });
+  const scan = resolveSourceSessions(job.keys, { includeImported: true }).catch(() => new Map<string, SourceSession>());
+  try {
+    return await Promise.race([importExecution.getStore()?.track(scan) ?? scan, cancelled.promise]);
+  } finally {
+    signal.removeEventListener('abort', cancel);
+  }
+}
+
 async function runJob(job: Job): Promise<void> {
   const { signal } = job.controller;
-  const sources = await resolveSourceSessions(job.keys, { includeImported: true }).catch(() => new Map<string, SourceSession>());
+  const sources = await resolveJobSources(job);
   const queue = job.keys.filter((k) => {
     const item = itemView(job, k);
     if (signal.aborted || !isPendingItem(item)) return false;
@@ -584,19 +598,19 @@ async function runJob(job: Job): Promise<void> {
     return true;
   });
   const directories = new Map<string, Promise<boolean | null>>();
-  const checkDirectory = (cwd: string) => {
-    const known = directories.get(cwd);
-    if (known) return known;
-    const pending = checkImportDirectory(cwd, job.controller.signal);
-    directories.set(cwd, pending);
-    return pending;
-  };
-  const workers = Array.from({ length: Math.min(CONCURRENCY, queue.length) }, async () => {
+  const workers = Array.from({ length: Math.min(CONCURRENCY, queue.length) }, () => withImportDirectoryCheck(signal, async check => {
+    const checkDirectory = (cwd: string) => {
+      const known = directories.get(cwd);
+      if (known) return known;
+      const pending = check(cwd);
+      directories.set(cwd, pending);
+      return pending;
+    };
     for (let key = queue.shift(); key; key = queue.shift()) {
       if (signal.aborted || !importAdmitted(job)) return;
       await importOne(job, key, sources.get(key)!, checkDirectory);
     }
-  });
+  }));
   const settled = await Promise.allSettled(workers);
   const failed = settled.find(result => result.status === 'rejected');
   if (!importAdmitted(job) || settled.some(result => result.status === 'rejected' && result.reason instanceof ImportAdmissionError)) {

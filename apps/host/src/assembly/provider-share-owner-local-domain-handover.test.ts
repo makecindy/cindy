@@ -291,6 +291,7 @@ async function createIntegratedOwnerNode(t: TestContext, opts: OwnerNodeOptions)
     serverApi,
     accountFacts: facts,
     providerConfig: () => null,
+    readProviderGroup: () => null,
     owner: () => owner,
     pushes: { providerChanged() {}, catalogChanged() {} },
   });

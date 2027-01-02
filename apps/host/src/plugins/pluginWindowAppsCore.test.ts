@@ -92,7 +92,7 @@ function fixture(t: TestContext, options: { retentionV2?: boolean; remote?: Host
     snapshot: key => snapshots.get(key),
     settings: (input, assertCurrent) => createAppSettingsService(createPluginSettingsSections(
       pluginSettingsEntries(entries.values() as never, id => entries.get(id) as never),
-      { read: id => saved.get(id) ?? {}, write: (id, value) => { saved.set(id, value); } }))(input, assertCurrent),
+      { readStrict: id => saved.get(id) ?? {}, write: (id, value) => { saved.set(id, value); } }))(input, assertCurrent),
     attachments: {
       async stage(ownerId, name, bytes) { const file = `/staged/${ownerId}/${staged.size}-${name}`; staged.set(file, Buffer.from(bytes).toString()); return file; },
       ingestImage: async () => assert.fail('a text file is no image'),

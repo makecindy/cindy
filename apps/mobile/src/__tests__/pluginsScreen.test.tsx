@@ -2,11 +2,11 @@
 import { fixture, row, root, element, openDetail, transportSend, type MarketWireRequest, marketWire, marketItem, demoConsent, approveOnPhone, marketPage, settle, openMarket, shownMarket, hostError, demoGhost, attributed, managementSnapshot, managedScreen, realManagementHost, reviewConsents } from "./pluginsScreenHarness";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { PluginUiEnablePrompt } from "@/plugins/PluginUiEnablePrompt";
 import { sharedTaskHostPeer, providerShareHostPeer } from "@cindy/device-link";
 import PluginsScreen from "@/plugins/PluginsScreen";
-import { groupPluginMarketId } from "@/plugins/groupPluginShare";
+import { groupPluginMarketId, readPublicGroupPlugin } from "@/plugins/groupPluginShare";
 import { pluginConsentPresentation } from "@/plugins/pluginConsentPresentation";
 import { usePluginManagement, __retainedForTests } from "@/plugins/usePluginManagement";
 import { __testing as slotTesting, pluginManagementSlotFor } from "@/plugins/pluginManagementSlot";
@@ -1991,6 +1991,23 @@ it("opens the shared organization plugin only through the authorized device mark
   expect(requests.some(r => r.actionId === "management:begin")).toBe(false);
 });
 
+it.each(["absent", "offline", "outdated"])("opens native public card details without installing when the computer is %s", async mode => {
+  fixture.sharedPlugin = "c" + "2".repeat(24);
+  fixture.devicesAbsent = mode === "absent";
+  fixture.online = mode !== "offline";
+  vi.mocked(readPublicGroupPlugin).mockResolvedValueOnce({ name: "Code reader", description: "Read a pull request",
+    author: "Example", currentRelease: { version: "2.1.0" } } as Awaited<ReturnType<typeof readPublicGroupPlugin>>);
+  const requests = marketWire(() => { throw new Error("[INVALID_PARAMS] Invalid plugin management request"); });
+  await act(async () => root.render(createElement(PluginsScreen)));
+  await settle();
+  expect(readPublicGroupPlugin).toHaveBeenCalledWith(fixture.sharedPlugin);
+  expect(element.textContent).toContain("Code reader");
+  expect(element.textContent).toContain("Read a pull request");
+  expect(element.textContent).toContain("2.1.0");
+  expect(requests.some(request => request.actionId === "management:begin")).toBe(false);
+  expect(fixture.openURL).not.toHaveBeenCalled();
+});
+
 it.each(["absent", "offline", "outdated"])("offers the public share page when the computer is %s", async mode => {
   fixture.sharedPlugin = "c" + "2".repeat(24);
   fixture.sharedPluginShareId = "a".repeat(32);
@@ -3358,6 +3375,61 @@ it("keeps the market on the installing computer and records its failure for that
   await settle();
   expect(shownMarket().rowState(item)).toEqual({ kind: "failed", messageKey: "plugins.market.errors.downloadFailed" });
 });
+it("lets chat read a public market row only for the current account and computer without fetching", async () => {
+  const { peekPublicMarketItem } = await import("@/plugins/usePluginMarket");
+  const item = marketItem("available", "Public market row");
+  const other = { ...marketItem("private", "Private"), scope: "organization" };
+  const calls = marketWire(request => {
+    if (request.input?.read === "capabilities") return { catalogPaging: true };
+    return marketPage(request.input?.query?.counts ? [] : [item, other]);
+  });
+  await openMarket();
+  const before = calls.length;
+  expect(peekPublicMarketItem(item.pluginId, fixture.accountGeneration, "mac")?.name).toBe(item.name);
+  expect(peekPublicMarketItem(item.pluginId, fixture.accountGeneration, "pc")).toBeUndefined();
+  expect(peekPublicMarketItem(item.pluginId, fixture.accountGeneration + 1)).toBeUndefined();
+  expect(peekPublicMarketItem(other.pluginId, fixture.accountGeneration)).toBeUndefined();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 31_000);
+  onTestFinished(() => clock.mockRestore());
+  expect(peekPublicMarketItem(item.pluginId, fixture.accountGeneration, "mac")).toBeUndefined();
+  expect(calls).toHaveLength(before);
+});
+
+it("uses a more recent public listing when showing a previously verified plugin link", async () => {
+  const { publicMarketPreviewWriter, peekPublicMarketShare } = await import("@/plugins/usePluginMarket");
+  const item = marketItem("available", "Latest title");
+  const url = "https://share.example/s/" + "f".repeat(32);
+  const now = Date.now();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now - 5_000);
+  onTestFinished(() => clock.mockRestore());
+  publicMarketPreviewWriter(fixture.accountGeneration, "mac")?.({ pluginId: item.pluginId, name: "Old title", description: null }, url);
+  clock.mockReturnValue(now);
+  marketWire(request => request.input?.read === "capabilities" ? { catalogPaging: true } : marketPage(request.input?.query?.counts ? [] : [item]));
+  await openMarket();
+  expect(peekPublicMarketShare(url, fixture.accountGeneration, "mac")?.name).toBe(item.name);
+  clock.mockReturnValue(now + 26_000);
+  expect(peekPublicMarketShare(url, fixture.accountGeneration, "mac")).toBeUndefined();
+});
+
+it("reuses separate public links to the same plugin only while each verification is fresh", async () => {
+  const { publicMarketPreviewWriter, peekPublicMarketShare } = await import("@/plugins/usePluginMarket");
+  const { accountGeneration } = fixture;
+  const plugin = { pluginId: "c" + "p".repeat(24), name: "Shared twice", description: null };
+  const first = "https://share.example/s/" + "a".repeat(32);
+  const second = "https://share.example/s/" + "b".repeat(32);
+  const now = Date.now();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+  onTestFinished(() => clock.mockRestore());
+  publicMarketPreviewWriter(accountGeneration, "mac")?.(plugin, first);
+  clock.mockReturnValue(now + 10_000);
+  publicMarketPreviewWriter(accountGeneration, "mac")?.(plugin, second);
+  expect(peekPublicMarketShare(first, accountGeneration, "mac")).toEqual(plugin);
+  expect(peekPublicMarketShare(second, accountGeneration, "pc")).toBeUndefined();
+  clock.mockReturnValue(now + 30_000);
+  expect(peekPublicMarketShare(first, accountGeneration, "mac")).toBeUndefined();
+  expect(peekPublicMarketShare(second, accountGeneration, "mac")).toEqual(plugin);
+});
+
 describe("market caches across two computers", () => {
   const twoComputers = () => { fixture.extraDevices = [{ deviceId: "pc", name: "PC", platform: "win32", remoteControlEnabled: true }]; };
   it.each(["first page", "next page"])("reads again when returning to a computer whose %s reply was dropped", async (which) => {
