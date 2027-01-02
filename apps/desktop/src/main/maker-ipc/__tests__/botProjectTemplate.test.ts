@@ -291,6 +291,28 @@ describe('applyTeammateTemplate', () => {
       }
     });
 
+    it.each([
+      { edit: 'prefix', tracked: true, eol: '\n' },
+      { edit: 'prefix', tracked: false, eol: '\r\n' },
+      { edit: 'rewrite', tracked: true, eol: '\r\n' },
+      { edit: 'rewrite', tracked: false, eol: '\n' },
+    ])('keeps a personal $edit on the v15 intro line (tracked: $tracked)', async ({ edit, tracked, eol }) => {
+      const v9 = await fs.readFile(new URL('./fixtures/hand-off-v9.md', import.meta.url), 'utf8');
+      const oldIntro = ownOf(v9).slice(OWN_RULES_HEADING.length).trim();
+      const next = teammateTemplateFiles('Mimi')[skill]!;
+      const v15 = next.replace(ownOf(next), `${OWN_RULES_HEADING}\n\n${oldIntro}\n`);
+      const personal = edit === 'prefix' ? `Ask before sending. ${oldIntro}` : oldIntro.replace(/^.*?\. /, 'Report only on Fridays. ');
+      dir = await fs.mkdtemp(path.join(os.tmpdir(), 'teammate-layered-'));
+      if (tracked) await applyTeammateTemplate(dir, 'Mimi', 15, { [skill]: v15 });
+      else await fs.mkdir(path.dirname(path.join(dir, skill)), { recursive: true });
+      await fs.writeFile(path.join(dir, skill), v15.replace(oldIntro, personal).replaceAll('\n', eol));
+
+      await expect(applyTeammateTemplate(dir, 'Mimi')).resolves.toBe(true);
+      expect(await read()).toBe(`${next}\n${personal}\n`);
+      await expect(applyTeammateTemplate(dir, 'Mimi')).resolves.toBe(false);
+      expect(await read()).toBe(`${next}\n${personal}\n`);
+    });
+
     it('carries the own rules through later standards without repeating them', async () => {
       await setUp(oldStandard.replace('- Answer whoever asked.\n', '- Answer whoever asked.\n- Never create a task.\n'), true);
       await upgrade(2, newStandard());
