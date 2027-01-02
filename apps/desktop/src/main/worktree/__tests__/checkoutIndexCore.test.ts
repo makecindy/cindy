@@ -96,9 +96,9 @@ it('recognizes Windows long-path checkout failures interleaved with git --progre
     exitCode: 255,
     stdout: '',
     stderr: [
-      'Updating files:  12% (12/100)   \rUpdating files:  50% (50/100)\rerror: unable to create file deep/path/file.txt: Filename too long',
+      'Updating files:  12% (12/100)   \rChecking out files:  50% (50/100), 12.34 MiB | 4.56 MiB/s\rerror: unable to create file deep/path/file.txt: Filename too long',
       'error: unable to create file deep/path/file2.txt: File name too long',
-      'Updating files: 100% (100/100), done.',
+      'Checking out files: 100% (100/100), 24.68 MiB | 5.00 MiB/s, done.',
       '',
     ].join('\r\n'),
   });

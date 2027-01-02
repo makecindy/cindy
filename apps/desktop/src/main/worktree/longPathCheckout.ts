@@ -16,7 +16,8 @@ export function canRetryLongPathCheckout(meta: WorktreeMeta, failure?: Error): b
   return isConfirmedLongPathCheckoutFailure(failure);
 }
 
-const LONG_PATH_CHECKOUT_PROGRESS_RE = /^Updating files:\s+\d+%\s+\(\d+\/\d+\)(?:,\s+done\.)?$/i;
+const LONG_PATH_CHECKOUT_PROGRESS_RE =
+  /^(?:Updating files|Checking out files):\s*\d{1,3}%\s*\(\d+\/\d+\)(?:,\s*[\d.]+\s*(?:bytes|[KMGT]i?B|B)(?:\s*\|\s*[\d.]+\s*(?:bytes|[KMGT]i?B|B)\/s)?)?(?:,\s*done\.)?$/i;
 const LONG_PATH_CHECKOUT_ERROR_RE = /^error: unable to create file .+: file ?name too long$/i;
 
 export function isConfirmedLongPathCheckoutFailure(failure: unknown): failure is GitExecError {
