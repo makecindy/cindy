@@ -35,6 +35,7 @@ async function launch(appData: string, { saved, switching, adopted, ...start }: 
   if (switching) writeFileSync(path.join(profile, 'handover-reboot.sqlite'), '');
   if (adopted) writeFileSync(path.join(profile, 'writer-admission.sqlite'), 'owned by the Host');
   const receipt = `${appData}${receiptSuffix}.json`;
+  rmSync(receipt, { force: true });
   await promisify(execFile)(process.execPath, [
     '--require', localRequire.resolve('tsx/cjs'),
     path.join(__dirname, 'devKeychainStartup.fixture.cjs'), path.join(mainDir, 'index.ts'), profile, receipt, 'handover-switch',

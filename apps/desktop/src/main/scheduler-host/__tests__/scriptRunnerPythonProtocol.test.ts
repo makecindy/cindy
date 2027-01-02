@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -7,7 +7,15 @@ import { fileURLToPath } from 'node:url';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import type { FireContext, Schedule, ScriptCapability } from '@cindy/maker-scheduler';
 
-import { ScriptScheduleRunner, type ScriptCapabilityBroker } from '../script-runner.desktop';
+import { ScriptScheduleRunner as DesktopScriptScheduleRunner, type ScriptCapabilityBroker, type ScriptScheduleRunnerDeps } from '../script-runner.desktop';
+import { posixScopeLauncher } from './posix-launcher-fixture';
+import { SchedulerProcessScope } from '../proc-util';
+
+class ScriptScheduleRunner extends DesktopScriptScheduleRunner {
+  constructor(deps: ScriptScheduleRunnerDeps) {
+    super({ ...deps, posixScopeLauncher });
+  }
+}
 
 const PYTHON_CLIENT_DIR = fileURLToPath(new URL('../python-client/', import.meta.url));
 
@@ -24,16 +32,20 @@ afterAll(() => {
     if (value === undefined) delete process.env[name];
     else process.env[name] = value;
   }
-  rmSync(tmp, { recursive: true, force: true });
+  rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
 function detectPython(): { command: string; executable: string } | null {
+  const useShell = process.platform === 'win32';
+  const probeFile = path.join(tmp, 'python-probe.py');
+  writeFileSync(probeFile, 'import json, sys\nprint(json.dumps(sys.executable))\n', 'utf8');
   for (const cmd of ['python', 'python3']) {
     try {
-      const probe = spawnSync(cmd, ['-S', '-c', 'import json, sys; print(json.dumps(sys.executable))'], {
+      const probe = spawnSync(cmd, ['-S', probeFile], {
         encoding: 'utf8',
         windowsHide: true,
         timeout: 10_000,
+        shell: useShell,
       });
       if (probe.status !== 0) continue;
       const executable: unknown = JSON.parse(probe.stdout);
@@ -101,6 +113,68 @@ function stubBroker(): ScriptCapabilityBroker {
     },
   };
 }
+
+async function waitFor(predicate: () => boolean, timeoutMs = 10_000): Promise<void> {
+  const started = Date.now();
+  while (!predicate()) {
+    if (Date.now() - started > timeoutMs) throw new Error('waitFor timeout');
+    // real-wait: 轮询真实子进程产生的帧/文件，间隔与上限都只是调度与兜底
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+}
+
+describe.skipIf(!PYTHON || process.platform === 'win32')('POSIX one-shot scope lifecycle', () => {
+  it('cleans the scope after a successful root exit with an inherited-output descendant', async () => {
+    const marker = path.join(tmp, 'posix-normal-exit-descendant.pid');
+    const script = path.join(tmp, 'posix-normal-exit.py');
+    const descendant = `import os,time; open(${JSON.stringify(marker)},'w').write(str(os.getpid())); time.sleep(30)`;
+    writeFileSync(script, `import json,os,subprocess,sys,time\nsubprocess.Popen([sys.executable,'-c',${JSON.stringify(descendant)}],stdin=subprocess.DEVNULL,stdout=sys.stdout,stderr=sys.stderr)\nwhile not os.path.exists(${JSON.stringify(marker)}): time.sleep(.01)\nprint(json.dumps({'protocol':'cindy-script/1','type':'complete','resultText':'done'}),flush=True)\n`);
+    const runner = new ScriptScheduleRunner({ broker: stubBroker(), logger: {} });
+    const scope = new SchedulerProcessScope();
+    let pid = 0;
+    try {
+      const result = await scope.run(() => runner.fire(schedule(`"${PYTHON!.executable}" "${script}"`),
+        { runId: 'normal-exit', firedAt: 1, signal: new AbortController().signal }));
+      expect(result.resultText).toBe('done');
+      pid = Number(readFileSync(marker, 'utf8'));
+      await waitFor(() => !scope.hasChildren, 5_000);
+      expect(() => process.kill(pid, 0)).toThrow();
+      expect(await scope.shutdown(5_000)).toBe(true);
+    } finally {
+      if (pid) { try { process.kill(pid, 'SIGKILL'); } catch {} }
+    }
+  }, 15_000);
+});
+
+describe.skipIf(!PYTHON || process.platform !== 'win32')('Windows one-shot job lifecycle', () => {
+  it.each([
+    ['abort', 'redirected'], ['timeout', 'redirected'], ['abort', 'inherited'], ['timeout', 'inherited'],
+  ] as const)('terminates a %s descendant with %s output after return', async (mode, output) => {
+    const marker = path.join(tmp, `descendant-${mode}-${output}.pid`);
+    const script = path.join(tmp, `descendant-${mode}-${output}.py`);
+    const descendant = `import os,time; open(${JSON.stringify(marker)},'w').write(str(os.getpid())); time.sleep(30)`;
+    const stdio = output === 'redirected'
+      ? ',stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL'
+      : ',stdin=subprocess.DEVNULL,stdout=sys.stdout,stderr=sys.stderr';
+    writeFileSync(script, `import json,os,subprocess,sys,time\nsubprocess.Popen([sys.executable,'-c',${JSON.stringify(descendant)}],creationflags=subprocess.DETACHED_PROCESS${stdio})\nwhile not os.path.exists(${JSON.stringify(marker)}): time.sleep(.01)\nprint(json.dumps({'protocol':'cindy-script/1','type':'complete','resultText':'done'}),flush=True)\n`);
+    const controller = new AbortController();
+    const runner = new ScriptScheduleRunner({ broker: stubBroker(), logger: {} });
+    const config = schedule(`"${PYTHON!.executable}" "${script}"`);
+    config.scriptConfig!.timeoutMs = mode === 'timeout' ? 3000 : 30000;
+    let pid = 0;
+    try {
+      const started = Date.now();
+      await expect(runner.fire(config, { runId: `job-${mode}`, firedAt: 1, signal: controller.signal })).resolves.toMatchObject({ resultText: 'done' });
+      if (output === 'inherited') expect(Date.now() - started).toBeGreaterThanOrEqual(1_400);
+      pid = Number(readFileSync(marker, 'utf8'));
+      expect(() => process.kill(pid, 0)).not.toThrow();
+      if (mode === 'abort') controller.abort();
+      await waitFor(() => { try { process.kill(pid, 0); return false; } catch { return true; } }, 6000);
+    } finally {
+      if (pid) { try { process.kill(pid, 'SIGKILL'); } catch {} }
+    }
+  }, 12000);
+});
 
 describe.skipIf(!PYTHON)('script automation Python client', () => {
   it('uses the Cindy protocol with a current host and keeps the legacy protocol with an older host', () => {

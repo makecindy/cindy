@@ -4,15 +4,23 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 
 import { createHostAutoReview } from './auto-review.ts';
 import { configureHostOwner } from './claude-auth.mjs';
 import { createSchedulePreRunCommands } from '../../../desktop/src/main/maker-ipc/schedulePreRunCommandsCore.ts';
-import { executePreRunHook } from '../../../desktop/src/main/scheduler-host/pre-run-hook.ts';
+import { configurePreRunPosixLauncher, configurePreRunWindowsJobAddon, executePreRunHook } from '../../../desktop/src/main/scheduler-host/pre-run-hook.js';
 import { getModelAccessCredentialsStore } from '../../../desktop/src/main/model-access/credentialsStore.ts';
 import { ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.ts';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.ts';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
+
+const native = new URL('../../../desktop/native/', import.meta.url);
+if (process.platform === 'win32') {
+  configurePreRunWindowsJobAddon(fileURLToPath(new URL(`windows-process-job/dist/${process.arch}/cindy-windows-process-job.node`, native)));
+} else {
+  configurePreRunPosixLauncher(fileURLToPath(new URL(`posix-scope-launcher/dist/${process.platform}-${process.arch}/cindy-posix-scope-launcher`, native)));
+}
 
 const TIMEOUT_MS = 120_000;
 const SLOW_FS = Symbol.for('cindy.testSlowFs');

@@ -20,6 +20,8 @@ import { BUILTIN_TEMPLATES, isGithubPrTriggerUrl, schedulePrTriggers, type Creat
 import { createSchedulerHost, type SchedulerHostStartDeps } from '../../../desktop/src/main/scheduler-host/index.js';
 import { MakerScheduleRunner, ScheduledFireDeferredError, type SchedulerRunnerRuntime } from '../../../desktop/src/main/scheduler-host/runner.js';
 import { ScriptScheduleRunner, type ScriptCapabilityBroker } from '../../../desktop/src/main/scheduler-host/script-runner.js';
+import { hostRuntimeLayout } from '../runtime-layout.mjs';
+import { configurePreRunPosixLauncher, configurePreRunWindowsJobAddon } from '../../../desktop/src/main/scheduler-host/process-scope-paths.js';
 import { assertPreRunHookCommandSyntax } from '../../../desktop/src/main/scheduler-host/pre-run-hook.js';
 import { stabilizeHookCommand, type PluginSkillProjectionRemapTarget } from '../../../desktop/src/main/scheduler-host/hookCommandCore.js';
 import { isManagedScheduledTarget, createScheduledTargetRestorer } from '../../../desktop/src/main/scheduler-host/restore-target.js';
@@ -154,6 +156,9 @@ function assertPublicScheduleSource(input: unknown, updating: boolean) {
     throwIpcError('INVALID_PARAMS', 'Use the buddy project to edit its automation definitions');
   }
 }
+
+configurePreRunWindowsJobAddon(hostRuntimeLayout().windowsProcessJobAddon ?? undefined);
+configurePreRunPosixLauncher(hostRuntimeLayout().posixScopeLauncher ?? undefined);
 
 export function createHostScheduler(ports: HostSchedulerPorts) {
   let stopping = true;
@@ -529,6 +534,8 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
           },
         }),
         scriptRunner: new ScriptScheduleRunner({
+          windowsProcessJobAddon: hostRuntimeLayout().windowsProcessJobAddon ?? undefined,
+          posixScopeLauncher: hostRuntimeLayout().posixScopeLauncher ?? undefined,
           ...deps, isPrWebhookHealthy, broker: ports.scriptBroker, notifier, hookEnv: buildHostScheduleHookEnv,
         }, { isManagedScheduledTarget, restoreScheduledTarget }),
       };

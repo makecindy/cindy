@@ -1,4 +1,5 @@
 import Database from 'better-sqlite3';
+vi.mock('../pre-run-hook-windows.desktop.js', () => ({}));
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { MakerScheduleRunnerDeps } from '../runner.desktop';
 import type { StartSchedulerDeps } from '../index.desktop';
@@ -28,8 +29,8 @@ const mocks = vi.hoisted(() => ({
 vi.mock('../../device-link/pluginAutomationHost.desktop.js', () => ({
   pluginAutomationAccount: () => ({ run: mocks.accountRun }),
 }));
-vi.mock('electron', () => ({ app: { isPackaged: true } }));
-vi.mock('@cindy/maker-scheduler', () => ({ Scheduler: class {
+vi.mock('electron', () => ({ app: { isPackaged: false, getAppPath: () => process.cwd() } }));
+vi.mock('@cindy/maker-scheduler', () => ({ SCHEDULER_SUSPEND_GAP_MS: 30_000, Scheduler: class {
   constructor(options: SchedulerOptions) { mocks.schedulerOptions = options; }
   async start() {}
   async stop() {}
