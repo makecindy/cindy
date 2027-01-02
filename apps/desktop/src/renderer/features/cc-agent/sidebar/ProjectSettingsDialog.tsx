@@ -821,8 +821,11 @@ export function ProjectSettingsDialog({
                                   epoch === formEpoch.current &&
                                   isDataOwnerGenerationCurrent(owner)
                                 ) {
-                                  if (localImport) setImportParent(result.path);
-                                  else setDirectory(result.path);
+                                  if (localImport) {
+                                    setError(null);
+                                    if (result.path === importParent) refreshPreview((n) => n + 1);
+                                    else setImportParent(result.path);
+                                  } else setDirectory(result.path);
                                 }
                               } catch {
                                 setError(label('failed'));
