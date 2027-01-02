@@ -35,6 +35,43 @@ const config = (hidden: boolean): ModelGroupsConfig => ({
 });
 
 const SHARES = ['share:11111111-1111-4111-8111-111111111111', 'share:22222222-2222-4222-8222-222222222222'];
+const SUPPLIER_DEVICE = 'supplier-mac';
+const VERSION_DEVICES = [
+  { deviceId: 'host-mac', name: 'Workstation', platform: 'darwin', online: true, remoteControlEnabled: true, controlEnabled: true, isSelf: true, appVersion: '0.1.212' },
+  { deviceId: SUPPLIER_DEVICE, name: 'Studio Mac', platform: 'darwin', online: true, remoteControlEnabled: true, controlEnabled: true, isSelf: false, appVersion: '0.1.216' },
+];
+const claudeProvider = (remoteInvocationEnabled: boolean) => ({
+  id: remoteInvocationEnabled ? 'anthropic' : 'byok-anthropic',
+  name: remoteInvocationEnabled ? 'Anthropic' : 'Anthropic Org',
+  source: remoteInvocationEnabled ? 'builtin' : 'organization',
+  agents: ['claude-code'], auth: { method: 'api-key' }, connected: true,
+  routing: { 'claude-code': {} },
+  ...(remoteInvocationEnabled ? { remoteInvocationEnabled: true } : {}),
+  models: {
+    'claude-code': [
+      { id: 'claude-opus-5-6', name: 'Opus 5.6', group: 'claude', sortOrder: 0, contextWindow: 1000000, contextWindowVerified: true, efforts: EFFORTS, defaultEffort: 'high', supportsFastMode: false },
+      { id: 'claude-sonnet-5-6', name: 'Sonnet 5.6', group: 'claude', sortOrder: 1, contextWindow: 200000, contextWindowVerified: true, efforts: EFFORTS, defaultEffort: 'medium', supportsFastMode: false },
+      { id: 'claude-preview-x', name: 'Preview X', group: 'claude', sortOrder: 2, contextWindow: 200000, contextWindowVerified: false, efforts: EFFORTS, defaultEffort: 'medium', supportsFastMode: false },
+    ],
+  },
+}) as unknown as ProviderView;
+const versionRouteConfig: ModelGroupsConfig = {
+  sourceRoutes: [{
+    id: 'auto:anthropic', name: 'Anthropic', strategy: 'expiring', auto: true,
+    sources: [{ providerId: 'anthropic', agentDeviceId: SUPPLIER_DEVICE }, { providerId: 'byok-anthropic' }],
+  }],
+  routes: [
+    ['src:opus-5-6', 'claude-opus-5-6', 'Opus 5.6'],
+    ['src:sonnet-5-6', 'claude-sonnet-5-6', 'Sonnet 5.6'],
+    ['src:preview-x', 'claude-preview-x', 'Preview X'],
+  ].map(([id, model, name]) => ({
+    id, name, strategy: 'expiring' as const, parent: { id: 'auto:anthropic', name: 'Anthropic' },
+    candidates: [
+      { agentKind: 'cc' as const, providerId: 'anthropic', model, agentDeviceId: SUPPLIER_DEVICE },
+      { agentKind: 'cc' as const, providerId: 'byok-anthropic', model },
+    ],
+  })),
+};
 const shared = () => ({ ...provider('anthropic', 'Anthropic', ['claude-opus', 'claude-sonnet']), agents: ['claude-code'],
   routing: { 'claude-code': {} }, models: { 'claude-code': provider('anthropic', 'Anthropic', ['claude-opus', 'claude-sonnet']).models!.codex },
   remoteInvocationEnabled: true }) as unknown as ProviderView;
@@ -85,26 +122,40 @@ const calls: { unified: unknown[]; attached: ModelGroupSelection[]; cleared: num
 let choosing = false;
 const catalog = (providers: ProviderView[]) => ({ providers, providerOrder: providers.map(item => item.id), loading: false, error: null,
   unsupported: false, refetch: async () => {}, ownerGeneration: 1 });
-Object.assign(window, { sourceRoutesFixture: {
+const defaultLocal = catalog(local);
+const versionLocal = catalog([claudeProvider(false)]);
+const sourceRoutesFixture = {
   calls,
-  remote: Object.fromEntries(SHARES.map((id) => [id, catalog([shared()])])),
-  local: { providers: local, providerOrder: local.map(item => item.id), loading: false, error: null, unsupported: false,
-    refetch: async () => {}, ownerGeneration: 1 },
+  devices: null as typeof VERSION_DEVICES | null,
+  remote: {
+    ...Object.fromEntries(SHARES.map((id) => [id, catalog([shared()])])),
+    [SUPPLIER_DEVICE]: catalog([claudeProvider(true)]),
+  },
+  local: defaultLocal,
   empty: { providers: [], providerOrder: [], loading: false, error: null, unsupported: false, refetch: async () => {}, ownerGeneration: 1 },
-} });
+};
+Object.assign(window, { sourceRoutesFixture });
 
-function Draft({ hidden, sharedMembers, running, pluginRoute, customRoute }: {
-  hidden: boolean; sharedMembers: boolean; running: boolean; pluginRoute: boolean; customRoute?: ModelGroupRoute;
+function Draft({ hidden, sharedMembers, running, pluginRoute, remoteVersionNotice, customRoute }: {
+  hidden: boolean; sharedMembers: boolean; running: boolean; pluginRoute: boolean; remoteVersionNotice: boolean; customRoute?: ModelGroupRoute;
 }) {
-  const [draft, setDraft] = useState({ providerId: 'xd', modelId: 'gpt-5.5', effort: 'medium', route: null as ModelGroupSelection | null,
-    deferredEffort: undefined as string | undefined, agentDeviceId: null as string | null, pinned: false });
-  const runningTask = running || pluginRoute;
+  const [draft, setDraft] = useState({
+    providerId: remoteVersionNotice ? 'byok-anthropic' : 'xd',
+    modelId: remoteVersionNotice ? 'claude-opus-5-6' : 'gpt-5.5',
+    effort: remoteVersionNotice ? 'high' : 'medium',
+    route: null as ModelGroupSelection | null,
+    deferredEffort: undefined as string | undefined,
+    agentDeviceId: null as string | null,
+    pinned: false,
+  });
+  const runningTask = running || pluginRoute || remoteVersionNotice;
   const [taskEffort, setTaskEffort] = useState<string | null>(null);
   return (
     <div data-source-routes-trigger>
-      <ModelSelector purpose="chat" modelId={draft.modelId} currentProviderId={draft.providerId} agentKind={draft.agentDeviceId ? 'claude-code' : 'codex'}
-        {...(runningTask ? { actualRoute: true, currentSelection: { agentKind: 'codex' as const, model: draft.modelId,
-          providerId: draft.providerId, effort: 'medium' as const, fastMode: false } } : {})}
+      <ModelSelector purpose="chat" modelId={draft.modelId} currentProviderId={draft.providerId} agentKind={remoteVersionNotice || draft.agentDeviceId ? 'claude-code' : 'codex'}
+        {...(remoteVersionNotice ? { vendorKey: 'cc' as const } : {})}
+        {...(runningTask ? { actualRoute: true, currentSelection: { agentKind: remoteVersionNotice ? 'claude-code' as const : 'codex' as const, model: draft.modelId,
+          providerId: draft.providerId, effort: (remoteVersionNotice ? 'high' : 'medium') as 'high' | 'medium', fastMode: false } } : {})}
         effort={draft.effort as never} onModelChange={() => {}}
         onEffortChange={(next) => {
           if (runningTask && draft.route) {
@@ -116,9 +167,12 @@ function Draft({ hidden, sharedMembers, running, pluginRoute, customRoute }: {
         }}
         useMorphPopover
         showEffortShortcut={!!customRoute}
-        {...(draft.agentDeviceId ? { unifiedAgents: ['claude-code' as const] } : {})}
-        remoteAgent={sharedMembers ? { devices: SHARES.map((deviceId, index) => ({ deviceId, name: `Anthropic · ${index + 1}` })),
-          selectedDeviceId: draft.agentDeviceId } : undefined}
+        {...(remoteVersionNotice || draft.agentDeviceId ? { unifiedAgents: ['claude-code' as const] } : {})}
+        remoteAgent={remoteVersionNotice
+          ? { devices: [{ deviceId: SUPPLIER_DEVICE, name: 'Studio Mac' }], selectedDeviceId: draft.agentDeviceId }
+          : sharedMembers
+            ? { devices: SHARES.map((deviceId, index) => ({ deviceId, name: `Anthropic · ${index + 1}` })), selectedDeviceId: draft.agentDeviceId }
+            : undefined}
         {...(pluginRoute ? {
           pluginEngines: {
             engines: pluginEngines,
@@ -137,7 +191,7 @@ function Draft({ hidden, sharedMembers, running, pluginRoute, customRoute }: {
             deferredEffort: undefined, agentDeviceId: selection.agentDevice?.deviceId ?? null, pinned: true });
         }}
         modelGroups={{
-          config: customRoute ? { routes: [customRoute] } : pluginRoute ? pluginRouteConfig : sharedMembers ? sharedConfig : config(hidden),
+          config: customRoute ? { routes: [customRoute] } : remoteVersionNotice ? versionRouteConfig : pluginRoute ? pluginRouteConfig : sharedMembers ? sharedConfig : config(hidden),
           active: draft.route, memberPinned: draft.pinned,
           ...(customRoute ? { taskEffort: { value: taskEffort, onChange: setTaskEffort } } : {}),
           onSelect: (route) => {
@@ -145,7 +199,7 @@ function Draft({ hidden, sharedMembers, running, pluginRoute, customRoute }: {
             setDraft((current) => ({ ...current, route, pinned: false }));
           },
           ...(runningTask ? {
-            managedMeta: draft.route ? { selection: draft.route, routeName: pluginRoute ? 'Antigravity' : 'OpenAI', isSourceRoute: true,
+            managedMeta: draft.route ? { selection: draft.route, routeName: remoteVersionNotice ? 'Anthropic' : pluginRoute ? 'Antigravity' : 'OpenAI', isSourceRoute: true,
               autoSwitch: true, pendingSwitch: true, ...(draft.deferredEffort ? { deferredEffort: draft.deferredEffort } : {}) } : null,
             onPickMerged: (route: ModelGroupSelection, context: { effort?: string; taskEffort?: true; fastMode?: true | 'ultrafast' }) => {
               calls.picked.push({ route, context });
@@ -171,8 +225,14 @@ void mountPage({
     getCapabilities: async () => ({ hasFastMode: true, availableModels: [],
       effortLevels: EFFORTS.map(id => ({ id, displayName: id })), permissionModes: [{ id: 'default', displayName: 'Default' }] }),
   } },
-  render: ctx => <main className="flex h-screen items-end justify-end p-6">
-    <Draft hidden={ctx.data.hidden === true} sharedMembers={ctx.data.shared === true} running={ctx.data.running === true}
-      pluginRoute={ctx.data.pluginRoute === true} customRoute={ctx.data.customRoute as ModelGroupRoute | undefined} />
-  </main>,
+  render: ctx => {
+    const remoteVersionNotice = ctx.data.remoteVersionNotice === true;
+    sourceRoutesFixture.devices = remoteVersionNotice ? VERSION_DEVICES : null;
+    sourceRoutesFixture.local = remoteVersionNotice ? versionLocal : defaultLocal;
+    return <main className="flex h-screen items-end justify-end p-6">
+      <Draft hidden={ctx.data.hidden === true} sharedMembers={ctx.data.shared === true} running={ctx.data.running === true}
+        pluginRoute={ctx.data.pluginRoute === true} remoteVersionNotice={remoteVersionNotice}
+        customRoute={ctx.data.customRoute as ModelGroupRoute | undefined} />
+    </main>;
+  },
 });

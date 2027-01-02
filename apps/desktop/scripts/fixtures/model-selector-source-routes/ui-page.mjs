@@ -7,8 +7,9 @@ export default {
   stubs: {
     'src/renderer/hooks/useAgentCapabilities': { partial: 'const state = { capabilities: { hasFastMode: true, availableModels: [], effortLevels: [{ id: "low", displayName: "Low" }, { id: "medium", displayName: "Medium" }, { id: "high", displayName: "High" }], permissionModes: [] }, loading: false, error: null }; export const useAgentCapabilities = () => state;' },
     'src/renderer/hooks/useProviders': { partial: 'export const useProviders = () => window.sourceRoutesFixture.local;' },
-    'src/renderer/hooks/useDeviceProviders': { partial: 'export const useDeviceProviders = () => window.sourceRoutesFixture.empty;' },
+    'src/renderer/hooks/useDeviceProviders': { partial: 'export const useDeviceProviders = (id) => (id && window.sourceRoutesFixture.remote[id]) || window.sourceRoutesFixture.empty;' },
     'src/renderer/hooks/useDevicesProviders': { partial: 'export const useDevicesProviders = (ids) => new Map(ids.map((id) => [id, window.sourceRoutesFixture.remote[id] ?? window.sourceRoutesFixture.empty]));' },
+    'src/renderer/features/device-link/useDeviceLinkDeviceList': { partial: 'export const readDeviceLinkDeviceList = () => window.sourceRoutesFixture.devices ?? null; export const useDeviceLinkDeviceList = () => window.sourceRoutesFixture.devices ?? [];' },
     'src/renderer/features/provider-group/useLocalProviderGroups': { partial: 'export const useLocalProviderGroups = () => ({});' },
   },
   cases: {
@@ -28,6 +29,7 @@ export default {
     running: { about: 'A running task: the merged entry is listed, and choosing its model asks the route instead of switching to a member', data: { running: true } },
     plugin: { about: 'Merged plugin engine route in a running task: effort adjustment updates row & trigger without jumping back, and starring saves real member favorites', data: { pluginRoute: true } },
     'plugin-favorites': { about: 'Only the local member favorite appears above the merged plugin route, while both members keep their global favorites', data: { pluginRoute: true } },
+    'remote-claude-version-notice': { about: 'Remote Claude Code models across different Cindy versions hide version mismatch on verified models and show it only on unverified rows without a panel banner', data: { remoteVersionNotice: true } },
   },
   async check(page, ui) {
     await page.emulateMedia({ reducedMotion: 'reduce' });
@@ -70,6 +72,33 @@ export default {
       await reset.click();
       await defaultValue.waitFor();
       assert.equal((await rowEffort.innerText()).trim(), high);
+      return;
+    }
+    if (ui.case === 'remote-claude-version-notice') {
+      await openMerged('sroute:auto:anthropic');
+      const opus = page.getByRole('option').filter({ hasText: 'Opus 5.6' }).first();
+      const sonnet = page.getByRole('option').filter({ hasText: 'Sonnet 5.6' }).first();
+      const preview = page.getByRole('option').filter({ hasText: 'Preview X' }).first();
+      await preview.waitFor();
+      await ui.capture('smart-route-rows');
+      const versionText = await ui.t('chat.errorBanner.remoteModelVersions', { host: '0.1.212', supplier: '0.1.216' });
+      const unverifiedText = await ui.t('newChat.modelSelector.unified.windowUnverified');
+      if (ui.role === 'after') {
+        assert.equal((await opus.innerText()).includes(versionText), false);
+        assert.equal((await sonnet.innerText()).includes(versionText), false);
+        assert.equal((await preview.innerText()).includes(unverifiedText), true);
+        assert.equal((await preview.innerText()).includes(versionText), true);
+      }
+      await page.locator('[data-rail-item="remote:supplier-mac:anthropic"]').click();
+      await preview.waitFor();
+      await ui.capture('remote-device-tab');
+      if (ui.role === 'after') {
+        assert.equal(await page.locator('[data-model-window-warning]').count(), 0);
+        assert.equal((await opus.innerText()).includes(versionText), false);
+        assert.equal((await sonnet.innerText()).includes(versionText), false);
+        assert.equal((await preview.innerText()).includes(unverifiedText), true);
+        assert.equal((await preview.innerText()).includes(versionText), true);
+      }
       return;
     }
     if (ui.case === 'hidden') {
