@@ -167,7 +167,14 @@ import type { ScheduledGroupRecovery } from '../model-groups/applyTurnRouting.js
 import type { ModelGroupSessionStart, ModelGroupStartRoute } from '../model-groups/sessionStart.js';
 import { modelGroupStartRouteKey } from '../model-groups/startRetry.js';
 import { runBoundedWorkdirOperation } from '../workdir-probe-host/index.js';
+import { RemotePluginEngineNoticeError } from '../remote-agent/controller/pluginEngineNotice.js';
 
+
+class ScheduledRemoteEngineNoticeError extends Error {
+  constructor(message: string, readonly agentDeviceId: string, options: ErrorOptions) {
+    super(message, options);
+  }
+}
 
 const NEUTRAL_HOOK_CWD_PROBE_TIMEOUT_MS = 1_000;
 const MAX_BOUND_MODEL_GROUP_ATTEMPTS = 6;
@@ -877,7 +884,11 @@ export class MakerScheduleRunner implements ScheduleRunner {
       });
     } catch (error) {
       if (!resolvedDeviceId && isIpcError(error) && error.code === 'MODEL_CATALOG_UNCONFIRMED') throw error;
-      throw new Error(`schedule route unavailable: ${error instanceof Error ? error.message : String(error)}`);
+      const message = `schedule route unavailable: ${error instanceof Error ? error.message : String(error)}`;
+      if (resolvedDeviceId && error instanceof RemotePluginEngineNoticeError) {
+        throw new ScheduledRemoteEngineNoticeError(message, resolvedDeviceId, { cause: error });
+      }
+      throw new Error(message);
     }
   }
 
@@ -910,6 +921,9 @@ export class MakerScheduleRunner implements ScheduleRunner {
         && (error.message === 'remote invoke expired before dispatch'
           || /^request expired before socket write within [0-9]+ms$/.test(error.message))) {
         throw new RemoteCatalogBeforeDispatchTimeout(message, { cause: error });
+      }
+      if (deviceId && error instanceof RemotePluginEngineNoticeError) {
+        throw new ScheduledRemoteEngineNoticeError(message, deviceId, { cause: error });
       }
       throw new Error(message);
     }
@@ -1485,6 +1499,17 @@ export class MakerScheduleRunner implements ScheduleRunner {
     return name ? new ScheduleRemoteSourceError(error.message, name, { cause: error }) : error;
   }
 
+  private withRemoteEngineNoticeSource(error: unknown): unknown {
+    if (!(error instanceof ScheduledRemoteEngineNoticeError)) return error;
+    let name: string | undefined;
+    try {
+      name = this.deps.remoteSourceName?.(error.agentDeviceId)?.trim();
+    } catch {
+      return error;
+    }
+    return name ? new ScheduleRemoteSourceError(error.message, name, { cause: error }) : error;
+  }
+
   private async acquireBoundSelection(
     schedule: Schedule,
     ctx: FireContext,
@@ -1742,7 +1767,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
       if (error instanceof ScheduledModelSelectionApplyError) {
         this.deps.logger.warn?.(`[runner] ${error.message}`, { scheduleId: schedule.id, runId: ctx.runId });
       }
-      throw error;
+      throw this.withRemoteEngineNoticeSource(error);
     } finally {
       holder.feishuDelivery?.release();
       this.rejectedBillingProviders.delete(ctx.runId);
@@ -6126,10 +6151,11 @@ export class MakerScheduleRunner implements ScheduleRunner {
       if (holder.preRunHookResult?.recheckPending === true && error instanceof RemoteCatalogBeforeDispatchTimeout && resolvedSessionId
         && await ctx.tryQuietRecheckDispatchFailure?.(resolvedSessionId, errMsg)) return;
       if (ctx.signal.aborted || !this.isFireOwnerStillCurrent(ctx, holder)) return;
+      const named = this.withRemoteEngineNoticeSource(error);
       await this.notifyFailureSilent(
         schedule,
         ctx,
-        errMsg,
+        named instanceof Error ? named.message : errMsg,
         holder.preRunHookResult,
         resolvedSessionId,
       );
