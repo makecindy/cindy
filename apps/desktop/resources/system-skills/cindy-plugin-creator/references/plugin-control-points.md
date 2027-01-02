@@ -61,7 +61,7 @@ Agent 增量读取。`unknown` 不能推进进度。检查与进度提交之间�
 | `will-routine-run` | 兼容保留,不再触发:伙伴例行任务已改成项目自动化(2026-11-08),声明照常安装 | allow / skip / block | 30 秒 |
 | `will-start-task` | 新任务(含 `/goal` 开的)第一条消息发出、任务建好之前;只问一次,之后的消息不再问;伙伴对话不问 | allow / route | 8 秒 |
 | `will-start-turn` | App 内正常发起的新一轮开始前；只问任务设置中选中的插件 | allow / route / skip / block | 1 秒 |
-| `will-model-request` | 本机 Pi、Codex、Claude Code 以及宿主管理的 ACP 模型请求。适用阶段见下方引擎表 | allow / route（select 阶段）/ transform（payload 阶段）/ skip / block | 每次请求的 select＋payload 合计 1 秒 |
+| `will-model-request` | 本机 Pi、Codex、Claude Code 以及宿主管理的 ACP 模型请求。适用阶段见下方引擎表 | allow / route（select 阶段）/ transform（payload 阶段）/ skip / block | 默认每次请求的 select＋payload 合计 1 秒，大请求的载荷优化另计，见下文 |
 | `will-compose-context` | App 内正常发起的新一轮装配消息时，为选了该插件的任务补参考资料 | allow / context / skip / block | 2 秒 |
 | `will-search-memory` | 所选任务调用已有 `cindy_memory.memory_search` 时 | allow / memories | 1.5 秒，失败保留 Cindy 结果 |
 | `will-tool-call` | 所选本机任务的原生工具调用前 | allow / block / tool | 每次调用独立 1 秒，所选插件共享 |
@@ -131,6 +131,9 @@ cindy.onHostMessage(async (msg) => {
 工具续轮和同一轮内的多次模型请求不重置；同轮插话不另行询问资料提供者或建立新预算。每次询问还受上表单点时限约束；
 `will-model-request` 的 `select` 与 `payload` 共用该次请求的 **1 秒**，下一请求重新取得
 请求预算，但继续消费本轮剩余的 5 秒。实际 `deadline` 会按两项剩余预算缩短。
+
+当宿主估算的载荷超过 1,048,576 个字符时，选择 `skip-optimization` 或通过 `payloadScope` 调度的优化插件共享该请求独立的 `payload` 等待预算。预算随载荷增加，最多 4 秒，不占用选路和普通请求的预算。插件应以本次收到的 `deadline` 为准。
+同一插件在同一会话中连续 3 次载荷优化超时后，宿主暂停该会话的优化调度 30 秒，随后允许一次探测。其他会话不受这次熔断影响。超时仍按原有出错策略处理。
 
 预算只统计插件等待，包括插件按需唤醒；并行等待重叠的墙钟时间只计一次。宿主的
 `readRoute`、`applyRoute`、Agent 会话关闭／恢复、模型 HTTP 和工具执行不计入，

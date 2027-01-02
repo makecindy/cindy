@@ -6,6 +6,7 @@ import type { RequestTransformCtx, RoutingDecision } from '@cindy/anthropic-comp
 import {
   compactModelRequestForPlugin,
   createModelRequestIdentity,
+  MODEL_REQUEST_RETAINED_PREFIX,
   rehydrateModelRequestPayload,
   type ModelRequestIdentity,
   type ModelRequestRetainedItem,
@@ -117,6 +118,19 @@ function activeModelPayloadTokens(retention: ToolResultRetention, sessionId: str
   return keep;
 }
 
+function estimateRetainedPayloadChars(request: Record<string, unknown>, items: ModelRequestRetainedItem[]): number {
+  const lengths = new Map(items.map(item => [MODEL_REQUEST_RETAINED_PREFIX + item.token, item.chars]));
+  let retainedChars = 0;
+  const frame = JSON.stringify(request, (_key, value: unknown) => {
+    if (typeof value !== 'string') return value;
+    const chars = lengths.get(value);
+    if (chars === undefined) return value;
+    retainedChars += chars;
+    return '';
+  });
+  return frame.length + retainedChars;
+}
+
 export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerDeps) {
   const retention = deps.retention ?? getToolResultRetention();
   const resolveRoot = () => deps.rootDir ?? defaultRetentionRoot();
@@ -150,6 +164,7 @@ export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerD
     const skipOptimization = targets?.some((target) => target.onFailure === 'skip-optimization');
 
     let pluginRequest = input.request;
+    let payloadChars = 0;
     let retainedForPlugin: ModelRequestRetainedItem[] | undefined;
     let localKeptTexts: Map<string, string> | undefined;
     let inputError: Error | undefined = input.failure
@@ -212,7 +227,10 @@ export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerD
             publicItems.push({ token, chars: declaredChars, preview });
           }
         }
-        if (publicItems.length) retainedForPlugin = publicItems;
+        if (publicItems.length) {
+          retainedForPlugin = publicItems;
+          payloadChars = estimateRetainedPayloadChars(pluginRequest, publicItems);
+        }
       } else {
         try {
           const sessionTokenSecret = deriveSessionRetentionTokenSecret(resolveTokenSecret(), input.sessionId);
@@ -227,6 +245,7 @@ export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerD
               .slice(0, 16),
             GHOST_MODEL_REQUEST_MAX_CHARS,
           );
+          payloadChars = compacted.sourceChars;
           pluginRequest = compacted.request;
           const keepTokens = new Set<string>(compacted.retained?.map((item) => item.token) ?? []);
           for (const token of keepTokens) activeTokens.add(token);
@@ -331,7 +350,6 @@ export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerD
           if (input.isReadbackAvailable && (!verdict.readbackTool ||
             !await input.isReadbackAvailable(verdict.ghostId, verdict.readbackTool).catch(() => false))) return;
           assertRuntimeRequestShape(data.request!, verdict.request);
-          deps.changed?.(input.sessionId, verdict.ghostId, 'payload');
           return { ...data, request: verdict.request };
         }
       },
@@ -340,6 +358,7 @@ export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerD
       budget,
       {
         companionPayloadTargets,
+        payloadChars,
         explicitTaskSelection: input.explicitTaskSelection,
         independentTurnBudget: input.independentTurnBudget,
         onCompanionRewrite: onCompanionRewrite && (check => onCompanionRewrite(async () => {
@@ -354,6 +373,7 @@ export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerD
           }
         })),
         onDiagnostic: (reason) => diagnose(input.sessionId, reason),
+        onApplied: pluginId => deps.changed?.(input.sessionId, pluginId, 'payload'),
       },
     );
 

@@ -196,6 +196,7 @@ export interface ModelRequestRetainedItem {
 }
 
 export interface CompactedModelRequest {
+  sourceChars: number;
   request: Record<string, unknown>;
   retained?: ModelRequestRetainedItem[];
   keptTexts: Map<string, string>;
@@ -208,7 +209,7 @@ export function compactModelRequestForPlugin(
 ): CompactedModelRequest {
   const compactTrigger = Math.min(limit, 1_048_576);
   const initialChars = JSON.stringify(request)?.length ?? 0;
-  if (initialChars <= compactTrigger) return { request, keptTexts: new Map() };
+  if (initialChars <= compactTrigger) return { request, sourceChars: initialChars, keptTexts: new Map() };
 
   const prefix = '__cindy_retained__:';
   const passes = [
@@ -258,7 +259,7 @@ export function compactModelRequestForPlugin(
     const compacted = visit(request) as Record<string, unknown>;
     const frameChars = JSON.stringify({ request: compacted, retained })?.length ?? 0;
     if (frameChars <= pass.targetLimit) {
-      return { request: compacted, ...(retained.length ? { retained } : {}), keptTexts };
+      return { request: compacted, sourceChars: initialChars, ...(retained.length ? { retained } : {}), keptTexts };
     }
   }
 

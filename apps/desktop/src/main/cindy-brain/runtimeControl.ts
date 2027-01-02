@@ -18,16 +18,17 @@ export interface NewTaskPluginScope {
 }
 export type RuntimePluginDispatchTarget = RuntimePluginTarget & {
   payloadScope?: PayloadPluginScope;
+  payloadChars?: number;
   newTaskScope?: NewTaskPluginScope;
 };
 type RuntimeControlPoint = Exclude<RuntimePluginPoint, 'system-prompt'>;
 
 export const RUNTIME_PLUGIN_RESULT_CURRENT = Symbol('runtime-plugin-result-current');
-export const RUNTIME_PLUGIN_SCOPE_CHANGED = Symbol('runtime-plugin-scope-changed');
+export const RUNTIME_PLUGIN_ALLOW_REASON = Symbol('runtime-plugin-allow-reason');
 export const RUNTIME_PLUGIN_RESULT_LOGGED = Symbol('runtime-plugin-result-logged');
 export type RuntimePluginControlResult = GhostRuntimeControlPointResult & {
   [RUNTIME_PLUGIN_RESULT_CURRENT]?: () => boolean;
-  [RUNTIME_PLUGIN_SCOPE_CHANGED]?: true;
+  [RUNTIME_PLUGIN_ALLOW_REASON]?: 'selection-changed' | 'optimization-budget';
   [RUNTIME_PLUGIN_RESULT_LOGGED]?: true;
 };
 
@@ -43,6 +44,16 @@ function withoutDecision<T extends { decision?: 'deny' | 'ask'; reason?: string 
   return copy as Omit<T, 'decision' | 'reason'>;
 }
 const TURN_WAIT_MS = 5_000;
+const PAYLOAD_SCALE_CHARS = 1_048_576;
+export const MODEL_PAYLOAD_WAIT_CAP_MS = 4_000;
+export function modelPayloadRecheckMs(remaining: number): number {
+  return Math.max(250, Math.min(GHOST_CONTROL_POINTS['will-model-request'].timeoutMs, remaining));
+}
+
+export function isPayloadOptimization(target: RuntimePluginDispatchTarget): boolean {
+  return target.onFailure === 'skip-optimization' || !!target.payloadScope;
+}
+
 const OPTIMIZATION_REFILL_PER_MS = 500 / 10_000;
 
 function createWaitBudget(limitMs: number, now: () => number, refillPerMs = 0) {
@@ -146,9 +157,11 @@ export function createRuntimePluginControl(deps: {
         taskSelectionOnly?: boolean;
         explicitTaskSelection?: boolean;
         independentTurnBudget?: boolean;
+        payloadChars?: number;
         companionPayloadTargets?: readonly CompanionPayloadTarget[];
         onCompanionRewrite?(isCurrent: () => Promise<boolean>): void;
         onDiagnostic?(reason: RuntimePluginOptimizationDiagnostic): void;
+        onApplied?(pluginId: string): void;
       },
     ): Promise<Data> | undefined {
       const taskOnly = point === 'will-model-request' && scope?.taskSelectionOnly === true;
@@ -165,6 +178,11 @@ export function createRuntimePluginControl(deps: {
         : selected ?? []).map(target => target.pluginId));
       if (!targets?.length) return undefined;
       const optimizationOnly = point === 'will-model-request' && targets.every(target => target.onFailure === 'skip-optimization');
+      const payloadChars = scope?.payloadChars ?? 0;
+      const payloadBudget = point === 'will-model-request' && !inputError && payloadChars > PAYLOAD_SCALE_CHARS
+        ? createWaitBudget(Math.min(MODEL_PAYLOAD_WAIT_CAP_MS,
+          GHOST_CONTROL_POINTS[point].timeoutMs + Math.ceil(1_000 * payloadChars / PAYLOAD_SCALE_CHARS)), now)
+        : undefined;
       let turnBudget: WaitBudget;
       if (point === 'will-model-request' && scope?.independentTurnBudget) {
         turnBudget = createWaitBudget(TURN_WAIT_MS, now);
@@ -185,7 +203,7 @@ export function createRuntimePluginControl(deps: {
       };
       return (async () => {
         assertCurrent();
-        if (optimizationOnly && turnBudget.remaining() < (requestBudget?.remaining() ?? GHOST_CONTROL_POINTS[point].timeoutMs)) {
+        if (optimizationOnly && !payloadBudget && turnBudget.remaining() < (requestBudget?.remaining() ?? GHOST_CONTROL_POINTS[point].timeoutMs)) {
           throw new RuntimePluginControlError('skip-optimization', targets[0].pluginId, true, '', 'optimization-budget');
         }
         let data = await readData();
@@ -200,20 +218,25 @@ export function createRuntimePluginControl(deps: {
         const scopedTransforms: Array<{ scope: PayloadPluginScope; installationCurrent?: () => boolean }> = [];
         const appliedControls = new Map<string, () => boolean>();
         const appliedScopedControls = new Map<string, () => boolean>();
-        const noteApplied = (pluginId: string, current: () => boolean) => {
+        const noteApplied = (pluginId: string, current: () => boolean, changed = true) => {
           try {
-            if (deps.onApplied && current()) deps.onApplied(pluginId, sessionId);
+            if (!current()) return;
+            if (changed) scope?.onApplied?.(pluginId);
+            deps.onApplied?.(pluginId, sessionId);
           } catch { }
         };
         const ask = async (target: RuntimePluginDispatchTarget) => {
           assertCurrent();
           if (inputError) throw inputError;
-          const budgets = requestBudget ? [turnBudget, requestBudget] : [turnBudget];
-          const timeoutMs = Math.min(GHOST_CONTROL_POINTS[point].timeoutMs, ...budgets.map(budget => budget.remaining()));
+          const scaled = payloadBudget && isPayloadOptimization(target);
+          const budgets = scaled ? [payloadBudget] : requestBudget ? [turnBudget, requestBudget] : [turnBudget];
+          const timeoutMs = Math.min(scaled ? MODEL_PAYLOAD_WAIT_CAP_MS : GHOST_CONTROL_POINTS[point].timeoutMs,
+            ...budgets.map(budget => budget.remaining()));
           if (timeoutMs <= 0) throw new RuntimePluginWaitBudgetError();
           const release = budgets.map(budget => budget.start());
           try {
-            return await deps.screen(point, data, target, timeoutMs);
+            const delivery = payloadChars && isPayloadOptimization(target) ? { ...target, payloadChars } : target;
+            return await deps.screen(point, data, delivery, timeoutMs);
           } finally { for (const finish of release) finish(); }
         };
         const applyResult = async (target: RuntimePluginDispatchTarget, answer: { result?: RuntimePluginControlResult; error?: unknown }) => {
@@ -257,14 +280,14 @@ export function createRuntimePluginControl(deps: {
             if (next && target.payloadScope && result.action === 'transform') {
               scopedTransforms.push({ scope: target.payloadScope, installationCurrent: current });
             }
-            if (deps.onApplied && (adopted || (next !== undefined && next !== data))) {
+            if ((deps.onApplied || scope?.onApplied) && (adopted || (next !== undefined && next !== data))) {
               (target.payloadScope ? appliedScopedControls : appliedControls).set(target.pluginId, decisionCurrent);
             }
             if (next === undefined || next === data) {
               if (result.action === 'transform') {
                 noteSilentDiagnostic('transform-rejected');
               } else if (result.action === 'allow' && !result[RUNTIME_PLUGIN_RESULT_LOGGED]) {
-                noteSilentDiagnostic(result[RUNTIME_PLUGIN_SCOPE_CHANGED] ? 'selection-changed' : 'plugin-unchanged');
+                noteSilentDiagnostic(result[RUNTIME_PLUGIN_ALLOW_REASON] ?? 'plugin-unchanged');
               }
             }
             data = next ?? data;
@@ -272,7 +295,7 @@ export function createRuntimePluginControl(deps: {
             assertCurrent();
             if (error instanceof RuntimePluginControlError) {
               if (!error.failure && error.action !== 'skip-optimization' && decisionCurrent)
-                noteApplied(target.pluginId, decisionCurrent);
+                noteApplied(target.pluginId, decisionCurrent, false);
               throw error;
             }
             deps.onHostFailure?.();
@@ -306,7 +329,8 @@ export function createRuntimePluginControl(deps: {
         if (scopedTransforms.length) {
           const conversations = new Set(scopedTransforms.map(({ scope }) => scope.isConversationCurrent));
           const recheckFailure = async () => {
-            const remaining = Math.min(turnBudget.remaining(), requestBudget?.remaining() ?? Infinity);
+            const remaining = modelPayloadRecheckMs(
+              payloadBudget?.remaining() ?? Math.min(turnBudget.remaining(), requestBudget?.remaining() ?? Infinity));
             let timer: ReturnType<typeof setTimeout> | undefined;
             const timeout = new Promise<'timeout'>(resolve => { timer = setTimeout(() => resolve('timeout'), remaining); });
             try {
