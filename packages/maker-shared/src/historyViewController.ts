@@ -1182,6 +1182,7 @@ export class HistoryViewController<T extends HistoryMessageSource> {
     const current = () => this.active && generation === this.generation
       && this.detailRuns.get(summary.key) === token
       && (allowCollapsed || this.state.expanded.has(summary.key));
+    const previousRows = new Map(existing?.messages.map((row) => [row.clientId, row]));
     let collected: T[] = [];
     const update = (patch: Partial<HistoryWorkDetailState<T>>) => {
       const completed = this.state.details.get(summary.key);
@@ -1203,7 +1204,10 @@ export class HistoryViewController<T extends HistoryMessageSource> {
           isCurrent: current,
           onPage: (rows) => {
             const incoming = new Set(rows.map((row) => row.clientId));
-            collected = [...collected.filter((row) => !incoming.has(row.clientId)), ...rows];
+            collected = [...collected.filter((row) => !incoming.has(row.clientId)), ...rows.map((row) => {
+              const cached = previousRows.get(row.clientId);
+              return cached && this.isUnchanged(cached, row) ? cached : row;
+            })];
             update({});
           },
         });

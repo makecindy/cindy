@@ -849,6 +849,31 @@ describe('shared history view lifecycle', () => {
     expect(cursors).toHaveLength(2);
   });
 
+  it('keeps the objects of unchanged steps when an expanded group is read again across pages', async () => {
+    let rows = [row(1, 'thinking', 'kept'), row(2, 'thinking', 'draft'), row(3, 'thinking', 'tail')];
+    const view = new HistoryViewController<HistoryMessageSource>({
+      page: async () => ({ version: 1, items: projectHistoryView(rows, true), hasMore: false, nextCursor: null }),
+      details: async (_summary, after) => {
+        const start = after ? Number(after) : 0;
+        const end = start + 2;
+        return structuredClone({ version: 1 as const, messages: rows.slice(start, end), hasMore: end < rows.length,
+          nextCursor: end < rows.length ? String(end) : null });
+      },
+      expanded: async () => undefined,
+    });
+    await view.refresh();
+    const key = view.getSnapshot().items[0].key;
+    view.setExpanded(key, true);
+    await vi.waitFor(() => expect(view.getSnapshot().details.get(key)?.complete).toBe(true));
+    const before = view.getSnapshot().details.get(key)!.messages;
+    rows = [rows[0], row(2, 'thinking', 'edited'), rows[2], row(4, 'thinking', 'appended')];
+    await view.refresh();
+    await vi.waitFor(() => expect(view.getSnapshot().details.get(key)).toMatchObject({ complete: true, messages: rows }));
+    const after = view.getSnapshot().details.get(key)!.messages;
+    expect(after.map((item) => before.includes(item))).toEqual([true, false, true, false]);
+    view.setActive(false);
+  });
+
   it.each([true, false])('keeps loaded details across unrelated page revisions when the Host tracks content (%s)', async (tracked) => {
     const rows = [row(1, 'thinking', 'body')];
     let revision = 'page-1', contentRevision = 'content-1';
