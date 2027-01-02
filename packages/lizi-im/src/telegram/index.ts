@@ -1851,7 +1851,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
       const timedOut = deadline.signal.aborted;
       if (timedOut) this.log.warn(`getMe timed out after ${CONNECT_HANDSHAKE_TIMEOUT_MS}ms`);
       if (!timedOut && !(err instanceof TelegramApiError)) {
-        this.log.warn(`telegram getMe failed: ${err instanceof Error ? err.message : String(err)}`);
+        this.log.warn(`telegram handshake failed: ${telegramHandshakeErrorCode(err)}`);
       }
       const webhookConfigured = err instanceof TelegramApiError && err.method === 'getWebhookInfo' && err.errorCode === 409;
       const status: IMStatus = webhookConfigured
@@ -3463,6 +3463,37 @@ function groupMessageLink(chatId: string, messageId: string | null): string | nu
   const internal = chatId.slice(4);
   if (!/^\d+$/.test(internal) || !/^\d+$/.test(messageId)) return null;
   return `https://t.me/c/${internal}/${messageId}`;
+}
+
+const CONTROLLED_TELEGRAM_HANDSHAKE_CODES = new Set([
+  'ECONNABORTED',
+  'ECONNREFUSED',
+  'ECONNRESET',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'EPIPE',
+  'ETIMEDOUT',
+  'ABORT_ERR',
+  'UND_ERR_ABORTED',
+  'UND_ERR_BODY_TIMEOUT',
+  'UND_ERR_CONNECT_TIMEOUT',
+  'UND_ERR_HEADERS_TIMEOUT',
+  'UND_ERR_SOCKET',
+]);
+
+function telegramHandshakeErrorCode(err: unknown): string {
+  const candidates = [
+    (err as { code?: unknown } | null)?.code,
+    (err as { cause?: { code?: unknown } } | null)?.cause?.code,
+  ];
+  for (const candidate of candidates) {
+    if (typeof candidate === 'string' && CONTROLLED_TELEGRAM_HANDSHAKE_CODES.has(candidate)) {
+      return candidate;
+    }
+  }
+  return 'TRANSPORT_ERROR';
 }
 
 function mapConnectErrorToStatus(err: unknown): IMStatus {

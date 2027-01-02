@@ -1184,8 +1184,11 @@ export class BlueBubblesIM extends BaseIM implements TextChannelIM {
     }
   }
   async commitFinal(output: ImFinalOutput): Promise<void> {
-    const text = markdownToBlueBubblesText(output.text);
-    if (text.trim() && text.trim() !== 'NO_REPLY') await this.sendText(output.userId, text);
+    const raw = output.text.trim();
+    if (raw && raw !== 'NO_REPLY') {
+      const text = markdownToBlueBubblesText(output.text);
+      if (text.trim()) await this.sendText(output.userId, text);
+    }
     for (const file of new Set(output.mediaAbsPaths ?? [])) {
       const result = await this.sendFile(output.userId, file);
       if (!result.ok) throw new Error(result.deliveryError ?? 'BLUEBUBBLES_FILE_SEND_FAILED');

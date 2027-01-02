@@ -1,3 +1,12 @@
+import {
+  buildMarkdownFenceMap,
+  INITIAL_FENCE_STATE,
+  normalizeClosingFence,
+  normalizeFenceIndent,
+  stateAfterFenceToken,
+  type FenceState,
+  type MarkdownFenceMap,
+} from '../markdownFenceMap.js';
 import { isGfmTableBodyLine, isGfmTableStart, markdownToTelegramHtml } from './markdown.js';
 
 export const TELEGRAM_MESSAGE_LIMIT = 4096;
@@ -21,71 +30,72 @@ function chunkText(text: string, limit: number): string[] {
   if (chunkFits(text, false, limit)) return [text];
   const chunks: string[] = [];
   const tokens = text.match(/[^\n]*\n|[^\n]+/g) ?? [''];
+  const fenceMap = buildMarkdownFenceMap(text, tokens);
   let current = '';
-  let inFence = false;
-  let fenceLang = '';
-  let fenceIndent = '';
+  let fenceState: FenceState = INITIAL_FENCE_STATE;
   let renderedFenceIndent = '';
-  const reopenFence = (): string => `${renderedFenceIndent}\`\`\`${fenceLang}\n`;
+  const reopenFence = (): string => `${renderedFenceIndent}\`\`\`${fenceState.fenceLang}\n`;
   const flush = (): void => {
     if (current.length === 0) return;
-    chunks.push(inFence ? `${current}${closeFenceFor(current, renderedFenceIndent)}` : current);
-    if (inFence) {
-      renderedFenceIndent = normalizeFenceIndent(fenceIndent);
+    chunks.push(
+      fenceState.inFence ? `${current}${closeFenceFor(current, renderedFenceIndent)}` : current,
+    );
+    if (fenceState.inFence) {
+      renderedFenceIndent = normalizeFenceIndent(fenceState.fenceIndent);
       current = reopenFence();
     } else {
       current = '';
     }
   };
 
-  const appendToken = (original: string): void => {
+  const appendToken = (original: string, originalLineIndex: number): void => {
     let token = original;
     while (token.length > 0) {
-      const next = stateAfterToken(token, inFence, fenceLang, fenceIndent);
-      const text =
-        inFence && !next.inFence ? normalizeClosingFence(token, renderedFenceIndent) : token;
+      const lineIndex = token.length === original.length ? originalLineIndex : -1;
+      const next = stateAfterFenceToken(token, lineIndex, fenceState, fenceMap);
+      const renderedToken =
+        fenceState.inFence && !next.inFence
+          ? normalizeClosingFence(token, renderedFenceIndent)
+          : token;
       const nextRenderedIndent = next.inFence
-        ? inFence
+        ? fenceState.inFence
           ? renderedFenceIndent
           : next.fenceIndent
         : '';
-      if (chunkFits(`${current}${text}`, next.inFence, limit, nextRenderedIndent)) {
-        current += text;
-        inFence = next.inFence;
-        fenceLang = next.fenceLang;
-        fenceIndent = next.fenceIndent;
+      if (chunkFits(`${current}${renderedToken}`, next.inFence, limit, nextRenderedIndent)) {
+        current += renderedToken;
+        fenceState = next;
         renderedFenceIndent = nextRenderedIndent;
         token = '';
         continue;
       }
-      if (current.length > (inFence ? reopenFence().length : 0)) {
+      if (current.length > (fenceState.inFence ? reopenFence().length : 0)) {
         flush();
         continue;
       }
       const take = largestFittingPrefix(
         current,
         token,
-        inFence,
-        fenceLang,
-        fenceIndent,
+        lineIndex,
+        fenceState,
+        fenceMap,
         renderedFenceIndent,
         limit,
       );
       const partial = token.slice(0, take);
-      const partialState = stateAfterToken(partial, inFence, fenceLang, fenceIndent);
+      const partialLineIndex = take === token.length ? lineIndex : -1;
+      const partialState = stateAfterFenceToken(partial, partialLineIndex, fenceState, fenceMap);
       const partialText =
-        inFence && !partialState.inFence
+        fenceState.inFence && !partialState.inFence
           ? normalizeClosingFence(partial, renderedFenceIndent)
           : partial;
       const partialIndent = partialState.inFence
-        ? inFence
+        ? fenceState.inFence
           ? renderedFenceIndent
           : partialState.fenceIndent
         : '';
       current += partialText;
-      inFence = partialState.inFence;
-      fenceLang = partialState.fenceLang;
-      fenceIndent = partialState.fenceIndent;
+      fenceState = partialState;
       renderedFenceIndent = partialIndent;
       token = token.slice(take);
       flush();
@@ -93,7 +103,7 @@ function chunkText(text: string, limit: number): string[] {
   };
 
   for (let i = 0; i < tokens.length; ) {
-    if (!inFence && isGfmTableStart(tokens, i)) {
+    if (!fenceState.inFence && isGfmTableStart(tokens, i)) {
       let end = i + 2;
       while (end < tokens.length && isGfmTableBodyLine(tokens[end]!)) {
         end += 1;
@@ -129,17 +139,17 @@ function chunkText(text: string, limit: number): string[] {
               continue;
             }
           }
-          appendToken(row);
+          appendToken(row, i + r);
         }
         i = end;
         continue;
       }
-      for (const tok of tableTokens) appendToken(tok);
+      for (let r = 0; r < tableTokens.length; r += 1) appendToken(tableTokens[r]!, i + r);
       i = end;
       continue;
     }
 
-    appendToken(tokens[i]!);
+    appendToken(tokens[i]!, i);
     i += 1;
   }
   if (current.length > 0) chunks.push(current);
@@ -166,9 +176,9 @@ function closeFenceFor(text: string, fenceIndent: string): string {
 function largestFittingPrefix(
   current: string,
   token: string,
-  inFence: boolean,
-  fenceLang: string,
-  fenceIndent: string,
+  lineIndex: number,
+  fenceState: FenceState,
+  fenceMap: MarkdownFenceMap,
   renderedFenceIndent: string,
   sourceLimit: number,
 ): number {
@@ -179,13 +189,18 @@ function largestFittingPrefix(
     const midpoint = Math.floor((low + high) / 2);
     const end = safeSliceEnd(token, midpoint);
     const partial = token.slice(0, end);
-    const next = stateAfterToken(partial, inFence, fenceLang, fenceIndent);
+    const next = stateAfterFenceToken(
+      partial,
+      end === token.length ? lineIndex : -1,
+      fenceState,
+      fenceMap,
+    );
     const text =
-      inFence && !next.inFence
+      fenceState.inFence && !next.inFence
         ? normalizeClosingFence(partial, renderedFenceIndent)
         : partial;
     const nextRenderedIndent = next.inFence
-      ? inFence
+      ? fenceState.inFence
         ? renderedFenceIndent
         : next.fenceIndent
       : '';
@@ -207,11 +222,18 @@ function largestFittingPrefix(
       ? 2
       : 1;
   const first = token.slice(0, firstCodePointEnd);
-  const next = stateAfterToken(first, inFence, fenceLang, fenceIndent);
+  const next = stateAfterFenceToken(
+    first,
+    firstCodePointEnd === token.length ? lineIndex : -1,
+    fenceState,
+    fenceMap,
+  );
   const text =
-    inFence && !next.inFence ? normalizeClosingFence(first, renderedFenceIndent) : first;
+    fenceState.inFence && !next.inFence
+      ? normalizeClosingFence(first, renderedFenceIndent)
+      : first;
   const nextRenderedIndent = next.inFence
-    ? inFence
+    ? fenceState.inFence
       ? renderedFenceIndent
       : next.fenceIndent
     : '';
@@ -238,45 +260,4 @@ function isHighSurrogate(codeUnit: number): boolean {
 
 function isLowSurrogate(codeUnit: number): boolean {
   return codeUnit >= 0xdc00 && codeUnit <= 0xdfff;
-}
-
-interface FenceState {
-  inFence: boolean;
-  fenceLang: string;
-  fenceIndent: string;
-}
-
-function stateAfterToken(
-  token: string,
-  inFence: boolean,
-  fenceLang: string,
-  fenceIndent: string,
-): FenceState {
-  if (inFence) {
-    return isClosingFence(token, fenceIndent)
-      ? { inFence: false, fenceLang: '', fenceIndent: '' }
-      : { inFence, fenceLang, fenceIndent };
-  }
-  const fence = token.match(/^([ \t]*)```([^`\r\n]*)\r?\n?$/);
-  return fence === null
-    ? { inFence, fenceLang, fenceIndent }
-    : { inFence: true, fenceLang: fence[2] ?? '', fenceIndent: fence[1] ?? '' };
-}
-
-function isClosingFence(token: string, openingIndent: string): boolean {
-  if (openingIndent.length === 0) {
-    return /^```[^`\n]*\n?$/.test(token);
-  }
-  const closing = token.match(/^([ \t]*)```[ \t]*\r?\n?$/);
-  return closing !== null && (closing[1] ?? '').length <= openingIndent.length;
-}
-
-function normalizeFenceIndent(indent: string): string {
-  return /^ {0,3}$/.test(indent) ? indent : '';
-}
-
-function normalizeClosingFence(token: string, renderedIndent: string): string {
-  const indent = /^([ \t]*)/.exec(token)?.[1] ?? '';
-  if (indent.length <= renderedIndent.length) return token;
-  return `${renderedIndent}${token.slice(indent.length)}`;
 }

@@ -116,6 +116,137 @@ describe('chunkDiscordText', () => {
     expectFencedChunks(chunks.slice(1), 'ts', 'const **value', '11. 完成后查看输出。');
     for (const chunk of chunks.slice(1)) expect(chunk.startsWith('```ts\n')).toBe(true);
   });
+
+  it('closes fences when opening and closing indentation differ within CommonMark limits', () => {
+    for (const [openIndent, closeIndent] of [['', '  '], ['  ', '   '], ['\t', '  ']] as const) {
+      const markdown = [
+        `${openIndent}\`\`\`ts`,
+        'const x = 1;',
+        `${closeIndent}\`\`\``,
+        '',
+        ...Array.from({ length: 120 }, (_, i) => `普通正文段落第 ${i} 行`),
+      ].join('\n');
+      const chunks = chunkDiscordText(markdown, 800);
+      expect(chunks.length).toBeGreaterThan(1);
+      for (const chunk of chunks.slice(1)) {
+        expect(chunk.startsWith('```')).toBe(false);
+      }
+    }
+  });
+
+  it('does not treat a nested fence indented four spaces inside a list code block as a closing fence', () => {
+    const markdown = [
+      '1. 示例：',
+      '    ```md',
+      '       ```',
+      ...Array.from({ length: 40 }, (_, i) => `    const line${i} = "still inside fence";`),
+      '    ```',
+    ].join('\n');
+    const chunks = chunkDiscordText(markdown, 800);
+    expect(chunks.length).toBeGreaterThan(1);
+    for (const chunk of chunks.slice(1)) {
+      expect(chunk.startsWith('```md\n')).toBe(true);
+    }
+  });
+
+  it('closes a list code block when the closer is deeper than the opener within CommonMark container limits', () => {
+    const markdown = [
+      '10. 示例：',
+      '',
+      '    ```ts',
+      '    const x = 1;',
+      '       ```',
+      '',
+      ...Array.from({ length: 120 }, (_, i) => `普通正文段落第 ${i} 行`),
+    ].join('\n');
+    const chunks = chunkDiscordText(markdown, 800);
+    expect(chunks.length).toBeGreaterThan(1);
+    for (const chunk of chunks.slice(1)) {
+      expect(chunk.startsWith('```')).toBe(false);
+    }
+  });
+
+  it('follows CommonMark container rules across thematic breaks, non-1 ordered lines, and lazy list continuations', () => {
+    const afterThematicBreak = [
+      '* * *',
+      '  ```ts',
+      '    ```',
+      ...Array.from({ length: 40 }, (_, i) => `  const line${i} = "still inside fence";`),
+      '  ```',
+    ].join('\n');
+    const thematicChunks = chunkDiscordText(afterThematicBreak, 800);
+    expect(thematicChunks.length).toBeGreaterThan(1);
+    for (const chunk of thematicChunks.slice(1)) {
+      expect(chunk.startsWith('  ```ts\n')).toBe(true);
+    }
+
+    const afterOrderedInPara = [
+      'intro paragraph',
+      '2. not a list',
+      '  ```ts',
+      '    ```',
+      ...Array.from({ length: 40 }, (_, i) => `  const item${i} = "still inside fence";`),
+      '  ```',
+    ].join('\n');
+    const orderedChunks = chunkDiscordText(afterOrderedInPara, 800);
+    expect(orderedChunks.length).toBeGreaterThan(1);
+    for (const chunk of orderedChunks.slice(1)) {
+      expect(chunk.startsWith('  ```ts\n')).toBe(true);
+    }
+
+    const lazyContinuation = [
+      '1. first line',
+      'lazy continuation',
+      '    ```ts',
+      '    const x = 1;',
+      '      ```',
+      '',
+      ...Array.from({ length: 120 }, (_, i) => `普通正文段落第 ${i} 行`),
+    ].join('\n');
+    const lazyChunks = chunkDiscordText(lazyContinuation, 800);
+    expect(lazyChunks.length).toBeGreaterThan(1);
+    for (const chunk of lazyChunks.slice(1)) {
+      expect(chunk.startsWith('```')).toBe(false);
+    }
+  });
+
+  it('tracks deeply indented root fences and closes unclosed list fences on a later plain fence', () => {
+    const fourSpaceAtRoot = [
+      '    ```ts',
+      ...Array.from({ length: 40 }, (_, i) => `    const **value${i}** = "root-indented-code";`),
+      '    ```',
+      '',
+      '尾段正文。',
+    ].join('\n');
+    const rootChunks = chunkDiscordText(fourSpaceAtRoot, 800);
+    expect(rootChunks.length).toBeGreaterThan(1);
+    expectFencedChunks(rootChunks.slice(1), 'ts', 'const **value', '尾段正文。');
+
+    const unclosedListWithUnindentedCode = [
+      '- example',
+      '  ```ts',
+      ...Array.from({ length: 40 }, (_, i) => `const **value${i}** = "unindented-code-line";`),
+    ].join('\n');
+    const unclosedChunks = chunkDiscordText(unclosedListWithUnindentedCode, 800);
+    expect(unclosedChunks.length).toBeGreaterThan(1);
+    for (const chunk of unclosedChunks.slice(1)) {
+      expect(chunk.startsWith('  ```ts\n')).toBe(true);
+    }
+
+    const misalignedPlainClose = [
+      '- item',
+      '  ```ts',
+      '  const a = 1;',
+      '```',
+      ...Array.from({ length: 80 }, (_, i) => `普通正文段落第 ${i} 行`),
+    ].join('\n');
+    const plainCloseChunks = chunkDiscordText(misalignedPlainClose, 800);
+    expect(plainCloseChunks.length).toBeGreaterThan(1);
+    for (const chunk of plainCloseChunks.slice(1)) {
+      expect(chunk.startsWith('```')).toBe(false);
+      expect(chunk.startsWith('  ```')).toBe(false);
+    }
+  });
 });
 
 function expectFencedChunks(

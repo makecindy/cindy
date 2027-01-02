@@ -6,7 +6,13 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { IMCardActionEvent, IMHost, IMMessageEvent } from '../../types.js';
-import { TelegramApiError, type TelegramApiClient, type TgMessage, type TgUpdate } from '../api.js';
+import {
+  createTelegramApiClient,
+  TelegramApiError,
+  type TelegramApiClient,
+  type TgMessage,
+  type TgUpdate,
+} from '../api.js';
 import { decodeMessageId, encodeCallbackData, encodeMessageId } from '../codec.js';
 import { TelegramIM, type TelegramBehaviorConfig, type TelegramGroupWindowEntry } from '../index.js';
 import { stripTelegramHtmlTags } from '../markdown.js';
@@ -5301,5 +5307,39 @@ describe('Telegram 群转发图片合并、有界补图与流式回流去重', (
     });
     expect(api.calls.slice(callOffset).filter((c) => c.method === 'deleteMessage' && String(c.params.chat_id) === '-100200')).toHaveLength(1);
     expect(windowEntries.map((e) => e.text)).toEqual(['最终总结：PDF 核心结论已整理完成。']);
+  });
+
+  it('logs a controlled diagnostic code instead of raw transport error text when handshake fails', async () => {
+    const warnings: string[] = [];
+    const transportError = Object.assign(new Error('fetch failed via http://secret-proxy.internal:8080'), {
+      cause: { code: 'ECONNREFUSED' },
+    });
+    const testCtx = createHost(os.tmpdir());
+    testCtx.host.createLogger = () => ({
+      trace: () => undefined,
+      debug: () => undefined,
+      info: () => undefined,
+      warn: (...args) => {
+        warnings.push(args.map(String).join(' '));
+      },
+      error: () => undefined,
+      fatal: () => undefined,
+    });
+    const testIm = new TelegramIM(testCtx.host, {
+      apiFactory: (token) => createTelegramApiClient(token, async () => {
+        throw transportError;
+      }),
+    });
+    testIm.registerIpc();
+    try {
+      await testCtx.handlers.get('telegramBot:set-config')!({
+        token: '123456:test-token-abcdefghijklmn',
+        ownerUserId: OWNER_ID,
+      });
+      expect(warnings.some((msg) => msg.includes('ECONNREFUSED'))).toBe(true);
+      expect(warnings.some((msg) => msg.includes('secret-proxy.internal'))).toBe(false);
+    } finally {
+      await testIm.dispose();
+    }
   });
 });
