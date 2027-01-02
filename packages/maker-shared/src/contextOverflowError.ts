@@ -2,6 +2,13 @@ import { stripCodexHttpDiagnosticTrailer, unwrapUpstreamErrorBody } from './erro
 
 export const CONTEXT_OVERFLOW_REASON = 'context-overflow';
 export const PROVIDER_CONTEXT_LENGTH_EXCEEDED_REASON = 'context_length_exceeded';
+export const CODEX_LOCAL_REQUEST_BODY_LIMIT_REASON = 'codex-local-request-body-limit';
+
+export interface LocalRequestBodyLimit {
+  observedBytes: number;
+  limitBytes: number;
+  measurement: 'exact' | 'lower-bound';
+}
 export const PI_CONTEXT_WINDOW_ESTIMATE_MESSAGE =
   'Even with shortened tool results, this request may exceed the context window. Compact the task or start a new task with smaller inputs.';
 
@@ -98,7 +105,7 @@ export function isContextOverflowErrorMessage(message: string): boolean {
   return CONTEXT_OVERFLOW_RE.test(message) || CONTEXT_OVERFLOW_SHORT_CODE_RE.test(message) || llamaContextSizeRejection(message) !== undefined;
 }
 
-const REQUEST_BODY_TOO_LARGE_STATUS_RE = /^(?:HTTP\s+)?413[\s:]+(.+)$/is;
+const REQUEST_BODY_TOO_LARGE_STATUS_PREFIX_RE = /^(?:HTTP\s+)?413[\s:]+/i;
 export const REQUEST_BODY_TOO_LARGE_PHRASE_RE =
   /^(?:(?:request(?: body| entity)?|payload) too large|the upstream request is too large|(?:failed to buffer the request body:\s*)?length limit exceeded|upstream rejected this request as too large|request text exceeds the local 32 mib request budget(?: after image recovery)?)\.?$/i;
 
@@ -119,6 +126,13 @@ function readRequestBodyError(body: string): { type?: string; reason?: string; m
   } catch {
     return undefined;
   }
+}
+
+export function codexLocalRequestBodyLimitReceipt(message: string): string | undefined {
+  const text = message.trim();
+  if (text.length > 8192 || !/^(?:unexpected status|HTTP)\s+413\b/i.test(text)) return;
+  const trailer = text.slice(stripCodexHttpDiagnosticTrailer(text).length);
+  return /, request id: (cindy-body-limit-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/.exec(trailer)?.[1];
 }
 
 export function codexCompactProxyLimit(message: string, compacting = false): { observed: string; limit: string } | undefined {
@@ -150,6 +164,11 @@ export function proxyRequestBodyLimit(detail: string): { observed: string; limit
   return { observed: match[1], limit: match[2] };
 }
 
+export function codexLocalRequestBodyLimit(message: string): { observed: string; limit: string } | undefined {
+  const limit = proxyRequestBodyLimit(message.replace(/^request body too large: ≥/, 'request body too large: >'));
+  return limit && { observed: limit.observed.replace(/^>/, '≥'), limit: limit.limit };
+}
+
 function isRequestBodyTooLargeEnvelope(body: string): boolean {
   const error = readRequestBodyError(body);
   return error?.reason !== 'attachment_recovery_storage_exhausted' && (
@@ -171,8 +190,9 @@ export function isRecoveredRequestBodyTooLargeErrorMessage(message: string): boo
 export function isRequestBodyTooLargeRejection(raw: string): boolean {
   const text = raw.trim();
   if (isPiRequestBodyLimitDetail(text)) return true;
-  const body = REQUEST_BODY_TOO_LARGE_STATUS_RE.exec(text)?.[1];
-  if (!body) return false;
+  const status = REQUEST_BODY_TOO_LARGE_STATUS_PREFIX_RE.exec(text);
+  if (!status) return false;
+  const body = text.slice(status[0].length);
   if (/^request_too_large\b/i.test(body) || REQUEST_BODY_TOO_LARGE_PHRASE_RE.test(body)) {
     return true;
   }

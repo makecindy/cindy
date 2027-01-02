@@ -31,7 +31,8 @@ vi.mock('expo-modules-core', () => ({ requireOptionalNativeModule: () => ({
   start: async () => {}, wait: () => h.returned.promise, status: async () => 'received', close: async () => {},
 }) }));
 vi.mock('expo-web-browser', () => ({ openBrowserAsync: h.opened, dismissBrowser: async () => {} }));
-vi.mock('@/components/AppText', () => ({ Text: 'span', TextInput: 'input' }));
+vi.mock('@/components/AppText', () => ({ Text: 'span', TextInput: ({ value, onChangeText }: { value: string; onChangeText(text: string): void }) =>
+  <input value={value} onChange={event => onChangeText(event.target.value)} /> }));
 vi.mock('@/session/SheetModal', () => ({ SheetModal: ({ children }: { children: ReactNode }) => children }));
 vi.mock('@/theme', () => ({ useTheme: () => ({ colors: {} }), useThemedStyles: () => ({}) }));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ deviceId: 'phone' }) }));
@@ -403,4 +404,130 @@ it.each(['cancel', 'unmount', 'device', 'success'])('clears the iOS background l
   expect(cleared.mock.calls.some(([id]) => id === limit)).toBe(true);
   started.mockRestore();
   cleared.mockRestore();
+});
+
+const settle = () => act(async () => { await vi.advanceTimersByTimeAsync(600); });
+const button = (name: string) => screen.queryByRole<HTMLButtonElement>('button', { name });
+const hint = () => screen.queryByText('plugins.authorizationDisconnected');
+const inputs = () => [...document.querySelectorAll('input')];
+const values = () => inputs().map(input => input.value);
+const fill = () => inputs().forEach(input => fireEvent.change(input, { target: { value: 'typed' } }));
+const linked = { ...request.steps[0], id: 'link-account' };
+const forms = [
+  ['secret', { kind: 'inline_form', id: 'form', form: { fields: [{ label: 'Key', maxLength: 100 }] } }],
+  ['connection', { kind: 'manage_connection', id: 'manage_connection:connection:main' }],
+] as const;
+const stepCard = (revision: number, phase: string, action: object = linked.action) => (
+  <PluginSetupNativeActions deviceId="desktop" disabled={false} request={{ ...request, remoteSecret: true,
+    remoteConnection: true, revision, steps: [{ ...linked, action, phase }] }} />
+);
+const open = async () => {
+  fireEvent.click(button('Link')!);
+  await act(async () => { await vi.dynamicImportSettled(); });
+  await settle();
+};
+const save = async () => {
+  fill();
+  fireEvent.click(button('plugins.saveConfiguration')!);
+  await settle();
+};
+function host(start: () => unknown = () => ({ id: 'transaction', publicKey: 'a'.repeat(59) })) {
+  vi.useFakeTimers();
+  h.platform.OS = 'ios';
+  h.ownerCurrent = true;
+  h.state.currentState = 'active';
+  h.epoch = 1;
+  h.alerts = [];
+  h.returned = Promise.withResolvers();
+  h.opened.mockResolvedValue({ type: 'opened' });
+  h.hold.mockReturnValue(vi.fn());
+  h.work.mockResolvedValue({ budgetMs: 25_000, end: vi.fn() });
+  const starts = vi.fn(start);
+  h.request.mockImplementation(async ({ op }) => {
+    if (op === 'capabilities') return { version: 1, encrypted: true, callback: 'desktop-loopback',
+      secretSubmission: true, connectionSubmission: true };
+    return op === 'start' ? starts() : { phase: 'authorizing', offer: 'sealed' };
+  });
+  return starts;
+}
+
+it('shows the disconnect hint only for the latest sent attempt and keeps an unfinished step open', async () => {
+  const starts = host();
+  const mounted = render(stepCard(1, 'pending'));
+  const retry = async () => {
+    h.returned = Promise.withResolvers();
+    fireEvent.click(button('plugins.retry')!);
+    await settle();
+  };
+  await open();
+  mounted.rerender(stepCard(2, 'action_running'));
+  h.epoch++;
+  await settle();
+  mounted.rerender(stepCard(3, 'failed'));
+  h.state.currentState = 'inactive';
+  await retry();
+  expect(starts).toHaveBeenCalledOnce();
+  expect(hint()).not.toBeNull();
+  h.state.currentState = 'active';
+  await retry();
+  mounted.rerender(stepCard(4, 'action_running'));
+  h.returned.reject(new Error('cancelled'));
+  await settle();
+  expect(h.alerts).toEqual(['plugins.actionFailed']);
+  expect(hint()).toBeNull();
+  expect(button('plugins.retry')!.disabled).toBe(true);
+  mounted.rerender(stepCard(5, 'failed'));
+  await retry();
+  h.epoch++;
+  await settle();
+  expect(starts).toHaveBeenCalledTimes(3);
+  expect(hint()).not.toBeNull();
+  expect(button('plugins.retry')!.disabled).toBe(false);
+});
+
+it('closes the sheet when the step finished before an ordinary authorization failure', async () => {
+  host();
+  const mounted = render(stepCard(1, 'pending'));
+  await open();
+  mounted.rerender(stepCard(2, 'satisfied'));
+  h.returned.reject(new Error('cancelled'));
+  await settle();
+  expect(h.alerts).toEqual(['plugins.actionFailed']);
+  expect(button('plugins.cancel')).toBeNull();
+});
+
+it.each(forms)('keeps the %s form ready to save again when the card did not change', async (_kind, action) => {
+  const starting = Promise.withResolvers<unknown>();
+  const starts = host(() => starting.promise);
+  render(stepCard(1, 'pending', action));
+  await open();
+  await save();
+  starting.reject(new Error('host failed'));
+  await settle();
+  expect(values().join('')).toBe('');
+  fill();
+  expect(values()).toEqual(inputs().map(() => 'typed'));
+  await save();
+  expect(starts).toHaveBeenCalledTimes(2);
+  expect(button('plugins.cancel')).not.toBeNull();
+});
+
+it.each(forms)('closes the %s form when the card moved during a failed save, with or without a disconnect', async (_kind, action) => {
+  for (const lost of [false, true]) {
+    const starting = Promise.withResolvers<unknown>();
+    host(() => starting.promise);
+    const mounted = render(stepCard(1, 'pending', action));
+    await open();
+    await save();
+    mounted.rerender(stepCard(3, 'failed', action));
+    expect(button('plugins.cancel')).not.toBeNull();
+    if (lost) h.epoch++;
+    starting.reject(new Error('host failed'));
+    await settle();
+    expect(h.alerts).toEqual(['plugins.actionFailed']);
+    expect(button('plugins.cancel')).toBeNull();
+    await open();
+    expect(values().join('')).toBe('');
+    mounted.unmount();
+  }
 });

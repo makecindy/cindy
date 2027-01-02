@@ -148,6 +148,23 @@ describe('subscriptions topic lifecycle listeners', () => {
     }
   });
 
+  it('expires remembered offline controllers on TTL when the wall clock moves backward', () => {
+    vi.useFakeTimers();
+    const expired: string[][] = [];
+    const off = subscriptions.onRememberedControllersExpired((ids) => expired.push([...ids]));
+    try {
+      subscriptions.subscribe('c-rollback', ['session:s1'], 'Idle', ['cap-a']);
+      subscriptions.clearController('c-rollback');
+      vi.setSystemTime(Date.now() - 30 * 86_400_000);
+      vi.advanceTimersByTime(subscriptions.REMEMBERED_OFFLINE_CONTROLLER_TTL_MS + 10);
+      expect(expired).toEqual([['c-rollback']]);
+      expect(subscriptions.controllerSupports('c-rollback', 'cap-a')).toBe(false);
+    } finally {
+      off();
+      vi.useRealTimers();
+    }
+  });
+
   it('cancels offline expiry when controller reconnects via updateControllerMetadata before TTL', () => {
     vi.useFakeTimers();
     const expired: string[][] = [];

@@ -216,6 +216,28 @@ type BuiltinSessionsMaker = {
   getSessionMeta(sessionId: string): Promise<(SessionMeta & { agentKind: AgentKind }) | null>;
 } & Maker;
 
+export async function refreshPiModelSettingsUnderLock(
+  handleSetModel: ReturnType<typeof createHandleSetModel>,
+  sessionId: string,
+  model: string,
+  providerId: string | null,
+): Promise<void> {
+  const result = await handleSetModel(sessionId, model, providerId, undefined, undefined, {
+    source: 'agent', sessionLockHeld: true, applyingUserSelectionOnSend: true,
+    expectedGeneration: getSessionRuntimeControlSnapshot(sessionId).generation, refreshPiConfiguration: true,
+  });
+  const target = result.contextWindowConfirmationRequired;
+  if (!target) return;
+  const current = result.currentContextWindowForConfirmation;
+  if (current && target < current) {
+    throwIpcError('MODEL_CONTEXT_LIMIT_SMALLER_WINDOW', 'A task needs confirmation for a smaller context window');
+  }
+  if (result.contextTokensForConfirmation && result.contextTokensForConfirmation > 0) {
+    throwIpcError('MODEL_CONTEXT_LIMIT_HIGH_USAGE', 'A task needs confirmation due to high context usage');
+  }
+  throwIpcError('PRECONDITION_FAILED', 'Model settings refresh requires context window confirmation');
+}
+
 export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPorts) {
   const handleSetModel = async (
     sessionId: unknown,
@@ -427,8 +449,13 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
         await agentSwitchPending.restore?.(sessionId);
         if (supersededByOwnerBoundary()) return { deferred: false, superseded: true };
       }
+      const explicitAgentSelection = internalOptions.source === 'agent' && internalOptions.deferWhileRunning === true &&
+        isExplicitAgentSwitchIntent({
+          runtimeSource: 'agent', configStaged: internalOptions.configStaged,
+          routeChangeAttribution: internalOptions.routeChangeAttribution,
+        });
       const canStageArchivedSelection = runtimeStatus.status === 'archived' &&
-        internalOptions.source === 'user' && !internalOptions.applyingUserSelectionOnSend;
+        (internalOptions.source === 'user' || explicitAgentSelection) && !internalOptions.applyingUserSelectionOnSend;
       if (runtimeStatus.status !== 'active' && !canStageArchivedSelection) {
         if (internalOptions.source === 'user') {
           throwIpcError(
@@ -740,6 +767,12 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
         return response;
       }
       if (live?.agentKind === 'acp') return { deferred: false, superseded: true };
+      if (canStageArchivedSelection && explicitAgentSelection) {
+        internalOptions = {
+          ...internalOptions, source: 'user', runtimeSource: 'agent', useStoredRoute: true,
+          effortExplicit: internalOptions.effortExplicit === true, fastExplicit: internalOptions.fastExplicit === true,
+        };
+      }
       const maker = makerPort as BuiltinSessionsMaker;
       if (runtimeStatus.agentDeviceId && !runtimeStatus.remoteHostId) {
         return applyAgentDeviceRuntimeSelection({
@@ -877,12 +910,10 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           model: catalogModel,
           effort: atomicSelection.effort,
           fastMode: atomicSelection.fastMode,
-          effortExplicit:
-            (internalOptions.source === 'user' && internalOptions.configStaged !== true) ||
-            internalOptions.effortExplicit === true,
-          fastExplicit:
-            (internalOptions.source === 'user' && internalOptions.configStaged !== true) ||
-            internalOptions.fastExplicit === true,
+          effortExplicit: internalOptions.effortExplicit
+            ?? (internalOptions.source === 'user' && internalOptions.configStaged !== true),
+          fastExplicit: internalOptions.fastExplicit
+            ?? (internalOptions.source === 'user' && internalOptions.configStaged !== true),
           allowFixedEffortPlaceholder: internalOptions.source === 'user',
         });
         if (!axes.ok && axes.reason === 'effort-unavailable') {

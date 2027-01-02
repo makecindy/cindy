@@ -87,12 +87,12 @@ const Page = ({ id, messages = [], historyLoaded = true }: { id: string; message
 };
 const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
 
-async function leaveAfterSeeing(): Promise<unknown[]> {
+async function leaveAfterSeeing(withCard = true): Promise<unknown[]> {
   patches.length = 0;
   h.sessions = [session];
   const root = createRoot(document.createElement('div'));
   await act(async () => root.render(createElement(Page, { id: 's' })));
-  taskAutoArchive.setArmed('s', 'card', true);
+  if (withCard) taskAutoArchive.setArmed('s', 'card', true);
   await act(async () => root.unmount());
   await settle();
   return patches.map(({ patch }) => patch);
@@ -315,6 +315,39 @@ describe('auto-archive when leaving the phone task page', () => {
     expect(h.sessions).toEqual([]);
     h.undo.mock.calls[0][1]();
     expect(patches[1]).toMatchObject({ session: { id: 's' }, patch: { status: 'active' } });
+    await settle();
+    expect(await leaveAfterSeeing(false)).toEqual([{ status: 'archived' }]);
+    h.hostAuto = 'opted-out';
+    expect(await leaveAfterSeeing(false)).toEqual([]);
+  });
+
+  it('never auto-archives a pinned session on mobile leave', async () => {
+    const pinnedSession = { ...session, pinnedAt: '2026-12-30T00:00:00.000Z' };
+    h.sessions = [pinnedSession];
+    patches.length = 0;
+    const root = createRoot(document.createElement('div'));
+    await act(async () => root.render(createElement(() => {
+      useTaskAutoArchive({ session: pinnedSession as never, deviceId: 'mac', invoke: invoke as never, enabled: true,
+        historyLoaded: true, messages: [] as never, archive: () => {}, patchSession: patchSession as never });
+      return null;
+    })));
+    taskAutoArchive.setArmed('s', 'card', true);
+    await act(async () => root.unmount());
+    await settle();
+    expect(patches).toEqual([]);
+  });
+
+  it('aborts mobile auto-archive when the host reports the session was pinned after leaving', async () => {
+    invoke.mockImplementationOnce(async () => h.preview)
+      .mockImplementationOnce(async () => ({ id: session.id, status: 'active', pinnedAt: '2026-12-30T00:00:00.000Z' }));
+    h.sessions = [];
+    patches.length = 0;
+    const root = createRoot(document.createElement('div'));
+    await act(async () => root.render(createElement(Page, { id: 's' })));
+    taskAutoArchive.setArmed('s', 'card', true);
+    await act(async () => root.unmount());
+    await settle();
+    expect(patches).toEqual([]);
   });
 
   it('archives the task left by an in-place switch to another task', async () => {

@@ -1,15 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
+import { useImageThumbnail } from '@/components/chat/useImageThumbnail';
 import { useModelViewer } from '@/components/chat/useModelViewer';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
 import { Tip } from '@/components/ui/tooltip';
+import { withOpenedShareKey } from '@/lib/localPathResolver';
 import { registerMedia } from '@/lib/mediaPlaybackBus';
-import {
-  isRemoteMediaUrl,
-  nextRemoteMediaManualRetryToken,
-  toRemoteMediaManualRetryUrl,
-} from '../../../../../shared/remoteMediaUrl';
+import { imageThumbnailUrl, remoteVideoCoverUrl } from '@/lib/mediaThumbnail';
+import { freshMediaUrl } from '../../../../../shared/mediaReload';
+import { isRemoteMediaUrl, toRequestedRemoteMediaUrl } from '../../../../../shared/remoteMediaUrl';
 import type { SidebarMediaPreview } from '../../../../../shared/sidebarMediaPreview';
 import type { TabKindBodyProps } from '../../types';
 
@@ -61,13 +61,20 @@ export function MediaPreviewTabBody({
   const [actualSize, setActualSize] = useState(false);
   const [failed, setFailed] = useState(false);
   const [posterFailed, setPosterFailed] = useState(false);
-  const [retry, setRetry] = useState('');
+  const [reloaded, setReloaded] = useState<{ src: string; url: string } | null>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
+  const imageRef = useRef<HTMLImageElement>(null);
   const visible = active && shellVisible;
-  const src = state && retry && isRemoteMediaUrl(state.src)
-    ? toRemoteMediaManualRetryUrl(state.src, retry)
-    : state?.src;
-  const poster = state?.kind === 'model' && !posterFailed ? state.poster : undefined;
+  const shared = state && withOpenedShareKey(state.src);
+  const src = state && reloaded?.src === state.src ? reloaded.url : shared;
+  const poster = state?.kind === 'model' && !posterFailed && state.poster ? withOpenedShareKey(state.poster) : undefined;
+
+  const thumbnail = useImageThumbnail(
+    state?.src ?? '',
+    state?.kind === 'image' ? imageThumbnailUrl(state.src) : undefined,
+    imageRef,
+  );
+  const zoomed = actualSize && !thumbnail.size;
 
   useEffect(() => {
     setPosterFailed(false);
@@ -85,26 +92,29 @@ export function MediaPreviewTabBody({
   if (!state || !src || failed) {
     const retryControl = state && (
       <Button variant="secondary" size="sm" onClick={() => {
-        setRetry(nextRemoteMediaManualRetryToken());
+        if (isRemoteMediaUrl(state.src) || state.kind === 'audio' || state.kind === 'video') {
+          setReloaded({ src: state.src, url: freshMediaUrl(withOpenedShareKey(state.src)) });
+        }
         setFailed(false);
       }}>
         {t('attachmentPreview.retry')}
       </Button>
     );
-    if (state?.kind === 'model' && poster) {
+    const still = poster ?? (thumbnail.size ? thumbnail.url : undefined);
+    if (state && still) {
       return (
         <div className="relative flex min-h-0 min-w-0 flex-1 items-center justify-center overflow-hidden p-4">
           <img
-            src={poster}
+            src={still}
             alt={state.name}
             className="max-h-full max-w-full rounded-xl object-contain"
-            onError={() => setPosterFailed(true)}
+            onError={poster ? () => setPosterFailed(true) : undefined}
           />
           <div
             role="status"
             className="absolute bottom-6 flex items-center gap-3 rounded-full border border-[var(--border-default)] bg-[var(--surface-elevated)] px-4 py-2 text-sm text-[var(--text-secondary)] shadow-[shadow:var(--shadow-menu)]"
           >
-            <span>{t(unavailable.model)}</span>
+            <span>{t(unavailable[state.kind])}</span>
             {retryControl}
           </div>
         </div>
@@ -128,6 +138,7 @@ export function MediaPreviewTabBody({
         <Player
           ref={videoRef}
           src={src}
+          {...(state.kind === 'video' ? { poster: remoteVideoCoverUrl(state.src) } : {})}
           aria-label={state.name}
           className={state.kind === 'audio' ? 'm-auto w-full max-w-lg px-4' : 'm-auto max-h-full w-full object-contain'}
           controls
@@ -144,15 +155,30 @@ export function MediaPreviewTabBody({
           <button
             type="button"
             aria-label={zoomLabel}
-            className={actualSize ? 'm-auto shrink-0 cursor-zoom-out' : 'h-full w-full cursor-zoom-in'}
+            className={zoomed ? 'm-auto shrink-0 cursor-zoom-out' : 'relative h-full w-full cursor-zoom-in'}
             onClick={() => setActualSize(!actualSize)}
           >
             <img
-              src={src}
+              ref={imageRef}
+              src={toRequestedRemoteMediaUrl(src)}
               alt={state.name}
-              className={actualSize ? 'max-w-none' : 'h-full w-full object-contain'}
+              className={zoomed ? 'max-w-none' : 'h-full w-full object-contain'}
+              style={{ visibility: thumbnail.size ? 'hidden' : undefined }}
+              onLoad={(event) => thumbnail.onFullImageLoad(event.currentTarget)}
               onError={() => setFailed(true)}
             />
+            {thumbnail.url ? (
+              <img
+                key={thumbnail.url}
+                data-image-thumbnail
+                src={thumbnail.url}
+                alt=""
+                aria-hidden
+                className="absolute inset-0 h-full w-full object-contain"
+                style={{ visibility: thumbnail.size ? 'visible' : 'hidden' }}
+                onLoad={(event) => thumbnail.onThumbnailLoad(event.currentTarget)}
+              />
+            ) : null}
           </button>
         </Tip>
       )}

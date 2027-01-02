@@ -7,7 +7,7 @@ import {
   unwrapSessionDeletionInvoke,
 } from '@cindy/device-link';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import util from 'node:util';
@@ -2004,23 +2004,82 @@ test('a rejected Codex tool switch reports unknown usage once and leaves the ori
   assert.deepEqual(live.setModelCalls, []);
 });
 
-test('Host Worker runtime writes cannot stage a switch from an ACP source observed after admission', { timeout: 30_000 }, async t => {
+test('Host Worker runtime stages a local built-in switch from ACP for the next send', { timeout: 30_000 }, async t => {
   const id = 'worker-source-changed';
   const f = await fixture(t);
   await f.task(id, { agentKind: 'acp', model: 'offline-model' });
-  await f.database.drizzle.update(sessions).set({ providerId: 'acp-plugin:fixture:offline' }).where(eq(sessions.id, id));
+  await f.database.drizzle.update(sessions).set({
+    providerId: 'acp-plugin:fixture:offline', permissionMode: 'auto', orcaRole: 'worker',
+  }).where(eq(sessions.id, id));
+  const originalMessage = { id: randomUUID(), clientId: 'original-dispatch', sessionId: id, role: 'user',
+    content: 'Continue work in this directory', createdAt: Date.now() };
+  await f.database.drizzle.insert(messages).values(originalMessage);
+  const before = await f.row(id);
+  const workFile = path.join(before.workingDir, 'in-progress.txt');
+  writeFileSync(workFile, 'in-progress edits');
   const input = { targetSessionId: id, expectedGeneration: 0,
     patch: { harness: 'claude-code', agentDeviceId: null, model: 'big', providerId: 'prov-a' } };
 
-  const rejected = await f.selection.setOrcaWorkerRuntime(input, () => {});
+  const rejected = await f.selection.setOrcaWorkerRuntime({
+    ...input, patch: { ...input.patch, model: 'missing-model' },
+  }, () => {});
   assert.equal(rejected.ok, false);
+  assert.equal(rejected.errorCode, 'ROUTE_UNAVAILABLE', JSON.stringify(rejected));
+  assert.match(rejected.message, /missing-model/);
   assert.equal(f.selection.pendingSwitches.get(id), undefined);
-  assert.equal((await f.row(id)).model, 'offline-model');
+  assert.deepEqual(await f.row(id), before);
 
-  const accepted = await f.selection.setSessionRuntimeForControl(input, () => {});
+  const accepted = await f.selection.setOrcaWorkerRuntime(input, () => {});
   assert.equal(accepted.ok, true, JSON.stringify(accepted));
+  assert.equal(accepted.effectiveBoundary, 'next_send');
   assert.equal(accepted.effectiveProfile.agentKind, 'acp');
   assert.equal(accepted.pendingMutation?.profile.agentKind, 'claude-code');
+  assert.deepEqual(await f.row(id), before);
+  await f.selection.applyPendingAgentSwitch(id);
+  const after = await f.row(id);
+  assert.equal(after.id, before.id);
+  assert.equal(after.agentKind, 'cc');
+  assert.equal(after.model, 'big');
+  assert.equal(after.providerId, 'prov-a');
+  assert.equal(after.workingDir, before.workingDir);
+  assert.equal(after.permissionMode, before.permissionMode);
+  assert.equal(after.orcaRole, before.orcaRole);
+  const [stored] = await f.database.drizzle.select().from(messages).where(eq(messages.id, originalMessage.id));
+  assert.equal(stored.sessionId, id);
+  assert.equal(stored.content, originalMessage.content);
+  assert.equal(readFileSync(workFile, 'utf8'), 'in-progress edits');
+});
+
+test('pin: /sessions/update uses owner time for private topics without touching task summaries', { timeout: 30_000 }, async t => {
+  const pinned = [];
+  const f = await fixture(t, { onPinned: id => pinned.push(id) });
+  const db = f.database.drizzle;
+  await archivedTask(f, 'root', { status: 'active', source: 'bot', lane: 'canonical' });
+  await db.update(botProfiles).set({ canonicalSessionId: 'root' }).where(eq(botProfiles.id, 'bot-root'));
+  await db.insert(messages).values({
+    id: 'anchor', sessionId: 'root', clientId: 'anchor', role: 'user', content: JSON.stringify('原消息'), createdAt: 10,
+  });
+  await archivedTask(f, 'topic', { status: 'active', source: 'bot' });
+  await db.insert(botSessionLinks).values({
+    id: 'link-topic', botId: 'bot-root', sessionId: 'topic', role: 'thread', routeKey: 'dm-thread:root:anchor', createdAt: 11,
+  });
+  await db.update(sessions).set({ summary: '已有摘要' }).where(eq(sessions.id, 'topic'));
+  const changes = () => f.events.filter(e => e.type === 'session_changed' && e.sessionId === 'topic').map(e => e.patch);
+  const start = Date.now();
+  const first = await f.update('topic', { pinnedAt: '2099-01-01T00:00:00.000Z' });
+  assert.ok(Date.parse(first.pinnedAt) >= start && Date.parse(first.pinnedAt) <= Date.now());
+  assert.equal(first.summary, '已有摘要');
+  assert.equal((await f.update('topic', { pinnedAt: new Date(0).toISOString() })).pinnedAt, first.pinnedAt);
+  await f.update('topic', { pinnedAt: null });
+  await f.update('topic', { pinnedAt: null });
+  await db.update(messages).set({ rewindAt: 12 }).where(eq(messages.id, 'anchor'));
+  await assert.rejects(f.update('topic', { pinnedAt: new Date().toISOString() }), { code: 'PRECONDITION_FAILED' });
+  const row = await f.row('topic');
+  assert.equal(row.pinnedAt, null);
+  assert.equal(row.updatedAt, 1);
+  assert.equal(row.summary, '已有摘要');
+  assert.deepEqual(changes(), [{ pinnedAt: first.pinnedAt }, { pinnedAt: null }]);
+  assert.deepEqual(pinned, []);
 });
 
 test('pin: pinning through /sessions/update asks for the card summary once, unpinning does not, and a failing request leaves the update applied', { timeout: 30_000 }, async t => {
@@ -2089,4 +2148,43 @@ test('idle archive protects active snoozed sessions at scan and commit while all
   const expiredRow = await f.database.queryOne(`${ARCHIVE_CANDIDATE_SELECT} WHERE s.id = ?`, [id]);
   assert.equal(taskArchiveKeepReason(expiredRow, { now, days: 7, protection: idle, busy: false }), null);
   assert.ok(await guard(now));
+});
+
+test('idle archive SQL guard protects borrowed managed worktrees across POSIX and Windows paths', async t => {
+  const f = await fixture(t);
+  const id = 'idle-borrowed-wt';
+  await archivedTask(f, id, { status: 'active' });
+  const idle = { ready: true, viewed: new Set(), drafts: new Set(), remoteUnknown: false };
+  const now = Date.now();
+  const checkPath = async workingDir => {
+    await f.database.drizzle.update(sessions)
+      .set({ lastActivityAt: 1, source: 'desktop', workingDir, worktreePath: null, remoteHostId: null })
+      .where(eq(sessions.id, id));
+    const row = await f.database.queryOne(`${ARCHIVE_CANDIDATE_SELECT} WHERE s.id = ?`, [id]);
+    const keep = taskArchiveKeepReason(row, { now, days: 7, protection: idle, busy: false });
+    const guardRow = await f.database.queryOne(IDLE_ARCHIVE_GUARD_SQL, [id, now, now]);
+    return { keep, allowed: Boolean(guardRow) };
+  };
+
+  for (const dir of [
+    '/repo/.cindy-worktrees/wt-1',
+    '/repo/.cindy-worktrees/wt-1/src',
+    '/repo/.xdt-worktrees/legacy',
+    'C:\\Repo\\.cindy-worktrees\\wt-2\\sub',
+    'C:/Repo/.CINDY-WORKTREES/wt-3',
+    '\\\\?\\C:\\Repo\\.cindy-worktrees\\wt-4',
+    '\\\\Server\\Share\\Repo\\.cindy-worktrees\\wt-5',
+  ]) {
+    assert.deepEqual(await checkPath(dir), { keep: 'worktree', allowed: false }, dir);
+  }
+
+  for (const dir of [
+    '/repo/app',
+    '/repo/.cindy-worktrees',
+    '/repo/.cindy-worktrees/wt-1/..',
+    '/repo/.cindy-worktrees-backup/wt-1',
+    '/repo/.CINDY-WORKTREES/wt-1',
+  ]) {
+    assert.deepEqual(await checkPath(dir), { keep: null, allowed: true }, dir);
+  }
 });

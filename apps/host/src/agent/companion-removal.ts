@@ -21,6 +21,14 @@ import type { ProjectAutomationLoader } from '../../../desktop/src/main/schedule
 
 type Owner = { client: DbClient; userDataDir: string; assertCurrent(): void };
 
+export function publishRemovedTasks(publish: (event: {
+  type: 'session_changed'; action: 'update'; sessionId: string; patch: object;
+} & Pick<BotProfileDeletionSessionState, 'status'>) => unknown) {
+  return (states: ReadonlyArray<BotProfileDeletionSessionState>) => {
+    for (const { id, status, source } of states) publish({ type: 'session_changed', action: 'update', sessionId: id, status, patch: { status, source } });
+  };
+}
+
 export function createHostCompanionRemoval(ports: {
   captureOwner(): Owner;
   deleteProjectSchedules: ProjectAutomationLoader['deleteProjectSchedules'];
@@ -69,7 +77,7 @@ export function createHostCompanionRemoval(ports: {
 
     const finalize = async () => {
       assertCurrent();
-      const { sessionIds, ownedSessionIds, projectSessionIds } = await readBotDeletionSessions(owner.client.drizzle, owner.userDataDir, botId);
+      const { sessionIds, ownedSessionIds, projectSessionIds, sessionWorktreePaths } = await readBotDeletionSessions(owner.client.drizzle, owner.userDataDir, botId);
       const taskIds = [...new Set([...sessionIds, ...projectSessionIds])];
       let retainedProjectDir: string | null = null;
       await ports.withTaskInputSuspended(taskIds, async () => {
@@ -87,6 +95,7 @@ export function createHostCompanionRemoval(ports: {
               botId,
               displayName: profile.displayName,
               assertCurrent,
+              sessionWorktreePaths,
             });
             retainedProjectDir = promoted.retainedProjectDir;
           } else {

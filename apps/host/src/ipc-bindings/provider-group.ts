@@ -1,4 +1,7 @@
-import type { HostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
+import {
+  PROVIDER_GROUP_HOST_COMMAND, PROVIDER_GROUP_HOST_READ_ACTIONS, PROVIDER_GROUP_IPC,
+  type HostIpcEntry, type HostIpcHandlerContext,
+} from '@cindy/maker-shared/host-ipc-registry';
 import { isPluginGroupProviderId } from '../../../desktop/src/shared/pluginGroupIdentity.js';
 import { effectiveSourceIdForModel, type ProviderView } from '@cindy/model-providers';
 import type { AgentKind } from '@cindy/maker-core';
@@ -19,24 +22,12 @@ import type { ProviderGroupConfig, ProviderGroupLocalCommand, ProviderGroupView 
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import type { HostReplyScopeClaim } from '../assembly/context.js';
 import { captureReplyIdentity } from '../assembly/reply-scope.js';
+import { requireHostWindowBinding } from '../ipc/document-lifetime.js';
 import type { HostIpcBinding } from './index.js';
 
-export const PROVIDER_GROUP_COMMAND_CHANNEL = 'provider-group:command';
-
-export const PROVIDER_GROUP_HOST_READ_ACTIONS = [
-  'list', 'session-group', 'rebalance-suggestion', 'account-list', 'account-detail', 'get', 'candidates', 'remote-view',
-] as const;
-
-export const PROVIDER_GROUP_COMMAND_IPC: HostIpcEntry = {
-  channel: PROVIDER_GROUP_COMMAND_CHANNEL,
-  contractVersion: 1,
-  audience: ['local'],
-  access: 'write',
-  readActions: PROVIDER_GROUP_HOST_READ_ACTIONS,
-  sender: 'trusted-app-renderer',
-  params: [{ type: 'json' }],
-  result: { type: 'json' },
-};
+export { PROVIDER_GROUP_HOST_READ_ACTIONS };
+export const PROVIDER_GROUP_COMMAND_CHANNEL = PROVIDER_GROUP_HOST_COMMAND;
+export const PROVIDER_GROUP_COMMAND_IPC: HostIpcEntry = PROVIDER_GROUP_IPC[0];
 
 export const PROVIDER_GROUP_REPLY_SCOPE: HostReplyScopeClaim = {
   family: 'provider-group',
@@ -162,6 +153,22 @@ export function providerGroupReadBindings(deps: ProviderGroupHostReadDeps): Reco
       }, command);
       assertAccess();
       return result;
+    },
+  };
+}
+
+export interface ProviderGroupHostCommandBindingDeps {
+  providerGroupCommand(): { command(ctx: HostIpcHandlerContext, raw: unknown): Promise<unknown> } | null;
+}
+
+export function providerGroupCommandBindings(deps: ProviderGroupHostCommandBindingDeps): Record<string, HostIpcBinding> {
+  return {
+    [PROVIDER_GROUP_COMMAND_CHANNEL]: async ([raw], ctx) => {
+      if (!ctx) throwIpcError('PERMISSION_DENIED', 'The window document or directory selection is no longer authorized');
+      requireHostWindowBinding(ctx);
+      const command = deps.providerGroupCommand();
+      if (!command) throwIpcError('PRECONDITION_FAILED', 'Provider group command owner unavailable');
+      return command.command(ctx, raw);
     },
   };
 }

@@ -17,7 +17,9 @@ import { getPluginHarnessRegistry } from '../../cindy-brain/pluginHarnesses.js';
 import { learningTurnIdentity } from '../botLearningFeedback.js';
 import { beginScheduledGroupOutput, beginQuietScheduledOutput, setSilencedRunProbe } from '../../scheduler-host/silent-output.js';
 import { createTurnNotificationRegistry, isSilencedTurnEvent } from '../turnNotificationState.js';
+import { rememberDeviceProviders, resetDeviceProviderFactsForTests } from '../../maker-host/device-provider-facts.js';
 import type { TurnUsageContext } from '../turnUsageContext.js';
+import { bindTurnUsagePorts } from '../turnUsagePorts.js';
 import { Session, type AgentEvent, type AgentSessionHandle } from '@cindy/maker-core';
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { XdtHelperToolRegistry } from '../../../../../../packages/lizi-mcps/src/lizi_xdtHelperToolRegistry.js';
@@ -210,7 +212,9 @@ vi.mock('../../messagePersistBroadcaster.desktop.js', () => ({
   flushOrphanToolResults: effects.fn('flushOrphanToolResults'),
   isSuccessfulCodexDoneEventData: effects.fn('isSuccessfulCodexDoneEventData'),
   markAssistantTurnCompleted: effects.fn('markAssistantTurnCompleted'),
+  markSilentHandoffCompleted: effects.fn('markSilentHandoffCompleted'),
   markAssistantTurnFailed: effects.fn('markAssistantTurnFailed'),
+  markTurnTriggersSilenced: effects.fn('markTurnTriggersSilenced'),
   clearCodexPlanRowsForSession: effects.fn('clearCodexPlanRowsForSession'),
   persistAcpPlanTerminal: effects.fn('persistAcpPlanTerminal'),
   persistCodexPlanOnDone: effects.fn('persistCodexPlanOnDone'),
@@ -462,6 +466,7 @@ function harness(remoteHandle?: AgentSessionHandle, agentKind: Session['agentKin
     handleSilentStopTurnEnd: vi.fn(async () => {}),
     isRemoteAuthRetryErrorEvent: vi.fn(() => false),
     isGatewayProxyTokenRecoveryErrorEvent: vi.fn<(sessionId: string, event: AgentEvent) => boolean>(() => false),
+    isCodexLocalRequestBodyLimitRecoveryEligible: vi.fn<(sessionId: string) => boolean>(() => true),
     reportAgentCindyGatewayKeyRejected: vi.mocked(reportCindyGatewayKeyRejectedForCurrentKey),
     overflowSuppressedBroadcasts: new Map(),
     handleAgentIslandEventAfterBroadcast: effects.fn('island'),
@@ -887,6 +892,32 @@ describe('production Session event pipeline', () => {
       await current.dispose();
     }
   });
+  it.each([
+    { name: 'an explicitly silenced turn', mode: 'silent' as const, muted: false, held: false, end: event('done'), stamped: true },
+    { name: 'a turn in a muted project', mode: undefined, muted: true, held: false, end: event('done'), stamped: false },
+    { name: 'a turn that switched back to notify', mode: 'notify' as const, muted: false, held: false, end: event('done'), stamped: false },
+    { name: 'a silenced turn that failed', mode: 'silent' as const, muted: false, held: false,
+      end: event('error', { message: 'boom', isTerminal: true }), stamped: false },
+    { name: 'a silenced turn waiting to resume', mode: 'silent' as const, muted: false, held: true, end: event('done'), stamped: false },
+  ])('records silence on every trigger of $name: $stamped', async ({ mode, muted, held, end, stamped }) => {
+    const turnNotificationRegistry = createTurnNotificationRegistry({ isProjectKeyMuted: () => muted });
+    const current = harness();
+    Object.assign(current.deps, { turnNotificationRegistry });
+    current.deps.agentInputCoordinatorHolder.getActiveInputClientId.mockReturnValue('letter');
+    current.deps.agentInputCoordinatorHolder.getActiveInputClientIds.mockReturnValue(['letter', 'steered-letter']);
+    current.deps.agentInputCoordinatorHolder.isAutoResumePending.mockReturnValue(held);
+    const mark = effects.fn('markTurnTriggersSilenced');
+    mark.mockClear();
+    try {
+      turnNotificationRegistry.bindProjectKey('task', 'local:/repo');
+      current.emit(event('status', { isRunning: true }, { sessionTurnGeneration: 1 }));
+      if (mode) turnNotificationRegistry.setMode('task', mode);
+      current.emit({ ...end, sessionTurnGeneration: 1 });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(mark.mock.calls.map(([id, ids]) => [id, [...new Set(ids as string[])]]))
+        .toEqual(stamped ? [['task', ['letter', 'steered-letter']]] : []);
+    } finally { await current.dispose(); }
+  });
   it('applies unified turnNotificationRegistry silence, quiet archive, notify override, and error fail-safe', async () => {
     const turnNotificationRegistry = createTurnNotificationRegistry(() => 'silent-tok');
     const onQuietSilentTurnArchive = vi.fn();
@@ -1011,6 +1042,39 @@ describe('production Session event pipeline', () => {
       await current.dispose();
     }
   });
+  it.each(['success', 'error', 'temporary', 'notify'] as const)('records idle activity only for successful silent handoffs to existing tasks (%s)', async scenario => {
+    const current = harness();
+    const registry = createTurnNotificationRegistry();
+    Object.assign(current.deps, { turnNotificationRegistry: registry });
+    Object.assign(current.deps.agentInputCoordinatorHolder, {
+      getActiveTurnDeliveredInputs: () => ({ inputs: [{ clientId: 'handoff', delivery: 'turn', sourceKind: 'session' }] }),
+    });
+    current.deps.redactEventForRenderer.mockImplementation(value => value);
+    const silent = scenario !== 'notify';
+    registry.beginTurn('task', {
+      mode: silent ? 'silent' : 'notify',
+      presetSilent: silent,
+      ...(scenario === 'temporary' ? { quietArchive: { startedAtMs: 5_000, createdForSilentDispatch: true } } : {}),
+    });
+    try {
+      current.emit(event('status', { isRunning: true }, { sessionTurnGeneration: 1 }));
+      vi.setSystemTime(10_000);
+      current.emit(scenario === 'error'
+        ? event('error', { message: 'failed', isTerminal: true }, { sessionTurnGeneration: 1 })
+        : event('done', { result: 'finished' }, { sessionTurnGeneration: 1 }));
+      const mark = effects.fn('markSilentHandoffCompleted');
+      if (scenario === 'success') {
+        expect(mark).toHaveBeenCalledExactlyOnceWith('task', 'handoff', 10_000);
+        ordered('markSilentHandoffCompleted', 'turn-drain');
+        expect(current.deps.noteSessionListActivity).not.toHaveBeenCalled();
+      } else {
+        expect(mark).not.toHaveBeenCalled();
+      }
+    } finally {
+      await current.dispose();
+    }
+  });
+
   it('delivers coordination progress and final text through the ordinary message pipeline', async () => {
     const h = harness();
     h.deps.redactEventForRenderer.mockImplementation(value => value);
@@ -1974,6 +2038,57 @@ describe('production Session event pipeline', () => {
     expect(h.deps.gitSnapshotCoordinator.onTurnAbort).not.toHaveBeenCalled();
     expect(effects.fn('broadcast')).toHaveBeenCalledOnce();
     await h.dispose();
+  });
+
+  it.each(['matched', 'unmatched', 'stopped'])('passes only coordinator-bound Codex body-limit input to persistence (%s)', async status => {
+    const h = harness();
+    const readBound = vi.fn(() => status === 'unmatched' ? undefined : 'failed-input');
+    Object.assign(h.deps.agentInputCoordinatorHolder, {
+      getLocalCodexBodyLimitInput: readBound,
+      isSettledStoppedTurn: () => status === 'stopped',
+    });
+    h.deps.agentInputCoordinatorHolder.getActiveInputClientId.mockReturnValue('unverified-active');
+    const stamp = { sessionInstanceId: h.session.instanceId, sessionTurnGeneration: h.session.getTurnGeneration() };
+    try {
+      h.emit(event('error', {
+        message: 'request body too large: ≥48000000 bytes exceeds proxy limit of 44040192 bytes',
+        reason: 'codex-local-request-body-limit',
+        codexBodyLimitInputClientId: 'unverified-event',
+      }, stamp));
+      if (status === 'stopped') expect(readBound).not.toHaveBeenCalled();
+      else expect(readBound).toHaveBeenCalledWith('task', stamp.sessionTurnGeneration, stamp.sessionInstanceId);
+      const call = vi.mocked(effects.fn('onTurnErrorEvent')).mock.calls.at(-1);
+      expect(call?.[0]).toBe('task');
+      const persistedData = call?.[1] as Record<string, unknown>;
+      expect(persistedData.message).toBe('request body too large: ≥48000000 bytes exceeds proxy limit of 44040192 bytes');
+      expect(persistedData.codexBodyLimitInputClientId).toBe(status === 'matched' ? 'failed-input' : undefined);
+      expect('codexBodyLimitInputClientId' in persistedData).toBe(status === 'matched');
+      expect(persistedData.reason).toBe(status === 'matched' ? 'codex-local-request-body-limit' : undefined);
+      expect('reason' in persistedData).toBe(status === 'matched');
+      if (status !== 'stopped') expect(call?.[2]).toEqual(expect.objectContaining({ replyToClientId: 'unverified-active' }));
+      expect(call?.[3]).toBe('error-row');
+    } finally { await h.dispose(); }
+  });
+
+  it('withholds Codex body-limit recovery guidance when the session cannot rebuild', async () => {
+    const h = harness();
+    Object.assign(h.deps.agentInputCoordinatorHolder, {
+      getLocalCodexBodyLimitInput: vi.fn(() => 'failed-input'),
+    });
+    h.deps.isCodexLocalRequestBodyLimitRecoveryEligible.mockReturnValue(false);
+    const stamp = { sessionInstanceId: h.session.instanceId, sessionTurnGeneration: h.session.getTurnGeneration() };
+    try {
+      h.emit(event('error', {
+        message: 'request body too large: ≥48000000 bytes exceeds proxy limit of 44040192 bytes',
+        reason: 'codex-local-request-body-limit',
+        codexBodyLimitInputClientId: 'unverified-event',
+      }, stamp));
+      const call = vi.mocked(effects.fn('onTurnErrorEvent')).mock.calls.at(-1);
+      const persistedData = call?.[1] as Record<string, unknown>;
+      expect(persistedData.message).toBe('request body too large: ≥48000000 bytes exceeds proxy limit of 44040192 bytes');
+      expect('codexBodyLimitInputClientId' in persistedData).toBe(false);
+      expect('reason' in persistedData).toBe(false);
+    } finally { await h.dispose(); }
   });
 
   it('reserves the live error identity before delivery, then seals and persists before drain/reset', async () => {
@@ -4426,6 +4541,226 @@ describe('usage through the production event pipeline', () => {
       await h.dispose();
     },
   );
+
+  const borrowedView = (id: string, extra: Record<string, unknown>) => ({
+    id, name: `Borrowed ${id}`, source: 'builtin', agents: ['claude-code', 'pi'], connected: true, routing: {}, models: {}, ...extra,
+  }) as unknown as ProviderView;
+  const claudeDone = (id: number) => event('done', {
+    total_cost_usd: id, modelUsageCumulativeStartsAtZero: true,
+    modelUsage: { 'claude-opus-5-5': { inputTokens: 100 * id, outputTokens: 20 * id, costUSD: id } },
+    usageSegmentsComplete: true,
+    usageSegments: [{ id: `request-${id}`, model: 'claude-opus-5-5', inputTokens: 100 * id, outputTokens: 20 * id,
+      cacheReadTokens: 0, cacheCreateTokens: 0, complete: true }],
+  }, { source: 'claude-code' });
+  function borrow(h: ReturnType<typeof harness>, providerId: string, quote: 'subscription' | 'api') {
+    pricing(false);
+    effects.fn('getSessionProvider').mockReturnValue(providerId);
+    effects.fn('getActiveCatalog').mockReturnValue({ providers: [] });
+    effects.fn('isUserProviderSession').mockReturnValue(false);
+    if (quote === 'api') {
+      for (const name of ['getModelPriceQuote', 'getCodexProviderSubscriptionValuePrice']) effects.fn(name).mockReturnValue(undefined);
+    }
+    Object.defineProperty(h.session, 'agentDeviceId', { value: 'lender' });
+  }
+  const loaded = vi.fn<(deviceId: string) => Promise<unknown>>(async () => undefined);
+  beforeEach(() => {
+    resetDeviceProviderFactsForTests();
+    loaded.mockReset().mockResolvedValue(undefined);
+    bindTurnUsagePorts({ loadDeviceProviders: loaded });
+  });
+
+  it.each([
+    ['claude-code', 'anthropic-sub-a1b2c3d4', { auth: { method: 'oauth', native: 'claude' }, access: { kind: 'subscription' } }],
+    ['claude-code', 'anthropic-sub-a1b2c3d4', undefined],
+    ['claude-code', 'second-grok', { auth: { method: 'oauth', native: 'xai' }, access: { kind: 'subscription' } }],
+    ['pi', 'openai-sub-a1b2c3d4', undefined],
+    ['pi', 'second-codex', { source: 'user', auth: { method: 'oauth', native: 'codex' }, access: { kind: 'subscription' } }],
+    ['pi', 'second-grok', { source: 'user', auth: { method: 'oauth', native: 'xai' }, access: { kind: 'subscription' } }],
+  ] as const)('bills %s turns on a borrowed %s subscription as an estimate', async (source, providerId, view) => {
+    const h = harness(undefined, source);
+    borrow(h, providerId, 'subscription');
+    if (view) rememberDeviceProviders('lender', [borrowedView(providerId, view)]);
+    h.emit(event('status', { isRunning: true }, { source }));
+    h.emit(source === 'pi' ? event('done', { usage: usage('pi') }, { source }) : claudeDone(1));
+    await microtasks();
+    expect(loaded).toHaveBeenCalledTimes(view ? 0 : 1);
+    expect(effects.fn('recordSchedulerTurnCost')).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      money: expect.objectContaining({ kind: 'value-estimate' }),
+      turnUsageDetails: expect.objectContaining({ providerId, billingSource: 'subscription',
+        ...(view ? { providerName: `Borrowed ${providerId}` } : {}) }),
+    }));
+    for (const name of ['recordTurnSpend', 'recordSessionTurnSpend', 'recordSubscriptionCapacityTurn'])
+      expect(effects.fn(name), name).not.toHaveBeenCalled();
+    await h.dispose();
+  });
+
+  it('keeps a borrowed API provider as actual cost even when a local subscription shares its id', async () => {
+    const h = harness(undefined, 'claude-code');
+    borrow(h, 'team-api', 'api');
+    effects.fn('getActiveCatalog').mockReturnValue({ providers: [
+      { id: 'team-api', auth: { method: 'oauth', native: 'claude' }, access: { kind: 'subscription' } },
+    ] });
+    rememberDeviceProviders('lender', [borrowedView('team-api', { source: 'user', auth: { method: 'apiKey' }, access: { kind: 'api' } })]);
+    h.emit(event('status', { isRunning: true }, { source: 'claude-code' }));
+    h.emit(claudeDone(1));
+    await microtasks();
+    expect(effects.fn('recordSchedulerTurnCost')).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      money: expect.objectContaining({ kind: 'actual-cost', amount: 1 }),
+      turnUsageDetails: expect.objectContaining({ providerId: 'team-api', billingSource: 'provider' }),
+    }));
+    expect(effects.fn('recordTurnSpend')).toHaveBeenCalledOnce();
+    await h.dispose();
+  });
+
+  it.each([
+    ['claude-code', undefined], ['pi', undefined],
+    ['claude-code', { auth: { method: 'apiKey' }, access: { kind: 'api' } }],
+    ['pi', { source: 'user', auth: { method: 'oauth', native: 'claude' }, access: { kind: 'subscription' } }],
+  ] as const)('never charges a %s turn whose lending computer did not say how it is billed (local provider with the same id: %o)', async (source, local) => {
+    const h = harness(undefined, source);
+    borrow(h, 'team-source', 'api');
+    if (local) effects.fn('getActiveCatalog').mockReturnValue({ providers: [{ id: 'team-source', name: 'Local', ...local }] });
+    loaded.mockRejectedValue(new Error('offline'));
+    h.emit(event('status', { isRunning: true }, { source }));
+    h.emit(source === 'pi' ? event('done', { usage: usage('pi') }, { source }) : claudeDone(1));
+    await microtasks();
+    expect(effects.fn('recordTurnUsageOnMessage')).toHaveBeenCalledWith(expect.objectContaining({
+      turnUsageDetails: expect.objectContaining({ providerId: 'team-source', billingSource: 'unknown' }),
+    }));
+    for (const name of ['recordTurnSpend', 'recordSessionTurnSpend', 'recordSchedulerTurnCost'])
+      expect(effects.fn(name), name).not.toHaveBeenCalled();
+    await h.dispose();
+  });
+
+  it.each(['arrives', 'fails'] as const)('files borrowed Pi receipts once the lending computer catalog %s', async outcome => {
+    const h = harness(undefined, 'pi');
+    borrow(h, 'second-claude', 'subscription');
+    const writes = vi.fn<(name: string, rows: PiUsageWrite[]) => Promise<{ changed: boolean }>>(async () => ({ changed: true }));
+    effects.fn('getDbClient').mockReturnValue({ tx: writes, queryOne: async () => null });
+    let settle!: () => void;
+    loaded.mockImplementation(deviceId => new Promise<void>((resolve, reject) => {
+      settle = () => {
+        if (outcome === 'fails') return reject(new Error('offline'));
+        rememberDeviceProviders(deviceId, [borrowedView('second-claude',
+          { source: 'user', auth: { method: 'oauth', native: 'claude' }, access: { kind: 'subscription' } })]);
+        resolve();
+      };
+    }));
+    const receiptUsage = { ...usage('pi'), settlementId: 'borrowed', receipts: [{ ...segment, recordedAt: Date.now(), id: 'pi:1' }] };
+    h.emit(event('status', { isRunning: true }, { source: 'pi' }));
+    h.emit(event('account_usage', { type: 'pi/request_usage', usage: receiptUsage }, { source: 'pi' }));
+    await microtasks();
+    expect(writes).not.toHaveBeenCalled();
+    settle();
+    await flushSessionPiTurnUsage();
+    h.emit(event('done', { usage: receiptUsage }, { source: 'pi' }));
+    await flushSessionPiTurnUsage();
+    expect(loaded).toHaveBeenCalledOnce();
+    const rows = writes.mock.calls.flatMap(call => call[1]);
+    expect(rows.every(row => row.actualCost === false)).toBe(true);
+    if (outcome === 'arrives') {
+      expect(new Set(rows.map(row => row.model))).toEqual(new Set([expect.stringContaining('#billing=subscription')]));
+      expect(rows.some(row => (row.amount ?? 0) > 0)).toBe(true);
+    } else {
+      expect(rows.every(row => row.amount === 0 && !row.pricingPayload && !row.model.includes('#billing='))).toBe(true);
+    }
+    await h.dispose();
+  });
+
+  it.each([
+    ['claude-code', 'arrives'], ['pi', 'arrives'], ['claude-code', 'never answers'], ['pi', 'never answers'],
+  ] as const)('settles every record of a %s turn from one decision when the catalog %s after the turn ended', async (source, outcome) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const h = harness(undefined, source);
+      borrow(h, 'second-claude', 'subscription');
+      const writes = vi.fn<(name: string, rows: PiUsageWrite[]) => Promise<{ changed: boolean }>>(async () => ({ changed: true }));
+      effects.fn('getDbClient').mockReturnValue({ tx: writes, queryOne: async () => null });
+      const answer = (deviceId: string) => rememberDeviceProviders(deviceId, [borrowedView('second-claude',
+        { source: 'user', auth: { method: 'oauth', native: 'claude' }, access: { kind: 'subscription' } })]);
+      let arrive!: () => void;
+      loaded.mockImplementation(deviceId => new Promise<void>(resolve => { arrive = () => { answer(deviceId); resolve(); }; }));
+      const receipts = (id: string) => ({ ...usage('pi'), settlementId: 'late', receipts: [{ ...segment, recordedAt: Date.now(), id }] });
+      h.emit(event('status', { isRunning: true }, { source }));
+      h.emit(source === 'pi' ? event('done', { usage: receipts('pi:1') }, { source }) : claudeDone(1));
+      await microtasks();
+      for (const name of ['recordSchedulerTurnCost', 'recordTurnUsageOnMessage', 'recordModelTurnUsage'])
+        expect(effects.fn(name), name).not.toHaveBeenCalled();
+      expect(writes).not.toHaveBeenCalled();
+      if (outcome === 'arrives') arrive();
+      else {
+        await vi.advanceTimersByTimeAsync(30_000);
+        arrive();
+      }
+      await microtasks();
+      await flushSessionPiTurnUsage();
+      if (source === 'pi') {
+        h.emit(event('account_usage', { type: 'pi/request_usage', usage: receipts('pi:2') }, { source }));
+        await flushSessionPiTurnUsage();
+      }
+      const subscription = outcome === 'arrives';
+      const details = expect.objectContaining({ providerId: 'second-claude', billingSource: subscription ? 'subscription' : 'unknown' });
+      expect(effects.fn(subscription ? 'recordSchedulerTurnCost' : 'recordTurnUsageOnMessage'))
+        .toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ turnUsageDetails: details }));
+      expect(effects.fn(subscription ? 'recordTurnUsageOnMessage' : 'recordSchedulerTurnCost')).not.toHaveBeenCalled();
+      const rows = writes.mock.calls.flatMap(call => call[1]);
+      expect(rows.length > 0).toBe(source === 'pi');
+      expect(rows.every(row => row.model.includes('#billing=subscription') === subscription && !row.actualCost)).toBe(true);
+      expect(effects.fn('recordTurnSpend')).not.toHaveBeenCalled();
+      expect(loaded).toHaveBeenCalledOnce();
+      await h.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the turn decision for a Pi receipt that arrives after the turn ended', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const h = harness(undefined, 'pi');
+      borrow(h, 'second-claude', 'api');
+      const writes = vi.fn<(name: string, rows: PiUsageWrite[]) => Promise<{ changed: boolean }>>(async () => ({ changed: true }));
+      effects.fn('getDbClient').mockReturnValue({ tx: writes, queryOne: async () => null });
+      loaded.mockImplementationOnce(() => new Promise<void>(() => undefined));
+      loaded.mockImplementation(async deviceId => rememberDeviceProviders(deviceId, [borrowedView('second-claude',
+        { source: 'user', auth: { method: 'oauth', native: 'claude' }, access: { kind: 'subscription' } })]));
+      const receipts = (id: string) => ({ ...usage('pi'), settlementId: 'after-done', receipts: [{ ...segment, recordedAt: Date.now(), id }] });
+      h.emit(event('status', { isRunning: true }, { source: 'pi' }));
+      h.emit(event('done', { usage: receipts('pi:1') }, { source: 'pi' }));
+      h.emit(event('account_usage', { type: 'pi/request_usage', usage: receipts('pi:2') }, { source: 'pi' }));
+      await microtasks();
+      rememberDeviceProviders(loaded.mock.calls[0][0], [borrowedView('second-claude',
+        { source: 'user', auth: { method: 'apiKey' }, access: { kind: 'api' } })]);
+      await vi.advanceTimersByTimeAsync(30_000);
+      await flushSessionPiTurnUsage();
+      const rows = writes.mock.calls.flatMap(call => call[1]);
+      expect([...new Set(rows.map(row => row.receiptId))].sort()).toEqual(['pi:1', 'pi:2']);
+      expect(rows.some(row => row.model.includes('#billing=subscription'))).toBe(false);
+      expect(effects.fn('recordTurnUsageOnMessage')).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ turnUsageDetails: expect.objectContaining({ billingSource: 'provider' }) }));
+      await h.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('uses the lending computer catalog that arrives while the turn is running', async () => {
+    const h = harness(undefined, 'claude-code');
+    borrow(h, 'team-api', 'api');
+    loaded.mockImplementation(async deviceId => rememberDeviceProviders(deviceId, [
+      borrowedView('team-api', { source: 'user', auth: { method: 'apiKey' }, access: { kind: 'api' } }),
+    ]));
+    h.emit(event('status', { isRunning: true }, { source: 'claude-code' }));
+    await microtasks();
+    h.emit(claudeDone(1));
+    await microtasks();
+    expect(loaded).toHaveBeenCalledExactlyOnceWith('lender');
+    expect(effects.fn('recordSchedulerTurnCost')).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      money: expect.objectContaining({ kind: 'actual-cost' }),
+      turnUsageDetails: expect.objectContaining({ billingSource: 'provider', providerName: 'Borrowed team-api' }),
+    }));
+    await h.dispose();
+  });
 
   it.each(['remoteHostId', 'agentDeviceId'] as const)('counts only SSH Claude per-model deltas in product usage (%s)', async location => {
     const h = harness();
@@ -7385,6 +7720,7 @@ describe('auto-resume turn-ended marker hold', () => {
         getCoordinator: () => coordinator,
         hasPendingProviderGroupContinuation: () => false,
         markTurnEndedAfterPersistDrain: endAfterDrain,
+        recordClosedTurnEnd: vi.fn(),
       });
       const coordinator: AgentInputCoordinator = new AgentInputCoordinator({
         closeSessionForRebuild: async () => {},

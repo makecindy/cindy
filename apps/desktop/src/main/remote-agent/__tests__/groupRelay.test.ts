@@ -40,6 +40,7 @@ import {
   type HostedStartInput,
   type RemoteAgentGroupRelayDeps,
 } from '../host/runHost';
+import { classifySteerFailure } from '../../maker-ipc/steerDeliveryCore';
 import { managedSkillDigest } from '../managedSkillDigest';
 
 const GUEST_A = 'share-guest-a';
@@ -51,6 +52,7 @@ let root: string;
 
 interface Started {
   input: HostedStartInput;
+  handle?: AgentSessionHandle;
   sends: unknown[];
   modelChanges: unknown[][];
   modelProbes: unknown[][];
@@ -73,6 +75,8 @@ function fakeAgentHost(name: string, started: Started[], options: {
   isAgentAvailable?: Parameters<typeof createRemoteAgentHost>[0]['isAgentAvailable'];
   prepareImageEvent?: Parameters<typeof createRemoteAgentHost>[0]['prepareImageEvent'];
   imageArtifacts?: Parameters<typeof createRemoteAgentHost>[0]['imageArtifacts'];
+  checkHostedReserve?: Parameters<typeof createRemoteAgentHost>[0]['checkHostedReserve'];
+  onSteer?: () => void;
   failStart?: boolean;
   beforeStart?: (input: HostedStartInput) => Promise<void>;
   canSwitchLocalAccount?: (input: { providerId: string; hostSessionId: string; model: string }) => Promise<boolean>;
@@ -87,7 +91,7 @@ function fakeAgentHost(name: string, started: Started[], options: {
   relaySwitchLog?: Parameters<typeof createRemoteAgentHost>[0]['relaySwitchLog'];
   log?: Parameters<typeof createRemoteAgentHost>[0]['log'];
 }) {
-  return createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
+  return createRemoteAgentHost({ checkHostedReserve: options.checkHostedReserve ?? (async () => 'ok' as const),
     relaySwitchLog: options.relaySwitchLog,
     settleContextWindowBudget: options.settleContextWindowBudget,
     ...(options.managedSkills ? { managedSkills: options.managedSkills } : {}),
@@ -132,7 +136,7 @@ function fakeAgentHost(name: string, started: Started[], options: {
             record.sends.push(message);
             await options.onSend?.(record);
           },
-          async steer() {},
+          async steer() { options.onSteer?.(); },
           async setModel(...args: unknown[]) { record.modelChanges.push(args); },
           requiresModelSwitchRebuild(...args: unknown[]) { record.modelProbes.push(args); return false; },
           async abort() {},
@@ -152,6 +156,7 @@ function fakeAgentHost(name: string, started: Started[], options: {
           getUsageSnapshot: () => ({ tokenUsage: 0, contextTokens: 0, contextWindow: 0, costUsd: 0 }),
           setInteractionResolver() {},
         };
+        record.handle = handle;
         return handle;
       });
     },
@@ -273,14 +278,14 @@ function setup(options: {
   miniCapable?: boolean;
   isMemberAllowed?: (providerId: string, memberKey: string) => boolean;
   switchWorthy?: (failure: RelayRunFailure) => boolean;
-  mini?: { settleContextWindowBudget?: Parameters<typeof createRemoteAgentHost>[0]['settleContextWindowBudget'];
+  mini?: { checkHostedReserve?: Parameters<typeof createRemoteAgentHost>[0]['checkHostedReserve']; onSteer?: () => void; settleContextWindowBudget?: Parameters<typeof createRemoteAgentHost>[0]['settleContextWindowBudget'];
     beforeStart?: (input: HostedStartInput) => Promise<void>; failStart?: boolean; endImmediately?: boolean; onSend?: (record: Started) => void | Promise<void>;
     validateSendOptions?: AgentSessionHandle['validateSendOptions'];
     modelAccess?: Partial<NonNullable<Parameters<typeof createRemoteAgentHost>[0]['providerAccess']>>;
     isAgentAvailable?: Parameters<typeof createRemoteAgentHost>[0]['isAgentAvailable'] };
   log?: Parameters<typeof createRemoteAgentHost>[0]['log'];
   memberBinder?: Parameters<typeof createRemoteAgentHost>[0]['bindGuestProviderRoute'];
-  owner?: { settleContextWindowBudget?: Parameters<typeof createRemoteAgentHost>[0]['settleContextWindowBudget'];
+  owner?: { checkHostedReserve?: Parameters<typeof createRemoteAgentHost>[0]['checkHostedReserve']; onSteer?: () => void; settleContextWindowBudget?: Parameters<typeof createRemoteAgentHost>[0]['settleContextWindowBudget'];
     isOwnerCurrent?: (owner: unknown) => boolean; failStart?: boolean; onSend?: (record: Started) => void | Promise<void>;
     beforeStart?: (input: HostedStartInput) => Promise<void>;
     canSwitchLocalAccount?: (input: { providerId: string; hostSessionId: string; model: string }) => Promise<boolean>;
@@ -2507,6 +2512,171 @@ describe('provider group relay for shared users', () => {
   });
 });
 
+describe('provider group guest relay admission', () => {
+  const peer = (device: string, member = 'member-a') => providerShareGuestPeer('share-a', member, device);
+  const allocation = { op: 'allocate', agentKind: 'claude-code', model: 'claude-opus', sessionId: 'allocated' };
+
+  function group(failStart = false) {
+    const allocate = vi.fn(async (): Promise<{ deviceId: string; generation: string } | null> =>
+      ({ deviceId: 'mini', generation: runId() }));
+    const acceptRelay = vi.fn(async () => {});
+    const env = setup({ owner: { failStart, directGuestExecution: {
+      ownerScope: () => 'account', allocate: (controller, _, onPolicy) => {
+        if (controller !== peer('denied')) onPolicy?.(controller !== peer('restricted') && controller !== peer('restricted', 'other'));
+        return allocate();
+      }, acceptRelay, status() {}, release: async () => {}, switch: async () => ({}),
+      sessionAllowed: () => true, sessionDelegated: (_, id) => id === 'delegated',
+      usage() {}, delegate: async () => true, forget: () => true,
+    } } });
+    env.relay.plan.mockImplementation(async () => ({ kind: 'member', ...MEMBER_MINI }));
+    env.relay.noteStartFailure.mockReturnValue(false);
+    const open = (device: string, session = device) => openAsGuest(env, peer(device), openPayload(session));
+    return { env, allocate, acceptRelay, open, dispose: async () => {
+      await env.owner.dispose();
+      await Promise.all(Object.values(env.members).map(host => host.dispose()));
+    } };
+  }
+
+  it('counts racing opens across devices, releases rejected reservations and preserves direct, owner and resumed tasks', async () => {
+    const { env, acceptRelay, open, dispose } = group();
+    try {
+      await env.owner.handle(peer('healthy', 'other'), allocation);
+      const results = await Promise.allSettled(Array.from({ length: 5 }, (_, i) => open('guest-' + i)));
+      const opened = results.flatMap(result => result.status === 'fulfilled' ? [result.value] : []);
+      expect(opened).toHaveLength(4);
+      expect(results.find(result => result.status === 'rejected')?.reason.message).toContain('[MEMBER_RELAY_LIMIT]');
+      expect(env.memberStarted.mini).toHaveLength(4);
+      expect(acceptRelay).toHaveBeenCalledTimes(4);
+      const release = vi.fn();
+      env.relay.plan.mockResolvedValueOnce({ kind: 'member', ...MEMBER_MINI, load: { setRunning: vi.fn(), release } });
+      acceptRelay.mockClear();
+      await expect(open('rotated')).rejects.toThrow('[MEMBER_RELAY_LIMIT]');
+      expect(release).toHaveBeenCalledTimes(1);
+      expect(acceptRelay).not.toHaveBeenCalled();
+      const direct = await open('rotated', 'delegated');
+      const owner = await openAsGuest(env, OWNER_DEVICE, openPayload('owner-local'));
+      expect(env.ownerStarted).toHaveLength(2);
+      await direct.client.close('close', 'navigation');
+      await owner.client.close('close', 'navigation');
+      const other = await openAsGuest(env, peer('other', 'other'), openPayload('other-task'));
+      await other.client.close('close', 'navigation');
+      await env.owner.handle(peer('fallback'), allocation);
+      const fallback = await open('fallback', 'allocated');
+      await fallback.client.close('close', 'navigation');
+      await expect(open('fallback', 'different')).rejects.toThrow('[MEMBER_RELAY_LIMIT]');
+      const resumed = await openAsGuest(env, peer('fallback'), openPayload('allocated',
+        { options: { resumeSessionId: fallback.started.id } }));
+      await resumed.client.close('close', 'navigation');
+      await opened[0].client.close('close', 'navigation');
+      acceptRelay.mockRejectedValueOnce(new Error('handoff failed'));
+      await expect(open('handoff')).rejects.toThrow('handoff failed');
+      const connect = env.relay.connect.getMockImplementation()!;
+      env.relay.connect.mockImplementationOnce(() => { throw new Error('executor offline'); });
+      await expect(open('failed')).rejects.toThrow('executor offline');
+      env.relay.connect.mockImplementation(connect);
+      const replacement = await open('replacement');
+      env.memberStarted.mini.at(-1)!.end(new Error('stream stopped'));
+      await waitFor(replacement.isClosed);
+      const recovered = await open('recovered');
+      await recovered.client.close('close', 'navigation');
+    } finally { await dispose(); }
+  });
+
+  it('counts live direct fallbacks against fresh relays without blocking or charging a matching fallback', async () => {
+    const { env, open, dispose } = group();
+    try {
+      const fallback = async (device: string) => {
+        await env.owner.handle(peer(device), { ...allocation, sessionId: device });
+        return open(device);
+      };
+      const active = await Promise.all(['a', 'b', 'c', 'd'].map(fallback));
+      await expect(open('rotated')).rejects.toThrow('[MEMBER_RELAY_LIMIT]');
+      const extra = await fallback('extra');
+      await extra.client.close('close', 'navigation');
+      await expect(open('extra')).rejects.toThrow('[MEMBER_RELAY_LIMIT]');
+      await active[0].client.close('close', 'navigation');
+      for (let i = 0; i < 12; i++) {
+        const next = await open('fresh-' + i);
+        await next.client.close('close', 'navigation');
+      }
+      await expect(open('limited')).rejects.toThrow('[MEMBER_RELAY_RATE]');
+    } finally { await dispose(); }
+  });
+
+  it('keeps a resumed relay in member concurrency without counting another new open', async () => {
+    const { env, open, dispose } = group();
+    try {
+      await env.owner.handle(peer('healthy', 'other'), allocation);
+      const original = await open('returning');
+      await Promise.all(['a', 'b', 'c'].map(id => open(id)));
+      await original.client.close('close', 'navigation');
+      const resumed = await openAsGuest(env, peer('returning'), openPayload('returning',
+        { options: { resumeSessionId: original.started.id } }));
+      await expect(open('rotated')).rejects.toThrow('[MEMBER_RELAY_LIMIT]');
+      await resumed.client.close('close', 'navigation');
+      for (let i = 0; i < 8; i++) {
+        const next = await open('next-' + i);
+        await next.client.close('close', 'navigation');
+      }
+      await expect(open('extra')).rejects.toThrow('[MEMBER_RELAY_RATE]');
+    } finally { await dispose(); }
+  });
+
+  it('tracks local failover and returns the slot when connecting the replacement throws', async () => {
+    const { env, open, dispose } = group(true);
+    try {
+      await env.owner.handle(peer('ok'), allocation);
+      await Promise.all(['a', 'b', 'c'].map(id => open(id)));
+      env.relay.noteStartFailure.mockReturnValue(true);
+      env.relay.plan.mockResolvedValueOnce({ kind: 'local' });
+      env.relay.connect.mockImplementationOnce(() => { throw new Error('replacement offline'); });
+      await expect(open('failed-local')).rejects.toThrow('replacement offline');
+      expect(env.owner.runCount()).toBe(3);
+      env.relay.plan.mockResolvedValueOnce({ kind: 'local' });
+      const switched = await open('switched');
+      await expect(open('busy')).rejects.toThrow('[MEMBER_RELAY_LIMIT]');
+      await switched.client.close('close', 'navigation');
+      const replacement = await open('replacement');
+      await replacement.client.close('close', 'navigation');
+    } finally { await dispose(); }
+  });
+
+  it('admits relays during cold start and degradation, then counts the survivors when direct allocation recovers', async () => {
+    const { env, allocate, open, dispose } = group();
+    try {
+      const first = await Promise.all(Array.from({ length: 5 }, (_, i) => open('legacy-' + i)));
+      await env.owner.handle(peer('healthy', 'other'), allocation);
+      await expect(open('after-cold-start')).rejects.toThrow('[MEMBER_RELAY_LIMIT]');
+      expect(env.owner.runCount()).toBe(5);
+      await Promise.all(first.map(item => item.client.close('close', 'navigation')));
+      await env.owner.handle(peer('ok'), allocation);
+      const guests = await Promise.all(Array.from({ length: 4 }, (_, i) => open('guest-' + i)));
+      await expect(open('extra')).rejects.toThrow('[MEMBER_RELAY_LIMIT]');
+      allocate.mockResolvedValueOnce(null).mockResolvedValueOnce(null);
+      await env.owner.handle(peer('restricted'), allocation);
+      await env.owner.handle(peer('restricted', 'other'), allocation);
+      const allowed = await open('restricted', 'allocated');
+      await allowed.client.close('close', 'navigation');
+      allocate.mockResolvedValueOnce(null);
+      await env.owner.handle(peer('denied'), allocation);
+      await expect(open('denied', 'allocated')).rejects.toThrow('[MEMBER_RELAY_LIMIT]');
+      await expect(open('extra')).rejects.toThrow('[MEMBER_RELAY_LIMIT]');
+      allocate.mockResolvedValueOnce(null);
+      await env.owner.handle(peer('unavailable', 'other'), allocation);
+      await expect(open('extra')).rejects.toThrow('[MEMBER_RELAY_LIMIT]');
+      allocate.mockRejectedValueOnce(new Error('allocation unavailable'));
+      await expect(env.owner.handle(peer('unavailable'), allocation)).rejects.toThrow('allocation unavailable');
+      const degraded = await open('extra');
+      await guests[0].client.close('close', 'navigation');
+      await env.owner.handle(peer('recovered', 'other'), allocation);
+      await expect(open('after-recovery')).rejects.toThrow('[MEMBER_RELAY_LIMIT]');
+      await degraded.client.close('close', 'navigation');
+      const replacement = await open('replacement');
+      await replacement.client.close('close', 'navigation');
+    } finally { await dispose(); }
+  });
+});
+
 describe('provider group relay: starting, load and cleanup', () => {
   it.each(['caps', 'open'])('rechecks the reserved member after %s before sending any task', async phase => {
     let allowed = true;
@@ -2888,6 +3058,113 @@ describe('provider group "switch to another computer" for shared users', () => {
         for (const host of [env.owner, ...Object.values(env.members)]) { await host.abortAll(); host.dispose(); }
       }
     }
+  });
+
+  it.each((['local', 'member'] as const).flatMap(placement =>
+    (['below-reserve', 'quota-unreadable'] as const).map(status => ({ placement, status }))))(
+    'tells a guest a message added to a running turn was not sent when the $placement computer reports $status', async ({ placement, status }) => {
+      const onSteer = vi.fn();
+      const checkHostedReserve = vi.fn(async (): Promise<'ok' | typeof status> => 'ok');
+      const env = setup({ plans: [placement === 'local' ? { kind: 'local' } : { kind: 'member', ...MEMBER_MINI }],
+        [placement === 'local' ? 'owner' : 'mini']: { checkHostedReserve, onSteer } });
+      const guest = await openAsGuest(env, GUEST_A, openPayload(SESSION));
+      try {
+        const steer = () => guest.client.call('steer', [{ content: 'one more thing', attachments: [] }, {}]);
+        await steer();
+        expect(onSteer).toHaveBeenCalledTimes(1);
+
+        checkHostedReserve.mockResolvedValue(status);
+        const failure = await steer().catch((error: unknown) => error);
+
+        expect(onSteer).toHaveBeenCalledTimes(1);
+        expect(classifySteerFailure(failure)).toBe('not-inserted-queue-allowed');
+        if (placement === 'local') expect(String(failure)).toContain('owner quota reserve');
+        expect(JSON.stringify((failure as { info?: unknown }).info)).not.toContain('MODEL_SELECTION_UNAVAILABLE');
+      } finally {
+        await guest.client.close('close', 'navigation');
+        for (const host of [env.owner, ...Object.values(env.members)]) await host.dispose();
+      }
+    });
+
+  describe('a message added to a running turn that fails', () => {
+    type Placement = 'local' | 'member';
+    const budgetPaused = () => { throw new Error('[REMOTE_AGENT_MEMBER_BUDGET_PAUSED] guest budget'); };
+
+    async function runningTurn(placement: Placement) {
+      const gate = { paused: false, current: true, allowed: (): boolean => true, check: async (): Promise<'ok'> => 'ok' };
+      const lostSteers: Array<() => Promise<unknown>> = [];
+      const onSteer = vi.fn<() => void>();
+      const executor = { onSteer, checkHostedReserve: () => gate.check(), modelAccess: { isAllowed: () => gate.allowed() } };
+      const env = setup({
+        plans: [placement === 'local' ? { kind: 'local' } : { kind: 'member', ...MEMBER_MINI }],
+        isMemberAllowed: () => !gate.paused,
+        owner: { isOwnerCurrent: () => gate.current, ...(placement === 'local' ? executor : {}) },
+        mini: placement === 'member' ? executor : {},
+        intercept: async (_device, request, forward) => {
+          const value = await forward();
+          if (request.op === 'call' && request.method === 'steer') await lostSteers.shift()?.();
+          return value;
+        },
+      });
+      const guest = await openAsGuest(env, GUEST_A, openPayload(SESSION));
+      const engine = (placement === 'local' ? env.ownerStarted : env.memberStarted.mini)[0];
+      return { gate, lostSteers, onSteer, engine,
+        steer: () => guest.client.call('steer', [{ content: 'one more thing', attachments: [] }, {}])
+          .then(() => { throw new Error('was sent'); }, (error: unknown) => error as RemoteAgentRemoteError),
+        async close() {
+          await guest.client.close('close', 'navigation');
+          for (const host of [env.owner, ...Object.values(env.members)]) await host.dispose();
+        } };
+    }
+    type Turn = Awaited<ReturnType<typeof runningTurn>>;
+
+    const refusals: Array<[string, Placement[], (turn: Turn) => void, RegExp]> = [
+      ['the member is paused', ['local', 'member'], turn => { turn.gate.paused = true; }, /member is paused or no longer available/],
+      ['the provider is no longer allowed', ['local'], turn => { turn.gate.allowed = () => false; }, /not allowed for remote use/],
+      ['the provider is no longer allowed', ['member'], turn => { turn.gate.allowed = () => false; }, /^\[REMOTE_AGENT_UNAVAILABLE\] (?!.*not allowed)/],
+      ['the budget is used up', ['local', 'member'], turn => { turn.gate.allowed = budgetPaused; }, /guest budget/],
+      ['the agent cannot take it', ['local', 'member'], turn => { Reflect.deleteProperty(turn.engine.handle!, 'steer'); }, /steer is not supported/],
+      ['the task has ended', ['local'], turn => { turn.gate.check = async () => {
+        turn.gate.current = false;
+        setImmediate(() => { turn.gate.current = true; });
+        return 'ok';
+      }; }, /task has ended/],
+    ];
+    it.each(refusals.flatMap(([reason, placements, refuse, message]) =>
+      placements.map(placement => ({ reason, placement, refuse, message }))))(
+      'was not sent if $reason ($placement)', async ({ placement, refuse, message }) => {
+        const turn = await runningTurn(placement);
+        try {
+          refuse(turn);
+
+          const failure = await turn.steer();
+
+          expect(failure.message).toMatch(message);
+          expect(classifySteerFailure(failure)).toBe('not-inserted-queue-allowed');
+          expect(turn.onSteer).not.toHaveBeenCalled();
+        } finally { await turn.close(); }
+      });
+
+    it.each(['local', 'member'] as const)('may have been sent if the agent fails after taking it (%s)', async placement => {
+      const turn = await runningTurn(placement);
+      try {
+        turn.onSteer.mockImplementation(() => { throw new Error('connection to the engine was lost'); });
+
+        expect(classifySteerFailure(await turn.steer())).toBe('uncertain');
+        expect(turn.onSteer).toHaveBeenCalledTimes(1);
+      } finally { await turn.close(); }
+    });
+
+    it('may have been sent if the connection to the member drops after forwarding it', async () => {
+      const turn = await runningTurn('member');
+      try {
+        turn.lostSteers.push(async () => { throw new Error('[REMOTE_AGENT_UNAVAILABLE] connection lost'); });
+        turn.onSteer.mockImplementation(() => { throw new Error('[REMOTE_AGENT_UNAVAILABLE] connection lost'); });
+
+        expect(classifySteerFailure(await turn.steer())).toBe('uncertain');
+        expect(turn.onSteer).toHaveBeenCalledTimes(1);
+      } finally { await turn.close(); }
+    });
   });
 
   it.each((['local', 'member'] as const).flatMap(placement =>
@@ -3611,6 +3888,70 @@ describe('provider group "switch to another computer" for shared users', () => {
       }
     },
   );
+
+  it.each([
+    { label: 'the visitor waits before uploading', wait: 10_000, transfer: 2_000, chunks: 2, locked: false },
+    { label: 'the repeated upload is slow', wait: 1_000, transfer: 11_000, chunks: 2, locked: false },
+    { label: 'the open is handled under the direct guest lock', wait: 1_000, transfer: 11_000, chunks: 2, locked: true },
+    { label: 'the payload arrives as one chunk', wait: 12_000, transfer: 0, chunks: 1, locked: false },
+    { label: 'nothing was uploaded separately', wait: 12_000, transfer: 0, chunks: 0, locked: false },
+  ])('shows where the time before redemption went when $label', async ({ wait, transfer, chunks, locked }) => {
+    const rows: Record<string, unknown>[] = [];
+    const env = setup({
+      owner: {
+        relaySwitchLog: (_message, fields) => rows.push(fields),
+        ...(locked ? { directGuestExecution: {
+          ownerScope: () => 'owner', sessionDelegated: () => false, sessionAllowed: () => true, switched: async () => true,
+        } as unknown as Parameters<typeof createRemoteAgentHost>[0]['directGuestExecution'] } : {}),
+      },
+      plans: [{ kind: 'member', ...MEMBER_MINI }, { kind: 'member', ...MEMBER_STUDIO }, { kind: 'member', ...MEMBER_STUDIO }],
+    });
+    let clock = 50_000;
+    const timer = vi.spyOn(performance, 'now').mockImplementation(() => clock);
+    try {
+      const first = await openAsGuest(env, GUEST_A, openPayload(SESSION, { acceptsGroupSwitch: true }));
+      env.memberStarted.mini[0].emit(USAGE_LIMIT_ERROR);
+      await waitFor(() => switchTokenIn(first.stream) !== undefined);
+      await first.client.close('close', 'navigation');
+      const payload = openPayload(SESSION, { acceptsGroupSwitch: true, groupSwitchToken: switchTokenIn(first.stream)! });
+      const gz = gzipSync(JSON.stringify(payload));
+      const chunkBytes = Math.ceil(gz.length / Math.max(1, chunks));
+      const uploadId = runId();
+      const upload = (index: number) => env.owner.handle(GUEST_A, {
+        op: 'upload', uploadId, index, data: gz.subarray(index * chunkBytes, (index + 1) * chunkBytes).toString('base64'),
+      });
+      clock += wait;
+      for (let index = 0; index < chunks; index += 1) {
+        if (index > 0) clock += transfer;
+        await upload(index);
+      }
+      const settle = chunks > 0 ? 500 : 0;
+      clock += settle;
+      if (chunks > 0) await upload(chunks - 1);
+      env.relay.plan.mockImplementationOnce(async () => {
+        clock += 600;
+        return { kind: 'member', ...MEMBER_STUDIO };
+      });
+      const replacement = runId();
+      await env.owner.handle(GUEST_A, {
+        op: 'open', runId: replacement, agentKind: 'claude-code',
+        payload: chunks === 0 ? { json: payload } : { uploadId, chunks, bytes: gz.length },
+      });
+      const redemption = rows.find(row => row.stage === 'redemption');
+      expect(redemption).toMatchObject({
+        outcome: 'accepted', runRef: replacement.slice(0, 13), openReceivedMs: wait + transfer + settle, elapsedMs: wait + transfer + settle + 600,
+      });
+      if (chunks === 0) expect(Object.keys(redemption!).filter(name => /^upload|Chunk/.test(name))).toEqual([]);
+      else expect(redemption).toMatchObject({
+        firstChunkReceivedMs: wait, lastChunkReceivedMs: wait + transfer, uploadBytes: gz.length, uploadChunks: chunks,
+      });
+      expect(rows.filter(row => row.stage !== 'redemption' && ('openReceivedMs' in row || 'firstChunkReceivedMs' in row))).toEqual([]);
+    } finally {
+      timer.mockRestore();
+      await env.owner.dispose();
+      await Promise.all(Object.values(env.members).map(member => member.dispose()));
+    }
+  });
 
   it.each(['relay to host', 'host to relay'] as const)(
     'attributes the final startup and terminal logs when the first executor fails (%s)', async direction => {

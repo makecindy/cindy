@@ -1,13 +1,32 @@
-import { matchEngineKind, type Maker, type RewindCommitOptions, type Session } from '@cindy/maker-core';
+import { matchEngineKind, type ActiveNativeTurn, type Maker, type RewindCommitOptions, type Session } from '@cindy/maker-core';
 import { matchesHostIpcOwnerStamp, type HostIpcHandlerContext, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { isDeepStrictEqual } from 'node:util';
 import type Database from 'better-sqlite3';
 import { getCurrentDbClientSnapshot } from '../../../../desktop/src/main/localDb/client/current.js';
-import { buildNativeContextReset, loadRewindContext, type RewindOrchestrationPorts } from '../../../../desktop/src/main/maker-orchestration/rewind.js';
+import {
+  buildNativeContextReset,
+  collectCodexRowTurnIds,
+  hasLinkedPiUserEntry,
+  hasRetainedPiNativeUserBeforeTail,
+  isCompletedMainThreadAssistantRow,
+  isIntactNativeRelocationBoundary,
+  isIntactParkedReturnBoundary,
+  isMainThreadUserRow,
+  isNativeTurnOutputRow,
+  isUnattributedReplayAssistantRow,
+  loadRewindContext,
+  readCodexActiveNativeTurns,
+  readLiveCodexFailedSamplingTurnId,
+  readPiActiveBranchUserEntryIds,
+  resolveRetainedCodexTurnBeforeTarget,
+  type CodexRetainedTurnResolution,
+  type RewindOrchestrationPorts,
+} from '../../../../desktop/src/main/maker-orchestration/rewind.js';
 import {
   isCodexNativeThreadStart, resolveCodexForkEventTimestamp, resolveCodexTurnAnchor, type CodexNativeBoundaryRow,
 } from '../../../../desktop/src/main/maker-orchestration/fork.js';
 import { requireString, throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
+import { isEditableVisibleUserRow } from '../../../../desktop/src/shared/interruptedTurn.js';
 import type { DomainAdmissionLease } from '../../assembly/domain-admission.js';
 import { bindSessionHistoryRestore } from '../../assembly/session-history-restore.js';
 import type { RestoreWorkspace } from '../wave4/restoreWorkspace.js';
@@ -63,30 +82,214 @@ function readAnchor(db: Database.Database, session: Task, clientId: string): Anc
   return row;
 }
 
-function nativePlan(db: Database.Database, session: Session, anchor: Anchor): NativePlan {
-  const rows = db.prepare(`SELECT id, role,
-    CASE WHEN role = 'agent_switch' OR (role = 'assistant' AND ? = 'codex') THEN content ELSE '' END AS content,
+function inspectNativeBoundary(db: Database.Database, session: Session, anchor: Anchor) {
+  const rows = db.prepare(`SELECT id, client_id AS clientId, role,
+    CASE WHEN role IN ('agent_switch', 'user', 'assistant') THEN content ELSE '' END AS content,
+    CASE WHEN role IN ('agent_switch', 'context_rebuild') AND json_valid(content) AND json_type(content, '$.consumed') = 'true' THEN 1 ELSE 0 END AS boundaryConsumed,
+    CASE WHEN role = 'agent_switch' AND json_valid(content) AND json_type(content, '$.resumed') = 'true' THEN 1 ELSE 0 END AS boundaryResumed,
+    CASE WHEN role IN ('agent_switch', 'context_rebuild') AND json_valid(content) AND json_type(content, '$.sourceUserClientId') = 'text' THEN json_extract(content, '$.sourceUserClientId') ELSE NULL END AS rebuildSourceUserClientId,
+    CASE WHEN role = 'context_rebuild' AND json_valid(content) AND json_type(content, '$.reason') = 'text' THEN json_extract(content, '$.reason') ELSE NULL END AS boundaryReason,
+    CASE WHEN role = 'agent_switch' AND json_valid(content) AND COALESCE(json_extract(content, '$.nativeHistory'), '') = 'fallback' THEN 1 ELSE 0 END AS fallbackNativeHistory,
+    CASE WHEN role = 'agent_switch' AND json_valid(content) AND (
+      (json_type(content, '$.refusedTurnClientId') = 'text' AND length(json_extract(content, '$.refusedTurnClientId')) > 0)
+      OR json_type(content, '$.accountReplay') = 'object'
+      OR COALESCE(json_extract(content, '$.switchReason'), '') = 'quota-rebalance'
+    ) THEN 1 ELSE 0 END AS hasSwitchReplayMeta,
     agent_meta AS agentMeta, created_at AS createdAt
     FROM messages WHERE session_id = ? AND created_at > ? AND (rewind_at IS NULL OR role = 'context_rebuild')
     AND role IN ('user','assistant','tool_use','tool_result','thinking','agent_switch','context_rebuild')
-    ORDER BY created_at, rowid`).all(session.agentKind, session.id, anchor.clear ?? -1) as (CodexNativeBoundaryRow & { id: string })[];
+    ORDER BY created_at, rowid`).all(session.id, anchor.clear ?? -1) as (CodexNativeBoundaryRow & {
+      id: string;
+      clientId: string;
+      boundaryConsumed: number;
+      boundaryResumed: number;
+      rebuildSourceUserClientId: string | null;
+      boundaryReason: string | null;
+      fallbackNativeHistory: number;
+      hasSwitchReplayMeta: number;
+    })[];
   const index = rows.findIndex(row => row.id === anchor.id);
-  if (index < 0) return changed();
+  if (index < 0) return { kind: 'changed' as const };
   const tail = rows.slice(index);
-  if (tail.some(row => row.role === 'agent_switch' || row.role === 'context_rebuild')) return unsupported();
+  if (tail.some(row => row.role === 'agent_switch' || row.role === 'context_rebuild')) return { kind: 'unsupported' as const };
   const turns = tail.filter(row => row.role === 'user');
-  if (turns.some(row => row.agentMeta && JSON.parse(row.agentMeta)?.queuedBatchHeadClientId)) return unsupported();
+  if (turns.some(row => row.agentMeta && JSON.parse(row.agentMeta)?.queuedBatchHeadClientId)) return { kind: 'unsupported' as const };
   const before = rows.slice(0, index);
-  const tailTurnsToDrop = turns.length;
+  let lastBoundaryIndex = -1;
+  for (let i = before.length - 1; i >= 0; i -= 1) {
+    const row = before[i]!;
+    if (
+      row.role === 'context_rebuild' ||
+      (row.role === 'agent_switch' && !isIntactNativeRelocationBoundary(row))
+    ) {
+      lastBoundaryIndex = i;
+      break;
+    }
+  }
+  let blockedByBoundary = false;
+  let needsNativeRetainedTurnProbe = false;
+  let retainedCodexLastTurnId: string | undefined;
+  let boundaryCreatedAt: number | undefined;
+  let boundaryResumed = false;
+  if (lastBoundaryIndex >= 0) {
+    const boundary = before[lastBoundaryIndex]!;
+    boundaryCreatedAt = boundary.createdAt;
+    boundaryResumed = boundary.boundaryResumed === 1;
+    if (!isIntactParkedReturnBoundary(boundary)) {
+      const beforeBoundary = before.slice(0, lastBoundaryIndex);
+      const afterBoundary = before.slice(lastBoundaryIndex + 1);
+      const hasPriorUser = beforeBoundary.some(row => row.role === 'user');
+      const hasVisibleUserAfter = afterBoundary.some(row => isEditableVisibleUserRow(row));
+      const liveSdkSessionId = nativeId(session.sdkSessionId) ?? undefined;
+      const hasExplicitSourceReplay =
+        boundary.boundaryConsumed === 1 &&
+        ((typeof boundary.rebuildSourceUserClientId === 'string' && boundary.rebuildSourceUserClientId.length > 0) ||
+          (boundary.role === 'context_rebuild' && boundary.boundaryReason === 'native-session-recovery') ||
+          (boundary.role === 'agent_switch' && boundary.hasSwitchReplayMeta === 1));
+      const hiddenUserIndex =
+        boundary.boundaryConsumed === 1
+          ? afterBoundary.findIndex(row => row.role === 'user' && isMainThreadUserRow(row))
+          : -1;
+      const hasConsumedHiddenUser = hiddenUserIndex >= 0;
+      const outputRows = boundary.boundaryConsumed === 1 ? afterBoundary : [];
+      const hasNativeOutputAfter = outputRows.some(row => isNativeTurnOutputRow(row, liveSdkSessionId));
+      const hasUnattributedReplayAssistantAfter = outputRows.some(row => isUnattributedReplayAssistantRow(row));
+      let hasRetainedCodexFailedSamplingTurn = false;
+      if (!hasNativeOutputAfter && session.agentKind === 'codex' && liveSdkSessionId) {
+        for (let i = outputRows.length - 1; i >= 0; i -= 1) {
+          const failedTurnId = readLiveCodexFailedSamplingTurnId(outputRows[i]!, liveSdkSessionId);
+          if (!failedTurnId) continue;
+          hasRetainedCodexFailedSamplingTurn = true;
+          if (!outputRows.slice(i + 1).some(row => row.role === 'user')) {
+            retainedCodexLastTurnId = failedTurnId;
+          }
+          break;
+        }
+      }
+      let hasFallbackSwitchSourceReplay = false;
+      if (
+        boundary.boundaryConsumed === 1 &&
+        boundary.fallbackNativeHistory === 1 &&
+        !hasExplicitSourceReplay &&
+        !hasConsumedHiddenUser &&
+        !hasUnattributedReplayAssistantAfter
+      ) {
+        let latestPriorUserIndex = -1;
+        for (let i = beforeBoundary.length - 1; i >= 0; i -= 1) {
+          const row = beforeBoundary[i]!;
+          if (row.role === 'user' && isMainThreadUserRow(row)) {
+            latestPriorUserIndex = i;
+            break;
+          }
+        }
+        hasFallbackSwitchSourceReplay =
+          latestPriorUserIndex >= 0 &&
+          !beforeBoundary.slice(latestPriorUserIndex + 1).some(row => isCompletedMainThreadAssistantRow(row));
+      }
+      const hasConsumedSourceReplay =
+        hasExplicitSourceReplay ||
+        hasUnattributedReplayAssistantAfter ||
+        hasFallbackSwitchSourceReplay;
+      const hasAcceptedPiHiddenTurnAfter =
+        session.agentKind === 'pi' &&
+        boundary.boundaryConsumed === 1 &&
+        afterBoundary.some(row => row.role === 'user' && isMainThreadUserRow(row) && hasLinkedPiUserEntry(row));
+      blockedByBoundary =
+        hasPriorUser &&
+        !hasVisibleUserAfter &&
+        !hasNativeOutputAfter &&
+        !hasRetainedCodexFailedSamplingTurn &&
+        !hasAcceptedPiHiddenTurnAfter;
+      needsNativeRetainedTurnProbe =
+        blockedByBoundary &&
+        (session.agentKind === 'pi' || session.agentKind === 'codex') &&
+        (hasConsumedSourceReplay || hasConsumedHiddenUser);
+    }
+  }
+  return {
+    kind: 'ready' as const,
+    before,
+    tail,
+    tailTurnsToDrop: turns.length,
+    blockedByBoundary,
+    needsNativeRetainedTurnProbe,
+    retainedCodexLastTurnId,
+    boundaryCreatedAt,
+    boundaryResumed,
+  };
+}
+
+function needsNativeRetainedTurnProbe(db: Database.Database, session: Session, anchor: Anchor): boolean {
+  const inspection = inspectNativeBoundary(db, session, anchor);
+  return inspection.kind === 'ready' && inspection.needsNativeRetainedTurnProbe;
+}
+
+interface HostNativeBoundaryProbe {
+  piActiveUserEntryIds?: readonly string[] | null;
+  codexActiveNativeTurns?: readonly ActiveNativeTurn[] | null;
+}
+
+function nativePlan(
+  db: Database.Database,
+  session: Session,
+  anchor: Anchor,
+  nativeProbe?: HostNativeBoundaryProbe,
+): NativePlan {
+  const inspection = inspectNativeBoundary(db, session, anchor);
+  if (inspection.kind === 'changed') return changed();
+  if (inspection.kind === 'unsupported') return unsupported();
+  let codexProbedResolution: CodexRetainedTurnResolution | undefined;
+  let hasRetainedProbedTurn = false;
+  if (inspection.needsNativeRetainedTurnProbe) {
+    if (session.agentKind === 'pi') {
+      hasRetainedProbedTurn = hasRetainedPiNativeUserBeforeTail(
+        nativeProbe?.piActiveUserEntryIds,
+        inspection.tailTurnsToDrop,
+        anchor.agentMeta,
+      );
+    } else if (session.agentKind === 'codex') {
+      const liveSdkSessionId = nativeId(session.sdkSessionId) ?? undefined;
+      const tailKnownTurnIds = liveSdkSessionId
+        ? collectCodexRowTurnIds(inspection.tail, liveSdkSessionId)
+        : undefined;
+      codexProbedResolution = nativeProbe?.codexActiveNativeTurns
+        ? resolveRetainedCodexTurnBeforeTarget(nativeProbe.codexActiveNativeTurns, anchor.createdAt, {
+            tailKnownTurnIds,
+            ...(inspection.boundaryResumed && inspection.boundaryCreatedAt !== undefined
+              ? {
+                  minRetainedStartedAtSec: Math.floor(inspection.boundaryCreatedAt / 1000),
+                  excludeMinRetainedSecond: true,
+                }
+              : {}),
+          })
+        : { status: 'ambiguous' };
+      if (codexProbedResolution.status === 'ambiguous') {
+        throwIpcError('REWIND_UNSUPPORTED_HISTORY', 'Unable to determine Codex native turn cutoff before rewind');
+      }
+      hasRetainedProbedTurn = codexProbedResolution.status === 'retained';
+    }
+  }
+  if (inspection.blockedByBoundary && !hasRetainedProbedTurn) {
+    return unsupported();
+  }
+  const { before, tailTurnsToDrop } = inspection;
   return matchEngineKind<NativePlan>(session.agentKind, {
     acp: unsupported,
     pi: () => ({ user: '', prior: '', options: { tailTurnsToDrop } }),
     codex: () => {
-      const lastTurnId = resolveCodexTurnAnchor(before, session.sdkSessionId);
+      const codexTailTurnsToDrop = codexProbedResolution?.tailTurnsToDrop ?? tailTurnsToDrop;
+      const lastTurnId =
+        resolveCodexTurnAnchor(before, session.sdkSessionId) ??
+        inspection.retainedCodexLastTurnId ??
+        codexProbedResolution?.lastTurnId;
       const forkAtTimestampMs = lastTurnId ? undefined : resolveCodexForkEventTimestamp(before);
       const rewindsToNativeThreadStart = !lastTurnId && forkAtTimestampMs === undefined &&
         isCodexNativeThreadStart(before, session.sdkSessionId);
-      return { user: '', prior: '', options: { tailTurnsToDrop, lastTurnId, forkAtTimestampMs, rewindsToNativeThreadStart } };
+      return {
+        user: '',
+        prior: '',
+        options: { tailTurnsToDrop: codexTailTurnsToDrop, lastTurnId, forkAtTimestampMs, rewindsToNativeThreadStart },
+      };
     },
     'claude-code': unsupported,
   });
@@ -174,13 +377,47 @@ export function bindRewindCommitSource(ports: RewindSources) {
     if (restore && !workspace) return unsupported();
     const targetClientId = context?.targetClientId ?? repeated?.head ?? clientId;
     const anchor = withDb(db => readAnchor(db, task, targetClientId));
+    let nativeProbe: HostNativeBoundaryProbe | undefined;
+    if (
+      !repeated &&
+      !replayed &&
+      (original?.agentKind === 'pi' || original?.agentKind === 'codex') &&
+      original.getStatus() === 'active' &&
+      !original.isTurnRunning() &&
+      withDb(db => needsNativeRetainedTurnProbe(db, original, anchor))
+    ) {
+      if (original.agentKind === 'pi') {
+        const probe = await readPiActiveBranchUserEntryIds(original);
+        assertWriter();
+        if (probe.status !== 'ok') {
+          throwIpcError(
+            'REWIND_UNSUPPORTED_HISTORY',
+            'Unable to inspect live Pi session history before rewind',
+          );
+        }
+        nativeProbe = { piActiveUserEntryIds: probe.entryIds };
+      } else {
+        const probe = await readCodexActiveNativeTurns(original);
+        assertWriter();
+        if (probe.status !== 'ok') {
+          throwIpcError(
+            'REWIND_UNSUPPORTED_HISTORY',
+            'Unable to inspect live Codex session history before rewind',
+          );
+        }
+        nativeProbe = { codexActiveNativeTurns: probe.turns };
+      }
+    }
     const plan = () => withDb(db => {
       if (original && !retired && (original.getStatus() !== 'active' || original.isTurnRunning()))
         throwIpcError('SESSION_RUNNING', 'Rewind requires an idle session');
       if (nativeId(anchor.sdk) !== sdk || sdk !== nativeId(original?.sdkSessionId) ||
           directory !== physicalHistoryDirectory(task.workDir) ||
           !isDeepStrictEqual(readAnchor(db, task, targetClientId), anchor)) return changed();
-      if (!replayed) return nativePlan(db, original!, anchor);
+      if (!replayed) {
+        if (nativeProbe !== undefined && !isDeepStrictEqual(readRevision(db), revision)) return changed();
+        return nativePlan(db, original!, anchor, nativeProbe);
+      }
       if (!isDeepStrictEqual(readRevision(db), revision)) return changed();
       return { user: '', prior: '' };
     });

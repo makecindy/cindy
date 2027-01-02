@@ -666,6 +666,7 @@ mod platform {
         pub fn video_frame(
             &mut self,
             last_sent: Option<u64>,
+            timeout_ms: u32,
             encode_texture: impl FnOnce(crate::windows_gpu::Surface<'_>) -> Option<Vec<u8>>,
         ) -> Result<VideoFrame> {
             self.verify_monitor()?;
@@ -674,7 +675,10 @@ mod platform {
                 self.gpu = crate::windows_gpu::DesktopGpu::open(self.rect, self.max_edge).ok();
             }
             if let Some(gpu) = &mut self.gpu {
-                let result = match gpu.acquire().map(|serial| gpu_frame(serial, last_sent)) {
+                let result = match gpu
+                    .acquire(timeout_ms)
+                    .map(|serial| gpu_frame(serial, last_sent))
+                {
                     Ok(GpuFrame::WaitingForFirst) => {
                         return self.gdi_video_frame(last_sent, PixelSource::WaitingForGpu)
                     }

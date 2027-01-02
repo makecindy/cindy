@@ -453,3 +453,32 @@ describe('计划审阅逐段批注', () => {
     expect(screen.getByText('原批注')).toBeTruthy();
   });
 });
+
+describe('计划批注输入法 Escape', () => {
+  it('新建批注选字中按 Escape 保留草稿，结束后正常取消', () => {
+    const onWindowKeyDown = vi.fn(); window.addEventListener('keydown', onWindowKeyDown);
+    render(<PlanReviewHarness />); selectInPreview('First paragraph text');
+    fireEvent.click(screen.getByRole('button', { name: 'newChat.planReview.addComment' }));
+    const input = screen.getByPlaceholderText('newChat.planReview.commentPlaceholder');
+    fireEvent.change(input, { target: { value: '先补测试' } }); fireEvent.compositionStart(input);
+    fireEvent.keyDown(input, { key: 'Escape', isComposing: true }); fireEvent.keyDown(input, { key: 'Escape', keyCode: 229 });
+    window.removeEventListener('keydown', onWindowKeyDown);
+    expect(onWindowKeyDown).not.toHaveBeenCalled();
+    expect.soft(screen.queryByPlaceholderText('newChat.planReview.commentPlaceholder')).toBe(input); expect.soft((input as HTMLTextAreaElement).value).toBe('先补测试');
+    fireEvent.compositionEnd(input); fireEvent.keyDown(input, { key: 'Escape' });
+    expect(screen.queryByPlaceholderText('newChat.planReview.commentPlaceholder')).toBeNull();
+  });
+  it('编辑批注选字中按 Escape 保留草稿，结束后正常取消', () => {
+    const onWindowKeyDown = vi.fn(); window.addEventListener('keydown', onWindowKeyDown);
+    render(<PlanReviewHarness />); addCommentOnText('First paragraph text', '原批注');
+    fireEvent.click(screen.getByLabelText('newChat.planReview.editComment'));
+    const input = screen.getByLabelText('newChat.planReview.editCommentPlaceholder');
+    fireEvent.change(input, { target: { value: '修改后的批注' } }); fireEvent.compositionStart(input);
+    fireEvent.keyDown(input, { key: 'Escape', isComposing: true }); fireEvent.keyDown(input, { key: 'Escape', keyCode: 229 });
+    window.removeEventListener('keydown', onWindowKeyDown);
+    expect(onWindowKeyDown).not.toHaveBeenCalled();
+    expect.soft(screen.queryByLabelText('newChat.planReview.editCommentPlaceholder')).toBe(input); expect.soft((input as HTMLTextAreaElement).value).toBe('修改后的批注');
+    fireEvent.compositionEnd(input); fireEvent.keyDown(input, { key: 'Escape' });
+    expect(screen.queryByLabelText('newChat.planReview.editCommentPlaceholder')).toBeNull(); expect(screen.getByText('原批注')).toBeTruthy();
+  });
+});

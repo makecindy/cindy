@@ -65,7 +65,7 @@ it('reloads the edited local page and closes only its focused file tab', async (
   guest.tabIndex = 0;
   guest.focus();
   act(() => command({ command: 'close-tab' }));
-  expect(closeTab).toHaveBeenCalledExactlyOnceWith('session', 'files');
+  expect(closeTab).toHaveBeenCalledExactlyOnceWith('session', 'files', { recordClosed: true });
 });
 
 it('defers edits to a hidden local preview and leaves an unchanged page alone', () => {

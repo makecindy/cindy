@@ -1098,7 +1098,7 @@ it('forwards new_maker_worktree_branch_changed SSE events through onPluginPush w
   ]);
 });
 
-it('proxies all 8 single-writer auth account & login channels with trusted-renderer admission and sanitized error decoding', async () => {
+it('proxies all 9 single-writer auth account & login channels with trusted-renderer admission and sanitized error decoding', async () => {
   const handlers = new Map<string, (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown>();
   const ipcMain = {
     handle: (ch: string, fn: (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown) => handlers.set(ch, fn),
@@ -1121,6 +1121,7 @@ it('proxies all 8 single-writer auth account & login channels with trusted-rende
   });
 
   const authChannels: Array<[string, string, unknown[]]> = [
+    ['auth:logout', '/api/auth/logout', []],
     ['auth:accounts:list', '/api/auth/accounts/list', []],
     ['auth:accounts:sync', '/api/auth/accounts/sync', []],
     ['auth:accounts:switch', '/api/auth/accounts/switch', ['["global","b"]', { interruptConfirmed: true }]],
@@ -1154,6 +1155,11 @@ it('proxies all 8 single-writer auth account & login channels with trusted-rende
     fetchSpy.mockResolvedValueOnce(
       new Response(JSON.stringify({ error: 'RUNNING_TURNS_CONFIRMATION_REQUIRED' }), { status: 409 }),
     );
+    await expect(client.request('/api/auth/logout', {}))
+      .rejects.toMatchObject({ code: 'RUNNING_TURNS_CONFIRMATION_REQUIRED' });
+    fetchSpy.mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: 'RUNNING_TURNS_CONFIRMATION_REQUIRED' }), { status: 409 }),
+    );
     await expect(client.request('/api/auth/accounts/switch', { accountKey: 'b' }))
       .rejects.toMatchObject({ code: 'RUNNING_TURNS_CONFIRMATION_REQUIRED', message: '[RUNNING_TURNS_CONFIRMATION_REQUIRED] RUNNING_TURNS_CONFIRMATION_REQUIRED' });
 
@@ -1165,6 +1171,52 @@ it('proxies all 8 single-writer auth account & login channels with trusted-rende
   } finally {
     fetchSpy.mockRestore();
   }
+});
+
+it('uses the refreshed plugin roster for trusted task review batches without re-fetching it', async () => {
+  let resolve!: (value: unknown) => void;
+  const request = vi.fn().mockResolvedValueOnce([['review', 'Reviews']])
+    .mockReturnValueOnce(new Promise(done => { resolve = done; }));
+  const roster = registerHostDelegatedSync({
+    channel: 'ghosts:list', path: '/api/ghosts', client: { request }, ipcMain: { on: vi.fn() },
+  });
+  await roster.ready;
+  const readTaskPrPlugins = vi.fn(async () => await roster.readCurrent() as [string, string][]);
+  const channel = 'ghosts:card:list-by-session';
+  const cards = vi.fn().mockResolvedValue({ taskPrs: [{ ghostId: 'review' }] });
+  let trusted = false;
+  let ownerGeneration = 1;
+  registerHostDelegatedIpc({
+    client: { request: cards }, ipcMain: { handle: invokeRegistry.register, removeHandler: vi.fn() },
+    assertTrusted: () => { if (!trusted) throw new Error('UNTRUSTED_RENDERER'); },
+    readOwnerStamp: () => ({ dataOwnerId: 'test', ownerGeneration }), readTaskPrPlugins,
+  });
+  const query = [{ taskPrSessionIds: ['one'] }];
+  await expect(dispatchLocalInvoke(channel, query)).rejects.toThrow('UNTRUSTED_RENDERER');
+  expect(cards).not.toHaveBeenCalled();
+  cards.mockResolvedValueOnce({ cards: [] });
+  await expect(dispatchLocalInvoke(channel, ['one'])).resolves.toEqual({ cards: [] });
+  expect(readTaskPrPlugins).not.toHaveBeenCalled();
+  trusted = true;
+  const refresh = roster.refresh();
+  const batch = dispatchLocalInvoke(channel, query);
+  await vi.waitFor(() => expect(readTaskPrPlugins).toHaveBeenCalledOnce());
+  resolve([]);
+  await refresh;
+  await expect(batch).resolves.toEqual({ taskPrs: [{ ghostId: 'review' }], taskPrPlugins: [] });
+  expect(request).toHaveBeenCalledTimes(2);
+  request.mockResolvedValueOnce([['review', 'Reviews']]).mockRejectedValueOnce(new Error('offline'));
+  await roster.refresh();
+  await expect(roster.readCurrent()).resolves.toEqual([['review', 'Reviews']]);
+  await expect(roster.refresh()).rejects.toThrow('offline');
+  request.mockResolvedValueOnce([['review', 'Reviews']]);
+  await expect(dispatchLocalInvoke(channel, query)).rejects.toMatchObject({ code: 'CONNECTION_FAILED' });
+  const recovered = await Promise.all([dispatchLocalInvoke(channel, query), dispatchLocalInvoke(channel, query)]);
+  expect(recovered).toEqual(Array(2).fill({ taskPrs: [{ ghostId: 'review' }], taskPrPlugins: [['review', 'Reviews']] }));
+  expect(request).toHaveBeenCalledTimes(5);
+  const changed = dispatchLocalInvoke(channel, query);
+  ownerGeneration++;
+  await expect(changed).rejects.toMatchObject({ code: 'OWNER_CHANGED' });
 });
 
 it('shapes a delegated sync reply for the window that asked without changing the cache', async () => {
@@ -1224,12 +1276,15 @@ it('clears and refreshes registerHostDelegatedSync caches on account switch and 
   expect(readSync()).toEqual({ ghosts: [{ id: 'ghost-a' }] });
 
   const staleRefresh = handle.refresh();
+  const staleRead = handle.readCurrent();
   handle.clear();
   expect(readSync()).toEqual({ ghosts: [] });
 
   await handle.refresh();
   resolveA([{ id: 'stale-ghost-a' }]);
   await staleRefresh;
+  await expect(staleRead).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+  await expect(handle.readCurrent()).resolves.toEqual({ ghosts: [{ id: 'ghost-b' }] });
   expect(readSync()).toEqual({ ghosts: [{ id: 'ghost-b' }] });
 
   const failedListeners = new Map<string, (event: { returnValue: unknown }) => void>();
@@ -1585,4 +1640,119 @@ it('forwards string withdrawalReason on interaction_dismissed SSE events without
     { sessionId: 's1', requestId: 'ask-empty', reason: 'question_withdrawn', withdrawalReason: '' },
     { sessionId: 's1', requestId: 'ask-nonstring', reason: 'question_withdrawn' },
   ]);
+});
+
+it('binds account previews and confirmations to a live trusted document and discards late previews', async () => {
+  const handlers = new Map<string, (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown>();
+  const trusted = {} as IpcMainInvokeEvent;
+  const owner = { dataOwnerId: 'alice', ownerGeneration: 1 };
+  const request = vi.fn().mockResolvedValue({});
+  const source = new AbortController();
+  registerHostDelegatedIpc({
+    ipcMain: { handle: (key, fn) => handlers.set(key, fn), removeHandler: key => handlers.delete(key) },
+    client: { request },
+    assertTrusted: event => { if (event !== trusted) throw new Error('UNTRUSTED'); },
+    readOwnerStamp: () => ({ ...owner }),
+    openAccountWindow: async () => ({ id: 'main', signal: source.signal, stream: 'connection' }),
+  });
+  const preview = { leaveAction: 'switch', accountKey: 'target' };
+  const proof = { sharedExecutionConfirmed: true, sharedExecutionReceipt: 'single-use' };
+  await handlers.get('auth:accounts:list')!(trusted);
+  expect(request).toHaveBeenLastCalledWith('/api/auth/accounts/list', {});
+  await handlers.get('auth:accounts:list')!(trusted, preview);
+  expect(request).toHaveBeenLastCalledWith('/api/auth/accounts/list', preview, undefined,
+    expect.objectContaining({ 'x-cindy-host-owner': 'alice', 'x-cindy-host-owner-generation': '1', 'x-cindy-ipc-document': 'main' }));
+  await handlers.get('auth:accounts:switch')!(trusted, 'target', { ...proof, accountKey: 'other' });
+  expect(request.mock.calls.at(-1)?.[1]).toEqual({ accountKey: 'target', ...proof });
+  for (const channel of ['auth:logout', 'auth:accounts:begin-add']) {
+    await handlers.get(channel)!(trusted, proof);
+    expect(request.mock.calls.at(-1)?.[1]).toEqual(proof);
+  }
+  for (const channel of ['auth:dispatch-login-action', 'auth:get-login-state', 'auth:accounts:cancel-add']) {
+    await handlers.get(channel)!(trusted, { type: 'back' });
+    expect(request.mock.calls.at(-1)?.[3]).toMatchObject({
+      'x-cindy-host-owner': 'alice', 'x-cindy-host-owner-generation': '1', 'x-cindy-ipc-document': 'main',
+    });
+    await expect(handlers.get(channel)!({} as IpcMainInvokeEvent)).rejects.toThrow(/UNTRUSTED/);
+  }
+  request.mockImplementationOnce(async () => { owner.ownerGeneration += 2; return proof; });
+  await expect(handlers.get('auth:get-login-state')!(trusted)).rejects.toThrow(/OWNER_CHANGED/);
+  request.mockImplementationOnce(async () => { owner.ownerGeneration += 2; return proof; });
+  await expect(handlers.get('auth:accounts:list')!(trusted, preview)).rejects.toThrow(/OWNER_CHANGED/);
+  source.abort();
+  await expect(handlers.get('auth:logout')!(trusted, proof)).rejects.toThrow(/OWNER_CHANGED/);
+});
+
+it.each(['auth:dispatch-login-action', 'auth:get-login-state', 'auth:accounts:cancel-add'])(
+  'rejects late %s before forwarding after a same-window reopen', async channel => {
+    const handlers = new Map<string, (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown>();
+    const event = { sender: {} } as IpcMainInvokeEvent;
+    const doc = { id: 'main', signal: new AbortController().signal, stream: 'connection' };
+    const opening = Promise.withResolvers<typeof doc>();
+    const request = vi.fn().mockResolvedValue({});
+    registerHostDelegatedIpc({
+      ipcMain: { handle: (key, fn) => handlers.set(key, fn), removeHandler: key => handlers.delete(key) },
+      client: { request },
+      assertTrusted: () => {},
+      readOwnerStamp: () => ({ dataOwnerId: 'D', ownerGeneration: 1 }),
+      openAccountWindow: vi.fn(async () => doc).mockReturnValueOnce(opening.promise),
+    });
+    const late = handlers.get(channel)!(event, { type: 'verify-code' });
+    await handlers.get('auth:accounts:cancel-add')!(event);
+    await handlers.get('auth:accounts:begin-add')!(event, { sharedExecutionConfirmed: true, sharedExecutionReceipt: 'fresh' });
+    opening.resolve(doc);
+    await expect(late).rejects.toThrow(/AUTH_FLOW_SUPERSEDED/);
+    expect(request.mock.calls.map(call => call[0])).toEqual(['/api/auth/accounts/add/cancel', '/api/auth/accounts/add/begin']);
+  },
+);
+
+it('waits for an already forwarded login action to settle before a new confirmed begin', async () => {
+  const handlers = new Map<string, (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown>();
+  const event = { sender: {} } as IpcMainInvokeEvent;
+  const signal = new AbortController().signal;
+  const reply = Promise.withResolvers<unknown>();
+  const sent = Promise.withResolvers<void>();
+  const request = vi.fn().mockResolvedValue({}).mockImplementationOnce(() => { sent.resolve(); return reply.promise; });
+  registerHostDelegatedIpc({
+    ipcMain: { handle: (key, fn) => handlers.set(key, fn), removeHandler: key => handlers.delete(key) },
+    client: { request },
+    assertTrusted: () => {},
+    readOwnerStamp: () => ({ dataOwnerId: 'D', ownerGeneration: 1 }),
+    openAccountWindow: async () => ({ id: 'main', signal, stream: 'connection' }),
+  });
+  const late = handlers.get('auth:dispatch-login-action')!(event, { type: 'verify-code' });
+  await sent.promise;
+  await handlers.get('auth:accounts:cancel-add')!(event);
+  const begin = handlers.get('auth:accounts:begin-add')!(event, { sharedExecutionConfirmed: true, sharedExecutionReceipt: 'fresh' });
+  await Promise.resolve();
+  expect(request).toHaveBeenCalledTimes(2);
+  reply.resolve({});
+  await expect(late).rejects.toThrow(/AUTH_FLOW_SUPERSEDED/);
+  await begin;
+  expect(request.mock.calls.at(-1)?.[0]).toBe('/api/auth/accounts/add/begin');
+});
+
+it('does not wait for browser login from a replaced document on the same WebContents', async () => {
+  const handlers = new Map<string, (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown>();
+  const event = { sender: {} } as IpcMainInvokeEvent;
+  let doc = new AbortController();
+  const reply = Promise.withResolvers<unknown>();
+  const sent = Promise.withResolvers<void>();
+  const request = vi.fn().mockResolvedValue({}).mockImplementationOnce(() => { sent.resolve(); return reply.promise; });
+  registerHostDelegatedIpc({
+    ipcMain: { handle: (key, fn) => handlers.set(key, fn), removeHandler: key => handlers.delete(key) },
+    client: { request }, assertTrusted: () => {},
+    readOwnerStamp: () => ({ dataOwnerId: 'D', ownerGeneration: 1 }),
+    openAccountWindow: async () => ({ id: 'main', signal: doc.signal, stream: 'connection' }),
+  });
+  const late = handlers.get('auth:dispatch-login-action')!(event, { type: 'start-browser' });
+  await sent.promise;
+  doc.abort();
+  doc = new AbortController();
+  const begin = handlers.get('auth:accounts:begin-add')!(event, { sharedExecutionConfirmed: true, sharedExecutionReceipt: 'fresh' });
+  await Promise.resolve();
+  expect(request).toHaveBeenCalledTimes(2);
+  reply.resolve({});
+  await expect(late).rejects.toThrow(/AUTH_FLOW_SUPERSEDED/);
+  await begin;
 });

@@ -72,6 +72,16 @@ describe('host IPC registry', () => {
     expect(HOST_IPC_ENTRIES.every((entry) => (entry.access === 'read' || entry.access === 'write') && entry.audience.join() === 'local')).toBe(true);
   });
 
+  it('reserves the project root for shared project preparation', () => {
+    const input = { op: 'prepare', clientId: 'task', shareId: 'share', workingDir: '/repo/sub', useWorktree: false, permissionMode: 'ask' };
+    const legacy = findHostIpcEntry('device-share:manage')!;
+    const project = findHostIpcEntry('device-share:prepare-project')!;
+    expect(checkHostIpcArgs(legacy, [input])).toBeNull();
+    expect(checkHostIpcArgs(legacy, [{ ...input, projectRoot: '/repo' }])).not.toBeNull();
+    expect(checkHostIpcArgs(project, [input])).not.toBeNull();
+    expect(checkHostIpcArgs(project, [{ ...input, projectRoot: '/repo' }])).toBeNull();
+  });
+
   it('reserves saved header references for connection test v2', () => {
     const channel = 'maker:provider:test-connection';
     const args = [{ kind: 'adhoc', savedProviderId: 'fixture',
@@ -159,6 +169,20 @@ describe('host IPC registry', () => {
     expect(checkHostIpcArgs(entry, [{ departmentId: 'd1', page: '1' }])).toBe('argument 1.page must be a finite number');
     expect(checkHostIpcValue({ type: 'object', properties: {} }, { [identity]: 1 }, 'result'))
       .toBe(`result.${identity} is not part of the contract`);
+  });
+
+  it.each(['maker:bot-group:send', 'maker:chat-server:reply'])('keeps %s compatible and admits a plugin card only on v2', channel => {
+    const legacy = findHostIpcEntry(channel)!;
+    const native = findHostIpcEntry(channel + ':v2')!;
+    const input = { groupId: 'room', ...(channel.endsWith('reply') ? { rootId: 'topic' } : {}),
+      text: '', mentions: { all: false, botIds: [] }, clientId: 'send' };
+    const card = { type: 'card', namespace: 'cindy.plugin', schemaRevision: 1,
+      data: { scope: 'public', pluginId: 'c' + 'x'.repeat(24) }, fallback: '[插件] GitHub' };
+    expect(checkHostIpcArgs(legacy, [input])).toBeNull();
+    expect(checkHostIpcArgs(legacy, [{ ...input, pluginCard: card }])).toBeTruthy();
+    expect(checkHostIpcArgs(native, [input])).toBeTruthy();
+    expect(checkHostIpcArgs(native, [{ ...input, pluginCard: card }])).toBeNull();
+    expect(checkHostIpcArgs(native, [{ ...input, pluginCard: { ...card, namespace: 'other' } }])).toBeTruthy();
   });
 
   it('validates the SSH Codex provider and its nested model projection', () => {
@@ -271,11 +295,12 @@ describe('host IPC registry', () => {
       .toBe('value.pendingContinuations must be an integer');
   });
 
-  it('admits the official WeCom and DingTalk lanes on every provider-scoped hook-control channel and still refuses unknown providers', () => {
+  it('admits the official WeCom, DingTalk and TapTap lanes on every provider-scoped hook-control channel and still refuses unknown providers', () => {
     const providerChannels = HOST_IPC_ENTRIES.filter((entry) => entry.channel.startsWith('maker:hook-control:')
       && entry.params.length === 1 && entry.params[0]!.type === 'object' && 'provider' in entry.params[0]!.properties);
     expect(providerChannels.map((entry) => entry.channel)).toEqual([
       'maker:hook-control:provider-bind-cancel',
+      'maker:hook-control:provider-bind-confirm',
       'maker:hook-control:provider-bind-revoke',
       'maker:hook-control:provider-bind-select',
       'maker:hook-control:provider-bind-start',
@@ -289,11 +314,13 @@ describe('host IPC registry', () => {
       if (channel.endsWith('set-provider-enabled')) return [{ provider, enabled: true }];
       if (channel.endsWith('set-provider-default-workspace')) return [{ provider, alias: null }];
       if (channel.endsWith('set-provider-companion')) return [{ provider, botId: null, expectedBotId: null }];
+      if (channel.endsWith('provider-bind-confirm')) return [{ provider, attemptId: 'attempt-1', principalId: '10001' }];
       return [{ provider }];
     };
     for (const entry of providerChannels) {
       expect(checkHostIpcArgs(entry, argsFor(entry.channel, 'wecom')), entry.channel).toBeNull();
       expect(checkHostIpcArgs(entry, argsFor(entry.channel, 'dingtalk')), entry.channel).toBeNull();
+      expect(checkHostIpcArgs(entry, argsFor(entry.channel, 'taptap')), entry.channel).toBeNull();
       expect(checkHostIpcArgs(entry, argsFor(entry.channel, 'wechat')), entry.channel).toMatch(/provider/);
     }
   });
@@ -406,5 +433,28 @@ describe('host IPC registry', () => {
     expect(checkHostIpcArgs(syncEntry, ['owner-1', 1, { 'codex:openai:gpt-5': true }])).toBeNull();
     expect(checkHostIpcArgs(syncEntry, ['owner-1', 1, { 'codex:openai:gpt-5': true }, { fallback: false, followCatalogKeys: [] }])).toBeNull();
     expect(checkHostIpcArgs(syncEntry, ['owner-1', 1, { 'codex:openai:gpt-5': 'bad' }])).toBe('argument 3[*] must be a boolean');
+  });
+
+  it('allows optional boolean headersUnreadable on custom MCP list entries and config inputs', () => {
+    const listEntry = findHostIpcEntry('maker:mcp:custom:list')!;
+    const listV2Entry = findHostIpcEntry('maker:mcp:custom:list:v2')!;
+    const updateEntry = findHostIpcEntry('maker:mcp:custom:update')!;
+    const createEntry = findHostIpcEntry('maker:mcp:custom:create')!;
+    const baseServer = {
+      id: 'broken_one',
+      name: 'Broken One',
+      transport: 'http',
+      url: 'https://broken.example.invalid/mcp',
+      headers: {},
+    };
+
+    expect(checkHostIpcValue(listEntry.result, { servers: [{ ...baseServer, headersUnreadable: true }] })).toBeNull();
+    expect(checkHostIpcValue(listEntry.result, { servers: [{ ...baseServer, headersUnreadable: 'yes' }] })).toMatch(/headersUnreadable/);
+    expect(checkHostIpcValue(listV2Entry.result, { servers: [{ ...baseServer, headersUnreadable: true }] })).toBeNull();
+    expect(checkHostIpcValue(listV2Entry.result, { servers: [{ ...baseServer, headersUnreadable: 'yes' }] })).toMatch(/headersUnreadable/);
+    expect(checkHostIpcArgs(updateEntry, [{ ...baseServer, headersUnreadable: true }])).toBeNull();
+    expect(checkHostIpcArgs(updateEntry, [{ ...baseServer, headersUnreadable: 'yes' }])).toMatch(/headersUnreadable/);
+    expect(checkHostIpcArgs(createEntry, [{ ...baseServer, headersUnreadable: false }])).toBeNull();
+    expect(checkHostIpcArgs(createEntry, [{ ...baseServer, headersUnreadable: 'no' }])).toMatch(/headersUnreadable/);
   });
 });

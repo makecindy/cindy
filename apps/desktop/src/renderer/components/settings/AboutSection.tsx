@@ -2,13 +2,14 @@ import { aboutSettings } from './AboutSection.settings-search';
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Check, ChevronRight, ExternalLink, RefreshCw, Users } from 'lucide-react';
+import { ChevronRight, ExternalLink, RefreshCw, Users } from 'lucide-react';
 import {
   officialCommunityGroupAddress,
   officialCommunityGroupShareUrl,
 } from '@cindy/maker-shared/official-community-group';
 
 import { cn } from '@/lib/utils';
+import { createLogger } from '@/lib/logger';
 import { toast } from '@/lib/toast';
 import {
   checkForUpdateWithToast,
@@ -71,6 +72,8 @@ import {
   SCHEDULED_RELAUNCH_WEEKDAY_ORDER,
   type ScheduledRelaunchSetting,
 } from '../../../shared/scheduledRelaunch';
+
+const log = createLogger('AboutSection');
 
 type ManagedCliKind = 'claude-code' | 'codex';
 type AgentKind = ManagedCliKind | 'pi';
@@ -429,10 +432,21 @@ function AgentVersionRow({
   const latestVersion = state.latestVersion ? extractSemver(state.latestVersion) : null;
   const updateAvailable = Boolean(!isDisabled && state.updateAvailable && currentVersion && latestVersion);
   const busy = preparing || managingAction !== null;
+  const managingActionRef = useRef<typeof managingAction>(null);
+  const beginManagedCliAction = (action: 'uninstalling' | 'installing') => {
+    if (managingActionRef.current !== null) return false;
+    managingActionRef.current = action;
+    setManagingAction(action);
+    return true;
+  };
+  const endManagedCliAction = () => {
+    managingActionRef.current = null;
+    if (active.current) setManagingAction(null);
+  };
   const canUpdate = () => {
     const next = stateRef.current;
     return Boolean(
-      active.current && !next.checking &&
+      active.current && !next.checking && managingActionRef.current === null &&
         next.error !== 'engine_disabled' &&
         next.updateAvailable &&
         next.version &&
@@ -517,8 +531,7 @@ function AgentVersionRow({
   };
 
   const runManagedCliUninstall = async () => {
-    if (!managedCliApi || kind === 'pi' || busy) return;
-    setManagingAction('uninstalling');
+    if (!managedCliApi || kind === 'pi' || busy || !beginManagedCliAction('uninstalling')) return;
     onManagedCliAction?.(kind, true);
     try {
       const result = await managedCliApi(kind, 'uninstall');
@@ -537,7 +550,7 @@ function AgentVersionRow({
       if (active.current) toast.error(t('settings.about.harnessUninstallFailed', { name }));
     } finally {
       onManagedCliAction?.(kind, false);
-      if (active.current) setManagingAction(null);
+      endManagedCliAction();
     }
   };
 
@@ -554,24 +567,53 @@ function AgentVersionRow({
     await runManagedCliUninstall();
   };
 
-  const handleInstall = async () => {
-    if (!managedCliApi || kind === 'pi' || busy || lockedByEnv) return;
-    setManagingAction('installing');
+  const followInstall = async (startInstall: () => Promise<{ disabled: boolean }>) => {
+    if (kind === 'pi' || !beginManagedCliAction('installing')) return;
     onManagedCliAction?.(kind, true);
     try {
-      await managedCliApi(kind, 'install');
+      const { disabled } = await startInstall();
       if (!active.current) return;
+      if (disabled) throw new Error('managed cli install did not complete');
       setLockedByEnv(false);
       setHasResidualFiles(false);
       onManagedCliStatusChange?.(kind, { disabled: false, lockedByEnv: false }, true);
       await onRefresh(true);
       if (active.current) toast.success(t('settings.about.harnessInstalledToast', { name }));
     } catch {
-      if (active.current) toast.error(t('settings.about.harnessInstallFailed', { name }));
+      if (!active.current) return;
+      toast.error(t('settings.about.harnessInstallFailed', { name }));
+      await onRefresh(false);
     } finally {
       onManagedCliAction?.(kind, false);
-      if (active.current) setManagingAction(null);
+      endManagedCliAction();
     }
+  };
+  const followInstallRef = useRef(followInstall);
+  followInstallRef.current = followInstall;
+  const mayBeInstalling = !state.loading && !isDisabled && managingAction === null;
+  useEffect(() => {
+    if (!managedCliApi || kind === 'pi' || !mayBeInstalling) return;
+    let cancelled = false;
+    void (async () => {
+      const cli = await managedCliApi(kind, 'get');
+      if (cancelled) return;
+      if (cli.installing) {
+        void followInstallRef.current(() => managedCliApi(kind, 'wait-install'));
+        return;
+      }
+      if (stateRef.current.version && !cli.disabled) return;
+      const latest = await window.electronAPI.maker.agent.getBinaryVersion(kind);
+      const shown = stateRef.current;
+      if (!cancelled && (latest.version !== shown.version || latest.error !== shown.error)) void onRefresh(true);
+    })().catch((error: unknown) => {
+      log.warn('managed cli install status read failed', { kind, code: extractIpcError(error)?.code ?? 'unknown' });
+    });
+    return () => { cancelled = true; };
+  }, [kind, managedCliApi, mayBeInstalling, onRefresh]);
+
+  const handleInstall = async () => {
+    if (!managedCliApi || kind === 'pi' || busy || lockedByEnv) return;
+    await followInstall(() => managedCliApi(kind, 'install'));
   };
 
   return (
@@ -1838,7 +1880,7 @@ function AppVersionRow({
       ? rawDownloadingTarget
       : undefined;
   const toastTargetVersion = status === 'superseding'
-    ? undefined
+    ? downloadingTarget
     : (version ?? (status === 'downloading' ? downloadingVersion : undefined));
   const trustedDownload = download
     ? typeof download.total === 'number' && download.total > 0
@@ -1847,35 +1889,33 @@ function AppVersionRow({
     : undefined;
   const progressPercent = trustedDownload ? downloadPercentLabel(trustedDownload.percent) : null;
 
+  const readyHint = isReady
+    ? isNativeBuildSwitch
+      ? `${t('update.banner.nativeBuildTitle')} · ${t('update.banner.nativeBuildSubtitle')}`
+      : readyWarningKey
+        ? t(readyWarningKey)
+        : version
+          ? t('settings.about.checkForUpdates.readyTooltipVersion', { version })
+          : t('settings.about.checkForUpdates.readyTooltip')
+    : undefined;
+
   const buttonLabel = isChecking
     ? t('settings.about.checkForUpdates.checking')
     : isDownloading
       ? progressPercent !== null
         ? t('settings.about.checkForUpdates.downloadingProgress', { progress: progressPercent })
         : t('settings.about.checkForUpdates.downloading')
-      : isNativeBuildSwitch
-        ? t('update.banner.nativeBuildTitle')
-        : isReady
-          ? t('settings.about.checkForUpdates.ready')
-          : t('settings.about.checkForUpdates.button');
+      : t('settings.about.checkForUpdates.button');
 
   const buttonTooltip = isDownloading
     ? downloadingTarget
       ? t('settings.about.checkForUpdates.downloadingTooltipVersion', { version: downloadingTarget })
       : t('settings.about.checkForUpdates.downloadingTooltip')
-    : isNativeBuildSwitch
-      ? t('update.banner.nativeBuildSubtitle')
-      : readyWarningKey
-        ? t(readyWarningKey)
-        : isReady
-          ? version
-            ? t('settings.about.checkForUpdates.readyTooltipVersion', { version })
-            : t('settings.about.checkForUpdates.readyTooltip')
-          : t('settings.about.checkForUpdates.tooltip');
+    : t('settings.about.checkForUpdates.tooltip');
 
   const handleCheck = async () => {
     if (!canCheckForUpdates || checkingRef.current) return;
-    if (!isDownloading && !isReady) {
+    if (!isDownloading) {
       checkingRef.current = true;
       setChecking(true);
     }
@@ -1916,8 +1956,6 @@ function AppVersionRow({
         >
           {isChecking || isDownloading ? (
             <Spinner size={12} />
-          ) : isReady ? (
-            <Check size={12.5} strokeWidth={2} aria-hidden className="text-[var(--status-success)]" />
           ) : (
             <RefreshCw size={12.5} strokeWidth={1.75} aria-hidden />
           )}
@@ -1948,6 +1986,7 @@ function AppVersionRow({
     <SettingsRow
       id={id}
       title={<span title={versionDetail}>{label}</span>}
+      hint={readyHint}
       trailing={trailing}
     />
   );

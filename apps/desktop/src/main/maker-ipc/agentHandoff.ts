@@ -25,6 +25,7 @@ import {
 } from '@cindy/maker-shared/message-source';
 
 import { imChannelDisplayName } from '../../shared/imMessageSource.js';
+import { managedFileAttachmentUrl } from '../../shared/managedAttachmentRef.js';
 import { TOOL_RESULT_PERSIST_CONTENT_LIMIT, TOOL_RESULT_PERSIST_TRUNCATION_SUFFIX } from '../../shared/toolResultPersistCap.js';
 import { sliceWholeCodePoints } from './contextTextCore.js';
 
@@ -310,7 +311,11 @@ export function extractPlainText(content: unknown): string {
   return '';
 }
 
-function attachmentRef(value: unknown, kind: 'image' | 'file') {
+function attachmentRef(
+  value: unknown,
+  kind: 'image' | 'file',
+  allowedSessionIds?: ReadonlySet<string>,
+) {
   const item = asRecord(value);
   if (!item) return null;
   const clean = (value: unknown, limit: number, tooLong?: string): string | undefined => {
@@ -336,28 +341,55 @@ function attachmentRef(value: unknown, kind: 'image' | 'file') {
       .find((v): v is string => Boolean(v));
     return name || url ? { kind, name, url } : null;
   }
-  return name ? { kind, name } : null;
+  const managedUrl = managedFileAttachmentUrl(item, allowedSessionIds);
+  const url = managedUrl
+    ? clean(managedUrl, HANDOFF_ATTACHMENT_URL_CHARS, HANDOFF_ATTACHMENT_LONG_URL)
+    : undefined;
+  return name || url ? { kind, name, url } : null;
 }
 
-export function userAttachmentMarker(content: unknown, hasCindyHelper = true): string {
+export function userAttachmentMarker(
+  content: unknown,
+  hasCindyHelper = true,
+  allowedSessionIds?: ReadonlySet<string>,
+): string {
   const record = asRecord(parseJsonObjectString(content));
   if (!record) return '';
   const images = Array.isArray(record.images) ? record.images.map(item => attachmentRef(item, 'image')) : [];
-  const files = Array.isArray(record.files) ? record.files.map(item => attachmentRef(item, 'file')) : [];
+  const rawFiles = Array.isArray(record.files) ? record.files.map(item => attachmentRef(item, 'file', allowedSessionIds)) : [];
+  const files = [
+    ...rawFiles.filter(item => item !== null && Boolean(item.url)),
+    ...rawFiles.filter(item => item !== null && !item.url),
+  ];
   const all = [...images, ...files].filter(item => item !== null);
   if (!all.length) return '';
-  const shown = all.slice(0, HANDOFF_ATTACHMENT_REF_CAP).map((item, index) => {
+  const shownItems = all.slice(0, HANDOFF_ATTACHMENT_REF_CAP);
+  const shown = shownItems.map((item, index) => {
     const label = item.name || String(index + 1);
     if (item.kind === 'image') return `image ${label} · ${item.url || '(managed address unavailable)'}`;
-    return `file ${label}`;
+    return item.url ? `file ${label} · ${item.url}` : `file ${label}`;
   });
   const remaining = all.length - shown.length;
   if (remaining > 0) shown.push(`and ${remaining} more`);
-  if (images.some(item => item !== null)) {
+  const hasImages = shownItems.some(item => item.kind === 'image');
+  const hasManagedFiles = shownItems.some(item => item.kind === 'file' && Boolean(item.url));
+  if (hasImages && hasManagedFiles) {
+    shown.push(
+      hasCindyHelper
+        ? 'When you need to view an image or read an attached file, first try the media tool resolve_local_path with its managed address. If it cannot resolve it, ask the user to send it again.'
+        : 'If you need to view an image or read an attached file, ask the user to send it again.',
+    );
+  } else if (hasImages) {
     shown.push(
       hasCindyHelper
         ? 'When you need to view an image, first try the media tool resolve_local_path. If it cannot resolve it, ask the user to send the image again.'
         : 'If you need to view an image, ask the user to send the image again.',
+    );
+  } else if (hasManagedFiles) {
+    shown.push(
+      hasCindyHelper
+        ? 'When you need to read an attached file, first try the media tool resolve_local_path with its managed address. If it cannot resolve it, ask the user to send the file again.'
+        : 'If you need to read an attached file, ask the user to send the file again.',
     );
   }
   return `[Attachment references: ${shown.join('; ')}]`;
@@ -1216,7 +1248,10 @@ function replayRecord(
       if (content?.quotesEncoded === true) text = stripChatQuoteMarkerLines(text);
       const imLines = imContextForHandoff(msg);
       const combinedText = [text, ...imLines].filter(Boolean).join('\n');
-      const marker = userAttachmentMarker(body, hasCindyHelper);
+      const allowedSessionIds = opts.sessionId
+        ? new Set([opts.sessionId, ...(opts.companionSessionIds ?? [])].filter(Boolean))
+        : undefined;
+      const marker = userAttachmentMarker(body, hasCindyHelper, allowedSessionIds);
       if ((!combinedText && !marker) || isSyntheticTriggerText(combinedText)) return;
       const source = describeHandoffUserSource(msg);
       return {
@@ -1367,7 +1402,7 @@ function replayBudgetClass(rawMeta: unknown, meta: Record<string, unknown> | und
     const im = typeof source?.im === 'string' ? source.im : undefined;
     const sender = asRecord(asRecord(source?.origin)?.sender);
     const fallback = hook ? 'background' : undefined;
-    if (!source || (hook && im !== 'slack' && im !== 'discord' && im !== 'telegram' && im !== 'feishu' && im !== 'wecom')
+    if (!source || (hook && im !== 'slack' && im !== 'discord' && im !== 'telegram' && im !== 'feishu' && im !== 'wecom' && im !== 'taptap')
       || !isOwnImSender(sender ? { sender: { isOwner: sender.isOwner === true } } : undefined)
       || (meta?.delivery !== 'turn' && meta?.delivery !== 'steer') || typeof receipt !== 'string' || !receipt.trim()) return fallback;
     const text = resolveUserDisplayText({ content: receipt, hookSource: { im, userText: receipt } });

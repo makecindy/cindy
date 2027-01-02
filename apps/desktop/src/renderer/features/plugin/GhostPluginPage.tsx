@@ -2,6 +2,7 @@ import { useUninstallPlugin } from './lib/useUninstallPlugin';
 import { CatalogDeviceScope, type CatalogDeviceControl } from './useCatalogDevice';
 import { RemotePluginCatalogSource } from './RemotePluginCatalogSource';
 import { PluginCatalogView } from './PluginCatalogView';
+import { PluginDetailUseActions } from './GhostPluginDetailView';
 import { PluginDetailEnableControl } from './PluginDetailHero';
 import { clearPluginReviewLocation } from './PluginReviewPage';
 import { PluginQuestionContext } from './PluginAskCindy';
@@ -188,6 +189,7 @@ import { relatedPluginCatalogCache, removeUnavailableRelatedPlugin, type PluginR
 import { PluginProjectMenu, usePluginRecentWorkdirs } from './PluginScopePicker';
 import {
   canOfferMarketInstall,
+  findInstalledGhostForMarketItem,
   ghostReapprovalRoute,
   marketItemForInstalledGhost,
   marketItemMatchesInstalledGhost,
@@ -197,6 +199,7 @@ import {
   isOrganizationAdoptedPlugin,
   pluginPresentationOrigin,
   pluginUpdateForInstalledVersion,
+  simulatorMigrationCounterpart,
   type PluginPresentationOrigin,
 } from './lib/pluginMarketPresentation';
 import { AddMarketplaceDialog } from './AddMarketplaceDialog';
@@ -242,7 +245,7 @@ function findInstalledRetirementReplacement(
   const marketItem = marketItems.find((item) => item.pluginId === target.marketId);
   for (const ghostId of [target.ghostId, ...(target.previousGhostIds ?? [])]) {
     const installed = marketItem
-      ? ghosts.find((ghost) => marketItemMatchesInstalledGhost({ ...marketItem, ghostId }, ghost))
+      ? findInstalledGhostForMarketItem(ghosts, { ...marketItem, ghostId })
       : findInstalledGhostByIdentity(ghosts, createPluginLogicalIdentity(null, ghostId));
     if (installed) return installed;
   }
@@ -878,13 +881,20 @@ function LocalPluginCatalogSource({
     const publishers = new Map<string, PluginMarketItem['publisherKind']>();
     const byPluginId = new Map<string, PluginMarketItem>();
     const installedByGhostId = new Map<string, PluginMarketItem[]>();
+    const indexInstalledItem = (ghostId: string, item: PluginMarketItem) => {
+      const bucket = installedByGhostId.get(ghostId);
+      if (bucket) bucket.push(item);
+      else installedByGhostId.set(ghostId, [item]);
+    };
     for (const item of marketItems) {
       byPluginId.set(item.pluginId, item);
       if (publicPublisherFilter(item)) publishers.set(item.pluginId, item.publisherKind);
       if (item.installState === 'installed' || item.installState === 'update-available') {
-        const bucket = installedByGhostId.get(item.ghostId);
-        if (bucket) bucket.push(item);
-        else installedByGhostId.set(item.ghostId, [item]);
+        indexInstalledItem(item.ghostId, item);
+        const counterpart = simulatorMigrationCounterpart(item);
+        if (counterpart && findInstalledGhostForMarketItem(ghosts, item)?.manifest.id === counterpart) {
+          indexInstalledItem(counterpart, item);
+        }
       }
     }
     return {
@@ -892,7 +902,7 @@ function LocalPluginCatalogSource({
       marketItemsByPluginId: byPluginId,
       installedMarketItemsByGhostId: installedByGhostId,
     };
-  }, [marketItems]);
+  }, [marketItems, ghosts]);
   const todayCandidates = useMemo(() => todayPool.filter(item => {
     const latest = marketItemsByPluginId.get(item.pluginId) ?? item;
     return !consumedToday.has(item.pluginId) && latest.installState !== 'installed' && latest.installState !== 'update-available';
@@ -925,6 +935,7 @@ function LocalPluginCatalogSource({
           const marketItem = marketItemForInstalledGhost(
             installedMarketItemsByGhostId.get(ghost.manifest.id) ?? [],
             ghost,
+            ghosts,
           );
           const presentation = marketPresentationForInstalledGhost(ghost, marketItem);
           const listItem = toGhostPluginListItem(ghost, presentation);
@@ -965,7 +976,7 @@ function LocalPluginCatalogSource({
       ghost.publishingSource?.kind === 'local' &&
       !localPublishingUnavailableKey(
         ghost,
-        marketItemForInstalledGhost(installedMarketItemsByGhostId.get(ghost.manifest.id) ?? [], ghost),
+        marketItemForInstalledGhost(installedMarketItemsByGhostId.get(ghost.manifest.id) ?? [], ghost, ghosts),
       ),
     ).map(installedGhostStoragePart));
     return allInstalledItems.filter((item) => eligible.has(item.id));
@@ -1066,14 +1077,14 @@ function LocalPluginCatalogSource({
   const selectedPresentation = selectedGhost
     ? marketPresentationForInstalledGhost(
         selectedGhost,
-        marketItemForInstalledGhost(marketItems, selectedGhost),
+        marketItemForInstalledGhost(marketItems, selectedGhost, ghosts),
       )
     : null;
   const selectedDetail = selectedGhost
     ? toGhostPluginDetail(selectedGhost, selectedPresentation)
     : null;
   const selectedMarketInstall = selectedGhost
-    ? marketItemForInstalledGhost(marketItems, selectedGhost)
+    ? marketItemForInstalledGhost(marketItems, selectedGhost, ghosts)
     : null;
   const selectedMarketUpdate = selectedDetail
     ? pluginUpdateForInstalledVersion(selectedMarketInstall)
@@ -1192,7 +1203,7 @@ function LocalPluginCatalogSource({
     async (instanceId: string) => {
       const installedGhost = findInstalledGhostByInstanceId(ghosts, instanceId) ?? null;
       const marketItem = installedGhost
-        ? marketItemForInstalledGhost(marketItems, installedGhost)
+        ? marketItemForInstalledGhost(marketItems, installedGhost, ghosts)
         : null;
       if (
         !marketItem ||
@@ -1280,7 +1291,7 @@ function LocalPluginCatalogSource({
       const installedGhost = findInstalledGhostByInstanceId(ghosts, instanceId) ?? null;
       if (installedGhost?.builtin) return;
       if (
-        ghostReapprovalRoute(installedGhost ? marketItemForInstalledGhost(marketItems, installedGhost) : null) ===
+        ghostReapprovalRoute(installedGhost ? marketItemForInstalledGhost(marketItems, installedGhost, ghosts) : null) ===
         'market'
       ) {
         await handleMarketUpdate(instanceId);
@@ -1491,12 +1502,31 @@ function LocalPluginCatalogSource({
     [confirm, ghosts, navigate, openGhostConfiguration, t],
   );
 
+  const handleOpenPanel = useCallback(
+    (id: string) => {
+      if (openPanelId !== id) setPanelActivation(capturePluginViewIntent(id, 'panel'));
+      setOpenPanelId(id);
+    },
+    [openPanelId],
+  );
+
+  const handleTogglePanel = useCallback(
+    (id: string) => {
+      if (openPanelId === id) {
+        setOpenPanelId(null);
+        setPanelActivation(undefined);
+        return;
+      }
+      handleOpenPanel(id);
+    },
+    [handleOpenPanel, openPanelId],
+  );
+
   const handlePrimaryAction = useCallback(
     (item: Pick<GhostPluginListItem, 'id' | 'name' | 'tabPanel' | 'canUse'>) => {
       const action = ghostPrimaryAction(item);
       if (action === 'panel') {
-        if (openPanelId !== item.id) setPanelActivation(capturePluginViewIntent(item.id, 'panel'));
-        setOpenPanelId(item.id);
+        handleOpenPanel(item.id);
         return;
       }
       if (action === 'command') {
@@ -1505,7 +1535,7 @@ function LocalPluginCatalogSource({
       }
       setSelectedId(item.id);
     },
-    [handleUseGhost, openPanelId],
+    [handleOpenPanel, handleUseGhost],
   );
 
   const handleMainViewSidebarVisibleChange = useCallback(
@@ -1525,10 +1555,15 @@ function LocalPluginCatalogSource({
   );
 
   const handleUse = useCallback(() => {
-    if (selectedGhost && selectedDetail) {
-      handlePrimaryAction(selectedDetail);
+    if (!selectedGhost || !selectedDetail) return;
+    if (selectedDetail.canUse) {
+      void handleUseGhost(selectedDetail.id, selectedDetail.name);
+      return;
     }
-  }, [handlePrimaryAction, selectedDetail, selectedGhost]);
+    if (selectedDetail.tabPanel) {
+      handleTogglePanel(selectedDetail.id);
+    }
+  }, [handleTogglePanel, handleUseGhost, selectedDetail, selectedGhost]);
 
   const handleExport = useCallback(async () => {
     if (!selectedDetail) return;
@@ -1612,7 +1647,7 @@ function LocalPluginCatalogSource({
           'open', current, fields);
         if (current()) {
           const installed = preferInstalled && (detail.installState === 'installed' || detail.installState === 'update-available')
-            ? ghosts.find(ghost => marketItemMatchesInstalledGhost(detail, ghost)) : undefined;
+            ? findInstalledGhostForMarketItem(ghosts, detail) : undefined;
           if (installed) {
             setMarketDetail(null);
             setSelectedId(installedGhostStoragePart(installed));
@@ -1771,13 +1806,14 @@ function LocalPluginCatalogSource({
       beginPluginInstallProgress(marketDetail.pluginId, isUpdate ? 'update' : 'install');
       try {
         let installedGhost =
-          ghosts.find((ghost) => marketItemMatchesInstalledGhost(marketDetail, ghost)) ?? null;
+          findInstalledGhostForMarketItem(ghosts, marketDetail) ?? null;
         if (isUpdate && !installedGhost) {
           try {
             installedGhost =
-              window.electronAPI.ghosts
-                .listSync()
-                .ghosts.find((ghost) => marketItemMatchesInstalledGhost(marketDetail, ghost)) ?? null;
+              findInstalledGhostForMarketItem(
+                window.electronAPI.ghosts.listSync().ghosts,
+                marketDetail,
+              ) ?? null;
           } catch {
           }
         }
@@ -2014,7 +2050,7 @@ function LocalPluginCatalogSource({
   const preparePublication = (instanceId: string) => {
     const ghost = findInstalledGhostByInstanceId(ghosts, instanceId);
     if (!ghost || ghost.publishingSource?.kind !== 'local' ||
-      localPublishingUnavailableKey(ghost, marketItemForInstalledGhost(marketItems, ghost)))
+      localPublishingUnavailableKey(ghost, marketItemForInstalledGhost(marketItems, ghost, ghosts)))
       throw new Error('Current local publishing source is unavailable');
     return window.electronAPI.pluginContributions.prepare(instanceId, {
       directory: ghost.dir, approvalToken: ghostInstallApprovalToken(ghost.approval),
@@ -2049,7 +2085,7 @@ function LocalPluginCatalogSource({
     try {
       const clicked = findInstalledGhostByInstanceId(ghosts, instanceId);
       if (!clicked) throw new Error('Original installed plugin is unavailable');
-      if (clicked.publishingSource?.kind !== 'local' || localPublishingUnavailableKey(clicked, marketItemForInstalledGhost(marketItems, clicked)))
+      if (clicked.publishingSource?.kind !== 'local' || localPublishingUnavailableKey(clicked, marketItemForInstalledGhost(marketItems, clicked, ghosts)))
         throw new Error('Current publishing source or permission is unavailable');
       const prepared = options?.prepared ?? await preparePublication(instanceId);
       if (prepared.instanceId !== instanceId) throw new Error('Original installed plugin changed');
@@ -2305,23 +2341,29 @@ function LocalPluginCatalogSource({
   if (marketDetail) {
     const boundGhost = !marketDetailError && marketDetail.sourceType === 'server' && 'manifest' in marketDetail &&
       (marketDetail.installState === 'installed' || marketDetail.installState === 'update-available')
-      ? ghosts.find(ghost => marketItemMatchesInstalledGhost(marketDetail, ghost)) : undefined;
+      ? findInstalledGhostForMarketItem(ghosts, marketDetail) : undefined;
     const boundDetail = boundGhost && !boundGhost.retirement ? toGhostPluginDetail(boundGhost,
       marketPresentationForInstalledGhost(boundGhost, marketDetail)) : undefined;
     const approved = boundGhost && boundDetail?.approvalState === 'approved';
     const enabled = approved ? effectiveEnabled(boundDetail.id, boundGhost.enabled) : false;
-    const action = boundDetail ? ghostPrimaryAction(boundDetail) : 'manage';
+    const hasUseActions = Boolean(boundDetail && (boundDetail.canUse || boundDetail.tabPanel));
     const installedControls = approved ? {
       restartRequired: boundGhost.restartRequired,
       enable: <PluginDetailEnableControl name={boundDetail.name} enabled={enabled}
         disabled={boundGhost.restartRequired || (scopeDir !== null && !boundGhost.enabled)}
         onToggle={next => void handleToggle(boundDetail.id, next, boundDetail.name)} />,
-      use: action !== 'manage' ? <Button type="button"
-        variant={marketDetail.installState === 'update-available' || boundDetail.oauthAuthorizationExpired || boundGhost.oauthScopeStale ? 'secondary' : 'cta'}
-        size="lg" disabled={!enabled || boundGhost.restartRequired} onClick={() => handlePrimaryAction(boundDetail)}>
-        {action === 'command' ? <MessageCircle size={14} aria-hidden="true" /> : null}
-        {t(action === 'panel' ? 'settings.ghosts.detail.useAction' : 'settings.ghosts.detail.chatAction')}
-      </Button> : undefined,
+      use: hasUseActions ? (
+        <PluginDetailUseActions
+          canUse={boundDetail.canUse}
+          tabPanel={boundDetail.tabPanel}
+          panelOpen={openPanelId === boundDetail.id}
+          enabled={enabled}
+          restartRequired={boundGhost.restartRequired === true}
+          demotePrimary={marketDetail.installState === 'update-available' || boundDetail.oauthAuthorizationExpired || Boolean(boundGhost.oauthScopeStale)}
+          onChat={() => void handleUseGhost(boundDetail.id, boundDetail.name)}
+          onTogglePanel={() => handleTogglePanel(boundDetail.id)}
+        />
+      ) : undefined,
     } : undefined;
     return (
       <PluginQuestionContext value={question}>
@@ -2400,6 +2442,8 @@ function LocalPluginCatalogSource({
       },
       onToggle: enabled => void handleToggle(selectedDetail.id, enabled, selectedDetail.name),
       onUse: handleUse,
+      onTogglePanel: () => handleTogglePanel(selectedDetail.id),
+      panelOpen: openPanelId === selectedDetail.id,
       mainViewSidebarVisible: selectedMainViewSidebarVisible,
       onMainViewSidebarVisibleChange: handleMainViewSidebarVisibleChange,
       onUpdate: () => void handleUpdate(),

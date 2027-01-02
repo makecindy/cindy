@@ -33,16 +33,16 @@ describe('new task remote Agent wiring', () => {
 describe('session Agent switch UI wiring', () => {
   it('protects both model pickers until their optimistic settings writes settle', () => {
     const source = readSource('app/sessions/[sessionId].tsx');
-    const routeControls = source.slice(source.indexOf('const runControlAction = useCallback'),
-      source.indexOf('const writeSessionAgentSwitchIntent = useCallback'));
+    const routeControls = source.slice(source.indexOf('const runControlAction = '),
+      source.indexOf('const writeSessionAgentSwitchIntent = '));
     expect(routeControls).toMatch(/if \(opts\?\.protectModelSelection\) \{\s*releaseModelWrite = sessionPendingWrites\.track\(sessionId, Object\.keys\(optimisticPatch\)\);/);
     expect(routeControls).toMatch(/finally \{\s*if \(releaseModelWrite\?\.\(\)\) \{/);
     for (const [picker, next] of [
       ['selectComposerModelRow', 'selectUnifiedComposerModel'],
       ['selectUnifiedComposerModel', 'selectComposerPluginEngine'],
     ]) {
-      const start = source.indexOf(`const ${picker} = useCallback`);
-      const end = source.indexOf(`const ${next} = useCallback`, start);
+      const start = source.indexOf(`const ${picker} = `);
+      const end = source.indexOf(`const ${next} = `, start);
       expect(source.slice(start, end)).toContain("}, { recover: 'refetch', protectModelSelection: true });");
     }
   });
@@ -56,11 +56,11 @@ describe('session Agent switch UI wiring', () => {
     const modelAccess = source.slice(modelAccessStart, modelAccessEnd);
     expect(modelAccess).toContain('canUseRemoteSessionControls');
     expect(modelAccess).toContain('!isSharedTaskPeer(deviceId)');
-    expect(source).toContain('disabled={controlBusy || !canConfigureSessionModel}');
+    expect(source).toContain('disabled={!canConfigureSessionModel}');
     expect(source).toContain('visible={modelSheetOpen && canConfigureSessionModel}');
     expect(source).toContain('if (!canConfigureSessionModel) setModelSheetOpen(false);');
     for (const [start, end] of [
-      ['const setComposerModel', 'const selectComposerModelRow = useCallback((row: ProviderModelRow) => {'],
+      ['const setComposerModel', 'const selectComposerModelRow = (row: ProviderModelRow) => {'],
       ['const changeComposerSelectedEffort', 'const changeComposerSelectedFastMode'],
       ['const changeComposerSelectedFastMode', 'const toggleComposerModelPicker'],
       ['const toggleComposerModelPicker', 'const refreshAccountUsage = useCallback(async () => {'],
@@ -73,7 +73,7 @@ describe('session Agent switch UI wiring', () => {
       expect(handler).toContain('if (!canConfigureSessionModel)');
     }
     const writer = source.slice(source.indexOf('const writeSessionAgentSwitchIntent'), source.indexOf('const setComposerModel'));
-    expect(writer).toContain('if (!deviceId || controlBusy || isSharedTaskPeer(deviceId)) return false;');
+    expect(writer).toContain('if (!deviceId || isSharedTaskPeer(deviceId)) return false;');
     const controls = source.slice(source.indexOf('const canUseComposer ='), source.indexOf('const canConfigureSessionModel'));
     expect(controls).not.toContain('isSharedTaskPeer');
   });
@@ -91,7 +91,7 @@ describe('session Agent switch UI wiring', () => {
 
   it('lists other computers in the model sheet and stages explicit moves while keeping the host capability gates', () => {
     const source = readSource('app/sessions/[sessionId].tsx');
-    const writerStart = source.indexOf('const writeSessionAgentSwitchIntent = useCallback');
+    const writerStart = source.indexOf('const writeSessionAgentSwitchIntent = ');
     const writerEnd = source.indexOf('const prePlanPermissionModeRef = useRef<string | null>(null);', writerStart);
     expect(writerStart).toBeGreaterThan(-1);
     expect(writerEnd).toBeGreaterThan(writerStart);
@@ -213,9 +213,9 @@ describe('session Agent switch UI wiring', () => {
       source.indexOf('const selectComposerFlatModel'),
       source.indexOf('const browseComposerModelAgent'),
     );
-    const helperStart = source.indexOf('const setComposerModel = useCallback');
+    const helperStart = source.indexOf('const setComposerModel = ');
     const helperEnd = source.indexOf(
-      'const selectComposerModelRow = useCallback((row: ProviderModelRow) => {',
+      'const selectComposerModelRow = (row: ProviderModelRow) => {',
       helperStart,
     );
     expect(helperStart).toBeGreaterThan(-1);
@@ -226,7 +226,7 @@ describe('session Agent switch UI wiring', () => {
     );
     const helper = source.slice(helperStart, helperEnd);
     const controlAction = source.slice(
-      source.indexOf('const runControlAction = useCallback'),
+      source.indexOf('const runControlAction = '),
       source.indexOf('const writeSessionAgentSwitchIntent'),
     );
 

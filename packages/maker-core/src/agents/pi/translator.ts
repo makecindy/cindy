@@ -198,6 +198,7 @@ export interface PiTranslateContext {
   finalAssistantStopReason: string | null;
   replyPhase: 'delivered' | 'agent-ended' | 'threshold-compaction' | null;
   pendingAssistantError: PiPendingAssistantError | null;
+  pluginBlockedTurn: boolean;
   requestWindowExceeded?: boolean | { estimatedInput: number; contextWindow: number; outputReserve: number };
   terminalAssistantErrorEmitted: boolean;
   turnWallClockStartedAt: number;
@@ -362,6 +363,7 @@ export function createPiTranslateContext(
     pendingWorkerDispatches: new Set(),
     workerDispatched: false,
     pendingAssistantError: null,
+    pluginBlockedTurn: false,
     terminalAssistantErrorEmitted: false,
     activeCompaction: null,
   };
@@ -888,6 +890,29 @@ function isPiInvalidRequestEnvelope(rawError: string): boolean {
   }
 }
 
+function piModelNotFoundEnvelopeStatus(rawError: string): 400 | 404 | undefined {
+  if (rawError.length > 64 * 1024) return undefined;
+  const trimmed = rawError.trim();
+  const match = /^(?:HTTP\s+)?(400|404)\s*:/i.exec(trimmed);
+  if (!match) return undefined;
+  const status = Number(match[1]) as 400 | 404;
+  try {
+    const body = JSON.parse(trimmed.slice(match[0].length));
+    const readCode = (obj: unknown): unknown => {
+      if (!obj || typeof obj !== 'object') return undefined;
+      const rec = obj as { code?: unknown; type?: unknown; error?: { code?: unknown; type?: unknown } };
+      return rec.error?.code ?? rec.code ?? rec.error?.type ?? rec.type;
+    };
+    if (readCode(body) === 'model_not_found') return status;
+    if (typeof body?.message === 'string' && !body.error) {
+      if (readCode(JSON.parse(body.message)) === 'model_not_found') return status;
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
 function isOpenCodeGoRegionRejection(error: string): boolean {
   if (error.length > 64 * 1024) return false;
   const prefix = /^(?:400(?::\s*|\s+)|opencode-go API error \(400\):\s*)(?=\{)/.exec(error);
@@ -1025,7 +1050,8 @@ function isPiUsageResetError(message: string, errorStatus: number | undefined, u
 
 function piAssistantErrorOf(rawError: string, api?: string): PiPendingAssistantError {
   const signals = extractNonSecretErrorSignals(rawError);
-  const errorStatus = signals.errorStatus ?? (isPiInvalidRequestEnvelope(rawError) ? 400 : undefined);
+  const modelNotFoundStatus = piModelNotFoundEnvelopeStatus(rawError);
+  const errorStatus = signals.errorStatus ?? (isPiInvalidRequestEnvelope(rawError) ? 400 : modelNotFoundStatus);
   const reportedStatus = piReportedHttpStatus(rawError) ?? errorStatus;
   const redactedError = redactSensitiveText(rawError);
   const isSafetyRefusal = isProviderSafetyRefusalError(rawError);
@@ -1033,7 +1059,12 @@ function piAssistantErrorOf(rawError: string, api?: string): PiPendingAssistantE
   const usageResetAt = isPiUsageResetError(rawError, reportedStatus, signals.usageLimit)
     ? piUsageResetAtFromMessage(rawError, Date.now()) : null;
   const fallbackReason = api === 'openai-responses' && isPiConcurrencyLimit(rawError)
-    ? UPSTREAM_OVERLOAD_REASON : (errorStatus === 404 || signals.reason === 'model_unavailable') ? signals.reason : undefined;
+    ? UPSTREAM_OVERLOAD_REASON
+    : (errorStatus === 404 || signals.reason === 'model_unavailable')
+      ? (signals.reason ?? (modelNotFoundStatus !== undefined ? 'model_unavailable' : undefined))
+      : modelNotFoundStatus !== undefined
+        ? 'model_unavailable'
+        : undefined;
   return {
     message: redactedError,
     sdkError: redactedError,
@@ -1056,6 +1087,11 @@ function piAssistantErrorOf(rawError: string, api?: string): PiPendingAssistantE
 }
 
 const PI_COMPLETIONS_CONTEXT_OVERFLOW_MAX_OUTPUT_TOKENS = 2_048;
+
+const PI_PLUGIN_BLOCKED_TERMINAL_ERROR = {
+  message: 'Model request blocked by task plugin',
+  sdkError: 'Pi request blocked by task plugin model control',
+} as const;
 
 function hasReportedThinkingContent(message: PiAssistantMessage): boolean {
   return Array.isArray(message.content) && message.content.some(
@@ -1336,6 +1372,7 @@ function translatePiEventInternal(
       ctx.finalAssistantText = '';
       ctx.finalAssistantStopReason = null;
       ctx.pendingAssistantError = null;
+      ctx.pluginBlockedTurn = false;
       ctx.terminalAssistantErrorEmitted = false;
       ctx.turnWallClockStartedAt = Date.now();
       ctx.tokenSpeed.reset();
@@ -1776,6 +1813,8 @@ function translatePiEventInternal(
         reason: CONTEXT_OVERFLOW_REASON,
       } : ctx.pendingAssistantError;
       ctx.requestWindowExceeded = false;
+      const pluginBlockedTurn = ctx.pluginBlockedTurn;
+      ctx.pluginBlockedTurn = false;
       const contextOverflowedLength = !hostAbortRequested
         && !ctx.terminalAssistantErrorEmitted
         && ctx.finalAssistantStopReason === 'length'
@@ -1797,7 +1836,9 @@ function translatePiEventInternal(
           : {}),
         ...(generationTrace ? { generationTrace } : {}),
       };
-      const terminalError = pendingAssistantError ?? (contextOverflowedLength ? {
+      const terminalError = !hostAbortRequested && pluginBlockedTurn
+        ? { ...PI_PLUGIN_BLOCKED_TERMINAL_ERROR, usage }
+        : pendingAssistantError ?? (contextOverflowedLength ? {
         message: 'Pi request exceeded the configured context window.',
         sdkError: 'Pi request exceeded the configured context window',
         reason: CONTEXT_OVERFLOW_REASON,

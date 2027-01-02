@@ -46,6 +46,18 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
+it('uses the native back gesture inset only for the current Android window', () => {
+  render();
+  expect(latest.systemGestureLeft).toBeUndefined();
+  emit({ ...fixture.size, systemGestureLeft: 28 });
+  expect(latest.systemGestureLeft).toBe(28);
+  emit({ ...fixture.size, systemGestureLeft: 0 });
+  expect(latest.systemGestureLeft).toBe(0);
+  fixture.size = { width: 390, height: 800 };
+  render();
+  expect(latest.systemGestureLeft).toBeUndefined();
+});
+
 it('keeps responsive fallback until a native snapshot arrives and clears the fold when flat', () => {
   render();
   expect(latest).toMatchObject({ regions: [], reservedRegionsSupported: false });

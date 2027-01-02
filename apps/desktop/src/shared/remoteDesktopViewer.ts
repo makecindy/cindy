@@ -7,6 +7,7 @@ import type {
 } from '@cindy/device-link';
 
 export const REMOTE_VIEWER = {
+  PREPARE: 'remote-desktop-viewer:prepare',
   OPEN: 'remote-desktop-viewer:open',
   STATE: 'remote-desktop-viewer:state',
   REQUEST: 'remote-desktop-viewer:request',
@@ -67,7 +68,7 @@ export interface LiveScreenEmbedBridge {
     generation: number,
     id: string,
     outcome: RemoteViewerChannelOutcome,
-  ): Promise<void>;
+  ): Promise<boolean | void>;
   onActive(listener: (payload: { embedId: string; state: RemoteViewerState }) => void): () => void;
   onChannelRequest(
     listener: (payload: { embedId: string } & RemoteViewerChannelRequest) => void,
@@ -199,6 +200,13 @@ export function parseRememberedViewerResolution(value: unknown): RememberedViewe
     : null;
 }
 
+export type RemoteViewerOutcome<T> = { result: T } | { ended: string };
+
+export function unwrapViewerOutcome<T>(outcome: RemoteViewerOutcome<T>): T {
+  if ('ended' in outcome) throw new Error(`[PRECONDITION_FAILED] ${outcome.ended}`);
+  return outcome.result;
+}
+
 export interface RemoteViewerChannelRequest {
   generation: number;
   id: string;
@@ -264,7 +272,7 @@ export interface RemoteDesktopViewerApi {
   safety?(generation: number, retry?: boolean): Promise<RemoteViewerSafety>;
   clipboardSync?(generation: number, intent?: ClipboardSyncIntent): Promise<RemoteViewerSafety>;
   onChannelRequest?(listener: (request: RemoteViewerChannelRequest) => void): () => void;
-  channelReply?(generation: number, id: string, outcome: RemoteViewerChannelOutcome): Promise<void>;
+  channelReply?(generation: number, id: string, outcome: RemoteViewerChannelOutcome): Promise<boolean | void>;
   resolution?(
     generation: number,
     displayId: string,

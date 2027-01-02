@@ -52,6 +52,15 @@
       "max": "至深",
       "ultra": "极",
       "persistent": "恒久"
+    },
+    "codexEffortDescriptions": {
+      "low": "疾应浅思",
+      "medium": "速与思兼顾",
+      "high": "深思熟虑，宜于繁务",
+      "xhigh": "极意深研，宜于难题",
+      "max": "单 Agent 至深筹思，不自遣 Subagent 并作",
+      "ultra": "自遣 Subagent 并行分治，宜于繁复重务",
+      "persistent": "长时自进重务，不自遣 Subagent"
     }
   },
   "contextWindowSwitch": {
@@ -179,6 +188,7 @@
       "limitedUntil": "限额已尽，{{reset}} 复",
       "belowReserve": "已及最低留额",
       "belowReservePercent": "已及最低留额 {{percent}}%",
+      "quotaUnreadable": "暂不能读此模型之额，为守最低留额，姑不发，请稍后再试",
       "tight": "五小时限额将满，姑不用",
       "noVision": "讯中有图，彼不能观图",
       "expiringQuota": "限额尚余 {{left}}%，{{reset}} 重设，故先用之",

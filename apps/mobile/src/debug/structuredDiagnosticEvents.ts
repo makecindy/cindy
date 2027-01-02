@@ -13,7 +13,8 @@ import { stallPhases } from './stallWork';
 import type { RuntimeHealthSignal } from './jsStallWatchdog';
 import type { LaunchJsCrashRecord, NativeCrashReason, NativeCrashRecord } from './nativeCrashDiagnostics';
 import type { HeapContext, JsStallContext } from './runtimePressure';
-import { isSyncErrorCode, isTransportRefusalCode } from './syncErrorCode';
+import { classifySyncErrorCode as classifyMobileSyncError, isSyncErrorCode, isTransportRefusalCode } from './syncErrorCode';
+import { uploadFailureReason, type UploadFailurePoint } from './uploadFailureEvidence';
 import { crashEvidence, safeCrashClass, safeCrashId, safeCrashScene, safeProcessEvidence } from './androidCrashEvidence';
 import {
   JS_ERROR_NAMES,
@@ -329,6 +330,7 @@ export function buildProjectCatalogReadFailureDiagnostic(
     meta: compactMeta({
       source: 'new-session',
       phase: 'project-catalog',
+      reason: classifyMobileSyncError(error),
       durationMs: boundedCount(input.durationMs),
       retryCount: boundedCount(input.consecutiveFailures),
     }),
@@ -345,6 +347,7 @@ export interface MediaUploadFailureDiagnosticInput {
   mimeType?: string | null;
   sizeBytes?: number | null;
   stage: 'composer' | 'outbox';
+  at?: UploadFailurePoint;
 }
 
 const MEDIA_TYPES = new Set(['image', 'video', 'audio', 'text', 'application']);
@@ -374,8 +377,10 @@ export function buildMediaUploadFailureDiagnostic(input: MediaUploadFailureDiagn
     meta: compactMeta({
       uploadKind: input.uploadKind,
       mediaType: mediaTypeOf(input.mimeType),
-      sizeBucket: sizeBytes === undefined ? undefined : bucketMediaSizeBytes(sizeBytes),
+      sizeBucket: sizeBytes ? bucketMediaSizeBytes(sizeBytes) : undefined,
       stage: input.stage,
+      phase: input.at?.phase ?? 'unknown',
+      reason: input.at?.reason ?? uploadFailureReason(input.error),
       httpStatus: httpStatusOf(input.error),
     }),
   };
@@ -444,7 +449,20 @@ export function remoteDesktopFallbackReason(reason: unknown): string {
     : 'other';
 }
 
-export function buildRemoteDesktopMediaFallbackDiagnostic(reason: unknown): StructuredDiagnosticEventInput | null {
+const FIRST_FRAME_PATHS: ReadonlySet<unknown> = new Set(['direct', 'relay']);
+const FIRST_FRAME_MEDIA: ReadonlySet<unknown> = new Set(['not-growing', 'receiving', 'decoding']);
+
+function firstFrameMeta(evidence: { path?: unknown; media?: unknown } | undefined) {
+  return {
+    channel: FIRST_FRAME_PATHS.has(evidence?.path) ? String(evidence?.path) : 'unknown',
+    phase: FIRST_FRAME_MEDIA.has(evidence?.media) ? String(evidence?.media) : 'unknown',
+  };
+}
+
+export function buildRemoteDesktopMediaFallbackDiagnostic(
+  reason: unknown,
+  evidence?: { path?: unknown; media?: unknown },
+): StructuredDiagnosticEventInput | null {
   if (SILENT_REMOTE_DESKTOP_FALLBACK_REASONS.has(reason)) return null;
   return {
     level: 'warn',
@@ -455,12 +473,16 @@ export function buildRemoteDesktopMediaFallbackDiagnostic(reason: unknown): Stru
       service: 'remote-desktop',
       stage: 'media',
       reason: remoteDesktopFallbackReason(reason),
+      ...(reason === 'first-frame-timeout' ? firstFrameMeta(evidence) : {}),
     }),
   };
 }
 
-export function recordRemoteDesktopMediaFallbackDiagnostic(reason: unknown): void {
-  emit(() => buildRemoteDesktopMediaFallbackDiagnostic(reason));
+export function recordRemoteDesktopMediaFallbackDiagnostic(
+  reason: unknown,
+  evidence?: { path?: unknown; media?: unknown },
+): void {
+  emit(() => buildRemoteDesktopMediaFallbackDiagnostic(reason, evidence));
 }
 
 const MOBILE_ROUTES = new Set([
@@ -491,19 +513,28 @@ function stallMeasurements(fields: Record<string, unknown>, burst: boolean) {
   delete values.externalMiBTotal;
   delete values.gcCount;
   if (burst) delete values.storeSubscriberCount;
+  const longestCallMs = fields.longestCallMs as Record<string, unknown> | undefined;
   let phase = 'none';
   let phaseMs = 0;
-  for (const key of stallPhases) {
+  let phaseLongestMs: number | undefined;
+  let classifiedMs = (values.messageBuildMs ?? 0) + (values.cryptoMs ?? 0);
+  for (const key of [...stallPhases, 'frameHandleMs']) {
     const ms = fields[key];
     if (typeof ms !== 'number' || boundedCount(ms) === undefined) return values;
+    classifiedMs += ms;
     if (ms > phaseMs) {
-      phase = key;
+      phase = key === 'frameHandleMs' ? 'frame_handle' : key;
       phaseMs = ms;
+      phaseLongestMs = boundedCount(longestCallMs?.[key]);
     }
   }
   delete values.historyConsumerCount;
   delete values.mountedWebViewCount;
-  return { ...values, phase, phaseMs: Math.round(phaseMs) };
+  delete values.frameHandleMs;
+  delete values.stallCount;
+  delete values.storeSubscriberCount;
+  const unclassifiedMs = boundedCount(Math.max(0, Number(fields.durationMs) - classifiedMs));
+  return { ...values, phase, phaseMs: Math.round(phaseMs), phaseLongestMs, unclassifiedMs };
 }
 
 export function buildJsStallDiagnostic(

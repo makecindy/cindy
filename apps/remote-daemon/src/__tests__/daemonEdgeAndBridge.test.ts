@@ -399,6 +399,42 @@ describe('RemoteDaemonServer + RemoteDaemonBridgeClient upgrade continuity', () 
     await expect(start({ resume: true })).rejects.toThrow('DESKTOP_STOPPED');
   });
 
+  it('keeps the new display when the last capture acknowledges its stop during the replacement offer', async () => {
+    const server = new RemoteDaemonServer({
+      rootDir: path.join(tmpRoot, 'switch-before-stop-ack'),
+      adapter: {
+        platform: process.platform,
+        listDisplays: async () => ['1', '2'].map(id => ({ id, name: id, width: 1280, height: 720 })),
+        canControl: async () => true,
+        switchInput: async () => true,
+      },
+      initialSettings: { remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] },
+    });
+    daemon = server;
+    await server.start();
+    const invoke = (request: object) => server.routeInboundInvoke('viewer', REMOTE_DESKTOP_CHANNEL, [request]);
+    const { lease } = await invoke({ op: 'start', displayId: '1', control: true }) as { lease: string };
+    const stopped = Promise.withResolvers<void>();
+    const stop = vi.spyOn(NativeMediaClient.prototype, 'stop').mockReturnValueOnce(stopped.promise).mockResolvedValue();
+    vi.spyOn(NativeMediaClient.prototype, 'offer')
+      .mockResolvedValueOnce('first')
+      .mockImplementationOnce(async () => {
+        mediaEvents.stopped?.(lease, 'command-stop');
+        stopped.resolve();
+        return 'second';
+      });
+    const offer = (attemptId: string) => invoke({ op: 'offer', lease, attemptId, sdp: 'v=0\r\n' });
+    await expect(offer('first')).resolves.toEqual({ sdp: 'first' });
+    await expect(invoke({ op: 'switchDisplay', lease, displayId: '2' })).resolves.toMatchObject({
+      lease, controlling: true, display: { id: '2' },
+    });
+    expect(stop).toHaveBeenCalledWith(lease);
+    await expect(offer('second')).resolves.toEqual({ sdp: 'second' });
+    expect(stop).toHaveBeenCalledTimes(1);
+    await invoke({ op: 'stop', lease });
+    expect(stop).toHaveBeenCalledTimes(2);
+  });
+
   it('stops the active session when macOS screen sharing is stopped by the user and allows starting sharing again', async () => {
     const server = new RemoteDaemonServer({
       rootDir: path.join(tmpRoot, 'capture-user-stop'),
@@ -434,6 +470,60 @@ describe('RemoteDaemonServer + RemoteDaemonBridgeClient upgrade continuity', () 
     await expect(offer(second.lease)).resolves.toEqual({ sdp: 'answer-sdp' });
     expect(server.getStatus().activeRemoteDesktop?.lease).toBe(second.lease);
     expect(nativeOffer).toHaveBeenCalledTimes(2);
+  });
+
+  it('stops the replacement native stream when late capture-user-stopped arrives on the same lease', async () => {
+    const server = new RemoteDaemonServer({
+      rootDir: path.join(tmpRoot, 'user-stop-replacement-native-stop'),
+      adapter: {
+        platform: 'darwin',
+        listDisplays: async () => [
+          { id: '1', name: 'Main', width: 1280, height: 720 },
+          { id: '2', name: 'Side', width: 1280, height: 720 },
+        ],
+        canControl: async () => true,
+        resolveVideoSource: async () => ({ kind: 'h264-command', executable: '/bin/sh', args: ['-c', 'exit 0'] }),
+      },
+      initialSettings: { remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] },
+    });
+    daemon = server;
+    await server.start();
+    const stop = vi.spyOn(NativeMediaClient.prototype, 'stop').mockResolvedValue();
+    const entered = new EventEmitter();
+    const inFlightReady = once(entered, 'offer');
+    vi.spyOn(NativeMediaClient.prototype, 'offer')
+      .mockResolvedValueOnce('answer-1')
+      .mockResolvedValueOnce('answer-2')
+      .mockImplementationOnce(() => new Promise((resolve) => entered.emit('offer', resolve)));
+
+    const first = await server.routeInboundInvoke('viewer', REMOTE_DESKTOP_CHANNEL, [
+      { op: 'start', displayId: '1', multiDisplay: true },
+    ]) as { lease: string };
+    const second = await server.routeInboundInvoke('viewer', REMOTE_DESKTOP_CHANNEL, [
+      { op: 'start', displayId: '2', multiDisplay: true },
+    ]) as { lease: string };
+    await server.routeInboundInvoke('viewer', REMOTE_DESKTOP_CHANNEL, [
+      { op: 'offer', lease: first.lease, sdp: 'v=0\r\n' },
+    ]);
+    await server.routeInboundInvoke('viewer', REMOTE_DESKTOP_CHANNEL, [
+      { op: 'offer', lease: second.lease, sdp: 'v=0\r\n' },
+    ]);
+
+    const pendingReplacement = server.routeInboundInvoke('viewer', REMOTE_DESKTOP_CHANNEL, [
+      { op: 'offer', lease: first.lease, sdp: 'v=0\r\n' },
+    ]).catch((error: unknown) => error);
+    const [finishReplacement] = await inFlightReady;
+
+    mediaEvents.stopped?.(first.lease, 'capture-user-stopped');
+    expect(server.getStatus().activeRemoteDesktop).toBeNull();
+    expect(stop).toHaveBeenCalledWith(first.lease);
+    expect(stop).toHaveBeenCalledWith(second.lease);
+
+    const stopCountBeforeResolve = stop.mock.calls.length;
+    finishReplacement('late-replacement-answer');
+    expect(await pendingReplacement).toBeInstanceOf(Error);
+    expect(stop.mock.calls.length).toBeGreaterThan(stopCountBeforeResolve);
+    expect(stop).toHaveBeenLastCalledWith(first.lease);
   });
 
   it.each(['disconnect', 'revoke', 'takeover', 'media-stopped'] as const)(

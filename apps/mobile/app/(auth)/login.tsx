@@ -1,4 +1,4 @@
-import type { ViewInstance } from 'react-native';
+import type { ScrollViewInstance, ViewInstance } from 'react-native';
 import { SystemNavigationBack, useSystemNavigationBack } from '@/platform/chrome/SystemNavigationBack';
 import { useAdaptiveWindow } from '@/platform/AdaptiveWindowContext';
 import { resolveLoginGroupPlacement } from '@/auth/loginGroupPlacement';
@@ -46,6 +46,7 @@ import { computeLoginKeyboardShift } from '@/auth/loginKeyboardAvoidance';
 import { useLoginHandoffOptional } from '@/auth/MobileLoginHandoffContext';
 import {
   createResendDeadline,
+  LOGIN_ACCOUNT_LIST,
   LOGIN_CONSENT_ROW,
   LOGIN_CONTROL,
   LOGIN_DELETION_BUBBLE,
@@ -59,6 +60,7 @@ import {
   LOGIN_TITLE,
   resolveDeletionBubbleFrame,
   resolveDeletionBubbleLinkHitSlop,
+  resolveLoginAccountListLayout,
   type LoginDeletionBubbleFrame,
   type LoginSurfaceMode,
 } from '@/auth/loginSkinLayout';
@@ -270,9 +272,22 @@ export function LoginScreen({
   const [accountDeletionStatus, setAccountDeletionStatus] =
     useState<AccountDeletionStatus | null>(null);
   const [accountSwitcherVisible, setAccountSwitcherVisible] = useState(false);
+  const accountSelectionScrollRef = useRef<ScrollViewInstance>(null);
   const styles = useThemedStyles(makeStyles);
   const configIssues = getMobileConfigIssues();
   const disabled = auth.isBusy || !auth.initialized || configIssues.length > 0;
+  const accountSelectionCount =
+    auth.loginState?.step === 'account-selection'
+      ? auth.loginState.accounts.length
+      : 0;
+
+  useEffect(() => {
+    if (accountSelectionCount <= LOGIN_ACCOUNT_LIST.visibleRowCount) return;
+    const frame = requestAnimationFrame(() => {
+      accountSelectionScrollRef.current?.flashScrollIndicators();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [accountSelectionCount]);
   const advertisedSocialProviders =
     auth.loginState?.step === 'identifier'
       ? auth.loginState.providers.social
@@ -887,6 +902,12 @@ export function LoginScreen({
   const renderAccountSelection = () => {
     const state = auth.loginState;
     if (state?.step !== 'account-selection') return null;
+    const listLayout = resolveLoginAccountListLayout(
+      state.accounts.length,
+      errorNode != null,
+    );
+    const scrollable =
+      state.accounts.length > LOGIN_ACCOUNT_LIST.visibleRowCount;
     return (
       <LoginPanel testID="login.panel.accountSelection">
         {backNode}
@@ -894,29 +915,55 @@ export function LoginScreen({
           title={loginText('chooseAccount')}
           subtitle={loginText('chooseAccountSubtitle')}
         />
-        {state.accounts.map((account, index) => (
-          <LoginMethodRow
-            accessibilityLabel={account.displayName}
-            disabled={disabled}
-            icon={account.kind === 'org' ? 'enterprise' : 'person'}
-            key={account.id}
-            onPress={() =>
-              void auth.dispatchLoginAction({
-                type: 'select-account',
-                accountId: account.id,
-              })
-            }
-            subtitle={
-              account.orgName || account.email || loginText('personalAccount')
-            }
-            testID={`login.account.${account.id}`}
-            title={account.displayName}
-            top={
-              LOGIN_METHOD_ROW.firstRowTopSsoOrg +
-              index * LOGIN_METHOD_ROW.rowStep
-            }
-          />
-        ))}
+        <ScrollView
+          bounces={false}
+          contentContainerStyle={{
+            height: listLayout.contentHeight,
+            width: loginSizes.panelWidth,
+          }}
+          contentInsetAdjustmentBehavior="never"
+          fadingEdgeLength={
+            scrollable ? LOGIN_ACCOUNT_LIST.fadingEdgeLength : 0
+          }
+          indicatorStyle={stageTheme === 'dark' ? 'white' : 'black'}
+          keyboardShouldPersistTaps="handled"
+          nestedScrollEnabled
+          overScrollMode="never"
+          persistentScrollbar={scrollable}
+          ref={accountSelectionScrollRef}
+          scrollEnabled={scrollable}
+          showsVerticalScrollIndicator={scrollable}
+          style={{
+            height: listLayout.viewportHeight,
+            left: 0,
+            overflow: 'hidden',
+            position: 'absolute',
+            top: LOGIN_ACCOUNT_LIST.viewportTop,
+            width: loginSizes.panelWidth,
+          }}
+          testID="login.accountList"
+        >
+          {state.accounts.map((account, index) => (
+            <LoginMethodRow
+              accessibilityLabel={account.displayName}
+              disabled={disabled}
+              icon={account.kind === 'org' ? 'enterprise' : 'person'}
+              key={account.id}
+              onPress={() =>
+                void auth.dispatchLoginAction({
+                  type: 'select-account',
+                  accountId: account.id,
+                })
+              }
+              subtitle={
+                account.orgName || account.email || loginText('personalAccount')
+              }
+              testID={`login.account.${account.id}`}
+              title={account.displayName}
+              top={index * LOGIN_METHOD_ROW.rowStep}
+            />
+          ))}
+        </ScrollView>
         {errorNode}
       </LoginPanel>
     );
@@ -1435,6 +1482,7 @@ export function LoginScreen({
           style={{ flex: 1, transform: [{ translateY: -keyboardShift }] }}
           contentContainerStyle={{ height: flowBottomDesignPx * groupScale }}
           keyboardShouldPersistTaps="handled"
+          nestedScrollEnabled
           scrollEnabled={groupVisibleHeight < flowBottomDesignPx * groupScale}
           showsVerticalScrollIndicator={false}
         >

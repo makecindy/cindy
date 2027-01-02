@@ -102,7 +102,7 @@ vi.mock('../botGroupStore', () => ({
 }));
 vi.mock('@/lib/makerChatStore', () => {
   const running = new Map();
-  return { makerChatStore: { ensureInitialMessages: vi.fn(), getRunningSnapshot: () => running, subscribeAll: () => () => {} } };
+  return { makerChatStore: { ensureInitialMessages: vi.fn(), getRunningSnapshot: () => running, subscribeAll: () => () => {}, subscribePendingInteractions: () => () => {}, peekPendingInteractions: () => null } };
 });
 vi.mock('../BotDeleteDialog', () => ({ BotDeleteDialog: () => null }));
 vi.mock('../BotGroupCreateDialog', () => ({
@@ -274,7 +274,7 @@ describe('TeammatesSection group chats', () => {
     view.rerender(<TeammatesSection />);
     expect(status()).toBeUndefined();
     fireEvent.keyDown(screen.getByRole('button', { name: 'ccAgent.sidebar.viewStyle' }), { key: 'Enter' });
-    fireEvent.click(screen.getByRole('menuitem', { name: 'bots.list.viewIcons' }));
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'bots.list.viewIcons' }));
     expect(view.container.querySelector('[data-teammate-status]')).toBeNull();
     writeTeammatesViewMode('owner', 'list');
   });
@@ -810,7 +810,7 @@ describe('icon strip mentions', () => {
   const switchView = () => {
     const wasIcons = readTeammatesViewMode('owner') === 'icons';
     fireEvent.keyDown(screen.getByRole('button', { name: 'ccAgent.sidebar.viewStyle' }), { key: 'Enter' });
-    fireEvent.click(screen.getByRole('menuitem', { name: wasIcons ? 'ccAgent.sidebar.viewStyleListWide' : 'bots.list.viewIcons' }));
+    fireEvent.click(screen.getByRole('menuitemradio', { name: wasIcons ? 'ccAgent.sidebar.viewStyleListWide' : 'bots.list.viewIcons' }));
   };
   afterEach(() => window.localStorage.clear());
 
@@ -1176,7 +1176,7 @@ describe('server group own-agent working status', () => {
   const switchView = () => {
     const wasIcons = readTeammatesViewMode('owner') === 'icons';
     fireEvent.keyDown(screen.getByRole('button', { name: 'ccAgent.sidebar.viewStyle' }), { key: 'Enter' });
-    fireEvent.click(screen.getByRole('menuitem', { name: wasIcons ? 'ccAgent.sidebar.viewStyleListWide' : 'bots.list.viewIcons' }));
+    fireEvent.click(screen.getByRole('menuitemradio', { name: wasIcons ? 'ccAgent.sidebar.viewStyleListWide' : 'bots.list.viewIcons' }));
   };
   afterEach(() => window.localStorage.clear());
 
@@ -1639,17 +1639,23 @@ describe('collapsed group unread badge edge cases', () => {
     const single = view.container.querySelector('[data-teammate-unread-count]')!;
     expect(single.textContent).toBe('7');
     expect(single.className).toContain('teammate-unread-pill-single');
+    expect(single.className).not.toContain('teammate-unread-pill-overflow');
     expect(single.className).not.toContain('teammate-unread-pill-mention');
+    expect(single.querySelector('.teammate-unread-pill-plus')).toBeNull();
 
     view.rerender(<TeammateStatusDot status="unread" group unreadCount={12} />);
     const multi = view.container.querySelector('[data-teammate-unread-count]')!;
     expect(multi.textContent).toBe('12');
     expect(multi.className).not.toContain('teammate-unread-pill-single');
+    expect(multi.className).not.toContain('teammate-unread-pill-overflow');
+    expect(multi.querySelector('.teammate-unread-pill-plus')).toBeNull();
 
     view.rerender(<TeammateStatusDot status="unread" group unreadCount={100} mentioned />);
     const cappedMention = view.container.querySelector('[data-teammate-unread-count]')!;
     expect(cappedMention.textContent).toBe('99+');
+    expect(cappedMention.className).toContain('teammate-unread-pill-overflow');
     expect(cappedMention.className).toContain('teammate-unread-pill-mention');
+    expect(cappedMention.querySelector('.teammate-unread-pill-plus')?.textContent).toBe('+');
     expect(cappedMention.getAttribute('data-teammate-mention')).toBe('true');
 
     view.rerender(<TeammateStatusDot status="idle" group mutedUnread />);

@@ -1,5 +1,5 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { GHOST_MANIFEST_SUMMARY_MAX_CHARS, PLUGIN_AGENT_SOURCES } from "@cindy/plugin-protocol";
+import { GHOST_MANIFEST_SUMMARY_MAX_CHARS, PLUGIN_AGENT_SOURCES, VISIBILITY_AUDIENCE_MAX_EMAILS } from "@cindy/plugin-protocol";
 import { z } from "zod";
 import { getSharedMcpJsonSchemaValidator } from "../mcpJsonSchemaValidator.js";
 
@@ -224,7 +224,8 @@ const D_GHOST_FORGE_PUBLISH = [
   "本工具立即返回 transferId(以及稍后才有的 uploadId),传输在后台跑;",
   "用 ghost_forge_publish_status 查阶段与结果。不要把它和 ghost_forge_pack 混成一次调用:",
   "只有用户明确要求发布时才调用。默认沿用插件当前可见范围，包括全员可见。首次发布、无法读取范围或要求调整时由主机显示确认屏，不要额外询问。",
-  "用户要求调整范围时必须传 audience_hint：全员用 {mode:'all'}，只说要调整或重新确认用 {mode:'edit'}，指定部门、成员、邮箱时传原话里的名字供预选。未要求调整时省略。",
+  "随发布修改名单时用 ghost_forge_audience 预览，将 previewToken 传给 audience_token 预填确认窗，确认后才上传。不可同时传 audience_hint。只改名单用 ghost_forge_audience 的 apply，无需发布。",
+  "要求手动选择范围时传 audience_hint：全员用 {mode:'all'}，只说要调整或重新确认用 {mode:'edit'}，指定部门、成员、邮箱时传原话里的名字供预选。未要求调整时省略。",
   "立即失败会返回结构化 code；传输开始后的失败看 status 的 message,",
   "不要按固定枚举分支。",
 ].join("\n");
@@ -238,12 +239,31 @@ const D_GHOST_FORGE_PUBLISH_STATUS = [
 
 const audienceHintNames = z.array(z.string().trim().min(1).max(320)).max(20).optional();
 
+const D_GHOST_FORGE_AUDIENCE = [
+  "查询或修改当前组织插件的可见范围，不改变自动安装配置。只返回人数和变更摘要，不回传邮箱名单。",
+  "inspect 查看现状。preview 预览，传 ghost_id 和 mode。append 追加、remove 移除指定条件、replace_emails 仅替换邮箱，保留其他条件。replace 重设整个范围，all 改为全员，current 沿用已有范围。",
+  "用户把 CSV/XLSX 发到聊天后，将附件路径传给 email_file，程序去重，上限 5000 个邮箱。不要让用户再上传或粘贴名单。少量可传 emails。departments 和 members 用明确名称，重名先澄清。",
+  "只改名单用 apply 加同一 ghost_id 和 preview_token 打开预填弹窗，以用户最终保存的内容为准，取消不重试。随版本发布则把 previewToken 交给 ghost_forge_publish 的 audience_token，只弹一次发布确认窗，不要先 apply。票据限当前任务，10 分钟一次有效。冲突后重新预览。",
+].join("\n");
+
+export const ghostForgeAudienceInputSchema = z.object({
+  action: z.enum(["inspect", "preview", "apply"]),
+  ghost_id: z.string().trim().min(1).max(256),
+  mode: z.enum(["current", "all", "append", "remove", "replace_emails", "replace"]).optional(),
+  email_file: z.string().trim().min(1).max(4096).optional().describe("当前聊天附件的绝对路径或工作目录中的文件路径，CSV 或 XLSX，最大 1 MiB"),
+  emails: z.array(z.string().trim().min(1).max(320)).max(VISIBILITY_AUDIENCE_MAX_EMAILS).optional(),
+  departments: audienceHintNames,
+  members: audienceHintNames,
+  preview_token: z.string().min(1).max(128).optional(),
+}).strict();
+
 export const ghostForgePublishInputSchema = z
   .object({
     token: z
       .string()
       .min(1)
       .describe("ghost_forge_pack(intent=publish) 返回的一次性 publishToken"),
+    audience_token: z.string().min(1).max(128).optional().describe("ghost_forge_audience 预览返回的 previewToken，预填发布确认窗"),
     audience_hint: z.union([
       z.object({ mode: z.enum(["all", "edit"]) }).strict(),
       z.object({
@@ -1332,8 +1352,12 @@ export async function handleForgePublish(
   input: z.infer<typeof ghostForgePublishInputSchema>,
 ): Promise<McpTextResult> {
   try {
+    if (input.audience_hint && input.audience_token) {
+      return textResult({ ok: false, errorCode: "INVALID_PARAMS", message: "不能同时传预览票据和手动选择提示" }, true);
+    }
     const result = await deps.forgePublish({
       token: input.token,
+      ...(input.audience_token ? { audienceToken: input.audience_token } : {}),
       ...(input.audience_hint ? { audienceHint: input.audience_hint } : {}),
     });
     if (!result.ok) {
@@ -1793,6 +1817,7 @@ export function createCindyGhostsMcpServer(
     ghost_forge_pack: 'forge',
     ghost_forge_install: 'forge',
     ghost_forge_simulate: 'forge',
+    ghost_forge_audience: 'forge',
     ghost_forge_publish: 'forge',
     ghost_forge_publish_status: 'forge',
     ghost_contribution_prepare: 'contribution',
@@ -1879,7 +1904,7 @@ export function createCindyGhostsMcpServer(
   if (deps.pluginSettings) registerGhostTool(
     "ghost_plugin_settings",
     {
-      description: "List, read or update a setting explicitly declared by the selected installed plugin. List first for keys, scopes and write schema. Read the key and pass its revision before updating. A successful write returns the value and revision from that commit. On REMOTE_RESULT_UNKNOWN, query ghost_plugin_operation before retrying. Omit device for this computer or use the exact ID from list_machines.",
+      description: "List, read or update a setting explicitly declared by the selected installed plugin. List first for keys, scopes and write schema. Read the key and pass its revision before updating. A successful write returns the value and revision from that commit. SETTING_UPDATE_REJECTED means the plugin changed nothing; follow its reason and message. On REMOTE_RESULT_UNKNOWN, query ghost_plugin_operation before retrying. Omit device for this computer or use the exact ID from list_machines.",
       inputSchema: GHOST_PLUGIN_SETTINGS_INPUT_SCHEMA,
     },
     async ({ ghost_id, namespace, device, operation }, extra) => {
@@ -2044,6 +2069,15 @@ export function createCindyGhostsMcpServer(
       } catch {
         return textResult({ ok: false, errorCode: "SIMULATION_UNAVAILABLE", message: "当前无法预演该安装实例。" }, true);
       }
+    },
+  );
+
+  if (deps.forgeAudience) registerGhostTool(
+    "ghost_forge_audience",
+    { description: D_GHOST_FORGE_AUDIENCE, inputSchema: ghostForgeAudienceInputSchema },
+    async (input, extra) => {
+      const result = await deps.forgeAudience!(input, extra.signal);
+      return textResult(result, !result.ok);
     },
   );
 

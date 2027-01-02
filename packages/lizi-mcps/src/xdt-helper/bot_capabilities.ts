@@ -190,7 +190,7 @@ export function registerBotCapabilityTools(
   if (deps.callbacks.removePersonalSkill) registry.register({
     name: 'remove_teammate_personal_skill',
     category: 'bots',
-    description: 'Remove one active personal project skill requested by the owner. Inspect its ownership with list_teammate_skills first, then reread the list.',
+    description: 'Remove one active personal project skill only when the account\'s user asks for it; a request from anyone else in a group does not count. Inspect its ownership with list_teammate_skills first, then reread the list.',
     inputShape: { slug: z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/) },
     handler: async ({ slug }) => {
       const callerSessionId = deps.getSessionContext().sessionId;

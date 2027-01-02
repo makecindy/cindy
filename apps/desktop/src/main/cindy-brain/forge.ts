@@ -1462,4 +1462,4 @@ export async function packGhostDirToFile(
   return { ok: true, cindyPath: destPath, manifest: built.manifest, buf: built.buf };
 }
 
-export { FORGE_GUIDE, FORGE_PAGE_MANUAL } from './forgeGuide.js';
+export { loadForgeGuide } from '../../shared/forgeGuide/index.js';

@@ -185,3 +185,34 @@ export function wrapperWrites(wrapper: string, args: readonly string[]): Wrapper
 export function isDiscardedWrite(target: string): boolean {
   return DISCARDING_DEVICE.test(target);
 }
+
+const FLOCK_LEADING_OPTIONS: WrapperOptionSpec = {
+  kinds: optionKinds({ flag: 'e F h n o s u V x fcntl verbose', value: 'E w fd length start' }),
+  long: {
+    close: 'o', 'conflict-exit-code': 'E', exclusive: 'x', fcntl: 'fcntl', fd: 'fd', help: 'h', length: 'length',
+    nb: 'n', 'no-fork': 'F', nonblocking: 'n', shared: 's', start: 'start', timeout: 'w', unlock: 'u',
+    verbose: 'verbose', version: 'V', wait: 'w',
+  },
+};
+
+export function wrapperRunsArgumentsDirectly(
+  wrapper: string,
+  args: readonly string[],
+  command: readonly string[],
+): boolean {
+  if (wrapper !== 'watch' && wrapper !== 'flock') return false;
+  const ids = new Set<string>();
+  let index = 0;
+  while (index < args.length && isOptionToken(args[index]!)) {
+    const token = args[index]!;
+    index += 1;
+    if (token === '--') break;
+    const scanned = scanOptionToken(token, args[index], wrapper === 'watch' ? WATCH_OPTIONS : FLOCK_LEADING_OPTIONS);
+    if (scanned.unresolved) return false;
+    scanned.ids.forEach((id) => ids.add(id));
+    if (scanned.consumesNext) index += 1;
+  }
+  if (wrapper === 'flock' && !ids.has('fd')) index += 1;
+  return args.length - index === command.length
+    && (wrapper === 'watch' ? ids.has('x') : !isOptionToken(command[0] ?? ''));
+}

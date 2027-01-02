@@ -10,8 +10,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import i18n from '@/i18n';
 import type { PendingAskUser } from '@/lib/makerChatStore';
 import { _clearSmartResolveCache } from '@/lib/localPathResolver';
+import { collectUnsentWork } from '@/lib/unsentWork';
 import { AskUserQuestionPrompt } from '../components/new-chat/AskUserQuestionPrompt';
-import { AskUserQuestionBubble } from '../components/chat/AskUserQuestionBubble';
+import { AskUserQuestionBubble, toAskQuestionContextMessages } from '../components/chat/AskUserQuestionBubble';
 import { BotGroupPendingInteraction } from '../features/bots/BotGroupPendingInteraction';
 import { Tooltip } from '@/components/ui/tooltip';
 import '@/components/chat/TextLightbox';
@@ -496,14 +497,53 @@ describe('AskUserQuestionPrompt action labels', () => {
 
     view.rerender(createElement(AskUserQuestionBubble, { sessionId: 's', message, onFollowUp, autoOpenFollowUp: true }));
     expect(view.getByTestId('ask-user-followup-editor-0')).toBeTruthy();
+    expect(await collectUnsentWork()).toEqual([]);
     fireEvent.click(view.getByRole('button', { name: 'b.txt' }));
+    expect(await collectUnsentWork()).toEqual(['question']);
     fireEvent.click(view.getByTestId('ask-user-followup-submit'));
     await waitFor(() => expect(onFollowUp).toHaveBeenCalledWith(message.askUserQuestions, { file: 'b.txt' }));
+    await waitFor(async () => expect(await collectUnsentWork()).toEqual([]));
 
     view.rerender(createElement(AskUserQuestionBubble, {
       sessionId: 's', message: { ...message, clientId: 'msg-ro' }, readOnly: true, autoOpenFollowUp: true, key: 'ro',
     }));
     expect(view.queryByTestId('ask-user-followup-editor-0')).toBeNull();
+  });
+
+  it('keeps hook order stable when AskUserQuestionBubble transitions from empty to populated and back', async () => {
+    const onFollowUp = vi.fn(async () => true);
+    const emptyMessage = {
+      clientId: 'msg-transition',
+      id: 'msg-transition',
+      role: 'ask_user' as const,
+      content: '',
+      askUserRequestId: 'ask-transition',
+      askUserStatus: 'expired' as const,
+      askUserQuestions: [],
+    };
+    const populatedMessage = {
+      ...emptyMessage,
+      askUserQuestions: [{ id: 'q1', question: 'Pick one?', options: [{ label: 'Alpha' }] }],
+    };
+
+    const view = render(createElement(AskUserQuestionBubble, {
+      sessionId: 's', message: emptyMessage, onFollowUp, autoOpenFollowUp: true,
+    }));
+    expect(view.queryByTestId('ask-user-history-bubble')).toBeNull();
+    expect(await collectUnsentWork()).toEqual([]);
+
+    view.rerender(createElement(AskUserQuestionBubble, {
+      sessionId: 's', message: populatedMessage, onFollowUp, autoOpenFollowUp: true,
+    }));
+    expect(view.getByTestId('ask-user-history-bubble')).toBeTruthy();
+    fireEvent.click(view.getByRole('button', { name: 'Alpha' }));
+    expect(await collectUnsentWork()).toEqual(['question']);
+
+    view.rerender(createElement(AskUserQuestionBubble, {
+      sessionId: 's', message: emptyMessage, onFollowUp, autoOpenFollowUp: true,
+    }));
+    expect(view.queryByTestId('ask-user-history-bubble')).toBeNull();
+    expect(await collectUnsentWork()).toEqual([]);
   });
 
   it('supports unstarted async close, close-all overview, follow-up indicators, and history badges', () => {
@@ -728,5 +768,79 @@ describe('AskUserQuestionPrompt action labels', () => {
       q1: JSON.stringify(['Beta']),
       q2: 'final',
     });
+  });
+
+  it('filters synthetic snapshots, subagent internals, and hidden ask tool rows when building context messages', () => {
+    const context = toAskQuestionContextMessages([
+      { clientId: 'u-1', id: 'row-u-1', role: 'user', content: 'Review the banner' },
+      {
+        clientId: 'asst-1',
+        id: 'row-asst-1',
+        role: 'assistant',
+        content: 'Here is the updated banner',
+        images: [{ url: 'cindy-media://blobs/banner.png', mimeType: 'image/png', originalName: 'banner.png' }],
+      },
+      {
+        clientId: 'sub-asst',
+        id: 'row-sub-asst',
+        role: 'assistant',
+        content: 'Internal subagent trace',
+        parentToolUseId: 'agent-1',
+      },
+      {
+        clientId: 'tu-ask',
+        id: 'row-tu-ask',
+        role: 'tool_use',
+        toolName: 'AskUserQuestion',
+        toolUseId: 'tu-ask-1',
+        content: '',
+      },
+      {
+        clientId: 'ask-synthetic',
+        id: 'row-ask-synthetic',
+        role: 'ask_user',
+        content: '',
+        askUserRequestId: 'req-old',
+        syntheticPendingSnapshot: true,
+      },
+      {
+        clientId: 'u-hidden-trigger',
+        id: 'row-u-hidden-trigger',
+        role: 'user',
+        content: '[UI_ACTION_TRIGGER] continue',
+        isSyntheticTrigger: true,
+      },
+      {
+        clientId: 'u-visible-card',
+        id: 'row-u-visible-card',
+        role: 'user',
+        content: '[UI_ACTION_TRIGGER] resume',
+        isSyntheticTrigger: true,
+        systemCardType: 'auto-resume',
+      },
+    ]);
+
+    expect(context).toEqual([
+      { clientId: 'u-1', id: 'row-u-1', role: 'user' },
+      {
+        clientId: 'asst-1',
+        id: 'row-asst-1',
+        role: 'assistant',
+        text: 'Here is the updated banner',
+        hasImage: true,
+        imageRefs: ['cindy-media://blobs/banner.png'],
+      },
+      {
+        clientId: 'u-hidden-trigger',
+        id: 'row-u-hidden-trigger',
+        role: 'user',
+        isSyntheticTrigger: true,
+      },
+      {
+        clientId: 'u-visible-card',
+        id: 'row-u-visible-card',
+        role: 'user',
+      },
+    ]);
   });
 });
