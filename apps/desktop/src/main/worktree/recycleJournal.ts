@@ -137,7 +137,7 @@ function parseRecord(raw: string, id: string): WorktreeRecycleRecord {
     || (record.discardRecovery !== undefined && record.discardRecovery !== true)
     || (record.removalIgnored !== undefined && (
       !Array.isArray(record.removalIgnored) || record.removalIgnored.some(entry => typeof entry !== 'string' || !entry)
-      || !Array.isArray(record.removalDiscardable) || record.removalDiscardable.length !== 0))
+      || !Array.isArray(record.removalDiscardable) || record.removalDiscardable.some(entry => typeof entry !== 'string' || !entry)))
     || (record.discardUnmerged !== undefined && (
       !record.discardUnmerged
       || typeof record.discardUnmerged.head !== 'string' || !record.discardUnmerged.head

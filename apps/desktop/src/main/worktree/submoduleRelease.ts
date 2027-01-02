@@ -115,7 +115,7 @@ async function commitsFetchedById(repository: string): Promise<string[]> {
 async function unpushedCommits(repository: string): Promise<string[]> {
   const { stdout } = await gitExec([
     `--git-dir=${repository}`, 'rev-list', `--max-count=${MAX_EVIDENCE_COMMITS}`,
-    '--exclude=refs/tags/*', '--all', '--reflog', '--not', '--remotes', ...await commitsFetchedById(repository),
+    '--all', '--reflog', '--not', '--remotes', ...await commitsFetchedById(repository),
   ], repository, READ_OPTS);
   return stdout.split('\n').filter(Boolean);
 }

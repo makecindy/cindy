@@ -1431,8 +1431,10 @@ export function createManagedRecycler({ fs, withLegacyWorktreeRuntimeGuard, veri
             record.removalIgnored = [...ignored, ...submodules];
             record.removalDiscardable = [];
           } else {
-            record.removalIgnored = submodules.length > 0 ? submodules : undefined;
-            record.removalDiscardable = (await discardableWorktreePaths(meta.path)) ?? undefined;
+            const discardable = (await discardableWorktreePaths(meta.path)) ?? undefined;
+            record.removalDiscardable = discardable;
+            // Without a discardable list the journal has nothing to pair the ignored prefixes with.
+            record.removalIgnored = discardable && submodules.length > 0 ? submodules : undefined;
           }
           record.removingSince = since;
           record.phase = 'removing';

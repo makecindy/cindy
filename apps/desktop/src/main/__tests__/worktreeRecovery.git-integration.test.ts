@@ -1153,6 +1153,13 @@ process.stdin.on('end', () => process.exit(0));
       await git(child, 'checkout', '--detach', 'origin/main');
       await git(parent, 'submodule', 'deinit', '-f', 'vendor/child');
     }],
+    ['tag-only-commit', 'submodule-unpushed', async (child: string) => {
+      await fs.writeFile(path.join(child, 'child.txt'), 'tagged\n');
+      await git(child, 'commit', '-am', 'kept only by a tag');
+      await git(child, 'tag', 'keep-me');
+      await git(child, 'reset', '--hard', 'origin/main');
+      await git(child, 'reflog', 'expire', '--expire=now', '--all');
+    }],
     ['unlinked', 'submodule-unsupported', async (child: string) => {
       await fs.rm(path.join(child, '.git'));
     }],
@@ -1218,6 +1225,18 @@ process.stdin.on('end', () => process.exit(0));
     expect(await recycle(meta)).toBe(false);
     expect((await readRecycleRecord(meta.path))!.reason).toBe(reason);
     expect(await exists(child)).toBe(true);
+  }, 30_000);
+
+  it('reads back a removal record that lists submodule prefixes beside other discardable paths', async () => {
+    const { meta } = await createSubmoduleFixture('submodule-journal-both');
+    const record = await newRecycleRecord(meta);
+    record.removalDiscardable = ['node_modules/'];
+    record.removalIgnored = ['vendor/child/'];
+    await writeRecycleRecord(record);
+    expect(await readRecycleRecord(meta.path)).toMatchObject({
+      removalDiscardable: ['node_modules/'],
+      removalIgnored: ['vendor/child/'],
+    });
   }, 30_000);
 
   it('deletes unpushed submodule work only after the user confirms that exact content', async () => {
