@@ -15,6 +15,7 @@ const PENDING_DIR = path.join('.cindy', 'template');
 
 export const OWN_RULES_HEADING = '## Your own rules';
 const OWN_RULES_INTRO_ENDING = 'They take precedence over the standard text above. Cindy replaces everything above this section when it updates the standard and keeps this section as it is.';
+const OLD_OWN_RULES_INTRO = `Rules the owner asked for, or that you settled with the owner, go in this section. ${OWN_RULES_INTRO_ENDING}`;
 const OWN_RULES_INTRO = `Rules the user asked for, or that you settled with the user, go in this section. ${OWN_RULES_INTRO_ENDING}`;
 const CHANGES_NOTE = 'Changes made to an earlier version of this skill\'s standard, kept when Cindy updated it. Lines starting with + were added and lines starting with - removed; the other lines are that earlier standard, showing where each change was made. Keep the intent of these changes, in the section they were made in, together with the standard above. You may rewrite what still applies as plain rules in this section and then remove this block.';
 const HEADER_NOTE = 'Frontmatter lines from the earlier version of this skill that the updated header does not have (for example a changed standard field). Decide whether to put them back in the header above, then remove this block.';
@@ -109,7 +110,7 @@ function layeredContent(rawCurrent: string, rawPrevious: string | null, next: st
   nextOwn.delete(OWN_RULES_HEADING);
   const ownLines = own.split('\n');
   let first = 0;
-  const isStandardIntro = (line: string) => !line || nextOwn.has(line) || line.endsWith(OWN_RULES_INTRO_ENDING);
+  const isStandardIntro = (line: string) => !line || nextOwn.has(line) || line === OLD_OWN_RULES_INTRO;
   while (first < ownLines.length && isStandardIntro(ownLines[first].trim())) first++;
   const ownRules = ownLines.slice(first).join('\n').trim();
   const sections = [ownRules, ...carried].filter(Boolean);

@@ -291,6 +291,27 @@ describe('applyTeammateTemplate', () => {
       }
     });
 
+    it('preserves a custom rule inserted into the old introduction, with or without history', async () => {
+      const v9 = await fs.readFile(new URL('./fixtures/hand-off-v9.md', import.meta.url), 'utf8');
+      const custom = 'Always write summaries in Chinese.';
+      const installed = v9.replace('go in this section. They take precedence',
+        `go in this section. ${custom} They take precedence`);
+      expect(installed).not.toBe(v9);
+      for (const tracked of [true, false]) {
+        await setUp(installed, false);
+        if (tracked) await fs.writeFile(path.join(dir, TEAMMATE_TEMPLATE_RECORD), JSON.stringify({ version: 9, files: { [skill]: sha(v9) } }));
+        const next = teammateTemplateFiles('Mimi')[skill]!;
+        const history = async (_relative: string, hash?: string) => hash === sha(v9) ? v9 : null;
+        await applyTeammateTemplate(dir, 'Mimi', TEAMMATE_TEMPLATE_VERSION, { [skill]: next }, history);
+        const text = await read();
+        expect(text.match(/Always write summaries in Chinese\./g)).toHaveLength(1);
+        expect(text.match(/Rules the user asked for, or that you settled with the user, go in this section\./g)).toHaveLength(1);
+        expect(text).toContain(installed.slice(installed.indexOf('Rules the owner asked for')).trim());
+        await expect(applyTeammateTemplate(dir, 'Mimi', TEAMMATE_TEMPLATE_VERSION, { [skill]: next }, history)).resolves.toBe(false);
+        expect(await read()).toBe(text);
+      }
+    });
+
     it('carries the own rules through later standards without repeating them', async () => {
       await setUp(oldStandard.replace('- Answer whoever asked.\n', '- Answer whoever asked.\n- Never create a task.\n'), true);
       await upgrade(2, newStandard());
