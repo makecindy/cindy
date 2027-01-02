@@ -1,11 +1,13 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import Database from 'better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   cleanupFailedBackupArtifacts,
   estimateDbSizeBytes,
+  getCleanBackupPath,
   getFreeDiskBytes,
   isoBackupTotalBudgetBytes,
   listIsoBackups,
@@ -136,6 +138,56 @@ describe('tryRestoreWithFallback', () => {
 
     expect(tryRestoreWithFallback(dbFilePath)).toBeNull();
     expect(fs.existsSync(dbFilePath)).toBe(false);
+  });
+
+  it('恢复损坏的 WAL 数据库时清理残留 sidecar 并防止脏 WAL 重放抹除备份数据', async () => {
+    const db = new Database(dbFilePath);
+    db.pragma('journal_mode = WAL');
+    db.exec(`
+      CREATE TABLE migration_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      CREATE TABLE migration_history (seq INTEGER PRIMARY KEY, file_name TEXT NOT NULL, content_hash TEXT NOT NULL, applied_at INTEGER NOT NULL);
+      CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT NOT NULL);
+      CREATE TABLE messages (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, content TEXT NOT NULL);
+      INSERT INTO migration_meta VALUES ('schema_version', '0');
+      INSERT INTO sessions VALUES ('s1', 'kept-session');
+      INSERT INTO messages VALUES ('m1', 's1', 'kept-message');
+    `);
+    const cleanPath = getCleanBackupPath(dbFilePath);
+    await db.backup(cleanPath);
+    db.pragma('wal_autocheckpoint = 0');
+    db.exec("DELETE FROM messages; INSERT INTO messages VALUES ('m-dirty', 's1', 'stale-wal');");
+    const staleWal = fs.readFileSync(`${dbFilePath}-wal`);
+    const staleShm = fs.readFileSync(`${dbFilePath}-shm`);
+    db.close();
+
+    fs.writeFileSync(dbFilePath, Buffer.alloc(4096, 0xff));
+    fs.writeFileSync(`${dbFilePath}-wal`, staleWal);
+    fs.writeFileSync(`${dbFilePath}-shm`, staleShm);
+
+    const drizzleDir = path.join(tmpDir, 'drizzle');
+    fs.mkdirSync(drizzleDir);
+    fs.writeFileSync(path.join(drizzleDir, '0000_init.sql'), 'SELECT 1;\n');
+
+    const restored = tryRestoreWithFallback(dbFilePath, drizzleDir);
+    expect(restored?.source).toBe('clean');
+    expect(fs.existsSync(`${dbFilePath}-wal`)).toBe(false);
+    expect(fs.existsSync(`${dbFilePath}-shm`)).toBe(false);
+
+    const verified = new Database(dbFilePath, { readonly: true });
+    try {
+      expect((verified.prepare('PRAGMA integrity_check').get() as { integrity_check: string }).integrity_check).toBe('ok');
+      expect(verified.prepare('SELECT id FROM messages ORDER BY id').all()).toEqual([{ id: 'm1' }]);
+    } finally {
+      verified.close();
+    }
+  });
+
+  it('损坏的候选备份不会覆盖目标数据库', () => {
+    fs.writeFileSync(dbFilePath, 'original-corrupt-bytes');
+    fs.writeFileSync(getCleanBackupPath(dbFilePath), Buffer.alloc(2048, 0xee));
+
+    expect(tryRestoreWithFallback(dbFilePath)).toBeNull();
+    expect(fs.readFileSync(dbFilePath, 'utf8')).toBe('original-corrupt-bytes');
   });
 });
 

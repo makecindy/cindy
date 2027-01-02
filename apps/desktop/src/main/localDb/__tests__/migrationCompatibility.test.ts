@@ -233,6 +233,28 @@ describe('checkMigrationCompatibility', () => {
     }
   });
 
+  it('rejects a newer database schema even when the runtime manifest is absent and avoids writing a truncated manifest', () => {
+    const newerDir = createDrizzleDir();
+    const olderDir = mkdtempSync(path.join(tmpdir(), 'cindy-migration-older-'));
+    cleanupDirs.push(olderDir);
+    writeFileSync(path.join(olderDir, '0000_init.sql'), readFileSync(path.join(newerDir, '0000_init.sql'), 'utf8'), 'utf8');
+    const dbFilePath = path.join(olderDir, 'shared.db');
+    const manifestPath = `${dbFilePath}.migration-runtime.json`;
+
+    try {
+      prepareMigrationRuntimeManifest(dbFilePath, olderDir, 1, false);
+      throw new Error('expected downgrade without runtime manifest to fail');
+    } catch (error) {
+      expect(error).toBeInstanceOf(MigrationRuntimeManifestError);
+      expect(error).toMatchObject({
+        code: 'applied-migration-missing-from-application',
+        seq: 1,
+      });
+    }
+    expect(() => readFileSync(manifestPath, 'utf8')).toThrow();
+    expect(() => prepareMigrationRuntimeManifest(dbFilePath, newerDir, 1, false)).not.toThrow();
+  });
+
   it('normalizes the known bad 0062 companion identity back to canonical', () => {
     const sourceDrizzleDir = path.resolve(__dirname, '../../../../drizzle');
     const drizzleDir = mkdtempSync(path.join(tmpdir(), 'cindy-runtime-identity-repair-'));

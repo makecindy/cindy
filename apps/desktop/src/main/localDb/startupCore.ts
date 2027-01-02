@@ -1,3 +1,4 @@
+import { recoverInterruptedRestore } from './restoreSnapshotCore.js';
 import { installDeletedTaskVectorCleanup } from './deletedTaskVectors.js';
 import fs from 'node:fs';
 import { ownerScopedPath } from '../dataOwnerPath.js';
@@ -14,7 +15,7 @@ import { configureMigrationRuntime } from './migrationRuntime';
 import {
   checkMigrationCompatibility,
   prepareMigrationRuntimeManifest,
-  readSchemaVersion,
+  readMigrationStartVersion,
 } from './migrationRunner';
 import { ownerDatabasePath, prepareModelDefaultsProfile } from './modelDefaultsProfile';
 import { ensureCjkFtsTempTriggersInstalled } from './registerCjkSeg';
@@ -100,6 +101,7 @@ export async function openOwnerDatabase(
   let db: Database.Database | null = null;
   try {
     assertAdmission?.();
+    recoverInterruptedRestore(dbPath, lease.kind === 'writer');
     await recoverWorkspaceMovesAtStartup(ownerScopedPath(userDataDir, ownerId), lease.kind === 'writer', undefined, options.checkMaintenance);
     assertAdmission?.();
     if (options.runStartupSlimming) {
@@ -117,7 +119,7 @@ export async function openOwnerDatabase(
       checkCompatibility: () => checkMigrationCompatibility(db!, drizzleDir, dbPath),
       prepareRuntimeManifest: () => {
         assertAdmission?.();
-        prepareMigrationRuntimeManifest(dbPath, drizzleDir, readSchemaVersion(db!), !!options.admission);
+        prepareMigrationRuntimeManifest(dbPath, drizzleDir, readMigrationStartVersion(db!), !!options.admission);
       },
       runMigrations: () => runMigrations(db!, dbPath),
       handleSchemaDrift: async () => undefined,

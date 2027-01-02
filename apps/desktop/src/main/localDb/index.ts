@@ -1,3 +1,4 @@
+import { recoverInterruptedRestore } from './restoreSnapshotCore.js';
 import { installDeletedTaskVectorCleanup } from './deletedTaskVectors.js';
 import type Database from 'better-sqlite3';
 import { drizzle, type BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
@@ -40,7 +41,7 @@ import {
   clearWorkerMigrationSnapshot,
   prepareMigrationRuntimeManifest,
   publishWorkerMigrationSnapshot,
-  readSchemaVersion,
+  readMigrationStartVersion,
   type MigrationDirectorySnapshot,
 } from './migrationRunner';
 import {
@@ -244,10 +245,12 @@ async function openOwnerDatabase(
     }),
   );
 
-  let checkingRecovery = false;
+  let checkingRecovery: 'backup' | 'beta' | null = null;
   try {
     bindProfile();
-    checkingRecovery = true;
+    checkingRecovery = 'backup';
+    recoverInterruptedRestore(filePath, startupLease.kind === 'writer');
+    checkingRecovery = 'beta';
     const record = filePath + betaRestoreSuffix;
     if (fs.lstatSync(record, { bigint: true, throwIfNoEntry: false })) {
       const prepareRecovery = localDbHostUi().prepareBetaRecovery;
@@ -257,12 +260,14 @@ async function openOwnerDatabase(
       assertRuntimeDbAvailable(filePath);
       if (fs.lstatSync(record, { bigint: true, throwIfNoEntry: false })) throw new Error('BETA_RECOVERY_BLOCKED');
     }
-    checkingRecovery = false;
+    checkingRecovery = null;
     await recoverDesktopWorkspaceMoves(ownerScopedPath(path.dirname(filePath), userId), filePath, startupLease.kind === 'writer');
   } catch (error) {
     releaseSchemaLeasesAfterFailure();
     if (checkingRecovery) {
-      const message = localDbText('localDbFatal.initFailed.description') + ' (BETA_RECOVERY_BLOCKED)';
+      const reason = checkingRecovery === 'beta' ? 'BETA_RECOVERY_BLOCKED' : 'DB_RESTORE_BLOCKED';
+      if (checkingRecovery === 'backup') log.error('database restore recovery blocked', error);
+      const message = localDbText('localDbFatal.initFailed.description') + ' (' + reason + ')';
       showFatalDialog(localDbText('localDbFatal.initFailed.title'), message, 'DB_INIT_FAILED');
       return { ready: false, error: { code: 'DB_INIT_FAILED', message } };
     }
@@ -354,6 +359,7 @@ async function openOwnerDatabase(
       }
       try {
         _db = await openWithStartupRetry(filePath, log);
+        restored.finish();
       } catch (reopenErr) {
         const { sqliteCode } = startupOpenFailure(reopenErr, 1);
         log.error(JSON.stringify({ event: 'localDb.open.afterRestoreFailed', sqliteCode }));
@@ -419,7 +425,7 @@ async function openOwnerDatabase(
         const prepared = prepareMigrationRuntimeManifest(
           filePath,
           getDrizzleDir(),
-          readSchemaVersion(db),
+          readMigrationStartVersion(db),
         );
         if (prepared.bootstrappedLegacyBaseline) {
           log.warn(

@@ -616,7 +616,8 @@ export function prepareMigrationRuntimeManifest(
     throw new Error(`invalid database schema_version for runtime manifest: ${databaseVersion}`);
   }
   const expected = createMigrationRuntimeManifest(drizzleDir);
-  if (hostWriter && databaseVersion > (expected.migrations.at(-1)?.seq ?? -1)) {
+  const maxExpectedSeq = expected.migrations.at(-1)?.seq ?? -1;
+  if (hostWriter && databaseVersion > maxExpectedSeq) {
     throw new Error('WRITER_UPGRADE_REQUIRED: 请升级 Cindy 后重新启动。');
   }
   const existing = readMigrationRuntimeManifest(dbFilePath);
@@ -647,6 +648,13 @@ export function prepareMigrationRuntimeManifest(
         throw new Error(`applied migration runtime identity missing at seq ${identity.seq}`);
       }
     }
+  }
+  if (databaseVersion > maxExpectedSeq) {
+    throw new MigrationRuntimeManifestError(
+      'applied-migration-missing-from-application',
+      databaseVersion,
+      `schema_version=${databaseVersion}`,
+    );
   }
 
   const next: MigrationRuntimeManifest = {
