@@ -25,12 +25,14 @@ vi.mock('../botWorkspaceRuntime.js', () => ({
 }));
 
 import {
+  checkSkillRestoreForBot,
   collectBotOwnSkillMounts,
   deleteBotSkillForBot,
   listBotSkillsForBot,
   listBotSkillsForSession,
   readBotSkillForBot,
   saveBotSkillForSession,
+  saveBotSkillSourceForBot,
 } from '../botSkillService';
 
 let suiteRoot = '';
@@ -229,6 +231,18 @@ describe('设置页与会话挂载读的是同一份磁盘事实', () => {
     const migration = vi.spyOn(botProfileFolder, 'migrateBotSkillsIntoProfileFolder').mockRejectedValueOnce(new Error('EIO'));
     try {
       await expect(listBotSkillsForBot('bot-1', { userDataDir, forConfigSync: true })).rejects.toMatchObject({ errorCode: 'READ_FAILED' });
+    } finally { migration.mockRestore(); }
+  });
+
+  it.each(['project mode', 'legacy skill move'])('checks restore names as far as a save goes when the %s cannot be read', async failure => {
+    const deps = { userDataDir, ...(failure === 'project mode'
+      ? { readProjectMode: async () => { throw new Error('db unavailable'); } } : {}) };
+    const migration = vi.spyOn(botProfileFolder, 'migrateBotSkillsIntoProfileFolder');
+    if (failure === 'legacy skill move') migration.mockRejectedValue(new Error('EIO'));
+    try {
+      await saveBotSkillSourceForBot('bot-1', 'Brew', 'cloud', { restore: true }, deps);
+      await expect(checkSkillRestoreForBot('bot-1', ['Brew'], ['gone'], ['gone'], deps))
+        .resolves.toEqual({ conflicts: new Set(), skipTombstones: new Set(), skipSkillFileTombstones: new Set() });
     } finally { migration.mockRestore(); }
   });
 
