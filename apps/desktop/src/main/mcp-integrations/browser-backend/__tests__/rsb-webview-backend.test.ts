@@ -3238,6 +3238,44 @@ describe('RsbWebviewBackend — uploads and page dialogs', () => {
           if (prevWorker === undefined) delete (globalThis as Record<string, unknown>).Worker;
           else (globalThis as Record<string, unknown>).Worker = prevWorker;
         }
+
+        let finishBlobRead!: (value: string) => void;
+        const slowBlob = Object.create(Blob.prototype) as Blob;
+        const origBlobText = Blob.prototype.text;
+        Blob.prototype.text = () => new Promise<string>((resolve) => { finishBlobRead = resolve; });
+        (globalThis as Record<string, unknown>).__cindyTestSlowBlob = slowBlob;
+        try {
+          let blobReadSettled = false;
+          const blobReadDone = waitEvalDone();
+          const blobReadCall = backend.call({
+            action: 'act',
+            targetId: 't1',
+            request: {
+              kind: 'evaluate',
+              fn: '() => { void globalThis.__cindyTestSlowBlob.text(); return "blob-read"; }',
+            },
+          } as never).then((res) => {
+            blobReadSettled = true;
+            return res;
+          });
+          await blobReadDone;
+          await vi.advanceTimersByTimeAsync(400);
+          expect(blobReadSettled).toBe(false);
+          emitDownload('https://example.test/blob-text.csv');
+          finishBlobRead('csv');
+          await vi.advanceTimersByTimeAsync(1_600);
+          await expect(blobReadCall).resolves.toMatchObject({
+            ok: true,
+            data: {
+              kind: 'evaluate',
+              result: 'blob-read',
+              downloads: [{ fileName: 'report.csv', state: 'completed' }],
+            },
+          });
+        } finally {
+          Blob.prototype.text = origBlobText;
+          delete (globalThis as Record<string, unknown>).__cindyTestSlowBlob;
+        }
       } finally {
         delete (globalThis as Record<string, unknown>).__cindyCanvasGate;
         if (prevCanvas === undefined) delete (globalThis as Record<string, unknown>).HTMLCanvasElement;

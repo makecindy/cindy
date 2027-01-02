@@ -1036,7 +1036,7 @@ describe('RsbWebviewAutomation act', () => {
 
     const onDownloadActivity = vi.fn();
     await expect(
-      auto.evaluate('tab-iframe', harness.wc, { kind: 'evaluate', ref: 'e1', fn: '(el) => el.id' }, { onDownloadActivity }),
+      auto.evaluate('tab-iframe', harness.wc, { ref: 'e1', fn: '(el) => el.id' }, { onDownloadActivity }),
     ).rejects.toThrow('CDP timeout');
 
     expect(iframeGlobal.restored).toBe(true);

@@ -268,6 +268,11 @@ function buildEvaluateDownloadProbeRunner(cleanupKey: string): string {
       patch(Response.prototype, "json", trackAsyncPromise);
       patch(Response.prototype, "bytes", trackAsyncPromise);
     }
+    if (typeof Blob !== "undefined" && Blob.prototype) {
+      patch(Blob.prototype, "arrayBuffer", trackAsyncPromise);
+      patch(Blob.prototype, "text", trackAsyncPromise);
+      patch(Blob.prototype, "bytes", trackAsyncPromise);
+    }
     if (typeof FileReader !== "undefined" && FileReader.prototype) {
       patch(FileReader.prototype, "readAsDataURL", trackLoadEndTarget);
       patch(FileReader.prototype, "readAsArrayBuffer", trackLoadEndTarget);
