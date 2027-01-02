@@ -315,6 +315,39 @@ mountPage({ render: () => <div>PDF worker finished</div> });`);
   assert.equal(await inputsChanged(bundle.fingerprints), true);
 });
 
+test('loads same-origin and blob GLB URL assets under the isolated CSP in both engines', async () => {
+  const asset = path.join(dir, 'model.glb');
+  const glb = Buffer.alloc(12);
+  glb.write('glTF', 0, 'ascii');
+  glb.writeUInt32LE(2, 4);
+  glb.writeUInt32LE(glb.length, 8);
+  await writeFile(asset, glb);
+  const file = await entry('glb-url', [
+    "const modelUrl = new URL('./model.glb', import.meta.url).href;",
+    'const response = await fetch(modelUrl);',
+    "if (response.status !== 200 || response.headers.get('content-type') !== 'model/gltf-binary')",
+    "  throw new Error('GLB same-origin response was not served with its binary MIME type');",
+    'const bytes = new Uint8Array(await response.arrayBuffer());',
+    "if (new TextDecoder().decode(bytes.slice(0, 4)) !== 'glTF' || bytes[4] !== 2)",
+    "  throw new Error('GLB response body was not preserved');",
+    "const blobUrl = URL.createObjectURL(new Blob([bytes], { type: 'model/gltf-binary' }));",
+    'const blobResponse = await fetch(blobUrl);',
+    "if (blobResponse.status !== 200 || (await blobResponse.arrayBuffer()).byteLength !== 12)",
+    "  throw new Error('GLB blob response was not readable');",
+    'URL.revokeObjectURL(blobUrl);',
+    "mountPage({ render: () => <div>GLB asset ready</div> });",
+  ].join('\n'));
+  const definition = adhocPage(file);
+  const bundle = await buildPage(definition);
+  const emitted = [...bundle.files].find(([url]) => url.endsWith('.glb'));
+  assert.ok(emitted, 'GLB asset was not emitted');
+  assert.equal(emitted[1].contentType, 'model/gltf-binary');
+  for (const engine of ['electron', 'chromium']) {
+    const result = await run(['--entry', file, '--theme', 'light', '--engine', engine, '--json']);
+    assert.equal(result.code, 0, engine + ': ' + result.stderr + result.stdout);
+  }
+});
+
 test('loads eager default globs and preserves compare membership', async () => {
   const first = path.join(dir, 'one.settings-search.ts');
   const added = path.join(dir, 'two.settings-search.ts');

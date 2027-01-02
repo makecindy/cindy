@@ -16,14 +16,14 @@ const renderer = path.join(desktop, 'src/renderer');
 const harness = fileURLToPath(new URL('./harness/', import.meta.url));
 const outdir = path.join(root, 'artifacts/ui-check/.bundle');
 const assetLoaders = Object.fromEntries(
-  ['png', 'jpg', 'jpeg', 'gif', 'webp', 'avif', 'svg', 'woff', 'woff2', 'ttf', 'otf'].map((ext) => [
+  ['png', 'jpg', 'jpeg', 'gif', 'webp', 'avif', 'svg', 'glb', 'woff', 'woff2', 'ttf', 'otf'].map((ext) => [
     `.${ext}`,
     'file',
   ]),
 );
 const SOURCE = /\.[cm]?[jt]sx?$/;
 const ASSET = new RegExp(`(?:${Object.keys(assetLoaders).join('|').replaceAll('.', '\\.')})$`);
-const OVERLAY = /\.(?:[cm]?[jt]sx?|css|json|png|jpe?g|gif|webp|avif|svg|woff2?|ttf|otf)$/;
+const OVERLAY = /\.(?:[cm]?[jt]sx?|css|json|png|jpe?g|gif|webp|avif|svg|glb|woff2?|ttf|otf)$/;
 const loaderFor = (file) =>
   ASSET.test(file)
     ? 'file'
@@ -39,6 +39,7 @@ const CONTENT_TYPES = {
   '.mjs': 'text/javascript',
   '.css': 'text/css',
   '.svg': 'image/svg+xml',
+  '.glb': 'model/gltf-binary',
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
   '.jpeg': 'image/jpeg',
@@ -247,10 +248,50 @@ function viteSourceModules(overlay) {
       build.onLoad({ filter: /\.[jt]sx?$/, namespace: 'file' }, async ({ path: file }) => {
         if (file.includes(`${path.sep}node_modules${path.sep}`)) return;
         let contents = overlay?.get(file) ?? await readFile(file, 'utf8');
-        if (!contents.includes('import.meta.glob') && !contents.includes('.worker.')) return;
+        const hasAssetUrl = /new URL\(\s*(['"])(\.{1,2}\/[^'"]+)\1\s*,\s*import\.meta\.url\s*\)(\.href)?/.test(contents);
+        const hasDynamicAssetUrl = /new URL\(\s*(['"])([^'"]*)\1\s*\+\s*[A-Za-z_$][\w$]*\s*\+\s*(['"])([^'"]*)\3\s*,\s*import\.meta\.url\s*\)(\.href)?/.test(contents);
+        if (!contents.includes('import.meta.glob') && !contents.includes('.worker.') && !hasAssetUrl && !hasDynamicAssetUrl) return;
         const imports = [];
         if (contents.includes('.worker.') && contents.includes('import.meta.url'))
           contents = await rewriteWorkerUrls(file, contents, imports, overlay);
+        if (hasAssetUrl) {
+          const dir = path.dirname(file);
+          contents = contents.replace(
+            /new URL\(\s*(['"])(\.{1,2}\/[^'"]+)\1\s*,\s*import\.meta\.url\s*\)(\.href)?/g,
+            (match, _quote, specifier, href) => {
+              const target = path.resolve(dir, specifier);
+              if (!ASSET.test(target) || (!overlay?.has(target) && !statSync(target, { throwIfNoEntry: false })?.isFile()))
+                return match;
+              let binding = '__ui_asset_url_' + imports.length;
+              while (contents.includes(binding)) binding += '_';
+              imports.push('import ' + binding + ' from ' + JSON.stringify(specifier + '?url') + ';');
+              return href ? binding : 'new URL(' + binding + ', import.meta.url)';
+            },
+          );
+        }
+        if (hasDynamicAssetUrl) {
+          const dir = path.dirname(file);
+          contents = contents.replace(
+            /new URL\(\s*(['"])([^'"]*)\1\s*\+\s*([A-Za-z_$][\w$]*)\s*\+\s*(['"])([^'"]*)\4\s*,\s*import\.meta\.url\s*\)(\.href)?/g,
+            (match, _prefixQuote, prefix, variable, _suffixQuote, suffix, href) => {
+              const files = globSync(prefix + '*' + suffix, { cwd: dir })
+                .map((candidate) => path.resolve(dir, candidate))
+                .filter((candidate) => ASSET.test(candidate) && (overlay?.has(candidate) || statSync(candidate, { throwIfNoEntry: false })?.isFile()));
+              if (!files.length) return match;
+              let mapBinding = '__ui_asset_map_' + imports.length;
+              while (contents.includes(mapBinding)) mapBinding += '_';
+              const entries = files.sort().map((candidate) => {
+                const relative = './' + path.relative(dir, candidate).split(path.sep).join('/');
+                const key = relative.slice(prefix.length, relative.length - suffix.length);
+                const binding = '__ui_asset_url_' + imports.length;
+                imports.push('import ' + binding + ' from ' + JSON.stringify(relative + '?url') + ';');
+                return JSON.stringify(key) + ': ' + binding;
+              });
+              imports.push('const ' + mapBinding + ' = {' + entries.join(',') + '};');
+              return href ? mapBinding + '[' + variable + ']' : 'new URL(' + mapBinding + '[' + variable + '], import.meta.url)';
+            },
+          );
+        }
         if (!imports.length && !contents.includes('import.meta.glob')) return;
         const dir = path.dirname(file);
         const watchDirs = [];
