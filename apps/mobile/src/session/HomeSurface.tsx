@@ -110,6 +110,7 @@ import {
   MessagesSquare,
   Lock,
   Pin,
+  PinOff,
   RefreshCw,
   Search,
   Settings,
@@ -324,6 +325,7 @@ import {
 import {
   buildMobileHomeFilterIndex,
   buildMobileHomePresentation,
+  pinnedMobileProjects,
   excludeOrcaWorkerSessions,
   mobileHomeSessionItems,
   resolveMobileHomePrimaryDevice,
@@ -362,6 +364,14 @@ import {
   startHostProjectOrderLoad,
 } from '@/session/remoteProjectOrder';
 import {
+  applyHostPinnedOrder,
+  controllerPinnedEntriesFromHost,
+  fetchHostPinnedOrder,
+  rememberRemotePinnedOrderStamp,
+  startHostPinnedOrderLoad,
+  subscribeRemotePinnedOrderChanged,
+} from '@/session/remotePinnedOrder';
+import {
   orcaLeadSessionKey,
 } from '@cindy/maker-shared/orca-team';
 import { collectOrcaLeadsWithRunningWorkers, createOrcaWorkerRunningReader } from '@/session/orcaLeadRunning';
@@ -375,14 +385,26 @@ import {
   type SyncedProjectOrderSnapshot,
 } from '@cindy/maker-shared/project-order-sync';
 import {
+  createPinnedOrderFetchFence,
+  isHostPinnedOrderReachable,
+  mergeMultiHostPinnedOrders,
+  persistedPinnedOrderBase,
+  pinnedEntryFromProjectKey,
+  pinnedProjectKeyFromEntry,
+  remapControllerPinnedOrderToHost,
+  UNAVAILABLE_PINNED_ORDER_SNAPSHOT,
+  type SyncedPinnedOrderSnapshot,
+} from '@cindy/maker-shared/pinned-order-sync';
+import {
   buildHomeSections,
   buildPinnedHomeSections,
-  movePinnedItem,
-  orderedPinnedItems,
-  reorderPinnedItemByDropIndex,
+  movePinnedEntry,
+  orderedPinnedEntries,
+  reorderPinnedEntryByDropIndex,
   homeRowsShareRenderData,
   homeRowBefore,
   isFolderHomeRow,
+  type HomePinnedEntry,
   type HomeRow,
   type HomeSection,
 } from '@/session/homeSections';
@@ -625,7 +647,7 @@ type PinnedDragSession = {
   hoverIndex: number;
   key: string;
   layouts: ProjectHeaderLayout[];
-  visibleItems: readonly RemoteSessionListItem[];
+  visibleEntries: readonly HomePinnedEntry[];
   visibleKeys: string[];
   originY: number;
   rootY: number;
@@ -999,6 +1021,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const taskListModeRef = useRef<'tasks' | 'inbox'>('tasks');
   const unresponsiveDevicesRef = useRef<ReadonlySet<string>>(new Set());
   const orcaLeadFollowingKeysRef = useRef<ReadonlySet<string>>(new Set());
+  const onSessionPinChangedRef = useRef<((session: RemoteSession, pinned: boolean) => void) | null>(null);
   const {
     snoozeSessionTarget, confirmSnooze, closeSnooze, handleSnoozeClosed,
     actionSheetSession,
@@ -1049,6 +1072,9 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       remoteSessionStore.flushHomeList();
       setScheduleIndex((prev) => clearConfirmedScheduleRunReads(prev, sessionId, runIds));
     },
+    onSessionPinChanged: (session, pinned) => {
+      onSessionPinChangedRef.current?.(session, pinned);
+    },
     getCachedUnreadRunIds: (sessionId) => scheduleIndexRef.current.get(sessionId)?.unreadRunIds ?? [],
   });
   const [headerHeight, setHeaderHeight] = useState<number | null>(null);
@@ -1082,6 +1108,8 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const [hostProjectOrders, setHostProjectOrders] = useState<ReadonlyMap<string, SyncedProjectOrderSnapshot>>(() => new Map());
   const reloadHostProjectOrderRef = useRef<(() => Promise<void>) | null>(null);
   const projectOrderFetchFenceRef = useRef(createProjectOrderFetchFence());
+  const [hostPinnedOrders, setHostPinnedOrders] = useState<ReadonlyMap<string, SyncedPinnedOrderSnapshot>>(() => new Map());
+  const pinnedOrderFetchFenceRef = useRef(createPinnedOrderFetchFence());
   const visualProjectKeysRef = useRef<string[]>([]);
   const homeRootRef = useRef<ViewInstance>(null);
   const projectHeaderRefs = useRef(new Map<string, ViewInstance>());
@@ -1110,6 +1138,11 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     onOpenProject(): void;
     onSearchProject(): void;
     onSettings?: () => void;
+    pinAction?: {
+      pinned: boolean;
+      deviceId: string;
+      hostEntryId: string;
+    };
     muteAction?: {
       muted: boolean;
       deviceId: string;
@@ -2981,6 +3014,68 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       unsubscribe();
     };
   }, [accountGeneration, connectionEpoch, projectOrderDeviceIds, invoke]);
+  useEffect(() => {
+    const expectedAccountGeneration = accountGeneration;
+    const ids = projectOrderDeviceIds;
+    if (ids.length === 0) return undefined;
+    let cancelled = false;
+    const fence = createPinnedOrderFetchFence();
+    pinnedOrderFetchFenceRef.current = fence;
+    let pendingIds = ids;
+    const loadAttempt = async () => {
+      while (syncInFlightRef.current) {
+        await syncInFlightRef.current;
+        if (cancelled || homeAccountGenerationRef.current !== expectedAccountGeneration) return false;
+      }
+      const tokens = new Map(pendingIds.map((deviceId) => [deviceId, fence.begin(deviceId)]));
+      const entries = await runHomeDeviceSyncBatch(pendingIds, async (deviceId) => {
+        const result = await homeDeviceSyncLimiterRef.current.run(async () => {
+          if (
+            cancelled
+            || homeAccountGenerationRef.current !== expectedAccountGeneration
+            || !homeSyncTargetDeviceIdsRef.current.has(deviceId)
+          ) return { kind: 'transient' } as const;
+          return fetchHostPinnedOrder(invoke, deviceId, expectedAccountGeneration, connectionEpoch);
+        });
+        return [deviceId, result] as const;
+      });
+      if (cancelled || homeAccountGenerationRef.current !== expectedAccountGeneration) return false;
+      for (const [deviceId, result] of entries) {
+        if (!fence.shouldApplyFetch(deviceId, tokens.get(deviceId) ?? 0)) continue;
+        if (result.kind === 'ok') rememberRemotePinnedOrderStamp(deviceId, result.snapshot.ownerStamp);
+      }
+      setHostPinnedOrders((current) => {
+        const next = new Map(current);
+        for (const [deviceId, result] of entries) {
+          if (!fence.shouldApplyFetch(deviceId, tokens.get(deviceId) ?? 0)) continue;
+          if (result.kind === 'ok') next.set(deviceId, result.snapshot);
+          else if (result.kind === 'unavailable') next.set(deviceId, UNAVAILABLE_PINNED_ORDER_SNAPSHOT);
+        }
+        return next;
+      });
+      pendingIds = entries.filter(([, result]) => result.kind === 'transient').map(([id]) => id);
+      return pendingIds.length > 0;
+    };
+    const load = startHostPinnedOrderLoad(loadAttempt);
+    const unsubscribe = subscribeRemotePinnedOrderChanged((deviceId, snapshot) => {
+      if (
+        cancelled
+        || homeAccountGenerationRef.current !== expectedAccountGeneration
+        || !ids.includes(deviceId)
+      ) return;
+      fence.noteLiveUpdate(deviceId);
+      setHostPinnedOrders((current) => {
+        const next = new Map(current);
+        next.set(deviceId, snapshot);
+        return next;
+      });
+    });
+    return () => {
+      cancelled = true;
+      load.cancel();
+      unsubscribe();
+    };
+  }, [accountGeneration, connectionEpoch, projectOrderDeviceIds, invoke]);
   const revokedTipDeviceName = useMemo(
     () => revokedTipDeviceId
       ? deviceModels.find((item) => item.deviceId === revokedTipDeviceId)?.name ?? t('devices.list.thisComputer')
@@ -3503,13 +3598,55 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       : null),
     [taskListMode, homeForTaskList, priorityContext, inboxNow, orcaLeadFollowingKeys, projectAliases, inboxCompletePreviewIds],
   );
+  const syncedPinnedOrder = useMemo(() => {
+    const activeIds = selectedDeviceId ? [selectedDeviceId] : projectOrderDeviceIds;
+    const remoteOrdersByDevice = new Map<string, readonly string[]>();
+    const reachableRemoteDeviceIds: string[] = [];
+    for (const deviceId of activeIds) {
+      const snapshot = hostPinnedOrders.get(deviceId);
+      if (!snapshot || !snapshot.available) continue;
+      reachableRemoteDeviceIds.push(deviceId);
+      remoteOrdersByDevice.set(deviceId, controllerPinnedEntriesFromHost(deviceId, snapshot));
+    }
+    if (reachableRemoteDeviceIds.length === 0) return [];
+    const localPlain = pinnedOrder.map((entry) => {
+      const sep = entry.indexOf('\0');
+      return sep >= 0 ? entry.slice(0, sep) : entry;
+    });
+    return mergeMultiHostPinnedOrders({
+      localOrder: localPlain,
+      remoteOrdersByDevice,
+      reachableRemoteDeviceIds,
+      includeLocalEntries: false,
+      selectedRemoteDeviceIds: activeIds,
+    });
+  }, [selectedDeviceId, projectOrderDeviceIds, hostPinnedOrders, pinnedOrder]);
+  const pinnedProjectKeys = useMemo(() => {
+    const keys = new Set<string>();
+    for (const entry of syncedPinnedOrder) {
+      const projectKey = pinnedProjectKeyFromEntry(entry);
+      if (projectKey) keys.add(projectKey);
+    }
+    return keys;
+  }, [syncedPinnedOrder]);
+  const pinnedProjectsForHome = useMemo(
+    () => pinnedMobileProjects(homeForTaskList, pinnedProjectKeys, homeOptions),
+    [homeForTaskList, pinnedProjectKeys, homeOptions],
+  );
   const inboxPendingCount = inboxSectionsRaw?.find(section => section.key === 'inbox-inbox')?.data.length ?? 0;
   const sortedHomeSections = useVisibleMemo(
     listVisible,
     () => {
       if (inboxSectionsRaw) {
         return [
-          ...buildPinnedHomeSections(homeForTaskList.pinned, pinnedCollapsed, { pinnedSort, pinnedOrder }),
+          ...buildPinnedHomeSections(homeForTaskList.pinned, pinnedCollapsed, {
+            pinnedSort,
+            pinnedOrder,
+            pinnedProjects: pinnedProjectsForHome,
+            syncedPinnedOrder,
+            sortBy,
+            priorityContext: sortPriorityContext,
+          }),
           ...inboxSectionsRaw.map(section => inboxCollapsed.has(section.key) ? { ...section, data: [] } : section),
         ];
       }
@@ -3517,6 +3654,9 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         groupDevice: groupByDevice,
         pinnedSort,
         pinnedOrder,
+        pinnedProjectKeys,
+        pinnedProjects: pinnedProjectsForHome,
+        syncedPinnedOrder,
         automationTitle: t('devices.list.menu.automationFolder'),
         imTitle: t('devices.list.menu.imFolder'),
         dialogueTitle: t('devices.list.menu.dialogueFolder'),
@@ -3530,7 +3670,8 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       });
     },
     [inboxSectionsRaw, inboxCollapsed, displayedManualProjectOrder, displayedProjectOrder,
-      homeForTaskList, groupByDevice, pinnedSort, pinnedOrder, groupAutomation, groupIm, groupByProject, groupDialogue, pinnedCollapsed,
+      homeForTaskList, groupByDevice, pinnedSort, pinnedOrder, pinnedProjectKeys, pinnedProjectsForHome, syncedPinnedOrder,
+      groupAutomation, groupIm, groupByProject, groupDialogue, pinnedCollapsed,
       sortPriorityContext, sortBy, t],
   );
   const collapsedDeviceStatusBySection = useMemo(() => {
@@ -4270,11 +4411,18 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     persistViewer(next);
   });
 
-  const visiblePins = useMemo(
-    () => orderedPinnedItems(filteredHome.pinned, pinnedSort, pinnedOrder),
-    [filteredHome.pinned, pinnedSort, pinnedOrder],
+  const visiblePinnedEntries = useMemo(
+    () => orderedPinnedEntries(
+      filteredHome.pinned,
+      pinnedProjectsForHome,
+      pinnedSort,
+      pinnedOrder,
+      syncedPinnedOrder,
+      { sortBy, priorityContext: sortPriorityContext },
+    ),
+    [filteredHome.pinned, pinnedProjectsForHome, pinnedSort, pinnedOrder, syncedPinnedOrder, sortBy, sortPriorityContext],
   );
-  const pinnedDragEnabled = pinnedSort === 'manual' && visiblePins.length > 1;
+  const pinnedDragEnabled = pinnedSort === 'manual' && visiblePinnedEntries.length > 1;
   const openPinnedOptions = useCallback(() => {
     swipeRegistry.closeOpenRow();
     setPinnedOptionsOpen(true);
@@ -4297,6 +4445,11 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     onOpenProject(): void;
     onSearchProject(): void;
     onSettings?: () => void;
+    pinAction?: {
+      pinned: boolean;
+      deviceId: string;
+      hostEntryId: string;
+    };
     muteAction?: {
       muted: boolean;
       deviceId: string;
@@ -4309,6 +4462,71 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     pendingProjectOptionActionRef.current = null;
     setProjectOptionsTarget({ ...target });
   }, [swipeRegistry]);
+  const toggleProjectPinFromOptions = useCallback(async (input: {
+    pinned: boolean;
+    deviceId: string;
+    hostEntryId: string;
+  }) => {
+    const expectedAccountGeneration = accountGeneration;
+    const snapshot = hostPinnedOrders.get(input.deviceId);
+    if (!snapshot?.ownerStamp) return;
+    const result = await applyHostPinnedOrder(invoke, input.deviceId, {
+      mutation: {
+        kind: input.pinned ? 'remove' : 'promote',
+        entryId: input.hostEntryId,
+      },
+      ownerStamp: snapshot.ownerStamp,
+    });
+    if (homeAccountGenerationRef.current !== expectedAccountGeneration) return;
+    if (result.kind === 'unavailable') {
+      pinnedOrderFetchFenceRef.current.noteLiveUpdate(input.deviceId);
+      setHostPinnedOrders((current) => {
+        const next = new Map(current);
+        next.set(input.deviceId, UNAVAILABLE_PINNED_ORDER_SNAPSHOT);
+        return next;
+      });
+      return;
+    }
+    if (result.kind !== 'ok') return;
+    pinnedOrderFetchFenceRef.current.noteLiveUpdate(input.deviceId);
+    setHostPinnedOrders((current) => {
+      const next = new Map(current);
+      next.set(input.deviceId, result.snapshot);
+      return next;
+    });
+  }, [accountGeneration, hostPinnedOrders, invoke]);
+  onSessionPinChangedRef.current = (session, pinned) => {
+    const deviceId = session.canonicalDeviceId ?? session.deviceLinkDeviceId ?? null;
+    if (!deviceId) return;
+    const snapshot = hostPinnedOrders.get(deviceId);
+    if (!isHostPinnedOrderReachable(snapshot) || !snapshot?.ownerStamp) return;
+    const expectedAccountGeneration = accountGeneration;
+    void applyHostPinnedOrder(invoke, deviceId, {
+      mutation: {
+        kind: pinned ? 'promote' : 'remove',
+        entryId: session.id,
+      },
+      ownerStamp: snapshot.ownerStamp,
+    }).then((result) => {
+      if (homeAccountGenerationRef.current !== expectedAccountGeneration) return;
+      if (result.kind === 'unavailable') {
+        pinnedOrderFetchFenceRef.current.noteLiveUpdate(deviceId);
+        setHostPinnedOrders((current) => {
+          const next = new Map(current);
+          next.set(deviceId, UNAVAILABLE_PINNED_ORDER_SNAPSHOT);
+          return next;
+        });
+        return;
+      }
+      if (result.kind !== 'ok') return;
+      pinnedOrderFetchFenceRef.current.noteLiveUpdate(deviceId);
+      setHostPinnedOrders((current) => {
+        const next = new Map(current);
+        next.set(deviceId, result.snapshot);
+        return next;
+      });
+    });
+  };
   const toggleProjectMuteFromOptions = useCallback(async (input: {
     deviceId: string;
     hostKey: string;
@@ -4389,7 +4607,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         input.onHoldOptions?.();
       } : undefined,
     });
-    const keys = visiblePins.map((item) => item.session.id);
+    const keys = visiblePinnedEntries.map((entry) => entry.id);
     const layouts: ProjectHeaderLayout[] = [];
     let pending = keys.length;
     const finish = () => {
@@ -4406,7 +4624,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         hoverIndex: projectDropIndexFromY(layouts.filter((item) => item.key !== input.key), input.absoluteY),
         key: input.key,
         layouts,
-        visibleItems: visiblePins,
+        visibleEntries: visiblePinnedEntries,
         visibleKeys: keys,
         originY: self.y,
         rootY: 0,
@@ -4461,6 +4679,71 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     setPinnedDrag(next);
   }, [pinnedDragY]);
 
+  const syncReorderedPinnedEntriesToHosts = useCallback((
+    beforeEntries: readonly HomePinnedEntry[],
+    nextEntryIds: readonly string[],
+    expectedAccountGeneration: number,
+  ) => {
+    const ownedSessionsByDevice = new Map<string, Set<string>>();
+    for (const entry of beforeEntries) {
+      if (entry.kind !== 'session') continue;
+      const session = entry.item.session as RemoteSession;
+      const deviceId = session.canonicalDeviceId ?? session.deviceLinkDeviceId ?? null;
+      if (!deviceId) continue;
+      let set = ownedSessionsByDevice.get(deviceId);
+      if (!set) {
+        set = new Set();
+        ownedSessionsByDevice.set(deviceId, set);
+      }
+      set.add(entry.id);
+    }
+    const beforeIds = beforeEntries.map((entry) => entry.id);
+    for (const [deviceId, snapshot] of hostPinnedOrders) {
+      if (!isHostPinnedOrderReachable(snapshot) || !snapshot.ownerStamp) continue;
+      const ownedSessionIds = ownedSessionsByDevice.get(deviceId) ?? new Set<string>();
+      const hostBase = persistedPinnedOrderBase(remapControllerPinnedOrderToHost(deviceId, beforeIds, {
+        ownedSessionIds,
+        knownHostEntries: snapshot.pinnedOrder,
+      }), snapshot.pinnedOrder);
+      const hostNext = remapControllerPinnedOrderToHost(deviceId, nextEntryIds, {
+        ownedSessionIds,
+        knownHostEntries: snapshot.pinnedOrder,
+      });
+      if (
+        hostNext.length === 0
+        || (hostBase.length === hostNext.length && hostBase.every((entry, idx) => entry === hostNext[idx]))
+      ) {
+        continue;
+      }
+      void applyHostPinnedOrder(invoke, deviceId, {
+        mutation: {
+          kind: 'reorder',
+          baseOrder: hostBase,
+          order: hostNext,
+        },
+        ownerStamp: snapshot.ownerStamp,
+      }).then((result) => {
+        if (homeAccountGenerationRef.current !== expectedAccountGeneration) return;
+        if (result.kind === 'unavailable') {
+          pinnedOrderFetchFenceRef.current.noteLiveUpdate(deviceId);
+          setHostPinnedOrders((current) => {
+            const next = new Map(current);
+            next.set(deviceId, UNAVAILABLE_PINNED_ORDER_SNAPSHOT);
+            return next;
+          });
+          return;
+        }
+        if (result.kind !== 'ok') return;
+        pinnedOrderFetchFenceRef.current.noteLiveUpdate(deviceId);
+        setHostPinnedOrders((current) => {
+          const next = new Map(current);
+          next.set(deviceId, result.snapshot);
+          return next;
+        });
+      });
+    }
+  }, [hostPinnedOrders, invoke]);
+
   const endPinnedDrag = useStableCallback((success: boolean) => {
     const { moved } = pinnedDragHoldControllerRef.current.finish();
     const expectedAccountGeneration = accountGeneration;
@@ -4477,23 +4760,26 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       session.hoverIndex,
     );
     if (dropIndex === null) return;
-    const next = reorderPinnedItemByDropIndex(
+    const next = reorderPinnedEntryByDropIndex(
       pinnedOrder,
-      session.visibleItems,
+      session.visibleEntries,
       session.key,
       dropIndex,
     );
     if (!next) return;
     viewPrefsTouchedRef.current = true;
-    setPinnedOrder(next);
-    void saveHomeViewPreferences({ pinnedOrder: { owner: preferenceOwner, keys: next } });
+    setPinnedOrder(next.localOrder);
+    void saveHomeViewPreferences({ pinnedOrder: { owner: preferenceOwner, keys: next.localOrder } });
+    syncReorderedPinnedEntriesToHosts(session.visibleEntries, next.entryIds, expectedAccountGeneration);
   });
   const movePinnedTask = useStableCallback((id: string, direction: -1 | 1) => {
-    const next = movePinnedItem(pinnedOrder, visiblePins, id, direction);
+    const expectedAccountGeneration = accountGeneration;
+    const next = movePinnedEntry(pinnedOrder, visiblePinnedEntries, id, direction);
     if (!next) return;
     viewPrefsTouchedRef.current = true;
-    setPinnedOrder(next);
-    void saveHomeViewPreferences({ pinnedOrder: { owner: preferenceOwner, keys: next } });
+    setPinnedOrder(next.localOrder);
+    void saveHomeViewPreferences({ pinnedOrder: { owner: preferenceOwner, keys: next.localOrder } });
+    syncReorderedPinnedEntriesToHosts(visiblePinnedEntries, next.entryIds, expectedAccountGeneration);
   });
   useEffect(() => {
     if (!groupDialogue) setDialogueShowAll(false);
@@ -4557,6 +4843,17 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       : item.project.deviceId ?? null;
     const hideRemoteIcon = section.key.startsWith('device:') || selectedDeviceId !== null;
     const remoteDisconnected = Boolean(rowDeviceId && disconnectedDeviceIds.has(rowDeviceId));
+    const canToggleProjectPin = Boolean(
+      item.kind === 'project'
+      && item.project.deviceId
+      && isHostPinnedOrderReachable(hostPinnedOrders.get(item.project.deviceId))
+      && hostPinnedOrders.get(item.project.deviceId)?.ownerStamp,
+    );
+    const pinnedRowEntryKey = item.kind === 'session' && item.source === 'pinned'
+      ? item.item.session.id
+      : item.kind === 'project' && item.pinned
+        ? pinnedEntryFromProjectKey(item.project.key)
+        : '';
     return (
     <HomeListRow
       inboxMode={taskListMode === 'inbox'}
@@ -4569,6 +4866,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       machineIdentity={isFolderHomeRow(item) ? projectMachineIdentities.get(item.project.key) : undefined}
       nextIsBlock={isBlockHomeRow(section.data[index + 1])}
       remoteDisconnected={remoteDisconnected}
+      canToggleProjectPin={canToggleProjectPin}
       onArchive={archiveSession}
       onOpenAutomationGroup={openAutomationGroup}
       onOpenProjectSessions={openProjectSessions}
@@ -4590,9 +4888,9 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       onMovePinned={pinnedDragEnabled ? movePinnedTask : undefined}
       onShowAllDialogue={showAllDialogueSessions}
       onToggleProject={toggleProject}
-      pinnedDragging={pinnedDrag?.key === (item.kind === 'session' && item.source === 'pinned' ? item.item.session.id : '')}
+      pinnedDragging={pinnedRowEntryKey !== '' && pinnedDrag?.key === pinnedRowEntryKey}
       pinnedRowRefs={pinnedRowRefs}
-      projectDragging={projectDrag?.key === (item.kind === 'project' ? item.project.key : '')}
+      projectDragging={projectDrag?.key === (item.kind === 'project' && !item.pinned ? item.project.key : '')}
       projectHeaderRefs={projectHeaderRefs}
       projectOptionOpenersRef={projectOptionOpenersRef}
       homeScrollY={homeScrollY}
@@ -4621,6 +4919,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     movePinnedTask,
     pinnedDrag,
     pinnedDragEnabled,
+    hostPinnedOrders,
     displayedProjectOrder,
     showAllDialogueSessions,
     visibleProjectKeys,
@@ -5613,6 +5912,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       />}</MountOnFirstOpen>
       <MountOnFirstOpen open={projectOptionsTarget !== null}>{() => {
         const target = projectOptionsTarget;
+        const pinAction = target?.pinAction;
         const muteAction = target?.muteAction;
         const sections: HomeSectionOptionsGroup[] = target ? [
           {
@@ -5642,6 +5942,16 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
                 testID: 'home.projectOptions.search',
                 onPress: () => runAfterProjectOptionsClose(target.onSearchProject),
               },
+              ...(pinAction ? [{
+                id: 'togglePin',
+                title: t(pinAction.pinned ? 'session.row.unpin' : 'session.row.pin'),
+                sfSymbol: pinAction.pinned ? 'pin.slash' : 'pin',
+                icon: pinAction.pinned ? PinOff : Pin,
+                testID: 'home.projectOptions.togglePin',
+                onPress: () => runAfterProjectOptionsClose(() => {
+                  void toggleProjectPinFromOptions(pinAction);
+                }),
+              }] : []),
               ...(target.onSettings ? [{
                 id: 'settings',
                 title: t('settings.projectInfo.title'),
@@ -6174,11 +6484,14 @@ function HomeProjectWindowAnchorTracker({
 }
 
 function ProjectRow({
+  canToggleProjectPin = false,
   collapsed,
   dragging = false,
   expandedAutomationGroups,
+  headerRefKey,
   headerRefs,
   hideRemoteIcon = false,
+  isPinnedProject = false,
   optionOpenersRef,
   kind = 'project',
   machineIdentity,
@@ -6203,16 +6516,19 @@ function ProjectRow({
   suppressTopBorder = false,
   swipe,
 }: {
+  canToggleProjectPin?: boolean;
   collapsed: boolean;
   dragging?: boolean;
   expandedAutomationGroups: readonly string[];
+  headerRefKey?: string;
   headerRefs?: MutableRefObject<Map<string, ViewInstance>>;
   hideRemoteIcon?: boolean;
+  isPinnedProject?: boolean;
   optionOpenersRef?: MutableRefObject<Map<string, () => void>>;
   kind?: 'project' | 'dialogue' | 'cindy-make' | 'automation' | 'im';
   machineIdentity?: HomeProjectMachineIdentity;
   remoteDisconnected?: boolean;
-  onDragEnd?: () => void;
+  onDragEnd?: (success: boolean) => void;
   onDragMove?: (absoluteY: number) => void;
   onDragStart?: (input: { absoluteY: number; count: number; key: string; title: string }) => void;
   onOpenAutomationGroup(group: RemoteAutomationSessionGroup, options?: { allProjects?: boolean }): void;
@@ -6227,6 +6543,11 @@ function ProjectRow({
     onOpenProject(): void;
     onSearchProject(): void;
     onSettings?: () => void;
+    pinAction?: {
+      pinned: boolean;
+      deviceId: string;
+      hostEntryId: string;
+    };
     muteAction?: {
       muted: boolean;
       deviceId: string;
@@ -6372,6 +6693,15 @@ function ProjectRow({
       onOpenProject,
       onSearchProject,
       onSettings: hostKey && project.deviceId ? () => setSettingsOpen(true) : undefined,
+      ...(canToggleProjectPin && hostKey && hostKey.startsWith('local:') && project.deviceId
+        ? {
+            pinAction: {
+              pinned: isPinnedProject,
+              deviceId: project.deviceId,
+              hostEntryId: pinnedEntryFromProjectKey(hostKey),
+            },
+          }
+        : {}),
       ...(canToggleProjectMute && hostKey && project.deviceId
         ? { muteAction: { muted: projectMuted, deviceId: project.deviceId, hostKey } }
         : {}),
@@ -6384,7 +6714,9 @@ function ProjectRow({
   }, [
     actionable,
     canToggleProjectMute,
+    canToggleProjectPin,
     hostKey,
+    isPinnedProject,
     onArchiveProject,
     onNewTask,
     onOpenProject,
@@ -6421,15 +6753,17 @@ function ProjectRow({
       .onUpdate((event) => {
         runOnJS(move)(event.absoluteY);
       })
-      .onFinalize(() => {
-        runOnJS(finish)();
+      .onFinalize((_event, success) => {
+        runOnJS(finish)(success);
       });
     return configureReorderDragPan(pan);
   }, [displayTitle, kind, onDragEnd, onDragMove, onDragStart, project.key, project.sessionCount]);
   const hasProjectTrailingDecor = projectMuted || isHomeProjectMachineLabelVisible(machineIdentity);
   const header = (
     <HomeReadingRow
-      accessibilityHint={reorderable ? t('devices.list.menu.projectOrderManualTip') : undefined}
+      accessibilityHint={reorderable
+        ? t(isPinnedProject ? 'devices.list.menu.pinnedOrderManualTip' : 'devices.list.menu.projectOrderManualTip')
+        : undefined}
       accessibilityLabel={kind === 'dialogue'
         ? t('devices.list.a11y.dialogue')
         : kind === 'automation'
@@ -6465,8 +6799,9 @@ function ProjectRow({
       onPressIn={dragging ? undefined : () => prepareDisclosure()}
       ref={(node) => {
         if (!headerRefs || kind !== 'project') return;
-        if (node) headerRefs.current.set(project.key, node);
-        else headerRefs.current.delete(project.key);
+        const refKey = headerRefKey ?? project.key;
+        if (node) headerRefs.current.set(refKey, node);
+        else headerRefs.current.delete(refKey);
       }}
       rowStyle={styles.projectRow}
       style={({ pressed }) => [
@@ -6646,6 +6981,7 @@ function homeListRowPropsEqual(
 }
 
 function HomeListRowInner({
+  canToggleProjectPin = false,
   expandedAutomationGroups,
   hideRemoteIcon = false,
   isLastPinnedRow,
@@ -6691,6 +7027,7 @@ function HomeListRowInner({
   showAllDialogue,
   swipe,
 }: {
+  canToggleProjectPin?: boolean;
   inboxMode: boolean;
   inboxActions: boolean;
   workingSection?: boolean;
@@ -6713,6 +7050,16 @@ function HomeListRowInner({
     onOpenProject(): void;
     onSearchProject(): void;
     onSettings?: () => void;
+    pinAction?: {
+      pinned: boolean;
+      deviceId: string;
+      hostEntryId: string;
+    };
+    muteAction?: {
+      muted: boolean;
+      deviceId: string;
+      hostKey: string;
+    };
     archiveAction?: 'archive' | 'unarchive';
     onArchiveProject?: () => void;
   }): void;
@@ -6785,6 +7132,24 @@ function HomeListRowInner({
   }, [pinnedRowRefs, pinnedSessionId]);
   const folderItem = isFolderHomeRow(item) ? item : null;
   const folderProject = folderItem?.project ?? null;
+  const isPinnedProject = folderItem?.kind === 'project' && Boolean(folderItem.pinned);
+  const pinnedProjectEntryId = isPinnedProject && folderProject
+    ? pinnedEntryFromProjectKey(folderProject.key)
+    : null;
+  const handlePinnedProjectDragStart = useCallback(
+    (input: { absoluteY: number; count: number; key: string; title: string }) => {
+      if (!pinnedProjectEntryId || !onPinnedDragStart || !folderProject) return;
+      onPinnedDragStart({
+        absoluteY: input.absoluteY,
+        key: pinnedProjectEntryId,
+        title: input.title,
+        onHoldOptions: () => {
+          projectOptionOpenersRef.current.get(folderProject.key)?.();
+        },
+      });
+    },
+    [folderProject, onPinnedDragStart, pinnedProjectEntryId, projectOptionOpenersRef],
+  );
   const handleOpenProjectRow = useCallback(() => {
     if (!folderItem) return;
     if (folderItem.kind === 'dialogue') onShowAllDialogue();
@@ -6805,18 +7170,23 @@ function HomeListRowInner({
   if (isFolderHomeRow(item)) {
     return (
       <MemoProjectRow
+        canToggleProjectPin={canToggleProjectPin}
         collapsed={projectCollapsed}
-        dragging={projectDragging}
+        dragging={isPinnedProject ? pinnedDragging : projectDragging}
         expandedAutomationGroups={expandedAutomationGroups}
-        headerRefs={projectHeaderRefs}
+        headerRefKey={pinnedProjectEntryId ?? undefined}
+        headerRefs={isPinnedProject ? pinnedRowRefs : projectHeaderRefs}
         hideRemoteIcon={hideRemoteIcon}
+        isPinnedProject={isPinnedProject}
         optionOpenersRef={projectOptionOpenersRef}
         kind={item.kind}
         machineIdentity={machineIdentity}
         remoteDisconnected={remoteDisconnected}
-        onDragEnd={item.kind === 'project' ? onProjectDragEnd : undefined}
-        onDragMove={item.kind === 'project' ? onProjectDragMove : undefined}
-        onDragStart={item.kind === 'project' ? onProjectDragStart : undefined}
+        onDragEnd={item.kind === 'project' ? (isPinnedProject ? onPinnedDragEnd : onProjectDragEnd) : undefined}
+        onDragMove={item.kind === 'project' ? (isPinnedProject ? onPinnedDragMove : onProjectDragMove) : undefined}
+        onDragStart={item.kind === 'project'
+          ? (isPinnedProject ? (onPinnedDragStart ? handlePinnedProjectDragStart : undefined) : onProjectDragStart)
+          : undefined}
         onOpenAutomationGroup={onOpenAutomationGroup}
         onOpenProject={handleOpenProjectRow}
         onNewTask={handleNewProjectRowTask}

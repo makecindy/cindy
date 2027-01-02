@@ -65,6 +65,11 @@ describe('topicForPush', () => {
       projectOrder: 'custom',
       manualProjectOrder: ['local:/a'],
     })).toBe('sessions');
+    expect(topicForPush('sidebar-settings:pinned-order-changed', {
+      authoritative: true,
+      available: true,
+      pinnedOrder: ['project:local:/a', 'sess-1'],
+    })).toBe('sessions');
     expect(topicForPush('usage:claude-subscription-changed', {
       fiveHour: { utilization: 4, resetsAt: 1788345000 },
     })).toBe('sessions');

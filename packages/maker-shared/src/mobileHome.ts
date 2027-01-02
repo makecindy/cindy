@@ -352,7 +352,7 @@ function pickPrimaryDevice(
   return filters.find((item) => item.deviceId && item.available) ?? null;
 }
 
-function buildProjectGroups<T extends Pick<RemoteSessionListItem,
+export function buildProjectGroups<T extends Pick<RemoteSessionListItem,
   'session' | 'lastActivityAt' | 'pendingInteractionCount' | 'automationGroup'>>(
   items: readonly T[],
   devices: readonly MobileHomeDeviceLike[],

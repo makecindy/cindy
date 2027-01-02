@@ -7,6 +7,8 @@ import { mobilePresentationLocalizer } from '@/i18n/presentationLocalizer';
 import { createSessionListTranslator, localizeRemoteSessionListItem } from '@/session/sessionList';
 import {
   buildMobileHomePresentation as buildMobileHomePresentationShared,
+  buildProjectGroups,
+  mobileHomeSessionProjectKey,
   buildMobileHomeFilterIndex as buildSharedFilterIndex,
   MOBILE_HOME_ALL_DEVICES,
   type MobileHomeDeviceLike,
@@ -189,4 +191,31 @@ export function selectVisibleDeviceSessions<
   return excludeOrcaWorkerSessions(sessions, visibleWorkers).filter((session) =>
     (session.canonicalDeviceId ?? session.deviceLinkDeviceId) === deviceId
     && (!projectWorkingDir || sessionMatchesProjectDir(session, projectWorkingDir)));
+}
+
+export function pinnedMobileProjects(
+  home: MobileHomePresentation,
+  keys: ReadonlySet<string>,
+  options: MobileHomeOptions,
+): MobileHomePresentation['projects'] {
+  if (keys.size === 0) return [];
+  const projects = home.projects.filter(project => project.kind !== 'cindy-make' && keys.has(project.key));
+  const present = new Set(projects.map(project => project.key));
+  const missing = home.pinned.filter(item => {
+    const key = mobileHomeSessionProjectKey(item.session);
+    return key !== null && keys.has(key) && !present.has(key);
+  });
+  if (!missing.length) return projects;
+  const nameDevice = createProjectDeviceNamer();
+  for (const project of buildProjectGroups(missing, options.devices ?? [], options.sessions, options.projectAliases)) {
+    if (project.kind === 'cindy-make') continue;
+    projects.push({
+      ...project,
+      ...localizedProjectLabels(project, options, nameDevice),
+      sessions: [],
+      pendingInteractionCount: 0,
+      sessionCount: 0,
+    });
+  }
+  return projects;
 }

@@ -6,6 +6,10 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vites
 
 import { buildManualPinnedReorder } from '@/features/cc-agent/hooks/helpers/sidebarFilterCore';
 
+vi.mock('../localDb/localPinnedSessions.js', () => ({
+  listLocalPinnedSessionIds: async (ids: string[]) => new Set(ids.filter(id => id !== 'foreign-session')),
+}));
+
 type TestMode = 'signed-out' | 'local' | 'cloud';
 
 const harness = vi.hoisted(() => ({
@@ -23,6 +27,8 @@ const harness = vi.hoisted(() => ({
   sendSecond: vi.fn(),
   untrustedSend: vi.fn(),
   destroyedSend: vi.fn(),
+  tapWindowBroadcast: vi.fn(),
+  isDeviceLinkInvoke: false,
   assertTrusted: vi.fn(),
   guardTrustedIpcOn: vi.fn((..._args: unknown[]) => true),
   sharedLegacyExclusive: true,
@@ -102,6 +108,14 @@ vi.mock('../security/trustedAppRenderer.js', () => ({
 vi.mock('../windowFocusClassifier.js', () => ({
   isAppContentWindow: (window: { appContent?: boolean; isDestroyed: () => boolean }) =>
     window.appContent === true && !window.isDestroyed(),
+}));
+
+vi.mock('../device-link/broadcast-tap.js', () => ({
+  tapWindowBroadcast: (...args: unknown[]) => harness.tapWindowBroadcast(...args),
+}));
+
+vi.mock('../device-link/invoke-context.js', () => ({
+  isDeviceLinkInvoke: () => harness.isDeviceLinkInvoke,
 }));
 
 const originalPlatform = process.platform;
@@ -189,6 +203,8 @@ describe('sidebarSettingsStore', () => {
     harness.sendSecond.mockReset();
     harness.untrustedSend.mockReset();
     harness.destroyedSend.mockReset();
+    harness.tapWindowBroadcast.mockReset();
+    harness.isDeviceLinkInvoke = false;
     harness.assertTrusted.mockReset();
     harness.guardTrustedIpcOn.mockReset();
     harness.guardTrustedIpcOn.mockReturnValue(true);
@@ -1893,6 +1909,149 @@ describe('sidebarSettingsStore', () => {
       broadcastSidebarSettingsFromFile();
       expect(catalogChanged).toHaveBeenCalledTimes(1);
       unsubscribe();
+    });
+  });
+
+  describe('cross-device pinned order sync', () => {
+    it('reads only host-owned pinned entries and admits Device Link callers without trusted-renderer checks', async () => {
+      await pinnedHandler(
+        request({
+          mutation: {
+            kind: 'migrate-legacy',
+            order: [
+              'project:local:D:/Work/Alpha',
+              'project:device:dev-other:/repo/foreign',
+              'session-1',
+              'foreign-session',
+            ],
+          },
+        }),
+      );
+      harness.assertTrusted.mockClear();
+      harness.isDeviceLinkInvoke = true;
+
+      const getPinned = harness.handlers.get('sidebar-settings:get-pinned-order');
+      expect(getPinned).toBeDefined();
+      expect(await getPinned?.({})).toEqual({
+        authoritative: true,
+        available: true,
+        pinnedOrder: ['project:local:D:/Work/Alpha', 'session-1'],
+        ownerStamp: { dataOwnerId: 'owner-a', ownerGeneration: 1 },
+      });
+      expect(harness.assertTrusted).not.toHaveBeenCalled();
+    });
+
+    it('applies remote promote, reorder, and remove mutations while rebasing and broadcasting to local windows and remote peers', async () => {
+      await pinnedHandler(
+        request({
+          mutation: {
+            kind: 'migrate-legacy',
+            order: [
+              'project:local:D:/Work/Alpha',
+              'project:device:dev-other:/repo/foreign',
+              'session-1',
+            ],
+          },
+        }),
+      );
+      harness.send.mockClear();
+      harness.tapWindowBroadcast.mockClear();
+      harness.isDeviceLinkInvoke = true;
+
+      const applyPinned = harness.handlers.get('sidebar-settings:apply-pinned-order');
+      expect(applyPinned).toBeDefined();
+
+      const promoted = await applyPinned?.(
+        {},
+        request({
+          mutation: { kind: 'promote', entryId: 'project:local:D:/Work/Beta' },
+        }),
+      );
+      expect(promoted).toEqual({
+        authoritative: true,
+        available: true,
+        pinnedOrder: [
+          'project:local:D:/Work/Beta',
+          'project:local:D:/Work/Alpha',
+          'session-1',
+        ],
+        ownerStamp: { dataOwnerId: 'owner-a', ownerGeneration: 1 },
+      });
+      expect(harness.tapWindowBroadcast).toHaveBeenLastCalledWith(
+        'sidebar-settings:pinned-order-changed',
+        promoted,
+        { dataOwnerId: 'owner-a', ownerGeneration: 1 },
+      );
+      expect(harness.send).toHaveBeenLastCalledWith(
+        'sidebar-settings:pinned-order-changed',
+        [
+          'project:local:D:/Work/Beta',
+          'project:local:D:/Work/Alpha',
+          'project:device:dev-other:/repo/foreign',
+          'session-1',
+        ],
+        { dataOwnerId: 'owner-a', ownerGeneration: 1 },
+      );
+
+      const reordered = await applyPinned?.(
+        {},
+        request({
+          mutation: {
+            kind: 'reorder',
+            baseOrder: ['project:local:D:/Work/Beta', 'project:local:D:/Work/Alpha', 'session-1'],
+            order: ['session-1', 'project:local:D:/Work/Alpha', 'project:local:D:/Work/Beta'],
+          },
+        }),
+      );
+      expect(reordered).toEqual({
+        authoritative: true,
+        available: true,
+        pinnedOrder: ['session-1', 'project:local:D:/Work/Alpha', 'project:local:D:/Work/Beta'],
+        ownerStamp: { dataOwnerId: 'owner-a', ownerGeneration: 1 },
+      });
+
+      const removed = await applyPinned?.(
+        {},
+        request({
+          mutation: { kind: 'remove', entryId: 'project:local:d:/work/beta' },
+        }),
+      );
+      expect(removed).toEqual({
+        authoritative: true,
+        available: true,
+        pinnedOrder: ['session-1', 'project:local:D:/Work/Alpha'],
+        ownerStamp: { dataOwnerId: 'owner-a', ownerGeneration: 1 },
+      });
+    });
+
+    it('rejects migrate-legacy, foreign device entries, and stale owner stamps on apply-pinned-order', async () => {
+      harness.isDeviceLinkInvoke = true;
+      const applyPinned = harness.handlers.get('sidebar-settings:apply-pinned-order');
+      expect(applyPinned).toBeDefined();
+
+      await expect(
+        applyPinned?.(
+          {},
+          request({
+            mutation: { kind: 'migrate-legacy', order: ['session-1'] },
+          }),
+        ),
+      ).rejects.toThrow('[INVALID_PARAMS]');
+
+      await expect(
+        applyPinned?.(
+          {},
+          request({
+            mutation: { kind: 'promote', entryId: 'project:device:dev-other:/repo/a' },
+          }),
+        ),
+      ).rejects.toThrow('[INVALID_PARAMS]');
+
+      const stale = request({
+        mutation: { kind: 'promote', entryId: 'project:local:D:/Work/Alpha' },
+      });
+      setSession('cloud', 'owner-b');
+      await expect(applyPinned?.({}, stale)).rejects.toThrow('[PRECONDITION_FAILED]');
     });
   });
 });

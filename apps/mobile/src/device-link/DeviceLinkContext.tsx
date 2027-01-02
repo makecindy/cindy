@@ -298,6 +298,11 @@ import {
   resetRemoteProjectOrderPushFence,
   SIDEBAR_PROJECT_ORDER_CHANGED_CHANNEL,
 } from '@/session/remoteProjectOrder';
+import {
+  applyRemotePinnedOrderPush,
+  resetRemotePinnedOrderPushFence,
+  SIDEBAR_PINNED_ORDER_CHANGED_CHANNEL,
+} from '@/session/remotePinnedOrder';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
 import { recoverQueueEditUnlocks } from '@/session/remoteQueueEditLock';
 import { applyMobileVoiceDictionarySnapshot } from '@/session/mobileVoiceDictionaryCache';
@@ -2282,6 +2287,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
         restorePendingReplyLinks(client, false, connection);
         for (const deviceId of connectionPeerIds(connection)) {
           resetRemoteProjectOrderPushFence(deviceId);
+        resetRemotePinnedOrderPushFence(deviceId);
         resetMobilePrPushOwnerFence(deviceId);
           suspendRemoteProjectAliases(deviceId);
           void rehydrate(deviceId);
@@ -2381,6 +2387,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       restorePendingReplyLinks(client, false, routed);
       for (const deviceId of connectionPeerIds(routed)) {
         resetRemoteProjectOrderPushFence(deviceId);
+        resetRemotePinnedOrderPushFence(deviceId);
         resetMobilePrPushOwnerFence(deviceId);
         suspendRemoteProjectAliases(deviceId);
         void rehydrate(deviceId);
@@ -2399,6 +2406,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     const recoverPeerTransport = (deviceId: string) => {
       forgetMobilePrReadSupportForDevice(deviceId);
       resetRemoteProjectOrderPushFence(deviceId);
+        resetRemotePinnedOrderPushFence(deviceId);
       suspendRemoteProjectAliases(deviceId);
       const shouldRecover = requestForcedPeerRecovery(client, deviceId);
       invalidatePeerLinkState(
@@ -2652,6 +2660,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
         if (reason === 'transport-timeout') catalogRefresh.suspend(deviceId);
         else catalogRefresh.cancel(deviceId);
         resetRemoteProjectOrderPushFence(deviceId);
+        resetRemotePinnedOrderPushFence(deviceId);
         resetMobilePrPushOwnerFence(deviceId);
         suspendRemoteProjectAliases(deviceId);
         markPluginResultCardCacheStaleForDevice(deviceId);
@@ -4060,6 +4069,14 @@ export function routeFrame(env: Envelope, handlers: RouteFrameHandlers = {}): vo
     });
     return;
   }
+  if (push.channel === SIDEBAR_PINNED_ORDER_CHANGED_CHANNEL) {
+    applyRemotePinnedOrderPush(env.src, push.payload, {
+      controllerDataOwnerId: handlers.currentDataOwnerId ?? null,
+      ownerStamp: push.ownerStamp,
+      ownerStampPresent: Object.prototype.hasOwnProperty.call(push, 'ownerStamp'),
+    });
+    return;
+  }
   if (push.channel === FILE_BROWSER_EVENT_CHANNEL) {
     dispatchFileBrowserWatchEvent(push.payload);
     return;
@@ -4614,6 +4631,7 @@ function markOfflineDeviceMirrors(deviceIds: readonly string[]): void {
 function wipeUnavailableDeviceMirror(deviceId: string): void {
   evictTaskTagCatalog(deviceId);
   resetRemoteProjectOrderPushFence(deviceId);
+        resetRemotePinnedOrderPushFence(deviceId);
   removeRemoteProjectAliases(deviceId);
   removeMobileDeviceProjectImports(deviceId);
   invalidateScheduleIndexForDevice(deviceId);
