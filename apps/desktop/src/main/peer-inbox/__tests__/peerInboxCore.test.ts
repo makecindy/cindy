@@ -863,4 +863,27 @@ describe('Cindy message inbox', () => {
     expect(failing.snapshot().settings?.enabled).toBe(true);
     failing.dispose();
   });
+
+  it('retries a scheduled message within the same schedule round after a transient claim failure', async () => {
+    let failFirstClaim = true;
+    const h = harness({
+      preferences: { arrival: 'scheduled', scheduleMinutes: 60 },
+      beforeRequest: async (path) => {
+        if (path.endsWith('/claim') && failFirstClaim) {
+          failFirstClaim = false;
+          throw new Error('temporary network error');
+        }
+      },
+    });
+    const scheduled = h.add(LIN, 'scheduled report');
+    h.inbox.start();
+    await vi.waitFor(() => expect(h.posted('/claim')).toHaveLength(1));
+    expect(h.deliveries).toEqual([]);
+
+    h.advance(60_000);
+    h.tick(60_000);
+    await vi.waitFor(() => expect(h.deliveries).toHaveLength(1));
+    expect(h.deliveries[0]).toMatchObject({ messageId: scheduled.id });
+    h.inbox.dispose();
+  });
 });
