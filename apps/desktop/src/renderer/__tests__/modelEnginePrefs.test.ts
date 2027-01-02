@@ -84,6 +84,24 @@ describe('modelEnginePrefs store', () => {
     expect(memStorage.getItem(m.__STORAGE_KEY)).toBeNull();
   });
 
+  it('restores the chosen plugin per provider and model until replaced by a built-in engine', async () => {
+    const prefs = await loadModule();
+    prefs.setModelEngineOverride('qc', 'neon', 'pi');
+    prefs.setModelPluginPreference('qc', 'neon', 'gemini:cli', 'high');
+    prefs.setModelPluginPreference('qc', 'carbon', 'other:cli', null);
+    prefs.setModelEnginePrefsOwner('other');
+    expect(prefs.getModelPluginPreference('qc', 'neon')).toBeUndefined();
+    prefs.setModelEnginePrefsOwner(null);
+    expect(prefs.getModelPluginPreference('qc', 'neon')).toEqual({ pluginKey: 'gemini:cli', effort: 'high' });
+    expect(prefs.getModelPluginPreference('other', 'neon')).toBeUndefined();
+    expect(prefs.getModelEngineOverride('qc', 'neon')).toBeUndefined();
+    prefs.setModelEngineOverride('qc', 'neon', 'pi');
+    expect(prefs.getModelPluginPreference('qc', 'neon')).toBeUndefined();
+    expect(prefs.getModelPluginPreference('qc', 'carbon')).toEqual({ pluginKey: 'other:cli' });
+    prefs.clearModelEngineOverride('qc', 'carbon');
+    expect(prefs.getModelPluginPreference('qc', 'carbon')).toBeUndefined();
+  });
+
   it('set/get 往返 + 同步落盘 + 跨重启恢复', async () => {
     const m1 = await loadModule();
     m1.setModelEngineOverride('xd', 'gpt-5.5', 'cc');

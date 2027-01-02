@@ -144,6 +144,7 @@ import {
   addModelFavorite,
   listModelFavorites,
 } from '@/state/modelFavorites';
+import { __resetForTest as resetEnginePrefs } from '@/state/modelEnginePrefs';
 import { __resetForTest as resetRecentModelsForTest, listRecentModels, recordRecentModel } from '@/state/recentModels';
 import { agentDeviceFavoriteSource, PLUGIN_ENGINE_FAVORITE_WIRE_AGENT, providerShareFavoriteSource } from '@cindy/device-link';
 import { engineIconKindOf } from '@/components/sidebar/VendorIcon';
@@ -242,6 +243,7 @@ const showFavorites = () => {
 afterEach(() => {
   cleanup();
   resetModelFavoritesForTest();
+  resetEnginePrefs();
   resetRecentModelsForTest();
 });
 
@@ -1047,6 +1049,93 @@ describe('host-routed plugin engine trigger', () => {
       },
     }));
 
+  it('remembers a third-party harness and favorites the routed model with its effort', async () => {
+    const provider = source('custom-host', {
+      ...row(grokId, 'Host model'), efforts: ['low', 'high'], defaultEffort: 'high',
+    }, 'user');
+    const providerId = pluginEngineHostRoutedProviderId(grok.key, provider.id);
+    const onSelect = vi.fn();
+    const onModelChange = vi.fn();
+    const picker = (engines: PluginEngineView[]) =>
+      <ModelSelectorContent purpose="chat" modelId="other" effort="high" vendorKey="codex"
+        remoteAgent={undefined} onModelChange={onModelChange} onEffortChange={vi.fn()} providersOverride={[provider]}
+        pluginEngines={{ engines, active: null, onSelect }} />;
+    const option = () => document.querySelector<HTMLElement>(`[data-unified-anchor="model::${provider.id}::${grokId}"]`)!;
+    const open = async () => {
+      fireEvent.click(within(option()).getByRole('button', { name: 'Customize' }));
+      return screen.findByTestId('unified-model-config-flyout');
+    };
+    const first = render(picker([grok]));
+    showAllModels();
+    const flyout = await open();
+    await act(async () => { fireEvent.click(flyout.querySelector('[data-engine-capsule="acp:grok-plugin:grok"]')!); });
+    const route = { providerId, modelId: grokId, effort: 'high' };
+    expect(onSelect).toHaveBeenCalledWith(expect.objectContaining(route));
+    first.unmount();
+    const next = render(picker([grok]));
+    showAllModels();
+    const title = () => option().querySelector('[data-unified-triple]')?.getAttribute('title');
+    expect(title()).toContain('Grok');
+    expect(option().querySelector('[data-unified-triple]')?.textContent).toBe('Grok');
+    next.rerender(picker([]));
+    expect(title()).toContain('Codex');
+    next.rerender(picker([grok]));
+    expect(title()).toContain('Grok');
+    await act(async () => { fireEvent.click(option()); });
+    expect(onSelect).toHaveBeenCalledTimes(2);
+    expect(onSelect).toHaveBeenLastCalledWith(expect.objectContaining(route));
+    expect(onModelChange).not.toHaveBeenCalled();
+    await act(async () => { fireEvent.click(within(option()).getByRole('button', { name: 'Add favorite' })); });
+    expect(listModelFavorites()).toEqual([expect.objectContaining({ ...route, agent: PLUGIN_ENGINE_FAVORITE_WIRE_AGENT })]);
+    const restored = await open();
+    expect(restored.querySelector('[data-engine-capsule="acp:grok-plugin:grok"]')!.getAttribute('aria-pressed')).toBe('true');
+    await act(async () => { fireEvent.click(restored.querySelector('[data-engine-capsule="codex"]')!); });
+    expect(title()).toContain('Codex');
+    showFavorites();
+    const favorite = document.querySelector<HTMLElement>('[data-plugin-engine-favorite]')!;
+    expect(favorite).toBeTruthy();
+    await act(async () => { fireEvent.click(favorite); });
+    expect(onSelect).toHaveBeenCalledTimes(3);
+    expect(onSelect).toHaveBeenLastCalledWith(expect.objectContaining(route));
+  });
+
+  it('keeps Pi on a rejected Gemini switch and stars the chosen Google Gemini configuration from the flyout', async () => {
+    const google = engine('_root__cindy-antigravity-acp:agy', 'Google Gemini', {
+      standaloneProvider: true, hostModelRouting: { protocols: ['google-generative-ai'] },
+    });
+    const provider: ProviderView = {
+      id: 'qc', name: 'QC', source: 'user', agents: ['pi'], auth: { method: 'apiKey' }, connected: true,
+      routing: { pi: { wireProtocol: 'google-generative-ai', upstream: 'https://fixture.invalid', authStrategy: 'api-key-header' } },
+      models: { pi: ['carbon', 'neon'].map(name => ({
+        ...row('gemini-4-' + name, name), piApi: 'google-generative-ai', efforts: ['low', 'high'], defaultEffort: 'high',
+      })) },
+    };
+    const onSelect = vi.fn().mockResolvedValueOnce(false).mockResolvedValue(true);
+    const onSelectConfigure = vi.fn();
+    render(<ModelSelectorContent purpose="chat" modelId="other" effort="high" vendorKey="pi"
+      remoteAgent={undefined} onModelChange={vi.fn()} onEffortChange={vi.fn()} providersOverride={[provider]}
+      pluginEngines={{ engines: [google], active: null, onSelect, onSelectConfigure }} />);
+    showAllModels();
+    const option = (name: string) => document.querySelector<HTMLElement>(`[data-unified-anchor="model::qc::gemini-4-${name}"]`)!;
+    const title = (name: string) => option(name).querySelector('[data-unified-triple]')?.getAttribute('title');
+    fireEvent.click(within(option('carbon')).getByRole('button', { name: 'Customize' }));
+    const flyout = await screen.findByTestId('unified-model-config-flyout');
+    const pick = () => fireEvent.click(flyout.querySelector('[data-engine-capsule="acp:_root__cindy-antigravity-acp:agy"]')!);
+    await act(async () => { pick(); });
+    expect(title('carbon')).toContain('Pi');
+    await act(async () => { pick(); });
+    expect(title('carbon')).toContain('Antigravity');
+    expect(option('carbon').querySelector('[data-unified-triple]')?.textContent).toBe('Antigravity');
+    expect(title('neon')).toContain('Pi');
+    await act(async () => { fireEvent.keyDown(flyout.querySelector('[role="slider"]')!, { key: 'Home' }); });
+    expect(onSelect).toHaveBeenCalledTimes(2);
+    expect(onSelectConfigure).not.toHaveBeenCalled();
+    await act(async () => { fireEvent.click(within(flyout).getByTitle('Add favorite')); });
+    expect(listModelFavorites()).toEqual([expect.objectContaining({
+      providerId: pluginEngineHostRoutedProviderId(google.key, 'qc'), modelId: 'gemini-4-carbon', effort: 'low',
+    })]);
+  });
+
   const agy = engine('fixture:agy', 'Google Gemini', {
     harnessBrand: 'antigravity', iconDataUrl: GOOGLE_GEMINI_MARK_DATA_URL, standaloneProvider: true,
     hostModelRouting: { protocols: ['google-generative-ai'] },
@@ -1082,8 +1171,8 @@ describe('host-routed plugin engine trigger', () => {
     expect(trigger.textContent).not.toMatch(/Google Gemini|Orchid API|removed-provider/);
   });
 
-  it('shows the active custom Antigravity route in its provider row and keeps it on selection', async () => {
-    const selection = { providerId: pluginEngineHostRoutedProviderId(agy.key, custom.id), modelId: 'neon' };
+  it.each([undefined, 'low'] as const)('keeps the active custom Antigravity route and effort %s on row selection', async effort => {
+    const selection = { providerId: pluginEngineHostRoutedProviderId(agy.key, custom.id), modelId: 'neon', ...(effort ? { effort } : {}) };
     const onSelect = vi.fn();
     const onModelChange = vi.fn();
     render(<ModelSelector purpose="chat" modelId="neon" effort="" vendorKey="pi" remoteAgent={undefined}
@@ -1096,6 +1185,7 @@ describe('host-routed plugin engine trigger', () => {
     expect(model.querySelector('[data-unified-triple]')?.textContent).toBe('Antigravity');
     fireEvent.click(model);
     await waitFor(() => expect(onSelect).toHaveBeenCalledWith(expect.objectContaining(selection)));
+    expect(onSelect.mock.calls[0]?.[0].effort).toBe(effort);
     expect(onModelChange).not.toHaveBeenCalled();
   });
 
@@ -1258,6 +1348,25 @@ describe('host-routed plugin engine trigger', () => {
     expect(levelOf(within(favorites).getByRole('option'))).toBe('high');
   });
 
+  it('configures active host-routed effort without reselecting the model when no effort handler exists', async () => {
+    const provider = hostRoutedFlyoutProvider();
+    const providerId = pluginEngineHostRoutedProviderId(grok.key, provider.id);
+    const onSelect = vi.fn();
+    const onSelectConfigure = vi.fn();
+    render(<ModelSelectorContent purpose="chat" modelId={grokId} effort="high" vendorKey="codex"
+      currentProviderId={provider.id} remoteAgent={undefined} onModelChange={vi.fn()} onEffortChange={vi.fn()}
+      providersOverride={[provider]}
+      pluginEngines={{ engines: [grok], active: { providerId, modelId: grokId, effort: 'high' }, onSelect, onSelectConfigure }}
+    />);
+    showAllModels();
+    const option = screen.getByRole('option', { name: /Grok 4\.7/ });
+    fireEvent.click(within(option).getByRole('button', { name: 'Customize' }));
+    const flyout = await screen.findByRole('group', { name: 'Grok 4.7 Options' });
+    await act(async () => { fireEvent.keyDown(within(flyout).getByRole('slider'), { key: 'Home' }); });
+    expect(onSelectConfigure).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ providerId, modelId: grokId, effort: 'low' }));
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+
   it('saves the active host-routed plugin from the ordinary model flyout and reselects it after rebuild', async () => {
     const view = { ...grok, iconDataUrl: DSH_ICON };
     const provider = hostRoutedFlyoutProvider();
@@ -1327,6 +1436,7 @@ describe('host-routed plugin engine trigger', () => {
     expect(listModelFavorites()).toEqual([expect.objectContaining({
       providerId: routedProviderId, modelId: grokId, agent: PLUGIN_ENGINE_FAVORITE_WIRE_AGENT, effort: 'high',
     })]);
+    expect(within(option).getByRole('button', { name: 'Remove favorite' })).toBeTruthy();
     cleanup();
     render(<Picker active={false} />);
     showFavorites();
@@ -1838,7 +1948,7 @@ describe('BYOK host-routed plugin engine trigger', () => {
     await act(async () => { fireEvent.click(within(option).getByRole('button', { name: 'Add favorite' })); });
     expect(onSelect).not.toHaveBeenCalled();
     expect(listModelFavorites()).toEqual([expect.objectContaining({
-      agent: PLUGIN_ENGINE_FAVORITE_WIRE_AGENT, providerId: routedProviderId, modelId: sonnetId,
+      agent: PLUGIN_ENGINE_FAVORITE_WIRE_AGENT, providerId: routedProviderId, modelId: sonnetId, effort: 'high',
     })]);
     expect(within(option).getByRole('button', { name: 'Remove favorite' })).toBeTruthy();
     fireEvent.click(document.querySelector('[data-rail-item="provider:byok-claude-code"]')!);
