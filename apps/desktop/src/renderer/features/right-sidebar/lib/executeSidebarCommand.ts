@@ -127,8 +127,8 @@ export async function executeSidebarCommand(
       selectedPath: command.selectedPath ?? null,
       requestNonce: command.requestNonce,
       hostSessionId: command.hostSessionId ?? null,
+      isTargetCurrent: () => canReveal(),
     });
-    revealActive('review');
     return;
   }
   if (command.type === 'toggle-review-tab') {

@@ -1,3 +1,4 @@
+import { captureSidebarSelection, requestRevealSessionTab } from '../globalTabs';
 import { addOrFocusSingletonTab, ensureHydrated, patchTabState } from '../store';
 import { routeSidebarCommand } from './detachedSidebarRouting';
 import { requestRightSidebarVisibility } from './sidebarCommands';
@@ -12,10 +13,13 @@ export async function openTurnReview(
     selectedPath?: string | null;
     requestNonce?: number;
     hostSessionId?: string | null;
+    isTargetCurrent?: (sessionId: string) => boolean;
   } = {},
 ): Promise<void> {
   const requestNonce = opts.requestNonce ?? ++nextRequestNonce;
   const hostSessionId = opts.hostSessionId ?? sessionId;
+  const selectionCurrent = captureSidebarSelection();
+  const canReveal = () => selectionCurrent() && (opts.isTargetCurrent?.(hostSessionId) ?? true);
   const command = {
     type: 'open-turn-review' as const,
     sessionId,
@@ -54,5 +58,6 @@ export async function openTurnReview(
       },
     };
   });
+  if (canReveal()) requestRevealSessionTab(hostSessionId, tab.id);
   requestRightSidebarVisibility('open', { sessionId: hostSessionId });
 }
