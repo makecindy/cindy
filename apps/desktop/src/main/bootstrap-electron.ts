@@ -1065,7 +1065,7 @@ import { getDesktopPeerAppUpdateHandler } from './device-link/peerAppUpdate.desk
 import { registerProviderGroupIpc } from './provider-group/ipc.js';
 import { registerSubscriptionAccountsIpc } from './subscription-accounts/ipc.js';
 import { startUpgradeSplitRepair } from './subscription-accounts/upgradeSplitRepair.desktop.js';
-import { acquireSubscriptionAccount, attachDefaultSubscriptionPool, disconnectSubscriptionPool, hasCreatedOpenAiImageAuth } from './subscription-accounts/runtime.js';
+import { acquireSubscriptionAccount, attachDefaultSubscriptionPool, disconnectSubscriptionPool, hasCreatedOpenAiImageAuth, readSubscriptionAccountReserveHold } from './subscription-accounts/runtime.js';
 import { resolveSubscriptionPoolProvider } from './subscription-accounts/placement.js';
 import { registerProviderGroupRemoteHandler } from './provider-group/remoteRegistration.js';
 import { providerGroupReshare, registerProviderGroupReshare } from './provider-group/reshareRuntime.js';
@@ -5024,7 +5024,7 @@ registerLayoutIpc();
 
 setCodexImageAuthBinding({
   acquireAuth: createCodexImageAuthAcquirer({
-    resolveSubscriptionPoolProvider, acquireSubscriptionAccount,
+    resolveSubscriptionPoolProvider, acquireSubscriptionAccount, readSubscriptionAccountReserveHold,
     getChatgptBridgeAuthForDispatch, invalidateChatgptBridgeAuth,
     readRemoteReservePercent: readHostProviderShareReserve,
   }),
