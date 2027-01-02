@@ -124,6 +124,27 @@ test('brand CLI checks shipped Skill instructions and packaged partner prompts',
   assert.ok(result.stderr.includes(locale + ':key "sample"'), result.stderr);
 });
 
+test('brand CLI requires model-facing text to name the user instead of an unqualified owner', () => {
+  const tool = 'packages/lizi-mcps/src/xdt-helper/example.ts';
+  const reviewer = 'apps/desktop/src/main/maker-host/auto-permission-reviewer.ts';
+  const skill = 'apps/desktop/resources/system-skills/test-skill/SKILL.md';
+  const violation = runGuardWithFiles({
+    [tool]: "const a = 'Ask the user.';\nconst b = 'Tell the owner what is blocked.';",
+    [reviewer]: '"once the",\n"owner\'s words already authorize it.",',
+    [skill]: 'The owner answers in the page.',
+  });
+  assert.equal(violation.status, 1, violation.stdout);
+  assert.ok(violation.stderr.includes(tool + ':2 uses "the owner"'), violation.stderr);
+  assert.ok(violation.stderr.includes(reviewer + ':2'), violation.stderr);
+  assert.ok(violation.stderr.includes(skill + ':1'), violation.stderr);
+
+  const clean = runGuardWithFiles({
+    [tool]: "const a = 'Ask the task owner to allow guests.';\nconst b = 'the owner-scoped store';",
+    'apps/desktop/src/main/localDb/example.ts': "throw new Error('retry after the owner boundary settles');",
+  });
+  assert.equal(clean.status, 0, clean.stderr);
+});
+
 test('brand CLI permits technical key and branch phrases without masking later violations', () => {
   const source = 'packages/maker-core/src/examplePrompt.ts';
   const skill = 'apps/desktop/resources/system-skills/test-skill/SKILL.md';
