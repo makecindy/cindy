@@ -94,7 +94,13 @@ export interface CompanionCloudHost {
   installationId?: () => string;
   shadows?: { read: () => string[]; write: (ids: string[]) => void };
   readCloudSync?: () => Promise<Map<string, CompanionCloudSyncSetting>>;
-  writeCloudSync?: (botId: string, enabled: boolean, at: number | undefined, assertCurrent: () => void) => Promise<void>;
+  writeCloudSync?: (
+    botId: string,
+    enabled: boolean,
+    at: number | undefined,
+    assertCurrent: () => void,
+    options?: { restoreSince?: boolean },
+  ) => Promise<void>;
 }
 
 export interface CompanionCloudBot { botId: string; actorId: string; name: string }
@@ -2841,7 +2847,7 @@ export function startCompanionCloud(input: {
         } catch (error) {
           if (live() && errorCode(error) !== 'OWNER_CHANGED') {
             try {
-              await write(botId, false, before.since, fence.assertCurrent);
+              await write(botId, false, before.since, fence.assertCurrent, { restoreSince: true });
               sync.set(botId, { off: true, ...(before.since !== undefined ? { since: before.since } : {}) });
               publish();
             } catch (rollbackError) {

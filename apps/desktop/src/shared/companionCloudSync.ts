@@ -17,13 +17,13 @@ export function readCompanionCloudSync(config: Record<string, unknown> | null | 
 export function carryCompanionCloudSync(
   next: Record<string, unknown>,
   previous: Record<string, unknown>,
-  change?: { enabled: boolean; at: number | undefined },
+  change?: { enabled: boolean; at: number | undefined; restoreSince?: boolean },
 ): void {
   delete next[COMPANION_CLOUD_SYNC_FIELD];
   delete next[COMPANION_CLOUD_SYNC_SINCE_FIELD];
   const saved = readCompanionCloudSync(previous);
   const off = change ? !change.enabled : saved.off;
-  const since = change?.enabled ? change.at : saved.since;
+  const since = change?.enabled || change?.restoreSince ? change.at : saved.since;
   if (off) next[COMPANION_CLOUD_SYNC_FIELD] = false;
   if (since !== undefined) next[COMPANION_CLOUD_SYNC_SINCE_FIELD] = since;
 }

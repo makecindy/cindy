@@ -150,9 +150,15 @@ function setup(options: { home?: string | null; sync?: CompanionCloudSyncSetting
     throw new Error(`unexpected ${method} ${route}`);
   });
   const { state } = memoryState();
-  const writeCloudSync = vi.fn(async (botId: string, enabled: boolean, at: number | undefined, assertCurrent: () => void) => {
+  const writeCloudSync = vi.fn(async (
+    botId: string,
+    enabled: boolean,
+    at: number | undefined,
+    assertCurrent: () => void,
+    writeOptions?: { restoreSince?: boolean },
+  ) => {
     order.push(`write ${enabled}`);
-    await options.writeCloudSync?.(botId, enabled, at, assertCurrent);
+    await options.writeCloudSync?.(botId, enabled, at, assertCurrent, writeOptions);
   });
   const rows = (options.rows ?? []).map(row => ({ ...row, clientId: `c-${row.id}`, role: 'user', content: `said ${row.id}`, agentMeta: null }));
   const local = fakeLocal();
@@ -3082,7 +3088,7 @@ describe('turning a companion\'s cloud sync off and on', () => {
   });
 
   it('rolls back persisted cloud sync if home ownership changes during the enable write', async () => {
-    const persistedWrites: Array<{ enabled: boolean; at: number | undefined }> = [];
+    let persistedConfig: Record<string, unknown> = { cloudSync: false, cloudSyncSince: 5 };
     let t!: ReturnType<typeof setup>;
     t = setup({
       sync: { off: true, since: 5 },
@@ -3093,9 +3099,11 @@ describe('turning a companion\'s cloud sync off and on', () => {
         }
         throw new Error(`unexpected ${method} ${route}`);
       },
-      writeCloudSync: async (_botId, enabled, at, assertCurrent) => {
+      writeCloudSync: async (_botId, enabled, at, assertCurrent, options) => {
         assertCurrent();
-        persistedWrites.push({ enabled, at });
+        const next: Record<string, unknown> = {};
+        carryCompanionCloudSync(next, persistedConfig, { enabled, at, ...(options?.restoreSince ? { restoreSince: true } : {}) });
+        persistedConfig = next;
         if (enabled) {
           t.actors[0] = { ...t.actors[0]!, homeDeviceId: 'laptop' };
         }
@@ -3109,10 +3117,7 @@ describe('turning a companion\'s cloud sync off and on', () => {
       code: 'HOME_CONFLICT',
       homeDeviceId: 'laptop',
     });
-    expect(persistedWrites).toEqual([
-      { enabled: true, at: expect.any(Number) },
-      { enabled: false, at: 5 },
-    ]);
+    expect(readCompanionCloudSync(persistedConfig)).toEqual({ off: true, since: 5 });
     expect(t.sync()).toEqual({ off: true, since: 5 });
   });
 });

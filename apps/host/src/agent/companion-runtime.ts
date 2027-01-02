@@ -385,11 +385,11 @@ export function startHostCompanionRuntime(ports: {
 
   function cloudSyncWritingHost(): CompanionCloudHost {
     const write = ports.host.writeCloudSync;
-    const guarded: CompanionCloudHost['writeCloudSync'] = write && (async (botId, enabled, at, assertCurrent) => {
+    const guarded: CompanionCloudHost['writeCloudSync'] = write && (async (botId, enabled, at, assertCurrent, options) => {
       const scope = cloudSyncAction.getStore();
       if (scope?.active !== true || scope.botId !== botId) throw new Error('COMPANION_SYNC_SCOPE_CHANGED');
       try {
-        await write(botId, enabled, at, assertCurrent);
+        await write(botId, enabled, at, assertCurrent, options);
       } catch (error) {
         void readLocalCloudSync(shutdown.signal).catch(() => undefined);
         throw error;
