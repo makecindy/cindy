@@ -938,4 +938,102 @@ describe('Cindy message inbox', () => {
     expect(h.deliveries).toContainEqual(expect.objectContaining({ messageId: immediate.id }));
     h.inbox.dispose();
   });
+
+  it('keeps in-flight immediate retry counting when another message is manually handled', async () => {
+    let aClaimCount = 0;
+    let markFifthAInFlight!: () => void;
+    const fifthAInFlight = new Promise<void>(resolve => { markFifthAInFlight = resolve; });
+    let rejectFifthA: ((error: Error) => void) | null = null;
+    const h = harness({
+      preferences: { arrival: 'now', people: { [KAI]: { arrival: 'ask' } } },
+      beforeRequest: async (path) => {
+        if (path !== `/inbox/messages/${msgA.id}/claim`) return;
+        aClaimCount += 1;
+        if (aClaimCount < 5) throw new PeerInboxError('UPSTREAM', 503);
+        if (aClaimCount === 5) {
+          markFifthAInFlight();
+          await new Promise<void>((_resolve, reject) => { rejectFifthA = reject; });
+        }
+      },
+    });
+    const msgA = h.add(LIN, 'retry capped');
+    const msgB = h.add(KAI, 'manual target');
+    h.inbox.start();
+    await vi.waitFor(() => expect(h.posted(`/${msgA.id}/claim`)).toHaveLength(1));
+
+    for (let step = 0; step < 3; step += 1) {
+      const delay = [60_000, 120_000, 240_000][step]!;
+      h.advance(delay);
+      h.tick(60_000);
+      await vi.waitFor(() => expect(h.posted(`/${msgA.id}/claim`)).toHaveLength(step + 2));
+    }
+
+    h.advance(480_000);
+    h.tick(60_000);
+    await fifthAInFlight;
+    expect(h.posted(`/${msgA.id}/claim`)).toHaveLength(5);
+
+    const handleB = h.inbox.act({ kind: 'handle', messageId: msgB.id });
+    await vi.waitFor(() => expect(h.posted(`/${msgB.id}/request`)).toHaveLength(1));
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    rejectFifthA!(new PeerInboxError('UPSTREAM', 503));
+    await handleB;
+
+    expect(h.posted(`/${msgA.id}/claim`)).toHaveLength(5);
+    expect(h.posted(`/${msgB.id}/claim`)).toHaveLength(1);
+    expect(h.deliveries).toContainEqual(expect.objectContaining({ messageId: msgB.id }));
+
+    h.advance(480_000);
+    h.tick(60_000);
+    await h.inbox.sync();
+    expect(h.posted(`/${msgA.id}/claim`)).toHaveLength(5);
+    h.inbox.dispose();
+  });
+
+  it('does not retry claim after unavailable errors while retrying retryable status codes', async () => {
+    for (const failure of [
+      new PeerInboxError('INBOX_UNAVAILABLE', 403),
+      new PeerInboxError('ORGANIZATION_REQUIRED', 403),
+    ]) {
+      const h = harness({
+        preferences: now,
+        beforeRequest: async (path) => {
+          if (path.endsWith('/claim')) throw failure;
+        },
+      });
+      h.add(LIN, `unavailable ${failure.code}`);
+      h.inbox.start();
+      await vi.waitFor(() => expect(h.posted('/claim')).toHaveLength(1));
+
+      for (const delay of [60_000, 120_000, 240_000, 480_000]) {
+        h.advance(delay);
+        h.tick(60_000);
+        await new Promise(resolve => setTimeout(resolve, 0));
+      }
+      expect(h.posted('/claim')).toHaveLength(1);
+      expect(h.deliveries).toEqual([]);
+      h.inbox.dispose();
+    }
+
+    let rateLimitedOnce = true;
+    const retryable = harness({
+      preferences: now,
+      beforeRequest: async (path) => {
+        if (path.endsWith('/claim') && rateLimitedOnce) {
+          rateLimitedOnce = false;
+          throw new PeerInboxError('RATE_LIMITED', 429);
+        }
+      },
+    });
+    const msg = retryable.add(LIN, 'retryable 429');
+    retryable.inbox.start();
+    await vi.waitFor(() => expect(retryable.posted('/claim')).toHaveLength(1));
+
+    retryable.advance(60_000);
+    retryable.tick(60_000);
+    await vi.waitFor(() => expect(retryable.deliveries).toContainEqual(expect.objectContaining({ messageId: msg.id })));
+    expect(retryable.posted('/claim')).toHaveLength(2);
+    retryable.inbox.dispose();
+  });
 });

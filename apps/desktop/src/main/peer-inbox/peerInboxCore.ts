@@ -143,18 +143,26 @@ export interface PeerInboxPorts {
   warn(stage: string, error: unknown): void;
 }
 
+export const PEER_INBOX_UNAVAILABLE_CODES = new Set(['INBOX_UNAVAILABLE', 'ORGANIZATION_REQUIRED', 'HUMAN_REQUIRED']);
+
 const isUnavailable = (error: unknown): boolean =>
-  error instanceof PeerInboxError && (error.status === 404 || ['UNAVAILABLE', 'AUTH_REQUIRED', 'HUMAN_REQUIRED'].includes(error.code));
+  error instanceof PeerInboxError && (
+    error.status === 404
+    || PEER_INBOX_UNAVAILABLE_CODES.has(error.code)
+    || error.code === 'UNAVAILABLE'
+    || error.code === 'AUTH_REQUIRED'
+  );
 
 const isClaimGone = (error: unknown): boolean => error instanceof PeerInboxError
   && ['CLAIM_LOST', 'INBOX_MESSAGE_NOT_FOUND', 'INBOX_MESSAGE_SETTLED'].includes(error.code);
 
-const isTransientHandleError = (error: unknown): boolean =>
-  !isUnavailable(error)
-  && !isClaimGone(error)
-  && !(error instanceof PeerInboxError
-    && ['NOT_HANDLING_DEVICE', 'ALREADY_CLAIMED', 'INBOX_MESSAGE_RECALLED', 'FORBIDDEN', 'INVALID_ARGS'].includes(error.code)
-    && (error.status === undefined || error.status < 500));
+const isTransientHandleError = (error: unknown): boolean => {
+  if (error instanceof PeerInboxError) {
+    if (isUnavailable(error) || isClaimGone(error)) return false;
+    return error.status !== undefined && (error.status >= 500 || error.status === 408 || error.status === 429);
+  }
+  return !(error instanceof Error && error.message === 'OWNER_CHANGED');
+};
 
 export function createPeerInbox(ports: PeerInboxPorts) {
   let disposed = false;
@@ -181,9 +189,9 @@ export function createPeerInbox(ports: PeerInboxPorts) {
   const immediateClaimAttempts = new Map<string, { attempts: number; requestedAt: string | null; retryAt: number }>();
   let scheduledClaimRetry = createClaimRetryState();
   let claimRetryScheduleIds = new Set<string>();
-  let claimRetryGeneration = 0;
+  let inFlightClaim: { messageId: string; invalidated: boolean } | null = null;
   const clearAllClaimRetries = () => {
-    claimRetryGeneration += 1;
+    if (inFlightClaim) inFlightClaim.invalidated = true;
     immediateClaimRetryAt = null;
     immediateClaimAttempts.clear();
     scheduledClaimRetry = createClaimRetryState();
@@ -483,7 +491,8 @@ export function createPeerInbox(ports: PeerInboxPorts) {
       if (decision.counted && nextCapped.has(message.fromId)) {
         continue;
       }
-      const retryGen = claimRetryGeneration;
+      const claimAttempt = { messageId: message.id, invalidated: false };
+      inFlightClaim = claimAttempt;
       const handledOk = await startHandling(message, decision.counted, decision.continuation)
         .then(() => true)
         .catch(error => {
@@ -493,7 +502,7 @@ export function createPeerInbox(ports: PeerInboxPorts) {
             if (usedScheduleWindow) {
               scheduledTransientFailure = true;
               nextRetryScheduleIds.add(message.id);
-            } else if (retryGen === claimRetryGeneration) {
+            } else if (!claimAttempt.invalidated) {
               const latestTracked = immediateClaimAttempts.get(message.id);
               const priorAttempts =
                 latestTracked && latestTracked.requestedAt === requestedAt
@@ -513,6 +522,9 @@ export function createPeerInbox(ports: PeerInboxPorts) {
             }
           }
           return false;
+        })
+        .finally(() => {
+          if (inFlightClaim === claimAttempt) inFlightClaim = null;
         });
       if (handledOk) {
         immediateClaimAttempts.delete(message.id);
@@ -615,7 +627,7 @@ export function createPeerInbox(ports: PeerInboxPorts) {
 
   function noteChanged(): void {
     if (disposed) return;
-    claimRetryGeneration += 1;
+    if (inFlightClaim) inFlightClaim.invalidated = true;
     immediateClaimRetryAt = null;
     immediateClaimAttempts.clear();
     scheduledClaimRetry = createClaimRetryState();
@@ -740,10 +752,9 @@ export function createPeerInbox(ports: PeerInboxPorts) {
         break;
       case 'handle':
         await post(`/inbox/messages/${action.messageId}/request`, action.here ? { here: true } : {});
-        claimRetryGeneration += 1;
+        if (inFlightClaim?.messageId === action.messageId) inFlightClaim.invalidated = true;
         immediateClaimAttempts.delete(action.messageId);
         claimRetryScheduleIds.delete(action.messageId);
-        immediateClaimRetryAt = null;
         break;
       case 'mark':
         await post(`/inbox/messages/${action.messageId}/state`, action.state === 'handled' ? { state: 'handled', outcome: 'manual' } : { state: 'new' });

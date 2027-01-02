@@ -1,4 +1,4 @@
-import { PeerInboxError, type PeerInbox, type PeerInboxAction } from './peerInboxCore.js';
+import { PEER_INBOX_UNAVAILABLE_CODES, PeerInboxError, type PeerInbox, type PeerInboxAction } from './peerInboxCore.js';
 import {
   isPeerInboxActorId,
   isPeerInboxArrival,
@@ -99,7 +99,7 @@ export function parsePeerInboxAction(value: unknown): PeerInboxAction | null {
 
 export function peerInboxResultCode(error: unknown): PeerInboxResultCode {
   if (!(error instanceof PeerInboxError)) return 'OFFLINE';
-  if (error.code === 'INBOX_UNAVAILABLE' || error.code === 'ORGANIZATION_REQUIRED' || error.code === 'HUMAN_REQUIRED') return 'UNAVAILABLE';
+  if (PEER_INBOX_UNAVAILABLE_CODES.has(error.code)) return 'UNAVAILABLE';
   if (error.code === 'NOT_HANDLING_DEVICE') return 'NOT_HANDLING_DEVICE';
   if (error.code === 'DEVICE_REQUIRED') return 'DEVICE_REQUIRED';
   if (error.status === 429) return 'RATE_LIMITED';
