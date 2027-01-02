@@ -465,6 +465,59 @@ export async function discardableWorktreePaths(worktreePath: string, mode: 'all'
   return entries.length > MAX_DISCARDABLE_ENTRIES ? null : entries;
 }
 
+export interface SnapshotTreeEntry {
+  mode: string;
+  type: string;
+  oid: string;
+}
+
+export async function snapshotTreeEntries(
+  baseRepo: string,
+  tree: string,
+): Promise<Map<string, SnapshotTreeEntry>> {
+  const { stdout } = await gitExec(['ls-tree', '-r', '-z', tree], baseRepo, { maxBuffer: GIT_LISTING_MAX_BUFFER });
+  const entries = new Map<string, SnapshotTreeEntry>();
+  for (const record of stdout.split('\0')) {
+    if (!record) continue;
+    const tab = record.indexOf('\t');
+    if (tab <= 0) throw new Error('malformed git ls-tree output');
+    const meta = record.slice(0, tab).split(' ');
+    const relPath = record.slice(tab + 1);
+    if (meta.length !== 3 || !relPath) throw new Error('malformed git ls-tree entry');
+    const [mode, type, oid] = meta;
+    if (!/^[0-7]{6}$/.test(mode) || !/^[0-9a-f]{40,64}$/.test(oid)) {
+      throw new Error('malformed git ls-tree object metadata');
+    }
+    entries.set(relPath, { mode, type, oid });
+  }
+  return entries;
+}
+
+export async function filesMatchSnapshotBlobs(
+  baseRepo: string,
+  worktreePath: string,
+  tree: string,
+  files: ReadonlyMap<string, string>,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  const relPaths = [...files.keys()];
+  if (relPaths.some((relPath) => relPath.startsWith('"') || /[\r\n]/.test(relPath))) return false;
+  const { stdout: commonDir } = await gitExec(['rev-parse', '--path-format=absolute', '--git-common-dir'], baseRepo, { signal });
+  const { stdout } = await gitExec(['hash-object', '--stdin-paths'], worktreePath, {
+    extraEnv: {
+      GIT_DIR: commonDir.trim(),
+      GIT_WORK_TREE: worktreePath,
+      GIT_ATTR_SOURCE: tree,
+      GIT_OPTIONAL_LOCKS: '0',
+    },
+    input: `${relPaths.join('\n')}\n`,
+    maxBuffer: GIT_LISTING_MAX_BUFFER,
+    signal,
+  });
+  const oids = stdout.split('\n').filter(Boolean);
+  return oids.length === relPaths.length && relPaths.every((relPath, index) => files.get(relPath) === oids[index]);
+}
+
 export async function snapshotTreePaths(baseRepo: string, tree: string): Promise<Set<string>> {
   const { stdout } = await gitExec(['ls-tree', '-r', '-z', '--name-only', tree], baseRepo, { maxBuffer: GIT_LISTING_MAX_BUFFER });
   return new Set(stdout.split('\0').filter(Boolean));
