@@ -7500,7 +7500,7 @@ export class PiAgent extends BaseAgent {
       const targetModel = nativeModel?.wireId ?? nativeModel?.id ?? model;
       if (targetContextWindow && targetProvider &&
           !livePhysicalCompactionMatchesTarget(
-            targetContextWindow, sourceId, model, targetProvider, targetModel, previewBudget, previewPolicy,
+            targetContextWindow, sourceId, model, targetProvider, targetModel, previewBudget, previewPolicy ?? null,
           )) {
         return { action: 'rebuild', targetContextWindow, windowVerified: false,
           reason: 'Pi must load the changed native compaction settings before selecting this model' };

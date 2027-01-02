@@ -1374,6 +1374,26 @@ describe("PiAgent native auto-compaction ownership", () => {
     } finally {
       await explicitGateway.close();
     }
+
+    const customPolicyGateway = await new PiAgent(buildDeps()).startSession({
+      sessionId: "gw-xd-custom-policy",
+      workingDir: cwd,
+      model: "m",
+      providerId: "xd",
+      compactionPolicy: { mode: "pct", pct: 50 },
+    });
+    try {
+      expect(await customPolicyGateway.previewModelSwitch!("m", {
+        providerId: "xd",
+        compactionPolicy: null,
+      })).toMatchObject({
+        action: "rebuild",
+        targetContextWindow: 200_000,
+        windowVerified: false,
+      });
+    } finally {
+      await customPolicyGateway.close();
+    }
   });
 
   const budgetReserve = (window: number, budget: number): number =>
