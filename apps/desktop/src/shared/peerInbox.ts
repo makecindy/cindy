@@ -11,7 +11,20 @@ export const PEER_INBOX_SCHEDULE_MINUTES = [15, 30, 60, 120] as const;
 export const PEER_INBOX_SCHEDULE_DEFAULT = 30;
 export const PEER_INBOX_CAP_WINDOW_MS = 60 * 60_000;
 export const PEER_INBOX_AUTO_ATTEMPT_LIMIT = 3;
+export const PEER_INBOX_SEARCH_MAX = 64;
 const PEOPLE_LIMIT = 500;
+
+export function truncatePeerInboxSearchQuery(value: string): string {
+  let units = 0;
+  let end = 0;
+  for (const character of value) {
+    const width = character.length;
+    if (units + width > PEER_INBOX_SEARCH_MAX) break;
+    units += width;
+    end += width;
+  }
+  return value.slice(0, end);
+}
 
 export interface PeerInboxPreferences {
   arrival: PeerInboxArrival;
