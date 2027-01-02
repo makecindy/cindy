@@ -231,7 +231,23 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     let stopped = false;
     const previousVisibility = video.style.visibility;
     const idleGapMs = 250, motionGapMs = 90, motionFrames = 5;
+    const sampleMs = 2000, minPlaybackFps = 45, minDrops = 2, canvasHoldMs = 6000;
     let lastDecodedAt = null, continuous = 0, paintedRtp = null, handoff = null;
+    let playbackSample = null, playbackQualityFailed = false, holdUntil = 0;
+    function hasPlaybackDrops(now) {
+      const last = playbackSample?.revision === statsRevision ? playbackSample : null;
+      if (last && now - last.at < sampleMs) return false;
+      try {
+        const { totalVideoFrames: total, droppedVideoFrames: dropped } = video.getVideoPlaybackQuality();
+        playbackSample = { at: now, total, dropped, revision: statsRevision };
+        return last && (total - last.total) * 1000 >= (now - last.at) * minPlaybackFps &&
+          dropped - last.dropped >= minDrops;
+      } catch {
+        playbackQualityFailed = true;
+        playbackSample = null;
+        return false;
+      }
+    }
     function returnToVideo(_, metadata) {
       handoff = null;
       if (stopped) return;
@@ -265,8 +281,19 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
               const now = performance.now();
               const gap = lastDecodedAt === null ? 0 : now - lastDecodedAt;
               lastDecodedAt = now;
-              if (!videoPresented || (fastVideo.style.display !== "block" && gap <= idleGapMs))
-                continue;
+              if (!videoPresented) continue;
+              const monitorPlayback = frame.displayWidth * frame.displayHeight > 2560 * 1440 &&
+                !document.hidden && !statsHidden && !playbackQualityFailed &&
+                typeof video.getVideoPlaybackQuality === "function";
+              if (gap > idleGapMs || !monitorPlayback) {
+                playbackSample = null;
+                holdUntil = 0;
+              }
+              if (fastVideo.style.display !== "block" && gap <= idleGapMs) {
+                if (!monitorPlayback || !hasPlaybackDrops(now)) continue;
+                holdUntil = now + canvasHoldMs;
+              }
+              playbackSample = null;
               paintedRtp = frame.metadata?.()?.rtpTimestamp;
               if (!Number.isInteger(paintedRtp)) break;
               continuous = gap <= motionGapMs ? continuous + 1 : 0;
@@ -282,7 +309,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
               fastVideo.style.display = "block";
               video.style.visibility = "hidden";
             }
-            if (afterIdle && continuous >= motionFrames && handoff === null)
+            if (afterIdle && lastDecodedAt >= holdUntil && continuous >= motionFrames && handoff === null)
               handoff = video.requestVideoFrameCallback(returnToVideo);
           } finally {
             frame.close();
@@ -1374,9 +1401,15 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       tail.touches.map((t) => t.id).join() === event.touches.map((t) => t.id).join()
     )
       pending[pending.length - 1] = event;
-    else if (event.kind === "scroll" && tail?.kind === "scroll") {
-      tail.dx = Math.max(-2000, Math.min(2000, tail.dx + event.dx));
-      tail.dy = Math.max(-2000, Math.min(2000, tail.dy + event.dy));
+    else if (
+      event.kind === "scroll" && tail?.kind === "scroll" &&
+      Math.sign(tail.dx) === Math.sign(event.dx) &&
+      Math.sign(tail.dy) === Math.sign(event.dy) &&
+      Math.abs(tail.dx + event.dx) <= 2000 &&
+      Math.abs(tail.dy + event.dy) <= 2000
+    ) {
+      tail.dx += event.dx;
+      tail.dy += event.dy;
     } else pending.push(event);
     if (pending.length > 64) {
       pending = [{ kind: "release" }];
@@ -2661,6 +2694,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   let configPending = false;
   let relayAfterDirect = false;
   let videoPresented = false,
+    confirmingReconnect = false,
     videoFrameCallback = null,
     videoPaintCallback = null,
     videoFrameFallbackTimer = null;
@@ -2681,6 +2715,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         if (g !== generation) return;
         videoPaintCallback = null;
         videoPresented = true;
+        confirmingReconnect = false;
         updateFirstFrameDeadline();
         armStableTimer(g);
         video.style.zIndex = "2";
@@ -2846,6 +2881,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     clearRtcTimers();
     cancelVideoHandoff();
     videoPresented = false;
+    confirmingReconnect = false;
     clearTimeout(hostFirst?.timer);
     hostFirst = null;
     localCandidates = [];
@@ -3282,6 +3318,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       const watchFirstFrame = () => {
         if (
           g !== generation ||
+          (confirmingReconnect && rtc.connectionState !== "connected") ||
           videoPresented ||
           videoFrameCallback !== null ||
           videoPaintCallback !== null
@@ -3314,7 +3351,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
               }
             }, 350);
           };
-          scheduleStaticVideoFallback();
+          if (!confirmingReconnect) scheduleStaticVideoFallback();
         } else waitForVideoFrame(g);
       };
       video.onplaying = watchFirstFrame;
@@ -3342,6 +3379,12 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
           clearTimeout(stableTimer);
           stableTimer = null;
           if (!disconnectTimer) {
+            if (!config.desktop && (videoPresented || confirmingReconnect) &&
+                typeof video.requestVideoFrameCallback === "function") {
+              confirmingReconnect = true;
+              videoPresented = false;
+              cancelVideoHandoff();
+            }
             release();
             post({ type: "reconnecting", attemptId });
             disconnectTimer = setTimeout(() => {
@@ -3352,6 +3395,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
           clearTimeout(disconnectTimer);
           disconnectTimer = null;
           clearTimeout(deadlineTimer);
+          if (confirmingReconnect) watchFirstFrame();
           armStableTimer(g);
           if (videoPresented) post({ type: "streaming", attemptId });
         }

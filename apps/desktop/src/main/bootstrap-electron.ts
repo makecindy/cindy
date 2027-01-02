@@ -11,6 +11,7 @@ import {
   hasManagedRetirement,
   hasStaleMacLoginSessionNotice,
   managedSwitchPostponed,
+  managedSwitchPostponedReason,
   pendingManagedRetirement,
 } from './profileHandoverLauncher.js';
 import { installedHandoverSwitch } from './hostHandoverSwitchCore.js';
@@ -1497,6 +1498,7 @@ import {
   configuredEngineRoot, engineRoot, needsInitialEngineChoice, saveEngineRoot, selectInitialEngineRoot,
 } from './agent-binaries/managed-root.js';
 import { isManagedCliKind } from './agent-binaries/disabledEnginesCore.js';
+import { createManagedCliOperations } from './agent-binaries/managedCliOperationsCore.js';
 import { createInitialEngineChoiceRunner } from './agent-binaries/initialEngineChoiceCore.js';
 import {
   openInitialEngineRootDialog,
@@ -2133,6 +2135,10 @@ function installHostClientMode(): boolean {
     async readSession(sessionId) {
       const result = await hostClient.request('/api/sessions/get', { sessionId }, AbortSignal.timeout(2_000));
       return result && typeof result === 'object' ? result as HostNotificationSessionSnapshot : null;
+    },
+    async readBot(botId) {
+      const result = await hostClient.request('/api/bots/get', { botId }, AbortSignal.timeout(2_000));
+      return result && typeof result === 'object' ? result as HostNotificationBotSnapshot : null;
     },
     async listBots() {
       const result = await hostClient.request('/api/bots/list', {}, AbortSignal.timeout(2_000));
@@ -8713,7 +8719,7 @@ const registerIpcHandlers = () => {
         .finally(() => { if (!hostClientMode) authCredentialRecovery.request(); });
       const markAuthMilestone = (s: authManager.AuthState) => {
         if (s.isAuthenticated) markStartupMilestone('auth-initialized');
-        if (!hostClientMode && s.canEnterApp && s.dataOwnerId && hasManagedRetirement()) {
+        if (!hostClientMode && s.canEnterApp && s.dataOwnerId && (hasManagedRetirement() || managedSwitchPostponedReason() === 'not-in-applications')) {
           setImmediate(() => {
             if (!s.ownerBoundaryPending && getActiveAppSession().dataOwnerId === s.dataOwnerId) void routineHandover.signedIn();
           });
@@ -9324,30 +9330,32 @@ const registerIpcHandlers = () => {
         }
       });
     }
-    const managedCliInFlight = new Map<'claude-code' | 'codex', Promise<{
+    const managedCliOperations = createManagedCliOperations<{
       disabled: boolean;
       lockedByEnv: boolean;
       cleanupIncomplete?: boolean;
       hasResidualFiles?: boolean;
-    }>>();
+    }>();
     ipcMain.handle('engine-root:managed-cli', async (event, kind: unknown, action: unknown) => {
       assertTrustedAppRendererEvent(event);
-      if (!isManagedCliKind(kind) || (action !== 'get' && action !== 'uninstall' && action !== 'install')) {
+      if (!isManagedCliKind(kind) || (action !== 'get' && action !== 'wait-install' && action !== 'uninstall' && action !== 'install')) {
         throwIpcError('INVALID_PARAMS', 'kind and action required');
       }
-      if (action === 'get') {
+      const runningInstall = managedCliOperations.runningInstall(kind);
+      if (action === 'wait-install' && runningInstall) return runningInstall;
+      if (action === 'get' || action === 'wait-install') {
         const disabled = isManagedCliDisabled(kind);
         return {
           disabled,
           lockedByEnv: isManagedCliEnvDisabled(kind),
           hasResidualFiles: disabled ? hasResidualManagedCliFiles(kind) : false,
+          ...(runningInstall ? { installing: true } : {}),
         };
       }
-      const existing = managedCliInFlight.get(kind);
-      if (existing) {
+      if (managedCliOperations.isBusy(kind)) {
         throwIpcError('PRECONDITION_FAILED', 'managed cli operation already in progress');
       }
-      const task = (async () => {
+      return managedCliOperations.run(kind, action, async () => {
         if (action === 'uninstall') {
           setManagedCliDisabled(kind, true);
           await abortBinaryBackgroundUpdate(kind);
@@ -9388,13 +9396,7 @@ const registerIpcHandlers = () => {
           cleanupIncomplete: false,
           hasResidualFiles: false,
         };
-      })().finally(() => {
-        if (managedCliInFlight.get(kind) === task) {
-          managedCliInFlight.delete(kind);
-        }
       });
-      managedCliInFlight.set(kind, task);
-      return task;
     });
   }
 
@@ -13287,7 +13289,7 @@ onQuit('im', async () => {
     throw error;
   }
   if (!proceed && (hasManagedRetirement() || managedSwitchPostponed() || process.env.CINDY_MANAGED_HANDOVER === '1')) return stopImConnection('quit');
-  if (!app.isPackaged || (!proceed && (!['darwin', 'linux'].includes(process.platform) || !process.argv.includes('--handover-to-host'))) ||
+  if (!app.isPackaged || (!proceed && (!['darwin', 'linux'].includes(process.platform) || !process.argv.includes('--handover-to-host') || installedHandoverSwitch()?.outsideApplications?.() === true)) ||
       process.env.CINDY_HOST_API || (!proceed && await routineHandover.blocked())) return stopImConnection('quit');
   const customVersion = proceed ? undefined : prepareCustomVersionForHandoverWithRollback(profileDir, process.platform);
   if (customVersion && !customVersion.ready) return stopImConnection('quit');

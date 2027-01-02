@@ -1136,6 +1136,69 @@ describe('notificationService — channels 分发', () => {
     expect(markSessionNeedsAttention).toHaveBeenCalledWith('s1');
   });
 
+  it('sends the linked Host companion without waiting for unrelated profiles past the preview deadline', async () => {
+    const { initNotificationService } = await freshService();
+    const preview = await vi.importActual<typeof import('../localDb/sessionNotificationPreview')>('../localDb/sessionNotificationPreview');
+    const listBots = vi.fn(async () => new Promise<never>(() => {}));
+    const readBot = vi.fn(async (id: string) => ({
+      id, name: 'Mochi', avatar: 'cindy://avatar/preset/dash', canonicalSessionId: 'main',
+    }));
+    preview.configureSessionNotificationPreviewHostReader({
+      readSession: async id => ({ id, source: 'bot', companion: { id: 'bot-1', role: 'canonical' }, activeTurnStartedAt: 100, lastTurnEndedAt: 200 }),
+      readBot, listBots,
+      listMessages: async () => [{ role: 'assistant', clientId: 'reply', content: 'Ready', createdAt: 150, agentMeta: { turnCompleted: true } }],
+    });
+    try {
+      readSessionNotificationPreview.mockImplementation(preview.readSessionNotificationPreview);
+      initNotificationService(baseDeps(makeFeishuIm(null)));
+      vi.useFakeTimers();
+      await registeredHandlers.get('notification:show-session-event')!({}, {
+        sessionId: 'main', title: 'Task', kind: 'done', channels: { desktop: false, mobile: true },
+      });
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(sendMobileSessionNotify).toHaveBeenCalledTimes(1);
+      expect(sendMobileSessionNotify).toHaveBeenCalledWith(expect.objectContaining({
+        title: 'Mochi', detail: 'Ready', teammateBotId: 'bot-1', teammateAvatar: { kind: 'preset', value: 'dash' },
+      }));
+      expect(readBot).toHaveBeenCalledWith('bot-1');
+      expect(listBots).not.toHaveBeenCalled();
+    } finally {
+      preview.configureSessionNotificationPreviewHostReader(null);
+    }
+  });
+
+  it.each(['same', 'new portrait', 'new bot'] as const)('only reuses the same portrait of the same sender after persistence (%s)', async change => {
+    const { initNotificationService } = await freshService();
+    const preview = await vi.importActual<typeof import('../localDb/sessionNotificationPreview')>('../localDb/sessionNotificationPreview');
+    const mediaVersion = `cindy-media://blobs/${'a'.repeat(64)}.png`;
+    const avatar = { kind: 'jpeg' as const, value: 'thumbnail', mediaVersion };
+    const read = vi.spyOn(await import('../notificationAvatar'), 'notificationAvatar')
+      .mockResolvedValueOnce(avatar).mockResolvedValue(undefined);
+    let profile = { id: 'bot-1', name: 'Cindy', avatar: mediaVersion, canonicalSessionId: 'main' };
+    preview.configureSessionNotificationPreviewHostReader({
+      readSession: async id => ({ id, source: 'bot', activeTurnStartedAt: 100, lastTurnEndedAt: 200 }),
+      listBots: async () => [profile],
+      listMessages: async () => [{ role: 'assistant', clientId: 'reply', content: 'Ready', createdAt: 150, agentMeta: { turnCompleted: true } }],
+    });
+    try {
+      readSessionNotificationPreview.mockImplementation(preview.readSessionNotificationPreview);
+      drainPersistQueue.mockImplementationOnce(async () => {
+        if (change === 'new portrait') profile = { ...profile, avatar: mediaVersion.replace('aaa', 'bbb') };
+        if (change === 'new bot') profile = { ...profile, id: 'bot-2' };
+      });
+      initNotificationService(baseDeps(makeFeishuIm(null)));
+      await invokeHandler({ sessionId: 'main', title: 'Task', kind: 'done', channels: { desktop: false, mobile: true } });
+      expect(sendMobileSessionNotify).toHaveBeenCalledTimes(1);
+      const sent = (sendMobileSessionNotify.mock.calls[0] as unknown as [Record<string, unknown>])[0];
+      expect(sent).toMatchObject({ teammateBotId: profile.id, detail: 'Ready' });
+      expect(sent.teammateAvatar).toEqual(change === 'same' ? avatar : undefined);
+      expect(read).toHaveBeenCalledTimes(change === 'same' ? 1 : 2);
+    } finally {
+      preview.configureSessionNotificationPreviewHostReader(null);
+      read.mockRestore();
+    }
+  });
+
   it('routes a teammate reply push to that teammate chat', async () => {
     const { initNotificationService } = await freshService();
     initNotificationService(baseDeps(makeFeishuIm('ou_owner')));

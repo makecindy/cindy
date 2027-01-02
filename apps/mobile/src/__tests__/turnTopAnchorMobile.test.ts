@@ -4,7 +4,7 @@ import ts from 'typescript';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as scrollModel from '@/session/messageScroll';
 import { mobileRowIndexForItemKey } from '@/session/companionSilentTurns';
-import { MOBILE_FOCUS_SETTLE_MAX_MS, stepMobileFocusSettle } from '@/session/messageHistoryAnchor';
+import { MOBILE_FOCUS_SETTLE_MAX_MS, resolveMobileHistoryAnchorOffset, stepMobileFocusSettle } from '@/session/messageHistoryAnchor';
 import { createMobileTailFollower } from '@/session/messageTailFollower';
 import {
   DEFAULT_TURN_TOP_PADDING_PX,
@@ -3018,6 +3018,91 @@ function productionHarness(options: {
       expect(h.reopeningAnchorRef.current).toBeNull();
       expect(h.nearBottomRef.current).toBe(false);
       expect(h.explicitBottomOverrideKeyRef.current).toBeNull();
+    });
+
+    describe('when the first scroll lands on an estimated turn top', () => {
+      function openTurn(echo = 858) {
+        let measured = false;
+        let questionTop = 970;
+        const positionAtIndex = (index: number) => [0, 600, questionTop, questionTop + 68, questionTop + 120][index];
+        const items = [
+          makeMessageItem('q0', 'user', 'Earlier question'),
+          makeMessageItem('a0', 'assistant', 'Earlier answer'),
+          makeMessageItem('q', 'user', 'Latest question'),
+          makeSubagentGroupItem('tasks'),
+          makeMessageItem('a', 'assistant', 'A long answer.\n'.repeat(40)),
+        ];
+        const h = productionHarness({
+          positionAtIndex,
+          sizeAtIndex: index => index === 2 && !measured ? undefined : 68,
+          resolveAnchorOffset: anchor => resolveMobileHistoryAnchorOffset(anchor, {
+            data: items, positionAtIndex, positionByKey: () => undefined,
+          }),
+        });
+        h.listDataRef.current = items;
+        h.callbacks.handleContentSize(400, 2600);
+        expect(h.mockListRef.current.scrollToIndex).toHaveBeenCalledExactlyOnceWith({
+          index: 2, viewOffset: 112, viewPosition: 0, animated: false,
+        });
+        h.callbacks.handleScroll(h.scrollEvent(echo, 2600));
+        h.flushFrame();
+        const measure = (growth: number) => {
+          measured = true;
+          questionTop = 970 + growth;
+          h.callbacks.handleItemSizeChanged({ itemKey: 'a0', previous: 370, size: 370 + growth });
+          h.callbacks.handleContentSize(400, 2600 + growth);
+          h.flushFrame();
+        };
+        return { h, measure };
+      }
+
+      it.each([858, 800])('corrects the latest question after an initial offset of %i', echo => {
+        const { h, measure } = openTurn(echo);
+        measure(920);
+        h.callbacks.handleContentSize(400, 3520);
+        h.flushFrame();
+        expect(h.mockListRef.current.scrollToOffset).toHaveBeenCalledExactlyOnceWith({ offset: 1778, animated: false });
+        h.callbacks.handleScroll(h.scrollEvent(1778, 3520));
+        h.callbacks.handleContentSize(400, 3520);
+        h.flushFrames();
+        expect(h.mockListRef.current.scrollToOffset).toHaveBeenCalledOnce();
+        expect(h.reopeningAnchorRef.current).toBeNull();
+        expect(h.nearBottomRef.current).toBe(false);
+      });
+
+      it('finishes without another native event when measurement confirms the estimate', () => {
+        const { h, measure } = openTurn();
+        measure(0);
+        h.flushFrames();
+        expect(h.reopeningAnchorRef.current).toBeNull();
+        expect(h.mockListRef.current.scrollToOffset).not.toHaveBeenCalled();
+      });
+
+      it('still corrects if the preceding row changes just after the question measures', () => {
+        const { h, measure } = openTurn();
+        measure(0);
+        measure(920);
+        expect(h.mockListRef.current.scrollToOffset).toHaveBeenCalledExactlyOnceWith({ offset: 1778, animated: false });
+      });
+
+      it.each(['hidden', 'older', 'coasting'])('does not move a list that is now %s', state => {
+        const { h, measure } = openTurn();
+        if (state === 'hidden') h.historyPositioningRef.current = false;
+        if (state === 'older') h.readingOlderRef.current = true;
+        if (state === 'coasting') h.callbacks.handleMomentumScrollBegin();
+        measure(920);
+        h.flushFrames();
+        expect(h.mockListRef.current.scrollToOffset).not.toHaveBeenCalled();
+      });
+
+      it('leaves a reader in control when they touch the list before measurement', () => {
+        const { h, measure } = openTurn();
+        h.callbacks.handleHistoryTouchStart({ nativeEvent: { pageY: 400 } });
+        measure(920);
+        h.flushFrames();
+        expect(h.mockListRef.current.scrollToOffset).not.toHaveBeenCalled();
+        expect(h.reopeningAnchorRef.current).toBeNull();
+      });
     });
 
     it('clears turn-top reopening anchor immediately when user jumps to bottom or expands disclosure', () => {

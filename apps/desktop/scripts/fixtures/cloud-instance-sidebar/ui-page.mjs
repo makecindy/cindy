@@ -18,7 +18,7 @@ export default {
     'src/renderer/contexts/AuthContext':
       'export const useAuth=()=>({mode:"cloud",isAuthenticated:true,isInitializing:false,canEnterApp:true,dataOwnerId:"fixture-owner",dataOwnerGeneration:1});export const useOptionalAuthUser=()=>null;export const useOptionalAuthDeviceId=()=>null;export const useOptionalDataOwnerGeneration=()=>1;',
     'src/renderer/features/remote-desktop/useRemoteDesktopAvailability':
-      'export const useRemoteDesktopAvailability=()=>({available:false,checking:false,reason:"remoteDesktop.shortcut.offline"});',
+      'export const useRemoteDesktopAvailability=()=>({available:false,checking:false,prepare:()=>{},reason:"remoteDesktop.shortcut.offline"});',
   },
   async ready(page) {
     await page.getByText('我的云端 Cindy').first().waitFor();

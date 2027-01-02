@@ -50,12 +50,15 @@ export function replacePinnedSibling(source: string, destination: string, inode:
 }
 
 export async function publishPinnedSibling(source: string, destination: string, inode: bigint): Promise<void> {
+  if (process.platform === 'win32') return publishPinnedSiblingSync(source, destination, inode);
   if (path.dirname(source) !== path.dirname(destination)) changed();
-  if (process.platform === 'win32') {
-    nativePins().replaceSibling(path.toNamespacedPath(source), path.basename(destination), toUint64StatId(inode), false);
-    return;
-  }
   await fs.promises.link(source, destination);
+}
+
+export function publishPinnedSiblingSync(source: string, destination: string, inode: bigint): void {
+  if (path.dirname(source) !== path.dirname(destination)) changed();
+  if (process.platform !== 'win32') return fs.linkSync(source, destination);
+  nativePins().replaceSibling(path.toNamespacedPath(source), path.basename(destination), toUint64StatId(inode), false);
 }
 
 function changed(): never {

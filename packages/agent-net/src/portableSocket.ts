@@ -1686,7 +1686,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
       this.write(peer, item.frame, item.resend, item.wireGuard, item.handoffOnClose);
     }
     this.pending.delete(deviceId);
-    if (previous && !outbound && (peerRedialed || !previous.outbound)) {
+    if (previous && !outbound && (peerRedialed || !previous.outbound || previous.info)) {
       this.reportLostLinkOpen(deviceId, (connection) => connection === previous.connection);
     } else if (!previous) {
       this.reportLostLinkOpen(deviceId, (connection) => connection !== peer.connection);

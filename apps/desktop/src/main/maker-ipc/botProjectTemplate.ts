@@ -9,15 +9,16 @@ import { GROUP_REQUEST_GUIDANCE, GROUP_TEAMMATE_PROJECT_GUIDANCE } from './group
 import { readWorkspaceText } from './workspaceTextFile.js';
 import { trackManualTeammateWrite } from './memoryTidyWriteActivityCore.js';
 
-export const TEAMMATE_TEMPLATE_VERSION = 15;
+export const TEAMMATE_TEMPLATE_VERSION = 16;
 export const TEAMMATE_TEMPLATE_RECORD = path.join('.cindy', 'template.json');
 const PENDING_DIR = path.join('.cindy', 'template');
 
 export const OWN_RULES_HEADING = '## Your own rules';
-const OWN_RULES_INTRO = 'Rules the owner asked for, or that you settled with the owner, go in this section. They take precedence over the standard text above. Cindy replaces everything above this section when it updates the standard and keeps this section as it is.';
+const ownRulesIntro = (role: 'user' | 'owner') => `Rules the ${role} asked for, or that you settled with the ${role}, go in this section. They take precedence over the standard text above. Cindy replaces everything above this section when it updates the standard and keeps this section as it is.`;
+const LEGACY_OWN_RULES_INTRO = ownRulesIntro('owner');
 const CHANGES_NOTE = 'Changes made to an earlier version of this skill\'s standard, kept when Cindy updated it. Lines starting with + were added and lines starting with - removed; the other lines are that earlier standard, showing where each change was made. Keep the intent of these changes, in the section they were made in, together with the standard above. You may rewrite what still applies as plain rules in this section and then remove this block.';
 const HEADER_NOTE = 'Frontmatter lines from the earlier version of this skill that the updated header does not have (for example a changed standard field). Decide whether to put them back in the header above, then remove this block.';
-const EARLIER_NOTE = 'This skill\'s earlier version, kept when Cindy took over its standard. Keep in this section, as plain rules, only what the owner asked for that the standard above does not already say, then remove this block.';
+const EARLIER_NOTE = 'This skill\'s earlier version, kept when Cindy took over its standard. Keep in this section, as plain rules, only what the user asked for that the standard above does not already say, then remove this block.';
 function isLayeredFile(relative: string): boolean {
   const match = /^\.agents\/skills\/([^/]+)\/SKILL\.md$/.exec(relative);
   return !!match && isStandardProjectSkill(match[1]);
@@ -106,9 +107,11 @@ function layeredContent(rawCurrent: string, rawPrevious: string | null, next: st
   if (leftover.length) carried.push(`${HEADER_NOTE}\n\n${fenced('yaml', leftover.join('\n'))}`);
   const nextOwn = new Set(next.slice(standardPart(next).standard.length).split('\n').map(line => line.trim()).filter(Boolean));
   nextOwn.delete(OWN_RULES_HEADING);
+  nextOwn.add(LEGACY_OWN_RULES_INTRO);
   const ownLines = own.split('\n');
   let first = 0;
-  while (first < ownLines.length && (!ownLines[first].trim() || nextOwn.has(ownLines[first].trim()))) first++;
+  const isStandardIntro = (line: string) => !line || nextOwn.has(line);
+  while (first < ownLines.length && isStandardIntro(ownLines[first].trim())) first++;
   const ownRules = ownLines.slice(first).join('\n').trim();
   const sections = [ownRules, ...carried].filter(Boolean);
   return sections.length ? `${header.trimEnd()}\n\n${sections.join('\n\n')}\n` : header;
@@ -236,7 +239,7 @@ export function teammateTemplateFiles(displayName: string): Record<string, strin
       '',
       OWN_RULES_HEADING,
       '',
-      OWN_RULES_INTRO,
+      ownRulesIntro('user'),
       '',
     ].join('\n'),
   };

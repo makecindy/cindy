@@ -185,18 +185,25 @@ test('host Git reads never modify the repository or the profile', { timeout: 30_
 
   const indexFile = path.join(repo, '.git', 'index');
   const before = { objects: objectFingerprint(repo), index: sha256(indexFile) };
-  const tempBefore = new Set(fs.readdirSync(os.tmpdir()).filter(name => name.startsWith('cindy-readonly-objects-')));
+  const mkdtemp = context.mock.method(fs.promises, 'mkdtemp');
+  syncBuiltinESMExports();
   harness.setHeld(true);
   try {
     const status = await harness.invoke('worktree:branch-sync-status', [{ baseRepo: repo, branch: 'main' }]);
     assert.equal(status.ahead, 1);
     assert.equal(status.behind, 1);
     assert.equal(status.blocked, 'diverged');
-  } finally { harness.setHeld(false); }
+  } finally {
+    harness.setHeld(false);
+    mkdtemp.mock.restore();
+    syncBuiltinESMExports();
+  }
   assert.deepEqual(objectFingerprint(repo), before.objects, 'merge-tree must not add objects to the repository');
   assert.equal(sha256(indexFile), before.index, 'status must not refresh the index');
-  const tempAfter = fs.readdirSync(os.tmpdir()).filter(name => name.startsWith('cindy-readonly-objects-'));
-  assert.deepEqual(tempAfter.filter(name => !tempBefore.has(name)), [], 'temporary object stores are removed');
+  const objectStores = (await Promise.all(mkdtemp.mock.calls.map(call => call.result)))
+    .filter(directory => path.basename(directory).startsWith('cindy-readonly-objects-'));
+  assert.notEqual(objectStores.length, 0, 'the status read uses a temporary object store');
+  assert.deepEqual(objectStores.filter(directory => fs.existsSync(directory)), [], 'temporary object stores are removed');
 
   const meta = { sessionId: 'session-a', name: 'linked', path: path.join(repo, '.cindy-worktrees', 'linked'),
     baseRepo: repo, branch: 'cindy/linked', sourceBranch: 'main', createdAt: '2026-12-06T00:00:00.000Z' };

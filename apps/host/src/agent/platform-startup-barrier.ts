@@ -48,7 +48,7 @@ export async function acquireDesktopStartupBarrier(profile: string, launch: (dir
   if (process.platform !== 'darwin' && process.platform !== 'win32') throw new AdmissionError('HANDOVER_UNVERIFIED');
   const scope = cutoverScope(profile);
   const windowsScope = { userDataDir: realpathSync.native(profile), programName: BRAND_IDENTITY.executableName };
-  const startupMutex = process.platform === 'win32' ? await acquireWindowsPackagedInstanceBarrier(windowsScope) : undefined;
+  const startupMutex = process.platform === 'win32' ? await acquireWindowsPackagedInstanceBarrier({ ...windowsScope, startBy: 50_000 }) : undefined;
   let child: ChildProcess;
   try {
     child = launch(profile);
@@ -92,6 +92,7 @@ export async function acquireDesktopStartupBarrier(profile: string, launch: (dir
       let verified = false;
       const probe = await acquireWindowsPackagedInstanceBarrier({
         ...windowsScope,
+        startBy: 65_000,
         verifyClientOwner: async pid => (verified = pid === child.pid && child.connected),
       });
       try {

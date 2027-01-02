@@ -50,6 +50,8 @@ import { BUNDLED_CATALOG, buildRegistry, buildUserProvider, mergeDiscoveredRunti
 import { clearSessionProvider, setSessionProvider } from '../session-provider-store';
 import { buildPiNativeProvidersFromConfigs } from '../pi-native-catalog';
 import { registerPiProxySession } from '../pi-proxy-session-auth';
+import { withCopilotAutoModel } from '../copilot-account-url.js';
+import { bindPoolExecutionRoute } from '../../subscription-accounts/session.js';
 import {
   readClaudeSessionRoute,
   resetClaudeSessionRouteRegistryForTest,
@@ -102,6 +104,55 @@ describe('cc routingTransform — ①.5 隐式来源路由 (智谱 glm-5.3 裸 i
     setProviderViewsReader(async () => []);
     clearSessionProvider('sess-race');
     resetClaudeSessionRouteRegistryForTest();
+  });
+
+  it.each([false, true])('routes saved Pi Copilot Auto and fixed models (pooled = %s)', async pooled => {
+    const session = 'fixture-copilot-auto';
+    const upstream = 'https://api.business.githubcopilot.com';
+    const catalog = { data: [{ id: 'fixture-copilot-fixed', auto: true,
+      capabilities: { type: 'chat', limits: { max_context_window_tokens: 32_000, max_output_tokens: 4096 } },
+      supported_endpoints: ['/responses'] }] };
+    const models = withCopilotAutoModel(parseModelsListResponse(catalog, upstream + '/models')!, catalog);
+    const config: CustomProviderConfig = {
+      id: session, name: 'Copilot', auth: { method: 'oauth', oauth: providerPresetOAuth('github-copilot')! },
+      runtimes: { pi: { baseUrl: upstream, catalogPresetId: 'github-copilot', wireProtocol: 'openai-chat',
+        models: mergeDiscoveredRuntimeModels([], models) } },
+    };
+    const provider = buildUserProvider(config);
+    setCustomProviders([provider]);
+    setOAuthTokenReader(() => 'fixture-account');
+    const selected = pooled ? 'fixture-pool' : provider.id;
+    setSessionProvider(session, selected);
+    const unregister = registerPiProxySession(session, 'fixture-secret', () => provider.id);
+    const unbind = pooled ? bindPoolExecutionRoute(session, {
+      providerId: selected, connectionId: provider.id, assertCurrent() {},
+      logicalModel: wireModel => wireModel, captureTurnRejection: () => undefined,
+    }) : undefined;
+    try {
+      const loopback = 'http://127.0.0.1:12345';
+      const { providers } = buildPiNativeProvidersFromConfigs([config], () => null, undefined, undefined,
+        { ...BUNDLED_CATALOG, providers: [provider] }, loopback);
+      expect(providers[0].models.find(model => model.id === 'auto')).toMatchObject({
+        api: 'openai-responses', baseUrl: loopback, contextWindow: 32_000, maxTokens: 4096,
+      });
+      const ctx = ctxWith({ 'x-cindy-pi-session-id': session, 'x-cindy-pi-session-token': 'fixture-secret',
+        'x-cindy-pi-provider-id': provider.id }, '/responses');
+      const decision = await transform({ model: 'auto', input: 'hello' }, ctx);
+      expect(decision?.localHandler).toBeTypeOf('function');
+      const fixed = await transform({ model: 'fixture-copilot-fixed', input: 'hello' }, ctx);
+      expect(fixed?.localHandler).toBeUndefined();
+      expect(fixed?.upstreamOverride).toBe(upstream);
+      expect(outbound).not.toHaveBeenCalled();
+      expect(decision?.dispatchGenerationValid?.()).toBe(true);
+      const finish = providerRoute.beginProviderRouteMutation(provider.id);
+      finish.commit();
+      finish();
+      expect(decision?.dispatchGenerationValid?.()).toBe(false);
+    } finally {
+      unbind?.();
+      unregister();
+      clearSessionProvider(session);
+    }
   });
 
   it.each(['openai-chat', 'openai-responses', 'google-generative-ai'] as const)('selects the Claude translation handler for a saved %s connection', wireProtocol => {

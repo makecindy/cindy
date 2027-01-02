@@ -88,6 +88,7 @@ export async function findLatestUserMessageForRebuild(sessionId: string): Promis
     .where(
       and(
         eq(messages.sessionId, sessionId),
+        sql`${messages.role} IN ('user', 'ask_user', 'plan_review')`,
         eq(messages.role, 'user'),
         isNull(messages.rewindAt),
         afterClear,

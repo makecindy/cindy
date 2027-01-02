@@ -554,7 +554,7 @@ test('bundling rejects unrelated, split, overwritten and ambiguous Desktop relea
   assert.equal(fs.existsSync(f.installed), false);
   const decoy = 'const unrelated = ' + JSON.stringify(f.build.pin) + ';';
   const extraArg = code.replace(/(\.record)\)/, '$1,0)');
-  const fewerParams = code.replace(/function ([\w$]+)\(([\w$]+,[\w$]+,[\w$]+),[\w$]+\)/, 'function $1($2)');
+  const fewerParams = code.replace(/function ([\w$]+)\(([\w$]+,[\w$]+,[\w$]+),[\w$]+\)(?=\{[^{}]*\.packaged)/, 'function $1($2)');
   assert.notEqual(extraArg, code);
   assert.notEqual(fewerParams, code);
   for (const bad of [

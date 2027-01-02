@@ -1,6 +1,7 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { scanOsProcesses, type OsProcessSnapshot } from '../../../desktop/src/main/process-monitor/agent-scan.js';
 import { hasRegisteredAgentProcesses, resolveAgentProcessRegistration } from '../../../desktop/src/main/process-monitor/codex-process-registry.js';
+import { hasRunningPiSubagentRunners, isRunningPiSubagentRunner } from './pi-subagent-runner.js';
 
 const AGENT_GRACE_MS = 3_000;
 const KILL_CONFIRM_MS = 2_000;
@@ -8,8 +9,8 @@ const RECHECK_MS = 40;
 
 const defaults = {
   scan: scanOsProcesses as () => Promise<OsProcessSnapshot>,
-  hasAgents: hasRegisteredAgentProcesses,
-  isAgent: (pid: number) => resolveAgentProcessRegistration(pid) !== null,
+  hasAgents: () => hasRegisteredAgentProcesses() || hasRunningPiSubagentRunners(),
+  isAgent: (pid: number) => resolveAgentProcessRegistration(pid) !== null || isRunningPiSubagentRunner(pid),
   kill: (pid: number) => { process.kill(pid, 'SIGKILL'); },
 };
 

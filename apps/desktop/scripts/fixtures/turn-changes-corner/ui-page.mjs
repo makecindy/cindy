@@ -7,7 +7,7 @@ export default {
   real: 'TaskActionBar, MessageStream, TurnChangesCard, openTurnReview, useProportionalWidth, TaskRemoteDesktopButton and RightSidebarToggle',
   notCovered: 'The fixture supplies non-macOS MainLayout geometry and intercepts host commands. No device connection or native window.',
   stubs: {
-    'src/renderer/features/remote-desktop/useRemoteDesktopAvailability': 'export const useRemoteDesktopAvailability = () => ({ available: true });',
+    'src/renderer/features/remote-desktop/useRemoteDesktopAvailability': 'export const useRemoteDesktopAvailability = () => ({ available: true, prepare: () => {} });',
     'src/renderer/voice-input/workletUrl': 'export const getVoiceInputWorkletUrl = () => "";',
   },
   cases: {

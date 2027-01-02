@@ -9,9 +9,14 @@ const realApp = process.versions.electron ? require('electron').app : null;
 const markOnly = exitReturns || !!realApp;
 const [entry, defaultDir, receipt, scenario] = process.argv.slice(2);
 process.argv = scenario ? [process.execPath, entry] : [process.execPath, entry, '--isolated'];
-if (scenario && !realApp) Object.defineProperty(process, 'platform', {
-  value: typeof scenario === 'string' && scenario.startsWith('gpu-linux-') ? 'linux' : 'darwin',
-});
+if (scenario && !realApp) {
+  const handoverPlatform = scenario === 'handover-switch' && process.env.HANDOVER_SWITCH
+    ? JSON.parse(process.env.HANDOVER_SWITCH).platform
+    : undefined;
+  Object.defineProperty(process, 'platform', {
+    value: handoverPlatform ?? (typeof scenario === 'string' && scenario.startsWith('gpu-linux-') ? 'linux' : 'darwin'),
+  });
+}
 if (realApp) realApp.setPath('userData', defaultDir);
 let userData = defaultDir;
 let sessionData = defaultDir;
@@ -39,7 +44,7 @@ const v8Flags = [];
 const switches = new Map(Object.entries(JSON.parse(process.env.STARTUP_SWITCHES ?? '{}')));
 const noop = () => {};
 const isGpuScenario = typeof scenario === 'string' && scenario.startsWith('gpu-');
-if (isGpuScenario && process.env.CINDY_TEST_EXTRA_ARGV) {
+if (scenario && process.env.CINDY_TEST_EXTRA_ARGV) {
   process.argv.push(...JSON.parse(process.env.CINDY_TEST_EXTRA_ARGV));
 }
 const app = {
@@ -173,6 +178,9 @@ const boundaries = {
   './packagedNativeAbiSmoke.js': { isPackagedNativeAbiSmoke: () => false },
   './regionUserData.js': { resolveRegionUserDataDirName: () => null },
   './linuxPasswordStore.js': { configureLinuxPasswordStore: noop },
+  './linuxDesktopName.js': { recognizeLinuxDebDesktopName: () => null },
+  './linuxInstallation.js': { recognizeLinuxUserInstallation: () => null, linuxUserDesktopName: () => null },
+  './linuxCutoverBinding.js': { linuxDesktopLaunchPaths: () => undefined, linuxDesktopTarget: () => undefined },
   './device-link/newProfileDefaults.js': { isUnusedProfileDir: () => false },
   './updateChannelStore.js': {
     inspectUpdateChannelSettings: () => ({ status: 'ready', value: { enableBeta: true, orgDefaultEnableBeta: false } }),
@@ -552,8 +560,9 @@ if (scenario === 'open-url') {
   };
 }
 if (scenario === 'handover-switch') {
-  const { packaged, argv = [], unused = false, broken = false } = JSON.parse(process.env.HANDOVER_SWITCH);
+  const { packaged, argv = [], unused = false, broken = false, inApplications = true } = JSON.parse(process.env.HANDOVER_SWITCH);
   process.argv.push(...argv);
+  app.isInApplicationsFolder = () => inApplications;
   if (packaged) globalThis.__CINDY_PACKAGED_HANDOVER__ = packaged;
   const launcher = require(path.join(path.dirname(entry), 'profileHandoverLauncher.ts'));
   const { recoveryFailure, recoveryMessage } = require(path.join(path.dirname(entry), 'handoverFailureCore.ts'));
@@ -578,6 +587,9 @@ if (scenario === 'handover-switch') {
   };
   boundaries['./profileHandoverLauncher.js'] = {
     managedHandoverStarted: launcher.managedHandoverStarted,
+    postponeManagedSwitch(reason = 'check') {
+      steps.push(`postponed:${reason}`);
+    },
     async enterManagedDesktop(_input, _resources, verify, result) {
       await verify();
       if (broken) {

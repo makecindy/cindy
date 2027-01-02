@@ -31,6 +31,7 @@ vi.mock('@cindy/maker-shared/remote-desktop-viewer', () => ({
 }));
 
 type Options = {
+  spare?: boolean;
   linkDirect?: boolean | (() => Promise<boolean>);
   route?: RemoteDesktopConnectionRoute;
   routeAware?: boolean;
@@ -61,8 +62,8 @@ async function mount(options: Options = {}) {
   const api: RemoteDesktopViewerApi = {
     state: async () => ({
       generation: 1,
-      active: true,
-      target: { deviceId: 'host', name: 'Computer' },
+      active: !options.spare,
+      target: options.spare ? null : { deviceId: 'host', name: 'Computer' },
     }),
     onActive: () => () => {},
     onLocale: () => () => {},
@@ -137,6 +138,25 @@ it.each([
   vi.stubGlobal('window', { electronAPI: { platform } });
   await mount();
   expect(runtime.lowLatencyVideo).toBe(policy);
+});
+
+it.each([
+  ['win32', true, 1],
+  ['win32', false, 0],
+  ['darwin', true, 0],
+] as const)('only primes a spare Windows viewer (%s, spare=%s)', async (platform, spare, count) => {
+  vi.stubGlobal('window', { electronAPI: { platform } });
+  const close = vi.fn();
+  const rtc = vi.fn(function () { return { close }; });
+  vi.stubGlobal('RTCPeerConnection', rtc);
+  const viewer = await mount({ spare });
+  expect(rtc).toHaveBeenCalledTimes(count);
+  expect(close).toHaveBeenCalledTimes(count);
+  if (count) expect(rtc).toHaveBeenCalledWith({ iceServers: [] });
+  if (spare) {
+    expect(viewer.ice).not.toHaveBeenCalled();
+    expect(runtime.receive).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'init' }));
+  }
 });
 
 it('tries direct first while the device link is direct and lets the service choose after it fails', async () => {

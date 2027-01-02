@@ -5080,10 +5080,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('engine-root:source', kind, action),
     managedCli: (
       kind: 'claude-code' | 'codex',
-      action: 'get' | 'uninstall' | 'install',
+      action: 'get' | 'uninstall' | 'install' | 'wait-install',
     ): Promise<{
       disabled: boolean;
       lockedByEnv: boolean;
+      installing?: boolean;
       cleanupIncomplete?: boolean;
       hasResidualFiles?: boolean;
     }> =>
@@ -5302,6 +5303,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   fetchReleaseNotesIndex: (): Promise<string[] | null> =>
     ipcRenderer.invoke('release-notes:fetch-index'),
 
+  prepareRemoteDesktop: (): Promise<void> => ipcRenderer.invoke(REMOTE_VIEWER.PREPARE),
   openRemoteDesktop: (target: { deviceId: string; name: string; handoff?: string }): Promise<void> =>
     ipcRenderer.invoke(REMOTE_VIEWER.OPEN, target),
   getActiveRemoteDesktopTargets: (): Promise<string[]> =>
