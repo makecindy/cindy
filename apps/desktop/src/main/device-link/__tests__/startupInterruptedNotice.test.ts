@@ -244,24 +244,69 @@ it('does not persist a notice or close the boot window when sending to phones re
   expect(send).toHaveBeenCalledTimes(2);
 });
 
-it('does not resend the same interruption in the same process when persisting fails after send succeeds', () => {
+it('retains a pending notice when persisting fails after send, retries save on recovery, and still retires it', () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(1_000);
   const send = vi.fn(() => true);
+  const retire = vi.fn();
+  let stored: ReturnType<NonNullable<Parameters<typeof createStartupInterruptedNotice>[2]>> = [];
   let failSave = true;
-  const notice = createStartupInterruptedNotice(
-    send,
-    vi.fn(),
-    () => [],
-    () => {
-      if (failSave) throw new Error('disk write failed');
-    },
-    vi.fn(),
-  );
+  const make = () =>
+    createStartupInterruptedNotice(
+      send,
+      vi.fn(),
+      () => stored,
+      next => {
+        if (failSave) throw new Error('disk write failed');
+        stored = next;
+      },
+      retire,
+    );
   const broken = task('broken-save', 'broken-save:1');
-  notice.online();
-  expect(() => notice.update(activity([broken]), allowed)).toThrow('disk write failed');
+  const firstBoot = make();
+  firstBoot.online();
+  expect(() => firstBoot.update(activity([broken]), allowed)).toThrow('disk write failed');
   expect(send).toHaveBeenCalledTimes(1);
+  const sentId = send.mock.calls[0][0];
+  expect(stored).toEqual([]);
 
   failSave = false;
-  notice.update(activity([broken]), allowed);
+  firstBoot.update(activity([broken]), allowed);
   expect(send).toHaveBeenCalledTimes(1);
+  expect(stored).toEqual([{ id: sentId, interruptions: [JSON.stringify(['broken-save', 1])] }]);
+  expect(retire).not.toHaveBeenCalled();
+
+  const restarted = make();
+  restarted.online();
+  restarted.update(activity([broken]), allowed);
+  expect(send).toHaveBeenCalledTimes(1);
+  restarted.update(activity([]), allowed);
+  expect(retire).toHaveBeenCalledExactlyOnceWith(sentId);
+
+  const send2 = vi.fn(() => true);
+  const retire2 = vi.fn();
+  let stored2: ReturnType<NonNullable<Parameters<typeof createStartupInterruptedNotice>[2]>> = [];
+  let failSave2 = true;
+  const directRetire = createStartupInterruptedNotice(
+    send2,
+    vi.fn(),
+    () => stored2,
+    next => {
+      if (failSave2) throw new Error('disk write failed');
+      stored2 = next;
+    },
+    retire2,
+  );
+  const broken2 = task('broken-save-2', 'broken-save-2:1');
+  directRetire.online();
+  expect(() => directRetire.update(activity([broken2]), allowed)).toThrow('disk write failed');
+  const sentId2 = send2.mock.calls[0][0];
+
+  expect(() => directRetire.update(activity([]), allowed)).toThrow('disk write failed');
+  expect(retire2).toHaveBeenCalledExactlyOnceWith(sentId2);
+
+  failSave2 = false;
+  directRetire.update(activity([]), allowed);
+  expect(retire2).toHaveBeenCalledTimes(1);
+  expect(stored2).toEqual([{ id: sentId2, interruptions: [JSON.stringify(['broken-save-2', 1])], retiredAt: 1_000 }]);
 });
