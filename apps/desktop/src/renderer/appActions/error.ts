@@ -1,4 +1,5 @@
 import { getAccountActions } from '@/contexts/accountActions';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 
 export class AppActionError extends Error {
   constructor(readonly code: string, message?: string) { super(message ?? code); }
@@ -16,4 +17,11 @@ export const isSignedIn = () => getAccountActions()?.mode === 'cloud';
 
 export function requireAccount(): void {
   if (!isSignedIn()) throw new AppActionError('AUTH_REQUIRED', '请先登录 Cindy。');
+}
+
+export function pinAccount(): () => void {
+  const owner = getDataOwnerGeneration();
+  return () => {
+    if (!isDataOwnerGenerationCurrent(owner)) throw new AppActionError('OWNER_CHANGED', '账号已切换，没有修改。');
+  };
 }

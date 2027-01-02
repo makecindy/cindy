@@ -21,7 +21,7 @@ import { normalizeProviderShareMemberNote, providerShareMemberName } from '../..
 import type { ProviderShareCustodyView } from '../../shared/providerShareCustody';
 import type { RemoteAgentLimits } from '../../shared/remoteAgentLimits';
 import { disconnectProvider, supportsBuiltinConnectionManagement } from '@/components/settings/providerDisconnect';
-import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { refreshModelGroups, saveModelGroups } from '@/features/model-groups/modelGroupsClient';
 import {
   patchModelRouteCandidate, patchSourceRouteSources, setModelRouteReserve, setSourceRouteReserve,
@@ -40,7 +40,7 @@ import { retryProviderShareCatalog } from '@/lib/remoteCatalogSnapshot';
 import { editModelEngineOverrides } from '@/state/modelEnginePrefs';
 import { setProviderModelThinking } from '@/state/providerModelMemory';
 import { extractIpcError } from '@/utils/ipcError';
-import { AppActionError, requireApplied, unavailable } from './error';
+import { AppActionError, pinAccount, requireApplied, unavailable } from './error';
 
 const START_WAIT_MS = 2_500;
 
@@ -113,10 +113,12 @@ async function findEngine(key: string): Promise<PluginEngineView> {
 }
 
 async function setEngineRemoteUse(key: string, enabled: boolean) {
+  const sameAccount = pinAccount();
   const engine = await findEngine(key);
   const set = maker().setPluginEngineRemoteUse;
   if (!set || engine.remoteUse?.supported !== true) unavailable('这个插件引擎不支持被远程调用。');
   if (enabled) await requireRemoteControl();
+  sameAccount();
   requireApplied((await set(key, enabled)).enabled === enabled);
   return engineControls(await findEngine(key));
 }
@@ -332,35 +334,41 @@ export const modelsHandlers: AppActionHandlers<typeof modelsActions> = {
     return { ...providerControls(provider), computers: await runLocations(provider, disabledProviders) };
   },
   'provider.update': async ({ providerId, hidden, icon }) => {
+    const sameAccount = pinAccount();
     const { provider, dataOwnerId, ownerGeneration } = await findProvider(providerId);
     if (icon !== undefined) {
       if (provider.source !== 'user') unavailable('只有自己添加的供应商可以更换图标。');
       if (icon !== null && !isProviderConnectionIcon(icon)) throw new AppActionError('INVALID_ICON', '没有这个图标，请从 iconOptions 里选。');
       await maker().setProviderPresentation({ providerId, action: 'appearance', icon, dataOwnerId, ownerGeneration });
     }
-    if (hidden !== undefined) await maker().setModelDisable({ kind: 'provider-hidden', providerId, hidden });
+    if (hidden !== undefined) {
+      sameAccount();
+      await maker().setModelDisable({ kind: 'provider-hidden', providerId, hidden });
+    }
     const next = providerControls((await findProvider(providerId)).provider);
     if (hidden !== undefined) requireApplied(next.hidden === hidden);
     return next;
   },
   'provider.remote-access': async ({ providerId, enabled }) => {
+    const sameAccount = pinAccount();
     const { provider } = await findProvider(providerId);
     if (provider.subscriptionPoolAlias) unavailable('这条连接已并入账号池，请在账号池上修改。');
     if (enabled) {
       if (!supportsRemoteProviderInvocation(providerId)) unavailable('这个供应商不支持被远程调用。');
       await requireRemoteControl();
     }
+    sameAccount();
     await maker().setProviderRemoteAccess({ providerId, enabled });
     const next = providerControls((await findProvider(providerId)).provider);
     requireApplied(next.remoteAccess === enabled);
     return next;
   },
   'provider.run-location': async ({ providerId, computerId }) => {
-    const owner = getDataOwnerGeneration();
+    const sameAccount = pinAccount();
     const { provider, disabledProviders } = await findProvider(providerId);
     if (computerId !== null && !(await runLocations(provider, disabledProviders)).some(item => item.computerId === computerId))
       unavailable('这台电脑不在线，或没有登录并开放同一个供应商。');
-    if (!isDataOwnerGenerationCurrent(owner)) throw new AppActionError('OWNER_CHANGED', '账号已切换，没有修改运行位置。');
+    sameAccount();
     await maker().setProviderRunLocation({ providerId, location: computerId });
     const next = providerControls((await findProvider(providerId)).provider);
     requireApplied((next.runLocation === 'local' ? null : next.runLocation) === computerId);
@@ -384,8 +392,10 @@ export const modelsHandlers: AppActionHandlers<typeof modelsActions> = {
     return next ? providerControls(next) : { providerId, connected: false };
   },
   'provider.model-engine': async ({ providerId, modelId, engine }) => {
+    const sameAccount = pinAccount();
     const { provider } = await findProvider(providerId);
     if (engine && !provider.models[engine]?.some(model => model.id === modelId)) unavailable('这个供应商的型号不支持这个引擎。');
+    sameAccount();
     const agent = engine === 'claude-code' ? 'cc' as const : engine;
     requireApplied(editModelEngineOverrides(providerId, [{ modelId, ...(agent ? { agent } : {}) }]));
     return { providerId, modelId, engine: engine ?? 'auto' };
@@ -423,14 +433,18 @@ export const modelsHandlers: AppActionHandlers<typeof modelsActions> = {
     return status;
   },
   'cindy-ai.rotate-key': async () => {
+    const sameAccount = pinAccount();
     const current = await api().modelAccess.getStatus();
     if (current.state !== 'ok' || current.source !== 'server') unavailable('现在的 Cindy AI 连接不能轮换密钥。');
+    sameAccount();
     const status = await api().modelAccess.rotate();
     if (status.state === 'failed') throw new AppActionError(status.errorCode ?? 'ROTATE_FAILED', '密钥轮换失败。');
     return status;
   },
   'cindy-ai.disconnect': async () => {
+    const sameAccount = pinAccount();
     if (!(await findProvider('xd')).provider.connected) throw new AppActionError('NOT_CONNECTED', 'Cindy AI 本来就没有连接。');
+    sameAccount();
     requireApplied(await clearSavedApiKey());
     return api().modelAccess.getStatus();
   },
@@ -443,12 +457,14 @@ export const modelsHandlers: AppActionHandlers<typeof modelsActions> = {
 
   'plugin-engines.read': async () => (await maker().listPluginEngines()).map(engineControls),
   'plugin-engine.update': async ({ key, name, hidden, suspended, models, modelEffort }) => {
+    const sameAccount = pinAccount();
     const engine = await findEngine(key);
     const set = maker().setPluginEnginePrefs;
     if (!set) unavailable();
     const known = new Map([...engine.models, ...engine.disabledModels ?? []].map(model => [model.id, model]));
     if ([...models?.ids ?? [], ...modelEffort ? [modelEffort.id] : []].some(id => !known.has(id))) missing('模型');
     if (modelEffort?.effort && !known.get(modelEffort.id)?.efforts?.includes(modelEffort.effort)) unavailable('这个模型不支持这个思考强度。');
+    sameAccount();
     const next = await set({ key, ...(name !== undefined ? { name } : {}), ...(hidden !== undefined ? { hidden } : {}),
       ...(suspended !== undefined ? { suspended } : {}), ...(models ? { models } : {}), ...(modelEffort ? { modelEffort } : {}) });
     return engineControls(next ?? missing('插件引擎'));
@@ -668,10 +684,12 @@ export const modelsHandlers: AppActionHandlers<typeof modelsActions> = {
     return limitView(await providerShareManagementCommand({ action: 'get-member-token-limit', providerId, memberId }));
   },
   'share.member-limit.update': async ({ memberId, name, maxTokens, loosen }) => {
+    const sameAccount = pinAccount();
     const { share: { providerId }, member } = await findMember(memberId);
     requireMemberName(member, name);
     const current = limitView(await providerShareManagementCommand({ action: 'get-member-token-limit', providerId, memberId })).maxTokens;
     requireDirection(current !== null && (maxTokens === null || maxTokens > current), loosen);
+    sameAccount();
     const next = limitView(await providerShareManagementCommand({
       action: 'set-member-token-limit', providerId, memberId, tokenLimit: tokenLimit(maxTokens) }));
     requireApplied(next.maxTokens === maxTokens);
@@ -682,9 +700,11 @@ export const modelsHandlers: AppActionHandlers<typeof modelsActions> = {
     return limitView(await providerShareManagementCommand({ action: 'get-owner-token-limit', providerId }));
   },
   'share.own-limit.update': async ({ providerId, maxTokens, loosen }) => {
+    const sameAccount = pinAccount();
     await findProvider(providerId);
     const current = limitView(await providerShareManagementCommand({ action: 'get-owner-token-limit', providerId })).maxTokens;
     requireDirection(current !== null && (maxTokens === null || maxTokens > current), loosen);
+    sameAccount();
     const next = limitView(await providerShareManagementCommand({
       action: 'set-owner-token-limit', providerId, tokenLimit: tokenLimit(maxTokens) }));
     requireApplied(next.maxTokens === maxTokens);
@@ -692,6 +712,7 @@ export const modelsHandlers: AppActionHandlers<typeof modelsActions> = {
   },
   'share.run-limits.read': async () => providerShareManagementCommand({ action: 'get-run-limits' }),
   'share.run-limits.update': async ({ loosen, perDevice, total, ownPerDevice, ownTotal, idleMinutes, guestHistoryDays }) => {
+    const sameAccount = pinAccount();
     const { value } = await providerShareManagementCommand({ action: 'get-run-limits' });
     const limits: Partial<RemoteAgentLimits> = {
       ...(perDevice !== undefined ? { perDevice } : {}), ...(total !== undefined ? { total } : {}),
@@ -709,6 +730,7 @@ export const modelsHandlers: AppActionHandlers<typeof modelsActions> = {
       || (merged.ownerPerDevice ?? merged.perDevice) > (value.ownerPerDevice ?? value.perDevice)
       || (merged.ownerTotal ?? merged.total) > (value.ownerTotal ?? value.total)
       || reclaimsLater(value.idleMinutes, merged.idleMinutes), loosen);
+    sameAccount();
     const next = await providerShareManagementCommand({ action: 'set-run-limits', limits });
     requireApplied(Object.entries(limits).every(([key, wanted]) => next.value[key as keyof RemoteAgentLimits] === wanted));
     return next;

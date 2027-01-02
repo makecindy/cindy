@@ -97,15 +97,18 @@ describe('Android automation for one project', () => {
   });
 });
 
-describe('moving where a connection runs', () => {
-  it('changes nothing when the account was switched while the request was being checked', async () => {
-    const setRunLocation = vi.fn();
+describe('changing a connection after the account was switched', () => {
+  it.each([
+    ['provider.run-location', { providerId: 'relay', computerId: null }, 'setProviderRunLocation'],
+    ['provider.remote-access', { providerId: 'relay', enabled: false }, 'setProviderRemoteAccess'],
+    ['provider.update', { providerId: 'relay', hidden: true }, 'setModelDisable'],
+  ])('%s writes nothing into the newly active account', async (id, args, setter) => {
+    const write = vi.fn();
     Object.assign((window as unknown as { electronAPI: { maker: Record<string, unknown> } }).electronAPI.maker, {
-      listProviders: async () => { setDataOwnerGeneration('account-b', 2); return { providers: [{ id: 'relay' }] }; },
-      setProviderRunLocation: setRunLocation });
+      listProviders: async () => { setDataOwnerGeneration('account-b', 2); return { providers: [{ id: 'relay', connected: true, models: {}, auth: { method: 'none' } }] }; },
+      [setter]: write });
     setDataOwnerGeneration('account-a', 1);
-    await expect(run('provider.run-location', { providerId: 'relay', computerId: null })).resolves
-      .toMatchObject({ ok: false, code: 'OWNER_CHANGED' });
-    expect(setRunLocation).not.toHaveBeenCalled();
+    await expect(run(id, args)).resolves.toMatchObject({ ok: false, code: 'OWNER_CHANGED' });
+    expect(write).not.toHaveBeenCalled();
   });
 });
