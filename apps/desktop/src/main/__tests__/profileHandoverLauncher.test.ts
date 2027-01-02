@@ -3,7 +3,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import {
-  chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync,
+  chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync,
 } from 'node:fs';
 import { rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
@@ -479,6 +479,31 @@ posix('Windows receipt is single-link, cannot clobber or publish on owner drift 
   const db = new DatabaseSync(f.file);
   try { db.exec("UPDATE transport_close SET owner='different'"); } finally { db.close(); }
   expect(() => readManagedReceipt(f.file, true)).toThrow();
+});
+
+it('publishes the staged Windows receipt itself without PowerShell and never replaces an existing one', () => {
+  const appData = realpathSync.native(mkdtempSync(join(tmpdir(), 'handover-publish-')));
+  const { source } = linuxCutoverPaths(appData, 'global');
+  const file = join(source, 'handover-reboot.sqlite');
+  mkdirSync(join(source, '.dev-instances'), { recursive: true, mode: 0o700 });
+  vi.stubEnv('SystemRoot', join(appData, 'no-windows-here'));
+  dispose.push(() => { vi.unstubAllEnvs(); rmSync(appData, { recursive: true, force: true }); });
+  const staged = new Set<bigint>();
+  const publish = (owner: string) => publishWindowsTransportClose(source, 'win32:' + randomUUID(), owner, 1, () => {
+    for (const name of readdirSync(source))
+      if (name.startsWith('.handover-') && !name.endsWith('-journal')) staged.add(lstatSync(join(source, name), { bigint: true }).ino);
+  });
+  publish('first');
+  const published = lstatSync(file, { bigint: true });
+  expect([...staged]).toEqual([published.ino]);
+  expect(published.nlink).toBe(1n);
+  const original = readFileSync(file);
+  expect(() => publish('second')).toThrow(expect.objectContaining({ code: 'EEXIST' }));
+  expect(staged.size).toBe(2);
+  expect(lstatSync(file, { bigint: true }).ino).toBe(published.ino);
+  expect(readFileSync(file)).toEqual(original);
+  expect(readManagedReceipt(file, true).transport.owner).toBe('first');
+  expect(readdirSync(source).sort()).toEqual(['.dev-instances', 'handover-reboot.sqlite']);
 });
 
 posix('requires packaged serve plus explicit switch, exact original path, region, version and receipt', async () => {
