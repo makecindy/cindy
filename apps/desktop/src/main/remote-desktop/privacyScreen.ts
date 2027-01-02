@@ -2,6 +2,7 @@ import { app, BrowserWindow, dialog, screen, session } from 'electron';
 import { release } from 'node:os';
 import { desktopDiagnosticCode } from '../../shared/remoteDesktopDiagnostics';
 import { createLogger } from '../logger';
+import { trackIsolatedRenderer } from '../isolatedRendererRegistry';
 import { t } from '../i18n.desktop';
 import {
   PRIVACY_SCREEN_DRIFT_INTERVAL_MS,
@@ -459,6 +460,7 @@ export class PrivacyScreen {
       },
     });
     this.maskDisplays.set(window, display.id);
+    trackIsolatedRenderer(window.webContents, 'Remote desktop privacy screen');
     register(window);
     const relayout = (_event: unknown, changed: Electron.Display) => {
       if (window.isDestroyed() || changed.id !== display.id) return;

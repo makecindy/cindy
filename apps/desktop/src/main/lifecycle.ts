@@ -30,6 +30,10 @@ import { isDeviceTerminalWindow } from './device-terminal-window/registry.js';
 import { isRsbWindowWebContentsId } from './right-sidebar-window/registry.js';
 import { isReviewArtifactConfirmWebContentsId } from './reviewer/reviewArtifactConfirmWindowRegistry.js';
 import { isCaptureWindowWebContents } from './remote-desktop/captureWindowRegistry.js';
+import {
+  getTrackedIsolatedRendererDescription,
+  trackIsolatedRenderer,
+} from './isolatedRendererRegistry.js';
 import { findLiveSecondaryWindowByContents } from './secondaryWindowRegistry.js';
 import { createGpuCrashTracker, GPU_CRASH_LOOP_WINDOW_MS, recordGpuCrashLoopFallback } from './gpuRenderingPolicy.js';
 import {
@@ -431,7 +435,6 @@ function notifyFatalShutdown(reason: string): void {
 }
 
 const mainRenderers = new WeakSet<Electron.WebContents>();
-const isolatedRenderers = new WeakMap<Electron.WebContents, string>();
 interface MainRendererRecoveryState {
   attempts: number;
   timeout?: NodeJS.Timeout;
@@ -488,9 +491,7 @@ function clearPendingMainRendererOomRecovery(contents: Electron.WebContents): vo
   recovery.pending = false;
 }
 
-export function trackIsolatedRenderer(contents: Electron.WebContents, description: string): void {
-  isolatedRenderers.set(contents, description);
-}
+export { trackIsolatedRenderer };
 
 export function trackMainWindow(window: BrowserWindow, isQuitting: () => boolean): void {
   const contents = window.webContents;
@@ -860,7 +861,7 @@ function renderProcessGoneDiagnosticsSuffix(contents: Electron.WebContents, role
 
 function isolatedRendererDescription(contents: Electron.WebContents): IsolatedRendererGoneInfo | undefined {
   if (currentMainRenderer?.deref() === contents) return;
-  const tracked = isolatedRenderers.get(contents);
+  const tracked = getTrackedIsolatedRendererDescription(contents);
   if (tracked) {
     return { role: 'tracked-isolated', description: `${tracked} render-process-gone (isolated, no shutdown)` };
   }

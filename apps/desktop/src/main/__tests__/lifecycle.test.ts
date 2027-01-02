@@ -929,6 +929,24 @@ describe('installQuitHandler render-process-gone', () => {
     }
   });
 
+  it('isolated auxiliary renderer tracked via registry does NOT shut the app down on crash', async () => {
+    const { handler, app, restore } = await installAndGrabHandler();
+    try {
+      const { trackIsolatedRenderer } = await import('../isolatedRendererRegistry');
+      const contents = { id: 2, isDestroyed: () => false, getType: () => 'window' };
+      trackIsolatedRenderer(contents as unknown as Electron.WebContents, 'Global voice input overlay');
+      handler(undefined, contents, { reason: 'crashed', exitCode: 143 });
+      expect(app.exit).not.toHaveBeenCalled();
+      expect(mocks.spawn).not.toHaveBeenCalled();
+      expect(mocks.logger.warn).toHaveBeenCalledWith(
+        expect.stringContaining('Global voice input overlay render-process-gone (isolated, no shutdown)'),
+      );
+      expect(mocks.logger.error).not.toHaveBeenCalled();
+    } finally {
+      restore();
+    }
+  });
+
   it('main-owned popup crash does NOT shut the app down', async () => {
     nativePopupWebContentsIds.add(43);
     const { handler, app, restore } = await installAndGrabHandler();

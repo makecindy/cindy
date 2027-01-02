@@ -5,6 +5,8 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { WebContents } from 'electron';
+import { getTrackedIsolatedRendererDescription } from '../../isolatedRendererRegistry.js';
 
 function isWindowsFileSymlinkPrivilegeError(error: unknown): boolean {
   const code = (error as NodeJS.ErrnoException).code;
@@ -448,6 +450,11 @@ describe('故障隔离', () => {
     await expect(renderHtmlToPdf({ ...BASE_INPUT, html: '<p/>' })).rejects.toThrow(
       /渲染进程异常退出\(crashed\)/,
     );
+    expect(
+      getTrackedIsolatedRendererDescription(
+        FakeBrowserWindow.instances[0]!.webContents as unknown as WebContents,
+      ),
+    ).toBe('Offscreen HTML renderer');
     expect(FakeBrowserWindow.instances[0]!.destroyed).toBe(true);
   });
 

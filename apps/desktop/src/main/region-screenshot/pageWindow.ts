@@ -2,6 +2,7 @@ import { BrowserWindow, type BrowserWindowConstructorOptions } from 'electron';
 import path from 'node:path';
 
 import { markAppearanceSettingsReaderWindow } from '../appearance-settings-reader';
+import { trackIsolatedRenderer } from '../isolatedRendererRegistry';
 import { createLogger } from '../logger';
 import { installExternalLinkGuards } from '../secondary-windows';
 
@@ -38,6 +39,7 @@ export function createScreenshotPageWindow(
       backgroundThrottling: false,
     },
   });
+  trackIsolatedRenderer(window.webContents, 'Region screenshot window');
   window.setMenuBarVisibility(false);
   installExternalLinkGuards(window);
   markAppearanceSettingsReaderWindow(window);

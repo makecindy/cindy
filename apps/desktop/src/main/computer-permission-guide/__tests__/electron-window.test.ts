@@ -691,12 +691,39 @@ describe('Electron Computer Use permission guide window', () => {
 
   it('closes the guide and resumes permission probes when its renderer exits', async () => {
     const guide = await import('../window');
+    const { getTrackedIsolatedRendererDescription } = await import('../../isolatedRendererRegistry');
     await guide.showComputerPermissionGuideWindow(null);
+    expect(
+      getTrackedIsolatedRendererDescription(harness.windows[0].webContents as unknown as WebContents),
+    ).toBe('Computer permission guide backdrop');
+    expect(
+      getTrackedIsolatedRendererDescription(harness.windows[1].webContents as unknown as WebContents),
+    ).toBe('Computer permission guide');
     harness.resumeComputerDriverPermissionProbe.mockClear();
     harness.closeComputerUseSwitchLocator.mockClear();
     harness.broadcastSend.mockClear();
 
     harness.windows[1].listeners.get('render-process-gone')?.(
+      {},
+      { reason: 'crashed' },
+    );
+
+    expect(harness.resumeComputerDriverPermissionProbe).toHaveBeenCalledOnce();
+    expect(harness.nativeDismiss).toHaveBeenCalledOnce();
+    expect(harness.closeComputerUseSwitchLocator).toHaveBeenCalledOnce();
+    expect(harness.broadcastSend).toHaveBeenCalledWith(
+      'maker:computer:permission-guide-cancelled',
+    );
+  });
+
+  it('closes the guide and resumes permission probes when its backdrop renderer exits', async () => {
+    const guide = await import('../window');
+    await guide.showComputerPermissionGuideWindow(null);
+    harness.resumeComputerDriverPermissionProbe.mockClear();
+    harness.closeComputerUseSwitchLocator.mockClear();
+    harness.broadcastSend.mockClear();
+
+    harness.windows[0].listeners.get('render-process-gone')?.(
       {},
       { reason: 'crashed' },
     );

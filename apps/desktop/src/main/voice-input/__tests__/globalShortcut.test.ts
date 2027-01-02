@@ -1141,6 +1141,65 @@ describe('voice input global shortcut registration', () => {
       await new Promise((resolve) => setImmediate(resolve));
       expect(mocks.createdOverlayWindows).toHaveLength(1);
     });
+
+    it('tracks the overlay window as an isolated renderer and recreates after render-process-gone', async () => {
+      const { prewarmGlobalVoiceInputOverlay } = await registerShortcutAndImport();
+      const { getTrackedIsolatedRendererDescription } = await import('../../isolatedRendererRegistry.js');
+
+      prewarmGlobalVoiceInputOverlay();
+      await vi.waitFor(() => expect(mocks.createdOverlayWindows).toHaveLength(1));
+
+      const overlay = mocks.createdOverlayWindows[0] as {
+        destroy: ReturnType<typeof vi.fn>;
+        webContents: { once: ReturnType<typeof vi.fn> };
+      };
+      expect(
+        getTrackedIsolatedRendererDescription(overlay.webContents as unknown as Electron.WebContents),
+      ).toBe('Global voice input overlay');
+
+      const renderGoneCall = overlay.webContents.once.mock.calls.find(
+        ([event]) => event === 'render-process-gone',
+      );
+      expect(renderGoneCall).toBeDefined();
+      const renderGoneHandler = renderGoneCall![1] as (
+        event: unknown,
+        details: { reason: string; exitCode: number },
+      ) => void;
+      renderGoneHandler({}, { reason: 'crashed', exitCode: 143 });
+
+      expect(overlay.destroy).toHaveBeenCalledOnce();
+
+      prewarmGlobalVoiceInputOverlay();
+      await vi.waitFor(() => expect(mocks.createdOverlayWindows).toHaveLength(2));
+    });
+
+    it('tracks the dictionary toast window as an isolated renderer and destroys it on render-process-gone', async () => {
+      const { showVoiceInputDictionaryToast } = await registerShortcutAndImport();
+      const { getTrackedIsolatedRendererDescription } = await import('../../isolatedRendererRegistry.js');
+
+      showVoiceInputDictionaryToast([{ entryId: 'entry-1', term: 'Cindy' }]);
+      expect(mocks.createdOverlayWindows).toHaveLength(1);
+
+      const toast = mocks.createdOverlayWindows[0] as {
+        destroy: ReturnType<typeof vi.fn>;
+        webContents: { once: ReturnType<typeof vi.fn> };
+      };
+      expect(
+        getTrackedIsolatedRendererDescription(toast.webContents as unknown as Electron.WebContents),
+      ).toBe('Voice input dictionary toast');
+
+      const renderGoneCall = toast.webContents.once.mock.calls.find(
+        ([event]) => event === 'render-process-gone',
+      );
+      expect(renderGoneCall).toBeDefined();
+      const renderGoneHandler = renderGoneCall![1] as (
+        event: unknown,
+        details: { reason: string; exitCode: number },
+      ) => void;
+      renderGoneHandler({}, { reason: 'crashed', exitCode: 143 });
+
+      expect(toast.destroy).toHaveBeenCalledOnce();
+    });
   });
 
   describe('input monitoring permission handling', () => {

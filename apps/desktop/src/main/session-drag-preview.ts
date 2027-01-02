@@ -2,6 +2,7 @@ import { BrowserWindow, screen } from 'electron';
 
 import type { SessionDragPreviewPalette } from '../shared/sessionDragPreview.js';
 import { isAppContentWindow } from './windowFocusClassifier.js';
+import { trackIsolatedRenderer } from './isolatedRendererRegistry.js';
 import { openSessionInNewWindowIfDroppedOutside } from './secondary-windows.js';
 import { buildSessionDragPreviewHtml } from './sessionDragPreviewHtml.js';
 import { createLogger } from './logger.js';
@@ -42,6 +43,7 @@ function createSessionDragPreviewWindow(label: string, palette: SessionDragPrevi
       navigateOnDragDrop: false,
     },
   });
+  trackIsolatedRenderer(preview.webContents, 'Session drag preview');
   preview.setIgnoreMouseEvents(true);
   preview.setAlwaysOnTop(true, 'floating', 1);
 
@@ -50,6 +52,10 @@ function createSessionDragPreviewWindow(label: string, palette: SessionDragPrevi
     resolveReady = resolve;
   });
   preview.webContents.once('did-finish-load', resolveReady);
+  preview.webContents.once('render-process-gone', () => {
+    resolveReady();
+    if (!preview.isDestroyed()) preview.destroy();
+  });
   preview.once('closed', resolveReady);
   void preview
     .loadURL(
