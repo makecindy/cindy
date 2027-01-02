@@ -81,4 +81,11 @@ describe('app actions', () => {
     await expect(run('power.update', { open: true }, { assertCurrent, confirm, signal: deciding.signal } as never)).rejects.toThrow();
     expect(perform).not.toHaveBeenCalled();
   });
+
+  it('lets the task being stopped reach the running action', async () => {
+    const { run, confirm, perform, assertCurrent } = setup();
+    const task = new AbortController();
+    await run('power.read', {}, { assertCurrent, confirm, signal: task.signal } as never);
+    expect(perform).toHaveBeenCalledWith('power.read', {}, expect.objectContaining({ signal: task.signal }));
+  });
 });

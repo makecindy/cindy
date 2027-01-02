@@ -29,7 +29,7 @@ const stillCurrent = async ({ signal, assertCurrent }: AppActionCaller): Promise
 
 export function createAppActionsService(
   actions: Readonly<Record<string, AppActionDefinition>>,
-  perform: (id: string, args: unknown, options: { timeoutMs: number; confirmed: boolean }) => Promise<AppActionOutcome>,
+  perform: (id: string, args: unknown, options: { timeoutMs: number; confirmed: boolean; signal?: AbortSignal }) => Promise<AppActionOutcome>,
   preview: (id: string, args: Record<string, unknown>) => Promise<Record<string, unknown>>,
 ) {
   const entries = Object.entries(actions);
@@ -68,7 +68,8 @@ export function createAppActionsService(
         return { ok: false, errorCode: 'USER_CANCELLED', message: '用户没有确认，未执行。不要重复请求，除非用户再次要求。' };
     }
     await stillCurrent(caller);
-    const outcome = await perform(id, parsed.data, { timeoutMs: definition.timeoutMs ?? DEFAULT_TIMEOUT_MS, confirmed });
+    const outcome = await perform(id, parsed.data, { timeoutMs: definition.timeoutMs ?? DEFAULT_TIMEOUT_MS, confirmed,
+      ...(caller.signal ? { signal: caller.signal } : {}) });
     await stillCurrent(caller);
     if (!outcome.ok) return { ok: false, action: id, errorCode: outcome.code,
       message: outcome.message ?? (outcome.code === 'OUTCOME_UNKNOWN'

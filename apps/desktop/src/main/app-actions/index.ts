@@ -3,5 +3,5 @@ import { performAppAction, previewAppAction } from '../app-settings/preferences.
 import { withConfirmedAppAction } from './confirmed.js';
 import { createAppActionsService } from './service.js';
 
-export const manageAppActions = createAppActionsService(APP_ACTIONS, (id, args, { timeoutMs, confirmed }) => confirmed
-  ? withConfirmedAppAction(id, args as Record<string, unknown>, () => performAppAction(id, args, timeoutMs)) : performAppAction(id, args, timeoutMs), previewAppAction);
+export const manageAppActions = createAppActionsService(APP_ACTIONS, (id, args, { timeoutMs, confirmed, signal }) => confirmed
+  ? withConfirmedAppAction(id, args as Record<string, unknown>, () => performAppAction(id, args, timeoutMs, signal)) : performAppAction(id, args, timeoutMs, signal), previewAppAction);

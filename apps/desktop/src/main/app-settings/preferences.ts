@@ -26,7 +26,7 @@ export function registerPreferenceControlIpc(): void {
   });
 }
 
-async function requestWindow(request: Omit<AppPreferenceRequest, 'requestId' | 'ownerStamp' | 'expiresAt'>, timeoutMs: number): Promise<z.infer<typeof replySchema>> {
+async function requestWindow(request: Omit<AppPreferenceRequest, 'requestId' | 'ownerStamp' | 'expiresAt'>, timeoutMs: number, signal?: AbortSignal): Promise<z.infer<typeof replySchema>> {
   const window = getDeepLinkMainWindow();
   if (!window || window.isDestroyed()) throw new Error('PREFERENCE_WINDOW_NOT_READY');
   const owner = activeOwnerScopeKey();
@@ -34,29 +34,32 @@ async function requestWindow(request: Omit<AppPreferenceRequest, 'requestId' | '
     if (isAppSessionBoundaryPending() || owner !== activeOwnerScopeKey()) throw new Error('OWNER_SCOPE_CHANGED');
   };
   assertOwner();
+  signal?.throwIfAborted();
   const requestId = randomUUID();
   const reply = await new Promise<z.infer<typeof replySchema>>((resolve, reject) => {
-    const timer = setTimeout(() => { pending.delete(requestId); reject(new Error('PREFERENCE_CONFIRMATION_TIMEOUT')); }, timeoutMs);
+    const stop = () => { pending.delete(requestId); clearTimeout(timer); reject(new Error('PREFERENCE_REQUEST_ABORTED')); };
+    const timer = setTimeout(() => { pending.delete(requestId); signal?.removeEventListener('abort', stop); reject(new Error('PREFERENCE_CONFIRMATION_TIMEOUT')); }, timeoutMs);
+    signal?.addEventListener('abort', stop, { once: true });
     pending.set(requestId, { senderId: window.webContents.id, settle: value => {
-      pending.delete(requestId); clearTimeout(timer); resolve(replySchema.parse(value));
+      pending.delete(requestId); clearTimeout(timer); signal?.removeEventListener('abort', stop); resolve(replySchema.parse(value));
     } });
     try {
       window.webContents.send(APP_PREFERENCE_REQUEST, { requestId, ownerStamp: getActiveDataOwnerPushStamp(),
         expiresAt: Date.now() + timeoutMs, ...request } satisfies AppPreferenceRequest);
-    } catch (error) { pending.delete(requestId); clearTimeout(timer); reject(error); }
+    } catch (error) { pending.delete(requestId); clearTimeout(timer); signal?.removeEventListener('abort', stop); reject(error); }
   });
   assertOwner();
   return reply;
 }
 
-export async function performAppAction(id: string, args: unknown, timeoutMs: number): Promise<NonNullable<z.infer<typeof replySchema>['appAction']>> {
+export async function performAppAction(id: string, args: unknown, timeoutMs: number, signal?: AbortSignal): Promise<NonNullable<z.infer<typeof replySchema>['appAction']>> {
   try {
-    const reply = await requestWindow({ operation: 'app-action', appAction: { id, args } }, timeoutMs);
+    const reply = await requestWindow({ operation: 'app-action', appAction: { id, args } }, timeoutMs, signal);
     return reply.appAction ?? { ok: false, code: 'OUTCOME_UNKNOWN' };
   } catch (error) {
     const code = error instanceof Error ? error.message : '';
     if (code === 'PREFERENCE_WINDOW_NOT_READY') return { ok: false, code: 'WINDOW_NOT_READY', message: '请先打开 Cindy 主窗口，再重试。' };
-    if (code === 'PREFERENCE_CONFIRMATION_TIMEOUT') return { ok: false, code: 'OUTCOME_UNKNOWN' };
+    if (code === 'PREFERENCE_CONFIRMATION_TIMEOUT' || code === 'PREFERENCE_REQUEST_ABORTED') return { ok: false, code: 'OUTCOME_UNKNOWN' };
     throw error;
   }
 }
