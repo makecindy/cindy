@@ -15856,10 +15856,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                     bottomOverlayHeight={bottomOverlayHeight}
                     renderScrollComponent={renderMessageScroll}
                     onInlineEditingChange={setInlineEditing}
+                    inlineFeedbackInteraction={inlineFeedbackInteraction && !shareSelectionActive}
                     contentBottomInset={resolveSessionContentBottomInset({
                       bottomOverlayHeight,
                       companionInlineInteraction,
                       inlineFeedbackInteraction,
+                      platform: Platform.OS,
                       shareSelectionActive,
                       composerSlot: sessionOperationLayout.composerSlot,
                       nativeComposerFrameAvailable,
