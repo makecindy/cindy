@@ -147,7 +147,11 @@ final class XdtAudioCapture {
     guard unfinished.remove(id) != nil else { return }
     onPlaybackFinished?(id, 0)
   }
-  func endDroppedPlayback(_ id: String) { guard !id.isEmpty else { return }; unfinished.insert(id); done.insert(id); dropped.insert(id) }
+  func recordDroppedPlaybackItemId(_ id: String, done isLast: Bool) {
+    guard !id.isEmpty else { return }
+    unfinished.insert(id)
+    if isLast { done.insert(id); dropped.insert(id) }
+  }
   func finishInterruptedPlayback() { for id in dropped { finish(id) } }
   func drain() -> [Any] { if !dropped.isEmpty { drainedWhileDropped = true }; deliverIfDue(); defer { chunks.removeAll() }; return chunks }
   func enqueuePlaybackItemId(_ id: String, pcm16: Data, sampleRate: Double, done isLast: Bool) -> XdtPlaybackEnqueueResult {
@@ -463,17 +467,49 @@ scenario("a resumed engine that stays silent after a system interruption fails w
   check(call.errors.count == 1 && call.errors.first?["playbackFailed"] as? Bool == true, "errors: \(call.errors)")
 }
 scenario("a failed interruption resume reports playbackFailed for a muted call only while a reply is unfinished") {
-  for cancelled in [false, true] {
-    let call = Call(muted: true); wait(0.05)
+  for done in [false, true] {
+    for cancelled in [false, true] {
+      let call = Call(muted: true); wait(0.05)
+      NotificationCenter.default.post(
+        name: AVAudioSession.interruptionNotification,
+        object: call.session,
+        userInfo: [AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.began.rawValue]
+      )
+      wait(0.05)
+      check(call.play("reply", done: done), "done \(done) cancelled \(cancelled): chunk during interruption refused")
+      if cancelled { call.stopPlayback() }
+      call.capture.startError = NSError(domain: "test", code: -10875)
+      NotificationCenter.default.post(
+        name: AVAudioSession.interruptionNotification,
+        object: call.session,
+        userInfo: [
+          AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.ended.rawValue,
+          AVAudioSessionInterruptionOptionKey: AVAudioSession.InterruptionOptions.shouldResume.rawValue,
+        ]
+      )
+      wait(0.1)
+      check(call.finished == 0, "done \(done) cancelled \(cancelled): finished \(call.finished) times")
+      check(call.errors.count == 1, "done \(done) cancelled \(cancelled): errors \(call.errors)")
+      check(call.errors.first?["interruptionOutcome"] as? String == "resume_failed", "done \(done) cancelled \(cancelled): errors \(call.errors)")
+      if cancelled {
+        check(call.errors.first?["playbackFailed"] == nil, "done \(done) cancelled \(cancelled): expected nil playbackFailed, got \(call.errors)")
+      } else {
+        check(call.errors.first?["playbackFailed"] as? Bool == true, "done \(done) cancelled \(cancelled): expected playbackFailed true, got \(call.errors)")
+      }
+    }
+  }
+}
+scenario("a config change near the end of an interruption resume gets its own recovery window") {
+  for delayedFirstFrame in [false, true] {
+    let call = Call(); wait(0.05)
+    check(call.play("reply", done: true), "delayed \(delayedFirstFrame): reply refused")
     NotificationCenter.default.post(
       name: AVAudioSession.interruptionNotification,
       object: call.session,
       userInfo: [AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.began.rawValue]
     )
     wait(0.05)
-    check(call.play("reply", done: true), "cancelled \(cancelled): done chunk during interruption refused")
-    if cancelled { call.stopPlayback() }
-    call.capture.startError = NSError(domain: "test", code: -10875)
+    XdtAudioCapture.stops = delayedFirstFrame ? [.silent] : []
     NotificationCenter.default.post(
       name: AVAudioSession.interruptionNotification,
       object: call.session,
@@ -482,15 +518,23 @@ scenario("a failed interruption resume reports playbackFailed for a muted call o
         AVAudioSessionInterruptionOptionKey: AVAudioSession.InterruptionOptions.shouldResume.rawValue,
       ]
     )
-    wait(0.1)
-    check(call.finished == 0, "cancelled \(cancelled): finished \(call.finished) times")
-    check(call.errors.count == 1, "cancelled \(cancelled): errors \(call.errors)")
-    check(call.errors.first?["interruptionOutcome"] as? String == "resume_failed", "cancelled \(cancelled): errors \(call.errors)")
-    if cancelled {
-      check(call.errors.first?["playbackFailed"] == nil, "cancelled \(cancelled): expected nil playbackFailed, got \(call.errors)")
+    wait(2.85)
+    if delayedFirstFrame {
+      XdtAudioCapture.firstFrameDelay = 0.7
+      call.stopEngine()
+      wait(0.9)
+      check(call.errors.isEmpty, "delayedFirstFrame: call reported \(call.errors)")
+      check(call.finished == 1, "delayedFirstFrame: finished \(call.finished) times")
     } else {
-      check(call.errors.first?["playbackFailed"] as? Bool == true, "cancelled \(cancelled): expected playbackFailed true, got \(call.errors)")
+      call.stopEngine()
+      wait(0.3)
+      call.stopEngine()
+      wait(0.1)
+      check(call.errors.isEmpty, "secondStop: call reported \(call.errors)")
+      check(call.capture.restarts == 2, "secondStop: restarts \(call.capture.restarts)")
+      check(call.finished == 1, "secondStop: finished \(call.finished) times")
     }
+    call.stop()
   }
 }
 scenario("an engine restarted just before the deadline gets time for its first frame") {

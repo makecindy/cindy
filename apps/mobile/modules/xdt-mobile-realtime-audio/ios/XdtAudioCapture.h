@@ -42,7 +42,7 @@ typedef NS_ENUM(NSInteger, XdtPlaybackEnqueueResult) {
                                             pcm16:(NSData *)pcm16
                                        sampleRate:(double)sampleRate
                                              done:(BOOL)done;
-- (void)endDroppedPlayback:(NSString *)itemId;
+- (void)recordDroppedPlaybackItemId:(NSString *)itemId done:(BOOL)done;
 - (void)finishInterruptedPlayback;
 - (NSDictionary *)stopPlayback;
 - (BOOL)playDictationStartCue;

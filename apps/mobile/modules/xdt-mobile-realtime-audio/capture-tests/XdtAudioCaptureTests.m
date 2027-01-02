@@ -610,7 +610,7 @@ static id NewFakeEngine(id cls, SEL selector) { return NextEngine; }
     restarted.isRunning = NO;
     XCTAssertEqual([capture enqueuePlaybackItemId:@"reply-b" pcm16:pcm sampleRate:24000 done:YES],
                    XdtPlaybackEnqueueResultEngineStopped);
-    [capture endDroppedPlayback:@"reply-b"];
+    [capture recordDroppedPlaybackItemId:@"reply-b" done:YES];
     XCTAssertTrue([capture restartAfterConfigurationChange:&error]);
     [capture finishInterruptedPlayback];
     [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.2]];
@@ -669,7 +669,12 @@ static id NewFakeEngine(id cls, SEL selector) { return NextEngine; }
     [self renderEngine:engine ms:350];
     [capture drain];
     [capture tearDownEngine];
-    [capture endDroppedPlayback:droppedId];
+    [capture recordDroppedPlaybackItemId:droppedId done:NO];
+    XCTAssertTrue(capture.hasUnfinishedPlayback);
+    [capture finishInterruptedPlayback];
+    [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+    XCTAssertEqualObjects(finished, @[]);
+    [capture recordDroppedPlaybackItemId:droppedId done:YES];
     XCTAssertTrue([self start:capture onEngine:[self fakeEngineAtRate:48000]]);
     [capture finishInterruptedPlayback];
     [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.2]];
@@ -712,7 +717,7 @@ static id NewFakeEngine(id cls, SEL selector) { return NextEngine; }
     restarted.isRunning = NO;
     XCTAssertEqual([capture enqueuePlaybackItemId:@"reply-b" pcm16:pcm sampleRate:24000 done:YES],
                    XdtPlaybackEnqueueResultEngineStopped);
-    [capture endDroppedPlayback:@"reply-b"];
+    [capture recordDroppedPlaybackItemId:@"reply-b" done:YES];
     XCTAssertTrue([capture restartAfterConfigurationChange:&error]);
 
     NSDictionary *stopped = [capture stopPlayback];
@@ -737,7 +742,8 @@ static id NewFakeEngine(id cls, SEL selector) { return NextEngine; }
   [self renderEngine:interruptedEngine ms:350];
   [interrupted drain];
   [interrupted tearDownEngine];
-  [interrupted endDroppedPlayback:@"reply-b"];
+  [interrupted recordDroppedPlaybackItemId:@"reply-b" done:NO];
+  XCTAssertTrue(interrupted.hasUnfinishedPlayback);
   NSDictionary *stoppedNew = [interrupted stopPlayback];
   XCTAssertEqualObjects(stoppedNew[@"itemId"], @"reply-b");
   XCTAssertEqual([stoppedNew[@"playedMs"] integerValue], 0);

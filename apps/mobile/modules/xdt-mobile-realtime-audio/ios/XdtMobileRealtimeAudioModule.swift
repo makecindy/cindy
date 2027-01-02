@@ -730,7 +730,8 @@ public class XdtMobileRealtimeAudioModule: Module {
         voiceCallEngineRecoveredLocked(now: now)
         scheduleVoiceCallRecoveryCheckLocked(
           reason: XdtDictationRecoveryState.noAudioFramesReason,
-          after: recoveryState.voiceCallRecoverySeconds
+          after: recoveryState.voiceCallRecoverySeconds,
+          replace: true
         )
       }
       installEngineConfigurationObserver()
@@ -821,7 +822,7 @@ public class XdtMobileRealtimeAudioModule: Module {
 
   private func enqueuePlaybackLocked(_ itemId: String, pcm16: Data, sampleRate: Double, done: Bool) -> Bool {
     if interruptedVoiceCall {
-      if done { capture.endDroppedPlayback(itemId) }
+      capture.recordDroppedPlaybackItemId(itemId, done: done)
       return true
     }
     guard isCapturing else { return false }
@@ -838,7 +839,7 @@ public class XdtMobileRealtimeAudioModule: Module {
     case .engineStopped, .interrupted:
       voiceCallRecoveryRound += 1
       voiceCallAwaitedRecoveryRound = nil
-      if done { capture.endDroppedPlayback(itemId) }
+      if done { capture.recordDroppedPlaybackItemId(itemId, done: true) }
       handleEngineConfigurationChange(for: capture.engine)
       return true
     default:
@@ -850,6 +851,7 @@ public class XdtMobileRealtimeAudioModule: Module {
 
   private func recoverVoiceCallCaptureLocked(reason: String, trigger: XdtVoiceCallRecoveryTrace.Trigger) {
     let now = ProcessInfo.processInfo.systemUptime
+    let startedRecoveryWindow = recoveryState.voiceCallRecoveryDeadline == nil
     voiceCallRecovery.trigger = trigger
     switch recoveryState.beginVoiceCallRecovery(
       isCapturing: isCapturing,
@@ -868,7 +870,11 @@ public class XdtMobileRealtimeAudioModule: Module {
     }
     voiceCallRecoveryRound += 1
     voiceCallAwaitedRecoveryRound = nil
-    scheduleVoiceCallRecoveryCheckLocked(reason: reason, after: recoveryState.voiceCallRecoverySeconds)
+    scheduleVoiceCallRecoveryCheckLocked(
+      reason: reason,
+      after: recoveryState.voiceCallRecoverySeconds,
+      replace: startedRecoveryWindow
+    )
     collectChunksLocked(emit: true)
     voiceCallRecovery.restarted(at: now)
     do {
@@ -953,7 +959,11 @@ public class XdtMobileRealtimeAudioModule: Module {
     stopCaptureLocked(deactivateImmediately: true)
   }
 
-  private func scheduleVoiceCallRecoveryCheckLocked(reason: String, after delay: TimeInterval) {
+  private func scheduleVoiceCallRecoveryCheckLocked(reason: String, after delay: TimeInterval, replace: Bool = false) {
+    if replace {
+      voiceCallRecoveryWorkItem?.cancel()
+      voiceCallRecoveryWorkItem = nil
+    }
     guard voiceCallRecoveryWorkItem == nil else { return }
     let workItem = DispatchWorkItem { [weak self] in
       guard let self else { return }
