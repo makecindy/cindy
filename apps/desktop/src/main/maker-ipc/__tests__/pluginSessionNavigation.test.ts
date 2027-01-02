@@ -14,12 +14,20 @@ function fixture() {
     navigate: vi.fn(),
   };
   const hasHistory = vi.fn(() => true);
-  const request = (deviceId?: string) => handlePluginObserveRequest({
+  const request = (deviceId?: string, messageId?: unknown) => handlePluginObserveRequest({
     projectTasks: async () => [],
     openTask: async () => {},
-    openSession: (id, device, guard) => openPluginSession(ports, id, device, guard),
-  }, { kind: 'open-session', sessionId: 'session', deviceId }, () => {}, hasHistory);
-  return { ports, session, hasHistory, request };
+    openSession: (id, device, guard, targetMessageId) => openPluginSession(ports, id, device, guard, targetMessageId),
+  }, { kind: 'open-session', sessionId: 'session', deviceId, ...(messageId !== undefined ? { messageId } : {}) }, () => {}, hasHistory);
+  const page = createGhostPageBridge({
+    ping: async () => ({ ok: true, id: 'plugin' }),
+    send: payload => handlePluginObserveRequest({
+      projectTasks: async () => [],
+      openTask: async () => {},
+      openSession: (id, device, guard, targetMessageId) => openPluginSession(ports, id, device, guard, targetMessageId),
+    }, payload, () => {}, hasHistory),
+  }).api;
+  return { ports, session, hasHistory, request, page };
 }
 
 it('routes identical session ids to the explicitly selected computer', async () => {
@@ -29,6 +37,24 @@ it('routes identical session ids to the explicitly selected computer', async () 
   expect(ports.navigate).toHaveBeenCalledWith('session', 'remote');
   await request('self');
   expect(ports.navigate).toHaveBeenLastCalledWith('session', 'local');
+});
+
+it('passes optional messageId through the page bridge for local and remote sessions', async () => {
+  const { ports, page } = fixture();
+  await expect(page.observe.openSession({ sessionId: 'session', messageId: 'msg-local' })).resolves.toEqual({ opened: true });
+  expect(ports.navigate).toHaveBeenLastCalledWith('session', 'local', 'msg-local');
+  await expect(page.observe.openSession({ sessionId: 'session', deviceId: 'remote', messageId: 'msg-remote' })).resolves.toEqual({ opened: true });
+  expect(ports.navigate).toHaveBeenLastCalledWith('session', 'remote', 'msg-remote');
+});
+
+it('does not navigate with messageId when target is hidden or history approval is absent', async () => {
+  const { ports, session, hasHistory, request } = fixture();
+  session.hiddenAt = '2026-11-20T00:00:00Z';
+  await expect(request(undefined, 'msg-1')).resolves.toMatchObject({ error: { code: 'TARGET_UNAVAILABLE' } });
+  session.hiddenAt = null;
+  hasHistory.mockReturnValue(false);
+  await expect(request('remote', 'msg-1')).resolves.toMatchObject({ error: { code: 'PERMISSION_DENIED' } });
+  expect(ports.navigate).not.toHaveBeenCalled();
 });
 
 it('requires history approval before reading and rechecks it before navigating', async () => {

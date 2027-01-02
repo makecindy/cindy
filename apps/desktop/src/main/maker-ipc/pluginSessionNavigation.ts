@@ -11,7 +11,7 @@ interface NavigationPorts {
   readLocal(sessionId: string): Promise<unknown>;
   readRemote(deviceId: string, sessionId: string, assertCurrent: () => void): Promise<InvokeResultPayload>;
   closeEpoch(deviceId: string): number | string;
-  navigate(sessionId: string, deviceId?: string): void;
+  navigate(sessionId: string, deviceId?: string, messageId?: string): void;
 }
 
 function sessionTarget(
@@ -34,6 +34,7 @@ export async function openPluginSession(
   sessionId: string,
   device: string | undefined,
   assertAuthorized: () => void,
+  messageId?: string,
 ): Promise<void> {
   const { deviceId, assertCurrent } = sessionTarget(ports, device, assertAuthorized);
   let value: unknown;
@@ -62,7 +63,8 @@ export async function openPluginSession(
     || row.source === 'bot' || row.source === 'review' || row.companion) {
     throw new Error('TARGET_UNAVAILABLE');
   }
-  ports.navigate(sessionId, deviceId ?? 'local');
+  if (messageId !== undefined) ports.navigate(sessionId, deviceId ?? 'local', messageId);
+  else ports.navigate(sessionId, deviceId ?? 'local');
 }
 
 type StatusDevice = Pick<DeviceLinkDeviceView, 'deviceId' | 'platform' | 'online' | 'controlEnabled' | 'remoteControlEnabled'>;
