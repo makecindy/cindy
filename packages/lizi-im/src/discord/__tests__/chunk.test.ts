@@ -134,11 +134,11 @@ describe('chunkDiscordText', () => {
     }
   });
 
-  it('does not treat a more deeply indented nested fence inside a list code block as a closing fence', () => {
+  it('does not treat a nested fence indented four spaces inside a list code block as a closing fence', () => {
     const markdown = [
       '1. 示例：',
       '    ```md',
-      '      ```',
+      '       ```',
       ...Array.from({ length: 40 }, (_, i) => `    const line${i} = "still inside fence";`),
       '    ```',
     ].join('\n');
@@ -146,6 +146,23 @@ describe('chunkDiscordText', () => {
     expect(chunks.length).toBeGreaterThan(1);
     for (const chunk of chunks.slice(1)) {
       expect(chunk.startsWith('```md\n')).toBe(true);
+    }
+  });
+
+  it('closes a list code block when the closer is deeper than the opener within CommonMark container limits', () => {
+    const markdown = [
+      '10. 示例：',
+      '',
+      '    ```ts',
+      '    const x = 1;',
+      '       ```',
+      '',
+      ...Array.from({ length: 120 }, (_, i) => `普通正文段落第 ${i} 行`),
+    ].join('\n');
+    const chunks = chunkDiscordText(markdown, 800);
+    expect(chunks.length).toBeGreaterThan(1);
+    for (const chunk of chunks.slice(1)) {
+      expect(chunk.startsWith('```')).toBe(false);
     }
   });
 });

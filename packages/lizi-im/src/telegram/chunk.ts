@@ -25,7 +25,9 @@ function chunkText(text: string, limit: number): string[] {
   let inFence = false;
   let fenceLang = '';
   let fenceIndent = '';
+  let fenceMaxCloseWidth = 3;
   let renderedFenceIndent = '';
+  const listIndents: number[] = [];
   const reopenFence = (): string => `${renderedFenceIndent}\`\`\`${fenceLang}\n`;
   const flush = (): void => {
     if (current.length === 0) return;
@@ -41,7 +43,14 @@ function chunkText(text: string, limit: number): string[] {
   const appendToken = (original: string): void => {
     let token = original;
     while (token.length > 0) {
-      const next = stateAfterToken(token, inFence, fenceLang, fenceIndent);
+      const next = stateAfterToken(
+        token,
+        inFence,
+        fenceLang,
+        fenceIndent,
+        fenceMaxCloseWidth,
+        listIndents,
+      );
       const text =
         inFence && !next.inFence ? normalizeClosingFence(token, renderedFenceIndent) : token;
       const nextRenderedIndent = next.inFence
@@ -54,6 +63,7 @@ function chunkText(text: string, limit: number): string[] {
         inFence = next.inFence;
         fenceLang = next.fenceLang;
         fenceIndent = next.fenceIndent;
+        fenceMaxCloseWidth = next.fenceMaxCloseWidth;
         renderedFenceIndent = nextRenderedIndent;
         token = '';
         continue;
@@ -68,11 +78,20 @@ function chunkText(text: string, limit: number): string[] {
         inFence,
         fenceLang,
         fenceIndent,
+        fenceMaxCloseWidth,
+        listIndents,
         renderedFenceIndent,
         limit,
       );
       const partial = token.slice(0, take);
-      const partialState = stateAfterToken(partial, inFence, fenceLang, fenceIndent);
+      const partialState = stateAfterToken(
+        partial,
+        inFence,
+        fenceLang,
+        fenceIndent,
+        fenceMaxCloseWidth,
+        listIndents,
+      );
       const partialText =
         inFence && !partialState.inFence
           ? normalizeClosingFence(partial, renderedFenceIndent)
@@ -86,9 +105,13 @@ function chunkText(text: string, limit: number): string[] {
       inFence = partialState.inFence;
       fenceLang = partialState.fenceLang;
       fenceIndent = partialState.fenceIndent;
+      fenceMaxCloseWidth = partialState.fenceMaxCloseWidth;
       renderedFenceIndent = partialIndent;
       token = token.slice(take);
       flush();
+    }
+    if (!inFence) {
+      updateListIndents(listIndents, original);
     }
   };
 
@@ -169,6 +192,8 @@ function largestFittingPrefix(
   inFence: boolean,
   fenceLang: string,
   fenceIndent: string,
+  fenceMaxCloseWidth: number,
+  listIndents: readonly number[],
   renderedFenceIndent: string,
   sourceLimit: number,
 ): number {
@@ -179,7 +204,14 @@ function largestFittingPrefix(
     const midpoint = Math.floor((low + high) / 2);
     const end = safeSliceEnd(token, midpoint);
     const partial = token.slice(0, end);
-    const next = stateAfterToken(partial, inFence, fenceLang, fenceIndent);
+    const next = stateAfterToken(
+      partial,
+      inFence,
+      fenceLang,
+      fenceIndent,
+      fenceMaxCloseWidth,
+      listIndents,
+    );
     const text =
       inFence && !next.inFence
         ? normalizeClosingFence(partial, renderedFenceIndent)
@@ -207,7 +239,14 @@ function largestFittingPrefix(
       ? 2
       : 1;
   const first = token.slice(0, firstCodePointEnd);
-  const next = stateAfterToken(first, inFence, fenceLang, fenceIndent);
+  const next = stateAfterToken(
+    first,
+    inFence,
+    fenceLang,
+    fenceIndent,
+    fenceMaxCloseWidth,
+    listIndents,
+  );
   const text =
     inFence && !next.inFence ? normalizeClosingFence(first, renderedFenceIndent) : first;
   const nextRenderedIndent = next.inFence
@@ -244,6 +283,7 @@ interface FenceState {
   inFence: boolean;
   fenceLang: string;
   fenceIndent: string;
+  fenceMaxCloseWidth: number;
 }
 
 function stateAfterToken(
@@ -251,16 +291,28 @@ function stateAfterToken(
   inFence: boolean,
   fenceLang: string,
   fenceIndent: string,
+  fenceMaxCloseWidth: number,
+  listIndents: readonly number[],
 ): FenceState {
   if (inFence) {
-    return isClosingFence(token, fenceIndent)
-      ? { inFence: false, fenceLang: '', fenceIndent: '' }
-      : { inFence, fenceLang, fenceIndent };
+    return isClosingFence(token, fenceIndent, fenceMaxCloseWidth)
+      ? { inFence: false, fenceLang: '', fenceIndent: '', fenceMaxCloseWidth: 3 }
+      : { inFence, fenceLang, fenceIndent, fenceMaxCloseWidth };
   }
   const fence = token.match(/^([ \t]*)```([^`\r\n]*)\r?\n?$/);
-  return fence === null
-    ? { inFence, fenceLang, fenceIndent }
-    : { inFence: true, fenceLang: fence[2] ?? '', fenceIndent: fence[1] ?? '' };
+  if (fence === null) {
+    return { inFence, fenceLang, fenceIndent, fenceMaxCloseWidth };
+  }
+  const openIndent = fence[1] ?? '';
+  const openWidth = indentWidth(openIndent);
+  const containerWidth = activeListContentWidth(listIndents, openWidth);
+  const maxCloseWidth = openWidth <= containerWidth + 3 ? containerWidth + 3 : openWidth;
+  return {
+    inFence: true,
+    fenceLang: fence[2] ?? '',
+    fenceIndent: openIndent,
+    fenceMaxCloseWidth: maxCloseWidth,
+  };
 }
 
 function indentWidth(indent: string): number {
@@ -271,15 +323,50 @@ function indentWidth(indent: string): number {
   return width;
 }
 
-function isClosingFence(token: string, openingIndent: string): boolean {
+function updateListIndents(listIndents: number[], token: string): void {
+  if (/^[ \t]*\r?\n?$/.test(token)) return;
+  const listMatch = token.match(/^([ \t]*)((?:[-+*]|\d{1,9}[.)])([ \t]+|$))(.*)/);
+  if (listMatch) {
+    const markerStart = indentWidth(listMatch[1] ?? '');
+    while (listIndents.length > 0 && listIndents[listIndents.length - 1]! > markerStart) {
+      listIndents.pop();
+    }
+    const baseWidth = listIndents.length > 0 ? listIndents[listIndents.length - 1]! : 0;
+    if (markerStart <= baseWidth + 3) {
+      const markerPrefix = listMatch[1] ?? '';
+      const markerToken = listMatch[2] ?? '';
+      const markerEnd = indentWidth(`${markerPrefix}${markerToken.trimEnd()}`);
+      const fullWidth = indentWidth(`${markerPrefix}${markerToken}`);
+      const paddingWidth = fullWidth - markerEnd;
+      const rest = (listMatch[4] ?? '').replace(/\r?\n?$/, '');
+      const contentWidth =
+        rest.length === 0 || paddingWidth === 0 || paddingWidth > 4
+          ? markerEnd + 1
+          : fullWidth;
+      listIndents.push(contentWidth);
+      return;
+    }
+  }
+  const leading = indentWidth(/^([ \t]*)/.exec(token)?.[1] ?? '');
+  while (listIndents.length > 0 && listIndents[listIndents.length - 1]! > leading) {
+    listIndents.pop();
+  }
+}
+
+function activeListContentWidth(listIndents: readonly number[], openWidth: number): number {
+  for (let i = listIndents.length - 1; i >= 0; i -= 1) {
+    if (listIndents[i]! <= openWidth) return listIndents[i]!;
+  }
+  return 0;
+}
+
+function isClosingFence(token: string, openingIndent: string, maxCloseWidth: number): boolean {
   if (openingIndent.length === 0 && /^```[^`\n]*\n?$/.test(token)) {
     return true;
   }
   const closing = token.match(/^([ \t]*)```[ \t]*\r?\n?$/);
   if (!closing) return false;
-  const openWidth = indentWidth(openingIndent);
-  const closeWidth = indentWidth(closing[1] ?? '');
-  return closeWidth <= Math.max(3, openWidth);
+  return indentWidth(closing[1] ?? '') <= maxCloseWidth;
 }
 
 function normalizeFenceIndent(indent: string): string {
