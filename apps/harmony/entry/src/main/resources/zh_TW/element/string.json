@@ -241,6 +241,10 @@
       "value": "停止"
     },
     {
+      "name": "stopping",
+      "value": "正在停止…"
+    },
+    {
       "name": "resume",
       "value": "繼續隊列"
     },
@@ -2506,6 +2510,14 @@
     {
       "name": "feedback_send_receipt",
       "value": "發送結果待確認"
+    },
+    {
+      "name": "feedback_stop_not_delivered",
+      "value": "停止未能送到那台電腦，任務可能仍在執行"
+    },
+    {
+      "name": "feedback_request_closed",
+      "value": "請求已過期或已由另一端處理"
     },
     {
       "name": "feedback_send_not_received",

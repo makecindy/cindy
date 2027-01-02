@@ -75,9 +75,8 @@ function rememberAccountCurrency(
 ): void {
   if (closed || !userId || !currency) return;
   writeChain = writeChain.then(async () => {
-    if (closed) return;
     const entries = await readEntries();
-    if (closed || entries[userId] === currency) return;
+    if (entries[userId] === currency) return;
     const next = { ...entries, [userId]: currency };
     const file = storePath();
     const tmp = `${file}.${process.pid}.${Math.random().toString(36).slice(2, 8)}.tmp`;

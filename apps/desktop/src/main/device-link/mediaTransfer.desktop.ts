@@ -7,6 +7,7 @@ import {
   officialDeviceLinkApiFetch,
   resolveDeviceLinkApiBase,
 } from './deviceLinkApi.desktop.js';
+import { STORAGE_CONNECTIONS_PER_HOST } from './mediaStreamCore.js';
 import { createMediaTransfer } from './mediaTransfer.js';
 
 export { mimeOf, MAX_MEDIA_BYTES, AttachmentIntegrityError } from './mediaTransfer.js';
@@ -17,6 +18,7 @@ export const {
   downloadToFile, removeRemote, __testing,
 } = createMediaTransfer({
   fetch: (url, init) => net.fetch(url, init),
+  connectionsPerHost: STORAGE_CONNECTIONS_PER_HOST,
   uploadFetch: (url, init) => globalThis.fetch(url, init),
   deviceLinkApiFetch: (...args) => deviceLinkApiFetch(...args),
   officialDeviceLinkApiFetch: (...args) => officialDeviceLinkApiFetch(...args),

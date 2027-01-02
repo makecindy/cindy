@@ -1,6 +1,7 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { apiFetchRaw } from '@/api/client';
+import type { UploadFailurePoint } from '@/debug/uploadFailureEvidence';
 import { installPeerUpload, installPeerUploadProbe } from '@/device-link/peerFileRegistry';
 import { installMobileAgentNetMedia } from '@/device-link/agentNetMediaRegistry';
 import { OSS_ATTACHMENT_MAX_BYTES, buildPeerAttachmentRef, parsePeerAttachmentRef, sharedTaskHostPeer } from '@cindy/device-link';
@@ -61,15 +62,17 @@ describe('mobileAttachmentUpload beyond the OSS limit', () => {
     vi.mocked(sha256MobileAttachmentFile).mockClear();
     const off = installPeerUpload(peer);
     const offProbe = installPeerUploadProbe(probe);
+    const at: UploadFailurePoint = { phase: 'upload' };
     try {
       await expect(uploadMobileAttachmentFromFile({ name: 'movie.mov', size }, 'file:///source', {
-        deviceId: 'host-a', token: 'token', deps: { apiFetch: apiFetch as unknown as typeof apiFetchRaw, snapshotFile },
+        deviceId: 'host-a', token: 'token', at, deps: { apiFetch: apiFetch as unknown as typeof apiFetchRaw, snapshotFile },
       })).rejects.toThrow('文件超过 2 GB，只能在与电脑直连时发送');
       expect(probe).toHaveBeenCalledWith('host-a', size);
       expect(snapshotFile).not.toHaveBeenCalled();
       expect(sha256MobileAttachmentFile).not.toHaveBeenCalled();
       expect(peer).not.toHaveBeenCalled();
       expect(apiFetch).not.toHaveBeenCalled();
+      expect(at).toEqual({ phase: 'connection', reason: 'OSS_SIZE_LIMIT' });
     } finally { off(); offProbe(); }
   });
 
@@ -77,11 +80,13 @@ describe('mobileAttachmentUpload beyond the OSS limit', () => {
     const apiFetch = vi.fn();
     const off = installPeerUpload(async () => null);
     const offProbe = installPeerUploadProbe(async () => true);
+    const at: UploadFailurePoint = { phase: 'upload' };
     try {
       await expect(uploadMobileAttachmentFromFile({ name: 'movie.mov', size }, 'file:///source', {
-        deviceId: 'host-a', token: 'token', deps: { apiFetch: apiFetch as unknown as typeof apiFetchRaw, readFileChunk },
+        deviceId: 'host-a', token: 'token', at, deps: { apiFetch: apiFetch as unknown as typeof apiFetchRaw, readFileChunk },
       })).rejects.toThrow('文件超过 2 GB，只能在与电脑直连时发送');
       expect(apiFetch).not.toHaveBeenCalled();
+      expect(at).toEqual({ phase: 'connection', reason: 'OSS_SIZE_LIMIT' });
     } finally { off(); offProbe(); }
   });
 });

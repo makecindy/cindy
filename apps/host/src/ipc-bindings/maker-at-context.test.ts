@@ -77,9 +77,14 @@ async function worktreeFixture(context: TestContext) {
       },
     },
   });
-  const scan = (workingDir = tree, local = true, checkBeforeReply?: HostIpcHandlerContext['checkBeforeReply']) => assembleAtContext(ctx, local ? {
+  const scan = (
+    workingDir = tree,
+    local = true,
+    checkBeforeReply?: HostIpcHandlerContext['checkBeforeReply'],
+    caller?: () => void,
+  ) => assembleAtContext(ctx, local ? {
     caller: 'local', owner: getActiveDataOwnerPushStamp(), signal: new AbortController().signal, checkBeforeReply,
-  } : undefined).scan('claude-code', { workingDir });
+  } : undefined, caller).scan('claude-code', { workingDir });
   await write();
   return { profileDir, tree, registry, meta, scan, write, client,
     setState: (value: string | null) => { state = value; },
@@ -215,6 +220,30 @@ test('local Host suggests files and project agents from a live worktree owned by
   assert.equal(result.success, true, result.error);
   assert.deepEqual(result.items.map(item => item.relPath), ['.claude/agents/review.md', '.claude', 'readme.txt']);
   assert.equal((await fixture.scan(fixture.tree, false)).success, false);
+});
+
+test('authorized remote controller scans a live worktree owned by the account and respects revocation', async t => {
+  const fixture = await worktreeFixture(t);
+  let revoked = false;
+  const caller = () => {
+    if (revoked) throw Object.assign(new Error('Controller revoked'), { code: 'PERMISSION_DENIED' });
+  };
+  const remoteResult = await fixture.scan(fixture.tree, false, undefined, caller);
+  assert.equal(remoteResult.success, true, remoteResult.error);
+  assert.deepEqual(remoteResult.items.map(item => item.relPath), ['.claude/agents/review.md', '.claude', 'readme.txt']);
+
+  let reads = 0;
+  fixture.onSessionRead(async () => {
+    reads += 1;
+    if (reads === 2) revoked = true;
+  });
+  await assert.rejects(fixture.scan(fixture.tree, false, undefined, caller), { code: 'PERMISSION_DENIED' });
+
+  revoked = false;
+  fixture.onSessionRead(async () => {
+    await fs.rm(fixture.registry, { force: true });
+  });
+  await assert.rejects(fixture.scan(fixture.tree, false, undefined, caller), { code: 'PERMISSION_DENIED' });
 });
 
 test('local Host rejects a worktree stamped for a different account', async t => {

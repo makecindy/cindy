@@ -38,6 +38,7 @@ export interface DeviceLinkPeerPathChanged {
   path: DeviceLinkPeerPath;
   reason?: DeviceLinkDirectCloseReason;
   resent?: number;
+  superseded?: boolean;
 }
 
 export const DIRECT_PATH_HIGH_WATER_BYTES = 1024 * 1024;

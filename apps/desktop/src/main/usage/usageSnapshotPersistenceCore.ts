@@ -96,10 +96,14 @@ export async function writePersistedUsageSnapshot(
     isCurrent?: () => boolean;
     canWrite?: () => boolean;
     now?: () => number;
+    onSettled?: (written: boolean) => void;
   } = {},
 ): Promise<void> {
   const scope = captureDbScope(key);
-  if (!scope.current() || !scope.db) return;
+  if (!scope.current() || !scope.db) {
+    options.onSettled?.(false);
+    return;
+  }
   const db = scope.db;
   const isCurrent = options.isCurrent ?? (() => true);
   const canWrite = options.canWrite ?? (() => true);
@@ -109,23 +113,36 @@ export async function writePersistedUsageSnapshot(
   if (data !== null && data !== undefined) {
     const envelope: StoredEnvelope = { v: 1, savedAt: now(), data };
     serialized = JSON.stringify(envelope);
-    if (Buffer.byteLength(serialized, 'utf8') > MAX_PERSISTED_USAGE_BYTES) return;
+    if (Buffer.byteLength(serialized, 'utf8') > MAX_PERSISTED_USAGE_BYTES) {
+      options.onSettled?.(false);
+      return;
+    }
   }
 
   const runWrite = async () => {
-    if (!scope.current() || !isCurrent() || !canWrite()) return;
-    if (serialized === null) {
-      await db.exec('DELETE FROM account_usage_snapshots WHERE agent_kind = ?', [key]);
+    if (!scope.current() || !isCurrent() || !canWrite()) {
+      options.onSettled?.(false);
       return;
     }
-    await db.exec(
-      `INSERT INTO account_usage_snapshots (agent_kind, snapshot, updated_at)
-       VALUES (?, ?, ?)
-       ON CONFLICT(agent_kind) DO UPDATE SET
-         snapshot = excluded.snapshot,
-         updated_at = excluded.updated_at`,
-      [key, serialized, now()],
-    );
+    try {
+      if (serialized === null) {
+        await db.exec('DELETE FROM account_usage_snapshots WHERE agent_kind = ?', [key]);
+        options.onSettled?.(true);
+        return;
+      }
+      await db.exec(
+        `INSERT INTO account_usage_snapshots (agent_kind, snapshot, updated_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT(agent_kind) DO UPDATE SET
+           snapshot = excluded.snapshot,
+           updated_at = excluded.updated_at`,
+        [key, serialized, now()],
+      );
+      options.onSettled?.(true);
+    } catch (error) {
+      options.onSettled?.(false);
+      throw error;
+    }
   };
 
   const existing = pendingWrites.get(scope.queueKey);
@@ -173,12 +190,14 @@ export function createPluginHarnessUsagePersistence(canWrite: () => boolean = ()
       );
       return persisted ? { value: persisted.data, savedAt: persisted.savedAt } : null;
     },
-    write(cacheKey: string, value: GhostHarnessUsage | null, isCurrent: () => boolean): Promise<void> {
-      return writePersistedUsageSnapshot(
+    async write(cacheKey: string, value: GhostHarnessUsage | null, isCurrent: () => boolean): Promise<boolean> {
+      let written = false;
+      await writePersistedUsageSnapshot(
         usagePersistenceKey('plugin-usage', [cacheKey]),
         routableHarnessUsage(value) ?? null,
-        { isCurrent, canWrite },
+        { isCurrent, canWrite, onSettled: (ok) => { written = ok; } },
       );
+      return written;
     },
   };
 }

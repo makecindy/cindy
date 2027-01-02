@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DeviceLinkError } from '@cindy/device-link';
+import { startLocalStallWork, startStallWork } from '@/debug/stallWork';
 import type { MobileMakerTransport, RemoteInvoke } from '@/device-link/mobileMakerTransport';
 import { unresponsiveDevicesStore } from '@/device-link/unresponsiveDevicesStore';
 import {
@@ -45,6 +46,38 @@ function makerWithSchedules(
 }
 
 describe('scheduleIndex', () => {
+  it('attributes synchronous sidebar index construction without RPC time', async () => {
+    let now = 0;
+    const readClock = vi.fn(() => now);
+    const automaticClock = vi.fn(() => now);
+    const automatic = startStallWork(automaticClock);
+    const local = startLocalStallWork(readClock);
+    const invoke: RemoteInvoke = async <T,>() => {
+      now += 7_000;
+      const returnedAt = now;
+      return { runs: [{
+        scheduleId: 'schedule', runId: 'run', sessionId: 'session', status: 'running',
+        get scheduleName() {
+          now = returnedAt + 4_000;
+          return 'schedule';
+        },
+      }] } as T;
+    };
+    try {
+      const index = await loadLightweightSessionScheduleIndex('device', invoke);
+      expect(index.get('session')?.scheduleId).toBe('schedule');
+      expect(local.takePhase(true)).toEqual({ phase: 'schedule_index', phaseMs: 4_000 });
+      local.stop();
+      readClock.mockClear();
+      await loadLightweightSessionScheduleIndex('device', invoke);
+      expect(readClock).not.toHaveBeenCalled();
+      expect(automaticClock).not.toHaveBeenCalled();
+    } finally {
+      local.stop();
+      automatic.stop();
+    }
+  });
+
   it.each([false, true])('refreshes a stale history index at recovery before the event window ends (queued=%s)', async (queued) => {
     vi.useFakeTimers();
     resetScheduleIndexThrottleForTesting();
