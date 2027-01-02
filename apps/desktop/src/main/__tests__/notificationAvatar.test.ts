@@ -1,6 +1,8 @@
 import { assert, describe, expect, it, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
 import sharp from 'sharp';
 import { notificationPayload } from '@cindy/agent-net-protocol';
+import { notificationCandidates } from '@cindy/agent-net/portable';
 import { LIVE_BLACK_CAT_AVATAR } from '../../shared/botAvatarValue';
 import { buildBotGroupNotifyPayload, buildSessionNotifyPayload } from '../device-link/mobileNotify';
 
@@ -37,6 +39,34 @@ describe('notification avatars', () => {
     });
     const signatureBytes = 64;
     expect(Buffer.byteLength(text) + signatureBytes).toBeLessThanOrEqual(1_889);
+  });
+
+  it.each(['cat', 'managed'] as const)('keeps the %s portrait and the longest fitting preview on a full-length topic link', async (portrait) => {
+    const uuid = '00000000-0000-4000-8000-000000000001';
+    const from = 'a'.repeat(64), to = 'b'.repeat(64), networkId = `private:${uuid}`;
+    if (portrait === 'managed') {
+      const image = readFileSync(new URL('../../renderer/assets/bot-presets/cindy.png', import.meta.url));
+      readAvatarFile.mockResolvedValueOnce(await sharp(image).resize(256, 256).png().toBuffer());
+    }
+    const teammateAvatar = await notificationAvatar(portrait === 'cat' ? LIVE_BLACK_CAT_AVATAR : `cindy-media://blobs/${'c'.repeat(64)}.png`);
+    const input = { notificationId: uuid, recipientId: uuid, ...buildSessionNotifyPayload({
+      sessionId: uuid, selfDeviceId: from, teammateBotId: uuid, teammateAvatar, title: '我的小伙伴',
+      threadRoot: { rootSessionId: uuid, rootClientId: uuid }, linkToTeammate: false,
+      avatarOwner: 'owner', avatarTransport: 'agent-net', kind: 'done', reply: true,
+      detail: '好🐱"\\'.repeat(48), fallbackBody: 'Done',
+    }) };
+    const size = (payload: ReturnType<typeof buildSessionNotifyPayload>) =>
+      Buffer.byteLength(notificationPayload(networkId, from, to, uuid, 1_800_000_000_000, payload)) + 64;
+    const firstFit = Array.from(notificationCandidates(input, { networkId, from, to })).find(p => size(p) <= 1_889);
+    assert(firstFit?.body);
+    expect(firstFit.sender?.avatar).toEqual(input.sender?.avatar);
+    expect(firstFit.sender?.avatar?.kind).toBe('jpeg');
+    expect(firstFit).toMatchObject({ deepLink: input.deepLink, collapseId: input.collapseId, action: input.action,
+      notificationId: uuid, recipientId: uuid, sender: { id: input.sender?.id } });
+    const next = Array.from(input.body!)[Array.from(firstFit.body).length]!;
+    expect(input.body!.startsWith(firstFit.body + next)).toBe(true);
+    expect(size({ ...firstFit, body: firstFit.body + next })).toBeGreaterThan(1_889);
+    if (portrait === 'managed') expect(input.sender?.avatarKey).toHaveLength(32);
   });
 
   it('pairs a versioned cache key with one bounded fallback for session and group notifications', async () => {

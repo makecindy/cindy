@@ -2117,6 +2117,7 @@ function createChatBridgeDecision(
           copilotOAuth,
           apiKey: nativeBridgeApiKey(headers),
           headers: nativeHeaders,
+          acceptAlternateContextErrors: true,
           fetchImpl: async (url, init) => {
             if (downshift) downshift.transport = undefined;
             const response = await outboundFetch(url, init);

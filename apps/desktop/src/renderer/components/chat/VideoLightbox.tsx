@@ -16,6 +16,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { isLightboxCovered, useLightboxLayerPresence } from '@/lib/lightboxLayer';
 import { registerMedia } from '@/lib/mediaPlaybackBus';
+import { remoteVideoCoverUrl } from '@/lib/mediaThumbnail';
 import { useSidebarTargetSessionId } from '@/features/cc-agent/embeddedSessionNavigation';
 import { getMediaPreviewOpenPreference } from '@/hooks/useMediaPreviewOpenPreference';
 import { useChatSessionFile } from './ChatSessionFileContext';
@@ -29,13 +30,11 @@ import {
 import { useAutoOpenInSidebar, useAutoSidebarPreviewDisabled } from './SidebarPreviewAction';
 import { PREVIEW_PANEL_CLASS, PREVIEW_PANEL_STYLE, PreviewHeader, PreviewFooter, PreviewScrim } from './PreviewChrome';
 import { RemoteFileWaiting } from './RemoteFileWaiting';
-import { hasVideoCover, previewSourceName } from '@cindy/maker-shared/attachment-preview';
+import { previewSourceName } from '@cindy/maker-shared/attachment-preview';
 import { Z_INDEX_LAYERS } from '@/styles/generated/token-mappings';
 import { freshMediaUrl } from '../../../shared/mediaReload';
-import { isRemoteMediaUrl, parseRemoteMediaUrl } from '../../../shared/remoteMediaUrl';
-import { videoCoverUrl } from '../../../shared/videoCoverUrl';
-
-const FIRST_FRAME_TIMEOUT_MS = 8_000;
+import { FIRST_FRAME_TIMEOUT_MS, releaseMediaElement } from '@/lib/remoteVideoPlayback';
+import { isRemoteMediaUrl } from '../../../shared/remoteMediaUrl';
 
 interface VideoLightboxProps {
   trackPresence?: boolean;
@@ -90,17 +89,6 @@ export function VideoLightbox(props: VideoLightboxProps) {
   );
 }
 
-function releaseMediaElement(el: HTMLMediaElement | null): void {
-  if (!el || (!el.hasAttribute('src') && !el.srcObject)) return;
-  try {
-    el.pause();
-  } catch {
-  }
-  if (el.srcObject) el.srcObject = null;
-  el.removeAttribute('src');
-  el.load();
-}
-
 function VideoLightboxContent({
   src,
   filename,
@@ -117,9 +105,7 @@ function VideoLightboxContent({
   const isClosingRef = useRef(false);
   const [readySrc, setReadySrc] = useState<string | null>(null);
   const waiting = isRemoteMediaUrl(src) && !failed && readySrc !== mediaSrc;
-  const remoteSource = parseRemoteMediaUrl(src);
-  const coverUrl =
-    remoteSource?.origin.kind === 'device' && hasVideoCover(remoteSource.origUrl) ? videoCoverUrl(src) : undefined;
+  const coverUrl = remoteVideoCoverUrl(src);
   const displayName = filename ?? previewSourceName(src, t('attachmentPreview.video'));
   const onUnplayableRef = useRef(onUnplayable);
   onUnplayableRef.current = onUnplayable;

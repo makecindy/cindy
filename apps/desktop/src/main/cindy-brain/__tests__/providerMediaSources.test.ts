@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { configureProviderMediaRuntime } from '../../cindy-media/providerMediaRuntime.js';
 import { VideoProviderRegistry } from '../../cindy-proxy-media/video/registry.js';
 import { setCodexImageAuthBinding } from '../codexImageAuthBinding.js';
+import { setByokCredentialReader, setReadyByokOrganizationReader } from '../../model-access/byokCredentials.js';
 import { createProviderMediaSources, type ProviderMediaSourcePorts } from '../providerMediaSourcesCore.js';
 
 const session = vi.hoisted(() => ({ owner: 'a', generation: 1 }));
@@ -12,10 +13,12 @@ vi.mock('../../appSessionState.js', async importOriginal => ({
   getActiveAppSession: () => ({ mode: 'cloud', dataOwnerId: session.owner, generation: session.generation }),
 }));
 
+let installedSources: ReturnType<typeof createProviderMediaSources> | null = null;
+
 function installSources(ports: ProviderMediaSourcePorts) {
-  const { runtime } = createProviderMediaSources(ports);
-  configureProviderMediaRuntime(runtime);
-  return runtime;
+  installedSources = createProviderMediaSources(ports);
+  configureProviderMediaRuntime(installedSources.runtime);
+  return installedSources.runtime;
 }
 
 const PNG = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
@@ -94,7 +97,9 @@ function harness() {
   });
   const generate = (providerId: string, modelId: string) =>
     runtime.invoke({ providerId, modelId, capability: 'image.generate', prompt: 'a cat', imagePaths: [] });
-  return { state, runtime, requests, generate, invalidateXaiBridgeAuth };
+  const preferenceConfig = (capability: Parameters<NonNullable<typeof installedSources>['getMediaPreferenceConfig']>[0]) =>
+    installedSources!.getMediaPreferenceConfig(capability);
+  return { state, runtime, requests, generate, invalidateXaiBridgeAuth, preferenceConfig };
 }
 
 describe('provider media sources', () => {
@@ -217,5 +222,26 @@ describe('provider media sources', () => {
     expect(h.runtime.guideScope!({ ...target('relay', 'team/draw'), agent: 'pi' })).toMatch(/^[0-9a-f]{64}$/);
     expect(h.runtime.guideOfficialOnly!(target('byok-company', 'company-draw'))).toBe(false);
     expect(h.runtime.pausedModel!(undefined, 'company-draw')).toBe(false);
+  });
+
+  it('offers organization video models in the video preference config next to local ones', () => {
+    setReadyByokOrganizationReader(() => 'organization-1');
+    setByokCredentialReader(() => 'invalid-media-key');
+    h.state.providers.push({
+      ...builtin('byok-films', {}), source: 'organization', auth: { method: 'managed' },
+      byokMediaModels: [{ id: 'org-clip', name: 'org-clip label', mode: 'video_generation', nativeApi: 'tokenhub-vega-videos',
+        modalities: { input: ['text', 'image'], output: ['video'] } }],
+    } as unknown as Provider);
+    try {
+      const models = h.preferenceConfig('video.generate').models;
+      expect(models.map(model => `${model.providerId}/${model.modelId}`)).toEqual(['xai/xai/grok-video', 'films/film-1', 'byok-films/org-clip']);
+      expect(h.preferenceConfig('video.edit').models.map(model => model.providerId)).toContain('byok-films');
+      expect(h.preferenceConfig('image.generate').models.map(model => model.providerId)).not.toContain('byok-films');
+      h.state.overrides = { disabledProviders: {}, disabledModels: { 'byok-films:org-clip': true } };
+      expect(h.preferenceConfig('video.generate').models.map(model => model.providerId)).not.toContain('byok-films');
+    } finally {
+      setReadyByokOrganizationReader(() => null);
+      setByokCredentialReader(() => null);
+    }
   });
 });

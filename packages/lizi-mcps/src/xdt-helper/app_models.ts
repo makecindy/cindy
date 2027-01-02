@@ -11,7 +11,7 @@ const endpoint = z.string().url().max(2048).refine(value => {
     return ['https:', 'http:'].includes(url.protocol) && url.origin.length <= 512 && !url.username && !url.password && !url.search && !url.hash;
   } catch { return false; }
 }, 'Use a public endpoint without credentials, query or fragment');
-const interruptCodex = z.boolean().optional().describe('Only after the owner agrees to interrupt running local Codex work; call from Claude Code or Pi.');
+const interruptCodex = z.boolean().optional().describe('Only after the task owner agrees to interrupt running local Codex work; call from Claude Code or Pi.');
 const connectionModel = z.strictObject({ id, name: z.string().min(1).max(256).optional(),
   mode: z.enum(['chat', 'image_generation', 'video_generation', 'audio_speech', 'audio_transcription', 'realtime']).optional().describe('按用户资料声明型号类型；realtime 对话需声明 audio 输入与输出，账号权限需实际验证。图片/视频 Guide 可通过 manage_media_guide 补齐。'),
   modalities: z.strictObject({ input: z.array(z.enum(['text', 'image', 'video', 'audio'])).min(1).max(4),

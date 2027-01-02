@@ -11,6 +11,11 @@ import {
   promoteBotWorkspaceToProject,
   resolveBotDeletionOptions,
 } from '../botDeleteProjectCore.js';
+import { repairMovedRepoWorktreeLinks } from '../botDeleteWorktreeRepairCore.js';
+import { configureUserDataDir, getUserDataDir } from '../../userDataPath.js';
+import { commitVolatileAppSession } from '../../appSessionState.js';
+import { newRecycleRecord, writeRecycleRecord } from '../../worktree/recycleJournal.js';
+import { acquireWorktreeRuntimeLease, releaseWorktreeRuntimeLease } from '../../worktree/runtimeLeases.js';
 
 async function openFilePrototype(dir: string) {
   const handle = await fs.open(path.join(dir, 'handle'), 'w');
@@ -462,5 +467,88 @@ describe('botDeleteProjectCore', () => {
     });
 
     expect(promoted.retainedProjectDir).toBeNull();
+  });
+
+  it('refuses workspace promotion while a live worktree runtime lease or active recycle record exists under the workspace', async () => {
+    const prevUserData = getUserDataDir();
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-promote-guards-'));
+    const profileDir = path.join(root, 'profile');
+    const ownerRoot = path.join(profileDir, 'owners', 'owner-1');
+    const projects = path.join(root, 'Projects');
+    const workspace = teammateWorkspaceDir(ownerRoot, 'bot-guarded');
+    const wtDir = path.join(workspace, '.cindy-worktrees', 'wt-live');
+    await fs.mkdir(wtDir, { recursive: true });
+    await fs.writeFile(path.join(workspace, 'notes.txt'), 'keep');
+    configureUserDataDir(profileDir);
+    commitVolatileAppSession('cloud', 'owner-1', true);
+    const lease = await acquireWorktreeRuntimeLease('sess-live', wtDir);
+    expect(lease).not.toBeNull();
+    onTestFinished(async () => {
+      if (lease) await releaseWorktreeRuntimeLease(lease).catch(() => undefined);
+      configureUserDataDir(prevUserData);
+      await fs.rm(root, { recursive: true, force: true });
+    });
+
+    await expect(
+      promoteBotWorkspaceToProject({
+        ownerRoot,
+        botId: 'bot-guarded',
+        displayName: 'Guarded',
+        assertCurrent: () => {},
+        projectCreationRoot: async () => projects,
+      }),
+    ).rejects.toThrow('WORKTREE_BUSY');
+    expect(await fs.readFile(path.join(workspace, 'notes.txt'), 'utf8')).toBe('keep');
+
+    await releaseWorktreeRuntimeLease(lease!);
+    const activeRecord = await newRecycleRecord({
+      sessionId: 'sess-recycling',
+      name: 'wt-live',
+      path: wtDir,
+      baseRepo: workspace,
+      branch: 'cindy/wt-live',
+      sourceBranch: 'main',
+      createdAt: '2026-05-26T00:00:00.000Z',
+      ownerStamp: { dataOwnerId: 'owner-1' },
+    });
+    await writeRecycleRecord({ ...activeRecord, phase: 'removing' });
+
+    await expect(
+      promoteBotWorkspaceToProject({
+        ownerRoot,
+        botId: 'bot-guarded',
+        displayName: 'Guarded',
+        assertCurrent: () => {},
+        projectCreationRoot: async () => projects,
+      }),
+    ).rejects.toThrow('WORKTREE_RECYCLE_IN_PROGRESS');
+    expect(await fs.readFile(path.join(workspace, 'notes.txt'), 'utf8')).toBe('keep');
+  });
+
+  it('refuses symlink and external gitdir targets during moved worktree link repair', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-repair-boundary-'));
+    onTestFinished(() => fs.rm(root, { recursive: true, force: true }));
+    const oldRepo = path.join(root, 'old-repo');
+    const newRepo = path.join(root, 'new-repo');
+    const externalDir = path.join(root, 'external');
+    await fs.mkdir(path.join(newRepo, '.git', 'worktrees', 'escape'), { recursive: true });
+    await fs.mkdir(path.join(newRepo, '.cindy-worktrees'), { recursive: true });
+    await fs.mkdir(externalDir, { recursive: true });
+    await fs.writeFile(path.join(externalDir, '.git'), `gitdir: ${oldRepo}/.git/worktrees/escape\n`);
+    await fs.symlink(
+      externalDir,
+      path.join(newRepo, '.cindy-worktrees', 'escape'),
+      process.platform === 'win32' ? 'junction' : 'dir',
+    );
+    await fs.writeFile(
+      path.join(newRepo, '.git', 'worktrees', 'escape', 'gitdir'),
+      `${oldRepo}/.cindy-worktrees/escape/.git\n`,
+    );
+
+    const repaired = await repairMovedRepoWorktreeLinks(newRepo, [oldRepo], () => {});
+    expect(repaired).toBe(0);
+    expect(await fs.readFile(path.join(externalDir, '.git'), 'utf8')).toBe(
+      `gitdir: ${oldRepo}/.git/worktrees/escape\n`,
+    );
   });
 });

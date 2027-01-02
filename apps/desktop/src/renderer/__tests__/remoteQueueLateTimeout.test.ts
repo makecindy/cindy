@@ -68,6 +68,7 @@ let persisting: ReturnType<typeof Promise.withResolvers<void>> | undefined;
 let stopReply: ReturnType<typeof Promise.withResolvers<AgentInputProjection>> | undefined;
 let nextEnqueue: { gate: Promise<void>; error?: Error } | undefined;
 let held = false;
+let savingNew: ReturnType<typeof Promise.withResolvers<void>> | undefined;
 let releaseOnEnqueue = false;
 let sessionId: string;
 let serial = 0;
@@ -148,7 +149,7 @@ beforeEach(async () => {
   sessionId = 'late-query-' + ++serial;
   first = Promise.withResolvers<unknown>();
   reads = sequence = 0;
-  second = persisting = stopReply = undefined;
+  second = persisting = stopReply = savingNew = undefined;
   nextEnqueue = undefined;
   held = releaseOnEnqueue = false;
   host.length = requests.length = 0;
@@ -162,7 +163,8 @@ beforeEach(async () => {
     logToMain: (_level: string, _scope: string, message: string) => { logged.push(message); },
     remoteOutbox: {
       list: async () => [],
-      upsert: async (entry: { state: string }) => {
+      upsert: async (entry: { state: string; queued?: { content: string } }) => {
+        if (entry.queued?.content === 'three') await savingNew?.promise;
         if (persisting && entry.state === 'confirming' && !held) {
           held = true;
           await persisting.promise;
@@ -726,6 +728,119 @@ it('keeps a stopped recovered message held when leaving the task view', async ()
   cleanup();
   await advance(60_000);
   expect(host).toEqual([]);
+});
+
+const sentAfterStop = () => requests.filter((entry) => !entry.includes('maker:input:stop'));
+const stopCount = () => requests.filter((entry) => entry.includes('maker:input:stop')).length;
+
+function stopRunningTurn() {
+  act(() => {
+    makerChatStore.__applyStatusUpdateForTest(sessionId, {
+      sessionId, status: 'Generating...', isRunning: true, tokenUsage: 0, contextTokens: 0, contextWindow: 0,
+    });
+    makerChatStore.stopSession(sessionId, { keepQueue: true, pauseQueue: true });
+  });
+}
+
+async function prepareStoppedUnconfirmedHead() {
+  await link(false);
+  await queueTwo();
+  await link(true);
+  const gate = Promise.withResolvers<void>();
+  nextEnqueue = { gate: gate.promise, error: new Error('unexpected failure') };
+  first.reject(timeout());
+  await advance(5000);
+  stopRunningTurn();
+  gate.resolve();
+  await advance(60_000);
+  const [head] = makerChatStore.getSnapshot(sessionId).pendingQueue;
+  expect(head?.remoteDelivery?.state).toBe('unconfirmed');
+  expect(host).toEqual([]);
+  return head!;
+}
+
+it.each([
+  ['after reconnect', 'timeout'],
+  ['after reconnect', 'answer'],
+  ['while offline', 'timeout'],
+] as const)('holds queued messages when stopped %s before a late %s', async (when, reply) => {
+  await link(false);
+  await queueTwo();
+  if (when === 'after reconnect') await link(true);
+  stopRunningTurn();
+  await advance(20);
+  if (when === 'while offline') await link(true);
+  if (reply === 'answer') first.resolve(projection());
+  else first.reject(timeout());
+  await advance(60_000);
+  await link(false);
+  await link(true);
+  await advance(60_000);
+  expect(sentAfterStop()).toEqual([]);
+  expect(makerChatStore.getLightSnapshot(sessionId).queuePaused).toBe(true);
+  if (when === 'after reconnect' && reply === 'timeout') {
+    await send('three');
+    expect(host.map((row) => row.text)).toEqual(['one', 'two', 'three']);
+  } else {
+    act(() => makerChatStore.resumeQueue(sessionId));
+    await advance(60_000);
+    expect(host.map((row) => row.text)).toEqual(['one', 'two']);
+  }
+});
+
+it('releases only the clicked stopped message on manual retry', async () => {
+  const head = await prepareStoppedUnconfirmedHead();
+  const stopsBeforeRetry = stopCount();
+  expect(stopsBeforeRetry).toBe(1);
+  await act(async () => {
+    await makerChatStore.retryRemotePendingMessage(sessionId, head.clientId);
+  });
+  await advance(60_000);
+  expect(host.map((row) => row.text)).toEqual(['one']);
+  expect(stopCount()).toBe(stopsBeforeRetry);
+  expect(makerChatStore.getLightSnapshot(sessionId).queuePaused).toBe(true);
+  act(() => makerChatStore.resumeQueue(sessionId));
+  await advance(60_000);
+  expect(host.map((row) => row.text)).toEqual(['one', 'two']);
+});
+
+it('still stops a manually retried message when stopped again before arrival', async () => {
+  const head = await prepareStoppedUnconfirmedHead();
+  const stopsBeforeRetry = stopCount();
+  const retryGate = Promise.withResolvers<void>();
+  nextEnqueue = { gate: retryGate.promise };
+  let retrying: Promise<void> | undefined;
+  act(() => {
+    retrying = makerChatStore.retryRemotePendingMessage(sessionId, head.clientId);
+  });
+  await advance(50);
+  expect(nextEnqueue).toBeUndefined();
+  stopRunningTurn();
+  expect(stopCount()).toBe(stopsBeforeRetry + 1);
+  retryGate.resolve();
+  await act(async () => { await retrying; });
+  await advance(60_000);
+  expect(host.map((row) => row.text)).toEqual(['one']);
+  expect(stopCount()).toBe(stopsBeforeRetry + 2);
+  expect(makerChatStore.getLightSnapshot(sessionId).queuePaused).toBe(true);
+});
+
+it('does not trap a new message that is still saving when stop precedes the late timeout', async () => {
+  await link(false);
+  await link(true);
+  savingNew = Promise.withResolvers<void>();
+  let sending: Promise<unknown> | undefined;
+  act(() => {
+    sending = Promise.resolve(makerChatStore.sendMessage(sessionId, 'three', 'claude', '', 'default', '/synthetic'));
+  });
+  await advance(20);
+  stopRunningTurn();
+  savingNew.resolve();
+  await act(async () => { await sending; });
+  first.reject(timeout());
+  await advance(60_000);
+  expect(host.map((row) => row.text)).toEqual(['three']);
+  expect(makerChatStore.getLightSnapshot(sessionId).queuePaused).toBe(false);
 });
 
 describe('shared-task peer', () => {

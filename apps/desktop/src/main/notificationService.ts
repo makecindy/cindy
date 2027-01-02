@@ -617,7 +617,7 @@ export function initNotificationService(deps: NotificationServiceDeps): void {
                 await drainPersistQueue();
                 await drainSessionActiveTurnWrites(sessionId);
                 if (!canReadReply()) return;
-                const result = await readSessionNotificationPreview(sessionId, true, !finished);
+                const result = await readSessionNotificationPreview(sessionId, true, !finished, identity);
                 if (finished) {
                   if (!lateDesktopTarget || !result.reply || result.suppress || !replyEventId
                     || result.eventId !== replyEventId || !canReadReply()) return;
@@ -633,7 +633,12 @@ export function initNotificationService(deps: NotificationServiceDeps): void {
                 detail = preview.reply?.text;
                 await readAvatar(preview);
               })(), routeRead]),
-              new Promise<void>((resolve) => { timer = setTimeout(resolve, NOTIFICATION_PREVIEW_WAIT_MS); }),
+              new Promise<void>((resolve) => {
+                timer = setTimeout(() => {
+                  if (channels?.mobile && !preview) log.info('[notification] mobile preview timed out before sender lookup completed');
+                  resolve();
+                }, NOTIFICATION_PREVIEW_WAIT_MS);
+              }),
             ]);
           } catch (err) {
             log.warn('[notification] preview unavailable; using fallback', err);

@@ -22,8 +22,9 @@ import {
 import type { ProjectNode } from '../../lib/projectGrouping';
 import { ProjectSettingsDialog } from '../ProjectSettingsDialog';
 
+const translation = vi.hoisted(() => ({ t: (key: string) => key }));
 vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
+  useTranslation: () => translation,
 }));
 
 const OWNER_STAMP = { dataOwnerId: 'owner-1', ownerGeneration: 1 };
@@ -224,6 +225,32 @@ describe('ProjectSettingsDialog', () => {
     await waitFor(() => expect(updateLocalInfo).toHaveBeenCalledWith(expect.objectContaining({
       projectKey: 'local:', importParent: parent, previewPath: parent + '/Demo-2',
     })));
+  });
+
+  it('re-checks the import location when the same parent is picked again after a failed check', async () => {
+    const root = '/default';
+    const parent = '/picked';
+    const snap: HostProjectAliasesSnapshot = { ...makeSnapshot(), creationRoot: root, creationRootSource: 'default' };
+    vi.mocked(window.electronAPI.localDb.projectAliases.snapshot).mockImplementation(async (input) => ({
+      ...snap, ...(input && { folderAvailability: { requestedPath: root + '/Demo', availablePath: root + '/Demo', existingKind: null } }),
+    }));
+    vi.mocked(window.electronAPI.dialog.showOpenDirectory).mockResolvedValue({ success: true, path: parent });
+    const previewProjectImport = vi.fn()
+      .mockRejectedValueOnce(new Error('grant changed'))
+      .mockResolvedValue(parent + '/Demo-2');
+    window.electronAPI.dialog.previewProjectImport = previewProjectImport;
+    const project = makeProject({ deviceLinkDeviceId: null, workingDir: '', displayName: '' });
+    const view = render(<ProjectSettingsDialog project={project} create navigate={vi.fn()} onClose={vi.fn()} />);
+    fireEvent.click(await view.findByRole('radio', { name: 'projectSettings.source_repository' }));
+    fireEvent.change(view.getByLabelText('projectSettings.repository'), { target: { value: 'https://example.com/team/Demo.git' } });
+    const choose = view.getByRole('button', { name: 'projectSettings.chooseImportParent' });
+    fireEvent.click(choose);
+    expect(await view.findByText('projectSettings.checkLocationFailed')).toBeTruthy();
+    expect(previewProjectImport).toHaveBeenCalledTimes(1);
+    fireEvent.click(choose);
+    expect(await view.findByText(parent + '/Demo-2')).toBeTruthy();
+    expect(previewProjectImport).toHaveBeenCalledTimes(2);
+    expect(view.queryByText('projectSettings.checkLocationFailed')).toBeNull();
   });
 
   it('creates a prefilled local folder with the picker proof it was opened with and its saved name', async () => {

@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
+import i18n from 'i18next';
+import { toast } from '@/lib/toast';
 import type { MenubarState } from '../../shared/menubarQuota';
 
 export function useMenubarSetting(active = true) {
@@ -46,6 +48,7 @@ export function useMenubarSetting(active = true) {
       const next = await window.electronAPI.windowBehavior.setMenubarEnabled(enabled);
       if (mounted.current && generation.current === current) setState(next);
     } catch {
+      toast.error(i18n.t('settings.agentResource.saveFailed'));
       if (mounted.current && generation.current === current) void refresh();
     } finally {
       if (mounted.current) setBusy(false);

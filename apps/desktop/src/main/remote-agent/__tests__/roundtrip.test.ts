@@ -49,7 +49,7 @@ import { BREAKER_FAILURE_THRESHOLD, BREAKER_PROBE_BACKOFF_BASE_MS } from '@cindy
 import { createResponsivenessTracker, isProviderShareHostProbeEligible, OPEN_LINK_OBSERVATION_CHANNEL } from '../../device-link/responsivenessTracker';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { RemoteConnectionPool } from '../controller/connectionPool';
+import { isRemoteCapacityRejection, RemoteConnectionPool } from '../controller/connectionPool';
 import * as registry from '../../process-monitor/codex-process-registry';
 import { RemoteAgentPoller } from '../controller/poller';
 import { RemoteAgentRunClient, remoteAgentInvoker } from '../controller/runClient';
@@ -1835,6 +1835,38 @@ describe('remote agent round trip', () => {
       await session.close();
       host.dispose();
       forgetCredentialGrants(`cancel-${end}`);
+    }
+  });
+
+  it('preserves a confirmed Worker open rejection through the device starter before a second runtime starts', async () => {
+    const host = createHost(() => ({ perDevice: 1, total: 1, idleMinutes: 0 }));
+    const transport = makeDeps(host);
+    const start = createDeviceAgentStarter({
+      remoteInvoke: async (_, _channel, args) => {
+        try {
+          return { ok: true, result: await transport.invoke(args) };
+        } catch (error) {
+          if (!(error instanceof Error)) throw error;
+          return { ok: false, error: { code: 'IPC_ERROR', message: error.message } };
+        }
+      },
+      rgPath: () => RG, mcpProviders: () => [], prepareMcpBridge: async () => null, makerMemory: () => undefined,
+      captureKnownFileBefore: async () => {}, noteOpaqueTurnChange() {}, logger: historyLogger,
+    });
+    const first = await startRemoteAgentSession('claude-code', {
+      sessionId: randomUUID(), workingDir: project, model: 'm',
+    }, transport);
+    try {
+      const pending = start({ agentKind: 'claude-code', deviceId: 'agent-computer', options: {
+        sessionId: randomUUID(), workingDir: project, model: 'm', vendorOptions: { orcaRole: 'worker' },
+      } });
+      await expect(pending).rejects.toMatchObject({ name: 'AgentStartupResourcesReleasedError' });
+      await expect(pending.catch((error: Error) => isRemoteCapacityRejection(error.cause))).resolves.toBe(true);
+      expect(hostInputs).toHaveLength(1);
+      expect(host.limitUsage().total).toBe(1);
+    } finally {
+      await first.close({ reason: 'navigation' });
+      await host.dispose();
     }
   });
 
@@ -5948,7 +5980,8 @@ describe('shared startup lease budget', () => {
       startupEnd: undefined as { reason: string; idleReclaimed?: true } | undefined,
       switchAvailable: true, pauseSwitch: false, legacySwitch: false, closeLinkOnFailure: false,
       blockClose: false, failClose: false, blockCleanup: false, failCleanup: false, blockAgentCaps: false,
-      maxRuns: 10, idleReclaimMinutes: undefined as number | undefined,
+      maxRuns: 10, idleReclaimMinutes: undefined as number | undefined, extraMethods: [] as string[],
+      beforeAllocate: undefined as (() => Promise<void>) | undefined, canCheckBeforeSend: true, replyTimeout: undefined as Promise<void> | undefined,
       blockPrepare: false, preparing: false, blockAllocation: false, ownerOffline: false, ownerPaused: false, loseGrantOnOpen: false,
       directStatusBatch: false, agentNetStandby: false, authorityOffline: false, localFirst: false, loseOpenAck: false, rejectHandoff: false };
     const emit = (run: Run, value: unknown) => run.onData(Buffer.from(JSON.stringify(value) + '\n'), false);
@@ -5964,7 +5997,7 @@ describe('shared startup lease budget', () => {
           body: Buffer.from(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} })).toString('base64') } });
         return;
       }
-      const item = { t: 'started', handle: { id: state.startedId ?? 'sdk-' + run.runId, model: 'm', shadowDir: '', methods: state.pluginEngine ? ['setModel', 'setVendorOptions'] : ['setModel'], state: {} } };
+      const item = { t: 'started', handle: { id: state.startedId ?? 'sdk-' + run.runId, model: 'm', shadowDir: '', methods: state.pluginEngine ? ['setModel', 'setVendorOptions'] : ['setModel', ...state.extraMethods], state: {} } };
       const end = state.startupEnd;
       if (end && end.reason !== 'missing') {
         run.onData(Buffer.from(`${JSON.stringify(item)}\n${JSON.stringify({ t: 'closed', ...end })}\n`), true);
@@ -5982,10 +6015,21 @@ describe('shared startup lease budget', () => {
       else if (state.ready || sessions.get(run.runId) === 'sibling') started(run);
     });
     vi.spyOn(RemoteAgentPoller.prototype, 'unregister').mockImplementation(() => {});
-    const remoteInvoke = vi.fn(async (device: string, _channel: string, args: unknown[]) => {
+    const remoteInvoke = vi.fn(async (device: string, _channel: string, args: unknown[], options?: { preSend?: () => void; beforeDispatch?: () => void; onRequestWritten?: () => void }) => {
       const request = args[0] as { op: string; method?: string; sessionId?: string; generation?: string; admissionId?: string; preferredExecutorDeviceId?: string;
         runId?: string; callId?: string; requestId?: string;
         payload?: { json?: { sessionId: string; requireGroupSwitchToken?: true; options?: Record<string, unknown> } } };
+      if (state.replyTimeout && request.op === 'call' && request.method === 'send') {
+        options?.beforeDispatch?.();
+        options?.onRequestWritten?.();
+        await state.replyTimeout;
+        throw new DeviceLinkError('INVOKE_TIMEOUT', 'no invoke-result within 30000ms after first socket write');
+      }
+      if (request.op === 'allocate' && state.beforeAllocate) {
+        await state.beforeAllocate();
+        options?.preSend?.();
+        options?.onRequestWritten?.();
+      }
       calls.push({ device, ...request });
       if (device === owner && state.ownerOffline) throw Object.assign(new Error('owner offline'), { code: 'NOT_CONNECTED' });
       if (device === owner && state.ownerPaused) throw new Error('[REMOTE_AGENT_SHARE_PAUSED] the owner has paused this share');
@@ -6051,7 +6095,7 @@ describe('shared startup lease budget', () => {
       return { ok: true, result: {} };
     });
     const start = createDeviceAgentStarter({
-      remoteInvoke, renewSharedProviderLink: peer => historyOpenLink(peer),
+      remoteInvoke, canCheckBeforeSend: () => state.canCheckBeforeSend, renewSharedProviderLink: peer => historyOpenLink(peer),
       rgPath: () => RG, codexPath: () => 'fixture-never-spawned', mcpProviders: () => [],
       prepareMcpBridge: async (_providers, _logger, ctx) => {
         if (state.localFailure) throw new Error(state.localFailure);
@@ -7289,8 +7333,9 @@ describe('shared startup lease budget', () => {
     await resumed.close();
   });
 
-  async function resumeBeforeRenewal(online: boolean | undefined) {
-    const f = fixture(); f.state.ready = true; f.state.duration = 30 * 60_000;
+  async function resumeBeforeRenewal(online: boolean | undefined, agentKind: AgentKind = 'codex') {
+    const f = fixture(); f.state.ready = true; f.state.duration = 30 * 60_000; f.state.agentKind = agentKind;
+    f.state.extraMethods = ['getContextUsage'];
     if (online !== undefined) guestPermission.availabilityOwner = { hostDeviceId: 'owner-o', memberId: 'member', hostOnline: true };
     const first = await f.open('history-renew');
     await first.close({ reason: 'navigation' });
@@ -7324,6 +7369,293 @@ describe('shared startup lease budget', () => {
       } finally { await resumed.close({ reason: 'account-boundary' }); }
     },
   );
+
+  async function resumeWithSession(agentKind: AgentKind = 'codex') {
+    const { f, resumed } = await resumeBeforeRenewal(true, agentKind);
+    const reading = deferred();
+    const warn = vi.spyOn(historyLogger, 'warn');
+    warn.mockClear();
+    let paused = false;
+    const events = resumed.events.bind(resumed);
+    resumed.events = () => ({
+      [Symbol.asyncIterator]() {
+        const source = events()[Symbol.asyncIterator]();
+        return { next: async () => { if (paused) await reading.promise; return source.next(); } };
+      },
+    });
+    const session = new Session({ id: 'history-renew', agentKind, workDir: project,
+      handle: resumed, capabilities: {} as never, logger: historyLogger as never, turnStallMs: 0 });
+    const run = () => [...f.runs.values()].at(-1)!;
+    const event = (value: Record<string, unknown>) => f.emit(run(), { t: 'event', event: { source: agentKind, data: {}, ...value } });
+    return { f, resumed, session, run, event,
+      pauseReading: () => { paused = true; },
+      resumeReading: () => { paused = false; reading.resolve(); },
+      warnings: () => warn.mock.calls.filter((call: unknown[]) => String(call[0]).includes('authorization renewal failed')),
+      allocations: () => f.calls.filter(call => call.op === 'allocate').length };
+  }
+
+  it.each((['codex', 'claude-code', 'pi'] as const).flatMap(agentKind =>
+    (['done', 'terminal-error', 'stopped', 'reconnected', 'rejected-send'] as const).map(end => ({ agentKind, end }))),
+  )('stops renewing a reused grant once its turn is over, even before the ending is read: $agentKind $end', async ({ agentKind, end }) => {
+    const t = await resumeWithSession(agentKind);
+    try {
+      t.pauseReading();
+      expect(await t.session.send('continue')).toMatchObject({ accepted: true });
+      t.f.emit(t.run(), { t: 'state', state: { turnRunning: true } });
+      t.event({ type: 'text', data: { text: 'working' } });
+      if (end === 'stopped') await t.session.abort();
+      else if (end === 'reconnected') {
+        t.f.emit(t.run(), { t: 'closed', reason: 'provider-restarting' });
+        await t.resumed.getContextUsage!();
+        expect(t.f.calls.filter(call => call.op === 'open')).toHaveLength(3);
+      } else {
+        t.event(end === 'terminal-error' ? { type: 'error', data: { message: 'failed', isTerminal: true } } : { type: 'done' });
+        t.f.emit(t.run(), { t: 'state', state: { turnRunning: false } });
+      }
+      if (end === 'rejected-send') {
+        t.f.state.holdSend = true;
+        const sending = t.resumed.send({ type: 'user', content: 'not accepted' }).catch((error: unknown) => error);
+        await flush();
+        const callId = t.f.calls.filter(call => call.method === 'send').at(-1)!.callId;
+        t.f.emit(t.run(), { t: 'result', callId, ok: false, error: {
+          code: 'TURN_DISPATCH_REJECTED', message: 'not accepted' } });
+        expect(await sending).toBeInstanceOf(Error);
+      }
+      await vi.advanceTimersByTimeAsync(60_001);
+      expect(t.allocations()).toBe(1);
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      expect(t.allocations()).toBe(1);
+      expect(liveSharedTaskTarget('history-renew', t.f.owner)).toBeNull();
+    } finally { t.resumeReading(); await t.session.close(); }
+  });
+
+  it.each((['codex', 'claude-code', 'pi'] as const).flatMap(agentKind =>
+    (['silent', 'idle-snapshot', 'rejected-send', 'failed-send', 'after-idle-stop'] as const).map(mode => ({ agentKind, mode }))),
+  )('keeps renewing a reused grant while its turn is still running: $agentKind $mode', async ({ agentKind, mode }) => {
+    const t = await resumeWithSession(agentKind);
+    try {
+      expect(await t.session.send('continue')).toMatchObject({ accepted: true });
+      if (mode === 'after-idle-stop') {
+        t.event({ type: 'done' });
+        await flush();
+        await t.session.abort();
+        await t.resumed.abort();
+        t.event({ type: 'text', data: { text: 'background result' } });
+      }
+      if (mode === 'idle-snapshot') {
+        t.f.emit(t.run(), { t: 'state', state: { turnRunning: true } });
+        t.f.emit(t.run(), { t: 'state', state: { turnRunning: false } });
+      }
+      if (mode === 'rejected-send' || mode === 'failed-send') {
+        t.f.state.holdSend = true;
+        const sending = t.resumed.send({ type: 'user', content: 'not accepted' }).catch((error: unknown) => error);
+        await flush();
+        const callId = t.f.calls.filter(call => call.method === 'send').at(-1)!.callId;
+        t.f.emit(t.run(), { t: 'result', callId, ok: false, error: {
+          code: mode === 'rejected-send' ? 'TURN_DISPATCH_REJECTED' : 'AGENT_ERROR', message: 'not accepted' } });
+        expect(await sending).toBeInstanceOf(Error);
+      }
+      await vi.advanceTimersByTimeAsync(60_001);
+      expect(t.allocations()).toBe(2);
+      await vi.advanceTimersByTimeAsync(20 * 60_000);
+      expect(liveSharedTaskTarget('history-renew', t.f.owner)).toBe(t.f.target);
+    } finally { t.resumeReading(); await t.session.close(); }
+  });
+
+  it.each(['ends', 'continues'] as const)('decides whether to renew when the request is written, not when it is queued: turn %s', async mode => {
+    const t = await resumeWithSession();
+    const writing = deferred();
+    try {
+      expect(await t.session.send('continue')).toMatchObject({ accepted: true });
+      let queued = 0;
+      t.f.state.beforeAllocate = () => { queued += 1; return writing.promise; };
+      await vi.advanceTimersByTimeAsync(60_001);
+      expect(queued).toBe(1);
+      if (mode === 'ends') { t.event({ type: 'done' }); await flush(); }
+      writing.resolve();
+      await flush();
+      expect(t.allocations()).toBe(mode === 'ends' ? 1 : 2);
+      expect(t.f.calls.filter(call => call.op === 'direct-release')).toEqual([]);
+      expect(liveSharedTaskTarget('history-renew', t.f.owner)).toBe(t.f.target);
+      expect(t.warnings()).toEqual([]);
+      if (mode === 'ends') {
+        t.f.state.beforeAllocate = undefined;
+        expect(await t.session.send('next')).toMatchObject({ accepted: true });
+        await flush();
+        expect(t.allocations()).toBe(2);
+      }
+    } finally { writing.resolve(); await t.session.close(); }
+  });
+
+  it('keeps an allocation that was already written when the turn ends before the reply', async () => {
+    const t = await resumeWithSession();
+    const invoke = t.f.remoteInvoke.getMockImplementation()!;
+    let wrote = false;
+    try {
+      expect(await t.session.send('continue')).toMatchObject({ accepted: true });
+      t.f.remoteInvoke.mockImplementation(async (device, channel, args, options) => {
+        const result = await invoke(device, channel, args, options);
+        if ((args[0] as { op: string }).op !== 'allocate') return result;
+        options?.preSend?.();
+        options?.onRequestWritten?.();
+        wrote = true;
+        t.event({ type: 'done' });
+        await flush();
+        options?.preSend?.();
+        return result;
+      });
+      await vi.advanceTimersByTimeAsync(60_001);
+      expect(wrote).toBe(true);
+      expect(t.warnings()).toEqual([]);
+      expect(t.f.calls.filter(call => call.op === 'direct-release')).toEqual([]);
+      await vi.advanceTimersByTimeAsync(15 * 60_000);
+      expect(liveSharedTaskTarget('history-renew', t.f.owner)).toBe(t.f.target);
+    } finally { await t.session.close(); }
+  });
+
+  it('still renews through a background service that cannot check before sending', async () => {
+    const t = await resumeWithSession();
+    t.f.state.canCheckBeforeSend = false;
+    try {
+      expect(await t.session.send('continue')).toMatchObject({ accepted: true });
+      await vi.advanceTimersByTimeAsync(60_001);
+      expect(t.allocations()).toBe(2);
+      const allocated = t.f.remoteInvoke.mock.calls.filter(call => (call[2][0] as { op: string }).op === 'allocate').at(-1)!;
+      expect(allocated[3]?.preSend).toBeUndefined();
+      expect(allocated[3]?.onRequestWritten).toBeUndefined();
+    } finally { await t.session.close(); }
+  });
+
+  async function resumeAvailabilityWithSession(
+    onFetch: (attempt: number, generation: string) => Promise<Response>,
+    refresh: () => Promise<boolean> = async () => true,
+  ) {
+    const f = fixture(); f.state.ready = true; f.state.duration = 30 * 60_000;
+    f.state.canCheckBeforeSend = false;
+    f.state.extraMethods = ['getContextUsage'];
+    guestPermission.availabilityOwner = { hostDeviceId: 'owner-o', memberId: 'member', hostOnline: true, standbyOnline: true };
+    vi.spyOn(availability, 'lookupShareAvailability').mockResolvedValue(null);
+    const releases = vi.spyOn(availability, 'reportShareAvailabilityStatus').mockResolvedValue(undefined);
+    let attempts = 0;
+    const http = createServerApiClient({
+      auth: { getAccessToken: () => 'fixture', refresh, invalidateSession: vi.fn() },
+      log: historyLogger, locale: () => 'zh-CN',
+      fetch: async () => onFetch(++attempts, f.generation),
+    });
+    vi.spyOn(desktopApi, 'serverApiFetch').mockImplementation((path, options) => http(path, options));
+    historyOpenLink.mockRejectedValueOnce(Object.assign(new Error('owner link unavailable'), { code: 'DEVICE_OFFLINE' }));
+    const first = await f.open('history-renew');
+    await first.close({ reason: 'navigation' });
+    await vi.advanceTimersByTimeAsync(19 * 60_000);
+    const resumed = await f.open('history-renew', f.owner, 'm', 'native-only-on-m');
+    const warn = vi.spyOn(historyLogger, 'warn');
+    warn.mockClear();
+    const session = new Session({ id: 'history-renew', agentKind: 'codex', workDir: project,
+      handle: resumed, capabilities: {} as never, logger: historyLogger as never, turnStallMs: 0 });
+    const run = () => [...f.runs.values()].at(-1)!;
+    const event = (value: Record<string, unknown>) => f.emit(run(), { t: 'event', event: { source: 'codex', data: {}, ...value } });
+    return { f, session, event, releases,
+      attempts: () => attempts,
+      warnings: () => warn.mock.calls.filter((call: unknown[]) => String(call[0]).includes('authorization renewal failed')) };
+  }
+
+  it.each(['ends', 'continues'] as const)('decides whether to renew through availability before the HTTP retry write: turn %s', async mode => {
+    const refreshing = deferred();
+    let refreshCalls = 0;
+    const t = await resumeAvailabilityWithSession(async (attempt, generation) => {
+      if (attempt === 2) return Response.json({ error: { code: 'TOKEN_EXPIRED' } }, { status: 401 });
+      return Response.json({
+        shareId: 'startup-budget', sessionId: 'history-renew', kind: 'codex', model: 'm',
+        executorDeviceId: 'executor-m', generation, expiresAt: Date.now() + 30 * 60_000,
+      });
+    }, async () => { refreshCalls += 1; await refreshing.promise; return true; });
+    try {
+      expect(t.attempts()).toBe(1);
+      expect(await t.session.send('continue')).toMatchObject({ accepted: true });
+      await vi.advanceTimersByTimeAsync(60_001);
+      expect(t.attempts()).toBe(2);
+      expect(refreshCalls).toBe(1);
+      if (mode === 'ends') { t.event({ type: 'done' }); await flush(); }
+      refreshing.resolve();
+      await flush();
+      expect(t.attempts()).toBe(mode === 'ends' ? 2 : 3);
+      expect(t.f.calls.filter(call => call.op === 'direct-release')).toEqual([]);
+      expect(liveSharedTaskTarget('history-renew', t.f.owner)).toBe(t.f.target);
+      expect(t.warnings()).toEqual([]);
+      if (mode === 'ends') {
+        expect(await t.session.send('next')).toMatchObject({ accepted: true });
+        await flush();
+        expect(t.attempts()).toBe(3);
+      }
+    } finally { refreshing.resolve(); await t.session.close(); }
+  });
+
+  it('keeps an availability allocation that was already written when the turn ends before the HTTP reply', async () => {
+    const replying = deferred();
+    const renewedGeneration = '22222222-2222-4222-8222-222222222222';
+    const t = await resumeAvailabilityWithSession(async (attempt, generation) => {
+      if (attempt === 2) {
+        await replying.promise;
+        return Response.json({
+          shareId: 'startup-budget', sessionId: 'history-renew', kind: 'codex', model: 'm',
+          executorDeviceId: 'executor-m', generation: renewedGeneration, expiresAt: Date.now() + 30 * 60_000,
+        });
+      }
+      return Response.json({
+        shareId: 'startup-budget', sessionId: 'history-renew', kind: 'codex', model: 'm',
+        executorDeviceId: 'executor-m', generation, expiresAt: Date.now() + 30 * 60_000,
+      });
+    });
+    try {
+      expect(t.attempts()).toBe(1);
+      expect(await t.session.send('continue')).toMatchObject({ accepted: true });
+      await vi.advanceTimersByTimeAsync(60_001);
+      expect(t.attempts()).toBe(2);
+      t.event({ type: 'done' });
+      await flush();
+      replying.resolve();
+      await flush();
+      expect(t.warnings()).toEqual([]);
+      expect(t.releases.mock.calls.filter(call => call[2] === renewedGeneration && call[3] === false)).toEqual([]);
+      await vi.advanceTimersByTimeAsync(15 * 60_000);
+      expect(liveSharedTaskTarget('history-renew', t.f.owner)).toBe(t.f.target);
+    } finally {
+      replying.resolve();
+      await t.session.close();
+    }
+  });
+
+  it.each((['codex', 'claude-code', 'pi'] as const).flatMap(agentKind =>
+    (['error-reply', 'no-reply'] as const).map(outcome => ({ agentKind, outcome }))),
+  )('closes the task instead of renewing it when a send has no known outcome: $agentKind $outcome', async ({ agentKind, outcome }) => {
+    const t = await resumeWithSession(agentKind);
+    try {
+      expect(await t.session.send('continue')).toMatchObject({ accepted: true });
+      t.event({ type: 'done' });
+      await flush();
+      const replyTimeout = deferred();
+      if (outcome === 'no-reply') t.f.state.replyTimeout = replyTimeout.promise;
+      else t.f.state.holdSend = true;
+      const sending = t.session.send('next').catch((error: unknown) => error);
+      await flush();
+      if (outcome === 'error-reply') {
+        const callId = t.f.calls.filter(call => call.method === 'send').at(-1)!.callId;
+        t.f.emit(t.run(), { t: 'result', callId, ok: false, error: { code: 'AGENT_ERROR', message: 'unknown' } });
+      } else {
+        await vi.advanceTimersByTimeAsync(30_000);
+        replyTimeout.resolve();
+        await vi.advanceTimersByTimeAsync(30_000);
+      }
+      expect(await sending).toBeInstanceOf(Error);
+      const allocated = t.allocations();
+      expect(t.session.getStatus()).toBe('active');
+      await vi.advanceTimersByTimeAsync(250);
+      expect(t.session.getStatus()).toBe('closed');
+      expect(liveSharedTaskTarget('history-renew', t.f.owner)).toBeNull();
+      await vi.advanceTimersByTimeAsync(25 * 60_000);
+      expect(t.allocations()).toBe(allocated);
+    } finally { await t.session.close(); }
+  });
 
   it('requests an overdue renewal as soon as a restored online turn starts', async () => {
     const { f, resumed } = await resumeBeforeRenewal(true);

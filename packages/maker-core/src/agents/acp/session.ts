@@ -401,6 +401,7 @@ export class AcpAuthRequiredError extends Error {
 }
 
 export class AcpActionRequiredError extends Error {
+  readonly reason = ACP_ACTION_REQUIRED_REASON;
   readonly #actionRequired: AcpCindyActionRequired;
 
   constructor(actionRequired: AcpCindyActionRequired) {
@@ -612,10 +613,18 @@ function conversationUpdateBytes(update: AcpRecord): number {
     ? Buffer.byteLength(content.text, 'utf8') : 0;
 }
 
+const MAX_PENDING_HOST_TOOL_REPORTS = 2048;
+
+function isToolReport(kind: unknown): boolean {
+  return kind === 'tool_call' || kind === 'tool_call_update' || kind === 'subagent_update';
+}
+
 class AcpRouter {
   private target: AcpSession | null = null;
   private buffered: AcpRecord[] = [];
   private replayCutoff = 0;
+  private replayingTools = false;
+  private liveToolReports = 0;
   private announced = new Set<string>();
   private runtimeRefreshRequest: AcpRecord | null = null;
 
@@ -634,13 +643,17 @@ class AcpRouter {
       && (update.sessionUpdate === 'user_message_chunk' || update.sessionUpdate === 'agent_message_chunk')) {
       this.historyTextBytes += conversationUpdateBytes(update);
     }
+    if (this.hostToolsOnly && isToolReport(update.sessionUpdate)) {
+      if (this.replayingTools) return;
+      this.liveToolReports += 1;
+      if (this.liveToolReports <= MAX_PENDING_HOST_TOOL_REPORTS) this.buffered.push(params);
+      return;
+    }
     if (update.sessionUpdate === 'subagent_update') {
       const childId = asNonEmptyString(update.sessionId);
       if (childId && this.announced.size < 1024) this.announced.add(childId);
     }
     if (STATE_UPDATES.has(update.sessionUpdate) || update.sessionUpdate === 'subagent_update'
-      || (this.hostToolsOnly && this.buffered.length < 2048
-        && (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update'))
       || (this.buffered.length < 2048 && typeof params.sessionId === 'string' && this.announced.has(params.sessionId))) this.buffered.push(params);
   }
 
@@ -651,11 +664,19 @@ class AcpRouter {
     throw methodNotFound(method);
   }
 
+  beginLoad(): void {
+    this.replayingTools = true;
+  }
+
   markSessionOpened(): void {
+    this.replayingTools = false;
     this.replayCutoff = this.buffered.length;
   }
 
   attach(session: AcpSession, dropConfigUpdates: boolean): void {
+    if (this.liveToolReports > MAX_PENDING_HOST_TOOL_REPORTS) {
+      throw new Error('[ACP_HOST_TOOLS_ONLY_VIOLATION] Too many tool reports before session startup completed.');
+    }
     this.target = session;
     const buffered = this.buffered;
     const cutoff = this.replayCutoff;
@@ -666,7 +687,7 @@ class AcpRouter {
       const params = buffered[i]!;
       const kind = asRecord(params.update).sessionUpdate;
       if (dropConfigUpdates && i < cutoff && (kind === 'config_option_update' || kind === 'current_mode_update')) continue;
-      const history = session.resumeOutcome === 'loaded' && i < cutoff;
+      const history = session.resumeOutcome === 'loaded' && i < cutoff && !(this.hostToolsOnly && isToolReport(kind));
       if (history && params.sessionId !== session.id && kind !== 'subagent_update') continue;
       session.handleNotification('session/update', params, history);
     }
@@ -804,7 +825,8 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
     const missing = (opts.requiredMcpServers ?? []).filter((name) => !accepted.some((server) => server.name === name));
     if (missing.length > 0) throw new AcpRequiredMcpUnavailableError(missing);
     const application = opts.hostToolsOnly;
-    if (application && (accepted.length !== 1 || accepted[0]?.name !== application.mcpName)) {
+    if (application && (accepted.length !== 1 || accepted[0]?.name !== application.mcpName
+      || !('type' in accepted[0]) || accepted[0].type !== 'http')) {
       throw new AcpRequiredMcpUnavailableError([application.mcpName]);
     }
     const additionalDirs = !opts.reviewMode && init.agentCapabilities.sessionCapabilities.additionalDirectories
@@ -862,6 +884,7 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
         throw new AcpResumeUnavailableError(opts.resumeSessionId, 'unsupported');
       }
       try {
+        if (method === 'session/load') router.beginLoad();
         result = await connection.request(
           method,
           { ...sessionParams, sessionId: opts.resumeSessionId },
@@ -2459,10 +2482,11 @@ export class AcpSession {
       if (params.sessionId === this.id) this.requestRuntimeRefresh();
       return;
     }
-    if (method !== 'session/update' || typeof params.sessionId !== 'string') return;
+    if (method !== 'session/update') return;
     const update = asRecord(params.update);
     const isToolCall = update.sessionUpdate === 'tool_call';
     const isToolUpdate = isToolCall || update.sessionUpdate === 'tool_call_update';
+    const updatedToolCallId = isToolUpdate ? asNonEmptyString(update.toolCallId) : undefined;
     if (this.hostToolsOnly) {
       if (this.closing || this.ended) return;
       if (update.sessionUpdate === 'subagent_update') {
@@ -2470,18 +2494,16 @@ export class AcpSession {
         return;
       }
       if (isToolUpdate) {
+        if (!isToolCall && params.sessionId === this.id && !('name' in update)
+          && updatedToolCallId && this.translator.isSettledToolCall(updatedToolCallId)) return;
         if (!replay && (params.sessionId !== this.id || !this.isApplicationToolCall(update, update.sessionUpdate === 'tool_call_update'))) {
           this.stopForHostToolsOnlyViolation();
         }
         if (replay || this.closing || params.sessionId !== this.id) return;
       }
     }
-    if (replay && update.sessionUpdate === 'subagent_update') {
-      this.subagents.announce(this.id, params.sessionId, update, true);
-      return;
-    }
-    if (this.subagents.handle(this.id, params.sessionId, update) || params.sessionId !== this.id) return;
-    const updatedToolCallId = isToolUpdate ? asNonEmptyString(update.toolCallId) : undefined;
+    if (typeof params.sessionId !== 'string') return;
+    if (this.subagents.handle(this.id, params.sessionId, update, replay) || params.sessionId !== this.id) return;
     if (!replay && !isToolCall && updatedToolCallId && this.cancelledToolCallIds.has(updatedToolCallId)) return;
     switch (update.sessionUpdate) {
       case 'config_option_update':

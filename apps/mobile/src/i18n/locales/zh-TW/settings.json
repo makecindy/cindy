@@ -885,5 +885,34 @@
       "unknownOutcome": "確認前連線中斷，已重新整理清單以檢視最新狀態。",
       "actionFailed": "更新 MCP 伺服器失敗，請重試。"
     }
+  },
+  "voiceKeyboard": {
+    "label": "語音輸入法",
+    "screenTitle": "語音輸入法",
+    "openAccessibility": "開啟語音輸入法設定",
+    "statusAdded": "已新增",
+    "statusNotAdded": "未新增",
+    "statusSetup": "待開啟",
+    "unavailable": "僅內部測試版可用",
+    "step1Title": "步驟 1 · 新增系統鍵盤",
+    "systemStatusLabel": "系統鍵盤",
+    "step1Line1": "點擊下方「前往系統設定」，再進入「鍵盤」",
+    "step1Line2": "依序開啟「Cindy」與「允許完整取用」",
+    "openSettings": "前往系統設定",
+    "step1Footer": "「允許完整取用」僅用於與 Cindy 主應用同步麥克風錄音與潤飾結果，不會記錄其他輸入內容。",
+    "step2Title": "步驟 2 · 開啟語音通道",
+    "channelStatusLabel": "語音通道",
+    "channelArmed": "已開啟 · 剩餘 {{minutes}} 分鐘",
+    "channelIdle": "未開啟",
+    "enableChannel": "開啟語音通道",
+    "extendChannel": "延長 15 分鐘",
+    "disableChannel": "關閉語音通道",
+    "armFailed": "未能開啟語音通道。在系統設定中允許 Cindy 使用麥克風後重試。",
+    "openSettingsForMic": "前往系統設定開啟麥克風",
+    "step2Footer": "iOS 要求由主應用開啟背景語音通道。每次開啟有效 15 分鐘，期間可在任意 App 中按住說話。",
+    "tryTitle": "步驟 3 · 馬上試一下",
+    "tryPlaceholder": "點這裡彈出鍵盤，長按左下角地球鍵切換到「Cindy」試說一句…",
+    "tryFooter": "按住說話放開自動潤飾，輕點進入免持模式，右滑切換中英即時翻譯。",
+    "clearDraft": "清除"
   }
 }

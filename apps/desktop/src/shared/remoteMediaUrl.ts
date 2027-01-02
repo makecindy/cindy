@@ -235,6 +235,23 @@ export function stripRemoteMediaPreview(url: string): string {
   }
 }
 
+const REMOTE_MEDIA_REQUESTED_QUERY = 'requested';
+
+export function toRequestedRemoteMediaUrl(url: string): string {
+  if (!isRemoteMediaUrl(url)) return url;
+  try {
+    const u = new URL(url);
+    u.searchParams.set(REMOTE_MEDIA_REQUESTED_QUERY, '1');
+    return u.toString();
+  } catch {
+    return url;
+  }
+}
+
+export function isRequestedRemoteMediaUrl(url: string): boolean {
+  return isRemoteMediaUrl(url) && URL.canParse(url) && new URL(url).searchParams.has(REMOTE_MEDIA_REQUESTED_QUERY);
+}
+
 export const REMOTE_MEDIA_RETRY_QUERY = 'retry';
 const REMOTE_MEDIA_RETRY_TOKEN_RE = /^[A-Za-z0-9_-]{1,32}$/;
 

@@ -72,7 +72,10 @@ export const STRICT_RULES = [
   'noAdHocExecutionPolicyGates',
   'noDirectFrontmatterParser',
   'noStartupBareExit',
+  'noMainProcessFsWatch',
 ];
+
+const FS_WATCH_DETAIL = 'use watchPath from pathWatch.ts: a directory fs.watch freezes the macOS main process while fseventsd restarts';
 
 export const RATCHET_RULES = [
   'noBareConsoleLog',
@@ -86,6 +89,7 @@ export const RATCHET_RULES = [
   'mobileWholeDeviceLinkSubscription',
   'mobileInlineScreenOptions',
   'mobileCallbackOnLiveTaskState',
+  'desktopPersistentUseCallback',
 ];
 
 const LOCKED_BW_BOOLEANS = {
@@ -637,10 +641,21 @@ export function scanFileSource(relPath, code) {
   const isLoggerFile = rel.endsWith('/logger.ts') || rel === 'apps/desktop/src/main/logger.ts';
   const inLocalDb = rel.startsWith('apps/desktop/src/main/localDb/') || rel.startsWith('apps/desktop/drizzle/');
   const isTsxOrJsx = rel.endsWith('.tsx') || rel.endsWith('.jsx');
+  const guardsFsWatch = inDesktopMain && rel !== 'apps/desktop/src/main/pathWatch.ts' &&
+    rel !== 'apps/desktop/src/main/path-watch-host/PathWatchServer.ts';
+  const fsNamespaces = new Set();
+  const accessedName = (node) => {
+    if (ts.isPropertyAccessExpression(node)) return node.name.text;
+    return ts.isElementAccessExpression(node) && ts.isStringLiteralLike(node.argumentExpression) ? node.argumentExpression.text : null;
+  };
+  const isFsObject = (node) => ts.isIdentifier(node)
+    ? fsNamespaces.has(node.text)
+    : ['promises', 'default'].includes(accessedName(node)) && isFsObject(node.expression);
   const topLevelFns = isTsxOrJsx ? collectTopLevelFunctions(ts, sf) : null;
 
   let fileReadsIno = false;
   const nonBigintStatLines = [];
+  const useCallbackAliases = new Set(['useCallback']);
 
   function checkImportSpecifier(spec, isTypeOnly, node) {
     if (inPackages && !isTypeOnly) {
@@ -661,6 +676,17 @@ export function scanFileSource(relPath, code) {
   }
 
   function visit(node) {
+    if (
+      guardsFsWatch && accessedName(node) === 'watch' && isFsObject(node.expression)
+    ) {
+      add('noMainProcessFsWatch', lineOf(sf, node), FS_WATCH_DETAIL);
+    }
+    if (
+      guardsFsWatch && ts.isNewExpression(node) && node.expression.getText(sf) === 'WorkdirWatchManager' &&
+      (node.arguments?.length ?? 0) < 2
+    ) {
+      add('noMainProcessFsWatch', lineOf(sf, node), 'pass watchPath to WorkdirWatchManager in the desktop main process');
+    }
     if (
       !rel.startsWith(FRONTMATTER_PACKAGE_PREFIX) &&
       ts.isStringLiteralLike(node) &&
@@ -696,10 +722,26 @@ export function scanFileSource(relPath, code) {
         clause.namedBindings.elements.every((el) => el.isTypeOnly)
       );
       checkImportSpecifier(node.moduleSpecifier.text, Boolean(isTypeOnly), node);
+      if (guardsFsWatch && !isTypeOnly && /^(?:node:)?fs(?:\/promises)?$/.test(node.moduleSpecifier.text)) {
+        if (clause?.name) fsNamespaces.add(clause.name.text);
+        if (clause?.namedBindings && ts.isNamespaceImport(clause.namedBindings)) fsNamespaces.add(clause.namedBindings.name.text);
+        if (clause?.namedBindings && ts.isNamedImports(clause.namedBindings)) {
+          for (const el of clause.namedBindings.elements) {
+            const importedName = el.propertyName?.text ?? el.name.text;
+            if (importedName === 'promises' || importedName === 'default') fsNamespaces.add(el.name.text);
+            if (importedName === 'watch' && !el.isTypeOnly) {
+              add('noMainProcessFsWatch', lineOf(sf, el), FS_WATCH_DETAIL);
+            }
+          }
+        }
+      }
       if (!isTypeOnly && clause?.namedBindings && ts.isNamedImports(clause.namedBindings)) {
         for (const el of clause.namedBindings.elements) {
           if (el.isTypeOnly) continue;
           const importedName = el.propertyName ? el.propertyName.text : el.name.text;
+          if (node.moduleSpecifier.text === 'react' && importedName === 'useCallback') {
+            useCallbackAliases.add(el.name.text);
+          }
           if (
             EXECUTION_POLICY_CANONICAL_MATCHERS.has(importedName) &&
             !EXECUTION_POLICY_MATCHER_IMPORT_ALLOWLIST.has(rel)
@@ -890,6 +932,24 @@ export function scanFileSource(relPath, code) {
             'mobileCallbackOnLiveTaskState',
             lineOf(sf, node),
             'useCallback rebuilt by live task state keeps earlier renders in memory; use a plain function or useStableCallback (docs/dev-rules/mobile-development.md)',
+          );
+        }
+      }
+
+      if (DESKTOP_PERSISTENT_USE_CALLBACK_FILES.has(rel)) {
+        let callee = node.expression;
+        while (ts.isParenthesizedExpression(callee)) callee = callee.expression;
+        const isUseCallbackCall =
+          (ts.isIdentifier(callee) && useCallbackAliases.has(callee.text)) ||
+          (ts.isPropertyAccessExpression(callee) && callee.name.text === 'useCallback') ||
+          (ts.isElementAccessExpression(callee) &&
+            ts.isStringLiteralLike(callee.argumentExpression) &&
+            callee.argumentExpression.text === 'useCallback');
+        if (isUseCallbackCall) {
+          add(
+            'desktopPersistentUseCallback',
+            lineOf(sf, node),
+            'avoid useCallback in persistent desktop views (V8 closure Context linked-list leak); hoist pure render helpers to module scope or use useStableCallback for event/effect handlers',
           );
         }
       }
@@ -1242,6 +1302,16 @@ const LIVE_TASK_STATE_NAMES = new Set([
   'remoteSessionRunning',
 ]);
 
+const DESKTOP_PERSISTENT_USE_CALLBACK_FILES = new Set([
+  'apps/desktop/src/renderer/features/cc-agent/CCAgentSidebarUpper.tsx',
+  'apps/desktop/src/renderer/components/layout/MainLayout.tsx',
+  'apps/desktop/src/renderer/features/cc-agent/hooks/useSidebarFilter.ts',
+  'apps/desktop/src/renderer/features/cc-agent/CCAgentSessionView.tsx',
+  'apps/desktop/src/renderer/components/new-chat/ChatInput.tsx',
+  'apps/desktop/src/renderer/features/right-sidebar/RightSidebarShell.tsx',
+  'apps/desktop/src/renderer/features/cc-agent/sidebar/SessionItem.tsx',
+]);
+
 const FAST_PREFILTER_RE =
   /apps\/(?:desktop|mobile)|['"`](?:electron|node:)|\bimport\s*\(|\bconsole\.log\b|\bBrowserWindow\b|\bonHeadersReceived\b|\bsetWindowOpenHandler\b|\bsetPermissionRequestHandler\b|will-navigate|will-redirect|\bIpcErrorCode\b|\.message\.match\b|\banimate-(?:spinner|spin|pulse|bounce|ping)\b|\bsendSync\b|\.prepare\s*\(|\.ino\b|\b0n\b|\bisInteger\s*\(|\bmemo\s*(?:<[^>]*>)?\s*\(|\bshowMessageBox\b|\bforceConfirmToolCall\b|\bchannel(?:Guest)?ForceConfirm(?:Mutating)?ToolCall\b|\bsharedTaskGuestForceConfirmToolCall\b|\bcreateSharedTaskGuestMemoryTurnPolicy\b|\bcheck(?:Channel)?DestructiveToolCall\b|\bbuildDestructiveDenyMessage\b|\bSUBJECT_SEAL\b|\buseDeviceLink\s*\(|\b(?:connectionEpoch|controlBusy|currentSession|outboxConnectionDispatchBlocked|remoteHistoryAvailable|remoteSessionRunning)\b|<Stack\.Screen\b|['"`]gray-matter\b/;
 
@@ -1255,6 +1325,7 @@ export function scanRepository(rootDir = ROOT) {
       rel !== 'apps/desktop/forge.config.ts' &&
       !rel.startsWith('apps/desktop/src/preload/') &&
       !rel.endsWith('Core.ts') &&
+      !DESKTOP_PERSISTENT_USE_CALLBACK_FILES.has(rel) &&
       !FAST_PREFILTER_RE.test(code)
     ) {
       continue;

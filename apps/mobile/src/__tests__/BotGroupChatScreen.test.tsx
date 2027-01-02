@@ -3258,6 +3258,28 @@ describe('group attachments', () => {
     expect(byId('botGroup.composer.more')?.disabled).toBe(true);
   });
 
+  it('does not refocus the input when an attachment pick finishes after the composer goes offline', async () => {
+    h.chat.server = true;
+    const data = group({ supportsAttachments: true });
+    await render(data, 'ready', 'm1', '');
+    h.chat.online = false;
+    await render(data, 'ready', 'm1', '');
+    h.inputFocus.mockClear();
+    await act(async () => {
+      h.local.options.onPicked();
+      await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+    });
+    expect(h.inputFocus).not.toHaveBeenCalled();
+    h.chat.online = true;
+    await render(data, 'ready', 'm1', '');
+    h.inputFocus.mockClear();
+    await act(async () => {
+      h.local.options.onPicked();
+      await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+    });
+    expect(h.inputFocus).toHaveBeenCalledOnce();
+  });
+
   it.each([['bot', true], ['bot', false], ['user', true], ['user', false]] as const)('renders the original enterprise plugin after posting a %s reply to the group (authored=%s)', async (authorKind, sharedByAuthor) => {
     const api = await import('@/plugins/groupPluginShare');
     const pluginId = 'c' + '6'.repeat(24);
@@ -11048,9 +11070,36 @@ describe('Topic Mode interactive UI flows', () => {
 
     await render(mixedGroup, 'ready', 'root-locked', '');
     expect(byId('botGroup.topicRootLocked')).not.toBeNull();
-    expect(byId('botGroup.composer')).toBeNull();
+    expect(byId('botGroup.composerContainer')?.style.display).toBe('none');
+    expect(h.row.editable).toBe(false);
     await click('botGroup.topicRootLocked.unlock');
     expect(h.chat.act).toHaveBeenCalledWith('lockTopic', { messageId: 'root-locked', locked: false });
+
+    const unlockedGroup = {
+      ...mixedGroup,
+      messages: mixedGroup.messages.map(item => (item.id === 'root-locked' ? { ...item, locked: false } : item)),
+    };
+    await render(unlockedGroup, 'ready', 'root-locked', '');
+    expect(byId('botGroup.topicRootLocked')).toBeNull();
+    expect(byId('botGroup.composerContainer')?.style.display).not.toBe('none');
+    await act(async () => { h.row.onFocus(); h.row.onChangeText('未发完的话题草稿'); });
+    await openTopicMenu('reply-1');
+    await click('botGroup.thread.context.reply-1.action.quote');
+    expect(byId('botGroup.cancelReply')).not.toBeNull();
+    await click('botGroup.composer.more');
+    expect(byId('botGroup.contextSheet')).not.toBeNull();
+
+    await render(mixedGroup, 'ready', 'root-locked', '');
+    expect(byId('botGroup.topicRootLocked')).not.toBeNull();
+    expect(byId('botGroup.composerContainer')?.style.display).toBe('none');
+    expect(byId('botGroup.cancelReply')).toBeNull();
+    expect(byId('botGroup.contextSheet')).toBeNull();
+
+    await render(unlockedGroup, 'ready', 'root-locked', '');
+    expect(byId('botGroup.topicRootLocked')).toBeNull();
+    expect(byId('botGroup.composerContainer')?.style.display).not.toBe('none');
+    expect(h.row.value).toBe('@Leo 未发完的话题草稿');
+    expect(byId('botGroup.cancelReply')).not.toBeNull();
 
     const memberGroup = {
       ...mixedGroup,

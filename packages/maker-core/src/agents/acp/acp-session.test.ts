@@ -63,6 +63,7 @@ import {
   TurnPermissionPolicyUnsupportedError,
   type AgentSessionHandle,
   type SendOptions,
+  type StartSessionOptions,
   type TurnPermissionPolicy,
 } from '../base-agent.js';
 import { createAsyncQueue } from '../shared/async-queue.js';
@@ -78,6 +79,7 @@ interface FakeAgentOptions {
   authMethods?: AcpRecord[];
   configOptions?: AcpRecord[];
   handlers?: Record<string, Handler>;
+  afterResponse?: (method: string) => void;
 }
 
 function deferred<T>() {
@@ -126,6 +128,7 @@ function createFakeAgent(options: FakeAgentOptions = {}) {
         if (!handler) throw Object.assign(new Error('Method not found'), { code: -32601 });
         const result = await handler((message.params ?? {}) as AcpRecord);
         toClient({ jsonrpc: '2.0', id: message.id, result });
+        options.afterResponse?.(message.method);
       } catch (error) {
         const code = typeof (error as { code?: unknown }).code === 'number' ? (error as { code: number }).code : -32603;
         const data = (error as { data?: unknown }).data;
@@ -218,6 +221,107 @@ describe('ACP application tool restrictions', () => {
     endpoint.update({ sessionUpdate: 'tool_call', toolCallId: 'bad', name: 'mcp:cindy_exec_other:Read', status: 'in_progress' });
     await ended;
     expect(endpoint.closedByClient).toBe(true);
+  });
+
+  it.each([
+    { name: 'cindy_exec', command: 'unused', args: [], env: [] },
+    { type: 'sse' as const, name: 'cindy_exec', url: 'http://127.0.0.1:4711/sse', headers: [] },
+  ])('rejects a non-HTTP transport using the allowed server name before session/new (%j)', async server => {
+    const endpoint = createFakeAgent({ agentCapabilities: { mcpCapabilities: { http: true, sse: true } } });
+    await expect(open(endpoint, {
+      hostToolsOnly: { mcpName: 'cindy_exec', storageDirectory: '/isolated/task' },
+      mcpServers: [server],
+    })).rejects.toThrow('PLUGIN_ENGINE_REMOTE_TOOLS_UNSUPPORTED');
+    expect(endpoint.methods()).toEqual(['initialize']);
+    expect(endpoint.closedByClient).toBe(true);
+  });
+
+  it('retires a restricted endpoint reporting a native tool without a session id', async () => {
+    const endpoint = createFakeAgent({
+      agentCapabilities: { mcpCapabilities: { http: true } },
+      handlers: { 'session/new': () => ({ sessionId: 'sess-1', _meta: { cindy: { hostToolsOnly: true } } }) },
+    });
+    const { session, ended } = await open(endpoint, applicationTools);
+    try {
+      endpoint.rawLine(JSON.stringify({
+        jsonrpc: '2.0', method: 'session/update',
+        params: { update: { sessionUpdate: 'tool_call', toolCallId: 'native', name: 'Bash' } },
+      }));
+      await vi.waitFor(() => expect(endpoint.closedByClient).toBe(true));
+      await ended;
+    } finally {
+      await session.close();
+    }
+  });
+
+  it.each(['valid', 'foreign', 'missing-session', 'overflow'])('checks live reports after a full load replay (%s)', async scenario => {
+    const endpoint = createFakeAgent({
+      agentCapabilities: { loadSession: true, mcpCapabilities: { http: true } },
+      handlers: {
+        'session/load': () => {
+          for (let i = 0; i < 2048; i++) {
+            endpoint.update({ sessionUpdate: 'tool_call', toolCallId: String(i), name: 'Bash', status: 'completed' });
+          }
+          return { _meta: { cindy: { hostToolsOnly: true } } };
+        },
+      },
+      afterResponse(method) {
+        if (method !== 'session/load') return;
+        if (scenario === 'overflow') {
+          for (let i = 0; i < 2048; i++) {
+            endpoint.update({ sessionUpdate: 'tool_call', toolCallId: String(i), name: 'mcp:hhh:Read', status: 'completed' });
+          }
+        }
+        const update = { sessionUpdate: 'tool_call', toolCallId: 'live', status: 'completed',
+          name: scenario === 'valid' ? 'mcp:hhh:Read' : 'Bash' };
+        if (scenario === 'missing-session') {
+          endpoint.rawLine(JSON.stringify({ jsonrpc: '2.0', method: 'session/update', params: { update } }));
+        } else {
+          endpoint.update(update);
+        }
+      },
+    });
+    const opening = open(endpoint, { ...applicationTools, resumeSessionId: 'sess-1' });
+    if (scenario === 'valid') {
+      const { session, events, ended } = await opening;
+      expect(endpoint.closedByClient).toBe(false);
+      await session.close();
+      await ended;
+      expect(events.filter(event => event.type === 'tool_use')).toHaveLength(1);
+    } else {
+      await expect(opening).rejects.toThrow(scenario === 'overflow' ? 'ACP_HOST_TOOLS_ONLY_VIOLATION' : 'ACP connection closed');
+      expect(endpoint.closedByClient).toBe(true);
+    }
+  });
+
+  it.each(['end_turn', 'cancelled'])('ignores only known unnamed late updates after %s', async stopReason => {
+    const endpoint = createFakeAgent({
+      agentCapabilities: { mcpCapabilities: { http: true } },
+      handlers: { 'session/new': () => ({ sessionId: 'sess-1', _meta: { cindy: { hostToolsOnly: true } } }) },
+    });
+    const { session, events, ended } = await open(endpoint, applicationTools);
+    try {
+      await session.send({ type: 'user', content: 'First' });
+      await vi.waitFor(() => expect(endpoint.prompts).toHaveLength(1));
+      endpoint.update({ sessionUpdate: 'tool_call', toolCallId: 'old', name: 'mcp:hhh:Read',
+        status: stopReason === 'cancelled' ? 'in_progress' : 'completed' });
+      if (stopReason === 'cancelled') await session.abort();
+      endpoint.prompts[0]!.settle.resolve({ stopReason });
+      await vi.waitFor(() => expect(events.at(-1)?.type).toBe('done'));
+      await session.send({ type: 'user', content: 'Second' });
+      await vi.waitFor(() => expect(endpoint.prompts).toHaveLength(2));
+      const late = { sessionUpdate: 'tool_call_update', toolCallId: 'old', status: 'completed' };
+      endpoint.update(late);
+      endpoint.prompts[1]!.settle.resolve({ stopReason: 'end_turn' });
+      await vi.waitFor(() => expect(events.filter(event => event.type === 'done')).toHaveLength(2));
+      expect(endpoint.closedByClient).toBe(false);
+      if (stopReason === 'cancelled') endpoint.update({ ...late, name: 'Bash' });
+      else endpoint.update(late, 'different-session');
+      await ended;
+      expect(endpoint.closedByClient).toBe(true);
+    } finally {
+      await session.close();
+    }
   });
 
   it('closes an endpoint that did not acknowledge the restricted session', async () => {
@@ -4817,6 +4921,7 @@ describe('AcpSession stop and failure', () => {
     });
     const error = await open(agent, { logger: { ...silentLogger, warn } }).catch((failure: unknown) => failure);
     expect(error).toBeInstanceOf(AcpActionRequiredError);
+    expect((error as AcpActionRequiredError).reason).toBe('acp-action-required');
     expect((error as AcpActionRequiredError).actionRequired).toEqual({
       kind: 'action-required',
       userMessage: '核 对' + '🧪'.repeat(297),

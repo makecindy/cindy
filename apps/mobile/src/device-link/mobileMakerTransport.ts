@@ -517,7 +517,7 @@ export interface MobileMakerTransport {
     entryId: string,
     options?: { summarize?: boolean; customInstructions?: string },
   ): Promise<{ tree: unknown; draftText?: string; cancelled?: boolean } | null>;
-  listProviders(retainedModel?: ProviderPickerModel): Promise<{
+  listProviders(retainedModel?: ProviderPickerModel, options?: { background?: boolean }): Promise<{
     deferredProviderIds?: string[];
     providers: ProviderView[];
     mobileBoundByok?: MobileBoundByokCatalog;
@@ -663,7 +663,7 @@ export interface MobileMakerTransport {
   };
   listAgentCommands(
     agentKind: MobileAgentKind,
-    opts?: { sessionId?: string },
+    opts?: { sessionId?: string; forceReload?: boolean },
   ): Promise<MobileAgentCommandListResult>;
   listDesktopCommands(): Promise<MobileDesktopCommandListResult>;
   learnStart(req: MobileLearnStartRequest): Promise<{ runId: string }>;
@@ -1021,11 +1021,14 @@ export function createMobileMakerTransport({
     const { createPeerFileCache } = await import('./peerFileCache');
     return createPeerFileCache(fileCacheOwner);
   };
-  const call = <T>(channel: string, args: unknown[] = [], cancelWhileQueued?: AbortSignal, background = false): Promise<T> => {
+  const call = <T>(channel: string, args: unknown[] = [], cancelWhileQueued?: AbortSignal, background?: boolean): Promise<T> => {
     if (!deviceId)
       return Promise.reject(new Error("remote device id is required"));
-    return cancelWhileQueued || background
-      ? invoke<T>(deviceId, channel, args, { cancelWhileQueued, ...(background ? { background: true } : {}) })
+    return cancelWhileQueued || background !== undefined
+      ? invoke<T>(deviceId, channel, args, {
+          ...(cancelWhileQueued ? { cancelWhileQueued } : {}),
+          ...(background !== undefined ? { background } : {}),
+        })
       : invoke<T>(deviceId, channel, args);
   };
   const fetchComposerPlugins = async (
@@ -1152,7 +1155,7 @@ export function createMobileMakerTransport({
           ...(videoCompat ? { videoCompat } : {}),
           ...(reusable && !prepareOnly ? { reusable: true } : {}),
         },
-      ], mediaStart ? opts?.signal : undefined, inlineOriginal);
+      ], mediaStart ? opts?.signal : undefined, inlineOriginal || undefined);
     };
     if (opts?.metadataOnly) return fetch(true, true, false, true);
     if (opts?.thumbnail && hasVideoCover(url)) {
@@ -1474,7 +1477,7 @@ export function createMobileMakerTransport({
     getSessionTree: (sessionId) => call("maker:get-session-tree", [sessionId]),
     navigateSessionTree: (sessionId, entryId, options) =>
       call("maker:navigate-session-tree", [sessionId, entryId, options]),
-    listProviders: (retainedModel) => call("maker:provider:list", mobileProviderPickerListArgs(deviceId, retainedModel)),
+    listProviders: (retainedModel, options) => call("maker:provider:list", mobileProviderPickerListArgs(deviceId, retainedModel), undefined, options?.background),
     requestProviderModelsAutoRefresh: () =>
       call<unknown>("maker:provider:models-auto-refresh", ["model-selector-open"]).then(() => undefined),
     getSession: (sessionId) => call("local-db:sessions:get", [sessionId]),

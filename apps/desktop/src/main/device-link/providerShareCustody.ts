@@ -131,7 +131,7 @@ export function createDesktopProviderShareCustodyService(deps: {
       remoteControlEnabled: () => readDeviceLinkSettings().remoteControlEnabled,
       remoteInvocationAllowed: (providerId) => isRemoteProviderInvocationAllowed(providerId),
       pluginEngineOffered: (providerId) => isPluginEngineOfferedToGuests(providerId),
-      pluginEngineView: (providerId) => listPluginEngineViews().find((item) => item.providerId === providerId),
+      pluginEngineView: (providerId) => listPluginEngineViews({ allowStaleModels: true }).find((item) => item.providerId === providerId),
       listProviders: () => getDesktopProviderService().listProviders({ allowSideEffects: false }),
       deviceId: () => getDeviceId(),
     },

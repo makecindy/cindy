@@ -170,6 +170,7 @@ const input = {
       projection(sessionId, { pendingQueue: [item] }),
   ),
   move: vi.fn(async (sessionId: string) => projection(sessionId)),
+  setHold: vi.fn(async (sessionId: string) => projection(sessionId)),
   setExpanded: vi.fn(async (sessionId: string, expanded: boolean) =>
     projection(sessionId, { queueExpanded: expanded }),
   ),
@@ -963,6 +964,43 @@ describe('renderer input queue facade', () => {
     expect(input.setInteractionLock).toHaveBeenCalledWith(sid, 'drag', true);
     expect(input.setEditLock).toHaveBeenCalledWith(sid, item.clientId, true);
     expect(legacySteer).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['remove', (sid: string): void => makerChatStore.removeFromQueue(sid, 'a'), { order: 'bc' }],
+    ['move', (sid: string) => makerChatStore.moveQueueItem(sid, 'b', 0), { order: 'bac' }],
+    ['setHold', (sid: string) => makerChatStore.setQueueHold(sid, 'b'), { held: 'b' }],
+    ['steer', (sid: string): void => void makerChatStore.steerQueuedMessage(sid, 'a').catch(() => false), { steering: 'a' }],
+    ['resume', (sid: string) => makerChatStore.resumeQueue(sid), { paused: false }],
+  ] as const)('shows a queue %s at once, keeps it over an older host push, and restores the queue when it fails', async (action, change, changed) => {
+    const sid = `optimistic-${action}-${crypto.randomUUID()}`;
+    const shown = () => {
+      const now = makerChatStore.getSnapshot(sid);
+      const ids = (rows: readonly { clientId: string }[]) => rows.map((row) => row.clientId).join('');
+      return {
+        order: ids(now.pendingQueue), held: ids(now.pendingQueue.filter((row) => row.held)),
+        steering: now.steeringQueueClientIds.join(''), paused: now.queuePaused,
+      };
+    };
+    const push = (...ids: string[]) => projectionHandler?.(projection(sid, {
+      queuePaused: action === 'resume', pendingQueue: ids.map((id) => queued(id, id)),
+    }));
+    const toastError = vi.spyOn(toast, 'error').mockReturnValue('error');
+    onTestFinished(() => toastError.mockRestore());
+    const answer = Promise.withResolvers<never>();
+    input[action].mockImplementationOnce(() => answer.promise);
+    makerChatStore.initGlobalListeners();
+    push('a', 'b', 'c');
+    const before = shown();
+
+    change(sid);
+    expect(shown()).toEqual({ ...before, ...changed });
+    push('a', 'b', 'c', 'd');
+    expect(shown()).toEqual({ ...before, ...changed, order: `${'order' in changed ? changed.order : before.order}d` });
+
+    answer.reject(new Error('offline'));
+    await vi.waitFor(() => expect(toastError.mock.calls.length > 0 || makerChatStore.getSnapshot(sid).error !== null).toBe(true));
+    expect(shown()).toEqual({ ...before, order: 'abcd' });
   });
 
   it('refuses to steer a row the host marks as the stop point', async () => {

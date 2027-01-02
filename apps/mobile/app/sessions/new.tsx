@@ -293,6 +293,7 @@ import { textComposerDocument, composerDocumentProjectedText } from '@/session/c
 import { OrcaWorkerFormView } from '@/session/ContextSheetCollabView';
 import { OrcaWorkerDirectoryPicker } from '@/session/OrcaWorkerDirectoryPicker';
 import { useOrcaWorkerForm, type OrcaWorkerLeadModelDefault } from '@/session/useSessionOrcaCollab';
+import { tryBuildCreationOrcaEnable } from '@/session/orcaEnableOptions';
 import {
   buildOrcaEnableOptions,
   describeOrcaError,
@@ -1759,7 +1760,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       activePluginEngine, effectiveModelGroupId],
   );
   const confirmAgentUnauthenticated = useCallback((agentKind: NewSessionAgentKind, deviceId: string) =>
-    confirmNewSessionAgentAuth(deviceId, agentKind, () => maker.listProviders()), [maker]);
+    confirmNewSessionAgentAuth(deviceId, agentKind, () => maker.listProviders(undefined, { background: false })), [maker]);
   const activeSourceIdRef = useRef<string | null>(null);
   activeSourceIdRef.current = modelSections.activeSourceId;
   const activeSourceProvider = useMemo(
@@ -5575,6 +5576,21 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         planModeCapability,
         planModeDraftOn,
         collabDraft,
+        orcaEnable: collabDraft
+          ? tryBuildCreationOrcaEnable(
+              narrowOrcaWorkerProvider(
+                collabDraft,
+                collabDraft.executionDeviceId
+                  ? collabDraft.executionDeviceId === collabWorkerDeviceId && collabDeviceProviders.ready
+                    ? collabDeviceProviders.providers
+                    : null
+                  : deviceProviders.ready
+                    ? deviceProviders.providers
+                    : null,
+              ),
+              effectiveDraft.firstMessage,
+            )
+          : undefined,
         sendAttachments,
         attachmentPreviews,
         getUploadedSource,
@@ -5734,7 +5750,11 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
             deferRefreshToCreation: true,
             cached: () => getCachedDeviceProviders(guardDeviceId),
             gen: () => getDeviceProvidersGen(guardDeviceId),
-            fetch: () => fetchDeviceProvidersFresh(guardDeviceId, () => maker.listProviders()),
+            fetch: () => fetchDeviceProvidersFresh(
+              guardDeviceId,
+              () => maker.listProviders(undefined, { background: false }),
+              { background: false },
+            ),
             buildRows: (payload) => flattenProviderSections(buildMobileModelSections({
               providers: payload.providers,
               agentKind: effectiveDraft.agentKind,
@@ -6009,7 +6029,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                 current,
                 isUploadCurrent,
                 discard: (r, files) => discardOutboxUploads(r, authOwnerAtCreate, auth.getAccessToken, files),
-                upload: (r, source, isCurrent) => uploadRetainedAttachment(r, source, auth.getAccessToken, isCurrent, signal),
+                upload: (r, source, isCurrent, at) => uploadRetainedAttachment(r, source, auth.getAccessToken, isCurrent, signal, undefined, at),
                 update: async (r, patch) => {
                   const updated = await mobileDurableOutbox.update(r, patch);
                   outboxRecoveryRef.current = updated;
@@ -6490,7 +6510,11 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       }) : resolveSubmitGuardCatalog({
         cached: () => getCachedDeviceProviders(guardDeviceId),
         gen: () => getDeviceProvidersGen(guardDeviceId),
-        fetch: () => fetchDeviceProvidersFresh(guardDeviceId, () => maker.listProviders()),
+        fetch: () => fetchDeviceProvidersFresh(
+          guardDeviceId,
+          () => maker.listProviders(undefined, { background: false }),
+          { background: false },
+        ),
         buildRows: (payload) => flattenProviderSections(buildMobileModelSections({
           providers: payload.providers,
           agentKind: effectiveDraft.agentKind,
@@ -8175,12 +8199,11 @@ function NewSessionComposerPalette({
     }
     pendingGoalSkillRef.current = null;
     const isPluginSlash = activePluginEngine !== null;
-    const pluginSlashRemote = isPluginSlash && !!(activePluginEngine.engine as { deviceId?: string }).deviceId;
     const agentKind = isPluginSlash ? ('acp' as const) : draftAgentKind;
     const trimmedWorkingDir = workspaceKind === 'project' ? workingDir.trim() : '';
     const paletteCacheKey = buildComposerPaletteCacheKey(
       selectedDeviceId,
-      pluginSlashRemote ? 'acp:remote' : agentKind,
+      agentKind,
       trimmedWorkingDir,
     );
     return startSlashPaletteLoad({
@@ -8189,7 +8212,7 @@ function NewSessionComposerPalette({
       connect: () => openLink(selectedDeviceId),
       sources: {
         commands: agentKind === 'acp' ? undefined : () => maker.listAgentCommands(agentKind),
-        skills: pluginSlashRemote ? undefined : () => maker.listAgentSkills(agentKind, {
+        skills: () => maker.listAgentSkills(agentKind, {
           ...(trimmedWorkingDir ? { workingDir: trimmedWorkingDir } : {}),
           forceReload: false,
         }),
@@ -8333,6 +8356,8 @@ interface NewSessionComposerInputProps {
   failPastePlaceholders: () => void;
 }
 
+const ignoreCollapsedPress = () => undefined;
+
 function NewSessionComposerInput({
   store,
   selectedDraft,
@@ -8450,26 +8475,6 @@ function NewSessionComposerInput({
   });
   const { composerDragOpen, handleComposerDragOpenChange, handleComposerDragOpenCommit } =
     useComposerDragOpen(firstMessageInputFocused, () => firstMessageInputRef.current?.focus());
-  const holdToTalk = useComposerHoldToTalk({
-    enabled: canHoldToTalk({
-      editable: !creating && !creationPending,
-      draftEmpty: firstMessage.length === 0,
-      voiceBusy: voiceIsBusy,
-      voiceStartPending,
-      sending: creating,
-    }),
-    tapEnabled: !creating && !creationPending && !voiceIsBusy && !voiceStartPending,
-    inputFocused: firstMessageInputFocused,
-    onHoldStart: () => {
-      composerPillOpen.finishOpening();
-      handleHoldToTalkStart();
-    },
-    onAction: handleHoldToTalkAction,
-    onShortPress: composerPillOpen.onCollapsedPress ?? (() => firstMessageInputRef.current?.focus()),
-    hybridDriver: holdToTalkHybridDriver,
-    draftSnapshotRef: voiceDraftSnapshotRef,
-    testID: 'newSession.holdToTalk',
-  });
   const voiceSendBubble = useVoiceSendBubble({
     scope: 'new-session',
     buildItem: (input) => {
@@ -8485,7 +8490,29 @@ function NewSessionComposerInput({
     },
   });
   const { readClientId: readVoiceBubbleClientId, update: updateVoiceBubble } = voiceSendBubble;
-  const draftMovedToBubble = voiceSendBubble.item !== null && !firstMessageInputFocused;
+  const voiceBubbleShown = voiceSendBubble.item !== null;
+  const draftMovedToBubble = voiceBubbleShown;
+  const holdToTalk = useComposerHoldToTalk({
+    enabled: canHoldToTalk({
+      editable: !creating && !creationPending && !voiceBubbleShown,
+      draftEmpty: firstMessage.length === 0,
+      voiceBusy: voiceIsBusy,
+      voiceStartPending,
+      sending: creating,
+    }),
+    focused: isShareTargetFocused,
+    tapEnabled: !creating && !creationPending && !voiceIsBusy && !voiceStartPending && !voiceBubbleShown,
+    inputFocused: firstMessageInputFocused,
+    onHoldStart: () => {
+      composerPillOpen.finishOpening();
+      handleHoldToTalkStart();
+    },
+    onAction: handleHoldToTalkAction,
+    onShortPress: composerPillOpen.onCollapsedPress ?? (() => firstMessageInputRef.current?.focus()),
+    hybridDriver: holdToTalkHybridDriver,
+    draftSnapshotRef: voiceDraftSnapshotRef,
+    testID: 'newSession.holdToTalk',
+  });
   const visibleFirstMessage = draftMovedToBubble ? '' : firstMessage;
   const composerInputContentHeight = draftMovedToBubble
     ? MOBILE_COMPOSER_INPUT_SINGLE_LINE_HEIGHT : firstMessageInputContentHeight;
@@ -8502,12 +8529,12 @@ function NewSessionComposerInput({
       hasTrailingAction: composerShowCreateButton,
     })
     : undefined;
-  const voiceSendPending = holdToTalk.pendingSend !== null || holdToTalk.finishingEdit;
+  const voiceSendPending = voiceBubbleShown || holdToTalk.pendingSend !== null || holdToTalk.finishingEdit;
   const voiceSendProcessing = useMobileVoiceProcessingIndicator(
-    voiceSendPending && voiceSendBubble.item === null ? 'submitting' : 'idle',
+    voiceSendPending && !voiceBubbleShown ? 'submitting' : 'idle',
   ).showProcessing;
   const voiceButtonDisabled = creating || voiceIsProcessing || voiceSendPending;
-  const composerCardActive = firstMessageInputFocused || composerPillOpen.opening || composerDragOpen
+  const composerCardActive = !voiceBubbleShown && (firstMessageInputFocused || composerPillOpen.opening || composerDragOpen
     || composerImageHoldActive
     || modelSheetOpen
     || permissionSheetOpen
@@ -8515,7 +8542,13 @@ function NewSessionComposerInput({
     || voiceIsBusy
     || composerVoiceHoldActive
     || holdToTalk.minimized !== null
-    || (holdToTalk.keepCardOpen && visibleFirstMessage.length > 0);
+    || (holdToTalk.keepCardOpen && visibleFirstMessage.length > 0));
+  useEffect(() => {
+    if (!voiceBubbleShown) return;
+    setComposerVoiceHoldArmed(false);
+    firstMessageInputRef.current?.blur();
+    Keyboard.dismiss();
+  }, [firstMessageInputRef, setComposerVoiceHoldArmed, voiceBubbleShown]);
   useComposerCardTransition(composerCardActive, keyboardState, modelSheetOpen || permissionSheetOpen);
   const handleComposerSnapToAuto = useCallback(() => {
     holdToTalk.closeCard();
@@ -8808,12 +8841,12 @@ function NewSessionComposerInput({
         </View>
       ) : null}
       <TaskArchiveUndoSlot active={isShareTargetFocused} />
-      <View style={[styles.composerToolbarWrap, composerCardActive && {
+      <View pointerEvents={voiceBubbleShown ? 'none' : 'auto'} style={[styles.composerToolbarWrap, composerCardActive && {
         minHeight: COMPOSER_CARD_CHROME_HEIGHT + MOBILE_COMPOSER_INPUT_SINGLE_LINE_HEIGHT,
       }]}>
         <ResizableComposerInputRow resize={composerResize}
           onKeyboardVoice={onKeyboardVoice}
-          keyboardVoiceEnabled={keyboardVoiceEnabled}
+          keyboardVoiceEnabled={keyboardVoiceEnabled && !voiceBubbleShown}
           accessibilityLabel={t('session.new.firstMessagePlaceholder')}
           bodyScrollGesture={composerResize.scrollGesture}
           bodyScrollEnabled={!composerResize.dragging}
@@ -8822,7 +8855,8 @@ function NewSessionComposerInput({
           autoFocus={visualFocusComposer}
           entryTransitionId={entryTransitionId}
           collapsedHeight={composerDockEnabled ? composerDockPillHeight : undefined}
-          onCollapsedPress={composerPillOpen.onCollapsedPress}
+          collapsedOpensEditor={!voiceBubbleShown}
+          onCollapsedPress={voiceBubbleShown ? ignoreCollapsedPress : composerPillOpen.onCollapsedPress}
           expandToken={composerPillOpen.expandToken}
           cardActive={composerCardActive}
           cursorColor={colors.inputCaret}
@@ -8838,7 +8872,7 @@ function NewSessionComposerInput({
           ) : null}
           inputOverlay={renderComposerInputOverlay()}
           holdToTalk={holdToTalk.element}
-          {...newSessionVoiceComposerProps({ platform: Platform.OS, voiceIsListening, firstMessage: visibleFirstMessage, firstMessageSelection, composerPlaceholder, voiceStopGestureSelectionGuardRef, voicePendingSelectionEchoesRef, finishVoiceRecording })}
+          {...newSessionVoiceComposerProps({ platform: Platform.OS, voiceIsListening, firstMessage, firstMessageSelection, composerPlaceholder, draftMovedToBubble, voiceStopGestureSelectionGuardRef, voicePendingSelectionEchoesRef, finishVoiceRecording })}
           inputTestID="newSession.firstMessageInput"
           maxHeight={composerResize.inputMaxHeight}
           multilineShape={!composerCardActive && composerInputIsMultiline}
@@ -8851,7 +8885,11 @@ function NewSessionComposerInput({
             if (!draftMovedToBubble) changeNewSessionVoiceSelection(voiceSelectionInput, event.nativeEvent.selection);
           }}
           onContentSizeChange={handleFirstMessageInputContentSizeChange}
-          onFocus={() => { holdToTalk.closeCard(); setFirstMessageInputFocused(true); }}
+          onFocus={() => {
+            if (voiceBubbleShown) return;
+            holdToTalk.closeCard();
+            setFirstMessageInputFocused(true);
+          }}
           onPasteImages={(uris) => void addPastedImageAttachments(uris)}
           onPasteImagesLoading={beginPastePlaceholders}
           onPasteImagesLoadFailed={failPastePlaceholders}

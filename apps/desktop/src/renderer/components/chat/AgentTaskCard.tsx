@@ -1,4 +1,4 @@
-import { piThinkingLabel, reportedActivityLabel } from '@/features/right-sidebar/plugins/subagents/subagentFormat';
+import { piThinkingLabel, reportedActivityLabel, subagentEffortLabel } from '@/features/right-sidebar/plugins/subagents/subagentFormat';
 import type { TFunction } from 'i18next';
 import { formatSessionDuration } from '@/lib/sessionDurationFormat';
 import { Fragment, memo, useEffect, useMemo, useCallback, useId, useRef, useState, useSyncExternalStore } from 'react';
@@ -47,6 +47,7 @@ import { Collapse } from '@/components/ui/collapse';
 import { Spinner } from '@/components/ui/spinner';
 import type { AgentTaskUpdate, ChatMessage } from '@/hooks/useCCAgentChat';
 import { canManageBackgroundTasks, stopBackgroundTask } from '@/lib/backgroundTaskStop';
+import { backgroundTaskStopKey, trackStop, useStopPending } from '@/lib/pendingStops';
 import { reportBackgroundTaskStopFailure } from '@/lib/backgroundTaskStopFailure';
 import { getWorkflowProgressFor, isRemoteSessionSticky } from '@/lib/makerTransport';
 import { openBackgroundTasksTab } from '@/features/right-sidebar/lib/openBackgroundTasksTab';
@@ -66,10 +67,7 @@ import { isStreamingContentOnlyUpdate } from './streamingMessageProjection';
 import { cn } from '@/lib/utils';
 import { formatModelShortLabel } from '@/lib/modelShortLabel';
 import { formatCompactTokens } from '@/lib/usageFormat';
-import { CODEX_SUBAGENT_EFFORTS } from '../../../shared/subagentModelSettings';
 import { settleUserSidebarOpen } from '@/features/right-sidebar/lib/sidebarTabLimit';
-
-const EFFORT_BADGE_LEVELS = new Set<string>(['minimal', ...CODEX_SUBAGENT_EFFORTS]);
 
 function formatSubagentActivity(
   activity: SubagentRecentActivity,
@@ -327,10 +325,12 @@ export const AgentTaskCard = memo(function AgentTaskCard({
   );
   const isPiSubagent = isPiDurableSubagent || toolCall?.toolName === PI_SUBAGENT_TOOL_NAME
     || update?.provider === 'pi' && update.observedThinking !== undefined;
-  const effortRaw = readInputString(toolCall?.toolInput, ['reasoningEffort']);
+  const effortRaw = update?.provider === 'acp'
+    ? update.reasoningEffort
+    : readInputString(toolCall?.toolInput, ['reasoningEffort']);
   const effortLabel = isPiSubagent
     ? piThinkingLabel(update?.observedThinking === undefined ? toolCall?.observedThinking : update.observedThinking, t)
-    : effortRaw && EFFORT_BADGE_LEVELS.has(effortRaw) ? t(`effortLevels.${effortRaw}`) : undefined;
+    : subagentEffortLabel(effortRaw, t);
   const chipLabel = [modelLabel, effortLabel].filter(Boolean).join(' · ');
   const { expanded, setExpanded } = useExpandedBlockMemory(blockId);
   const toggle = useCallback(() => setExpanded((v) => !v), [setExpanded]);
@@ -457,7 +457,8 @@ export const AgentTaskCard = memo(function AgentTaskCard({
   const requestedCount = isPiCall ? readPiRequestedCount(toolCall.toolInput) : undefined;
   const requestedCountId = useId();
 
-  const [stopping, setStopping] = useState(false);
+  const stopKey = sessionId && update?.taskId ? backgroundTaskStopKey(sessionId, update.taskId) : null;
+  const stopping = useStopPending(stopKey, status === 'running');
   const providerCanStop = update?.provider === 'claude-code'
     || (update?.provider === 'pi' && update.taskType === 'pi_subagent');
   const canStop =
@@ -467,14 +468,12 @@ export const AgentTaskCard = memo(function AgentTaskCard({
     providerCanStop &&
     Boolean(sessionId && canManageBackgroundTasks(sessionId));
   const handleStop = useCallback(() => {
-    if (!sessionId || !update?.taskId) return;
-    setStopping(true);
-    void stopBackgroundTask(sessionId, update.taskId)
-      .catch((error: unknown) => {
-        reportBackgroundTaskStopFailure(error, t);
-      })
-      .finally(() => setStopping(false));
-  }, [sessionId, update?.taskId, t]);
+    const taskId = update?.taskId;
+    if (!sessionId || !taskId || !stopKey) return;
+    void trackStop(stopKey, () => stopBackgroundTask(sessionId, taskId)).catch((error: unknown) => {
+      reportBackgroundTaskStopFailure(error, t);
+    });
+  }, [sessionId, stopKey, update?.taskId, t]);
 
   const panelReachable = useSidebarPanelReachable(sessionId);
   const canOpenInPanel = Boolean(sessionId) && Boolean(panelTaskId) && panelReachable;

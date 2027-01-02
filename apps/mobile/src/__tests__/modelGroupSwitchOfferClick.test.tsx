@@ -147,7 +147,7 @@ function Screen() {
     modelSelectionUsesWindowIntent: false, orcaModelSelectionUsesIntent: false, canStageModelWindowSelection: () => true,
     writeSessionAgentSwitchIntent: write, setComposerModel, runControlAction: (action: () => unknown) => action(),
     agentSwitchIntent: null, pluginEngineSwitchIntent: null, setModelSheetAgentKind: noop, noteSafetyRefusalModelSwitched: noop,
-    safetySwitchInFlightCountRef: inFlight, setSafetySwitchSettledSeq: noop,
+    safetySwitchInFlightCountRef: inFlight, modelPickSeqRef: { current: 0 }, setSafetySwitchSettledSeq: noop,
     updateSafetyRefusalEpisode: noop, disarmSafetyRefusalAutoRetry: noop, currentRecoveryClientId: null,
     inputProjection: {}, selectComposerPluginEngine: noop, isPluginEngineEffort: () => false,
     activeSafetyRefusalRef: { current: null }, continueTailBanner: continueTail, retryQueueErrorWithRecovery: noop,
@@ -285,6 +285,29 @@ it.each([
   await render();
   await act(async () => { finish(); await pending; });
   expectNothingSent();
+});
+
+it('drops a pending press when the task page closes before the capability read finishes', async () => {
+  const finish = deferCapabilities();
+  await render();
+  let pending!: Promise<void>;
+  await act(async () => { pending = view.applyModelGroupSwitchOffer(state.offer!, 'tail'); });
+  expect(readCapabilities).toHaveBeenCalledOnce();
+  await act(async () => root.unmount());
+  await act(async () => { finish(); await pending; });
+  expectNothingSent();
+});
+
+it('does not continue a press after the task page closes while the model group is being bound', async () => {
+  let finishBind!: () => void;
+  bind.mockImplementationOnce(() => new Promise<undefined>((done) => { finishBind = () => done(undefined); }));
+  await render();
+  let pending!: Promise<void>;
+  await act(async () => { pending = view.applyModelGroupSwitchOffer(state.offer!, 'tail'); });
+  expect(bind).toHaveBeenCalledOnce();
+  await act(async () => root.unmount());
+  await act(async () => { finishBind(); await pending; });
+  expect(continueTail).not.toHaveBeenCalled();
 });
 
 it('keeps a pending press when the same suggestion is read again', async () => {

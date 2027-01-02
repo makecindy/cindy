@@ -1,5 +1,6 @@
 import { DeviceLinkError, projectionContainsInput, type InputDeliveryProjection } from "@cindy/device-link";
 import { deletedSessionCreationDraft } from "./cancelledCreationDraft";
+import { resolveCreationOrcaEnable } from "./orcaEnableOptions";
 import { lateVoiceRefinementPatch, settleLateVoiceRefinement } from "./lateVoiceRefinement";
 import { isExplicitRemoteNotFoundError, isMissingRemoteSessionRow } from "./newSessionWorktree";
 import type { remoteSessionStore } from "./remoteSessionStore";
@@ -86,7 +87,7 @@ export interface DurableOutboxDeliveryDeps {
   staleClearBoundary?(error: unknown): boolean;
   trace?(event: string, fields: Record<string, number | string | boolean>, level?: 'debug' | 'warn'): void;
   confirmMissingCreationSession?(record: DurableOutboxRecord, error: unknown): Promise<boolean>;
-  session(record: DurableOutboxRecord): Promise<{ id: string; status: string } | null>;
+  session(record: DurableOutboxRecord): Promise<{ id: string; status: string; orcaRole?: RemoteSession['orcaRole'] } | null>;
   readSessionForPreparation?(record: DurableOutboxRecord): Promise<RemoteSession> | undefined;
   prepare(record: DurableOutboxRecord, session?: RemoteSession): Promise<QueuedRemoteMessage>;
   upload(
@@ -617,7 +618,22 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
         if (outcome.kind === 'accepted') {
           settleLateVoiceRefinement(record.item.clientId);
           if (outcome.projection) applyAtomicProjection(outcome.projection);
+          const atomicProjection = outcome.projection as DeliveryProjection | undefined;
+          const atomicReceipt = atomicProjection?.deliveryReceipts?.find(
+            (r) => r.clientId === record.item.clientId,
+          );
+          const atomicClearMismatch = atomicProjection?.clearBoundaryMs !== undefined
+            && record.clearBoundaryMs !== undefined
+            && record.clearBoundaryMs !== atomicProjection.clearBoundaryMs;
+          const atomicInputRemoved = atomicReceipt?.state === 'removed' || atomicClearMismatch;
+          const atomicInputConfirmedLive = atomicReceipt?.state === 'accepted'
+            || atomicReceipt?.state === 'pending'
+            || (Array.isArray(atomicProjection?.pendingQueue)
+              && atomicProjection.pendingQueue.some((r) => r.clientId === record.item.clientId));
           await deps.accepted?.(record);
+          const pendingPostHostOrca = !outcome.orcaApplied
+            && !atomicInputRemoved
+            && Boolean(resolveCreationOrcaEnable(record.creation));
           await update({
             prepared: atomicPrepared,
             retrySafe: true,
@@ -634,11 +650,31 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
               ...(outcome.modelRouteApplied && record.creation?.modelRoute
                 ? { modelRoute: { ...record.creation.modelRoute, resolved: true, applied: true } }
                 : {}),
-              ...(outcome.orcaApplied || record.creation?.orcaEnable
+              ...(outcome.orcaApplied || atomicInputRemoved
                 ? { collabApplied: true }
                 : {}),
             },
           });
+          if (atomicInputRemoved) {
+            return await finish();
+          }
+          if (pendingPostHostOrca && deps.afterHostSessionReady) {
+            if (atomicInputConfirmedLive) {
+              if (!current(record) || !deps.canRun(record)) return;
+              beginPhase('setupSession');
+              await deps.afterHostSessionReady(record, async (patch) => {
+                await update(patch);
+                return record;
+              });
+              if (!current(record)) return;
+              stage('setupSession');
+            } else {
+              attempts.delete(id(record));
+              due.delete(id(record));
+              rescan = true;
+              return;
+            }
+          }
           attempts.delete(id(record));
           due.set(id(record), Date.now() + 1_000);
           stage('enqueue');
@@ -654,7 +690,16 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
         }
         stage('atomicFallback');
       }
-      if (recreateDialogue || isInterruptedCreationDraft(record)) {
+      const needsPendingCollabLookup = hasUncreatedHostSession(record)
+        && !recreateDialogue
+        && !record.suspended
+        && !record.cancelRequested
+        && !record.creation?.cancelled
+        && !record.creation?.editReady
+        && record.state === 'queued'
+        && isDurableOutboxUnsent(record)
+        && Boolean(resolveCreationOrcaEnable(record.creation));
+      if (recreateDialogue || isInterruptedCreationDraft(record) || needsPendingCollabLookup) {
         beginPhase('lookupSession');
         let found;
         try {
@@ -700,6 +745,7 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
             needsHostCreation: undefined,
             hostCreated: true,
             failureKind: undefined,
+            ...(found?.orcaRole === 'lead' ? { collabApplied: true } : {}),
           },
           error: undefined,
           ...(archived ? { state: 'failed' } : {}),
@@ -711,7 +757,7 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
         stage('createSession');
         justCreatedHostSession = true;
       }
-      if (deps.afterHostSessionReady && (justCreatedHostSession || needsPostHostCreation(record)) && current(record)) {
+      if (deps.afterHostSessionReady && (justCreatedHostSession || (!hasDurableOwnership(record) && needsPostHostCreation(record))) && current(record)) {
         if (!deps.canRun(record)) return;
         beginPhase('setupSession');
         await deps.afterHostSessionReady(record, async (patch) => {
@@ -727,6 +773,36 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
         if (!current(record)) return;
         if (policy === 'wait' || policy === 'discard') cancelSessionStart(record.item.sessionId, record.item.clientId);
         if (policy === 'wait') {
+          if (hasDurableOwnership(record) && needsPostHostCreation(record) && current(record)) {
+            let session: { id: string; status: string; orcaRole?: RemoteSession['orcaRole'] } | null = null;
+            let missingSession = false;
+            try {
+              session = await deps.session(record);
+            } catch (sessionError) {
+              if (isExplicitRemoteNotFoundError(sessionError)) {
+                missingSession = isMissingRemoteSessionRow(sessionError);
+              }
+            }
+            if (!current(record)) return;
+            if (session?.id === record.item.sessionId && session.status === 'deleted') {
+              return await retireDeletedSession();
+            }
+            if (
+              missingSession
+              || (session?.id === record.item.sessionId && (
+                session.status === 'archived'
+                || session.orcaRole === 'lead'
+              ))
+            ) {
+              await update({
+                creation: {
+                  ...record.creation!,
+                  collabApplied: true,
+                },
+              });
+              return;
+            }
+          }
           if (record.historyConfirmation === 'requested') await holdForHistoryConfirmation();
           return;
         }
@@ -757,7 +833,7 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
         }
         if (needsAnchor(record)) return await recoverHistoryAnchor();
       }
-      if (record.historyConfirmed && !record.retrySafe && !record.cancelRequested) {
+      if (record.historyConfirmed && !record.retrySafe && !record.cancelRequested && !needsPostHostCreation(record)) {
         if (!record.historyAnchor) {
           const observed = deps.observedHistory?.(record);
           if (isDurableHistoryAnchor(observed)) {
@@ -836,10 +912,29 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
       } catch (error) {
         if (!current(record)) return;
         if (isExplicitRemoteNotFoundError(error)) {
-          const session = await deps.session(record);
+          let session: { id: string; status: string } | null = null;
+          let missingSession = false;
+          try {
+            session = await deps.session(record);
+          } catch (sessionError) {
+            if (isExplicitRemoteNotFoundError(sessionError)) {
+              missingSession = isMissingRemoteSessionRow(sessionError);
+            } else {
+              throw sessionError;
+            }
+          }
           if (!current(record)) return;
           if (session?.id === record.item.sessionId && session.status === "deleted") {
             return await retireDeletedSession();
+          }
+          if (missingSession && hasDurableOwnership(record) && needsPostHostCreation(record)) {
+            await update({
+              creation: {
+                ...record.creation!,
+                collabApplied: true,
+              },
+            });
+            return;
           }
         }
         if (deps.retryable(error) && (inspectSent(record) || cancellingSent(record))) {
@@ -964,6 +1059,47 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
         if (!current(record)) return;
         if (!hasDurableOwnership(record) || record.error)
           await update({ state: "host-owned", retrySafe: true, historyConfirmation: undefined, retryAfterConfirmedMiss: undefined, error: undefined });
+        if (deps.afterHostSessionReady && needsPostHostCreation(record) && current(record)) {
+          if (!deps.canRun(record)) return;
+          let currentSession: { id: string; status: string; orcaRole?: RemoteSession['orcaRole'] } | null = null;
+          let missingSession = false;
+          try {
+            currentSession = await deps.session(record);
+          } catch (error) {
+            if (isExplicitRemoteNotFoundError(error)) {
+              missingSession = isMissingRemoteSessionRow(error);
+            } else {
+              throw error;
+            }
+          }
+          if (!current(record)) return;
+          if (
+            missingSession
+            || (currentSession?.id === record.item.sessionId && (
+              currentSession.status === 'deleted'
+              || currentSession.status === 'archived'
+              || currentSession.orcaRole === 'lead'
+            ))
+          ) {
+            await update({
+              creation: {
+                ...record.creation!,
+                collabApplied: true,
+              },
+            });
+            if (!current(record)) return;
+          } else if (!currentSession || currentSession.id !== record.item.sessionId || currentSession.status !== 'active') {
+            return;
+          } else {
+            beginPhase('setupSession');
+            await deps.afterHostSessionReady(record, async (patch) => {
+              await update(patch);
+              return record;
+            });
+            if (!current(record)) return;
+            stage('setupSession');
+          }
+        }
         if (resending || (record.historyConfirmed && record.historyAnchor && receipt?.state === "accepted")) {
           due.set(id(record), Date.now() + 5_000);
           return;
@@ -1325,7 +1461,7 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
   }
   const MAX_IN_FLIGHT = 2;
   const historyOnly = (record: DurableOutboxRecord) => hasDurableOwnership(record)
-    && !record.cancelRequested && !isDurableOutboxSettled(record);
+    && !record.cancelRequested && !isDurableOutboxSettled(record) && !needsPostHostCreation(record);
   const needsAnchor = (record: DurableOutboxRecord) => historyOnly(record)
     && record.historyConfirmed === true && !record.retrySafe && !record.historyAnchor;
   const inspectSent = (record: DurableOutboxRecord) => (record.state === 'sending'
@@ -1383,7 +1519,8 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
         }
         if (inFlight.has(key) || !deps.canRun(record)) continue;
         if (record.state === 'failed' && (record.cancelRequested ? hasUncreatedHostSession(record)
-          : record.retryAfterConfirmedMiss || isDurableOutboxUnsent(record))) continue;
+          : record.retryAfterConfirmedMiss
+            || (isDurableOutboxUnsent(record) && record.historyConfirmation !== 'requested'))) continue;
         if ((due.get(key) ?? 0) > Date.now() && (!manualRequest(record) || attempted.has(record))) continue;
         candidates.set(key, record);
       }

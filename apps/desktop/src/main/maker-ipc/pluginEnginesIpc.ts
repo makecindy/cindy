@@ -44,7 +44,7 @@ import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import { isDataOwnerPushStamp, type DataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
 import { getDataOwnerLifetime, isAppSessionBoundaryPending } from '../appSessionState.js';
 
-type ModelReadOptions = { allowStale?: boolean; passive?: boolean };
+type ModelReadOptions = { allowStale?: boolean; passive?: boolean; cachedOnly?: boolean };
 
 function discoveredModelsFor(
   harness: PluginHarness,
@@ -335,8 +335,8 @@ function separateProviderViews(harness: PluginHarness, options?: ModelReadOption
   });
 }
 
-export function listPluginEngineViews(options?: { allowStaleModels?: boolean; passive?: boolean }): PluginEngineView[] {
-  const read = { passive: options?.passive !== false, allowStale: options?.allowStaleModels === true };
+export function listPluginEngineViews(options?: { allowStaleModels?: boolean; passive?: boolean; cachedOnly?: boolean }): PluginEngineView[] {
+  const read = { passive: options?.passive !== false, allowStale: options?.allowStaleModels === true, ...(options?.cachedOnly ? { cachedOnly: true } : {}) };
   return getPluginHarnessRegistry().list().flatMap((harness) => [
     toView(harness, harness.key, defaultProviderNameOf(harness), read),
     ...separateProviderViews(harness, read),
@@ -446,8 +446,13 @@ function withReportedModelDetails(view: PluginEngineView): PluginEngineView {
   return reportedModelDetails.length ? { ...view, reportedModelDetails } : view;
 }
 
-export function listPluginEngineViewsWithDetails(): PluginEngineView[] {
-  return listPluginEngineViews({ passive: false }).map(withReportedModelDetails);
+export function listPluginEngineViewsWithDetails(
+  options?: { allowStaleModels?: boolean; passive?: boolean },
+): PluginEngineView[] {
+  return listPluginEngineViews({
+    passive: options?.passive ?? (options?.allowStaleModels ? true : false),
+    ...(options?.allowStaleModels ? { allowStaleModels: true } : {}),
+  }).map(withReportedModelDetails);
 }
 
 const PREFS_FIELDS = new Set(['key', 'name', 'hidden', 'suspended', 'models', 'modelEffort', 'ownerStamp']);

@@ -326,6 +326,9 @@ describe('history reading projection', () => {
 
   it('preserves escaped visible results and content/order-sensitive work revisions', () => {
     expect(hasVisibleHistoryResult('{"\\u0078dt_card_id":"card-1"}')).toBe(true);
+    expect(hasVisibleHistoryResult('"xdt-file\\u003a///work/out.pdf"')).toBe(true);
+    expect(hasVisibleHistoryResult('  \n{"ok":true,"wake_kind":"created","target_session_id":"x"}')).toBe(true);
+    expect(hasVisibleHistoryResult('const result = "xdt_card_id"')).toBe(false);
     expect(hasVisibleHistoryResult('{"url":"xdt-file:\\/\\/\\/work\\/out.pdf"}')).toBe(true);
     expect(hasVisibleHistoryResult(JSON.stringify({ ok: true, target_session_id: 's1', wake_kind: 'created' }))).toBe(true);
     expect(hasVisibleHistoryResult(JSON.stringify({ ok: true, rows: [1, 2, 3] }))).toBe(false);
@@ -483,6 +486,39 @@ describe('shared history view lifecycle', () => {
     expect(view.getSnapshot().items).toEqual(overlap ? [...prefix, ...completed] : replacement);
     expect(view.getSnapshot().nextCursor).toBe(overlap ? 'older' : null);
     expect(view.getSnapshot().hasMore).toBe(overlap);
+  });
+
+  it('preserves unchanged page references and notices body and nested metadata edits without a new stamp', async () => {
+    const pad = '文'.repeat(8192);
+    const build = (middle: string, ready: boolean): HistoryViewPage<HistoryMessageSource> => ({
+      version: 1, hasMore: false, nextCursor: null,
+      items: [{ type: 'messages', key: 'a', messages: [{
+        ...row(1, 'assistant', pad + middle + pad), historyContentStamp: 'same',
+        agentMeta: { deliveries: [{ ready, names: ['a', 'b'] }] },
+      }] }, { type: 'messages', key: 'b', messages: [row(2, 'assistant', 'second')] }],
+    });
+    let page = build('甲', false);
+    const view = new HistoryViewController({
+      page: async () => page,
+      details: async () => ({ version: 1, messages: [], hasMore: false, nextCursor: null }),
+      expanded: async () => undefined,
+    });
+    await view.refresh();
+    const original = view.getSnapshot().items;
+    page = build('甲', false);
+    const first = page.items[0];
+    if (first.type === 'messages') first.messages[0].toolUseId = undefined;
+    await view.refresh();
+    expect(view.getSnapshot().items).toBe(original);
+    page = build('乙', false);
+    await view.refresh();
+    expect(view.getSnapshot().items[0]).toBe(page.items[0]);
+    expect(view.getSnapshot().items[1]).toBe(original[1]);
+    view.setActive(false);
+    page = build('乙', true);
+    view.applyPrefetchedSnapshot({ ...view.getSnapshot(), items: page.items });
+    expect(view.getSnapshot().items[0]).toBe(page.items[0]);
+    expect(view.getSnapshot().items[1]).toBe(original[1]);
   });
 
   it('reuses retained history without reading its body on a latest-page refresh', async () => {
@@ -1071,6 +1107,126 @@ describe('shared history view lifecycle', () => {
       isLive: () => false,
     });
     expect(rendered).toEqual(['c1']);
+  });
+
+  it('merges earlier rows at the first later timestamp and appends new arrivals in receipt order', () => {
+    const view = new HistoryViewController<HistoryMessageSource>({ page: vi.fn(), details: vi.fn(), expanded: vi.fn() });
+    fc.assert(fc.property(
+      fc.array(fc.integer({ min: 0, max: 30 }), { maxLength: 32 }),
+      fc.array(fc.integer({ min: 0, max: 30 }), { maxLength: 32 }),
+      (storedTimes, arrivalTimes) => {
+        const at = (time: number, index: number) => ({ ...row(index, 'assistant', 'text'),
+          createdAt: row(time, 'assistant', '').createdAt });
+        const stored = storedTimes.map(at);
+        const late = arrivalTimes.map((time, i) => at(time, stored.length + i));
+        const expected = stored.slice();
+        const end = Math.max(0, ...stored.map(message => Date.parse(message.createdAt)));
+        for (const message of late) {
+          const before = Date.parse(message.createdAt) < end
+            ? expected.findIndex(known => known.createdAt > message.createdAt) : -1;
+          expected.splice(before < 0 ? expected.length : before, 0, message);
+        }
+        const items = stored.map(message => ({ type: 'messages' as const, key: message.id, messages: [message] }));
+        const output = renderHistoryView({ view, snapshot: { ...view.getSnapshot(), items },
+          liveMessages: late, staleTail: new Set(late.map(message => message.clientId)), streaming: false,
+          build: rows => [...rows], structure: ungroupedStructure });
+        expect(output).toEqual(expected);
+      },
+    ), { seed: 5692, numRuns: 300 });
+  });
+
+  it('matches sequential insertion when chronological, anchored and pending tail arrivals interleave', () => {
+    const view = new HistoryViewController<HistoryMessageSource>({ page: vi.fn(), details: vi.fn(), expanded: vi.fn() });
+    const time = fc.integer({ min: 0, max: 20 });
+    fc.assert(fc.property(
+      fc.array(time, { minLength: 1, maxLength: 10 }),
+      fc.array(fc.tuple(time, fc.integer({ min: -3, max: 4 })), { minLength: 3, maxLength: 50 }),
+      (storedTimes, events) => {
+        const stored = storedTimes.map((ms, i) => ({ ...row(i, 'user', 'known'), createdAt: row(ms, '', '').createdAt }));
+        const expected = stored.slice();
+        const end = Math.max(...storedTimes);
+        const anchors = stored.map(() => [] as string[]);
+        const pendingHandoff = new Set<string>();
+        const staleTail = new Set<string>();
+        const arrivals = events.map(([ms, target], i) => {
+          const message = { ...row(i + stored.length, 'assistant', 'reply'), createdAt: row(ms, '', '').createdAt };
+          if (target < -1) staleTail.add(message.clientId);
+          else pendingHandoff.add(message.clientId);
+          let index = -1;
+          if (target >= 0) {
+            const anchor = target % stored.length;
+            anchors[anchor].push(message.clientId);
+            index = expected.indexOf(stored[anchor]);
+          } else if (target < -1 && ms < end) {
+            index = expected.findIndex(known => known.createdAt > message.createdAt);
+          }
+          expected.splice(index < 0 ? expected.length : index, 0, message);
+          return message;
+        });
+        const output = renderHistoryView({
+          view, snapshot: { ...view.getSnapshot(), items: projectHistoryView(stored, false) },
+          liveMessages: [...arrivals, ...stored], pendingHandoff, staleTail,
+          precedingAssistantIds: user => anchors[Number(user.id)],
+          streaming: true, build: rows => [...rows], structure: ungroupedStructure,
+        });
+        expect(output).toEqual(expected);
+      },
+    ), { seed: 67092, numRuns: 500 });
+  });
+
+  it('keeps late rows on the correct side of an explicitly anchored assistant reply', () => {
+    const view = new HistoryViewController<HistoryMessageSource>({ page: vi.fn(), details: vi.fn(), expanded: vi.fn() });
+    const user = row(5, 'user', 'next');
+    const end = row(10, 'assistant', 'end');
+    const first = row(4, 'assistant', 'early');
+    const second = row(3, 'assistant', 'earlier');
+    const anchored = row(1, 'assistant', 'previous reply');
+    const after = row(6, 'assistant', 'later');
+    const output = renderHistoryView({ view, snapshot: { ...view.getSnapshot(), items: projectHistoryView([user, end], false) },
+      liveMessages: [first, second, anchored, user, after], staleTail: new Set([first, second, after].map(item => item.clientId)),
+      precedingAssistantIds: () => [anchored.clientId], pendingHandoff: new Set([anchored.clientId]),
+      streaming: true, build: rows => [...rows], structure: ungroupedStructure });
+    expect(output).toEqual([second, first, anchored, user, after, end]);
+  });
+
+  it('places each pending reply once using its latest body when a live update repeats the client id', () => {
+    const view = new HistoryViewController<HistoryMessageSource>({ page: vi.fn(), details: vi.fn(), expanded: vi.fn() });
+    const first = row(1, 'assistant', 'initial');
+    const updated = { ...first, content: 'updated' };
+    const second = row(2, 'assistant', 'second');
+    const next = row(3, 'user', 'next');
+    const pendingHandoff = new Set([first.clientId, second.clientId]);
+    const output = renderHistoryView({
+      view, snapshot: { ...view.getSnapshot(), items: projectHistoryView([next], false) },
+      liveMessages: [second, first, updated, next], pendingHandoff, precedingAssistantIds: () => [...pendingHandoff],
+      streaming: true, build: rows => [...rows], structure: ungroupedStructure,
+    });
+    expect(output).toEqual([updated, second, next]);
+  });
+
+  it('preserves local insertion chains, repeated anchors and pending replies across batches', () => {
+    const view = new HistoryViewController<HistoryMessageSource>({ page: vi.fn(), details: vi.fn(), expanded: vi.fn() });
+    fc.assert(fc.property(fc.array(fc.integer({ min: 0, max: 9 }), { maxLength: 50 }), sequence => {
+      const users = [0, 1, 2].map(id => row(id, 'user', 'saved'));
+      const replies = users.map((_, i) => row(3 + i, 'assistant', 'reply'));
+      const locals = [6, 7, 8, 9].map(id => row(id, 'user', 'local'));
+      const all = [...users, ...replies, ...locals];
+      const liveMessages = [...sequence.filter(id => id < 3 || id > 5).map(id => all[id]), ...replies, ...users];
+      const expected = users.flatMap((user, i) => [replies[i], user]);
+      let before: HistoryMessageSource | undefined;
+      for (const message of liveMessages.slice().reverse()) {
+        if (!expected.includes(message)) expected.splice(before ? expected.indexOf(before) : expected.length, 0, message);
+        before = message;
+      }
+      const output = renderHistoryView({
+        view, snapshot: { ...view.getSnapshot(), items: projectHistoryView(users, false) }, liveMessages,
+        pendingHandoff: new Set(replies.map(message => message.clientId)),
+        precedingAssistantIds: user => [replies[Number(user.id)].clientId],
+        isLocalUser: message => message.content === 'local',
+        streaming: false, build: rows => [...rows], structure: ungroupedStructure,
+      });
+      expect(output).toEqual(expected);
+    }), { seed: 17391, numRuns: 200 });
   });
 
   it('preserves pending observation order without moving known history or other live rows', async () => {

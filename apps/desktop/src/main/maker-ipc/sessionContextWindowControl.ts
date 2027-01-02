@@ -120,6 +120,8 @@ export interface SessionContextWindowSource {
   bounds: SessionContextWindowBounds | null;
   compactionPercent: number | null;
   runtimeWindow?: number | null;
+  storedBudget?: number | null;
+  storedBudgetCustomized?: boolean;
 }
 
 export interface SessionContextWindowOptionView {
@@ -145,7 +147,8 @@ export interface SessionContextWindowView {
 
 export function projectSessionContextWindow(source: SessionContextWindowSource): SessionContextWindowView {
   const bounds = source.bounds;
-  const storedBudget = normalizeContextWindowBudget(bounds?.budget ?? null);
+  const storedBudget = normalizeContextWindowBudget(bounds ? bounds.budget : (source.storedBudget ?? null));
+  const budgetCustomized = bounds ? bounds.budgetCustomized === true : source.storedBudgetCustomized === true;
   const tiers = resolveContextWindowBudgetTiers({
     defaultWindow: bounds?.defaultWindow ?? null,
     maxWindow: bounds?.maxWindow ?? null,
@@ -166,7 +169,7 @@ export function projectSessionContextWindow(source: SessionContextWindowSource):
     currentWindow: available ? tiers.selectedTokens : (runtimeWindow ?? tiers.selectedTokens),
     defaultWindow: tiers.defaultTokens,
     maxWindow: tiers.ceiling,
-    customized: bounds?.budgetCustomized === true && storedBudget !== null,
+    customized: budgetCustomized && storedBudget !== null,
     budget: storedBudget,
     modelLimit: bounds?.modelLimit ?? null,
     options: available

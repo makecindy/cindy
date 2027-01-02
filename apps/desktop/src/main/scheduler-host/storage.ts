@@ -66,6 +66,7 @@ import { normalizeTurnUsageDetails } from '../../shared/turnUsageDetails.js';
 import {
   failureKindSql,
   failureRecoveredSql,
+  failureRecoveredOrSupersededSql,
   latestUnresolvedFailureId,
   healthyPrecheckSourceSql,
   publicSchedule,
@@ -285,6 +286,32 @@ function addCompatibleRegionalMoney(
 }
 
 const SQLITE_IN_CHUNK_SIZE = 500;
+
+async function scheduleCostMessages(db: SchedulerDrizzleDb, sessionIds: string[], selectedRuns?: SQL) {
+  const inSessions = inArray(messages.sessionId, sessionIds);
+  const roles = sql`${messages.role} IN ('user', 'assistant')`;
+  const columns = {
+    sessionId: messages.sessionId,
+    role: messages.role,
+    agentMeta: messages.agentMeta,
+    createdAt: messages.createdAt,
+    id: messages.id,
+  };
+  const [scope] = await db.select({
+    moreRewindsThanRequested: sql<number>`EXISTS (
+      SELECT 1 FROM ${messages} WHERE ${messages.rewindAt} IS NOT NULL
+      LIMIT 1 OFFSET (SELECT count(*) FROM ${messages} WHERE ${inSessions})
+    )`,
+  }).from(sql`(SELECT 1)`);
+  if (scope.moreRewindsThanRequested) {
+    return db.select(columns).from(messages).where(and(inSessions, roles, selectedRuns)).as('cost_messages');
+  }
+  return db.select(columns).from(messages)
+    .where(and(inSessions, roles, isNull(messages.rewindAt), selectedRuns))
+    .unionAll(db.select(columns).from(messages)
+      .where(and(inArray(sql`+${messages.sessionId}`, sessionIds), roles, isNotNull(messages.rewindAt), selectedRuns)))
+    .as('cost_messages');
+}
 
 interface LegacyScheduleLookupEntry {
   id: string;
@@ -861,35 +888,39 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
 
   async hasUnrecoveredMatchingFailure(run: ScheduleRun): Promise<boolean> {
     if (!run.errorMsg) return false;
-    let errorMatch = sql`${scheduleRuns.errorMsg} = ${run.errorMsg}`;
     const cancellation = /^Scheduled turn continuation was cancelled \(reason: (all_wake_tasks_stopped|bridge_aborted|graceful_stop|user_stop|wake_contract_unfulfilled|unknown), continuationId: ([1-9][0-9]*|unknown)\)$/.exec(run.errorMsg);
-    if (cancellation && (cancellation[2] === 'unknown' || Number.isSafeInteger(Number(cancellation[2])))) {
-      const prefix = `Scheduled turn continuation was cancelled (reason: ${cancellation[1]}, continuationId: `;
-      const storedId = sql`substr(${scheduleRuns.errorMsg}, ${prefix.length + 1}, length(${scheduleRuns.errorMsg}) - ${prefix.length + 1})`;
-      errorMatch = sql`substr(${scheduleRuns.errorMsg}, 1, ${prefix.length}) = ${prefix}
-        AND substr(${scheduleRuns.errorMsg}, -1) = ')'
-        AND (${storedId} = 'unknown' OR (
-          ${storedId} NOT GLOB '*[^0-9]*'
-          AND substr(${storedId}, 1, 1) BETWEEN '1' AND '9'
-          AND CAST(${storedId} AS INTEGER) BETWEEN 1 AND ${Number.MAX_SAFE_INTEGER}
-        ))`;
-    }
     const transientPrecheck = isTransientPrecheckHookFailure(run.preRunHookResult);
-    const matchWindow = transientPrecheck
-      ? sql`AND ${scheduleRuns.firedAt} > ${run.firedAt - TRANSIENT_PRECHECK_ESCALATION_MS}`
-      : sql``;
+    const matches = (alias: 'schedule_runs' | 'recovered') => {
+      const row = sql.raw(alias);
+      let errorMatch = sql`${row}.error_msg = ${run.errorMsg}`;
+      if (cancellation && (cancellation[2] === 'unknown' || Number.isSafeInteger(Number(cancellation[2])))) {
+        const prefix = `Scheduled turn continuation was cancelled (reason: ${cancellation[1]}, continuationId: `;
+        const storedId = sql`substr(${row}.error_msg, ${prefix.length + 1}, length(${row}.error_msg) - ${prefix.length + 1})`;
+        errorMatch = sql`substr(${row}.error_msg, 1, ${prefix.length}) = ${prefix}
+          AND substr(${row}.error_msg, -1) = ')'
+          AND (${storedId} = 'unknown' OR (
+            ${storedId} NOT GLOB '*[^0-9]*'
+            AND substr(${storedId}, 1, 1) BETWEEN '1' AND '9'
+            AND CAST(${storedId} AS INTEGER) BETWEEN 1 AND ${Number.MAX_SAFE_INTEGER}
+          ))`;
+      }
+      const matchWindow = transientPrecheck
+        ? sql`AND ${row}.fired_at > ${run.firedAt - TRANSIENT_PRECHECK_ESCALATION_MS}`
+        : sql``;
+      return sql`${row}.schedule_id = ${run.scheduleId}
+        AND ${row}.id != ${run.id}
+        AND ${row}.status IN ('failed', 'interrupted')
+        AND (${errorMatch})
+        AND COALESCE(CASE WHEN json_valid(${row}.pre_run_hook_result)
+          THEN json_extract(${row}.pre_run_hook_result, '$.stderr') END, '') = ${run.preRunHookResult?.stderr ?? ''}
+        AND COALESCE(CASE WHEN json_valid(${row}.pre_run_hook_result)
+          THEN json_extract(${row}.pre_run_hook_result, '$.transientQuiet') END, 0) != 1
+        AND ${row}.fired_at <= ${run.firedAt}
+        ${matchWindow}`;
+    };
     const rows = await this.getDb().select({ id: scheduleRuns.id }).from(scheduleRuns).where(sql`
-      ${scheduleRuns.scheduleId} = ${run.scheduleId}
-      AND ${scheduleRuns.id} != ${run.id}
-      AND ${scheduleRuns.status} IN ('failed', 'interrupted')
-      AND (${errorMatch})
-      AND COALESCE(CASE WHEN json_valid(${scheduleRuns.preRunHookResult})
-        THEN json_extract(${scheduleRuns.preRunHookResult}, '$.stderr') END, '') = ${run.preRunHookResult?.stderr ?? ''}
-      AND COALESCE(CASE WHEN json_valid(${scheduleRuns.preRunHookResult})
-        THEN json_extract(${scheduleRuns.preRunHookResult}, '$.transientQuiet') END, 0) != 1
-      AND ${scheduleRuns.firedAt} <= ${run.firedAt}
-      ${matchWindow}
-      AND NOT ${failureRecoveredSql('schedule_runs')}
+      ${matches('schedule_runs')}
+      AND NOT ${failureRecoveredOrSupersededSql('schedule_runs', matches('recovered'))}
     `).limit(1);
     return rows.length > 0;
   }
@@ -1064,10 +1095,17 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
       return runs;
     }
 
+    const runIds = JSON.stringify([...attributableRunIds]);
+    const selectedRuns = sql`CASE WHEN json_valid(${messages.agentMeta})
+      THEN json_extract(${messages.agentMeta}, '$.origin.runId') IN (SELECT value FROM json_each(${runIds}))
+      ELSE ${messages.agentMeta} IS NOT NULL END`;
     const rows: { agentMeta: string | null }[] = [];
     for (const sessionIdChunk of chunkArray([...sessionIds], SQLITE_IN_CHUNK_SIZE)) {
-      rows.push(...await db.select({ agentMeta: messages.agentMeta }).from(messages)
-        .where(and(inArray(messages.sessionId, sessionIdChunk), inArray(messages.role, ['user', 'assistant']))));
+      const batch = await runAsBackgroundDbRpc(async () => {
+        const costs = await scheduleCostMessages(db, sessionIdChunk, selectedRuns);
+        return db.select({ agentMeta: costs.agentMeta }).from(costs);
+      });
+      rows.push(...batch);
     }
     const ledger = new Map<
       string,
@@ -1530,21 +1568,16 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
 
     const messageRows: Pick<typeof messages.$inferSelect, 'sessionId' | 'role' | 'agentMeta' | 'createdAt' | 'id'>[] = [];
     for (const sessionIdChunk of chunkArray([...scanSessionIds], SQLITE_IN_CHUNK_SIZE)) {
-      messageRows.push(...await db.select({
-        sessionId: messages.sessionId,
-        role: messages.role,
-        agentMeta: messages.agentMeta,
-        createdAt: messages.createdAt,
-        id: messages.id,
-      }).from(messages).where(and(
-        inArray(messages.sessionId, sessionIdChunk),
-        inArray(messages.role, ['user', 'assistant']),
-      )).orderBy(
-        messages.sessionId,
-        messages.createdAt,
-        sql`case ${messages.role} when 'user' then 0 else 1 end`,
-        messages.id,
-      ));
+      const batch = await runAsBackgroundDbRpc(async () => {
+        const costs = await scheduleCostMessages(db, sessionIdChunk);
+        return db.select().from(costs).orderBy(
+          costs.sessionId,
+          costs.createdAt,
+          sql`case ${costs.role} when 'user' then 0 else 1 end`,
+          costs.id,
+        );
+      });
+      messageRows.push(...batch);
     }
 
     let activeSessionId: string | null = null;

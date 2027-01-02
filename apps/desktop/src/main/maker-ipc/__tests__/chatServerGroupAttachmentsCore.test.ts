@@ -1,3 +1,5 @@
+import { withToolCallAuthority } from '../../../../../../packages/lizi-mcps/src/tool-call-authority.js';
+import { createTaskActionAuthorizer, getConfirmationAttachments } from '../taskActionAuthorization.js';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -269,14 +271,14 @@ describe('chatServerGroupAttachmentsCore', () => {
       'sess-1',
       true,
       { group_id: 'group-uuid', target_message_id: 'msg-1', attachments: ['deck.pdf'] },
-      { blobStore, resolveGroupName: async () => '产品研发群' },
+      { blobStore, resolveTarget: async () => ({ ok: true, groupName: '产品研发群', isExternal: false, threadTitle: '产品计划' }) },
     );
     expect(ok).toEqual({
       ok: true,
       summary: {
         groupName: '产品研发群',
         isExternal: false,
-        threadTitle: 'msg-1',
+        threadTitle: '产品计划',
         files: [{ name: 'deck.pdf', size: 16 }],
         totalBytes: 16,
       },
@@ -290,6 +292,54 @@ describe('chatServerGroupAttachmentsCore', () => {
     );
     expect(denied).toMatchObject({ ok: false, errorCode: 'PERMISSION_DENIED' });
   });
+
+  it.each([false, true])('allows an external attachment with delegated scope %s', async delegated => {
+    await fs.writeFile(path.join(workDir, 'deck.pdf'), '%PDF-1.7');
+    const resolveTarget = vi.fn(async () => ({ ok: true as const, groupName: '合作群', isExternal: true }));
+    const confirm = vi.fn(async (_id: string, _tool: string, input: unknown) => {
+      expect(getConfirmationAttachments(input)).toMatchObject({ groupName: '合作群', isExternal: true });
+      return true;
+    });
+    const authorize = createTaskActionAuthorizer({
+      capture: async () => delegated ? { key: 'task', delegated, ownerInput: false, assertCurrent: async () => {} } : null,
+      confirm,
+      summarizeDirectGroupAttachments: (id, thread, args) =>
+        summarizeDirectGroupAttachments(id, thread, args, { blobStore: makeBlobStore(), resolveTarget }),
+    });
+    const send = vi.fn(async () => 'sent');
+    expect(await withToolCallAuthority(authorize, {
+      sessionId: 'sess-1', server: 'cindy_helper', tool: 'send_group_message',
+      args: { group_id: '合作群', attachments: ['deck.pdf'] },
+    }, send)).toBe('sent');
+    expect(resolveTarget).toHaveBeenCalledTimes(delegated ? 1 : 0);
+    expect(confirm).toHaveBeenCalledTimes(delegated ? 1 : 0);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it('warns for external or unknown destinations and never substitutes the message ID', async () => {
+    await fs.writeFile(path.join(workDir, 'deck.pdf'), '%PDF-1.7');
+    for (const target of [
+      { ok: true, groupName: '合作群', isExternal: true },
+      { ok: true, groupName: '合作群' },
+      { ok: false, errorCode: 'SERVICE_ERROR', message: 'unavailable' },
+    ] as const) {
+      const result = await summarizeDirectGroupAttachments('sess-1', true,
+        { group_id: '合作群', target_message_id: 'msg-1', attachments: ['deck.pdf'] },
+        { blobStore: makeBlobStore(), resolveTarget: async () => target });
+      expect(result).toMatchObject({ ok: true, summary: { groupName: '合作群', isExternal: true } });
+      expect(result).not.toHaveProperty('summary.threadTitle');
+    }
+  });
+
+  it.each(['GROUP_NOT_FOUND', 'GROUP_ARCHIVED', 'GROUP_DISSOLVED', 'TARGET_MESSAGE_UNAVAILABLE'])(
+    'preserves %s from the group service', async errorCode => {
+      await fs.writeFile(path.join(workDir, 'deck.pdf'), '%PDF-1.7');
+      const result = await summarizeDirectGroupAttachments('sess-1', true,
+        { target_message_id: 'msg-1', attachments: ['deck.pdf'] },
+        { blobStore: makeBlobStore(), resolveTarget: async () => ({ ok: false, errorCode, message: 'missing' }) });
+      expect(result).toMatchObject({ ok: false, errorCode });
+    },
+  );
 
   it('allows outside-workspace files from current session active user messages with original display name and exact digest', async () => {
     const pdfBytes = Buffer.from('%PDF-1.7\nquarterly-report-body\n');
@@ -332,7 +382,7 @@ describe('chatServerGroupAttachmentsCore', () => {
       'sess-1',
       false,
       { group_id: 'group-uuid', attachments: [diskPath] },
-      { blobStore, resolveGroupName: async () => '内部研发群' },
+      { blobStore, resolveTarget: async () => ({ ok: true, groupName: '内部研发群', isExternal: false }) },
     );
     expect(summary).toEqual({
       ok: true,

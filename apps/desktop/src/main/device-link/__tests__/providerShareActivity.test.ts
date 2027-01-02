@@ -2,18 +2,19 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import type { ProviderShareOwned } from '@cindy/device-link';
 
 const state = vi.hoisted(() => ({
-  dir: '', scope: '', signedIn: true, blocked: false,
+  dir: '', scope: '', mode: 'cloud', changes: 0, signedIn: true, blocked: false,
   providers: ['anthropic', 'group-1'] as string[] | null,
   custom: [] as string[] | null, accounts: {} as Record<string, object> | null,
   list: null as (() => Promise<unknown>) | null,
 }));
 vi.mock('electron', () => ({ app: { getPath: () => state.dir } }));
 vi.mock('../../appSessionState.js', () => ({
-  activeOwnerScopeKey: () => state.scope, getDataOwnerLifetime: () => 0, isAppSessionBoundaryPending: () => false,
+  activeOwnerScopeKey: () => `${state.scope}:${state.changes}`, getActiveAppSession: () => ({ mode: state.mode }),
+  getDataOwnerLifetime: () => 0, isAppSessionBoundaryPending: () => false,
   ownerScopedUserDataPath: (...parts: string[]) => path.join(state.dir, state.scope, ...parts),
 }));
 vi.mock('../../authManager.js', () => ({ getAuthState: () => ({ isAuthenticated: state.signedIn }), getDeviceId: () => 'this-mac' }));
@@ -62,14 +63,16 @@ const guest = (status: 'active' | 'paused' = 'active') => ({ memberId: 'guest', 
 const share = (change: Partial<ProviderShareOwned> = {}): ProviderShareOwned => ({ shareId: 'share', providerId: 'anthropic',
   providerLabel: 'Anthropic', hostDeviceId: 'this-mac', createdAt: '2026-12-01T00:00:00.000Z', members: [], requests: [], links: [], ...change });
 
-function openCindy(list: (() => Promise<unknown>) | null) {
-  stopProviderShareHost();
+const running = { startProviderShareHost, stopProviderShareHost, installProviderShareUsageStore, recordOpenProviderShareLinks, readProviderShareActivity };
+
+function openCindy(list: (() => Promise<unknown>) | null, cindy = running) {
+  cindy.stopProviderShareHost();
   state.list = list;
-  startProviderShareHost({
+  cindy.startProviderShareHost({
     async prepareSnapshot(shares) {
-      await installProviderShareUsageStore(state.dir).reconcileMemberGenerations(state.scope, 'this-mac', shares);
+      await cindy.installProviderShareUsageStore(state.dir).reconcileMemberGenerations(state.scope, 'this-mac', shares);
     },
-    changed: recordOpenProviderShareLinks, requested: vi.fn(), watchedRequested: vi.fn(), revoked: vi.fn(), reconcile: vi.fn(),
+    changed: cindy.recordOpenProviderShareLinks, requested: vi.fn(), watchedRequested: vi.fn(), revoked: vi.fn(), reconcile: vi.fn(),
   });
 }
 const online = (...shares: ProviderShareOwned[]) => async () => shares;
@@ -81,12 +84,12 @@ function savedOpenUntil(): number {
 }
 
 let count = 0;
-state.dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-share-activity-'));
-beforeEach(() => { Object.assign(state, { scope: `owner-${++count}`, signedIn: true, blocked: false, providers: ['anthropic', 'group-1'], custom: [], accounts: {}, list: null }); });
+const root = state.dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-share-activity-'));
+beforeEach(() => { Object.assign(state, { dir: root, scope: `owner-${++count}`, mode: 'cloud', signedIn: true, blocked: false, providers: ['anthropic', 'group-1'], custom: [], accounts: {}, list: null }); });
 afterEach(() => { stopProviderShareHost(); });
 afterAll(async () => {
-  await installProviderShareUsageStore(state.dir).flush();
-  fs.rmSync(state.dir, { recursive: true, force: true });
+  await installProviderShareUsageStore(root).flush();
+  fs.rmSync(root, { recursive: true, force: true });
 });
 
 it.each([
@@ -231,7 +234,7 @@ it.each([['was sent', true], ['is still being made', false]])('does not switch w
   const answer = Promise.withResolvers<object>();
   const retire = vi.fn(), postpone = vi.fn();
   await createRoutineHandoverGate({
-    handingOver: () => true, working: async () => [], sharing: read, selfHostedRelay: () => 'none', ownerRoot: () => state.dir, waiting: async () => [], check: async () => ({ ok: true }),
+    handingOver: () => true, working: async () => [], notInApplications: () => false, sharing: read, selfHostedRelay: () => 'none', ownerRoot: () => state.dir, waiting: async () => [], check: async () => ({ ok: true }),
     unsent: async () => {
       const making = openProviderShare(() => answer.promise);
       if (sent) { answer.resolve({ expiresAt: inHours(1) }); await making; }
@@ -257,6 +260,129 @@ it('repairs a damaged record where damaged files are kept by default, as the ser
   } finally {
     setPreserveUnreadableSettingsFilesByDefault(false);
   }
+});
+
+function signInAs(scope: string, mode = 'cloud') {
+  stopProviderShareHost();
+  Object.assign(state, { scope, mode, signedIn: mode === 'cloud', changes: state.changes + 1 });
+}
+
+it.each([
+  ['could not be made', async () => { await expect(openProviderShare(() => Promise.reject(new Error('offline')))).rejects.toThrow('offline'); }],
+  ['was not seen in the list yet', async () => { await linkSent(); }],
+  ['is still being made', async () => { void openProviderShare(() => new Promise<object>(() => {})); }],
+])('a link that %s only counts for the account that made it', async (_, make) => {
+  const maker = state.scope;
+  openCindy(null);
+  await make();
+  for (const [scope, mode] of [[`${maker}-other`, 'cloud'], ['local', 'local']] as const) {
+    signInAs(scope, mode);
+    openCindy(null);
+    expect(providerShareOpenedSinceCheck()).toBe(false);
+    expect(await readOffline()).toBe('none');
+  }
+  signInAs(maker);
+  openCindy(null);
+  expect(providerShareOpenedSinceCheck()).toBe(true);
+  expect(await readOffline()).toBe('sharing');
+});
+
+it('a link that arrives after another account signed in is not recorded for that account', async () => {
+  const maker = state.scope, answer = Promise.withResolvers<object>();
+  const making = openProviderShare(() => answer.promise);
+  signInAs(`${maker}-other`);
+  answer.resolve({ expiresAt: inHours(1) });
+  await making;
+  expect(savedOpenUntil()).toBe(0);
+  openCindy(online());
+  expect(await read()).toBe('none');
+  signInAs(maker);
+  openCindy(null);
+  expect(await readOffline()).toBe('sharing');
+  openCindy(online());
+  expect(await read()).toBe('none');
+});
+
+const usage = (change: object = {}) => JSON.stringify({ version: 1, rows: [], snapshotId: '11111111-1111-4111-8111-111111111111', ...change });
+const usageDamage = [
+  ['is cut off', { '': usage().slice(0, -9) }],
+  ['is from an unknown version', { '': usage({ version: 99 }) }],
+  ['has damaged recent changes', { '': usage(), '.delta.json': '{' }],
+] satisfies Array<[string, Record<string, string>]>;
+
+async function reopenWithDamagedUsage(files: Record<string, string>) {
+  state.dir = path.join(root, state.scope, 'damaged');
+  const saved = Object.entries(files).map(([part, text]) => [path.join(state.dir, 'remote-agent', `provider-share-usage.json${part}`), text] as const);
+  fs.mkdirSync(path.join(state.dir, 'remote-agent'), { recursive: true });
+  for (const [file, text] of saved) fs.writeFileSync(file, text);
+  // reset-modules: a running Cindy keeps the usage record it has read, so only a reopened one meets the damaged file
+  vi.resetModules();
+  const [activity, host, store] = await Promise.all([
+    import('../providerShareActivity.js'), import('../providerShareHost.js'), import('../providerShareUsageStore.js'),
+  ]);
+  const cindy = { ...activity, ...host, ...store };
+  onTestFinished(() => {
+    cindy.stopProviderShareHost();
+    expect(saved.map(([file]) => [file, fs.readFileSync(file, 'utf8')])).toEqual(saved);
+    expect(fs.readdirSync(path.join(state.dir, 'remote-agent'))).toHaveLength(saved.length);
+  });
+  return cindy;
+}
+
+it.each(usageDamage)('when the usage record %s, only the list can tell that nothing is shared', async (_, files) => {
+  const cindy = await reopenWithDamagedUsage(files);
+  openCindy(null, cindy);
+  expect(await cindy.readProviderShareActivity(20)).toBe('unknown');
+  openCindy(online(share({ members: [guest()] })), cindy);
+  expect(await cindy.readProviderShareActivity()).toBe('sharing');
+  openCindy(online(share()), cindy);
+  expect(await cindy.readProviderShareActivity()).toBe('none');
+  state.list = null;
+  expect(await cindy.readProviderShareActivity(20)).toBe('unknown');
+  await expect(cindy.flushProviderShareUsageStore()).rejects.toThrow('Provider share usage ledger is unavailable');
+});
+
+it('a list that is not complete does not free the switch when the usage record is damaged', async () => {
+  const cindy = await reopenWithDamagedUsage(usageDamage[0][1]);
+  openCindy(async () => Object.assign([], { authorityIncomplete: true }), cindy);
+  expect(await cindy.readProviderShareActivity(20)).toBe('unknown');
+  openCindy(async () => Object.assign([], { unavailableShareIds: ['share'] }), cindy);
+  expect(await cindy.readProviderShareActivity(20)).toBe('unknown');
+});
+
+it('with a damaged usage record, the list of one account does not free the switch for the next', async () => {
+  const cindy = await reopenWithDamagedUsage(usageDamage[0][1]);
+  openCindy(online(), cindy);
+  expect(await cindy.readProviderShareActivity()).toBe('none');
+  state.scope += '-other';
+  expect(await cindy.readProviderShareActivity(20)).toBe('unknown');
+});
+
+it('with a damaged usage record, a list requested before a link was sent does not free the switch, a later one does', async () => {
+  const cindy = await reopenWithDamagedUsage(usageDamage[0][1]);
+  const early = Promise.withResolvers<ProviderShareOwned[]>();
+  openCindy(() => early.promise, cindy);
+  await cindy.openProviderShare(async () => ({ expiresAt: inHours(1) }));
+  state.list = null;
+  const reading = cindy.readProviderShareActivity(20);
+  early.resolve([]);
+  expect(await reading).toBe('sharing');
+  state.list = online(share());
+  expect(await cindy.readProviderShareActivity()).toBe('none');
+  expect(savedOpenUntil()).toBe(0);
+});
+
+it('with a damaged usage record, sharing that starts later still answers at once', async () => {
+  const cindy = await reopenWithDamagedUsage(usageDamage[0][1]);
+  const reading = cindy.readProviderShareActivity(60_000);
+  openCindy(online(share()), cindy);
+  expect(await reading).toBe('none');
+});
+
+it('a damaged usage record does not hold someone who uses Cindy without an account', async () => {
+  const cindy = await reopenWithDamagedUsage(usageDamage[0][1]);
+  Object.assign(state, { scope: 'local', mode: 'local', signedIn: false });
+  expect(await cindy.readProviderShareActivity(60_000)).toBe('none');
 });
 
 it('does not wait when nobody is signed in', async () => {

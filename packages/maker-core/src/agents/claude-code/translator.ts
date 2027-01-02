@@ -1239,7 +1239,14 @@ function handleSystem(
     clearUsageSegmentRequestsForParent(ctx, retryParentKey);
     ctx.rt.activeUsageSegmentByParent.delete(retryParentKey);
     const previous = ctx.turn.pendingApiError;
-    if (retryParentId && (ctx.turn.pendingRefusalFallback || previous?.refusalFallbackError)) return;
+    const preserveMainError = Boolean(
+      retryParentId &&
+      ((previous?.agentMeta && !previous.agentMeta.parentUuid) ||
+        previous?.retryParentKey === CLAUDE_MAIN_USAGE_PARENT),
+    );
+    if (retryParentId && (ctx.turn.pendingRefusalFallback || previous?.refusalFallbackError || preserveMainError)) {
+      return;
+    }
     const hasAssistantEnvelope = previous?.agentMeta !== undefined;
     const sdkError = redactSensitiveText(hasAssistantEnvelope ? previous.sdkError : (msg.error || 'unknown'));
     const statusLabel = msg.error_status == null ? 'connection error' : `HTTP ${msg.error_status}`;
@@ -1256,6 +1263,7 @@ function handleSystem(
       modelAccessDenied: hasAssistantEnvelope
         ? previous.modelAccessDenied
         : isModelAccessDenied(msg.error ?? '', msg.error_status ?? undefined),
+      ...(hasAssistantEnvelope && previous.usageLimit ? { usageLimit: true } : {}),
       ...(hasAssistantEnvelope && previous.safetyRefusal ? { safetyRefusal: true } : {}),
       ...(hasAssistantEnvelope && previous.refusalFallbackError ? { refusalFallbackError: previous.refusalFallbackError } : {}),
       ...(hasAssistantEnvelope && previous.refusalCategory ? { refusalCategory: previous.refusalCategory } : {}),

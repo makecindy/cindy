@@ -40,6 +40,7 @@ import {
 import { useTranslation } from 'react-i18next';
 import { toast } from '@/lib/toast';
 import { createLogger } from '@/lib/logger';
+import { imageThumbnailUrl } from '@/lib/mediaThumbnail';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { cn } from '@/lib/utils';
 import { isEditableKeyboardTarget } from '@/lib/editableKeyboardTarget';
@@ -57,6 +58,7 @@ import {
   nextRemoteMediaManualRetryToken,
   parseRemoteMediaUrl,
   toRemoteMediaManualRetryUrl,
+  toRequestedRemoteMediaUrl,
 } from '../../../shared/remoteMediaUrl';
 import { toWorkdirRel } from '../../../shared/workdirPath';
 import { openFileInSidebarFileBrowser } from '@/features/right-sidebar/lib/openInSidebarFileBrowser';
@@ -64,6 +66,7 @@ import { useSidebarTargetSessionId } from '@/features/cc-agent/embeddedSessionNa
 import { composerDraftKeyForRightSidebarSession } from '@/features/cc-agent/newMakerDraftRightSidebar';
 import {
   ANNOTATION_MARK_INKS,
+  annotationCropMark,
   cloneAnnotationMark,
 } from '@cindy/maker-shared/image-annotation-marks';
 import type { AnnotationStroke } from './lightboxAnnotations';
@@ -118,6 +121,7 @@ import { containImageSize } from './imageDisplaySize';
 import { LargeImageDetail, orientedSize, usePreviewDimensions } from './LargeImageDetail';
 import { composerImagePreviewUrl, isLargeImage, LARGE_IMAGE_THUMB_EDGE } from '../../../shared/composerImagePreview';
 import { useWorkspaceMediaPath } from './useWorkspaceMediaPath';
+import { fitThumbnail, useImageThumbnail } from './useImageThumbnail';
 import {
   ActivePreviewCollection,
   AttachmentCollectionPreview,
@@ -425,10 +429,9 @@ function ImageLightboxContent({
   const failedAnnotationSourcesRef = useRef(failedAnnotationSources);
   failedAnnotationSourcesRef.current = failedAnnotationSources;
   const itemImage = useGalleryImageSrc(currentItem);
+  const annotatedStrokes = editableItemStrokes(currentItem, failedAnnotationSources);
   const baseSrc =
-    currentItem.annotationSourceUrl &&
-    currentItem.annotationStrokes?.length &&
-    !failedAnnotationSources.has(currentItem.annotationSourceUrl)
+    annotatedStrokes.length > 0 && currentItem.annotationSourceUrl
       ? currentItem.annotationSourceUrl
       : itemImage.src;
   const baseLoad = itemImage.revision + ':' + baseSrc;
@@ -498,6 +501,12 @@ function ImageLightboxContent({
     previewPanelSize({ width: window.innerWidth, height: window.innerHeight }),
   );
   const imgRef = useRef<HTMLImageElement>(null);
+  const showsBurnedThumbnail = annotatedStrokes.length > 0 && !annotationCropMark(annotatedStrokes);
+  const thumbnail = useImageThumbnail(
+    currentSrc,
+    imageThumbnailUrl(showsBurnedThumbnail ? itemImage.src : currentSrc),
+    imgRef,
+  );
   const isAnnotatingRef = useRef(false);
   isAnnotatingRef.current = isAnnotating;
 
@@ -516,11 +525,21 @@ function ImageLightboxContent({
   }, []);
 
   const currentNaturalSize = naturalSize?.src === currentSrc ? naturalSize : null;
+  const maxImageWidth = viewportSize.width - 80;
+  const maxImageHeight = viewportSize.height - 160 - imageBottomInset;
   const fittedImageSize = currentNaturalSize
     ? containImageSize(
         { width: currentNaturalSize.w, height: currentNaturalSize.h },
-        viewportSize.width - 80,
-        viewportSize.height - 160 - imageBottomInset,
+        maxImageWidth,
+        maxImageHeight,
+      )
+    : null;
+  const thumbnailFrame = thumbnail.size && dimensions !== undefined
+    ? fittedImageSize ?? fitThumbnail(
+        thumbnail.size,
+        dimensions && dimensions !== 'failed' ? orientedSize(dimensions, thumbnail.size) : null,
+        maxImageWidth,
+        maxImageHeight,
       )
     : null;
   const imageSize = useMemo<ImageSize | null>(
@@ -972,7 +991,7 @@ function ImageLightboxContent({
   annotateShortcutRef.current = handleAnnotateShortcut;
 
   async function materializeAnnotatedImage(sourceUrl: string): Promise<{ blob: Blob; mimeType: string }> {
-    const source = await loadImageSourceBase64(sourceUrl);
+    const source = await loadImageSourceBase64(toRequestedRemoteMediaUrl(sourceUrl));
     return burnInAnnotations(source, visibleMarks());
   }
 
@@ -1272,7 +1291,7 @@ function ImageLightboxContent({
         };
       } else {
         const rasterizeToAttachment = async (): Promise<AttachedFile> => {
-          const source = await loadImageSourceBase64(actionSrc);
+          const source = await loadImageSourceBase64(toRequestedRemoteMediaUrl(actionSrc));
           const { blob, mimeType } = await burnInAnnotations(source, [], 'image/png');
           const name = `image-${Date.now()}.png`;
           const cached = await window.electronAPI.cacheImageFromBuffer({
@@ -1488,6 +1507,8 @@ function ImageLightboxContent({
       <div
         style={{
           position: 'relative',
+          width: thumbnailFrame?.width,
+          height: thumbnailFrame?.height,
           transform: `translate(${translate.x}px, ${translate.y}px) scale(${scale})`,
           transformOrigin: 'center center',
           transition: isDragging || isWheeling ? 'none' : 'transform 80ms ease-out',
@@ -1525,7 +1546,7 @@ function ImageLightboxContent({
         <img
           key={`${retryVersion}:${itemImage.revision}:${previewImgSrc === undefined}`}
           ref={imgRef}
-          src={previewImgSrc}
+          src={previewImgSrc && toRequestedRemoteMediaUrl(previewImgSrc)}
           alt=""
           draggable={false}
           style={{
@@ -1536,12 +1557,14 @@ function ImageLightboxContent({
             maxHeight: `calc(var(--preview-height) - ${160 + imageBottomInset}px)`,
             objectFit: 'contain',
             userSelect: 'none',
+            visibility: thumbnailFrame ? 'hidden' : undefined,
           }}
           onLoad={(e) => {
             const natural = { width: e.currentTarget.naturalWidth, height: e.currentTarget.naturalHeight };
             const size = largeSize ? orientedSize(largeSize, natural) : natural;
             setLoadFailed(null);
             setNaturalSize({ src: currentSrc, w: size.width, h: size.height });
+            thumbnail.onFullImageLoad(e.currentTarget);
           }}
           onError={() => {
             const sourceUrl = currentItem.annotationSourceUrl;
@@ -1555,6 +1578,19 @@ function ImageLightboxContent({
               setLoadFailed(currentLoad);
           }}
         />
+        {thumbnail.url ? (
+          <img
+            key={thumbnail.url}
+            data-image-thumbnail
+            src={thumbnail.url}
+            alt=""
+            aria-hidden
+            draggable={false}
+            className="absolute inset-0 h-full w-full max-w-none select-none object-contain"
+            style={{ visibility: thumbnailFrame ? 'visible' : 'hidden' }}
+            onLoad={(e) => thumbnail.onThumbnailLoad(e.currentTarget)}
+          />
+        ) : null}
         {largeSize && imageSize && fittedImageSize ? (
           <LargeImageDetail
             key={currentSrc}

@@ -15,7 +15,7 @@ import { FocusScope } from '@radix-ui/react-focus-scope';
 import { useTranslation } from 'react-i18next';
 import { isSharedTaskPeer } from '@cindy/device-link';
 import { getDataOwnerGeneration, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
-import { attachmentPreviewKind, hasVideoCover } from '@cindy/maker-shared/attachment-preview';
+import { attachmentPreviewKind } from '@cindy/maker-shared/attachment-preview';
 import { DropdownMenuItem } from '@/components/ui/dropdown-menu';
 import { FileTypeTile } from '@/components/ui/file-type-tile';
 import {
@@ -41,7 +41,7 @@ import { toast } from '@/lib/toast';
 import { isCindyPackageFilePath } from '../../../shared/cindyFile';
 import { initialDownloadProgress } from '../../../shared/downloadProgress';
 import { rewriteToRemoteMediaOrigin } from '../../../shared/remoteMediaUrl';
-import { videoCoverUrl } from '../../../shared/videoCoverUrl';
+import { imageThumbnailUrl, remoteVideoCoverUrl } from '@/lib/mediaThumbnail';
 import { isRemoteFileOpenBlocked } from '../../../shared/remoteFileOpenSafety';
 import {
   isChatFileRevealCandidate,
@@ -182,11 +182,12 @@ export function FileLightbox({
     deviceUrl &&
     (kind === 'video' || kind === 'audio') &&
     refreshToken === 0 &&
-    unplayable !== deviceUrl &&
-    !(opensInSidebar && sidebarTarget)
+    unplayable !== deviceUrl
       ? deviceUrl
       : null;
-  const coverUrl = deviceUrl && hasVideoCover(toLocalFileUrl(filePath)) ? videoCoverUrl(deviceUrl) : undefined;
+  const coverUrl = deviceUrl
+    ? kind === 'image' ? imageThumbnailUrl(deviceUrl) : remoteVideoCoverUrl(deviceUrl)
+    : undefined;
   const isCindyPackage = isCindyPackageFilePath(filePath);
   const downloadOnly = isSafetyDowngradedAttachment({ name, path: filePath });
   const canOpen = !downloadOnly && !(remote && [filePath, local ?? ''].some(isRemoteFileOpenBlocked));

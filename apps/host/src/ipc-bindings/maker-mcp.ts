@@ -2,9 +2,10 @@ import { and, eq, inArray, isNull } from 'drizzle-orm';
 import type { AgentKind, EngineKind, McpProvider } from '@cindy/maker-core';
 import type { HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { dbToMakerEngineKind } from '../../../desktop/src/shared/agentKindConversion.js';
+import { McpToolSchemaError } from '../../../desktop/src/shared/customMcp.js';
 import {
   BOT_MODEL_CHAIN_INPUT_MAX,
-  normalizeBotModelChain,
+  readExplicitBotModelChain,
   normalizeBotModelRoute,
   type BotModelRoute,
 } from '../../../desktop/src/shared/botModelChain.js';
@@ -34,7 +35,8 @@ import {
   captureSessionRuntimeControlOwnerEpoch,
   getSessionRuntimeControlSnapshot,
 } from '../../../desktop/src/main/maker-ipc/sessionRuntimeControl.js';
-import { botModelGroupsSignature } from '../../../desktop/src/main/model-groups/botRoutes.js';
+import { readCompanionImChatModel } from '../../../desktop/src/main/im/shared/chatOverrides.js';
+import { botModelGroupsSignature, resolveBotLaneSelection } from '../../../desktop/src/main/model-groups/botRoutes.js';
 import { readModelGroupsConfigForSelected } from '../../../desktop/src/main/model-groups/store.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import type { HostIpcBinding, HostIpcResultFields, ResultFields } from './index.js';
@@ -268,6 +270,7 @@ function createHostBotMcpContextResolver(deps: MakerMcpDeps) {
       const [row] = await snapshot.client.drizzle
         .select({
           capabilitiesJson: botProfileVersions.capabilitiesJson,
+          botId: botSessionLinks.botId, role: botSessionLinks.role, routeKey: botSessionLinks.routeKey,
           agentKind: sessions.agentKind,
           agentDeviceId: sessions.agentDeviceId,
           model: sessions.model,
@@ -309,12 +312,11 @@ function createHostBotMcpContextResolver(deps: MakerMcpDeps) {
       } catch {
         parsedConfig = {};
       }
-      const selection = deps.readEffectiveBotModelSelection
-        ? await deps.readEffectiveBotModelSelection(parsedConfig)
-        : {
-            chain: normalizeBotModelChain(parsedConfig.modelChain, parsedConfig),
-            followsCindyDefault: false,
-          };
+      const im = readCompanionImChatModel(row.botId, row.role, row.routeKey);
+      const selection = await resolveBotLaneSelection(im.route, im.inheritedEffort, readModelGroupsConfigForSelected, async () =>
+        deps.readEffectiveBotModelSelection
+          ? deps.readEffectiveBotModelSelection(parsedConfig)
+          : { chain: readExplicitBotModelChain(parsedConfig) ?? [], followsCindyDefault: false });
       const control = getSessionRuntimeControlSnapshot(sessionId);
       const intent = deps.getPendingSwitchIntent?.(sessionId);
       const live = deps.getBotLiveSession?.(sessionId);
@@ -323,6 +325,7 @@ function createHostBotMcpContextResolver(deps: MakerMcpDeps) {
       const isPluginEngine = currentAgentKind === 'acp';
       return {
         chain: selection.chain,
+        inheritedEffort: selection.inheritedEffort,
         ...(modelGroupsSignature !== undefined ? { modelGroupsSignature } : {}),
         scheduledModelBaseline: row.scheduledModelBaseline,
         followsCindyDefault: selection.followsCindyDefault,
@@ -477,11 +480,18 @@ export function makerMcpIpcBindings(
       if (!customMcp.authorizeMcp) return false;
       const input = raw as Pick<CustomMcpConfig, 'id' | 'url' | 'transport'>;
       try {
-        await customMcp.authorizeMcp(input, ctx.signal);
+        const schemaError = await customMcp.authorizeMcp(input, ctx.signal).catch((error: unknown) => {
+          if (!ctx.signal?.aborted && error instanceof McpToolSchemaError) return error;
+          throw error;
+        });
         if (!deps.isOwnerCurrent(ctx.owner)) return false;
         await afterChange(ctx.owner);
+        if (schemaError) throw schemaError;
         return true;
-      } catch {
+      } catch (error) {
+        if (error instanceof McpToolSchemaError && !ctx.signal?.aborted && deps.isOwnerCurrent(ctx.owner)) {
+          throwIpcError('PRECONDITION_FAILED', error.message);
+        }
         return false;
       }
     },

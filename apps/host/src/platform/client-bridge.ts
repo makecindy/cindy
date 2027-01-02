@@ -20,13 +20,14 @@ import {
   isHostPluginTaskFocusReply,
   type HostPluginTaskFocusRequest,
 } from '../../../desktop/src/main/host-window-adapters/hostPluginTaskFocusCore.js';
+import { REMOTE_UNLOCK_METHOD } from '../../../desktop/src/main/remote-desktop/remoteUnlockCore.js';
 import type { DocsPdfRenderInput, DocsPdfRenderOutput } from '@cindy/mcps';
 import type { SshWindowConfirmation, SshWindowRequest } from '@cindy/maker-shared/host-ssh-window';
 import { WebSocket } from 'ws';
 import { createHostPlatformRpc } from '@cindy/maker-shared/host-platform-rpc';
 import { createPlatformClientHandoff } from './client-handoff.mjs';
 
-type PlatformIdentity = { mediaChannel?: string; id: string; pid: number; protocol: number; imTaskDefaults?: boolean; pluginTransferStatus?: boolean; pluginPickDialog?: boolean; pluginWorkspace?: boolean; docsRenderPdf?: boolean; frozen?: boolean; sshWindowRegistrationId?: string };
+type PlatformIdentity = { mediaChannel?: string; id: string; pid: number; protocol: number; imTaskDefaults?: boolean; pluginTransferStatus?: boolean; pluginPickDialog?: boolean; pluginWorkspace?: boolean; docsRenderPdf?: boolean; remoteUnlock?: boolean; frozen?: boolean; sshWindowRegistrationId?: string };
 
 export function createPlatformClientBridge(options: {
   assertCurrent(): void;
@@ -71,6 +72,26 @@ export function createPlatformClientBridge(options: {
     const state = gate.status();
     return !!selected && selected.pluginPickDialog === true && (!workspace || selected.pluginWorkspace === true)
       && selected.socket.readyState === WebSocket.OPEN && state.attached && !state.paused;
+  }
+  function captureWindow(method: string) {
+    const selected = current;
+    const check = () => {
+      options.assertCurrent();
+      if (!selected || selected !== current || selected.socket.readyState !== WebSocket.OPEN ||
+          !gate.status().attached || gate.status().paused) throw Error('PLATFORM_WINDOW_UNAVAILABLE');
+    };
+    check();
+    return {
+      check,
+      async call(payload: Record<string, unknown>, signal: AbortSignal) {
+        check();
+        signal.throwIfAborted();
+        const reply = await gate.call({ ...payload, method }, { signal });
+        check();
+        signal.throwIfAborted();
+        return reply;
+      },
+    };
   }
   return {
     call: gate.call,
@@ -184,26 +205,8 @@ export function createPlatformClientBridge(options: {
       if (!isAvailable()) throw Error('PLUGIN_TRANSFER_EXECUTOR_UNAVAILABLE');
       return { result, isAvailable };
     },
-    captureSetupWindow() {
-      const selected = current;
-      const check = () => {
-        options.assertCurrent();
-        if (!selected || selected !== current || selected.socket.readyState !== WebSocket.OPEN ||
-            !gate.status().attached || gate.status().paused) throw Error('PLATFORM_WINDOW_UNAVAILABLE');
-      };
-      check();
-      return {
-        check,
-        async call(payload: Record<string, unknown>, signal: AbortSignal) {
-          check();
-          signal.throwIfAborted();
-          const reply = await gate.call({ ...payload, method: 'setup.window' }, { signal });
-          check();
-          signal.throwIfAborted();
-          return reply;
-        },
-      };
-    },
+    captureSetupWindow: () => captureWindow('setup.window'),
+    captureUnlockWindow: () => current?.remoteUnlock === true ? captureWindow(REMOTE_UNLOCK_METHOD) : null,
     async readImTaskDefaults(signal: AbortSignal, register: (check: () => void) => void): Promise<unknown> {
       options.assertCurrent();
       const selected = current;

@@ -922,7 +922,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     piKernel: createHostPiKernelProvider({ manager: piKernelManager, assertRead: () => {}, assertWrite: () => {} }),
     groupEntry: (captureAccess, hasViewer) => {
       hasGroupViewer = hasViewer;
-      return createHostGroupEntry({ captureAccess, hasViewer, request: groupRequest,
+      return createHostGroupEntry({ translate: key => key, captureAccess, hasViewer, request: groupRequest,
         profileHoldGeneration: () => companionProfileHoldGeneration, profileHeld: () => held !== null,
         changed: groupId => hub.publish({ type: 'group_resource_changed', groupId }) });
     },
@@ -3794,7 +3794,7 @@ test('Host device-link refuses provider-share guests and the platform features i
     discord: () => { discordCalls++; return null; },
     companionEntry: createHostCompanionEntry({ selfDeviceId: () => 'host', profileHoldGeneration: () => 0,
       profileHeld: () => false, request: async () => { chatReads++; throw new Error('No scoped caller may read Chat Server'); } }),
-    groupEntry: captureAccess => createHostGroupEntry({ captureAccess, profileHoldGeneration: () => 0,
+    groupEntry: captureAccess => createHostGroupEntry({ translate: key => key, captureAccess, profileHoldGeneration: () => 0,
       profileHeld: () => false, request: async () => { scopedGroupReads++; throw new Error('No scoped caller may read groups'); } }),
     invoke: async route => { reached.push(route); return { status: 404, body: { message: `unexpected ${route}` } }; },
     readMachineStatus: async () => { machineReads++; return machineStatus; },

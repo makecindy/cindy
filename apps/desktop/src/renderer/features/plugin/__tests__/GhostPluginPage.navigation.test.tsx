@@ -2346,6 +2346,170 @@ describe('plugin page return navigation', () => {
     expect(within(card).queryByText('settings.ghosts.market.publisherKind.community')).toBeNull();
   });
 
+  it('updates a legacy baguette-simulator installation from the cindy-simulator market detail and installed card without stateChanged', async () => {
+    const legacyInstalled: InstalledGhost = {
+      manifest: { ...detail.manifest, id: 'baguette-simulator', name: 'Device Simulator', version: '0.3.27' },
+      dir: '/plugins/_ns/_root/baguette-simulator',
+      namespace: null,
+      namespaceState: 'confirmed',
+      enabled: true,
+      publishingSource: { kind: 'public-market', pluginId: 'sim-plugin' },
+      approval: { state: 'approved', revision: 'legacy-sim-revision' },
+    };
+    const migratedMarketDetail: PluginMarketDetail = {
+      ...detail,
+      pluginId: 'sim-plugin',
+      ghostId: 'cindy-simulator',
+      namespace: null,
+      name: 'Device Simulator',
+      scope: 'public',
+      sourceType: 'server',
+      publisherKind: 'official',
+      releaseId: 'release-0-3-77',
+      version: '0.3.77',
+      installState: 'update-available',
+      updateRequiresConsent: true,
+      manifest: { ...detail.manifest, id: 'cindy-simulator', name: 'Device Simulator', version: '0.3.77' },
+    };
+    const migratedInstalled: InstalledGhost = {
+      ...legacyInstalled,
+      manifest: migratedMarketDetail.manifest,
+      dir: '/plugins/_ns/_root/baguette-simulator',
+      approval: { state: 'approved', revision: 'migrated-sim-revision' },
+    };
+    const toastError = vi.spyOn(toast, 'error');
+    const install = vi.fn().mockResolvedValue({ ghost: migratedInstalled });
+    window.electronAPI.ghosts.listSync = () => ({ ghosts: [legacyInstalled] });
+    window.electronAPI.pluginMarket.snapshot = async () => ({
+      items: [migratedMarketDetail],
+      unavailableReason: null,
+      customSourceNames: [],
+      unavailableCustomSourceNames: [],
+    });
+    window.electronAPI.pluginMarket.detail = vi.fn().mockResolvedValue(migratedMarketDetail);
+    window.electronAPI.pluginMarket.install = install;
+
+    const { unmount } = render(page('/plugins'));
+    fireEvent.click(screen.getByRole('tab', { name: /settings.ghosts.page.marketSection/ }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Device Simulator' }));
+    const marketUpdateButton = await screen.findByRole('button', {
+      name: 'settings.ghosts.market.update',
+    });
+    fireEvent.click(marketUpdateButton);
+
+    await waitFor(() => {
+      expect(install).toHaveBeenCalledWith(
+        'sim-plugin',
+        expect.objectContaining({
+          expectedReleaseId: 'release-0-3-77',
+          expectedInstalledApproval: 'approved:legacy-sim-revision',
+          allowSourceReplacement: false,
+        }),
+      );
+    });
+    expect(toastError).not.toHaveBeenCalledWith('settings.ghosts.market.errors.stateChanged');
+
+    unmount();
+    install.mockClear();
+    render(page('/plugins'));
+    const card = await screen.findByRole('button', { name: 'Device Simulator' });
+    await within(card).findByText('settings.ghosts.market.publisherKind.official');
+    const cardUpdateButton = await within(card).findByRole('button', {
+      name: 'settings.ghosts.page.updateAria',
+    });
+    fireEvent.click(cardUpdateButton);
+
+    await waitFor(() => {
+      expect(install).toHaveBeenCalledWith(
+        'sim-plugin',
+        expect.objectContaining({
+          expectedReleaseId: 'release-0-3-77',
+          expectedInstalledApproval: 'approved:legacy-sim-revision',
+          allowSourceReplacement: false,
+        }),
+      );
+    });
+    expect(toastError).not.toHaveBeenCalledWith('settings.ghosts.market.errors.stateChanged');
+  });
+
+  it('associates a public cindy-simulator update only with cindy-simulator when both root simulator IDs coexist', async () => {
+    const legacyInstalled: InstalledGhost = {
+      manifest: { ...detail.manifest, id: 'baguette-simulator', name: 'Legacy Simulator', version: '0.3.27' },
+      dir: '/plugins/_ns/_root/baguette-simulator',
+      namespace: null,
+      namespaceState: 'confirmed',
+      enabled: true,
+      approval: { state: 'approved', revision: 'legacy-sim-revision' },
+    };
+    const currentInstalled: InstalledGhost = {
+      manifest: { ...detail.manifest, id: 'cindy-simulator', name: 'Current Simulator', version: '0.3.76' },
+      dir: '/plugins/_ns/_root/cindy-simulator',
+      namespace: null,
+      namespaceState: 'confirmed',
+      enabled: true,
+      publishingSource: { kind: 'public-market', pluginId: 'sim-plugin' },
+      approval: { state: 'approved', revision: 'current-sim-revision' },
+    };
+    const marketUpdate: PluginMarketDetail = {
+      ...detail,
+      pluginId: 'sim-plugin',
+      ghostId: 'cindy-simulator',
+      namespace: null,
+      name: 'Current Simulator',
+      scope: 'public',
+      sourceType: 'server',
+      publisherKind: 'official',
+      releaseId: 'release-0-3-77',
+      version: '0.3.77',
+      installState: 'update-available',
+      updateRequiresConsent: true,
+      manifest: { ...detail.manifest, id: 'cindy-simulator', name: 'Current Simulator', version: '0.3.77' },
+    };
+    const install = vi.fn().mockResolvedValue({
+      ghost: { ...currentInstalled, manifest: marketUpdate.manifest },
+    });
+    window.electronAPI.ghosts.listSync = () => ({ ghosts: [legacyInstalled, currentInstalled] });
+    window.electronAPI.pluginMarket.snapshot = async () => ({
+      items: [marketUpdate],
+      unavailableReason: null,
+      customSourceNames: [],
+      unavailableCustomSourceNames: [],
+    });
+    window.electronAPI.pluginMarket.detail = vi.fn().mockResolvedValue(marketUpdate);
+    window.electronAPI.pluginMarket.install = install;
+
+    render(page('/plugins'));
+    const legacyCard = await screen.findByRole('button', { name: 'Legacy Simulator' });
+    const currentCard = await screen.findByRole('button', { name: 'Current Simulator' });
+    const currentUpdateButton = await within(currentCard).findByRole('button', {
+      name: 'settings.ghosts.page.updateAria',
+    });
+    expect(within(legacyCard).queryByRole('button', { name: 'settings.ghosts.page.updateAria' })).toBeNull();
+
+    fireEvent.click(legacyCard);
+    await screen.findByRole('button', { name: 'settings.ghosts.detail.backToList' });
+    expect(screen.queryByRole('button', { name: 'settings.ghosts.market.update' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'settings.ghosts.market.updateTo' })).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'settings.ghosts.detail.backToList' }));
+    const refreshedCurrentCard = await screen.findByRole('button', { name: 'Current Simulator' });
+    fireEvent.click(
+      await within(refreshedCurrentCard).findByRole('button', {
+        name: 'settings.ghosts.page.updateAria',
+      }),
+    );
+    await waitFor(() => {
+      expect(install).toHaveBeenCalledWith(
+        'sim-plugin',
+        expect.objectContaining({
+          expectedReleaseId: 'release-0-3-77',
+          expectedInstalledApproval: 'approved:current-sim-revision',
+        }),
+      );
+    });
+    expect(currentUpdateButton).toBeTruthy();
+  });
+
   it.each(['local', 'public-market'] as const)('keeps the original local author fallback without exposing an unconfirmed public author (%s)', async (kind) => {
     const installed: InstalledGhost = {
       manifest: { ...detail.manifest, author: 'Local package author' },
@@ -2841,6 +3005,37 @@ describe('retirement migration from the original plugin', () => {
     expect((await screen.findByTestId('replacement-panel')).textContent).toBe('cindy-simulator');
     expect(screen.queryByText('settings.ghosts.retirement.embeddedSimulator.title')).toBeNull();
     expect(loadDetail).not.toHaveBeenCalled();
+  });
+
+  it('prefers cindy-simulator over an earlier baguette-simulator in retirement replacement when a public market listing is loaded', async () => {
+    const bridge = installFixture([old, {
+      ...replacement, namespace: null, enabled: false,
+      dir: path.join('plugins', '_ns', '_root', 'baguette-simulator'),
+      manifest: { ...replacement.manifest, id: 'baguette-simulator', panel: { html: 'panel.html', position: 'tab' } },
+    }, {
+      ...replacement, namespace: null, enabled: true,
+      dir: path.join('plugins', '_ns', '_root', 'cindy-simulator'),
+      manifest: { ...replacement.manifest, id: 'cindy-simulator', panel: { html: 'panel.html', position: 'tab' } },
+    }]);
+    bridge.pluginMarket.snapshot = async () => ({
+      items: [{
+        ...detail,
+        pluginId: 'cb93909aaa6ac600bbc2f6b8a',
+        ghostId: 'cindy-simulator',
+        namespace: null,
+        scope: 'public',
+        sourceType: 'server',
+        organizationId: null,
+        manifest: replacement.manifest,
+      }],
+      unavailableReason: null,
+      customSourceNames: [],
+      unavailableCustomSourceNames: [],
+    });
+    render(page('/plugins?retired=ios-simulator'));
+    fireEvent.click(await screen.findByRole('button', { name: 'settings.ghosts.retirement.open' }));
+    expect((await screen.findByTestId('replacement-panel')).textContent).toBe('cindy-simulator');
+    expect(bridge.ghosts.setEnabled).not.toHaveBeenCalled();
   });
 
   it.each(['replacement detail', 'plugin list'] as const)(

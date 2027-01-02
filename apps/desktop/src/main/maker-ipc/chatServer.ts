@@ -12,9 +12,9 @@ import { importGroupPlans } from './chatGroupImportPlans.js';
 import type { BotGroupGetOptions } from '@cindy/maker-shared/botGroupChat';
 import {
   applyActorChangedEvent, attachmentPlaceholder, bodyBlocks, bodyText, chatAttachmentName, chatGroupAvatarUrl, chatGroupCapabilities, chatGroupPublicAddress, chatId as id, chatOperationId as operationId, chatMediaNames, createChatGroupProjection, displayText,
-  createChatGroupManagement, groupActionInput,
-  isGroupRoom, projectThreadShare, readChatActors, readChatMe, groupAssistantId, createChatIdentityCache,
-  readChatMessages, readChatRooms, readChatSnapshot, type Actor, type Member, type Message, type Room, type Snapshot,
+  createChatGroupManagement, groupActionInput, hasGroupThreadReplyHydrationHint,
+  isGroupRoom, isStandaloneGroupTopicRoot, projectThreadShare, readChatActors, readChatMe, groupAssistantId, createChatIdentityCache,
+  readChatMessages, readChatRooms, readChatSnapshot, resolveGroupThreadSummaryLocked, type Actor, type Member, type Message, type Room, type Snapshot,
 } from './chatServerGroupCore.js';
 import { hostname } from 'node:os';
 import { chatWorkBackoffMs, createChatWorkPolling, createWorkRequestGate, WorkRequestDeferred } from './chatWorkPolling.js';
@@ -1971,6 +1971,7 @@ function createChatServer(
           else {
             const readChanges = new Map<string, unknown[]>();
             const roomUpdates = new Map<string, { dissolved: boolean; archived?: boolean }>();
+            const ownDepartures = new Map<string, boolean>();
             for (const change of event.changes ?? []) {
               if (change.type === 'work.available' && Array.isArray(change.data?.work)) {
                 const targets: string[] = [];
@@ -2012,6 +2013,9 @@ function createChatServer(
                     if (changeState !== 'left') kickedAt.set(change.entityId, next);
                     void cleanupDetachedRoom(change.entityId, 'left');
                   } else if (changeState === 'joined' || changeState === 'join') noteRoomTouched(change.entityId);
+                } else if (typeof change.entityId === 'string' && changeActorId === undefined && event.scope === `actor:${selfId}`) {
+                  if (['left', 'removed', 'banned'].includes(String(changeState ?? ''))) ownDepartures.set(change.entityId, true);
+                  else if (changeState === 'joined') ownDepartures.set(change.entityId, false);
                 }
                 membershipChanged(change.entityId);
               }
@@ -2020,6 +2024,10 @@ function createChatServer(
                 const reads = readChanges.get(change.entityId) ?? [];
                 reads.push(change.data); readChanges.set(change.entityId, reads);
               }
+            }
+            for (const [roomId, departed] of ownDepartures) if (!departed) noteRoomTouched(roomId);
+            if ([...ownDepartures].some(([roomId, departed]) => departed && personalList.hidden(roomId))) {
+              void (reconcileInFlight ?? Promise.resolve()).then(() => reconcileRoomsOnSync());
             }
             for (const [roomId, state] of roomUpdates) {
               if (state.dissolved) void cleanupDetachedRoom(roomId, 'dissolved');
@@ -2562,10 +2570,7 @@ function createChatServer(
       if (!existing || (m.revision ?? 0) >= (existing.revision ?? 0)) map.set(m.id, m);
     };
     const isTopicMode = s.room.chat_mode === 'topic';
-    const isStandaloneTopicRoot = (m: Message) =>
-      !m.threadRootId && !m.deleted && m.origin !== 'system'
-      && !readBotGroupThreadShareCard(m)
-      && !m.content.some(block => block.type === 'card' && block.namespace === 'cindy.plan');
+    const isStandaloneTopicRoot = isStandaloneGroupTopicRoot;
     for (const m of known) {
       if (m.threadRootId) {
         if (m.deleted) {
@@ -2647,8 +2652,14 @@ function createChatServer(
       const liveReplies = repliesByRoot.get(rootId);
       const liveCount = liveReplies?.size ?? 0;
       const cached = cachedEntries[rootId];
-      const hasReplyHint = mentionRootIds.has(rootId)
-        || (root ? (readSeqByRoot.get(rootId) ?? 0n) > BigInt(root.seq) : priorityRootIds.has(rootId));
+      const hasReplyHint = hasGroupThreadReplyHydrationHint({
+        rootId,
+        rootSeq: root?.seq,
+        followedRootIds: followed,
+        mentionRootIds,
+        readSeqByRoot,
+        priorityRootIds,
+      });
       if (root && (root.replyCount ?? 0) === 0 && liveCount === 0 && !hasReplyHint && (!cached || (!cached.dirty && cached.summary.replyCount === 0))) return false;
       if (cached?.dirty) return true;
       if (cached && cached.summary.replyCount > 0 && !cached.summary.lastReply) return true;
@@ -2745,9 +2756,10 @@ function createChatServer(
         : canMerge
           ? (minSnapshotSeq !== null && minSnapshotSeq <= cachedSeq ? Math.max(cached.hydratedReplyCount + unseenCount, root?.replyCount ?? 0, replies.length) : cached.hydratedReplyCount + unseenCount)
           : replies.length;
+      const summaryLocked = resolveGroupThreadSummaryLocked(root, cached?.summary.locked);
       const summary: BotGroupThreadSummary = {
         rootId, rootAuthorName, rootAuthorBotId,
-        ...(root?.locked || (!root && cached?.summary.locked) ? { locked: true } : {}),
+        ...(summaryLocked !== undefined ? { locked: summaryLocked } : {}),
         rootText: root ? (rootPlainText || rootFallback?.text || '') : (cached?.summary.rootText ?? ''),
         ...(rootKind ? { rootKind } : {}),
         ...(rootCreatedAt !== undefined && Number.isFinite(rootCreatedAt) ? { rootCreatedAt } : {}),

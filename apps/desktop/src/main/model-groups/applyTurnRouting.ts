@@ -305,7 +305,7 @@ export async function runModelGroupBeforeSend(
     }
     const binding = ports.resolveDeferredSelection || restoringDisabledBaseline || (options.forceCurrentUnavailable && row?.scheduledModelBaseline)
       ? await readModelGroupBindingForDispatch(sessionId) : null;
-    const stored = (ports.resolveDeferredSelection || restoringDisabledBaseline) ? await ports.readDeferredChoice?.(sessionId) : null;
+    const stored = ports.readDeferredChoice ? await ports.readDeferredChoice(sessionId) : null;
     if (restoringDisabledBaseline && stored) throw baselineConflict();
     if ((options.hardDisabledOnly || offline) && stored) return { switched: false };
     const readRestorationState = async () => {
@@ -334,7 +334,7 @@ export async function runModelGroupBeforeSend(
       applyingDeferredChoice = false;
       return { switched: false };
     }
-    if (stored?.choice.kind === 'manual') {
+    if (stored?.choice.kind === 'manual' || (deferred && !ports.resolveDeferredSelection)) {
       throwIpcError('HARNESS_SWITCH_NOT_READY', 'Model selection changed; retry with the latest selection');
     }
     if (stored?.choice.kind === 'applied') {

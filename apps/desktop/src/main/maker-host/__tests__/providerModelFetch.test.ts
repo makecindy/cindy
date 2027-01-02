@@ -4,7 +4,7 @@ import path from 'node:path';
 import { configureCodexCatalogBinary } from '../../agent-binaries/codexCatalogVersion.js';
 import { describe, it, expect, vi } from 'vitest';
 import codexPackage from '../../../../../../tools/codex-package/latest.json';
-import { BUNDLED_CATALOG } from '@cindy/model-providers';
+import { BUNDLED_CATALOG, buildUserProvider } from '@cindy/model-providers';
 import * as appSessionState from '../../appSessionState.js';
 import { acceptsModelSourceSnapshot, modelSourceRequestSignature } from '../model-source-snapshots.js';
 
@@ -389,6 +389,34 @@ describe('import discovery limits', () => {
     expect(filtered).toHaveBeenCalledExactlyOnceWith(filteredUrl, expect.anything());
   });
 
+  it.each(['claude-code', 'codex', 'pi'] as const)('treats Arka discovery as public in %s', async agent => {
+    const runtime = BUNDLED_CATALOG.presets!.find(preset => preset.id === 'builditomi')!.runtimes[agent]!;
+    const model = 'arka-1.3-max';
+    const fetcher = vi.fn(async (_url: unknown, _init?: RequestInit) =>
+      fakeResponse(200, JSON.stringify({ object: 'list', data: [{ id: model }] })));
+
+    expect(await fetchProviderModels(spec({ agent, ...runtime }), fetcher)).toMatchObject({
+      ok: true, complete: false, models: [{ id: model }],
+    });
+    expect(fetcher).toHaveBeenCalledExactlyOnceWith('https://api.builditomi.com/v1/models', expect.anything());
+    expect(new Headers(fetcher.mock.calls[0]?.[1]?.headers).get('authorization')).toBe('Bearer sk-test');
+  });
+
+  it.each([
+    [200, { object: 'list', data: [] }, true],
+    [200, { object: 'list', data: [], error: { code: 'invalid_api_key' } }, false],
+    [200, { object: 'list', data: [{}] }, false],
+    [401, { error: { code: 'invalid_api_key' } }, false],
+  ])('distinguishes an empty Arka catalogue from errors (%i %j)', async (status, body, ok) => {
+    const fetcher = vi.fn(async () => fakeResponse(status, JSON.stringify(body)));
+    const route = spec({ agent: 'pi', baseUrl: 'https://api.builditomi.com/v1', wireProtocol: 'openai-chat' });
+
+    expect(await fetchProviderModels(route, fetcher)).toMatchObject(
+      ok ? { ok: true, complete: false, models: [] } : { ok: false },
+    );
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
   it.each(['claude-code', 'codex', 'pi'] as const)('keeps ModelScope public discovery separate from %s account inventory', async agent => {
     const runtime = BUNDLED_CATALOG.presets!.find(preset => preset.id === 'modelscope')!.runtimes[agent]!;
     const url = 'https://api-inference.modelscope.cn/v1/models';
@@ -583,6 +611,57 @@ describe('buildModelsFetchRequest', () => {
     expect(buildModelsFetchRequest(spec({ catalogPresetId: 'sub2api',
       modelsUrl: 'https://previous.example/v1/models?client_version=0.147.0' })).url)
       .toBe('https://api.acme.example/anthropic/v1/models');
+  });
+
+  it('uses the stored modelsUrl of a customized preset connection', () => {
+    const provider = buildUserProvider({
+      id: 'openrouter-proxy',
+      name: 'OpenRouter proxy',
+      runtimes: { pi: {
+        baseUrl: 'https://proxy.example/v1',
+        wireProtocol: 'openai-chat',
+        catalogPresetId: 'openrouter',
+        modelsUrl: 'https://proxy.example/v1/catalog/models',
+        models: [{ id: 'custom-model', name: 'Custom Model' }],
+      } },
+    }, { presets: BUNDLED_CATALOG.presets });
+    const route = provider.routing.pi!;
+    expect(buildModelsFetchRequest(spec({
+      agent: 'pi', baseUrl: route.upstream, modelsUrl: route.modelsUrl ?? null,
+      wireProtocol: route.wireProtocol,
+    })).url).toBe('https://proxy.example/v1/catalog/models');
+  });
+
+  it('keeps the preset models URL for stored Kimi base URLs with an empty query, empty fragment, extra slash, or dot segment', async () => {
+    for (const baseUrl of [
+      'https://api.moonshot.cn/anthropic#',
+      'https://api.moonshot.cn/anthropic?',
+      'https:///api.moonshot.cn/anthropic',
+      'https://api.moonshot.cn/anthropic/.',
+    ]) {
+      const provider = buildUserProvider({
+        id: 'moonshot-kimi-cn',
+        name: 'Kimi',
+        runtimes: { 'claude-code': {
+          baseUrl,
+          catalogPresetId: 'moonshot-kimi-cn',
+          models: [{ id: 'kimi-k3', name: 'Kimi K3' }],
+        } },
+      }, { presets: BUNDLED_CATALOG.presets });
+      const route = provider.routing['claude-code']!;
+      const seen: string[] = [];
+      const result = await fetchProviderModels(spec({
+        agent: 'claude-code', baseUrl: route.upstream, modelsUrl: route.modelsUrl ?? null,
+        wireProtocol: route.wireProtocol,
+      }), async url => {
+        seen.push(String(url));
+        return String(url) === 'https://api.moonshot.cn/v1/models'
+          ? fakeResponse(200, JSON.stringify({ data: [{ id: 'kimi-k3' }] }))
+          : fakeResponse(404, '{}');
+      });
+      expect(result, baseUrl).toMatchObject({ ok: true, models: [{ id: 'kimi-k3' }] });
+      expect(seen, baseUrl).toEqual(['https://api.moonshot.cn/v1/models']);
+    }
   });
 
   it('cc wire sends anthropic-version + x-api-key + Bearer; codex wire sends Bearer only', () => {
