@@ -6,12 +6,14 @@ import { pathToFileURL } from 'node:url';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { LegendListProps, LegendListRef } from '@legendapp/list/react-native';
+import { estimateMobileEntryRowHeight, seekMobileMessageListEnd } from '@/session/messageScroll';
+import type { MobileMessageRenderItem } from '@/session/messageRenderModel';
 
 const native = vi.hoisted(() => {
   (globalThis as { nativeFabricUIManager?: unknown }).nativeFabricUIManager = {};
   return { viewport: 480, offset: 0, heldReads: [] as (() => void)[], holdRetries: false, invalidRow: '', invalidReads: 0, reads: new Map<string, number>(), layouts: new Map<Element, (event: unknown) => void>() };
 });
-const heightOf = (row: string) => row === 'b' ? 100 : 60;
+const heightOf = (row: string) => row === 'b' ? 100 : row.startsWith('reply') ? 900 : row === 'footer' ? 40 : 60;
 const rowHeight = (node: Element) => [...node.querySelectorAll('[data-row]')].reduce((sum, row) => sum + heightOf(row.getAttribute('data-row')!), 0);
 
 vi.mock('react-native', () => {
@@ -431,4 +433,52 @@ it.each([undefined, 'thread'])('keeps one budget while the same data set keeps u
   expect(native.reads.get('b')).toBe(4);
   expect(opacity()).toBe('1');
   expect(failures).toEqual([]);
+});
+
+const longReply = (key: string) => ({ key, type: 'message', message: { kind: 'assistant', body: '一段会折行的正文。\n'.repeat(60) } }) as unknown as MobileMessageRenderItem;
+
+it.each([
+  ['top-aligned', false, false, 0],
+  ['bottom-aligned with a footer', true, true, 40],
+  ['bottom-aligned with a footer nobody has reported yet', true, true, 0],
+])('opens a long %s history on its last reply without rendering the oldest ones', async (_name, alignItemsAtEnd, footer, footerSize) => {
+  const replies = Array.from({ length: 30 }, (_, index) => `reply${index}`);
+  const { LegendList } = await vi.importActual<typeof import('@legendapp/list/react-native')>(nativeEntry);
+  const open = async (seek: () => void) => {
+    const rendered = new Set<string>();
+    function History() {
+      useLayoutEffect(seek, []);
+      return el(LegendList<string>, {
+        ref: list, data: replies, keyExtractor: (item: string) => item, recycleItems: false, drawDistance: 400, alignItemsAtEnd,
+        estimatedItemSize: estimateMobileEntryRowHeight(replies.map(longReply)),
+        contentContainerStyle: { paddingBottom: 24 },
+        ListFooterComponent: footer ? el('div', { 'data-row': 'footer' }) : undefined,
+        renderItem: ({ item }: { item: string }) => { rendered.add(item); return el('p', { 'data-row': item }, item); },
+      });
+    }
+    await act(async () => { root.render(el(History, { key: String(seek) })); });
+    await advance(1_000);
+    return { rendered, pastEnd: native.offset - (list.current!.getState().contentLength - native.viewport) };
+  };
+  const reference = await open(() => { void list.current!.scrollToEnd({ animated: false }); });
+  const opened = await open(() => { void seekMobileMessageListEnd(list.current, false, { bottomPadding: 24, footerSize }); });
+  expect(reference.rendered).toContain('reply0');
+  expect([...opened.rendered].map(row => Number(row.slice(5))).sort((a, b) => a - b)[0]).toBeGreaterThanOrEqual(26);
+  expect(opened.rendered).toContain('reply29');
+  expect(reference.pastEnd).toBe(footer ? 40 : 0);
+  expect(opened.pastEnd).toBe(footerSize);
+  expect(failures).toEqual([]);
+});
+
+it('leaves later jumps to the end to the list once a row has been measured', async () => {
+  await renderList({ data: scrollingRows });
+  const handle = list.current!;
+  const scrollToEnd = vi.fn(async () => {});
+  const scrollToIndex = vi.fn(async () => {});
+  const seek = () => seekMobileMessageListEnd({ getState: handle.getState, scrollToEnd, scrollToIndex }, false, { bottomPadding: 0, footerSize: 0 });
+  await layoutRows(['b']);
+  expect(handle.getState().sizes.size).toBeGreaterThan(0);
+  await seek();
+  expect(scrollToEnd).toHaveBeenCalledExactlyOnceWith({ animated: false });
+  expect(scrollToIndex).not.toHaveBeenCalled();
 });

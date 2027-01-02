@@ -931,7 +931,7 @@ function productionHarness(options: {
     setSilentTurnsRevealedAtRef: { current: vi.fn() }, mobileRowIndexForItemKey,
     setListRevealed: vi.fn(),
     tailFollowerRef,
-    listRef: mockListRef,
+    listRef: mockListRef, listMetricsRef: ref({ footerSize: 0, headerSize: 0 }),
     setIsAwayFromBottom,
     setHasNewMessages,
     setPreviousUserTarget: vi.fn(),
@@ -1119,6 +1119,28 @@ function productionHarness(options: {
       h.callbacks.handleContentSize(400, 1700);
       expect(h.anchoredTurnTopKeyRef.current).toBe('a1');
       expect(h.mockListRef.current.scrollToIndex).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ index: 0, viewPosition: 0 }));
+    });
+
+    it.each([
+      ['short question', '问题', 60, false],
+      ['question that wraps over many lines', '阅读位置'.repeat(55), 360, false],
+      ['question measured before the steps below it', '阅读位置'.repeat(55), 300, true],
+    ])('stops once at a %s while the list still guesses tall rows', (_name, question, height, questionFirst) => {
+      const sizes = new Map<string, number>();
+      const h = productionHarness({
+        topOverlayHeight: 96, bottomOverlayHeight: 132, viewportHeight: 800, sizes,
+        positionAtIndex: (index) => (sizes.size > 2 ? [0, height, height + 48][index] : index * 800),
+      });
+      h.listDataRef.current = [
+        makeMessageItem('u1', 'user', question), makeWorkGroupItem('w1'),
+        makeMessageItem('a1', 'assistant', '一段会折行的正文。\n'.repeat(60)),
+      ];
+      if (questionFirst) sizes.set('u1', height);
+      h.callbacks.handleContentSize(400, 3200);
+      sizes.set('u1', height).set('w1', 48).set('a1', 1600);
+      h.callbacks.handleContentSize(400, height + 1648);
+      expect(h.mockListRef.current.scrollToIndex.mock.calls.map(([target]: any[]) => target.index)).toEqual([0]);
+      expect(h.anchoredTurnTopTargetIndexRef.current).toBe(0);
     });
 
     it('tells the keyboard about a stop at the question before the list scrolls there', () => {

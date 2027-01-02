@@ -509,6 +509,7 @@ import {
   DEFAULT_NEAR_BOTTOM_THRESHOLD,
   DEFAULT_TURN_TOP_PADDING_PX,
   doesMobileReplyOverflowViewport,
+  estimateMobileEntryRowHeight,
   evaluateMessageWindowUpdate,
   evaluateMobileTurnTopAnchor,
   findMobileLatestTurnReply,
@@ -534,6 +535,7 @@ import {
   mobileMessageListEffectiveContentHeight,
   parseMobileFollowLatestRequest,
   resolveMobileNearBottomOnScroll,
+  seekMobileMessageListEnd,
   shouldAnimateMobileFocusScroll,
   shouldAutoLoadEarlier,
   shouldAnchorTurnToQuestion,
@@ -646,7 +648,6 @@ const noReadingPositionSubscription = () => () => {};
 const MOBILE_PROGRAMMATIC_SCROLL_SETTLE_MS = 1000;
 const MOBILE_PROGRAMMATIC_ANIMATED_SCROLL_SETTLE_MS = 1400;
 const MAX_INITIAL_HISTORY_AUTOFILL_PAGES = 3;
-const MOBILE_MESSAGE_ESTIMATED_ITEM_SIZE = 100;
 const MOBILE_HISTORY_ANCHOR_VERIFY_MAX_FRAMES = 180;
 const MOBILE_HISTORY_ANCHOR_VERIFY_MAX_MS = 3000;
 const MOBILE_HISTORY_ANCHOR_STABLE_FRAMES = 2;
@@ -1793,7 +1794,9 @@ export function MessageRenderer(incomingProps: {
         },
         seekEnd: (animated) => {
           markProgrammaticScroll(animated);
-          return listRef.current?.scrollToEnd({ animated });
+          return seekMobileMessageListEnd(listRef.current, animated, {
+            bottomPadding: listBottomPaddingRef.current, footerSize: listMetricsRef.current.footerSize,
+          });
         },
         correctOffset: (offset) => {
           markProgrammaticScroll(false);
@@ -4493,6 +4496,10 @@ export function MessageRenderer(incomingProps: {
     seekCompanionFirstUnread,
   ]);
 
+  const hasListRows = listData.length > 0;
+  const entryRowHeight = useMemo(
+    () => estimateMobileEntryRowHeight(listDataRef.current), [historyViewportKey, hasListRows],
+  );
   useLayoutEffect(() => {
     if (initialAnchorDoneRef.current) return;
     if (!historyPositioning) return;
@@ -5051,7 +5058,7 @@ export function MessageRenderer(incomingProps: {
         alwaysRender={isAwayFromBottom && disclosureFollowSuspendedRef.current && disclosureResizePendingRef.current.size > 0
           ? { ...alwaysRender, bottom: DISCLOSURE_TAIL_ROWS } : alwaysRender}
         viewabilityConfigCallbackPairs={tableDocuments.viewability}
-        estimatedItemSize={MOBILE_MESSAGE_ESTIMATED_ITEM_SIZE}
+        estimatedItemSize={entryRowHeight}
         drawDistance={MOBILE_MESSAGE_DRAW_DISTANCE}
         alignItemsAtEnd={bottomAligned}
         maintainScrollAtEnd={false}

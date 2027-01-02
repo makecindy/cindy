@@ -1,10 +1,12 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   buildMobileMessageRenderItems,
   type MobileMessageRenderItem,
 } from '@/session/messageRenderModel';
 import type { RemoteMessage } from '@/session/types';
 import {
+  estimateMobileEntryRowHeight,
+  findMobileTurnQuestionLead,
   buildMessageLoadEarlierAction,
   buildSearchLoadEarlierAction,
   computeMobileFocusViewportOffset,
@@ -1076,5 +1078,59 @@ describe('mobile focus jump positioning helpers', () => {
       estimatedTargetOffset: 900,
       viewportHeight: 800,
     })).toBe(false);
+  });
+});
+
+describe('estimateMobileEntryRowHeight', () => {
+  const row = (body: string) => ({ key: body.slice(0, 4), type: 'message', message: { kind: 'assistant', body } }) as unknown as MobileMessageRenderItem;
+  const long = row('一段会折行的正文。\n'.repeat(400));
+
+  it('keeps the old guess for empty and short histories', () => {
+    expect(estimateMobileEntryRowHeight([])).toBe(100);
+    expect(estimateMobileEntryRowHeight([row('好'), row('完成')])).toBe(100);
+  });
+
+  it('follows the rows that fill the opening screen, not older ones', () => {
+    const short = Array.from({ length: 40 }, () => row('好'));
+    expect(estimateMobileEntryRowHeight([long, ...short])).toBe(100);
+    expect(estimateMobileEntryRowHeight([...short, long])).toBe(800);
+    expect(estimateMobileEntryRowHeight([...short, long, row('好')])).toBe(413);
+  });
+
+  it('does not read folded reports as long replies', () => {
+    const report = { ...long, message: { ...(long as any).message, orcaCard: {} } } as unknown as MobileMessageRenderItem;
+    expect(estimateMobileEntryRowHeight(Array.from({ length: 10 }, () => report))).toBe(120);
+  });
+
+  it.each([['brackets', '['], ['blank lines', '\n'], ['long links', '[a](https://example.com/path)']])(
+    'stops reading a huge message of %s after one screen', (_name, unit) => {
+      const item = row(unit.repeat(200_000));
+      const charCodeAt = vi.spyOn(String.prototype, 'charCodeAt');
+      let height: number;
+      let reads: number;
+      try {
+        height = estimateMobileEntryRowHeight([item]);
+        reads = charCodeAt.mock.calls.length;
+      } finally {
+        charCodeAt.mockRestore();
+      }
+      expect(height).toBe(800);
+      expect(reads).toBeGreaterThan(0);
+      expect(reads).toBeLessThan(1_000);
+    });
+});
+
+describe('question lead before its rows are measured', () => {
+  const items = buildMobileMessageRenderItems([
+    { id: 'q', role: 'user', content: '阅读位置'.repeat(55) }, { id: 'r', role: 'assistant', content: '回复' },
+  ].map((message, index) => ({ ...message, clientId: message.id, sessionId: 's', toolUseId: null, agentMeta: null,
+    createdAt: new Date(1_700_000_000_000 + index).toISOString() })) as RemoteMessage[]);
+  const lead = (knownSizes: Map<string, number>, guess: number) => findMobileTurnQuestionLead(items, 1, {
+    knownSizes, getMeasuredPositionAtIndex: (index) => index * guess,
+  })!.leadHeightPx;
+
+  it.each([100, 800])('does not depend on the height the list guesses for it (%i)', (guess) => {
+    expect(lead(new Map(), guess)).toBe(100);
+    expect(lead(new Map([[items[0].key, guess]]), guess)).toBe(guess);
   });
 });

@@ -28,6 +28,7 @@ const platformState = vi.hoisted(() => ({ os: 'android' as 'android' | 'ios' }))
 
 const listHarness = vi.hoisted(() => {
   const sizes = new Map<string, number>();
+  let laidOut = false;
   const textRuns = new Set<(event: unknown) => void>();
   const commits: CommitRecord[] = [];
   const scrollToOffsetCalls: number[] = [];
@@ -106,6 +107,7 @@ const listHarness = vi.hoisted(() => {
         getBoundingClientRect: () => ({ top: rowTop(index), height: sizeOf(data[index]), width: 402 }),
       }),
       scroll: scrollOffset - unreported,
+      ...(laidOut ? {} : { sizes: new Map() }),
       scrollLength: viewportHeight,
       sizeAtIndex: (index: number) => (index >= 0 && index < data.length ? sizeOf(data[index]) : undefined),
       start,
@@ -157,6 +159,7 @@ const listHarness = vi.hoisted(() => {
       rewrapped = null;
       anchorOffset = 0;
       sizes.clear();
+      laidOut = false;
       commits.length = 0;
       scrollToOffsetCalls.length = 0;
       executedScrollOffsets.length = 0;
@@ -254,10 +257,11 @@ const listHarness = vi.hoisted(() => {
           const end = Math.max(0, contentHeight() - viewportHeight);
           return queueOrRunScroll(end);
         },
-        scrollToIndex: ({ index }: { index: number }) => {
+        scrollToIndex: ({ index, viewPosition = 0 }: { index: number; viewPosition?: number }) => {
           scrollToIndexCount += 1;
-          const pos = positionAtIndex(index) ?? 0;
-          return queueOrRunScroll(pos);
+          const pos = (positionAtIndex(index) ?? 0) + headerHeight * viewPosition;
+          const spare = viewportHeight - (data[index] ? sizeOf(data[index]) : 0);
+          return queueOrRunScroll(Math.max(0, pos - viewPosition * spare));
         },
         setVisibleContentAnchorOffset: (value: (offset: number) => number) => {
           const next = value(anchorOffset);
@@ -276,6 +280,7 @@ const listHarness = vi.hoisted(() => {
       };
     },
     emitLayout(height = 800, width = 402) {
+      laidOut = data.length > 0;
       viewportHeight = height;
       latestProps?.onLayout?.({ nativeEvent: { layout: { width, height } } });
       latestProps?.onContentSizeChange?.(width, contentHeight());
@@ -809,6 +814,34 @@ describe('Android history wait MVCP and staged prepend lifecycle', () => {
     } finally {
       view.unmount();
       clearMessageReadingPositions('mac', 'restored');
+    }
+  });
+
+  it.each([
+    ['a history that is already there', true],
+    ['a history that arrives after the page opens', false],
+  ])('opens %s straight on its last row with a row height read from its content', async (_name, ready) => {
+    const onRender = vi.spyOn(listHarness, 'onRender');
+    const items = makeItems(0, 30).map((item, index) => index < 29 && item.type === 'message' && item.message.kind === 'assistant'
+      ? { ...item, message: { ...item.message, body: '一段会折行的正文。\n'.repeat(60) } } : item);
+    const view = await mountRenderer(MessageRenderer, { items: ready ? items : [], scrollResetKey: 'session-1' });
+    try {
+      if (!ready) {
+        view.render({ items });
+        act(() => { vi.advanceTimersByTime(64); });
+      }
+      expect(listHarness.scrollToEndCount).toBe(0);
+      expect(listHarness.scrollToIndexCount).toBeGreaterThan(0);
+      expect(listHarness.executedScrollOffsets[0]).toBe(listHarness.data.length * 100 - 800);
+      const estimates = () => new Set(onRender.mock.calls
+        .filter(([props]) => (props as any).data.length > 0).map(([props]) => (props as any).estimatedItemSize));
+      expect([...estimates()]).toEqual([expect.any(Number)]);
+      expect([...estimates()][0]).toBeGreaterThan(200);
+      view.render({ items: [...items, ...makeItems(30, 2)] });
+      expect(estimates().size).toBe(1);
+    } finally {
+      view.unmount();
+      onRender.mockRestore();
     }
   });
 
