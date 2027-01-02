@@ -47,6 +47,8 @@ sources:
   - "apps/desktop/src/main/worktree/projectCheckoutCore.ts"
   - "apps/desktop/src/main/worktree/WorktreeManager.ts"
   - "apps/desktop/src/main/worktree/checkoutAdviceCore.ts"
+  - "apps/desktop/src/main/worktree/checkout.ts"
+  - "apps/desktop/src/main/worktree/checkoutCore.ts"
   - "apps/desktop/src/main/worktree/hibernateWorktreeCore.ts"
   - "apps/desktop/src/main/maker-ipc/workingDirectoryPreflight.ts"
   - "apps/desktop/src/main/hook-control/session-runner.ts"
@@ -138,6 +140,8 @@ verifiedRevision: 67b245a2283bc8b05c34e6f3fcdbd201b85ab8f3
 3. 在任务里查看结果，再在同一任务发送修改意见。对于有多步验收条件的工作，可以给出明确目标，例如「直到这三个测试都通过」。
 
 跨项目跟进长期工作时，参见[协调多个并行任务](/docs/zh-cn/work/parallel-tasks/)，了解怎样交件、核收和接手未完成的工作。
+
+在桌面端使用 **存起来并切换** 时，如果子模块里有未提交的改动或未跟踪文件，Cindy 会在保存父仓库改动前停下。先在子模块中处理这些文件，再重试。
 
 桌面端的新建对话输入框默认居中。要让输入框在发送第一条消息前后都留在底部，请在 **设置 → 外观 → 新建对话输入框位置** 选择 **底部**。任务建议或首次使用引导会出现在输入框上方，空间不足时可以滚动查看。
 

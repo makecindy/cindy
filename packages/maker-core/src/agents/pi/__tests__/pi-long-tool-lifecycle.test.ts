@@ -402,6 +402,7 @@ describe('Pi long tool lifecycle through real stdio RPC', () => {
     await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({
       type: 'status', data: expect.objectContaining({ status: 'Compacting...' }),
     })));
+    expect(session!.isCompacting()).toBe(true);
     await expect(session!.compactSession()).rejects.toMatchObject({ code: 'SESSION_RUNNING' });
     expect(compactCommands()).toHaveLength(0);
 
@@ -411,6 +412,7 @@ describe('Pi long tool lifecycle through real stdio RPC', () => {
       { type: 'agent_settled' },
     ] }));
     await done;
+    expect(session!.isCompacting()).toBe(false);
     expect(session!.isTurnRunning()).toBe(false);
     await session!.compactSession();
     expect(compactCommands()).toHaveLength(1);

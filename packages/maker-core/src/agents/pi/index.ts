@@ -9140,6 +9140,10 @@ export class PiAgent extends BaseAgent {
         return ctx.isStreaming || (!closed && !piProcessExited && proc.isClosed);
       },
 
+      isCompacting(): boolean {
+        return ctx.activeCompaction !== null;
+      },
+
       async setPlanMode(enabled: boolean): Promise<void> {
         if (reviewMode) return;
         await runExclusivePiRpc(async () => {
