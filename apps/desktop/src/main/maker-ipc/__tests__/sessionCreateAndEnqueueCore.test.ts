@@ -1665,8 +1665,8 @@ describe('runSessionCreateAndEnqueue', () => {
     ]);
   });
 
-  it('rolls back prebound model-group binding when deferred creation or enqueue fails, but skips rollback after owner change', async () => {
-    const deleteUnsentSession = vi.fn(async () => undefined);
+  it('rolls back prebound model-group binding when deferred creation or enqueue fails, but keeps binding when session survives or owner changes', async () => {
+    const deleteUnsentSession = vi.fn(async () => true);
     const unbindModelGroupSession = vi.fn(async () => undefined);
     const route = {
       outcome: 'routed' as const,
@@ -1722,6 +1722,24 @@ describe('runSessionCreateAndEnqueue', () => {
     await expect(runSessionCreateAndEnqueue(request, enqueueFailPorts)).rejects.toThrow('enqueue failed');
     expect(deleteUnsentSession).toHaveBeenCalledExactlyOnceWith('session-rollback-prebound');
     expect(unbindModelGroupSession).toHaveBeenCalledExactlyOnceWith('session-rollback-prebound');
+
+    for (const deleteImpl of [
+      undefined,
+      vi.fn(async () => false),
+      vi.fn(async () => { throw new Error('db busy'); }),
+    ]) {
+      const keepBindingUnbind = vi.fn(async () => undefined);
+      const survivingPorts = makePorts({
+        resolveModelGroup: vi.fn(async () => route),
+        bindModelGroupSession: vi.fn(async () => true),
+        unbindModelGroupSession: keepBindingUnbind,
+        applyModelGroupBinding: vi.fn(async () => undefined),
+        deleteUnsentSession: deleteImpl,
+        enqueueInput: vi.fn(async () => { throw new Error('enqueue failed'); }),
+      });
+      await expect(runSessionCreateAndEnqueue(request, survivingPorts)).rejects.toThrow('enqueue failed');
+      expect(keepBindingUnbind).not.toHaveBeenCalled();
+    }
 
     let ownerCurrent = true;
     const ownerChangedUnbind = vi.fn(async () => undefined);

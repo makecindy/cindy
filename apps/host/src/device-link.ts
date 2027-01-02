@@ -6,6 +6,7 @@ import {
   createDispatchBackedSessionCreateAndEnqueuePorts,
   runSessionCreateAndEnqueue,
 } from '../../desktop/src/main/maker-ipc/sessionCreateAndEnqueueCore.js';
+import { deleteUnsentSessionRow } from '../../desktop/src/main/localDb/provisionalSessions.js';
 import { createMainI18n } from '../../desktop/src/main/i18n.js';
 import { companionFailureCode, registerCompanionCloudControl, type CompanionCloudControl } from '../../desktop/src/main/companion-cloud/control.js';
 import type { CompanionSwitchOptions } from '../../desktop/src/shared/companionCloud.js';
@@ -1947,6 +1948,14 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
           deps.sessionInTurn(sessionId) ||
           deps.hasPendingQueuedWork?.(sessionId) === true ||
           deps.hasQueuedItems?.(sessionId) === true,
+        deleteUnsentSession: async (sessionId) => {
+          assertCurrent();
+          scope.assertWriteAllowed();
+          return Boolean(await deleteUnsentSessionRow(sessionId, undefined, () => {
+            assertCurrent();
+            scope.assertWriteAllowed();
+          }));
+        },
       }),
     );
   });

@@ -151,7 +151,7 @@ export interface SessionCreateAndEnqueuePorts {
   retryWorktreeProvisioning?(sessionId: string): Promise<WorktreeProvisionRetryOutcome>;
   hasAcceptedInput?(sessionId: string, clientId: string): Promise<boolean>;
   hasLiveSessionInput?(sessionId: string): boolean;
-  deleteUnsentSession?(sessionId: string): Promise<void>;
+  deleteUnsentSession?(sessionId: string): Promise<boolean | void>;
   prepareDeferredSession?(
     opts: Record<string, unknown>,
   ): Promise<PreparedDeferredSessionResult | null>;
@@ -566,8 +566,10 @@ async function rollbackUnsentSession(
   } catch {
     return;
   }
-  await ports.deleteUnsentSession?.(sessionId).catch(() => undefined);
-  if (options?.unbindModelGroup) {
+  const deleted = await ports.deleteUnsentSession?.(sessionId)
+    .then((result) => result === true)
+    .catch(() => false) ?? false;
+  if (deleted && options?.unbindModelGroup) {
     await rollbackPreboundModelGroupSession(sessionId, ports);
   }
 }
@@ -1169,7 +1171,7 @@ export function createDispatchBackedSessionCreateAndEnqueuePorts(deps: {
   getWorktreeProvisioning: () => WorktreeProvisioningServiceAdapter | null;
   hasAcceptedInput: NonNullable<SessionCreateAndEnqueuePorts['hasAcceptedInput']>;
   hasLiveSessionInput?: SessionCreateAndEnqueuePorts['hasLiveSessionInput'];
-  deleteUnsentSession?(sessionId: string): Promise<void>;
+  deleteUnsentSession?(sessionId: string): Promise<boolean | void>;
 }): SessionCreateAndEnqueuePorts {
   const initialProvisioning = deps.getWorktreeProvisioning();
   const beginWorktreeProvisioning: SessionCreateAndEnqueuePorts['beginWorktreeProvisioning'] =
