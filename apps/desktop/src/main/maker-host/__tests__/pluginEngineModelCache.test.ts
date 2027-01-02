@@ -605,4 +605,80 @@ describe('plugin engine model list', () => {
     expect(cache.getCachedPluginHarnessModels('_ns__local__big:h|acct-91|d')).toHaveLength(200);
     expect(cache.getCachedPluginHarnessModels('_ns__local__big:h|acct-0|d')).toEqual([]);
   });
+
+  it('notifies model listeners once when updating resume support near the 16 MiB cap evicts catalogs', () => {
+    const bigDescription = 'd'.repeat(200);
+    const bigGroup = 'g'.repeat(200);
+    const largeCatalog = Array.from({ length: 200 }, (_, idx) => ({
+      id: `${'m'.repeat(240)}-${idx}`,
+      displayName: 'n'.repeat(200),
+      description: bigDescription,
+      group: bigGroup,
+      efforts: ['low', 'medium', 'high', 'max'],
+    }));
+    const file = path.join(h.root, 'owners', 'owner-a', 'plugin-engine-models.json');
+    const preseeded: Record<string, Array<{ id: string; displayName: string; description?: string; group?: string; efforts?: string[] }>> = {};
+    for (let i = 0; i < 89; i += 1) {
+      preseeded[`_ns__local__near:h|acct-${i}|d`] = largeCatalog;
+    }
+    const maxBytes = 16 * 1024 * 1024;
+    let padIndex = 0;
+    while (Buffer.byteLength(JSON.stringify({ version: 1, harnesses: preseeded }), 'utf8') < maxBytes - 40) {
+      const remaining = maxBytes - 10 - Buffer.byteLength(JSON.stringify({ version: 1, harnesses: preseeded }), 'utf8');
+      const models = [];
+      let est = 60;
+      while (models.length < 200 && est + 700 < remaining) {
+        models.push({
+          id: `${'p'.repeat(200)}-${padIndex}-${models.length}`,
+          displayName: 'n'.repeat(200),
+          description: bigDescription,
+        });
+        est += 700;
+      }
+      if (!models.length) {
+        const descLen = Math.max(1, Math.min(200, remaining - 80));
+        models.push({ id: `pad-${padIndex}`, displayName: 'p', description: 'x'.repeat(descLen) });
+      }
+      preseeded[`_ns__local__pad:h|acct-${padIndex}|d`] = models;
+      padIndex += 1;
+      if (Buffer.byteLength(JSON.stringify({ version: 1, harnesses: preseeded }), 'utf8') > maxBytes) {
+        delete preseeded[`_ns__local__pad:h|acct-${padIndex - 1}|d`];
+        break;
+      }
+    }
+    const serialized = JSON.stringify({ version: 1, harnesses: preseeded });
+    const preseedBytes = Buffer.byteLength(serialized, 'utf8');
+    expect(preseedBytes).toBeLessThanOrEqual(maxBytes);
+    expect(preseedBytes).toBeGreaterThan(maxBytes - 400);
+
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, serialized);
+    cache.resetPluginHarnessModelCacheForTests();
+    expect(cache.getCachedPluginHarnessModels('_ns__local__near:h|acct-0|d')).toHaveLength(200);
+
+    const listener = vi.fn();
+    cache.onPluginHarnessModelsChanged(listener);
+
+    cache.rememberPluginHarnessResumeSupport('_ns__local__resume-trigger:h', true);
+    expect(fs.statSync(file).size).toBeLessThanOrEqual(maxBytes);
+    expect(cache.getCachedPluginHarnessModels('_ns__local__near:h|acct-0|d')).toEqual([]);
+    expect(cache.getCachedPluginHarnessModels('_ns__local__near:h|acct-88|d')).toHaveLength(200);
+    expect(cache.getPluginEngineResumeSupport('acp-plugin:_ns__local__resume-trigger:h')).toBe(true);
+    expect(listener).toHaveBeenCalledTimes(1);
+
+    cache.rememberPluginHarnessResumeSupport('_ns__local__resume-headroom:h', false);
+    expect(listener).toHaveBeenCalledTimes(1);
+
+    cache.rememberPluginHarnessModels('_ns__local__small:h|acct-small|d', [{ id: 'small', displayName: 'Small' }]);
+    expect(listener).toHaveBeenCalledTimes(2);
+
+    cache.resetPluginHarnessModelCacheForTests();
+    expect(cache.getCachedPluginHarnessModels('_ns__local__near:h|acct-0|d')).toEqual([]);
+    expect(cache.getCachedPluginHarnessModels('_ns__local__near:h|acct-88|d')).toHaveLength(200);
+    expect(cache.getCachedPluginHarnessModels('_ns__local__small:h|acct-small|d')).toEqual([
+      { id: 'small', displayName: 'Small' },
+    ]);
+    expect(cache.getPluginEngineResumeSupport('acp-plugin:_ns__local__resume-trigger:h')).toBe(true);
+    expect(cache.getPluginEngineResumeSupport('acp-plugin:_ns__local__resume-headroom:h')).toBe(false);
+  });
 });

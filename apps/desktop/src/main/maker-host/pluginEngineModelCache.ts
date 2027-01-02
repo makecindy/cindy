@@ -190,8 +190,8 @@ function load(): void {
   }
 }
 
-function save(): void {
-  if (!harnessModelsFile) return;
+function save(): boolean {
+  if (!harnessModelsFile) return false;
   try {
     const resumeSupport = Object.fromEntries([...harnessResumeSupport].slice(-MAX_HARNESSES));
     const resumeSuffix = Object.keys(resumeSupport).length
@@ -216,8 +216,13 @@ function save(): void {
     }
     keptReversed.reverse();
     atomicWriteFileSync(harnessModelsFile, `${prefix}${keptReversed.join(',')}${resumeSuffix}`);
-    for (const key of droppedKeys) harnessModels.delete(key);
+    let evicted = false;
+    for (const key of droppedKeys) {
+      if (harnessModels.delete(key)) evicted = true;
+    }
+    return evicted;
   } catch {
+    return false;
   }
 }
 
@@ -231,7 +236,7 @@ export function rememberPluginHarnessResumeSupport(key: string, supported: boole
   if (harnessResumeSupport.size > MAX_HARNESSES) {
     harnessResumeSupport.delete(harnessResumeSupport.keys().next().value!);
   }
-  save();
+  if (save()) notifyModelsChanged();
 }
 
 export function getPluginEngineResumeSupport(providerId: string): boolean | null {
@@ -378,9 +383,13 @@ export function rememberPluginHarnessModels(key: string, offered: unknown): void
   saveAndNotifyModelsChanged();
 }
 
-function saveAndNotifyModelsChanged(): void {
-  save();
-  for (const listener of listeners) {
+function notifyModelsChanged(): void {
+  for (const listener of [...listeners]) {
     try { listener(); } catch { }
   }
+}
+
+function saveAndNotifyModelsChanged(): void {
+  save();
+  notifyModelsChanged();
 }
