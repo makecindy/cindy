@@ -212,8 +212,14 @@ export class QuotaOverviewService {
   }
 
   updateSettings(patch: MenubarSettingsPatch): MenubarSettings {
-    this.currentSettings = writeMenubarSettings(patch);
-    this.scheduleRebuild(0);
+    try {
+      this.currentSettings = writeMenubarSettings(patch);
+    } catch (error) {
+      this.currentSettings = readMenubarSettings();
+      throw error;
+    } finally {
+      this.scheduleRebuild(0);
+    }
     return this.currentSettings;
   }
 

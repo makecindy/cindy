@@ -1171,6 +1171,7 @@ import {
   createMemorySettingsSection,
   type NativeMemoryPatch,
   updateMakerMemorySettings,
+  updateNativeMemorySettings,
 } from '../app-settings/memory.js';
 import type { AppSettingsWriteGuard } from '../app-settings/service.js';
 import {
@@ -31052,29 +31053,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       throwIpcError('INVALID_PARAMS', 'enabled required (boolean)');
     }
     log.info('memory:set', { agentKind, enabled });
-    const settingKey = agentKind === 'claude-code' ? 'claudeCode' : agentKind;
-    guard?.assertUnchanged();
-    const result = await maker.setAgentMemory(agentKind, enabled);
-    try { guard?.assertUnchanged(); } catch (error) {
-      await maker.setAgentMemory(agentKind, readMemorySettingsState().value[settingKey]).catch(() => {});
-      throw error;
-    }
-    let settingsState = readMemorySettingsState();
-    try {
-      settingsState = writeMemorySetting(settingKey, enabled);
-    } catch (err) {
-      log.warn('memory:set persistence failed (in-session change still applied)', {
-        agentKind,
-        enabled,
-        error: err instanceof Error ? err.message : String(err),
-      });
-    }
-    return {
-      ...result,
-      isCustomized: settingsState.isCustomized,
-      customizedKeys: settingsState.customizedKeys,
-      defaults: settingsState.defaults,
-    };
+    return updateNativeMemorySettings(agentKind, enabled, { maker, writeMemorySetting, log }, guard);
   };
   ipcMain.handle(MAKER_INVOKE.MEMORY_SET, async (_e, agentKind: unknown, enabled: unknown) => { return updateNativeMemorySetting(agentKind, enabled); });
 
