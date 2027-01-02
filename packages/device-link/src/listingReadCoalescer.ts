@@ -461,6 +461,8 @@ export class RemoteListingReadCoalescer {
       waiter.admissionDeadlineAt = now + budget;
       if (budget < slotBudgetMs) {
         this.armWaiterTimer(slot, flight, waiter, budget, waiter.everDispatched);
+      } else {
+        this.clearWaiterTimer(waiter);
       }
     });
 
