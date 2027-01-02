@@ -2510,7 +2510,7 @@ describe('Remote plugin call Astra P0/P1 hardening regressions', () => {
         namespace: null,
         tool: 'read',
         args: {},
-        approvalToken: 'approved:rev-1',
+        expectedApprovalToken: 'approved:rev-1',
         catalogVersion: 'cat-1',
       });
       expect(submit.ok).toBe(true);
