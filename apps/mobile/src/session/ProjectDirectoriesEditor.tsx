@@ -1,10 +1,11 @@
 import { useState } from "react";
-import { View, Pressable, StyleSheet } from "react-native";
+import { Dimensions, Platform, View, Pressable, StyleSheet } from "react-native";
 import { useTranslation } from "react-i18next";
 import { Check, Copy, X } from "lucide-react-native";
 import type { ProjectDirectory } from "@cindy/maker-shared/project-alias-sync";
-import { Text, TextInput } from "@/components/AppText";
+import { MAX_FONT_SIZE_MULTIPLIER, Text, TextInput } from "@/components/AppText";
 import { MainWindowActionButton } from "@/components/MobilePrimitives";
+import { usePaneViewport } from "@/platform/AdaptiveWindowContext";
 import {
   useTheme,
   spacing,
@@ -44,6 +45,10 @@ export function ProjectDirectoriesEditor({
   const { t } = useTranslation();
   const label = (key: string) => t(`settings.projectInfo.${key}`);
   const { colors } = useTheme();
+  const { width, fontScale } = usePaneViewport();
+  const screen = Platform.OS === "android" ? Dimensions.get("screen") : null;
+  const stackMainDirectory = !!(onChooseMainDirectory && screen && Math.min(screen.width, screen.height) >= 600
+    && width < (automatic ? 420 : 352) + 160 * (Math.min(MAX_FONT_SIZE_MULTIPLIER, Math.max(1, fontScale)) - 1));
   const [path, setPath] = useState("");
   const [enteringPath, setEnteringPath] = useState(false);
   return (
@@ -53,8 +58,8 @@ export function ProjectDirectoriesEditor({
       </Text>
       {mainDirectory && (
         <View style={[styles.item, { borderColor: colors.border }]}>
-          <View style={styles.row}>
-            <View style={{ flex: 1, gap: spacing.xs }}>
+          <View style={[styles.row, stackMainDirectory && styles.wrapMainDirectory]}>
+            <View style={[styles.mainDirectory, stackMainDirectory && styles.fullWidthDirectory]}>
               <Text
                 selectable
                 style={[styles.body, { color: colors.textPrimary }]}
@@ -70,7 +75,7 @@ export function ProjectDirectoriesEditor({
                 accessibilityRole="button"
                 disabled={disabled}
                 onPress={onChooseMainDirectory}
-                style={[styles.change, { opacity: disabled ? 0.5 : 1 }]}
+                style={[styles.change, stackMainDirectory && styles.wrapDirectoryAction, { opacity: disabled ? 0.5 : 1 }]}
               >
                 <Text style={[styles.body, { color: colors.textPrimary }]}>
                   {label(automatic ? "chooseExistingFolder" : "changeMainDirectory")}
@@ -210,6 +215,10 @@ export function ProjectDirectoriesEditor({
 const styles = StyleSheet.create({
   group: { gap: spacing.md },
   row: { flexDirection: "row", alignItems: "center", gap: spacing.sm },
+  wrapMainDirectory: { flexWrap: "wrap" },
+  mainDirectory: { flex: 1, gap: spacing.xs },
+  fullWidthDirectory: { flex: 0, width: "100%" },
+  wrapDirectoryAction: { flexShrink: 1, maxWidth: "100%" },
   item: {
     gap: spacing.sm,
     borderWidth: 1,
