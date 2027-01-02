@@ -1033,6 +1033,15 @@ describe("mobile maker transport", () => {
     expect(calls[0]).toMatchObject({ channel: 'maker:provider:list', args: [{ retainedModel }] });
   });
 
+  it("forwards explicit background: false on listProviders so foreground creation pre-checks bypass low-priority holds", async () => {
+    const invoke = vi.fn(async () => ({ providers: [] }));
+    const maker = createMobileMakerTransport({ deviceId: "dev-1", invoke: invoke as RemoteInvoke });
+    await maker.listProviders();
+    await maker.listProviders(undefined, { background: false });
+    expect(invoke).toHaveBeenNthCalledWith(1, "dev-1", "maker:provider:list", [expect.any(Object)]);
+    expect(invoke).toHaveBeenNthCalledWith(2, "dev-1", "maker:provider:list", [expect.any(Object)], { background: false });
+  });
+
   it("carries providerId into create-session only when a source is explicitly chosen", async () => {
     const { calls, maker } = harness();
     const base = {

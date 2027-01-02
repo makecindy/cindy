@@ -7122,7 +7122,7 @@ function normalizeAgentTaskUpdate(
         : {}),
     ...(raw.observedThinking === null || typeof raw.observedThinking === 'string'
       ? { observedThinking: raw.observedThinking } : {}),
-    ...(typeof raw.reasoningEffort === 'string' && raw.reasoningEffort
+    ...(typeof raw.reasoningEffort === 'string' && (raw.reasoningEffort || provider === 'acp')
       ? { reasoningEffort: raw.reasoningEffort }
       : {}),
     ...(Array.isArray(raw.receiverThreadIds)

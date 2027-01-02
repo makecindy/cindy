@@ -574,7 +574,7 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
     }
     if (this.sessions.receive(message)) return;
     if (message.type === 'rtc-command') { void this.rtcHost?.command(message.command); return; }
-    if (message.type === 'http-request') { void this.controlRequest(message); return; }
+    if (message.type === 'http-request') { this.monitorTransport(this.controlRequest(message)); return; }
     if (message.type === 'http-cancel') { this.http.get(message.id)?.abort(); return; }
     if (message.type === 'ack') { this.queued = Math.max(0, this.queued - message.bytes); this.drained(); return; }
     if (message.type === 'renewed') {

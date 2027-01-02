@@ -108,4 +108,37 @@ describe('same-account cloud model resume after a verified reinstall', () => {
     expect(options.agentDeviceId).toBe('retired');
     expect(options.resumeSessionId).toBe('native');
   });
+
+  it('records pending handoff and publishes migration even if target goes offline during commit, then aborts startup', async () => {
+    const { options, deps } = fixture();
+    let targetOnline = true;
+    deps.reachable = peer => peer === 'restored' && targetOnline;
+    deps.commit = vi.fn(async () => {
+      targetOnline = false;
+      return { updatedAt: 40 };
+    });
+
+    await expect(recoverCloudModelBeforeStart(options, deps)).rejects.toThrow('Restored model device is no longer available');
+    expect(deps.commit).toHaveBeenCalledOnce();
+    expect(deps.setPending).toHaveBeenCalledWith('task', expect.stringContaining('remember the requirement'), 3);
+    expect(deps.publish).toHaveBeenCalledWith('task', 'restored');
+    expect(options.agentDeviceId).toBe('restored');
+    expect(options.resumeSessionId).toBeUndefined();
+    expect(options.vendorOptions).toEqual({ keep: true });
+  });
+
+  it.each(['owner', 'self', 'generation'] as const)('skips pending handoff and publish if %s changes during commit', async change => {
+    const { options, deps } = fixture();
+    deps.commit = vi.fn(async () => {
+      if (change === 'owner') deps.assertCurrent = () => { throw new Error('owner changed'); };
+      if (change === 'self') deps.selfId = () => 'other-controller';
+      if (change === 'generation') deps.readGeneration = () => 4;
+      return { updatedAt: 40 };
+    });
+
+    await expect(recoverCloudModelBeforeStart(options, deps)).rejects.toThrow();
+    expect(deps.commit).toHaveBeenCalledOnce();
+    expect(deps.setPending).not.toHaveBeenCalled();
+    expect(deps.publish).not.toHaveBeenCalled();
+  });
 });

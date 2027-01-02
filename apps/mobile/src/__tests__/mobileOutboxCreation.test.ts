@@ -84,7 +84,12 @@ function makeMockHarness(initial: DurableOutboxRecord, isCurrent = () => true) {
   const seedSessionHandoff = vi.fn();
   const registerPrecreatedWorktree = vi.fn(async () => true);
   const forgetPrecreatedWorktree = vi.fn(async () => undefined);
-  const confirmAgentAuth = vi.fn(async () => ({ unauthenticated: false, fresh: null as never }));
+  const confirmAgentAuth = vi.fn(
+    async (_deviceId: string, _agentKind: string, _read: () => Promise<unknown>) => ({
+      unauthenticated: false,
+      fresh: null as never,
+    }),
+  );
   const getCachedCapabilities = vi.fn(() => null);
   const resolveModelGroup = vi.fn();
   const applyModelGroupResult = vi.fn(async () => undefined);
@@ -364,8 +369,21 @@ describe('createMobileOutboxCreationHandlers', () => {
     const harness = makeMockHarness(record);
 
     await expect(harness.handlers.createMissingSession(record, harness.updateRecord)).rejects.toMatchObject({ failureKind: 'model' });
+    expect(harness.host.listProviders).toHaveBeenCalledWith(undefined, { background: false });
     expect(harness.host.createSession).not.toHaveBeenCalled();
     expect(harness.stored.creation?.draft).toMatchObject({ firstMessage: 'Keep my draft', pluginEngine: selection });
+  });
+
+  it('marks agent auth pre-check provider reads as foreground during task creation', async () => {
+    const record = makeRecord();
+    const harness = makeMockHarness(record);
+    harness.confirmAgentAuth.mockImplementationOnce(async (_deviceId, _agentKind, read) => {
+      await read();
+      return { unauthenticated: false, fresh: null as never };
+    });
+
+    await expect(harness.handlers.createMissingSession(record, harness.updateRecord)).resolves.toBe(true);
+    expect(harness.host.listProviders).toHaveBeenCalledWith(undefined, { background: false });
   });
 
   it('counts the task as starting before the computer creates it', async () => {
