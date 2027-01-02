@@ -15,12 +15,15 @@ import { isDeviceLinkDiagnosticCode } from '../log-upload/diagnosticSink.js';
 import { createLogger } from '../logger.js';
 import { extractSafeTransportErrorCode } from '../utils/errorChain.js';
 import { isDisallowedPluginEngineDeviceId } from './pluginEngineSessionAdmission.js';
+import { pluginTaskRouteFailure } from './pluginTaskRouteFailure.js';
 import { PluginTaskError } from './pluginTaskService.js';
 import { isUserPendingAgentSwitchIntent, type PendingAgentSwitchIntent } from './sessionAgentSwitchHandler.js';
 import { stagedSelectionProfile } from './sessionRuntimeHarnessSelection.js';
 import type { SessionRuntimeProfile } from './sessionRuntimeControl.js';
 
 const log = createLogger('maker-ipc:plugin-task-model-route');
+
+const recordRouteFailure = (error: unknown): void => log.warn('plugin task model route change failed', error);
 
 function warnRemoteCatalogReadFailure(stage: 'read-engines' | 'read-providers', error: unknown): void {
   if (error instanceof Error && error.name === 'AbortError') return;
@@ -265,7 +268,7 @@ export async function applyPluginTaskModelRoute(
       return { status: applied.deferred ? 'deferred' : 'applied' };
     } catch (error) {
       if (error instanceof PluginTaskError) throw error;
-      throw new PluginTaskError('ROUTE_UNAVAILABLE', error instanceof Error ? error.message : '任务模型不可用，请重新选择');
+      throw pluginTaskRouteFailure(error, recordRouteFailure);
     }
   }
 
@@ -286,7 +289,7 @@ export async function applyPluginTaskModelRoute(
       return { status: switched.deferred ? 'deferred' : 'applied' };
     } catch (error) {
       if (error instanceof PluginTaskError) throw error;
-      throw new PluginTaskError('ROUTE_UNAVAILABLE', error instanceof Error ? error.message : '任务模型不可用，请重新选择');
+      throw pluginTaskRouteFailure(error, recordRouteFailure);
     }
   }
 

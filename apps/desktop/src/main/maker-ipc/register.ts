@@ -2300,6 +2300,7 @@ import {
   writeGhostErrandSessionId,
 } from '../cindy-brain/pluginTaskPrefsStore.js';
 import { isGhostPickedDir } from '../cindy-brain/pickGrantsStore.js';
+import { pluginTaskRouteFailure } from './pluginTaskRouteFailure.js';
 import { createSessionExecutionResolver, resolveSessionExecutionSelection, SessionModelUnavailableError, type SessionExecutionSelection } from './sessionExecutionSelection.js';
 import { createGhostAgentTurnRunner, createLocalGhostSessionAdmission } from './ghostAgentTurnRunner.js';
 import { createGhostErrandRunner } from './ghostErrandRunner.js';
@@ -19417,6 +19418,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       agentKind: execution.agentKind === 'claude-code' ? 'cc' : execution.agentKind };
   });
   const readPluginRouteProviders = (deviceId: string) => readDeviceProviderViews(remoteBackgroundInvoke, deviceId);
+  const recordPluginTaskRouteFailure = (error: unknown) => log.warn('plugin task route failed', error);
   const admitLocalPluginEngineTaskRoute = async (selection: {
     providerId?: string | null;
     model?: string;
@@ -19424,7 +19426,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     fastMode?: boolean | 'ultrafast';
   }): Promise<PluginTaskRoute> => {
     if (selection.fastMode === true || selection.fastMode === 'ultrafast') {
-      throw new Error('插件发起的任务暂不支持为插件引擎选择加速档位，请重新选择模型');
+      throw new SessionModelUnavailableError('插件发起的任务暂不支持为插件引擎选择加速档位，请重新选择模型');
     }
     const providerId = typeof selection.providerId === 'string' ? selection.providerId.trim() : '';
     const admitted = await admitLocalPluginEngineSwitchTarget({
@@ -19693,7 +19695,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           assertPlugin(pluginId);
           return admitted;
         } catch (error) {
-          throw new PluginTaskError('ROUTE_UNAVAILABLE', error instanceof Error ? error.message : '任务模型不可用，请重新选择');
+          throw pluginTaskRouteFailure(error, recordPluginTaskRouteFailure);
         }
       }
       if (sourceSessionId && !selection.agentKind && !selection.model && !selection.providerId) {
@@ -19727,7 +19729,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             assertPlugin(pluginId);
             return admitted;
           } catch (error) {
-            throw new PluginTaskError('ROUTE_UNAVAILABLE', error instanceof Error ? error.message : '任务模型不可用，请重新选择');
+            throw pluginTaskRouteFailure(error, recordPluginTaskRouteFailure);
           }
         }
       }
@@ -19754,7 +19756,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         return { ...execution, agentKind: execution.agentKind === 'claude-code' ? 'cc' : execution.agentKind,
           providerId: execution.providerId, effort: execution.effort ?? '' };
       } catch (error) {
-        throw new PluginTaskError('ROUTE_UNAVAILABLE', error instanceof Error ? error.message : '任务模型不可用，请重新选择');
+        throw pluginTaskRouteFailure(error, recordPluginTaskRouteFailure);
       }
     };
     const readExecution = (taskId: string) => {
