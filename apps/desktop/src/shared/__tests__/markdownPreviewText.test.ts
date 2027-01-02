@@ -78,4 +78,54 @@ describe('markdownPreviewText', () => {
     const preview = markdownTextPreview(source, { maxChars: 280 });
     expect(preview.startsWith('note bbb')).toBe(true);
   });
+
+  it('keeps literal link syntax inside inline code and fenced code when the source window cuts later text', () => {
+    const filler = 'important '.repeat(5_000);
+    const inlineCode = markdownTextPreview(`\`[label](\` ${filler}`, { maxChars: 280 });
+    expect(inlineCode.startsWith('[label]( important important')).toBe(true);
+
+    const fenced = markdownTextPreview(`\`\`\`\n[label](\n\`\`\`\n${filler}`, { maxChars: 280 });
+    expect(fenced).toContain('[label](');
+    expect(fenced).toContain('important important');
+
+    const inlineCodeBeforeCut = markdownTextPreview(
+      `\`[label](\` keep ![a](data:image/png;base64,${'QUJD'.repeat(10_000)}`,
+      { maxChars: 280 },
+    );
+    expect(inlineCodeBeforeCut).toBe('[label]( keep');
+  });
+
+  it('keeps following text when the last destination opener already contains whitespace or a paragraph break', () => {
+    const filler = 'word '.repeat(10_000);
+    const withSpace = markdownTextPreview(`see [a](b ${filler}`, { maxChars: 280 });
+    expect(withSpace.startsWith('see [a](b word word')).toBe(true);
+
+    const withBreak = markdownTextPreview(`see [a](\n\nnext paragraph ${filler}`, { maxChars: 280 });
+    expect(withBreak.startsWith('see [a]( next paragraph word word')).toBe(true);
+
+    const withTitle = markdownTextPreview(`see [a](b "title" ${filler}`, { maxChars: 280 });
+    expect(withTitle.startsWith('see [a](b "title" word')).toBe(true);
+  });
+
+  it('does not reach back across an already closed link when a stray destination opener ends the window', () => {
+    const preview = markdownTextPreview(`[one](https://example.com) middle ](x ${'word '.repeat(10_000)}`, {
+      maxChars: 280,
+    });
+    expect(preview.startsWith('one middle ](x word word')).toBe(true);
+
+    const nested = markdownTextPreview(
+      `[one](https://example.com) and [two](https://example.org/a(b)c) tail ![img](data:image/png;base64,${'QUJD'.repeat(10_000)}`,
+      { maxChars: 280 },
+    );
+    expect(nested).toBe('one and two tail');
+  });
+
+  it('keeps unfinished image syntax inside an unclosed fence and trims an image after a closed fence', () => {
+    const uri = `![a](data:image/png;base64,${'QUJD'.repeat(10_000)}`;
+    const insideFence = markdownTextPreview(`\`\`\`\n${uri}`, { maxChars: 280 });
+    expect(insideFence).toContain('![a](data:image/png;base64,QUJD');
+
+    const afterFence = markdownTextPreview(`\`\`\`\ncode\n\`\`\`\nafter ${uri}`, { maxChars: 280 });
+    expect(afterFence).toBe('code after');
+  });
 });

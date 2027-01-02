@@ -68,12 +68,114 @@ function sliceSafeCodeUnitPrefix(text: string, maxCodeUnits: number): string {
   return text.slice(0, end);
 }
 
+const FENCE_OPEN_PATTERN = /^ {0,3}(`{3,}|~{3,})(.*)$/u;
+
+function currentParagraphStart(text: string): number {
+  let fence: { marker: string; length: number } | null = null;
+  let paragraphStart = 0;
+  let lineStart = 0;
+  while (lineStart <= text.length) {
+    const newline = text.indexOf('\n', lineStart);
+    const lineEnd = newline === -1 ? text.length : newline;
+    const line = text.slice(lineStart, lineEnd);
+    const nextStart = lineEnd + 1;
+    if (fence) {
+      const close = /^ {0,3}(`{3,}|~{3,})\s*$/u.exec(line);
+      if (close && close[1][0] === fence.marker && close[1].length >= fence.length) {
+        fence = null;
+        paragraphStart = nextStart;
+      }
+    } else {
+      const open = FENCE_OPEN_PATTERN.exec(line);
+      if (open && !(open[1][0] === '`' && open[2].includes('`'))) {
+        fence = { marker: open[1][0], length: open[1].length };
+        paragraphStart = nextStart;
+      } else if (line.trim() === '') {
+        paragraphStart = nextStart;
+      }
+    }
+    if (newline === -1) break;
+    lineStart = nextStart;
+  }
+  return fence ? text.length : paragraphStart;
+}
+
+function indexBacktickRuns(paragraph: string): Map<number, number[]> {
+  const runs = new Map<number, number[]>();
+  let index = 0;
+  while (index < paragraph.length) {
+    if (paragraph[index] !== '`') {
+      index += 1;
+      continue;
+    }
+    let end = index;
+    while (paragraph[end] === '`') end += 1;
+    const starts = runs.get(end - index);
+    if (starts) starts.push(index);
+    else runs.set(end - index, [index]);
+    index = end;
+  }
+  return runs;
+}
+
+function unclosedDestinationLabelStart(paragraph: string): number {
+  const runs = indexBacktickRuns(paragraph);
+  const cursors = new Map<number, number>();
+  const openBrackets: number[] = [];
+  let index = 0;
+  while (index < paragraph.length) {
+    const char = paragraph[index];
+    if (char === '\\') {
+      index += 2;
+    } else if (char === '`') {
+      let end = index;
+      while (paragraph[end] === '`') end += 1;
+      const length = end - index;
+      const starts = runs.get(length) ?? [];
+      let cursor = cursors.get(length) ?? 0;
+      while (cursor < starts.length && starts[cursor] <= index) cursor += 1;
+      cursors.set(length, cursor);
+      index = cursor < starts.length ? starts[cursor] + length : end;
+    } else if (char === '[') {
+      openBrackets.push(index);
+      index += 1;
+    } else if (char === ']' && paragraph[index + 1] === '(' && openBrackets.length > 0) {
+      const labelStart = openBrackets.pop()!;
+      let cursor = index + 2;
+      let depth = 0;
+      let resolved = false;
+      while (!resolved) {
+        if (cursor >= paragraph.length) {
+          return labelStart > 0 && paragraph[labelStart - 1] === '!' ? labelStart - 1 : labelStart;
+        }
+        const next = paragraph[cursor];
+        if (next === '\\') cursor += 2;
+        else if (/\s/u.test(next)) resolved = true;
+        else if (next === ')' && depth === 0) {
+          cursor += 1;
+          resolved = true;
+        } else {
+          if (next === '(') depth += 1;
+          else if (next === ')') depth -= 1;
+          cursor += 1;
+        }
+      }
+      index = cursor;
+    } else if (char === ']') {
+      openBrackets.pop();
+      index += 1;
+    } else {
+      index += 1;
+    }
+  }
+  return -1;
+}
+
 function dropUnclosedLinkTail(text: string): string {
-  const destinationStart = text.lastIndexOf('](');
-  if (destinationStart < 0 || text.indexOf(')', destinationStart) !== -1) return text;
-  const labelStart = text.lastIndexOf('[', destinationStart);
-  if (labelStart < 0) return text;
-  return text.slice(0, labelStart > 0 && text[labelStart - 1] === '!' ? labelStart - 1 : labelStart);
+  const paragraphStart = currentParagraphStart(text);
+  if (paragraphStart >= text.length) return text;
+  const labelStart = unclosedDestinationLabelStart(text.slice(paragraphStart));
+  return labelStart < 0 ? text : text.slice(0, paragraphStart + labelStart);
 }
 
 function sliceBoundedSourcePrefix(text: string, maxCodeUnits: number): string {
