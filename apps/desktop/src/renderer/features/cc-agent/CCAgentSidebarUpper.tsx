@@ -229,7 +229,12 @@ import {
   SessionGroupNode,
   viewedPriorityHold,
 } from './sidebar/sections/ProjectsSection';
-import { advanceViewedPriorityHold, partitionCindyMakeSessions, sortSessionsForMainList } from './lib/mainListModel';
+import {
+  advanceViewedPriorityHold,
+  partitionCindyMakeSessions,
+  sortProjectSessionsForMainList,
+  sortSessionsForMainList,
+} from './lib/mainListModel';
 import { toStoredSessionTitle } from './lib/sessionDisplayTitle';
 import {
   getVisibleInboxTargets,
@@ -240,6 +245,7 @@ import {
 } from './lib/sessionRemovalNavigation';
 import { onRequestSessionSwitch, pickAdjacentSessionId } from './lib/sessionSwitchCommands';
 import {
+  getAutomationSidebarGroupInfo,
   unreadSuccessScheduleRunIds,
   type AutomationScheduleAction,
   type AutomationScheduleSessionInfo,
@@ -2064,23 +2070,61 @@ function ExpandedView({
   );
   const pinnedSortContext =
     filter.sortBy === 'priority' ||
-    (filter.sortBy === 'recency' && (projectPriorityContext.runningActivityAtByRow?.size ?? 0) > 0)
+    ((filter.sortBy === 'recency' || filter.sortBy === 'manual') &&
+      (projectPriorityContext.runningActivityAtByRow?.size ?? 0) > 0)
       ? projectPriorityContext
       : undefined;
+  const manualSessionGroupKeys = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const project of visibleProjects) {
+      for (const session of project.sessions) {
+        const info = getAutomationSidebarGroupInfo(session, automationGroupingIndex);
+        if (info) map.set(sessionRowKey(session), info.key);
+      }
+    }
+    return map;
+  }, [visibleProjects, automationGroupingIndex]);
+
   const sortedPinnedEntries = useMemo(
-    () => sortPinnedSidebarEntries(visiblePinnedEntries, filter.pinnedSortBy).map((entry) =>
-      entry.kind === 'project'
-        ? {
+    () =>
+      sortPinnedSidebarEntries(visiblePinnedEntries, filter.pinnedSortBy).map((entry) => {
+        if (entry.kind !== 'project') return entry;
+        const sessions = entry.displaySessions ?? entry.project.sessions;
+        if (filter.sortBy !== 'manual') {
+          return {
             ...entry,
-            displaySessions: sortSessionsForMainList(
-              entry.displaySessions ?? entry.project.sessions,
-              filter.sortBy,
-              pinnedSortContext,
-            ),
+            displaySessions: sortSessionsForMainList(sessions, filter.sortBy, pinnedSortContext),
+          };
+        }
+        const identity =
+          projectKeyComparisonKey(entry.project.projectKey, projectKeyScope) ?? entry.project.projectKey;
+        let manualOrder: readonly string[] | undefined;
+        for (const [key, order] of Object.entries(filter.manualSessionOrders)) {
+          if ((projectKeyComparisonKey(key, projectKeyScope) ?? key) === identity) {
+            manualOrder = order;
+            break;
           }
-        : entry,
-    ),
-    [visiblePinnedEntries, filter.pinnedSortBy, filter.sortBy, pinnedSortContext],
+        }
+        return {
+          ...entry,
+          displaySessions: sortProjectSessionsForMainList(
+            sessions,
+            'manual',
+            manualOrder,
+            pinnedSortContext,
+            automationGroupingIndex,
+          ),
+        };
+      }),
+    [
+      visiblePinnedEntries,
+      filter.pinnedSortBy,
+      filter.sortBy,
+      filter.manualSessionOrders,
+      pinnedSortContext,
+      projectKeyScope,
+      automationGroupingIndex,
+    ],
   );
 
   const visibleProjectsWithVendor = useMemo(() => {
@@ -2099,6 +2143,8 @@ function ExpandedView({
       hostProjectSort.projectOrder,
       projectKeyScope,
       projectPriorityContext,
+      filter.manualSessionOrders,
+      automationGroupingIndex,
     );
   }, [
     visibleProjects,
@@ -2108,6 +2154,7 @@ function ExpandedView({
     hideEmptyProjectRows,
     hostProjectSort,
     projectPriorityContext,
+    filter.manualSessionOrders,
   ]);
 
   const focusableProjects = useMemo(
@@ -2250,6 +2297,8 @@ function ExpandedView({
       hostProjectSort.projectOrder,
       projectKeyScope,
       projectPriorityContext,
+      filter.manualSessionOrders,
+      automationGroupingIndex,
     );
   }, [
     visibleProjects,
@@ -2258,6 +2307,7 @@ function ExpandedView({
     hostProjectSort,
     projectKeyScope,
     projectPriorityContext,
+    filter.manualSessionOrders,
   ]);
 
   const handlePinnedReorder = useStableCallback((visibleNewOrder: string[]) => {
@@ -4063,6 +4113,16 @@ function ExpandedView({
                       onOpenInExplorer={handleOpenInExplorer}
                       onBrowseFiles={handleBrowseFiles}
                       onArchiveAll={handleArchiveAllInProject}
+                      sessionOrderEnabled={filter.sortBy === 'manual'}
+                      sessionGroupKeys={manualSessionGroupKeys}
+                      onReorderSessions={(projectKey, visibleOrder, activeKeys) =>
+                        filter.setManualSessionOrder(
+                          projectKey,
+                          visibleOrder,
+                          activeKeys,
+                          manualSessionGroupKeys,
+                        )
+                      }
                     />
                   )}
                   activeSessionId={activeSessionId}
@@ -4079,6 +4139,7 @@ function ExpandedView({
                   onReorder={handlePinnedReorder}
                 />
                 <ProjectsSection
+                  sessionGroupKeys={manualSessionGroupKeys}
                   onLocateSession={onLocateSession}
                   scrollAnchor={sidebarScrollAnchor}
                   inboxSessions={inboxSessions}
