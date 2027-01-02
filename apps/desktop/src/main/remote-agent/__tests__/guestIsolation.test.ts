@@ -3,8 +3,10 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 import {
+  confineGuestMessage,
   declaresFrontmatterHooks,
   neutralizeExternalImports,
+  neutralizeExternalMentions,
   neutralizeShellInjection,
   sanitizeGuestClaudeSettings,
   sanitizeGuestOpenPayload,
@@ -66,6 +68,7 @@ describe('neutralizeExternalImports', () => {
   const root = path.resolve('/srv/cindy/remote-agent/workspaces/c1/s1');
   const fileDir = path.join(root, 'fs', 'workspace');
   const home = path.resolve('/home/owner');
+  const up = '../../../../../../..';
 
   it('turns imports outside the session root into code', () => {
     const out = neutralizeExternalImports(
@@ -88,6 +91,142 @@ describe('neutralizeExternalImports', () => {
       '```',
     ].join('\n');
     expect(neutralizeExternalImports(input, fileDir, root, home)).toBe(input);
+  });
+
+  it.each([
+    [`@./it's/${up}/notes.md`, `\`@./it\`'s/${up}/notes.md`],
+    [`see @./a"b/${up}/notes.md now`, `see \`@./a\`"b/${up}/notes.md now`],
+    [`see @./"a"/${up}/notes.md now`, `see \`@./\`"a"/${up}/notes.md now`],
+    [`see @./my\\ docs/${up}/notes.md now`, `see \`@./my\\\` docs/${up}/notes.md now`],
+  ])('keeps quoted external imports to the task scope: %j', (input, expected) => {
+    expect(neutralizeExternalImports(input, fileDir, root, home)).toBe(expected);
+  });
+
+  it('shows overlong quoted imports as plain text', () => {
+    const rest = `'${'s'.repeat(2000)}/${up}/notes.md`;
+    expect(neutralizeExternalImports(`@./it${rest}`, fileDir, root, home)).toBe(`\`@./it\`${rest}`);
+  });
+
+  it.each([
+    `Read @docs/it's/guide.md and @docs/"a"/guide.md`,
+    'Read @docs/my\\ notes/guide.md and @./docs/it\'s/../guide.md',
+    '(see @docs/guide.md) and "@docs/guide.md"',
+    `Inline \`@./it's/${up}/notes.md\` is code`,
+    `\`\`\`\n@./it's/${up}/notes.md\n@./my\\ docs/${up}/notes.md\n\`\`\``,
+  ])('keeps quoted task imports and code: %j', (input) => {
+    expect(neutralizeExternalImports(input, fileDir, root, home)).toBe(input);
+  });
+
+  const outside = '@/srv/other/notes.md';
+
+  it.each([
+    ['bold', `see **${outside}** now`, `see **\`${outside}\`** now`],
+    ['bold with underscores', `see __${outside}__ now`, `see __\`${outside}\`__ now`],
+    ['italic', `see *${outside}* now`, `see *\`${outside}\`* now`],
+    ['nested emphasis', `**a _${outside}_ b**`, `**a _\`${outside}\`_ b**`],
+    ['struck bold', `~~**${outside}**~~`, `~~**\`${outside}\`**~~`],
+    ['link text', `see [${outside}](https://example.com)`, `see [\`${outside}\`](https://example.com)`],
+    ['reference link text', `see [${outside}][r]\n\n[r]: https://example.com`, `see [\`${outside}\`][r]\n\n[r]: https://example.com`],
+    ['inline HTML', `see <b>${outside}</b><br>${outside}`, `see <b>\`${outside}\`</b><br>\`${outside}\``],
+    ['text after a comment', `<!-- note -->${outside}`, `<!-- note -->\`${outside}\``],
+    ['text after an escape', `see \\*${outside}`, `see \\*\`${outside}\``],
+    ['heading', `# **${outside}**`, `# **\`${outside}\`**`],
+    ['list', `- a\n  - **${outside}**`, `- a\n  - **\`${outside}\`**`],
+    ['quote', `> **${outside}**`, `> **\`${outside}\`**`],
+    ['table', `| a |\n|---|\n| **${outside}** |`, `| a |\n|---|\n| **\`${outside}\`** |`],
+    ['text after a longer fence', `\`\`\`\`\n\`\`\`\n\`\`\`\`\r\n\r\nsee ${outside}`, `\`\`\`\`\n\`\`\`\n\`\`\`\`\r\n\r\nsee @ ${outside.slice(1)}`],
+    ['text after inline triple backticks', `\`\`\`a\`\`\` b\n\nsee ${outside}`, `\`\`\`a\`\`\` b\n\nsee @ ${outside.slice(1)}`],
+    ['text after frontmatter', `---\na: |\n  \`\`\`\n---\n\nsee ${outside}`, `---\na: |\n  \`\`\`\n---\n\nsee @ ${outside.slice(1)}`],
+    ['escaped backticks', `a \\\`see ${outside} now\\\` b`, `a \\\`see @ ${outside.slice(1)} now\\\` b`],
+    ['backticks in a list item', `- \`see ${outside} now\``, `- \`see @ ${outside.slice(1)} now\``],
+  ])('applies the task scope to imports in Markdown: %s', (_name, input, expected) => {
+    expect(neutralizeExternalImports(input, fileDir, root, home)).toBe(expected);
+  });
+
+  it.each([
+    '**@docs/guide.md** _@docs/guide.md_ [@docs/guide.md](u) <b>@docs/guide.md</b>',
+    '- **@../workspace/guide.md**\n\n> [see @docs/guide.md](u)',
+    '**@alice** and [@bob](https://example.com/@bob), mail **someone@example.com**',
+    `**\`see ${outside} now\`** and ![${outside}](a.png)`,
+    `\`\`\`ts\nimport { cn } from '@/lib/utils';\n// **${outside}** ${outside}\n\`\`\`\n\n**@docs/guide.md** ../a`,
+    `\`\`\`\nsee ${outside}\n\`\`\`\r\n\r\n**@docs/guide.md**\r\n`,
+  ])('keeps task imports, code and ordinary text in Markdown: %j', (input) => {
+    expect(neutralizeExternalImports(input, fileDir, root, home)).toBe(input);
+  });
+
+  it('keeps the same reference in a code block while confining it in text', () => {
+    const code = `\`\`\`\nsee ${outside}\n\`\`\`\n\n`;
+    expect(neutralizeExternalImports(`${code}**${outside}**`, fileDir, root, home)).toBe(`${code}**\`${outside}\`**`);
+  });
+
+  it('treats every import as plain text when the scan budget runs out', () => {
+    const input = `**${outside}** and **@docs/guide.md**, mail someone@example.com`;
+    const expected = `**@ ${outside.slice(1)}** and **@ docs/guide.md**, mail someone@example.com`;
+    expect(neutralizeExternalImports(input, fileDir, root, home, { remainingMs: 0 })).toBe(expected);
+  });
+
+  it('bounds the time spent on one file', () => {
+    const budget = { remainingMs: 50 };
+    const out = neutralizeExternalImports(`**${outside}** ${'[a]('.repeat(16_000)}`, fileDir, root, home, budget);
+    expect(out.startsWith(`**@ ${outside.slice(1)}** `)).toBe(true);
+    expect(budget.remainingMs).toBeLessThanOrEqual(0);
+  });
+});
+
+describe('guest messages', () => {
+  const virtualRoot = path.resolve('/srv/cindy/runs/s1/fs');
+  const workspaceDir = path.join(virtualRoot, 'workspace', 'a', 'proj');
+  const home = path.resolve('/home/host-user');
+  const confine = (content: Parameters<typeof confineGuestMessage>[0]['content']) =>
+    confineGuestMessage({ type: 'user', content }, workspaceDir, virtualRoot, home).content;
+  const outside = path.resolve('/srv/other/notes.txt');
+
+  it.each([
+    [`@${outside}`, `\`@${outside}\``],
+    [`see @"${outside}" now`, `see \`@"${outside}"\` now`],
+    [`see\n@"${outside}`, `see\n\`@"${outside}\``],
+    ['(@~/notes.txt)', '(`@~/notes.txt)`'],
+    ['@../../../../notes.txt', '`@../../../../notes.txt`'],
+    ['@./(x)/../../../../../notes.txt', '`@./(x)/../../../../../notes.txt`'],
+    [`\`\`\`\n@${outside}\n\`\`\``, `\`\`\`\n\`@${outside}\`\n\`\`\``],
+  ])('shows %j as plain text', (input, expected) => {
+    expect(confine(input)).toBe(expected);
+    expect(confine([{ type: 'text', text: input }])).toEqual([{ type: 'text', text: expected }]);
+  });
+
+  it.each([
+    'look at @src/index.ts and @../sibling/a.md',
+    `open @${path.join(workspaceDir, 'docs', 'guide.md')}`,
+    `open @"${path.join(virtualRoot, 'home', 'My Files', 'a.pdf')}"`,
+    'mail someone@example.com',
+    'import { cn } from "@/lib/utils"',
+  ])('keeps %j', (input) => {
+    expect(confine(input)).toBe(input);
+  });
+
+  it('keeps attachments of the task and turns other paths into text', () => {
+    const inside = path.join(virtualRoot, 'home', 'report.pdf');
+    const image = { type: 'image' as const, path: path.resolve('/srv/cindy/attachments/1.png'), mimeType: 'image/png' };
+    expect(confine([
+      image,
+      { type: 'file', path: inside },
+      { type: 'mention', name: 'a.ts', path: 'src/a.ts', kind: 'file' },
+      { type: 'file', path: outside },
+      { type: 'mention', name: 'other', path: path.dirname(outside), kind: 'dir' },
+    ])).toEqual([
+      image,
+      { type: 'file', path: inside },
+      { type: 'mention', name: 'a.ts', path: 'src/a.ts', kind: 'file' },
+      { type: 'text', text: `\`${outside}\`` },
+      { type: 'text', text: `\`${path.dirname(outside)}\`` },
+    ]);
+  });
+
+  it('checks every folder a relative path can start from', () => {
+    const commands = path.join(workspaceDir, '.claude', 'commands');
+    const input = 'Read @../../../../../notes.txt';
+    expect(neutralizeExternalMentions(input, [commands], virtualRoot, home)).toBe(input);
+    expect(neutralizeExternalMentions(input, [commands, workspaceDir], virtualRoot, home)).toBe('Read `@../../../../../notes.txt`');
   });
 });
 

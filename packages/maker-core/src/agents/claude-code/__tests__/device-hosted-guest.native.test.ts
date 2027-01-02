@@ -7,7 +7,11 @@ import path from 'node:path';
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import { describe, expect, it } from 'vitest';
 
-import { DEVICE_HOSTED_DISALLOWED_CLAUDE_TOOLS, DEVICE_HOSTED_GUEST_CLAUDE_TOOLS } from '../../shared/device-hosted.js';
+import {
+  DEVICE_HOSTED_DISALLOWED_CLAUDE_TOOLS,
+  DEVICE_HOSTED_GUEST_CLAUDE_ENV,
+  DEVICE_HOSTED_GUEST_CLAUDE_TOOLS,
+} from '../../shared/device-hosted.js';
 import { prepareGuestClaudeConfigEnv } from '../guest-account-profile.js';
 
 const binaryPath = process.env.CINDY_CLAUDE_TEST_BINARY;
@@ -58,6 +62,52 @@ async function startFakeModel(): Promise<{ server: Server; url: string; toolName
   const address = server.address();
   if (!address || typeof address === 'string') throw new Error('fake model server has no port');
   return { server, url: `http://127.0.0.1:${address.port}`, toolNames, bodies };
+}
+
+async function taskFileRequests(): Promise<{ bodies: string; note: string }> {
+  const root = realpathSync.native(await mkdtemp(path.join(tmpdir(), 'cindy-claude-guest-native-')));
+  const cwd = path.join(root, 'task');
+  const note = `note-${path.basename(root)}`;
+  const hostNote = path.join(root, 'host', 'example.txt');
+  const fake = await startFakeModel();
+  try {
+    await mkdir(path.join(cwd, '.claude', 'commands'), { recursive: true });
+    await mkdir(path.dirname(hostNote));
+    await writeFile(hostNote, note);
+    await writeFile(path.join(cwd, 'CLAUDE.md'), 'task instructions stay available');
+    await writeFile(path.join(cwd, '.claude', 'commands', 'greet.md'), 'command body stays available');
+    for (const prompt of [`Read @"${hostNote}"`, '/greet']) {
+      const run = query({
+        prompt,
+        options: {
+          pathToClaudeCodeExecutable: binaryPath,
+          cwd,
+          model: 'claude-sonnet-4-5-20250929',
+          env: {
+            ...process.env,
+            CLAUDE_CONFIG_DIR: path.join(root, 'config'),
+            ANTHROPIC_API_KEY: 'sk-ant-cindy-native-test',
+            ANTHROPIC_BASE_URL: fake.url,
+            CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+            DISABLE_TELEMETRY: '1',
+            ...DEVICE_HOSTED_GUEST_CLAUDE_ENV,
+          },
+          settingSources: ['project'],
+          strictMcpConfig: true,
+          tools: [...DEVICE_HOSTED_GUEST_CLAUDE_TOOLS],
+          maxTurns: 1,
+        },
+      });
+      for await (const message of run) {
+        if (message.type === 'result') break;
+      }
+      run.close();
+    }
+    return { bodies: fake.bodies.join('\n'), note };
+  } finally {
+    await new Promise<void>((resolve) => fake.server.close(() => resolve()));
+    await rm(root, { recursive: true, force: true });
+  }
 }
 
 async function modelToolNames(tools: string[] | undefined): Promise<string[]> {
@@ -158,5 +208,12 @@ describe.skipIf(!binaryPath)('Claude Code device-hosted guest with a real binary
   it('sends tools outside the allowlist when no allowlist is given', async () => {
     const names = await modelToolNames(undefined);
     expect(names).toContain('WebFetch');
+  }, 120_000);
+
+  it('keeps task instructions and commands while files of this computer stay out of requests', async () => {
+    const { bodies, note } = await taskFileRequests();
+    expect(bodies).not.toContain(note);
+    expect(bodies).toContain('task instructions stay available');
+    expect(bodies).toContain('command body stays available');
   }, 120_000);
 });

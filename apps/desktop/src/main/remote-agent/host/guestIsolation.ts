@@ -2,6 +2,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import type { RemoteAgentKind } from '@cindy/device-link';
+import type { UserContentBlock, UserMessage } from '@cindy/maker-core';
 import { SCHEDULER_RUN_ID_VENDOR_OPTION } from '@cindy/maker-scheduler';
 
 import {
@@ -12,6 +13,7 @@ import {
   type RemoteAgentWireFile,
   type RemoteAgentWireImportFile,
 } from '../wire';
+import { confineMarkdownImports, createImportScanBudget, type ImportScanBudget } from './guestImportScan';
 
 export type RemoteAgentControllerTrust = 'owner' | 'guest';
 
@@ -98,12 +100,15 @@ function resolveImport(candidate: string, fileDir: string, home: string): string
   return path.resolve(fileDir, candidate);
 }
 
-const IMPORT_TOKEN = /(^|[\s(])@([^\s`'"()<>[\]{}]+)/g;
+const MAX_IMPORT_REST_LENGTH = 1024;
+const IMPORT_TOKEN = new RegExp(String.raw`(^|[\s(])@([^\s\x60'"()<>[\]{}]+)(?=((?:(?<=\\) |\S){0,${MAX_IMPORT_REST_LENGTH}}))`, 'g');
 
 function neutralizeImportsInText(text: string, fileDir: string, allowedRoot: string, home: string): string {
-  return text.replace(IMPORT_TOKEN, (whole, prefix: string, candidate: string) => {
-    const resolved = resolveImport(candidate, fileDir, home);
-    return isInside(resolved, allowedRoot) ? whole : `${prefix}\`@${candidate}\``;
+  return text.replace(IMPORT_TOKEN, (whole, prefix: string, candidate: string, rest: string) => {
+    const fullPath = `${candidate}${rest}`.replaceAll('\\ ', ' ');
+    const staysInside = rest.length < MAX_IMPORT_REST_LENGTH
+      && [candidate, fullPath].every((target) => isInside(resolveImport(target, fileDir, home), allowedRoot));
+    return staysInside ? whole : `${prefix}\`@${candidate}\``;
   });
 }
 
@@ -112,9 +117,10 @@ export function neutralizeExternalImports(
   fileDir: string,
   allowedRoot: string,
   home: string = os.homedir(),
+  budget: ImportScanBudget = createImportScanBudget(),
 ): string {
   let fence: string | null = null;
-  return text.split(/(\r?\n)/).map((line) => {
+  const confined = text.split(/(\r?\n)/).map((line) => {
     if (line === '\n' || line === '\r\n') return line;
     const marker = /^\s*(```|~~~)/.exec(line)?.[1];
     if (fence) {
@@ -129,6 +135,46 @@ export function neutralizeExternalImports(
       index % 2 === 1 ? part : neutralizeImportsInText(part, fileDir, allowedRoot, home)
     )).join('');
   }).join('');
+  return confineMarkdownImports(confined, (target) => !isInside(resolveImport(target, fileDir, home), allowedRoot), budget);
+}
+
+const MENTION_TOKEN = /(^|[\s(])@(?:"([^"\n]+)"?|(\S+))/g;
+
+function isOutsideTask(candidate: string, baseDirs: readonly string[], allowedRoot: string, home: string): boolean {
+  return baseDirs.some((dir) => !isInside(resolveImport(candidate, dir, home), allowedRoot));
+}
+
+export function neutralizeExternalMentions(
+  text: string,
+  baseDirs: readonly string[],
+  allowedRoot: string,
+  home: string = os.homedir(),
+): string {
+  return text.replace(MENTION_TOKEN, (whole, prefix: string, quoted: string | undefined, bare: string | undefined) => (
+    isOutsideTask(quoted ?? bare ?? '', baseDirs, allowedRoot, home)
+      ? `${prefix}\`${whole.slice(prefix.length)}\``
+      : whole
+  ));
+}
+
+export function confineGuestMessage(
+  message: UserMessage,
+  workspaceDir: string,
+  virtualRoot: string,
+  home: string = os.homedir(),
+): UserMessage {
+  const confineText = (text: string) => neutralizeExternalMentions(text, [workspaceDir], virtualRoot, home);
+  if (typeof message.content === 'string') return { ...message, content: confineText(message.content) };
+  return {
+    ...message,
+    content: message.content.map((block): UserContentBlock => {
+      if (block.type === 'text') return { ...block, text: confineText(block.text) };
+      if ((block.type === 'file' || block.type === 'mention') && isOutsideTask(block.path, [workspaceDir], virtualRoot, home)) {
+        return { type: 'text', text: `\`${block.path}\`` };
+      }
+      return block;
+    }),
+  };
 }
 
 export function guestInstructionAsset(file: RemoteAgentWireFile): RemoteAgentWireFile[] {

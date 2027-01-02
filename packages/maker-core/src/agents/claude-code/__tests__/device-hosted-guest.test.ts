@@ -332,6 +332,7 @@ describe('Claude Code device-hosted guest sessions', () => {
     expect(options.settings?.disableClaudeAiConnectors).toBe(true);
     expect(options.settings?.disableRemoteControl).toBe(true);
     expect(options.settings?.disableSkillShellExecution).toBe(true);
+    expect(options.env?.CLAUDE_CODE_DISABLE_FILE_MENTIONS).toBe('1');
   });
 
   it('denies subagent isolation for guests but not ordinary subagents', async () => {
@@ -384,6 +385,7 @@ describe('Claude Code device-hosted guest sessions', () => {
       expect(engineProfile).toContain('fixture-account');
       expect(engineProfile).not.toContain(email);
       expect(options.env?.CLAUDE_SECURESTORAGE_CONFIG_DIR).toBe(accountConfigDir);
+      expect(options.env?.CLAUDE_CODE_DISABLE_FILE_MENTIONS).toBe('1');
       expect(await fs.readFile(path.join(accountConfigDir, '.claude.json'), 'utf8')).toBe(profile);
       const history = await transcripts();
       expect(history).toHaveLength(start === 'new' ? 0 : 1);
@@ -423,6 +425,7 @@ describe('Claude Code device-hosted guest sessions', () => {
     expect(options.settings?.disableClaudeAiConnectors).toBeUndefined();
     expect(options.settings?.disableRemoteControl).toBeUndefined();
     expect(options.settings?.disableSkillShellExecution).toBeUndefined();
+    expect(options.env?.CLAUDE_CODE_DISABLE_FILE_MENTIONS).toBeUndefined();
     expect(await preToolUseDenial(options, 'Agent', { description: 'd', prompt: 'p', isolation: 'worktree' })).toBeNull();
     expect(options.plugins?.length).toBe(1);
     expect(options.systemPrompt?.append).toContain(GHOST_ROSTER);
