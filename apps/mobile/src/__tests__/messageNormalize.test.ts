@@ -7,6 +7,7 @@ import {
 import { composerDocumentFromSerializedMessage } from '@/session/composerDocument';
 import { buildMobileMessageCopyText } from '@/session/messageActions';
 import { normalizeRemoteMessages } from '@/session/messageNormalize';
+import { deriveMyQuestions } from '@/session/myQuestions';
 import { isShareableMessage } from '@/session/shareSelectionStore';
 import { buildMobileMessageRenderItems } from '@/session/messageRenderModel';
 import * as messageMarkdown from '@/session/messageMarkdown';
@@ -1276,6 +1277,31 @@ describe('normalizeRemoteMessages', () => {
     ]);
 
     expect(items).toEqual([]);
+  });
+
+  it.each([
+    ['an empty answer', ['Q'], { Q: '' }, {}, ['answered']],
+    ['no answers', ['Q'], {}, {}, ['answered']],
+    ['a text answer too', ['Q'], { Q: 'yes' }, {}, ['answered']],
+    ['a text answer on an earlier question', ['A', 'Q'], { A: 'yes', Q: '' }, {}, ['answered', 'answered']],
+    ['an earlier question left open', ['A', 'Q'], {}, {}, ['unanswered', 'answered']],
+    ['an explicit skip', ['Q'], { Q: '' }, { skippedKeys: ['Q'] }, ['skipped']],
+    ['no usable address', ['Q'], {}, { images: [{ mimeType: 'image/png' }] }, ['unanswered']],
+    ['a cancelled question', ['Q'], {}, { status: 'cancelled', withdrawalReason: 'Moved on' }, ['withdrawn']],
+  ] as const)('classifies an image answer with %s', (_name, asked, answers, extra, statuses) => {
+    const url = 'cindy-media://blobs/answer.png';
+    const items = buildMobileMessageRenderItems([message({ id: 'image-answer', role: 'ask_user', content: {
+      status: 'answered', questions: asked.map((question) => ({ question })), answers, images: [{ url }], ...extra,
+    } })]);
+    const card = items[0].type === 'message' ? items[0].message.askUserCard! : undefined!;
+    const open = statuses.filter((status) => status === 'unanswered').length;
+    expect(card.classification.items.map((item) => item.status)).toEqual(statuses);
+    expect(card.classification).toMatchObject({ unansweredCount: open, canFollowUp: open > 0,
+      answeredCount: statuses.filter((status) => status === 'answered').length });
+    expect(card.classification.items.flatMap((item) => item.answerItems)).toEqual(Object.values(answers).filter(Boolean));
+    expect(card.answerImages?.map((image) => image.uri))
+      .toEqual('status' in extra || 'images' in extra ? undefined : [url]);
+    if (Object.values(answers).includes('yes')) expect(deriveMyQuestions(items)[0].preview).toBe('yes');
   });
 
   it('keeps distinct answers in history when question titles are identical', () => {

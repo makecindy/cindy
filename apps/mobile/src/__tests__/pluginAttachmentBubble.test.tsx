@@ -389,6 +389,22 @@ describe('attachment-only user plugin bubble', () => {
   });
 });
 
+it('shows the image of a question answer under the last question and loads it through the task resolver', async () => {
+  const { createRoot } = await import('react-dom/client');
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  const url = `cindy-media://blobs/${'a'.repeat(64)}.png`;
+  const resolve = vi.fn(async () => ({ url: 'https://example.com/answer.png', ossKey: '', mimeType: 'image/png', size: 1, expiresAt: '2027-01-01T00:00:00.000Z', previewable: true }));
+  const items = buildMobileMessageRenderItems([msg('ask', 'ask_user', { status: 'answered',
+    questions: [{ question: 'A' }, { question: 'Q' }], answers: { A: 'yes', Q: '' }, images: [{ url }] })]);
+  await act(async () => root.render(<MessageRenderer items={items} remoteDeviceId="mac" onResolveRemoteMedia={resolve} />));
+  expect(resolve).toHaveBeenCalledWith(expect.objectContaining({ url, thumbnail: true }), expect.anything());
+  expect(host.querySelector('[data-testid="message.askUserCard.item.0"] [data-testid="message.attachmentImageRow"]')).toBeNull();
+  expect(host.querySelector('[data-testid="message.askUserCard.item.1"] [data-testid="message.attachmentImageRow"]')).not.toBeNull();
+  act(() => root.unmount());
+});
+
 describe('partner work feedback', () => {
   it.each([false, true])('keeps error notices action-free without hiding ordinary messages (companion=%s)', (companion) => {
     const host = document.createElement('div');

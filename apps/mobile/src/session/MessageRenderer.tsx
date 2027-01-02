@@ -6343,6 +6343,10 @@ function MessageBubble({
           onFollowUp={actions.onFollowUpAskUser}
           onJumpToMessage={actions.onJumpToMessage}
           requestId={item.message.askUserCard.requestId}
+          answerImages={item.message.askUserCard.answerImages ? (
+            <AttachmentStrip imageRow align="left" attachments={item.message.askUserCard.answerImages} messageKey={item.message.key}
+              layout={contentLayout} onOpen={actions.onOpenPayload} onResolveRemoteMedia={actions.onResolveRemoteMedia} />
+          ) : null}
           sourceContextTarget={
             actions.askUserContextMessages
               ? findHistoryMobileAskSourceTarget(actions.askUserContextMessages, {

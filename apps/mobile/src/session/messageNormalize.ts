@@ -164,6 +164,7 @@ export interface NormalizedRemoteMessage {
     classification: AskUserCardClassification;
     status: 'answered' | 'expired';
     answerImageCount?: number;
+    answerImages?: NormalizedAttachment[];
   };
   companion?: { kind: 'task'; meta: BotCollaborationMeta } | { kind: 'direct'; meta: BotDirectMessageMeta };
   botStartedTasks?: readonly MobileBotStartedTask[];
@@ -1120,16 +1121,23 @@ function normalizeAskUser(
   const legacyReply = readString(content.reply);
   const effectiveStatus = content.status === 'answered' ? 'answered' : 'expired';
 
-  const classification = classifyAskUserCard({
+  const answerImages = effectiveStatus === 'answered' ? readImageAttachments(content.images) : [];
+  const classify = (given: typeof answers) => classifyAskUserCard({
     status: effectiveStatus,
     questions,
     legacyQuestion,
     legacyReply,
-    answers,
+    answers: given,
     skippedKeys,
     withdrawalReason: withdrawalReason ?? undefined,
     answeredBy,
   });
+  let classification = classify(answers);
+  const last = classification.items.at(-1);
+  if (answerImages.length && last && (last.status === 'unanswered' || (last.status === 'skipped' && !skippedKeys))) {
+    const filled = classify({ ...answers, [last.key]: '\0' });
+    classification = { ...filled, items: filled.items.map((item) => item.answerItems[0] === '\0' ? { ...item, answerItems: [] } : item) };
+  }
 
   const body = classification.items
     .filter((item) => item.question.question || item.answerItems.length > 0)
@@ -1161,6 +1169,7 @@ function normalizeAskUser(
       status: effectiveStatus,
       ...(effectiveStatus === 'answered' && Array.isArray(content.images)
         ? { answerImageCount: readImageAttachments(content.images).length } : {}),
+      ...(answerImages.length ? { answerImages } : {}),
     },
     align: 'agent',
     createdAt: createdAtOverride ?? message.createdAt,
