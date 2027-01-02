@@ -36,12 +36,13 @@ import {
   restoreWorktreeConflictState, worktreeContentMatches,
 } from './contentSnapshot';
 import {
-  LOSSLESS_POSIX_CHECKOUT_UMASK, LOSSLESS_POSIX_DIRECTORY_MODE, presentLfsRecoveryFilesMatch, verifyLosslessWorktreeCoverage,
+  assertNoUncapturedWorktreeGitState, createSparseRestoreFilter, LOSSLESS_POSIX_CHECKOUT_UMASK, LOSSLESS_POSIX_DIRECTORY_MODE,
+  presentLfsRecoveryFilesMatch, verifyLosslessWorktreeCoverage,
 } from './hibernateWorktreeCore';
 import { lfsRecoveryEnv, releaseLfsRecovery, restoreLfsFiles } from './restoreRecoveryLfsCore';
 import { restoreWorktreeHeadHistory } from './conflictSnapshot';
 import {
-  configureWorktreeSparseProfile, requireWorktreeSparseProfile,
+  configureWorktreeSparseProfile, createConeSparsePathMatcher, readSparseCheckoutIgnoreCase, requireWorktreeSparseProfile,
   shouldSkipLfsSmudgeForSparseProfile, WORKTREE_SPARSE_PROFILE_GIT_CONFIG_KEY,
 } from './sparseProfiles';
 
@@ -86,6 +87,41 @@ function recordedHeadHistory(record: RecycleRecord): string | undefined {
 
 function restoreGitConfig(record: RecycleRecord): string[] {
   return recordedHeadHistory(record) ? ['-c', 'core.logAllRefUpdates=false'] : [];
+}
+
+async function clearInheritedSparseMetadata(
+  checkoutPath: string,
+  baseRepo: string,
+  legacyGuardHeld: () => boolean,
+): Promise<boolean> {
+  if (!legacyGuardHeld()) return false;
+  const link = await fs.lstat(path.join(checkoutPath, '.git'));
+  if (!link.isFile() || link.isSymbolicLink()) return false;
+  const [{ stdout: checkoutGit }, { stdout: baseCommon }] = await Promise.all([
+    gitExec(['rev-parse', '--path-format=absolute', '--git-dir', '--git-common-dir'], checkoutPath),
+    gitExec(['rev-parse', '--path-format=absolute', '--git-common-dir'], baseRepo),
+  ]);
+  const [gitDir, commonDir] = checkoutGit.trim().split(/\r?\n/);
+  const baseCommonDir = baseCommon.trim();
+  if (!gitDir || !commonDir || !baseCommonDir) return false;
+  const resolvedBaseCommon = await physicalWorktreeKey(baseCommonDir);
+  if (await physicalWorktreeKey(commonDir) !== resolvedBaseCommon) return false;
+  const gitDirStat = await fs.lstat(gitDir);
+  if (!gitDirStat.isDirectory() || gitDirStat.isSymbolicLink()) return false;
+  if (path.dirname(await physicalWorktreeKey(gitDir)) !== path.join(resolvedBaseCommon, 'worktrees')) return false;
+  if (!legacyGuardHeld()) return false;
+  await fs.rm(path.join(gitDir, 'config.worktree'), { force: true });
+  const infoDir = path.join(gitDir, 'info');
+  const infoStat = await fs.lstat(infoDir).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  });
+  if (infoStat) {
+    if (!infoStat.isDirectory() || infoStat.isSymbolicLink()) return false;
+    if (!legacyGuardHeld()) return false;
+    await fs.rm(path.join(infoDir, 'sparse-checkout'), { force: true });
+  }
+  return true;
 }
 
 function restoreCheckoutUmask(record: RecycleRecord): number | undefined {
@@ -436,9 +472,13 @@ export async function restoreRecordedWorktreeWith(
     }
     const beforeRestore = await checkRestoreReferences(record.meta, sessionId);
     if (beforeRestore !== true) return beforeRestore;
-    const sparseProfile = record.meta.sparseProfile === undefined
+    const pinnedSparseProfile = record.losslessSparseProfile;
+    const sparseProfile = pinnedSparseProfile ?? (record.meta.sparseProfile === undefined
       ? undefined
-      : await requireWorktreeSparseProfile(record.meta.baseRepo, record.meta.sparseProfile);
+      : await requireWorktreeSparseProfile(record.meta.baseRepo, record.meta.sparseProfile));
+    const pinnedSparseStateMatches = async () => !pinnedSparseProfile || (await assertNoUncapturedWorktreeGitState(
+      worktreePath, fs, { sparseProfile: pinnedSparseProfile },
+    )).ok;
     if (record.archive) await verifyRecoveryArchive(record.archive);
     if (!legacyGuardHeld()) return false;
     if (headRef) {
@@ -506,6 +546,7 @@ export async function restoreRecordedWorktreeWith(
         return false;
       }
       if (!(await gitMetadataUsable(worktreePath))) {
+        if (sparseProfile && !(await clearInheritedSparseMetadata(checkout, record.meta.baseRepo, legacyGuardHeld))) return false;
         if (!legacyGuardHeld()) return false;
         await fs.rm(gitLink, { force: true });
       }
@@ -548,6 +589,7 @@ export async function restoreRecordedWorktreeWith(
           },
         });
       }
+      if (!(await pinnedSparseStateMatches())) return false;
     }
     if (record.archive) {
       if (!legacyGuardHeld()) return false;
@@ -556,10 +598,14 @@ export async function restoreRecordedWorktreeWith(
       if (!(await recordedFilesMatch(record, worktreePath))) return false;
       if (!legacyGuardHeld()) return false;
       if (lfsTree) {
-        await restoreLfsFiles(worktreePath, lfsTree, recoveryEnv!, posixUmask, legacyGuardHeld);
+        const shouldRestore = sparseProfile && await createSparseRestoreFilter(
+          record.meta.baseRepo, record.snapshot,
+          createConeSparsePathMatcher(sparseProfile.sparsePaths, await readSparseCheckoutIgnoreCase(worktreePath)),
+        );
+        await restoreLfsFiles(worktreePath, lfsTree, recoveryEnv!, posixUmask, legacyGuardHeld, shouldRestore);
       } else await checkoutMissingSnapshotFiles(
         worktreePath, record.snapshot.tree, posixUmask,
-        sparseProfile && !record.losslessVerify ? {
+        sparseProfile ? {
           baselines: [record.snapshot.head, record.snapshot.indexTree],
           skipLfsSmudge: shouldSkipLfsSmudgeForSparseProfile(sparseProfile),
         } : undefined,
@@ -576,6 +622,7 @@ export async function restoreRecordedWorktreeWith(
             mode: 'restore',
             recoveryEnv,
             checkPermissions: posixUmask !== undefined,
+            ...(sparseProfile ? { sparseProfile, sparseSnapshot: record.snapshot } : {}),
             ...(record.multiboxRestore
               ? { allowExtraFile: (relative) => isCarriedMultiboxConfig(record.meta.baseRepo, worktreePath, relative) }
               : {}),
@@ -593,6 +640,7 @@ export async function restoreRecordedWorktreeWith(
     if (currentHead.trim() !== record.snapshot.head) return false;
     if (headRef !== undefined && await readWorktreeHeadRef(worktreePath) !== headRef) return false;
     if (!(await indexIsRestorable(worktreePath, record.snapshot.indexTree, indexConflict, { allowPartialRestore }))) return false;
+    if (pinnedSparseProfile && !(await pinnedSparseStateMatches())) return false;
     if (indexConflict) {
       if (!legacyGuardHeld()) return false;
       await restoreWorktreeConflictState(worktreePath, record.snapshot.indexTree, indexConflict);
