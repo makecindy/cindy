@@ -504,20 +504,30 @@ export class RemoteDaemonEdgeManager {
       const legacyTokenUpdated =
         next.fallbackAccessToken !== previous.fallbackAccessToken ||
         next.fallbackExpiresAt !== previous.fallbackExpiresAt;
-      this.activeConfig = next;
-      if (!renewed && this.credentialStore && !isDeepStrictEqual(previous.desktopTurn, next.desktopTurn)) {
-        await this.persist(sanitizeAgentNetForPersistence(next)).catch(() => {});
-      }
       if (renewed) {
-        const liveSocket = activeEdge.getActiveAgentNetSocket();
-        const replacement = liveSocket?.replaceClient(this.createAgentNetClient(next)).catch(() => {});
         if (this.credentialStore) {
           await this.persist(sanitizeAgentNetForPersistence(next));
+          if (this.disposed || generation !== this.configGeneration || this.activeEdge !== activeEdge) {
+            return;
+          }
         }
-        await replacement;
+        const liveSocket = activeEdge.getActiveAgentNetSocket();
+        const replacement = liveSocket?.replaceClient(this.createAgentNetClient(next));
+        if (replacement) {
+          await replacement.catch((error) => {
+            if (this.disposed || generation !== this.configGeneration || this.activeEdge !== activeEdge) {
+              return;
+            }
+            throw error;
+          });
+        }
         if (this.disposed || generation !== this.configGeneration || this.activeEdge !== activeEdge) {
           return;
         }
+      }
+      this.activeConfig = next;
+      if (!renewed && this.credentialStore && !isDeepStrictEqual(previous.desktopTurn, next.desktopTurn)) {
+        await this.persist(sanitizeAgentNetForPersistence(next)).catch(() => {});
       }
       if (legacyTokenUpdated && next.fallbackAccessToken && this.legacyIssue === 'auth-failed') {
         this.legacyIssue = null;

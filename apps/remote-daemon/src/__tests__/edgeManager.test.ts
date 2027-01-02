@@ -717,6 +717,48 @@ describe('RemoteDaemonEdgeManager (Scheme B-精简) & production CLI edge startu
     expect(openAgentNetSocket).toHaveBeenCalledTimes(1);
   });
 
+  it('persists renewed Agent-Net certificate before updating activeConfig and replacing the live client', async () => {
+    const now = Date.now();
+    const rootKey = crypto.generateKeyPairSync('ed25519').privateKey;
+    const relayUrl = 'https://fixture.example.test';
+    const initial = createSignedAgentNetConfig({ relayUrl, rootKey, now: now - 5_000 });
+    const renewed = createSignedAgentNetConfig({ relayUrl, rootKey, now, identity: initial });
+    const socket = Object.assign(new EventEmitter(), { close: vi.fn(), replaceClient: vi.fn(async () => {}) });
+    const credStore = createMemoryCredentialStore();
+    const baseWrite = credStore.store.write;
+    let failNextWrite = false;
+    credStore.store.write = async (cfg) => {
+      if (failNextWrite) {
+        failNextWrite = false;
+        throw new Error('disk full');
+      }
+      await baseWrite(cfg);
+    };
+    daemon = new RemoteDaemonServer({
+      rootDir: path.join(tmpRoot, 'daemon-renewal-persist-order'),
+      version: '0.1.0',
+      adapter: { platform: 'linux', listDisplays: async () => [], canControl: async () => false },
+      initialSettings: { remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] },
+    });
+    edgeManager = new RemoteDaemonEdgeManager({
+      daemon,
+      credentialStore: credStore.store,
+      openAgentNetSocket: async () => socket as never,
+    });
+    daemon.attachEdgeManager(edgeManager);
+    await daemon.start();
+    await edgeManager.applyConfig(initial);
+    await vi.waitFor(() => expect(edgeManager?.edge?.getActiveAgentNetSocket()).toBe(socket));
+
+    failNextWrite = true;
+    await expect(edgeManager.applyConfig(renewed)).rejects.toThrow('EDGE_CONFIG_PERSISTENCE_FAILED');
+    expect(socket.replaceClient).not.toHaveBeenCalled();
+
+    await edgeManager.applyConfig(renewed);
+    expect(socket.replaceClient).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ certificate: renewed.certificate }));
+    expect(credStore.stored).toMatchObject({ mode: 'agent-net', certificate: renewed.certificate });
+  });
+
   it('requires complete authorization after daemon startup and keeps authorized remote desktop alive after bridge disconnects', async () => {
     relay = await createTestRelay();
     const bundlePath = path.join(tmpRoot, 'daemon.mjs');
