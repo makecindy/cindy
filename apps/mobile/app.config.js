@@ -218,6 +218,16 @@ module.exports = (context = {}) => {
   for (const [key, value] of Object.entries(mobileBundleEnv)) {
     if (!process.env[key]?.trim()) process.env[key] = value;
   }
+  const currentManifestBase = process.env.EXPO_PUBLIC_ENDPOINT_MANIFEST_BASE_URL;
+  const peerManifestBase = process.env.EXPO_PUBLIC_ENDPOINT_MANIFEST_PEER_BASE_URL;
+  if (
+    process.env.NODE_ENV === 'production' &&
+    region !== 'dev' &&
+    peerManifestBase.trim().replace(/\/+$/, '') === currentManifestBase.trim().replace(/\/+$/, '')
+  ) {
+    process.env.EXPO_PUBLIC_ENDPOINT_MANIFEST_PEER_BASE_URL =
+      mobileBundleEnv.EXPO_PUBLIC_ENDPOINT_MANIFEST_PEER_BASE_URL;
+  }
   if (region === 'dev') {
     process.env.EXPO_PUBLIC_CINDY_DEV_RELEASE_ENDPOINT_MANIFEST_BASE_URL =
       mobileBundleEnv.EXPO_PUBLIC_CINDY_DEV_RELEASE_ENDPOINT_MANIFEST_BASE_URL;
