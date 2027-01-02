@@ -303,6 +303,17 @@ export const chatMessageAttachments = (message: ChatMessage): BotGroupAttachment
 const mediaNames = (message: ChatMessage) => message.deleted ? '' : message.content
   .flatMap(block => block.type === 'media' ? [attachmentName(block)] : []).join(', ');
 
+function isStandaloneTopicRoot(message: ChatMessage): boolean {
+  return !message.threadRootId
+    && !message.deleted
+    && message.origin !== 'system'
+    && message.origin !== 'integration'
+    && !readBotGroupThreadShareCard(message)
+    && !message.content.some(block =>
+      block.type === 'card'
+      && (block.namespace === 'cindy.plan' || block.namespace === 'cindy.group-notice' || block.namespace === 'cindy.local-history'));
+}
+
 function joinedMemberName(message: ChatMessage): string | undefined {
   const joined = message.origin === 'system' && !message.deleted && !message.threadRootId && message.content.find(block =>
     block.type === 'card' && block.namespace === 'cindy.membership' && block.schemaRevision === 1 && block.data?.type === 'member.joined');
@@ -721,10 +732,6 @@ export function chatGroupView(
     }
     for (const update of page.messageUpdates ?? []) if (update.deleted) poolById.set(update.id, update);
     const isTopicMode = room.chat_mode === 'topic';
-    const isStandaloneTopicRoot = (message: ChatMessage) =>
-      !message.threadRootId && !message.deleted && message.origin !== 'system'
-      && !readBotGroupThreadShareCard(message)
-      && !message.content.some(block => block.type === 'card' && block.namespace === 'cindy.plan');
     const rootIds = new Set<string>();
     const repliesByRoot = new Map<string, ChatMessage[]>();
     for (const message of poolById.values()) {
@@ -2035,6 +2042,9 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
     async backfillThreads(roomId: string, snapshot: ChatSnapshot, seedMessages: readonly ChatMessage[], signal?: AbortSignal,
       mentions: readonly ChatMessage[] = [], previous?: ThreadBackfill, previousCoveredCursor?: string): Promise<ThreadBackfill> {
       const room = chatId(roomId);
+      const isTopicMode = snapshot.room.chat_mode === 'topic';
+      const keepBackfillMessage = (m: ChatMessage) =>
+        !!m.threadRootId || (!m.deleted && ((m.replyCount ?? 0) > 0 || (isTopicMode && isStandaloneTopicRoot(m))));
       const stored = await cache();
       const byId = new Map<string, ChatMessage>();
       const put = (m: ChatMessage) => {
@@ -2068,7 +2078,7 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
           const batch = await request<ChatMessage[]>(`/conversations/${room}/messages?${query}`, 'GET', undefined, undefined, signal);
           if (!Array.isArray(batch) || !batch.length) break;
           for (const m of batch) {
-            if (m.threadRootId || (!m.deleted && (m.replyCount ?? 0) > 0)) put(m);
+            if (keepBackfillMessage(m)) put(m);
           }
           let nextMin = minSeq;
           for (const m of batch) {
@@ -2093,7 +2103,7 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
         if (m.threadRootId) {
           rootIds.add(m.threadRootId);
           noteSeq(m.threadRootId, m.seq);
-        } else if (!m.deleted && (m.replyCount ?? 0) > 0) {
+        } else if (!m.deleted && ((m.replyCount ?? 0) > 0 || (isTopicMode && isStandaloneTopicRoot(m)))) {
           rootIds.add(m.id);
           noteSeq(m.id, m.seq);
         }
@@ -2157,7 +2167,9 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
         .filter(id => {
           if (retryRoots.has(id)) return false;
           const root = byId.get(id);
-          const expected = Math.min(root?.replyCount ?? 1, THREAD_BACKFILL_PAGE_SIZE);
+          const expected = root
+            ? Math.min(root.replyCount ?? (isTopicMode && isStandaloneTopicRoot(root) ? 0 : 1), THREAD_BACKFILL_PAGE_SIZE)
+            : 1;
           return (replyCounts.get(id) ?? 0) < expected;
         });
       if (needReplies.length && !signal?.aborted && snapshot.messages.length >= THREAD_BACKFILL_PAGE_SIZE) {
@@ -2182,7 +2194,7 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
       const mentionIds = new Set(mentions.map(message => message.id));
       const keepMention = (id: string) => mentionIds.has(id) || mentionRoots.has(id);
       const messages = [...byId.values()]
-        .filter(m => !!m.threadRootId || (!m.deleted && (m.replyCount ?? 0) > 0))
+        .filter(keepBackfillMessage)
         .sort((a, b) => {
           const priority = Number(keepMention(b.id)) - Number(keepMention(a.id));
           if (priority) return priority;

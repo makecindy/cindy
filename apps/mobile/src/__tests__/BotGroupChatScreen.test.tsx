@@ -14032,4 +14032,34 @@ describe('group entry and send motion stability', () => {
       timing.mockRestore();
     }
   });
+
+  it('excludes legacy standard-mode self messages from topic_post slowmode cooldown and hides unlock when topic lock is unavailable', async () => {
+    const now = Date.now();
+    const legacyGroup = group({
+      serverBacked: true,
+      chatMode: 'topic',
+      chatModeChangedSeq: '2',
+      supportsTopicMode: true,
+      supportsSlowmode: true,
+      supportsTopicLock: false,
+      topicPostSlowmodeSeconds: 300,
+      members: [
+        { botId: 'u-self', actorId: 'u-self', actorKind: 'human', role: 'member', isSelf: true, name: '我', avatar: '', avatarColor: '', status: 'active' },
+        { botId: 'u-peer', actorId: 'u-peer', actorKind: 'human', role: 'owner', name: 'Leo', avatar: '', avatarColor: '', status: 'active' },
+      ],
+      messages: [
+        message('legacy-self', 1, { serverSequence: '1', authorKind: 'user', authorBotId: 'u-self', isSelf: true, authorName: '我', content: '切换前自己发的普通消息', createdAt: now - 5_000 }),
+        message('topic-locked', 2, { serverSequence: '2', authorKind: 'user', authorBotId: 'u-peer', authorName: 'Leo', title: '锁定话题', content: '正文', locked: true, canLock: true, replyCount: 0, createdAt: now - 2_000 }),
+      ],
+    });
+
+    await render(legacyGroup, 'ready', undefined, '');
+    expect(byId('botGroup.composer.slowmode')).not.toBeNull();
+    expect(byId('botGroup.composer.slowmode')?.textContent ?? '').not.toContain('4:5');
+    expect(byId('botGroup.composer.slowmode')?.textContent ?? '').not.toContain('29');
+
+    await render(legacyGroup, 'ready', 'topic-locked', '');
+    expect(byId('botGroup.topicRootLocked')).not.toBeNull();
+    expect(byId('botGroup.topicRootLocked.unlock')).toBeNull();
+  });
 });

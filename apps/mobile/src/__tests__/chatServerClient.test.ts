@@ -2858,4 +2858,61 @@ describe('topic mode projection, optional title send, and delete capability', ()
     expect(execCalls).toBe(1);
     expect(planCalls).toBe(1);
   });
+
+  it('preserves zero-reply standalone topic roots during backfillThreads in topic mode without fetching replies', async () => {
+    const requestedPaths: string[] = [];
+    const olderTopicRoot = {
+      id: id(101),
+      seq: '10',
+      authorId: id(11),
+      author: { id: id(11), kind: 'human' as const, name: 'Dash', avatar: null, externalId: null },
+      origin: 'user',
+      replyCount: 0,
+      content: [{ type: 'text', text: '零回复老话题' }],
+      createdAt: '2026-12-01T00:00:00.000Z',
+    };
+    const olderNotice = {
+      id: id(102),
+      seq: '11',
+      authorId: id(11),
+      author: { id: id(11), kind: 'human' as const, name: 'Dash', avatar: null, externalId: null },
+      origin: 'integration',
+      replyCount: 0,
+      content: [{ type: 'card', namespace: 'cindy.group-notice', schemaRevision: 1, payload: { code: 'mode' } }],
+      createdAt: '2026-12-01T00:01:00.000Z',
+    };
+    const latestPage = Array.from({ length: 100 }, (_, index) => ({
+      id: id(200 + index),
+      seq: String(200 + index),
+      authorId: id(11),
+      author: { id: id(11), kind: 'human' as const, name: 'Dash', avatar: null, externalId: null },
+      origin: 'user',
+      replyCount: 0,
+      content: [{ type: 'text', text: `话题 ${index}` }],
+      createdAt: '2026-12-02T00:00:00.000Z',
+    }));
+    const request = async (path: string) => {
+      requestedPaths.push(path);
+      if (path === '/me') return { actor: { id: id(11), kind: 'human' } };
+      if (path.includes('before=')) return [olderTopicRoot, olderNotice];
+      return [];
+    };
+    const client = createChatServerClient(request as never, undefined, async () => ({} as never));
+    const result = await client.backfillThreads(
+      id(1),
+      {
+        room: { id: id(1), kind: 'group', name: 'Topic Group', chat_mode: 'topic' } as never,
+        members: [],
+        messages: latestPage as never,
+        reads: [],
+        cursor: '299',
+      } as never,
+      [],
+    );
+
+    const ids = result.messages.map(item => item.id);
+    expect(ids).toContain(olderTopicRoot.id);
+    expect(ids).not.toContain(olderNotice.id);
+    expect(requestedPaths.some(path => path.includes(`threadRootId=${olderTopicRoot.id}`))).toBe(false);
+  });
 });
