@@ -69,7 +69,7 @@ async function savedSignIn(kind: SubscriptionProvider, account: SubscriptionAcco
   const recorded = account.status === 'ready' || account.status === 'limited';
   if (account.id !== 'default') return recorded || null;
   if (!recorded) return false;
-  if (kind === 'openai') return (await readCodexLocalAuthPreview(userDataPath('codex-home'))).authenticated || null;
+  if (kind === 'openai') return (await readCodexLocalAuthPreview(userDataPath('codex-home'))).authSource === 'oauth' || null;
   return peekClaudeCliLoginStatus()?.loggedIn ?? (account.identity ? true : null);
 }
 

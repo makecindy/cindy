@@ -496,6 +496,15 @@ test('a login that is known to be gone is never reported as connected', async t 
   assert.deepEqual([(await claude.ask()).connected, (await claude.ask()).billingMode], [false, 'subscription']);
 });
 
+test('a ChatGPT login nobody has read is not reported as connected once this computer uses an API key instead', async t => {
+  const { ask } = await accountService(t, 'openai', ['default']);
+  signInCodex(PRIVATE_IDENTITY);
+  assert.equal((await ask()).connected, true);
+  fs.writeFileSync(path.join(userDataPath('codex-home'), 'auth.json'), JSON.stringify({ OPENAI_API_KEY: 'private-fixture-key' }));
+  const { connected, accessKind, billingMode, quota } = await ask();
+  assert.deepEqual([connected, accessKind, billingMode, quota], [false, 'unknown', 'unknown', null]);
+});
+
 test('a single Claude login nobody has checked is unknown until it is checked or disconnected', async t => {
   const f = await fixture(t);
   const host = await f.open('owner');
