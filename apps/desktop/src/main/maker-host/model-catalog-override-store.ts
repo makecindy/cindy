@@ -1,9 +1,13 @@
+import fs from 'node:fs';
+
 import type { ReasoningOverride } from '../../shared/modelReasoningOverride.js';
 import { desktopMakerLogger } from './logger-adapter.js';
 import { createOverrideSettingsFile, portableOverrideSettings } from './override-settings-file.js';
 import {
   EMPTY_MODEL_CATALOG_OVERRIDES,
+  MAX_OVERRIDE_ENTRIES_PER_SECTION,
   sanitizeModelCatalogOverrides,
+  type ModelCatalogOverrideEntry,
   type ModelCatalogOverrides,
 } from './model-plane/localCatalogOverrides.js';
 import {
@@ -15,6 +19,10 @@ import type { ModelPriceOverrideTarget } from '../../shared/modelPriceOverride.j
 const log = desktopMakerLogger.child('model-catalog-overrides');
 
 export const MAX_MODEL_CATALOG_OVERRIDE_FILE_BYTES = 1_048_576;
+
+export class ModelCatalogOverrideLossError extends Error {
+  override readonly name = 'ModelCatalogOverrideLossError';
+}
 
 function normalize(raw: unknown): ModelCatalogOverrides {
   const { overrides, invalid } = sanitizeModelCatalogOverrides(raw);
@@ -72,6 +80,61 @@ const store = createStore(
 export function readModelCatalogOverrides(): ModelCatalogOverrides {
   store.invalidateIfChanged();
   return store.read();
+}
+
+
+function overrideFilePath(): string {
+  return ownerScopedUserDataPath('model-catalog-overrides.json');
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function patchKey(providerId: string, modelId: string): string {
+  return `${encodeURIComponent(providerId)}:${modelId}`;
+}
+
+function assertNoPatchEntriesWouldBeLost(): void {
+  let rawText: string;
+  try {
+    rawText = fs.readFileSync(overrideFilePath(), 'utf-8');
+  } catch {
+    return;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    return;
+  }
+  if (!isPlainObject(parsed) || !isPlainObject(parsed.patches)) return;
+  const rawPatchKeys = Object.keys(parsed.patches);
+  if (rawPatchKeys.length === 0) return;
+  const { overrides, invalid } = sanitizeModelCatalogOverrides(parsed);
+  const keptPatchKeys = new Set(Object.keys(overrides.patches));
+  const lostKeys = rawPatchKeys.filter((key) => !keptPatchKeys.has(key));
+  const patchSectionInvalid = invalid.filter(
+    (entry) => entry === 'patches' || entry.startsWith('patches:'),
+  );
+  if (lostKeys.length > 0 || patchSectionInvalid.length > 0) {
+    throw new ModelCatalogOverrideLossError(
+      'model-catalog-overrides.json 里有本版本无法保留的 patches 条目' +
+        `（${[...new Set([...lostKeys, ...patchSectionInvalid])].slice(0, 5).join(', ')}）；` +
+        '请先修正该文件再在设置里改动这些 override，以免手改内容被静默丢弃。',
+    );
+  }
+}
+
+
+function assertPatchCountWithinLimit(patches: Record<string, ModelCatalogOverrideEntry>): void {
+  const count = Object.keys(patches).length;
+  if (count <= MAX_OVERRIDE_ENTRIES_PER_SECTION) return;
+  throw new ModelCatalogOverrideLossError(
+    `model-catalog-overrides.json 的 patches 条目已达上限 ${MAX_OVERRIDE_ENTRIES_PER_SECTION}，` +
+      `本次保存后将有 ${count} 条；超出上限的条目下次启动就会被丢弃。` +
+      '请先在文件里删掉不再需要的条目再保存。',
+  );
 }
 
 const keyOf = (target: ModelPriceOverrideTarget) =>

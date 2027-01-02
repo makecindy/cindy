@@ -27,6 +27,7 @@ export function normalizeVisionModelId(model: string): string {
   let id = model.trim();
   id = id.replace(/\[\d+[km]?\]$/i, '');
   id = stripCodexGatewayWirePrefix(id);
+  if (id.startsWith('chatgpt/') && id.length > 'chatgpt/'.length) id = id.slice('chatgpt/'.length);
   return id;
 }
 

@@ -93,7 +93,7 @@ it('projects manual levels, automatic levels and a binary Pi toggle from the act
     const manual = resolve();
     expect(manual[0]).toMatchObject({ reasoning: true, thinkingLevelMap: { low: 'low', medium: 'medium', high: 'high' } });
     expect(manual[1].reasoning).toBe(false);
-    expect(manual[3].reasoning).toBe(false);
+    expect(manual[3]).toMatchObject({ reasoning: true, thinkingLevelMap: { low: 'low', medium: null, high: 'high' } });
     setLocalCatalogOverrides(EMPTY_MODEL_CATALOG_OVERRIDES);
     expect(resolve()).toEqual(automatic);
   } finally {
@@ -661,6 +661,18 @@ describe('ChatGPT image capability authority (#2674)', () => {
     const model = buildPiSubscriptionNativeProviders(catalog, 'http://127.0.0.1:4567/', new Map())
       .providers.find((provider) => provider.id === 'openai-codex')?.models[0];
     expect(model?.input).toEqual(supportsImageInput === false ? ['text'] : ['text', 'image']);
+  });
+
+  it('takes the undeclared verdict from model family knowledge before images', () => {
+    const catalog = structuredClone(BUNDLED_CATALOG);
+    catalog.providers.find((provider) => provider.id === 'openai')!.models.pi = [
+      { id: 'deepseek-v4-pro', name: 'Text', contextWindow: 128_000, efforts: [], defaultEffort: null },
+      { id: 'claude-sonnet-5', name: 'Vision', contextWindow: 128_000, efforts: [], defaultEffort: null },
+    ];
+    const models = buildPiSubscriptionNativeProviders(catalog, 'http://127.0.0.1:4567/', new Map())
+      .providers.find((provider) => provider.id === 'openai-codex')?.models ?? [];
+    expect(models.find((model) => model.id === 'deepseek-v4-pro')?.input).toEqual(['text']);
+    expect(models.find((model) => model.id === 'claude-sonnet-5')?.input).toEqual(['text', 'image']);
   });
 
   it.each(['gpt-5.6-luna', 'gpt-5.6-sol', 'gpt-5.6-terra'])(

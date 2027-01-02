@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "maker:model-reasoning:set:v2",
+  "row": "| `maker:model-reasoning:set:v2` | invoke | contract | — | 0 | `maker-ipc/providerHandlers.ts` 等 2 个文件 |",
+  "retiredDebt": false
+}
