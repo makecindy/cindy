@@ -1113,6 +1113,16 @@ describe('remote provider file paths', () => {
         .toBe(`export part=/sub; bash -c 'part=-backup; test -f /tmp/x && part=/other; cat "${localSibling}"$part/file'`);
       expect(workspace.mapCommand(`export part=''; test -f /tmp/x && unset part; cat "${SHADOW}"$part/file`))
         .toBe(`export part=''; test -f /tmp/x && unset part; cat "${localWorkspace}"$part/file`);
+      expect(workspace.mapCommand(`export part=/sub; bash -c 'test -f /tmp/x && part=/sub; cat "${SHADOW}"$part/file'`))
+        .toBe(`export part=/sub; bash -c 'test -f /tmp/x && part=/sub; cat "${localWorkspace}"$part/file'`);
+      expect(workspace.mapCommand(`part=/sub bash -c 'test -f /tmp/x && part=/sub; cat "${SHADOW}"$part/file'`))
+        .toBe(`part=/sub bash -c 'test -f /tmp/x && part=/sub; cat "${localWorkspace}"$part/file'`);
+      expect(workspace.mapCommand(`part='' bash -c 'test -f /tmp/x && unset part; cat "${SHADOW}"$part/file'`))
+        .toBe(`part='' bash -c 'test -f /tmp/x && unset part; cat "${localWorkspace}"$part/file'`);
+      expect(workspace.mapCommand(`export part=/sub; bash -c 'test -f /tmp/x && part=-backup; cat "${SHADOW}"$part/file'`))
+        .toBe(`export part=/sub; bash -c 'test -f /tmp/x && part=-backup; cat "${localSibling}"$part/file'`);
+      expect(workspace.mapCommand(`part=-backup bash -c 'test -f /tmp/x && part=/sub; cat "${SHADOW}"$part/file'`))
+        .toBe(`part=-backup bash -c 'test -f /tmp/x && part=/sub; cat "${localSibling}"$part/file'`);
       expect(workspace.mapCommand(`part=-backup; false && part=/sub; cat "${SHADOW}"$part/file`))
         .toBe(`part=-backup; false && part=/sub; cat "${localSibling}"$part/file`);
       expect(workspace.mapCommand(`part=-backup; bash -c ": # \\"; part=/sub; :"\nfalse && part=/sub; cat "${SHADOW}"$part/file`))

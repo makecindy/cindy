@@ -486,6 +486,7 @@ function assignedVariableValue(
   name: string,
   codeEnd: (index: number) => number | undefined,
   outerDoubleQuoted = false,
+  initialValue: string | undefined = undefined,
 ): { value: string | undefined; exported: boolean | undefined; assigned: boolean } {
   type Scope = {
     exported: boolean | undefined;
@@ -495,7 +496,14 @@ function assignedVariableValue(
     status: boolean | undefined;
     connector: string;
   };
-  let scope: Scope = { segmentStart: start, exported: false, value: undefined, assigned: false, status: undefined, connector: '' };
+  let scope: Scope = {
+    segmentStart: start,
+    exported: false,
+    value: initialValue,
+    assigned: false,
+    status: undefined,
+    connector: '',
+  };
   const parents: Array<{ scope: Scope; close: string }> = [];
   const assignment = /^\s*(export\s+)?([A-Za-z_][A-Za-z0-9_]*)=/;
   const continuations = new Set<number>();
@@ -1760,21 +1768,27 @@ export class ExecutorWorkspace {
         };
       };
       const variableValue = (name: string): string | undefined => {
-        const local = assignedVariableValue(
+        let initialValue: string | undefined;
+        if (payloadStart > 0) {
+          const prefix = parseCommandPrefixes(text.slice(state.segmentStart, payloadStart - 1), name);
+          if (prefix.value !== undefined) {
+            initialValue = prefix.value;
+          } else {
+            const parent = assignedVariableValue(text, 0, payloadStart, name, codeEndAt(0));
+            if (parent.exported === true) initialValue = parent.value;
+            else if (parent.exported === false) initialValue = parent.value === undefined ? undefined : '';
+            else initialValue = parent.value === '' ? '' : undefined;
+          }
+        }
+        return assignedVariableValue(
           text,
           payloadStart,
           upTo,
           name,
           codeEndAt(payloadStart),
           payloadStart > 0 && state.quote === 'double',
-        );
-        if (!payloadStart || local.assigned) return local.value;
-        const prefix = parseCommandPrefixes(text.slice(state.segmentStart, payloadStart - 1), name);
-        if (prefix.value !== undefined) return prefix.value;
-        const parent = assignedVariableValue(text, 0, payloadStart, name, codeEndAt(0));
-        if (parent.exported === true) return parent.value;
-        if (parent.exported === false) return parent.value === undefined ? undefined : '';
-        return parent.value === '' ? '' : undefined;
+          initialValue,
+        ).value;
       };
       const outerClose = nested ? (state.quote === 'single' ? "'" : '"') : undefined;
       return variableSuffixReachesPathBoundary(text, expansion, variableValue, outerClose, (index, quoted) => {
