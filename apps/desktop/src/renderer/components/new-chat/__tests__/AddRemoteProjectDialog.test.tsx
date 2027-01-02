@@ -939,6 +939,19 @@ describe('remote path input autocomplete', () => {
       fireEvent.keyDown(input, { key: 'ArrowUp' });
       expect(screen.getByRole('option', { name: 'projects' }).getAttribute('aria-selected')).toBe('true');
 
+      fireEvent.keyDown(input, { key: 'Tab', shiftKey: true });
+      expect(input.value).toBe('~/p');
+      expect(screen.getByRole('listbox')).toBeTruthy();
+
+      fireEvent.change(input, { target: { value: '/srv/ap' } });
+      expect(screen.queryByRole('listbox')).toBeNull();
+      fireEvent.keyDown(input, { key: 'Tab' });
+      expect(input.value).toBe('/srv/ap');
+
+      fireEvent.change(input, { target: { value: '~/p' } });
+      expect(within(screen.getByRole('listbox')).getAllByRole('option').map((el) => el.textContent)).toEqual(['projects', 'playground']);
+      fireEvent.keyDown(input, { key: 'ArrowDown' });
+
       await act(async () => {
         fireEvent.keyDown(input, { key: 'Tab' });
         await Promise.resolve();
@@ -1042,6 +1055,27 @@ describe('remote path input autocomplete', () => {
           entries: [{ name: 'alpha', kind: 'dir', childPath: 'C:\\Slow\\alpha' }],
         });
         await Promise.resolve();
+      });
+      expect(screen.queryByRole('listbox')).toBeNull();
+
+      fireEvent.change(input, { target: { value: 'C:\\Slow\\a' } });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(180);
+      });
+      fireEvent.compositionStart(input);
+      await act(async () => {
+        resolveStale({
+          resolvedPath: 'C:\\Slow',
+          parent: 'C:\\',
+          entries: [{ name: 'alpha', kind: 'dir', childPath: 'C:\\Slow\\alpha' }],
+        });
+        await Promise.resolve();
+      });
+      expect(screen.queryByRole('listbox')).toBeNull();
+      fireEvent.blur(input);
+      fireEvent.compositionEnd(input);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(180);
       });
       expect(screen.queryByRole('listbox')).toBeNull();
     } finally {

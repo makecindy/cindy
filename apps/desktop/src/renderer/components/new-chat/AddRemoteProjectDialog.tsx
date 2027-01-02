@@ -172,6 +172,7 @@ export function AddRemoteProjectDialog({
   const [suggestionsOpen, setSuggestionsOpen] = useState(false);
   const [activeSuggestionIndex, setActiveSuggestionIndex] = useState(-1);
   const isComposingRef = useRef(false);
+  const blurredDuringCompositionRef = useRef(false);
   const autocompleteSeqRef = useRef(0);
   const autocompleteTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const autocompleteCacheRef = useRef<Map<string, { resolvedPath: string; entries: BrowseEntry[] }>>(new Map());
@@ -336,10 +337,29 @@ export function AddRemoteProjectDialog({
 
       const isCurrent = () =>
         mySeq === autocompleteSeqRef.current
+        && !isComposingRef.current
         && currentBrowseRef.current.open
         && currentBrowseRef.current.adapter === browseApi
         && modeRef.current === 'browse'
         && (!browseApi.selectProject || authorizedRootRef.current === restrictedRoot);
+
+      const cachedListing = autocompleteCacheRef.current.get(query.dirPath);
+      if (cachedListing) {
+        const filtered = filterAutocompleteEntries(cachedListing.entries, query.prefix, {
+          restrictedRoot,
+          listedSymlinks: listedSymlinksRef.current,
+          withinProject,
+          traversesListedSymlink,
+        });
+        setSuggestions(filtered);
+        setSuggestionsOpen(filtered.length > 0);
+        setActiveSuggestionIndex(-1);
+        return;
+      }
+
+      setSuggestions([]);
+      setSuggestionsOpen(false);
+      setActiveSuggestionIndex(-1);
 
       const run = async () => {
         if (!isCurrent()) return;
@@ -961,21 +981,28 @@ export function AddRemoteProjectDialog({
                               const nextValue = e.target.value;
                               setPath({ value: nextValue, typed: true });
                               setActiveSuggestionIndex(-1);
-                              if (isComposingRef.current || (e.nativeEvent as InputEvent).isComposing) return;
+                              if (isComposingRef.current || (e.nativeEvent as InputEvent).isComposing) {
+                                clearAutocomplete();
+                                return;
+                              }
                               scheduleAutocomplete(nextValue);
+                            }}
+                            onFocus={() => {
+                              blurredDuringCompositionRef.current = false;
                             }}
                             onCompositionStart={() => {
                               isComposingRef.current = true;
-                              if (autocompleteTimerRef.current !== null) {
-                                clearTimeout(autocompleteTimerRef.current);
-                                autocompleteTimerRef.current = null;
-                              }
+                              blurredDuringCompositionRef.current = false;
+                              clearAutocomplete();
                             }}
                             onCompositionEnd={(e) => {
+                              const blurred = blurredDuringCompositionRef.current;
                               isComposingRef.current = false;
-                              scheduleAutocomplete(e.currentTarget.value);
+                              blurredDuringCompositionRef.current = false;
+                              if (!blurred) scheduleAutocomplete(e.currentTarget.value);
                             }}
                             onBlur={() => {
+                              if (isComposingRef.current) blurredDuringCompositionRef.current = true;
                               clearAutocomplete();
                             }}
                             onKeyDown={(e) => {
@@ -996,7 +1023,7 @@ export function AddRemoteProjectDialog({
                                 setActiveSuggestionIndex((prev) => (prev <= 0 ? suggestions.length - 1 : prev - 1));
                                 return;
                               }
-                              if (e.key === 'Tab' && suggestionsOpen && suggestions.length > 0) {
+                              if (e.key === 'Tab' && !e.shiftKey && suggestionsOpen && suggestions.length > 0) {
                                 e.preventDefault();
                                 const chosen = activeSuggestionIndex >= 0
                                   ? suggestions[activeSuggestionIndex]

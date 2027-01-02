@@ -42,10 +42,20 @@ export function parseRemotePathQuery(rawInput: string): RemotePathQuery | null {
 
   if (trimmed.startsWith('\\\\')) {
     const withoutPrefix = trimmed.slice(2);
-    const firstSep = withoutPrefix.indexOf('\\');
+    const firstSep = withoutPrefix.search(/[\\/]/);
     if (firstSep <= 0) return null;
-    const secondSep = withoutPrefix.indexOf('\\', firstSep + 1);
-    if (secondSep <= firstSep + 1) return null;
+    const shareStart = firstSep + 1;
+    if (shareStart >= withoutPrefix.length) return null;
+    const secondSepRel = withoutPrefix.slice(shareStart).search(/[\\/]/);
+    if (secondSepRel === 0) return null;
+    if (secondSepRel === -1) {
+      return {
+        dirPath: trimmed,
+        prefix: '',
+        sep: '\\',
+        style: 'windows',
+      };
+    }
     const lastSep = Math.max(trimmed.lastIndexOf('\\'), trimmed.lastIndexOf('/'));
     const sep = trimmed[lastSep] === '/' ? '/' : '\\';
     return {

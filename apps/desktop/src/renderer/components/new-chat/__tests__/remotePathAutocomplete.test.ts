@@ -38,6 +38,9 @@ describe('parseRemotePathQuery', () => {
     expect(parseRemotePathQuery('C:\\Us')).toEqual({ dirPath: 'C:\\', prefix: 'Us', sep: '\\', style: 'windows' });
     expect(parseRemotePathQuery('C:\\Users\\da')).toEqual({ dirPath: 'C:\\Users', prefix: 'da', sep: '\\', style: 'windows' });
     expect(parseRemotePathQuery('D:/work/ap')).toEqual({ dirPath: 'D:/work', prefix: 'ap', sep: '/', style: 'windows' });
+    expect(parseRemotePathQuery('\\\\nas\\share')).toEqual({ dirPath: '\\\\nas\\share', prefix: '', sep: '\\', style: 'windows' });
+    expect(parseRemotePathQuery('\\\\nas\\share/')).toEqual({ dirPath: '\\\\nas\\share', prefix: '', sep: '/', style: 'windows' });
+    expect(parseRemotePathQuery('\\\\nas\\share/app')).toEqual({ dirPath: '\\\\nas\\share', prefix: 'app', sep: '/', style: 'windows' });
     expect(parseRemotePathQuery('\\\\nas\\share\\app')).toEqual({ dirPath: '\\\\nas\\share', prefix: 'app', sep: '\\', style: 'windows' });
 
     expect(parseRemotePathQuery('proj/app')).toEqual({ dirPath: '~/proj', prefix: 'app', sep: '/', style: 'relative' });
