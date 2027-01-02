@@ -24032,7 +24032,7 @@
           "automationMultiDesc": "Afectadas: {{names}}.",
           "worktreeRecycleSingleTitle": "Limpieza del worktree «{{name}}» en pausa",
           "worktreeRecycleConflictDesc": "Los conflictos de fusión de Git sin resolver detuvieron la limpieza automática. Resuélvelos o conserva el directorio.",
-          "worktreeRecycleSubmoduleDesc": "La limpieza automática se pausó porque no se pudo confirmar que el contenido de los submódulos de Git esté guardado en otro lugar. Conserva el directorio o elimínalo junto con ese contenido.",
+          "worktreeRecycleSubmoduleDesc": "La limpieza automática se pausó porque no se pudo confirmar que el contenido de los submódulos de Git esté guardado en otro lugar. Revisa o limpia el submódulo y vuelve a intentarlo, o conserva el directorio.",
           "worktreeRecycleSubmoduleDirtyDesc": "La limpieza automática se pausó porque un submódulo de Git tiene cambios sin confirmar que no se podrán recuperar. Conserva el directorio o elimínalo junto con esos cambios.",
           "worktreeRecycleSubmoduleUnpushedDesc": "La limpieza automática se pausó porque un submódulo de Git tiene commits sin enviar que no se podrán recuperar. Conserva el directorio o elimínalo junto con esos commits.",
           "worktreeRecycleMissingDesc": "Faltan los datos de Git del directorio; puede que el sistema los haya borrado o que se haya movido. Se detuvo la limpieza automática. Si ya no lo necesitas, elimínalo manualmente o conserva el directorio.",

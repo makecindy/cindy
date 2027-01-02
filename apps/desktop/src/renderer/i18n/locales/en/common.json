@@ -23747,7 +23747,7 @@
           "automationMultiDesc": "Affected: {{names}}.",
           "worktreeRecycleSingleTitle": "Worktree “{{name}}” cleanup paused",
           "worktreeRecycleConflictDesc": "Unresolved Git merge conflicts stopped automatic cleanup. Resolve them or keep the directory.",
-          "worktreeRecycleSubmoduleDesc": "Automatic cleanup paused because it could not confirm that the Git submodule content is saved elsewhere. Keep the directory, or delete it with that content.",
+          "worktreeRecycleSubmoduleDesc": "Automatic cleanup paused because it could not confirm that the Git submodule content is saved elsewhere. Check or clean up the submodule and retry, or keep the directory.",
           "worktreeRecycleSubmoduleDirtyDesc": "Automatic cleanup paused because a Git submodule has uncommitted changes that cannot be recovered once deleted. Keep the directory, or delete it with those changes.",
           "worktreeRecycleSubmoduleUnpushedDesc": "Automatic cleanup paused because a Git submodule has unpushed commits that cannot be recovered once deleted. Keep the directory, or delete it with those commits.",
           "worktreeRecycleMissingDesc": "The directory’s Git data is missing, likely cleared by the system or moved. Automatic cleanup stopped. Delete it yourself if you no longer need it, or keep the directory.",

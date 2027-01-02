@@ -23591,7 +23591,7 @@
           "automationMultiDesc": "対象: {{names}}。",
           "worktreeRecycleSingleTitle": "Worktree「{{name}}」のクリーンアップが一時停止しています",
           "worktreeRecycleConflictDesc": "未解決の Git マージ競合のため自動クリーンアップを停止しました。競合を解決するかディレクトリを保持してください。",
-          "worktreeRecycleSubmoduleDesc": "Git サブモジュールの内容がほかの場所に保存されているか確認できないため、自動クリーンアップを停止しました。ディレクトリを保持するか、内容ごと削除してください。",
+          "worktreeRecycleSubmoduleDesc": "Git サブモジュールの内容がほかの場所に保存されているか確認できないため、自動クリーンアップを停止しました。サブモジュールを確認または整理して再試行するか、ディレクトリを保持してください。",
           "worktreeRecycleSubmoduleDirtyDesc": "Git サブモジュールに未コミットの変更があり、削除すると元に戻せないため、自動クリーンアップを停止しました。ディレクトリを保持するか、変更ごと削除してください。",
           "worktreeRecycleSubmoduleUnpushedDesc": "Git サブモジュールに未プッシュのコミットがあり、削除すると元に戻せないため、自動クリーンアップを停止しました。ディレクトリを保持するか、コミットごと削除してください。",
           "worktreeRecycleMissingDesc": "ディレクトリの Git 情報が失われています。システムによって削除されたか、移動された可能性があります。自動クリーンアップを停止しました。不要であれば手動で削除するか、ディレクトリを保持してください。",

@@ -23749,7 +23749,7 @@
           "automationMultiDesc": "Betroffen: {{names}}.",
           "worktreeRecycleSingleTitle": "Bereinigung für Worktree „{{name}}“ pausiert",
           "worktreeRecycleConflictDesc": "Ungelöste Git-Merge-Konflikte haben die automatische Bereinigung gestoppt. Löse sie oder behalte das Verzeichnis.",
-          "worktreeRecycleSubmoduleDesc": "Die automatische Bereinigung wurde angehalten, weil nicht bestätigt werden konnte, dass die Inhalte der Git-Submodule anderswo gespeichert sind. Behalte das Verzeichnis oder lösche es samt diesen Inhalten.",
+          "worktreeRecycleSubmoduleDesc": "Die automatische Bereinigung wurde angehalten, weil nicht bestätigt werden konnte, dass die Inhalte der Git-Submodule anderswo gespeichert sind. Prüfe oder bereinige das Submodul und versuche es erneut, oder behalte das Verzeichnis.",
           "worktreeRecycleSubmoduleDirtyDesc": "Die automatische Bereinigung wurde angehalten, weil ein Git-Submodul nicht committete Änderungen enthält, die nach dem Löschen verloren sind. Behalte das Verzeichnis oder lösche es samt diesen Änderungen.",
           "worktreeRecycleSubmoduleUnpushedDesc": "Die automatische Bereinigung wurde angehalten, weil ein Git-Submodul nicht gepushte Commits enthält, die nach dem Löschen verloren sind. Behalte das Verzeichnis oder lösche es samt diesen Commits.",
           "worktreeRecycleMissingDesc": "Die Git-Daten des Verzeichnisses fehlen, vermutlich vom System gelöscht oder verschoben. Die automatische Bereinigung wurde gestoppt. Lösche es selbst, wenn du es nicht mehr brauchst, oder behalte das Verzeichnis.",

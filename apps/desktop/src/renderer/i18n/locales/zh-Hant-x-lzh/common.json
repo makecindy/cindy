@@ -23591,7 +23591,7 @@
           "automationMultiDesc": "涉：{{names}}。",
           "worktreeRecycleSingleTitle": "Worktree「{{name}}」回收已停",
           "worktreeRecycleConflictDesc": "尚有未解之 Git 合併衝突，自動回收已停。請解衝突或留存目錄。",
-          "worktreeRecycleSubmoduleDesc": "Git 子模組所存，未能確證已備於他處，自動回收已停。請留存目錄，或併其內容刪之。",
+          "worktreeRecycleSubmoduleDesc": "Git 子模組所存，未能確證已備於他處，自動回收已停。請察或清子模組後復試回收，或留存目錄。",
           "worktreeRecycleSubmoduleDirtyDesc": "Git 子模組有未提交之改動，刪則不可復，自動回收已停。請留存目錄，或併改動刪之。",
           "worktreeRecycleSubmoduleUnpushedDesc": "Git 子模組有未推送之提交，刪則不可復，自動回收已停。請留存目錄，或併提交刪之。",
           "worktreeRecycleMissingDesc": "目錄之 Git 資訊已失，或遭系統清理，或經移動，自動回收已停。若不復需，請手動刪除，或留存目錄。",

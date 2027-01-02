@@ -24032,7 +24032,7 @@
           "automationMultiDesc": "Concernées : {{names}}.",
           "worktreeRecycleSingleTitle": "Nettoyage du worktree « {{name}} » en pause",
           "worktreeRecycleConflictDesc": "Des conflits de fusion Git non résolus ont arrêté le nettoyage automatique. Résolvez-les ou conservez le répertoire.",
-          "worktreeRecycleSubmoduleDesc": "Le nettoyage automatique est suspendu, car rien ne confirme que le contenu des sous-modules Git est enregistré ailleurs. Conservez le répertoire ou supprimez-le avec ce contenu.",
+          "worktreeRecycleSubmoduleDesc": "Le nettoyage automatique est suspendu, car rien ne confirme que le contenu des sous-modules Git est enregistré ailleurs. Vérifiez ou nettoyez le sous-module puis réessayez, ou conservez le répertoire.",
           "worktreeRecycleSubmoduleDirtyDesc": "Le nettoyage automatique est suspendu, car un sous-module Git contient des modifications non validées qui seraient irrécupérables. Conservez le répertoire ou supprimez-le avec ces modifications.",
           "worktreeRecycleSubmoduleUnpushedDesc": "Le nettoyage automatique est suspendu, car un sous-module Git contient des commits non poussés qui seraient irrécupérables. Conservez le répertoire ou supprimez-le avec ces commits.",
           "worktreeRecycleMissingDesc": "Les données Git du répertoire sont introuvables ; le système les a peut-être effacées ou le répertoire a été déplacé. Le nettoyage automatique est arrêté. Supprimez-le vous-même s’il n’est plus utile, ou conservez le répertoire.",

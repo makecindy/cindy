@@ -23692,7 +23692,7 @@
           "automationMultiDesc": "Terdampak: {{names}}.",
           "worktreeRecycleSingleTitle": "Pembersihan worktree “{{name}}” dijeda",
           "worktreeRecycleConflictDesc": "Konflik merge Git yang belum selesai menghentikan pembersihan otomatis. Selesaikan atau simpan direktorinya.",
-          "worktreeRecycleSubmoduleDesc": "Pembersihan otomatis dijeda karena tidak dapat memastikan isi submodul Git sudah tersimpan di tempat lain. Pertahankan direktori atau hapus beserta isinya.",
+          "worktreeRecycleSubmoduleDesc": "Pembersihan otomatis dijeda karena tidak dapat memastikan isi submodul Git sudah tersimpan di tempat lain. Periksa atau bersihkan submodul lalu coba lagi, atau pertahankan direktori.",
           "worktreeRecycleSubmoduleDirtyDesc": "Pembersihan otomatis dijeda karena submodul Git memiliki perubahan yang belum di-commit dan tidak dapat dipulihkan setelah dihapus. Pertahankan direktori atau hapus beserta perubahannya.",
           "worktreeRecycleSubmoduleUnpushedDesc": "Pembersihan otomatis dijeda karena submodul Git memiliki commit yang belum di-push dan tidak dapat dipulihkan setelah dihapus. Pertahankan direktori atau hapus beserta commit tersebut.",
           "worktreeRecycleMissingDesc": "Data Git di direktori ini hilang, mungkin dibersihkan sistem atau dipindahkan. Pembersihan otomatis dihentikan. Hapus sendiri jika tidak diperlukan lagi, atau simpan direktorinya.",
