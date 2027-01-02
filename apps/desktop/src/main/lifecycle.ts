@@ -3,7 +3,8 @@ import { existsSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { app, BrowserWindow, session } from 'electron';
+import { app, BrowserWindow, Notification, session } from 'electron';
+import { MAX_MESSAGE_CHARS, redactDiagnosticText } from '@cindy/maker-shared/diagnostic-events';
 import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
 
 import {
@@ -30,7 +31,11 @@ import { isDeviceTerminalWindow } from './device-terminal-window/registry.js';
 import { isRsbWindowWebContentsId } from './right-sidebar-window/registry.js';
 import { isReviewArtifactConfirmWebContentsId } from './reviewer/reviewArtifactConfirmWindowRegistry.js';
 import { isCaptureWindowWebContents } from './remote-desktop/captureWindowRegistry.js';
-import { findLiveSecondaryWindowByContents } from './secondaryWindowRegistry.js';
+import { findLiveSecondaryWindowByContents, isSecondaryAppWindow } from './secondaryWindowRegistry.js';
+import { t } from './i18n.desktop.js';
+import { getDesktopNotificationsEnabled } from './desktopNotificationPreference.js';
+import { showLocalDesktopNotification } from './localDesktopNotification.js';
+import { describeErrorChain } from './utils/errorChain.js';
 import { createGpuCrashTracker, GPU_CRASH_LOOP_WINDOW_MS, recordGpuCrashLoopFallback } from './gpuRenderingPolicy.js';
 import {
   flushAttachedClientStorageSafely,
@@ -798,11 +803,45 @@ function recoverMainRendererAfterCrash(
   }
 }
 
+const SECONDARY_OOM_NOTICE_INTERVAL_MS = 30_000;
+let lastSecondaryOomNoticeAt = -Infinity;
+
+function formatSecondaryOomNoticeError(err: unknown): string {
+  try {
+    const normalized = describeErrorChain(err)
+      .replace(/\p{Bidi_Control}/gu, '')
+      .replace(/[\s\p{Cc}]+/gu, ' ')
+      .trim();
+    const redacted = redactDiagnosticText(normalized, MAX_MESSAGE_CHARS).trim();
+    return redacted || '[error details unavailable]';
+  } catch {
+    return '[error details unavailable]';
+  }
+}
+
+function notifySecondaryWindowOom(): void {
+  const now = performance.now();
+  if (now - lastSecondaryOomNoticeAt < SECONDARY_OOM_NOTICE_INTERVAL_MS) return;
+  try {
+    if (!getDesktopNotificationsEnabled() || !Notification.isSupported()) return;
+    lastSecondaryOomNoticeAt = now;
+    showLocalDesktopNotification(new Notification({
+      title: app.name,
+      body: t('rendererOomRecovery.secondaryClosed'),
+      silent: true,
+    }));
+  } catch (err) {
+    log.warn(`failed to show secondary window OOM notice: ${formatSecondaryOomNoticeError(err)}`);
+  }
+}
+
 function retireSecondaryWindowAfterRendererGone(
   contents: Electron.WebContents,
   details: Pick<Electron.RenderProcessGoneDetails, 'reason' | 'exitCode'>,
 ): boolean {
-  if (!findLiveSecondaryWindowByContents(contents)) return false;
+  const target = findLiveSecondaryWindowByContents(contents);
+  if (!target) return false;
+  const notify = details.reason === 'oom' && isSecondaryAppWindow(target);
   const diagnosticsSuffix = renderProcessGoneDiagnosticsSuffix(contents, 'secondary');
   log.error(
     `render-process-gone: reason=${details.reason} exitCode=${details.exitCode}` +
@@ -811,7 +850,8 @@ function retireSecondaryWindowAfterRendererGone(
   setImmediate(() => {
     if (_isDisposing) return;
     try {
-      findLiveSecondaryWindowByContents(contents)?.destroy();
+      if (findLiveSecondaryWindowByContents(contents) === target) target.destroy();
+      if (notify && target.isDestroyed()) notifySecondaryWindowOom();
     } catch (err) {
       log.error(`failed to close secondary window after renderer gone${diagnosticsSuffix}`, err);
     }
@@ -1089,7 +1129,7 @@ export function installQuitHandler(timeoutMs = 2000): void {
     if (details.reason === 'killed' && !_isDisposing && retireSecondaryWindowAfterExternalKill(webContents)) return;
     if (details.reason === 'crashed' && !_isDisposing && recoverMainRendererAfterCrash(webContents, details)) return;
     if (details.reason === 'oom' && !_isDisposing && recoverMainRendererAfterOom(webContents)) return;
-    if (details.reason !== 'oom' && !_isDisposing && retireSecondaryWindowAfterRendererGone(webContents, details)) return;
+    if (!_isDisposing && retireSecondaryWindowAfterRendererGone(webContents, details)) return;
     armShutdownHardKillWatchdog();
     log.error(
       `render-process-gone: reason=${details.reason} exitCode=${details.exitCode}` +
