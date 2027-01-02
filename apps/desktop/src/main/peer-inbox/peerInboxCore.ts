@@ -485,13 +485,12 @@ export function createPeerInbox(ports: PeerInboxPorts) {
         .then(() => true)
         .catch(error => {
           ports.warn('handle', error);
-          if (retryGen !== claimRetryGeneration) return false;
           if (isTransientHandleError(error)) {
             const usedScheduleWindow = scheduleDue && isScheduledCandidate;
             if (usedScheduleWindow) {
               scheduledTransientFailure = true;
               nextRetryScheduleIds.add(message.id);
-            } else {
+            } else if (retryGen === claimRetryGeneration) {
               const latestTracked = immediateClaimAttempts.get(message.id);
               const priorAttempts =
                 latestTracked && latestTracked.requestedAt === requestedAt
