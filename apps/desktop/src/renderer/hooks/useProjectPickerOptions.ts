@@ -1,7 +1,8 @@
 import { useMemo } from 'react';
 
 import type { FolderPickerOption } from '@/components/new-chat/FolderPickerPopover';
-import { extractDisplayName, normalizeProjectAliases, projectIdentityKey, projectKeyComparisonKey } from '@/features/cc-agent/lib/projectGrouping';
+import { extractDisplayNames } from '../../shared/projectDisplayName';
+import { normalizeProjectAliases, projectIdentityKey, projectKeyComparisonKey } from '@/features/cc-agent/lib/projectGrouping';
 import { useProjectAliases } from '@/features/cc-agent/hooks/useProjectAliases';
 import { useRecentWorkdirs } from '@/hooks/useRecentWorkdirs';
 
@@ -19,14 +20,14 @@ export function useProjectPickerOptions(): FolderPickerOption[] {
   return useMemo<FolderPickerOption[]>(() => {
     const projectAliases = normalizeProjectAliases(aliases, localPlatform);
     const posixAll = entries.map((entry) => toPosixPath(entry.path));
+    const names = extractDisplayNames(posixAll);
     return entries.map((entry, idx) => {
       const posix = posixAll[idx];
-      const { name } = extractDisplayName(posix, posixAll);
       const projectKey = projectIdentityKey('local', entry.path, null);
       const alias = projectAliases.get(projectKeyComparisonKey(projectKey, localPlatform) ?? projectKey);
       return {
         path: entry.path,
-        name: alias ?? name,
+        name: alias ?? names[idx],
         description: posix,
         missing: entry.exists === false,
       };
