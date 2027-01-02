@@ -1011,6 +1011,7 @@ async function setViewerHidden(lease: string, hidden: boolean): Promise<void> {
     2000,
   );
   if (applied !== true || lease !== slot.videoLease) throw new Error('DESKTOP_VIDEO_UNAVAILABLE');
+  slot.gpuCapture.setPaused(hidden);
 }
 function setVideoBackground(lease: string, background: boolean): void {
   const slot = slotsByLease.get(lease);

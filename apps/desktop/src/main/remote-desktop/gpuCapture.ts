@@ -20,6 +20,8 @@ type GpuCaptureRun = {
   session: WindowsGpuCaptureSession;
   target: WebContents;
   stopped: boolean;
+  paused: boolean;
+  resume?: () => void;
 };
 
 export interface GpuCaptureDependencies {
@@ -56,6 +58,7 @@ async function deliverSharedTexture(
 export class WindowsGpuCapture {
   private run: GpuCaptureRun | null = null;
   private generation = 0;
+  private paused = false;
 
   constructor(
     private readonly dependencies: GpuCaptureDependencies = {
@@ -66,6 +69,18 @@ export class WindowsGpuCapture {
 
   get active(): boolean {
     return this.run !== null;
+  }
+
+  setPaused(paused: boolean): void {
+    this.paused = paused;
+    const run = this.run;
+    if (!run || run.stopped) return;
+    run.paused = paused;
+    if (!paused && run.resume) {
+      const resume = run.resume;
+      run.resume = undefined;
+      resume();
+    }
   }
 
   async start(
@@ -81,7 +96,7 @@ export class WindowsGpuCapture {
       session.close();
       throw new Error('DESKTOP_VIDEO_STOPPED');
     }
-    const run: GpuCaptureRun = { session, target, stopped: false };
+    const run: GpuCaptureRun = { session, target, stopped: false, paused: this.paused };
     this.run = run;
     void this.pump(run).catch((error: unknown) => {
       if (run.stopped) return;
@@ -93,19 +108,32 @@ export class WindowsGpuCapture {
 
   stop(): void {
     this.generation++;
+    this.paused = false;
     const run = this.run;
     this.run = null;
     if (!run) return;
     run.stopped = true;
+    run.paused = false;
+    if (run.resume) {
+      const resume = run.resume;
+      run.resume = undefined;
+      resume();
+    }
     run.session.close();
   }
 
   private async pump(run: GpuCaptureRun): Promise<void> {
     while (!run.stopped) {
+      if (run.paused) {
+        await new Promise<void>((resolve) => {
+          run.resume = resolve;
+        });
+        continue;
+      }
       if (run.target.isDestroyed()) throw new Error('DESKTOP_VIDEO_STOPPED');
       const frame = await run.session.next(FRAME_WAIT_MS);
       if (!frame) continue;
-      if (run.stopped) {
+      if (run.stopped || run.paused) {
         run.session.release(frame.slot);
         continue;
       }

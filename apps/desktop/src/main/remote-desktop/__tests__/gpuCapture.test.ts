@@ -132,3 +132,37 @@ it('closes a session opened after stop without reviving the capture loop', async
   expect(native.next).not.toHaveBeenCalled();
   expect(capture.active).toBe(false);
 });
+
+it('pauses polling and frame delivery while viewer is hidden and resumes cleanly', async () => {
+  let slotSeq = 0;
+  const native = {
+    next: vi.fn(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      return frame(slotSeq++);
+    }),
+    release: vi.fn(),
+    close: vi.fn(),
+  };
+  const deliver = vi.fn(async (_target: unknown, _frame: unknown, released: () => void) => {
+    released();
+  });
+  const capture = new WindowsGpuCapture({ open: async () => native, deliver });
+  await capture.start(target(), { x: 0, y: 0 }, 1920, vi.fn());
+  await vi.advanceTimersByTimeAsync(12);
+  expect(deliver).toHaveBeenCalledTimes(2);
+
+  capture.setPaused(true);
+  const callsWhenPaused = native.next.mock.calls.length;
+  const deliveredWhenPaused = deliver.mock.calls.length;
+  await vi.advanceTimersByTimeAsync(100);
+  expect(native.next.mock.calls.length).toBe(callsWhenPaused);
+  expect(deliver.mock.calls.length).toBe(deliveredWhenPaused);
+  expect(capture.active).toBe(true);
+
+  capture.setPaused(false);
+  await vi.advanceTimersByTimeAsync(12);
+  expect(deliver.mock.calls.length).toBeGreaterThan(deliveredWhenPaused);
+
+  capture.stop();
+  expect(native.close).toHaveBeenCalledOnce();
+});
