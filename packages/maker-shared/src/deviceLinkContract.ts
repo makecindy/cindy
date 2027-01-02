@@ -744,6 +744,56 @@ export function describeRemoteError(error: string | null): string | null {
   return error;
 }
 
+function isAsciiErrorCode(value: string): boolean {
+  if (value.length === 0) return false;
+  for (let i = 0; i < value.length; i += 1) {
+    const ch = value.charCodeAt(i);
+    const upper = ch >= 65 && ch <= 90;
+    const digit = ch >= 48 && ch <= 57;
+    if (!upper && !digit && ch !== 95) return false;
+  }
+  return true;
+}
+
+function isAsciiWhitespace(ch: string | undefined): boolean {
+  return ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r';
+}
+
+export function extractRemoteIpcErrorCode(error: unknown): string | null {
+  const structuredCode = readStringField(error, 'code');
+  if (structuredCode && structuredCode !== 'IPC_ERROR') {
+    return structuredCode;
+  }
+  const rawMessage = error instanceof Error
+    ? error.message
+    : readStringField(error, 'message') ?? (typeof error === 'string' ? error : '');
+  let rest = rawMessage.trimStart();
+  const electronPrefix = "Error invoking remote method '";
+  if (rest.startsWith(electronPrefix)) {
+    const endQuote = rest.indexOf("':", electronPrefix.length);
+    if (endQuote > electronPrefix.length) {
+      rest = rest.slice(endQuote + 2).trimStart();
+    }
+  }
+  if (rest.startsWith('Error:')) {
+    rest = rest.slice('Error:'.length).trimStart();
+  }
+  if (rest.startsWith('[IPC_ERROR]')) {
+    const after = rest.slice('[IPC_ERROR]'.length);
+    if (after.length === 0 || isAsciiWhitespace(after[0])) {
+      rest = after.trimStart();
+    }
+  }
+  if (!rest.startsWith('[')) return null;
+  const close = rest.indexOf(']');
+  if (close <= 1) return null;
+  const code = rest.slice(1, close);
+  const trailing = rest[close + 1];
+  if (!isAsciiErrorCode(code)) return null;
+  if (trailing !== undefined && !isAsciiWhitespace(trailing)) return null;
+  return code;
+}
+
 export function formatRemoteError(error: unknown): string {
   const code = readStringField(error, 'code');
   const message = error instanceof Error ? error.message : String(error);

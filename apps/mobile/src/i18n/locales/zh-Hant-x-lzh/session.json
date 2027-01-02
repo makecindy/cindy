@@ -115,6 +115,31 @@
     "label": "分欄之寬",
     "hint": "左右拖之，可調兩欄之寬"
   },
+  "backgroundCommands": {
+    "title": "背景諸令",
+    "runningCount_one": "{{count}} 則執行中",
+    "runningCount_other": "{{count}} 則執行中",
+    "empty": "無背景諸令執行。",
+    "service": "服務",
+    "ended": "已畢",
+    "untitled": "背景之令",
+    "stopItem": "止 {{title}}",
+    "stopAll": "盡止",
+    "stopFailed": "未能止此令，請再試。",
+    "stopUnsupported": "須先於電腦更新 Cindy，方可自手機止令。",
+    "stopPending": "已請停止，然其猶行。",
+    "noOutput": "尚無輸出。",
+    "outputCleaned": "輸出已清。",
+    "outputEnded": "令已畢，其輸出不可復讀。",
+    "outputUnavailable": "暫不能讀其輸出。",
+    "viewOnly": "此共事僅可觀覽，唯房主能止令。",
+    "openHint": "觀執行中之背景諸令，並可止之",
+    "failure": {
+      "unsupported": "須先於電腦更新 Cindy，方可於手機觀背景諸令。",
+      "revoked": "君已無權訪此電腦。",
+      "unreachable": "不能連及電腦，請確認其在線後再試。"
+    }
+  },
   "sideChat": {
     "collapse": "收旁問",
     "resume": "續旁問",

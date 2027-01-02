@@ -115,6 +115,31 @@
     "label": "Spaltenbreite",
     "hint": "Ziehe nach links oder rechts, um die Spaltenbreiten anzupassen"
   },
+  "backgroundCommands": {
+    "title": "Hintergrundbefehle",
+    "runningCount_one": "{{count}} läuft",
+    "runningCount_other": "{{count}} laufen",
+    "empty": "Es laufen keine Hintergrundbefehle.",
+    "service": "Dienst",
+    "ended": "Beendet",
+    "untitled": "Hintergrundbefehl",
+    "stopItem": "{{title}} stoppen",
+    "stopAll": "Alle stoppen",
+    "stopFailed": "Der Befehl konnte nicht gestoppt werden. Versuche es erneut.",
+    "stopUnsupported": "Aktualisiere Cindy auf deinem Computer, um Befehle vom Smartphone aus zu stoppen.",
+    "stopPending": "Stopp angefordert, der Befehl läuft aber noch.",
+    "noOutput": "Noch keine Ausgabe.",
+    "outputCleaned": "Die Ausgabe wurde bereinigt.",
+    "outputEnded": "Der Befehl ist beendet, seine Ausgabe ist nicht mehr verfügbar.",
+    "outputUnavailable": "Die Ausgabe kann gerade nicht gelesen werden.",
+    "viewOnly": "Geteilte Aufgaben sind nur lesbar. Nur der Host kann Befehle stoppen.",
+    "openHint": "Zeigt die laufenden Hintergrundbefehle an und lässt dich sie stoppen",
+    "failure": {
+      "unsupported": "Aktualisiere Cindy auf deinem Computer, um Hintergrundbefehle auf dem Smartphone zu sehen.",
+      "revoked": "Du hast keinen Zugriff mehr auf diesen Computer.",
+      "unreachable": "Dein Computer ist nicht erreichbar. Prüfe, ob er online ist, und versuche es erneut."
+    }
+  },
   "sideChat": {
     "collapse": "Nebenchat einklappen",
     "resume": "Nebenchat fortsetzen",

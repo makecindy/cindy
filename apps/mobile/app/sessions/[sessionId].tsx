@@ -556,7 +556,8 @@ import { ComposerAttachmentCollapsedBadge, ComposerAttachmentTray } from '@/sess
 import { useComposerPendingImagePreview } from '@/session/useComposerPendingImagePreview';
 import { useSlowSendVisible, type SlowSendPhase } from '@/session/SlowSendNotice';
 import { ComposerActivityPill, composerActivityPillOverlayColor, makeComposerActivityPillStyles } from '@/session/ComposerActivityPill';
-import { useSessionBackgroundTaskCount } from '@/session/useSessionBackgroundTaskCount';
+import { useSessionBackgroundCommands } from '@/session/useSessionBackgroundCommands';
+import { BackgroundCommandsSheet } from '@/session/BackgroundCommandsSheet';
 import { PlanModeChip } from '@/session/PlanModeChip';
 import { pickWriteFields, retryPatchWhileLatest, writeGuardFields } from '@/session/swipeRowRegistry';
 import { unarchiveSessionAfterSend } from '@/session/unarchiveAfterSend';
@@ -1950,6 +1951,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const pendingQuestionJump = useRef<{ deviceId: string; sessionId: string; clientId: string } | null>(null);
   const [menuInitialView, setMenuInitialView] = useState<SessionMenuView>('menu');
   const [sideChatsOpen, setSideChatsOpen] = useState(false);
+  const [backgroundCommandsOpen, setBackgroundCommandsOpen] = useState(false);
   const [sideChatClosing, setSideChatClosing] = useState(false);
   const sideChatClosingIdsRef = useRef(new Set<string>());
   const sideChatMenuPendingRef = useRef<PendingSideChatMenuState>({ pending: false });
@@ -14904,18 +14906,29 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       )}
     </>
   );
-  const backgroundTaskCount = useSessionBackgroundTaskCount({
-    enabled: Platform.OS === 'android' && liveScreensFocused && appStateActive
-      && !!deviceId && !!sessionId && !isScopedPeer(deviceId)
-      && remoteHistoryAvailable && !isDeviceAccessRevoked && !isDeviceUnresponsive
+  const backgroundCommandsSessionEligible = liveScreensFocused && appStateActive
+      && !!deviceId && !!sessionId && (!isScopedPeer(deviceId) || isSharedTaskPeer(deviceId))
       && !isScheduleDetail && !companionChat && !sessionManagedByHost && !remoteSessionRunStatus.isRunning
       && !showComposerActivity && !pendingRecoveryStatus && !remoteSessionRunStatus.reconnectAttempt
-      && sessionOperationLayout.composerSlot === 'editable' && !shareSelectionActive
+      && !shareSelectionActive
       && currentSession?.id === sessionId && !!currentSession
       && (currentSession.source == null || currentSession.source === 'desktop' || currentSession.source === 'mobile')
-      && !(syncingWhileEmpty && !hasRenderedMessages),
+      && !(syncingWhileEmpty && !hasRenderedMessages);
+  const backgroundCommandsEnabled = backgroundCommandsSessionEligible
+      && remoteHistoryAvailable && !isDeviceAccessRevoked && !isDeviceUnresponsive
+      && sessionOperationLayout.composerSlot === 'editable';
+  const backgroundCommandsSheetActive = backgroundCommandsOpen && backgroundCommandsSessionEligible;
+  const sessionBackgroundCommands = useSessionBackgroundCommands({
+    enabled: backgroundCommandsEnabled || (backgroundCommandsSheetActive && !isDeviceAccessRevoked),
+    interactive: backgroundCommandsSheetActive,
     deviceId, sessionId, invoke, accountGeneration: auth.accountGeneration, connectionEpoch,
   });
+  const backgroundCommandsFailure = sessionBackgroundCommands.failure
+      ?? (isDeviceAccessRevoked ? 'revoked' : (!remoteHistoryAvailable || isDeviceUnresponsive ? 'unreachable' : null));
+  const backgroundCommandCount = backgroundCommandsEnabled ? sessionBackgroundCommands.commands.length : 0;
+  useEffect(() => {
+    if (!backgroundCommandsSessionEligible) setBackgroundCommandsOpen(false);
+  }, [backgroundCommandsSessionEligible]);
   const renderActivity = !companionChat
     && (showComposerActivity || (pendingRecoveryStatus && (pendingRecoveryStatus.recoveryAction || !remoteSessionRunStatus.reconnectAttempt)))
     && (creationSlowPhase !== null || stoppingStatus !== null || preparationLabel !== null || !(syncingWhileEmpty && !hasRenderedMessages))
@@ -14945,10 +14958,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         visible={showComposerActivity}
         slowSendPhase={creationSlowPhase}
       />
-    ) : backgroundTaskCount > 0 ? () => (
+    ) : backgroundCommandCount > 0 ? () => (
       <ComposerActivityPill
-        label={t('session.screen.backgroundTasksRunning', { taskCount: backgroundTaskCount })}
+        label={t('session.screen.backgroundTasksRunning', { taskCount: backgroundCommandCount })}
+        accessibilityHint={t('session.backgroundCommands.openHint')}
         live
+        onPress={() => setBackgroundCommandsOpen(true)}
         tabularNums
       />
     ) : undefined;
@@ -15192,6 +15207,21 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           onCreate={parent => createSideChat(undefined, undefined, parent)} readPending={readSideChatDrafts} onSelect={openSideChat}
           onCloseSideChat={closeSideChatSession} />
           ) : null}
+        <MountOnFirstOpen open={backgroundCommandsSheetActive}>{() => (
+          <BackgroundCommandsSheet
+            key={`${deviceId}:${sessionId}`}
+            visible={backgroundCommandsSheetActive}
+            deviceId={deviceId}
+            sessionId={sessionId}
+            invoke={invoke}
+            commands={sessionBackgroundCommands.commands}
+            failure={backgroundCommandsFailure}
+            hasSnapshot={sessionBackgroundCommands.hasSnapshot}
+            refresh={sessionBackgroundCommands.refresh}
+            canStop={!isSharedTaskPeer(deviceId)}
+            onClose={() => setBackgroundCommandsOpen(false)}
+          />
+        )}</MountOnFirstOpen>
         {deviceId && !isSharedTaskPeer(deviceId) ? (
           <MakerMemoryEntrySheet
             key={memoryEntryContext}

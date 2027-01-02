@@ -115,6 +115,31 @@
     "label": "分栏之宽",
     "hint": "左右拖之，可调两栏之宽"
   },
+  "backgroundCommands": {
+    "title": "后台诸令",
+    "runningCount_one": "{{count}} 则运行中",
+    "runningCount_other": "{{count}} 则运行中",
+    "empty": "无后台诸令运行。",
+    "service": "服务",
+    "ended": "已毕",
+    "untitled": "后台之令",
+    "stopItem": "止 {{title}}",
+    "stopAll": "尽止",
+    "stopFailed": "未能止此令，请再试。",
+    "stopUnsupported": "须先于电脑更新 Cindy，方可自手机止令。",
+    "stopPending": "已请停止，然其犹行。",
+    "noOutput": "尚无输出。",
+    "outputCleaned": "输出已清。",
+    "outputEnded": "令已毕，其输出不可复读。",
+    "outputUnavailable": "暂不能读其输出。",
+    "viewOnly": "此共事仅可观览，唯房主能止令。",
+    "openHint": "观运行中之后台诸令，并可止之",
+    "failure": {
+      "unsupported": "须先于电脑更新 Cindy，方可于手机观后台诸令。",
+      "revoked": "君已无权访此电脑。",
+      "unreachable": "不能连及电脑，请确认其在线后再试。"
+    }
+  },
   "sideChat": {
     "collapse": "收旁问",
     "resume": "续旁问",

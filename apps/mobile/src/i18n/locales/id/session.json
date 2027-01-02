@@ -115,6 +115,31 @@
     "label": "Lebar kolom",
     "hint": "Seret ke kiri atau kanan untuk mengatur lebar kolom"
   },
+  "backgroundCommands": {
+    "title": "Perintah latar belakang",
+    "runningCount_one": "{{count}} berjalan",
+    "runningCount_other": "{{count}} berjalan",
+    "empty": "Tidak ada perintah latar belakang yang berjalan.",
+    "service": "Layanan",
+    "ended": "Selesai",
+    "untitled": "Perintah latar belakang",
+    "stopItem": "Hentikan {{title}}",
+    "stopAll": "Hentikan semua",
+    "stopFailed": "Tidak dapat menghentikan perintah ini. Coba lagi.",
+    "stopUnsupported": "Perbarui Cindy di komputer Anda untuk menghentikan perintah dari ponsel.",
+    "stopPending": "Penghentian diminta, tetapi perintah masih berjalan.",
+    "noOutput": "Belum ada output.",
+    "outputCleaned": "Output telah dibersihkan.",
+    "outputEnded": "Perintah telah selesai dan outputnya tidak lagi tersedia.",
+    "outputUnavailable": "Output tidak dapat dibaca saat ini.",
+    "viewOnly": "Tugas bersama hanya bisa dilihat. Hanya host yang dapat menghentikan perintah.",
+    "openHint": "Menampilkan perintah latar belakang yang berjalan dan memungkinkan Anda menghentikannya",
+    "failure": {
+      "unsupported": "Perbarui Cindy di komputer Anda untuk melihat perintah latar belakang di ponsel.",
+      "revoked": "Anda tidak lagi memiliki akses ke komputer ini.",
+      "unreachable": "Tidak dapat terhubung ke komputer Anda. Pastikan komputer online, lalu coba lagi."
+    }
+  },
   "sideChat": {
     "collapse": "Ciutkan obrolan samping",
     "resume": "Lanjutkan obrolan samping",
