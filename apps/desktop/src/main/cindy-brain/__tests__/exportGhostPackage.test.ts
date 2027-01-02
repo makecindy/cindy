@@ -6,6 +6,17 @@ import path from 'node:path';
 import JSZip from 'jszip';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+const { atomicReplace } = vi.hoisted(() => ({
+  atomicReplace: vi.fn<(source: string, destination: string) => Promise<void>>(),
+}));
+vi.mock('../../windowsAtomicRename.js', () => ({
+  atomicReplaceWindowsDirectoryEntry: atomicReplace,
+}));
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  return { ...actual, rename: (...args: Parameters<typeof actual.rename>) => fs.promises.rename(...args) };
+});
+
 import type { InstalledGhost } from '../../../shared/ghost';
 import { exportGhostPackage, inspectInstalledGhostPackageContent, snapshotInstalledGhostPackage, sanitizeExportFileNamePart } from '../exportGhostPackage';
 import { MAX_BASIC_ZIP_ENTRIES } from '../GhostManager';
@@ -568,6 +579,135 @@ describe('exportGhostPackage', () => {
       listInstalled: () => [ghost],
     }));
     expect(result).toEqual({ status: 'error', code: 'read_failed' });
+  });
+});
+
+describe('verified export replacement', () => {
+  const oldBytes = Buffer.from('existing backup');
+
+  function saveTo(target: string, overrides: Partial<Parameters<typeof exportGhostPackage>[1]> = {}) {
+    return makeDeps({
+      showSaveDialog: async () => ({ canceled: false, filePath: target }),
+      ...overrides,
+    });
+  }
+
+  function inspectOn(platform: NodeJS.Platform) {
+    return async () => {
+      vi.spyOn(process, 'platform', 'get').mockReturnValue(platform);
+      return true;
+    };
+  }
+
+  async function expectNoTemporaryExport() {
+    const entries = await fs.promises.readdir(workDir);
+    expect(entries.filter((name) => name.startsWith('.cindy-export-'))).toEqual([]);
+  }
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    atomicReplace.mockReset();
+  });
+
+  it.each(['EPERM', 'EACCES', 'EEXIST'])('preserves an existing backup after %s outside Windows', async (code) => {
+    const target = path.join(workDir, 'existing.cindy');
+    await fs.promises.writeFile(target, oldBytes);
+    const rename = vi.spyOn(fs.promises, 'rename').mockRejectedValue(Object.assign(new Error(code), { code }));
+    const remove = vi.spyOn(fs.promises, 'rm');
+    const result = await exportGhostPackage('hello', saveTo(target, { inspectPackage: inspectOn('darwin') }));
+
+    expect(result).toEqual({ status: 'error', code: 'write_failed' });
+    expect(remove.mock.calls.some(([candidate]) => candidate === target)).toBe(false);
+    await expect(fs.promises.readFile(target)).resolves.toEqual(oldBytes);
+    await expectNoTemporaryExport();
+    expect(rename).toHaveBeenCalledTimes(1);
+    expect(atomicReplace).not.toHaveBeenCalled();
+  });
+
+  it.each(['EEXIST', 'EPERM'])('publishes the verified package through Windows replacement after %s', async (code) => {
+    const target = path.join(workDir, 'existing.cindy');
+    await fs.promises.writeFile(target, oldBytes);
+    const realRename = fs.promises.rename;
+    vi.spyOn(fs.promises, 'rename').mockRejectedValue(Object.assign(new Error(code), { code }));
+    atomicReplace.mockImplementation(realRename);
+    let verifiedBytes: Buffer | undefined;
+
+    const result = await exportGhostPackage('hello', saveTo(target, {
+      inspectPackage: async (filePath) => {
+        verifiedBytes = await fs.promises.readFile(filePath);
+        vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+        return true;
+      },
+    }));
+    expect(result).toEqual({ status: 'saved', savedPath: target });
+    expect(atomicReplace).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('.cindy-export-'), target);
+    await expect(fs.promises.readFile(target)).resolves.toEqual(verifiedBytes);
+    const zip = await JSZip.loadAsync(await fs.promises.readFile(target));
+    await expect(zip.file('main.js')?.async('string')).resolves.toBe('console.log("hi")');
+    await expectNoTemporaryExport();
+  });
+
+  it.each([['EEXIST', 'EACCES'], ['EPERM', 'EBUSY']])(
+    'preserves the existing backup when Windows replacement fails with %s then %s',
+    async (renameCode, replaceCode) => {
+      const target = path.join(workDir, 'existing.cindy');
+      await fs.promises.writeFile(target, oldBytes);
+      vi.spyOn(fs.promises, 'rename').mockRejectedValue(Object.assign(new Error(renameCode), { code: renameCode }));
+      atomicReplace.mockRejectedValue(Object.assign(new Error(replaceCode), { code: replaceCode }));
+      const remove = vi.spyOn(fs.promises, 'rm');
+
+      await expect(exportGhostPackage('hello', saveTo(target, { inspectPackage: inspectOn('win32') }))).resolves.toEqual({ status: 'error', code: 'write_failed' });
+      expect(remove.mock.calls.some(([candidate]) => candidate === target)).toBe(false);
+      await expect(fs.promises.readFile(target)).resolves.toEqual(oldBytes);
+      await expectNoTemporaryExport();
+      expect(atomicReplace).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('.cindy-export-'), target);
+    },
+  );
+
+  it.each([async () => false, async () => { throw new Error('inspection failed'); }])(
+    'preserves the existing backup when inspection fails',
+    async (inspectPackage) => {
+      const target = path.join(workDir, 'existing.cindy');
+      await fs.promises.writeFile(target, oldBytes);
+      const rename = vi.spyOn(fs.promises, 'rename');
+
+      await expect(exportGhostPackage('hello', saveTo(target, { inspectPackage }))).resolves.toEqual({
+        status: 'error',
+        code: 'verify_failed',
+      });
+      await expect(fs.promises.readFile(target)).resolves.toEqual(oldBytes);
+      await expectNoTemporaryExport();
+      expect(rename).not.toHaveBeenCalled();
+    },
+  );
+
+  it('preserves an existing destination directory and its contents', async () => {
+    const target = path.join(workDir, 'existing.cindy');
+    await fs.promises.mkdir(target);
+    const marker = path.join(target, 'keep');
+    await fs.promises.writeFile(marker, oldBytes);
+    const remove = vi.spyOn(fs.promises, 'rm');
+    atomicReplace.mockRejectedValue(Object.assign(new Error('directory'), { code: 'EACCES' }));
+
+    await expect(exportGhostPackage('hello', saveTo(target))).resolves.toEqual({ status: 'error', code: 'write_failed' });
+    expect(remove.mock.calls.some(([candidate]) => candidate === target)).toBe(false);
+    await expect(fs.promises.readFile(marker)).resolves.toEqual(oldBytes);
+    await expectNoTemporaryExport();
+  });
+
+  it('reports a read-only parent without replacing the existing backup', async () => {
+    const target = path.join(workDir, 'existing.cindy');
+    await fs.promises.writeFile(target, oldBytes);
+    const rename = vi.spyOn(fs.promises, 'rename');
+    const writeFile = async () => { throw Object.assign(new Error('read-only parent'), { code: 'EROFS' }); };
+
+    await expect(exportGhostPackage('hello', saveTo(target, { writeFile }))).resolves.toEqual({
+      status: 'error',
+      code: 'write_failed',
+    });
+    await expect(fs.promises.readFile(target)).resolves.toEqual(oldBytes);
+    await expectNoTemporaryExport();
+    expect(rename).not.toHaveBeenCalled();
   });
 });
 
