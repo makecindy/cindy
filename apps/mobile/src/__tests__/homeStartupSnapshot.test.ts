@@ -429,10 +429,32 @@ it('retains a staged snapshot when the retry starts after a partial sync finishe
   await advance();
   expect(app.bindings.syncInFlightRef.current).toBeNull();
   expect(app.bindings.setCacheRestorePending).toHaveBeenLastCalledWith(true);
+  await cache.flushHomeListSnapshotPersist();
+  await advance(1200);
+  expect(JSON.parse(disk.get(key)!).devices.map((device: { deviceId: string }) => device.deviceId)).toEqual(['a', 'b']);
   await app.loadHome();
   await advance();
   expect(app.bindings.setCacheRestorePending).toHaveBeenLastCalledWith(false);
   await checkRows(['new-a', 'old-b']);
+});
+
+it.each(['encrypted', 'relay'])('releases staged ordering without hydrating a %s directory', async mode => {
+  if (mode === 'relay') routing.setActiveSelfHostedRelay({
+    relayId: 'test', name: 'test', baseUrl: 'https://test.invalid', credential: null, signing: null,
+  });
+  try {
+    const app = await boot(true, {}, { rosterVersion: 1 });
+    app.directory.accountDirectory = false;
+    app.directory.encryptedOnly = mode === 'encrypted';
+    app.deliver();
+    app.finish();
+    await advance();
+    expect(app.bindings.setCacheRestorePending).toHaveBeenLastCalledWith(false);
+    expect(app.bindings.pendingHomeCacheRestoreRef.current).toBeNull();
+    await checkRows(['new-a']);
+  } finally {
+    if (mode === 'relay') routing.setActiveSelfHostedRelay(null);
+  }
 });
 
 it('lets a queued complete directory restore the snapshot after a failed initial read', async () => {
