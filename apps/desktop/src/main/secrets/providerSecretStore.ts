@@ -832,6 +832,19 @@ function applyPendingCustomMcpToken(scopedKey: string, pendingScopedKey: string,
   return true;
 }
 
+export function hasPendingCustomMcpToken(mcpId: string): boolean {
+  try {
+    const pendingScopedKey = resolveOwnerScopedSecretStorageKey(customMcpPendingStorageKey(mcpId));
+    const backupScopedKey = resolveOwnerScopedSecretStorageKey(customMcpPendingBackupStorageKey(mcpId));
+    return Boolean(
+      (pendingScopedKey && pendingFileExists(pendingScopedKey))
+      || (backupScopedKey && pendingFileExists(backupScopedKey)),
+    );
+  } catch {
+    return true;
+  }
+}
+
 export function resolvePendingCustomMcpTokens(
   configs: readonly Pick<CustomMcpConfig, 'id' | 'transport' | 'url' | 'headers' | 'stdio'>[],
 ): void {
@@ -841,37 +854,38 @@ export function resolvePendingCustomMcpTokens(
     const backupScopedKey = resolveOwnerScopedSecretStorageKey(customMcpPendingBackupStorageKey(config.id));
     if (!scopedKey || !pendingScopedKey || activeCustomMcpTokenMutations.has(scopedKey)) continue;
     const binding = customMcpConnectionBinding(config);
-    if (backupScopedKey && pendingFileExists(backupScopedKey)) {
-      const backup = readPendingCustomMcpToken(backupScopedKey);
-      if (!backup) throw new Error('MCP_TOKEN_PROMOTION_FAILED');
-      if (backup.binding === binding) {
-        if (!applyCustomMcpTokenPayload(scopedKey, backup)) throw new Error('MCP_TOKEN_PROMOTION_FAILED');
-        removePendingCustomMcpToken(pendingScopedKey);
-        removePendingCustomMcpToken(backupScopedKey);
-        const override = customMcpTokenReadOverrides.get(scopedKey);
-        if (override) override.committed = true;
-        continue;
-      }
-      removePendingCustomMcpToken(backupScopedKey);
-    }
-    const pending = readPendingCustomMcpToken(pendingScopedKey);
-    if (!pending) {
-      if (pendingFileExists(pendingScopedKey)) throw new Error('MCP_TOKEN_PROMOTION_FAILED');
+    const pendingExists = pendingFileExists(pendingScopedKey);
+    const backupExists = Boolean(backupScopedKey && pendingFileExists(backupScopedKey));
+    if (!pendingExists) {
+      if (backupScopedKey && backupExists) removePendingCustomMcpToken(backupScopedKey);
       continue;
     }
-    if (pending.binding === binding) {
-      if (!applyCustomMcpTokenPayload(scopedKey, pending)) throw new Error('MCP_TOKEN_PROMOTION_FAILED');
+    const pending = readPendingCustomMcpToken(pendingScopedKey);
+    if (!pending) throw new Error('MCP_TOKEN_PROMOTION_FAILED');
+    const backup = backupScopedKey && backupExists ? readPendingCustomMcpToken(backupScopedKey) : null;
+    if (backupScopedKey && backupExists && !backup) throw new Error('MCP_TOKEN_PROMOTION_FAILED');
+    const chosen = pending.binding === binding
+      ? pending
+      : backup && backup.binding === binding ? backup : null;
+    if (!chosen) {
       removePendingCustomMcpToken(pendingScopedKey);
-      if (backupScopedKey && pendingFileExists(backupScopedKey)) {
-        try {
-          removePendingCustomMcpToken(backupScopedKey);
-        } catch {
-        }
+      if (backupScopedKey && backupExists) removePendingCustomMcpToken(backupScopedKey);
+      continue;
+    }
+    if (!applyCustomMcpTokenPayload(scopedKey, chosen)) throw new Error('MCP_TOKEN_PROMOTION_FAILED');
+    const override = customMcpTokenReadOverrides.get(scopedKey);
+    if (override) override.committed = true;
+    try {
+      removePendingCustomMcpToken(pendingScopedKey);
+    } catch {
+      logCustomMcpTokenMutationFailure('write', 'pending-cleanup', 'remove_failed');
+    }
+    if (backupScopedKey && backupExists) {
+      try {
+        removePendingCustomMcpToken(backupScopedKey);
+      } catch {
+        logCustomMcpTokenMutationFailure('write', 'backup-cleanup', 'remove_failed');
       }
-      const override = customMcpTokenReadOverrides.get(scopedKey);
-      if (override) override.committed = true;
-    } else {
-      removePendingCustomMcpToken(pendingScopedKey);
     }
   }
 }

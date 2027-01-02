@@ -39,6 +39,7 @@ export interface McpHandlerDeps {
   getReservedMcpIds?(): string[];
   storeMcpToken?(mcpId: string, token: string): boolean;
   captureMcpTokenMutation?(mcpId: string, binding: string): { write(token: string): { commit(): void; release(): void; rollback(): void } | null; remove(): { commit(): void; release(): void; rollback(): void } | null } | null;
+  hasPendingMcpToken?(mcpId: string): boolean;
   captureOwnerCurrent?(): () => boolean;
 }
 
@@ -248,6 +249,9 @@ export function registerMcpHandlers(registry: IpcHandlerRegistry, deps: McpHandl
     const ownerCurrent = deps.captureOwnerCurrent?.() ?? (() => true);
     return withMcpUpdateLock(config.id, async () => {
       if (!ownerCurrent()) throwIpcError('PRECONDITION_FAILED', 'MCP owner changed');
+      if (!changesToken && deps.hasPendingMcpToken?.(config.id)) {
+        throwIpcError('PRECONDITION_FAILED', 'MCP credential promotion is pending');
+      }
       const tokenMutation = changesToken
         ? deps.captureMcpTokenMutation?.(config.id, customMcpConnectionBinding(config)) ?? null
         : null;

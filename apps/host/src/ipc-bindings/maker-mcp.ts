@@ -56,6 +56,7 @@ export interface HostCustomMcpIpcPort {
   ): Promise<CustomMcpConfig | null>;
   deleteCustomMcpServer(id: string): Promise<void>;
   refreshCustomMcpProviders(): Promise<void>;
+  hasPendingCustomMcpToken?(id: string): boolean;
   writeCustomMcpToken?(id: string, token: string, binding?: string): { commit(): void; release(): void; rollback(): void } | null;
   removeCustomMcpToken?(id: string, binding?: string): { commit(): void; release(): void; rollback(): void } | null;
   authorizeMcp?(request: Pick<CustomMcpConfig, 'id' | 'url' | 'transport'>, signal?: AbortSignal): Promise<void>;
@@ -581,6 +582,9 @@ export function makerMcpIpcBindings(
     const binding = customMcpConnectionBinding(config);
     return withUpdateLock(config.id, async () => {
       if (!deps.isOwnerCurrent(ctx.owner)) throwIpcError('PRECONDITION_FAILED', 'MCP credential owner is unavailable');
+      if (!changesToken && customMcp.hasPendingCustomMcpToken?.(config.id)) {
+        throwIpcError('PRECONDITION_FAILED', 'MCP credential promotion is pending');
+      }
       const tokenState: { result: { commit(): void; release(): void; rollback(): void } | null } = { result: null };
       let updated: Awaited<ReturnType<typeof customMcp.updateCustomMcpServer>>;
       try {

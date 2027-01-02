@@ -1949,6 +1949,7 @@ import {
   removeCustomProviderHeaders,
   removeCustomProviderKey,
   captureCustomMcpTokenMutation,
+  hasPendingCustomMcpToken,
   storeCustomMcpToken,
   storeCustomProviderHeaders,
   storeCustomProviderKey,
@@ -10826,6 +10827,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     invalidateCodex: refreshMcpHarnesses,
     storeMcpToken: storeCustomMcpToken,
     captureMcpTokenMutation: captureCustomMcpTokenMutation,
+    hasPendingMcpToken: hasPendingCustomMcpToken,
     captureOwnerCurrent: () => {
       const ownerKey = activeOwnerScopeKey();
       return () => !isAppSessionBoundaryPending() && activeOwnerScopeKey() === ownerKey;

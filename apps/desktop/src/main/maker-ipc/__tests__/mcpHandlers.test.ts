@@ -695,6 +695,25 @@ describe('MCP token update ownership', () => {
     expect((await listCustomMcpServers())[0]?.name).toBe('My Tools');
   });
 
+  it('blocks config-only updates while token promotion is pending', async () => {
+    mountDb();
+    const mutation = {
+      write: vi.fn(() => ({ commit: () => {}, release: () => {}, rollback: () => {} })),
+      remove: vi.fn(() => ({ commit: () => {}, release: () => {}, rollback: () => {} })),
+    };
+    const hasPendingMcpToken = vi.fn(() => true);
+    const deps = makeDeps({ captureMcpTokenMutation: vi.fn(() => mutation), hasPendingMcpToken });
+    const harness = new IpcHarness();
+    registerMcpHandlers(harness, deps);
+    await harness.invoke(MAKER_INVOKE.MCP_CUSTOM_CREATE, validConfig);
+    await expect(harness.invoke(MAKER_INVOKE.MCP_CUSTOM_UPDATE, { ...validConfig, name: 'Header only' }))
+      .rejects.toThrow(/PRECONDITION_FAILED/);
+    expect((await listCustomMcpServers())[0]?.name).toBe('My Tools');
+    await harness.invoke(MAKER_INVOKE.MCP_CUSTOM_UPDATE, { ...validConfig, name: 'Token update' }, { token: 'new-token' });
+    expect(mutation.write).toHaveBeenCalledWith('new-token');
+    expect((await listCustomMcpServers())[0]?.name).toBe('Token update');
+  });
+
   it('restores the previous token when the database write fails after token mutation', async () => {
     mountDb();
     const rollback = vi.fn();
