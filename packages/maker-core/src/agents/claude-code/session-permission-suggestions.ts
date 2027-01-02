@@ -1,7 +1,7 @@
 import { realpathSync } from 'node:fs';
 import path from 'node:path';
 
-import { isFileEditToolName } from '@cindy/maker-shared/permission-suggestion-scope';
+import { editRuleFolder, isFileEditToolName } from '@cindy/maker-shared/permission-suggestion-scope';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value);
@@ -97,4 +97,36 @@ export function scopeClaudeSessionPermissionSuggestions(params: {
     destination: 'session',
     rules: rules.map((ruleContent) => ({ toolName: 'Edit', ruleContent })),
   }];
+}
+
+export function claudeSessionEditFolders(updates: readonly unknown[]): string[] {
+  if (!Array.isArray(updates)) return [];
+  const folders = new Set<string>();
+  for (const update of updates) {
+    if (
+      !isRecord(update) || update.type !== 'addRules' || update.behavior !== 'allow'
+      || update.destination !== 'session' || !Array.isArray(update.rules)
+    ) continue;
+    for (const rule of update.rules) {
+      if (!isRecord(rule) || rule.toolName !== 'Edit') continue;
+      const folder = editRuleFolder(rule.ruleContent);
+      if (folder) folders.add(folder);
+    }
+  }
+  return [...folders];
+}
+
+export function claudeEditGranted(toolName: string, folders: readonly string[], input: unknown): boolean {
+  return isFileEditToolName(toolName) && claudeEditInputInFolders(folders, input);
+}
+
+export function claudeEditInputInFolders(folders: readonly string[], input: unknown): boolean {
+  if (folders.length === 0 || !isRecord(input)) return false;
+  const rawTarget = input.file_path ?? input.notebook_path;
+  if (typeof rawTarget !== 'string' || !rawTarget) return false;
+  const api = pathApiFor(rawTarget);
+  if (!api) return false;
+  const target = api.resolve(rawTarget);
+  const targets = [target, ...withRealPath(target)];
+  return folders.some((folder) => pathApiFor(folder) === api && targets.some((candidate) => isInside(folder, candidate)));
 }

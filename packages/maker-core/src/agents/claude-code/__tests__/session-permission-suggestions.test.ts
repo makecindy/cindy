@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { claudeEditFolderRule, scopeClaudeSessionPermissionSuggestions } from '../session-permission-suggestions.js';
+import { claudeEditFolderRule, claudeEditGranted, claudeSessionEditFolders, scopeClaudeSessionPermissionSuggestions } from '../session-permission-suggestions.js';
 
 const setMode = { type: 'setMode', mode: 'acceptEdits', destination: 'session' };
 const addDirectories = (...directories: string[]) => ({ type: 'addDirectories', directories, destination: 'session' });
@@ -84,5 +84,38 @@ describe('scopeClaudeSessionPermissionSuggestions', () => {
     const suggestions = [{ type: 'addRules', behavior: 'allow', rules: [{ toolName: 'mcp__docs__read' }] }];
     expect(scope('mcp__docs__read', {}, suggestions)).toEqual(suggestions);
     expect(scopeClaudeSessionPermissionSuggestions({ toolName: 'Write', input: {}, suggestions: undefined, workingDir: '/repo', writableDirs: [] })).toBeUndefined();
+  });
+});
+
+describe('claudeSessionEditFolders', () => {
+  it('reads the folders of session-scoped Edit rules', () => {
+    expect(claudeSessionEditFolders([editRules('//repo/**', '//shared/app/**')])).toEqual(['/repo', '/shared/app']);
+  });
+
+  it.each([
+    ['a saved setting', { ...editRules('//repo/**'), destination: 'userSettings' }],
+    ['a command rule', { type: 'addRules', behavior: 'allow', destination: 'session', rules: [{ toolName: 'Bash', ruleContent: '//repo/**' }] }],
+    ['a reject rule', { ...editRules('//repo/**'), behavior: 'deny' }],
+    ['a mode switch', setMode],
+    ['a directory grant', addDirectories('/repo')],
+  ])('ignores %s', (_label, update) => {
+    expect(claudeSessionEditFolders([update])).toEqual([]);
+  });
+});
+
+describe('claudeEditGranted', () => {
+  it('matches file-edit targets inside a granted folder and leaves siblings out', () => {
+    const folders = ['/repo'];
+    expect(claudeEditGranted('Write', folders, { file_path: '/repo/a.ts' })).toBe(true);
+    expect(claudeEditGranted('Edit', folders, { file_path: '/repo/src/b.ts' })).toBe(true);
+    expect(claudeEditGranted('NotebookEdit', folders, { notebook_path: '/repo/n.ipynb' })).toBe(true);
+    expect(claudeEditGranted('Write', folders, { file_path: '/repo-other/a.ts' })).toBe(false);
+    expect(claudeEditGranted('Write', folders, { file_path: '/repo/../other/a.ts' })).toBe(false);
+    expect(claudeEditGranted('Write', folders, {})).toBe(false);
+  });
+
+  it('applies only to file-edit tools', () => {
+    expect(claudeEditGranted('Bash', ['/repo'], { file_path: '/repo/a.ts' })).toBe(false);
+    expect(claudeEditGranted('Read', ['/repo'], { file_path: '/repo/a.ts' })).toBe(false);
   });
 });
