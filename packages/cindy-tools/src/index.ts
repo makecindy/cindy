@@ -31,6 +31,8 @@ export type {
   CindyForgeAuthoringReview,
   CindyForgePackResult,
   CindyForgeInstallResult,
+  CindyForgeAudienceRequest,
+  CindyForgeAudienceResult,
   CindyForgePublishAudienceHint,
   CindyForgePublishErrorCode,
   CindyForgePublishResult,

@@ -70,6 +70,7 @@ export interface SessionContentBottomInsetInput {
   bottomOverlayHeight?: number;
   companionInlineInteraction: boolean;
   inlineFeedbackInteraction: boolean;
+  platform?: string;
   shareSelectionActive: boolean;
   composerSlot: SessionComposerSlot;
   nativeComposerFrameAvailable: boolean;
@@ -84,7 +85,9 @@ export function resolveSessionContentBottomInset(
     && input.bottomOverlayHeight > 0
     ? input.bottomOverlayHeight
     : 0;
-  if (input.companionInlineInteraction && !input.inlineFeedbackInteraction && !input.shareSelectionActive) {
+  const needsInlineClearance = input.companionInlineInteraction
+    && (!input.inlineFeedbackInteraction || input.platform === 'android');
+  if (needsInlineClearance && !input.shareSelectionActive) {
     if (input.composerSlot === 'pending-interaction') {
       return input.inlineGap;
     }
@@ -262,6 +265,8 @@ export function evaluateMobileFollowEndContentSizePin(
 }
 
 export const MOBILE_ANCHOR_VERIFY_TOLERANCE = 2;
+export const MOBILE_NATIVE_MISS_SETTLED_FRAMES = 3;
+export const MOBILE_TURN_TOP_ANCHOR_MAX_MS = 3000;
 
 export const MOBILE_ANCHOR_VERIFY_MAX_ATTEMPTS = 6;
 
@@ -402,11 +407,17 @@ export function findMobileRenderItemKeyByClientId(
   clientId: string | null | undefined,
 ): string | null {
   if (!clientId) return null;
+  let foldedFallbackKey: string | null = null;
   for (const item of items) {
     const key = findClientIdInRenderItem(item, clientId, item.key);
-    if (key) return key;
+    if (!key) continue;
+    if (item.type === 'work_group' || item.type === 'subagent_group') {
+      if (!foldedFallbackKey) foldedFallbackKey = key;
+      continue;
+    }
+    return key;
   }
-  return null;
+  return foldedFallbackKey;
 }
 
 function findClientIdInRenderItem(
@@ -421,7 +432,7 @@ function findClientIdInRenderItem(
   if (item.type === 'thinking' && mobileMessageClientId(item.message) === clientId) {
     return scrollTargetKey;
   }
-  if (item.type === 'tool_group') {
+  if (item.type === 'tool_group' || item.type === 'tool_media') {
     return item.tools.some((tool) => (tool.source.clientId || tool.source.id || tool.key) === clientId)
       ? scrollTargetKey
       : null;
@@ -441,6 +452,9 @@ function findClientIdInRenderItem(
       const key = findClientIdInRenderItem(child, clientId, scrollTargetKey);
       if (key) return key;
     }
+  }
+  if (item.type === 'silent_turns') {
+    return findMobileRenderItemKeyByClientId(item.turns.flatMap(turn => turn.items), clientId);
   }
   return null;
 }
@@ -581,7 +595,7 @@ export function findMobileLatestTurnReply(
     const key = typeof item.key === 'string' && item.key.length > 0 ? item.key : String(i);
     let kind: TurnReplyItemKind = 'other';
     let hasContent = false;
-    if (item.type === 'pending_send') {
+    if (item.type === 'pending_send' || item.type === 'silent_turns') {
       kind = 'user';
       hasSeenAssistantInTurn = false;
       previousAssistantWasCompleted = false;
@@ -881,7 +895,7 @@ function estimateMobileItemLead(
     return { heightPx: 48 + Math.max(1, childCount) * 48, reliable: false };
   }
 
-  if (item.type === 'fork_origin') {
+  if (item.type === 'fork_origin' || item.type === 'history_gap') {
     return { heightPx: 32, reliable: true };
   }
 
@@ -904,6 +918,7 @@ export function findMobileTurnQuestionLead(
   for (let i = replyIndex - 1; i >= 0; i -= 1) {
     const item = items[i];
     const key = typeof item.key === 'string' && item.key.length > 0 ? item.key : String(i);
+    if (item.type === 'silent_turns') return null;
     if (item.type === 'pending_send') {
       questionIndex = i;
       questionKey = key;
@@ -1075,7 +1090,7 @@ export function isMobileReplyForSendRequest(
     for (let i = replyIndex - 1; i >= 0; i -= 1) {
       const item = items[i];
       if (item.key === sendItemKey) return true;
-      if (item.type === 'pending_send') return false;
+      if (item.type === 'pending_send' || item.type === 'silent_turns') return false;
       if (item.type === 'message' && (item.message?.role === 'user' || item.message?.kind === 'user')) {
         return false;
       }
@@ -1085,6 +1100,7 @@ export function isMobileReplyForSendRequest(
   if (typeof isFreshLocalSendKey !== 'function') return false;
   for (let i = replyIndex - 1; i >= 0; i -= 1) {
     const item = items[i];
+    if (item.type === 'silent_turns') return false;
     if (item.type === 'pending_send') {
       return isFreshLocalSendKey(item.key);
     }

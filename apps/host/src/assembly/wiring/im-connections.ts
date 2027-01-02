@@ -25,7 +25,14 @@ export type ImConnectionsServices = Pick<
   | 'readSessionOwnerStamp'
   | 'sessionControlAdmission'
   | 'taskWriteAdmission'
-> & Pick<ImServices, 'telegram'> & Pick<SessionsServices, 'interactionBroker'>;
+> & Pick<ImServices, 'telegram'> & Pick<SessionsServices, 'interactionBroker'> & {
+  readonly readCompanionRoute?: ImColdSettingsScope['readCompanionRoute'];
+  readonly runtimeSelection?: {
+    capturePendingSwitchForRestart(sessionId: string): Promise<unknown>;
+    clearPendingSwitchForRestart(sessionId: string, captured: unknown): Promise<boolean>;
+    publishPendingSwitchCleared(sessionId: string): void;
+  };
+};
 
 export function wireImConnections(ports: ImConnectionsServices) {
   return {
@@ -128,9 +135,15 @@ export function wireImConnections(ports: ImConnectionsServices) {
         recovery: () => initialQueue.contextRecoveryRollover(),
         detachInteractions: sessionId => ports.interactionBroker?.detach(sessionId, 'session_closed'),
         onSessionClosed: sessionId => initialQueue.orcaCoordinator().onSessionClosed(sessionId),
+        capturePendingSwitch: sessionId =>
+          ports.runtimeSelection?.capturePendingSwitchForRestart(sessionId) ?? Promise.resolve(undefined),
+        clearPendingSwitch: (sessionId, captured) =>
+          ports.runtimeSelection?.clearPendingSwitchForRestart(sessionId, captured) ?? Promise.resolve(false),
+        onPendingSwitchCleared: sessionId => ports.runtimeSelection?.publishPendingSwitchCleared(sessionId),
       } : null;
       return {
         profileDir: ports.profileDir,
+        readCompanionRoute: ports.readCompanionRoute,
         owner: { ...owner },
         signal: AbortSignal.any([signal, lifetime, docScope.signal]),
         assertCurrent,

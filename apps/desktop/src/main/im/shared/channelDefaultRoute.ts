@@ -11,6 +11,12 @@ export interface ImDefaultRoute {
   effort: string | null;
 }
 
+export type ImWorkspaceOrigin = 'settings' | 'manual';
+
+export interface ImDefaultRouteRecordOptions {
+  workspaceOrigin?: ImWorkspaceOrigin;
+}
+
 export interface ImDefaultRouteRecord {
   v: 1;
   fp: string;
@@ -19,6 +25,7 @@ export interface ImDefaultRouteRecord {
   pendingFp?: string;
   pendingRev?: number;
   manual?: true;
+  workspaceOrigin?: ImWorkspaceOrigin;
 }
 
 const AGENT_KINDS: readonly AgentKind[] = ['claude-code', 'codex', 'pi'];
@@ -71,6 +78,29 @@ function parseRoute(value: unknown): ImDefaultRoute | null {
   };
 }
 
+function workspaceOriginOf(value: unknown): ImWorkspaceOrigin | undefined {
+  return value === 'settings' || value === 'manual' ? value : undefined;
+}
+
+export function parseImWorkspaceOrigin(json: string | null | undefined): ImWorkspaceOrigin | undefined {
+  if (!json) return undefined;
+  let value: unknown;
+  try {
+    value = JSON.parse(json);
+  } catch {
+    return undefined;
+  }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  return workspaceOriginOf((value as Record<string, unknown>).workspaceOrigin);
+}
+
+export function preserveImWorkspaceOrigin(
+  source: ImDefaultRouteRecord | string | null | undefined,
+): ImDefaultRouteRecordOptions | undefined {
+  const workspaceOrigin = typeof source === 'string' ? parseImWorkspaceOrigin(source) : source?.workspaceOrigin;
+  return workspaceOrigin ? { workspaceOrigin } : undefined;
+}
+
 export function parseImDefaultRouteRecord(json: string | null | undefined): ImDefaultRouteRecord | null {
   if (!json) return null;
   let value: unknown;
@@ -85,6 +115,7 @@ export function parseImDefaultRouteRecord(json: string | null | undefined): ImDe
   const route = parseRoute(r.route);
   if (!route) return null;
   const manual = r.manual === true;
+  const workspaceOrigin = workspaceOriginOf(r.workspaceOrigin);
   const pendingRoute = r.pendingRoute === undefined ? undefined : parseRoute(r.pendingRoute);
   if (pendingRoute === null) return null;
   const pendingFp = typeof r.pendingFp === 'string' ? r.pendingFp : undefined;
@@ -94,6 +125,7 @@ export function parseImDefaultRouteRecord(json: string | null | undefined): ImDe
     fp: r.fp,
     route,
     ...(manual ? { manual: true } : {}),
+    ...(workspaceOrigin ? { workspaceOrigin } : {}),
     ...(pendingRoute ? { pendingRoute } : {}),
     ...(pendingRoute && pendingFp ? { pendingFp } : {}),
     ...(pendingRoute && pendingRev !== undefined ? { pendingRev } : {}),
@@ -108,11 +140,13 @@ export function buildImDefaultRouteRecord(
   fp: string,
   route: ImDefaultRoute,
   pending?: { route: ImDefaultRoute; fp: string; rev?: number },
+  options?: ImDefaultRouteRecordOptions,
 ): string {
   return serializeImDefaultRouteRecord({
     v: 1,
     fp,
     route,
+    ...(options?.workspaceOrigin ? { workspaceOrigin: options.workspaceOrigin } : {}),
     ...(pending
       ? {
           pendingRoute: pending.route,
@@ -123,8 +157,17 @@ export function buildImDefaultRouteRecord(
   });
 }
 
-export function buildImManualRouteOverrideRecord(route: ImDefaultRoute): string {
-  return serializeImDefaultRouteRecord({ v: 1, fp: '', route, manual: true });
+export function buildImManualRouteOverrideRecord(
+  route: ImDefaultRoute,
+  options?: ImDefaultRouteRecordOptions,
+): string {
+  return serializeImDefaultRouteRecord({
+    v: 1,
+    fp: '',
+    route,
+    manual: true,
+    ...(options?.workspaceOrigin ? { workspaceOrigin: options.workspaceOrigin } : {}),
+  });
 }
 
 export function sameImDefaultRoute(

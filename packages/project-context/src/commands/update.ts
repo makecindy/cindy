@@ -14,6 +14,7 @@ import {
 } from '../manifest.js';
 import { makeAdapter } from '../adapters/factory.js';
 import { writeToc } from '../toc.js';
+import { lockHeldHint, releaseLock, tryAcquireLock } from '../lock.js';
 import type { Manifest } from '../types.js';
 
 export interface UpdateOptions {
@@ -60,7 +61,11 @@ export async function runUpdate(options: UpdateOptions = {}): Promise<UpdateResu
 
   const lockHandle = options.checkOnly ? null : tryAcquireLock(paths.lockPath);
   if (options.checkOnly ? fs.existsSync(paths.lockPath) : lockHandle === null) {
-    console.log(chalk.dim('update: another instance is running (lock held). Skipping.'));
+    console.log(
+      chalk.dim(
+        `update: another instance is running (lock held). Skipping.\n  ${lockHeldHint(paths.lockPath)}`,
+      ),
+    );
     return {
       updated: [],
       staled: [],
@@ -271,27 +276,5 @@ function bumpAllSyncedCommits(modulesDir: string, concernsDir: string, head: str
       knowledge.frontmatter.last_synced_commit = head;
       writeKnowledgeFile(filePath, knowledge.frontmatter, knowledge.body);
     }
-  }
-}
-
-function tryAcquireLock(lockPath: string): number | null {
-  try {
-    return fs.openSync(lockPath, 'wx');
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException).code;
-    if (code === 'EEXIST') return null;
-    throw err;
-  }
-}
-
-function releaseLock(lockPath: string, handle: number | null): void {
-  if (handle == null) return;
-  try {
-    fs.closeSync(handle);
-  } catch {
-  }
-  try {
-    fs.unlinkSync(lockPath);
-  } catch {
   }
 }

@@ -267,6 +267,6 @@ export function missingCarryover(content: string, current: string): string | nul
   return added ? `${out.join('\n')}\n` : null;
 }
 
-export function carryoverPointer(): string {
-  return `- Unfinished items carried over from before the upgrade are in \`${BOT_V2_CARRYOVER_FILE}\`. Work through them when relevant and remove what is done.`;
+export function carryoverPointer(file: string): string {
+  return `- Unfinished items carried over from before the upgrade are in \`${file}\`. Work through them when relevant and remove what is done.`;
 }

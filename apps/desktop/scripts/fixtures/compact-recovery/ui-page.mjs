@@ -15,6 +15,8 @@ export default {
     'legacy-split': { about: 'Older host live error with discarded ciphertext details' },
     'history-split': { about: 'Persisted legacy error with discarded ciphertext details' },
     overflow: { about: 'Concrete context overflow retains its own guidance' },
+    'pi-retry-noop': { about: 'Pi retry guidance when there is no history to compact' },
+    'pi-estimate': { about: 'Local estimate before sending a Pi tool continuation', viewport: { width: 320, height: 440 } },
     'input-item-limit': { about: 'Input count limit on a reopened task without pending text', viewport: { width: 320, height: 440 } },
     'overflow-tail': { about: 'Reopened request overflow without a queued input', viewport: { width: 320, height: 440 } },
     narrow: { about: 'Recovery guidance at 320 px', viewport: { width: 320, height: 440 } },
@@ -27,8 +29,16 @@ export default {
       assert.equal(await page.locator('[data-retries]').getAttribute('data-retries'), '0');
       return;
     }
-    if (ui.case === 'input-item-limit') {
-      assert.ok(await page.getByText(await ui.t('chat.errorBanner.inputItemLimit'), { exact: true }).isVisible());
+    if (ui.case === 'pi-retry-noop') {
+      const guidance = page.getByText(await ui.t('chat.errorBanner.piRetryContextCompactionNoop'), { exact: true });
+      assert.equal(await guidance.count(), 2);
+      assert.ok(await guidance.first().isVisible());
+      assert.ok(await guidance.last().isVisible());
+      return;
+    }
+    if (ui.case === 'input-item-limit' || ui.case === 'pi-estimate') {
+      const key = ui.case === 'pi-estimate' ? 'chat.errorBanner.piContextWindowEstimate' : 'chat.errorBanner.inputItemLimit';
+      assert.ok(await page.getByText(await ui.t(key), { exact: true }).isVisible());
       assert.equal(await page.getByTitle(await ui.t('chat.errorBanner.retryTitle'), { exact: true }).count(), 0);
       return;
     }

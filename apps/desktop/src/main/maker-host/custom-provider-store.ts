@@ -6,14 +6,13 @@ import {
   type DiscoveredModel,
 } from '@cindy/model-providers';
 
-import { and, asc, eq, isNull } from 'drizzle-orm';
+import { and, asc, eq, isNull, sql } from 'drizzle-orm';
 
 import type {
   AgentKind,
   CustomProviderConfig,
   CustomProviderRuntimeConfig,
   OAuthProviderDescriptor,
-  PiReasoningEffort,
   PiModelApi,
   ProviderWireProtocol,
   ProviderRuntimeModelConfig,
@@ -23,7 +22,6 @@ import {
   findReservedOAuthExtraParam,
   isLoopbackProviderUrl,
   isProviderRequestPath,
-  PI_REASONING_EFFORTS,
   PI_MODEL_APIS,
   preservesPiCatalogModels,
 } from '@cindy/model-providers';
@@ -31,6 +29,7 @@ import {
 import { getDbClient } from '../localDb/client/current.js';
 import { drizzleForWrite } from '../localDb/client/drizzleProxy.js';
 import { customProviders } from '../localDb/schema.js';
+import { isReasoningEffortForAgent } from '../../shared/piRuntimeInitialization.js';
 
 export const CUSTOM_PROVIDER_ID_RE = /^[a-z0-9_-]+$/;
 const RESERVED_IDS = new Set(['anthropic', 'openai', 'xai', 'xd', 'cindy']);
@@ -58,20 +57,6 @@ function invalid(message: string): ValidationResult {
   return { ok: false, code: 'INVALID_PARAMS', message };
 }
 
-const CINDY_RUNTIME_REASONING_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
-
-function isPiReasoningEffort(value: unknown): value is PiReasoningEffort {
-  return typeof value === 'string' && (PI_REASONING_EFFORTS as readonly string[]).includes(value);
-}
-
-function isReasoningEffortForAgent(agent: string, value: unknown): boolean {
-  if (agent === 'pi') return isPiReasoningEffort(value);
-  return (
-    typeof value === 'string' &&
-    (CINDY_RUNTIME_REASONING_EFFORTS as readonly string[]).includes(value)
-  );
-}
-
 function isPiModelApi(value: unknown): value is PiModelApi {
   return typeof value === 'string' && (PI_MODEL_APIS as readonly string[]).includes(value);
 }
@@ -94,12 +79,12 @@ function parseStoredReasoningCapability(
   }
   const defaultEffort =
     isReasoningEffortForAgent(agent, model.reasoningDefaultEffort) &&
-    efforts.includes(model.reasoningDefaultEffort as string)
-      ? (model.reasoningDefaultEffort as ProviderRuntimeModelConfig['reasoningDefaultEffort'])
+    efforts.includes(model.reasoningDefaultEffort)
+      ? model.reasoningDefaultEffort
       : undefined;
   return {
     reasoning: true,
-    reasoningEfforts: efforts as NonNullable<ProviderRuntimeModelConfig['reasoningEfforts']>,
+    reasoningEfforts: efforts,
     ...(defaultEffort ? { reasoningDefaultEffort: defaultEffort } : {}),
   };
 }
@@ -1055,9 +1040,32 @@ export async function updateCustomProvider(
       const latest = await db.select().from(customProviders).where(eq(customProviders.id, id)).get();
       return latest ? rowToConfig(latest) : null;
     }
-    if (!nativeAccount) return c;
+    if (!nativeAccount) return null;
   }
   throw new Error('Provider changed while saving settings; retry the update');
+}
+
+export async function renameCustomProvider(
+  id: string,
+  name: string,
+  now: number = Date.now(),
+  options?: { assertWritable?: () => void },
+): Promise<boolean> {
+  const trimmedName = name.trim();
+  if (!trimmedName) return false;
+  const dbClient = getDbClient();
+  const writer = options?.assertWritable ? drizzleForWrite(dbClient, options.assertWritable) : dbClient.drizzle;
+  const current = Number.isSafeInteger(now) ? now : Date.now();
+  options?.assertWritable?.();
+  const result = await writer
+    .update(customProviders)
+    .set({
+      name: trimmedName,
+      updatedAt: sql<number>`CASE WHEN typeof(${customProviders.updatedAt}) = 'integer' AND ${customProviders.updatedAt} >= ${current} AND ${customProviders.updatedAt} < ${Number.MAX_SAFE_INTEGER} THEN ${customProviders.updatedAt} + 1 ELSE ${current} END`,
+    })
+    .where(eq(customProviders.id, id))
+    .run();
+  return result.changes === 1;
 }
 
 export async function updateCustomProviderIfUnchanged(

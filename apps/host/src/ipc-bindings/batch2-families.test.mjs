@@ -29,6 +29,7 @@ import {
 import { writeSessionContextWindowBudget, readSessionContextWindowBudget } from '../../../desktop/src/main/maker-host/session-context-budget-store.js';
 import { createSessionContextBudget } from '../../../desktop/src/main/maker-host/sessionContextBudgetCore.js';
 import { projectSessionContextWindow, resolveSessionContextWindowBudget } from '../../../desktop/src/main/maker-ipc/sessionContextWindowControl.js';
+import { createSessionControlService } from '../../../desktop/src/main/maker-ipc/sessionControlService.ts';
 import { readHostSessionContextWindowRoute } from './maker-context-window.ts';
 import { createSessionRuntimeFallbackSettingsFile } from '../../../desktop/src/main/maker-host/sessionRuntimeFallbackSettingsCore.js';
 import { createSilentEncryptedRetryStore } from '../../../desktop/src/main/maker-host/silentEncryptedRetryCore.js';
@@ -445,6 +446,18 @@ test('maker-context-window resolves remote/share sessions from execution device 
     180_000,
     owner,
   );
+  await h.invoke(
+    'maker:model-compaction:set',
+    { agent: 'claude-code', providerId: 'remote-only-provider', modelId: 'claude-remote-1m', agentDeviceId: 'share:sh-1' },
+    80,
+    owner,
+  );
+  await h.invoke(
+    'maker:model-compaction:set',
+    { agent: 'claude-code', providerId: h.claudeProvider.id, modelId: h.claudeModel.id },
+    70,
+    owner,
+  );
 
   h.sqlite.exec(`INSERT INTO sessions(id,agent_kind,provider_id,model,agent_device_id,remote_host_id,status,created_at,updated_at) VALUES
     ('sess-remote','claude-code','remote-only-provider','claude-remote-1m','dev-remote-1',NULL,'active',1,1),
@@ -481,12 +494,13 @@ test('maker-context-window resolves remote/share sessions from execution device 
     const route = await readHostSessionContextWindowRoute(sid, null, resolveBounds, remotePort);
     assert.ok(route);
     assert.equal(route.settledElsewhere, true);
-    const view = projectSessionContextWindow({ ...route, compactionPercent: route.settledElsewhere ? null : 80 });
+    assert.equal(route.compactionPercent, sid === 'sess-share' ? 80 : null);
+    const view = projectSessionContextWindow(route);
     assert.equal(view.available, true);
     assert.equal(view.defaultWindow, 400_000);
     assert.equal(view.maxWindow, 1_000_000);
     assert.deepEqual(view.options.map(o => o.tokens), [400_000, 700_000, 1_000_000]);
-    assert.equal(view.compactionPercent, null);
+    assert.equal(view.compactionPercent, sid === 'sess-share' ? 80 : null);
     assert.deepEqual(resolveSessionContextWindowBudget(view, 'max'), { ok: true, budget: 1_000_000 });
   }
 
@@ -518,6 +532,35 @@ test('maker-context-window resolves remote/share sessions from execution device 
     assert.equal(resolveSessionContextWindowBudget(view, 'max').ok, false);
   }
 
+  await h.invoke('maker:set-context-window-budget', 'sess-same-name', 700_000);
+  remoteMode = 'throw';
+  const storedRoute = await readHostSessionContextWindowRoute('sess-same-name', null, resolveBounds, remotePort);
+  assert.ok(storedRoute);
+  assert.equal(storedRoute.bounds, null);
+  assert.equal(storedRoute.storedBudget, 700_000);
+  assert.equal(storedRoute.storedBudgetCustomized, true);
+  const storedView = projectSessionContextWindow({ ...storedRoute, runtimeWindow: 640_000 });
+  assert.equal(storedView.available, false);
+  assert.equal(storedView.budget, 700_000);
+  assert.equal(storedView.customized, true);
+  assert.equal(storedView.currentWindow, 640_000);
+  const hostSvc = createSessionControlService({
+    sessionExists: async id => id === 'sess-same-name',
+    isPluginEngineTask: async () => false,
+    getLiveSession: () => null,
+    readSessionContextWindow: id => readHostSessionContextWindowRoute(id, null, resolveBounds, remotePort),
+    commitSessionContextWindowBudget: async ({ sessionId, budget, beforeMutation }) => {
+      await beforeMutation();
+      await h.invoke('maker:set-context-window-budget', sessionId, budget);
+    },
+  });
+  const resetResult = await hostSvc.setSessionContextWindow({ targetSessionId: 'sess-same-name', window: 'default' });
+  assert.equal(resetResult.ok, true);
+  assert.equal(resetResult.changed, true);
+  assert.equal(resetResult.contextWindow.budget, null);
+  assert.equal(resetResult.contextWindow.customized, false);
+  assert.equal(readSessionContextWindowBudget('sess-same-name'), null);
+
   const noRemoteRoute = await readHostSessionContextWindowRoute('sess-same-name', null, resolveBounds);
   assert.ok(noRemoteRoute);
   assert.equal(noRemoteRoute.settledElsewhere, true);
@@ -530,6 +573,8 @@ test('maker-context-window resolves remote/share sessions from execution device 
   assert.equal(sshBounds.modelLimit, 180_000);
   assert.equal(localBounds.effectiveWindowsReported, true);
   assert.equal(sshBounds.effectiveWindowsReported, true);
+  assert.equal((await readHostSessionContextWindowRoute('sess-local', null, resolveBounds, remotePort))?.compactionPercent, 70);
+  assert.equal((await readHostSessionContextWindowRoute('sess-ssh', null, resolveBounds, remotePort))?.compactionPercent, 70);
   assert.equal(remoteCalls.length, callsBeforeLocal);
 
   const explicitBounds = await h.invoke('maker:get-context-window-bounds', 'sess-same-name', {

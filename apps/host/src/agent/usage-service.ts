@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import path from 'node:path';
 import type {
   AgentKind,
@@ -72,14 +73,13 @@ import {
 import {
   readAgentTodayUsage,
   readClaudeSubscriptionUsageSnapshot,
-  readCodexAccountUsageSnapshot,
   readXaiSubscriptionUsageSnapshot,
-  recordCodexAccountUsageSnapshot,
   type AgentTodayUsage,
   type RateLimitSnapshot,
 } from '../../../desktop/src/main/usageBroadcasterCore.js';
 import { createLogger } from '../../../desktop/src/main/logger.js';
 import { requireString, throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
+import { captureHostCodexUsageLogin, readHostCodexAccountUsage, recordHostCodexAccountUsage } from './codexAccountUsageCore.js';
 
 const log = createLogger('host-usage-service');
 
@@ -142,15 +142,16 @@ export interface HostCodexRateLimitsPorts {
 export interface HostUsagePorts {
   readApiKey?(): string | null;
   readClaudeAccountUsageSnapshot?(): ClaudeAccountUsageSnapshot | null;
+  peekClaudeAccountUsageSnapshot?(): ClaudeAccountUsageSnapshot | null;
   readClaudeAccountQuotaClear?(): ClaudeQuotaClear | null;
   triggerClaudeAccountUsageRefresh?(force: boolean): Promise<void>;
   readClaudeSubscriptionUsageSnapshot?(
     providerId?: string,
-    options?: { fresh?: boolean },
+    options?: { fresh?: boolean; background?: boolean; cacheOnly?: boolean },
   ): Promise<ClaudeSubscriptionUsageSnapshot | null>;
   readXaiSubscriptionUsageSnapshot?(
     providerId?: string,
-    options?: { fresh?: boolean },
+    options?: { fresh?: boolean; cacheOnly?: boolean },
   ): Promise<XaiSubscriptionUsageSnapshot | null>;
   codexRateLimits?: HostCodexRateLimitsPorts;
   readGatewayModelPricing?(): Promise<ModelPricingMap | null>;
@@ -187,6 +188,7 @@ export type HostUsageAccountResult =
 
 export interface HostUsageService {
   cachedEnterpriseQuota(): ClaudeAccountUsageSnapshot | ClaudeQuotaClear | null;
+  peekEnterpriseQuota(): ClaudeAccountUsageSnapshot | null;
   readApiKeyPresent(): { present: boolean };
   readToday(agentKind: unknown): Promise<AgentTodayUsage>;
   readAccount(agentKind: unknown, providerId?: unknown): Promise<HostUsageAccountResult>;
@@ -204,11 +206,11 @@ export interface HostUsageService {
   ): Promise<MobileCodexRateLimitsResult>;
   readClaudeSubscription(
     providerId?: unknown,
-    options?: { fresh?: boolean },
+    options?: { fresh?: boolean; background?: boolean; cacheOnly?: boolean },
   ): Promise<ClaudeSubscriptionUsageSnapshot | null>;
   readXaiSubscription(
     providerId?: unknown,
-    options?: { fresh?: boolean },
+    options?: { fresh?: boolean; cacheOnly?: boolean },
   ): Promise<XaiSubscriptionUsageSnapshot | null>;
   readUsageHistory(opts?: unknown): Promise<UsageHistoryPayload>;
   readSubscriptionCapacity(query?: unknown): SubscriptionCapacityEstimate[];
@@ -356,7 +358,8 @@ export function createHostUsageService(args: HostUsageServiceArgs): HostUsageSer
         resolveHostPooledCodexResetAccount(providerId!);
       }
     };
-    const service = createCodexRateLimitResetService({
+    const reading = new AsyncLocalStorage<() => boolean>();
+    const resets = createCodexRateLimitResetService({
       readRateLimits: async () => {
         assertScope();
         const result = await codexPorts.readRateLimits(providerId);
@@ -376,11 +379,18 @@ export function createHostUsageService(args: HostUsageServiceArgs): HostUsageSer
         assertScope();
         return identity;
       },
-      recordRateLimitSnapshot: (snapshot) =>
-        !isPooledAccount && scope === activeOwnerScopeKey() && current() && !isProfileHeld()
-          ? recordCodexAccountUsageSnapshot(snapshot, providerId)
-          : Promise.resolve(),
+      recordRateLimitSnapshot: async (snapshot, identity) => {
+        const sameLogin = reading.getStore();
+        if (isPooledAccount || !identity || !sameLogin) return;
+        await recordHostCodexAccountUsage(snapshot, identity, providerId, () =>
+          sameLogin() && scope === activeOwnerScopeKey() && current() && !isProfileHeld());
+      },
     });
+    const withLogin = <T>(run: () => T) => reading.run(captureHostCodexUsageLogin(providerId), run);
+    const service: typeof resets = {
+      read: automatic => withLogin(() => resets.read(automatic)),
+      consume: (idempotencyKey, stillAuthorized) => withLogin(() => resets.consume(idempotencyKey, stillAuthorized)),
+    };
     resetServices.set(key, service);
     return service;
   };
@@ -434,7 +444,7 @@ export function createHostUsageService(args: HostUsageServiceArgs): HostUsageSer
       const pooledSnapshot = pooled
         ? await readStoredAccountUsage('openai', pooled.accountId).catch(() => null)
         : null;
-      const defaultSnapshot = pooled ? null : await readCodexAccountUsageSnapshot(normalizedId);
+      const defaultSnapshot = pooled ? null : await readHostCodexAccountUsage(normalizedId);
       if (!current() || scope !== activeOwnerScopeKey() || isAppSessionBoundaryPending()) {
         throwIpcError('PRECONDITION_FAILED', 'Account scope changed');
       }
@@ -503,6 +513,10 @@ export function createHostUsageService(args: HostUsageServiceArgs): HostUsageSer
       assertCurrent();
       return usagePorts?.readClaudeAccountUsageSnapshot?.() ?? usagePorts?.readClaudeAccountQuotaClear?.() ?? null;
     },
+    peekEnterpriseQuota() {
+      assertCurrent();
+      return usagePorts?.peekClaudeAccountUsageSnapshot?.() ?? null;
+    },
     readApiKeyPresent() {
       assertCurrent();
       return { present: Boolean(usagePorts?.readApiKey?.()) };
@@ -521,7 +535,7 @@ export function createHostUsageService(args: HostUsageServiceArgs): HostUsageSer
       const kind = requireString(agentKind, 'agentKind');
       if (kind === 'codex') {
         const id = providerId === undefined ? undefined : requireString(providerId, 'providerId');
-        const snapshot = await readCodexAccountUsageSnapshot(id);
+        const snapshot = await readHostCodexAccountUsage(id);
         assertCurrent();
         return snapshot && id && id !== 'openai' ? { ...snapshot, providerId: id } : snapshot;
       }
@@ -674,7 +688,7 @@ export function createHostUsageService(args: HostUsageServiceArgs): HostUsageSer
 
     async readClaudeSubscription(
       providerId?: unknown,
-      options?: { fresh?: boolean },
+      options?: { fresh?: boolean; background?: boolean; cacheOnly?: boolean },
     ): Promise<ClaudeSubscriptionUsageSnapshot | null> {
       assertCurrent();
       const id = providerId === undefined ? undefined : requireString(providerId, 'providerId');
@@ -706,7 +720,7 @@ export function createHostUsageService(args: HostUsageServiceArgs): HostUsageSer
 
     async readXaiSubscription(
       providerId?: unknown,
-      options?: { fresh?: boolean },
+      options?: { fresh?: boolean; cacheOnly?: boolean },
     ): Promise<XaiSubscriptionUsageSnapshot | null> {
       assertCurrent();
       const id = providerId === undefined ? undefined : requireString(providerId, 'providerId');

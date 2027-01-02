@@ -21,21 +21,44 @@ const row = (id: string, time: number): RemoteSessionListItem => ({
 } as RemoteSessionListItem);
 
 describe('automation group row press', () => {
-  it.each([false, true])('opens the persisted interruption only while collapsed (expanded=%s)', (expanded) => {
+  it.each([
+    { expanded: false, awaiting: false },
+    { expanded: true, awaiting: false },
+    { expanded: false, awaiting: true },
+    { expanded: true, awaiting: true },
+  ])('opens the persisted interruption only while collapsed (expanded=$expanded, awaiting=$awaiting)', ({ expanded, awaiting }) => {
     const interrupted = row('interrupted', 1000);
     Object.assign(interrupted.session, { activeTurnStartedAt: 1000, interruptedTurnStartedAt: 1000, lastTurnEndedAt: 900 });
+    if (awaiting) interrupted.session.interruptedAwaitingAnswerAt = 1000;
     const latest = row('latest', 2000);
     const item = { ...latest, automationGroup: { key: 'group', items: [interrupted, latest], sessionCount: 2 } } as RemoteSessionListItem;
     const { status, target } = resolveMobileSessionRowStatus(item, false, expanded);
+    expect(status).toBe(expanded ? 'time' : awaiting ? 'awaiting' : 'error');
     const open = vi.fn(); const toggle = vi.fn();
     handler(item.automationGroup, target, false, status, expanded, false, undefined, open, toggle, item)();
     if (expanded) { expect(toggle).toHaveBeenCalledWith('group'); expect(open).not.toHaveBeenCalled(); }
-    else { expect(open).toHaveBeenCalledWith(interrupted); expect(toggle).not.toHaveBeenCalled(); }
+    else { expect(open).toHaveBeenCalledExactlyOnceWith(interrupted); expect(toggle).not.toHaveBeenCalled(); }
     Object.assign(interrupted.session, { lastTurnEndedAt: 1000 });
     const resolved = resolveMobileSessionRowStatus(item, false, false);
     open.mockClear(); toggle.mockClear();
     handler(item.automationGroup, resolved.target, false, resolved.status, false, false, undefined, open, toggle, item)();
     expect(toggle).toHaveBeenCalledWith('group'); expect(open).not.toHaveBeenCalled();
+  });
+
+  it('opens an older waiting run even when its live status has no interaction count', () => {
+    const waiting = {
+      ...row('waiting', 1000),
+      liveActivity: { phase: 'needs-interaction', attention: true },
+    } as RemoteSessionListItem;
+    const latest = row('latest', 2000);
+    const item = { ...latest, automationGroup: { key: 'group', items: [latest, waiting], sessionCount: 2 } } as RemoteSessionListItem;
+    const { status, target } = resolveMobileSessionRowStatus(item, false);
+    expect(status).toBe('awaiting');
+    const open = vi.fn();
+    const toggle = vi.fn();
+    handler(item.automationGroup, target, false, status, false, false, undefined, open, toggle, item)();
+    expect(open).toHaveBeenCalledExactlyOnceWith(waiting);
+    expect(toggle).not.toHaveBeenCalled();
   });
 
   it.each(['time', 'running', 'done', 'awaiting', 'error'])('preserves selection, expansion and existing attention for %s', (status) => {
@@ -45,8 +68,9 @@ describe('automation group row press', () => {
       handler(group, item, attention, status, expanded, true, select, open, toggle, item)();
       expect(select).toHaveBeenCalledOnce(); expect(open).not.toHaveBeenCalled(); expect(toggle).not.toHaveBeenCalled();
       handler(group, item, attention, status, expanded, false, select, open, toggle, item)();
-      expect(open).toHaveBeenCalledTimes(!expanded && (attention || status === 'error') ? 1 : 0);
-      expect(toggle).toHaveBeenCalledTimes(expanded || (!attention && status !== 'error') ? 1 : 0);
+      const opens = !expanded && (attention || status === 'error' || status === 'awaiting');
+      expect(open).toHaveBeenCalledTimes(opens ? 1 : 0);
+      expect(toggle).toHaveBeenCalledTimes(opens ? 0 : 1);
     }
   });
 

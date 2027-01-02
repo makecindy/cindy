@@ -266,8 +266,6 @@ function toSessionActivityPayload(activity: AgentIslandSessionActivity): Session
     ...(activity.completionToken ? { completionToken: activity.completionToken } : {}),
     ...(activity.completionNotification ? { completionNotification: activity.completionNotification } : {}),
     ...(activity.turnInboxPolicy ? { turnInboxPolicy: activity.turnInboxPolicy } : {}),
-    ...(activity.phase === 'running' && activity.autoRunStartedAtMs !== undefined
-      ? { autoRunStartedAtMs: activity.autoRunStartedAtMs } : {}),
     sessionId: activity.sessionId,
     phase: activity.phase,
     workingPhase: activity.workingPhase,
@@ -276,6 +274,7 @@ function toSessionActivityPayload(activity: AgentIslandSessionActivity): Session
     interactionKind: activity.interactionKind,
     attention: activity.attention,
     ...(lastActivityAtMs !== undefined ? { lastActivityAtMs } : {}),
+    ...(activity.isTurnRunning === false ? { isTurnRunning: false } : {}),
   };
 }
 
@@ -302,12 +301,12 @@ function activitySignature(payload: SessionActivityPayload): string {
     payload.phase,
     payload.completionNotification ?? '',
     payload.turnInboxPolicy ?? '',
-    payload.autoRunStartedAtMs ?? '',
     payload.compactDetail,
     payload.summaryFormat ?? '',
     payload.workingPhase,
     payload.interactionKind ?? '',
     payload.attention === true ? '1' : '0',
     payload.lastActivityAtMs ?? '',
+    payload.isTurnRunning === false ? 'idle' : '',
   ].join('\u0000');
 }

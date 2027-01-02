@@ -1,9 +1,8 @@
 import { botGroupRuntimeFailureCode } from './botGroupRuntimeFailure.js';
 import { BOT_GROUP_ASSISTANT_NAME } from '../../shared/botGroupChat.js';
 import { formatGroupTaskName, type GroupTaskTopic } from './groupTaskNaming.js';
-import type { GroupRepository } from '../../shared/botGroupChat.js';
 import type { ChatAssistantSessionRecord } from './chatServerWorkspaces.js';
-import type { GroupProjectFolders, GroupProjectRoom } from './groupProjectFolder.js';
+import type { GroupProjectFolders, GroupProjectRequest, GroupProjectRoom } from './groupProjectFolder.js';
 
 export interface GroupAssistantTask {
   sessionId: string;
@@ -43,7 +42,7 @@ export function createGroupAssistantTasks(deps: {
 }) {
   const lookups = new Map<string, Promise<GroupAssistantTask>>();
 
-  async function find(room: GroupProjectRoom & { name: string }, isCurrent: () => boolean, threadRootId?: string, request?: GroupRepository | null, subject?: string): Promise<GroupAssistantTask> {
+  async function find(room: GroupProjectRoom & { name: string }, isCurrent: () => boolean, threadRootId?: string, request?: GroupProjectRequest, subject?: string): Promise<GroupAssistantTask> {
     if (!deps.ensureSession) throw new Error('MEMBER_UNAVAILABLE');
     const key = taskKey(room.id, threadRootId);
     const saved = deps.store().read()[key];
@@ -85,7 +84,7 @@ export function createGroupAssistantTasks(deps: {
   }
 
   return {
-    forRequest(room: GroupProjectRoom & { name: string }, isCurrent: () => boolean, threadRootId?: string, request?: GroupRepository | null, subject?: string): Promise<GroupAssistantTask> {
+    forRequest(room: GroupProjectRoom & { name: string }, isCurrent: () => boolean, threadRootId?: string, request?: GroupProjectRequest, subject?: string): Promise<GroupAssistantTask> {
       const key = taskKey(room.id, threadRootId);
       const lookup = (lookups.get(key) ?? Promise.resolve()).catch(() => undefined).then(() => find(room, isCurrent, threadRootId, request, subject));
       lookups.set(key, lookup);

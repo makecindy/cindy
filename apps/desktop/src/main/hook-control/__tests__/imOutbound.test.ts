@@ -36,6 +36,7 @@ function memoryStore(init: Partial<SlackHookConfigState> = {}): SlackHookStore {
     discordEnabled: false,
     wecomEnabled: false,
     dingtalkEnabled: false,
+    taptapEnabled: false,
     urlOverride: 'wss://slack.test',
     workspaces: {},
     bindingsCache: [],
@@ -53,6 +54,8 @@ function memoryStore(init: Partial<SlackHookConfigState> = {}): SlackHookStore {
     wecomDefaultWorkspace: null,
     dingtalkBindingCache: null,
     dingtalkDefaultWorkspace: null,
+    taptapBindingCache: null,
+    taptapDefaultWorkspace: null,
     ...init,
   };
   return {
@@ -67,6 +70,7 @@ function memoryStore(init: Partial<SlackHookConfigState> = {}): SlackHookStore {
       discordBindingCache: state.discordBindingCache ? { ...state.discordBindingCache } : null,
       wecomBindingCache: state.wecomBindingCache ? { ...state.wecomBindingCache } : null,
       dingtalkBindingCache: state.dingtalkBindingCache ? { ...state.dingtalkBindingCache } : null,
+      taptapBindingCache: state.taptapBindingCache ? { ...state.taptapBindingCache } : null,
     }),
     effectiveUrl: () => state.urlOverride ?? 'wss://slack.test',
     setEnabled: (enabled) => { state = { ...state, enabled }; return state; },
@@ -77,13 +81,14 @@ function memoryStore(init: Partial<SlackHookConfigState> = {}): SlackHookStore {
         provider === 'feishu' ? 'feishuEnabled' :
         provider === 'discord' ? 'discordEnabled' :
         provider === 'wecom' ? 'wecomEnabled' :
-        provider === 'dingtalk' ? 'dingtalkEnabled' : 'enabled';
+        provider === 'dingtalk' ? 'dingtalkEnabled' :
+        provider === 'taptap' ? 'taptapEnabled' : 'enabled';
       state = { ...state, [key]: enabled };
       return state;
     },
     anyProviderEnabled: () =>
       state.enabled || state.telegramEnabled || state.xEnabled || state.feishuEnabled || state.discordEnabled ||
-      state.wecomEnabled || state.dingtalkEnabled,
+      state.wecomEnabled || state.dingtalkEnabled || state.taptapEnabled,
     setWorkspaces: (workspaces) => { state = { ...state, workspaces }; return state; },
     applyProjectWorkspaces: (plan) => { state = { ...state, workspaces: plan.workspaces, retiredWorkspaces: plan.retired }; return state; },
     markProjectCatalogMigrated: () => { state = { ...state, projectCatalogMigrated: true }; return state; },
@@ -95,7 +100,8 @@ function memoryStore(init: Partial<SlackHookConfigState> = {}): SlackHookStore {
         provider === 'x' ? 'xBindingCache' :
         provider === 'feishu' ? 'feishuBindingCache' :
         provider === 'wecom' ? 'wecomBindingCache' :
-        provider === 'dingtalk' ? 'dingtalkBindingCache' : 'discordBindingCache';
+        provider === 'dingtalk' ? 'dingtalkBindingCache' :
+        provider === 'taptap' ? 'taptapBindingCache' : 'discordBindingCache';
       state = { ...state, [key]: cache };
       return state;
     },
@@ -116,7 +122,8 @@ function memoryStore(init: Partial<SlackHookConfigState> = {}): SlackHookStore {
         provider === 'feishu' ? 'feishuDefaultWorkspace' :
         provider === 'discord' ? 'discordDefaultWorkspace' :
         provider === 'wecom' ? 'wecomDefaultWorkspace' :
-        provider === 'dingtalk' ? 'dingtalkDefaultWorkspace' : 'telegramDefaultWorkspace';
+        provider === 'dingtalk' ? 'dingtalkDefaultWorkspace' :
+        provider === 'taptap' ? 'taptapDefaultWorkspace' : 'telegramDefaultWorkspace';
       state = { ...state, [key]: alias };
       return state;
     },

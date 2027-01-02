@@ -1,4 +1,6 @@
 import {
+  COMPANION_LIVE_CHANNEL,
+  COMPANION_LIVE_VERSION,
   DeviceLinkError,
   isOrcaMemberWrite,
   ORCA_REMOTE_WORKER_MODELS_CHANNEL,
@@ -8,16 +10,63 @@ import {
 } from '@cindy/device-link';
 
 export const MEMBER_LINK_NOT_OPEN_MESSAGE = 'Member request was not admitted: reopen the control link';
-const MEMBER_LINK_RECOVERY_COOLDOWN_MS = 3_000;
+export const COMPANION_LINK_NOT_OPEN_MESSAGE = 'Companion read was not admitted: reopen the control link';
+const COMPANION_CONTROLLER_CHANGED_MESSAGE = 'Companion controller changed';
+const BRIDGED_COMPANION_CONTROLLER_CHANGED_MESSAGE = `[ACCESS_REVOKED] ${COMPANION_CONTROLLER_CHANGED_MESSAGE}`;
+const LINK_RECOVERY_COOLDOWN_MS = 3_000;
 
 export interface AcceptedRemoteHandshake {
+  companionRetryAfter?: number;
   memberRecoveryAttempted?: true;
   memberRecoveryRetryAfter?: number;
+}
+
+export function isCompanionLiveRead(channel: string, args: unknown[] | undefined): boolean {
+  if (channel !== COMPANION_LIVE_CHANNEL) return false;
+  const request = args?.[0];
+  if (!request || typeof request !== 'object' || Array.isArray(request)
+    || !('version' in request) || request.version !== COMPANION_LIVE_VERSION || !('kind' in request)) return false;
+  return request.kind === 'list' || ((request.kind === 'history' || request.kind === 'reply')
+    && 'companionId' in request && typeof request.companionId === 'string' && !!request.companionId);
 }
 
 export function isMemberLinkInvoke(channel: string, args: unknown[] | undefined): boolean {
   return isOrcaMemberWrite(channel) || channel === 'maker:worker:project-context'
     || (channel === ORCA_REMOTE_WORKER_MODELS_CHANNEL && !!workerCatalogShareId(args?.[0]));
+}
+
+export async function recoverCompanionRead(
+  result: InvokeResultPayload,
+  handshake: AcceptedRemoteHandshake,
+  currentHandshake: () => AcceptedRemoteHandshake | undefined,
+  assertCurrent: () => void,
+  reopen: () => Promise<unknown>,
+  read: (check: () => void) => Promise<InvokeResultPayload>,
+): Promise<InvokeResultPayload> {
+  const detached = result.ok ? false
+    : (result.error.code === 'LINK_NOT_OPEN' && result.error.message === COMPANION_LINK_NOT_OPEN_MESSAGE)
+      || (result.error.code === 'ACCESS_REVOKED'
+        && (result.error.message === COMPANION_CONTROLLER_CHANGED_MESSAGE
+          || result.error.message === BRIDGED_COMPANION_CONTROLLER_CHANGED_MESSAGE));
+  if (!detached
+    || currentHandshake() !== handshake || performance.now() < (handshake.companionRetryAfter ?? 0)) return result;
+  assertCurrent();
+  try {
+    await reopen();
+  } catch (error) {
+    handshake.companionRetryAfter = performance.now() + LINK_RECOVERY_COOLDOWN_MS;
+    throw error;
+  }
+  assertCurrent();
+  const renewed = currentHandshake();
+  if (!renewed || renewed === handshake) return result;
+  const check = () => {
+    assertCurrent();
+    if (currentHandshake() !== renewed) throw new DeviceLinkError('LINK_NOT_OPEN', 'companion link changed');
+  };
+  const fresh = await read(check);
+  check();
+  return fresh;
 }
 
 export async function recoverMemberInboundLink(
@@ -39,7 +88,7 @@ export async function recoverMemberInboundLink(
       (error.code === 'BACKPRESSURE' && error.inFlight !== true)
       || error.code === 'NOT_CONNECTED' || error.code === 'DEVICE_OFFLINE' || error.code === 'INVOKE_TIMEOUT'
     )) {
-      handshake.memberRecoveryRetryAfter = now() + MEMBER_LINK_RECOVERY_COOLDOWN_MS;
+      handshake.memberRecoveryRetryAfter = now() + LINK_RECOVERY_COOLDOWN_MS;
       delete handshake.memberRecoveryAttempted;
     }
     throw error;

@@ -17,6 +17,7 @@ export interface MainConfirmationRequest {
   tertiaryText?: string;
   confirmVariant?: MainConfirmationVariant;
   showCancel?: boolean;
+  notice?: boolean;
 }
 
 export interface MainConfirmationApi {

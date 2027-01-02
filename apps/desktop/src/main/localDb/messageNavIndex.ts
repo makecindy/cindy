@@ -1,4 +1,4 @@
-import { and, desc, eq, gt, inArray, isNull, lt, or, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, inArray, isNull, sql } from 'drizzle-orm';
 
 import {
   estimateNavRailEntryBytes,
@@ -214,12 +214,7 @@ export async function readSessionNavIndex(
       }
 
       const cursorConds = scanCursor
-        ? [
-            or(
-              lt(messages.createdAt, scanCursor.createdAt),
-              and(eq(messages.createdAt, scanCursor.createdAt), lt(messageRowid, scanCursor.rowid)),
-            ),
-          ]
+        ? [sql`(${messages.createdAt}, ${messageRowid}) < (${scanCursor.createdAt}, ${scanCursor.rowid})`]
         : [];
 
       const metaRows = await db
@@ -227,8 +222,8 @@ export async function readSessionNavIndex(
           rowid: messageRowid,
           createdAt: messages.createdAt,
           role: messages.role,
-          contentLen: sql<number>`LENGTH(${messages.content})`,
-          metaLen: sql<number>`LENGTH(COALESCE(${messages.agentMeta}, ''))`,
+          contentLen: sql<number>`octet_length(${messages.content})`,
+          metaLen: sql<number>`COALESCE(octet_length(${messages.agentMeta}), 0)`,
         })
         .from(messages)
         .where(and(...baseConds, ...cursorConds))
@@ -371,13 +366,7 @@ export async function readSessionNavIndex(
               inArray(messages.role, ['user', 'ask_user']),
               isNull(messages.rewindAt),
               ...(sessionClearedAtMs !== null ? [gt(messages.createdAt, sessionClearedAtMs)] : []),
-              or(
-                lt(messages.createdAt, oldestPromptCursor.createdAt),
-                and(
-                  eq(messages.createdAt, oldestPromptCursor.createdAt),
-                  lt(messageRowid, oldestPromptCursor.rowid),
-                ),
-              ),
+              sql`(${messages.createdAt}, ${messageRowid}) < (${oldestPromptCursor.createdAt}, ${oldestPromptCursor.rowid})`,
             ),
           )
           .orderBy(desc(messages.createdAt), desc(messageRowid))

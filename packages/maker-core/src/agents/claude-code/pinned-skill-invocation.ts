@@ -1,7 +1,7 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 
-import matter from 'gray-matter';
+import { type FrontmatterDocument, parseFrontmatterDocument } from '@cindy/frontmatter';
 
 import type { PinnedSkillInvocation } from '../base-agent.js';
 
@@ -42,9 +42,9 @@ export async function preparePinnedClaudeSkillInvocation(
     await handle.close();
   }
 
-  let parsed: ReturnType<typeof matter>;
+  let parsed: FrontmatterDocument;
   try {
-    parsed = matter(raw);
+    parsed = parseFrontmatterDocument(raw);
   } catch {
     throw new Error('Pinned Claude Skill has invalid frontmatter.');
   }

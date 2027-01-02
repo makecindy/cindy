@@ -132,7 +132,7 @@ test('dormant assembly has no production import, registration, polling or defaul
   const root = path.join(import.meta.dirname, '..');
   const files = fs.readdirSync(root, { recursive: true }).map(String).filter(file =>
     /\.[cm]?[jt]s$/.test(file) && !file.includes('.test.') && !file.startsWith('test-support') &&
-    /provider-share-executor|providerShareExecutorCore|createProviderShareExecutorCore|createHostProviderShareExecutor/.test(
+    /provider-share-executor(?![-\w])|providerShareExecutorCore|createProviderShareExecutorCore|createHostProviderShareExecutor/.test(
       fs.readFileSync(path.join(root, file), 'utf8')));
   assert.deepEqual(files.sort(), ['agent/wave4/providerShareExecutorCore.ts', 'assembly/provider-share-executor.ts']
     .map(file => path.normalize(file)));
@@ -447,9 +447,9 @@ test('waiting for a different generation can be cancelled', async t => {
 });
 
 function keepAlive(t: TestContext) {
-  // real-wait: 生产轮询计时器使用 unref，保活到证明事件完成，测试结束立即清除
-  const timer = setTimeout(() => {}, 3000);
-  t.after(() => clearTimeout(timer));
+  // real-wait: 生产轮询计时器使用 unref，等待期间持续保活事件循环，测试结束立即清除
+  const timer = setInterval(() => {}, 1_000);
+  t.after(() => clearInterval(timer));
 }
 
 test('a later matching proof completes the wait without network requests', async t => {

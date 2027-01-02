@@ -1,7 +1,7 @@
 import fs, { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { LEGAL_TERMS_VERSION } from '../../../shared/legalTermsVersion';
 
@@ -15,7 +15,6 @@ const mocks = vi.hoisted(() => ({
   collect: vi.fn(),
   send: vi.fn(),
   broadcast: vi.fn(),
-  clearAllMarkers: vi.fn(),
   authUserId: '' as string,
   userData: '',
 }));
@@ -63,12 +62,9 @@ vi.mock('../../performance-trace/upload', () => ({ submitPerformanceReport: vi.f
 vi.mock('../collectRuntime', () => ({ collectLogsFromDisk: mocks.collect }));
 vi.mock('../logSink', () => ({ sendLogs: mocks.send }));
 vi.mock('../logUploadTarget', () => ({ resolveLogUploadTarget: mocks.target }));
-vi.mock('../pendingMarkers', () => ({
-  PendingMarkerStore: class { clearAll() { mocks.clearAllMarkers(); } },
-}));
 
 import { __testing as logUploadTesting, initLogUploadService } from '../index';
-import { __testing as storeTesting } from '../logUploadSettingsStore';
+import { PendingMarkerStore } from '../pendingMarkers';
 
 const upload = (options?: unknown) =>
   mocks.handlers.get('log-upload:upload-now')!({}, options);
@@ -80,11 +76,11 @@ const settings = () => mocks.handlers.get('log-upload:settings-get')!({});
 const settingsFile = () => join(mocks.userData, 'log-upload-settings.json');
 const consentFile = () => join(mocks.userData, 'manual-log-upload-consent.json');
 
-beforeAll(initLogUploadService);
 beforeEach(() => {
   mocks.userData = mkdtempSync(join(tmpdir(), 'manual-log-upload-'));
   mocks.authUserId = '';
-  storeTesting.resetProbe();
+  logUploadTesting.resetForTests();
+  initLogUploadService();
   vi.clearAllMocks();
   mocks.target.mockReturnValue({});
   mocks.consentReadable.mockReturnValue(true);
@@ -118,6 +114,59 @@ beforeEach(() => {
 afterEach(() => {
   vi.restoreAllMocks();
   rmSync(mocks.userData, { recursive: true, force: true });
+});
+
+describe('automatic diagnostics consent', () => {
+  beforeEach(() => {
+    mocks.readAnalytics.mockReturnValue({ privacyConsentAccepted: true });
+    mocks.readAnalyticsConsent.mockResolvedValue(true);
+    writeFileSync(join(mocks.userData, 'update-channel-settings.json'), JSON.stringify({ enableBeta: true }));
+    writeFileSync(settingsFile(), JSON.stringify({ crashAutoUploadEnabled: false }));
+  });
+
+  it('keeps a verified Beta opt-out even if a second, ordinary read would fail', async () => {
+    const read = fs.readFileSync;
+    const ordinary = vi.spyOn(fs, 'readFileSync').mockImplementation((file, ...args) => {
+      if (file === settingsFile()) throw Object.assign(new Error('unavailable'), { code: 'EACCES' });
+      return read(file, ...args);
+    });
+    expect(logUploadTesting.evaluateAutoDiagnosticsPolicy()).toBe('off');
+    ordinary.mockRestore();
+    expect(logUploadTesting.evaluateAutoDiagnosticsPolicy()).toBe('off');
+    await expect(settings()).resolves.toMatchObject({
+      crashAutoUploadEnabled: false, crashAutoUploadCustomized: true, autoDiagnosticsDefaultSource: 'beta',
+    });
+    logUploadTesting.handleFatalShutdown('test-crash');
+    expect(mocks.collect).not.toHaveBeenCalled();
+    expect(mocks.send).not.toHaveBeenCalled();
+  });
+
+  it('preserves the crash through unreadable settings and retries the unchanged file without restarting', async () => {
+    const open = fs.openSync;
+    const denied = vi.spyOn(fs, 'openSync').mockImplementation((file, ...args) => {
+      if (file === settingsFile()) throw Object.assign(new Error('unavailable'), { code: 'EACCES' });
+      return open(file, ...args);
+    });
+    const markers = join(mocks.userData, 'diagnostics', 'log-upload');
+    logUploadTesting.handleFatalShutdown('test-crash');
+    const pending = readdirSync(markers);
+    expect(pending).toEqual([expect.stringMatching(/^pending-.*\.json$/)]);
+    expect(await logUploadTesting.runStartupBackfill()).toBe('skipped-consent-unknown');
+    expect(readdirSync(markers)).toEqual(pending);
+    expect(logUploadTesting.evaluateAutoDiagnosticsPolicy()).toBe('unknown');
+    await expect(settings()).resolves.toMatchObject({
+      crashAutoUploadEnabled: false, autoDiagnosticsDefaultEnabled: false, manualUploadAvailable: true,
+    });
+    expect(mocks.collect).not.toHaveBeenCalled();
+    expect(mocks.send).not.toHaveBeenCalled();
+    await expect(upload()).resolves.toMatchObject({ recordCount: 1 });
+    denied.mockRestore();
+    expect(logUploadTesting.evaluateAutoDiagnosticsPolicy()).toBe('off');
+    expect(await logUploadTesting.runStartupBackfill()).toBe('skipped-crash-auto-off');
+    expect(readdirSync(markers)).toEqual([]);
+    expect(mocks.send).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(readFileSync(settingsFile(), 'utf8'))).toEqual({ crashAutoUploadEnabled: false });
+  });
 });
 
 describe('manual log upload IPC', () => {
@@ -196,12 +245,13 @@ describe('manual log upload IPC', () => {
   });
 
   it('keeps pending markers when resetting cannot read the channel default', async () => {
+    const clearAllMarkers = vi.spyOn(PendingMarkerStore.prototype, 'clearAll');
     writeFileSync(settingsFile(), JSON.stringify({ crashAutoUploadEnabled: true }));
     writeFileSync(join(mocks.userData, 'update-channel-settings.json'), '{corrupt');
     await expect(mocks.handlers.get('log-upload:reset-crash-auto')!({})).rejects.toThrow(
       '[INTERNAL] failed to read log upload settings',
     );
-    expect(mocks.clearAllMarkers).not.toHaveBeenCalled();
+    expect(clearAllMarkers).not.toHaveBeenCalled();
   });
 
   it('uploads without an explicit policy version when consent is already saved', async () => {
@@ -326,6 +376,7 @@ describe('manual log upload IPC', () => {
   });
 
   it('clears pending markers on explicit consent revocation during preview confirm, and preserves them on no-target or unreadable consent', async () => {
+    const clearAllMarkers = vi.spyOn(PendingMarkerStore.prototype, 'clearAll');
     mocks.readAnalyticsConsent.mockResolvedValue(true);
     mocks.readAnalytics.mockReturnValue({ privacyConsentAccepted: true });
     const preview = await previewManual() as { previewToken: string };
@@ -333,20 +384,20 @@ describe('manual log upload IPC', () => {
     mocks.readAnalyticsConsent.mockResolvedValue(false);
     mocks.readAnalytics.mockReturnValue({ privacyConsentAccepted: false });
     await expect(upload({ previewToken: preview.previewToken })).rejects.toThrow('[PRIVACY_CONSENT_REQUIRED]');
-    expect(mocks.clearAllMarkers).toHaveBeenCalledTimes(1);
+    expect(clearAllMarkers).toHaveBeenCalledTimes(1);
     expect(mocks.send).not.toHaveBeenCalled();
 
-    mocks.clearAllMarkers.mockClear();
+    clearAllMarkers.mockClear();
     mocks.target.mockReturnValue(null);
     await expect(upload({ previewToken: preview.previewToken })).rejects.toThrow('[LOG_UPLOAD_UNAVAILABLE]');
-    expect(mocks.clearAllMarkers).not.toHaveBeenCalled();
+    expect(clearAllMarkers).not.toHaveBeenCalled();
 
-    mocks.clearAllMarkers.mockClear();
+    clearAllMarkers.mockClear();
     mocks.target.mockReturnValue({});
     mocks.consentReadable.mockReturnValue(false);
     mocks.readAnalyticsConsent.mockResolvedValue(null);
     await expect(upload({ previewToken: preview.previewToken })).rejects.toThrow('[PRIVACY_CONSENT_REQUIRED]');
-    expect(mocks.clearAllMarkers).not.toHaveBeenCalled();
+    expect(clearAllMarkers).not.toHaveBeenCalled();
   });
 
   it('actively evicts cached manual preview on TTL expiry and resets timer on refresh', async () => {

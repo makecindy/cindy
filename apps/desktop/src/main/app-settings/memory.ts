@@ -1,4 +1,4 @@
-import type { MakerMemoryManager } from '@cindy/maker-core';
+import type { Maker, MakerMemoryManager } from '@cindy/maker-core';
 import { z } from 'zod';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import type { AppSettingsSection, AppSettingsWriteGuard } from './service.js';
@@ -52,6 +52,28 @@ export async function updateMakerMemorySettings(enabled: boolean, nativePatch: N
       }
     },
   });
+}
+
+export async function updateNativeMemorySettings(
+  agentKind: 'claude-code' | 'codex',
+  enabled: boolean,
+  deps: {
+    maker: Pick<Maker, 'setAgentMemory'>;
+    writeMemorySetting: typeof writeMemorySetting;
+    log: { warn(message: string, meta: Record<string, unknown>): void };
+  },
+  guard?: AppSettingsWriteGuard,
+) {
+  guard?.assertUnchanged();
+  const { isCustomized, customizedKeys, defaults } =
+    deps.writeMemorySetting(agentKind === 'claude-code' ? 'claudeCode' : agentKind, enabled);
+  const result = await deps.maker.setAgentMemory(agentKind, enabled).catch((error: unknown) => {
+    deps.log.warn('memory:set was saved but not applied yet; it will apply on the next session', {
+      agentKind, enabled, error: error instanceof Error ? error.message : String(error),
+    });
+    return { effective: 'next-session' as const };
+  });
+  return { ...result, isCustomized, customizedKeys, defaults };
 }
 
 interface MemorySectionDeps {

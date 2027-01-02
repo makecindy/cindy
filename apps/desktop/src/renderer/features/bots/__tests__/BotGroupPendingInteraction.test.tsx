@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { questionDecisionInFlightKey, questionDecisionsInFlight } from '@/lib/questionDecisionsInFlight';
 import { BotGroupPendingInteraction } from '../BotGroupPendingInteraction';
 
 const mocks = vi.hoisted(() => ({
@@ -93,6 +94,24 @@ describe('BotGroupPendingInteraction', () => {
   it('reuses the question card for the lane', () => {
     mocks.light = { ...EMPTY, pendingAskUser: { requestId: 'q1', questions: [] } };
     render(<BotGroupPendingInteraction sessionId="lane" bot={bot} />);
+    expect(screen.getByText('ask:lane')).toBeTruthy();
+  });
+
+  it('puts the card away while its answer is being delivered and brings it back when that fails', () => {
+    const permission = { requestId: 'r1', toolName: 'Bash', input: {} };
+    mocks.light = { ...EMPTY, pendingPermission: { ...permission, submitting: true } };
+    const view = render(<BotGroupPendingInteraction sessionId="lane" bot={bot} />);
+    expect(view.container.textContent).toBe('');
+    mocks.light = { ...EMPTY, pendingPermission: { ...permission, submitting: false, submissionFailed: true } };
+    view.rerender(<BotGroupPendingInteraction sessionId="lane" bot={bot} />);
+    expect(screen.getByText('permission:咪咪')).toBeTruthy();
+
+    mocks.light = { ...EMPTY, pendingAskUser: { requestId: 'q1', questions: [] } };
+    view.rerender(<BotGroupPendingInteraction sessionId="lane" bot={bot} />);
+    const key = questionDecisionInFlightKey('lane', 'q1');
+    act(() => questionDecisionsInFlight.add(key));
+    expect(view.container.textContent).toBe('');
+    act(() => questionDecisionsInFlight.delete(key));
     expect(screen.getByText('ask:lane')).toBeTruthy();
   });
 

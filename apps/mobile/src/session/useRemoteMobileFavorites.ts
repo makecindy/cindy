@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { AppState } from "react-native";
 import {
   MODEL_FAVORITES_GET,
@@ -7,7 +7,7 @@ import {
   type RemoteModelFavorite,
   type ModelFavoriteMutation,
 } from "@cindy/device-link";
-import { withTransientRemoteRetry } from "@cindy/maker-shared/device-link-contract";
+import { withTransientRemoteRetry } from "@/device-link/remoteRetry";
 import { subscribeRemoteFavoritesChanged } from "@/device-link/DeviceLinkContext";
 import { useDeviceLinkPeerRecovery } from "@/device-link/deviceLinkStateStore";
 import { useDeviceLinkActions } from "@/device-link/useDeviceLinkActions";
@@ -34,6 +34,7 @@ import {
 import type { MobileModelFavorite } from "./unifiedMobileModels";
 
 const lastFavorites = new Map<string, RemoteModelFavorite[]>();
+const EMPTY_REMOTE_FAVORITES: RemoteModelFavorite[] = [];
 export function clearRemoteMobileFavoritesCache(): void {
   lastFavorites.clear();
 }
@@ -220,11 +221,12 @@ export function useRemoteMobileFavorites(scope: string, visible: boolean) {
     ? (getColdStartValue("favorites", deviceId, { allowRetainedDisplay: true }) ?? undefined)
     : undefined;
   const loaded = state?.binding === binding || cached !== undefined;
-  const items = state?.binding === binding ? state.items : (cached ?? diskCached ?? []);
+  const items = state?.binding === binding ? state.items : (cached ?? diskCached ?? EMPTY_REMOTE_FAVORITES);
+  const mappedItems = useMemo(() => items.map(mobileFavorite), [items]);
   const error = errorState?.binding === binding ? errorState.error : null;
   return {
     ready: !!deviceId && loaded && status === "online" && !unavailable,
-    items: items.map(mobileFavorite),
+    items: mappedItems,
     error,
     save: async (next: MobileModelFavorite[]) => {
       const mutation = mobileFavoriteMutation(items, next);

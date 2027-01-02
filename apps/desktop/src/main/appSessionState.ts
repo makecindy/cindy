@@ -156,6 +156,15 @@ export function activeOwnerScopeKey(): string {
   return `${session.mode}:${session.dataOwnerId ?? 'none'}:${session.generation}`;
 }
 
+export function activeDataOwnerStorageKey(): string {
+  const ownerId = ensureLoaded().dataOwnerId;
+  return ownerId ? dataOwnerStorageKey(ownerId) : 'none';
+}
+
+export function activeProfileStorageKey(): string {
+  return dataOwnerStorageKey(path.resolve(getUserDataDir()));
+}
+
 export function beginAppSessionBoundary(): () => void {
   boundaryDepth += 1;
   invalidateSessionRequests();
@@ -174,6 +183,18 @@ export function isAppSessionBoundaryPending(): boolean {
 
 export function isAppSessionBoundaryLocallyPending(): boolean {
   return boundaryDepth > 0;
+}
+
+function saveActiveMode(mode: AppSessionMode): void {
+  try {
+    store.writePatch({ activeMode: mode });
+  } catch (error) {
+    if (!store.isUnreadable()) throw error;
+    log.warn('app session mode could not be saved; it applies until this run ends', {
+      mode,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
 }
 
 export function commitActiveAppSession(
@@ -196,7 +217,7 @@ export function commitActiveAppSession(
     return { ...previous };
   }
 
-  store.writePatch({ activeMode: mode });
+  saveActiveMode(mode);
   invalidateSessionRequests();
   if (ownerChanged) appSessionCommitBoundaryHook?.();
   active = {

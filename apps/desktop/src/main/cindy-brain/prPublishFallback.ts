@@ -1216,6 +1216,31 @@ export interface PrPublishFallbackDeps {
   };
 }
 
+const pendingPrFallbacks = new Map<string, Set<Promise<void>>>();
+
+export function trackPendingPrPublishFallback(sessionId: string, task: Promise<unknown>): void {
+  let active = pendingPrFallbacks.get(sessionId);
+  if (!active) {
+    active = new Set();
+    pendingPrFallbacks.set(sessionId, active);
+  }
+  const tracked = Promise.resolve(task)
+    .then(() => undefined, () => undefined)
+    .finally(() => {
+      active.delete(tracked);
+      if (active.size === 0 && pendingPrFallbacks.get(sessionId) === active) {
+        pendingPrFallbacks.delete(sessionId);
+      }
+    });
+  active.add(tracked);
+}
+
+export function pendingPrPublishFallback(sessionId: string): Promise<void> | undefined {
+  const active = pendingPrFallbacks.get(sessionId);
+  if (!active || active.size === 0) return undefined;
+  return Promise.all([...active]).then(() => undefined);
+}
+
 export async function runPublishedPrCardFallback(
   deps: PrPublishFallbackDeps,
   sessionId: string,

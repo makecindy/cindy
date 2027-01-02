@@ -17,6 +17,7 @@ import * as ledger from '../../../desktop/src/main/cindy-media/ledger.js';
 import type { MediaDownloadContext } from '../../../desktop/src/main/cindy-media/mediaDownloadCore.js';
 import type { MediaRefCompensationScope } from '../../../desktop/src/main/cindy-media/refCompensationJournal.js';
 import type { GhostPipeModelResult, InstalledGhost } from '../../../desktop/src/shared/ghost.js';
+import { waitForMediaCatalog } from './pluginMediaCatalogWait.js';
 
 export const HOST_CINDY_IMAGE_KINDS: ReadonlySet<string> = new Set(['gen_image', 'edit_image']);
 
@@ -38,6 +39,7 @@ export interface HostPluginImageOwner {
 export interface HostPluginImageCall {
   isLive(): boolean;
   signal?: AbortSignal;
+  prepareSignal?: AbortSignal;
 }
 
 export interface HostPluginCindyImagePorts {
@@ -143,7 +145,10 @@ export function createHostPluginCindyImages(
     const action: LegacyCindyMediaAction = p?.kind === 'edit_image' ? 'edit' : 'generate';
     const declared: readonly string[] = ghost?.enabled ? ghost.manifest.cindy?.image ?? [] : [];
     if (!declared.includes(action) || typeof p?.prompt !== 'string' || p.prompt.trim().length === 0) return null;
-    await ports.prepare().catch(() => undefined);
+    const call = scope.call();
+    if (!await waitForMediaCatalog(() => ports.prepare(), call?.prepareSignal) || call?.prepareSignal?.aborted) {
+      return { ok: false, errorCode: 'UNAVAILABLE', message: PAGE_UNAVAILABLE };
+    }
     if (p.providerId !== undefined && p.providerId !== 'xd') return GATEWAY_ONLY;
     if (typeof p.model === 'string'
       && !matchesModel([...ports.config(action).models.map(model => model.id), ...ports.gatewayModelIds()], p.model)) {

@@ -196,6 +196,120 @@ describe('provider share api', () => {
     expect(calls[0]).toEqual({ path: `/api/device-link/provider-shares/links/${digest}/revoke`, body: {} });
     await expect(api({ linkId: digest, status: 'withdrawn' }).revokeLink('not-a-digest')).rejects.toThrow('Invalid provider share link id');
   });
+
+  it('parses invitations separately from received shares, parses owned pendingAcceptance/ownerPaused, and accepts invitations', async () => {
+    const invitedAt = '2026-12-28T00:00:00.000Z';
+    const received = await api({
+      shares: [],
+      invitations: [{
+        shareId: 's-inv',
+        memberId: 'm-inv',
+        providerId: 'anthropic',
+        providerLabel: 'Claude',
+        hostDeviceId: 'host-1',
+        deviceName: 'Cindy',
+        owner: { displayName: 'Owner', avatarUrl: null, region: 'cn' },
+        invitedAt,
+        ownerPaused: true,
+      }],
+    }).listReceived();
+    expect(received).toHaveLength(0);
+    expect(received.invitations).toEqual([{
+      shareId: 's-inv',
+      memberId: 'm-inv',
+      providerId: 'anthropic',
+      providerLabel: 'Claude',
+      hostDeviceId: 'host-1',
+      deviceName: 'Cindy',
+      owner: { displayName: 'Owner', avatarUrl: null, region: 'cn' },
+      invitedAt,
+      ownerPaused: true,
+    }]);
+
+    const legacy = await api({ shares: [] }).listReceived();
+    expect(legacy.invitations).toBeUndefined();
+
+    const owned = await api({
+      shares: [{
+        shareId: 's1',
+        providerId: 'anthropic',
+        providerLabel: 'Claude',
+        hostDeviceId: 'host-1',
+        createdAt: invitedAt,
+        members: [{
+          memberId: 'm-pending',
+          displayName: 'Colleague',
+          avatarUrl: null,
+          region: 'cn',
+          status: 'paused',
+          joinedAt: invitedAt,
+          pendingAcceptance: true,
+          ownerPaused: false,
+        }],
+        requests: [],
+      }],
+    }).listOwned();
+    expect(owned[0].members[0]).toMatchObject({
+      memberId: 'm-pending',
+      status: 'paused',
+      pendingAcceptance: true,
+      ownerPaused: false,
+    });
+
+    const calls: Array<{ path: string; body?: unknown }> = [];
+    const accepted = await api(
+      { shareId: 's-inv', memberId: 'm-inv', status: 'active', ownerPaused: false },
+      calls,
+    ).acceptInvitation('m-inv');
+    expect(accepted).toEqual({ shareId: 's-inv', memberId: 'm-inv', status: 'active', ownerPaused: false });
+    expect(calls[0]).toEqual({ path: '/api/device-link/provider-shares/received/m-inv/accept', body: {} });
+  });
+
+  it('skips malformed invitations without breaking valid shares or other valid invitations', async () => {
+    const invitedAt = '2026-12-28T00:00:00.000Z';
+    const validShare = {
+      shareId: 's-ok',
+      memberId: 'm-ok',
+      providerId: 'openai',
+      providerLabel: 'OpenAI',
+      hostDeviceId: 'host-1',
+      deviceName: 'Cindy',
+      owner: { displayName: 'Owner', avatarUrl: null, region: 'cn' },
+      status: 'active',
+      hostOnline: true,
+      hostCapable: true,
+    };
+    const validInvitation = {
+      shareId: 's-inv-good',
+      memberId: 'm-inv-good',
+      providerId: 'anthropic',
+      providerLabel: 'Claude',
+      hostDeviceId: 'host-1',
+      deviceName: 'Cindy',
+      owner: { displayName: 'Owner', avatarUrl: null, region: 'cn' },
+      invitedAt,
+      ownerPaused: false,
+    };
+    const received = await api({
+      shares: [validShare],
+      invitations: [
+        null,
+        { ...validInvitation, shareId: 'bad id with spaces' },
+        { ...validInvitation, invitedAt: 'not-a-timestamp' },
+        validInvitation,
+      ],
+    }).listReceived();
+    expect(received).toHaveLength(1);
+    expect(received[0].shareId).toBe('s-ok');
+    expect(received.invitations).toEqual([validInvitation]);
+
+    const nonArray = await api({
+      shares: [validShare],
+      invitations: 'unexpected',
+    }).listReceived();
+    expect(nonArray).toHaveLength(1);
+    expect(nonArray.invitations).toEqual([]);
+  });
 });
 
 describe('provider share received catalogs', () => {

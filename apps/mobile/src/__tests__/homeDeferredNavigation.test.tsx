@@ -199,7 +199,7 @@ it.each(destinations)('keeps single-column native entry: $pathname $params', hre
 
 it('waits for drawer exit, then dispatches once using the live route owner', () => {
   const queued: Array<() => void> = [];
-  function List() { push = useTaskListNavigation({ sidebar: true, runNavigation: action => queued.push(action) }); return null; }
+  function List() { push = useTaskListNavigation({ sidebar: true, runNavigation: action => { queued.push(action); } }); return null; }
   const show = (active: boolean) => act(() => root.render(<NavigationContext.Provider value={navigation}>
     <HomePresentationFocus active={active}><List /></HomePresentationFocus></NavigationContext.Provider>));
   const href = { pathname: '/companions/groups/[groupId]' as const, params: { groupId: 'next' } };

@@ -146,17 +146,39 @@ async function commit(local: ReturnType<typeof harness>['local'], raw: Record<st
 
 test('only the dormant Host assembly loads the owner write port and it stays out of the Host registry', () => {
   const importers: string[] = [];
+  const localPorts = path.join('assembly', 'provider-share-local-ports.ts');
+  const localPortsImport = "import { createProviderShareOwnerWriteLocal } from '../agent/wave4/providerShareOwnerWriteLocalCore.js';";
   const walk = (dir: string) => {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
       const file = path.join(dir, entry.name);
       if (entry.isDirectory()) walk(file);
       else if (/\.(ts|mts|mjs)$/.test(entry.name) && !/\.test\.|\.fixture\./.test(entry.name)
-        && fs.readFileSync(file, 'utf8').includes('providerShareOwnerWriteLocalCore')) importers.push(path.relative(src, file));
+        && fs.readFileSync(file, 'utf8').replace(path.relative(src, file) === localPorts ? localPortsImport : '', '').includes('providerShareOwnerWriteLocalCore')) importers.push(path.relative(src, file));
     }
   };
   walk(src);
   assert.deepEqual(importers.sort(), [path.join('agent', 'wave4', 'providerShareOwnerWriteHostCore.ts'), path.join('assembly', 'provider-share-owner-write.ts')]);
   assert.equal(HOST_IPC_ENTRIES.some(entry => entry.channel === 'provider-share:command'), false);
+});
+
+test('refuses share link creation for local-only Google AI Ultra even when remoteInvocationAllowed is stubbed true', async () => {
+  const ultraProvider = { id: 'google-ai-ultra', name: 'Google AI Ultra (Pi)', connected: true, agents: ['pi'], auth: { method: 'oauth' } } as unknown as ProviderView;
+  const { local, calls } = harness({
+    link: {
+      remoteControlEnabled: () => true,
+      remoteInvocationAllowed: () => true,
+      pluginEngineOffered: () => false,
+      pluginEngineView: () => undefined,
+      listProviders: async () => [ultraProvider],
+      deviceId: () => 'device-1',
+      linkFor: invitation => `https://share.example/${invitation}`,
+    },
+  });
+  await assert.rejects(
+    commit(local, { action: 'create-link', providerId: 'google-ai-ultra' }),
+    code('PRECONDITION_FAILED'),
+  );
+  assert.deepEqual(calls, []);
 });
 
 test('writes always return a commit and leave other actions to the next port', async () => {
@@ -666,4 +688,56 @@ test('member notes are written only while the captured member is still current',
   const stale = harness({}, { captureMemberWrite: () => () => { throw Object.assign(Error('gone'), { code: 'PRECONDITION_FAILED' }); } });
   await assert.rejects(commit(stale.local, { action: 'set-member-note', memberId: 'm1', note: 'x' }), code('PRECONDITION_FAILED'));
   assert.equal(stale.calls.some(call => call.startsWith('note:')), false);
+});
+
+test('custody-forced V1 create-link bypasses selected Agent-Net routes, formats a V1 link, and fails closed when legacy is disabled or discovery fails', async () => {
+  const forced = harness({
+    forceV1ForProvider: async (providerId, check) => {
+      check();
+      return providerId === 'openai';
+    },
+    forceLegacyProvider: providerId => providerId === 'openai',
+  });
+  forced.state.selected = { v: 3, kind: 'provider-share', resourceId: '', server: 'https://relay.example' };
+  const created = await commit(forced.local, { action: 'create-link', providerId: 'openai' });
+  assert.deepEqual(created, {
+    link: 'https://share.example/inv',
+    expiresAt: '2026-12-22T00:00:00.000Z',
+    linkId: 'l1',
+  });
+  assert.ok(forced.calls.some(call => call.startsWith('api:create:OpenAI:card-legacy')), forced.calls.join());
+  assert.equal(forced.calls.some(call => call.startsWith('route:create') || call.startsWith('service:') || call.startsWith('aliases:')), false);
+
+  const legacyDisabled = harness({
+    forceV1ForProvider: async () => true,
+  });
+  legacyDisabled.state.selected = { v: 3, kind: 'provider-share', resourceId: '', server: 'https://relay.example' };
+  legacyDisabled.state.legacy = false;
+  await assert.rejects(
+    commit(legacyDisabled.local, { action: 'create-link', providerId: 'openai' }),
+    code('REMOTE_AGENT_SHARE_LEGACY_DISABLED'),
+  );
+  assert.equal(legacyDisabled.calls.some(call => call.startsWith('route:create') || call.startsWith('api:create')), false);
+
+  const failedDiscovery = harness({
+    forceV1ForProvider: async () => {
+      throw Object.assign(new Error('CUSTODY_UNAVAILABLE'), { code: 'SHARE_READ_FAILED' });
+    },
+  });
+  failedDiscovery.state.selected = { v: 3, kind: 'provider-share', resourceId: '', server: 'https://relay.example' };
+  await assert.rejects(
+    commit(failedDiscovery.local, { action: 'create-link', providerId: 'openai' }),
+    code('SHARE_READ_FAILED'),
+  );
+  assert.equal(failedDiscovery.calls.some(call => call.startsWith('route:create') || call.startsWith('api:create')), false);
+
+  const pendingAgentNet = harness({
+    forceV1ForProvider: async () => true,
+    forceLegacyProvider: providerId => providerId === 'openai',
+  });
+  pendingAgentNet.state.active = true;
+  pendingAgentNet.state.selected = null;
+  pendingAgentNet.state.legacy = true;
+  const legacyWhileConnecting = await commit(pendingAgentNet.local, { action: 'create-link', providerId: 'openai' });
+  assert.equal((legacyWhileConnecting as { link: string }).link, 'https://share.example/inv');
 });

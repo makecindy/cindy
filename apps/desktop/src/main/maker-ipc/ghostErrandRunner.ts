@@ -98,7 +98,7 @@ export function createGhostErrandRunner(deps: GhostErrandRunnerDeps): GhostErran
     if (row.model !== execution.model || (row.providerId ?? null) !== (execution.providerId ?? null)) return false;
     if (explicitLocation && (row.agentDeviceId ?? null) !== (execution.agentDeviceId ?? null)) return false;
     if (row.effort && row.effort !== execution.effort) return false;
-    if ((row.fastMode ?? false) !== execution.fastMode) return false;
+    if (execution.agentKind !== 'acp' && (row.fastMode ?? false) !== execution.fastMode) return false;
     if (row.permissionMode !== permissionMode) return false;
     if (effectiveDir) {
       if (row.workspaceKind !== 'project' || row.workingDir !== effectiveDir) return false;

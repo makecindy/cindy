@@ -1,15 +1,12 @@
 // @vitest-environment jsdom
 
 import { act, cleanup, render, screen } from '@testing-library/react';
+import { createInstance } from 'i18next';
+import { I18nextProvider } from 'react-i18next';
 import { afterEach, expect, it, vi } from 'vitest';
 import { WorktreeProvider } from '@/contexts/WorktreeContext';
+import common from '@/i18n/locales/en/common.json';
 import { WorktreeCheckoutNotice } from '../WorktreeCheckoutNotice';
-
-vi.mock('react-i18next', () => ({
-  useTranslation: () => ({
-    t: (key: string, options?: { branch: string }) => options?.branch ?? key,
-  }),
-}));
 
 afterEach(() => {
   cleanup();
@@ -17,7 +14,10 @@ afterEach(() => {
 });
 
 it('shows only the selected reservation from the workspace snapshot and clears it after checkout', async () => {
+  const i18n = createInstance();
+  await i18n.init({ lng: 'en', resources: { en: { translation: common } }, interpolation: { escapeValue: false } });
   const pending = {
+    name: 'reserved',
     sessionId: 'pending',
     path: '/repo/.cindy-worktrees/pending',
     branch: 'cindy/reserved',
@@ -46,11 +46,15 @@ it('shows only the selected reservation from the workspace snapshot and clears i
 
   const notice = (sessionId: string) => (
     <WorktreeProvider>
-      <WorktreeCheckoutNotice sessionId={sessionId} />
+      <I18nextProvider i18n={i18n}>
+        <WorktreeCheckoutNotice sessionId={sessionId} />
+      </I18nextProvider>
     </WorktreeProvider>
   );
   const view = render(notice('pending'));
   expect((await screen.findByRole('status')).textContent).toContain('cindy/reserved');
+  expect(screen.getByRole('status').textContent).toContain('Workspace reserved');
+  expect(screen.getByRole('status').textContent).toContain('desktop actions');
   view.rerender(notice('immediate'));
   expect(screen.queryByRole('status')).toBeNull();
   view.rerender(notice('pending'));

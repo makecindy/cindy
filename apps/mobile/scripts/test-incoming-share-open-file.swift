@@ -230,7 +230,7 @@ enum IncomingShareOpenFileTest {
       allowedInboxDir: inbox,
       maxCopyBytes: 5
     ) { _ in fatalError("Oversized file must not write snapshot") }
-    precondition(budgetOutcome == .failed("copy_budget_exceeded"))
+    precondition(budgetOutcome == .failed("file_too_large"))
 
     let spaceOutcome = IncomingShareOpenFileIntake.importFile(
       from: externalBig,
@@ -239,7 +239,7 @@ enum IncomingShareOpenFileTest {
       allowedInboxDir: inbox,
       availableBytes: { IncomingShareOpenFileIntake.minFreeBytes + 4 }
     ) { _ in fatalError("Low-space copy must not write snapshot") }
-    precondition(spaceOutcome == .failed("copy_budget_exceeded"))
+    precondition(spaceOutcome == .failed("no_space"))
 
     let slotFailInbox = inbox.appendingPathComponent("keep-on-slot-fail.txt")
     try Data("keep".utf8).write(to: slotFailInbox)
@@ -269,6 +269,53 @@ enum IncomingShareOpenFileTest {
 
     let afterFailCount = (try FileManager.default.contentsOfDirectory(atPath: appGroup.path)).count
     precondition(afterFailCount == beforePrivateCount, "Failed imports must roll back created share directories")
+
+    let gate = IncomingShareOpenFileGate()
+    var cancelCallbackFired = false
+    let staleToken = gate.begin {
+      cancelCallbackFired = true
+    }
+    var staleSnapshotWritten = false
+    let accountSwitchOutcome = IncomingShareOpenFileIntake.importFile(
+      from: externalBig,
+      containerDir: appGroup,
+      privateRoots: privateRoots,
+      allowedInboxDir: inbox,
+      isCancelled: { staleToken.isCancelled }
+    ) { encoded in
+      gate.invalidatePending()
+      try staleToken.check()
+      _ = try IncomingShareSlot.makeSnapshot(encoded)
+      staleSnapshotWritten = true
+    }
+    staleToken.finish()
+    precondition(accountSwitchOutcome == .failed("cancelled"))
+    precondition(cancelCallbackFired, "Pending import must receive cancellation callback on account boundary")
+    precondition(!staleSnapshotWritten, "Stale import must not commit snapshot after account boundary")
+    let afterAccountCancelCount = (try FileManager.default.contentsOfDirectory(atPath: appGroup.path)).count
+    precondition(afterAccountCancelCount == beforePrivateCount, "Cancelled import on account boundary must roll back copied directory")
+
+    var finishedCallbackFired = false
+    let freshToken = gate.begin {
+      finishedCallbackFired = true
+    }
+    let freshOutcome = IncomingShareOpenFileIntake.importFile(
+      from: externalBig,
+      containerDir: appGroup,
+      privateRoots: privateRoots,
+      allowedInboxDir: inbox,
+      isCancelled: { freshToken.isCancelled }
+    ) { encoded in
+      try freshToken.check()
+      _ = try IncomingShareSlot.makeSnapshot(encoded)
+    }
+    freshToken.finish()
+    guard case .success(let freshCopied) = freshOutcome else {
+      fatalError("Expected new-generation import after invalidatePending to succeed, got \(freshOutcome)")
+    }
+    try? FileManager.default.removeItem(at: freshCopied.deletingLastPathComponent())
+    gate.invalidatePending()
+    precondition(!finishedCallbackFired, "Completed token must not receive cancellation callback on later invalidation")
 
     let reusedInbox = inbox.appendingPathComponent("A file.txt")
     try Data("first document".utf8).write(to: reusedInbox)

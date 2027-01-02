@@ -2,7 +2,7 @@ import { AgentNetClockOffsetStore, PROVIDER_SHARE_MEMBERSHIPS_FEATURE, SHARING_A
   sharedAgentNetClockOffsets, sharingAccountPayload, stripTrailingSlashes, type ProviderShareMembership } from '@cindy/agent-net-protocol';
 import { toBase64Url, utf8 } from './portableBytes.js';
 import type { AgentNetSigner } from './portableClient.js';
-import { AgentNetSharingError, readBoundedSharingText, sharingCardLifetimeMs, sharingRetryDeadline } from './sharingClient.js';
+import { AgentNetSharingError, readSharingJson, sharingCardLifetimeMs, sharingRetryDeadline } from './sharingClient.js';
 
 export const PROVIDER_SHARE_MEMBERSHIPS_PATH = '/api/agent-net/sharing/provider-shares/memberships';
 export const PROVIDER_SHARE_MEMBERSHIPS_SUPPORTED_RECHECK_MS = 6 * 60 * 60_000;
@@ -25,13 +25,6 @@ function secureBase(server: string): string {
   if (url.username || url.password || url.search || url.hash || (url.protocol !== 'https:'
     && !(url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)))) throw new Error('SECURE_AGENT_NET_URL_REQUIRED');
   return stripTrailingSlashes(server);
-}
-async function readBody(response: Response): Promise<unknown> {
-  const text = await readBoundedSharingText(response);
-  try { return JSON.parse(text); } catch {
-    if (response.ok) throw new Error('INVALID_SHARING_RESPONSE');
-    return undefined;
-  }
 }
 function abortable<T>(work: Promise<T>, signal?: AbortSignal): Promise<T> {
   if (!signal) return work;
@@ -72,7 +65,7 @@ export function createProviderShareMembershipReader(options: ProviderShareMember
     const response = await fetcher(base + '/api/agent-net/info', { method: 'GET', redirect: 'error', signal });
     options.assertCurrent();
     if (!response.redirected) clockOffsets.syncFromDateHeader(base, extractDateHeader(response.headers));
-    const info = await readBody(response); options.assertCurrent();
+    const info = await readSharingJson(response, 'directory'); options.assertCurrent();
     if (!response.ok) throw new AgentNetSharingError(response.status, 'AGENT_NET_INFO_UNAVAILABLE',
       response.status === 429 ? sharingRetryDeadline(response.headers) : undefined);
     const features = (info as { features?: unknown } | null)?.features;
@@ -101,7 +94,7 @@ export function createProviderShareMembershipReader(options: ProviderShareMember
         const clockAdjusted = response.redirected
           ? clockOffsets.hasDiverged(base, signedOffset)
           : clockOffsets.syncFromDateHeader(base, extractDateHeader(response.headers), signedOffset);
-        const value = await readBody(response); options.assertCurrent();
+        const value = await readSharingJson(response, 'directory'); options.assertCurrent();
         if (!response.ok) {
           const code = (value as { error?: { code?: unknown } } | undefined)?.error?.code;
           const errorCode = typeof code === 'string' && /^[A-Z0-9_]{1,80}$/.test(code) ? code : 'AGENT_NET_SHARING_FAILED';

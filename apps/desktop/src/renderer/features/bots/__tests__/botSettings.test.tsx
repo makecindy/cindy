@@ -696,6 +696,21 @@ describe('Bot settings profile consolidation', () => {
     expect(patch.capabilities).not.toHaveProperty('modelGroup');
   });
 
+  it('给伙伴换模型时保留当前权限：首页恢复模型只提交模型设置', async () => {
+    const emptyBot = bot({
+      capabilities: capabilities({ modelChain: [], model: '', permissions: 'trusted' }), sessions: [], canonicalSessionId: undefined,
+    });
+    mocks.profiles = [emptyBot];
+    mocks.params = { botId: emptyBot.id };
+    render(<BotsHomeView />);
+    fireEvent.click(screen.getByTestId('model-selector'));
+    await waitFor(() => expect(mocks.updateBotProfile).toHaveBeenCalledOnce());
+    const [[, patch]] = mocks.updateBotProfile.mock.calls;
+    expect(Object.keys(patch.capabilities as object).sort()).toEqual([
+      'effort', 'fastMode', 'harness', 'model', 'modelChain', 'modelChainOverride', 'modelOverride', 'providerId',
+    ]);
+  });
+
   it('lets an empty-chain companion browse models when another computer is online', () => {
     const emptyBot = bot({ capabilities: capabilities({ modelChain: [], model: '' }), sessions: [], canonicalSessionId: undefined });
     mocks.profiles = [emptyBot];

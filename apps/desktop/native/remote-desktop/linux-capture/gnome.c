@@ -820,7 +820,21 @@ int main(int argc, char **argv) {
       pw_loop_iterate(g.loop, 0);
     while (g_main_context_iteration(NULL, FALSE))
       ;
-    if (g.closed || g.failed)
+    if (g.failed && !g.closed) {
+      GVariant *reply = call(SCREEN_CAST, SCREEN_CAST_PATH,
+                             "org.freedesktop.DBus.Properties", "Get",
+                             g_variant_new("(ss)", SCREEN_CAST, "Version"),
+                             "(v)");
+      if (reply)
+        g_variant_unref(reply);
+      while (g_main_context_iteration(NULL, FALSE))
+        ;
+    }
+    if (g.closed) {
+      status = 6;
+      break;
+    }
+    if (g.failed)
       break;
     if (fds[0].revents & (POLLIN | POLLHUP)) {
       char command;

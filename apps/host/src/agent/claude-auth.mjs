@@ -26,12 +26,22 @@ export function configureHostOwner(options) {
 }
 
 /**
- * @param {{binary: string, env: NodeJS.ProcessEnv, timeoutMs?: number}} options
+ * @param {{binary: string | (() => string | null), env: NodeJS.ProcessEnv, timeoutMs?: number}} options
  * @returns {Promise<{cliLoggedIn: boolean, allowed: boolean, connected: boolean}>}
  */
 export async function readClaudeSubscriptionState(options) {
+  let binary;
+  try {
+    binary = typeof options.binary === 'function' ? options.binary() : options.binary;
+  } catch {
+    binary = null;
+  }
+  if (!binary) {
+    const connected = hasClaudeNativeLogin();
+    return { cliLoggedIn: false, allowed: false, connected };
+  }
   const status = await readClaudeCliLoginStatusBySpawn({
-    binary: options.binary,
+    binary,
     env: options.env,
     timeoutMs: options.timeoutMs ?? 20_000,
   }).catch(() => null);

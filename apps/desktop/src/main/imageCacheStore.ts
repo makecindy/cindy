@@ -140,11 +140,16 @@ function isMetaFilename(filename: string): boolean {
 }
 
 function parseSessionImageUrl(url: string): { sessionId: string; filename: string } | null {
-  if (typeof url !== 'string' || !url.startsWith(`${SCHEME}://`)) return null;
+  if (typeof url !== 'string' || !url.startsWith(`${SCHEME}://`) || url.includes('?') || url.includes('#')) {
+    return null;
+  }
   let parsed: URL;
   try {
     parsed = new URL(url);
   } catch {
+    return null;
+  }
+  if (parsed.username || parsed.password || parsed.port || parsed.search || parsed.hash) {
     return null;
   }
 
@@ -158,6 +163,7 @@ function parseSessionImageUrl(url: string): { sessionId: string; filename: strin
   } catch {
     return null;
   }
+  if (isMetaFilename(filename)) return null;
 
   try {
     assertSafeSessionId(host);
@@ -494,14 +500,20 @@ async function sweepDraftImages(params: {
   return result;
 }
 
-function resolveSafe(url: string): { absPath: string; mimeType: string } {
+function resolveSafeInternal(url: string): { absPath: string; mimeType: string; rootDir: string } {
   if (typeof url !== 'string' || !url.startsWith(`${SCHEME}://`)) {
     throw new Error('xdt-image: invalid url');
+  }
+  if (url.includes('?') || url.includes('#')) {
+    throw new Error('xdt-image: malformed url');
   }
   let parsed: URL;
   try {
     parsed = new URL(url);
   } catch {
+    throw new Error('xdt-image: malformed url');
+  }
+  if (parsed.username || parsed.password || parsed.port || parsed.search || parsed.hash) {
     throw new Error('xdt-image: malformed url');
   }
   let host: string;
@@ -522,7 +534,8 @@ function resolveSafe(url: string): { absPath: string; mimeType: string } {
     filename.includes('..') ||
     filename.includes('\0') ||
     filename.includes('/') ||
-    filename.includes('\\')
+    filename.includes('\\') ||
+    isMetaFilename(filename)
   ) {
     throw new Error('xdt-image: path out of bounds');
   }
@@ -536,7 +549,7 @@ function resolveSafe(url: string): { absPath: string; mimeType: string } {
     }
     const ext = path.extname(filename).toLowerCase();
     const mimeType = MIME_BY_EXT[ext] ?? 'application/octet-stream';
-    return { absPath, mimeType };
+    return { absPath, mimeType, rootDir: baseDir };
   }
 
   const sessionId = host;
@@ -554,7 +567,16 @@ function resolveSafe(url: string): { absPath: string; mimeType: string } {
 
   const ext = path.extname(filename).toLowerCase();
   const mimeType = MIME_BY_EXT[ext] ?? 'application/octet-stream';
+  return { absPath, mimeType, rootDir: cacheRoot };
+}
+
+function resolveSafe(url: string): { absPath: string; mimeType: string } {
+  const { absPath, mimeType } = resolveSafeInternal(url);
   return { absPath, mimeType };
+}
+
+function resolveRootForUrl(url: string): string {
+  return resolveSafeInternal(url).rootDir;
 }
 
 function resolveSessionImageLenient(input: string): { absPath: string; mimeType: string } {
@@ -644,5 +666,5 @@ async function removeSession(sessionId: string, assertWritable: () => void = () 
   }
 }
 
-return { parseSessionImageUrl, getCacheRoot, getSessionDir, copyFromPath, writeBuffer, writeBufferStable, isReservedImageUrl, toSessionImageCacheKey, collectSessionImageUrls, markFilesCommitted, sweepDraftImages, resolveSafe, resolveSessionImageLenient, readFile, readAsBase64, removeFile, removeSession };
+return { parseSessionImageUrl, getCacheRoot, getSessionDir, copyFromPath, writeBuffer, writeBufferStable, isReservedImageUrl, toSessionImageCacheKey, collectSessionImageUrls, markFilesCommitted, sweepDraftImages, resolveSafe, resolveRootForUrl, resolveSessionImageLenient, readFile, readAsBase64, removeFile, removeSession };
 }

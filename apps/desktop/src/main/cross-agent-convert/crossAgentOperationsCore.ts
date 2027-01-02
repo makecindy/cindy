@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
+import { isSameOrInside, isStrictlyInside } from '../git-snapshot/pathContainment.js';
 import { convertAll, type ConvertSummary } from './converter.js';
 import { detect as detectProject } from './detector.js';
 import type { AgentKind, DetectResult, MigrationItem, MigrationStepEvent } from './types.js';
@@ -66,9 +67,9 @@ async function assertInsideProject(workingDir: string, item: MigrationItem): Pro
   const realRoot = await fs.realpath(root);
   for (const candidate of projectPaths(workingDir, item)) {
     const resolved = path.resolve(candidate);
-    if (!resolved.startsWith(root + path.sep)) throw new Error('[OUTSIDE_PROJECT]');
+    if (!isStrictlyInside(root, resolved)) throw new Error('[OUTSIDE_PROJECT]');
     const real = await fs.realpath(await existingAncestor(resolved));
-    if (real !== realRoot && !real.startsWith(realRoot + path.sep)) throw new Error('[OUTSIDE_PROJECT]');
+    if (!isSameOrInside(realRoot, real)) throw new Error('[OUTSIDE_PROJECT]');
   }
 }
 

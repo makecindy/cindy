@@ -27,6 +27,7 @@ import { captureCutoverStartup, openProductionCutover } from '../agent/productio
 import { readHostEndpoint, readHostProcessStatus, requestHostStop } from '../control.mjs';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
+import { readSanitizedHostLogs } from '../test-support/host-logs.ts';
 
 const OWNER_ID = 'regional-proc-owner';
 const hostDir = fileURLToPath(new URL('../../', import.meta.url));
@@ -442,18 +443,7 @@ for (const edge of RECOVERY_EDGES) {
     t.diagnostic(
       `D8_SHUTDOWN edge=${edge} pid=${child.pid} code=${code} signal=${signal} stopAckMs=${Math.round(stopAckAt - stopRequestedAt)} exitMs=${Math.round(exitedAt - stopRequestedAt)}`,
     );
-    let hostLogs = '';
-    const logDir = path.join(profile, 'logs');
-    if (code !== 0 && fs.existsSync(logDir)) {
-      const files = fs.readdirSync(logDir).sort();
-      for (const file of files) {
-        const raw = fs.readFileSync(path.join(logDir, file), 'utf8');
-        const sanitized = raw
-          .replace(/Bearer\s+[A-Za-z0-9._~+/-]+/gi, 'Bearer [redacted]')
-          .replace(/(?:token|secret|password)["']?\s*[:=]\s*["']?[^\s,"'}]+/gi, '[redacted]');
-        hostLogs += `\n--- logs/${file} ---\n${sanitized.slice(-8000)}`;
-      }
-    }
+    const hostLogs = code === 0 ? '' : readSanitizedHostLogs(profile);
     assert.equal(
       code,
       0,

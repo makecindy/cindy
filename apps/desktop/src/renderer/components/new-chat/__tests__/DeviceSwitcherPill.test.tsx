@@ -26,6 +26,25 @@ const PEERS: SelectableDevice[] = [
 ];
 
 describe('DeviceSwitcherPill', () => {
+  it('keeps guest devices separate from ordinary remote control and denies missing policies', () => {
+    const share = {
+      shareId: 'guest', hostDeviceId: 'untrusted-host', deviceName: 'Shared Mac', online: true,
+      policy: { directories: ['/project'], worktree: 'optional', maxPermissionMode: 'ask' },
+    } as const;
+    const onChange = vi.fn();
+    const onSelectShare = vi.fn();
+    render(<DeviceSwitcherPill devices={[]} shared={[
+      { ...share, policy: { ...share.policy, directories: ['/project'] } },
+      { ...share, shareId: 'unavailable', deviceName: 'Pending', policy: undefined },
+    ]} value={null} onChange={onChange} onSelectShare={onSelectShare} open onOpenChange={vi.fn()} />);
+    expect(screen.getByText('deviceShare.received')).toBeTruthy();
+    const disabled = screen.getByRole('button', { name: /Pending/ }) as HTMLButtonElement;
+    expect(disabled.disabled).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: /Shared Mac/ }));
+    expect(onSelectShare).toHaveBeenCalledWith(share);
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
   it('shows the selected development instance and sends its original ID and name', () => {
     const release = { ...PEERS[3], deviceId: 'release-fixture', name: 'Workstation' };
     const development = { ...release, deviceId: 'dev-fixture' };

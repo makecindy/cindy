@@ -11,17 +11,19 @@ import {
   API, AGENT_NET_VERSION, MAX_FRAME_BYTES, MAX_MEDIA_OBJECT_BYTES, MAX_MEDIA_BINARY_CHUNK_BYTES, MAX_GRANT_LIFETIME_MS, MEDIA_NETWORK_QUOTA_BYTES, ID_PATTERN, KEY_PATTERN, notificationKeyPayload, decodeDatagrams, encodeDatagrams,
   type Delegation, type DeviceCertificate, type DeviceView, type JoinRequest, type PushRegistration, type DeviceMetadata,
   sharingOriginsPayload, sharingOriginsPolicyValid, type SharingOrigins, MAX_CONTROL_BYTES,
-  guestRequestPath, delegationPrincipalMatches, delegationEndpointCertificate, isAgentNetStunHost, PROVIDER_SHARE_MEMBERSHIPS_FEATURE,
+  guestRequestPath, delegationPrincipalMatches, delegationEndpointCertificate, isAgentNetStunHost, DEVICE_SHARE_FEATURE, PROVIDER_SHARE_MEMBERSHIPS_FEATURE,
 } from '@cindy/agent-net-protocol';
 import { sha256, verifySignature, verifyCertificate, verifyDelegation, verifyJoinRequest, verifyRequestProof, verifyRequestDigestProof, verifyTenantJoinRequest } from './identity.js';
-import { Store, type DeviceRecord, type NetworkRecord, type RelayStore } from './store.js';
+import { Store, type DeviceRecord, type NetworkRecord, type RelayStore, type State } from './store.js';
 import { ClusterStore, RelayStateUnavailableError, type RelayStoreChange } from './clusterStore.js';
+import { createClusterHandoff, withinDeadline } from './clusterHandoff.js';
 import { CLUSTER_PATH, checkClusterOptions, clusterOwner, createClusterRouter, routingNetwork, type RelayClusterMember, type RelayClusterOptions } from './cluster.js';
 import type { SharingState } from '@cindy/device-link-sharing/repositories';
 import type { DelegationRequest } from '@cindy/agent-net-protocol';
 import { AppError as SharingError } from '@cindy/device-link-sharing/errors';
 import { createPrivateSharing } from './privateSharing.js';
 import { createAgentNetSharing, MAX_DIRECTORY_DELEGATION_REQUESTS, type AgentNetSharingOptions, type SharingHost } from './sharing.js';
+import { GuestDatagrams } from './guestDatagrams.js';
 import { DatagramSendQueue } from './datagramQueue.js';
 import { MEDIA_TRANSFER_DIRECT, MEDIA_TRANSFER_HEADER, type DirectMediaRequest } from '@cindy/agent-net-protocol';
 import { createLocalMediaStorage, DIRECT_GRANT_MAX_MS, guardMediaStorage, RelayMediaStorageError, RelayMediaStorageUnavailableError, type RelayMediaStorage } from './mediaStorage.js';
@@ -35,6 +37,14 @@ import { clientAddressOf, plainAddress, trustedProxies } from './clientAddress.j
 
 export const MAX_GRANTS_PER_NETWORK = 4096;
 export const MAX_ACTIVE_GRANTS_PER_HOST = 512;
+
+const STATE_WRITE_ERROR_CODES = new Set(['ENOSPC', 'EDQUOT', 'EACCES', 'EPERM', 'EROFS', 'EIO', 'EMFILE', 'ENFILE', 'ENOENT',
+  'STATE_UNAVAILABLE', 'STATE_CONTENDED']);
+
+function stateWriteErrorCode(error: unknown): string {
+  const code = (error as { code?: unknown } | null)?.code;
+  return typeof code === 'string' && STATE_WRITE_ERROR_CODES.has(code) ? code : 'unknown';
+}
 
 export class AgentNetError extends Error {
   constructor(readonly status: number, readonly code: string, message = code, readonly retryAfter?: number) { super(message); }
@@ -83,6 +93,7 @@ interface Session { principal: Principal; ws: WebSocket; lastPong: number; remot
   previouslyAnnouncedOnline?: boolean;
   metadata?: DeviceMetadata; metadataWritten?: boolean;
   datagrams: DatagramSendQueue;
+  guestDatagrams?: GuestDatagrams;
   hash: Buffer;
   udpBudget: { tokens: number; at: number };
   udp?: { session: Buffer; key: Buffer; counter: bigint; probeCounter: bigint; registeredAt: number; receiving: boolean; address?: { address: string; port: number };
@@ -163,6 +174,7 @@ function sharingNetworks(change: RelayStoreChange, sharing: SharingState, reques
   if (change.global.has('sharing')) {
     const before = change.before.get('sharing') as SharingState | undefined;
     const rows = (state: SharingState | undefined) => new Map<string, string>([
+      ...(state?.deviceShares ?? []).map(s => ['device\0' + s.shareId, JSON.stringify(s)] as const),
       ...(state?.tasks ?? []).map(t => ['task\0' + t.sharedTaskId, JSON.stringify(t)] as const),
       ...(state?.shares ?? []).map(s => ['share\0' + s.shareId, JSON.stringify(s)] as const)]);
     const old = rows(before), next = rows(sharing);
@@ -172,6 +184,14 @@ function sharingNetworks(change: RelayStoreChange, sharing: SharingState, reques
     for (const b of [...(before?.bindings ?? []), ...sharing.bindings]) {
       const encoded = JSON.stringify(b);
       if (changed.has(b.resourceId) || !oldBindings.has(encoded) || !nextBindings.has(encoded)) affected.add(b.networkId);
+    }
+    const oldRoutes = new Set((before?.poolRoutes ?? []).map(row => row.approval?.resourceId));
+    const newRoutes = new Set((sharing.poolRoutes ?? []).map(row => row.approval?.resourceId));
+    for (const row of [...(before?.poolRoutes ?? []), ...(sharing.poolRoutes ?? [])]) {
+      if (changed.has(row.shareId) || changed.has(row.sourceShareId)
+        || (row.approval && oldRoutes.has(row.approval.resourceId) !== newRoutes.has(row.approval.resourceId))) {
+        affected.add(row.networkId);
+      }
     }
     const activeLinked = (state: SharingState | undefined) => new Map(
       (state?.linkedShares ?? []).filter(l => l.removedAt === undefined)
@@ -269,6 +289,7 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
     const owner = ownerOf(networkId);
     return owner ? owner.id === cluster.replicaId : !joined;
   };
+  const handoff = createClusterHandoff(sessions, owns);
   const ownerless = (req: IncomingMessage) => {
     if (!cluster || !joined || router?.trusted(req)) return false;
     const networkId = routingNetwork(req);
@@ -340,7 +361,7 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
       const grant = own(n.grants, delegation.id);
       if (!verifyDelegation(n.rootPublicKey, delegation, now()) || !grant || grant.revokedAt !== null
         || !delegationPrincipalMatches(grant.delegation, delegation) || !usableDelegation(n, grant.delegation)
-        || (sharing && !sharing.authorized(delegation))) return fail(401, 'GRANT_INVALID');
+        || !sharingAuthorized(delegation)) return fail(401, 'GRANT_INVALID');
       const host = memberRecord(n, delegation.hostDeviceId);
       if (host.revokedAt !== null || host.certificate.signingKey !== delegation.issuerCertificate.signingKey) return fail(401, 'GRANT_INVALID');
       if (!validProof(delegation.guestSigningKey, envelope.proof, compact ? guestRequestPath(requestPath, n.id, delegation.id) : requestPath)) return fail(401, 'PROOF_INVALID');
@@ -371,10 +392,13 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
   const sameMembership = (current: DeviceRecord, incoming: DeviceCertificate): boolean =>
     current.membershipGeneration === certificateGeneration(incoming);
 
+  function sharingAuthorized(d: Delegation): boolean {
+    return sharing?.authorized(d) ?? d.kind !== 'device-share';
+  }
   function usableDelegation(n: NetworkRecord, d: Delegation): boolean {
     const issuer = own(n.devices, d.hostDeviceId);
     return d.expiresAt > now() && !!issuer && issuer.revokedAt === null && d.issuerCertificate.issuedAt >= (issuer.notBefore ?? 0)
-      && issuer.certificate.signingKey === d.issuerCertificate.signingKey && sameMembership(issuer, d.issuerCertificate) && (!sharing || sharing.authorized(d));
+      && issuer.certificate.signingKey === d.issuerCertificate.signingKey && sameMembership(issuer, d.issuerCertificate) && sharingAuthorized(d);
   }
   function endpointUsable(n: NetworkRecord, d: Delegation, deviceId: string): boolean {
     const c = delegationEndpointCertificate(d, deviceId, now()), member = own(n.devices, deviceId);
@@ -391,7 +415,7 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
         const saved = own(n.grants, d.id);
         return d.expiresAt > now() && host.revokedAt === null && host.certificate.signingKey === d.issuerCertificate.signingKey
           && !!saved && saved.revokedAt === null && usableDelegation(n, saved.delegation) && delegationPrincipalMatches(saved.delegation, d)
-          && (!sharing || sharing.authorized(d));
+          && sharingAuthorized(d);
       }
       const c = principal.certificate!;
       const current = memberRecord(n, principal.deviceId);
@@ -425,10 +449,15 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
         capabilities: online ? session.capabilities : [] };
     });
   }
+  function sessionDirectory(session: Session) {
+    const devices = roster(session.principal), delegations = delegatedPeers(session.principal);
+    session.guestDatagrams?.update(delegations[0], devices, now());
+    return { devices, delegations };
+  }
   function announce(networkId: string): void {
     for (const session of sessions.values()) if (session.principal.networkId === networkId && active(session.principal) && session.ws.readyState === WebSocket.OPEN) {
       if (session.ws.bufferedAmount > 1024 * 1024) { session.ws.close(1013, 'slow peer'); continue; }
-      session.ws.send(JSON.stringify({ type: 'directory', devices: roster(session.principal), delegations: delegatedPeers(session.principal),
+      session.ws.send(JSON.stringify({ type: 'directory', ...sessionDirectory(session),
         delegationRequests: session.principal.delegation ? [] : sharing?.requestsFor(networkId, session.principal.deviceId) ?? [] }));
     }
   }
@@ -466,6 +495,14 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
     const grant = own(n.grants, targetId.slice(6));
     return !!grant && grant.revokedAt === null && usableDelegation(n, grant.delegation)
       && endpointUsable(n, grant.delegation, sender.deviceId);
+  }
+  function permitDatagrams(session: Session, targetId: string): boolean {
+    if (session.guestDatagrams?.recentlyExpired(targetId, now())) return false;
+    if (permitted(session.principal, targetId)) return true;
+    if (session.principal.delegation && !session.guestDatagrams?.removed(targetId, now())) {
+      session.ws.close(1008, 'scope violation');
+    }
+    return false;
   }
   function spendUdpBudget(session: Session, count: number): boolean {
     const budget = session.udpBudget, at = performance.now();
@@ -537,10 +574,7 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
     if (!up || !session.udp.uplinks.accept(up.counter)) return;
     const targetId = peerHashes.get(principal.networkId)?.get(up.dstHash.toString('hex'));
     if (!targetId || targetId === principal.deviceId) return;
-    if (!permitted(principal, targetId)) {
-      if (principal.delegation) session.ws.close(1008, 'scope violation');
-      return;
-    }
+    if (!permitDatagrams(session, targetId)) return;
     const target = sessions.get(key(principal.networkId, targetId));
     if (!target || !active(target.principal)) return;
     forwardDatagrams(session, target, [up.datagram], true);
@@ -614,16 +648,16 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
   const accountSharing = options.sharing && createAgentNetSharing({ ...options.sharing, linkedProviderShares: true }, sharingHost);
   const privateSharing = mode === 'self-hosted' && store instanceof Store ? createPrivateSharing(sharingHost, store.sharingStorage('privateSharing')) : undefined;
   const sharing = !privateSharing ? accountSharing : {
-    authorized: (d: Delegation) => privateSharing.ownsResource(d.kind, d.resourceId) ? !!d.scope && privateSharing.authorized(d) : accountSharing?.authorized(d) ?? true,
+    authorized: (d: Delegation) => privateSharing.ownsResource(d.kind, d.resourceId) ? !!d.scope && privateSharing.authorized(d) : accountSharing?.authorized(d) ?? d.kind !== 'device-share',
     requestsFor: (network: string, device: string) => [...privateSharing.requestsFor(network, device), ...(accountSharing?.requestsFor(network, device) ?? [])].slice(0, MAX_DIRECTORY_DELEGATION_REQUESTS),
   };
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const url = new URL(req.url ?? '/', 'http://localhost');
     const method = req.method ?? 'GET';
-    const invitationPage = /^\/api\/agent-net\/(shared-task|provider-share)\/(join(?:\.(?:js|css))?|mark\.png)$/.exec(url.pathname);
+    const invitationPage = /^\/api\/agent-net\/(shared-task|provider-share|device-share)\/(join(?:\.(?:js|css))?|mark\.png)$/.exec(url.pathname);
     if (invitationPage && method === 'GET') {
       if (url.search) return fail(400, 'BAD_REQUEST');
-      const asset = agentNetInvitationAsset(invitationPage[1] as 'shared-task' | 'provider-share', invitationPage[2]);
+      const asset = agentNetInvitationAsset(invitationPage[1] as 'shared-task' | 'provider-share' | 'device-share', invitationPage[2]);
       if (!asset) return fail(404, 'NOT_FOUND');
       res.writeHead(200, { 'content-type': asset.type, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer',
         'x-content-type-options': 'nosniff', 'x-robots-tag': 'noindex, nofollow',
@@ -641,7 +675,7 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
     }
     if (url.pathname === API + '/info' && method === 'GET') return writeJson(res, 200, {
       protocolVersion: AGENT_NET_VERSION, mode, udpPort: advertisedUdpPort,
-      ...(options.stunHost !== undefined && advertisedUdpPort !== null ? { stunHost: options.stunHost } : {}), features: ['encrypted-datagrams-v2', 'owner-pairing-v2', 'directory-v2', 'delegation-v2', 'scoped-device-link-v2', 'media-v2', ...(storage.direct ? ['media-direct-v1'] : []), 'notification-keys-v2', ...(privateSharing ? ['private-sharing-v1'] : []), ...(options.sharing ? ['sharing-authority-v2', 'linked-provider-shares-v1'] : []), ...(options.sharing?.authenticateAccount ? [PROVIDER_SHARE_MEMBERSHIPS_FEATURE] : []), ...(options.notify ? ['notify-v2'] : []),
+      ...(options.stunHost !== undefined && advertisedUdpPort !== null ? { stunHost: options.stunHost } : {}), features: ['encrypted-datagrams-v2', 'owner-pairing-v2', 'directory-v2', 'delegation-v2', 'scoped-device-link-v2', 'media-v2', ...(storage.direct ? ['media-direct-v1'] : []), 'notification-keys-v2', ...(options.sharing || privateSharing ? [DEVICE_SHARE_FEATURE] : []), ...(privateSharing ? ['private-sharing-v1'] : []), ...(options.sharing ? ['sharing-authority-v2', 'linked-provider-shares-v1'] : []), ...(options.sharing?.authenticateAccount ? [PROVIDER_SHARE_MEMBERSHIPS_FEATURE] : []), ...(options.notify ? ['notify-v2'] : []),
         ...(mode === 'self-hosted' && store.primaryNetworkId() !== undefined ? ['tenants-v1'] : []),
         ...(advertisedUdpPort !== null ? [UDP_RELAY_FEATURE, UDP_RELAY_PROBE_FEATURE] : [])],
     });
@@ -880,6 +914,8 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
         if (!removed?.tenant) return fail(404, 'NOT_FOUND');
         for (const book of [state.sharing, state.privateSharing]) {
           if (!book) continue;
+          const devices = new Set(book.bindings.filter(b => b.networkId === target && b.kind === 'device-share').map(b => b.resourceId));
+          if (book.deviceShares) book.deviceShares = book.deviceShares.filter(s => !devices.has(s.shareId));
           if (book.linkedShares?.some(linked => linked.networkId === target)) book.linkedShares = book.linkedShares.filter(linked => linked.networkId !== target);
           const bindings = book.bindings.filter(binding => binding.networkId === target);
           if (!bindings.length) continue;
@@ -933,7 +969,7 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
       if (!verifyDelegation(n.rootPublicKey, d, now()) || d.hostDeviceId !== principal.deviceId || d.networkId !== n.id
         || d.issuerCertificate.signingKey !== principal.certificate?.signingKey
         || d.executors?.some(e => !endpointUsable(n, d, e.certificate.deviceId))
-        || (sharing && !sharing.authorized(d))) return fail(403, 'GRANT_INVALID');
+        || !sharingAuthorized(d)) return fail(403, 'GRANT_INVALID');
       await store.transaction((state) => {
         const current = state.networks[n.id];
         for (const [id, grant] of Object.entries(current.grants)) if (grant.delegation.expiresAt <= now()
@@ -1181,7 +1217,12 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
       return false;
     }
   }
-  let stateWarnedAt = -Infinity, storageWarnedAt = -Infinity;
+  let stateWarnedAt = -Infinity, storageWarnedAt = -Infinity, upgradeWarnedAt = -Infinity;
+  function upgradeFailed(error: NodeJS.ErrnoException): void {
+    if (error.code === 'ECONNRESET' || error.code === 'EPIPE' || now() - upgradeWarnedAt < 10_000) return;
+    upgradeWarnedAt = now();
+    logger.warn({ code: /^[A-Z][A-Z0-9_]{1,63}$/.test(error.code ?? '') ? error.code : 'UNKNOWN' }, 'agent-net connection upgrade failed');
+  }
   function storageUnavailable(): void {
     if (now() - storageWarnedAt < 10_000) return;
     storageWarnedAt = now();
@@ -1215,16 +1256,26 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
     if (closing) { socket.destroy(); return; }
     const target = forwardTarget(req);
     if (target) { router!.upgrade(req, socket, head, target); return; }
+    const onSocketError = (error: Error) => { upgradeFailed(error); socket.destroy(); };
+    socket.on('error', onSocketError);
     if (ownerless(req)) { socket.end('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n'); return; }
     if (draining) { socket.destroy(); return; }
     pendingUpgrades.add(socket);
     socket.once('close', () => pendingUpgrades.delete(socket));
-    const pathname = new URL(req.url ?? '/', 'http://localhost').pathname;
+    let pathname: string;
+    try { pathname = new URL(req.url ?? '/', 'http://localhost').pathname; }
+    catch {
+      socket.once('finish', () => socket.destroy());
+      socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
+      return;
+    }
     const guest = pathname === API + '/guest/ws';
     if (pathname !== API + '/ws' && !guest) { socket.end('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n'); return; }
     void authenticate(req, Buffer.alloc(0), guest).then((principal) => {
       if (closing || draining || socket.destroyed || !owns(principal.networkId) || !active(principal)) { socket.destroy(); return; }
       wss.handleUpgrade(req, socket, head, (ws) => {
+        ws.on('error', () => undefined);
+        socket.off('error', onSocketError);
         if (closing || draining || !owns(principal.networkId) || !active(principal)) { ws.close(1012, 'network moved'); return; }
         const id = key(principal.networkId, principal.deviceId);
         const replaced = sessions.get(id);
@@ -1234,6 +1285,7 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
         const wantsUdp = udpSocket !== null && req.headers[UDP_RELAY_HEADER] === UDP_RELAY_VERSION && confidentialUpgrade(req);
         const session: Session = { principal, ws, lastPong: now(), remoteControlEnabled: false, capabilities: [],
           presenceReported: false, ...(previouslyAnnouncedOnline ? { previouslyAnnouncedOnline: true } : {}),
+          guestDatagrams: principal.delegation?.kind === 'provider-share' ? new GuestDatagrams() : undefined,
           datagrams: new DatagramSendQueue(ws, {
             stalled: (waitedMs, bufferedBytes) => logger.warn({ waitedMs: Math.round(waitedMs), bufferedBytes },
               'agent-net session send queue has not moved; dropping datagrams to it until it does'),
@@ -1248,11 +1300,10 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
         let hashes = peerHashes.get(principal.networkId);
         if (!hashes) peerHashes.set(principal.networkId, hashes = new Map());
         hashes.set(session.hash.toString('hex'), principal.deviceId);
-        ws.on('error', () => undefined);
         ws.on('pong', () => { session.lastPong = now(); });
         let lastProbeReply = -Infinity;
         let probeReplyPending = false;
-        ws.send(JSON.stringify({ type: 'hello', protocolVersion: 2, relayProbe: !principal.delegation, notifications: !!options.notify, networkId: principal.networkId, deviceId: principal.deviceId, devices: roster(principal), delegations: delegatedPeers(principal),
+        ws.send(JSON.stringify({ type: 'hello', protocolVersion: 2, relayProbe: !principal.delegation, notifications: !!options.notify, networkId: principal.networkId, deviceId: principal.deviceId, ...sessionDirectory(session),
           delegationRequests: principal.delegation ? [] : sharing?.requestsFor(principal.networkId, principal.deviceId) ?? [],
           ...(session.udp ? { udp: { session: session.udp.session.toString('base64url'), key: session.udp.key.toString('base64url'), probe: true } } : {}) }));
         ws.on('message', (raw: RawData, binary: boolean) => {
@@ -1305,10 +1356,7 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
           const frame = decodeDatagrams(bytes);
           if (!frame) { ws.close(1008, 'invalid datagram frame'); return; }
           if (frame.deviceId === principal.deviceId) return;
-          if (!permitted(principal, frame.deviceId)) {
-            if (principal.delegation) ws.close(1008, 'scope violation');
-            return;
-          }
+          if (!permitDatagrams(session, frame.deviceId)) return;
           const target = sessions.get(key(principal.networkId, frame.deviceId));
           if (!target || !active(target.principal)) return;
           forwardDatagrams(session, target, frame.datagrams);
@@ -1317,11 +1365,13 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
           if (session.udp && udpSessions.get(session.udp.session.toString('hex')) === session) udpSessions.delete(session.udp.session.toString('hex'));
           if (sessions.get(id) === session) {
             sessions.delete(id);
-            if (session.presenceReported || session.previouslyAnnouncedOnline) announce(principal.networkId);
-            if (!principal.delegation) void store.transaction(state => {
-              const device = state.networks[principal.networkId]?.devices[principal.deviceId];
-              if (device && device.revokedAt === null) device.lastSeenAt = now();
-            }).catch(() => undefined);
+            if (!draining && owns(principal.networkId)) {
+              if (session.presenceReported || session.previouslyAnnouncedOnline) announce(principal.networkId);
+              if (!principal.delegation) void store.transaction(state => {
+                const device = state.networks[principal.networkId]?.devices[principal.deviceId];
+                if (device && device.revokedAt === null) device.lastSeenAt = now();
+              }).catch(() => undefined);
+            }
           }
           if (!sessions.has(id)) {
             const hashes = peerHashes.get(principal.networkId);
@@ -1341,6 +1391,7 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
   const udp = options.udpPort === undefined ? null : createSocket(isIP(udpHost) === 6 ? 'udp6' : 'udp4');
   if (udp) {
     udp.on('message', (packet, remote: RemoteInfo) => {
+      if (remote.port === 0) return;
       if (isUdpRelayPacket(packet)) { receiveUdpRelay(packet, remote); return; }
       if (packet.length < 20 || packet.length > 512 || packet.readUInt16BE(0) !== 1 || packet.readUInt16BE(2) !== packet.length - 20
         || packet.readUInt32BE(4) !== 0x2112a442 || !allow('udp:' + remote.address, 600)) return;
@@ -1378,14 +1429,56 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
     const at = now();
     for (const [nonce, until] of nonces) if (until <= at) nonces.delete(nonce);
     for (const [id, item] of rate) if (at - item.at >= RATE_WINDOW_MS) { windowClosed(item); rate.delete(id); }
+    const isActiveDevice = (principal: Principal): boolean => {
+      if (principal.delegation) return false;
+      const devices = store.peekNetwork(principal.networkId)?.devices;
+      return !!devices && own(devices, principal.deviceId)?.revokedAt === null;
+    };
+    const announcedNetworks = new Set<string>();
+    const disconnectedDevices: Array<{ networkId: string; deviceId: string }> = [];
     for (const [id, session] of sessions) {
-      if (!active(session.principal)) { sessions.delete(id); session.ws.close(expiredCredential(session.principal) ? 4408 : 4410, 'access unavailable'); }
-      else if (at - session.lastPong > 90_000) { sessions.delete(id); session.ws.close(1001, 'heartbeat timeout'); }
-      else if (!owns(session.principal.networkId)) { sessions.delete(id); session.ws.close(1012, 'network moved'); }
-      else session.ws.ping();
+      if (!active(session.principal)) {
+        sessions.delete(id);
+        if (owns(session.principal.networkId)) {
+          if (session.presenceReported || session.previouslyAnnouncedOnline || session.principal.delegation) {
+            announcedNetworks.add(session.principal.networkId);
+          }
+          if (isActiveDevice(session.principal)) {
+            disconnectedDevices.push({ networkId: session.principal.networkId, deviceId: session.principal.deviceId });
+          }
+        }
+        session.ws.close(expiredCredential(session.principal) ? 4408 : 4410, 'access unavailable');
+      } else if (at - session.lastPong > 90_000) {
+        sessions.delete(id);
+        if (owns(session.principal.networkId)) {
+          if (session.presenceReported || session.previouslyAnnouncedOnline) {
+            announcedNetworks.add(session.principal.networkId);
+          }
+          if (isActiveDevice(session.principal)) {
+            disconnectedDevices.push({ networkId: session.principal.networkId, deviceId: session.principal.deviceId });
+          }
+        }
+        session.ws.close(1001, 'heartbeat timeout');
+      } else if (owns(session.principal.networkId)) session.ws.ping();
     }
     const ownedIds = store instanceof ClusterStore ? store.networkIds().filter(owns) : undefined;
     const swept = ownedIds ? ownedIds.flatMap(id => store.network(id) ?? []) : store.networks();
+    for (const n of swept) {
+      if (owns(n.id) && Object.values(n.grants).some(grant => grant.revokedAt === null && grant.delegation.expiresAt <= at)) {
+        announcedNetworks.add(n.id);
+      }
+    }
+    for (const networkId of announcedNetworks) announce(networkId);
+    const applyLastSeen = (state: State, match: (networkId: string) => boolean = () => true) => {
+      for (const { networkId, deviceId } of disconnectedDevices) {
+        if (!match(networkId) || !owns(networkId) || sessions.has(key(networkId, deviceId))) continue;
+        const currentNetwork = own(state.networks, networkId);
+        const device = currentNetwork && own(currentNetwork.devices, deviceId);
+        if (device && device.revokedAt === null && (device.lastSeenAt === undefined || device.lastSeenAt < at)) {
+          device.lastSeenAt = at;
+        }
+      }
+    };
     const hasExpiredState = () => swept.some(n => hasExpiredEntries(n, at))
       || store.tenantInvites().some(invite => invite.expiresAt <= at)
       || store.tenantRequests().some(request => request.expiresAt <= at);
@@ -1395,26 +1488,44 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
         if (!current || current.expiresAt + retainExpiredMs > now()) return;
         await storage.remove(id);
         await store.transaction((state) => { if (state.networks[n.id]) delete state.networks[n.id].media[id]; });
-      }).catch(() => logger.error({}, 'agent-net media cleanup failed'));
+      }).catch((error: unknown) => logger.error({ stage: 'media', code: stateWriteErrorCode(error instanceof RelayMediaStorageUnavailableError ? error.reason : error) }, 'agent-net media cleanup failed'));
     }
     if (!sweeping) {
       sweeping = true;
+      let stage: 'expired' | 'last-seen' = 'expired';
       const cleanup = ownedIds
         ? (async () => {
-          for (const n of swept) if (hasExpiredEntries(n, at)) await store.transaction((state) => {
+          const expiredNetworks = new Set(swept.filter(n => hasExpiredEntries(n, at)).map(n => n.id));
+          for (const n of swept) if (expiredNetworks.has(n.id)) await store.transaction((state) => {
             const current = state.networks[n.id];
-            if (current) expiredEntries(current, at);
+            if (current) {
+              expiredEntries(current, at);
+              applyLastSeen(state, networkId => networkId === n.id);
+            }
           });
+          if (disconnectedDevices.some(item => !expiredNetworks.has(item.networkId))) {
+            stage = 'last-seen';
+            await store.transaction((state) => applyLastSeen(state, networkId => !expiredNetworks.has(networkId)));
+          }
         })()
         : (async () => {
-          if (!hasExpiredState()) return;
+          const expired = hasExpiredState();
+          if (!expired && disconnectedDevices.length === 0) return;
+          if (!expired) stage = 'last-seen';
           await store.transaction((state) => {
-            for (const n of Object.values(state.networks)) expiredEntries(n, at);
-            for (const [id, invite] of Object.entries(state.tenantInvites ?? {})) if (invite.expiresAt <= at) delete state.tenantInvites![id];
-            for (const [id, r] of Object.entries(state.tenantRequests ?? {})) if (r.expiresAt <= at) delete state.tenantRequests![id];
+            if (disconnectedDevices.length > 0) applyLastSeen(state);
+            if (expired) {
+              for (const n of Object.values(state.networks)) expiredEntries(n, at);
+              for (const [id, invite] of Object.entries(state.tenantInvites ?? {})) if (invite.expiresAt <= at) delete state.tenantInvites![id];
+              for (const [id, r] of Object.entries(state.tenantRequests ?? {})) if (r.expiresAt <= at) delete state.tenantRequests![id];
+            }
           });
         })();
-      void cleanup.catch(() => logger.error({}, 'agent-net state cleanup failed')).finally(() => { sweeping = false; });
+      void cleanup.catch((error: unknown) => logger.error({ stage, code: stateWriteErrorCode(error) }, 'agent-net state cleanup failed'))
+        .finally(() => { sweeping = false; });
+    } else if (disconnectedDevices.length > 0) {
+      void store.transaction((state) => applyLastSeen(state))
+        .catch((error: unknown) => logger.error({ stage: 'last-seen', code: stateWriteErrorCode(error) }, 'agent-net state cleanup failed'));
     }
   }, 30_000);
   unrefTimer(sweep);
@@ -1426,7 +1537,7 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
     unsubscribe.push(cluster.backend.onMembers((next) => {
       members = next; owners.clear();
       if (draining) return;
-      for (const [id, session] of sessions) if (!owns(session.principal.networkId)) { sessions.delete(id); session.ws.close(1012, 'network moved'); }
+      handoff.move();
     }));
     unsubscribe.push(store.onRemoteChange((change) => {
       const affected = new Set([...change.networks].filter(owns));
@@ -1439,24 +1550,19 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
       await cluster.backend.join({ id: cluster.replicaId, url: cluster.url ?? listeningUrl });
     } catch (error) {
       for (const stop of unsubscribe) stop();
+      handoff.cancel();
       store.close(); clearInterval(sweep); server.closeAllConnections(); server.close(); udp?.close();
       throw error;
     }
     members = cluster.backend.members(); owners.clear(); joined = true;
+    handoff.move();
   }
   async function leaveCluster(): Promise<void> {
     if (!cluster) return;
     draining = true; owners.clear();
-    await Promise.race([cluster.backend.leave(cluster.replicaId).catch(() => logger.warn({}, 'agent-net cluster leave failed')),
-      new Promise<void>((resolve) => { const timer = setTimeout(resolve, 5_000); unrefTimer(timer); })]);
-    const closed = [...sessions.values()].map(session => new Promise<void>((resolve) => {
-      if (session.ws.readyState === WebSocket.CLOSED) { resolve(); return; }
-      session.ws.once('close', () => resolve());
-      session.ws.close(1012, 'replica leaving');
-    }));
-    sessions.clear();
-    await Promise.race([Promise.all(closed), new Promise<void>((resolve) => { const timer = setTimeout(resolve, 1_000); unrefTimer(timer); })]);
-    if (cluster.drainMs) await new Promise<void>((resolve) => { const timer = setTimeout(resolve, cluster.drainMs); unrefTimer(timer); });
+    handoff.cancel();
+    await withinDeadline(cluster.backend.leave(cluster.replicaId).catch(() => logger.warn({}, 'agent-net cluster leave failed')), 5_000);
+    await handoff.drain(cluster.drainMs);
   }
   let closeOperation: Promise<void> | undefined;
   return {

@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vitest';
 
+import { isInvalidEncryptedContentError as isRendererInvalidEncryptedContentError } from '../../renderer/utils/encryptedContentError';
 import {
+  ACP_TOOL_FREE_TURN_UNSUPPORTED_MESSAGE,
   MODEL_IMAGE_INPUT_UNSUPPORTED_CODE,
   MODEL_IMAGE_INPUT_UNSUPPORTED_MARKER,
   PI_IMAGE_INPUT_UNSUPPORTED_MARKER,
   createModelImageInputUnsupportedError,
+  isAcpToolFreeTurnUnsupportedError,
   isImageInputUnsupportedError,
   isInvalidEncryptedContentError,
   isModelImageInputUnsupportedError,
@@ -12,12 +15,27 @@ import {
   isClaudeInvalidImageError,
 } from '../inputError';
 
+describe('isAcpToolFreeTurnUnsupportedError', () => {
+  it('recognizes the tool-free refusal across error, string and structured values', () => {
+    expect(isAcpToolFreeTurnUnsupportedError(new Error(ACP_TOOL_FREE_TURN_UNSUPPORTED_MESSAGE))).toBe(true);
+    expect(isAcpToolFreeTurnUnsupportedError(`SEND_FAILED: ${ACP_TOOL_FREE_TURN_UNSUPPORTED_MESSAGE}`)).toBe(true);
+    expect(isAcpToolFreeTurnUnsupportedError({ message: ACP_TOOL_FREE_TURN_UNSUPPORTED_MESSAGE })).toBe(true);
+    expect(isAcpToolFreeTurnUnsupportedError({ sdkError: ACP_TOOL_FREE_TURN_UNSUPPORTED_MESSAGE })).toBe(true);
+    expect(isAcpToolFreeTurnUnsupportedError('SEND_FAILED: session not found')).toBe(false);
+    expect(isAcpToolFreeTurnUnsupportedError(undefined)).toBe(false);
+  });
+});
+
 describe('isInvalidEncryptedContentError', () => {
   it('recognizes hydration failures from provider error text', () => {
+    const itemError = 'The encrypted content for item amsg_01a2c5af-b534-75b0-92cd-f0c127908dad could not be verified.';
     expect(isInvalidEncryptedContentError({ code: 'invalid_encrypted_content' })).toBe(true);
     expect(isInvalidEncryptedContentError('code=invalid_encrypted_content')).toBe(true);
     expect(isInvalidEncryptedContentError('Encrypted content could not be decrypted or parsed.')).toBe(true);
+    expect(isInvalidEncryptedContentError(itemError)).toBe(true);
+    expect(isRendererInvalidEncryptedContentError(itemError)).toBe(true);
     expect(isInvalidEncryptedContentError('temporary upstream failure')).toBe(false);
+    expect(isRendererInvalidEncryptedContentError('temporary upstream failure')).toBe(false);
   });
 });
 

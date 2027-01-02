@@ -4,6 +4,8 @@ import { ensureZodDefaultLocale } from '../shared/zodLocale.js';
 
 export type BrowserToolCategory = 'browser';
 
+export const SCREENSHOT_ARGS_HINT = 'screenshot 直接返回图片，可用 type 指定 png 或 jpeg。请移除 maxWidth、width、height、path、outPath 等尺寸或保存参数。';
+
 export type BrowserToolContentBlock =
   | { type: 'text'; text: string }
   | { type: 'image'; data: string; mimeType: string };
@@ -74,7 +76,18 @@ export class BrowserToolRegistry {
       : rawArgs;
     const parsed = issues.length
       ? { success: false as const, error: new z.ZodError(issues) }
-      : this.schemaFor(def).safeParse(input ?? {});
+      : this.schemaFor(def).safeParse(input ?? {}, {
+          error: (issue) => {
+            if (issue.code !== 'unrecognized_keys' || issue.path?.length) return;
+            const action = (input as Record<string, unknown> | null)?.action;
+            if (action === 'open' && issue.keys.some(key => key === 'background' || key === 'active')) {
+              return 'open 默认后台打开，请省略 background 和 active。';
+            }
+            if (action === 'screenshot' && issue.keys.some(key => ['maxWidth', 'width', 'height', 'path'].includes(key))) {
+              return SCREENSHOT_ARGS_HINT;
+            }
+          },
+        });
     return { input, parsed };
   }
 

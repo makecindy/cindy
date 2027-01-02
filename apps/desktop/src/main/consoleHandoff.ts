@@ -354,18 +354,27 @@ async function fetchConsolePublicOrigin(authBaseUrl: string): Promise<string | n
   return parsedOrigin;
 }
 
+export async function buildConsolePageUrl(
+  authBaseUrl: string | null,
+  targetPath: string,
+  discover: (authOrigin: string) => Promise<string | null> = fetchConsolePublicOrigin,
+): Promise<string | null> {
+  const auth = parseAllowedOrigin(authBaseUrl);
+  const normalizedPath = extractConsoleTargetPath(targetPath);
+  if (!auth || !normalizedPath) return null;
+  const consoleOrigin = parseAllowedOrigin(await discover(auth.origin).catch(() => null));
+  const standalone = consoleOrigin && consoleOrigin.origin !== auth.origin
+    && sharesConsoleDiscoverySite(consoleOrigin.hostname, auth.hostname);
+  return standalone ? new URL(normalizedPath, consoleOrigin).href : new URL('/console' + normalizedPath, auth).href;
+}
+
 export async function buildOrganizationConsoleUsageUrl(
   authBaseUrl: string | null,
   organizationId: string,
   discover: (authOrigin: string) => Promise<string | null> = fetchConsolePublicOrigin,
 ): Promise<string | null> {
-  const auth = parseAllowedOrigin(authBaseUrl);
-  if (!auth || !organizationId) return null;
-  const consoleOrigin = parseAllowedOrigin(await discover(auth.origin).catch(() => null));
-  const standalone = consoleOrigin && consoleOrigin.origin !== auth.origin
-    && sharesConsoleDiscoverySite(consoleOrigin.hostname, auth.hostname);
-  const path = '/orgs/' + encodeURIComponent(organizationId) + '/personal/overview';
-  return standalone ? new URL(path, consoleOrigin).href : new URL('/console' + path, auth).href;
+  if (!organizationId) return null;
+  return buildConsolePageUrl(authBaseUrl, '/orgs/' + encodeURIComponent(organizationId) + '/personal/overview', discover);
 }
 
 export async function resolveConsoleExternalUrlForDesktop(

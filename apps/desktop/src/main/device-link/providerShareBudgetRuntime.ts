@@ -4,7 +4,7 @@ import { getProviderShareUsageStore, providerUsageLocalDay, providerShareUsageWi
 import { currentProviderPartyUsageStore } from '../usage/providerPartyUsageStore.js';
 import { remoteModelAccess } from './remoteModelAccess.js';
 import { createMemberBudgetService } from './providerShareBudgetService.js';
-import { memberTokenLimitStatus } from './providerShareBudgetCalculation.js';
+import { createOwnerTokenLimit } from './providerShareOwnerTokenLimitCore.js';
 
 export { supportsMemberBudget } from './providerShareModelAccessCore.js';
 
@@ -43,22 +43,14 @@ export const assertMemberTokenLimit = service.assertTokenLimitAllowed;
 export const memberBudgetAllowsCached = service.allows;
 export const memberBudgetDenial = service.denial;
 export const assertMemberBudget = service.assertAllowed;
-export function readOwnerTokenLimitStatus(providerId: string) {
-  const policy = remoteModelAccess.read(providerId).ownerTokenLimit;
-  return memberTokenLimitStatus(readOwnerUsageWindow(providerId, 30), policy);
-}
-export function ownerTokenLimitAllows(providerId: string): boolean {
-  const policy = remoteModelAccess.read(providerId).ownerTokenLimit;
-  return !policy?.enabled || readOwnerTokenLimitStatus(providerId).blocked === false;
-}
-export function ownerTokenLimitDenial(providerId: string) {
-  if (ownerTokenLimitAllows(providerId)) return null;
-  return { code: 'REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED', message: '[REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED] This provider account has reached its 30-day token usage limit.' };
-}
-export function assertOwnerTokenLimit(providerId: string): void {
-  const error = ownerTokenLimitDenial(providerId);
-  if (error) throw Object.assign(new Error(error.message), { code: error.code });
-}
+const ownerTokenLimit = createOwnerTokenLimit({
+  readRule: providerId => remoteModelAccess.read(providerId),
+  readUsage: providerId => readOwnerUsageWindow(providerId, 30),
+});
+export const readOwnerTokenLimitStatus = ownerTokenLimit.status;
+export const ownerTokenLimitAllows = ownerTokenLimit.allows;
+export const ownerTokenLimitDenial = ownerTokenLimit.denial;
+export const assertOwnerTokenLimit = ownerTokenLimit.assertAllowed;
 export async function memberBudgetAllows(providerId: string, model: string, memberId?: string): Promise<boolean> {
   return service.allows(providerId, model, memberId);
 }

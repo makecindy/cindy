@@ -6,7 +6,7 @@ import { ClassicSwipeable, type ClassicSwipeableMethods } from '@/platform/gestu
 import { iconSize, iconStroke, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { radius, spacing } from '@/theme/tokens';
 import { useWallpaper } from '@/theme/wallpaper';
-import { usePaneEdgeInset } from './SessionPaneDivider';
+import { useHomeSwipeHitSlop } from './homeDrawerEdge';
 import type { SwipeableSectionHeaderProps } from './SwipeableSectionHeader';
 
 type Translation = Parameters<NonNullable<React.ComponentProps<typeof ClassicSwipeable>['renderRightActions']>>[1];
@@ -28,7 +28,7 @@ export const SwipeableSectionHeader = memo(function SwipeableSectionHeader({
   const { t } = useTranslation();
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
-  const edgeInset = usePaneEdgeInset();
+  const hitSlop = useHomeSwipeHitSlop(spacing.xl);
   const methods = useRef<ClassicSwipeableMethods | null>(null);
   const { selected } = useWallpaper();
   const [swipingKey, setSwipingKey] = useState<string | null>(null);
@@ -95,7 +95,7 @@ export const SwipeableSectionHeader = memo(function SwipeableSectionHeader({
       testID={testID}
       containerStyle={surface}
       childrenContainerStyle={surface}
-      hitSlop={{ left: -spacing.xl, right: -edgeInset }}
+      hitSlop={hitSlop}
       overshootRight={false}
       useNativeAnimations={false}
       onSwipeableOpenStartDrag={() => {

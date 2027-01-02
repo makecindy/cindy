@@ -444,4 +444,26 @@ describe('createClaudeSubscriptionUsageReader', () => {
     await flush();
     expect(deps.fetchSnapshot).toHaveBeenCalledTimes(3);
   });
+
+  it('cacheOnly 只返回当前账号缓存且不触发拉取或清空', async () => {
+    const cached = { ...SNAPSHOT, accountFingerprint: 'acct-a' };
+    const { deps, reader, state } = setup({ account: 'acct-a', cached });
+    await expect(reader.read({ cacheOnly: true })).resolves.toEqual(cached);
+    await flush();
+    expect(deps.fetchSnapshot).not.toHaveBeenCalled();
+    expect(deps.clearSnapshot).not.toHaveBeenCalled();
+
+    state.account = 'acct-b';
+    await expect(reader.read({ cacheOnly: true })).resolves.toBeNull();
+    expect(deps.fetchSnapshot).not.toHaveBeenCalled();
+    expect(deps.clearSnapshot).not.toHaveBeenCalled();
+
+    state.account = '';
+    await expect(reader.read({ cacheOnly: true })).resolves.toBeNull();
+    expect(deps.fetchSnapshot).not.toHaveBeenCalled();
+
+    state.account = null;
+    await expect(reader.read({ cacheOnly: true })).resolves.toBeNull();
+    expect(deps.fetchSnapshot).not.toHaveBeenCalled();
+  });
 });

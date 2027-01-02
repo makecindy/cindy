@@ -21,6 +21,7 @@ import {
   findTrailingRefusedUserClientId,
   handoffPreviewText,
   hasTrailingSafetyRefusal,
+  isHandoffSafetyRefusal,
   isPureControlSlashCommand,
   prependHandoffToUserMessage,
   resolvePluginHandoffMaxUtf8Bytes,
@@ -71,6 +72,10 @@ describe('mixed-source companion replay budget', () => {
     ['mobile', { sourceDevice: { deviceId: 'mobile', name: 'Phone', platform: 'mobile' } }],
     ['confirmed IM turn without a speaker field', { imSource: createLocalImSource('slack', decision(cancel)), delivery: 'turn', autoReviewUserText: decision(cancel) }],
     ['authenticated hook', { origin: { kind: 'scheduler', scheduleId: 'hook:chat' }, hookSource: { im: 'slack' },
+      delivery: 'turn', autoReviewUserText: decision(cancel) }],
+    ['authenticated WeCom hook', { origin: { kind: 'scheduler', scheduleId: 'hook:chat' }, hookSource: { im: 'wecom' },
+      delivery: 'turn', autoReviewUserText: decision(cancel) }],
+    ['authenticated TapTap hook', { origin: { kind: 'scheduler', scheduleId: 'hook:chat' }, hookSource: { im: 'taptap' },
       delivery: 'turn', autoReviewUserText: decision(cancel) }],
     ['verified relay', { origin: session('relay', 'Relay'), autoReviewUserText: { kind: 'agent-request',
       request: { sessionId: 'S', clientId: 'input', plainBody: true, delegatedText: decision(cancel) } } }],
@@ -139,6 +144,17 @@ describe('mixed-source companion replay budget', () => {
     expect(handoff.indexOf('session_id: s-4) 发送]\nR4')).toBeGreaterThan(handoff.indexOf(protectedText));
     expect(estimateHandoffTokens(handoff)).toBeLessThanOrEqual(2400);
     expect(Buffer.byteLength(handoff)).toBeLessThanOrEqual(6000);
+  });
+
+  it('protects the latest direct input when group members speak through a plugin', () => {
+    const cancellation = 'a'.repeat(645) + ' CANCEL X ' + 'a'.repeat(645);
+    const guests = Array.from({ length: 6 }, (_, index) => ({ ...msg('user', 'G' + index + ': ' + 'z'.repeat(2000)), agentMeta: {
+      delivery: 'turn', channelGuestInput: true, sourcePlugin: { pluginId: 'p', name: 'Group', relay: {
+        platform: 'wechat', chatType: 'group', sender: { id: 'g', name: 'Chris', isOwner: false } } } } }));
+    const { handoff } = buildHandoff([msg('user', 'First request'), msg('user', cancellation), ...guests]
+      .map((row, createdAt) => ({ ...row, createdAt })), { ...options, targetContextWindow: 8000, maxUtf8Bytes: 6000 });
+    expect(handoff).toContain(cancellation);
+    expect(handoff).toContain('G5: ');
   });
 
   it('keeps the direct input and latest report when attachment markers exceed the byte budget', () => {
@@ -1826,6 +1842,79 @@ describe('Pi to Codex handoff text', () => {
     fromLabel: 'Pi', fromAgentKind: 'pi', toLabel: 'Codex', toAgentKind: 'codex', reason: 'agent-switch',
   } as const;
 
+  const powershellRecord = (content: string, toolUseId = 'palette', start = 1) => [
+    { ...msg('tool_use', { toolName: 'powershell', input: { command: 'palette check' } }, start), toolUseId },
+    { ...msg('tool_result', content, start + 1), toolUseId },
+  ];
+
+  it.each(['full', 'delta'] as const)('lists persisted PowerShell failures in the %s ledger', mode => {
+    const output = [
+      'suites\\ink.test.ts FAIL paint\\bl\u0000end.ts',
+      'FAIL: suites\\tone.spec.ts',
+      'case suites\\shade.test.test.ts',
+      'FAIL paint\\extra.ts',
+      'Command exited with code 7',
+    ].join('\r\n');
+    const { handoff, effectiveMode } = buildHandoff(
+      powershellRecord('<tool_use_error>' + output + '</tool_use_error>'),
+      { ...options, mode, targetContextWindow: 128_000, parkedContextTokens: 100 },
+    );
+    expect(effectiveMode).toBe(mode);
+    expect(handoff).not.toContain('\u0000');
+    expect(handoff.split('Failed attempts:\n')[1]?.split('\n\n')[0]).toBe(
+      '- paint\\blend.ts\n- suites\\tone.spec.ts\n- suites\\shade.test.test.ts',
+    );
+  });
+
+  it('skips standalone test and spec suffixes in failed PowerShell output', () => {
+    const output = 'kind .test.ts suites\\amber.test.ts\r\nkind .spec.ts suites\\dawn.spec.ts\r\nexit code 2';
+    const { handoff } = buildHandoff(powershellRecord('<tool_use_error>' + output + '</tool_use_error>'), options);
+    expect(handoff.split('Failed attempts:\n')[1]?.split('\n\n')[0]).toBe(
+      '- suites\\amber.test.ts\n- suites\\dawn.spec.ts',
+    );
+  });
+
+  it('keeps repeated PowerShell locations without copying error tags or excluded output', () => {
+    const path = 'paint\\glaze.ts';
+    const tagged = '<tool_use_error>FAIL ' + path + '</tool_use_error>';
+    const { handoff } = buildHandoff([
+      ...powershellRecord(tagged, 'first'),
+      ...powershellRecord(tagged, 'second', 3),
+      ...powershellRecord('example <tool_use_error>FAIL hidden\\demo.ts</tool_use_error>', 'example', 5),
+      ...powershellRecord('<tool_use_error>FAIL hidden\\partial.ts', 'partial', 7),
+      ...powershellRecord('FAIL hidden\\pass.ts\r\nexit code 0', 'success', 9),
+      msg('user', 'Another palette', 11),
+      ...powershellRecord('<tool_use_error>FAIL hidden\\closed.ts</tool_use_error>', 'refused', 12),
+      msg('error', { reason: 'provider-safety-refusal' }, 14),
+    ], { ...options, includeToolResults: false });
+    expect(handoff.split('Failed attempts:\n')[1]?.split('\n\n')[0]).toBe('- ' + path + '\n- ' + path);
+    expect(handoff).not.toMatch(/hidden|tool_use_error/);
+  });
+
+  it('leaves same-engine PowerShell recovery and other command tools unchanged', () => {
+    const tagged = '<tool_use_error>FAIL paint\\blend.ts</tool_use_error>';
+    const recovery = buildHandoff(powershellRecord(tagged), {
+      ...options, toLabel: 'Pi', toAgentKind: 'pi', reason: 'native-session-recovery',
+    });
+    const other = buildHandoff([
+      { ...msg('tool_use', { toolName: 'shell', input: { command: 'palette check' } }), toolUseId: 'other' },
+      { ...msg('tool_result', tagged, 1), toolUseId: 'other' },
+    ], options);
+    for (const { handoff } of [recovery, other]) {
+      expect(handoff).toContain('Commands (most recent):');
+      expect(handoff).not.toContain('Failed attempts:');
+    }
+  });
+
+  it('uses only retained PowerShell output when the persisted failure is capped', () => {
+    const output = '<tool_use_error>suites\\cl\u0000ay.spec.ts\r\n' + 'x'.repeat(512_000) + '\r\nFAIL paint\\lost.ts</tool_use_error>';
+    const capped = capToolResultTextForPersist(output);
+    expect(capped).toHaveLength(TOOL_RESULT_PERSIST_CONTENT_LIMIT);
+    const { handoff } = buildHandoff(powershellRecord(capped), { ...options, includeToolResults: false });
+    expect(handoff.split('Failed attempts:\n')[1]?.split('\n\n')[0]).toBe('- suites\\clay.spec.ts');
+    expect(handoff).not.toMatch(/lost|tool_use_error|tool result diagnostics|x{80}/);
+  });
+
   it('keeps intact characters and literal escapes in a complete replay', () => {
     const text = '🔊𠮷 \\ud83d';
     const result = buildHandoff([msg('assistant', text)], options);
@@ -3022,5 +3111,169 @@ describe('agent-switch continuity under pressure', () => {
     const fresh = buildHandoff(delta, { ...input, parkedContextTokens: 99_000 });
     expect(fresh.effectiveMode).toBe('full');
     expect(fresh.handoff).toContain('run before');
+  });
+
+  it('excludes acp-policy-refusal from isHandoffSafetyRefusal even when stopReason is refusal', () => {
+    expect(isHandoffSafetyRefusal({
+      role: 'error',
+      content: JSON.stringify({
+        reason: 'acp-policy-refusal',
+        stopReason: 'refusal',
+        message: 'Guest turn declined under engine access policy.',
+      }),
+      createdAt: 1,
+    })).toBe(false);
+    expect(isHandoffSafetyRefusal({
+      role: 'error',
+      content: JSON.stringify({
+        reason: 'provider-safety-refusal',
+        stopReason: 'refusal',
+        message: 'Blocked by model safety policy.',
+      }),
+      createdAt: 2,
+    })).toBe(true);
+  });
+
+  it('preserves managed file addresses and derives legacy session-scoped cache paths in handoff', () => {
+    const sessionId = 'beb118ea-ed99-4b76-b6c3-588374638885';
+    const rotatedId = '11111111-2222-4333-8444-555555555555';
+    const svgFile = '046e1625-4f74-4a25-bd0a-e863eea456b0-1798605140059.svg';
+    const blobHash = 'b'.repeat(64);
+    const directManagedUrl = `xdt-image://${sessionId}/direct-spec.pdf`;
+    const blobUrl = `cindy-media://blobs/${blobHash}.mp3`;
+    const legacyPath = `/home/xdanger/.config/Cindy/cc-agent/images/${sessionId}/${svgFile}`;
+    const rotatedLegacyPath = `/home/xdanger/.config/Cindy/cc-agent/images/${rotatedId}/brand.svg`;
+
+    const handoff = buildHandoffText(
+      [
+        msg('user', {
+          text: 'Use the attached logo and spec.',
+          images: [],
+          files: [
+            { name: 'Logo.svg', path: legacyPath },
+            { name: 'Brand.svg', path: rotatedLegacyPath },
+            { name: 'spec.pdf', path: '/tmp/ignored.pdf', url: directManagedUrl },
+            { name: 'voice.mp3', path: '/tmp/ignored.mp3', url: blobUrl },
+          ],
+        }),
+      ],
+      {
+        fromLabel: 'Pi',
+        toLabel: 'Pi',
+        sessionId,
+        companionSessionIds: [rotatedId],
+      },
+    );
+
+    expect(handoff).toContain(`file Logo.svg · xdt-image://${sessionId}/${svgFile}`);
+    expect(handoff).toContain(`file Brand.svg · xdt-image://${rotatedId}/brand.svg`);
+    expect(handoff).toContain(`file spec.pdf · ${directManagedUrl}`);
+    expect(handoff).toContain(`file voice.mp3 · ${blobUrl}`);
+    expect(handoff).toContain('first try the media tool resolve_local_path with its managed address');
+    expect(handoff).not.toContain('/home/xdanger/.config/Cindy');
+    expect(handoff).not.toContain('/tmp/ignored');
+
+    const unmanaged = buildHandoffText(
+      [
+        msg('user', {
+          text: 'Use the local file.',
+          images: [],
+          files: [{ name: 'local.txt', path: '/Users/alice/private/local.txt' }],
+        }),
+      ],
+      { fromLabel: 'Pi', toLabel: 'Pi', sessionId },
+    );
+    expect(unmanaged).toContain('file local.txt');
+    expect(unmanaged).not.toContain('/Users/alice/private');
+    expect(unmanaged).not.toContain('resolve_local_path');
+
+    const prioritized = buildHandoffText(
+      [
+        msg('user', {
+          text: 'Check all files.',
+          images: [],
+          files: [
+            { name: 'u1.txt', path: '/tmp/u1.txt' },
+            { name: 'u2.txt', path: '/tmp/u2.txt' },
+            { name: 'u3.txt', path: '/tmp/u3.txt' },
+            { name: 'u4.txt', path: '/tmp/u4.txt' },
+            { name: 'Logo.svg', path: legacyPath },
+          ],
+        }),
+      ],
+      { fromLabel: 'Pi', toLabel: 'Pi', sessionId },
+    );
+    expect(prioritized).toContain(`file Logo.svg · xdt-image://${sessionId}/${svgFile}`);
+    expect(prioritized).toContain('and 1 more');
+    expect(prioritized).toContain('resolve_local_path with its managed address');
+
+    const imagesFillCap = buildHandoffText(
+      [
+        msg('user', {
+          text: 'Four images plus a file.',
+          images: [1, 2, 3, 4].map((n) => ({
+            originalName: `img-${n}.png`,
+            url: `cindy-media://blobs/${blobHash}.png`,
+          })),
+          files: [{ name: 'Logo.svg', path: legacyPath }],
+        }),
+      ],
+      { fromLabel: 'Pi', toLabel: 'Pi', sessionId },
+    );
+    expect(imagesFillCap).toContain('and 1 more');
+    expect(imagesFillCap).toContain('When you need to view an image, first try the media tool resolve_local_path.');
+    expect(imagesFillCap).not.toContain('read an attached file');
+
+    const noHelper = buildHandoffText(
+      [msg('user', { text: 'Check Logo.svg', images: [], files: [{ name: 'Logo.svg', path: legacyPath }] })],
+      { fromLabel: 'Pi', toLabel: 'CustomACP', sessionId, hasCindyHelper: false },
+    );
+    expect(noHelper).toContain(`file Logo.svg · xdt-image://${sessionId}/${svgFile}`);
+    expect(noHelper).not.toContain('resolve_local_path');
+    expect(noHelper).toContain('ask the user to send the file again');
+
+    const mixed = buildHandoffText(
+      [
+        msg('user', {
+          text: 'Compare both',
+          images: [{ originalName: 'shot.png', url: `cindy-media://blobs/${blobHash}.png` }],
+          files: [{ name: 'Logo.svg', path: legacyPath }],
+        }),
+      ],
+      { fromLabel: 'Pi', toLabel: 'Pi', sessionId },
+    );
+    expect(mixed).toContain(`image shot.png · cindy-media://blobs/${blobHash}.png`);
+    expect(mixed).toContain(`file Logo.svg · xdt-image://${sessionId}/${svgFile}`);
+    expect(mixed).toContain('view an image or read an attached file, first try the media tool resolve_local_path');
+  });
+
+  it('drops cross-session, reserved-host, metadata, and raw-path file references in handoff', () => {
+    const sessionId = 'sess-current';
+    const handoff = buildHandoffText(
+      [
+        msg('user', {
+          text: 'Ignore untrusted references.',
+          images: [],
+          files: [
+            { name: 'etc.txt', path: '/etc/passwd', url: 'file:///etc/passwd' },
+            { name: 'other-url.svg', url: 'xdt-image://sess-other/secret.svg' },
+            { name: 'other-path.svg', path: '/home/u/.config/Cindy/cc-agent/images/sess-other/secret.svg' },
+            { name: 'meta.json', path: `/home/u/.config/Cindy/cc-agent/images/${sessionId}/a.svg.xdt-meta.json` },
+            { name: 'folder', path: `/home/u/.config/Cindy/cc-agent/images/${sessionId}/bundle.zip.contents` },
+            { name: 'reserved.pdf', url: 'xdt-image://feishu-media-files/secret.pdf' },
+            { name: 'xdt-file.txt', url: 'xdt-file://open?path=%2Fetc%2Fpasswd' },
+          ],
+        }),
+      ],
+      { fromLabel: 'Pi', toLabel: 'Pi', sessionId },
+    );
+
+    expect(handoff).toContain('file etc.txt');
+    expect(handoff).not.toContain('xdt-image://');
+    expect(handoff).not.toContain('xdt-file://');
+    expect(handoff).not.toContain('file://');
+    expect(handoff).not.toContain('/etc/passwd');
+    expect(handoff).not.toContain('/home/u/');
+    expect(handoff).not.toContain('resolve_local_path');
   });
 });

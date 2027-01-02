@@ -40,6 +40,11 @@ export interface ShareDelegatedLeaseRow {
   readonly availability: boolean;
   readonly linkedShareAgentNet?: true;
   readonly standbyOnly: boolean;
+  readonly access?: Readonly<ShareGuestAccess>;
+  readonly model?: string;
+  readonly wallUntil?: number;
+  readonly monoUntil?: number;
+  readonly standby?: Readonly<{ only?: boolean; limit: number | null; agentKind: 'claude-code' | 'codex' | 'pi' }>;
 }
 
 export interface ShareDelegationProofInput {
@@ -95,6 +100,7 @@ export interface OwnerInboundShareSession {
   runtimeKey(): string | null;
   policyRevision(): number;
   captureOwner(): Check;
+  captureReadOwner?(): Check;
   captureWritable(): Check;
   readonly access: ProviderShareAccessPort;
   readonly guest: ShareOwnerInboundGuestExecution;
@@ -125,6 +131,9 @@ export interface OwnerInboundNormalPorts {
   pluginRemoteUse: OwnerInboundPluginRemoteUse;
   builtin?: HostBuiltinRemoteHosting | null;
   startGuestHosted?: RemoteAgentHostDeps['startHosted'];
+  groupRelay?: RemoteAgentHostDeps['groupRelay'];
+  sharedGroupStatus?: RemoteAgentHandler['sharedGroupStatus'];
+  canSwitchLocalAccount?: RemoteAgentHostDeps['canSwitchLocalAccount'];
   managedSkills?: RemoteAgentHostDeps['managedSkills'];
   now?: () => number;
 }
@@ -281,7 +290,7 @@ export function createProviderShareOwnerInboundCore(
     try {
       const session = live();
       if (!isSessionShapeValid(session)) return null;
-      const ownerCheck = session.captureOwner();
+      const ownerCheck = session.captureReadOwner ? session.captureReadOwner() : session.captureOwner();
       ownerCheck();
       return { session, ownerCheck };
     } catch {
@@ -368,31 +377,36 @@ export function createProviderShareOwnerInboundCore(
       }
     },
     delegatedProviderShareLeases() {
-      const pinned = resolveActiveSession();
-      const delegation = pinned?.session.delegation;
-      if (!pinned || !delegation || delegation.signal.aborted) return [];
+      const active = resolveLiveSessionForHoldRead();
+      const delegation = active?.session.delegation;
+      if (!active || !delegation || delegation.signal.aborted) return [];
       try {
         const rows = delegation.leases();
-        if (!isPinnedCurrent(pinned)) return [];
-        return rows.map((row): DispatchDelegatedLeaseRow => ({
-          peer: row.peer,
-          sessionId: row.sessionId,
-          lease: {
-            ownerScope: pinned.session.ownerScope,
-            ownerDeviceId: row.ownerDeviceId,
-            access: delegation.taskAccess(row.peer, row.sessionId)
+        if (!normal.current() || live() !== active.session || !ready(active.ownerCheck)) return [];
+        return rows.map((row): DispatchDelegatedLeaseRow => {
+          const access = row.access
+            ? { shareId: row.access.shareId, memberId: row.access.memberId, providerId: row.access.providerId }
+            : (delegation.taskAccess(row.peer, row.sessionId)
               ?? delegation.guestAccess(row.peer)
-              ?? fallbackAccess(row.peer),
-            model: '',
-            generation: row.generation,
-            ...(row.availability ? { availability: true } : {}),
-            ...(row.linkedShareAgentNet ? { linkedShareAgentNet: true as const } : {}),
-            cleanupEpoch: row.cleanupEpoch,
-            wallUntil: 0,
-            monoUntil: 0,
-            nonce: row.nonce,
-          },
-        }));
+              ?? fallbackAccess(row.peer));
+          return {
+            peer: row.peer,
+            sessionId: row.sessionId,
+            lease: {
+              ownerScope: active.session.ownerScope,
+              ownerDeviceId: row.ownerDeviceId,
+              access,
+              model: row.model ?? '',
+              generation: row.generation,
+              ...(row.availability ? { availability: true } : {}),
+              ...(row.linkedShareAgentNet ? { linkedShareAgentNet: true as const } : {}),
+              cleanupEpoch: row.cleanupEpoch,
+              wallUntil: row.wallUntil ?? 0,
+              monoUntil: row.monoUntil ?? 0,
+              nonce: row.nonce,
+            },
+          };
+        });
       } catch {
         return [];
       }
@@ -789,6 +803,43 @@ export function createProviderShareOwnerInboundCore(
     }
     : undefined;
 
+  const groupRelay: RemoteAgentHostDeps['groupRelay'] = normal.groupRelay ? (() => {
+    const base = normal.groupRelay!;
+    const active = () => !isHeld() && normal.current() && resolveActiveSession() !== null;
+    const requireActive = () => { if (!active()) unavailable('Shared provider group relay is unavailable'); };
+    return {
+      plan: async input => {
+        if (isHeld() || !normal.current()) return { kind: 'unavailable' };
+        const pinned = resolveActiveSession();
+        if (!pinned) return { kind: 'unavailable' };
+        const result = await base.plan(input);
+        if (!isHeld() && normal.current() && isPinnedCurrent(pinned)) return result;
+        if (result && result.kind !== 'unavailable') { try { result.load?.release(); } catch {} }
+        return { kind: 'unavailable' };
+      },
+      connect: device => { requireActive(); return base.connect(device); },
+      ...(base.bindFastPolicy ? { bindFastPolicy: async input => { requireActive(); await base.bindFastPolicy!(input); requireActive(); } } : {}),
+      ...(base.canSwitchMemberAccount ? { canSwitchMemberAccount: async input => active() && await base.canSwitchMemberAccount!(input) === true && active() } : {}),
+      ...(base.isMemberAllowed ? { isMemberAllowed: (providerId, memberKey) => active() && base.isMemberAllowed!(providerId, memberKey) } : {}),
+      ...(base.isSwitchMemberCurrent ? { isSwitchMemberCurrent: (providerId, member, reshareKey) => active() && base.isSwitchMemberCurrent!(providerId, member, reshareKey) } : {}),
+      ...(base.noteReshareDenied ? { noteReshareDenied: (device, key) => { requireActive(); base.noteReshareDenied!(device, key); } } : {}),
+      noteStartFailure: (providerId, member, error, model) => active() && base.noteStartFailure(providerId, member, error, model),
+      noteRunFailure: (providerId, member, error, model) => active() && base.noteRunFailure(providerId, member, error, model),
+      trackRun: (providerId, memberKey) => { requireActive(); return base.trackRun(providerId, memberKey); },
+      forget: async (device, key) => { if (active()) await base.forget(device, key); },
+    };
+  })() : undefined;
+
+  const canSwitchLocalAccount: RemoteAgentHostDeps['canSwitchLocalAccount'] = normal.canSwitchLocalAccount
+    ? async input => {
+      if (isHeld() || !normal.current()) return false;
+      const pinned = resolveActiveSession();
+      if (!pinned) return false;
+      const ok = await normal.canSwitchLocalAccount!(input);
+      return ok === true && !isHeld() && normal.current() && isPinnedCurrent(pinned);
+    }
+    : undefined;
+
   const remoteAgentHostDeps = {
     ...(normal.builtin ? {
       isAgentAvailable: (kind: RemoteAgentKind) => normal.builtin!.isAgentAvailable(kind),
@@ -813,6 +864,8 @@ export function createProviderShareOwnerInboundCore(
     bindGuestProviderRoute,
     captureGuestExecution,
     reshare,
+    ...(groupRelay ? { groupRelay } : {}),
+    ...(canSwitchLocalAccount ? { canSwitchLocalAccount } : {}),
   } satisfies Pick<
     RemoteAgentHostDeps,
     | 'isAgentAvailable'
@@ -827,6 +880,8 @@ export function createProviderShareOwnerInboundCore(
     | 'bindGuestProviderRoute'
     | 'captureGuestExecution'
     | 'reshare'
+    | 'groupRelay'
+    | 'canSwitchLocalAccount'
     | 'bindOwnerProviderRoute'
     | 'ownerModelAllowed'
     | 'readHostedSessionProvider'
@@ -847,12 +902,46 @@ export function createProviderShareOwnerInboundCore(
         void host.abortAll(reason);
       },
       abortControllers: match => host.abortControllers(match),
-      purgeControllers: (match, requireComplete) => host.purgeControllers(match, requireComplete),
+      purgeControllers: async (match, requireComplete) => {
+        normal.refuseWhileHeld();
+        normal.assertCurrent();
+        const pinned = resolveActiveSession();
+        if (!pinned) unavailable();
+        const writable = pinned.session.captureWritable();
+        writable();
+        const guard = () => {
+          normal.refuseWhileHeld();
+          normal.assertCurrent();
+          if (isHeld() || !isPinnedCurrent(pinned) || !ready(writable)) expired();
+        };
+        const guardedMatch = (controller: string) => {
+          guard();
+          return match(controller);
+        };
+        await host.purgeControllers(guardedMatch, requireComplete, guard);
+        guard();
+      },
       abortReshare: (match, reshareKey) => host.abortReshare(match, reshareKey),
       revalidateModelAccess: () => host.revalidateModelAccess(),
       activeControllers: () => host.activeControllers(),
       limitUsage: () => host.limitUsage(),
       turnRunningControllers: () => host.turnRunningControllers(),
+      ...(normal.sharedGroupStatus ? {
+        sharedGroupStatus: async (providerId, guestController) => {
+          if (isHeld() || !normal.current()) return null;
+          const pinned = resolveActiveSession();
+          if (!pinned) return null;
+          if (guestController !== undefined) {
+            if (!isProviderSharePeer(guestController)) return null;
+            const access = ownedGuestAccess(pinned, guestController);
+            if (!access || access.providerId !== providerId) return null;
+          }
+          const result = await normal.sharedGroupStatus!(providerId, guestController);
+          if (isHeld() || !normal.current() || !isPinnedCurrent(pinned)) return null;
+          if (guestController !== undefined && ownedGuestAccess(pinned, guestController)?.providerId !== providerId) return null;
+          return result;
+        },
+      } : {}),
     };
   }
 

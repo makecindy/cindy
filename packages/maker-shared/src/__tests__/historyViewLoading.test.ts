@@ -216,4 +216,38 @@ describe('history reading window properties from fix history', () => {
       },
     ), { seed: 0x6a01, numRuns: 300 });
   });
+
+  it('cancels pending refresh and expansion-loop release timers on reset and deactivation', async () => {
+    vi.useFakeTimers();
+    try {
+      const { view, transport } = fixture();
+      await view.refresh();
+      expect(transport.page).toHaveBeenCalledTimes(1);
+
+      view.invalidate();
+      expect(vi.getTimerCount()).toBe(1);
+
+      view.reset();
+      expect(vi.getTimerCount()).toBe(0);
+      await Promise.resolve();
+      await Promise.resolve();
+
+      const releaseA = view.retainExpanded(['work-a']);
+      releaseA();
+      expect(vi.getTimerCount()).toBe(1);
+      view.setActive(false);
+      expect(vi.getTimerCount()).toBe(0);
+
+      view.setActive(true);
+      await Promise.resolve();
+      await Promise.resolve();
+      const releaseB = view.retainExpanded(['work-b']);
+      releaseB();
+      expect(vi.getTimerCount()).toBe(1);
+      view.reset();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

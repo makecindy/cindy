@@ -20,11 +20,16 @@ export function useConversationTaskDrawer({ enabled, persistent, width, onSwipeB
   const sessionListDrawerClosingRef = useRef(false);
   const sessionListDrawerShownRef = useRef(false);
   const showSessionListDrawer = useCallback((feedback: boolean): boolean => {
-    if (!focused || !enabled || persistent || presentation?.isExiting() || pendingDrawerNavigationRef.current) return false;
-    if (sessionListDrawerShownRef.current && !sessionListDrawerClosingRef.current) return false;
-    if (hasActiveNativeModal()) {
+    const blockedReason = !focused ? 'unfocused'
+      : !enabled ? 'disabled'
+        : persistent ? 'persistent'
+          : presentation?.isExiting() ? 'exiting'
+            : pendingDrawerNavigationRef.current ? 'pending-navigation'
+              : sessionListDrawerShownRef.current && !sessionListDrawerClosingRef.current ? 'already-open'
+                : hasActiveNativeModal() ? 'native-modal-active' : null;
+    if (blockedReason) {
       mobileDebugLog('info', 'lifecycle', 'task drawer open blocked', {
-        reason: 'native-modal-active',
+        reason: blockedReason,
         source: feedback ? 'button' : 'pull',
         activeNativeModals: getActiveNativeModalCount(),
       });
@@ -96,18 +101,22 @@ export function useConversationTaskDrawer({ enabled, persistent, width, onSwipeB
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => true);
     return () => subscription.remove();
   }, [sessionListDrawerOpen, sessionListDrawerOverlayMounted]);
-  const queueDrawerNavigation = useCallback((action: () => void) => {
-    if (presentation?.isExiting() || sessionListDrawerClosingRef.current || pendingDrawerNavigationRef.current) return;
-    if (persistent && !sessionListDrawerOverlayMounted) { action(); return; }
+  const focusedRef = useRef(focused);
+  focusedRef.current = focused;
+  const queueDrawerNavigation = useCallback((action: () => boolean | void) => {
+    if (presentation?.isExiting() || sessionListDrawerClosingRef.current || pendingDrawerNavigationRef.current) return false;
+    if (!sessionListDrawerShownRef.current) {
+      if (persistent) return action();
+      mobileDebugLog('info', 'lifecycle', 'task drawer state', { phase: 'navigate-after-close', focused: focusedRef.current });
+      return focusedRef.current ? action() : false;
+    }
     sessionListDrawerClosingRef.current = true;
     setSessionListDrawerOpen(false);
     if (presentation?.navigate(action)) return;
     pendingDrawerNavigationRef.current = action;
-  }, [persistent, sessionListDrawerOverlayMounted, presentation]);
+  }, [persistent, presentation]);
   const persistentRef = useRef(persistent);
   persistentRef.current = persistent;
-  const focusedRef = useRef(focused);
-  focusedRef.current = focused;
   const handleSessionListDrawerClosed = useCallback(() => {
     if (
       focusedRef.current

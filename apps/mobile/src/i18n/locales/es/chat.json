@@ -245,6 +245,11 @@
     },
     "failed_many": "Fallaron {{count}} llamadas"
   },
+  "silentTurns": {
+    "title_one": "{{count}} intercambio en segundo plano gestionado",
+    "title_many": "{{count}} intercambios en segundo plano gestionados",
+    "title_other": "{{count}} intercambios en segundo plano gestionados"
+  },
   "geminiRateLimit": {
     "retried": "Se reintentó automáticamente tras la espera indicada por Gemini",
     "title": "Se alcanzó el límite de entrada por minuto de Gemini.",

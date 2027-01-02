@@ -143,6 +143,26 @@ export function createRecordFinalization(sources: RecordFinalizationSources) {
         }
       },
     };
+    async function finishRemoved(tasks: ReadonlyArray<{ id: string; status: string }>, recycleWorktrees: boolean, guard: Check) {
+      const check = () => { write(); guard(); };
+      for (const { id, status } of tasks) {
+        if (status !== 'deleted' && status !== 'archived') continue;
+        try {
+          await withSendToSessionLock(id, async () => {
+            await closeShared(id, check);
+            if (status !== 'deleted') return;
+            try {
+              await prepare(id, check);
+              await recycle(id, checkouts.get(id)!.resources, recycleWorktrees ? undefined : 'keep', check);
+            } catch { recycleFailed(id, check); }
+            await finishOne(id, 'deleted', check);
+          });
+        } catch (error) {
+          check();
+          log.warn('removed companion task cleanup pending', { sessionId: id, error: String(error) });
+        }
+      }
+    }
     const binding = createSessionRecordExecutionRuntime({ ...effects, ...lifecycle, current: sources.current, busy: sources.busy })(channel, request);
     const patch = binding.records.patch;
     binding.records.patch = async (id, changes, options) => {
@@ -160,6 +180,6 @@ export function createRecordFinalization(sources: RecordFinalizationSources) {
         return patch(id, changes, { ...options, routeLockHeld: true });
       });
     };
-    return binding;
+    return Object.assign(binding, { finishRemoved });
   };
 }

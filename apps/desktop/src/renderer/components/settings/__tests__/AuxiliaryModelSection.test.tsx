@@ -155,12 +155,12 @@ const SUPPLIER_OPTIONS: AuxiliaryModelOption[] = [
 const AUTOMATIC_OPTIONS: AuxiliaryModelOption[] = AUTO_AUXILIARY_MODEL_CHAIN.map(
   (id, index) => ({
     id,
-    label: ['DeepSeek V4 Flash', 'Hy3', 'Qwen3.8 Flash'][index]! + ' · Cindy AI',
+    label: ['DeepSeek V4 Flash', 'Hy4 Flash', 'Qwen3.8 Flash'][index]! + ' · Cindy AI',
     group: 'Cindy AI',
     providerId: 'xd',
     agentKind: 'codex',
-    modelId: ['deepseek/deepseek-v4-flash', 'tencent/hy3', 'qwen/qwen3.8-flash'][index]!,
-    modelName: ['DeepSeek V4 Flash', 'Hy3', 'Qwen3.8 Flash'][index]!,
+    modelId: ['deepseek/deepseek-v4-flash', 'tencent/hy4-flash', 'qwen/qwen3.8-flash'][index]!,
+    modelName: ['DeepSeek V4 Flash', 'Hy4 Flash', 'Qwen3.8 Flash'][index]!,
     budget: false,
     subscription: false,
     agentSuffix: 'Codex',
@@ -370,7 +370,7 @@ describe('AuxiliaryModelSection', () => {
       'cat:xd:codex:deepseek/deepseek-v4-flash',
     );
     expect(screen.getByTestId('settings.auxiliaryModels.fallback1.ariaLabel:value').textContent).toBe(
-      'cat:xd:codex:tencent/hy3',
+      'cat:xd:codex:tencent/hy4-flash',
     );
     expect(screen.getByTestId('settings.auxiliaryModels.fallback2.ariaLabel:value').textContent).toBe(
       'cat:xd:codex:qwen/qwen3.8-flash',
@@ -454,7 +454,7 @@ describe('AuxiliaryModelSection', () => {
 
     await waitFor(() =>
       expect(h.set).toHaveBeenLastCalledWith({
-        models: [PREFERRED_PIN, 'cat:xd:codex:tencent/hy3', 'cat:xd:codex:qwen/qwen3.8-flash'],
+        models: [PREFERRED_PIN, 'cat:xd:codex:tencent/hy4-flash', 'cat:xd:codex:qwen/qwen3.8-flash'],
       }),
     );
   });
@@ -475,7 +475,7 @@ describe('AuxiliaryModelSection', () => {
     fireEvent.click(screen.getByRole('button', { name: 'settings.auxiliaryModels.retryAction' }));
     await screen.findByText('settings.auxiliaryModels.saveSuccess');
     expect(h.set).toHaveBeenCalledWith({
-      models: [PREFERRED_PIN, 'cat:xd:codex:tencent/hy3', 'cat:xd:codex:qwen/qwen3.8-flash'],
+      models: [PREFERRED_PIN, 'cat:xd:codex:tencent/hy4-flash', 'cat:xd:codex:qwen/qwen3.8-flash'],
     });
   });
 
@@ -523,6 +523,21 @@ describe('AuxiliaryModelSection', () => {
     ).toContain('settings.auxiliaryModels.customize');
 
     expect(h.set).not.toHaveBeenCalled();
+  });
+
+  it('does not apply this computer\'s hidden-model choice to the same model on a shared computer', async () => {
+    const shared = { ...SUPPLIER_OPTIONS[0]!, id: `remote-cat:share%3Aalpha:${PREFERRED_PIN}`, group: 'Team AI · Alice' };
+    const enabled = vi.spyOn(visibility, 'isModelEnabled').mockReturnValue(false);
+    try {
+      h.get.mockResolvedValue(state({ models: [shared.id], isCustomized: true, options: [SUPPLIER_OPTIONS[0]!, shared] }));
+      render(<AuxiliaryModelSection />);
+      const option = (id: string) => screen.findByTestId(`settings.auxiliaryModels.preferred.ariaLabel:option:${id}`);
+      expect((await option(shared.id)).dataset.available).toBe('true');
+      expect((await option(PREFERRED_PIN)).dataset.available).toBe('false');
+      expect(screen.getByText('settings.auxiliaryModels.remoteModelsHint')).toBeTruthy();
+    } finally {
+      enabled.mockRestore();
+    }
   });
 
   it('disables a later slot until its preceding slot has a model', async () => {

@@ -165,3 +165,12 @@ export async function removeOutboxFiles(
     idempotent: true,
   });
 }
+export async function clearAllOutboxFiles(): Promise<void> {
+  delete runtime.__cindyOutboxFilesInitialized;
+  delete runtime.__cindyOutboxStageInitialized;
+  if (!FileSystem.documentDirectory) return;
+  await Promise.all([
+    FileSystem.deleteAsync(`${FileSystem.documentDirectory}message-outbox/`, { idempotent: true }),
+    FileSystem.deleteAsync(`${FileSystem.documentDirectory}outbox-attachment-stage/`, { idempotent: true }),
+  ]);
+}

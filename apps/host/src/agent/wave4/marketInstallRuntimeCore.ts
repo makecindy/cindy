@@ -9,6 +9,7 @@ import { markGhostRecommendationInstalled } from '../../../../desktop/src/main/c
 import { getDeviceLinkInvokeContext } from '../../../../desktop/src/main/device-link/invoke-context.js';
 import { getCurrentDbClientSnapshot } from '../../../../desktop/src/main/localDb/client/current.js';
 import { PluginMarketApi, type Fetcher } from '../../../../desktop/src/main/plugin-market/api.js';
+import { pendingUpdateForGhost } from '../../../../desktop/src/main/plugin-market/pendingUpdateCore.js';
 import { pluginMarketIpcError } from '../../../../desktop/src/main/plugin-market/ipcError.js';
 import { getUserDataDir } from '../../../../desktop/src/main/userDataPath.js';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
@@ -392,8 +393,10 @@ export function createMarketInstallRuntimeCore(ports: MarketInstallRuntimePorts)
       return await ports.withWriteLock(async () => {
         guard.assertBeforeCommit();
         const result = await runTicketInstall(ctx, pluginId, selection);
-        ports.onInstallSettled?.(pluginId, installedGhostStoragePart(result.ghost));
-        if (result.deferred) activeAccess.get(guard.signal)?.();
+        if (!result.deferred || pendingUpdateForGhost(result.ghost)?.pluginId !== pluginId) {
+          ports.onInstallSettled?.(pluginId, installedGhostStoragePart(result.ghost));
+          if (result.deferred) activeAccess.get(guard.signal)?.();
+        }
         guard.assertCurrent();
         return result;
       });

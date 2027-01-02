@@ -178,6 +178,15 @@ export function readGhostCardSupersededBy(html: string): string | undefined {
 export function isLegacyMailCard(html: string): boolean {
   return !readMailCard(html) && !!readGhostCardFormChange(html)?.startsWith('mail:change:');
 }
+export const GHOST_CARD_CONTEXTUAL_ACTION_ATTRS = [
+  'data-ghost-prompt', 'data-ghost-submit', 'data-ghost-model-select', 'data-ghost-session-link',
+  'data-ghost-toggle', 'data-ghost-disclosure', 'data-ghost-pr-merge-ready',
+] as const;
+export function canOfferGhostCardTaskShortcut(html: string): boolean {
+  return html.includes('data-ghost-task-shortcut="') &&
+    !readGhostCardForm(html) && !readMailCard(html) && !isLegacyMailCard(html) &&
+    !readGhostCardSupersededBy(html) && !html.includes('data-ghost-pr-open-only=');
+}
 const NAME = /^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/;
 export function mergeGhostCardFormValues(
   local: Record<string, string>,
@@ -302,47 +311,75 @@ export function parseGhostCardForm(
   return result;
 }
 
-export function ghostCardRecipients(
-  value: string,
-): { address: string; label: string }[] {
-  const parts: string[] = [];
-  let start = 0,
-    quoted = false,
-    escaped = false,
-    angle = 0,
-    comment = 0;
-  for (let i = 0; i < value.length; i++) {
-    const char = value[i];
+type CardRecipient = { address: string; label: string; unresolved?: boolean };
+
+function summarizeRecipient(raw: string, syntax: string, invalid: boolean): CardRecipient {
+  const address = raw.trim();
+  const original = { address, label: address, unresolved: true };
+  if (invalid) return original;
+  const open = syntax.indexOf("<"), close = syntax.indexOf(">");
+  const angled = open >= 0;
+  if (angled && (close < open || syntax.slice(close + 1).trim())) return original;
+  const mailbox = angled ? raw.slice(open + 1, close).trim() : syntax.trim();
+  if (!/^[^\s@<>(),;:"\\\u200c\u200d\ufffd＠﹫]+@[^\s@<>(),;:"\\\u200c\u200d\ufffd＠﹫]+$/.test(mailbox))
+    return original;
+  if (!angled) return { address, label: mailbox };
+
+  const name = raw.slice(0, open).trim()
+    .replace(/^"(.*)"$/, "$1")
+    .replace(/\\(["\\])/g, "$1");
+  const sameAddress = /^[\x21-\x7e]+$/.test(name + mailbox) &&
+    name.toLowerCase() === mailbox.toLowerCase();
+  const showMailbox = /[@＠﹫]/.test(name + raw.slice(close + 1)) && !sameAddress;
+  return { address, label: showMailbox ? mailbox : name || address };
+}
+
+export function ghostCardRecipients(value: string): CardRecipient[] {
+  const entries: CardRecipient[] = [];
+  let start = 0, syntax = "", quoted = false, escaped = false,
+    angle = 0, comment = 0, invalid = false;
+  const finish = (end: number) => {
+    const raw = header.slice(start, end);
+    if (raw.trim()) entries.push(summarizeRecipient(raw, syntax, invalid || quoted || comment > 0 || angle > 0));
+    start = end + 1;
+    syntax = "";
+    invalid = false;
+  };
+  const header = value.replace(/[\r\n\t]/g, " ")
+    .replace(/[\x00-\x1f\x7f-\x9f\u00ad\u061c\u200b\u200e\u200f\u202a-\u202e\u2060-\u206f\ufeff]/g, "\ufffd");
+  for (let i = 0; i < header.length; i++) {
+    const char = header[i];
     if (escaped) {
       escaped = false;
+      syntax += comment ? " " : '"';
       continue;
     }
-    if (char === "\\" && (quoted || comment)) {
-      escaped = true;
-      continue;
-    }
+    if (char === "\\" && (quoted || comment)) escaped = true;
     if (char === '"' && !comment) quoted = !quoted;
-    if (quoted) continue;
+    if (quoted) {
+      syntax += '"';
+      continue;
+    }
     if (char === "(") comment++;
-    if (char === ")") comment = Math.max(0, comment - 1);
-    if (comment) continue;
+    if (comment) {
+      if (char === ")") comment--;
+      syntax += " ";
+      continue;
+    }
+    if (char === ")" || (char === ">" && !angle)) invalid = true;
     if (char === "<") angle++;
     if (char === ">") angle = Math.max(0, angle - 1);
-    if ((char === "," || char === ";") && !angle) {
-      parts.push(value.slice(start, i));
-      start = i + 1;
-    }
+    if ((char === "," || char === ";") && !angle) finish(i);
+    else syntax += char;
   }
-  parts.push(value.slice(start));
-  return parts
-    .map((part) => part.trim())
-    .filter(Boolean)
-    .map((address) => ({
-      address,
-      label: (/^(.+)\s*<[^<>]+>$/.exec(address)?.[1]?.trim() || address)
-        .replace(/^"(.*)"$/, "$1")
-        .replace(/\\(["\\])/g, "$1"),
-    }));
+  finish(header.length);
+  return entries;
+}
+
+export function ghostCardSummaryRecipients(fields: GhostCardFormField[]) {
+  return fields
+    .filter(field => field.value.trim() || (field.name !== "bcc" && !field.collapsed))
+    .map(field => ({ field, entries: ghostCardRecipients(field.value) }));
 }
 
 export function fitGhostCardRecipients(

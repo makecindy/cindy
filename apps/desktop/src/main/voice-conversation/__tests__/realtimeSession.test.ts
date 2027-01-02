@@ -4229,4 +4229,118 @@ describe('DashScope native realtime session', () => {
     await vi.waitFor(() => expect(s3.received.some((e) => e.type === 'response.create')).toBe(true));
     s3.session.stop();
   });
+
+  it('dispatches two distinct handoff_task calls from the same user turn with separate task receipts while deduplicating identical ones', async () => {
+    const dispatched: Array<{ id: string; inputId: string; original: string; supplement: string }> = [];
+    const context = new VoiceCallContext({
+      callId: 'c-multi',
+      identity: 'Cindy',
+      reference: '',
+      generate: vi.fn(async () => '{"say":"ok"}'),
+      handoff: vi.fn(async (input) => {
+        dispatched.push({
+          id: input.id,
+          inputId: input.inputId,
+          original: input.original,
+          supplement: input.supplement,
+        });
+        return true;
+      }),
+      changed: () => {},
+    });
+
+    const f = await fixture('openai-realtime', undefined, {
+      beginTurn: (id) => context.beginNativeTurn(id),
+      turn: (id, role, text, complete) => context.recordNativeTurn(id, role, text, complete),
+      handoff: async (id, supplement, request, delivery) => {
+        const res = await context.handoffNativeTurnWithTaskId(id, supplement, request, delivery);
+        const index = dispatched.findIndex((item) => item.id === res.taskId);
+        return {
+          accepted: res.accepted,
+          ...(res.accepted && res.taskId ? { taskId: res.taskId } : {}),
+          delivery: index === 0 ? 'started' : 'queued',
+          ...(index > 0 && res.taskId ? { queuedMessageId: res.taskId, queuePosition: index - 1 } : {}),
+        };
+      },
+    });
+
+    f.send({ type: 'input_audio_buffer.committed', item_id: 'u1' });
+    f.send({
+      type: 'conversation.item.input_audio_transcription.completed',
+      item_id: 'u1',
+      transcript: '查一下明天的天气，再给小王发消息说会议改到三点',
+    });
+    f.send({ type: 'response.created', response: { id: 'r1' } });
+    f.send({
+      type: 'response.function_call_arguments.done',
+      call_id: 'call-weather',
+      response_id: 'r1',
+      name: 'handoff_task',
+      arguments: JSON.stringify({ request: '查一下明天的天气' }),
+    });
+    f.send({
+      type: 'response.function_call_arguments.done',
+      call_id: 'call-message',
+      response_id: 'r1',
+      name: 'handoff_task',
+      arguments: JSON.stringify({ request: '给小王发消息说会议改到三点' }),
+    });
+    f.send({
+      type: 'response.function_call_arguments.done',
+      call_id: 'call-message-dup',
+      response_id: 'r1',
+      name: 'handoff_task',
+      arguments: JSON.stringify({ request: '给小王发消息说会议改到三点', supplement: '重复调用' }),
+    });
+    f.send({ type: 'response.done', response: { id: 'r1', status: 'completed' } });
+
+    await vi.waitFor(() => {
+      const outputs = f.received.filter(
+        (e) => e.type === 'conversation.item.create' && (e.item as { type?: string } | undefined)?.type === 'function_call_output',
+      );
+      expect(outputs).toHaveLength(3);
+    });
+    await vi.waitFor(() => expect(f.received.filter((e) => e.type === 'response.create')).toHaveLength(1));
+
+    expect(dispatched).toEqual([
+      {
+        id: 'voice-task:c-multi:u1',
+        inputId: 'u1',
+        original: '查一下明天的天气',
+        supplement: '',
+      },
+      {
+        id: 'voice-task:c-multi:2:u1',
+        inputId: 'u1',
+        original: '给小王发消息说会议改到三点',
+        supplement: '',
+      },
+    ]);
+
+    const outputByCallId = (callId: string) => {
+      const event = f.received.find(
+        (e) => (e.item as { call_id?: string } | undefined)?.call_id === callId,
+      );
+      return JSON.parse((event?.item as { output: string }).output);
+    };
+    expect(outputByCallId('call-weather')).toEqual({
+      status: 'accepted',
+      delivery: 'started',
+      taskId: 'voice-task:c-multi:u1',
+    });
+    expect(outputByCallId('call-message')).toEqual({
+      status: 'accepted',
+      delivery: 'queued',
+      taskId: 'voice-task:c-multi:2:u1',
+      queuedMessageId: 'voice-task:c-multi:2:u1',
+      queuePosition: 0,
+    });
+    expect(outputByCallId('call-message-dup')).toEqual({
+      status: 'accepted',
+      delivery: 'queued',
+      taskId: 'voice-task:c-multi:2:u1',
+      queuedMessageId: 'voice-task:c-multi:2:u1',
+      queuePosition: 0,
+    });
+  });
 });

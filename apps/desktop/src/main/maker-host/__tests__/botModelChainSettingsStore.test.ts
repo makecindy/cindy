@@ -39,6 +39,7 @@ vi.mock('../../appSessionState.js', () => ({
 import { setModelVisibilityMirror } from '../model-visibility-mirror';
 import { setNewMakerDraftCache } from '../newMakerDefaultsCache';
 beforeEach(() => {
+  modelGroups.config = { routes: [{ id: 'grp' }] };
   providerService.listProviders.mockReset().mockResolvedValue([]);
   setModelVisibilityMirror({}, { fallback: true });
   setNewMakerDraftCache({ selectedRoute: { harness: 'codex', providerId: 'openai', model: 'gpt-5.6-sol', effort: 'medium', fastMode: false }, lastByVendor: {}, effortByModel: {}, fastModeByModel: {} }, owner.key);
@@ -69,6 +70,9 @@ describe('bot model chain settings store', () => {
     }] as ProviderView[];
     const before = await readEffectiveBotModelChain({ modelChainOverride: null }, { rootPath, providers });
     expect(before).toHaveLength(1);
+    await writeBotModelChainSettings([{ ...before[0], modelGroup: 'removed', model: 'stale' }], { rootPath });
+    expect(await readEffectiveBotModelChain({ modelChainOverride: null }, { rootPath, providers })).toEqual(before);
+    await resetBotModelChainSettings({ rootPath, providers });
     providers.push({
       id: 'anthropic', source: 'builtin', connected: true, agents: ['claude-code'],
       auth: { method: 'oauth' }, access: { kind: 'subscription', product: 'Claude' },
@@ -79,6 +83,22 @@ describe('bot model chain settings store', () => {
     expect(await readEffectiveBotModelChain({ modelChainOverride: null }, { rootPath, providers })).toEqual(before);
     await writeBotModelChainSettings([{ harness: 'pi', model: 'custom-model' }], { rootPath });
     expect((await resetBotModelChainSettings({ rootPath, providers })).value.modelChain).toEqual(before);
+  });
+
+  it('upgrades retired custom routes and empty legacy models without rewriting valid choices', async () => {
+    const rootPath = await testRoot();
+    const custom = { harness: 'pi' as const, model: 'custom', providerId: 'xd', effort: '', fastMode: false };
+    const old = { ...custom, model: 'snapshot', modelGroup: 'retired' };
+    const options = { rootPath, providers: [] };
+    await writeBotModelChainSettings([custom], options);
+    expect(await readEffectiveBotModelChain({ modelChainOverride: [old] }, options)).toEqual([custom]);
+    expect(await readEffectiveBotModelChain({ model: '  ' }, options)).toEqual([custom]);
+    expect(await readEffectiveBotModelChain({ modelChain: [old], modelOverride: null }, options)).toEqual([custom]);
+    expect(await readEffectiveBotModelChain({ model: 'old-explicit', harness: 'pi' }, options)).toMatchObject([{ model: 'old-explicit' }]);
+    const cold = { ...old, modelGroup: 'src:auto:vendor:model' };
+    expect(await readEffectiveBotModelChain({ modelChainOverride: [cold] }, options)).toEqual([cold]);
+    modelGroups.config = { routes: [{ id: 'retired' }] };
+    expect(await readEffectiveBotModelChain({ modelChainOverride: [old] }, options)).toEqual([old]);
   });
 
   it('keeps unconfigured defaults empty without writing a Gateway placeholder', async () => {
@@ -371,13 +391,21 @@ describe('primary route for a new companion conversation', () => {
   afterEach(() => setBotModelGroupPreview(null));
   const saved = { harness: 'codex' as const, model: 'saved-a', providerId: 'xd', effort: '', fastMode: false, modelGroup: 'grp' };
   const picked = { harness: 'pi' as const, model: 'group-b', providerId: 'xd', effort: 'high', fastMode: false };
-  it.each([
-    { name: 'starts on the group pick', preview: async () => picked, expected: { ...picked, modelGroup: 'grp' } },
-    { name: 'keeps the saved model when the group has nothing usable', preview: async () => null, expected: saved },
-    { name: 'keeps the saved model when the preview fails', preview: async () => { throw new Error('boom'); }, expected: saved },
-  ])('$name', async ({ preview, expected }) => {
+  it('retries a temporarily unavailable route without using the preview as a fallback', async () => {
+    const config = { modelChainOverride: [saved] };
+    const preview = vi.fn().mockResolvedValueOnce(null).mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(picked);
     setBotModelGroupPreview(preview);
-    expect(await readEffectiveBotPrimaryRoute({ modelChainOverride: [saved] }, { providers: [] })).toEqual(expected);
+    await expect(readEffectiveBotPrimaryRoute(config)).rejects.toThrow('智能路由');
+    await expect(readEffectiveBotPrimaryRoute(config)).rejects.toThrow('offline');
+    await expect(readEffectiveBotPrimaryRoute(config)).resolves.toEqual({ ...picked, modelGroup: 'grp' });
+    expect(config.modelChainOverride).toEqual([saved]);
+  });
+  it('uses a buddy override ahead of the global default when the chat route has been removed', async () => {
+    const preview = vi.fn(async () => picked);
+    setBotModelGroupPreview(preview);
+    await expect(readEffectiveBotPrimaryRoute({ modelChainOverride: [picked] }, undefined,
+      { override: { ...saved, modelGroup: 'retired' } })).resolves.toEqual(picked);
+    expect(preview).not.toHaveBeenCalled();
   });
   it('does not consult groups for a plain primary', async () => {
     const preview = vi.fn(async () => picked);
@@ -393,13 +421,16 @@ describe('filling model groups chosen from another device', () => {
   const plain = { harness: 'pi' as const, model: 'previous', providerId: 'xd', effort: '', fastMode: false };
   const picked = { harness: 'codex' as const, model: 'picked', providerId: 'openai', effort: 'high', fastMode: false };
   it.each([
-    { name: 'drops a group this computer does not have', groups: [], preview: async () => picked, expected: plain },
     { name: 'saves the group\'s current source', groups: [{ id: 'grp' }], preview: async () => picked, expected: { ...picked, modelGroup: 'grp' } },
     { name: 'keeps the previous model when the group has nothing usable', groups: [{ id: 'grp' }], preview: async () => null, expected: { ...plain, modelGroup: 'grp' } },
   ])('$name', async ({ groups, preview, expected }) => {
     modelGroups.config = { routes: groups };
     setBotModelGroupPreview(preview);
     expect(await fillBotModelGroupRoutes([{ ...plain, modelGroup: 'grp' }, plain])).toEqual([expected, plain]);
+  });
+  it('does not pin an unrelated previous model when the remote route disappeared before save', async () => {
+    modelGroups.config = { routes: [] };
+    await expect(fillBotModelGroupRoutes([{ ...plain, modelGroup: 'retired' }])).rejects.toThrow('找不到所选智能路由');
   });
   it('keeps the chosen effort on a provider source route and leaves custom groups on their own effort', async () => {
     modelGroups.config = { routes: [{ id: 'src:openai' }, { id: 'grp' }] };

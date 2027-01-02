@@ -7,7 +7,10 @@ import { refreshRemoteDeviceSessions } from '@/features/device-link/refreshRemot
 import { makerApiFor } from '@/lib/makerTransport';
 import { resolveComposerModelSelection } from '@/components/new-chat/composerModelSelection';
 
-const h = vi.hoisted(() => ({ invoke: vi.fn() }));
+const h = vi.hoisted(() => ({
+  invoke: vi.fn(),
+  former: { id: 'writer', deviceId: 'old-mac', sessionId: 'canonical', online: false, connectionKnown: true },
+}));
 vi.mock('react-router-dom', () => ({ useLocation: () => ({ search: '', state: null }), Navigate: () => null, useParams: () => ({ deviceId: 'snapshot-host', botId: 'writer' }) }));
 vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({
   useDeviceLinkDeviceList: () => null,
@@ -15,13 +18,16 @@ vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({
   useDeviceLinkDeviceListAuthoritative: () => true,
 }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+function roster() {
+  return [
+    { id: 'writer', deviceId: 'snapshot-host', deviceName: 'Host', name: 'Writer', sessionId: 'canonical', online: true },
+    h.former,
+  ];
+}
 vi.mock('../useRemoteBots', () => ({
   markRemoteBotRead: vi.fn(),
-  readRemoteBots: () => [
-    { id: 'writer', deviceId: 'snapshot-host', sessionId: 'canonical', online: true },
-    { id: 'writer', deviceId: 'old-mac', sessionId: 'canonical', online: false, connectionKnown: true },
-  ],
-  useRemoteBots: () => [{ id: 'writer', deviceId: 'snapshot-host', deviceName: 'Host', name: 'Writer', sessionId: 'canonical', online: true }],
+  readRemoteBots: () => roster(),
+  useRemoteBots: () => roster(),
 }));
 vi.mock('@/features/cc-agent/CCAgentSessionView', () => ({
   CCAgentSessionView: ({ sessionIdProp }: { sessionIdProp: string }) => {
@@ -64,6 +70,7 @@ function entry(detail: Promise<Session>) {
 beforeEach(() => {
   remoteProjectsStore.clear();
   h.invoke.mockReset();
+  Object.assign(h.former, { online: false, connectionKnown: true, sessionId: 'canonical' });
   window.electronAPI = { deviceLink: { invoke: h.invoke } } as unknown as Window['electronAPI'];
 });
 afterEach(() => { cleanup(); remoteProjectsStore.clear(); });
@@ -326,3 +333,26 @@ it('refuses to hijack an ordinary non-bot task cached on another computer with t
   expect(remoteProjectsStore.getSessionDeviceId('canonical')).toBe('old-mac');
   expect(remoteProjectsStore.getDeviceSessions('old-mac').some((row) => row.id === 'canonical')).toBe(true);
 });
+
+it.each(['unknown', 'online', 'different-session'])(
+  'recovers the open cloned chat only once the former copy is confirmed offline (initially %s)', async initial => {
+    remoteProjectsStore.hydrateFromCache([{ deviceId: 'old-mac', deviceName: 'Old Mac', sessions: [fable] }]);
+    h.former.online = initial === 'online';
+    h.former.connectionKnown = initial !== 'unknown';
+    if (initial === 'different-session') h.former.sessionId = 'another';
+    const view = entry(Promise.resolve(astra));
+    await screen.findByText('bots.sessionLoadFailedDescription');
+    expect(remoteProjectsStore.getSessionDeviceId(astra.id)).toBe('old-mac');
+    expect(h.invoke).not.toHaveBeenCalledWith('snapshot-host', 'local-db:sessions:get', [astra.id]);
+
+    h.former = { ...h.former, online: false, connectionKnown: true };
+    view.rerender(<RemoteBotSessionView />);
+    if (initial === 'different-session') {
+      expect(h.invoke).toHaveBeenCalledTimes(1);
+      return;
+    }
+    await screen.findByRole('button', { name: astra.model });
+    expect(remoteProjectsStore.getSessionDeviceId(astra.id)).toBe('snapshot-host');
+    remoteProjectsStore.__resetPinnedOriginsForTest();
+  },
+);

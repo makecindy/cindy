@@ -32,11 +32,18 @@ export function previewAdjacentIndex(
   return Math.max(0, Math.min(Math.max(0, count - 1), index + delta));
 }
 
+export function hasVideoCover(url: string): boolean {
+  if (!url.startsWith("xdt-file://")) return false;
+  const params = new URLSearchParams(url.slice(url.indexOf("?") + 1));
+  return !params.has("remoteHostId") && attachmentPreviewKind(params.get("path") ?? "") === "video";
+}
+
 export function attachmentPreviewKind(
   name: string,
   mimeType?: string,
 ): PreviewKind {
   const ext = extractRemoteFileExt(basenameRemotePath(name));
+  const normalizedMimeType = mimeType?.trim().toLowerCase();
   if (
     remoteFilePreviewKind(name) === "drawio" ||
     ext === ".mmd" ||
@@ -59,7 +66,7 @@ export function attachmentPreviewKind(
     ].includes(ext)
   )
     return "image";
-  if (ext === ".webm" && mimeType?.trim().toLowerCase().startsWith("audio/")) {
+  if (ext === ".webm" && normalizedMimeType?.startsWith("audio/")) {
     return "audio";
   }
   if ([".mp4", ".m4v", ".mov", ".webm", ".ogv", ".mkv"].includes(ext))
@@ -75,9 +82,9 @@ export function attachmentPreviewKind(
   if (isHtmlFilePreviewCandidate(name)) return "html";
   if (ext === ".md" || ext === ".markdown") return "markdown";
   if (remoteFilePreviewKind(name) === "text") return "text";
-  if (!ext && mimeType?.startsWith("image/")) return "image";
-  if (!ext && mimeType?.startsWith("video/")) return "video";
-  if (!ext && mimeType?.startsWith("audio/")) return "audio";
+  if (!ext && normalizedMimeType?.startsWith("image/")) return "image";
+  if (!ext && normalizedMimeType?.startsWith("video/")) return "video";
+  if (!ext && normalizedMimeType?.startsWith("audio/")) return "audio";
   return "file";
 }
 

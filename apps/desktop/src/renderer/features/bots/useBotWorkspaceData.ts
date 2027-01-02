@@ -15,7 +15,6 @@ import { useAllProjectInfo } from '@/features/cc-agent/hooks/useProjectInfo';
 import { useTaskInboxClock } from '@/features/cc-agent/sidebar/useInboxUnread';
 import { useSessionDisplayRunningState } from '@/features/cc-agent/hooks/useSessionDisplayRunningState';
 import { sessionInboxActivityMs } from '@/features/cc-agent/lib/dateSessionGrouping';
-import { useInboxAutoRunStart, type InboxAutoRunStartReader } from '@/features/cc-agent/lib/inboxAutoRunStart';
 import { refreshRemoteDeviceSessions } from '@/features/device-link/refreshRemoteSessions';
 import {
   useRemoteProjectSessions,
@@ -58,6 +57,7 @@ import { useBotDelegationRecords } from './botDelegationHistory';
 import { useBotGroupList } from './botGroupStore';
 import { useRemoteGroupAssistantSessionKeys } from './remoteGroupAssistantSessions';
 import {
+  isPartnerTaskSession,
   isSessionOwnedByExplicitPartner,
   matchesTaskCreators,
   parseQualifiedSessionRef,
@@ -109,6 +109,7 @@ export interface BotWorkspaceTasksSummary {
   working: BotWorkspaceTaskItem[];
   snoozed: BotWorkspaceTaskItem[];
   archived: BotWorkspaceTaskItem[];
+  channelTasks: BotWorkspaceTaskItem[];
   inboxCount: number;
   workingCount: number;
   snoozedCount: number;
@@ -126,7 +127,6 @@ export interface BotWorkspaceInboxContext {
   isProjectMuted?: (session: Session) => boolean;
   getTurnInboxPolicy?: (session: Session) => 'silent' | 'notify' | undefined;
   getAutoRuns?: InboxAutoRunReader;
-  getAutoRunStart?: InboxAutoRunStartReader;
 }
 
 export type BotWorkspaceIdentity = Pick<
@@ -242,7 +242,6 @@ function buildTaskInput(
         turnInboxPolicy:
           inboxContext?.getTurnInboxPolicy?.(session) ?? remoteActivity?.turnInboxPolicy,
         autoRuns: inboxContext?.getAutoRuns?.(session),
-        autoRunStartedAtMs: inboxContext?.getAutoRunStart?.(session),
       },
     },
     meta: {
@@ -323,6 +322,9 @@ export function classifyBotWorkspaceTasks(
   const sidebarTasks = shared.sidebarTasks
     .map((item) => desktopItemBySession.get(item.session))
     .filter((item): item is BotWorkspaceTaskItem => item !== undefined);
+  const channelTasks = shared.channelTasks
+    .map((item) => desktopItemBySession.get(item.session))
+    .filter((item): item is BotWorkspaceTaskItem => item !== undefined);
 
   return {
     allTasks,
@@ -331,6 +333,7 @@ export function classifyBotWorkspaceTasks(
     working,
     snoozed,
     archived,
+    channelTasks,
     inboxCount: shared.inboxCount,
     workingCount: shared.workingCount,
     snoozedCount: shared.snoozedCount,
@@ -345,7 +348,6 @@ export function classifyBotWorkspaceTasks(
 function useBotWorkspaceInboxContext(sessions: readonly Session[]): BotWorkspaceInboxContext {
   const followingSessions = useActiveFollowUpSessions(sessions);
   const getAutoRuns = useInboxAutoRuns();
-  const getAutoRunStart = useInboxAutoRunStart();
   const inflightSilencedSessions = useSyncExternalStore(
     subscribeInflightSilencedSessionIds,
     getInflightSilencedSessionIdsSnapshot,
@@ -367,12 +369,10 @@ function useBotWorkspaceInboxContext(sessions: readonly Session[]): BotWorkspace
           ? getRemoteTurnInboxPolicy(session.id, session.deviceLinkDeviceId)
           : localInboxPolicies.get(session.id),
       getAutoRuns,
-      getAutoRunStart,
     }),
     [
       followingSessions,
       getAutoRuns,
-      getAutoRunStart,
       inflightSilencedSessions,
       localInboxPolicies,
       localProjectInfo,
@@ -499,7 +499,7 @@ export function useBotWorkspaceData(
         .filter(
           (task) =>
             task.id !== bot.sessionId &&
-            isTaskListSession(task) &&
+            isPartnerTaskSession(task) &&
             (task.status === 'active' || task.status === 'archived') &&
             !groupOwnedSessionKeys?.has(`${task.deviceLinkDeviceId ?? ''}:${task.id}`) &&
             matchesTaskCreators(task, [creatorKey], creators),
@@ -632,7 +632,7 @@ export function useBotNestedTasksMap(
     () =>
       [...local, ...remote].filter(
         (task) =>
-          isTaskListSession(task) &&
+          isPartnerTaskSession(task) &&
           task.status === 'active' &&
           !excludedSessionKeys?.has(`${task.deviceLinkDeviceId ?? ''}:${task.id}`),
       ),

@@ -2,7 +2,12 @@
 import { BUNDLED_CATALOG } from '@cindy/model-providers';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { createAccountCodexImageChannel, getCodexImageAuthBinding, setCodexImageAuthBinding } from '../codexImageAuthBinding.js';
+import {
+  createAccountCodexImageChannel,
+  createCodexImageAuthAcquirer,
+  getCodexImageAuthBinding,
+  setCodexImageAuthBinding,
+} from '../codexImageAuthBinding.js';
 
 afterEach(() => setCodexImageAuthBinding(null));
 
@@ -74,4 +79,56 @@ describe('codexImageAuthBinding', () => {
     expect(auth.release).toHaveBeenCalledTimes(2);
   });
 
+  it('forwards host share reserve percent to remote image account acquisition only', async () => {
+    const acquireSubscriptionAccount = vi.fn(async () => ({
+      account: { id: 'acc-1' },
+      assertDispatchable: () => {},
+      observeFailure: () => {},
+      release: () => {},
+    }));
+    const acquire = createCodexImageAuthAcquirer({
+      resolveSubscriptionPoolProvider: ((id: string) => ({
+        kind: 'openai' as const,
+        providerId: id,
+        created: id !== 'openai',
+      })) as never,
+      acquireSubscriptionAccount: acquireSubscriptionAccount as never,
+      readSubscriptionAccountReserveHold: vi.fn() as never,
+      getChatgptBridgeAuthForDispatch: vi.fn() as never,
+      invalidateChatgptBridgeAuth: vi.fn() as never,
+      readRemoteReservePercent: () => 15,
+    });
+
+    const remoteLease = await acquire('openai', 'openai/gpt-image-2', true);
+    remoteLease.release();
+    expect(acquireSubscriptionAccount).toHaveBeenCalledWith('openai', 'openai/gpt-image-2', [], false, {
+      remote: true,
+      capability: 'image.generate',
+      reservePercent: 15,
+    });
+
+    const localLease = await acquire('openai-sub-1', 'openai-sub-1/gpt-image-2', false);
+    localLease.release();
+    expect(acquireSubscriptionAccount).toHaveBeenLastCalledWith('openai-sub-1', 'openai-sub-1/gpt-image-2', [], false, {
+      remote: false,
+      capability: 'image.generate',
+    });
+  });
+
+  it('checks the built-in login’s reserve only for requests that use that login', async () => {
+    const readReserve = vi.fn(async () => 'belowReserve' as const);
+    const acquire = createCodexImageAuthAcquirer({
+      resolveSubscriptionPoolProvider: ((id: string) => id === 'openai' ? { kind: 'openai', providerId: id } : null) as never,
+      acquireSubscriptionAccount: vi.fn(async () => null) as never,
+      readSubscriptionAccountReserveHold: readReserve,
+      getChatgptBridgeAuthForDispatch: vi.fn() as never,
+      invalidateChatgptBridgeAuth: vi.fn() as never,
+      readRemoteReservePercent: () => 15,
+    });
+
+    (await acquire('openai-independent', 'openai-independent/gpt-image-2', true)).release();
+    expect(readReserve).not.toHaveBeenCalled();
+    await expect(acquire('openai', 'openai/gpt-image-2', true)).rejects.toThrow('belowReserve');
+    expect(readReserve).toHaveBeenCalledExactlyOnceWith('openai', 'default', 'openai/gpt-image-2', 15);
+  });
 });

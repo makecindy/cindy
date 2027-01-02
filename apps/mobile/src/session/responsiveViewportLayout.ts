@@ -26,12 +26,7 @@ export function buildMobileReadableViewportLayout(
   const landscape = screenWidth > screenHeight;
   const shortViewport = screenHeight < SHORT_VIEWPORT_HEIGHT;
   const wideViewport = screenWidth >= WIDE_VIEWPORT_WIDTH || landscape;
-  const fullInsetWidth = MAX_READABLE_CONTENT_WIDTH + WIDE_VIEWPORT_SIDE_INSET * 2;
-  const insetProgress = clamp((screenWidth - WIDE_VIEWPORT_WIDTH) / (fullInsetWidth - WIDE_VIEWPORT_WIDTH), 0, 1);
-  const contentMaxWidth = Math.min(
-    screenWidth - WIDE_VIEWPORT_SIDE_INSET * 2 * insetProgress,
-    MAX_READABLE_CONTENT_WIDTH,
-  );
+  const contentMaxWidth = readableContentWidth(screenWidth);
 
   return {
     contentMaxWidth,
@@ -42,10 +37,13 @@ export function buildMobileReadableViewportLayout(
   };
 }
 
-function normalizeDimension(value: number | undefined, fallback: number): number {
-  return Number.isFinite(value) && value !== undefined && value > 0 ? value : fallback;
+export function readableContentWidth(screenWidth: number): number {
+  'worklet';
+  const fullInsetWidth = MAX_READABLE_CONTENT_WIDTH + WIDE_VIEWPORT_SIDE_INSET * 2;
+  const insetProgress = Math.min(Math.max((screenWidth - WIDE_VIEWPORT_WIDTH) / (fullInsetWidth - WIDE_VIEWPORT_WIDTH), 0), 1);
+  return Math.min(screenWidth - WIDE_VIEWPORT_SIDE_INSET * 2 * insetProgress, MAX_READABLE_CONTENT_WIDTH);
 }
 
-function clamp(value: number, min: number, max: number): number {
-  return Math.min(Math.max(value, min), max);
+function normalizeDimension(value: number | undefined, fallback: number): number {
+  return Number.isFinite(value) && value !== undefined && value > 0 ? value : fallback;
 }

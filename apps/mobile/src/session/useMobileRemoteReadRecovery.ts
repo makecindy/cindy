@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { AppState } from 'react-native';
+import { getEffectiveAppState } from '@/platform/appForegroundState';
 import { unresponsiveDevicesStore } from '@/device-link/unresponsiveDevicesStore';
 import {
   getMobilePendingRemoteReadDevices,
@@ -20,8 +20,8 @@ export function useMobileRemoteReadRecovery(
     let disposed = false;
     const recover = (deviceId: string) => {
       const generation = getReadyGeneration(deviceId);
-      if (disposed || generation === undefined || AppState.currentState !== 'active') return;
-      const isStillCurrent = () => !disposed && AppState.currentState === 'active'
+      if (disposed || generation === undefined || getEffectiveAppState() !== 'active') return;
+      const isStillCurrent = () => !disposed && getEffectiveAppState() === 'active'
         && getReadyGeneration(deviceId) === generation;
       void replayPendingHostGroupReads(deviceId, invoke, isStillCurrent, openLink);
       void replayMobilePendingRemoteReadsForDevice({

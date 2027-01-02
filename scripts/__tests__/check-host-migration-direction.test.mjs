@@ -5,9 +5,6 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test, { after } from 'node:test';
-import { pathToFileURL } from 'node:url';
-import { load } from 'js-yaml';
-import { resolvePosixShell } from '../lib/posix-shell.mjs';
 
 import { analyze, CONFIG_REL_PATH, fsSource, hostSharedModules, renderReport } from '../check-host-migration-direction.mjs';
 
@@ -285,6 +282,17 @@ test('a failed coverage run or an unresolved site marks the analysis incomplete 
   assert.equal(cli.status, 2);
   assert.match(cli.stdout, /分析未完成[\s\S]*退出码 1/);
   assert.doesNotMatch(cli.stdout, /方向正确/);
+  r.change({ 'scripts/host-channel-coverage.mjs': 'process.abort();\n' });
+  const aborted = spawnSync(process.execPath, [path.join(import.meta.dirname, '../check-host-migration-direction.mjs'), '--repo', r.dir, '--base', r.base, '--head', 'HEAD', '--report-only'], { encoding: 'utf8', cwd: r.dir });
+  assert.equal(aborted.status, 2);
+  assert.match(aborted.stdout, /分析未完成：覆盖清单脚本被信号 SIGABRT 终止（多半是内存不够）。本 PR 没改覆盖清单脚本时先重跑一次/);
+  assert.doesNotMatch(aborted.stdout, /方向正确/);
+  r.change({ 'scripts/host-channel-coverage.mjs': "import fs from 'node:fs';\nimport v8 from 'node:v8';\nif (v8.getHeapStatistics().heap_size_limit < 8000 * 1024 * 1024) process.abort();\nfs.writeFileSync(process.argv[process.argv.indexOf('--json') + 1], JSON.stringify({ rows: [] }));\n" });
+  const roomy = spawnSync(process.execPath, [path.join(import.meta.dirname, '../check-host-migration-direction.mjs'), '--repo', r.dir, '--base', r.base, '--head', 'HEAD', '--report-only'], { encoding: 'utf8', cwd: r.dir, env: { ...process.env, NODE_OPTIONS: '' } });
+  assert.doesNotMatch(roomy.stdout, /SIGABRT/);
+  const broken = spawnSync(process.execPath, [path.join(import.meta.dirname, '../check-host-migration-direction.mjs'), '--repo', r.dir, '--base', 'no-such-base', '--head', 'HEAD', '--report-only'], { encoding: 'utf8', cwd: r.dir });
+  assert.equal(broken.status, 2);
+  assert.match(broken.stdout, /分析未完成：检查器出错（.+）。先把分支和主干同步一次再推/);
 });
 
 test('deleting an old desktop file offsets the smaller replacement, whether the handler or only its helper moved', () => {
@@ -355,75 +363,107 @@ test('SQL is split on semicolons outside quotes and comments, so quoted text is 
   assert.deepEqual(chained.violations.map((v) => [v.check, v.delta, v.sites[0].verb, v.sites[0].table]), [['sqlite', 1, 'delete', 'demo_rows']]);
 });
 
-const workflow = load(fs.readFileSync(new URL('../../.github/workflows/host-migration-direction.yml', import.meta.url), 'utf8'));
-const step = name => workflow.jobs.report.steps.find(s => s.id === name || s.name === name);
-const bash = resolvePosixShell('bash');
-const runStep = (name, cwd, env) => spawnSync(bash, ['-eo', 'pipefail', '-c', step(name).run], {
-  cwd, env: { ...process.env, GITHUB_ENV: 'job-env', RUNNER_TEMP: '.', GITHUB_STEP_SUMMARY: 'summary', ...env }, encoding: 'utf8',
+const servedCoverage = (lines, saveLine = 6) => ({
+  rows: [
+    { channel: 'demo:save', kind: 'invoke', category: 'contract', file: IPC, line: saveLine, sites: [`${IPC}:${saveLine}`, 'apps/desktop/src/main/bootstrap-electron.ts:10'] },
+    { channel: 'demo:window', kind: 'invoke', category: 'B', file: IPC, line: lines, sites: [`${IPC}:${lines}`] },
+  ],
 });
-function checkout(r, branch, depth) {
-  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'hmd-checkout-'));
-  created.push(cwd);
-  r.git('clone', '-q', '--depth', String(depth), '--branch', branch, pathToFileURL(r.dir).href, cwd);
-  fs.writeFileSync(path.join(cwd, 'job-env'), '');
-  return cwd;
+const HOST_ROUTES = 'apps/host/src/demo-routes.ts';
+const HOST_BIND = 'apps/host/src/demo-bind.ts';
+const ENTRIES = 'packages/maker-shared/src/demoEntries.ts';
+const grownBody = ['if (!raw.name.trim()) throw new Error("empty");', 'const name = raw.name.trim().slice(0, 64);', 'const existing = await db.select().from({}).limit(1);', 'if (existing.length) return existing[0];', 'return saveDemo(db, name);'];
+
+function servedRepo(config) {
+  const r = repo(config);
+  r.change({
+    [HOST_ROUTES]: "import { saveDemo } from '../../desktop/src/main/demo/demoCore.js';\nexport const routes = { 'demo:save': (db: any, name: string) => saveDemo(db, name) };\n",
+    [ENTRIES]: "export const DEMO_SAVE = 'demo:save';\n",
+    [HOST_BIND]: "import { DEMO_SAVE } from '../../../packages/maker-shared/src/demoEntries.js';\nexport const bound = [DEMO_SAVE];\n",
+  });
+  r.base = r.git('rev-parse', 'HEAD');
+  return r;
 }
-const readBase = cwd => fs.readFileSync(path.join(cwd, 'job-env'), 'utf8').match(/^COMPARE_BASE=(.+)$/m)?.[1];
 
-test('the report attributes only the PR diff in a shallow synthetic merge checkout', { skip: !bash }, () => {
-  const r = repo();
-  r.git('switch', '-q', '-c', 'topic');
-  r.change({ 'feature.txt': 'user change' });
-  r.git('switch', '-q', 'main');
-  const latest = r.change({ [STORE]: 'export const upstream = true;',
-    'scripts/check-host-migration-direction.mjs': "console.log(process.argv[process.argv.indexOf('--base') + 1]);" });
-  r.git('merge', '-q', '--no-ff', 'topic', '-m', 'PR merge');
-  const cwd = checkout(r, 'main', step('checkout').with?.['fetch-depth'] ?? 1);
-  const env = { BASE_SHA: r.base };
-  const resolve = runStep('base', cwd, env);
-  assert.equal(resolve.status, 0, resolve.stderr);
-  env.COMPARE_BASE = readBase(cwd) ?? '';
-  const report = runStep('analyze', cwd, env);
-  assert.equal(report.status, 0, report.stderr);
-  assert.equal(report.stdout.trim(), latest);
-  assert.equal(execFileSync('git', ['-C', cwd, 'diff', '--name-only', latest, 'HEAD'], { encoding: 'utf8' }).trim(), 'feature.txt');
-  const summary = runStep('Write summary', cwd, { ...env, SELFTEST: 'failure', OUTCOMES: '单测=failure' });
-  assert.equal(summary.status, 0, summary.stderr);
-  assert.doesNotMatch(fs.readFileSync(path.join(cwd, 'summary'), 'utf8'), /本 PR 改了检查器/);
+test('logic added only to the desktop copy of a channel Host already serves is stopped and points at the Host handler', () => {
+  const r = servedRepo();
+  const result = analyze({ repo: r.dir, base: r.base, head: r.change({ [IPC]: handler(grownBody) }), coverage: servedCoverage(13) });
+  assert.deepEqual(result.violations.map((v) => v.check), ['host-served']);
+  assert.equal(result.violations[0].net, 4);
+  assert.deepEqual(result.aImpl.files, []);
+  const report = renderReport(result);
+  assert.match(report, /✗ Host 已经接管的通道，本 PR 只在桌面那份实现里净增 4 行，Host 那份没有跟着改。/);
+  assert.match(report, /demo\/ipc\.ts：3 → 7 行[\s\S]*invoke:demo:save/);
+  assert.match(report, /Host 处理这些通道的代码在 apps\/host\/src\/demo-(routes|bind)\.ts/);
+  assert.match(report, /check: "host-served"/);
 });
 
-test('a single-parent checkout fetches the missing event base and reports an unavailable base without blocking', { skip: !bash }, () => {
-  const r = repo();
-  r.change({ 'feature.txt': 'user change' });
-  const cwd = checkout(r, 'main', 1);
-  assert.notEqual(spawnSync('git', ['-C', cwd, 'cat-file', '-e', r.base]).status, 0);
-  const resolved = runStep('base', cwd, { BASE_SHA: r.base });
-  assert.equal(resolved.status, 0, resolved.stderr);
-  assert.equal(readBase(cwd), r.base);
-  const failed = runStep('base', cwd, { BASE_SHA: '0'.repeat(40) });
-  assert.notEqual(failed.status, 0);
-  assert.equal(step('base')['continue-on-error'], true);
-  const summary = runStep('Write summary', cwd, { COMPARE_BASE: '', OUTCOMES: '比较基点=failure', SELFTEST: 'success' });
-  assert.equal(summary.status, 0, summary.stderr);
-  assert.match(fs.readFileSync(path.join(cwd, 'summary'), 'utf8'), /比较基点（failure）/);
-});
-
-test('only a verified checker change blocks a failed self-test; a bad diff is reported as incomplete', { skip: !bash }, () => {
-  const r = repo();
-  const head = r.change({ 'scripts/check-host-migration-direction.mjs': 'export {};' });
-  const missingTree = r.git('cat-file', 'commit', head).replace(/^tree [0-9a-f]+/, 'tree ' + 'f'.repeat(head.length));
-  const broken = execFileSync('git', ['-C', r.dir, 'hash-object', '-w', '-t', 'commit', '--stdin'], {
-    input: missingTree + '\n', encoding: 'utf8',
-  }).trim();
-  assert.equal(r.git('rev-parse', '--verify', broken + '^{commit}'), broken);
-  for (const [base, code, changed, incomplete] of [[head, 0, false, false], [r.base, 1, true, false], [broken, 0, false, true]]) {
-    fs.writeFileSync(path.join(r.dir, 'summary'), '');
-    const result = runStep('Write summary', r.dir, { BASE_SHA: base, COMPARE_BASE: base, SELFTEST: 'failure', OUTCOMES: '单测=failure' });
-    assert.equal(result.status, code, result.stderr);
-    const summary = fs.readFileSync(path.join(r.dir, 'summary'), 'utf8');
-    assert.equal(summary.includes('本 PR 改了检查器'), changed);
-    assert.equal(/未完成的步骤：.*检查器差异（git diff 128）/.test(summary), incomplete);
+test('the same desktop growth passes with a reviewer note when the PR also changes the Host handler, found by string or by exported constant', () => {
+  for (const hostFile of [HOST_ROUTES, HOST_BIND]) {
+    const r = servedRepo();
+    const extra = hostFile === HOST_ROUTES
+      ? "import { saveDemo } from '../../desktop/src/main/demo/demoCore.js';\nexport const routes = { 'demo:save': (db: any, name: string) => saveDemo(db, name.trim().slice(0, 64)) };\n"
+      : "import { DEMO_SAVE } from '../../../packages/maker-shared/src/demoEntries.js';\nexport const bound = [DEMO_SAVE, 'trimmed'];\n";
+    const result = analyze({ repo: r.dir, base: r.base, head: r.change({ [IPC]: handler(grownBody), [hostFile]: extra }), coverage: servedCoverage(13) });
+    assert.deepEqual(result.violations, [], hostFile);
+    assert.deepEqual(result.served.hostChanges, [hostFile]);
+    assert.match(renderReport(result), new RegExp(`本 PR 同时改了 Host 那份（${hostFile.replace(/[./]/g, '\\$&')}）`));
   }
+});
+
+test('single-line log statements added to a Host-served handler are diagnostics, not logic', () => {
+  const r = servedRepo();
+  const logs = Array.from({ length: 24 }, (_, i) => `log.info('save step ${i}', { at: Date.now() });`);
+  const result = analyze({ repo: r.dir, base: r.base, head: r.change({ [IPC]: handler([...logs, 'return saveDemo(db, raw.name);']) }), coverage: servedCoverage(8 + logs.length + 1) });
+  assert.deepEqual(result.violations, []);
+  assert.equal(result.served.net, 0);
+});
+
+test('touching a shared module the Host handler imports does not count as updating Host when the new logic stays in the desktop copy', () => {
+  const r = servedRepo();
+  const result = analyze({ repo: r.dir, base: r.base, head: r.change({
+    [IPC]: handler(grownBody),
+    [CORE]: 'export async function saveDemo(db: any, name: string) {\n  return db.insert(demoRows).values({ name: name.normalize() });\n}\nconst demoRows = {};\n',
+  }), coverage: servedCoverage(13) });
+  assert.deepEqual(result.violations.map((v) => v.check), ['host-served']);
+  assert.deepEqual(result.served.hostChanges, []);
+});
+
+test('writing the new logic into the shared core, or registering a window-only exemption, passes the Host-served check', () => {
+  const r = servedRepo();
+  const shared = analyze({ repo: r.dir, base: r.base, head: r.change({
+    [CORE]: 'export async function saveDemo(db: any, raw: string) {\n  const name = raw.trim().slice(0, 64);\n  if (!name) throw new Error("empty");\n  const existing = await db.select().from({}).limit(1);\n  if (existing.length) return existing[0];\n  return db.insert(demoRows).values({ name });\n}\nconst demoRows = {};\n',
+  }), coverage: servedCoverage(9) });
+  assert.deepEqual(shared.violations, []);
+  const exempted = servedRepo({ allowanceLines: 0, exemptions: [{ file: IPC, check: 'host-served', reason: 'window-only preview' }] });
+  const result = analyze({ repo: exempted.dir, base: exempted.base, head: exempted.change({ [IPC]: handler(grownBody) }), coverage: servedCoverage(13) });
+  assert.deepEqual(result.violations, []);
+});
+
+test('an exemption added by the PR itself is not honoured, and the report asks an approver to confirm it once', () => {
+  const store = "import { app } from 'electron';\nimport fs from 'node:fs';\nimport path from 'node:path';\nexport function save(value: string) {\n  fs.writeFileSync(path.join(app.getPath('userData'), 'demo.json'), value);\n}\n";
+  const r = repo();
+  const selfExempt = { allowanceLines: 0, exemptions: [{ file: STORE, check: 'profile', reason: 'window bounds' }] };
+  const result = run(r, r.change({ [STORE]: store, [CONFIG_REL_PATH]: `${JSON.stringify(selfExempt)}\n` }));
+  assert.deepEqual(result.violations.map((v) => [v.file, v.check]), [[STORE, 'profile']]);
+  assert.deepEqual(result.proposedExemptions.map((entry) => [entry.file, entry.check]), [[STORE, 'profile']]);
+  assert.match(renderReport(result), /新增了 apps\/desktop\/src\/main\/demo\/store\.ts 的 profile 豁免[\s\S]*MagicLizi 或 zqchris/);
+  const r2 = repo();
+  r2.change({ [CONFIG_REL_PATH]: `${JSON.stringify(selfExempt)}\n` });
+  r2.base = r2.git('rev-parse', 'HEAD');
+  const later = run(r2, r2.change({ [STORE]: store }));
+  assert.deepEqual(later.violations, []);
+  assert.deepEqual(later.proposedExemptions, []);
+});
+
+test('the CLI skips without building the coverage inventory when no desktop main source changed', () => {
+  const r = repo();
+  r.change({ 'scripts/host-channel-coverage.mjs': 'process.exit(3);\n' });
+  const base = r.git('rev-parse', 'HEAD');
+  r.change({ 'apps/desktop/src/renderer/page.ts': 'export const page = 1;\n', 'apps/desktop/src/main/demo/__tests__/ipc.test.ts': 'export {};\n' });
+  const cli = spawnSync(process.execPath, [path.join(import.meta.dirname, '../check-host-migration-direction.mjs'), '--repo', r.dir, '--base', base, '--head', 'HEAD'], { encoding: 'utf8' });
+  assert.equal(cli.status, 0, cli.stderr);
+  assert.match(cli.stdout, /未改动桌面主进程源码，跳过/);
 });
 
 test('the production baseline exempts only the SQLite probe, leaving the outbox writer visible', () => {

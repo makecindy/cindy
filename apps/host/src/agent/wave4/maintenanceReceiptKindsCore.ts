@@ -27,6 +27,7 @@ export type ReceiptDiskState =
       readonly state: 'terminal';
       readonly terminal: 'completed' | 'cancelled' | 'failed';
       readonly backupRemaining: boolean;
+      readonly retainedForHold?: boolean;
     }
   | { readonly state: 'unknown'; readonly reason: string };
 
@@ -79,7 +80,15 @@ type WorkspaceJournalRecord = {
   processIdentity?: { startedAtMs?: unknown; executablePath?: unknown } | null;
   phase?: unknown;
   backupRemaining?: unknown;
+  exitHold?: unknown;
 };
+
+function referencesExitHold(record: WorkspaceJournalRecord, receiptId: string): boolean {
+  if (!Array.isArray(record.exitHold)) return false;
+  return record.exitHold.some(
+    (entry) => Boolean(entry) && typeof entry === 'object' && (entry as { id?: unknown }).id === receiptId,
+  );
+}
 
 async function readWorkspaceJournalRecord(
   directory: string,
@@ -189,11 +198,19 @@ async function classifyWorkspaceReceiptOnDisk(
     current.record.id !== target.receipt.receiptId &&
     current.record.botId === target.receipt.botId
   ) {
-    return classifySupersededWorkspaceReceipt(migrationsDir, target, registrarToken);
+    const verdict = await classifySupersededWorkspaceReceipt(migrationsDir, target, registrarToken);
+    if (verdict.state === 'terminal' && referencesExitHold(current.record, target.receipt.receiptId)) {
+      return { ...verdict, retainedForHold: true };
+    }
+    return verdict;
   }
   const mismatch = journalIdentityMismatch(current.record, target, registrarToken);
   if (mismatch) return { state: 'unknown', reason: mismatch };
-  return classifyJournalPhase(current.record);
+  const verdict = classifyJournalPhase(current.record);
+  if (verdict.state === 'terminal' && referencesExitHold(current.record, target.receipt.receiptId)) {
+    return { ...verdict, retainedForHold: true };
+  }
+  return verdict;
 }
 
 function workspaceJournalPath(profileDir: string, ownerId: string, botId: string): string {

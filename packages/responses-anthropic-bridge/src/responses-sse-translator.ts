@@ -26,10 +26,15 @@ interface BlockState {
   startInput: string;
   visibleSummary: boolean;
   done: boolean;
+  sourceIndex?: number;
 }
 
 function isObject(value: unknown): value is JsonObject {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function closedAtIndex(state: BlockState | undefined, index: unknown): boolean {
+  return state?.done === true && state.sourceIndex !== undefined && state.sourceIndex === index;
 }
 
 function text(value: unknown): string {
@@ -309,6 +314,7 @@ export class AnthropicSseTranslator {
 
   private blockStart(raw: JsonObject): unknown[] {
     const index = number(raw.index);
+    if (closedAtIndex(this.blocks.get(index), raw.index)) return [];
     const block = isObject(raw.content_block) ? raw.content_block : {};
     const kind = text(block.type);
     const reasoning = kind === 'thinking' || kind === 'reasoning';
@@ -352,6 +358,7 @@ export class AnthropicSseTranslator {
       startInput: isObject(block.input) ? JSON.stringify(block.input) : '',
       visibleSummary: reasoning,
       done: false,
+      sourceIndex: Number.isSafeInteger(raw.index) && index >= 0 ? index : undefined,
     };
     this.blocks.set(index, state);
     const out: unknown[] = [];
@@ -401,7 +408,7 @@ export class AnthropicSseTranslator {
 
   private blockDelta(raw: JsonObject): unknown[] {
     const state = this.blocks.get(number(raw.index));
-    if (!state) return [];
+    if (!state || closedAtIndex(state, raw.index)) return [];
     const delta = isObject(raw.delta) ? raw.delta : {};
     const type = text(delta.type);
     if (type === 'text_delta') {
@@ -460,6 +467,7 @@ export class AnthropicSseTranslator {
     const state = this.blocks.get(number(raw.index));
     if (!state || state.done) return [];
     state.done = true;
+    if (state.sourceIndex !== raw.index) state.sourceIndex = undefined;
     if (state.kind === 'tool_use' && state.args.length === 0) state.args = state.startInput || '{}';
     const out: unknown[] = [];
     if (state.kind === 'text') {

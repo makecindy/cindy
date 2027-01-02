@@ -11,6 +11,7 @@ import { createDisclosureController, commitRegisteredLevel, detachDisclosureScop
 import { cacheConfirmedHomeSessionStatus, cacheHomeListSnapshot, getCachedHomeListSnapshot, removeMissingHomeSession } from '@/session/mobileHomeListCache';
 import { remoteSessionStore, sessionPendingWrites } from '@/session/remoteSessionStore';
 import type { RemoteSession } from '@/session/types';
+import { callbackExpression } from './fixtures/callbackExpression';
 
 vi.mock('@react-native-async-storage/async-storage', () => {
   const data = new Map<string, string>();
@@ -28,9 +29,8 @@ function callback(file: string, name: string, bindings: Record<string, unknown>)
     ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   let expression: ts.Expression | undefined;
   function visit(node: ts.Node) {
-    if (ts.isVariableDeclaration(node) && node.name.getText(source) === name
-      && node.initializer && ts.isCallExpression(node.initializer)) {
-      expression = node.initializer.arguments[0];
+    if (ts.isVariableDeclaration(node) && node.name.getText(source) === name) {
+      expression = callbackExpression(node.initializer) ?? expression;
     }
     ts.forEachChild(node, visit);
   }

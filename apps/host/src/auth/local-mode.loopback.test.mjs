@@ -47,6 +47,22 @@ test('both local-mode routes require a live native document, exact instance and 
   }
 });
 
+test('local mode opens while a Host started offline is trying again, but not before its first start ends', async t => {
+  const starting = { settled: false, retrying: false };
+  const server = createHostServer({ token: 'fixture-native', instanceId: 'fixture-host',
+    isStartupSettled: () => starting.settled, isStartupRetrying: () => starting.retrying,
+    localMode: { captureDocument: () => ({ assertCurrent() {} }), enterLocal: async check => { check(); return { mode: 'local' }; } } });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const enter = async () => (await fetch('http://127.0.0.1:' + server.address().port + '/api/auth/enter-local', {
+    method: 'POST', headers: { authorization: 'Bearer fixture-native', 'x-cindy-host-instance': 'fixture-host' },
+    body: JSON.stringify({ document: 'native-doc' }),
+  })).status;
+  assert.notEqual(await enter(), 200);
+  starting.retrying = true;
+  assert.equal(await enter(), 200);
+});
+
 test('an unmounted Host returns unsupported and a retired document cannot receive a transition receipt', async t => {
   for (const mounted of [false, true]) {
     const changed = Promise.withResolvers();

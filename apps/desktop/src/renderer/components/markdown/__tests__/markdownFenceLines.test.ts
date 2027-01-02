@@ -87,4 +87,28 @@ describe('computeFenceLineRoles', () => {
     expect(m2.get(3)).toBe('body');
     expect(m2.get(4)).toBe('last');
   });
+
+  it('does not treat a table header with inline code as a fence opener', () => {
+    const m = roles(
+      ['```name``` | Value', '--- | ---', 'a | b', '', '```', 'code', '```'].join('\n'),
+    );
+    expect(m.get(1)).toBeUndefined();
+    expect(m.get(2)).toBeUndefined();
+    expect(m.get(3)).toBeUndefined();
+    expect(m.get(5)).toBe('first');
+    expect(m.get(6)).toBe('body');
+    expect(m.get(7)).toBe('last');
+  });
+
+  it('rejects a backtick fence whose info string contains a backtick', () => {
+    const m = roles(['```foo`bar', 'x', '```'].join('\n'));
+    expect(m.size).toBe(0);
+  });
+
+  it('allows backticks in a tilde fence info string', () => {
+    const m = roles(['~~~foo`bar', 'x', '~~~'].join('\n'));
+    expect(m.get(1)).toBe('first');
+    expect(m.get(2)).toBe('body');
+    expect(m.get(3)).toBe('last');
+  });
 });

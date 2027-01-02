@@ -38,9 +38,13 @@ const LAYER_SELECTOR = [
   '[data-radix-popper-content-wrapper]',
 ].join(',');
 
+export function isKeyboardLayerTarget(target: EventTarget | null): boolean {
+  return target instanceof Element && target.closest(LAYER_SELECTOR) !== null;
+}
+
 export function isForeignKeyboardControl(target: Element): boolean {
   return isEditableKeyboardTarget(target) || target.closest(INTERACTIVE_SELECTOR) !== null
-    || target.closest(LAYER_SELECTOR) !== null;
+    || isKeyboardLayerTarget(target);
 }
 
 function isToggleInput(target: EventTarget | null): target is HTMLInputElement {

@@ -53,6 +53,25 @@ describe('detect — agents-md kind', () => {
     expect(r.items[0]).toMatchObject({ kind: 'agents-md', direction: 'to-codex' });
   });
 
+  it.each(['', '  \n\t'])('does not offer to replace an existing AGENTS.md containing %j', async content => {
+    const target = path.join(tmpDir, 'AGENTS.md');
+    await fs.writeFile(path.join(tmpDir, 'CLAUDE.md'), '# Rules');
+    await fs.writeFile(target, content);
+    expect((await detect({ workingDir: tmpDir, agentKind: 'codex' })).items).toEqual([]);
+    expect(await fs.readFile(target, 'utf8')).toBe(content);
+  });
+
+  it('does not offer to migrate over a dangling AGENTS.md link', async () => {
+    const target = path.join(tmpDir, 'AGENTS.md');
+    const dir = path.join(tmpDir, 'removed');
+    await fs.writeFile(path.join(tmpDir, 'CLAUDE.md'), '# Rules');
+    await fs.mkdir(dir);
+    await fs.symlink(dir, target, process.platform === 'win32' ? 'junction' : 'dir');
+    await fs.rmdir(dir);
+    expect((await detect({ workingDir: tmpDir, agentKind: 'codex' })).items).toEqual([]);
+    expect((await fs.lstat(target)).isSymbolicLink()).toBe(true);
+  });
+
   it('双端齐全 → 0 items（不打扰）', async () => {
     await fs.writeFile(path.join(tmpDir, 'CLAUDE.md'), '# x');
     await fs.writeFile(path.join(tmpDir, 'AGENTS.md'), '# y');

@@ -490,6 +490,13 @@ describe('mobile schedule form model', () => {
     expect({ ...remote, ...wire }).toMatchObject(selected);
   });
 
+  it('keeps a plugin engine speed when a phone edits another field', () => {
+    const draft = createMobileScheduleDraft(schedule({
+      agentKind: 'acp', modelAgentKind: 'acp', model: 'm', providerId: 'acp-plugin:example:engine', fastMode: 'ultrafast',
+    }));
+    expect(buildMobileScheduleInput({ ...draft, name: 'Renamed' })).toMatchObject({ fastMode: 'ultrafast' });
+  });
+
   it('still requires a prompt for a regular agent-mode schedule', () => {
     const draft = createMobileScheduleDraft(schedule({ prompt: '' }));
     expect(validateMobileScheduleDraft(draft)).toMatchObject({ field: 'prompt' });

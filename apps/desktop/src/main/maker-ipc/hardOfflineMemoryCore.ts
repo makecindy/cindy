@@ -2,7 +2,6 @@ export const HARD_OFFLINE_MEMORY_WINDOW_MS = 120_000;
 
 export interface HardOfflineMemoryPorts {
   now(): number;
-  systemOnline?(): boolean;
 }
 
 export interface HardOfflineMemory {
@@ -22,7 +21,6 @@ export function createHardOfflineMemory(ports: HardOfflineMemoryPorts): HardOffl
       lastOutboundOnlineAt = ports.now();
     },
     isLocallyOffline(): boolean {
-      if (ports.systemOnline?.() === false) return true;
       return lastHardOfflineAt > lastOutboundOnlineAt && ports.now() - lastHardOfflineAt < HARD_OFFLINE_MEMORY_WINDOW_MS;
     },
   };

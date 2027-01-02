@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import {
   DESKTOP_FILE_CHUNK, DESKTOP_FILE_STREAM_CHUNK, DESKTOP_FILE_WINDOW, type DesktopFileEntry,
 } from '@cindy/device-link';
-import { type CheckTransfer, type DesktopFileSink } from './desktopFilesCore.js';
+import { type CheckTransfer, type DesktopFileSink, type TransferActivity } from './desktopFilesCore.js';
 
 type Block = { offset: number; length: number };
 
@@ -71,7 +71,7 @@ export class DesktopFileReceiver {
 
   idle() { return this.tail; }
 
-  async write(offset: number, data: string, check: CheckTransfer): Promise<number> {
+  async write(offset: number, data: string, check: CheckTransfer, onActivity?: TransferActivity): Promise<number> {
     if (this.outstanding >= DESKTOP_FILE_WINDOW * 2) throw new Error('DESKTOP_CLIPBOARD_BUSY');
     this.outstanding++;
     const task = this.tail.then(async () => {
@@ -84,11 +84,14 @@ export class DesktopFileReceiver {
       }
       if (this.plan.get(offset) !== length || Buffer.from(data, 'base64').toString('base64') !== data ||
           (this.waiting.has(offset) && this.waiting.get(offset) !== data)) throw new Error('INVALID_REQUEST');
+      const acceptedNew = !this.waiting.has(offset);
+      const beforeOffset = this.sink.offset;
+      if (acceptedNew) onActivity?.('pending');
       this.waiting.set(offset, data);
       while (this.waiting.has(this.sink.offset)) {
         const start = this.sink.offset;
         const bytes = this.waiting.get(start)!;
-        await this.sink.write(start, bytes, check);
+        await this.sink.write(start, bytes, check, onActivity ? () => onActivity('pending') : undefined);
         this.waiting.delete(start);
         this.plan.delete(start);
         this.recent.set(start, createHash('sha256').update(bytes).digest('hex'));
@@ -96,6 +99,7 @@ export class DesktopFileReceiver {
         this.fill();
         check();
       }
+      if (acceptedNew || this.sink.offset > beforeOffset) onActivity?.('commit');
       return offset + length;
     });
     this.tail = task.then(() => {}, () => {});

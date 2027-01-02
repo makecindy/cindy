@@ -41,9 +41,20 @@ export const RELAY_UNAVAILABLE_ERROR: RemoteAgentErrorInfo = {
   message: '[REMOTE_AGENT_UNAVAILABLE] The computer running this task is not available right now.',
 };
 
+export const RELAY_RESERVE_ERROR: RemoteAgentErrorInfo = {
+  code: 'REMOTE_AGENT_UNAVAILABLE',
+  message: '[REMOTE_AGENT_UNAVAILABLE] Request blocked: the shared provider has reached its owner quota reserve.',
+};
+
+export function redactGuestReserveError(info: RemoteAgentErrorInfo): RemoteAgentErrorInfo {
+  const code = /^\[([A-Z][A-Z0-9_]+)\]/.exec(info.message)?.[1] ?? info.code;
+  return code === 'MODEL_SELECTION_UNAVAILABLE' ? { ...RELAY_RESERVE_ERROR } : info;
+}
+
 export function relayErrorForGuest(info: RemoteAgentErrorInfo | undefined): RemoteAgentErrorInfo | undefined {
   if (!info) return undefined;
   const code = /^\[([A-Z][A-Z0-9_]+)\]/.exec(info.message)?.[1] ?? info.code;
+  if (code === 'MODEL_SELECTION_UNAVAILABLE') return { ...RELAY_RESERVE_ERROR };
   return LOCATION_CODES.test(code) ? { ...RELAY_UNAVAILABLE_ERROR } : info;
 }
 

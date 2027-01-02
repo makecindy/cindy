@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { open, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { isIpcError } from '../../shared/ipc-errors.js';
+export { providerShareRosterMemberStatus } from '../../shared/providerShare.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { replaceFile } from '../utils/replaceFile.js';
 

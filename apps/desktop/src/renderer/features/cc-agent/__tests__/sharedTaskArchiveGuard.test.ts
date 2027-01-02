@@ -475,6 +475,7 @@ describe('archive preserves the current task until preflight and confirmation fi
       sessionsById: new Map([['task', session]]), sessionsByIdRef: { current: new Map([['task', session]]) },
       runningSessionIds: new Set(), attachedSessionIdsRef: { current: new Set() },
       isRemoteSessionWriteBlocked: () => false, remoteWritesBlocked: false,
+      previewOnly: false, isUnlandedCreationPreview: () => false,
       resolveWorktreeRemovalPreflight: resolvePreflight,
       archivesWithoutWorktreeNotice,
       loadActiveBoundScheduleNames: async () => new Map(scheduleNames.length > 0 ? [['task', scheduleNames]] : []),

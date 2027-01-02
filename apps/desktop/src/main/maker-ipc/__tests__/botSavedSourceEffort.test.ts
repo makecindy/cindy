@@ -9,7 +9,7 @@ import { createBotModelChainStore } from '../../maker-host/bot-model-chain-setti
 import { modelGroupCandidateRoute } from '../../model-groups/botRoutes.js';
 import * as botRoutes from '../../model-groups/botRoutes.js';
 import { createModelGroupResolver } from '../../model-groups/resolver.js';
-import { createBotModelRouteReconciler } from '../botModelRouteReconciler';
+import { botRouteAcceptsTaskEffort, createBotModelRouteReconciler } from '../botModelRouteReconciler';
 import { createBotRouteAppliedStore } from '../botRouteAppliedStore.js';
 import { createSetSessionEffort } from '../sessionRuntimeAxisSettings.js';
 import { createSharedTaskSettingGuard } from '../sharedTaskSetting.js';
@@ -148,7 +148,7 @@ describe('task effort before the first companion send', () => {
     owner.dir = '';
   });
 
-  function conversation(bound = false, efforts = FULL, routeEffort: string | null = 'high') {
+  function conversation(bound = false, efforts = FULL, routeEffort: string | null = 'high', chain = [saved(SOURCE, 'high')]) {
     owner.dir = mkdtempSync(join(tmpdir(), 'bot-effort-'));
     const source = setup({ ...(routeEffort ? { routeEffort } : {}), efforts });
     const current = { agentKind: 'codex' as const, model: 'gpt', providerId: 'a', effort: 'high' as string | null, fastMode: false };
@@ -162,15 +162,15 @@ describe('task effort before the first companion send', () => {
     const open = () => createBotModelRouteReconciler({
       ownerEpoch: () => 'owner', applied: createBotRouteAppliedStore(() => owner.dir),
       read: async () => ({
-        current: { ...current }, chain: [saved(SOURCE, 'high')],
-        modelGroupsSignature: botRoutes.botModelGroupsSignature([saved(SOURCE)], source.config),
-        acceptsTaskEffort: !pendingChoice,
+        current: { ...current }, chain,
+        modelGroupsSignature: botRoutes.botModelGroupsSignature(chain, source.config),
+        acceptsTaskEffort: botRouteAcceptsTaskEffort(chain, pendingChoice ? 'pending' : null),
         hasRuntimeOverride: getSessionRuntimeControlSnapshot(id).effectiveOverride !== null,
       }),
       apply,
       pickModelGroup: async (groupId, _saved, options) => {
         const route = await source.pick(groupId, options);
-        return route && { route: { ...current, providerId: route.providerId, effort: route.effort ?? null }, commit: vi.fn() };
+        return route && { route: { ...current, model: route.model, providerId: route.providerId, effort: route.effort ?? null }, commit: vi.fn() };
       },
     });
     const reconcile = open();
@@ -224,6 +224,49 @@ describe('task effort before the first companion send', () => {
     await h.reconcile(h.id);
     expect(h.current.effort).toBe('high');
     expect(h.source.contexts).toStrictEqual([{ effort: 'low' }]);
+  });
+
+  it.each(['high', ''])('keeps the initial session level across a source change, then applies a change from "%s" after restart', async savedEffort => {
+    const chain = [saved(SOURCE, savedEffort)];
+    const h = conversation(false, FULL, null, chain);
+    h.current.providerId = 'b';
+    h.current.effort = 'low';
+    expect(await h.reconcile.preview(h.id)).toMatchObject({ providerId: 'a', effort: 'low' });
+    await h.reconcile(h.id);
+    expect(h.current).toMatchObject({ providerId: 'a', effort: 'low' });
+    chain[0]!.effort = 'medium';
+    const reopened = h.open();
+    expect((await reopened.preview(h.id))?.effort).toBe('medium');
+    await reopened(h.id);
+    expect(h.current.effort).toBe('medium');
+  });
+
+  it('uses the companion effort when the initial selection changes the model', async () => {
+    const h = conversation(false, FULL, null);
+    h.current.model = 'previous';
+    h.current.effort = 'low';
+    await h.reconcile(h.id);
+    expect(h.current).toMatchObject({ model: 'gpt', effort: 'high' });
+    expect(h.source.contexts).toEqual([{ effort: 'high' }]);
+  });
+
+  it.each(['applied', 'pending'] as const)('upgrades a legacy %s source selection without raising the session effort', async status => {
+    const chain = [saved(SOURCE, 'max')];
+    const h = conversation(false, FULL, status === 'pending' ? 'high' : null, chain);
+    h.current.effort = 'low';
+    const signature = botRoutes.botModelGroupsSignature(chain, h.source.config);
+    const key = JSON.stringify([[{ modelGroup: SOURCE }], false, signature]);
+    const applied = createBotRouteAppliedStore(() => owner.dir);
+    await applied.set(h.id, status === 'pending' ? 'task-effort:"low":' + key : key);
+    const reopened = h.open();
+    expect((await reopened.preview(h.id))?.effort).toBe('low');
+    await reopened(h.id);
+    expect(h.current.effort).toBe('low');
+    expect(h.apply).not.toHaveBeenCalled();
+    expect(await applied.get(h.id)).toBe(JSON.stringify([[{ modelGroup: SOURCE, effort: 'max' }], false, signature]));
+    chain[0]!.effort = 'medium';
+    await h.open()(h.id);
+    expect(h.current.effort).toBe(status === 'pending' ? 'high' : 'medium');
   });
 
   it('still switches away from a disabled source and respects the new source capabilities', async () => {
@@ -292,5 +335,30 @@ describe('task effort before the first companion send', () => {
     expect(h.apply).toHaveBeenCalledTimes(1);
     expect(h.current).toMatchObject({ providerId: 'b', effort: 'medium' });
     expect(getSessionEffort(h.id)).toBe('medium');
+  });
+
+  it('keeps a manual effort before the first send on a plain model route', async () => {
+    const h = conversation(false, FULL, 'high', [
+      { harness: 'codex', model: 'gpt', providerId: 'a', effort: 'high', fastMode: false },
+    ]);
+    await h.set(h.id, 'low', true);
+    expect(getSessionEffort(h.id)).toBe('low');
+    expect((await h.open().preview(h.id))?.effort).toBe('low');
+    await h.open()(h.id);
+    expect(h.current.effort).toBe('low');
+    expect(h.apply).not.toHaveBeenCalled();
+  });
+
+  it('keeps a manual effort before the first send on a custom model group', async () => {
+    const h = conversation(false, FULL, 'high', [saved(CUSTOM, 'max')]);
+    await h.set(h.id, 'low', true);
+    const preview = await h.reconcile.preview(h.id);
+    const send = h.open();
+    await send(h.id);
+    await send(h.id);
+    await h.open()(h.id);
+    expect([preview?.effort, h.current.effort, getSessionEffort(h.id)]).toEqual(['low', 'low', 'low']);
+    expect(h.source.contexts).toEqual(Array(2).fill({ effort: 'low', taskEffort: true }));
+    expect(h.apply).not.toHaveBeenCalled();
   });
 });

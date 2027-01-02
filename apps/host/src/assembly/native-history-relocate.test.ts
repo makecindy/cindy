@@ -239,6 +239,8 @@ test('the Host history relocation stays dormant without production importers or 
     'agent/runtime-selection.ts',
     'agent/wave4/nativeHistoryRelocateCore.ts',
     'assembly/native-history-relocate.ts',
+    'assembly/provider-group-execution.ts',
+    'assembly/provider-group-owner.ts',
   ].map(file => path.normalize(file)));
   for (const file of files) assert.doesNotMatch(fs.readFileSync(path.join(sourceRoot, file), 'utf8'), /setInterval|registerHost|hostIpcEntries|hostIpcDomains/);
 });

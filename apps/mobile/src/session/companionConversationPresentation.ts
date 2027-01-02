@@ -15,7 +15,7 @@ function companionRowKind(item: MobileMessageRenderItem) {
     if (item.message.kind === 'assistant' && !item.message.systemCardType) return 'reply';
     return 'boundary';
   }
-  return item.type === 'pending_send' || item.type === 'fork_origin' ? 'boundary' : 'artifact';
+  return item.type === 'pending_send' || item.type === 'fork_origin' || item.type === 'history_gap' ? 'boundary' : 'artifact';
 }
 
 export function companionTurnContinuations(items: readonly MobileMessageRenderItem[]): ReadonlySet<string> {
@@ -185,7 +185,11 @@ function itemEnd(item: MobileMessageRenderItem, start: number | null): number | 
   return recordedEnd ?? childLatest;
 }
 
-export function companionProcessItems(items: readonly MobileMessageRenderItem[], isStreaming: boolean): MobileMessageRenderItem[] {
+export function companionProcessItems(
+  items: readonly MobileMessageRenderItem[],
+  isStreaming: boolean,
+  onHiddenTurnStart?: (first: MobileMessageRenderItem) => void,
+): MobileMessageRenderItem[] {
   const visible = companionConversationItems(items, true);
   const addressed = new Set<MobileMessageRenderItem>();
   let sealed = false;
@@ -211,6 +215,7 @@ export function companionProcessItems(items: readonly MobileMessageRenderItem[],
     end: item => itemEnd(item, itemStart(item)),
     isReply: item => item.type === 'message' && item.message.kind === 'assistant' && !item.message.systemCardType,
     isHiddenBoundary: isHiddenTurnBoundary,
+    onHiddenTurnStart,
     isBoundaryStart: item => item.type === 'message' && item.message.kind === 'user'
       && !isSteerUserRow(item.message.source) && !item.message.systemCardType,
     streaming: item => item.type === 'work_group' ? item.isStreaming === true : liveItems.has(item),
@@ -273,7 +278,7 @@ function isVisibleCompanionReply(
 }
 
 function isStartedTaskTurnBoundary(item: MobileMessageRenderItem): boolean {
-  if (item.type === 'pending_send' || item.type === 'fork_origin') return true;
+  if (item.type === 'pending_send' || item.type === 'fork_origin' || item.type === 'history_gap') return true;
   return item.type === 'message' && item.message.kind === 'user' && !item.message.systemCardType
     && !isSteerUserRow(item.message.source);
 }

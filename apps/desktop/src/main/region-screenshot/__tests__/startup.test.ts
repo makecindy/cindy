@@ -59,6 +59,7 @@ vi.mock('../../computer-permission-guide/request', () => ({
   MAC_SCREEN_RECORDING_SETTINGS_URL: '',
 }));
 vi.mock('../compose', () => ({
+  focusMainWindowForScreenshotHandoff: vi.fn(),
   handOffScreenshotToTask: vi.fn(),
   registerScreenshotComposeIpc: vi.fn(),
 }));

@@ -15,6 +15,13 @@ export default {
     hold: { about: 'Pausing single messages: only the paused rows dim and read 已暂停, the rest stay movable and 继续发送 resumes just that row', viewport: { width: 880, height: 620 } },
     unconfirmed: { about: 'Retry checks an unconfirmed delivery and resends if needed in one action' },
     unsent: { about: 'The earlier message stays visible as Not sent, with Retry and Delete' },
+    'attachment-missing': { about: 'One attached file is gone: Not sent, with the file name', viewport: { width: 720, height: 220 } },
+    'attachments-missing': { about: 'Several attached files are gone: every name is listed', viewport: { width: 720, height: 220 } },
+    'attachment-missing-narrow': { about: 'A long file name wraps inside a narrow window', viewport: { width: 360, height: 300 } },
+    'attachments-missing-narrow': { about: 'Several long file names wrap inside a narrow window', viewport: { width: 360, height: 400 } },
+    'unconfirmed-attachment-missing': { about: 'Delivery is unknown and the file is gone: says it may have arrived and names the file', viewport: { width: 720, height: 240 } },
+    'unconfirmed-attachments-missing': { about: 'Delivery is unknown and several files are gone', viewport: { width: 720, height: 240 } },
+    'unconfirmed-attachment-missing-narrow': { about: 'Both sentences and a long file name wrap inside a narrow window', viewport: { width: 360, height: 360 } },
   },
   async check(page, ui) {
     const row = (id) => page.locator(`[data-pending-queue-message="${id}"]`);
@@ -24,6 +31,21 @@ export default {
       await retained.getByText(await ui.t(status), { exact: true }).waitFor();
       await retained.getByRole('button', { name: await ui.t('newChat.remoteOutbox.retry'), exact: true }).waitFor();
       await retained.getByRole('button', { name: await ui.t('newChat.remoteOutbox.delete'), exact: true }).waitFor();
+      return;
+    }
+    if (ui.case.includes('-missing')) {
+      const message = row('missing');
+      const unconfirmed = ui.case.startsWith('unconfirmed-');
+      await message.getByText(await ui.t(`newChat.remoteOutbox.${unconfirmed ? 'deliveryUnconfirmed' : 'notSent'}`), { exact: true }).waitFor();
+      if (ui.role === 'before') return;
+      assert.equal(await message.getByText(await ui.t('newChat.remoteOutbox.attachmentMissingMayHaveArrived'), { exact: true }).count(), unconfirmed ? 1 : 0);
+      const overflow = await message.locator('[data-remote-delivery]').evaluate((status) => {
+        const frame = status.closest('[data-pending-queue-message]').getBoundingClientRect();
+        const range = document.createRange();
+        range.selectNodeContents(status);
+        return [...range.getClientRects()].filter((box) => box.left < frame.left - 1 || box.right > frame.right + 1).length;
+      });
+      assert.equal(overflow, 0, 'the missing-file notice stays inside the message column');
       return;
     }
     assert.equal(await row('question-reply:answered:fixture').count(), 0);

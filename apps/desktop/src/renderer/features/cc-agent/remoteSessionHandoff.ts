@@ -7,6 +7,7 @@ import {
   isExplicitRemoteNotFoundError,
   isRemotePrecreatedWorktreeCleanupPendingError,
   precreateRemoteDraftWorktree,
+  releaseActiveRemotePrecreatedWorktree,
 } from './remotePrecreatedWorktree';
 import { buildUserMessageAttachmentPayload } from '@/lib/messageAttachmentPayload';
 import type { AttachedFile, MentionedResource } from '@/lib/fileTypes';
@@ -271,14 +272,18 @@ export function remoteCreationRetryId(composerKey: string, deviceId: string, arg
 
 type RetryableRemoteCreationError = (error: unknown) => boolean | Promise<boolean>;
 
-async function isLocalDeviceLinkOwnershipPending(error: unknown): Promise<boolean> {
-  if (!formatRemoteError(error).includes('DEVICE_LINK_STANDBY')) return false;
+async function readLocalDeviceLinkStandby(): Promise<boolean | undefined> {
   try {
     const state = await window.electronAPI?.deviceLink?.getState?.();
-    return state?.standby === false;
+    return typeof state?.standby === 'boolean' ? state.standby : undefined;
   } catch {
-    return false;
+    return undefined;
   }
+}
+
+async function isLocalDeviceLinkOwnershipPending(error: unknown): Promise<boolean> {
+  if (!formatRemoteError(error).includes('DEVICE_LINK_STANDBY')) return false;
+  return (await readLocalDeviceLinkStandby()) === false;
 }
 
 async function isRetryableResumedCreationError(error: unknown): Promise<boolean> {
@@ -427,9 +432,12 @@ export async function resumePersistedRemoteCreation(
     return invoke(record.deviceId, channel, args);
   };
 
-  const isRetryableWorktreeError = async (error: unknown): Promise<boolean> =>
-    (isRemotePrecreatedWorktreeCleanupPendingError(error) && error.failureKind === 'offline') ||
-    await isRetryableResumedCreationError(error);
+  const isRetryableWorktreeError = async (error: unknown): Promise<boolean> => {
+    if (isRemotePrecreatedWorktreeCleanupPendingError(error) && error.failureKind === 'offline') {
+      return (await readLocalDeviceLinkStandby()) !== true;
+    }
+    return await isRetryableResumedCreationError(error);
+  };
 
   const createWithPrecreatedWorktreeWithRetry = async (
     worktreePath: string,
@@ -575,18 +583,26 @@ export async function resumePersistedRemoteCreation(
             throw err;
           }
         }
-        effectiveCreateArgs.workingDir = precreated.path;
-        updateRemoteCreationPrecreatedWorktree(record.sessionId, {
-          createdPath: precreated.path,
-          recoveryKey: precreated.recoveryKey,
-          createdAt: precreated.createdAt,
-          createArgs: effectiveCreateArgs,
-        });
-        created = await createWithPrecreatedWorktreeWithRetry(
-          precreated.path,
-          precreated.recoveryKey,
-          precreated.createdAt,
-        );
+        try {
+          effectiveCreateArgs.workingDir = precreated.path;
+          updateRemoteCreationPrecreatedWorktree(record.sessionId, {
+            createdPath: precreated.path,
+            recoveryKey: precreated.recoveryKey,
+            createdAt: precreated.createdAt,
+            createArgs: effectiveCreateArgs,
+          });
+          created = await createWithPrecreatedWorktreeWithRetry(
+            precreated.path,
+            precreated.recoveryKey,
+            precreated.createdAt,
+          );
+        } finally {
+          releaseActiveRemotePrecreatedWorktree({
+            deviceId: record.deviceId,
+            sessionId: record.sessionId,
+            ...(owner.dataOwnerId ? { dataOwnerId: owner.dataOwnerId } : {}),
+          });
+        }
       } else {
         throw new Error('Worktree creation cannot resume automatically without precreation support');
       }

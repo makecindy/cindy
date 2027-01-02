@@ -11,6 +11,7 @@ import { botReadStateFixture } from '@/features/bots/__tests__/botReadStateFixtu
 vi.mock('@/contexts/AppShellCoverContext', () => ({ useAppShellCover: () => ({ localDbGateStatus: 'ready' }) }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ canEnterApp: true, dataOwnerId: 'owner-1' }) }));
 vi.mock('@/lib/secondaryWindow', () => ({
+  getSecondaryWindowAssignment: () => null,
   isSecondaryWindow: () => true,
   useIsSecondaryWindowWaitingForAssignment: () => false,
 }));

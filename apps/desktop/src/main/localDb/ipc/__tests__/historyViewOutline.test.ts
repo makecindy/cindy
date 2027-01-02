@@ -2,7 +2,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { SQLiteSyncDialect } from 'drizzle-orm/sqlite-core';
 import { describe, expect, it } from 'vitest';
 import { historyOutlineContent, historyOutlineContentStamp, withHistoryArtifacts } from '../historyViewOutline';
-import { historyViewLeaves, projectHistoryView, type HistoryMessageSource } from '@cindy/maker-shared/message-window';
+import { historyViewLeaves, projectHistoryView, historyWorkSummaries, type HistoryMessageSource } from '@cindy/maker-shared/message-window';
+import { dispatchNeedsAttention } from '@cindy/maker-shared/task-dispatch-outcome';
 import { withToolProcessMedia } from '@cindy/maker-shared/tool-process-media';
 
 function outline(role: string, content: unknown, agentMeta: unknown = null, raw = false) {
@@ -36,6 +37,53 @@ function legacyStamp(content: string | null): string | null {
 }
 
 describe('SQLite history outline', () => {
+  it.each([
+    ['mcp__cindy_helper__call_tool', { name: 'send_to_session', args: { message: 'secret' } }],
+    ['cindy_mcp_call_tool', { server: 'cindy_helper', tool: 'call_tool', args: { name: 'send_to_session', args: { message: 'secret' } } }],
+  ])('keeps a refused dispatch through %s readable without its message', (toolName, input) => {
+    const call = outline('tool_use', { toolName, toolUseId: 'send', input });
+    expect(JSON.stringify(call)).not.toContain('secret');
+    const source = (id: number, role: string, content: unknown): HistoryMessageSource => ({ id: `${id}`, clientId: `${id}`, role, content,
+      createdAt: new Date(id * 1000).toISOString(), ...(role === 'tool_result' ? { toolUseId: 'send' } : {}) });
+    const shown = (result: unknown) => projectHistoryView([source(0, 'user', 'Pass it on'), source(1, 'thinking', 'plan'), source(2, 'tool_use', call),
+      source(3, 'tool_result', outline('tool_result', JSON.stringify(result))), { ...source(4, 'assistant', 'Done'), agentMeta: { turnCompleted: true } }], false, true)
+      .flatMap(item => item.type === 'messages' ? item.messages.map(message => message.id) : []);
+    expect(shown({ ok: false, errorCode: 'NOT_FOUND' })).toEqual(expect.arrayContaining(['2', '3']));
+    expect(shown('timed out')).toEqual(expect.arrayContaining(['2', '3']));
+    expect(shown({ ok: true, target_session_id: 'task', wake_kind: 'created' })).toEqual(expect.arrayContaining(['2', '3']));
+    const ordinary = projectHistoryView([source(0, 'user', 'Pass it on'), source(1, 'thinking', 'plan'),
+      source(2, 'tool_use', outline('tool_use', { toolName: 'mcp__cindy_helper__call_tool', toolUseId: 'send', input: { name: 'memory_read' } })),
+      source(3, 'tool_result', outline('tool_result', 'timed out')), { ...source(4, 'assistant', 'Done'), agentMeta: { turnCompleted: true } }], false, true)
+      .flatMap(item => item.type === 'messages' ? item.messages.map(message => message.id) : []);
+    expect(ordinary).not.toContain('3');
+  });
+  it.each([
+    ['an interrupted worker', { ok: true, worker_id: 'w', stop_outcome: 'stopped' }, true],
+    ['a batch that was created', { ok: true, results: [{ status: 'created' }, { status: 'created' }] }, true],
+    ['a batch with a failed part', { ok: true, results: [{ status: 'created' }, { status: 'failed' }] }, false],
+    ['a batch with a refused part', { ok: true, results: [{ ok: false }] }, false],
+    ['a send that still needs access', { ok: true, worker_id: 'w', reply_access_prompt: true }, false],
+    ['a refusal', { ok: false, worker_id: 'w' }, false],
+    ['plain result values', { ok: true, results: ['one', 2, null] }, true],
+    ['results that are not a list', { ok: true, results: { x: { status: 'failed' } } }, true],
+    ['a number in place of a yes', { ok: 1, worker_id: 'w' }, false],
+  ])('says whether %s was delivered, without its details', (_name, result, delivered) => {
+    const text = JSON.stringify(result);
+    for (const content of [outline('tool_result', text, null, true), outline('tool_result', text), outline('tool_result', [{ type: 'text', text }])]) {
+      expect(dispatchNeedsAttention(content)).toBe(!delivered);
+      expect(String(content).length).toBeLessThan(20);
+    }
+  });
+  it('never shortens the receipt of a started task to a bare success', () => {
+    for (const details of [{}, { worker_id: 'w' }, { results: [] }, { note: 'x'.repeat(17_000) }]) {
+      const receipt = { ok: true, target_session_id: 'task', wake_kind: 'created', ...details };
+      const text = JSON.stringify(receipt);
+      for (const content of [outline('tool_result', text, null, true), outline('tool_result', text), outline('tool_result', [{ type: 'text', text }])]) {
+        expect(['', JSON.stringify(receipt)]).toContain(content === '' ? '' : JSON.stringify(content));
+      }
+    }
+    expect(outline('tool_result', JSON.stringify({ ok: true, worker_id: 'w', note: 'x'.repeat(17_000) }))).toBe('');
+  });
   it.each(['mcp:cindy:ghost_call', 'mcp__cindy_ghosts__ghost_call', 'cindy_mcp_call_tool'])(
     'keeps only the plugin target of %s, preserving missing versus null namespace', (toolName) => {
       for (const namespace of [undefined, null, 'acme']) {
@@ -122,6 +170,18 @@ describe('SQLite history outline', () => {
     expect(shown).not.toContain('2');
   });
 
+  it('lists the images a command wrote on the reopened folded work', () => {
+    const row = (id: number, role: string, content: unknown): HistoryMessageSource => ({
+      id: String(id), clientId: `c${id}`, role, content, createdAt: new Date(1_700_000_000_000 + id * 1000).toISOString(),
+    });
+    const images = [{ kind: 'image' as const, url: `cindy-media://blobs/${'a'.repeat(64)}.png`, source: 'command' as const }];
+    const rows = [row(0, 'user', 'Draw'),
+      row(1, 'tool_use', outline('tool_use', { toolName: 'Bash', toolUseId: 't', input: { command: 'python draw.py' } })),
+      { ...row(2, 'tool_result', outline('tool_result', withToolProcessMedia('ok', images))), toolUseId: 't' },
+      { ...row(3, 'assistant', 'Done'), agentMeta: { turnCompleted: true } }].map(withHistoryArtifacts);
+    expect(historyWorkSummaries(projectHistoryView(rows, false, true)).map((summary) => summary.images)).toEqual([images]);
+  });
+
   it('folds plain-text tool output while keeping artifact candidates and failures', () => {
     const body = 'Checking original UI image catalogs: 55\n'.repeat(50000);
     expect(outline('tool_result', body, null, true)).toBe('');
@@ -140,6 +200,18 @@ describe('SQLite history outline', () => {
     expect(outline('tool_use', '{broken', null, true)).toBe('{broken');
     expect(() => outline('tool_use', { toolName: 'file_change', input: { changes: ['malformed'] } })).not.toThrow();
   });
+  it('finds exact artifact markers after multibyte text and applies receipt limits in characters', () => {
+    const prefix = '结果😀'.repeat(3000);
+    expect(outline('tool_result', `${prefix} xdt cindy xdtfile cindy_process`)).toBe('');
+    for (const marker of ['xdt_card_id', 'xdt-file:///work/file', 'cindy-media://blobs/file']) {
+      const output = `${prefix}\0${marker}`;
+      expect(outline('tool_result', output)).toBe(output);
+    }
+    const receipt = 'cindy_process_media'.padStart(16382, '中');
+    expect(outline('tool_result', receipt)).toBe(receipt);
+    expect(outline('tool_result', receipt + '中')).toBe('');
+    expect(outline('tool_result', `${prefix}<tool_use_error>`)).toBe('<tool_use_error>');
+  });
   it('retains command file candidates without sending command bodies in the summary', () => {
     const content = outline('tool_use', { toolName: 'Bash', input: { command: 'echo done > /work/report.txt' } });
     const result = withHistoryArtifacts({ id: '1', clientId: '1', role: 'tool_use', content, createdAt: '2026-09-25T00:00:00Z' });
@@ -156,6 +228,25 @@ describe('SQLite history outline', () => {
     const empty = outline('tool_use', { toolName, input: null });
     expect(() => withHistoryArtifacts({ id: '2', clientId: '2', role: 'tool_use', content: empty, createdAt: '' })).not.toThrow();
   });
+  it('distinguishes plain output from escaped, indented and embedded failures', () => {
+    const body = '工具结果：完成\n'.repeat(4096);
+    expect(outline('tool_result', body)).toBe('');
+    expect(outline('tool_result', body, { toolResultIsError: true })).toBe('<tool_use_error>');
+    expect(outline('tool_result', body, { toolResultIsError: false })).toBe('');
+    expect(outline('tool_result', body + '17:10:00 finished')).toBe('');
+    expect(outline('tool_result', body + 'xdt-file:///work/final.pdf')).toBe(body + 'xdt-file:///work/final.pdf');
+    expect(outline('tool_result', body + 'cindy-media://blobs/file.png')).toBe(body + 'cindy-media://blobs/file.png');
+    const malformed = '"saved xdt-file:///work/report.pdf';
+    expect(outline('tool_result', malformed, null, true)).toBe(malformed);
+    expect(outline('tool_result', malformed + body, null, true)).toBe('');
+    expect(outline('tool_result', '"saved xdt-file:broken', null, true)).toBe('');
+    for (const prefix of ['', ' ', '\r\n', '\t']) {
+      expect(outline('tool_result', prefix + '{"ok":false}')).toBe('<tool_use_error>');
+    }
+    expect(outline('tool_result', '"\\u007b\\"ok\\"\\u003afalse}"', null, true)).toBe('<tool_use_error>');
+    expect(outline('tool_result', { status: 'error' })).toBe('<tool_use_error>');
+    expect(outline('tool_result', body + '<tool_use_error>')).toBe('<tool_use_error>');
+  });
   it('retains structured failures and rejects malformed file changes', () => {
     for (const result of [{ ok: false }, { success: false }, { status: 'FAILED' }]) {
       expect(outline('tool_result', JSON.stringify(result))).toBe('<tool_use_error>');
@@ -168,6 +259,20 @@ describe('SQLite history outline', () => {
     const receipt = JSON.stringify({ ok: true, target_session_id: 's-1', wake_kind: 'created', target_title: 'Fix it' });
     expect(outline('tool_result', receipt, null, true)).toEqual(JSON.parse(receipt));
     expect(outline('tool_result', `"target_session_id" "wake_kind" ${'x'.repeat(17_000)}`, null, true)).toBe('');
+  });
+
+  it('finds markers after multibyte text and measures receipt limits in characters', () => {
+    const label = '完成😀'.repeat(3000);
+    const receipt = { target_session_id: 's', wake_kind: 'created', title: label };
+    expect(outline('tool_result', receipt)).toEqual(receipt);
+    expect(outline('tool_result', { ...receipt, title: label.repeat(2) })).toBe('');
+    for (const token of ['xdt_image_url', 'xdt-file://file', 'cindy-media://asset', 'cindy_process_media']) {
+      expect(outline('tool_result', label + token)).toBe(label + token);
+    }
+    expect(outline('tool_result', label + '<tool_use_error>')).toBe('<tool_use_error>');
+    expect(outline('tool_result', label + '<tool_use_error>', { toolResultIsError: false })).toBe('');
+    expect(outline('tool_result', label + '<tool_use_error>', null, true)).toBe('<tool_use_error>');
+    expect(outline('tool_result', label + 'cindy-media://asset', null, true)).toBe(label + 'cindy-media://asset');
   });
 
   it('keeps document delivery metadata and file suppression without edit bodies', () => {
