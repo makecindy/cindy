@@ -167,13 +167,13 @@ export async function resolveSideChatEntry({ parent, deviceId, maker, remoteAvai
       const listedIds = (await maker.listSideChats(parent.id)).map(row => row.id);
       const latestEntry = getCachedSideChats(deviceId, parent.id);
       if (
-        latestEntry?.confirmedHostIds?.length
+        latestEntry?.confirmedHostIds !== undefined
         && latestEntry.confirmedHostIdsRevision !== cachedConfirmedRevision
       ) {
         hostIds = latestEntry.confirmedHostIds;
       } else {
         hostIds = listedIds;
-        if (cachedHostIds || latestEntry?.confirmedHostIds) {
+        if (cachedHostIds) {
           putCachedSideChats(scope, deviceId, parent.id, {
             confirmedHostIds: hostIds,
             count: Math.max(hostIds.length, latestEntry?.count ?? 0),
