@@ -395,8 +395,8 @@ export function captureNativeProviderAuthorizationGeneration(provider: NativePro
   }
 }
 
-export function isNativeProviderAuthRevoked(provider: NativeProviderId): boolean {
-  const read = readBindingsOrFail();
+export function isNativeProviderAuthRevoked(provider: NativeProviderId, { repair = true } = {}): boolean {
+  const read = readBindingsOrFail(repair);
   return Boolean(read.ok && read.bindings.revoked && provider in read.bindings.revoked);
 }
 

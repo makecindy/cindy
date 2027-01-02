@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import type { ClaudeSubscriptionUsageSnapshot } from '@cindy/maker-shared/subscription-usage';
-import type { ProviderView } from '@cindy/model-providers';
+import { buildUserProvider, type ProviderView } from '@cindy/model-providers';
 import type { GhostProviderInfoSnapshot } from '@cindy/plugin-protocol';
 import {
   providerInfoSamples, SAMPLE_GROUP, SAMPLE_MODEL, SAMPLE_TASK, sampleCodexUsage, sampleProviders,
@@ -19,26 +19,33 @@ import { createDbClientForHandle } from '../../../desktop/src/main/localDb/clien
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { sessions } from '../../../desktop/src/main/localDb/schema.js';
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.js';
+import { setCustomProviders } from '../../../desktop/src/main/maker-host/active-catalog.js';
+import { hasClaudeNativeLoginReadOnly } from '../../../desktop/src/main/maker-host/claude-native-auth.js';
 import { publishClaudeCliLoginStatus, resetClaudeCliLoginStatusForTest } from '../../../desktop/src/main/maker-host/claude-native-cli-status.js';
 import { codexAccountDisplayKey } from '../../../desktop/src/main/maker-host/codex-auth-identity.js';
-import { bindNativeProviderAuth } from '../../../desktop/src/main/maker-host/nativeProviderAuthBinding.js';
+import { readCodexLocalAuthPreview } from '../../../desktop/src/main/maker-host/codex-local-auth-state.js';
+import { bindNativeProviderAuth, unbindNativeProviderAuth } from '../../../desktop/src/main/maker-host/nativeProviderAuthBinding.js';
 import { registerPluginEnginesIpc } from '../../../desktop/src/main/maker-ipc/pluginEnginesIpc.js';
 import { apiKeyPoolMembers } from '../../../desktop/src/main/subscription-accounts/apiKeyMembers.js';
-import { accountOwnerPrefix, updatePool, writeAccountBindings } from '../../../desktop/src/main/subscription-accounts/store.js';
+import { accountOwnerPrefix, readPool, updatePool, writeAccountBindings } from '../../../desktop/src/main/subscription-accounts/store.js';
 import { subscriptionUsageFingerprint } from '../../../desktop/src/main/subscription-accounts/usageFingerprint.js';
 import { writeStoredAccountUsage, writeStoredLegacyAccountUsage } from '../../../desktop/src/main/usage/accountUsageStorage.js';
 import type { ClaudeAccountUsageSnapshot } from '../../../desktop/src/main/usage/organizationAccountUsageCore.js';
 import { configureAppDataDir, userDataPath } from '../../../desktop/src/main/userDataPath.js';
 import type { InstalledGhost } from '../../../desktop/src/shared/ghost.js';
+import type { SubscriptionProvider } from '../../../desktop/src/shared/subscriptionAccounts.js';
 import type { PluginProviderInfoServices } from '../assembly/plugin-provider-info.js';
 import { wirePlugins, type PluginsServices } from '../assembly/wiring/plugins.js';
+import { readDefaultSubscriptionPoolView } from '../device-link-usage-plugins.js';
 import { createHostConfirmations } from '../host-confirmations.js';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { configureHostOwner } from './claude-auth.mjs';
 import { createHostEnterpriseQuotaReader } from './enterprise-quota.js';
 import { createHostToolService } from './host-tools.js';
+import { createHostSubscriptionAccountsCore, setActiveHostSubscriptionAccounts, type HostSubscriptionAccountsPorts } from './subscriptionAccountsCore.js';
 import { createHostUsageService } from './usage-service.js';
+import { createHostSubscriptionAccountFacts } from './wave4/providerGroup/subscriptionAccountFactsCore.js';
 
 const now = Math.floor(Date.now() / 1000) * 1000;
 const PRIVATE_IDENTITY = 'private-person@example.test';
@@ -352,4 +359,214 @@ test('a plugin engine without saved usage keeps its connection state', async t =
   const answer = await host.inspect({ providerId: 'acp-plugin:demo:engine' });
   assert.deepEqual([answer.connected, answer.billingMode, answer.quota?.status], [true, 'quota', 'unavailable'], JSON.stringify(answer));
   assert.equal(f.state.listed, 0);
+});
+
+async function accountService(t: TestContext, kind: SubscriptionProvider, recorded: readonly SampleAccount[], unrecorded: readonly SampleAccount[] = []) {
+  const f = await fixture(t);
+  const host = await f.open('owner');
+  bindNativeProviderAuth(kind, { sharedSystem: true });
+  const row = (id: SampleAccount, identity?: string) => ({ id: accountId(id), paused: false, limit: 4, weight: 1, ...(identity ? { lastConfirmedIdentity: identity } : {}) });
+  await updatePool(kind, pool => ({ ...pool, accounts: [...recorded.map(id => row(id, PRIVATE_IDENTITY)), ...unrecorded.map(id => row(id))] }));
+  resetClaudeCliLoginStatusForTest();
+  t.after(resetClaudeCliLoginStatusForTest);
+  const asked = { signIn: 0, usage: 0 }, signedOut = new Set<string>(), silent = new Set<string>(), failing = new Set<string>(), signingIn = new Set<string>();
+  const clock = { now };
+  const scope = { owner: activeOwnerScopeKey, held: () => false, holdGeneration: () => 0 };
+  const facts = createHostSubscriptionAccountFacts({
+    pool: readPool, defaultBound: () => true, signingIn: (_kind, id) => signingIn.has(id), readModels: async () => undefined, unreachable: () => false,
+    async readAuth(_kind, id) {
+      asked.signIn++;
+      if (silent.has(id)) await new Promise(() => {});
+      if (failing.has(id)) throw new Error('The sign-in could not be checked');
+      return signedOut.has(id) ? { authenticated: false } : { authenticated: true, identity: PRIVATE_IDENTITY, accountKey: id };
+    },
+    async readUsage() { asked.usage++; return {}; },
+  }, { ...scope, now: () => clock.now });
+  const idle = { load: () => 0, memoryCooling: () => undefined } as unknown as HostSubscriptionAccountsPorts['allocators']['openai'];
+  const accounts = createHostSubscriptionAccountsCore({ ...scope, facts, allocators: { anthropic: idle, openai: idle },
+    chatgpt: {} as HostSubscriptionAccountsPorts['chatgpt'], readLegacySubscriptionBelowReserve: async () => undefined,
+    readStandaloneReserveHold: async () => null, changed() {} });
+  const retire = setActiveHostSubscriptionAccounts({ ...accounts, signingIn: () => false, change: async () => { throw new Error('not used'); } });
+  t.after(() => { retire(); facts.close(); });
+  const signedInOnThisComputer = async () => kind === 'anthropic' ? hasClaudeNativeLoginReadOnly()
+    : (await readCodexLocalAuthPreview(userDataPath('codex-home'))).authSource === 'oauth';
+  f.state.listProviders = async () => [{ ...sampleProviders(accounts.connected(kind) ?? await signedInOnThisComputer())[0]!, id: kind }];
+  return {
+    asked, signedOut, silent, failing, signingIn, clock, accounts,
+    signInOnThisComputer: () => kind === 'anthropic' ? publishClaudeCliLoginStatus({ loggedIn: true, email: PRIVATE_IDENTITY }) : signInCodex(PRIVATE_IDENTITY),
+    addUnread: (id: string) => updatePool(kind, pool => ({ ...pool, accounts: [...pool!.accounts, { ...row('default', PRIVATE_IDENTITY), id }] })),
+    refreshed: () => Promise.all(readPool(kind)!.accounts.map(account => facts.facts(kind, account.id, () => {}))),
+    async ask() {
+      const before = { ...asked };
+      const answer = await host.inspect({ providerId: kind });
+      assert.deepEqual(asked, before);
+      return answer;
+    },
+  };
+}
+
+for (const kind of ['anthropic', 'openai'] as const) {
+  test(`a question about ${kind} accounts never starts, asks or waits for anything, while the app keeps refreshing them`, async t => {
+    const { ask, asked, silent, clock, accounts, addUnread, refreshed } = await accountService(t, kind, ['default', 'second']);
+    signInCodex(PRIVATE_IDENTITY);
+    const signedInWithoutQuota = async () => {
+      const { connected, billingMode, quota } = await ask();
+      assert.deepEqual([connected, billingMode, quota?.status, quota?.windows], [true, 'subscription', 'unavailable', []]);
+    };
+    await signedInWithoutQuota();
+    await accounts.warm();
+    assert.deepEqual(asked, { signIn: 2, usage: 2 });
+    for (const seconds of [10, 40, 200]) {
+      clock.now = now + seconds * 1000;
+      await signedInWithoutQuota();
+    }
+    await readDefaultSubscriptionPoolView(kind, { localView: true });
+    assert.equal(asked.signIn, 4);
+    await refreshed();
+    assert.deepEqual(asked, { signIn: 4, usage: 4 });
+
+    const unread = `cindy-${accountOwnerPrefix()}-00000000-0000-4000-8000-000000000003`;
+    silent.add(unread);
+    await addUnread(unread);
+    await signedInWithoutQuota();
+  });
+
+  test(`${kind} accounts nobody has read or recorded are unknown, not signed out`, async t => {
+    const { ask, signedOut, accounts } = await accountService(t, kind, [], ['second']);
+    const { accessKind, billingMode, quota } = await ask();
+    assert.deepEqual([accessKind, billingMode, quota], ['unknown', 'unknown', null]);
+    signedOut.add(accountId('second'));
+    await accounts.warm();
+    const known = await ask();
+    assert.deepEqual([known.connected, known.accessKind, known.billingMode, known.quota?.status], [false, 'subscription', 'subscription', 'unavailable']);
+  });
+}
+
+for (const kind of ['anthropic', 'openai'] as const) test(`${kind} accounts whose last check failed are unknown, not signed out`, async t => {
+  const { ask, failing, accounts } = await accountService(t, kind, ['second']);
+  failing.add(accountId('second'));
+  await accounts.warm();
+  const { accessKind, billingMode, quota } = await ask();
+  assert.deepEqual([accessKind, billingMode, quota], ['unknown', 'unknown', null]);
+});
+
+for (const kind of ['anthropic', 'openai'] as const) {
+  test(`being signed in on this computer says nothing about other ${kind} accounts nobody has read`, async t => {
+    const { ask, failing, accounts, signInOnThisComputer } = await accountService(t, kind, ['default'], ['second']);
+    signInOnThisComputer();
+    assert.equal((await ask()).connected, true);
+    failing.add('default');
+    await accounts.read(kind, 'default');
+    const { accessKind, billingMode, quota } = await ask();
+    assert.deepEqual([accessKind, billingMode, quota], ['unknown', 'unknown', null]);
+
+    await updatePool(kind, pool => ({ ...pool, accounts: pool!.accounts.filter(account => account.id !== 'default') }));
+    const withoutDefault = await ask();
+    assert.deepEqual([withoutDefault.accessKind, withoutDefault.billingMode, withoutDefault.quota], ['unknown', 'unknown', null]);
+  });
+
+  test(`a ${kind} account that is signing in is unknown unless it was already signed in`, async t => {
+    const { ask, signingIn, accounts } = await accountService(t, kind, ['second']);
+    const state = async () => { const { connected, billingMode } = await ask(); return [connected, billingMode]; };
+    signingIn.add(accountId('second'));
+    assert.deepEqual(await state(), [false, 'unknown']);
+    signingIn.clear();
+    await accounts.warm();
+    signingIn.add(accountId('second'));
+    assert.deepEqual(await state(), [true, 'subscription']);
+  });
+}
+
+test('a Claude account whose new sign-in was never confirmed is unknown until it is checked', async t => {
+  const { ask, accounts } = await accountService(t, 'anthropic', ['default', 'second']);
+  publishClaudeCliLoginStatus({ loggedIn: true, email: PRIVATE_IDENTITY });
+  await updatePool('anthropic', pool => ({ ...pool, accounts: pool!.accounts.map(account => ({ ...account, reloginIdentity: PRIVATE_IDENTITY })) }));
+  const { accessKind, billingMode, quota } = await ask();
+  assert.deepEqual([accessKind, billingMode, quota], ['unknown', 'unknown', null]);
+  await accounts.warm();
+  assert.deepEqual([(await ask()).connected, (await ask()).billingMode], [true, 'subscription']);
+});
+
+test('a login that is known to be gone is never reported as connected', async t => {
+  const chatgpt = await accountService(t, 'openai', ['default']);
+  assert.deepEqual([(await chatgpt.ask()).connected, (await chatgpt.ask()).billingMode], [false, 'unknown']);
+  const claude = await accountService(t, 'anthropic', ['default']);
+  assert.equal((await claude.ask()).connected, true);
+  publishClaudeCliLoginStatus({ loggedIn: false });
+  assert.deepEqual([(await claude.ask()).connected, (await claude.ask()).billingMode], [false, 'subscription']);
+});
+
+test('a ChatGPT login nobody has read is not reported as connected once this computer uses an API key instead', async t => {
+  const { ask } = await accountService(t, 'openai', ['default']);
+  signInCodex(PRIVATE_IDENTITY);
+  assert.equal((await ask()).connected, true);
+  fs.writeFileSync(path.join(userDataPath('codex-home'), 'auth.json'), JSON.stringify({ OPENAI_API_KEY: 'private-fixture-key' }));
+  const { connected, accessKind, billingMode, quota } = await ask();
+  assert.deepEqual([connected, accessKind, billingMode, quota], [false, 'unknown', 'unknown', null]);
+});
+
+test('a single Claude login nobody has checked is unknown until it is checked or disconnected', async t => {
+  const f = await fixture(t);
+  const host = await f.open('owner');
+  resetClaudeCliLoginStatusForTest();
+  t.after(resetClaudeCliLoginStatusForTest);
+  f.state.listProviders = async () => [{ ...sampleProviders(false)[0]!, id: 'anthropic' }];
+  const answer = async () => { const { connected, billingMode } = await host.inspect({ providerId: 'anthropic' }); return [connected, billingMode]; };
+  assert.deepEqual(await answer(), [false, 'unknown']);
+  bindNativeProviderAuth('anthropic', { sharedSystem: true });
+  assert.deepEqual(await answer(), [false, 'unknown']);
+  publishClaudeCliLoginStatus({ loggedIn: false });
+  assert.deepEqual(await answer(), [false, 'subscription']);
+  resetClaudeCliLoginStatusForTest();
+  unbindNativeProviderAuth('anthropic', { revoked: true });
+  assert.deepEqual(await answer(), [false, 'subscription']);
+});
+
+test('an API key connection beside a ChatGPT account nobody has read does not make that account connected', async t => {
+  const { ask } = await accountService(t, 'openai', [], ['second']);
+  setCustomProviders([buildUserProvider({ id: 'private-key-connection', name: 'Fixture', auth: { method: 'apiKey' }, runtimes: {
+    codex: { baseUrl: 'https://api.openai.com/v1', wireProtocol: 'openai-responses', models: [{ id: 'gpt-5-nano', name: 'GPT-5 nano' }] },
+  } })]);
+  t.after(() => setCustomProviders([]));
+  fs.writeFileSync(ownerScopedUserDataPath('subscription-api-key-members.json'),
+    JSON.stringify({ members: { 'private-key-connection': { providerId: 'openai' } } }));
+  assert.equal((await readDefaultSubscriptionPoolView('openai', { localView: true, cachedOnly: true })).accounts.find(account => account.apiKey)?.status, 'ready');
+  const { accessKind, billingMode, quota } = await ask();
+  assert.deepEqual([accessKind, billingMode, quota], ['unknown', 'unknown', null]);
+});
+
+for (const state of ['unread', 'failed', 'signing in'] as const) test(`one account\'s quota is not given for a provider while another account is ${state}`, async t => {
+  const { ask, signedOut, failing, signingIn, clock, accounts, refreshed } = await accountService(t, 'openai', ['default'], ['second']);
+  signInCodex(PRIVATE_IDENTITY);
+  await saveUsage('default', 27);
+  await accounts.read('openai', 'default');
+  if (state === 'failed') { failing.add(accountId('second')); await accounts.read('openai', accountId('second')); }
+  if (state === 'signing in') signingIn.add(accountId('second'));
+  const undecided = await ask();
+  assert.deepEqual([undecided.connected, undecided.quota?.status], [true, 'unavailable']);
+  failing.clear();
+  signingIn.clear();
+  signedOut.add(accountId('second'));
+  clock.now += 5_000;
+  await accounts.read('openai', accountId('second'));
+  await refreshed();
+  assert.equal((await ask()).quota?.windows[0]?.usedPercent, 27);
+});
+
+for (const state of ['failed', 'signing in'] as const) test(`the quota saved for the default login is held back while that login is ${state}, even when the other account is paused`, async t => {
+  const { ask, failing, signingIn, clock, accounts, refreshed } = await accountService(t, 'openai', ['default', 'second']);
+  signInCodex(PRIVATE_IDENTITY);
+  await saveUsage('default', 27);
+  await updatePool('openai', pool => ({ ...pool, accounts: pool!.accounts.map(account => ({ ...account, paused: account.id !== 'default' })) }));
+  await accounts.read('openai', accountId('second'));
+  if (state === 'failed') { failing.add('default'); await accounts.read('openai', 'default'); }
+  if (state === 'signing in') signingIn.add('default');
+  const undecided = await ask();
+  assert.deepEqual([undecided.connected, undecided.quota?.status, undecided.quota?.windows], [true, 'unavailable', []]);
+  failing.clear();
+  signingIn.clear();
+  clock.now += 5_000;
+  await accounts.read('openai', 'default');
+  await refreshed();
+  assert.equal((await ask()).quota?.windows[0]?.usedPercent, 27);
 });
