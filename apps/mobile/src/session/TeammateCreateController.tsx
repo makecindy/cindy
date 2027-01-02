@@ -35,10 +35,13 @@ export function useTeammateCreateController({ targets, groupTargets = [], prefer
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const [open, setOpen] = useState<Choice | null>(null);
   const [visible, setVisible] = useHomePopupState(false);
+  const sheetVisible = useRef(visible); sheetVisible.current = visible;
   const [kindChoosing, setKindChoosing] = useHomePopupState(false);
   const pendingKind = useRef<CreateKind | 'invite' | null>(null);
   const receipt = useRef<RemoteResourceRef | null>(null);
   const groupReceipt = useRef<string | null>(null);
+  const formEpoch = useRef(0);
+  const epoch = formEpoch.current;
   if (account !== accountGeneration) {
     setAccount(accountGeneration); setOpen(null); setVisible(false); setKindChoosing(false);
   }
@@ -59,6 +62,7 @@ export function useTeammateCreateController({ targets, groupTargets = [], prefer
   const start = (kind: CreateKind, deviceId: string) => {
     const target = (kind === 'bot' ? targets : groupTargets).find((item) => item.deviceId === deviceId);
     if (!mounted.current || currentAccount.current !== account || !target) return;
+    formEpoch.current += 1; receipt.current = null; groupReceipt.current = null;
     setOpen({ kind, host: target }); setVisible(true);
   };
   const botLabel = t('devices.companions.createTeammate');
@@ -133,18 +137,18 @@ export function useTeammateCreateController({ targets, groupTargets = [], prefer
     {open?.kind === 'bot' ? <CompanionCreateSheet visible={visible} deviceId={open.host.deviceId} deviceName={open.host.deviceName}
       collectionId={TEAMMATE_COLLECTION_ID} online={hostIsOnline('bot', open.host)} deviceOptions={formHosts('bot', open.host)}
       onDeviceChange={(deviceId) => changeDevice('bot', deviceId)}
-      onClose={() => setVisible(false)} onCreated={(ref) => { receipt.current = ref; }}
+      onClose={() => setVisible(false)} onCreated={(ref) => { if (sheetVisible.current && formEpoch.current === epoch) receipt.current = ref; }}
       onClosed={() => {
-        const ref = receipt.current; receipt.current = null;
+        const ref = receipt.current; receipt.current = null; formEpoch.current += 1;
         if (ref && mounted.current && currentAccount.current === account) onCreated(open.host, ref);
       }} /> : null}
     {withGroups ? <BotGroupCreateSheet visible={visible && !!groupOpen} host={groupOpen?.host ?? null}
       online={!!groupOpen && hostIsOnline('group', groupOpen.host)} deviceOptions={groupOpen ? formHosts('group', groupOpen.host) : orderedGroups}
       onDeviceChange={(deviceId) => changeDevice('group', deviceId)}
       onClose={() => setVisible(false)}
-      onCreated={(groupId) => { groupReceipt.current = groupId; }}
+      onCreated={(groupId) => { if (sheetVisible.current && formEpoch.current === epoch) groupReceipt.current = groupId; }}
       onClosed={() => {
-        const groupId = groupReceipt.current; groupReceipt.current = null;
+        const groupId = groupReceipt.current; groupReceipt.current = null; formEpoch.current += 1;
         if (groupId && groupOpen && mounted.current && currentAccount.current === account) onGroupCreated?.(groupOpen.host, groupId);
       }} /> : null}
   </>;
