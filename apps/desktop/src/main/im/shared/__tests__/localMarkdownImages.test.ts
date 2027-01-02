@@ -214,6 +214,47 @@ describe('materializeLocalMarkdownImages', () => {
       unsentImages: 0,
     });
   });
+
+  it('skips already-delivered local paths and xdt-image URLs before materialize rewrites them into new blobs', async () => {
+    const workingDir = await makeTempRoot();
+    const delivered = path.join(workingDir, 'delivered.png');
+    const fresh = path.join(workingDir, 'fresh.png');
+    const deliveredBlob = path.join(workingDir, 'delivered-blob.png');
+    const freshBlob = path.join(workingDir, 'fresh-blob.png');
+    await fs.writeFile(delivered, PNG_BYTES);
+    await fs.writeFile(fresh, PNG_BYTES);
+    await fs.writeFile(deliveredBlob, PNG_BYTES);
+    await fs.writeFile(freshBlob, PNG_BYTES);
+    const deliveredReal = await fs.realpath(delivered);
+    const xdtUrl = `xdt-image://${delivered.startsWith('/') ? delivered : `/${delivered}`}`;
+    const deps = makeDeps(freshBlob);
+    deps.materialize.mockImplementation(async (_sessionId, text) => text
+      .replaceAll(xdtUrl, 'cindy-media://blobs/new-delivered-1.png')
+      .replaceAll(delivered, 'cindy-media://blobs/new-delivered-2.png')
+      .replaceAll(fresh, 'cindy-media://blobs/new-fresh.png'));
+    deps.resolveMediaUrl.mockImplementation((url?: string) => ({
+      absPath: url?.includes('fresh') ? freshBlob : deliveredBlob,
+    }));
+
+    const result = await materializeLocalMarkdownImages(
+      {
+        text: `![abs](${delivered})\n![xdt](${xdtUrl})\n![new](${fresh})`,
+        workingDir,
+        sessionId: 's',
+        maxImages: 1,
+        separateUnsentCount: true,
+        skipAbsPath: (absPath) => absPath === delivered || absPath === deliveredReal,
+      },
+      deps,
+    );
+
+    expect(result).toEqual({
+      absPaths: [await fs.realpath(freshBlob)],
+      text: 'abs\nxdt\nnew',
+      unsentImages: 0,
+    });
+    expect(deps.materialize).toHaveBeenCalledWith('s', `abs\nxdt\n![new](${fresh})`);
+  });
 });
 
 describe('materializeLocalMarkdownImageRefs', () => {

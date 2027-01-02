@@ -60,10 +60,47 @@ export async function materializeLocalMarkdownImages(
   },
   deps: LocalMarkdownImageDeps = defaultDeps,
 ): Promise<MaterializedLocalMarkdownImages> {
-  const sourceText = await deps.materialize(params.sessionId, params.text);
+  let inputText = params.text;
+  if (params.skipAbsPath) {
+    const skippedBeforeMaterialize = new Map<string, string>();
+    for (const match of taskImageReferences(params.text)) {
+      const rawTarget = match.url;
+      const local = localTaskImagePath(rawTarget);
+      if (local) {
+        let skipped = params.skipAbsPath(local, rawTarget);
+        if (!skipped) {
+          try {
+            const realLocal = await deps.realpath(local);
+            skipped = params.skipAbsPath(realLocal, rawTarget);
+          } catch {
+          }
+        }
+        if (skipped) skippedBeforeMaterialize.set(rawTarget, rawTarget);
+        continue;
+      }
+      if (isManagedImageTarget(rawTarget)) {
+        try {
+          const { absPath } = deps.resolveMediaUrl(rawTarget);
+          if (params.skipAbsPath(absPath, rawTarget)) {
+            skippedBeforeMaterialize.set(rawTarget, rawTarget);
+            continue;
+          }
+          const sourceReal = await deps.realpath(absPath);
+          if (params.skipAbsPath(sourceReal, rawTarget)) {
+            skippedBeforeMaterialize.set(rawTarget, rawTarget);
+          }
+        } catch {
+        }
+      }
+    }
+    if (skippedBeforeMaterialize.size > 0) {
+      inputText = rewriteTaskImageReferences(params.text, skippedBeforeMaterialize, 'alt');
+    }
+  }
+  const sourceText = await deps.materialize(params.sessionId, inputText);
   const matches = taskImageReferences(sourceText);
   if (matches.length === 0) {
-    return { absPaths: [], text: params.text, ...(params.separateUnsentCount ? { unsentImages: 0 } : {}) };
+    return { absPaths: [], text: inputText, ...(params.separateUnsentCount ? { unsentImages: 0 } : {}) };
   }
 
   const maxImages = Math.max(0, params.maxImages ?? DEFAULT_MAX_IMAGES);
