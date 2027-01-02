@@ -2,7 +2,7 @@
   padding: var(--space-5) var(--space-3) var(--space-24) var(--space-4) !important;
   max-width: none !important;
   margin: 0 !important;
-  font-size: 14px !important;
+  font-size: var(--text-14) !important;
   line-height: 1.6 !important;
 }
 
@@ -57,7 +57,7 @@
 }
 
 .rsb-fbody-compact .cm-editor .cm-md-fence-line {
-  font-size: 13px !important;
+  font-size: max(10px, calc(var(--app-code-font-size) - 1px)) !important;
   line-height: 1.55 !important;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas,
     'Liberation Mono', 'Courier New', monospace !important;

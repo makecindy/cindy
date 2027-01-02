@@ -133,9 +133,12 @@ vi.mock('@/theme/tokens', () => ({
     textPrimary: '#111',
     textSecondary: '#666',
   },
-  lineHeight: { bodyRelaxed: 24 },
+  DEFAULT_READING_SCALE: 'md',
+  MAX_SYSTEM_FONT_SCALE: 1.2,
+  READING_SCALE_VALUES: { xs: 0.88, sm: 0.94, md: 1, lg: 1.12, xl: 1.25 },
+  lineHeight: { bodyRelaxed: 24, listTitle: 28 },
   spacing: { lg: 16 },
-  typeScale: { body: 15 },
+  typeScale: { body: 15, bodySmall: 15, subtitle: 18, title: 20 },
 }));
 
 vi.mock('@/session/useHtmlBrowserViewport', () => ({

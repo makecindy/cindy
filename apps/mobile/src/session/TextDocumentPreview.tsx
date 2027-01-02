@@ -13,6 +13,8 @@ import {
 import { useTranslation } from "react-i18next";
 import { Text, TextInput } from "@/components/AppText";
 import { monoFont, spacing, textStyles, useTheme } from "@/theme";
+import { useReadingMultiplier } from "@/theme/ReadingScaleContext";
+import { readingLayout } from "@/theme/readingLayout";
 import { writeClipboardText } from "@/session/messageActions";
 import { PreviewIconButton, PreviewToolbar } from "./PreviewChrome";
 import { lowerSearchText } from "./textPreviewPages";
@@ -58,6 +60,8 @@ export function TextDocumentPreview({
   page?: TextDocumentPage;
 }) {
   const { colors } = useTheme();
+  const readingMultiplier = useReadingMultiplier();
+  const reading = useMemo(() => readingLayout(readingMultiplier), [readingMultiplier]);
   const { t } = useTranslation();
   const [findState, setFindState] = useState({ open: false, scrollNonce: 0 });
   const [query, setQuery] = useState("");
@@ -121,8 +125,8 @@ export function TextDocumentPreview({
   const activeRow = controller.activeRow;
   const scrollNonce = find ? 0 : findState.scrollNonce;
   const listExtraData = useMemo(
-    () => ({ activeRow, numbers, colors, lineNumbers }),
-    [activeRow, numbers, colors, lineNumbers],
+    () => ({ activeRow, numbers, colors, lineNumbers, readingMultiplier }),
+    [activeRow, numbers, colors, lineNumbers, readingMultiplier],
   );
   useEffect(() => {
     if (activeRow == null) return;
@@ -130,7 +134,7 @@ export function TextDocumentPreview({
   }, [activeRow, text, scrollNonce]);
   const reader = (
     <LegendList
-      estimatedItemSize={20}
+      estimatedItemSize={reading.scale(textStyles.bodySmall.lineHeight)}
       ref={list}
       testID={testID}
       data={lines}
@@ -165,8 +169,10 @@ export function TextDocumentPreview({
               style={[
                 textStyles.caption,
                 {
+                  fontSize: textStyles.caption.fontSize * readingMultiplier,
+                  lineHeight: reading.scale(textStyles.caption.lineHeight),
                   color: colors.textTertiary,
-                  minWidth: 40,
+                  minWidth: reading.scale(40),
                   paddingRight: spacing.sm,
                   textAlign: "right",
                 },
@@ -180,7 +186,8 @@ export function TextDocumentPreview({
             style={{
               color: colors.textPrimary,
               fontFamily: monoFont,
-              ...textStyles.bodySmall,
+              fontSize: textStyles.bodySmall.fontSize * readingMultiplier,
+              lineHeight: reading.scale(textStyles.bodySmall.lineHeight),
               ...(wrap ? { flex: 1 } : {}),
             }}
           >

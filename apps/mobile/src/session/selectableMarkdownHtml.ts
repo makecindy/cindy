@@ -19,7 +19,12 @@ export interface SelectableMarkdownHtmlOptions {
   bodyGap?: number;
   borderColor?: string;
   chipColor?: string;
+  codeFontSize?: number;
+  codeLineHeight?: number;
   fontSize?: number;
+  headingLargeFontSize?: number;
+  headingLineHeight?: number;
+  headingMediumFontSize?: number;
   horizontalPadding?: number;
   inlineCodeColor?: string;
   lineHeight?: number;
@@ -308,10 +313,11 @@ export function buildSelectableMarkdownCss(options: SelectableMarkdownHtmlOption
   const inlineCodeColor = cssValue(options.inlineCodeColor ?? lightColors.chatInlineCodeText);
   const fontSize = cssNumber(options.fontSize ?? 16);
   const lineHeight = cssNumber(options.lineHeight ?? 23);
-  const codeFontSize = cssNumber(typeScale.bodySmall);
-  const headingLargeFontSize = cssNumber(typeScale.title);
-  const headingMediumFontSize = cssNumber(typeScale.subtitle);
-  const headingLineHeight = cssNumber(lineHeightScale.listTitle);
+  const codeFontSize = cssNumber(options.codeFontSize ?? typeScale.bodySmall);
+  const codeLineHeight = cssNumber(options.codeLineHeight ?? 21);
+  const headingLargeFontSize = cssNumber(options.headingLargeFontSize ?? typeScale.title);
+  const headingMediumFontSize = cssNumber(options.headingMediumFontSize ?? typeScale.subtitle);
+  const headingLineHeight = cssNumber(options.headingLineHeight ?? lineHeightScale.listTitle);
   const syntax = {
     comment: cssValue(options.syntaxColors?.comment ?? lightColors.syntaxComment),
     function: cssValue(options.syntaxColors?.function ?? lightColors.syntaxFunction),
@@ -434,7 +440,7 @@ export function buildSelectableMarkdownCss(options: SelectableMarkdownHtmlOption
       color: ${textColor};
       font-family: Menlo, Monaco, Consolas, monospace;
       font-size: ${codeFontSize}px;
-      line-height: 21px;
+      line-height: ${codeLineHeight}px;
       overflow-wrap: anywhere;
       padding: 10px 12px;
       white-space: pre-wrap;

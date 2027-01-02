@@ -24,6 +24,8 @@ import { selectionQuoteMenuLabel } from '@/session/selectionQuote';
 import { useHtmlBrowserViewport } from '@/session/useHtmlBrowserViewport';
 import type { BrowserInsets } from '@/session/htmlBrowserViewport';
 import { lineHeight, useTheme } from '@/theme';
+import { useReadingMultiplier } from '@/theme/ReadingScaleContext';
+import { readingLayout } from '@/theme/readingLayout';
 import { spacing, typeScale } from '@/theme/tokens';
 
 const MARKDOWN_READER_CSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: https: http:; font-src data:; form-action 'none'; base-uri 'none'; frame-src 'none'; object-src 'none'";
@@ -58,6 +60,8 @@ export function MarkdownFileReader({
 }) {
   const { t } = useTranslation();
   const { colors } = useTheme();
+  const readingMultiplier = useReadingMultiplier();
+  const reading = useMemo(() => readingLayout(readingMultiplier), [readingMultiplier]);
   const { viewRef, measure, viewportStyle, obscuredContentInsets } = useHtmlBrowserViewport(
     viewportInsets ?? { top: 0, bottom: 0, left: 0, right: 0 },
   );
@@ -78,9 +82,14 @@ export function MarkdownFileReader({
     borderColor: colors.border,
     chipColor: colors.surfaceChip,
     inlineCodeColor: colors.chatInlineCodeText,
-    fontSize: typeScale.body,
+    codeFontSize: typeScale.bodySmall * readingMultiplier,
+    codeLineHeight: reading.scale(21),
+    fontSize: typeScale.body * readingMultiplier,
+    headingLargeFontSize: typeScale.title * readingMultiplier,
+    headingLineHeight: lineHeight.listTitle * readingMultiplier,
+    headingMediumFontSize: typeScale.subtitle * readingMultiplier,
     horizontalPadding: spacing.lg,
-    lineHeight: lineHeight.bodyRelaxed,
+    lineHeight: lineHeight.bodyRelaxed * readingMultiplier,
     mutedColor: colors.textSecondary,
     syntaxColors: {
       comment: colors.syntaxComment,
@@ -92,7 +101,7 @@ export function MarkdownFileReader({
     },
     textColor: colors.textPrimary,
     ...(targetLine ? { targetLine } : {}),
-  }), [colors, imageSources, interactiveImages, markdown, targetLine]);
+  }), [colors, imageSources, interactiveImages, markdown, reading, readingMultiplier, targetLine]);
 
   const renderer = useWebViewLifetime(html);
   const handleFailure = useCallback(() => {
