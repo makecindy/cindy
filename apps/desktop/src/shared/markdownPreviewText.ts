@@ -77,7 +77,7 @@ function currentParagraphStart(text: string): number {
   while (lineStart <= text.length) {
     const newline = text.indexOf('\n', lineStart);
     const lineEnd = newline === -1 ? text.length : newline;
-    const line = text.slice(lineStart, lineEnd);
+    const line = text.slice(lineStart, lineEnd).replace(/\r$/u, '');
     const nextStart = lineEnd + 1;
     if (fence) {
       const close = /^ {0,3}(`{3,}|~{3,})\s*$/u.exec(line);
@@ -142,6 +142,10 @@ function unclosedDestinationLabelStart(paragraph: string): number {
     } else if (char === ']' && paragraph[index + 1] === '(' && openBrackets.length > 0) {
       const labelStart = openBrackets.pop()!;
       let cursor = index + 2;
+      while (paragraph[cursor] === ' ' || paragraph[cursor] === '\t') cursor += 1;
+      if (paragraph[cursor] === '\r') cursor += 1;
+      if (paragraph[cursor] === '\n') cursor += 1;
+      while (paragraph[cursor] === ' ' || paragraph[cursor] === '\t') cursor += 1;
       let depth = 0;
       let resolved = false;
       while (!resolved) {

@@ -120,6 +120,17 @@ describe('markdownPreviewText', () => {
     expect(nested).toBe('one and two tail');
   });
 
+  it('treats CRLF fences as fences and trims an image whose destination starts after whitespace', () => {
+    const uri = `![a](data:image/png;base64,${'QUJD'.repeat(10_000)}`;
+    const crlfFence = markdownTextPreview(`\`\`\`\r\n${uri}`, { maxChars: 280 });
+    expect(crlfFence).toContain('![a](data:image/png;base64,QUJD');
+
+    const spaced = markdownTextPreview(`前言 ![a]( data:image/png;base64,${'QUJD'.repeat(10_000)}`, { maxChars: 280 });
+    expect(spaced).toBe('前言');
+    const wrapped = markdownTextPreview(`前言 ![a](\ndata:image/png;base64,${'QUJD'.repeat(10_000)}`, { maxChars: 280 });
+    expect(wrapped).toBe('前言');
+  });
+
   it('keeps unfinished image syntax inside an unclosed fence and trims an image after a closed fence', () => {
     const uri = `![a](data:image/png;base64,${'QUJD'.repeat(10_000)}`;
     const insideFence = markdownTextPreview(`\`\`\`\n${uri}`, { maxChars: 280 });
