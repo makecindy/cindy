@@ -14,6 +14,7 @@ import {
   chunkPathspecArgs,
   createShadowMarker,
   createShadowSavepoint,
+  protectPreRollbackTree,
   withPathspecFile,
   writeWorktreeTreeForPaths,
   type CreateShadowMarkerInput,
@@ -22,6 +23,7 @@ import {
 } from './gitSnapshotService';
 import { isSameOrInside, isStrictlyInside } from './pathContainment';
 import { resolveSnapshotGitPath } from './snapshotFileFilter';
+import { listPathsHiddenFromSnapshot } from './snapshotIgnoreRules';
 
 const log = createLogger('git-snapshot');
 
@@ -29,6 +31,7 @@ export interface CodexFileRestoreExecutionResult {
   repoRoot: string;
   rollbackId: string;
   preRollbackCommit: string;
+  preRollbackTree?: string;
   rollbackCommit: string | null;
   restoredFiles: string[];
   deletedFiles: string[];
@@ -68,7 +71,8 @@ export async function executeCodexFileRestorePlan(
   deps: Partial<CodexFileRestoreExecutorDeps> = {},
 ): Promise<CodexFileRestoreExecutionResult | null> {
   if (plan.mode !== 'file-restore') return null;
-  return enqueueGitRepoWrite(plan.repoRoot, () => executeCodexFileRestorePlanLocked(plan, deps));
+  return enqueueGitRepoWrite(plan.repoRoot, () =>
+    withPreRollbackProtection((protect) => executeCodexFileRestorePlanLocked(plan, deps, protect)));
 }
 
 export async function executeCodexFileRestorePlanWithThreadRollback<T>(
@@ -81,9 +85,9 @@ export async function executeCodexFileRestorePlanWithThreadRollback<T>(
     return { fileRestore: null, threadRollback: await hooks.commitThreadRollback(null) };
   }
 
-  const execute = async () => {
+  const execute = () => withPreRollbackProtection(async (protect) => {
     deps.beforeWrite?.();
-    const fileRestore = await executeCodexFileRestorePlanLocked(plan, deps);
+    const fileRestore = await executeCodexFileRestorePlanLocked(plan, deps, protect);
     try {
       deps.beforeWrite?.();
       return { fileRestore, threadRollback: await hooks.commitThreadRollback(fileRestore) };
@@ -98,7 +102,7 @@ export async function executeCodexFileRestorePlanWithThreadRollback<T>(
       }
       throw err;
     }
-  };
+  });
   return enqueueGitRepoWrite(plan.repoRoot, () => deps.beforeWrite ? withWorktreeGitAdmission(deps.beforeWrite, execute) : execute());
 }
 
@@ -114,9 +118,27 @@ export async function compensateCodexFileRestoreExecution(
   );
 }
 
+type ProtectPreRollbackTree = (repoRoot: string, sessionId: string, tree: string) => Promise<void>;
+
+async function withPreRollbackProtection<T>(run: (protect: ProtectPreRollbackTree) => Promise<T>): Promise<T> {
+  let release: (() => Promise<void>) | undefined;
+  try {
+    return await run(async (repoRoot, sessionId, tree) => {
+      release = await protectPreRollbackTree(repoRoot, sessionId, tree);
+    });
+  } finally {
+    await release?.().catch((err: unknown) => {
+      log.warn('[file-restore] temporary pre-rollback ref was not removed', {
+        error: err instanceof Error ? err.message : String(err),
+      });
+    });
+  }
+}
+
 async function executeCodexFileRestorePlanLocked(
   plan: CodexFileRestorePlan,
   deps: Partial<CodexFileRestoreExecutorDeps>,
+  protect: ProtectPreRollbackTree,
 ): Promise<CodexFileRestoreExecutionResult> {
   const d = { ...defaultDeps, ...deps };
   const rollbackId = d.createRollbackId();
@@ -175,11 +197,26 @@ async function executeCodexFileRestorePlanLocked(
     );
   }
 
+  let preRollbackTree: string;
   let applied: WorktreeApplyResult;
   try {
-    applied = await makeWorktreeMatchCommit(plan.repoRoot, plan.baselineCommit, affectedPaths, d);
+    preRollbackTree = await d.writeWorktreeTree(plan.repoRoot, affectedPaths);
+    await protect(plan.repoRoot, plan.sessionId, preRollbackTree);
   } catch (err) {
-    await makeWorktreeMatchCommit(plan.repoRoot, preRollbackCommit, affectedPaths, d).catch(
+    throw toRewindGitFailed(err);
+  }
+  let writing = false;
+  try {
+    applied = await makeWorktreeMatchCommit(
+      plan.repoRoot,
+      plan.baselineCommit,
+      affectedPaths,
+      { ...d, beforeWrite: () => { d.beforeWrite?.(); writing = true; } },
+      preRollbackTree,
+      (paths) => listPathsHiddenFromSnapshot(plan.repoRoot, plan.baselineCommit, paths),
+    );
+  } catch (err) {
+    if (writing) await makeWorktreeMatchCommit(plan.repoRoot, preRollbackTree, affectedPaths, d).catch(
       (healErr) => {
         log.warn('[file-restore] self-heal after failed restore also failed', {
           repoRoot: plan.repoRoot,
@@ -218,6 +255,7 @@ async function executeCodexFileRestorePlanLocked(
 
   return {
     ...base,
+    preRollbackTree,
     rollbackCommit,
     restoredFiles: applied.restored,
     deletedFiles: applied.deleted,
@@ -234,7 +272,7 @@ async function compensateCodexFileRestoreExecutionLocked(
   try {
     await makeWorktreeMatchCommit(
       execution.repoRoot,
-      execution.preRollbackCommit,
+      execution.preRollbackTree ?? execution.preRollbackCommit,
       execution.affectedPaths,
       d,
     );
@@ -297,12 +335,14 @@ async function makeWorktreeMatchCommit(
   targetCommit: string,
   paths: readonly string[],
   deps: CodexFileRestoreExecutorDeps,
+  currentTree?: string,
+  listPathsToKeep?: (deletions: readonly string[]) => Promise<ReadonlySet<string>>,
 ): Promise<WorktreeApplyResult> {
   const pathspecs = paths.map((p) => `:(literal)${p}`);
-  const worktreeTree = await deps.writeWorktreeTree(repoRoot, paths);
+  const worktreeTree = currentTree ?? await deps.writeWorktreeTree(repoRoot, paths);
 
   const toRestore: string[] = [];
-  const toDelete: string[] = [];
+  const absentFromTarget: string[] = [];
   for (const chunk of chunkPathspecArgs(pathspecs)) {
     const { stdout } = await deps.gitExec(
       [
@@ -322,10 +362,13 @@ async function makeWorktreeMatchCommit(
       const status = tokens[i];
       const filePath = tokens[i + 1];
       if (!status || !filePath) continue;
-      if (status.startsWith('D')) toDelete.push(filePath);
+      if (status.startsWith('D')) absentFromTarget.push(filePath);
       else toRestore.push(filePath);
     }
   }
+
+  const kept = await listPathsToKeep?.(absentFromTarget);
+  const toDelete = absentFromTarget.filter((filePath) => !kept?.has(filePath));
 
   const repoReal = await fs.realpath(repoRoot);
   const affectedSet = new Set(paths);
@@ -379,6 +422,7 @@ async function makeWorktreeMatchCommit(
       deps.beforeWrite?.();
       await fs.rm(realAbs, { recursive: true, force: true });
     }
+    deps.beforeWrite?.();
     await withPathspecFile(
       toRestore.map((p) => `:(literal)${p}`),
       (pathspecFile) =>

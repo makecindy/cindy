@@ -139,6 +139,10 @@ vi.mock('../git-snapshot/gitSnapshotService', () => ({
     pathspecs.length > 0 ? [Array.from(pathspecs)] : [],
 }));
 
+vi.mock('../git-snapshot/snapshotIgnoreRules', () => ({
+  listPathsHiddenFromSnapshot: async () => new Set<string>(),
+}));
+
 vi.mock('../worktree/gitExec', async importOriginal => ({
   ...await importOriginal<typeof import('../worktree/gitExec')>(),
   gitExec: gitExecMock,
