@@ -32,7 +32,7 @@ const callbackChannels = {
   inspect: 'ghosts:inspect', update: 'ghosts:update', exportGhost: 'ghosts:export',
   errandPrefs: 'ghosts:errand-prefs:set',
 };
-const createCallbacks = createGhostProductionCallbacks<Record<keyof typeof callbackChannels, Handler>>({
+const createCallbacks = createGhostProductionCallbacks<Record<keyof typeof callbackChannels | 'updateLocalFile', Handler>>({
   functions: [
     'readLocalGhostUpdateSource', 'stopGhostNodeRuntimeForUpdate', 'updateLocalGhostPackageLocked', 'rejectUnauthorizedTokenBroker',
     'assertGhostRelocationIdle', 'findGhostForInstanceId', 'isSameGhostMutationOwner', 'throwInstallError',
@@ -45,9 +45,12 @@ const createCallbacks = createGhostProductionCallbacks<Record<keyof typeof callb
 
 function productionCallbacks(deps: Record<string, unknown>): Record<string, Handler> {
   const callbacks = createCallbacks(deps);
-  return Object.fromEntries(Object.entries(callbackChannels).map(([name, channel]) =>
-    [channel, callbacks[name as keyof typeof callbacks]],
-  ));
+  return {
+    updateLocalFile: callbacks.updateLocalFile,
+    ...Object.fromEntries(Object.entries(callbackChannels).map(([name, channel]) =>
+      [channel, callbacks[name as keyof typeof callbacks]],
+    )),
+  };
 }
 
 const createRemoteFileInstall = createGhostProductionCallbacks<{
@@ -388,6 +391,25 @@ describe('local file recovery and source gates through production IPC callbacks'
     expect(revoke).toHaveBeenCalledTimes(2);
     expect(f.manager.update).toHaveBeenCalledOnce();
     expect(old.generationCurrent()).toBe(false);
+  });
+
+  it('lets a self-updating plugin refuse at the last moment, with new operations held and nothing stopped yet', async () => {
+    const f = harness();
+    const id = f.target.expectedInstalledInstanceId;
+    const seen: unknown[] = [];
+    const update = (beforeStop: () => Promise<void>) =>
+      f.callbacks.updateLocalFile(null, { ...f.session }, '/local.cindy', f.updateOptions, undefined, beforeStop);
+    await expect(update(async () => {
+      seen.push(f.gate.admit(id) !== null, f.runtime.stop.mock.calls.length);
+      throw new Error('tool call started');
+    })).rejects.toThrow('tool call started');
+    expect(seen).toEqual([true, 0]);
+    expect(f.runtime.stop).not.toHaveBeenCalled();
+    expect(f.manager.update).not.toHaveBeenCalled();
+    expect(f.gate.admit(id)).toBeNull();
+    await update(async () => { expect(f.runtime.stop).not.toHaveBeenCalled(); });
+    expect(f.runtime.stop).toHaveBeenCalledOnce();
+    expect(f.manager.update).toHaveBeenCalledOnce();
   });
 
   it.each(['deadline', 'revoke-error'] as const)('requires restart after permanent update retirement failure: %s', async failure => {

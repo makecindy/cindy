@@ -275,6 +275,8 @@
       "codeDetail": "Se ejecuta en una zona de pruebas aislada sin acceso a tus archivos ni a la red.",
       "resident": "Siempre activo (se inicia cuando está habilitado, mantiene un proceso en segundo plano incluso cuando está inactivo)",
       "residentDetail": "Utiliza una pequeña cantidad de memoria mientras está inactivo; el proceso se detiene inmediatamente cuando se desactiva o desinstala.",
+      "selfUpdate": "Puede actualizarse desde sus versiones de GitHub",
+      "selfUpdateDetail": "Descarga versiones estables más recientes solo desde {{repository}} y comprueba cada archivo antes de instalarlo. Una actualización que pida más permisos seguirá esperando tu confirmación.",
       "subscribeTopics": "Observa la actividad de tu tarea (eventos de turno y de tarea, sin contenido de mensajes)",
       "subscribeActivity": "Observa cuándo la IA está pensando y cuándo te está esperando.",
       "subscribeActivityDetail": "Solo ve el momento: cuándo empieza y termina el pensamiento, y cuándo la IA está esperando tu aprobación o tu respuesta. Nunca ve el texto de razonamiento, la acción pendiente de aprobación, el comando o archivo involucrado, el plan, la pregunta ni tu respuesta, y no puede aprobar nada en tu nombre.",

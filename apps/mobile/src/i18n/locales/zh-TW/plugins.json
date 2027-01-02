@@ -274,6 +274,8 @@
       "codeDetail": "在獨立沙箱中執行，無法存取你的檔案與網路。",
       "resident": "常駐執行(生效後即啟動，不呼叫也保持後臺處理程序)",
       "residentDetail": "空閒時也佔用少量記憶體；停用或解除安裝後處理程序立即關閉。",
+      "selfUpdate": "可以從 GitHub 發布頁更新自己",
+      "selfUpdateDetail": "只從 {{repository}} 下載更新的正式版，核對檔案後再安裝。新版需要更多權限時，仍會等你確認。",
       "subscribeTopics": "旁聽你的任務動態(每輪往來與任務事件，不含訊息內容)",
       "subscribeActivity": "旁聽 AI 何時在思考、何時在等你",
       "subscribeActivityDetail": "只知道時機：思考何時開始與結束，以及 AI 何時在等你批准或等你回答。看不到思考內容、待批准的操作、涉及的命令與檔案、計劃正文、問題與你的答案，也無法代你批准。",

@@ -214,6 +214,7 @@ describe('hostCapabilities protocol contracts', () => {
         'scheduler.prTrigger': true,
         'models.byokPluginRelay': false,
         'card.taskPr': false,
+        'plugin.selfUpdate': false,
         'models.publicPrices': false,
         'models.remoteRoutes': false,
         'tasks.hiddenTasks': false,
@@ -228,7 +229,9 @@ describe('hostCapabilities protocol contracts', () => {
       ],
     });
     expect(result.hostTools.some((entry) => entry.group === 'ssh')).toBe(false);
-    const features = { ...result.features, 'card.taskPr': true };
+    const features = { ...result.features, 'card.taskPr': true, 'plugin.selfUpdate': true };
+    expect(buildGhostHostCapabilities({ ...result, features }).features['plugin.selfUpdate']).toBe(false);
+    expect(buildGhostHostCapabilities({ ...result, hostKind: 'desktop', features }).features['plugin.selfUpdate']).toBe(true);
     expect(buildGhostHostCapabilities({ ...result, features }).features['card.taskPr']).toBe(false);
     expect(buildGhostHostCapabilities({ ...result, hostKind: 'desktop', features }).features['card.taskPr']).toBe(true);
     expect(buildGhostHostCapabilities({
