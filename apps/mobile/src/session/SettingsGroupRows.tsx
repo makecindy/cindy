@@ -1,5 +1,5 @@
 import { Children, createContext, isValidElement, useContext, type ReactNode } from 'react';
-import { Pressable, StyleSheet, View } from 'react-native';
+import { Pressable, StyleSheet, View, type ViewStyle } from 'react-native';
 import { ChevronDown, ChevronRight, ChevronUp } from 'lucide-react-native';
 import { Text } from '@/components/AppText';
 import { mobileInteractionStyles } from '@/components/mobileInteractionStyles';
@@ -24,6 +24,7 @@ export type SettingsGroupFooterAction = {
 };
 
 export function SettingsGroup({
+  cardStyle,
   children,
   footer,
   footerAction,
@@ -33,6 +34,7 @@ export function SettingsGroup({
   title,
   titleAccessory,
 }: {
+  cardStyle?: ViewStyle;
   children: ReactNode;
   footer?: string | null;
   footerAction?: SettingsGroupFooterAction | null;
@@ -54,7 +56,7 @@ export function SettingsGroup({
         </View>
       ) : null}
       {rows.length > 0 ? (
-        <DisclosureItem style={[styles.card, cardFill && { backgroundColor: cardFill }]}>
+        <DisclosureItem style={[styles.card, cardStyle, cardFill && { backgroundColor: cardFill }]}>
           {rows.map((row, index) => (
             <DisclosureItem exit key={isValidElement(row) && row.key != null ? row.key : index}>
               {index > 0 ? <View style={styles.divider} /> : null}
