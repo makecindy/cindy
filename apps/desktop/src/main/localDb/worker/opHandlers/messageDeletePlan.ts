@@ -20,6 +20,7 @@ interface MessageDeletePlan {
   target: { role: 'user' | 'assistant'; deletedClientIds: string[] };
   evidence: Map<string, string>;
   allowedTools: Set<string>;
+  windowedTools?: Set<string>;
   roundWindow?: SubagentRoundWindow;
 }
 
@@ -65,7 +66,9 @@ export function planMessageDelete(
   const roundStarts = new Map<string, number>();
   const roundEnds = new Map<string, number>();
   const allowedTools = new Set<string>();
+  const windowedTools = new Set<string>();
   const evidence = new Map<string, string>();
+  let historyComplete = true;
   let roundComplete = true;
   let round: string | null = null;
   let visibleRound: string | null = null;
@@ -93,6 +96,7 @@ export function planMessageDelete(
         && (!meta.head || meta.round === row.id)
         && (meta.tool === null || (typeof meta.tool === 'string' && /^[a-f0-9]{64}$/.test(meta.tool)));
       if (!valid) {
+        historyComplete = false;
         roundComplete = false;
         round = null;
         if (visible) {
@@ -150,12 +154,6 @@ export function planMessageDelete(
   if (!requested || !selected || (requested.role === 'assistant' && (!selectedRound || unknownBoundary)))
     throw Object.assign(new Error('Cannot establish deletion round'), { code: 'PRECONDITION_FAILED' });
   const targetRoundProven = selectedRound !== null && selectedComplete;
-  for (const row of selected) {
-    const tool = row.tool && hash(row.tool);
-    if (tool && targetRoundProven && parentRounds.get(tool) === selectedRound)
-      allowedTools.add(row.tool!);
-    recordEvidence(row, selectedHead, selectedRound, tool);
-  }
   let roundWindow: SubagentRoundWindow | undefined;
   if (requested.role === 'assistant' && targetRoundProven && selectedRound !== null) {
     const startedAtInclusive = roundStarts.get(selectedRound);
@@ -166,10 +164,19 @@ export function planMessageDelete(
         : { startedAtInclusive, startedAtExclusive };
     }
   }
+  for (const row of selected) {
+    const tool = row.tool && hash(row.tool);
+    if (tool && targetRoundProven && parentRounds.get(tool) === selectedRound) {
+      if (historyComplete) allowedTools.add(row.tool!);
+      else if (roundWindow) windowedTools.add(row.tool!);
+    }
+    recordEvidence(row, selectedHead, selectedRound, tool);
+  }
   return {
     target: { role: requested.role, deletedClientIds: selected.map(row => row.clientId) },
     evidence,
     allowedTools,
+    ...(windowedTools.size > 0 ? { windowedTools } : {}),
     ...(roundWindow ? { roundWindow } : {}),
   };
 }

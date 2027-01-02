@@ -1377,13 +1377,33 @@ function messageDelete(readyDb, args) {
       const selectLinkedSubagents = readyDb.prepare(
         'SELECT id FROM subagent_runs WHERE session_id = ? AND parent_tool_use_id = ? AND rewind_at IS NULL AND deleted_at IS NULL',
       );
+      const selectWindowedLinkedSubagents = effectiveWindow
+        ? effectiveWindow.startedAtExclusive === undefined
+          ? readyDb.prepare(
+              'SELECT id FROM subagent_runs WHERE session_id = ? AND parent_tool_use_id = ? AND rewind_at IS NULL AND deleted_at IS NULL AND started_at >= ?',
+            )
+          : readyDb.prepare(
+              'SELECT id FROM subagent_runs WHERE session_id = ? AND parent_tool_use_id = ? AND rewind_at IS NULL AND deleted_at IS NULL AND started_at >= ? AND started_at < ?',
+            )
+        : null;
       const parentToolUseIds = new Set(
         targets.flatMap((target) => target.toolUseId ? [target.toolUseId] : []),
       );
       for (const toolUseId of parentToolUseIds) {
-        if (proof && !proof.allowedTools.has(toolUseId)) continue;
-        const linkedRows = selectLinkedSubagents.all(sessionId, toolUseId);
-        for (const row of linkedRows) subagentRunIds.add(row.id);
+        if (!proof || proof.allowedTools.has(toolUseId)) {
+          const linkedRows = selectLinkedSubagents.all(sessionId, toolUseId);
+          for (const row of linkedRows) subagentRunIds.add(row.id);
+        } else if (selectWindowedLinkedSubagents && effectiveWindow && proof.windowedTools?.has(toolUseId)) {
+          const linkedRows = effectiveWindow.startedAtExclusive === undefined
+            ? selectWindowedLinkedSubagents.all(sessionId, toolUseId, effectiveWindow.startedAtInclusive)
+            : selectWindowedLinkedSubagents.all(
+                sessionId,
+                toolUseId,
+                effectiveWindow.startedAtInclusive,
+                effectiveWindow.startedAtExclusive,
+              );
+          for (const row of linkedRows) subagentRunIds.add(row.id);
+        }
       }
       if (effectiveWindow) {
         const parentlessRows = effectiveWindow.startedAtExclusive === undefined

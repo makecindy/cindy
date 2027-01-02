@@ -5323,6 +5323,38 @@ describe('db worker tx handlers', () => {
         ]);
       }, { useInlineWorker: inline });
     });
+
+    it(`Host deletion does not scrub an earlier corrupted round Subagent when a later round reuses its tool id, inline=${inline}`, async () => {
+      await withClient(async (client) => {
+        await seedSession(client, 's1');
+        await seedMessages(client, [
+          ['U1', 'user', 100, null, null],
+          ['broken-earlier', 'message_tombstone', 250, null, null],
+          ['U2', 'user', 400, null, null],
+          ['A2', 'assistant', 500, 'reused-tool', null],
+          ['U3', 'user', 600, null, null],
+          ['broken-later', 'message_tombstone', 650, null, null],
+        ]);
+        for (const [id, parent, startedAt] of [
+          ['earlier-corrupted-linked', 'reused-tool', 250],
+          ['target-linked', 'reused-tool', 500],
+          ['later-corrupted-linked', 'reused-tool', 650],
+        ] as const) await addRun(client, id, parent, startedAt);
+
+        await expect(eraseScoped(client, 'A2')).resolves.toMatchObject({
+          subagentRunIds: ['target-linked'],
+        });
+        expect(await runState(client)).toEqual([
+          { id: 'earlier-corrupted-linked', title: 'earlier-corrupted-linked title', description: 'earlier-corrupted-linked prompt', summary: 'earlier-corrupted-linked result', deleted_at: null },
+          { id: 'later-corrupted-linked', title: 'later-corrupted-linked title', description: 'later-corrupted-linked prompt', summary: 'later-corrupted-linked result', deleted_at: null },
+          { id: 'target-linked', title: null, description: null, summary: null, deleted_at: 900 },
+        ]);
+        expect(await client.query('SELECT run_id FROM subagent_transcript_entries ORDER BY run_id')).toEqual([
+          { run_id: 'earlier-corrupted-linked' },
+          { run_id: 'later-corrupted-linked' },
+        ]);
+      }, { useInlineWorker: inline });
+    });
   }
 
   it('message.delete rejects non-deletable rows without clearing the sdk binding', async () => {
