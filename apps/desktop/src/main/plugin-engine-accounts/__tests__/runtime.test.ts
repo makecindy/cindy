@@ -3896,6 +3896,55 @@ describe('plugin engine account pool', () => {
     expect(await checkLocalPluginEngineCandidateAvailable(PROVIDER, 'neon', B)).toBe(false);
   });
 
+  it('retains passive session-discovered models in declaredModelIds after 60s and refreshes expired reports via statusOnly warm', async () => {
+    vi.useFakeTimers();
+    const statusSpy = vi.mocked(pluginHarnesses.readPluginHarnessAccountStatus);
+    try {
+      h.harnesses = [{ ...h.harnesses[0], models: [{ id: 'hydrogen', name: 'Hydrogen' }] }];
+      h.status.set(A, { state: 'signed-in', identity: { email: 'a@example.com' }, fingerprint: 'fp-a' });
+      h.status.set(B, { state: 'signed-in', identity: { email: 'b@example.com' }, fingerprint: 'fp-b' });
+      const initial = await acquirePluginEngineAccount(PROVIDER, 'hydrogen', [], { routedAccountId: B });
+      initial!.observeModels([{ id: 'neon', displayName: 'Neon' }]);
+      initial!.release();
+      await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER, retryStatus: A });
+      expect(listPluginEnginePoolSources(PROVIDER)?.find(entry => entry.id === B)?.needsModelRefresh).toBeUndefined();
+
+      statusSpy.mockClear();
+      await vi.advanceTimersByTimeAsync(61_000);
+      expect(readPluginEnginePoolModels(PROVIDER, undefined, { passive: true }).map(entry => entry.id)).toContain('neon');
+      expect(statusSpy).not.toHaveBeenCalled();
+
+      const passiveSource = listPluginEnginePoolSources(PROVIDER)?.find(entry => entry.id === B);
+      expect(passiveSource?.declaredModelIds).toContain('neon');
+      expect(passiveSource?.needsModelRefresh).toBe(true);
+      expect(passiveSource?.inheritsEngineModels).toBeUndefined();
+      expect(listPluginEnginePoolSources(PROVIDER, 'neon')?.find(entry => entry.id === B)?.usable).toBe(false);
+
+      let usageReads = 0;
+      h.onUsageRead = () => { usageReads += 1; };
+      await warmPluginEnginePoolAccounts(PROVIDER, { statusOnly: true });
+      expect(usageReads).toBe(0);
+      expect(statusSpy).toHaveBeenCalled();
+      const refreshedSource = listPluginEnginePoolSources(PROVIDER, 'neon')?.find(entry => entry.id === B);
+      expect(refreshedSource?.needsModelRefresh).toBeUndefined();
+      expect(refreshedSource?.declaredModelIds).toContain('neon');
+      expect(refreshedSource?.usable).toBe(true);
+
+      await vi.advanceTimersByTimeAsync(11 * 60_000);
+      const staleAfterPassive = listPluginEnginePoolSources(PROVIDER)?.find(entry => entry.id === B);
+      expect(staleAfterPassive?.declaredModelIds?.has('neon')).toBe(false);
+      expect(staleAfterPassive?.needsModelRefresh).toBe(true);
+
+      h.status.set(B, { state: 'signed-in', identity: { email: 'b@example.com' }, fingerprint: 'fp-b', models: ['hydrogen'] });
+      await warmPluginEnginePoolAccounts(PROVIDER, { statusOnly: true });
+      await vi.advanceTimersByTimeAsync(61_000);
+      expect(listPluginEnginePoolSources(PROVIDER)?.find(entry => entry.id === B)?.declaredModelIds?.has('neon')).toBe(false);
+    } finally {
+      h.onUsageRead = undefined;
+      vi.useRealTimers();
+    }
+  });
+
   it('admits a single-default legacy catalog when a fresh signed-in report omits models', async () => {
     const { rememberPluginHarnessModels } = await import('../../maker-host/pluginEngineModelCache.js');
     h.harnesses = [{ ...h.harnesses[0], models: [{ id: 'hydrogen', name: 'Hydrogen' }] }];
