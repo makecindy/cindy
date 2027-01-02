@@ -20,6 +20,9 @@ const runtime = vi.hoisted(() => ({
   manipulatorResult: null as null | { width: number; height: number },
   manipulatorError: null as Error | null,
   manipulatorSeq: 0,
+  releaseContext: vi.fn(),
+  downloadStatus: 200,
+  writeError: null as Error | null,
   sizes: {} as Record<string, number>,
   burnIn: null as unknown as ReturnType<typeof vi.fn>,
   acquireWarm: null as unknown as ReturnType<typeof vi.fn>,
@@ -42,9 +45,12 @@ vi.mock('expo-file-system/legacy', () => ({
     size: Object.entries(runtime.sizes).find(([prefix]) => uri.startsWith(prefix))?.[1] ?? 1234,
   }),
   readAsStringAsync: async (_uri: string, options?: { length?: number }) => (options?.length ? '' : 'QUJD'),
-  writeAsStringAsync: async (uri: string) => { runtime.written.push(uri); },
+  writeAsStringAsync: async (uri: string) => {
+    runtime.written.push(uri);
+    if (runtime.writeError) throw runtime.writeError;
+  },
   copyAsync: async () => undefined,
-  downloadAsync: async () => ({ status: 200 }),
+  downloadAsync: async () => ({ status: runtime.downloadStatus }),
   deleteAsync: async (uri: string) => { runtime.deleted.push(uri); },
 }));
 vi.mock('@/session/AnnotationBurnInWebView', () => ({
@@ -70,7 +76,7 @@ vi.mock('expo-image-manipulator', () => ({
             },
           };
         },
-        release: () => undefined,
+        release: runtime.releaseContext,
       };
       return context;
     },
@@ -88,6 +94,9 @@ beforeEach(() => {
   runtime.manipulatorResult = null;
   runtime.manipulatorError = null;
   runtime.manipulatorSeq = 0;
+  runtime.releaseContext.mockClear();
+  runtime.downloadStatus = 200;
+  runtime.writeError = null;
   runtime.sizes = {};
   runtime.burnIn = vi.fn(async (input: { mimeType: string }) => ({
     base64: 'b3V0',
@@ -147,6 +156,40 @@ async function traySubmit(
 }
 
 describe('generated file lifecycle', () => {
+  it.each(['file:///photos/large.jpg', 'data:image/jpeg;base64,QUJD'])('cleans only the oversized private copy of %s', async uri => {
+    const hook = mountHook();
+    runtime.sizes['file:///cache/annotation-src/'] = 31 * 1024 * 1024;
+    await expect(hook.api().submitExternalAnnotation(uri, STROKES)).rejects.toThrow('composer.upload.imageTooLargeSend');
+    expect(runtime.deleted).toEqual([expect.stringMatching(/^file:\/\/\/cache\/annotation-src\/src-/)]);
+    expect(hook.enqueued()).toEqual([]);
+  });
+
+  it('cleans the download target when the server returns a non-image error response', async () => {
+    const hook = mountHook();
+    runtime.downloadStatus = 404;
+    await expect(hook.api().submitExternalAnnotation('https://example.invalid/image.jpg', STROKES))
+      .rejects.toThrow('composer.attachments.downloadOriginalFailed');
+    expect(runtime.deleted).toEqual([expect.stringMatching(/annotation-src\/src-/)]);
+    expect(hook.enqueued()).toEqual([]);
+  });
+
+  it('cleans a partial output and its private source after a failed write', async () => {
+    const hook = mountHook();
+    runtime.writeError = new Error('disk full');
+    await expect(hook.api().submitExternalAnnotation('file:///photos/input.jpg', STROKES)).rejects.toThrow('disk full');
+    expect(runtime.deleted).toEqual([expect.stringMatching(/annotation-src\/src-/), runtime.written[0]]);
+    expect(hook.enqueued()).toEqual([]);
+  });
+
+  it('releases the unused private source when forwarding a converted image without strokes', async () => {
+    const hook = mountHook();
+    await chatSubmit(hook.api(), 'file:///photos/x.heic', [], { mimeType: 'image/heic' });
+    expect(runtime.deleted).toEqual([expect.stringMatching(/annotation-src\/src-/)]);
+    const candidate = hook.enqueued()[0];
+    candidate.onAbandoned?.();
+    expect(runtime.deleted).toEqual([expect.stringMatching(/annotation-src\/src-/), candidate.uri]);
+  });
+
   it('keeps the files of a failed upload for retry and deletes them only when the card is abandoned', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const { api, enqueued } = mountHook();
@@ -206,6 +249,17 @@ describe('re-edit replacement', () => {
     hook.api().decorateUploadedAttachment(attachment(id), candidate);
     return candidate;
   }
+
+  it('unlocks editing and preserves the prior source if queue handoff throws', async () => {
+    const hook = mountHook({ getAttachment: () => attachment('A') });
+    const original = await seedAnnotated(hook, 'A');
+    vi.mocked(hook.options.enqueueUploads).mockImplementationOnce(() => { throw new Error('queue unavailable'); });
+    await expect(Promise.resolve(hook.api().trayAnnotation.onSubmit(image('A'), 'preview', STROKES, {})))
+      .rejects.toThrow('queue unavailable');
+    expect(hook.api().trayAnnotation.annotationBlockedReason?.(image('A'))).toBeUndefined();
+    expect(hook.api().trayImageSourceUri('A', 'preview')).toBe(original.annotation?.sourceUri);
+    expect(runtime.deleted).toEqual([hook.enqueued()[1].uri]);
+  });
 
   it('blocks a second edit while the replacement is pending, then replaces in order', async () => {
     const attachments = new Map<string, RemoteSerializedAttachment>();
@@ -291,6 +345,7 @@ describe('burn source preparation', () => {
     runtime.manipulatorError = new Error('unsupported');
     await chatSubmit(hook.api(), 'file:///photos/y.heic', [], { mimeType: 'image/heic' });
     expect(runtime.burnIn).toHaveBeenLastCalledWith(expect.objectContaining({ mimeType: 'image/heic' }));
+    expect(runtime.releaseContext).toHaveBeenCalledTimes(2);
   });
 
   it('falls back to the original path when the transcoded file exceeds the source size limit', async () => {
