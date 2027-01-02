@@ -111,6 +111,19 @@ it('filters shadowed outer entries before limiting, ignores project shadowing fo
   expect(listed).not.toContain('feedback_rim-3.md');
 });
 
+it('keeps a parent hit when the caller limit is small, and does not read a parent entry hidden by an ambiguous project name', async () => {
+  const outer = await manager.getStore(folder);
+  await outer.write(entry('hidden-rule', 'orbs hidden'));
+  await outer.write(entry('visible-rule', 'orbs visible'));
+  const hits = (await call('memory_search', { query: 'orbs', scope: 'parent', limit: 1 })).data.hits;
+  expect(hits).toHaveLength(1);
+  await outer.write(entry('a_b_c', 'parent abc'));
+  const project = await manager.getStore(repo);
+  await project.write(entry('a-b_c', 'project one'));
+  await project.write(entry('a_b-c', 'project two'));
+  expect((await call('memory_read', { filename: 'feedback_a-b-c.md' })).failed).toBe(true);
+});
+
 it('does not change the containing folder’s memories from the repository', async () => {
   expect((await call('memory_delete', { filename: 'feedback_icon-quality.md' })).failed).toBe(true);
   expect((await call('memory_write', { ...entry('icon-quality', 'changed'), mode: 'update' })).failed).toBe(true);

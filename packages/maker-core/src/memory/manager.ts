@@ -298,6 +298,8 @@ const PROJECT_ONLY_USER_INDEX = [
 const PROJECT_ONLY_APPROVED_NOTE =
   '_(running on a shared provider: only the account-level entries the user approved for trusted shared providers are listed. They are read-only here; the other account-level and all cross-project memories stay on this computer.)_';
 
+export const memoryNameKey = (filename: string): string => filename.toLowerCase().replace(/[-_]+/g, '-');
+
 function parentIndexHeading(parentKey: string): string {
   return `${MEMORY_INDEX_HEADING} — parent folder (scope "parent": ${JSON.stringify(path.basename(parentKey))}, the folder that contains this project; read-only here)`;
 }
@@ -881,9 +883,18 @@ export class MakerMemoryManager {
       PROJECT_INDEX_HEADING,
     );
     const sections = [user, project];
+    const shadowed = new Set<string>();
+    if (options.withholdUser !== true && projectStore) {
+      for (const record of await projectStore.list()) shadowed.add(memoryNameKey(record.filename));
+    }
     for (const key of options.withholdUser === true ? [] : await this.findParentScopes(scopes.project)) {
       const store = await this.getStore(key, { createIfMissing: false });
-      if (store) sections.push((await store.getIndex()).replace(MEMORY_INDEX_HEADING, () => parentIndexHeading(key)));
+      if (!store) continue;
+      const own = await store.list();
+      const visible = own.filter((record) => !shadowed.has(memoryNameKey(record.filename)));
+      const text = visible.length === own.length ? await store.getIndex() : renderMemoryIndex(visible);
+      sections.push(text.replace(MEMORY_INDEX_HEADING, () => parentIndexHeading(key)));
+      for (const record of own) shadowed.add(memoryNameKey(record.filename));
     }
     this.assertScopeUnchanged(scopeAtEntry);
     return sections.map((text, i) => (i < sections.length - 1 ? text.trimEnd() : text)).join('\n\n');

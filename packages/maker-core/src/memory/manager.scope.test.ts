@@ -1345,6 +1345,20 @@ describe('MakerMemoryManager · 账号级与项目两份记忆', () => {
       expect(index).toContain('[project_outer.md]');
     });
 
+    it('同名时近的优先, 被覆盖的外层条目不进启动索引, _ 和 - 算同一个名字', async () => {
+      const outer = path.join(rootB, 'work');
+      const nearest = path.join(outer, 'game');
+      const repo = path.join(nearest, 'client');
+      await seed(outer, 'shared-rule');
+      await seed(outer, 'only-outer');
+      await seed(nearest, 'shared_rule');
+      await seed(repo, 'own');
+      const index = await manager.getPromptIndex(repo);
+      expect(index).toContain('[project_shared_rule.md]');
+      expect(index).not.toContain('[project_shared-rule.md]');
+      expect(index).toContain('[project_only-outer.md]');
+    });
+
     it('共享来源、别人也能说话的对话不带', async () => {
       const repo = path.join(rootB, 'folder', 'repo');
       await seed(path.dirname(repo), 'folder-note');

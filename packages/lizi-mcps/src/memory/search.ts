@@ -50,7 +50,7 @@ export function registerMemorySearchTool(registry: MemoryToolRegistry, deps: Mem
           const queues: Array<Array<Awaited<ReturnType<MakerMemoryStore['search']>>[number] & { scope: ReadScopeName }>> = [];
           for (const store of ctx.parents) {
             const own = (await store.list()).map((record) => separatorKey(record.filename));
-            const hits = await store.search(query, { ...opts, limit: 50 });
+            const hits = await store.search(query, { ...opts, limit: Math.min(50, max + shadowed.size) });
             queues.push(hits.filter((hit) => !shadowed.has(separatorKey(hit.filename))).map((hit) => ({ ...hit, scope: target })));
             for (const name of own) shadowed.add(name);
           }

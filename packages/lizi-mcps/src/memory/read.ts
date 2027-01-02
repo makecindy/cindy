@@ -62,6 +62,10 @@ async function readRecord(
   } catch (error) {
     if (scope !== undefined || !isNotFound(error)) throw error;
     if (approved) return { record: approved, scope: 'user' };
+    if (ctx.parents.length) {
+      const project = await ctx.open('project', { createIfMissing: false }).catch(() => null);
+      if (project && (await project.list()).some((record) => separatorKey(record.filename) === separatorKey(filename))) throw error;
+    }
     return { record: await readParentRecord(ctx, filename), scope: 'parent' };
   }
 }
