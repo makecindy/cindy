@@ -120,7 +120,7 @@ internal fun describeQuotaSources(
   sources: List<WidgetSource>,
   page: WidgetQuotaPage?,
 ): String {
-  val visibleSources = page?.rows ?: sources
+  val visibleSources = if (page?.hasPager == true) page.rows else sources
   return title + ": " + visibleSources.joinToString(", ") { source ->
     listOfNotNull(source.name, source.value?.let { it + (source.unit ?: "") }).joinToString(" ")
   }

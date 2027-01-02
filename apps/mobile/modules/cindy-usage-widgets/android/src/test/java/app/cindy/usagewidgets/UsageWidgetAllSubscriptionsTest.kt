@@ -238,8 +238,13 @@ class UsageWidgetAllSubscriptionsTest {
     val sources = state(null).snapshotOrNull!!.sources
     val page0 = widgetQuotaRows(sources, pinnedCount = 0, layoutWidth = 158f, family = WidgetFamily.Small, paged = true, page = 0)
     val page1 = widgetQuotaRows(sources, pinnedCount = 0, layoutWidth = 158f, family = WidgetFamily.Small, paged = true, page = 1)
+    val unpaged = widgetQuotaRows(sources, pinnedCount = 0, layoutWidth = 158f, family = WidgetFamily.Small, paged = false, page = 0)
     assertEquals("Quota: Plan 1 11%, Plan 2 22%, Plan 3 33%, Plan 4 44%", describeQuotaSources("Quota", sources, page0))
     assertEquals("Quota: Plan 5 55%", describeQuotaSources("Quota", sources, page1))
+    assertEquals(
+      "Quota: Plan 1 11%, Plan 2 22%, Plan 3 33%, Plan 4 44%, Plan 5 55%",
+      describeQuotaSources("Quota", sources, unpaged),
+    )
     assertEquals(
       "Quota: Plan 1 11%, Plan 2 22%, Plan 3 33%, Plan 4 44%, Plan 5 55%",
       describeQuotaSources("Quota", sources, null),
