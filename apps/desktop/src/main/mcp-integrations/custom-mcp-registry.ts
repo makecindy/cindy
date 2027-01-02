@@ -30,8 +30,30 @@ let refreshRevision = 0;
 let readyOwner: ReturnType<typeof getCurrentDbClientSnapshot> = null;
 let hasUnreadableHeaders = false;
 let pendingRefresh: Promise<void> | null = null;
-let activeProvidersById = new Map<string, { key: string; oauth: McpOAuth | undefined; provider: CustomMcpProvider }>();
+let activeProvidersById = new Map<string, { key: string; oauth: McpOAuth | undefined; generation: number | undefined; provider: CustomMcpProvider }>();
 let activeProviderOrder: string[] = [];
+const serverGenerations = new Map<string, number>();
+const removedServerIds = new Set<string>();
+const liveConfigs = new Map<string, CustomMcpConfig>();
+let lastPresentServerIds = new Set<string>();
+
+function noteCustomMcpRemoval(id: string, callEpoch?: number): void {
+  if (callEpoch !== undefined && callEpoch !== registryEpoch) return;
+  if (removedServerIds.has(id)) return;
+  removedServerIds.add(id);
+  liveConfigs.delete(id);
+  serverGenerations.set(id, (serverGenerations.get(id) ?? 1) + 1);
+  for (const arr of registeredArrays) {
+    for (let i = arr.length - 1; i >= 0; i--) {
+      const provider = arr[i];
+      if (provider instanceof CustomMcpProvider && provider.name === id) arr.splice(i, 1);
+    }
+  }
+}
+
+function customMcpRegistryEpoch(): number {
+  return registryEpoch;
+}
 
 function registerCustomMcpArrays(...arrays: McpProvider[][]): void {
   for (const arr of arrays) {
@@ -50,6 +72,10 @@ function resetCustomMcpRegistry(): void {
   activeProvidersById = new Map();
   activeProviderOrder = [];
   registeredArrays.length = 0;
+  lastPresentServerIds = new Set();
+  serverGenerations.clear();
+  removedServerIds.clear();
+  liveConfigs.clear();
   resetAppServers();
 }
 
@@ -109,12 +135,23 @@ async function refreshProviders(
   if (!owner) return;
   const reuseExisting = preserveUnchanged && readyOwner === owner;
   let providers: CustomMcpProvider[] = [];
-  const nextActive = new Map<string, { key: string; oauth: McpOAuth | undefined; provider: CustomMcpProvider }>();
+  const nextActive = new Map<string, { key: string; oauth: McpOAuth | undefined; generation: number | undefined; provider: CustomMcpProvider }>();
   let unreadableCount = 0;
   const skippedNames = new Set<string>();
   try {
     const configs = await listCustomMcpServers();
     if (getCurrentDbClientSnapshot() !== owner || registryEpoch !== epoch || refreshRevision !== revision) return;
+    const presentIds = new Set(configs.map((config) => config.id));
+    for (const id of lastPresentServerIds) {
+      if (!presentIds.has(id)) noteCustomMcpRemoval(id);
+    }
+    for (const id of presentIds) {
+      removedServerIds.delete(id);
+      if (!serverGenerations.has(id)) serverGenerations.set(id, 1);
+    }
+    lastPresentServerIds = presentIds;
+    liveConfigs.clear();
+    for (const config of configs) liveConfigs.set(config.id, config);
     const reservedIds = getBuiltinMcpServerNames();
     providers = configs.flatMap((config) => {
       if (config.headersUnreadable) {
@@ -135,14 +172,23 @@ async function refreshProviders(
         skippedNames.add(serverName);
         return [];
       }
+      const generation = serverGenerations.get(config.id);
       const oauth = ports.oauth?.(config);
       const key = providerConfigKey(config);
       const cached = reuseExisting ? activeProvidersById.get(config.id) : undefined;
       const provider =
-        cached && cached.key === key && cached.oauth === oauth
+        cached && cached.key === key && cached.oauth === oauth && cached.generation === generation
           ? cached.provider
-          : new CustomMcpProvider(config, readCustomMcpToken, createAppServerProxy, oauth);
-      nextActive.set(config.id, { key, oauth, provider });
+          : new CustomMcpProvider(
+              config,
+              readCustomMcpToken,
+              createAppServerProxy,
+              generation,
+              (id) => liveConfigs.get(id) ?? null,
+              () => serverGenerations.get(config.id),
+              (current) => ports.oauth?.(current),
+            );
+      nextActive.set(config.id, { key, oauth, generation, provider });
       return [provider];
     });
   } catch (err) {
@@ -205,5 +251,5 @@ async function refreshProviders(
   });
 }
 
-return { registerCustomMcpArrays, resetCustomMcpRegistry, getBuiltinMcpServerNames, listRegistrableCustomMcpServers, refreshCustomMcpProviders, ensureCustomMcpProvidersReady, __resetCustomMcpRegistryForTest };
+return { registerCustomMcpArrays, resetCustomMcpRegistry, getBuiltinMcpServerNames, listRegistrableCustomMcpServers, refreshCustomMcpProviders, ensureCustomMcpProvidersReady, noteCustomMcpRemoval, customMcpRegistryEpoch, __resetCustomMcpRegistryForTest };
 }

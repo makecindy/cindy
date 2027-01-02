@@ -1841,7 +1841,9 @@ import { authorizeMcp, desktopMcpOAuth, forgetMcpOAuth, setMcpOAuthReloginListen
 import { registerMcpHandlers } from './mcpHandlers.js';
 import { listMcpDuplicates, saveMcpDuplicateChoice } from '../maker-host/mcp-duplicate-preferences.js';
 import {
+  customMcpRegistryEpoch,
   getBuiltinMcpServerNames,
+  noteCustomMcpRemoval,
   refreshCustomMcpProviders,
 } from '../mcp-integrations/custom-mcp-registry.desktop.js';
 import {
@@ -10820,6 +10822,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       return meta ? { agentKind: route.agentKind, agentDeviceId: route.agentDeviceId, remoteHostId: meta.remoteHostId } : null;
     },
     refreshProviders: () => refreshCustomMcpProviders(),
+    noteRemovedCustomMcp: (id, registryEpoch) => noteCustomMcpRemoval(id, registryEpoch),
+    customMcpRegistryEpoch: () => customMcpRegistryEpoch(),
     broadcastChanged: broadcastMcpChanged,
     getReservedMcpIds: () => getBuiltinMcpServerNames(),
     invalidateCodex: refreshMcpHarnesses,

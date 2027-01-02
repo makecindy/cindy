@@ -47,6 +47,7 @@ export interface AppServerConfig {
     createTransport(): Transport;
   };
   headers?: Record<string, string>;
+  generation?: number;
   oauth?: McpOAuth;
 }
 

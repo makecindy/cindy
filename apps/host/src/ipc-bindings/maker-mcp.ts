@@ -51,6 +51,8 @@ export interface HostCustomMcpIpcPort {
   createCustomMcpServer(config: CustomMcpConfig): Promise<CustomMcpConfig>;
   updateCustomMcpServer(id: string, config: CustomMcpConfig): Promise<CustomMcpConfig | null>;
   deleteCustomMcpServer(id: string): Promise<void>;
+  noteRemovedCustomMcp(id: string, registryEpoch?: number): void;
+  customMcpRegistryEpoch(): number;
   refreshCustomMcpProviders(): Promise<void>;
   authorizeMcp?(request: Pick<CustomMcpConfig, 'id' | 'url' | 'transport'>, signal?: AbortSignal): Promise<void>;
   forgetMcpOAuth?(id: string, next?: CustomMcpConfig): void;
@@ -523,8 +525,10 @@ export function makerMcpIpcBindings(
       if (typeof mcpId !== 'string' || mcpId.length === 0) {
         throwIpcError('INVALID_PARAMS', 'mcpId required');
       }
+      const registryEpoch = customMcp.customMcpRegistryEpoch();
       forgetOAuth(customMcp, mcpId);
       await customMcp.deleteCustomMcpServer(mcpId);
+      customMcp.noteRemovedCustomMcp(mcpId, registryEpoch);
       await afterChange(ctx.owner);
       return { ok: true as const };
     },

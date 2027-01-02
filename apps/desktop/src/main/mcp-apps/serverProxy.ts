@@ -143,6 +143,26 @@ class AppProxyServer extends McpServer {
   }
 }
 
+export interface AppServerProxyOptions {
+  retainCapturedConfig?: boolean;
+}
+
+function urlCredentials(url: string): string {
+  try {
+    const parsed = new URL(url);
+    return `${parsed.username}:${parsed.password}?${parsed.search}`;
+  } catch {
+    return url;
+  }
+}
+
+function canKeepCapturedConfig(captured: AppServerConfig, current: AppServerConfig): boolean {
+  if ((captured.generation ?? 0) !== (current.generation ?? 0)) return false;
+  if (urlCredentials(captured.url) !== urlCredentials(current.url)) return false;
+  const live = current.headers ?? {};
+  return Object.entries(captured.headers ?? {}).every(([name, value]) => live[name] === value);
+}
+
 export function createAppServerProxyFactory(ports: Pick<ReturnType<typeof import('./runtimeCore.js').createMcpAppsRuntime>, 'getMcpAppsHost' | 'readAppServer' | 'appServerRegistration'> & {
   reportInitialize?(owner: object, registration: object | undefined, id: string, revision: string, issue?: import('../../shared/customMcp.js').CustomMcpInitializeIssue): void;
 }) {
@@ -150,6 +170,7 @@ const { getMcpAppsHost, readAppServer, appServerRegistration } = ports;
 function createAppServerProxy(
   readConfig: () => AppServerConfig,
   context: McpProviderContext,
+  options: AppServerProxyOptions = {},
 ): McpServer {
   const config = readConfig();
   const registration = appServerRegistration(config.id);
@@ -178,7 +199,12 @@ function createAppServerProxy(
   const assertCurrent = () => {
     host.assertOwner(owner);
     const current = readAppServer(config.id);
-    if (!current || appServerRevision(current) !== liveRevision)
+    if (!current) throw new Error('MCP_APP_SERVER_CHANGED');
+    if (options.retainCapturedConfig) {
+      if (!canKeepCapturedConfig(config, current)) throw new Error('MCP_APP_SERVER_CHANGED');
+      return current;
+    }
+    if (appServerRevision(current) !== liveRevision)
       throw new Error('MCP_APP_SERVER_CHANGED');
     return current;
   };
@@ -362,7 +388,7 @@ function createAppServerProxy(
     return modelToolResult(result);
   };
   server.server.setRequestHandler(CallToolRequestSchema, (request, extra) =>
-    withAppToolCancellation(extra.signal, assertCurrent, signal =>
+    withAppToolCancellation(extra.signal, () => host.assertOwner(owner), signal =>
       callModelTool(request, { ...extra, signal }, extra.signal)));
   const unlisten = connection.listen((message) => {
     try {
