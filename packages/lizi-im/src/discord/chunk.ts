@@ -1,3 +1,5 @@
+import { buildMarkdownFenceMap, type MarkdownFenceMap } from '../markdownFenceMap.js';
+
 export const MAX_MESSAGE_LEN = 2000;
 export const SPLIT_THRESHOLD = 1900;
 
@@ -11,13 +13,13 @@ export function chunkDiscordText(text: string, limit = MAX_MESSAGE_LEN): string[
 
   const chunks: string[] = [];
   const tokens = splitPreservingNewlines(text);
+  const fenceMap = buildMarkdownFenceMap(text, tokens);
   let current = '';
   let inFence = false;
   let fenceLang = '';
   let fenceIndent = '';
-  let fenceMaxCloseWidth = 3;
+  let fenceCloseLineIndex: number | null = null;
   let renderedFenceIndent = '';
-  const listIndents: number[] = [];
 
   const reopenFence = () => `${renderedFenceIndent}\`\`\`${fenceLang}\n`;
   const closeFence = () =>
@@ -40,13 +42,15 @@ export function chunkDiscordText(text: string, limit = MAX_MESSAGE_LEN): string[
     let token = originalToken;
 
     while (token.length > 0) {
+      const lineIndex = token.length === originalToken.length ? tokenIndex : -1;
       const nextState = stateAfterToken(
         token,
+        lineIndex,
         inFence,
         fenceLang,
         fenceIndent,
-        fenceMaxCloseWidth,
-        listIndents,
+        fenceCloseLineIndex,
+        fenceMap,
       );
       const text =
         inFence && !nextState.inFence
@@ -66,7 +70,7 @@ export function chunkDiscordText(text: string, limit = MAX_MESSAGE_LEN): string[
         inFence = nextState.inFence;
         fenceLang = nextState.fenceLang;
         fenceIndent = nextState.fenceIndent;
-        fenceMaxCloseWidth = nextState.fenceMaxCloseWidth;
+        fenceCloseLineIndex = nextState.fenceCloseLineIndex;
         renderedFenceIndent = nextRenderedIndent;
         token = '';
         continue;
@@ -94,10 +98,6 @@ export function chunkDiscordText(text: string, limit = MAX_MESSAGE_LEN): string[
       token = text.slice(take);
       flush();
     }
-
-    if (!inFence) {
-      updateListIndents(listIndents, originalToken);
-    }
   }
 
   flush();
@@ -119,90 +119,48 @@ interface FenceState {
   inFence: boolean;
   fenceLang: string;
   fenceIndent: string;
-  fenceMaxCloseWidth: number;
+  fenceCloseLineIndex: number | null;
 }
 
 function stateAfterToken(
   token: string,
+  lineIndex: number,
   inFence: boolean,
   fenceLang: string,
   fenceIndent: string,
-  fenceMaxCloseWidth: number,
-  listIndents: readonly number[],
+  fenceCloseLineIndex: number | null,
+  fenceMap: MarkdownFenceMap,
 ): FenceState {
   if (inFence) {
-    return isClosingFence(token, fenceIndent, fenceMaxCloseWidth)
-      ? { inFence: false, fenceLang: '', fenceIndent: '', fenceMaxCloseWidth: 3 }
-      : { inFence, fenceLang, fenceIndent, fenceMaxCloseWidth };
+    const closes =
+      lineIndex >= 0 &&
+      ((fenceIndent.length === 0 && /^```[^`\n]*\n?$/.test(token)) ||
+        (fenceCloseLineIndex !== null && lineIndex === fenceCloseLineIndex));
+    return closes
+      ? { inFence: false, fenceLang: '', fenceIndent: '', fenceCloseLineIndex: null }
+      : { inFence, fenceLang, fenceIndent, fenceCloseLineIndex };
   }
-  const fence = token.match(/^([ \t]*)```([^`\r\n]*)\r?\n?$/);
-  if (!fence) {
-    return { inFence, fenceLang, fenceIndent, fenceMaxCloseWidth };
-  }
-  const openIndent = fence[1] ?? '';
-  const openWidth = indentWidth(openIndent);
-  const containerWidth = activeListContentWidth(listIndents, openWidth);
-  const maxCloseWidth = openWidth <= containerWidth + 3 ? containerWidth + 3 : openWidth;
-  return {
-    inFence: true,
-    fenceLang: fence[2] ?? '',
-    fenceIndent: openIndent,
-    fenceMaxCloseWidth: maxCloseWidth,
-  };
-}
-
-function indentWidth(indent: string): number {
-  let width = 0;
-  for (const ch of indent) {
-    width += ch === '\t' ? 4 - (width % 4) : 1;
-  }
-  return width;
-}
-
-function updateListIndents(listIndents: number[], token: string): void {
-  if (/^[ \t]*\r?\n?$/.test(token)) return;
-  const listMatch = token.match(/^([ \t]*)((?:[-+*]|\d{1,9}[.)])([ \t]+|$))(.*)/);
-  if (listMatch) {
-    const markerStart = indentWidth(listMatch[1] ?? '');
-    while (listIndents.length > 0 && listIndents[listIndents.length - 1]! > markerStart) {
-      listIndents.pop();
+  if (lineIndex >= 0) {
+    const parsed = fenceMap.openByLine.get(lineIndex);
+    if (parsed) {
+      return {
+        inFence: true,
+        fenceLang: parsed.lang,
+        fenceIndent: parsed.indent,
+        fenceCloseLineIndex: parsed.closeLineIndex,
+      };
     }
-    const baseWidth = listIndents.length > 0 ? listIndents[listIndents.length - 1]! : 0;
-    if (markerStart <= baseWidth + 3) {
-      const markerPrefix = listMatch[1] ?? '';
-      const markerToken = listMatch[2] ?? '';
-      const markerEnd = indentWidth(`${markerPrefix}${markerToken.trimEnd()}`);
-      const fullWidth = indentWidth(`${markerPrefix}${markerToken}`);
-      const paddingWidth = fullWidth - markerEnd;
-      const rest = (listMatch[4] ?? '').replace(/\r?\n?$/, '');
-      const contentWidth =
-        rest.length === 0 || paddingWidth === 0 || paddingWidth > 4
-          ? markerEnd + 1
-          : fullWidth;
-      listIndents.push(contentWidth);
-      return;
+    const bare = token.match(/^```([^`\r\n]*)\r?\n?$/);
+    if (bare) {
+      return {
+        inFence: true,
+        fenceLang: bare[1] ?? '',
+        fenceIndent: '',
+        fenceCloseLineIndex: null,
+      };
     }
   }
-  const leading = indentWidth(/^([ \t]*)/.exec(token)?.[1] ?? '');
-  while (listIndents.length > 0 && listIndents[listIndents.length - 1]! > leading) {
-    listIndents.pop();
-  }
-}
-
-function activeListContentWidth(listIndents: readonly number[], openWidth: number): number {
-  for (let i = listIndents.length - 1; i >= 0; i -= 1) {
-    if (listIndents[i]! <= openWidth) return listIndents[i]!;
-  }
-  return 0;
-}
-
-function isClosingFence(token: string, openingIndent: string, maxCloseWidth: number): boolean {
-  if (openingIndent.length === 0 && /^```[^`\n]*\n?$/.test(token)) {
-    return true;
-  }
-  const closing = token.match(/^([ \t]*)```[ \t]*\r?\n?$/);
-  if (!closing) return false;
-  return indentWidth(closing[1] ?? '') <= maxCloseWidth;
+  return { inFence, fenceLang, fenceIndent, fenceCloseLineIndex };
 }
 
 function normalizeFenceIndent(indent: string): string {

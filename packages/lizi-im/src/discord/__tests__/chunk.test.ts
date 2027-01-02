@@ -165,6 +165,50 @@ describe('chunkDiscordText', () => {
       expect(chunk.startsWith('```')).toBe(false);
     }
   });
+
+  it('follows CommonMark container rules across thematic breaks, non-1 ordered lines, and lazy list continuations', () => {
+    const afterThematicBreak = [
+      '* * *',
+      '  ```ts',
+      '    ```',
+      ...Array.from({ length: 40 }, (_, i) => `  const line${i} = "still inside fence";`),
+      '  ```',
+    ].join('\n');
+    const thematicChunks = chunkDiscordText(afterThematicBreak, 800);
+    expect(thematicChunks.length).toBeGreaterThan(1);
+    for (const chunk of thematicChunks.slice(1)) {
+      expect(chunk.startsWith('  ```ts\n')).toBe(true);
+    }
+
+    const afterOrderedInPara = [
+      'intro paragraph',
+      '2. not a list',
+      '  ```ts',
+      '    ```',
+      ...Array.from({ length: 40 }, (_, i) => `  const item${i} = "still inside fence";`),
+      '  ```',
+    ].join('\n');
+    const orderedChunks = chunkDiscordText(afterOrderedInPara, 800);
+    expect(orderedChunks.length).toBeGreaterThan(1);
+    for (const chunk of orderedChunks.slice(1)) {
+      expect(chunk.startsWith('  ```ts\n')).toBe(true);
+    }
+
+    const lazyContinuation = [
+      '1. first line',
+      'lazy continuation',
+      '    ```ts',
+      '    const x = 1;',
+      '      ```',
+      '',
+      ...Array.from({ length: 120 }, (_, i) => `普通正文段落第 ${i} 行`),
+    ].join('\n');
+    const lazyChunks = chunkDiscordText(lazyContinuation, 800);
+    expect(lazyChunks.length).toBeGreaterThan(1);
+    for (const chunk of lazyChunks.slice(1)) {
+      expect(chunk.startsWith('```')).toBe(false);
+    }
+  });
 });
 
 function expectFencedChunks(

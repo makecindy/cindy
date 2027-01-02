@@ -108,6 +108,39 @@ describe('chunkTelegramSource', () => {
       expect(chunk.startsWith('```')).toBe(false);
     }
   });
+
+  it('follows CommonMark container rules across thematic breaks and tables after lists', () => {
+    const afterTable = [
+      '1. 列表项',
+      '',
+      '| A | B |',
+      '| - | - |',
+      '| 1 | 2 |',
+      '',
+      '  ```ts',
+      '    ```',
+      ...Array.from({ length: 120 }, (_, i) => `  const line${i} = "still inside fence with enough length";`),
+      '  ```',
+    ].join('\n');
+    const tableChunks = chunkTelegramSource(afterTable);
+    expect(tableChunks.length).toBeGreaterThan(1);
+    for (const chunk of tableChunks.slice(1)) {
+      expect(chunk.startsWith('  ```ts\n')).toBe(true);
+    }
+
+    const afterThematicBreak = [
+      '- - -',
+      '  ```ts',
+      '    ```',
+      ...Array.from({ length: 120 }, (_, i) => `  const item${i} = "still inside fence with enough length";`),
+      '  ```',
+    ].join('\n');
+    const breakChunks = chunkTelegramSource(afterThematicBreak);
+    expect(breakChunks.length).toBeGreaterThan(1);
+    for (const chunk of breakChunks.slice(1)) {
+      expect(chunk.startsWith('  ```ts\n')).toBe(true);
+    }
+  });
 });
 
 function expectFencedChunks(
