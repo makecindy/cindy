@@ -632,10 +632,11 @@ describe('RsbWebviewArtifacts', () => {
     await artifacts.dispose();
   });
 
-  it('preserves completed background downloads when a foreground download times out', async () => {
+  it('preserves completed background downloads and cleans discarded foreground downloads on timeout', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
     const harness = artifactHarness();
     const artifacts = createArtifacts(1_500);
+    const finishedFg = downloadItem('completed');
     const stalledFg = downloadItem('cancelled');
     const bgItem = downloadItem('completed');
     let markActionEntered!: () => void;
@@ -648,6 +649,8 @@ describe('RsbWebviewArtifacts', () => {
         harness.wc,
         { sessionId: 'session-fg-timeout', timeoutMs: 40, settleMs: 10, backgroundGrace: true },
         async () => {
+          harness.emitDownload(finishedFg);
+          finishedFg.finish();
           harness.emitDownload(stalledFg);
           markActionEntered();
           return 'ok';
@@ -666,8 +669,50 @@ describe('RsbWebviewArtifacts', () => {
       await rejection;
 
       expect(stalledFg.cancel).toHaveBeenCalledTimes(1);
+      expect(fs.existsSync(finishedFg.savedPath())).toBe(false);
       expect(fs.existsSync(bgItem.savedPath())).toBe(true);
       expect(artifacts.diagnostics('session-fg-timeout').recentArtifacts).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+      await artifacts.dispose();
+    }
+  });
+
+  it('removes discarded foreground downloads and empty directory when timeout has no background downloads', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const harness = artifactHarness();
+    const artifacts = createArtifacts(1_500);
+    const finishedFg = downloadItem('completed');
+    const stalledFg = downloadItem('cancelled');
+    let markActionEntered!: () => void;
+    const actionEntered = new Promise<void>((resolve) => {
+      markActionEntered = resolve;
+    });
+
+    try {
+      const capturePromise = artifacts.capture(
+        harness.wc,
+        { sessionId: 'session-fg-timeout-empty', timeoutMs: 40, settleMs: 10, backgroundGrace: true },
+        async () => {
+          harness.emitDownload(finishedFg);
+          finishedFg.finish();
+          harness.emitDownload(stalledFg);
+          markActionEntered();
+          return 'ok';
+        },
+      );
+      const rejection = expect(capturePromise).rejects.toThrow('download did not finish within 40ms');
+
+      await actionEntered;
+      await Promise.resolve();
+      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(55);
+      await rejection;
+
+      expect(stalledFg.cancel).toHaveBeenCalledTimes(1);
+      expect(fs.existsSync(finishedFg.savedPath())).toBe(false);
+      expect(fs.existsSync(path.dirname(finishedFg.savedPath()))).toBe(false);
+      expect(artifacts.diagnostics('session-fg-timeout-empty').recentArtifacts).toHaveLength(0);
     } finally {
       vi.useRealTimers();
       await artifacts.dispose();

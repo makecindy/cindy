@@ -296,6 +296,9 @@ export class RsbWebviewArtifacts {
     } catch (err) {
       if (followUpBg) {
         await followUpBg.cancel();
+        await Promise.all(initialPending.map((pending) => (
+          pending.filePath ? this.removeArtifactFile(pending.filePath) : Promise.resolve()
+        )));
         await followUpBg.markForegroundDone(false);
       } else {
         await this.removeDirectory(directory);
@@ -727,10 +730,7 @@ export class RsbWebviewArtifacts {
       },
     };
     capture.onDone = (pending, artifact) => {
-      if (initialPending.has(pending)) {
-        if (artifact.state === 'completed') completedAny = true;
-        return;
-      }
+      if (initialPending.has(pending)) return;
       if (cancelled || this.disposed) return;
       recordJobs.push(this.recordArtifact(capture.sessionId, artifact, () => cancelled, () => {
         if (artifact.state === 'completed') completedAny = true;
