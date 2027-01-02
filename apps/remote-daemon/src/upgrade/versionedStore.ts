@@ -112,8 +112,13 @@ async function copyDirectoryVerified(srcDir: string, dstDir: string): Promise<vo
 async function writeAtomicJson(filePath: string, value: unknown, mode = 0o600): Promise<void> {
   await fs.mkdir(path.dirname(filePath), { recursive: true });
   const tmp = `${filePath}.${process.pid}.${crypto.randomUUID()}.tmp`;
-  await fs.writeFile(tmp, `${JSON.stringify(value, null, 2)}\n`, { encoding: 'utf8', mode });
-  await fs.rename(tmp, filePath);
+  try {
+    await fs.writeFile(tmp, `${JSON.stringify(value, null, 2)}\n`, { encoding: 'utf8', mode });
+    await fs.rename(tmp, filePath);
+  } catch (err) {
+    await fs.rm(tmp, { force: true }).catch(() => {});
+    throw err;
+  }
 }
 
 async function swapSymlinkAtomic(linkPath: string, targetPath: string): Promise<void> {
