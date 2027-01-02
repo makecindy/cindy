@@ -8,6 +8,7 @@ import {
   readRemoteProviderRoute as readProviderRoute,
   type DeviceProviderCatalogRead,
 } from './deviceCatalog.js';
+import { remotePluginEngineNotice } from './pluginEngineNotice.js';
 
 export async function readRemoteProviderRoute(route: Parameters<typeof readProviderRoute>[0]) {
   const { remoteBackgroundInvoke } = await import('../../device-link');
@@ -58,10 +59,8 @@ export async function readRemotePluginEngines(
   }
   if (!reply.ok) {
     if (options.catalog && isPluginCatalogRefusal(reply.error)) return [];
-    if (options.forAdmission && !options.catalog
-      && reply.error?.code === 'IPC_ERROR' && reply.error.message === 'CINDY_APP_UPGRADING') {
-      throw new Error('[REMOTE_AGENT_UNAVAILABLE] Cindy is updating on the remote computer. Try again after the update finishes.');
-    }
+    const notice = options.forAdmission && !options.catalog ? remotePluginEngineNotice(reply.error) : null;
+    if (notice) throw notice;
     throw new Error('[REMOTE_AGENT_UNAVAILABLE] Selected remote plugin engine is unavailable.');
   }
   if (options.live && options.captureSourceStatus && !isProviderShareAgentDeviceId(deviceId) && Array.isArray(reply.result)) {

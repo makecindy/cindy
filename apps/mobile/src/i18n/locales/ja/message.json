@@ -750,6 +750,7 @@
     "lineNumbers": "行番号",
     "copyCurrentPage": "現在のページをコピー",
     "copyCurrentPageDone": "現在のページをコピーしました（{{page}} / {{count}} ページ）",
+    "findFailed": "検索に失敗しました",
     "rendered": "文書を表示"
   },
   "modelMismatch": {

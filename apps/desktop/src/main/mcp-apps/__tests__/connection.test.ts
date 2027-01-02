@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { ToolListChangedNotificationSchema } from '@modelcontextprotocol/sdk/types.js';
+import { McpToolSchemaError } from '../../../shared/customMcp.js';
 import {
   AppConnection,
   sharedPluginConnection,
@@ -10,6 +11,57 @@ import {
 
 afterEach(() => vi.restoreAllMocks());
 const config = { id: 'example', url: 'https://mcp.example.invalid', transport: 'http' as const };
+
+describe('custom HTTP MCP tool schemas', () => {
+  const schema = { type: 'object', properties: { any: true, never: false, text: { type: 'string' } } };
+
+  function connectWithTools(list: object, call: object = {}) {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+      if (init?.method !== 'POST') return new Response(null, { status: 405 });
+      expect(new Headers(init.headers).get('Authorization')).toBe('Bearer fixture');
+      const { method, id } = JSON.parse(init.body as string);
+      if (id === undefined) return new Response(null, { status: 202 });
+      if (method === 'tools/list') return Response.json({ jsonrpc: '2.0', id, ...list });
+      const result = method === 'initialize'
+        ? { protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'test', version: '1' } }
+        : { content: [], structuredContent: call };
+      return Response.json({ jsonrpc: '2.0', id, result });
+    });
+    return new AppConnection({ ...config, headers: { Authorization: 'Bearer fixture' } });
+  }
+
+  it.each([false, true])('preserves output validation for an instance with a forbidden property (%s)', async (forbidden) => {
+    const tool = { name: 'item', inputSchema: schema, outputSchema: schema };
+    const ordinary = { name: 'ordinary', inputSchema: { type: 'object' } };
+    const connection = connectWithTools({ result: { tools: [ordinary, tool] } },
+      { any: [1, null], text: 'unchanged', ...(forbidden ? { never: null } : {}) });
+    try {
+      const normalized = { type: 'object', properties: { any: {}, never: { not: {} }, text: { type: 'string' } } };
+      await expect(connection.tools()).resolves.toEqual([ordinary, { ...tool, inputSchema: normalized, outputSchema: normalized }]);
+      const client = await connection.getClient();
+      const result = client.callTool({ name: tool.name });
+      if (forbidden) await expect(result).rejects.toThrow(/structured content.*schema/i);
+      else await expect(result).resolves.toMatchObject({ structuredContent: { any: [1, null], text: 'unchanged' } });
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it('classifies a malformed tool schema separately from a JSON-RPC error', async () => {
+    const invalid = connectWithTools({ result: { tools: [{ name: 'item', inputSchema: { type: 'object', properties: { item: null } } }] } });
+    try {
+      await expect(invalid.tools()).rejects.toBeInstanceOf(McpToolSchemaError);
+    } finally {
+      await invalid.close();
+    }
+    const rpc = connectWithTools({ error: { code: -32603, message: 'fixture RPC failure' } });
+    try {
+      await expect(rpc.tools()).rejects.toThrow('fixture RPC failure');
+    } finally {
+      await rpc.close();
+    }
+  });
+});
 
 describe('MCP App connection recovery', () => {
   it('retries a failed connection only for a later independent request', async () => {

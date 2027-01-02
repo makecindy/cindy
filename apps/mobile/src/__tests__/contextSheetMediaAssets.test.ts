@@ -60,6 +60,7 @@ import {
   MOBILE_IMAGE_UPLOAD_MAX_LONG_EDGE,
 } from '@/session/mobileImagePreprocess';
 import {
+  isContextSheetMediaAssetAvailable,
   prefetchContextSheetMediaAssets,
   resolveContextSheetMediaAssetForUpload,
   type ContextSheetMediaAsset,
@@ -130,6 +131,21 @@ describe('prefetchContextSheetMediaAssets', () => {
     expect(photoQuery.limit).toHaveBeenCalledWith(limit);
     expect(photoQuery.contains.mock.calls).toEqual(kind === 'screenshots' ? [['mediaSubtypes', 'screenshot']] : []);
     expect(photoQuery.exeForMetadata).toHaveBeenCalledOnce();
+  });
+});
+
+describe('isContextSheetMediaAssetAvailable', () => {
+  it('媒体库还能查到照片时可用,且不会为了核对而从 iCloud 下载', async () => {
+    mediaLibrary.getAssetInfoAsync.mockResolvedValue({ localUri: undefined });
+
+    await expect(isContextSheetMediaAssetAvailable(asset())).resolves.toBe(true);
+    expect(mediaLibrary.getAssetInfoAsync).toHaveBeenCalledWith('asset-1', { shouldDownloadFromNetwork: false });
+  });
+
+  it('照片已删除或失去访问权限时查不到,判为不可用', async () => {
+    mediaLibrary.getAssetInfoAsync.mockResolvedValue(null);
+
+    await expect(isContextSheetMediaAssetAvailable(asset())).resolves.toBe(false);
   });
 });
 

@@ -944,6 +944,7 @@ async function prepareAndStartRemoteAgentSession(
   };
 
   async function closeRun(client: RemoteAgentRunClient): Promise<void> {
+    if (active === client) controller?.onConnectionLost();
     try {
       await closeStartedRun(client);
     } catch (error) {
@@ -1280,6 +1281,7 @@ async function prepareAndStartRemoteAgentSession(
           return;
         }
         deps.onTaskGrantRenewable?.(false);
+        controller?.onConnectionLost();
         const accessLost = reason === 'access-revoked' || (reason === 'read-failed' && error?.code !== undefined
           && ['ACCESS_REVOKED', 'REMOTE_AGENT_SHARE_REMOVED', 'REMOTE_AGENT_SHARE_PAUSED', 'REMOTE_AGENT_PROVIDER_NOT_ALLOWED',
             'REMOTE_AGENT_SHARE_LEGACY_DISABLED', 'REMOTE_AGENT_ACCOUNT_CHANGED'].includes(error.code));
@@ -2072,7 +2074,7 @@ async function prepareAndStartRemoteAgentSession(
         dispose: disposeLocal,
         log: deps.log,
       });
-      deps.registerActiveTurnCheck?.(controller.hasActiveTurn);
+      deps.registerActiveTurnCheck?.(controller.hasRunningTurn);
       const commands = kind === 'claude-code' && deps.recoverSharedReconnect && opts.sessionId
         ? startupHandoff?.sessionId === opts.sessionId ? startupHandoff.commands
           : !sharedReconnectQuotaProbe.getStore() ? retryHeldCommands(opts.sessionId, opts.workingDir, deps.commandShareId) : undefined

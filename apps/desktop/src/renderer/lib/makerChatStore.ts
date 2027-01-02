@@ -10,7 +10,7 @@ import { omittedImageName } from './omittedImageName';
 import { isCompactingWorkingStatus } from '../../shared/workingStatus';
 import { hostRemoteTargetErrorI18nKey } from '../../shared/hostRemoteTargets';
 import { readSucceededBackgroundCommandIds } from './backgroundCommandWakeup';
-import { ACP_ACTION_REQUIRED_REASON, ACP_POLICY_REFUSAL_REASON, readAcpActionRequiredDetails, type AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
+import { ACP_ACTION_REQUIRED_REASON, ACP_POLICY_REFUSAL_REASON, TURN_OUTCOME_UNKNOWN_REASON, readAcpActionRequiredDetails, type AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import { isBotGroupInTaskClientId } from '../../shared/botGroupChat';
 import { recordSingleIndexReplacement } from './streamingArrayLineage';
 import { recordGithubStarPromptSend, recordGithubStarPromptCompletion } from './githubStarPrompt';
@@ -64,9 +64,11 @@ import {
   HistoryViewController,
   classifyHistoryPrefetchError,
   createHistoryPrefetchNegativeCache,
+  displayedHistorySnapshot,
   extractRemoteHistoryError,
   historyAfter,
   historyDetailRevision,
+  historyLoadedItems,
   historyViewErrorCode,
   isHistoryViewUnavailable,
   mapHistoryViewMessages,
@@ -4165,6 +4167,15 @@ function setTimeoutRecoveryState(sessionId: string, next: 'ready' | 'stopped' | 
   globalListeners.forEach(listener => listener());
 }
 
+function markTimeoutRecovery(sessionId: string, deviceId: string, skipSaving = false): void {
+  for (const record of remoteOptimisticSendRecords(sessionId)?.values() ?? []) {
+    if (skipSaving && record.outboxPersistence) continue;
+    if (!record.accepted && !record.needsDeliveryProof && record.deviceId === deviceId && !record.clearBoundaryProbeCompleted) {
+      record.timeoutRecovery ??= 'ready';
+    }
+  }
+}
+
 function withTimeoutRecoveryPause(sessionId: string, state: SessionChatState): SessionChatState {
   if (state.queuePaused) return state;
   const records = remoteOptimisticSendRecords(sessionId);
@@ -4197,11 +4208,7 @@ function noteRemoteInputProjectionFailure(
   if (request?.interrupted && request.epoch === _inputProjectionEpoch.get(sessionId)
     && !isRemoteOutboxTransportDown(deviceId) && remotePresenceOnlineByDevice.get(deviceId) !== false
     && /\b(?:DEVICE_LINK_TIMEOUT|(?:DEVICE_LINK_)?INVOKE_TIMEOUT|REQUEST_TIMEOUT)\b/.test(formatRemoteError(error))) {
-    for (const record of remoteOptimisticSendRecords(sessionId)?.values() ?? []) {
-      if (!record.accepted && !record.needsDeliveryProof && record.deviceId === deviceId && !record.clearBoundaryProbeCompleted) {
-        record.timeoutRecovery ??= 'ready';
-      }
-    }
+    markTimeoutRecovery(sessionId, deviceId);
     return;
   }
   remoteInputProjectionProbeStateBySession.set(sessionId, {
@@ -8328,7 +8335,7 @@ export function handleStreamEvent(
           isPlannedUpgradeClose || suppressAutoResumeBroadcastError ? null : (outputLimit ?? null),
         recoverableError: null,
         hiddenFailure: undefined,
-        errorRetryText: reason === ACP_POLICY_REFUSAL_REASON ? null : (derivedRetryText ?? preservedRetryText),
+        errorRetryText: reason === ACP_POLICY_REFUSAL_REASON || reason === TURN_OUTCOME_UNKNOWN_REASON ? null : (derivedRetryText ?? preservedRetryText),
         ...(eventVersion ? { hostProjectionVersion: previousVersion?.host === eventVersion.host && previousVersion.sequence > eventVersion.sequence
           ? previousVersion : eventVersion } : {}),
         ...(hostErrorReceiptRequired(event.sessionId) ? {
@@ -14049,8 +14056,14 @@ async function retryRemotePendingMessage(sessionId: string, clientId: string, au
       || !isRemoteOptimisticSendRegistered(sessionId, record)) return;
   const deadline = record.autoRecheckUntil;
   if (!automatic) record.autoRecheckUntil = undefined;
+  const releaseStopped = () => {
+    if (automatic || record.timeoutRecovery !== 'stopped') return;
+    record.timeoutRecovery = 'released';
+    record.stopOnArrival = undefined;
+  };
   if (delivery.state === 'failed' && !record.needsDeliveryProof) {
     record.autoRecheckUntil = undefined;
+    releaseStopped();
     showRemoteQueueDelivery(sessionId, record);
     await pumpRemoteOptimisticSends(sessionId);
     return;
@@ -14080,6 +14093,7 @@ async function retryRemotePendingMessage(sessionId: string, clientId: string, au
   record.retryProofCurrent = automatic && deadline !== undefined
     ? () => Date.now() <= deadline && confirmation.isCurrent()
     : confirmation.isCurrent;
+  releaseStopped();
   showRemoteQueueDelivery(sessionId, record);
   await pumpRemoteOptimisticSends(sessionId);
 }
@@ -19047,6 +19061,8 @@ function requestSessionStop(sessionId: string, opts?: StopSessionOpts, arrivedCl
   const stopRequestId = crypto.randomUUID().slice(0, 8);
   const stopOpts = { ...opts, ...clearBoundaryOpts, stopRequestId };
   if (remoteDeviceId) {
+    const query = remoteInputProjectionRequests.get(sessionId);
+    if (query?.interrupted && !query.settled) markTimeoutRecovery(sessionId, query.deviceId, true);
     setTimeoutRecoveryState(sessionId, 'stopped');
     const records = remoteOptimisticSendRecords(sessionId);
     if (records) {
@@ -21763,8 +21779,61 @@ function mirrorSessionFields(
   }
 }
 
+export interface MakerChatMemoryStats {
+  sessions: number;
+  activeSessions: number;
+  historyViews: number;
+  historyItems: number;
+  messages: number;
+  messageChars: number;
+}
+
+export function countHistoryViewSnapshotItems<
+  T extends import('@cindy/maker-shared/message-window').HistoryMessageSource,
+>(
+  snapshot: import('@cindy/maker-shared/message-window').HistoryViewSnapshot<T>,
+): number {
+  let count = 0;
+  const displayed = displayedHistorySnapshot(snapshot);
+  for (const leaf of historyViewLeaves(historyLoadedItems(displayed))) {
+    count += leaf.type === 'messages' ? leaf.messages.length : 1;
+  }
+  for (const detail of displayed.details.values()) {
+    count += detail.messages.length;
+  }
+  return count;
+}
+
+function getMemoryStats(): MakerChatMemoryStats {
+  let messages = 0;
+  let messageChars = 0;
+  for (const state of sessions.values()) {
+    messages += state.messages.length;
+    for (const message of state.messages) {
+      messageChars += _messageCharacters(message);
+    }
+  }
+  let historyViews = 0;
+  let historyItems = 0;
+  for (const entry of remoteHistoryViews.values()) {
+    const view = entry.view;
+    if (!view) continue;
+    historyViews += 1;
+    historyItems += countHistoryViewSnapshotItems(view.getSnapshot());
+  }
+  return {
+    sessions: sessions.size,
+    activeSessions: _activeViewSessions.size,
+    historyViews,
+    historyItems,
+    messages,
+    messageChars,
+  };
+}
+
 export const makerChatStore = {
   isInitialHistoryLoading: (sessionId: string) => _historyFetchInFlight.has(sessionId),
+  getMemoryStats,
   initGlobalListeners,
   subscribe,
   subscribeToMessageRemovals,

@@ -608,7 +608,8 @@ import {
   groupBotModelRouteOverrideOf,
   type GroupBotSettingsEntry,
 } from '../../desktop/src/shared/groupBotSettings.js';
-import { readModelGroupsConfig } from '../../desktop/src/main/model-groups/store.js';
+import { readModelGroupsConfig, readModelGroupsConfigForSelected } from '../../desktop/src/main/model-groups/store.js';
+import { botModelGroupPreviewOptions, isDeletedCustomRoute, modelGroupCandidateRoute } from '../../desktop/src/main/model-groups/botRoutes.js';
 import { modelGroupsConfigForRemote } from '../../desktop/src/shared/modelGroups.js';
 import { describeHostOutboundProxy, describeOutboundProxyLine, startHostSystemProxySettings, stopHostSystemProxySettings, useHostManualProxySettings } from './outbound-proxy.ts';
 import { warmHostSystemCaInBackground } from './tls-system-ca.ts';
@@ -1155,6 +1156,7 @@ const hostRemoteDesktop = assembleHostRemoteDesktop({
     return accountUser && currentDeviceId && currentSessionToken
       ? { userId: accountUser.id, deviceId: currentDeviceId, token: currentSessionToken, realm: account.realm === 'cn' ? 'cn' as const : 'global' as const } : null;
   },
+  get platformClient() { return platformClient; },
   request: (route, options) => serverApi(route, options),
   fetch: (url, init) => hostOutbound.outboundFetch(url, init),
   activityChanged: () => publishRemoteDesktop(),
@@ -1747,6 +1749,7 @@ let modelAccess: ReturnType<typeof createHostModelAccess> | null = null;
 const currentGateway = () => modelAccess?.gateway.credential && modelAccess.gateway.endpoint ? modelAccess.gateway : null;
 
 const botModelChainStore = createBotModelChainStore({
+  isDeletedRoute: id => isDeletedCustomRoute(id, readModelGroupsConfigForSelected()),
   legacyUserDataDir: () => profileDir,
   readProviders: async () => (await listProviders({ gateway: currentGateway(), ownerId: runtime.owner })).providers,
   availableAgents: () => new Set((agentGraph?.agents ?? []).map(kind => kind === 'claude-code' ? 'cc' : kind)),
@@ -3142,7 +3145,8 @@ async function ensureRuntime(
       profileDir: dataDir, ownerId, credentials, owner: telegramOwner,
       ownerRoot: ownerScopedPath(dataDir, ownerId), maker: telegramGraph.maker, input: inputQueue,
       selection: runtimeSelection, autoReview: telegramGraph.autoReview, interactions,
-      feishuCompanions: hostFeishuCompanionPorts(() => companionAssembly),
+      feishuCompanions: hostFeishuCompanionPorts(() => companionAssembly,
+        (config, override) => botModelChainStore.readEffectiveBotPrimaryRoute(config, undefined, { override })),
       onIngressReady: flushScheduleNotifications,
       isCurrent: telegramCurrent,
       taskDefaults: { owner: getActiveDataOwnerPushStamp, read: (signal, register) => platformClient?.readImTaskDefaults(signal, register) },
@@ -3675,6 +3679,10 @@ const hostModelGroups = createHostModelGroups({
   onBindingChanged: (sessionId) => runtimeSelection.broadcastBindingProjection(sessionId),
   isProfileHeld: () => inputQueue.isHeldForDesktop(),
   profileHoldGeneration: () => inputQueue.profileHoldGeneration(),
+});
+botModelChainStore.setBotModelGroupPreview(async (id, options) => {
+  const pick = await hostModelGroups.pickModelGroupRoute(id, botModelGroupPreviewOptions(options));
+  return pick && modelGroupCandidateRoute(pick.route, id, pick.route.effort);
 });
 let hostWorktreeLifecycle: HostWorktreeLifecycle | null = null;
 let hostWorktreeProvisioning: HandoffProvisioningService | null = null;
@@ -4945,6 +4953,7 @@ const refreshMcpHarnesses = createHostMcpHarnessRefresher({
 });
 const analyticsPreferenceChanges = createHostAnalyticsPreferenceNotifier();
 const hostWiringServices: Parameters<typeof hostAssemblySources>[0] & SharedWiringServices = {
+  readCompanionRoute: async config => (await botModelChainStore.readEffectiveBotModelChain(config))[0] ?? null,
   ...liveRuntime.ports,
   broadcastMcpChanged, refreshMcpHarnesses, setupPluginLifecycle: wave4.setupMarketLifecycle,
   hostMemorySettings: hostMemorySettings.memorySettings,
@@ -8103,7 +8112,7 @@ const runDrain = (owner: HostStopOwner): Promise<void> => {
     releaseService: cutoverSignal ? () => {} : releaseService,
   });
   return (async () => {
-    await plugins?.flushPluginCalls().catch(() => undefined);
+    await Promise.all([plugins?.flushPluginCalls().catch(() => undefined), hostRemoteDesktop?.unlockEnded()]);
     return shutdownAfterUsage();
   })();
 };

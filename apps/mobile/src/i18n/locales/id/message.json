@@ -750,6 +750,7 @@
     "lineNumbers": "Nomor baris",
     "copyCurrentPage": "Salin halaman saat ini",
     "copyCurrentPageDone": "Halaman saat ini disalin ({{page}} dari {{count}})",
+    "findFailed": "Pencarian gagal",
     "rendered": "Lihat dokumen"
   },
   "modelMismatch": {

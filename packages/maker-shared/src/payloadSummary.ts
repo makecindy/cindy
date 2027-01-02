@@ -363,7 +363,10 @@ export function buildAttachmentPayload(
 export function extractPayloadToolResultMedia(toolResult: string): ExtractedPayloadToolMediaLike[] {
   if (!toolResult || typeof toolResult !== 'string') return [];
   if (!toolResult.includes("xdt_")) return [];
-  const parsed = parseToolResultPayload(toolResult);
+  return toolResultMedia(parseToolResultPayload(toolResult));
+}
+
+function toolResultMedia(parsed: Record<string, unknown> | null): ExtractedPayloadToolMediaLike[] {
   if (!parsed || parsed._xdt_render_image === false) return [];
 
   const items: ExtractedPayloadToolMediaLike[] = [];
@@ -452,6 +455,23 @@ export function parseToolResultPayload(text: string): Record<string, unknown> | 
   return outer ? projectToolResultPresentation(outer) : null;
 }
 
+export function hasVisibleToolResultPayload(text: string): boolean {
+  if (!text) return false;
+  const escaped = text.includes('\\u');
+  if (!escaped && !text.includes(':')) return false;
+  const fileUrl = text.includes('xdt-file:') || text.includes('cindy-media:');
+  if (fileUrl && /^(?:cindy-media|xdt-file):\/\/\S+$/.test(text.trim())) return true;
+  if (!escaped && !fileUrl && !text.includes('target_session_id')
+    && (!text.includes('_') || !text.includes('xdt_'))) return false;
+  const outer = parsePayloadJsonObject(text);
+  if (outer && (typeof outer.xdt_card_id === 'string' || typeof outer.xdt_anchor_card_id === 'string'
+    || (outer.ok === true && typeof outer.target_session_id === 'string' && typeof outer.wake_kind === 'string'))) return true;
+  const parsed = outer && projectToolResultPresentation(outer);
+  if (parsed !== outer && toolCardIds(parsed).length) return true;
+  if (parsed && (!escaped || text.includes('xdt_')) && toolResultMedia(parsed).length) return true;
+  return (escaped || fileUrl) && visitToolResultFiles(text, parsed, () => true);
+}
+
 export function questionToolImageRefs(content: unknown): string[] {
   const raw = typeof content === 'string' ? content : JSON.stringify(content ?? '');
   const payload = parseToolResultPayload(raw);
@@ -490,7 +510,10 @@ export function extractPayloadToolCardIds(text: string): string[] {
   ) {
     return [];
   }
-  const parsed = parseToolResultPayload(text);
+  return toolCardIds(parseToolResultPayload(text));
+}
+
+function toolCardIds(parsed: Record<string, unknown> | null): string[] {
   if (!parsed) return [];
   return [...new Set([parsed.xdt_card_id, parsed.xdt_anchor_card_id]
     .filter((id): id is string => typeof id === 'string' && id.length > 0 && id.length <= 128))];
@@ -608,7 +631,16 @@ function* sourceContextTokens(text: string): Generator<{
   }
 }
 
+function mayContainSourceComment(text: string): boolean {
+  if (text.includes('/*')) return true;
+  for (let i = text.indexOf('//'); i >= 0; i = text.indexOf('//', i + 2)) {
+    if (text[i - 1] !== ':' && text[i - 1] !== '/') return true;
+  }
+  return false;
+}
+
 function withoutSourceComments(text: string): string {
+  if (!mayContainSourceComment(text)) return text;
   const parts: string[] = [];
   let end = 0;
   for (const token of sourceContextTokens(text)) {
@@ -626,28 +658,35 @@ function sourceLiteralPrefix(text: string, quoteIndex: number): string {
   return (marker ? rawPrefix.slice(0, marker.index) : rawPrefix).trimEnd();
 }
 
-function looksLikeQuotedSourceLiteral(text: string, index: number, end: number): boolean {
-  const before = text[index - 1];
-  const after = text[end];
-  if (before !== '`' && before !== '\'' && before !== '"') return false;
-  const prefix = sourceLiteralPrefix(text, index - 1);
-  return /(?:[=\[(,?]|=>|&&|\|\||\breturn)$/.test(prefix)
-    || (prefix.endsWith(':') && /\?(?:[^;\r\n]|\r?\n[ \t])*:$/.test(prefix))
-    || /[{,]\s*(?:[\w$]+|["'][^"']+["'])\s*:$/.test(prefix)
-    || (after === before && /^\s*;/.test(text.slice(end + 1)));
+function sourceLiteralScanner(text: string) {
+  const conditional = /\?[^;\r\n]*(?:\r?\n[ \t][^;\r\n]*)*/g;
+  let expression: RegExpExecArray | null | undefined;
+  function inConditional(colon: number): boolean {
+    if (expression === undefined) expression = conditional.exec(text);
+    while (expression && conditional.lastIndex <= colon) expression = conditional.exec(text);
+    return !!expression && expression.index < colon;
+  }
+  return (start: number, end: number, prefix = sourceLiteralPrefix(text, start)): boolean =>
+    /(?:[=\[(,?]|=>|&&|\|\||\breturn)$/.test(prefix)
+    || (prefix.endsWith(':') && (/(?<=[{,]\s*(?:[\w$]+|["'][^"']+["'])\s*):$/.test(prefix)
+      || inConditional(prefix.length - 1)))
+    || (text[end] === text[start] && /^\s*;/.test(text.slice(end + 1)));
 }
 
 function* quotedSourceRanges(text: string): Generator<{ start: number; end: number }> {
+  if (!text.includes('"') && !text.includes("'") && !text.includes('`')) return;
+  const isSource = sourceLiteralScanner(text);
   let previous: { end: number; source: boolean } | undefined;
   for (const token of sourceContextTokens(text)) {
     if (token.comment) continue;
     const start = token.start;
     const end = token.end - (token.closed ? 1 : 0);
-    const separator = previous ? sourceLiteralPrefix(text, start).slice(previous.end + 1).trim() : '';
+    const prefix = sourceLiteralPrefix(text, start);
+    const separator = previous ? prefix.slice(previous.end + 1).trim() : '';
     const continuesExpression = separator === ',' || separator === '+';
     const source: boolean = previous && continuesExpression
       ? previous.source
-      : looksLikeQuotedSourceLiteral(text, start + 1, end);
+      : isSource(start, end, prefix);
     if (source) yield { start, end };
     previous = { end, source };
   }
@@ -664,40 +703,60 @@ export function extractPayloadToolResultFiles(text: string): PayloadToolFile[] {
   ) {
     return [];
   }
-  const parsed = parseToolResultPayload(text);
-  if (parsed?._xdt_render_image === false) return [];
   const files: PayloadToolFile[] = [];
-  const add = (url: unknown, title?: unknown) => {
-    if (typeof url !== 'string' || !/^(?:xdt-file:\/\/[^\s]+|cindy-media:\/\/blobs\/[0-9a-f]{64}\.glb)$/.test(url)) return;
-    let name = url.split('/').pop()!;
-    if (url.startsWith('xdt-file://')) {
-      const path = absoluteToolFilePath(url);
-      if (path === null) return;
-      name = path.split(/[\\/]/).pop() || name;
-    }
-    if (!files.some((file) => file.url === url)) files.push({ url, title: typeof title === 'string' && title.trim() ? title : name });
+  const seen = new Set<string>();
+  visitToolResultFiles(text, parseToolResultPayload(text), (url, path, title) => {
+    if (seen.has(url)) return false;
+    seen.add(url);
+    const name = path.slice(Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1) || url.slice(url.lastIndexOf('/') + 1);
+    files.push({ url, title: typeof title === 'string' && title.trim() ? title : name });
+    return false;
+  });
+  return files;
+}
+
+function visitToolResultFiles(
+  text: string,
+  parsed: Record<string, unknown> | null,
+  visit: (url: string, path: string, title?: unknown) => boolean,
+): boolean {
+  if (parsed?._xdt_render_image === false) return false;
+  const visitUrl = (url: unknown, title?: unknown) => {
+    if (typeof url !== 'string'
+      || !/^(?:xdt-file:\/\/[^\s]+|cindy-media:\/\/blobs\/[0-9a-f]{64}\.glb)$/.test(url)) return false;
+    const path = url.startsWith('xdt-file://') ? absoluteToolFilePath(url) : url;
+    return path !== null && visit(url, path, title);
   };
   if (Array.isArray(parsed?._xdt_model_files)) {
-    for (const raw of parsed._xdt_model_files) { const file = readPayloadRecord(raw); add(file?.url, file?.name); }
+    for (const raw of parsed._xdt_model_files) {
+      const file = readPayloadRecord(raw);
+      if (visitUrl(file?.url, file?.name)) return true;
+    }
   }
-  if (Array.isArray(parsed?.xdt_media_produced)) for (const url of parsed.xdt_media_produced) add(url);
+  if (Array.isArray(parsed?.xdt_media_produced)) {
+    for (const url of parsed.xdt_media_produced) if (visitUrl(url)) return true;
+  }
   let content: unknown = parsed ?? text;
-  if (!parsed) {
+  if (!parsed && /^[ \t\n\r]*[\["]/.test(text)) {
     try { content = JSON.parse(text); } catch { }
   }
   const pending: unknown[] = [content];
   while (pending.length) {
     const value = pending.pop();
     if (typeof value === 'string') {
-      if (!value.includes('xdt-file://')) continue;
-      const urlPattern = new RegExp(TOOL_FILE_URL_RE);
+      const first = value.indexOf('xdt-file://');
+      if (first < 0) continue;
+      const urlPattern = new RegExp(TOOL_FILE_URL_RE.source, 'y');
       const sourceContext = withoutSourceComments(value);
       const sourceRanges = quotedSourceRanges(sourceContext);
+      const isSource = sourceLiteralScanner(sourceContext);
       let range = sourceRanges.next();
       let previous: { end: number; source: boolean } | undefined;
-      for (let match; (match = urlPattern.exec(value));) {
-        const start = match.index;
-        if (sourceContext[start] !== value[start]) continue;
+      for (let start = first, next = 0; start >= 0; start = value.indexOf('xdt-file://', next)) {
+        urlPattern.lastIndex = start;
+        const match = urlPattern.exec(value);
+        next = match ? urlPattern.lastIndex : start + 1;
+        if (!match || sourceContext[start] !== value[start]) continue;
         while (!range.done && range.value.end < start) range = sourceRanges.next();
         if (!range.done && range.value.start < start && start < range.value.end) continue;
         const quote = value[start - 1];
@@ -705,14 +764,14 @@ export function extractPayloadToolResultFiles(text: string): PayloadToolFile[] {
           ? new RegExp(quote + '(?=[,.;:!?\\]}]*(?:["\'`]xdt-file://|$))').exec(match[0])
           : null;
         const url = closingQuote ? match[0].slice(0, closingQuote.index) : match[0];
-        urlPattern.lastIndex = start + url.length;
-        const continuesList = previous && /^["'`]$/.test(value[previous.end])
-          && /^["'`]$/.test(quote)
+        next = start + url.length;
+        const quoted = /^["'`]$/.test(quote);
+        const continuesList = previous && /^["'`]$/.test(value[previous.end]) && quoted
           && withoutSourceComments(value.slice(previous.end + 1, start - 1)).trim() === ',';
         const source = previous && continuesList
           ? previous.source
-          : looksLikeQuotedSourceLiteral(sourceContext, start, start + url.length);
-        if (!source) add(url);
+          : quoted && isSource(start - 1, start + url.length);
+        if (!source && visitUrl(url)) return true;
         previous = { end: start + url.length, source };
       }
     } else if (Array.isArray(value)) {
@@ -725,7 +784,7 @@ export function extractPayloadToolResultFiles(text: string): PayloadToolFile[] {
       }
     }
   }
-  return files;
+  return false;
 }
 
 export function buildMermaidPayload(

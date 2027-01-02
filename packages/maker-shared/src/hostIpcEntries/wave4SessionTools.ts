@@ -21,7 +21,7 @@ const issues = {
   degraded: { ...choice('platform-unavailable', 'not-signed-in', 'fetch-failed'), nullable: true }, truncated: flag,
 };
 const session = object({ id: text, name: text, running: flag });
-const blocked = choice('busy', 'operation', 'occupied', 'changed', 'conflict', 'dirty', 'diverged', 'missing', 'git');
+const blocked = choice('busy', 'operation', 'occupied', 'changed', 'conflict', 'dirty', 'dirtySubmodule', 'diverged', 'missing', 'git');
 const status = object({
   current: text, head: text, files: array(text), fingerprint: text, sessions: array(session), occupied: array(text),
   fileDetails: opt({ type: 'record', values: object({ kind: opt(choice('new', 'deleted')), added: opt(integer), removed: opt(integer) }) }),
