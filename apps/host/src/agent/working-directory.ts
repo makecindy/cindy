@@ -24,6 +24,8 @@ import {
 import { getManagedWorktreeBasePath } from '../../../desktop/src/shared/managedWorktreePaths.ts';
 import { hasRecordedRecovery } from '../../../desktop/src/main/worktree/recycleRecordCore.js';
 import { physicalWorktreeKey } from '../../../desktop/src/main/worktree/resourceLock.js';
+import { registeredToAnotherTask } from '../../../desktop/src/main/worktree/restorePlanCore.js';
+import { readWorktreesForRead } from '../../../desktop/src/main/worktree/worktreeStore.js';
 import { readHostWorktreeRecycleRecords } from './worktree-restore-status.js';
 import { isCindyMakeManagedWorktreePath, isCindyMakeWorktreePath } from '../../../desktop/src/main/cindy-make/sourcePaths.ts';
 import { getUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
@@ -127,11 +129,12 @@ export function createHostWorkingDirectory(deps: {
       const baseRepo = getManagedWorktreeBasePath(normalized.replace(/\\/g, '/'));
       if (!baseRepo) return 'retry';
       const [container, name] = path.relative(baseRepo, normalized).split(path.sep);
+      const worktreeRoot = path.join(baseRepo, container, name);
       try {
         const dirExists = await fs.stat(workingDir).then((entry) => entry.isDirectory(), () => false);
         const { current, record } = await runBoundedWorkdirOperation(workingDir, Symbol('worktree-send-journal'), 5000, async () => {
           const profile = await fs.realpath(getUserDataDir());
-          const key = await physicalWorktreeKey(path.join(baseRepo, container, name));
+          const key = await physicalWorktreeKey(worktreeRoot);
           return readHostWorktreeRecycleRecords(profile, key, sessionId);
         });
         const currentTransitioning = current?.phase === 'removing' || current?.phase === 'restoring';
@@ -140,7 +143,8 @@ export function createHostWorkingDirectory(deps: {
             && record.meta.sessionId === sessionId && hasRecordedRecovery(record));
           return isOwnRecoverable ? await deps.restoreManagedWorktree(sessionId, workingDir) : 'retry';
         }
-        if (dirExists && !(record?.phase === 'removed' && hasRecordedRecovery(record))) return 'ready';
+        if (dirExists && !(record?.phase === 'removed' && hasRecordedRecovery(record))
+          && !registeredToAnotherTask(readWorktreesForRead(getUserDataDir()), sessionId, worktreeRoot)) return 'ready';
         return await deps.restoreManagedWorktree(sessionId, workingDir);
       } catch {
         return 'retry';

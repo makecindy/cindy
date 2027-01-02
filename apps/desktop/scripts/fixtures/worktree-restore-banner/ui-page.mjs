@@ -11,6 +11,8 @@ export default {
     'src/renderer/hooks/usePendingAlertAttention': 'export const refreshPendingAlerts=async()=>{};',
   },
   cases: {
+    gone: { about: 'A blocked message explains how to recover without offering automatic restore',
+      viewport: { width: 320, height: 260 }, data: { state: 'gone' } },
     default: { about: 'A failed automatic rebuild explains why and offers retry', data: { autoRestoreFailed: true } },
     narrow: { about: 'Failure copy and retry stay legible at 320px', viewport: { width: 320, height: 260 }, data: { autoRestoreFailed: true } },
     'reference-check': { about: 'A manual retry explains the reference check and keeps the restore action available',
@@ -27,6 +29,11 @@ export default {
   async check(page, ui) {
     const slot = page.getByTestId('worktree-restore-banner-slot');
     const restore = await ui.t('chat.worktreeRestoreBanner.restoreAction');
+    if (ui.case === 'gone') {
+      await slot.getByText(await ui.t('chat.worktreeRestoreBanner.textGone', { name: 'thoughtful-turing' })).waitFor();
+      assert.equal(await slot.getByRole('button', { name: restore, exact: true }).count(), 0);
+      return;
+    }
     if (ui.case === 'rebuildable') {
       await page.waitForTimeout(200);
       assert.equal((await slot.textContent()).trim(), '');

@@ -155,6 +155,32 @@ async function createHostFixture(
   return { root, profile, repo, worktreePath, branch, sqlite, db, client, lifecycle, git };
 }
 
+test('Node Host rejects a former owner after another task claims its cleaned worktree', async (t) => {
+  const fixture = await createHostFixture(t);
+  const original = store.get('target-host')!;
+  fixture.git(fixture.repo, 'merge', '--ff-only', fixture.branch);
+  fixture.git(fixture.repo, 'worktree', 'remove', fixture.worktreePath);
+  fixture.git(fixture.repo, 'branch', '-d', fixture.branch);
+  await store.del('target-host');
+  const ready = () => fixture.lifecycle.ensureReadyForSend('target-host', fixture.worktreePath, {
+    owner: { dataOwnerId: OWNER, ownerGeneration: 1 }, client: getCurrentDbClientSnapshot(),
+    assertWritable: () => {}, profileHoldGeneration: () => 0,
+  });
+  assert.equal(await ready(), 'gone');
+  fixture.git(fixture.repo, 'worktree', 'add', '-b', fixture.branch, fixture.worktreePath);
+  await store.set('caller-host', { ...original, sessionId: 'caller-host', generation: randomUUID() }, undefined, { syncDb: false });
+  const { checkWorkDirExists } = createHostWorkingDirectory({
+    readBoundWorkingDir: async () => [fixture.worktreePath],
+    listActiveSessions: () => [],
+    restoreManagedWorktree: ready,
+    ensureAttachedWorktreeReady: async () => ({ status: 'ready' }),
+    log: { debug() {}, info() {}, warn() {} },
+  });
+  assert.equal(await checkWorkDirExists('target-host', fixture.worktreePath, 'codex'), false);
+  assert.equal(await ready(), 'retry');
+  assert.equal(store.get('caller-host')?.path, fixture.worktreePath);
+});
+
 test('Node Host hibernates managed worktree, blocks under profileHold, and auto-restores on send, scheduled pre-run hook, and scheduled script', async (t) => {
   const f = await createHostFixture(t);
   let held = false;

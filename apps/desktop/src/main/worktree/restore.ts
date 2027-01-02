@@ -20,6 +20,7 @@ import {
   localBranchRef,
   originBranchRef,
   parseManagedWorktreePath,
+  registeredToAnotherTask,
   resolveUnownedManagedWorktreeReadiness,
   type ManagedWorktreeReadiness,
   type UnownedWorktreeStatState,
@@ -147,6 +148,10 @@ const autoRestoreFailures = new Map<string, WorktreeRestoreFailureReason>();
 
 export async function getWorktreeRestoreStatus(sessionId: string): Promise<WorktreeRestoreStatus> {
   const { status } = await getWorktreeRestorePlan(sessionId, restorePlanReads);
+  if (status.state !== 'no-worktree' && registeredToAnotherTask(store.getAll(), sessionId, status.worktreePath)) {
+    return { state: 'restorable', worktreePath: status.worktreePath, hasSnapshot: false,
+      autoRestoreFailed: true, autoRestoreFailureReason: 'in-use' };
+  }
   if (status.state !== 'restorable') return status;
   const reason = autoRestoreFailures.get(sessionId);
   return { ...status, autoRestoreFailed: !!reason, ...(reason && { autoRestoreFailureReason: reason }) };
@@ -224,8 +229,9 @@ export function restoreWorktreeForSession(
   const tracked = withWorktreeRestoreMutation(sessionId, async () => {
     const worktreePath = store.get(sessionId)?.path ?? (await readSessionWorktreeBinding(sessionId))?.worktreePath;
     let preserveBranch = false;
-    const runRestoreOnce = async () => {
+    const runRestoreOnce = async (): Promise<RestoreAttempt> => {
       if (worktreePath) {
+        if (registeredToAnotherTask(store.getAll(), sessionId, worktreePath)) return { ok: false, reason: 'in-use' };
         const pendingRecord = await readRecycleRecord(worktreePath, sessionId).catch(() => null);
         if (pendingRecord?.losslessVerify?.preserveBranch === true) {
           preserveBranch = true;
@@ -294,6 +300,7 @@ async function markSendReadyIfMutationStable(
     if (laterMutation) await laterMutation;
     return null;
   }
+  if (ready && registeredToAnotherTask(store.getAll(), ownerSessionId, worktreePath)) return false;
   if (ready) sendReadyWorktrees.set(readinessKey, restoreVersion);
   return ready;
 }
@@ -398,6 +405,7 @@ async function ensureOwnedWorktreeReady(
     if (existing === 'timeout') return 'retry';
     if (
       existing === 'directory' &&
+      !registeredToAnotherTask(store.getAll(), ownerSessionId, worktreePath) &&
       getWorktreeRestoreMutationVersion(ownerSessionId) === currentMutationVersion
     ) {
       return 'ready';
