@@ -1907,4 +1907,45 @@ describe('BotConfigSyncDialog', () => {
     expect(mocks.retryRoster).toHaveBeenCalledWith('desk-b');
     expect(screen.getByRole('button', { name: 'bots.configSync.submitUpdate' })).toBeTruthy();
   });
+
+  it('switches to update mode for the created local buddy when canonicalSession fails after local create', async () => {
+    getCompanionProfileSnapshot.mockResolvedValueOnce({
+      ok: true,
+      snapshot: {
+        name: 'Remote Writer',
+        description: 'Writes docs',
+        identitySource: 'Keep prose clear.',
+        userContextSource: '',
+        skills: [],
+        capabilities: {},
+      },
+    });
+    mocks.addBotProfileAndWait.mockResolvedValueOnce(
+      makeLocalBot({ id: 'bot_local_partial', name: 'Remote Writer', canonicalSessionId: undefined }),
+    );
+    localCreateCanonicalSession.mockRejectedValue(new Error('SESSION_CREATE_FAILED'));
+
+    render(
+      <BotConfigSyncDialog
+        open
+        onOpenChange={() => {}}
+        source={{
+          kind: 'remote',
+          bot: { id: 'bot_remote', name: 'Remote Writer', deviceId: 'desk-b', deviceName: 'Studio Mac', online: false },
+          cloudSynced: true,
+        }}
+      />,
+    );
+
+    const submit = screen.getByRole('button', { name: 'bots.configSync.submitCreate' });
+    await act(async () => {
+      fireEvent.click(submit);
+    });
+
+    await waitFor(() => {
+      expect(screen.getByRole('alert').textContent).toContain('bots.configSync.errors.partialRemoteCreate');
+    });
+    expect(mocks.retryRoster).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: 'bots.configSync.submitUpdate' })).toBeTruthy();
+  });
 });

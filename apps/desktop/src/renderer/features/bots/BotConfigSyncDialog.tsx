@@ -132,15 +132,23 @@ function BotConfigSyncDialogContent({
   }, [controllablePeers, source.kind, t]);
 
   const [selectedDeviceValue, setSelectedDeviceValue] = useState<string>(() => deviceOptions[0]?.value ?? '');
-  const [resumableTarget, setResumableTarget] = useState<{ deviceId: string; id: string; name: string } | null>(null);
+  const [resumableTarget, setResumableTarget] = useState<{ deviceId: string | null; id: string; name: string } | null>(null);
   const selectedDevice = deviceOptions.find((option) => option.value === selectedDeviceValue) ?? deviceOptions[0] ?? null;
 
   const existingTargets = useMemo(() => {
     if (!selectedDevice) return [];
     if (!selectedDevice.deviceId) {
-      return localProfiles
+      const list = localProfiles
         .filter((profile) => profile.status === 'active' && profile.templateId !== 'cindy')
         .map((profile) => ({ id: profile.id, name: profile.name }));
+      if (
+        resumableTarget
+        && resumableTarget.deviceId === null
+        && !list.some((entry) => entry.id === resumableTarget.id)
+      ) {
+        list.unshift({ id: resumableTarget.id, name: resumableTarget.name });
+      }
+      return list;
     }
     const list = remoteBots
       .filter(
@@ -281,7 +289,9 @@ function BotConfigSyncDialogContent({
       if (cause instanceof BotConfigSyncError) {
         if (cause.code === 'OWNER_CHANGED') return;
         if (cause.createdTarget) {
-          retryRemoteBotRoster(cause.createdTarget.deviceId);
+          if (cause.createdTarget.deviceId) {
+            retryRemoteBotRoster(cause.createdTarget.deviceId);
+          }
           setResumableTarget({
             deviceId: cause.createdTarget.deviceId,
             id: cause.createdTarget.botId,
