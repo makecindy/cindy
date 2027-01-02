@@ -1,13 +1,20 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createStartupInterruptedNotice } from '../startupInterruptedNotice';
 import type { StartupInterruptedActivity, StartupInterruptedTask } from '../taskActivity';
 
+const storageFixture = vi.hoisted(() => ({
+  scope: 'fixture-owner',
+  filePath: 'fixture-notices.json',
+}));
+
 vi.mock('../../appSessionState.js', () => ({
-  activeOwnerScopeKey: () => 'fixture-owner',
-  ownerScopedUserDataPath: () => 'fixture-notices.json',
+  activeOwnerScopeKey: () => storageFixture.scope,
+  ownerScopedUserDataPath: () => storageFixture.filePath,
 }));
 vi.mock('../notificationDismissalHost.js', () => ({ retireMobileNotification: vi.fn() }));
-vi.mock('../../maker-host/override-settings-file.js', () => ({ createOverrideSettingsFile: vi.fn() }));
 
 afterEach(() => vi.useRealTimers());
 
@@ -309,4 +316,49 @@ it('retains a pending notice when persisting fails after send, retries save on r
   directRetire.update(activity([]), allowed);
   expect(retire2).toHaveBeenCalledTimes(1);
   expect(stored2).toEqual([{ id: sentId2, interruptions: [JSON.stringify(['broken-save-2', 1])], retiredAt: 1_000 }]);
+});
+
+it('keeps the boot window open when the persisted notice file is temporarily unreadable and avoids duplicates on recovery', () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(1_000);
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'startup-interrupted-notice-'));
+  const filePath = path.join(tmpDir, 'startup-interrupted-notices.json');
+  storageFixture.scope = `scope-${tmpDir}`;
+  storageFixture.filePath = filePath;
+  try {
+    const send = vi.fn((_id: string, _tasks: readonly StartupInterruptedTask[]) => true);
+    const alreadySent = task('already-sent', 'already-sent:1');
+    const fresh = task('fresh', 'fresh:1');
+
+    const firstBoot = createStartupInterruptedNotice(send, vi.fn());
+    firstBoot.online('acct');
+    firstBoot.update(activity([alreadySent]), allowed, 'acct');
+    expect(send).toHaveBeenCalledTimes(1);
+    const savedRaw = fs.readFileSync(filePath, 'utf-8');
+
+    fs.writeFileSync(filePath, '{corrupted-json', 'utf-8');
+
+    const secondBoot = createStartupInterruptedNotice(send, vi.fn());
+    secondBoot.online('acct');
+    secondBoot.update(activity([alreadySent, fresh]), allowed, 'acct');
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(fs.readFileSync(filePath, 'utf-8')).toBe('{corrupted-json');
+
+    fs.writeFileSync(filePath, savedRaw, 'utf-8');
+    secondBoot.update(activity([alreadySent]), allowed, 'acct');
+    expect(send).toHaveBeenCalledTimes(1);
+
+    const thirdBoot = createStartupInterruptedNotice(send, vi.fn());
+    fs.writeFileSync(filePath, '{corrupted-json', 'utf-8');
+    thirdBoot.online('acct');
+    thirdBoot.update(activity([alreadySent, fresh]), allowed, 'acct');
+    expect(send).toHaveBeenCalledTimes(1);
+
+    fs.writeFileSync(filePath, savedRaw, 'utf-8');
+    thirdBoot.update(activity([alreadySent, fresh]), allowed, 'acct');
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(send.mock.calls[1][1]).toEqual([fresh]);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

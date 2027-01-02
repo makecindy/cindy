@@ -33,10 +33,18 @@ const storage = createOverrideSettingsFile<{ notices: Notice[] }>({
 
 type FinishNotice = (activity: StartupInterruptedActivity, eligible: (task: StartupInterruptedTask) => boolean) => void;
 
+function readStoredNotices(): Notice[] | null {
+  try {
+    return storage.readStrict().notices;
+  } catch {
+    return null;
+  }
+}
+
 export function createStartupInterruptedNotice(
   send: (id: string, tasks: readonly StartupInterruptedTask[]) => boolean | void,
   refresh: (account: string, finish: FinishNotice) => void | Promise<void>,
-  read = () => storage.read().notices,
+  read: () => Notice[] | null = readStoredNotices,
   save = (notices: Notice[]) => storage.writePatch({ notices }),
   retire = retireMobileNotification,
 ) {
@@ -51,6 +59,7 @@ export function createStartupInterruptedNotice(
     const now = Date.now();
     const unresolved = activity.unresolved && new Set(activity.unresolved);
     const stored = read();
+    if (stored === null) return false;
     const storedIds = new Set(stored.map(item => item.id));
     const pending = (pendingNotices.get(account) ?? []).filter(item => !storedIds.has(item.id));
     const pendingIds = new Set(pending.map(item => item.id));
