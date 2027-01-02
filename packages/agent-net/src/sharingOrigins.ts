@@ -65,15 +65,15 @@ export async function syncAgentNetSharingOrigins(options: {
   const published = [...deduped.values()];
   if (published.length > 128) throw new Error('AGENT_NET_ORIGIN_LIMIT');
   const floorKey = originFloorKey(client, certificate);
-  const computeIssuedAt = (minFloor = 0) => {
+  const computeIssuedAt = () => {
     const localNow = Date.now();
     const calibrated = client.proofNow ? Math.min(client.proofNow(), localNow) : localNow;
-    const floor = Math.min(localNow, Math.max(minFloor, readOriginFloor(client, floorKey)));
+    const floor = Math.min(localNow, readOriginFloor(client, floorKey));
     return Math.max(certificate.issuedAt, calibrated, floor);
   };
-  const buildSigned = async (minFloor = 0) => {
+  const buildSigned = async (overrideIssuedAt?: number) => {
     const signedOffset = client.clockOffsetMs?.() ?? 0;
-    const issuedAt = computeIssuedAt(minFloor);
+    const issuedAt = overrideIssuedAt ?? computeIssuedAt();
     const plain = { v: 2 as const, networkId: certificate.networkId, certificate, issuedAt, origins: published };
     const signature = await signer.sign(sharingOriginsPayload(plain));
     assertCurrent();
@@ -93,15 +93,17 @@ export async function syncAgentNetSharingOrigins(options: {
       const retryIssuedAtSkew = err?.status === 400 && err.code === 'INVALID_SHARING_ORIGINS'
         && Boolean(client.clockOffsetMs && client.proofNow)
         && Math.abs(computeIssuedAt() - initial.issuedAt) > AGENT_NET_CLOCK_OFFSET_CLEAR_MS;
-      const staleFloor = Math.min(Date.now(), initial.issuedAt + 1_000);
+      const knownFloor = Math.max(certificate.issuedAt, readOriginFloor(client, floorKey));
+      const staleCap = Math.min(Date.now(), initial.issuedAt + 1_000);
       const retryStale = err?.status === 409 && err.code === 'STALE_SHARING_ORIGINS'
         && Boolean(client.proofNow)
-        && staleFloor > initial.issuedAt;
+        && staleCap > initial.issuedAt
+        && knownFloor <= staleCap;
       if (!retryAuthSkew && !retryIssuedAtSkew && !retryStale) {
         throw error;
       }
       assertCurrent();
-      const retried = await buildSigned(retryStale ? staleFloor : 0);
+      const retried = await buildSigned(retryStale ? staleCap : undefined);
       await client.request('POST', '/sharing-origins', retried.payload, { signal: controller.signal, retryClockSkew: false });
       publishedIssuedAt = retried.issuedAt;
     }
