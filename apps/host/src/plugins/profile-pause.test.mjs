@@ -38,6 +38,7 @@ import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { chromiumUnavailable, testChromiumExecutable } from '../test-support/hook-plugin-fixture.mjs';
 import { prepareHostPluginAssets } from './assets.mjs';
 import { createHeadlessPluginSandbox } from './chromium-sandbox.ts';
+import { createSchedulePluginCheck } from '../agent/schedulePluginCheckCore.ts';
 import { createHostPluginRuntime } from './runtime.ts';
 
 const require = createRequire(new URL('../../../desktop/package.json', import.meta.url));
@@ -379,6 +380,42 @@ function profileMonitor(t, f, beforeInputRelease = () => {}) {
     rebuilt: () => rebuilt, refreshed: () => refreshed,
   };
 }
+
+test('an unrelated plugin update preserves an automation check at the wait limit', async t => {
+  const f = await fixture(t, { resident: false });
+  let asked = 0;
+  const check = createSchedulePluginCheck({
+    readiness: id => f.runtime.controlPointReadiness(id),
+    screen: async () => {
+      asked++;
+      await f.runtime.builtinChanges.stop('other-plugin');
+      return { action: 'allow' };
+    },
+    waitMs: 0,
+  }, () => undefined);
+  assert.deepEqual(await check('will-schedule-run', {}, { pluginId: f.id, onFailure: 'block' }), { action: 'allow' });
+  assert.equal(asked, 1);
+});
+
+test('an automation waits for its check plugin through a hold and an update, and a disabled one is not waited for', async t => {
+  const f = await fixture(t);
+  const ready = () => f.runtime.controlPointReadiness(f.id);
+  const beforeHold = ready();
+  assert.equal(beforeHold.isCurrent(), true);
+  f.hold();
+  assert.equal(ready(), null);
+  await f.runtime.resumeAfterDesktop();
+  assert.equal(beforeHold.isCurrent(), false);
+  const beforeUpdate = ready();
+  await f.runtime.builtinChanges.stop(f.id);
+  assert.equal(ready(), null);
+  f.runtime.builtinChanges.resume(f.installed);
+  assert.equal(beforeUpdate.isCurrent(), false);
+  assert.equal(ready().isCurrent(), true);
+  await f.runtime.setEnabled(f.id, false);
+  assert.equal(ready().isCurrent(), true);
+  assert.equal(f.runtime.controlPointReadiness('missing').isCurrent(), true);
+});
 
 test('Host retries a failed pause cleanup and publishes one current list and state', async t => {
   installBrowserSubstitute(t);
@@ -1021,13 +1058,13 @@ test('enabling a plugin that still declares badge replays the retained unread st
   installBrowserSubstitute(t);
   const f = await fixture(t, { resident: false, badge: true });
   await f.runtime.reconcile();
-  markGhostUnread(f.id, 'summary', 1);
+  markGhostUnread(f.id, 'summary', 1, true);
   await f.runtime.setEnabled(f.id, false);
   f.pushes.length = 0;
   await f.runtime.setEnabled(f.id, true);
   assert.equal(readGhostUnread(f.id)?.at, 1);
   assert.ok(f.pushes.some((push) => push.channel === 'ghosts:badge' &&
-    push.payload.ghostId === f.id && push.payload.unread === true));
+    push.payload.ghostId === f.id && push.payload.unread === true && push.payload.needsAction === true));
 });
 
 test('same-account hold->resume invalidates an in-flight reload', async t => {

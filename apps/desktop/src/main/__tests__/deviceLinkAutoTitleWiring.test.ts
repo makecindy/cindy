@@ -182,7 +182,7 @@ describe('device-link auto-title wiring', () => {
     );
     const updateBody = handlerBody('INPUT_UPDATE_CONTENT', 'INPUT_MOVE');
     expect(updateBody).toMatch(
-      /await materializeQueuedOssAttachmentsDeferred\(\s*sid,\s*parsed,\s*remote\s*\?\s*\{\s*peerDeviceId:\s*getDeviceLinkInvokeContext\(\)\?\.controllerDeviceId\s*\}\s*:\s*\{\s*reportMissingSource:\s*true\s*\},?\s*\)/,
+      /await materializeQueuedOssAttachmentsDeferred\(\s*sid,\s*parsed,\s*\{\s*\.\.\.\(remote\s*\?\s*\{\s*peerDeviceId:\s*getDeviceLinkInvokeContext\(\)\?\.controllerDeviceId\s*\}\s*:\s*\{\s*reportMissingSource:\s*true\s*\}\),\s*keepRemoteRefs:\s*collectQueuedAttachmentRefs\(row\),?\s*\},?\s*\)/,
     );
   });
 

@@ -3,6 +3,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { drizzle } from 'drizzle-orm/better-sqlite3';
+import { createDbClientForHandle } from '../../desktop/src/main/localDb/client/createDbClientForHandle.js';
+import { clearCurrentDbClient, setCurrentDbClient } from '../../desktop/src/main/localDb/client/current.js';
+import * as schema from '../../desktop/src/main/localDb/schema.js';
+import { lifoCleanup } from './test-support/cleanup.mjs';
+import { createMigratedDb } from './test-support/plugin-target-queue-fixture.js';
 import { getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../../desktop/src/main/appSessionState.js';
 import { imChatProjectDefaults } from '../../desktop/src/main/im/shared/chatOverrides.js';
 import { writeImChatSettings } from '../../desktop/src/main/im/shared/chatSettingsStore.js';
@@ -33,7 +39,7 @@ function fixture(t: import('node:test').TestContext, ownerId: string) {
 
 function createRuntime(ownerRoot: string, isCurrent: () => boolean) {
   return createHostOfficialTelegramRuntime({
-    owner: {}, ownerRoot, isCurrent, assertWritable() {},
+    owner: { client: {} }, ownerRoot, isCurrent, assertWritable() {},
     accountFingerprint: 'fixture-account', agents: [], deviceInfo: {},
     getAuthToken: async () => null, refreshAuthToken: async () => null, getTelegramUrl: () => '',
     createTransport: () => ({ send: () => false, close() {}, connect() {} }),
@@ -43,7 +49,8 @@ function createRuntime(ownerRoot: string, isCurrent: () => boolean) {
   } as unknown as RuntimePorts);
 }
 
-test('the official runtime installs owner project ports while running and withdraws only its own', async t => {
+test('the official runtime installs owner project ports while running and withdraws only its own', async context => {
+  const t = lifoCleanup(context);
   const { ownerRoot, projectDir } = fixture(t, 'project-ports-owner');
   const stamp = getActiveDataOwnerPushStamp();
   let current = true;
@@ -67,6 +74,7 @@ test('the official runtime installs owner project ports while running and withdr
   current = false;
   assert.deepEqual(installed.projectWorkspaces(), {});
   await assert.rejects(installed.listProviders(), /Account changed/);
+  assert.throws(() => installed.projectPermissionMode('alpha'), /Account changed/);
   current = true;
 
   await first.pause();
@@ -86,9 +94,35 @@ test('the official runtime installs owner project ports while running and withdr
   assert.equal(imChatProjectDefaults('feishu', bot, 'g/oc_bound', projectDir), null);
 });
 
+test('an explicit project sync refreshes the shared list even while every official channel is off', async context => {
+  const t = lifoCleanup(context);
+  const { profile, ownerRoot, projectDir } = fixture(t, 'project-sync-owner');
+  const stamp = getActiveDataOwnerPushStamp();
+  const db = await createMigratedDb(path.join(profile, 'projects.db'));
+  const client = createDbClientForHandle({ db, drizzle: drizzle(db, { schema }) });
+  setCurrentDbClient(client, 'project-sync-owner');
+  t.after(() => { clearCurrentDbClient(client); db.close(); });
+  const added = path.join(profile, 'project-beta');
+  fs.mkdirSync(added);
+  const remember = db.prepare('INSERT INTO recent_workdirs (path, last_used_at) VALUES (?, ?)');
+  remember.run(projectDir, 1000);
+  const runtime = createRuntime(ownerRoot, () => getActiveDataOwnerPushStamp().ownerGeneration === stamp.ownerGeneration);
+  t.after(() => runtime.close());
+  runtime.start();
+  const ports = getImProjectPorts();
+  assert.ok(ports);
+  await ports.syncProjectWorkspaces();
+  assert.deepEqual(Object.values(ports.projectWorkspaces()), [projectDir]);
+  remember.run(added, 2000);
+  await ports.syncProjectWorkspaces();
+  assert.deepEqual(Object.values(ports.projectWorkspaces()).sort(), [projectDir, added].sort());
+  await runtime.pause();
+  await assert.rejects(ports.syncProjectWorkspaces(), /paused/);
+});
+
 test('installed project ports are released by reference', () => {
   const deps = {
-    workspaces: () => ({}), syncWorkspaces: async () => {}, routePorts: {} as never,
+    workspaces: () => ({}), removedProjects: () => ({}), syncWorkspaces: async () => {}, loadCatalog: async () => null, routePorts: {} as never,
     listProviders: async () => [], isCurrent: () => true, assertCurrent() {}, log: { warn() {} },
   };
   const older = createHostImProjectPorts(deps);

@@ -1371,6 +1371,20 @@ it.each([PluginDetailView, AndroidDetailView])("limits permission summaries to f
   expect(card().textContent).not.toContain("Full permission title 5");
 });
 
+it.each([PluginDetailView, AndroidDetailView])("shows where the account may need to be reconnected beside other notices (%#)", (DetailView) => {
+  const model = pluginDetailModel(row as any, row.item as any, true, false, false);
+  const p = { row, enabled: true, online: true, busy: false, settingsOpen: false, model,
+    onEnabledChange: vi.fn(), onOpen: vi.fn(), onNewTask: vi.fn(), onChooseTask: vi.fn(), onResolveStatus: vi.fn() };
+  const { container, rerender } = mount(DetailView, p);
+  const notice = () => container.querySelector('[data-testid="plugins.accountReconnect"]');
+  expect(notice()).toBeNull();
+  for (const accountReconnect of ["here", "source"] as const) {
+    rerender({ ...p, model: { ...model, runtimeIssue: "fused", accountReconnect } });
+    expect(notice()!.textContent).toContain("plugins.detail.accountReconnect." + accountReconnect);
+    expect(container.querySelector('[data-testid="plugins.status"]')).not.toBeNull();
+  }
+});
+
 it.each([PluginDetailView, AndroidDetailView])("keeps unknown-result recovery reachable while detail mutations are blocked (%#)", (DetailView) => {
   const onPress = vi.fn();
   const managementNotice = { title: "Result unconfirmed", actions: [{ label: "Check result", testID: "check-result", disabled: false, onPress }] };

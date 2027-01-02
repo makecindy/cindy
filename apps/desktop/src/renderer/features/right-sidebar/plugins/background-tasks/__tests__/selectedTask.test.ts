@@ -1,8 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
-import type { AgentTaskUpdate } from '@/lib/makerChatStore';
+import type { AgentTaskUpdate, ChatMessage } from '@/lib/makerChatStore';
 import type { SessionTaskItem } from '../listSessionTasks';
-import { resolveSelectedTaskItem } from '../selectedTask';
+import {
+  canLocateBashTaskInSession,
+  findUniqueReceiptBashItem,
+  resolveSelectedTaskItem,
+} from '../selectedTask';
 
 const executorUpdate = (status: AgentTaskUpdate['status']): AgentTaskUpdate => ({
   provider: 'claude-code',
@@ -61,5 +65,218 @@ describe('resolveSelectedTaskItem', () => {
     expect(resolveSelectedTaskItem({ ...base, running: [{ ...owner, toolUseId: 'tu_2' }] })).toBeNull();
     expect(resolveSelectedTaskItem({ ...base, running: [{ ...owner, toolUseId: undefined }] })).toBeNull();
     expect(resolveSelectedTaskItem({ ...base, running: [{ ...owner, kind: 'agent' }] })).toBeNull();
+  });
+
+  it('resolves a chat-only bash item by unique launch receipt even when synthetic workflow fallback is present', () => {
+    const bashItem: SessionTaskItem = {
+      key: 'tu-1',
+      kind: 'bash',
+      title: 'Run tests',
+      status: 'completed',
+      provider: 'claude-code',
+      toolUseId: 'tu-1',
+      orderIndex: 0,
+    };
+    const synthetic: SessionTaskItem = {
+      key: 'job-1',
+      taskId: 'job-1',
+      kind: 'workflow',
+      title: '',
+      status: 'completed',
+      provider: 'claude-code',
+      orderIndex: -1,
+    };
+    const messages: ChatMessage[] = [
+      {
+        clientId: 'c1',
+        role: 'tool_use',
+        content: '',
+        toolUseId: 'tu-1',
+        toolName: 'Bash',
+        toolInput: { command: 'pnpm test', run_in_background: true },
+      },
+      {
+        clientId: 'r1',
+        role: 'tool_result',
+        toolUseId: 'tu-1',
+        content: 'Command running in background with ID: job-1. Output is being written to: /tmp/job-1.output',
+      },
+    ];
+
+    expect(
+      resolveSelectedTaskItem({
+        selectedKey: 'job-1',
+        running: [],
+        completed: [bashItem],
+        synthetic,
+        taskUpdates: new Map(),
+        messages,
+      }),
+    ).toEqual({ ...bashItem, taskId: 'job-1' });
+    expect(bashItem.taskId).toBeUndefined();
+  });
+
+  it('does not match an ambiguous receipt shared by two launches', () => {
+    const itemA: SessionTaskItem = {
+      key: 'tu-a',
+      kind: 'bash',
+      title: 'Build',
+      status: 'completed',
+      provider: 'claude-code',
+      toolUseId: 'tu-a',
+      orderIndex: 0,
+    };
+    const itemB: SessionTaskItem = {
+      key: 'tu-b',
+      kind: 'bash',
+      title: 'Test',
+      status: 'completed',
+      provider: 'claude-code',
+      toolUseId: 'tu-b',
+      orderIndex: 1,
+    };
+    const messages: ChatMessage[] = [
+      {
+        clientId: 'ca',
+        role: 'tool_use',
+        content: '',
+        toolUseId: 'tu-a',
+        toolName: 'Bash',
+        toolInput: { command: 'build', run_in_background: true },
+      },
+      {
+        clientId: 'ra',
+        role: 'tool_result',
+        toolUseId: 'tu-a',
+        content: 'Command running in background with ID: dup-1. Output is being written to: /tmp/dup-1.output',
+      },
+      {
+        clientId: 'cb',
+        role: 'tool_use',
+        content: '',
+        toolUseId: 'tu-b',
+        toolName: 'Bash',
+        toolInput: { command: 'test', run_in_background: true },
+      },
+      {
+        clientId: 'rb',
+        role: 'tool_result',
+        toolUseId: 'tu-b',
+        content: 'Command running in background with ID: dup-1. Output is being written to: /tmp/dup-1.output',
+      },
+    ];
+
+    expect(findUniqueReceiptBashItem('dup-1', messages, [itemA, itemB])).toBeNull();
+  });
+});
+
+describe('canLocateBashTaskInSession', () => {
+  const bashCall = (
+    toolUseId: string,
+    extra: Partial<ChatMessage> = {},
+  ): ChatMessage => ({
+    clientId: `c-${toolUseId}`,
+    role: 'tool_use',
+    content: '',
+    toolUseId,
+    toolName: 'Bash',
+    toolInput: { command: 'pnpm test', run_in_background: true },
+    ...extra,
+  });
+
+  const receipt = (toolUseId: string, taskId: string): ChatMessage => ({
+    clientId: `r-${toolUseId}-${taskId}`,
+    role: 'tool_result',
+    toolUseId,
+    content: `Command running in background with ID: ${taskId}. Output is being written to: /tmp/${taskId}.output`,
+  });
+
+  it.each(['running', 'completed', 'failed', 'stopped'] as const)(
+    'returns true when taskUpdates contains a %s local_bash record',
+    (status) => {
+      const update = executorUpdate(status);
+      expect(
+        canLocateBashTaskInSession({
+          taskId: 'bash_1',
+          messages: [],
+          taskUpdates: new Map([['bash_1', update]]),
+          isSessionStreaming: false,
+        }),
+      ).toBe(true);
+    },
+  );
+
+  it('returns true when persisted backgroundBashResult matches on history replay', () => {
+    expect(
+      canLocateBashTaskInSession({
+        taskId: 'bash_1',
+        messages: [
+          bashCall('tu-1', {
+            agentTaskStatus: 'failed',
+            backgroundBashResult: { taskId: 'bash_1', summary: 'exit code 1' },
+          }),
+        ],
+        taskUpdates: new Map(),
+        isSessionStreaming: false,
+      }),
+    ).toBe(true);
+  });
+
+  it('returns true when a unique launch receipt locates the command in chat history', () => {
+    expect(
+      canLocateBashTaskInSession({
+        taskId: 'bash_1',
+        messages: [bashCall('tu-1'), receipt('tu-1', 'bash_1')],
+        taskUpdates: new Map(),
+        isSessionStreaming: false,
+      }),
+    ).toBe(true);
+  });
+
+  it('returns false when background records are cleared and no chat message matches', () => {
+    expect(
+      canLocateBashTaskInSession({
+        taskId: 'bash_1',
+        messages: [],
+        taskUpdates: new Map(),
+        isSessionStreaming: false,
+      }),
+    ).toBe(false);
+  });
+
+  it('returns false when two launches share the same receipt taskId', () => {
+    expect(
+      canLocateBashTaskInSession({
+        taskId: 'bash_1',
+        messages: [
+          bashCall('tu-1'),
+          receipt('tu-1', 'bash_1'),
+          bashCall('tu-2'),
+          receipt('tu-2', 'bash_1'),
+        ],
+        taskUpdates: new Map(),
+        isSessionStreaming: false,
+      }),
+    ).toBe(false);
+  });
+
+  it('returns false when the launch result is an error with no persisted status or update', () => {
+    expect(
+      canLocateBashTaskInSession({
+        taskId: 'bash_1',
+        messages: [
+          bashCall('tu-1'),
+          receipt('tu-1', 'bash_1'),
+          {
+            clientId: 'r-err',
+            role: 'tool_result',
+            toolUseId: 'tu-1',
+            content: '<tool_use_error>Command rejected</tool_use_error>',
+          },
+        ],
+        taskUpdates: new Map(),
+        isSessionStreaming: false,
+      }),
+    ).toBe(false);
   });
 });

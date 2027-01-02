@@ -15,7 +15,7 @@ import { sanitizeSessionChipTitle } from './sessionLinkPaste';
 export { LONG_PASTE_LINE_THRESHOLD, LONG_PASTE_CHAR_THRESHOLD, LONG_PASTE_MAX_CHARS, isLongPasteText, countPasteLines } from './longPasteText';
 
 export function htmlCarriesOwnChipMarkup(html: string): boolean {
-  return /data-(?:mention-chip|pasted-text-chip|composer-quote|quick-start-pill)/.test(html);
+  return /data-(?:mention-chip|pasted-text-chip|composer-quote|quick-start-pill)/i.test(html);
 }
 
 

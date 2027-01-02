@@ -17,7 +17,7 @@ import { setCurrentDbClient, clearCurrentDbClient } from '../../../desktop/src/m
 export const BUNDLED = fileURLToPath(new URL('../../../desktop/resources/system-skills', import.meta.url));
 
 function fakeCodexScript(log) {
-  return `#!${process.execPath}
+  return `
 const fs = require('node:fs');
 const readline = require('node:readline');
 const ephemeral = process.argv.includes('cli_auth_credentials_store="ephemeral"');
@@ -73,13 +73,16 @@ export async function learnFixture(t, { publish = true } = {}) {
   fs.mkdirSync(rgDir, { recursive: true });
   fs.writeFileSync(path.join(rgDir, process.platform === 'win32' ? 'rg.exe' : 'rg'), '');
   const codexRequests = path.join(root, 'codex-requests.jsonl');
-  if (process.platform !== 'win32') fs.writeFileSync(path.join(root, 'codex'), fakeCodexScript(codexRequests), { mode: 0o755 });
+  if (process.platform !== 'win32') {
+    fs.writeFileSync(path.join(root, 'codex.cjs'), fakeCodexScript(codexRequests));
+    fs.writeFileSync(path.join(root, 'codex'), `#!/bin/sh\nexec '${process.execPath.replaceAll("'", "'\\''")}' "$0.cjs" "$@"\n`, { mode: 0o755 });
+  }
   const sessions = new Map();
   const mcp = createHostMcpRuntime({ appServerIds: () => [], getRemoteMcpBridgeToken: () => null });
   t.after(() => mcp.close());
   const graph = createHostAgentGraph({ userDataDir: profile, harnessRoot, gateway: null,
     getManagedSkills: () => catalog.listCindyManagedSkills(),
-    binaryPath: path.join(root, 'claude'), codexBinaryPath: path.join(root, 'codex'), piBinaryPath: path.join(root, 'pi'),
+    binaryPath: () => path.join(root, 'claude'), codexBinaryPath: () => path.join(root, 'codex'), piBinaryPath: path.join(root, 'pi'),
     mcpRuntime: mcp, mcpProviders: [],
     storage: { get: async id => (sessions.has(id) ? { id, agentKind: sessions.get(id).agentKind, reviewMode: false, remoteHostId: null } : null) },
     providerConfig: {

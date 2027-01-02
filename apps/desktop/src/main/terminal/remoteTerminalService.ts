@@ -619,6 +619,7 @@ export class RemoteTerminalHostService {
 
   private onPtyData(session: RemoteTerminalSession, chunk: string): void {
     if (!chunk) return;
+    session.lastActivityAt = this.now();
     const sliceMaxBytes = Math.max(4, Math.min(this.maxPushBytes, READ_MAX_BYTES));
     const parts = splitAllByUtf8Bytes(chunk, sliceMaxBytes);
     for (const data of parts) {

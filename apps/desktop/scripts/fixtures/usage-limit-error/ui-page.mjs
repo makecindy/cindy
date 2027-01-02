@@ -21,12 +21,23 @@ export default {
     cancelled: { about: 'No automatic continuation: the summary still names the limit and its expected reset' },
     tail: { about: 'Persisted error uses the same summary' },
     history: { about: 'Older error row in the message stream names the usage limit' },
+    'gateway-history': { about: 'A saved personal Cindy AI budget error links to billing', viewport: { width: 380, height: 220 } },
     narrow: { about: 'Summary and actions wrap on a narrow display', viewport: { width: 320, height: 480 } },
     'acp-after-switch': { about: 'Both notices identify Antigravity and the same reset instead of the saved OpenAI source' },
     'acp-unknown-source': { about: 'Both notices retain the reset without naming an unverified source' },
     'acp-host-routed-history': { about: 'The historical quota card names Antigravity for a host-routed plugin source' },
   },
   async check(page, ui) {
+    if (ui.case === 'gateway-history') {
+      const card = page.getByTestId('error-message-card');
+      await card.waitFor();
+      if (ui.role === 'after') {
+        await card.getByText(await ui.t('chat.errorBanner.gatewayQuotaExhausted'), { exact: true }).waitFor();
+        await card.getByRole('button', { name: await ui.t('chat.errorBanner.viewBalance'), exact: true }).waitFor();
+        assert.equal(await card.getByText(/budget_exceeded/).count(), 0);
+      }
+      return;
+    }
     if (ui.case === 'context-usage-unknown') {
       await page.getByText(await ui.t('ipcError.MODEL_CONTEXT_USAGE_UNKNOWN')).waitFor();
       await page.getByRole('button', { name: await ui.t('chat.forkRecovery.selectModel') }).waitFor();

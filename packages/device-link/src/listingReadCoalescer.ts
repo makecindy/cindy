@@ -140,16 +140,30 @@ function cloneInvokeResult(result: InvokeResultPayload): InvokeResultPayload {
   return JSON.parse(JSON.stringify(result)) as InvokeResultPayload;
 }
 
-function cloneFlightFailureForWaiter(error: unknown): unknown {
+function cloneFlightFailureForWaiter(error: unknown, waiterTimeoutMs: number): unknown {
   if (error instanceof DeviceLinkUnsentInvokeError) {
     return new DeviceLinkUnsentInvokeError();
   }
   if (error instanceof DeviceLinkError) {
     return Object.assign(new DeviceLinkError(error.code, error.message), {
       ...(error.inFlight !== undefined ? { inFlight: error.inFlight } : {}),
+      ...(error.awaitingPeerAckMs !== undefined && error.awaitingPeerAckMs >= waiterTimeoutMs
+        ? { awaitingPeerAckMs: error.awaitingPeerAckMs, sharedFailure: error.sharedFailure ?? error } : {}),
     });
   }
   return error;
+}
+
+function mergeFreshRead(flight: ListingFlight, incoming: InvokePayload): void {
+  flight.requireFresh = true;
+  const payload = flight.basePayload;
+  if (payload.channel !== 'maker:list-agent-skills' && payload.channel !== 'maker:list-agent-commands') return;
+  const options = payload.args[1] as Record<string, unknown> | undefined;
+  const next = incoming.args[1] as Record<string, unknown> | undefined;
+  if (!options?.paletteRefreshId || options.paletteRefreshId === next?.paletteRefreshId) return;
+  const merged = { ...options };
+  delete merged.paletteRefreshId;
+  flight.basePayload = { ...payload, args: [payload.args[0], merged] };
 }
 
 function ensureFreshListingPayload(payload: InvokePayload, requireFresh: boolean): InvokePayload {
@@ -268,7 +282,7 @@ export class RemoteListingReadCoalescer {
     if (existingSlot && !existingSlot.active.settled) {
       if (!existingSlot.active.dispatched) {
         if (existingSlot.active.waiters.length >= MAX_QUEUED_WAITERS) return null;
-        if (normalized.fresh) existingSlot.active.requireFresh = true;
+        if (normalized.fresh) mergeFreshRead(existingSlot.active, payload);
         return this.attachWaiter(existingSlot, existingSlot.active, effectiveTimeoutMs, options, false);
       }
       if (!normalized.fresh && !existingSlot.followUp) {
@@ -285,7 +299,7 @@ export class RemoteListingReadCoalescer {
           runWire,
         );
       } else if (normalized.fresh) {
-        existingSlot.followUp.requireFresh = true;
+        mergeFreshRead(existingSlot.followUp, payload);
       }
       return this.attachWaiter(existingSlot, existingSlot.followUp, effectiveTimeoutMs, options, true);
     }
@@ -445,8 +459,10 @@ export class RemoteListingReadCoalescer {
     live.forEach((waiter, idx) => {
       const budget = admissionBudgets[idx]!;
       waiter.admissionDeadlineAt = now + budget;
-      if (budget < slotBudgetMs) {
+      if (budget < slotBudgetMs || waiter.everDispatched) {
         this.armWaiterTimer(slot, flight, waiter, budget, waiter.everDispatched);
+      } else {
+        this.clearWaiterTimer(waiter);
       }
     });
 
@@ -524,7 +540,13 @@ export class RemoteListingReadCoalescer {
               continue;
             }
             waiter.settled = true;
-            waiter.reject(cloneFlightFailureForWaiter(error));
+            if (!flight.dispatched && waiter.everDispatched && error instanceof DeviceLinkError && error.code === 'BACKPRESSURE') {
+              const timeoutErr = new DeviceLinkError('INVOKE_TIMEOUT', `no invoke-result within ${waiter.timeoutMs}ms`);
+              timeoutErr.inFlight = true;
+              waiter.reject(timeoutErr);
+            } else {
+              waiter.reject(cloneFlightFailureForWaiter(error, waiter.timeoutMs));
+            }
           }
         }
         this.advanceSlot(slot, flight);

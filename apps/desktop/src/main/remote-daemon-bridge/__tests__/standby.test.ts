@@ -23,7 +23,7 @@ vi.mock('../../../../../remote-daemon/src/service/windowsStandby.js', () => ({
   windowsStandbyRemoved: hooks.taskRemoved,
   rememberWindowsStandby: vi.fn(),
 }));
-vi.mock('../index.desktop.js', () => {
+vi.mock('../bridgeCore.js', () => {
   const client = { isDesktopStandby: true, get currentRemoteDesktop() { return hooks.busy ? {} : null; }, get matchesDesktopVersion() { return hooks.matches; }, syncEdgeConfig: hooks.send, disconnect: () => { hooks.attached = false; } };
   return {
     getActiveRemoteDaemonBridge: () => hooks.attached ? client : null,
@@ -162,6 +162,47 @@ it('respects a removed standby task across retries and restarts until desktop sh
     stop();
     hooks.attached = false;
     vi.useRealTimers();
+    fs.rmSync(profile, { recursive: true, force: true });
+  }
+});
+
+it('is finished only after a stop request is saved, and tells an attach in progress that it has stopped', async () => {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'standby-closing-'));
+  const file = stopRequestPath(path.join(profile, 'remote-desktop-service'));
+  const saving = Promise.withResolvers<void>();
+  const attaching = Promise.withResolvers<boolean>();
+  const options: Parameters<typeof startDesktopStandby>[0] = {
+    profile, installDir: profile, serviceName: 'cindy', scope: () => 'owner',
+    settings: () => ({ remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] }),
+    config: async () => null, disableDesktop: () => saving.promise, loadIce: async () => ({ kind: 'stun' }),
+    onActivity: vi.fn(), onChange: () => () => {},
+  };
+  const settledBy = async (stop: ReturnType<typeof startDesktopStandby>, finish: () => void) => {
+    let settled = false;
+    const done = stop.settled().then(() => { settled = true; });
+    for (let turn = 0; turn < 12; turn++) await Promise.resolve();
+    expect(settled).toBe(false);
+    finish();
+    await done;
+  };
+  vi.clearAllMocks();
+  hooks.attached = false;
+  try {
+    const attach = startDesktopStandby(options);
+    hooks.attach.mockImplementation(() => attaching.promise);
+    await vi.waitFor(() => expect(hooks.attach).toHaveBeenCalledOnce());
+    const { stopped } = hooks.attach.mock.calls[0]![0] as { stopped: () => boolean };
+    expect(stopped()).toBe(false);
+    attach();
+    expect(stopped()).toBe(true);
+    await settledBy(attach, () => attaching.resolve(false));
+
+    fs.writeFileSync(file, 'stopped');
+    const stopping = startDesktopStandby(options);
+    stopping();
+    await settledBy(stopping, () => saving.resolve());
+    expect(fs.existsSync(file)).toBe(false);
+  } finally {
     fs.rmSync(profile, { recursive: true, force: true });
   }
 });

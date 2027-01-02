@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { providerShareGuestPeer, type ProviderShareListing, type ProviderShareOwned } from '@cindy/device-link';
+import { publishProviderShareAuthorityObservation } from '../../../desktop/src/main/device-link/providerShareListContinuity.js';
 import { createHostOwnedShareSnapshot, providerShareOwnedReadSequence } from './provider-share-owned.ts';
 
 const joined = '2026-12-01T00:00:00.000Z';
@@ -10,7 +11,7 @@ const row = (memberStatus = 'active'): ProviderShareOwned => ({
   requests: [],
 } as unknown as ProviderShareOwned);
 
-type Reply = { rows?: ProviderShareOwned[]; incomplete?: boolean; unavailable?: string[]; retained?: string[]; fail?: boolean };
+type Reply = { rows?: ProviderShareOwned[]; lost?: string; incomplete?: boolean; unavailable?: string[]; retained?: string[]; fail?: boolean };
 
 function harness() {
   const state = { authenticated: true, flicker: 0, scope: 'scope-1' };
@@ -25,6 +26,10 @@ function harness() {
       if (next.reply.incomplete) Object.defineProperty(listing, 'authorityIncomplete', { value: true });
       if (next.reply.unavailable) Object.defineProperty(listing, 'unavailableShareIds', { value: next.reply.unavailable });
       if (next.reply.retained) Object.defineProperty(listing, 'retainedShareIds', { value: next.reply.retained });
+      if (next.reply.lost !== undefined) {
+        Object.defineProperty(listing, 'authoritySource', { value: (id: string) => id === 'share-b' ? 'second' : 'first' });
+        Object.defineProperty(listing, 'authorityConfirmed', { value: (source: string) => source !== next.reply.lost });
+      }
       armed = state.flicker > 0;
       return listing;
     },
@@ -121,4 +126,24 @@ test('a finished read belongs to the snapshot generation that ran it', async () 
   h.reply({});
   await h.snapshot.refresh('retry');
   assert.ok(h.snapshot.lastReadFinished() > mark);
+});
+
+test('a list that misses one source still offers the others, and a source lost afterwards is no longer offered', async () => {
+  const h = harness();
+  assert.equal(h.snapshot.reachable(), null);
+  const second = { ...row(), shareId: 'share-b' };
+  const offered = () => {
+    const listed = h.snapshot.reachable()!;
+    return { shares: listed.shares.map(share => share.shareId), first: listed.confirmed('first'), second: listed.confirmed('second') };
+  };
+  h.reply({ rows: [row(), second], lost: '' });
+  await h.snapshot.refresh('test');
+  assert.deepEqual(offered(), { shares: ['share-a', 'share-b'], first: true, second: true });
+  const mark = providerShareOwnedReadSequence();
+  h.reply({ rows: [row(), second], lost: 'second', incomplete: true, retained: ['share-b'] });
+  await h.snapshot.refresh('test');
+  assert.deepEqual(offered(), { shares: ['share-a'], first: true, second: false });
+  assert.ok(h.snapshot.reachable()!.sequence > mark && h.snapshot.lastReadFinished() <= mark);
+  publishProviderShareAuthorityObservation({ received: false, shareIds: new Set(['share-a']), incomplete: true, isCurrent: () => true });
+  assert.deepEqual(offered(), { shares: [], first: false, second: false });
 });

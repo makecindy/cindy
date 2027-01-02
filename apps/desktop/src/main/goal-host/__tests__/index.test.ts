@@ -317,12 +317,111 @@ describe('ChatGPT goal admission', () => {
     expect(h.send).toHaveBeenCalledTimes(2);
   });
 
+  it.each([
+    ['at 7:50 PM', 20],
+    ['in 50 minutes', 20],
+    ['at Dec 21st, 2026 7:50 PM', 21],
+  ] as const)('resumes a custom Codex gateway goal on "Try again %s"', async (hint, day) => {
+    const now = new Date(2026, 11, 20, 19, 0).getTime();
+    vi.setSystemTime(now);
+    const provider = buildUserProvider({ id: 'gateway-a', name: 'Gateway A', runtimes: { codex: {
+      baseUrl: 'https://gateway.invalid/v1', wireProtocol: 'openai-responses',
+      models: [{ id: 'model-a', name: 'Model A' }],
+    } } });
+    setCustomProviders([provider]);
+    host.row.providerId = provider.id;
+    host.row.model = 'model-a';
+    const h = await start('codex', true);
+    h.finish({ codexErrorInfo: 'usageLimitExceeded', message: `429 usage_limit_reached: Try again ${hint}.` });
+    const resetAt = new Date(2026, 11, day, 19, 50).getTime();
+    await vi.advanceTimersByTimeAsync(resetAt - now - 1);
+    expect(await h.controller.getStatus('s1')).toMatchObject({ status: 'usageLimited', usageResetAt: resetAt });
+    expect(h.send).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(h.send).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['agentDeviceId', 'remoteHostId'] as const)(
+    'resumes a remote custom Codex gateway goal on a zoned reset hint over %s',
+    async field => {
+      const now = Date.parse('2026-12-23T19:40:00Z');
+      vi.setSystemTime(now);
+      const provider = buildUserProvider({ id: 'gateway-a', name: 'Gateway A', runtimes: { codex: {
+        baseUrl: 'https://gateway.invalid/v1', wireProtocol: 'openai-responses',
+        models: [{ id: 'model-a', name: 'Model A' }],
+      } } });
+      setCustomProviders([provider]);
+      host.row.providerId = provider.id;
+      host.row.model = 'model-a';
+      host.row[field] = 'other-computer';
+      const resetAt = Date.parse('2026-12-23T19:50:00Z');
+      const h = await start('codex', true);
+      h.finish({
+        codexErrorInfo: 'usageLimitExceeded', errorStatus: 429,
+        message: 'HTTP 429 usage_limit_reached: try again at 7:50 PM (UTC)',
+      });
+      await vi.advanceTimersByTimeAsync(resetAt - now - 1);
+      expect(await h.controller.getStatus('s1')).toMatchObject({ status: 'usageLimited', usageResetAt: resetAt });
+      expect(h.send).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(h.send).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it.each(['agentDeviceId', 'remoteHostId'] as const)(
+    'does not trust an unzoned reset hint on a remote custom Codex gateway goal over %s',
+    async field => {
+      const now = Date.parse('2026-12-23T19:40:00Z');
+      vi.setSystemTime(now);
+      const provider = buildUserProvider({ id: 'gateway-a', name: 'Gateway A', runtimes: { codex: {
+        baseUrl: 'https://gateway.invalid/v1', wireProtocol: 'openai-responses',
+        models: [{ id: 'model-a', name: 'Model A' }],
+      } } });
+      setCustomProviders([provider]);
+      host.row.providerId = provider.id;
+      host.row.model = 'model-a';
+      host.row[field] = 'other-computer';
+      const h = await start('codex', true);
+      h.finish({
+        codexErrorInfo: 'usageLimitExceeded', errorStatus: 429,
+        message: 'HTTP 429 usage_limit_reached: try again at 7:50 PM',
+      });
+      await vi.advanceTimersByTimeAsync(3 * 60 * 60 * 1000);
+      expect(await h.controller.getStatus('s1')).toMatchObject({ status: 'usageLimited', usageResetAt: null });
+      expect(h.send).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it('keeps a genuine rejection and its exhausted-window reset despite available credits', async () => {
     const h = await start();
     h.finish({ codexErrorInfo: 'usageLimitExceeded', message: 'Usage limit reached' });
     await vi.advanceTimersByTimeAsync(1000);
     expect(await h.controller.getStatus('s1')).toMatchObject({ status: 'usageLimited', usageResetAt: RESET });
     expect(h.send).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['248ms', '1.5s'])('waits at least 60 seconds before resuming after a short %s reset hint', async (hint) => {
+    const h = await start();
+    h.finish({ message: `Too many requests. Try again in ${hint}.`, errorStatus: 429 });
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await h.controller.getStatus('s1')).toMatchObject({ status: 'usageLimited', usageResetAt: NOW + 60_000 });
+    expect(h.send).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(59_998);
+    expect(h.send).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(h.send).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps waiting for a reset hint longer than 60 seconds', async () => {
+    const h = await start();
+    h.finish({ message: 'Too many requests. Try again in 5 minutes.', errorStatus: 429 });
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await h.controller.getStatus('s1')).toMatchObject({ status: 'usageLimited', usageResetAt: NOW + 5 * 60_000 });
+    expect(h.send).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(5 * 60_000 - 2);
+    expect(h.send).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(h.send).toHaveBeenCalledTimes(2);
   });
 
   it('leaves a rejection without a trustworthy reset stopped instead of retrying from credit data', async () => {

@@ -22,7 +22,7 @@ describe('AUTO_AUXILIARY_MODEL_CHAIN', () => {
   it('is the frozen cross-tenant chain, never a live price ranking', () => {
     expect(AUTO_AUXILIARY_MODEL_CHAIN).toEqual([
       'cat:xd:codex:deepseek/deepseek-v4-flash',
-      'cat:xd:codex:tencent/hy3',
+      'cat:xd:codex:tencent/hy4-flash',
       'cat:xd:codex:qwen/qwen3.8-flash',
     ]);
     expect(AUTO_AUXILIARY_MODEL_CHAIN_I18N_KEYS).toHaveLength(AUTO_AUXILIARY_MODEL_CHAIN.length);

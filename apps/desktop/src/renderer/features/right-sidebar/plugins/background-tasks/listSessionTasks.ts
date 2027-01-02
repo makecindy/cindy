@@ -96,6 +96,7 @@ function deriveKind(toolName: string | undefined, update: AgentTaskUpdate | unde
 
 function deriveTitle(
   kind: SessionTaskItem['kind'],
+  provider: SessionTaskItem['provider'],
   update: AgentTaskUpdate | undefined,
   toolInput: unknown,
 ): string {
@@ -123,7 +124,10 @@ function deriveTitle(
   return (
     compactText(
       update?.title ??
-        readInputString(toolInput, ['description', 'task', 'name']) ??
+        readInputString(
+          toolInput,
+          provider === 'acp' ? ['name', 'description', 'task'] : ['description', 'task', 'name'],
+        ) ??
         readInputString(toolInput, ['prompt']),
       TITLE_MAX,
     ) ?? ''
@@ -186,12 +190,10 @@ function findUpdate(
 const LOCAL_BASH_RECEIPT_RE =
   /^Command running in background with ID: (bash_[0-9a-f]{8})\. Output is being written to: /;
 
-function indexLocalBashUpdatesByReceipt(
+export function indexUniqueReceiptOwners(
   messages: readonly (Message | ChatMessage)[],
-  taskUpdates: ReadonlyMap<string, AgentTaskUpdate> | undefined,
-): ReadonlyMap<string, AgentTaskUpdate> {
-  const updateByToolUseId = new Map<string, AgentTaskUpdate>();
-  if (!taskUpdates || taskUpdates.size === 0) return updateByToolUseId;
+  readTaskId: (content: string) => string | undefined,
+): Map<string, string> {
   const callCounts = new Map<string, number>();
   const taskIdsByToolUseId = new Map<string, Set<string>>();
   const ownersByTaskId = new Map<string, Set<string | null>>();
@@ -202,20 +204,44 @@ function indexLocalBashUpdatesByReceipt(
       continue;
     }
     if (m.role !== 'tool_result' || typeof m.content !== 'string') continue;
-    const taskId = LOCAL_BASH_RECEIPT_RE.exec(m.content)?.[1];
+    const taskId = readTaskId(m.content);
     if (!taskId) continue;
-    const toolUseId = m.toolUseId || null;
-    ownersByTaskId.set(taskId, (ownersByTaskId.get(taskId) ?? new Set<string | null>()).add(toolUseId));
+    const toolUseId = typeof m.toolUseId === 'string' && m.toolUseId.length > 0 ? m.toolUseId : null;
+    ownersByTaskId.set(
+      taskId,
+      (ownersByTaskId.get(taskId) ?? new Set<string | null>()).add(toolUseId),
+    );
     if (toolUseId) {
-      taskIdsByToolUseId.set(toolUseId, (taskIdsByToolUseId.get(toolUseId) ?? new Set<string>()).add(taskId));
+      taskIdsByToolUseId.set(
+        toolUseId,
+        (taskIdsByToolUseId.get(toolUseId) ?? new Set<string>()).add(taskId),
+      );
     }
   }
+  const ownerByTaskId = new Map<string, string>();
   for (const [toolUseId, taskIds] of taskIdsByToolUseId) {
     if (taskIds.size !== 1 || callCounts.get(toolUseId) !== 1) continue;
     const [taskId] = taskIds;
+    if (ownersByTaskId.get(taskId)?.size === 1) {
+      ownerByTaskId.set(taskId, toolUseId);
+    }
+  }
+  return ownerByTaskId;
+}
+
+function indexLocalBashUpdatesByReceipt(
+  messages: readonly (Message | ChatMessage)[],
+  taskUpdates: ReadonlyMap<string, AgentTaskUpdate> | undefined,
+): ReadonlyMap<string, AgentTaskUpdate> {
+  const updateByToolUseId = new Map<string, AgentTaskUpdate>();
+  if (!taskUpdates || taskUpdates.size === 0) return updateByToolUseId;
+  const ownerByTaskId = indexUniqueReceiptOwners(
+    messages,
+    (content) => LOCAL_BASH_RECEIPT_RE.exec(content)?.[1],
+  );
+  for (const [taskId, toolUseId] of ownerByTaskId) {
     const update = taskUpdates.get(taskId);
     if (
-      ownersByTaskId.get(taskId)?.size === 1 &&
       update?.taskId === taskId &&
       update.taskType === 'local_bash' &&
       update.provider === 'claude-code' &&
@@ -352,7 +378,7 @@ export function listSessionTasks(input: {
       key: taskId ?? toolUseId ?? msg.clientId,
       ...(taskId ? { taskId } : {}),
       kind,
-      title: deriveTitle(kind, update, toolInput),
+      title: deriveTitle(kind, provider, update, toolInput),
       status,
       provider,
       ...(update ? { update } : {}),
@@ -387,7 +413,7 @@ export function listSessionTasks(input: {
         key: update.taskId,
         taskId: update.taskId,
         kind,
-        title: deriveTitle(kind, update, undefined),
+        title: deriveTitle(kind, update.provider, update, undefined),
         status,
         provider: update.provider,
         update,

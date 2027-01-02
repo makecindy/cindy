@@ -1,9 +1,10 @@
 export const WINDOWS_PROCESS_SCAN_SCRIPT = [
+  '[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false)',
   'Get-CimInstance Win32_Process |',
   'ForEach-Object {',
   '  $cmd = ([string]$_.CommandLine) -replace "`r|`n", " "',
   '  $created = if ($null -eq $_.CreationDate) { "" } else { $_.CreationDate.ToUniversalTime().Ticks }',
-  '  Write-Output ("{0}|{1}|{2}|{3}|{4}|{5}" -f $_.ProcessId, $_.ParentProcessId, $_.WorkingSetSize, ($_.UserModeTime + $_.KernelModeTime), $created, $cmd)',
+  '  Write-Output ("{0}|{1}|{2}|{3}|{4}|{5}|{6}" -f $_.ProcessId, $_.ParentProcessId, $_.WorkingSetSize, ($_.UserModeTime + $_.KernelModeTime), $created, $_.ExecutablePath, $cmd)',
   '}',
 ].join('\n');
 

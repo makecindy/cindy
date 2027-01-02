@@ -1,4 +1,5 @@
 import type WebSocket from 'ws';
+import { createChatReconnectBackoff, type ChatConnectionEnd } from '@cindy/maker-shared/chat-reconnect';
 
 const RECONNECT_MIN_MS = 500;
 const RECONNECT_MAX_MS = 60_000;
@@ -45,7 +46,7 @@ export function createHostGroupChanges(ports: {
   let lifetime: AbortController | undefined;
   let connecting = false;
   let cursor = '0';
-  let retryDelay = RECONNECT_MIN_MS;
+  const backoff = createChatReconnectBackoff({ baseMs: RECONNECT_MIN_MS, maxMs: RECONNECT_MAX_MS });
   let retryNotBefore = 0;
   let identityBlocked = false;
   let generation = 0;
@@ -107,10 +108,9 @@ export function createHostGroupChanges(ports: {
       allChanged = false; pendingRooms.clear();
     }, CHANGE_COALESCE_MS);
   }
-  function scheduleRetry() {
+  function scheduleRetry(end?: ChatConnectionEnd) {
     if (!current() || !actorId || !interested() || identityBlocked || retry) return;
-    const delay = Math.max(retryNotBefore - Date.now(), retryDelay + Math.floor(Math.random() * retryDelay / 4));
-    retryDelay = Math.min(RECONNECT_MAX_MS, retryDelay * 2);
+    const delay = Math.max(retryNotBefore - Date.now(), backoff.nextDelay(end));
     retry = after(() => { retry = undefined; void connect(); }, Math.min(delay, VIEW_IDLE_MS));
   }
   function send(ws: WebSocket, value: object) {
@@ -170,7 +170,7 @@ export function createHostGroupChanges(ports: {
     const old = socket; socket = null; ready = false;
     retireLifetime();
     old?.terminate();
-    retryDelay = RECONNECT_MIN_MS;
+    backoff.reset();
     reconnecting = false;
   }
   function expireInterests() {
@@ -236,6 +236,7 @@ export function createHostGroupChanges(ports: {
       }
       socket = ws;
       let authorized = false;
+      let healthySince: number | undefined;
       let awaitingPong = false;
       const scope = `actor:${startingActorId}`;
       let actorReset = false;
@@ -252,7 +253,7 @@ export function createHostGroupChanges(ports: {
         ws.ping();
       }, PING_MS);
       ping.unref?.();
-      ws.on('pong', () => { awaitingPong = false; if (authorized) retryDelay = RECONNECT_MIN_MS; });
+      ws.on('pong', () => { awaitingPong = false; });
       ws.on('open', () => send(ws, { type: 'auth', token }));
       ws.on('unexpected-response', (_request, response) => {
         response.resume();
@@ -264,14 +265,14 @@ export function createHostGroupChanges(ports: {
         }
         terminate();
       });
-      ws.on('close', () => {
+      ws.on('close', (closeCode?: number) => {
         clearInterval(ping);
         if (socket !== ws) return;
         socket = null; ready = false;
         retireLifetime();
         clearTimeout(reconcile); reconcile = undefined;
         subscribedRooms.clear();
-        scheduleRetry();
+        scheduleRetry({ closeCode, healthySince });
       });
       ws.on('message', raw => {
         if (!current() || !interested() || socket !== ws) return;
@@ -279,7 +280,7 @@ export function createHostGroupChanges(ports: {
           const event = JSON.parse(String(raw));
           if (event.type === 'ready' && !authorized) {
             if (event.actorId !== undefined && event.actorId !== startingActorId) { denyIdentity(); return; }
-            authorized = true; ready = true;
+            authorized = true; ready = true; healthySince = Date.now();
             lifetime = new AbortController();
             if (reconnecting) {
               ports.history?.reconnected(startingActorId);
@@ -340,7 +341,6 @@ export function createHostGroupChanges(ports: {
           const followed = roomId ? rooms.get(roomId) : undefined;
           if (roomId && followed) ports.history?.receive(startingActorId, roomId, { cursor: event.cursor, changes: event.changes }, followed.cursor);
           if (!roomId || rooms.has(roomId)) executor?.listener.changes(roomId, event.changes);
-          retryDelay = RECONNECT_MIN_MS;
           if (roomId) {
             const interest = rooms.get(roomId);
             const desktop = desktopViewing() && desktopView?.cursors.get(roomId) != null;

@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import type { BotGroupDetail } from '../botGroupChat.js';
 import { BotGroupUnreadWindow, mergeBotGroupReadingFailures, type GroupReadingPage } from '../botGroupUnreadWindow.js';
 
 const samplePage = (seq: number): GroupReadingPage => ({
@@ -14,6 +15,28 @@ const samplePage = (seq: number): GroupReadingPage => ({
   } as GroupReadingPage['messages'][number]],
   plans: [],
   next: String(seq + 1),
+});
+
+describe('BotGroupUnreadWindow reading position', () => {
+  const latest = (count: number) => ({
+    serverBacked: true, hasMoreBefore: true, serverUnread: { count, mentioned: false },
+    messages: samplePage(1101).messages,
+  } as BotGroupDetail);
+
+  it('starts before a saved message even if it is read or the receipt is absent', () => {
+    const group = latest(0);
+    expect(new BotGroupUnreadWindow().start(group, '1200', true)).toBeNull();
+    expect(new BotGroupUnreadWindow().start(group, '1200', true, undefined, '289')).toBe('288');
+    expect(new BotGroupUnreadWindow().start(group, undefined, true, undefined, '1')).toBe('0');
+    expect(new BotGroupUnreadWindow().start(latest(300), '900', true, undefined, '289')).toBe('288');
+  });
+
+  it('keeps the latest page when it already contains the anchor and preserves normal unread entry', () => {
+    const group = latest(1000);
+    expect(new BotGroupUnreadWindow().start(group, '200', true, undefined, '1101')).toBeNull();
+    expect(new BotGroupUnreadWindow().start(group, '200', true, '230', '289')).toBeNull();
+    expect(new BotGroupUnreadWindow().start(group, '200', true)).toBe('200');
+  });
 });
 
 describe('BotGroupUnreadWindow prefetch error recovery', () => {

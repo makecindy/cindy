@@ -10,6 +10,7 @@ export function bindImRuntimeFixture(
   } = {},
 ) {
   return bindImRuntimePorts({
+    isExecutionPaused: () => false,
     readDefaults: () => IM_DEFAULT_SETTINGS,
     async prepareModelVisibility() {
       await waitForModelVisibilityMirror();

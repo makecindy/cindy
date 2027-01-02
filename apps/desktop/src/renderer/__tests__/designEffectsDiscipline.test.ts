@@ -19,7 +19,7 @@ const SHADOW_REGISTRY: Registry = {
   'components/settings/WorkLouderCodexKeyboardLayout.tsx': { count: 1, reason: '硬件示意图的摇杆帽' },
   'features/cc-agent/lib/runningIndicatorPalette.ts': { count: 3, reason: '光球状态动画的外圈柔光（§2 Orb status palette、§6，2026-12-01 负责人要求；浅色一层、深色两层）' },
   'features/cc-agent/workdir-browse/PdfPreview.tsx': { count: 1, reason: '白色 PDF 页面与浅色底几乎同色，靠阴影分出纸张边界' },
-  'styles/globals.css': { count: 2, reason: '插件评价的五星柔光和入场起始帧（§6 与 exceptions/motion.md）' },
+  'styles/globals.css': { count: 1, reason: '插件评价的五星柔光（§6 与 exceptions/motion.md）' },
 };
 
 const GRADIENT_REGISTRY: Record<string, { count: number; reason: string }> = {

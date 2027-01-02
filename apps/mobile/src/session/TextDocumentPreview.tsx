@@ -15,6 +15,7 @@ import { Text, TextInput } from "@/components/AppText";
 import { monoFont, spacing, textStyles, useTheme } from "@/theme";
 import { writeClipboardText } from "@/session/messageActions";
 import { PreviewIconButton, PreviewToolbar } from "./PreviewChrome";
+import { lowerSearchText } from "./textPreviewPages";
 
 const MAX_LINE_CHARACTERS = 4_096;
 
@@ -25,6 +26,7 @@ export type TextDocumentFindController = {
   current: number;
   truncated?: boolean;
   searching?: boolean;
+  failed?: boolean;
   activeRow: number | null;
   onToggle(): void;
   onQueryChange(value: string): void;
@@ -57,7 +59,7 @@ export function TextDocumentPreview({
 }) {
   const { colors } = useTheme();
   const { t } = useTranslation();
-  const [findOpen, setFindOpen] = useState(false);
+  const [findState, setFindState] = useState({ open: false, scrollNonce: 0 });
   const [query, setQuery] = useState("");
   const [match, setMatch] = useState(0);
   const [wrap, setWrap] = useState(true);
@@ -78,49 +80,65 @@ export function TextDocumentPreview({
     () => (linesProp ? clipLongPreviewLines(linesProp) : splitTextPreviewLines(text)),
     [linesProp, text],
   );
-  const hits = useMemo(
-    () =>
-      query && !find
-        ? lines.flatMap((line, index) =>
-            line.toLocaleLowerCase().includes(query.toLocaleLowerCase())
-              ? [index]
-              : [],
-          )
-        : [],
-    [find, lines, query],
-  );
+  const hits = useMemo(() => {
+    if (!query || find) return [];
+    const needle = lowerSearchText(query);
+    if (!needle) return [];
+    return lines.flatMap((line, index) =>
+      lowerSearchText(line).includes(needle) ? [index] : [],
+    );
+  }, [find, lines, query]);
+  const activeMatch = hits.length ? Math.min(match, hits.length - 1) : 0;
   const jump = (index: number) => {
-    const next = (index + hits.length) % hits.length;
     if (!hits.length) return;
+    const next = ((index % hits.length) + hits.length) % hits.length;
     setMatch(next);
-    scrollToLine(hits[next]!);
+    setFindState((state) => ({ ...state, scrollNonce: state.scrollNonce + 1 }));
   };
   const controller: TextDocumentFindController = find ?? {
-    open: findOpen,
+    open: findState.open,
     query,
     total: hits.length,
-    current: hits.length ? match + 1 : 0,
-    activeRow: hits[match] ?? null,
-    onToggle: () => setFindOpen((value) => !value),
-    onQueryChange: (value) => { setQuery(value); setMatch(0); },
-    onPrevious: () => jump(match - 1),
-    onNext: () => jump(match + 1),
-    onClose: () => { setFindOpen(false); setQuery(""); },
+    current: hits.length ? activeMatch + 1 : 0,
+    activeRow: findState.open ? (hits[activeMatch] ?? null) : null,
+    onToggle: () => setFindState((state) => ({
+      open: !state.open,
+      scrollNonce: !state.open ? state.scrollNonce + 1 : state.scrollNonce,
+    })),
+    onQueryChange: (value) => {
+      setQuery(value);
+      setMatch(0);
+      setFindState((state) => ({ ...state, scrollNonce: state.scrollNonce + 1 }));
+    },
+    onPrevious: () => jump(activeMatch - 1),
+    onNext: () => jump(activeMatch + 1),
+    onClose: () => {
+      setFindState((state) => ({ ...state, open: false }));
+      setQuery("");
+      setMatch(0);
+    },
   };
+  const activeRow = controller.activeRow;
+  const scrollNonce = find ? 0 : findState.scrollNonce;
+  const listExtraData = useMemo(
+    () => ({ activeRow, numbers, colors, lineNumbers }),
+    [activeRow, numbers, colors, lineNumbers],
+  );
   useEffect(() => {
-    if (find?.activeRow == null) return;
-    scrollToLine(find.activeRow);
-  }, [find?.activeRow, text]);
+    if (activeRow == null) return;
+    scrollToLine(activeRow);
+  }, [activeRow, text, scrollNonce]);
   const reader = (
     <LegendList
       estimatedItemSize={20}
       ref={list}
       testID={testID}
       data={lines}
+      extraData={listExtraData}
       keyExtractor={(_, index) => String(index)}
       onLoad={() => {
-        if (find?.activeRow != null) {
-          scrollToLine(find.activeRow);
+        if (activeRow != null) {
+          scrollToLine(activeRow);
           return;
         }
         if (
@@ -243,8 +261,16 @@ export function TextDocumentPreview({
             }}
             onSubmitEditing={controller.onNext}
           />
-          <Text style={[textStyles.caption, { color: colors.textSecondary }]}>
-            {controller.searching ? "…" : `${controller.current}/${controller.total}${controller.truncated ? "+" : ""}`}
+          <Text
+            accessibilityRole={!controller.searching && controller.failed ? "alert" : undefined}
+            style={[
+              textStyles.caption,
+              { color: !controller.searching && controller.failed ? colors.errorText : colors.textSecondary },
+            ]}
+          >
+            {controller.searching ? "…" : controller.failed
+              ? t("message.attachmentPreview.findFailed")
+              : `${controller.current}/${controller.total}${controller.truncated ? "+" : ""}`}
           </Text>
           <PreviewIconButton
             icon={ChevronLeft}

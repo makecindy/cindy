@@ -1,4 +1,4 @@
-import { DeviceLinkError, sharedTaskHostPeer } from '@cindy/device-link';
+import { DeviceLinkError, PEER_NOT_REACHED_MESSAGE, PEER_OFFLINE_UNCONFIRMED_MESSAGE, sharedTaskHostPeer } from '@cindy/device-link';
 import { sharedTaskGuestPeer } from '@cindy/device-link';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createSharedTaskApi, parseSharedTaskSnapshot, type SharedTaskDetail } from '@cindy/device-link';
@@ -106,6 +106,17 @@ it('follows a copied guest link through the scoped host and stops on membership 
   expect(api.invite).not.toHaveBeenCalled();
 });
 
+it.each([
+  ['the directory lists the host offline', new DeviceLinkError('DEVICE_OFFLINE', 'offline'), 'REMOTE_DEVICE_OFFLINE', '共享任务所在的电脑已离线，暂时无法查询进度。'],
+  ['the host goes offline after the read was written', new DeviceLinkError('NOT_CONNECTED', PEER_OFFLINE_UNCONFIRMED_MESSAGE), 'REMOTE_DEVICE_OFFLINE', '共享任务所在的电脑已离线，暂时无法查询进度。'],
+  ['the host is online but not reached', new DeviceLinkError('NOT_CONNECTED', PEER_NOT_REACHED_MESSAGE), 'DEVICE_LINK_NOT_READY', PEER_NOT_REACHED_MESSAGE],
+] as const)('explains a failed progress read when %s', async (_name, error, errorCode, message) => {
+  const reader = createSharedTaskProgressReader({ invoke: async () => { throw error; }, captureGroupAccess: async () => null,
+    caller: () => ({ key: 'caller', current: true, accountScoped: true, planMode: false }) });
+  expect(await reader({ task_link: buildSessionDeepLink('session', { deviceId: sharedTaskHostPeer('sharedTask', 'desktop') }) },
+    { agentKind: 'codex', workingDir: '/fixture', sessionId: 'mine', sessionInstanceId: 'instance' })).toEqual({ ok: false, errorCode, message });
+});
+
 describe('native handoff into a received shared task', () => {
   const context = { agentKind: 'codex', workingDir: '/source', sessionId: 'local-source', sessionInstanceId: 'instance' };
   const peer = sharedTaskHostPeer('sharedTask', 'desktop');
@@ -113,7 +124,8 @@ describe('native handoff into a received shared task', () => {
   async function setup(reportedKind: unknown = 'cc') {
     await host.open('session');
     let source: SharedTaskCaller = { key: 'guest:source:input', current: true, accountScoped: true, planMode: false };
-    let readOnly = false, lostAck = false, loseReads = false, oldHost = false, loseReceiptAfterAck = false;
+    let lostAck: boolean | DeviceLinkError = false;
+    let readOnly = false, loseReads = false, oldHost = false, loseReceiptAfterAck = false;
     let beforeSend: (() => void) | undefined;
     const terminal = new Map<string, 'accepted' | 'removed'>();
     const pendingQueue: AgentInputQueuedMessage[] = [];
@@ -138,7 +150,7 @@ describe('native handoff into a received shared task', () => {
       expect(channel).toBe('maker:input:enqueue');
       const item = stampSharedTaskInput(args[1] as AgentInputQueuedMessage, capture, task);
       pendingQueue.push(item);
-      if (lostAck) { loseReads = true; throw new Error('Enqueue ack lost'); }
+      if (lostAck) { loseReads = true; throw lostAck === true ? new Error('Enqueue ack lost') : lostAck; }
       if (loseReceiptAfterAck) loseReads = true;
       return { ok: true as const, result: { sessionId: 'session', pendingQueue } };
     });
@@ -149,7 +161,7 @@ describe('native handoff into a received shared task', () => {
     return { send, invoke, pendingQueue, task, terminal,
       change: (patch: Partial<SharedTaskCaller>) => { source = { ...source, ...patch }; },
       readOnly: () => { readOnly = true; }, oldHost: () => { oldHost = true; },
-      lostAck: () => { lostAck = true; }, loseReceipt: () => { loseReceiptAfterAck = true; }, restoreReads: () => { loseReads = false; },
+      lostAck: (error?: DeviceLinkError) => { lostAck = error ?? true; }, loseReceipt: () => { loseReceiptAfterAck = true; }, restoreReads: () => { loseReads = false; },
       beforeSend: (fn: () => void) => { beforeSend = fn; } };
   }
 
@@ -204,6 +216,19 @@ describe('native handoff into a received shared task', () => {
     expect(await h.send('not-observed')).toMatchObject({ ok: false, errorCode: 'DELIVERY_UNKNOWN' });
     h.terminal.set(uncertain.delivery_id, 'removed');
     expect(await h.send(uncertain.delivery_id)).toMatchObject({ ok: false, errorCode: 'DELIVERY_REMOVED' });
+    expect(h.invoke.mock.calls.filter(([, channel]) => channel === 'maker:input:enqueue')).toHaveLength(1);
+  });
+
+  it('keeps a message unconfirmed when the host goes offline after it was written', async () => {
+    const h = await setup();
+    const lost = new DeviceLinkError('NOT_CONNECTED', PEER_OFFLINE_UNCONFIRMED_MESSAGE);
+    lost.inFlight = true;
+    h.lostAck(lost);
+    const uncertain = await h.send();
+    expect(uncertain).toMatchObject({ ok: false, errorCode: 'DELIVERY_UNKNOWN', delivery_id: expect.any(String) });
+    if (uncertain.ok || !uncertain.delivery_id) throw new Error('Expected recovery ID');
+    h.restoreReads();
+    expect(await h.send(uncertain.delivery_id)).toMatchObject({ ok: true, delivery_state: 'pending' });
     expect(h.invoke.mock.calls.filter(([, channel]) => channel === 'maker:input:enqueue')).toHaveLength(1);
   });
 

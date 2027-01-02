@@ -9,6 +9,7 @@ import { isAccountServiceUnreachable } from '../../../desktop/src/main/subscript
 import { restoreCodexModelSnapshot } from '../../../desktop/src/main/subscription-accounts/codexModelSnapshot.js';
 import { codexResetCreditExpiries } from '../../../desktop/src/main/subscription-accounts/codexResetCredits.js';
 import { accountDirectory, readLegacyCodexProviderId, readPool } from '../../../desktop/src/main/subscription-accounts/store.js';
+import { readStoredAccountUsage, readStoredLegacyAccountUsage } from '../../../desktop/src/main/usage/accountUsageStorage.js';
 import { parseClaudeOAuthUsageResponse } from '../../../desktop/src/shared/claudeSubscriptionUsage.js';
 import { codexResetScope, type SubscriptionProvider } from '../../../desktop/src/shared/subscriptionAccounts.js';
 import type { HostCodexRateLimitsPorts } from '../agent/usage-service.js';
@@ -22,6 +23,7 @@ export interface HostSubscriptionAccountFactsDeps extends SubscriptionAccountFac
   claude: Pick<ClaudeNativeCli, 'refreshClaudeCliLoginStatus' | 'readClaudeCliPlanUsage'>;
   codexRateLimits: Pick<HostCodexRateLimitsPorts, 'readRateLimits'>;
   legacyCodexProvider?(providerId: string): { authenticated: boolean; errorReason?: string };
+  discoverModels?(accountId: string, accountKey: string): Promise<readonly { id: string }[] | undefined>;
   signingIn(provider: SubscriptionProvider, accountId: string): boolean;
 }
 
@@ -80,8 +82,13 @@ export function createHostSubscriptionAccountFactsSource(deps: HostSubscriptionA
       const raw = await deps.codexRateLimits.readRateLimits(readLegacyCodexProviderId(accountId) ?? codexResetScope(accountId));
       return { codexUsage: providerGroupCodexUsageFromReads(null, raw, now()), codexResetCreditExpiries: codexResetCreditExpiries(raw) };
     },
+    savedUsage(provider, accountId) {
+      const older = accountId === 'default' ? [provider === 'anthropic' ? 'claude-code' : 'codex'] : [];
+      return Promise.all([readStoredAccountUsage, readStoredLegacyAccountUsage].map(read => read(provider, accountId, older)));
+    },
     async readModels(accountId, accountKey) {
-      return (await restoreCodexModelSnapshot(accountId, accountKey))?.models.map(model => model.id);
+      const models = (await restoreCodexModelSnapshot(accountId, accountKey))?.models ?? await deps.discoverModels?.(accountId, accountKey);
+      return models?.map(model => model.id);
     },
     unreachable: isAccountServiceUnreachable,
   }, deps);

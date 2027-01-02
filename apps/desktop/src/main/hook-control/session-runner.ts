@@ -1,5 +1,6 @@
 import { bindHookWorktree } from './bindHookWorktree.js';
 import { queryRoot, queryTurn } from './projectAccess.js';
+import { readProjectQueryRules } from './projectQueryRules.js';
 import { channelQuestionAnswerOrigin } from '../maker-ipc/telegramQuestionReply.js';
 import { beginOfficialCardTurn, observeOfficialFeishuReply } from './taskCards.js';
 
@@ -9,6 +10,7 @@ import { beginChannelToolScope, type HookTurnScope } from '../im/shared/channelT
 import { isImAccountScopeClosedError } from '../im/accountBoundary.js';
 import { restoreAutoReviewUserIntent } from '../maker-ipc/autoReviewUserIntent.js';
 import { getSessionRuntimeStartOverride } from '../maker-ipc/sessionRuntimeControl.js';
+import { describeErrorChain } from '../utils/errorChain.js';
 
 import { randomUUID, createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
@@ -23,6 +25,8 @@ import { isUnsafeLocalTaskImagePath, localTaskImagePath, rewriteTaskImageReferen
 import { stripInternalWebCitations } from '@cindy/maker-shared/internal-citation';
 import { MAIN_OWNED_SEND_CONTEXT, UPSTREAM_OVERLOAD_REASON } from '@cindy/maker-core';
 import { dbToMakerEngineKind } from '../../shared/agentKindConversion.js';
+import { isValidJsonString } from '../../shared/messageContentShape.js';
+import { normalizeWorkingDirForStorage, workingDirEquals } from '../../shared/workingDir.js';
 
 import type {
   AgentKind,
@@ -116,6 +120,8 @@ import {
   formatChannelSourceSwitchNotice,
   isChannelFallbackCandidateError,
   isChannelOverloadError,
+  isPoisonedAcpRuntimeCatalogError,
+  poisonedAcpCloseWarning,
   isPreDispatchAccountSwitchError,
   isPreDispatchFallbackCandidateError,
   requiresAcpTransientRuntimeRebuild,
@@ -157,6 +163,7 @@ import { compressInlineImage } from '../mcp-integrations/inlineImageCompressor.j
 import { imText } from '../im/shared/imText.js';
 import { taskMoveImNotice } from '../im/shared/taskMoveNotice.js';
 import { modernLocaleOf, type SupportedLocale } from '../../shared/locale.js';
+import { getAgentIslandService } from '../agent-island/current.js';
 
 export interface HookSessionRunnerPorts {
   attachmentRoot(): string;
@@ -239,6 +246,7 @@ function ownerAuthenticatedHookSource(value: string | undefined): HookTurnScope[
     case 'discord':
     case 'wecom':
     case 'dingtalk':
+    case 'taptap':
       return value;
     default:
       return null;
@@ -291,10 +299,11 @@ type HookWorkspaceCtx = { alias: string | undefined; teamId: string | null };
 const DISCORD_HOOK_SESSION_SOURCE = 'discord-hook';
 const WECOM_HOOK_SESSION_SOURCE = 'wecom-hook';
 const DINGTALK_HOOK_SESSION_SOURCE = 'dingtalk-hook';
+const TAPTAP_HOOK_SESSION_SOURCE = 'taptap-hook';
 
 function hookSessionSource(
   sourceIm: string | undefined,
-): 'telegram' | 'x' | 'feishu' | 'discord-hook' | 'wecom-hook' | 'dingtalk-hook' | null {
+): 'telegram' | 'x' | 'feishu' | 'discord-hook' | 'wecom-hook' | 'dingtalk-hook' | 'taptap-hook' | null {
   switch (sourceIm) {
     case 'telegram':
     case 'x':
@@ -306,13 +315,14 @@ function hookSessionSource(
       return WECOM_HOOK_SESSION_SOURCE;
     case 'dingtalk':
       return DINGTALK_HOOK_SESSION_SOURCE;
+    case 'taptap':
+      return TAPTAP_HOOK_SESSION_SOURCE;
     default:
       return null;
   }
 }
 
-function hookDefaultInputs(
-  overrides: HookDispatchOverrides,
+function hookWorkspacePreferences(
   sourceIm: string | null | undefined,
   workspaceCtx: HookWorkspaceCtx | undefined,
   sharedProject = false,
@@ -322,28 +332,33 @@ function hookDefaultInputs(
       ? sourceIm
       : null;
   const workspaceAlias = workspaceCtx?.alias;
-  const sharedOnly = sourceIm === 'discord' || sourceIm === 'wecom' || sourceIm === 'dingtalk';
+  const sharedOnly = sourceIm === 'discord' || sourceIm === 'wecom' || sourceIm === 'dingtalk' || sourceIm === 'taptap';
   const shared =
     sharedProject || sharedOnly || (prefsChannel !== null && isSharedPrefsAdopted(prefsChannel));
   const readsPrefs = prefsChannel !== null || sharedOnly;
-  const localPref =
+  const key: Parameters<typeof getWorkspacePref> | null =
     readsPrefs && workspaceAlias
       ? shared || prefsChannel === null
-        ? getWorkspacePref(SHARED_PREFS_CHANNEL, null, workspaceAlias)
-        : getWorkspacePref(prefsChannel, workspaceCtx.teamId, workspaceAlias)
+        ? [SHARED_PREFS_CHANNEL, null, workspaceAlias]
+        : [prefsChannel, workspaceCtx.teamId, workspaceAlias]
       : null;
+  return { prefsChannel, sharedOnly, key };
+}
+
+function hookDefaultInputs(
+  overrides: HookDispatchOverrides,
+  sourceIm: string | null | undefined,
+  workspaceCtx: HookWorkspaceCtx | undefined,
+  sharedProject = false,
+) {
+  const { prefsChannel, sharedOnly, key } = hookWorkspacePreferences(sourceIm, workspaceCtx, sharedProject);
   const mergedOverrides = resolveWorkspacePrefOverrides(
-    localPref,
+    key ? getWorkspacePref(...key) : null,
     overrides,
     sharedOnly ||
-      (prefsChannel !== null && workspaceAlias !== undefined && isWorkspacePrefsMigrated(prefsChannel)),
+      (prefsChannel !== null && workspaceCtx?.alias !== undefined && isWorkspacePrefsMigrated(prefsChannel)),
   );
-  const workdirRoute =
-    readsPrefs && workspaceAlias
-      ? shared || prefsChannel === null
-        ? getWorkspaceProviderRoute(SHARED_PREFS_CHANNEL, null, workspaceAlias)
-        : getWorkspaceProviderRoute(prefsChannel, workspaceCtx.teamId, workspaceAlias)
-      : null;
+  const workdirRoute = key ? getWorkspaceProviderRoute(...key) : null;
   const workdirProviderId = workdirRoute?.providerId ?? null;
   const imDefaults = readImRuntimePorts().readDefaults();
   return { channel: prefsChannel, mergedOverrides, workdirProviderId, workdirRoute, imDefaults };
@@ -852,7 +867,7 @@ async function collectOutboundForFinalText(
             materialized.replacements,
           ),
     );
-  if (!hasOutboundRefs(wholeTurn) && extraImageAbsPaths.length === 0) {
+  if (provider === 'taptap' || (!hasOutboundRefs(wholeTurn) && extraImageAbsPaths.length === 0)) {
     return { finalText: publicText };
   }
   try {
@@ -861,7 +876,7 @@ async function collectOutboundForFinalText(
         throw new Error('Remote media is not available on this host');
       },
       allowedFileRoots,
-      provider: provider ?? (transfer?.uploadAttachment ? 'slack' : undefined),
+      provider: provider ?? 'slack',
       ...(canReadLocal && transfer?.uploadAttachment ? {
         uploadAttachment: transfer.uploadAttachment, uploadProgress: transfer.onProgress, signal: transfer.cancelSignal,
       } : {}),
@@ -1135,7 +1150,11 @@ export function createMakerHookSessionRunner(
       const storedDir = meta?.workDir ?? row?.workingDir ?? null;
       const root = queryRoot(sessionId, row);
       return { workingDir: root ?? storedDir, usable, companionOwned: row?.source === 'bot',
-        ...(root ? { requiresProjectAccess: true } : {}) };
+        ...(root
+          ? { requiresProjectAccess: true }
+          : row && !row.projectDir && !row.worktreePath && row.workspaceKind !== 'dialogue'
+            ? { directWorkspace: true }
+            : {}) };
     },
 
     async run(
@@ -1165,7 +1184,7 @@ export function createMakerHookSessionRunner(
           assertAccount?.();
         }
         const created = await runtime.createSession(options);
-        if (req.projectAccess && (created.workDir !== options.workingDir ||
+        if (req.projectAccess && (!workingDirEquals(created.workDir, options.workingDir) ||
           Boolean(created.imProjectQuery) !== Boolean(options.imProjectQuery))) {
           throw new Error(imText('imBot.text.hook.run.liveSessionDirUnmapped'));
         }
@@ -1199,13 +1218,14 @@ export function createMakerHookSessionRunner(
           )
         : null;
       const recordNewTaskDefaultRoute = async (sessionId: string): Promise<void> => {
-        if (!resolved || !['telegram', 'slack', 'x', 'feishu', 'discord', 'wecom', 'dingtalk'].includes(req.source?.im ?? '')) return;
+        if (!resolved || !['telegram', 'slack', 'x', 'feishu', 'discord', 'wecom', 'dingtalk', 'taptap'].includes(req.source?.im ?? '')) return;
         assertAccount?.();
         await writeHookDefaultRouteRecord(sessionId, resolved.fingerprint).catch((err) => {
           log.warn(`hook default route record failed: ${String(err)}`);
         });
       };
       let workingDir = req.workingDir;
+      let isFirstTurn = req.isNew;
       let model: string | undefined = resolved?.model;
       let effort = resolved?.effort;
       let resumeSessionId: string | undefined;
@@ -1213,6 +1233,7 @@ export function createMakerHookSessionRunner(
       let effectiveAgentKind: EngineKind = resolved?.agentKind ?? 'claude-code';
       let permissionMode: PermissionMode = (resolved?.permissionMode ??
         'bypassPermissions') as PermissionMode;
+      let taskFullAccess = resolved?.permissionMode === 'bypassPermissions';
 
       let rowProviderId: string | null = null;
       let agentDeviceId = resolved?.agentDeviceId ?? null;
@@ -1222,9 +1243,12 @@ export function createMakerHookSessionRunner(
           getSessionRowSnapshot(req.sessionId),
         ]);
         if (req.projectAccess && (!row || !meta || row.status !== 'active' || row.worktreePath ||
-          row.remoteHostId || row.workingDir !== meta.workDir ||
-          (queryRoot(req.sessionId, row) ?? row.workingDir) !== req.projectAccess.root)) {
+          row.remoteHostId || !workingDirEquals(row.workingDir, meta.workDir) ||
+          !workingDirEquals(queryRoot(req.sessionId, row) ?? row.workingDir, req.projectAccess.root))) {
           throw new Error(imText('imBot.text.hook.run.liveSessionDirUnmapped'));
+        }
+        if (row) {
+          isFirstTurn = row.activeTurnStartedAt === null && row.lastTurnEndedAt === null && row.clearedAt === null;
         }
         if (meta) {
           workingDir = meta.workDir;
@@ -1239,6 +1263,7 @@ export function createMakerHookSessionRunner(
           setSessionFastMode(req.sessionId, companionFastMode ?? false);
         }
         permissionMode = meta?.permissionMode ?? 'bypassPermissions';
+        taskFullAccess = meta?.permissionMode === 'bypassPermissions' && row?.permissionMode === 'bypassPermissions' && !row.planModeEnabled;
         rowProviderId = row?.providerId ?? null;
         agentDeviceId = row?.agentDeviceId ?? meta?.agentDeviceId ?? null;
       }
@@ -1271,7 +1296,7 @@ export function createMakerHookSessionRunner(
         releaseTelegramGroupTurnLease = null;
       };
 
-      const effectiveModel = model?.trim()
+      let effectiveModel = model?.trim()
         ? model
         : effectiveAgentKind === 'acp'
           ? PLUGIN_ENGINE_DEFAULT_MODEL
@@ -1284,13 +1309,21 @@ export function createMakerHookSessionRunner(
               )
             ).model;
 
-      const providerId = req.isNew ? (resolved?.providerId ?? null) : rowProviderId;
+      let providerId = req.isNew ? (resolved?.providerId ?? null) : rowProviderId;
       const access = req.projectAccess;
-      const projectQuery = access && !req.worktreeContinuation &&
-        effectiveAgentKind !== 'acp'
+      const slackGroup = req.source?.im === 'slack' &&
+        /^(?:(?:team-)?slack:)?(?:T[A-Z0-9]*:)?[CG][A-Z0-9]*:\d+(?:\.\d+)?$/.test(req.origin.externalKey);
+      const hasGroupProjectAccess = () => {
+        const { key } = hookWorkspacePreferences(req.source?.im, { alias: req.workspaceAlias, teamId: req.source?.teamId ?? null });
+        return key !== null && getWorkspacePref(...key)?.permissionMode === 'bypassPermissions';
+      };
+      const canStartReadOnly = access && !req.worktreeContinuation && effectiveAgentKind !== 'acp';
+      const checkoutForGroup = canStartReadOnly && (isOfficialGroupTurn || slackGroup) && taskFullAccess && hasGroupProjectAccess();
+      const projectQuery = canStartReadOnly && !checkoutForGroup
         ? queryTurn(access.root, {
             allowGroupHistory: Boolean(req.groupHistoryAccess),
             imLazyWorktree: true,
+            supportsRemoteCustomMcp: effectiveAgentKind === 'claude-code',
           })
         : null;
       let workspaceHandoff = req.worktreeContinuation?.handoff;
@@ -1305,7 +1338,15 @@ export function createMakerHookSessionRunner(
           return sessionBusyBeforeDispatchOutcome(Date.now() - startedAt);
         }
         const live = maker.getSession(req.sessionId);
-        if (live && Boolean(live.imProjectQuery) !== Boolean(projectQuery)) {
+        if (
+          live &&
+          (Boolean(live.imProjectQuery) !== Boolean(projectQuery) ||
+            (Boolean(projectQuery) &&
+              (req.isNew ||
+                !workingDirEquals(live.workDir, workingDir) ||
+                (live.agentKind !== undefined && live.agentKind !== effectiveAgentKind) ||
+                (live.agentDeviceId !== undefined && (live.agentDeviceId ?? null) !== (agentDeviceId ?? null)))))
+        ) {
           if (await maker.closeSessionIfCurrent(live, 'runtime-refresh', { onlyIfIdle: true }) !== 'closed') {
             return sessionBusyBeforeDispatchOutcome(Date.now() - startedAt);
           }
@@ -1345,20 +1386,140 @@ export function createMakerHookSessionRunner(
               await prepared.cleanup().catch(() => undefined);
               return sessionBusyBeforeDispatchOutcome(Date.now() - startedAt);
             }
+            const readAndValidatePreparedRow = async (stage: string) => {
+              let row: Awaited<ReturnType<typeof getSessionRowSnapshotStrict>> = null;
+              try {
+                row = await getSessionRowSnapshotStrict(req.sessionId);
+              } catch (readError) {
+                log.warn(
+                  `Failed to re-read session row after ${stage} (sessionId=${req.sessionId}): ${describeErrorChain(readError)}`,
+                );
+                throw new Error(imText('imBot.text.hook.run.liveSessionDirUnmapped'), { cause: readError });
+              }
+              check();
+              if (
+                !row ||
+                row.status !== 'active' ||
+                row.worktreePath ||
+                row.remoteHostId ||
+                !row.workingDir ||
+                !workingDirEquals(row.workingDir, workingDir) ||
+                !workingDirEquals(queryRoot(req.sessionId, row) ?? row.workingDir, access.root)
+              ) {
+                throw new Error(imText('imBot.text.hook.run.liveSessionDirUnmapped'));
+              }
+              return row;
+            };
+            let refreshedRow: Awaited<ReturnType<typeof getSessionRowSnapshotStrict>> = null;
+            if (!req.isNew) {
+              refreshedRow = await readAndValidatePreparedRow('worktree preparation');
+            } else {
+              check();
+            }
+            let nextAgentKind = refreshedRow?.agentKind
+              ? dbToMakerEngineKind(refreshedRow.agentKind)
+              : effectiveAgentKind;
+            let nextAgentDeviceId = refreshedRow?.agentDeviceId !== undefined
+              ? (refreshedRow.agentDeviceId ?? null)
+              : agentDeviceId;
             const liveAfterPrepare = maker.getSession(req.sessionId);
-            if (liveAfterPrepare && Boolean(liveAfterPrepare.imProjectQuery) !== Boolean(projectQuery)) {
+            let closedLiveAfterPrepare = false;
+            if (
+              liveAfterPrepare &&
+              (Boolean(liveAfterPrepare.imProjectQuery) !== Boolean(projectQuery) ||
+                !workingDirEquals(liveAfterPrepare.workDir, prepared.path) ||
+                (liveAfterPrepare.agentKind !== undefined && liveAfterPrepare.agentKind !== nextAgentKind) ||
+                (liveAfterPrepare.agentDeviceId !== undefined &&
+                  (liveAfterPrepare.agentDeviceId ?? null) !== (nextAgentDeviceId ?? null)))
+            ) {
               if (await maker.closeSessionIfCurrent(liveAfterPrepare, 'runtime-refresh', { onlyIfIdle: true }) !== 'closed') {
                 await prepared.cleanup().catch(() => undefined);
                 return sessionBusyBeforeDispatchOutcome(Date.now() - startedAt);
               }
+              closedLiveAfterPrepare = true;
               check();
             }
-            if (!req.isNew) {
-              await bindHookWorktree(req.sessionId, workingDir, access.root, prepared.path, check);
+            if (closedLiveAfterPrepare && !req.isNew) {
+              refreshedRow = await readAndValidatePreparedRow('closing live session');
+              nextAgentKind = refreshedRow.agentKind
+                ? dbToMakerEngineKind(refreshedRow.agentKind)
+                : effectiveAgentKind;
+              nextAgentDeviceId = refreshedRow.agentDeviceId !== undefined
+                ? (refreshedRow.agentDeviceId ?? null)
+                : agentDeviceId;
+            }
+            if (checkoutForGroup) {
+              if (!hasGroupProjectAccess() || (!req.isNew && (refreshedRow?.permissionMode !== 'bypassPermissions' || refreshedRow.planModeEnabled))) {
+                throw new Error(imText('imBot.text.hook.dispatch.worktreeRetry'));
+              }
+            }
+            if (!req.isNew && refreshedRow && refreshedRow.workingDir) {
+              const persistedRoot = queryRoot(req.sessionId, refreshedRow) ?? refreshedRow.workingDir;
+              await bindHookWorktree(
+                req.sessionId,
+                refreshedRow.workingDir,
+                persistedRoot,
+                prepared.path,
+                check,
+              );
               bound = true;
               check();
-              ports.updateQueuedWorkingDir?.(req.sessionId, prepared.path);
-              runtime.sessionPatched(req.sessionId, { workingDir: prepared.path, worktreePath: prepared.path, sdkSessionId: null });
+              const previousAgentKind = effectiveAgentKind;
+              const previousModel = model;
+              effectiveAgentKind = nextAgentKind;
+              agentDeviceId = nextAgentDeviceId;
+              if (typeof refreshedRow.model === 'string' && refreshedRow.model.trim()) {
+                model = refreshedRow.model;
+              }
+              if (typeof refreshedRow.permissionMode === 'string' && refreshedRow.permissionMode) {
+                permissionMode = refreshedRow.permissionMode as PermissionMode;
+              }
+              if (effectiveAgentKind === 'acp') {
+                rowProviderId = refreshedRow.providerId ?? null;
+                providerId = rowProviderId;
+                if (refreshedRow.effort) effort = refreshedRow.effort as Effort;
+                else if (refreshedRow.effort !== undefined) effort = undefined;
+                companionFastMode = undefined;
+              } else {
+                const runtimeOverride = getSessionRuntimeStartOverride(
+                  req.sessionId,
+                  effectiveAgentKind,
+                  agentDeviceId,
+                );
+                providerId = runtimeOverride.providerId === undefined
+                  ? (refreshedRow.providerId ?? null)
+                  : runtimeOverride.providerId;
+                rowProviderId = providerId;
+                if (runtimeOverride.model) model = runtimeOverride.model;
+                const nextEffort = runtimeOverride.model
+                  ? runtimeOverride.effort
+                  : (refreshedRow.effort !== undefined ? ((refreshedRow.effort || undefined) as Effort | undefined) : effort);
+                effort = nextEffort;
+                if (runtimeOverride.fastMode !== undefined || refreshedRow.fastMode !== undefined) {
+                  companionFastMode = runtimeOverride.fastMode ?? refreshedRow.fastMode ?? false;
+                  setSessionFastMode(req.sessionId, companionFastMode);
+                }
+                if (runtimeOverride.model || refreshedRow.effort !== undefined) {
+                  setSessionEffort(req.sessionId, nextEffort);
+                }
+              }
+              if (model !== previousModel || effectiveAgentKind !== previousAgentKind) {
+                effectiveModel = model?.trim()
+                  ? model
+                  : effectiveAgentKind === 'acp'
+                    ? PLUGIN_ENGINE_DEFAULT_MODEL
+                    : (
+                        await resolveNewSessionConfig(
+                          ports,
+                          { agentKind: effectiveAgentKind, model: null, effort: null, permissionMode: null },
+                          log,
+                          req.source?.im,
+                        )
+                      ).model;
+              }
+              const storedPath = normalizeWorkingDirForStorage(prepared.path) ?? prepared.path;
+              ports.updateQueuedWorkingDir?.(req.sessionId, storedPath);
+              runtime.sessionPatched(req.sessionId, { workingDir: storedPath, worktreePath: storedPath, sdkSessionId: null });
             }
             access.activated(prepared.path);
             workingDir = prepared.path;
@@ -1405,7 +1566,9 @@ export function createMakerHookSessionRunner(
                             ? WECOM_HOOK_SESSION_SOURCE
                             : req.source?.im === 'dingtalk'
                               ? DINGTALK_HOOK_SESSION_SOURCE
-                              : 'slack-hook',
+                              : req.source?.im === 'taptap'
+                                ? TAPTAP_HOOK_SESSION_SOURCE
+                                : 'slack-hook',
               },
             }
           : {}),
@@ -1906,7 +2069,7 @@ export function createMakerHookSessionRunner(
       let releaseFeishuCards: (() => void) | undefined;
       let releaseXCompanionScope: (() => void) | undefined;
       let activeHookTurnScope: (HookTurnScope & { inputClientId?: string }) | undefined;
-      let hookUserMessagePersisted = Boolean(req.worktreeContinuation);
+      let hookUserMessagePersisted = Boolean(req.worktreeContinuation || req.busyRetryInputId);
       const releaseAttemptResources = (): void => {
         releaseFeishuCards?.();
         releaseFeishuCards = undefined;
@@ -2012,7 +2175,7 @@ export function createMakerHookSessionRunner(
         ...(req.source?.im ? { surface: 'im' as const } : {}),
       } as const;
 
-      const attachmentKey = req.isNew ? undefined : req.attachmentPreparationKey;
+      const attachmentKey = req.attachmentPreparationKey;
       let preparation = attachmentKey ? attachmentWriteReceipts.get(attachmentKey) : undefined;
       if (attachmentKey && (preparation?.sessionId !== session.id || preparation.attachments !== req.attachments)) {
         preparation = { sessionId: session.id, attachments: req.attachments, writes: createAttachmentWriteReceipts() };
@@ -2118,9 +2281,20 @@ export function createMakerHookSessionRunner(
             replacementHandoff,
           ) as UserMessage).content
         : sendContentBase;
+      let projectRules: string | undefined;
+      if (projectQuery && access && isFirstTurn) {
+        assertAccount?.();
+        access.assertCurrent();
+        projectRules = await readProjectQueryRules(access.root, log);
+      }
       if (session.imProjectQuery) session.imProjectQuery.requested = false;
       const sendContent = projectQuery
-        ? (prependNoteToWireUserMessage({ type: 'user', content: originalContent }, projectQuery.note) as UserMessage).content
+        ? (prependNoteToWireUserMessage(
+            { type: 'user', content: originalContent },
+            projectRules
+              ? `${projectQuery.note}\n\nFollow the authorized project root's AGENTS.md within the current read-only permissions.\n<project_rules>\n${projectRules}\n</project_rules>`
+              : projectQuery.note,
+          ) as UserMessage).content
         : workspaceHandoff
           ? (prependHandoffToUserMessage({ type: 'user', content: originalContent }, workspaceHandoff) as UserMessage).content
           : originalContent;
@@ -2128,9 +2302,11 @@ export function createMakerHookSessionRunner(
       const userMessageContent =
         imageRefs.length > 0 || fileRefs.length > 0
           ? { text: userText, images: imageRefs, files: fileRefs }
-          : userText;
+          : isValidJsonString(userText)
+            ? { text: userText }
+            : userText;
 
-      const turnChangeAnchorClientId = req.worktreeContinuation?.inputId ?? randomUUID();
+      const turnChangeAnchorClientId = req.worktreeContinuation?.inputId ?? req.busyRetryInputId ?? randomUUID();
       let turnChangeSetStarted = false;
       const trustedChannelOrigin = mainOwnedChannelOrigin(req.source?.im);
       const ownerHookSource = ownerAuthenticatedHookSource(req.source?.im);
@@ -2202,6 +2378,22 @@ export function createMakerHookSessionRunner(
           req.source?.im === 'slack'
             ? { kind: 'im', channel: 'slack' }
             : { kind: 'hook', source: req.source?.im ?? 'unknown' };
+        if (req.source?.im === 'taptap') {
+          interactionRouteLease = beginInteractionRoute(session, {
+            route: {
+              sessionId: session.id,
+              turnId: randomUUID(),
+              origin: routeOrigin,
+              interactionSurface: 'desktop',
+              sourceDescription: describeInteractionSource({
+                channelName: 'TapTap',
+                chatId: req.source.channelName ?? 'TapTap',
+                text: req.userText ?? req.source.userText ?? '',
+              }),
+            },
+          });
+          return;
+        }
         interactionRouteLease = beginInteractionRoute(session, {
           route: {
             sessionId: session.id,
@@ -2227,7 +2419,7 @@ export function createMakerHookSessionRunner(
                   const activate = (instance: object, clientId: string = randomUUID()) => instance === questionSession
                     ? observeOfficialFeishuReply(questionSession.id, final => send(final, createHash('sha256').update(clientId).digest('hex')), owner)(instance)
                     : undefined;
-                  const answerOrigin = channelQuestionAnswerOrigin(origin, activate);
+                  const answerOrigin = channelQuestionAnswerOrigin(origin, activate, ownerHookSource === 'feishu' && req.laneKind !== 'group');
                   await req.onQuestion!(question, { ...controls, answer(decision) {
                     controls.answer(decision, { origin: answerOrigin, onDispatching: () => activate(questionSession) });
                   } });
@@ -2264,7 +2456,12 @@ export function createMakerHookSessionRunner(
 
       try {
         const hasImages = imageBlocks.length > 0 || contextImageBlocks.length > 0;
-        let userMessagePersisted = Boolean(req.worktreeContinuation);
+        let userMessagePersisted = hookUserMessagePersisted;
+        let providerDispatched = Boolean(req.worktreeContinuation);
+        const busyOutcome = (): HookRunOutcome => ({
+          ...sessionBusyBeforeDispatchOutcome(Date.now() - startedAt),
+          ...(userMessagePersisted ? { busyRetryInputId: turnChangeAnchorClientId } : {}),
+        });
         let pendingStartupFailure: { errorData: unknown; errorReason?: string | null; errorMessage: string } | null = null;
         const buildHookStartupRejectionData = (
           rejectedOutcome: { reason: string; diagnostic?: string; upstreamStatus?: number },
@@ -2301,7 +2498,7 @@ export function createMakerHookSessionRunner(
           getModelGroupStartBridge()?.dispatched(session.id, turnChangeAnchorClientId);
         };
         try {
-          const pendingHandoff = await readImRuntimePorts().pendingHandoff.peek(session.id);
+          const pendingHandoff = await readImRuntimePorts().pendingHandoff.peek(session.id, req.busyRetryInputId);
           const withHandoff: UserMessage = pendingHandoff
             ? (prependHandoffToUserMessage(
                 { type: 'user', content: sendContent },
@@ -2381,8 +2578,12 @@ export function createMakerHookSessionRunner(
               void ports.touchUserSendInDb(session.id).catch(() => undefined);
             },
           });
+          if (outcome.dispatched) providerDispatched = true;
           if (pendingHandoff && outcome.dispatched) {
             readImRuntimePorts().pendingHandoff.consume(session.id);
+          }
+          if (outcome.dispatched && ownerHookSource === 'feishu' && req.laneKind !== 'group' && !req.worktreeContinuation) {
+            try { getAgentIslandService()?.noteAcceptedUserInput(session.id); } catch (err) { log.warn(`restored question reminder update failed: ${String(err)}`); }
           }
           if (!outcome.dispatched) {
             if (turnChangeSetStarted) clearPendingTurnChangeSets(session.id);
@@ -2415,9 +2616,7 @@ export function createMakerHookSessionRunner(
         } catch (err) {
           if (turnChangeSetStarted) clearPendingTurnChangeSets(session.id);
           observer.stop();
-          if (!userMessagePersisted && isSessionRunningError(err)) {
-            return sessionBusyBeforeDispatchOutcome(Date.now() - startedAt);
-          }
+          if (!providerDispatched && isSessionRunningError(err)) return busyOutcome();
           const errMsg = err instanceof Error ? err.message : String(err);
           if (
             readImRuntimePorts().sessionControl.tryChannelModelGroupOverloadFallback &&
@@ -2461,6 +2660,22 @@ export function createMakerHookSessionRunner(
           }
           const failTerminally = async (): Promise<HookRunOutcome> => {
             if (!fromStartupFailure || userMessagePersisted) notifyTurnTerminalOnce();
+            if (
+              !fromStartupFailure &&
+              !session.remoteHostId &&
+              !session.agentDeviceId &&
+              isPoisonedAcpRuntimeCatalogError(errData, errReason, createOpts.providerId ?? sessionProviderId) &&
+              maker.getSession(req.sessionId) === session &&
+              session.hasStartedClosing?.() !== true
+            ) {
+              if (typeof maker.closeSessionIfCurrent === 'function') {
+                await maker.closeSessionIfCurrent(session, 'runtime-refresh', { afterCurrentTurn: true })
+                  .catch((error: unknown) => log.warn(poisonedAcpCloseWarning('closeSessionIfCurrent', error)));
+              } else {
+                await maker.closeSession(req.sessionId, 'runtime-refresh')
+                  .catch((error: unknown) => log.warn(poisonedAcpCloseWarning('closeSession', error)));
+              }
+            }
             const collected = !fromStartupFailure && errReason === 'output-limit'
               ? await collectOutboundForFinalText(
                 ports,
@@ -2783,6 +2998,7 @@ export function createMakerHookSessionRunner(
                   retryTurnChangeSetStarted = true;
                 },
               });
+              if (retryOutcome.dispatched) providerDispatched = true;
               if (retryPendingHandoff && retryOutcome.dispatched) {
                 readImRuntimePorts().pendingHandoff.consume(session.id);
               }
@@ -2818,6 +3034,7 @@ export function createMakerHookSessionRunner(
             } catch (retryErr) {
               if (retryTurnChangeSetStarted) clearPendingTurnChangeSets(session.id);
               observer.stop();
+              if (!providerDispatched && isSessionRunningError(retryErr)) return busyOutcome();
               const retryErrMsg = retryErr instanceof Error ? retryErr.message : String(retryErr);
               if (
                 readImRuntimePorts().sessionControl.tryChannelModelGroupOverloadFallback &&

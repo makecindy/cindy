@@ -65,7 +65,7 @@ function segment(id: string) {
   return encodeURIComponent(id);
 }
 
-function releaseView(
+export function releaseView(
   value: wire.SubmissionView,
   content: wire.SubmissionContent | null,
 ): ContributionReleaseView {
@@ -96,7 +96,7 @@ function releaseView(
       : null,
   };
 }
-function pluginView(
+export function pluginView(
   value: wire.MyPluginSummary,
   local: MyPluginLocalInstallation,
   content: wire.SubmissionContent | null = null,
@@ -113,12 +113,16 @@ function pluginView(
       state: value.market.available
         ? 'available'
         : (value.market.unavailableReason ?? 'release_unavailable'),
+      ...(value.market.currentRelease?.name ? { name: value.market.currentRelease.name } : {}),
       version: value.market.currentRelease?.version ?? null,
       releaseId: value.market.currentRelease?.releaseId ?? null,
       reason: value.market.reason ?? null,
     },
     latestSubmission: value.latestSubmission ? releaseView(value.latestSubmission, content) : null,
     actions: { submitUpdate: value.publisherKind !== 'official' && value.actions.canSubmit, viewMarket: value.actions.canViewMarket },
+    ...(value.delistRequest && value.publisherKind === 'personal' ? { delistRequest: value.delistRequest } : {}),
+    ...(value.actions.canDelist && value.listingRevision && value.publisherKind === 'personal'
+      ? { listingRevision: value.listingRevision } : {}),
     localInstallation: local,
     localInstanceId: local.state === 'installed' ? local.instanceId : null,
     localVersion: local.state === 'installed' ? local.version : null,
@@ -217,6 +221,29 @@ export function createContributionQueryCore(ports: ContributionQueryPorts) {
     throwIpcError('NOT_FOUND', 'Plugin version not found');
   }
   return {
+    async delistPlugin(input: wire.DelistRequest) {
+      const { pluginId, ...body } = wire.delistRequest.parse(input);
+      ports.assertWritableInstance();
+      const route = '/plugins/' + segment(pluginId) + '/delist';
+      let result: z.infer<typeof wire.delistReceipt>;
+      try {
+        result = await request(wire.delistReceipt, route, {
+          body, claim: () => ports.assertCurrent(), settleRejection: () => ports.assertCurrent(),
+        });
+      } catch (error) {
+        if (!(error instanceof ServerApiError) || (error.statusCode > 0 && error.statusCode < 500 && error.statusCode !== 408)) throw error;
+        ports.assertCurrent();
+        try {
+          result = await request(wire.delistReceipt, route + '/' + segment(body.idempotencyKey));
+        } catch {
+          ports.assertCurrent();
+          throwIpcError('RESULT_UNKNOWN', 'Delisting receipt not confirmed');
+        }
+      }
+      ports.assertCurrent();
+      if (result.pluginId !== pluginId) throwIpcError('PRECONDITION_FAILED', 'Unexpected delisting receipt');
+      return { status: result.status, version: result.version, eventId: result.eventId, submittedAt: result.submittedAt };
+    },
     async listMyPlugins(input: { query: string; filter: MyPluginFilter; cursor?: string }) {
       const filter = ({ needs_action: 'action_required', published: 'listed' } as Record<string, string>)[input.filter] ?? input.filter;
       const result = await request(wire.myPluginList, '/plugins?' + new URLSearchParams({

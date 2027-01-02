@@ -226,6 +226,34 @@ describe('MakerMemoryManager.runReview · reviewOneShot 注入与回退', () => 
     }
   });
 
+  it('projectOnly omits account-level user memories from the review dump', async () => {
+    const reviewOneShot = vi.fn(async (_prompt: string) => 'project-only suggestion');
+    const manager = new MakerMemoryManager({
+      basePath: root,
+      sqliteFactory,
+      agents: {},
+      logger: noopLogger,
+      initialEnabled: true,
+      ownerScopeKey: () => 'test:owner:1',
+      reviewOneShot,
+    });
+    try {
+      await (await manager.getStore('user:account')).write({
+        type: 'user', name: 'secret', title: 'Secret', description: 'Private', body: 'PRIVATE_USER_BODY',
+      });
+      await (await manager.getStore(WORKDIR)).write({
+        type: 'project', name: 'rule', title: 'Rule', description: 'Project', body: 'PROJECT_RULE_BODY',
+      });
+      const result = await manager.runReview(WORKDIR, { projectOnly: true });
+      expect(result.suggestions).toBe('project-only suggestion');
+      const prompt = reviewOneShot.mock.calls[0]![0] as string;
+      expect(prompt).toContain('PROJECT_RULE_BODY');
+      expect(prompt).not.toContain('PRIVATE_USER_BODY');
+    } finally {
+      manager.dispose();
+    }
+  });
+
   it('fails closed when the account switches during the injected call (no cross-account send)', async () => {
     const agent = fakeAgent('default-route suggestion');
     let scope = 'test:owner:1';

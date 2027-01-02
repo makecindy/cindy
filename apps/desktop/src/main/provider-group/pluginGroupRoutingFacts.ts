@@ -5,7 +5,7 @@ import {
   pluginWindowScopeAppliesToModel,
   scopedLabelAppliesToModel,
 } from '@cindy/maker-shared/mixed-balance';
-import { parseGhostHarnessUsage, type GhostHarnessUsage } from '@cindy/plugin-protocol';
+import { parseGhostHarnessUsage, routableHarnessUsage, type GhostHarnessUsage } from '@cindy/plugin-protocol';
 import { PLUGIN_ENGINES_INVOKE, PLUGIN_ENGINE_DEFAULT_MODEL, isPluginEngineModelDisabled, type PluginEngineView } from '../../shared/pluginEngines.js';
 import { SUBSCRIPTION_ACCOUNTS_CHANNEL, type SubscriptionPoolView } from '../../shared/subscriptionAccounts.js';
 import { parseRemoteSubscriptionPool } from '../../shared/remoteSubscriptionPool.js';
@@ -75,7 +75,7 @@ export function pluginGroupUsageState(facts: PluginGroupQuotaFacts | undefined, 
     || !account.models || account.models.has(model)));
   if (!ready.length) return { ...unknown, available: false };
   const states = ready.map(account => {
-    const usage = account.usage;
+    const usage = routableHarnessUsage(account.usage);
     const allWindows = usage?.windows ?? [];
     const live = usage && usage.updatedAt >= now - PROVIDER_GROUP_USAGE_MAX_AGE_MS
       ? pluginGroupWindowsForModel(allWindows, model, account.providerId)

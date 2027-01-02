@@ -33,6 +33,13 @@ export interface HostedAutomationItem {
   schedule: RemoteSchedule;
 }
 
+export type PendingAutomationStatuses = ReadonlyMap<string, 'active' | 'paused'>;
+
+export function withPendingStatus<T extends HostedAutomationItem | null>(item: T, pending: PendingAutomationStatuses): T {
+  const status = item && pending.get(item.key);
+  return item && status ? { ...item, schedule: { ...item.schedule, status } } : item;
+}
+
 export interface AutomationCadenceState {
   preset: AutomationCadencePreset;
   clock: string;
@@ -223,7 +230,9 @@ export function deriveAutomationCadenceState(schedule?: RemoteSchedule | null): 
     };
   }
   if (typeof schedule.intervalMs === 'number' && schedule.intervalMs > 0) {
-    const minutes = Math.round(schedule.intervalMs / 60_000);
+    const minutes = schedule.intervalMs % 60_000 === 0
+      ? schedule.intervalMs / 60_000
+      : Number.NaN;
     const isSupportedMinute = (SUPPORTED_INTERVAL_MINUTES as readonly number[]).includes(minutes);
     const isWholeHour = schedule.intervalMs % 3_600_000 === 0 && minutes >= 60 && minutes <= 23 * 60;
     if (isSupportedMinute || isWholeHour) {
@@ -344,34 +353,61 @@ export function applyScheduleDesktopNotificationCapability(
   };
 }
 
+export function withAutomationUpdateClears(
+  payload: RemoteScheduleWriteInput,
+  initial?: Pick<RemoteSchedule, 'modelGroup' | 'model' | 'providerId' | 'modelAgentKind' | 'modelAgentDeviceId' | 'effort' | 'fastMode'> | null,
+  draft?: Pick<MobileScheduleDraft, 'executionMode' | 'model' | 'modelGroup' | 'providerId' | 'modelAgentKind' | 'modelAgentDeviceId' | 'effort'> | null,
+): RemoteScheduleWriteInput {
+  if (!initial || !draft || draft.executionMode === 'script') return payload;
+  if (!initial.model?.trim() && !initial.modelGroup) return payload;
+  if (draft.model.trim() || draft.modelGroup) return payload;
+  const clears = new Set<string>();
+  if (initial.modelGroup) clears.add('modelGroup');
+  if (initial.model?.trim()) clears.add('model');
+  if (initial.providerId?.trim()) clears.add('providerId');
+  if (initial.modelAgentKind !== undefined) clears.add('modelAgentKind');
+  if (initial.effort?.trim()) clears.add('effort');
+  if (clears.size === 0) return payload;
+  if (initial.modelAgentDeviceId !== undefined) clears.add('modelAgentDeviceId');
+  const wire = { ...payload } as Record<string, unknown>;
+  for (const key of clears) wire[key] = null;
+  if (initial.fastMode && wire.fastMode === undefined) wire.fastMode = false;
+  return wire as unknown as RemoteScheduleWriteInput;
+}
+
 export function buildValidatedAutomationWriteInput(input: {
   draft: MobileScheduleDraft;
   cadence: AutomationCadenceState;
   cadenceTouched: boolean;
   localizer?: PresentationLocalizer;
   invalidClockMessage: string;
+  initialSchedule?: RemoteSchedule | null;
 }): { ok: true; payload: RemoteScheduleWriteInput } | { ok: false; message: string; validation?: ScheduleDraftValidation } {
   const { draft, cadence, cadenceTouched, localizer, invalidClockMessage } = input;
   if ((cadence.preset === 'daily' || cadence.preset === 'weekdays') && !isValidClockText(cadence.clock)) {
     return { ok: false, message: invalidClockMessage };
   }
-  const nextDraft = applyCadenceToScheduleDraft(draft, cadence, cadenceTouched);
+  const updatedDraft = applyCadenceToScheduleDraft(draft, cadence, cadenceTouched);
+  const unbind = !!input.initialSchedule?.persistentSession && !updatedDraft.persistentSession && updatedDraft.executionMode !== 'script';
+  const nextDraft = unbind ? { ...updatedDraft, targetSessionId: '' } : updatedDraft;
   const validation = validateMobileScheduleDraft(nextDraft, localizer);
   if (validation) {
     return { ok: false, message: validation.message, validation };
   }
   const payload = buildMobileScheduleInput(nextDraft);
-  if (cadence.preserveOneShot && !cadenceTouched && cadence.preset !== 'manual') {
-    return {
-      ok: true,
-      payload: {
+  const base = cadence.preserveOneShot && !cadenceTouched && cadence.preset !== 'manual'
+    ? {
         ...payload,
         recurring: false,
         manual: false,
-      },
-    };
-  }
-  return { ok: true, payload };
+      }
+    : payload;
+  const result = withAutomationUpdateClears(base, input.initialSchedule, nextDraft);
+  if (unbind) (result as unknown as Record<string, unknown>).targetSessionId = null;
+  return {
+    ok: true,
+    payload: result,
+  };
 }
 
 export function createInitialAutomationFormState(schedule?: RemoteSchedule | null): {

@@ -9,6 +9,8 @@ export interface ExecutorPathAlias {
   from: string;
   to: string;
   inbound?: true;
+  exact?: true;
+  inboundPrefix?: true;
 }
 
 export interface ExecutorWorkspaceRoots {
@@ -83,7 +85,7 @@ function projectUtf8Output(data: Buffer, project: (text: string) => string): Buf
   return projected === text ? data : Buffer.from(projected, 'utf8');
 }
 
-function isInside(child: string, parent: string): boolean {
+export function isInside(child: string, parent: string): boolean {
   const relative = path.relative(parent, child);
   return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
 }
@@ -159,8 +161,24 @@ function samePathAliases(left: AgentAliasSnapshot, right: AgentAliasSnapshot): b
   if (left.length !== right.length) return false;
   return left.every((alias, index) => {
     const other = right[index];
-    return other?.from === alias.from && other.to === alias.to;
+    return other?.from === alias.from && other.to === alias.to && other.exact === alias.exact
+      && other.inboundPrefix === alias.inboundPrefix;
   });
+}
+
+function compareAliasSources(a: ExecutorPathAlias, b: ExecutorPathAlias): number {
+  return b.from.length - a.from.length || Number(b.exact === true) - Number(a.exact === true);
+}
+
+function afterRootSeparators(value: string, start: number): number {
+  while (value[start] === '/' || value[start] === '\\') start += 1;
+  return start;
+}
+
+function aliasRemainder(input: string, alias: ExecutorPathAlias): string | null {
+  const rest = stripAliasPrefix(input, alias.from);
+  if (rest === null || !alias.exact) return rest;
+  return afterRootSeparators(rest, 0) === rest.length ? '' : null;
 }
 
 function canonicalPathUnit(unit: string): string {
@@ -268,12 +286,204 @@ function literalUnsetNames(command: string): string[] | undefined {
   return names.length ? names : undefined;
 }
 
+type LiteralShellWord = { value: string; quoted: boolean };
+
+function unescapeDoubleQuotedPayload(segment: string): string | undefined {
+  let out = '';
+  for (let i = 0; i < segment.length; i += 1) {
+    const ch = segment[i];
+    if (ch === '$' || ch === '\x60') return undefined;
+    if (ch === '\\') {
+      const next = segment[i + 1];
+      if (next === undefined) return undefined;
+      if (next === '\n') {
+        i += 1;
+        continue;
+      }
+      if (next === '"' || next === '\\' || next === '$' || next === '\x60') {
+        out += next;
+        i += 1;
+        continue;
+      }
+    }
+    out += ch;
+  }
+  return out;
+}
+
+function parseLiteralShellWords(segment: string, outerDoubleQuoted = false): LiteralShellWord[] | undefined {
+  const source = outerDoubleQuoted ? unescapeDoubleQuotedPayload(segment) : segment;
+  if (source === undefined) return undefined;
+  const words: LiteralShellWord[] = [];
+  let i = 0;
+  while (i < source.length) {
+    while (i < source.length && (source[i] === ' ' || source[i] === '\t')) i += 1;
+    if (i >= source.length) break;
+    let value = '';
+    let quoted = false;
+    let hasBracket = false;
+    const start = i;
+    while (i < source.length) {
+      const ch = source[i];
+      if (ch === ' ' || ch === '\t') break;
+      if (ch === "'") {
+        quoted = true;
+        const close = source.indexOf("'", i + 1);
+        if (close < 0) return undefined;
+        value += source.slice(i + 1, close);
+        i = close + 1;
+        continue;
+      }
+      if (ch === '"') {
+        quoted = true;
+        i += 1;
+        let closed = false;
+        while (i < source.length) {
+          const inner = source[i];
+          if (inner === '"') {
+            i += 1;
+            closed = true;
+            break;
+          }
+          if (inner === '$' || inner === '\x60') return undefined;
+          if (inner === '\\') {
+            const next = source[i + 1];
+            if (next === undefined) return undefined;
+            if (next === '\n') {
+              i += 2;
+              continue;
+            }
+            if (next === '"' || next === '\\' || next === '$' || next === '\x60') {
+              value += next;
+              i += 2;
+              continue;
+            }
+          }
+          value += inner;
+          i += 1;
+        }
+        if (!closed) return undefined;
+        continue;
+      }
+      if (ch === '\\') {
+        const next = source[i + 1];
+        if (next === undefined) return undefined;
+        i += 2;
+        if (next === '\n') continue;
+        quoted = true;
+        value += next;
+        continue;
+      }
+      if (/[$`\x3c\x3e*?~{}]/.test(ch)) return undefined;
+      if (ch === '[' || ch === ']') hasBracket = true;
+      value += ch;
+      i += 1;
+    }
+    if (i === start) return undefined;
+    if (hasBracket && (quoted || !/^(?:\[|\]|\[\[|\]\])$/.test(value))) return undefined;
+    words.push({ value, quoted });
+  }
+  return words;
+}
+
+const INT64_MIN = -9223372036854775808n;
+const INT64_MAX = 9223372036854775807n;
+
+type TestStatus = boolean | 'invalid' | undefined;
+
+function evaluateIntegerComparison(left: string, operator: string, right: string, doubleBracket: boolean): TestStatus {
+  if (!['-eq', '-ne', '-gt', '-ge', '-lt', '-le'].includes(operator)) return undefined;
+  if (!/^[+-]?(?:0|[1-9]\d*)$/.test(left) || !/^[+-]?(?:0|[1-9]\d*)$/.test(right)) return undefined;
+  const rawA = BigInt(left);
+  const rawB = BigInt(right);
+  if (!doubleBracket && (rawA < INT64_MIN || rawA > INT64_MAX || rawB < INT64_MIN || rawB > INT64_MAX)) return 'invalid';
+  const a = doubleBracket ? BigInt.asIntN(64, rawA) : rawA;
+  const b = doubleBracket ? BigInt.asIntN(64, rawB) : rawB;
+  if (operator === '-eq') return a === b;
+  if (operator === '-ne') return a !== b;
+  if (operator === '-gt') return a > b;
+  if (operator === '-ge') return a >= b;
+  if (operator === '-lt') return a < b;
+  if (operator === '-le') return a <= b;
+  return undefined;
+}
+
+function evaluateTestArgs(args: readonly LiteralShellWord[], doubleBracket: boolean): TestStatus {
+  if (args.length === 0) return doubleBracket ? undefined : false;
+  if (args.length === 1) {
+    if (doubleBracket && !args[0].quoted && args[0].value === '!') return undefined;
+    return args[0].value.length > 0;
+  }
+  if (args.length === 2) {
+    const [first, second] = args;
+    if (first.value === '!' && (!doubleBracket || !first.quoted)) {
+      const inner = evaluateTestArgs([second], doubleBracket);
+      return inner === 'invalid' ? 'invalid' : inner === undefined ? undefined : !inner;
+    }
+    if (first.value === '-n' && (!doubleBracket || !first.quoted)) return second.value.length > 0;
+    if (first.value === '-z' && (!doubleBracket || !first.quoted)) return second.value.length === 0;
+    return undefined;
+  }
+  if (args.length === 3) {
+    const [left, operator, right] = args;
+    if (!doubleBracket || !operator.quoted) {
+      if (operator.value === '=' || operator.value === '==') return left.value === right.value;
+      if (operator.value === '!=') return left.value !== right.value;
+      const numeric = evaluateIntegerComparison(left.value, operator.value, right.value, doubleBracket);
+      if (numeric !== undefined) return numeric;
+    }
+    if (left.value === '!' && (!doubleBracket || !left.quoted)) {
+      const inner = evaluateTestArgs([operator, right], doubleBracket);
+      return inner === 'invalid' ? 'invalid' : inner === undefined ? undefined : !inner;
+    }
+    return undefined;
+  }
+  if (args.length === 4 && args[0].value === '!' && (!doubleBracket || !args[0].quoted)) {
+    const inner = evaluateTestArgs(args.slice(1), doubleBracket);
+    return inner === 'invalid' ? 'invalid' : inner === undefined ? undefined : !inner;
+  }
+  return undefined;
+}
+
+function staticCommandStatus(simple: string, outerDoubleQuoted = false): boolean | undefined {
+  if (!simple) return undefined;
+  const words = parseLiteralShellWords(simple, outerDoubleQuoted);
+  if (!words?.length) return undefined;
+  let offset = 0;
+  let negated = false;
+  while (offset < words.length && !words[offset].quoted && words[offset].value === '!') {
+    negated = !negated;
+    offset += 1;
+  }
+  if (offset >= words.length) return undefined;
+  const head = words[offset];
+  let status: TestStatus;
+  if (!head.quoted && (head.value === 'true' || head.value === ':')) {
+    status = true;
+  } else if (!head.quoted && head.value === 'false') {
+    status = false;
+  } else if (!head.quoted && head.value === 'test') {
+    status = evaluateTestArgs(words.slice(offset + 1), false);
+  } else if (!head.quoted && head.value === '[') {
+    const closing = words.at(-1);
+    if (words.length - offset < 2 || closing?.value !== ']') return undefined;
+    status = evaluateTestArgs(words.slice(offset + 1, -1), false);
+  } else if (!head.quoted && head.value === '[[') {
+    const closing = words.at(-1);
+    if (words.length - offset < 2 || closing?.quoted || closing?.value !== ']]') return undefined;
+    status = evaluateTestArgs(words.slice(offset + 1, -1), true);
+  }
+  if (status === 'invalid') status = false;
+  return status === undefined ? undefined : negated ? !status : status;
+}
+
 function assignedVariableValue(
   command: string,
   start: number,
   upTo: number,
   name: string,
   codeEnd: (index: number) => number | undefined,
+  outerDoubleQuoted = false,
 ): { value: string | undefined; exported: boolean } {
   type Scope = {
     exported: boolean;
@@ -337,8 +547,8 @@ function assignedVariableValue(
           scope.exported = false;
         }
       }
-      scope.status = executes && synchronous && (standalone || exportName || unsetNames || /^(?:true|:|false)$/.test(simple))
-        ? simple !== 'false'
+      scope.status = executes && synchronous
+        ? (standalone || exportName || unsetNames ? true : staticCommandStatus(simple, outerDoubleQuoted))
         : undefined;
     }
     scope.segmentStart = index + operator.length;
@@ -379,10 +589,10 @@ function variableSuffixReachesPathBoundary(
   return isBoundary(expansion, quoted);
 }
 
-function matchingExpansionClose(text: string, open: number): number {
+function matchingExpansionClose(text: string, open: number, limit = text.length): number {
   let depth = 0;
   let quote: '"' | "'" | null = null;
-  for (let position = open + 2; position < text.length; position += 1) {
+  for (let position = open + 2; position < limit; position += 1) {
     const char = text[position];
     if (char === '\\' && quote !== "'") { position += 1; continue; }
     if (quote) { if (char === quote) quote = null; continue; }
@@ -397,10 +607,11 @@ function matchingExpansionClose(text: string, open: number): number {
 }
 
 function closesParameterExpansion(text: string, index: number): boolean {
-  if (text[index] !== '}') return false;
-  let open = text.lastIndexOf('${', index);
+  if (index < 2 || text[index] !== '}') return false;
+  let open = text.lastIndexOf('${', index - 2);
   while (open >= 0) {
-    if (matchingExpansionClose(text, open) === index) return true;
+    if (matchingExpansionClose(text, open, index + 1) === index) return true;
+    if (open === 0) return false;
     open = text.lastIndexOf('${', open - 1);
   }
   return false;
@@ -431,6 +642,10 @@ function nextAliasPrefix<T extends ExecutorPathAlias>(
         if (!WINDOWS_PATH.test(alias.from) && followsDriveLetter(text, index)) continue;
         const end = matchEnd(text, index);
         if (end < 0) continue;
+        if (alias.exact) {
+          const next = afterRootSeparators(text, end);
+          if (next > end && next < text.length && !/[\s"'`|&;<>)}\]]/.test(text[next])) continue;
+        }
         const kind = boundary(text, end, index, alias);
         if (!kind || (kind === 'punctuation' && continuesName?.(alias, text.slice(end, end + 1024)))) continue;
         return { index, end, alias };
@@ -445,8 +660,13 @@ const PATH_SUFFIX = /[/\\][^\s\x60'";:|&)<>}\]*?$%]*/y;
 
 export type SeparatorStyle = 'target' | 'source';
 
+function mappedBase(to: string, hasSuffix: boolean): string {
+  if (!hasSuffix && /^(?:[A-Za-z]:)?[\\/]$/.test(to)) return to;
+  return to.replace(/[\\/]+$/, '');
+}
+
 function joinMapped(to: string, matched: string, suffix: string, style: SeparatorStyle, escapedSeparators = false): string {
-  const base = to.replace(/[\\/]+$/, '');
+  const base = mappedBase(to, suffix.length > 0);
   const escaped = escapedSeparators && separatorToken(matched.replace(/^[\\/]{2}(?=[^\\/])/, '')) === '\\\\';
   const suffixSeparators = escaped ? /\\\\|[\\/]/g : /[\\/]/g;
   if (style === 'source' && WINDOWS_PATH.test(base)) {
@@ -463,6 +683,10 @@ export interface PathSpellingHooks {
   record?(level: SpellingLevel, output: string, input: string): void;
   restore?(level: SpellingLevel, input: string): string | undefined;
 }
+
+export const agentContentPathOptions = {
+  separators: 'source', wholeSeparators: 'source', escapedSeparators: true,
+} as const;
 
 export interface ProjectPathTextOptions {
   separators?: SeparatorStyle;
@@ -549,7 +773,7 @@ function projectionPlan(aliases: readonly ExecutorPathAlias[], escapedSeparators
   const cached = byEscape.get(escapedSeparators);
   if (cached?.size === aliases.length) return cached;
   const entries = aliases.filter((alias) => alias.from.replace(/[\\/]+$/, '').length > 2)
-    .sort((a, b) => b.from.length - a.from.length);
+    .sort(compareAliasSources);
   const plan: ProjectionPlan = { size: aliases.length, entries, prefixes: entries.length ? aliasPrefixes(entries, { escapedSeparators }) : undefined };
   byEscape.set(escapedSeparators, plan);
   return plan;
@@ -598,7 +822,7 @@ export function projectPathText(
     const pathValue = lineEnd ? value.slice(0, -1) : value;
     if (valueContext !== 'text') {
       for (const alias of entries) {
-        if (stripAliasPrefix(pathValue, alias.from) === null) continue;
+        if (aliasRemainder(pathValue, alias) === null) continue;
         const suffix = pathValue.slice(alias.from.replace(/[\\/]+$/, '').length);
         const mapped = joinMapped(alias.to, pathValue, suffix, options.wholeSeparators ?? 'target', options.escapedSeparators);
         if (valueContext === 'path' || isCompletePath?.(mapped)) return replace(pathValue, () => mapped, offset) + lineEnd;
@@ -612,8 +836,7 @@ export function projectPathText(
       PATH_SUFFIX.lastIndex = hit.end;
       const suffix = PATH_SUFFIX.exec(value)?.[0] ?? '';
       const input = value.slice(hit.index, hit.end + suffix.length);
-      const { to } = hit.alias;
-      result += value.slice(position, hit.index) + replace(input, () => joinMapped(to, input, suffix, options.separators ?? 'target', options.escapedSeparators), offset === null ? null : offset + hit.index);
+      result += value.slice(position, hit.index) + replace(input, () => joinMapped(hit.alias.to, input, suffix, options.separators ?? 'target', options.escapedSeparators), offset === null ? null : offset + hit.index);
       position = hit.end + suffix.length;
     }
     return result + value.slice(position);
@@ -798,7 +1021,7 @@ export class ExecutorWorkspace {
     for (const alias of aliases) {
       if (!alias.from || !path.isAbsolute(alias.to)) continue;
       expanded.push(alias);
-      const canonicalPaths = [realPathOrAncestor(alias.to), realPathOrAncestorPortable(alias.to)];
+      const canonicalPaths = alias.exact ? [] : [realPathOrAncestor(alias.to), realPathOrAncestorPortable(alias.to)];
       for (const canonical of canonicalPaths) {
         if (path.resolve(canonical) !== path.resolve(alias.to)) expanded.push({ ...alias, to: canonical });
       }
@@ -810,12 +1033,13 @@ export class ExecutorWorkspace {
     const seen = new Set<string>();
     this.aliases = expanded
       .filter((alias) => {
-        const key = alias.from + '\\0' + path.resolve(alias.to);
+        const key = alias.from + '\\0' + (alias.exact ? 'exact' : 'prefix') + '\\0'
+          + (alias.inboundPrefix ? 'inbound-prefix' : 'inbound-exact') + '\\0' + path.resolve(alias.to);
         if (seen.has(key)) return false;
         seen.add(key);
         return true;
       })
-      .sort((a, b) => b.from.length - a.from.length);
+      .sort(compareAliasSources);
   }
 
   addAliases(aliases: readonly ExecutorPathAlias[], replaceFrom?: ReadonlySet<string>): void {
@@ -898,7 +1122,7 @@ export class ExecutorWorkspace {
 
   localPathFromAgent(input: string, aliases: readonly ExecutorPathAlias[] = this.aliases): string | null {
     for (const alias of aliases) {
-      const rest = stripAliasPrefix(input, alias.from);
+      const rest = aliasRemainder(input, alias.inboundPrefix ? { ...alias, exact: undefined } : alias);
       if (rest !== null) return rest ? path.join(alias.to, ...rest.split('/')) : alias.to;
     }
     return null;
@@ -924,10 +1148,12 @@ export class ExecutorWorkspace {
   }
 
   private pathToAgent(input: string, pathAliases: readonly ExecutorPathAlias[]): string {
-    const aliases = pathAliases.filter((alias) => !alias.inbound).sort((a, b) => b.to.length - a.to.length);
+    const aliases = pathAliases.filter((alias) => !alias.inbound).sort(
+      (a, b) => b.to.length - a.to.length || Number(b.exact === true) - Number(a.exact === true),
+    );
     for (const alias of aliases) {
       if (isFilesystemRootPath(alias.to) && !this.isExplicitRoot(alias.to)) continue;
-      const rest = stripAliasPrefix(input, alias.to);
+      const rest = aliasRemainder(input, { ...alias, from: alias.to });
       if (rest === null) continue;
       const native = /^[A-Za-z]:|^\\\\/.test(alias.from) ? path.win32 : path.posix;
       return rest ? native.join(alias.from, ...rest.split('/')) : alias.from;
@@ -965,7 +1191,9 @@ export class ExecutorWorkspace {
       }
       const canonical = new Map(resolvedEntries);
       const projectedAliases = this.agentAliases(aliases, canonical);
-      const pathAliases = aliases.flatMap((alias) => [alias, ...canonical.get(alias.to)!.map((to) => ({ ...alias, to }))]);
+      const pathAliases = aliases.flatMap((alias) => alias.exact
+        ? [alias]
+        : [alias, ...canonical.get(alias.to)!.map((to) => ({ ...alias, to }))]);
       const project = (text: string, context: PathTextContext = 'text') =>
         projectPathText(text, projectedAliases, context, (mapped) => fs.existsSync(this.localPathFromAgent(mapped, aliases) ?? mapped),
           { continuesName: this.continuesName });
@@ -1011,19 +1239,19 @@ export class ExecutorWorkspace {
     const isWin32 = process.platform === 'win32';
     const temporary = isWin32 ? os.tmpdir().replace(/\\/g, '/').replace(/\/+$/, '') : '';
     return aliases.filter((alias) => !alias.inbound).flatMap((alias) => {
-      const targets = [alias.to, ...(canonical ? canonical.get(alias.to)! : [realPathOrAncestor(alias.to)])];
+      const targets = alias.exact ? [alias.to] : [alias.to, ...(canonical ? canonical.get(alias.to)! : [realPathOrAncestor(alias.to)])];
       return targets.flatMap((target) => {
         const real = target.replace(/\\/g, '/');
-        const entries: ExecutorPathAlias[] = [{ from: real, to: alias.from }];
-        if (/^[A-Za-z]:\//.test(real)) entries.push({ from: '/' + real[0].toLowerCase() + real.slice(2), to: alias.from });
+        const entries: ExecutorPathAlias[] = [{ from: real, to: alias.from, ...(alias.exact ? { exact: true as const } : {}) }];
+        if (/^[A-Za-z]:\//.test(real)) entries.push({ from: '/' + real[0].toLowerCase() + real.slice(2), to: alias.from, ...(alias.exact ? { exact: true as const } : {}) });
         if (isWin32) {
           const relative = stripAliasPrefix(real, temporary);
-          if (relative !== null) entries.push({ from: '/tmp' + (relative ? '/' + relative : ''), to: alias.from });
+          if (relative !== null) entries.push({ from: '/tmp' + (relative ? '/' + relative : ''), to: alias.from, ...(alias.exact ? { exact: true as const } : {}) });
         }
         return entries.filter((entry) => {
           const normalizedFrom = entry.from.replace(/\\/g, '/');
           const keyFrom = process.platform === 'win32' ? normalizedFrom.toLowerCase() : normalizedFrom;
-          const key = keyFrom + '\\0' + entry.to;
+        const key = keyFrom + '\\0' + entry.to + '\\0' + (entry.exact ? 'exact' : 'prefix');
           if (seen.has(key)) return false;
           seen.add(key);
           return true;
@@ -1137,8 +1365,7 @@ export class ExecutorWorkspace {
 
   private contentFromAgent(text: string, spellings?: PathSpellings, options: ProjectPathTextOptions = {}, pass?: 'A' | 'B' | 'unique'): string {
     return projectPathText(text, this.agentPathsToLocal(), 'text', (mapped) => fs.existsSync(mapped), {
-      ...options, separators: 'source', wholeSeparators: 'source', spellings: spellings?.restorer(pass), continuesName: this.localContinuesName,
-      escapedSeparators: true,
+      ...options, ...agentContentPathOptions, spellings: spellings?.restorer(pass), continuesName: this.localContinuesName,
     });
   }
 
@@ -1179,8 +1406,12 @@ export class ExecutorWorkspace {
   }
 
   mapCommand(command: string, dialect: 'bash' | 'cmd' = 'bash'): string {
+    return ExecutorWorkspace.projectCommand(command, this.aliases, dialect, process.platform);
+  }
+
+  static projectCommand(command: string, mappings: readonly ExecutorPathAlias[], dialect: 'bash' | 'cmd', platform: NodeJS.Platform) {
     let upperCommand: string | undefined;
-    const candidate = this.aliases.findLast(({ from }) => {
+    const candidate = mappings.findLast(({ from }) => {
       const prefix = from.endsWith('/') || from.endsWith('\\') ? from.replace(/[\\/]+$/, '') : from;
       if (prefix.length <= 2 || prefix.length > command.length) return false;
       if (!WINDOWS_PATH.test(from)) return command.includes(prefix.replaceAll('\\', '/'));
@@ -1188,9 +1419,9 @@ export class ExecutorWorkspace {
       return !/^[ -~]+$/.test(tail) || (upperCommand ??= command.toUpperCase()).includes(tail.toUpperCase());
     });
     if (!candidate) return command;
-    const aliases = this.aliases.map((alias) => ({
+    const aliases = mappings.map((alias) => ({
       from: alias.from,
-      to: process.platform === 'win32' ? alias.to.replace(/\\/g, '/') : alias.to,
+      to: platform === 'win32' ? alias.to.replace(/\\/g, '/') : alias.to,
     })).filter((alias) => alias.from.replace(/[\\/]+$/, '').length > 2)
       .sort((a, b) => b.from.length - a.from.length);
     if (!aliases.length) return command;
@@ -1201,6 +1432,7 @@ export class ExecutorWorkspace {
       pos: number;
       quote: QuoteState;
       innerQuote: InnerQuoteState;
+      payloadDoubleQuote: boolean;
       segmentStart: number;
       wordStart: number;
       commentStart?: number;
@@ -1285,7 +1517,19 @@ export class ExecutorWorkspace {
     const advanceState = (state: ScannerState, end: number): void => {
       for (let i = state.pos; i < end; i += 1) {
         const char = command[i];
-        if (state.escaped) { state.escaped = false; continue; }
+        if (state.escaped) {
+          if (dialect === 'bash' && char === '"' && state.quote === 'double' && state.payloadScript
+            && (state.payloadDoubleQuote || state.innerQuote === 'none') && state.commentStart === undefined) {
+            let slashes = 0;
+            for (let cursor = i - 1; cursor >= 0 && command[cursor] === '\\'; cursor -= 1) slashes += 1;
+            if (slashes % 4 === 1) {
+              state.payloadDoubleQuote = !state.payloadDoubleQuote;
+              if (!state.payloadDoubleQuote) state.innerQuote = 'none';
+            }
+          }
+          state.escaped = false;
+          continue;
+        }
         if (dialect === 'bash') {
           const outer = state.quote === 'none';
           const closesPayload = state.payloadScript && char === (state.quote === 'single' ? "'" : '"');
@@ -1297,7 +1541,7 @@ export class ExecutorWorkspace {
             if (char !== '\n' && !closesPayload) continue;
             state.commentStart = undefined;
           }
-          if (outer || (state.payloadScript && state.innerQuote === 'none')) {
+          if (outer || (state.payloadScript && state.innerQuote === 'none' && !state.payloadDoubleQuote)) {
             if (char === '#' && state.atWordStart) {
               state.commentStart = i;
               continue;
@@ -1329,6 +1573,7 @@ export class ExecutorWorkspace {
         if (dialect === 'bash' && state.quote === 'none' && char === "'") {
           state.quote = 'single';
           state.innerQuote = 'none';
+          state.payloadDoubleQuote = false;
           state.shellPayload = isSubshellPayloadQuote(state.segmentStart, i);
           state.payloadStart = state.shellPayload ? i + 1 : 0;
           state.payloadScript = state.shellPayload;
@@ -1338,6 +1583,7 @@ export class ExecutorWorkspace {
         } else if (state.quote === 'none' && char === '"') {
           state.quote = 'double';
           state.innerQuote = 'none';
+          state.payloadDoubleQuote = false;
           state.shellPayload = isSubshellPayloadQuote(state.segmentStart, i);
           state.payloadStart = state.shellPayload ? i + 1 : 0;
           state.payloadScript = state.shellPayload;
@@ -1347,6 +1593,7 @@ export class ExecutorWorkspace {
         } else if (state.quote === 'single' && char === "'") {
           state.quote = 'none';
           state.innerQuote = 'none';
+          state.payloadDoubleQuote = false;
           state.shellPayload = false;
           state.payloadScript = false;
           state.nestedBacktick = false;
@@ -1354,6 +1601,7 @@ export class ExecutorWorkspace {
         } else if (state.quote === 'double' && char === '"') {
           state.quote = 'none';
           state.innerQuote = 'none';
+          state.payloadDoubleQuote = false;
           state.shellPayload = false;
           state.payloadScript = false;
           state.nestedBacktick = false;
@@ -1395,6 +1643,7 @@ export class ExecutorWorkspace {
       pos: 0,
       quote: 'none',
       innerQuote: 'none',
+      payloadDoubleQuote: false,
       segmentStart: 0,
       wordStart: 0,
       atWordStart: true,
@@ -1421,6 +1670,7 @@ export class ExecutorWorkspace {
         pos: 0,
         quote: 'none',
         innerQuote: 'none',
+        payloadDoubleQuote: false,
         segmentStart: 0,
         wordStart: 0,
         atWordStart: true,
@@ -1475,7 +1725,7 @@ export class ExecutorWorkspace {
         return (index: number): number | undefined => {
           advanceState(scanner, index);
           const active = from
-            ? scanner.payloadStart === from && scanner.payloadScript && scanner.innerQuote === 'none'
+            ? scanner.payloadStart === from && scanner.payloadScript && scanner.innerQuote === 'none' && !scanner.payloadDoubleQuote
             : scanner.quote === 'none';
           if (!active || scanner.escaped) return undefined;
           if (scanner.commentStart !== undefined && text[index] !== '\n') return undefined;
@@ -1483,7 +1733,14 @@ export class ExecutorWorkspace {
         };
       };
       const variableValue = (name: string): string | undefined => {
-        const local = assignedVariableValue(text, payloadStart, upTo, name, codeEndAt(payloadStart));
+        const local = assignedVariableValue(
+          text,
+          payloadStart,
+          upTo,
+          name,
+          codeEndAt(payloadStart),
+          payloadStart > 0 && state.quote === 'double',
+        );
         if (!payloadStart || local.value !== undefined) return local.value;
         const prefix = parseCommandPrefixes(text.slice(state.segmentStart, payloadStart - 1), name);
         if (prefix.value !== undefined) return prefix.value;
@@ -1639,7 +1896,8 @@ export class ExecutorWorkspace {
         }
       }
       const suffixSeparators = windowsPath && dialect === 'bash' ? /\\\\|[\\/]/g : /[\\/]/g;
-      result += command.slice(end, start) + quote(alias.to.replace(/[\\/]+$/, ''), context)
+      const base = mappedBase(alias.to, /[\\/]/.test(command[suffixStart] ?? ''));
+      result += command.slice(end, start) + quote(base, context)
         + command.slice(suffixStart, suffixEnd).replace(suffixSeparators, separator);
       end = suffixEnd;
     }
@@ -1679,6 +1937,9 @@ export class ExecutorWorkspace {
       throw new ExecutorPathError(
         `Path is inside the virtual workspace root but does not map to a directory on this computer. Use paths under ${this.toAgentPath(this.workingDir)}.`,
       );
+    }
+    if (process.platform === 'win32' && /^\/[A-Za-z](?:[\\/]|$)/.test(expanded)) {
+      throw new ExecutorPathError('Unmapped Git Bash drive path. Use a Windows path with a drive letter (for example D:/project/file) or a workspace-relative path.');
     }
     if (process.platform !== 'win32' && UNMAPPED_WINDOWS_PATH.test(normalized)) {
       throw new ExecutorPathError('Windows absolute paths must be mapped before use');

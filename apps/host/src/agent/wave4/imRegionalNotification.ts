@@ -227,10 +227,10 @@ export function createImRegionalNotification(ports: NotificationPorts) {
       return result;
     },
     invoke: (...args: Parameters<typeof invoke>) => account.track(invoke(...args)),
-    publishMarkdown(markdown: string) {
+    publishMarkdown(markdown: string, beforeDispatch?: () => Promise<void>) {
       return account.track((async () => {
         const op = capture(true);
-        await op.run(guard => core.publishMarkdown(markdown, guard));
+        await op.run(guard => core.publishMarkdown(markdown, beforeDispatch ? { ...guard, beforeDispatch } : guard));
         op.deliver();
       })());
     },

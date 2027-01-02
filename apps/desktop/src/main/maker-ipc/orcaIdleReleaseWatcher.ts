@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNull, sql, type SQL } from 'drizzle-orm';
+import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import type { Maker, Session } from '@cindy/maker-core';
 import { orcaTeams, orcaWorkers, sessions } from '../localDb/schema.js';
 import type { DbClient } from '../localDb/client/DbClient.js';
@@ -70,10 +70,11 @@ const workerLastActiveAt = () => sql<number>`max(${orcaWorkers.updatedAt}, ${ses
 
 export function createOrcaIdleReleaseWorkerStore(
   getDbClient: () => Pick<DbClient, 'drizzle' | 'exec'>,
+  listSessions: () => readonly Pick<Session, 'id'>[],
 ): Pick<OrcaIdleReleaseWatcherDeps, 'listCandidates' | 'readCandidate' | 'markReleased' | 'touchWorker'> {
-  const selectLocalActiveWorkers = (where: (lastActiveAt: ReturnType<typeof workerLastActiveAt>) => SQL | undefined) => {
+  const selectLocalActiveWorkers = (query: { workerId: string } | { sessionIds: string[]; activeBefore: number }) => {
     const lastActiveAt = workerLastActiveAt();
-    return getDbClient().drizzle
+    const select = getDbClient().drizzle
       .select({
         id: orcaWorkers.id,
         sessionId: orcaWorkers.sessionId,
@@ -82,12 +83,22 @@ export function createOrcaIdleReleaseWorkerStore(
         idleSince: orcaWorkers.idleSince,
         updatedAt: orcaWorkers.updatedAt,
         lastActiveAt,
-      })
-      .from(orcaWorkers)
-      .innerJoin(orcaTeams, eq(orcaTeams.id, orcaWorkers.teamId))
-      .innerJoin(sessions, eq(sessions.id, orcaWorkers.sessionId))
+      });
+    const workers = 'workerId' in query
+      ? select.from(orcaWorkers)
+      : select.from(sql`json_each(${JSON.stringify(query.sessionIds)}) AS live`).crossJoin(orcaWorkers);
+    return workers
+      .crossJoin(orcaTeams)
+      .crossJoin(sessions)
       .where(and(
-        where(lastActiveAt),
+        'workerId' in query ? eq(orcaWorkers.id, query.workerId) : and(
+          eq(orcaWorkers.sessionId, sql`live.value`),
+          isNull(orcaWorkers.idleSince),
+          inArray(orcaWorkers.status, ORCA_IDLE_RELEASE_STATUSES),
+          sql`${lastActiveAt} < ${query.activeBefore}`,
+        ),
+        eq(orcaTeams.id, orcaWorkers.teamId),
+        eq(sessions.id, orcaWorkers.sessionId),
         eq(orcaTeams.status, 'active'),
         eq(sessions.status, 'active'),
         isNull(orcaWorkers.executionDeviceId),
@@ -98,13 +109,13 @@ export function createOrcaIdleReleaseWorkerStore(
   type WorkerRow = Awaited<ReturnType<typeof selectLocalActiveWorkers>>[number];
   const toCandidate = (row: WorkerRow): OrcaIdleReleaseCandidate => ({ ...row, lastActiveAt: Number(row.lastActiveAt) });
   return {
-    listCandidates: async (activeBefore) => (await selectLocalActiveWorkers((lastActiveAt) => and(
-      isNull(orcaWorkers.idleSince),
-      inArray(orcaWorkers.status, ORCA_IDLE_RELEASE_STATUSES),
-      sql`${lastActiveAt} < ${activeBefore}`,
-    ))).map(toCandidate),
+    listCandidates: async (activeBefore) => {
+      const sessionIds = listSessions().map(session => session.id);
+      if (!sessionIds.length) return [];
+      return (await selectLocalActiveWorkers({ sessionIds, activeBefore })).map(toCandidate);
+    },
     readCandidate: async (workerId) => {
-      const [row] = await selectLocalActiveWorkers(() => eq(orcaWorkers.id, workerId)).limit(1);
+      const [row] = await selectLocalActiveWorkers({ workerId }).limit(1);
       return row ? toCandidate(row) : null;
     },
     markReleased: async (candidate, releasedAt) => (await getDbClient().exec(

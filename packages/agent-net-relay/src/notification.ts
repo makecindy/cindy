@@ -1,5 +1,5 @@
 import { createCipheriv, createPublicKey, diffieHellman, generateKeyPairSync, hkdfSync, randomBytes, randomUUID } from 'node:crypto';
-import { notificationKeyPayload, notificationPayload, type DeviceView } from '@cindy/agent-net-protocol';
+import { MAX_SIGNED_NOTIFICATION_BYTES, notificationKeyPayload, notificationPayload, type DeviceView } from '@cindy/agent-net-protocol';
 import { signature, verifyCertificate, verifySignature, type Identity } from './identity.js';
 
 export function sealNotification(root: string, networkId: string, sender: Identity, recipient: DeviceView, payload: unknown): string {
@@ -9,7 +9,7 @@ export function sealNotification(root: string, networkId: string, sender: Identi
     || !verifySignature(c.signingKey, notificationKeyPayload(binding), binding.signature)) throw new Error('UNTRUSTED_NOTIFICATION_KEY');
   const text = notificationPayload(networkId, sender.deviceId, c.deviceId, randomUUID(), Date.now(), payload);
   const clear = Buffer.concat([Buffer.from(text), Buffer.from(signature(sender.signingPrivateKey, text), 'base64url')]);
-  if (clear.length > 1_889) throw new Error('NOTIFICATION_TOO_LARGE');
+  if (clear.length > MAX_SIGNED_NOTIFICATION_BYTES) throw new Error('NOTIFICATION_TOO_LARGE');
   const ephemeral = generateKeyPairSync('x25519'), nonce = randomBytes(12);
   const header = Buffer.concat([Buffer.from([4]), Buffer.from(ephemeral.publicKey.export({ format: 'jwk' }).x!, 'base64url'), nonce]);
   const peer = createPublicKey({ key: { kty: 'OKP', crv: 'X25519', x: binding.encryptionKey }, format: 'jwk' });

@@ -26,6 +26,8 @@ describe('remote official provider links', () => {
     ['wecom', null],
     ['dingtalk', 'https://open.dingtalk.com/'],
     ['dingtalk', null],
+    ['taptap', 'https://www.taptap.cn/'],
+    ['taptap', null],
   ] as const)('refuses an unavailable or wrong-provider link for %s', (provider, url) => {
     expect(() => providerActionUrlFromIpc({ providerActionUrl: () => url }, provider, 'connect'))
       .toThrow('[INVALID_PARAMS]');

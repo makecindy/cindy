@@ -11,8 +11,12 @@ import { createDbClientForHandle } from '../createDbClientForHandle.js';
 import { WorkerThreadTransport } from '../WorkerThreadTransport.js';
 import type { DbClient } from '../DbClient.js';
 import { buildDbWorkerBundle } from '../../__tests__/dbWorkerTestUtils.js';
+import { createWorkerDatabase } from '../../worker/runtime.js';
 
 import { memberFenceVersion, memberWriter } from '../../../device-link/memberWriteFence.js';
+import { clearCurrentDbClient, setCurrentDbClient } from '../current.js';
+import { cancelPendingAsyncAskUserByRequestId } from '../../staleAsyncAskUserReconcile.js';
+import { writeMessageContentRow } from '../../messageMutations.js';
 import { createDbClient } from '../DbClient.js';
 
 describe('DbClient', () => {
@@ -71,6 +75,22 @@ describe('DbClient', () => {
       }
     }
   });
+});
+
+it.each(['file', 'inline', 'handle'])('lowercases Unicode project paths in the %s database', async mode => {
+  const query = 'SELECT cindy_unicode_lower(?) AS path';
+  const db = mode === 'file'
+    ? createWorkerDatabase(Database, {}, { postLog: vi.fn(), postVecStatus: vi.fn() })
+    : mode === 'handle' ? new Database(':memory:') : undefined;
+  const client = mode === 'inline' ? await createDbClient({ useInlineWorker: true })
+    : mode === 'handle' && db ? createDbClientForHandle({ db, drizzle: drizzle(db, { schema }) }) : undefined;
+  try {
+    const row = client ? await client.queryOne(query, ['C:/École']) : db!.prepare(query).get('C:/École');
+    expect(row).toEqual({ path: 'c:/école' });
+  } finally {
+    await client?.dispose();
+    db?.close();
+  }
 });
 
 it.each(['file', 'inline', 'handle'])('checks the captured member generation inside the %s transaction', async mode => {
@@ -263,4 +283,153 @@ it.each([1, 128])('does not execute queued/posted writes after corruption (capac
     await transport.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+describe('async question restart', () => {
+  it.each(['missing', 'live', 'committed', 'answered', 'rewound', 'switched', 'disposed', 'reinstalled'])('reconciles only the cancelled request after %s', async scenario => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'async-restart-'));
+    const dbPath = path.join(dir, 'owner.db');
+    const drizzleDir = path.join(dir, 'migrations');
+    fs.mkdirSync(drizzleDir);
+    const db = new Database(dbPath);
+    const client = await createDbClient({ dbPath, drizzleDir, useInlineWorker: true, userId: 'owner' });
+    const other = await createDbClient({ useInlineWorker: true, userId: 'other' });
+    setCurrentDbClient(client, 'owner');
+    const post = Worker.prototype.postMessage;
+    const spy = vi.spyOn(Worker.prototype, 'postMessage');
+    try {
+      await client.query('SELECT 1');
+      const schemaSql = `CREATE TABLE messages (id TEXT PRIMARY KEY, client_id TEXT, session_id TEXT, role TEXT,
+        content TEXT, tool_use_id TEXT, agent_meta TEXT, agent_kind TEXT, created_at INTEGER, rewind_at INTEGER)`;
+      db.exec(schemaSql);
+      db.exec(`CREATE TABLE edits(id TEXT);
+        CREATE TRIGGER record_edit AFTER UPDATE ON messages BEGIN INSERT INTO edits VALUES (NEW.id); END`);
+      await other.exec(schemaSql);
+      if (scenario === 'reinstalled') {
+        const view = client.drizzleWithPreSend!;
+        client.drizzleWithPreSend = check => view(() => {
+          setCurrentDbClient(other, 'other');
+          setCurrentDbClient(client, 'owner');
+          check();
+        });
+      }
+      const insert = "INSERT INTO messages (id,client_id,session_id,role,content) VALUES (?,?,?,'ask_user',?)";
+      for (const id of ['A', 'B', 'C', 'D']) {
+        const content = JSON.stringify({ requestId: id === 'D' ? 'A' : id, delivery: id === 'C' ? 'blocking' : 'async', status: 'pending' });
+        db.prepare(insert).run(id, id, id === 'D' ? 's2' : 's1', content);
+        if (id === 'A') await other.exec(insert, [id, id, 's1', content]);
+      }
+      let sent = 0;
+      let closing: Promise<void> | undefined;
+      spy.mockImplementation(function (this: Worker, msg, transfer) {
+        if (/^update "messages"/i.test(msg.args?.sql) && ++sent === 1) {
+          if (scenario === 'committed') db.prepare(msg.args.sql).all(...msg.args.params);
+          if (scenario === 'answered') db.exec(`UPDATE messages SET content=json_set(content,'$.status','answered','$.answers.q','yes') WHERE id='A'`);
+          if (scenario === 'rewound') db.exec("UPDATE messages SET rewind_at=1 WHERE id='A'");
+          this.once('exit', () => {
+            if (scenario === 'switched') setCurrentDbClient(other, 'other');
+            if (scenario === 'disposed') closing = client.dispose();
+          });
+          void this.terminate();
+          return;
+        }
+        post.call(this, msg, transfer);
+      });
+      const write = scenario === 'live'
+        ? writeMessageContentRow(client, 's1', 'A', { requestId: 'A', delivery: 'async', status: 'cancelled', withdrawalReason: 'done' },
+          { text: '', acceptedAt: 123 })
+        : cancelPendingAsyncAskUserByRequestId(client, 's1', 'A', 123);
+      const stopped = scenario === 'switched' || scenario === 'disposed' || scenario === 'reinstalled';
+      if (stopped) await expect(write).rejects.toThrow();
+      else await write;
+      await closing;
+      expect(sent).toBe(stopped ? 1 : 2);
+      expect(db.prepare('SELECT id FROM edits').pluck().all()).toEqual(stopped ? [] : ['A']);
+      const read = (id: string) => JSON.parse(db.prepare('SELECT content FROM messages WHERE id=?').pluck().get(id) as string);
+      expect(read('A').status).toBe(stopped || scenario === 'rewound' ? 'pending' : scenario === 'answered' ? 'answered' : 'cancelled');
+      if (scenario === 'answered') expect(read('A').answers.q).toBe('yes');
+      if (scenario === 'live') expect(read('A').withdrawalReason).toBe('done');
+      expect(['B', 'C', 'D'].map(id => read(id).status)).toEqual(['pending', 'pending', 'pending']);
+      expect(await other.queryOne("SELECT json_extract(content,'$.status') AS status FROM messages")).toEqual({ status: 'pending' });
+      if (!stopped) {
+        await client.exec("UPDATE messages SET content=json_set(content,'$.status','answered') WHERE id IN ('B','C')");
+        expect(['B', 'C'].map(id => read(id).status)).toEqual(['answered', 'answered']);
+      }
+    } finally {
+      spy.mockRestore();
+      clearCurrentDbClient();
+      await Promise.all([client.dispose(), other.dispose()]);
+      db.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('requests after the database worker exits for good', () => {
+  const settled = async (request: PromiseLike<unknown>) => Promise.race([
+    Promise.resolve(request).then(() => 'resolved', (error: unknown) => error),
+    new Promise((resolve) => { setImmediate(() => setImmediate(resolve, 'still waiting')); }),
+  ]);
+  const notSent = expect.objectContaining({ code: 'DB_TRANSPORT_NOT_SENT', message: 'db worker has exited' });
+
+  it('keeps drizzle working after the automatic restart, then refuses reads, writes and shutdown messages at once', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-db-exited-'));
+    const dbPath = path.join(dir, 'owner.db');
+    const drizzleDir = path.join(dir, 'migrations');
+    fs.mkdirSync(drizzleDir);
+    const db = new Database(dbPath);
+    const spy = vi.spyOn(Worker.prototype, 'postMessage');
+    const client = await createDbClient({ dbPath, drizzleDir, useInlineWorker: true, userId: 'owner' });
+    const read = () => client.drizzle.select({ id: schema.sessions.id }).from(schema.sessions);
+    const write = () => client.drizzle.update(schema.sessions).set({ title: 'changed' });
+    const exitWorker = async () => {
+      await client.query('SELECT 1');
+      const worker = spy.mock.contexts.at(-1) as Worker;
+      const exited = new Promise((resolve) => { worker.once('exit', resolve); });
+      await worker.terminate();
+      await exited;
+      return worker;
+    };
+    try {
+      db.exec("CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT, updated_at INTEGER); INSERT INTO sessions VALUES ('s1', 'original', 1)");
+      const first = await exitWorker();
+      await expect(read()).resolves.toEqual([{ id: 's1' }]);
+      expect(await exitWorker()).not.toBe(first);
+
+      const posted = spy.mock.calls.length;
+      expect(await settled(read())).toEqual(notSent);
+      expect(await settled(write())).toEqual(notSent);
+      await expect(client.query('SELECT 1')).rejects.toThrow('auto-restart is exhausted');
+      await client.dispose();
+      expect(spy.mock.calls).toHaveLength(posted);
+      expect(db.prepare('SELECT title FROM sessions').pluck().get()).toBe('original');
+    } finally {
+      spy.mockRestore();
+      await client.dispose();
+      db.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['exit', 'error'])('keeps a delivered write unconfirmed and refuses only later requests (%s)', async (ending) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-db-delivered-'));
+    const workerScriptPath = path.join(dir, 'worker.cjs');
+    fs.writeFileSync(workerScriptPath, `const { parentPort } = require('node:worker_threads');
+parentPort.on('message', (req) => {
+  if (req.op !== 'run') return;
+  if (${ending === 'exit'}) process.exit(1);
+  throw new Error('worker crashed');
+});`);
+    const client = await createDbClient({ workerScriptPath });
+    const write = () => client.drizzle.update(schema.sessions).set({ title: 'changed' });
+    try {
+      for (let generation = 0; generation < 2; generation += 1) {
+        await expect(write()).rejects.toMatchObject({ code: 'DB_TRANSPORT_OUTCOME_UNKNOWN' });
+      }
+      expect(await settled(write())).toEqual(notSent);
+    } finally {
+      await client.dispose();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

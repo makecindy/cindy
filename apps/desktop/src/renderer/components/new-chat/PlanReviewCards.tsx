@@ -1,12 +1,13 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 
 import type { PendingPlanReview, PlanViewerState } from '@/lib/makerChatStore';
 import type { PlanAnnotation } from './planAnnotations';
-import { PlanViewerCard } from './PlanViewerCard';
+import { PlanViewerCard, type PlanViewerHandle } from './PlanViewerCard';
 import { PlanActionCard } from './PlanActionCard';
 
 interface PlanReviewCardsProps {
   pending: PendingPlanReview;
+  onAnnotationsChange: (requestId: string, annotations: PlanAnnotation[]) => void;
   viewerState: PlanViewerState;
   workingDir: string;
   lastExpandedState: 'expanded' | 'half' | 'edit';
@@ -14,6 +15,7 @@ interface PlanReviewCardsProps {
   onCancel?: (requestId: string) => void;
   onRespond: (requestId: string, approved: boolean, feedback?: string) => void;
   keyboardShortcutsEnabled?: boolean;
+  inputDeviceActionsEnabled?: boolean;
   onPlanContentChange?: (
     requestId: string,
     planFilePath: string,
@@ -24,8 +26,13 @@ interface PlanReviewCardsProps {
 
 const EMPTY_PLAN_ANNOTATIONS: PlanAnnotation[] = [];
 
-export function PlanReviewCards({
+export function PlanReviewCards(props: PlanReviewCardsProps) {
+  return <PlanReviewRequest key={props.pending.requestId} {...props} />;
+}
+
+function PlanReviewRequest({
   pending,
+  onAnnotationsChange,
   viewerState,
   workingDir,
   lastExpandedState,
@@ -33,53 +40,30 @@ export function PlanReviewCards({
   onCancel,
   onRespond,
   keyboardShortcutsEnabled,
+  inputDeviceActionsEnabled,
   onPlanContentChange,
 }: PlanReviewCardsProps) {
-  const [annotationsState, setAnnotationsState] = useState<{
-    requestId: string;
-    items: PlanAnnotation[];
-  }>({ requestId: pending.requestId, items: [] });
-
-  useEffect(() => {
-    setAnnotationsState((prev) =>
-      prev.requestId === pending.requestId ? prev : { requestId: pending.requestId, items: [] },
-    );
-  }, [pending.requestId]);
-
-  const annotations =
-    annotationsState.requestId === pending.requestId ? annotationsState.items : EMPTY_PLAN_ANNOTATIONS;
+  const viewerRef = useRef<PlanViewerHandle>(null);
+  const [hasNewComment, setHasNewComment] = useState(false);
+  const commitAnnotations = useCallback(() => viewerRef.current?.commitForFeedback() ?? null, []);
+  const annotations = pending.annotations ?? EMPTY_PLAN_ANNOTATIONS;
 
   const handleAnnotationsChange = useCallback(
     (next: PlanAnnotation[]) => {
-      setAnnotationsState({ requestId: pending.requestId, items: next });
+      onAnnotationsChange(pending.requestId, next);
     },
-    [pending.requestId],
-  );
-
-  const handleRespond = useCallback(
-    (requestId: string, approved: boolean, feedback?: string) => {
-      setAnnotationsState({ requestId, items: [] });
-      onRespond(requestId, approved, feedback);
-    },
-    [onRespond],
-  );
-
-  const handleCancel = useCallback(
-    (requestId: string) => {
-      setAnnotationsState({ requestId, items: [] });
-      onCancel?.(requestId);
-    },
-    [onCancel],
+    [onAnnotationsChange, pending.requestId],
   );
 
   const handleViewerCancel = useCallback(() => {
-    setAnnotationsState({ requestId: pending.requestId, items: [] });
     onCancel?.(pending.requestId);
   }, [onCancel, pending.requestId]);
 
   return (
     <>
       <PlanViewerCard
+        ref={viewerRef}
+        onHasNewCommentChange={setHasNewComment}
         pending={pending}
         viewerState={viewerState}
         workingDir={workingDir}
@@ -91,9 +75,13 @@ export function PlanReviewCards({
         onAnnotationsChange={handleAnnotationsChange}
       />
       <PlanActionCard
+        hasNewComment={hasNewComment}
+        commitAnnotations={commitAnnotations}
         keyboardShortcutsEnabled={keyboardShortcutsEnabled}
+        inputDeviceActionsEnabled={inputDeviceActionsEnabled}
         requestId={pending.requestId}
-        onRespond={handleRespond}
+        submitting={pending.submitting}
+        onRespond={onRespond}
         onCancel={onCancel ? handleViewerCancel : undefined}
         annotations={annotations}
       />

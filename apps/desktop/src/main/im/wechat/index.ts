@@ -9,6 +9,7 @@ import { readWechatChannelSettings } from './channelSettings';
 export function wireWechatOrchestrator(wechatIm: WechatIM, config: ImOrchestratorConfig): void {
   const orchestrator = createImOrchestrator(buildWechatAdapter(wechatIm, config), {
     companionBotId: () => readWechatChannelSettings().companionBotId ?? null,
+    mirrorLocalTurns: () => readWechatChannelSettings().syncDesktopReplies === true,
   });
   wechatIm.attachTurnRuntime({
     runner: orchestrator.turnRunner,

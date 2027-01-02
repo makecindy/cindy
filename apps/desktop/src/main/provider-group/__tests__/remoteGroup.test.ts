@@ -10,6 +10,7 @@ import type { ProviderGroupBinding, ProviderGroupRef } from '../bindings.desktop
 import type { ProviderGroupDirectory, ResolvedMemberState } from '../directory';
 import { ProviderGroupLocalCapacityError } from '../localCapacity';
 import { createProviderGroupRouter } from '../router';
+import { createProviderGroupGuestSwitch } from '../guestSwitch';
 import {
   createProviderGroupService,
   PROVIDER_GROUP_ADOPT_TIMEOUT_MS,
@@ -126,7 +127,7 @@ function harness(options: {
     markReleased: vi.fn(async (id: string, group: ProviderGroupRef) => {
       released.set(id, group);
     }),
-    readSessionRow: vi.fn(async () => row),
+    readSessionRow: vi.fn<ProviderGroupServiceDeps['readSessionRow']>(async () => row),
     resolveImplicitProvider: vi.fn<ProviderGroupServiceDeps['resolveImplicitProvider']>(async () => 'anthropic'),
     persistRoute: vi.fn(async (_id: string, route: { agentDeviceId: string | null; providerId: string | null }) => {
       row.agentDeviceId = route.agentDeviceId;
@@ -303,6 +304,50 @@ describe('assigning through a group on another computer', () => {
     await expect(h.service.assignBeforeStart(START)).rejects.toMatchObject({
       message: expect.stringContaining('REMOTE_AGENT_GROUP_USAGE_LIMIT'), limit: { resetAtMs: 5_000_000 },
     });
+    expect(h.deps.persistRoute).not.toHaveBeenCalled();
+  });
+
+  it.each(['available', 'cooling', 'offline'])('rechecks a cooling group once before first dispatch (%s)', async state => {
+    const blocked = { kind: 'unavailable' as const, cooling: { model: MODEL, resetAtMs: 1_900_000_000_000 } };
+    const h = harness({ picks: [blocked, state === 'available' ? SHARED : state === 'offline' ? new Error('offline') : blocked] });
+    const start = h.service.assignBeforeStart(START);
+    if (state === 'available') {
+      expect(await start).toMatchObject({ member: SHARED });
+      expect(h.deps.persistRoute).toHaveBeenCalledTimes(1);
+    } else {
+      await expect(start).rejects.toMatchObject({ cooling: blocked.cooling });
+      expect(h.deps.persistRoute).not.toHaveBeenCalled();
+    }
+    expect(h.remote.pick).toHaveBeenCalledTimes(2);
+  });
+
+  it('retries from the supplied start row before the new task is persisted', async () => {
+    const cooling = { model: MODEL, resetAtMs: 1_900_000_000_000 };
+    const h = harness({ picks: [{ kind: 'unavailable', cooling }, SHARED] });
+    h.deps.readSessionRow.mockResolvedValue(null);
+    const context = await h.service.assignBeforeStart({ ...START, startRow: { ...h.row } });
+    expect(context).toMatchObject({ member: SHARED, overrideRoute: true });
+    expect(h.remote.pick).toHaveBeenCalledTimes(2);
+    expect(h.deps.persistRoute).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['removed', 'moved'])('does not fall back to the start row after the task is %s', async change => {
+    const cooling = { model: MODEL, resetAtMs: 1_900_000_000_000 };
+    const h = harness({ picks: [{ kind: 'unavailable', cooling }, SHARED] });
+    h.deps.readSessionRow.mockResolvedValueOnce(change === 'removed' ? h.row : null)
+      .mockResolvedValueOnce(change === 'removed' ? null : { ...h.row, agentDeviceId: 'other' });
+    await expect(h.service.assignBeforeStart({ ...START, startRow: { ...h.row } })).rejects.toMatchObject({ cooling });
+    expect(h.remote.pick).toHaveBeenCalledTimes(1);
+    expect(h.deps.writeBinding).not.toHaveBeenCalled();
+    expect(h.deps.persistRoute).not.toHaveBeenCalled();
+  });
+
+  it('abandons the pending group retry when the user changes computers', async () => {
+    const cooling = { model: MODEL, resetAtMs: 1_900_000_000_000 };
+    const h = harness({ picks: [{ kind: 'unavailable', cooling }, SHARED] });
+    vi.mocked(h.deps.sleep!).mockImplementationOnce(async () => { h.row.agentDeviceId = 'other'; });
+    await expect(h.service.assignBeforeStart(START)).rejects.toMatchObject({ cooling });
+    expect(h.remote.pick).toHaveBeenCalledTimes(1);
     expect(h.deps.persistRoute).not.toHaveBeenCalled();
   });
 
@@ -591,6 +636,89 @@ describe('assigning through a group on another computer', () => {
     h.remote.readGroup.mockResolvedValue(null);
     expect(await h.service.nextAfterStartFailure(context!, new Error('[REMOTE_AGENT_DEVICE_UNREACHABLE] gone'))).toBeNull();
     expect(h.bindings.size).toBe(0);
+  });
+});
+
+describe('shared account recovery within a group on another computer', () => {
+  function sharedTask() {
+    const h = harness({ row: { agentDeviceId: SHARED.agentDeviceId, providerId: SHARED.providerId, sdkSessionId: 'native-1' },
+      picks: [STUDIO], live: false });
+    h.bindings.set('s1', { providerId: 'anthropic', memberKey: SHARED.key, groupDeviceId: OWNER, at: 1 });
+    const guestSwitch = createProviderGroupGuestSwitch();
+    const service = createProviderGroupService({ ...h.deps, guestSwitch });
+    return { ...h, service, guestSwitch };
+  }
+
+  it('accepts the sharer’s replacement before excluding the whole computer on an existing turn', async () => {
+    const h = sharedTask();
+    h.guestSwitch.offer('s1', 'replacement-offer');
+    await h.service.onTurnError('s1', { sdkError: 'rate_limit' }, 3);
+    expect(h.remote.cool).not.toHaveBeenCalled();
+    expect(h.remote.pick).not.toHaveBeenCalled();
+    expect(h.guestSwitch.takeForOpen('s1')).toBe('replacement-offer');
+    expect(h.deps.switchAgentLocation).toHaveBeenCalledWith('s1', expect.objectContaining({
+      agentDeviceId: SHARED.agentDeviceId, providerId: SHARED.providerId, model: MODEL,
+    }), expect.objectContaining({ relocate: true }));
+    expect(h.deps.continueSession).toHaveBeenCalledOnce();
+    expect(h.bindings.get('s1')).toMatchObject({ memberKey: SHARED.key, groupDeviceId: OWNER });
+  });
+
+  it('leaves a shared replacement for the history transfer when reopening an old session', async () => {
+    const h = sharedTask();
+    const start = await h.service.assignBeforeStart(START);
+    h.guestSwitch.offer('s1', 'replacement-offer');
+    expect(await h.service.nextAfterStartFailure(start!, new Error('usage_limit_reached'), { resuming: true })).toBeNull();
+    const recovery = await h.service.prepareGuestStartSwitch('s1', { offerOnly: true });
+    expect(recovery?.isCurrent()).toBe(true);
+    recovery?.dispose();
+    expect(h.remote.cool).not.toHaveBeenCalled();
+    expect(h.remote.pick).not.toHaveBeenCalled();
+  });
+
+  it('tries another computer if the sharer offers no replacement', async () => {
+    const h = sharedTask();
+    await h.service.onTurnError('s1', { sdkError: 'rate_limit' }, 3);
+    expect(h.remote.pick).toHaveBeenCalledWith(OWNER, expect.objectContaining({ exclude: [SHARED.key] }));
+    expect(h.bindings.get('s1')?.memberKey).toBe(STUDIO.key);
+  });
+
+  it.each(['disabled', 'paused', 'removed', 'unreachable'])('does not reopen a shared task when its group is %s', async reason => {
+    const h = sharedTask();
+    if (reason === 'disabled') h.config!.autoSwitch = false;
+    if (reason === 'paused') h.config!.members = [{ ...SHARED, paused: true }];
+    if (reason === 'removed') h.config!.members = [STUDIO];
+    if (reason === 'unreachable') h.remote.readGroup.mockResolvedValue(undefined);
+    h.guestSwitch.offer('s1', 'replacement-offer');
+    expect(await h.service.prepareGuestStartSwitch('s1', { offerOnly: true })).toBeNull();
+    expect(h.guestSwitch.takeForOpen('s1')).toBeUndefined();
+  });
+
+  it('uses a shared replacement once on a new start and then falls back to another computer', async () => {
+    const h = harness({ picks: [SHARED, STUDIO] });
+    const guestSwitch = createProviderGroupGuestSwitch();
+    const service = createProviderGroupService({ ...h.deps, guestSwitch });
+    const start = await service.assignBeforeStart(START);
+    guestSwitch.offer('s1', 'replacement-offer');
+    const retry = await service.nextAfterStartFailure(start!, new Error('usage_limit_reached'), { resuming: false });
+    expect(retry?.member.key).toBe(SHARED.key);
+    expect(guestSwitch.takeForOpen('s1')).toBe('replacement-offer');
+    expect(h.remote.cool).not.toHaveBeenCalled();
+    const next = await service.nextAfterStartFailure(retry!, new Error('usage_limit_reached'), { resuming: false });
+    expect(next?.member.key).toBe(STUDIO.key);
+    expect(guestSwitch.takeForOpen('s1')).toBeUndefined();
+  });
+
+  it.each(['disabled', 'paused', 'ineligible', 'cancelled'])('does not take a replacement when %s', async reason => {
+    const h = sharedTask();
+    if (reason === 'disabled') h.config!.autoSwitch = false;
+    if (reason === 'paused') h.config!.members = [{ ...SHARED, paused: true }, STUDIO];
+    if (reason === 'ineligible') h.deps.isFailoverEligible.mockResolvedValue(false);
+    h.guestSwitch.offer('s1', 'replacement-offer');
+    if (reason === 'cancelled') h.service.noteUserAction('s1');
+    await h.service.onTurnError('s1', { sdkError: 'rate_limit' }, 3);
+    expect(h.guestSwitch.takeForOpen('s1')).toBeUndefined();
+    expect(h.deps.switchAgentLocation).not.toHaveBeenCalledWith('s1',
+      expect.objectContaining({ agentDeviceId: SHARED.agentDeviceId }), expect.anything());
   });
 });
 

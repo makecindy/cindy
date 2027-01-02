@@ -10,6 +10,7 @@ import {
   type SpeakerGateStrictness,
 } from '@cindy/voice-input-core';
 
+import { resolveBusinessUserDataDir } from '../../attachedClientDataCore.js';
 import { createLogger } from '../../logger.js';
 import { activeOwnerScopeKey, getActiveAppSession, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../../appSessionState.js';
 import { getClientEndpoint } from '../../clientEndpointsService.js';
@@ -48,6 +49,11 @@ class SpeakerFilterService {
   readonly supported = isSpeakerFilterPlatformSupported();
   private readonly models = new SpeakerModelStore({
     dir: () => path.join(app.getPath('userData'), MODEL_DIR_NAME),
+    fallbackDirs: () => {
+      const current = app.getPath('userData');
+      const business = resolveBusinessUserDataDir(current);
+      return business !== current ? [path.join(business, MODEL_DIR_NAME)] : [];
+    },
     cdnBaseUrl: () => {
       try {
         return getClientEndpoint('cdnBaseUrl');

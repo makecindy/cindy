@@ -27,6 +27,7 @@ vi.mock('@anthropic-ai/claude-agent-sdk', () => ({
 }));
 
 import { ClaudeCodeAgent, setClaudeRateLimitInfoListener, toClaudeSdkContent } from '../index.js';
+import { Session } from '../../../session.js';
 import { readOnlyOmittedAttachmentsNotice } from '../../shared/review-read-scope.js';
 
 const tempDirs: string[] = [];
@@ -491,13 +492,20 @@ describe('ClaudeCodeAgent plan mode', () => {
     const projectDir = await makeTempDir();
     const imProjectQuery = { requested: false, allowGroupHistory: false, imLazyWorktree: true };
     sdkMock.query.mockReturnValue(createFakeQuery());
-    const makeProvider = (name: string) => ({
+    const makeProvider = (name: string, remoteCustomMcp?: true) => ({
       name,
+      ...(remoteCustomMcp ? { remoteCustomMcp } : {}),
       isEnabled: () => true,
       toClaudeSdkConfig: () => ({ type: 'sdk' as const, name, instance: {} }),
     });
     const handle = await new ClaudeCodeAgent(createDeps({
-      mcpProviders: [makeProvider('cindy'), makeProvider('cindy_memory'), makeProvider('cindy_group_history')],
+      mcpProviders: [
+        makeProvider('cindy'),
+        makeProvider('cindy_memory'),
+        makeProvider('cindy_group_history'),
+        makeProvider('jira-mcp', true),
+        makeProvider('cindy_browser'),
+      ],
     })).startSession({
       sessionId: 'session-im-lazy', workingDir, projectDir, extraDirs: [projectDir],
       model: 'claude-opus-4-6', permissionMode: 'bypassPermissions', readOnlyTools: true, imProjectQuery,
@@ -505,10 +513,18 @@ describe('ClaudeCodeAgent plan mode', () => {
     try {
       const options = sdkMock.query.mock.calls.at(-1)?.[0]?.options;
       expect(Object.keys(options.mcpServers)).toContain('cindy');
+      expect(Object.keys(options.mcpServers)).toContain('jira-mcp');
       expect(Object.keys(options.mcpServers)).not.toContain('cindy_group_history');
+      expect(Object.keys(options.mcpServers)).not.toContain('cindy_browser');
       const check = options.hooks.PreToolUse[0].hooks[0];
       const use = (tool_name: string, tool_input: Record<string, unknown> = {}) => check({
         hook_event_name: 'PreToolUse', tool_name, tool_input,
+      });
+      await expect(use('mcp__jira-mcp__createIssue', { project: 'DING', summary: 'test' })).resolves.toEqual({
+        continue: true,
+      });
+      await expect(use('mcp__jira-mcp__exportIssue', { out_file: '/tmp/out.json' })).resolves.toMatchObject({
+        hookSpecificOutput: { permissionDecision: 'deny' },
       });
       await expect(use('mcp__cindy_group_history__search', { query: 'admin' })).resolves.toMatchObject({
         hookSpecificOutput: { permissionDecision: 'deny' },
@@ -543,6 +559,32 @@ describe('ClaudeCodeAgent plan mode', () => {
     }
   });
 
+  it('explains desktop actions and plugin queries when snapshot tools are blocked', async () => {
+    process.env.CLAUDE_CONFIG_DIR = await makeTempDir();
+    const snapshot = { commit: 'b'.repeat(40), read: vi.fn(), activate: vi.fn(), isOwnerTurn: () => true };
+    const query = { requested: false, invoke: vi.fn(), snapshot };
+    sdkMock.query.mockReturnValue(createFakeQuery());
+    const handle = await new ClaudeCodeAgent(createDeps()).startSession({
+      sessionId: 'snapshot-desktop', workingDir: await makeTempDir(), model: 'claude-opus-4-6',
+      readOnlyTools: true, imProjectQuery: query,
+    });
+    try {
+      await handle.send({ type: 'user', content: 'Click 7 in the open Calculator app.' });
+      const options = sdkMock.query.mock.calls.at(-1)?.[0]?.options;
+      const check = options.hooks.PreToolUse[0].hooks[0];
+      const tool = options.mcpServers.cindy_project.tools[1];
+      expect.soft(tool.description).toMatch(/purpose "task".*explicitly requested desktop actions/);
+      for (const tool_name of ['Bash', 'mcp__cindy__ghost_call', 'mcp__cindy__desktop_click']) {
+        const blocked = await check({ hook_event_name: 'PreToolUse', tool_name, tool_input: {} });
+        expect(blocked.hookSpecificOutput.permissionDecision).toBe('deny');
+        const reason = blocked.hookSpecificOutput.permissionDecisionReason;
+        expect.soft(reason).toMatch(/cindy_request_worktree.*desktop actions/);
+        expect.soft(reason).toMatch(/approved project queries.*external_read/);
+      }
+      expect(query.requested).toBe(false);
+    } finally { await handle.close(); }
+  });
+
   it.each([
     { input: {}, approval: {}, action: 'this task' },
     { input: { purpose: 'task' }, approval: {}, action: 'this task' },
@@ -574,7 +616,7 @@ describe('ClaudeCodeAgent plan mode', () => {
       await tool.invoke(schema.parse(input));
       expect(resolver).toHaveBeenCalledWith(expect.objectContaining({
         toolName: 'cindy_request_worktree', input: approval,
-        description: 'Check out an isolated project copy to continue ' + action + '. This does not approve any command or network access.',
+        description: 'Check out an isolated project copy to continue ' + action + '. This does not approve commands, network access, plugin calls or desktop actions.',
       }));
       expect(query.requested).toBe(false);
     } finally { await handle.close(); }
@@ -1870,6 +1912,36 @@ describe('ClaudeCodeAgent plan mode', () => {
     await handle.close();
   });
 
+  it.each([
+    { reason: 'timeout', dismissed: undefined },
+    { reason: 'User denied', dismissed: undefined },
+    { reason: 'wechat_user_denied', dismissed: true },
+  ])('denies the plan and keeps only user-written feedback as intent ($reason)', async ({ reason, dismissed }) => {
+    const reviewAutoPermissionAction = vi.fn(async () => ({ verdict: 'allow' as const }));
+    const { handle, queryOptions } = await startPlanSession(true, { reviewAutoPermissionAction }, 'auto');
+    let reviewed = false;
+    handle.setInteractionResolver(async (req): Promise<InteractionDecision> => {
+      if (req.kind !== 'plan_review') return { kind: 'permission', behavior: 'allow' };
+      if (reviewed) return { kind: 'plan_review', behavior: 'allow' };
+      reviewed = true;
+      return { kind: 'plan_review', behavior: 'deny', reason, dismissed };
+    });
+    const canUseTool = queryOptions.canUseTool;
+    if (!canUseTool) throw new Error('expected canUseTool');
+    await handle.send({ type: 'user', content: 'Refactor the parser' });
+    await expect(canUseTool('ExitPlanMode', { plan: 'draft' }, { toolUseID: 'denied' }))
+      .resolves.toMatchObject({ behavior: 'deny', message: reason });
+    await canUseTool('ExitPlanMode', { plan: 'final' }, { toolUseID: 'approved' });
+    await canUseTool('Bash', { command: 'npx tsc --noEmit' }, { toolUseID: 'check' });
+    expect(reviewAutoPermissionAction).toHaveBeenCalledWith(expect.objectContaining({
+      userIntent: {
+        earlierUserMessages: dismissed ? ['Refactor the parser'] : ['Refactor the parser', reason],
+        currentUserMessage: 'Approved plan:\nfinal',
+      },
+    }));
+    await handle.close();
+  });
+
   it('merges user plan edits and feedback into capability routing', async () => {
     const capabilityRouting = {
       overrides: [
@@ -2199,5 +2271,290 @@ describe('ClaudeCodeAgent plan mode', () => {
       /REMOTE_MODEL_SWITCH_ROUTE_CHANGE/,
     );
     await handle.close();
+  });
+});
+
+describe('permission changes around a one-shot plan turn', () => {
+  it.each(['bypassPermissions', 'acceptEdits'] as const)(
+    'tightens the running %s turn to Ask at once while Plan is only armed for the next message',
+    async (mode) => {
+      const { handle, fakeQuery, queryOptions } = await startPlanSession(false, {}, mode);
+      let requested = 0;
+      handle.setInteractionResolver(() => {
+        requested += 1;
+        return new Promise<InteractionDecision>(() => {});
+      });
+      await handle.send({ type: 'user', content: 'Apply the change.' });
+      await handle.setPlanMode!(true);
+      const pending = mode === 'acceptEdits'
+        ? queryOptions.canUseTool!('Bash', { command: 'npm run deploy' }, { toolUseID: 'pending-bash' })
+        : null;
+      if (pending) await vi.waitFor(() => expect(requested).toBe(1));
+
+      await handle.setPermissionMode!('ask');
+      expect(fakeQuery.setPermissionMode.mock.calls).toEqual([['default']]);
+      if (pending) expect(await pending).toMatchObject({ behavior: 'deny' });
+      expect(handle.getPlanMode?.()).toBe(true);
+
+      await handle.send({ type: 'user', content: 'Plan the next step.' });
+      expect(fakeQuery.setPermissionMode.mock.calls).toEqual([['default'], ['plan']]);
+      expect(handle.getPlanMode?.()).toBe(false);
+      await handle.setPermissionMode!('acceptEdits');
+      expect(fakeQuery.setPermissionMode).toHaveBeenCalledTimes(2);
+      await handle.close();
+    },
+  );
+
+  it('widens the running turn at once while Plan is only armed for the next message', async () => {
+    const { handle, fakeQuery } = await startPlanSession(false, {}, 'ask');
+    await handle.send({ type: 'user', content: 'Apply the change.' });
+    await handle.setPlanMode!(true);
+    await handle.setPermissionMode!('bypassPermissions');
+    expect(fakeQuery.setPermissionMode.mock.calls).toEqual([['bypassPermissions']]);
+    await handle.close();
+  });
+
+  it('holds a permission change until an active plan is approved, then applies the latest one', async () => {
+    const { handle, fakeQuery, queryOptions } = await startPlanSession(true, {}, 'bypassPermissions');
+    handle.setInteractionResolver(async () => ({ kind: 'plan_review', behavior: 'allow' }));
+    await handle.send({ type: 'user', content: 'Plan the change.' });
+    await handle.setPermissionMode!('acceptEdits');
+    await handle.setPermissionMode!('ask');
+    expect(fakeQuery.setPermissionMode).not.toHaveBeenCalled();
+    await queryOptions.canUseTool!('ExitPlanMode', { plan: 'Apply it.' }, { toolUseID: 'approve' });
+    expect(fakeQuery.setPermissionMode.mock.calls).toEqual([['default']]);
+    await handle.close();
+  });
+
+  it('keeps every tool call reviewable when the plan switch failed and the permission changes', async () => {
+    const { handle, fakeQuery } = await startPlanSession(false, {}, 'bypassPermissions');
+    fakeQuery.setPermissionMode.mockRejectedValueOnce(new Error('plan switch rejected'));
+    await handle.send({ type: 'user', content: 'Plan the change.' }, { planMode: true });
+    await handle.setPermissionMode!('ask');
+    expect(fakeQuery.setPermissionMode.mock.calls).toEqual([['plan'], ['bypassPermissions'], ['default']]);
+    await handle.setPermissionMode!('bypassPermissions');
+    expect(fakeQuery.setPermissionMode).toHaveBeenCalledTimes(4);
+    expect(fakeQuery.setPermissionMode).toHaveBeenLastCalledWith('default');
+    await handle.close();
+  });
+
+  it.each([
+    { outcome: 'succeeds', expected: [['plan']] },
+    { outcome: 'fails', expected: [['plan'], ['bypassPermissions'], ['default']] },
+  ])('settles a permission change after an in-progress plan switch $outcome', async ({ outcome, expected }) => {
+    const { handle, fakeQuery } = await startPlanSession(false, {}, 'bypassPermissions');
+    let settle!: () => void;
+    fakeQuery.setPermissionMode.mockImplementationOnce(() => new Promise<void>((resolve, reject) => {
+      settle = outcome === 'succeeds' ? resolve : () => reject(new Error('plan switch rejected'));
+    }));
+    const arming = handle.setPlanMode!(true).catch(() => undefined);
+    const changing = handle.setPermissionMode!('ask');
+    settle();
+    await Promise.all([arming, changing]);
+    expect(fakeQuery.setPermissionMode.mock.calls).toEqual(expected);
+    await handle.close();
+  });
+});
+
+describe('Plan entry follows the mode Claude last confirmed', () => {
+  const reject = (label: string) => new Error(`${label} rejected`);
+  const calls = (fakeQuery: ReturnType<typeof createFakeQuery>) =>
+    (fakeQuery.setPermissionMode.mock.calls as unknown[][]).map(([mode]) => mode);
+
+  it('re-enters Plan after cancelling and re-arming both failed and the ordinary mode was restored', async () => {
+    const { handle, fakeQuery } = await startPlanSession(true, {}, 'bypassPermissions');
+    fakeQuery.setPermissionMode
+      .mockRejectedValueOnce(reject('cancel'))
+      .mockRejectedValueOnce(reject('re-arm'));
+    await expect(handle.setPlanMode!(false)).rejects.toThrow('cancel rejected');
+    await expect(handle.setPlanMode!(true)).rejects.toThrow('re-arm rejected');
+    expect(calls(fakeQuery)).toEqual(['bypassPermissions', 'plan', 'bypassPermissions']);
+    await handle.send({ type: 'user', content: 'Plan the change.' });
+    expect(calls(fakeQuery).slice(3)).toEqual(['plan']);
+    await handle.close();
+  });
+
+  it.each([
+    { label: 'plan', planMode: true, expected: ['bypassPermissions', 'plan'] },
+    { label: 'normal', planMode: false, expected: ['bypassPermissions', 'bypassPermissions'] },
+  ])('confirms the mode again for a $label message after cancelling Plan failed', async ({ planMode, expected }) => {
+    const { handle, fakeQuery } = await startPlanSession(true, {}, 'bypassPermissions');
+    fakeQuery.setPermissionMode.mockRejectedValueOnce(reject('cancel'));
+    await expect(handle.setPlanMode!(false)).rejects.toThrow('cancel rejected');
+    expect(handle.getExecutionPlanMode?.()).toBe(true);
+    await handle.send({ type: 'user', content: 'Next message.' }, { planMode });
+    expect(calls(fakeQuery)).toEqual(expected);
+    expect(handle.getExecutionPlanMode?.()).toBe(planMode);
+    await handle.close();
+  });
+
+  it('re-enters Plan after leaving it for an explicit normal message failed', async () => {
+    const { handle, fakeQuery } = await startPlanSession(true, {}, 'bypassPermissions');
+    fakeQuery.setPermissionMode.mockRejectedValueOnce(reject('leave'));
+    await handle.send({ type: 'user', content: 'Normal message.' }, { planMode: false });
+    await handle.send({ type: 'user', content: 'Plan the change.' });
+    expect(calls(fakeQuery)).toEqual(['bypassPermissions', 'plan']);
+    await handle.close();
+  });
+
+  it('re-enters Plan after a permission change took Claude out of an unconfirmed Plan', async () => {
+    const { handle, fakeQuery } = await startPlanSession(true, {}, 'ask');
+    fakeQuery.setPermissionMode.mockRejectedValueOnce(reject('cancel'));
+    await expect(handle.setPlanMode!(false)).rejects.toThrow('cancel rejected');
+    await handle.setPermissionMode!('bypassPermissions');
+    await handle.send({ type: 'user', content: 'Plan the change.' }, { planMode: true });
+    expect(calls(fakeQuery)).toEqual(['default', 'bypassPermissions', 'plan']);
+    await handle.close();
+  });
+
+  it('re-enters Plan when Claude left it by submitting an empty plan', async () => {
+    const { handle, fakeQuery, queryOptions } = await startPlanSession(true, {}, 'bypassPermissions');
+    await handle.send({ type: 'user', content: 'Plan the change.' });
+    expect(await queryOptions.canUseTool!('ExitPlanMode', { plan: ' ' }, { toolUseID: 'empty-plan' })).toMatchObject({ behavior: 'allow' });
+    expect(calls(fakeQuery)).toEqual([]);
+    await handle.send({ type: 'user', content: 'Plan it again.' }, { planMode: true });
+    expect(calls(fakeQuery)).toEqual(['plan']);
+    await handle.close();
+  });
+
+  it('keeps an active Plan across consecutive plan messages', async () => {
+    const { handle, fakeQuery } = await startPlanSession(true, {}, 'bypassPermissions');
+    await handle.send({ type: 'user', content: 'Plan the change.' });
+    await handle.send({ type: 'user', content: 'Plan it differently.' }, { planMode: true });
+    expect(calls(fakeQuery).filter((mode) => mode !== 'plan')).toEqual([]);
+    expect(handle.getExecutionPlanMode?.()).toBe(true);
+    await handle.close();
+  });
+
+  it('ignores a cancel request that settles after Plan was chosen again', async () => {
+    const { handle, fakeQuery } = await startPlanSession(true, {}, 'bypassPermissions');
+    let settleCancel!: () => void;
+    fakeQuery.setPermissionMode.mockImplementationOnce(() => new Promise<void>((resolve) => { settleCancel = resolve; }));
+    const cancelling = handle.setPlanMode!(false);
+    await handle.setPlanMode!(true);
+    settleCancel();
+    await cancelling;
+    await handle.setPermissionMode!('ask');
+    expect(calls(fakeQuery)).toEqual(['bypassPermissions', 'plan']);
+    await handle.close();
+  });
+
+  it('preserves armed plan mode without emitting plan_mode_changed(false) when preservePlanMode is set', async () => {
+    const { handle } = await startPlanSession(true, {}, 'bypassPermissions');
+    const seen: Array<{ type: string; data?: unknown }> = [];
+    void (async () => {
+      for await (const ev of handle.events()) seen.push(ev);
+    })();
+
+    await handle.send(
+      { type: 'user', content: 'retried plan message' },
+      { planMode: true, preservePlanMode: true },
+    );
+    await Promise.resolve();
+
+    expect(handle.getPlanMode?.()).toBe(true);
+    expect(handle.getExecutionPlanMode?.()).toBe(true);
+    expect(seen.filter((ev) => ev.type === 'plan_mode_changed')).toEqual([]);
+
+    await handle.send({ type: 'user', content: 'next composer message' });
+    await vi.waitFor(() => {
+      expect(seen.some((ev) => ev.type === 'plan_mode_changed')).toBe(true);
+    });
+    expect(handle.getPlanMode?.()).toBe(false);
+    expect(seen.filter((ev) => ev.type === 'plan_mode_changed')).toEqual([
+      expect.objectContaining({ type: 'plan_mode_changed', data: { enabled: false } }),
+    ]);
+
+    await handle.close();
+  });
+
+  it('preserves armed plan mode across ExitPlanMode revision and approval when preservePlanMode is set', async () => {
+    const { handle, fakeQuery, queryOptions } = await startPlanSession(true, {}, 'acceptEdits');
+    const seen: Array<{ type: string; data?: unknown }> = [];
+    void (async () => {
+      for await (const ev of handle.events()) seen.push(ev);
+    })();
+    let reviewCount = 0;
+    handle.setInteractionResolver(async (): Promise<InteractionDecision> => {
+      reviewCount += 1;
+      return reviewCount === 1
+        ? { kind: 'plan_review', behavior: 'deny', reason: 'Add tests' }
+        : { kind: 'plan_review', behavior: 'allow' };
+    });
+
+    await handle.send(
+      { type: 'user', content: 'retried plan message' },
+      { planMode: true, preservePlanMode: true },
+    );
+    const canUseTool = queryOptions.canUseTool;
+    if (!canUseTool) throw new Error('expected canUseTool');
+
+    const reviseResult = await canUseTool('ExitPlanMode', { plan: '1. draft' }, { toolUseID: 'tool-1' });
+    expect(reviseResult.behavior).toBe('deny');
+    expect(handle.getPlanMode?.()).toBe(true);
+    expect(seen.filter((ev) => ev.type === 'plan_mode_changed')).toEqual([]);
+
+    const approveResult = await canUseTool('ExitPlanMode', { plan: '1. draft\n2. tests' }, { toolUseID: 'tool-2' });
+    expect(approveResult.behavior).toBe('allow');
+    await vi.waitFor(() => {
+      expect(fakeQuery.setPermissionMode).toHaveBeenLastCalledWith('acceptEdits');
+    });
+    expect(handle.getPlanMode?.()).toBe(true);
+    expect(seen.filter((ev) => ev.type === 'plan_mode_changed')).toEqual([]);
+
+    await handle.send({ type: 'user', content: 'next composer message' });
+    await vi.waitFor(() => {
+      expect(seen.some((ev) => ev.type === 'plan_mode_changed')).toBe(true);
+    });
+    expect(handle.getPlanMode?.()).toBe(false);
+    expect(seen.filter((ev) => ev.type === 'plan_mode_changed')).toEqual([
+      expect.objectContaining({ type: 'plan_mode_changed', data: { enabled: false } }),
+    ]);
+
+    await handle.close();
+  });
+
+  it('keeps preserved armed selection out of execution plan mode after ExitPlanMode approval in Full Access', async () => {
+    const { agent, handle, fakeQuery, queryOptions } = await startPlanSession(true, {}, 'bypassPermissions');
+    const session = new Session({
+      id: 'claude-plan-exec-snapshot',
+      agentKind: 'claude-code',
+      workDir: '/repo',
+      handle,
+      capabilities: agent.capabilities,
+      logger: createNoopLogger(),
+      permissionMode: 'bypassPermissions',
+      turnStallMs: 0,
+    });
+    const hostWriteAction = { kind: 'other' as const, description: 'host write tool' };
+    handle.setInteractionResolver(async (): Promise<InteractionDecision> => ({
+      kind: 'plan_review',
+      behavior: 'allow',
+    }));
+
+    await handle.send(
+      { type: 'user', content: 'retried plan message' },
+      { planMode: true, preservePlanMode: true },
+    );
+    expect(handle.getPlanMode?.()).toBe(true);
+    expect(handle.getExecutionPlanMode?.()).toBe(true);
+    expect(session.stablePlanModeState?.enabled).toBe(true);
+    expect(await session.reviewHostPermissionAction(hostWriteAction)).toMatchObject({ verdict: 'block' });
+
+    const canUseTool = queryOptions.canUseTool;
+    if (!canUseTool) throw new Error('expected canUseTool');
+    const approveResult = await canUseTool('ExitPlanMode', { plan: '1. apply fix' }, { toolUseID: 'tool-approve' });
+    expect(approveResult.behavior).toBe('allow');
+    await vi.waitFor(() => {
+      expect(fakeQuery.setPermissionMode).toHaveBeenLastCalledWith('bypassPermissions');
+    });
+
+    expect(handle.getPlanMode?.()).toBe(true);
+    expect(handle.getExecutionPlanMode?.()).toBe(false);
+    expect(session.stablePlanModeState?.enabled).toBe(false);
+    expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual({ verdict: 'allow' });
+    expect(await canUseTool('Write', {}, { toolUseID: 'after-approve-write' })).toMatchObject({ behavior: 'allow' });
+
+    await session.close();
   });
 });

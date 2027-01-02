@@ -72,7 +72,7 @@ function resolveTiming(options: ClaudeSubscriptionUsageRefreshOptions): Adaptive
 }
 
 export interface ClaudeSubscriptionUsageReader {
-  read(options?: { fresh?: boolean; background?: boolean }): Promise<ClaudeSubscriptionUsageSnapshot | null>;
+  read(options?: { fresh?: boolean; background?: boolean; cacheOnly?: boolean }): Promise<ClaudeSubscriptionUsageSnapshot | null>;
   triggerRefresh(options?: { activity?: boolean; manual?: boolean }): void;
   markActivity(): void;
   syncForCredentialChange(): Promise<void>;
@@ -244,6 +244,10 @@ export function createClaudeSubscriptionUsageReader(
       const cached = await deps.readCachedSnapshot();
       if (readAccountSafe() !== account) return null;
       const otherAccount = belongsToOtherAccount(cached, account);
+      if (options?.cacheOnly) {
+        if (otherAccount || (cached?.accountFingerprint && !account)) return null;
+        return cached;
+      }
       if (otherAccount) {
         await clearSnapshotSafe();
       }

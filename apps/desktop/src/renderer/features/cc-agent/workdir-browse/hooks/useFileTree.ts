@@ -15,7 +15,7 @@ import {
   stopWatchFor,
 } from '@/lib/fileBrowserTransport';
 import { loadExpandedSet, saveExpandedSet } from '../lib/expandedStore';
-import { fileContentScope, invalidateWorkdirCache } from '../lib/fileContentCache';
+import { fileContentScope, invalidateCachedFile, invalidateWorkdirCache } from '../lib/fileContentCache';
 import {
   BUILTIN_IGNORE_ALWAYS,
   BUILTIN_IGNORE_REVEALABLE,
@@ -181,6 +181,10 @@ export function onDirectoryAliasChange(listener: (change: AliasChange) => void):
   return () => { aliasChangeListeners.delete(listener); };
 }
 
+function notifyAliasChange(store: FileTreeStore, relPath: string): void {
+  const { workdir, remoteHostId, deviceId } = store;
+  for (const listener of aliasChangeListeners) listener({ workdir, remoteHostId, deviceId, relPath });
+}
 
 type DirectoryAlias = DirEntry & { type: 'directory'; symlinkTarget: string };
 
@@ -563,21 +567,23 @@ function flushRestoreBatch(
   };
   emit(store);
 
-  for (const entry of retargeted) {
-    for (const listener of aliasChangeListeners) {
-      listener({
-        workdir: store.workdir,
-        remoteHostId: store.remoteHostId,
-        deviceId: store.deviceId,
-        relPath: entry.relPath,
-      });
-    }
-  }
+  for (const entry of retargeted) notifyAliasChange(store, entry.relPath);
   for (const key of reload) void fetchDir(store, key);
 }
 
+function unreadTreeError(snapshot: FileTreeStore['snapshot']): FileTreeStore['snapshot']['loadError'] {
+  return snapshot.loadError ?? (snapshot.entries.size > 0 ? null : 'load-failed');
+}
+
 async function fetchDirOnce(store: FileTreeStore, relPath: string): Promise<void> {
-  if (isRevoked(store.deviceId)) return;
+  if (isRevoked(store.deviceId)) {
+    const loadError = unreadTreeError(store.snapshot);
+    if (loadError !== store.snapshot.loadError) {
+      store.snapshot = { ...store.snapshot, loadError };
+      emit(store);
+    }
+    return;
+  }
   const myToken = (store.tokens.get(relPath) ?? 0) + 1;
   store.tokens.set(relPath, myToken);
 
@@ -629,10 +635,7 @@ async function fetchDirOnce(store: FileTreeStore, relPath: string): Promise<void
       entries: nextEntries,
     };
     emit(store);
-    for (const entry of retargeted) {
-      for (const listener of aliasChangeListeners) listener({ workdir: store.workdir,
-        remoteHostId: store.remoteHostId, deviceId: store.deviceId, relPath: entry.relPath });
-    }
+    for (const entry of retargeted) notifyAliasChange(store, entry.relPath);
     for (const key of reload) void fetchDir(store, key);
     if (relPath === ROOT_KEY) {
       pruneExpandedForCurrentTree(store, wasSeeded ? { keep: store.persistedExpanded } : undefined);
@@ -722,6 +725,25 @@ function fetchDir(store: FileTreeStore, relPath: string): Promise<void> {
 function parentPath(relPath: string): string {
   const slashIdx = relPath.lastIndexOf('/');
   return slashIdx < 0 ? ROOT_KEY : relPath.slice(0, slashIdx);
+}
+
+function fileDeleted(store: FileTreeStore, relPath: string): void {
+  if (stores.get(store.key) !== store || isRevoked(store.deviceId)) return;
+  invalidateCachedFile(fileContentScope(store.workdir, store.remoteHostId, store.deviceId), relPath);
+  const parent = parentPath(relPath);
+  store.tokens.set(parent, (store.tokens.get(parent) ?? 0) + 1);
+  const active = store.inFlight.get(parent);
+  if (active) active.trailingScheduled = false;
+  queueEventRefresh(store, relPath);
+  const siblings = store.snapshot.entries.get(parent);
+  if (!siblings) return;
+  const removed = siblings.find(entry => entry.relPath === relPath && entry.type === 'file');
+  if (!removed) return;
+  const entries = new Map(store.snapshot.entries);
+  entries.set(parent, siblings.filter(entry => entry !== removed));
+  store.snapshot = { ...store.snapshot, entries };
+  emit(store);
+  if (removed.symlinkTarget !== undefined) notifyAliasChange(store, relPath);
 }
 
 function addDocModeAncestors(
@@ -843,9 +865,15 @@ async function initStore(store: FileTreeStore): Promise<void> {
       store.inFlight.clear();
       store.restoreGeneration++;
       store.restoreQueue = null;
-      store.snapshot = { ...store.snapshot, loadingPaths: new Set(), initialLoading: false };
+      store.snapshot = {
+        ...store.snapshot,
+        loadingPaths: new Set(),
+        initialLoading: false,
+        loadError: unreadTreeError(store.snapshot),
+      };
       emit(store);
     } else {
+      store.snapshot = { ...store.snapshot, loadError: null };
       ensureWatch(store);
       void refresh(store);
     }
@@ -1032,7 +1060,7 @@ export function useFileTree({
   hideMetaFiles = true,
   docMode = false,
   showIgnoredDirs = false,
-}: UseFileTreeOptions): UseFileTreeReturn {
+}: UseFileTreeOptions): UseFileTreeReturn & { onFileDeleted: (relPath: string) => void } {
   const revoked = useSyncExternalStore(revokedDevicesStore.subscribe, () => isRevoked(deviceId));
   const revealReconnectEpoch = useDeviceLinkReconnectEpoch(enabled ? deviceId ?? undefined : undefined);
   const [deviceRevealSupported, setDeviceRevealSupported] = useState<boolean | null>(null);
@@ -1123,6 +1151,9 @@ export function useFileTree({
     if (reader.store.deviceId) ensureWatch(reader.store);
     return refresh(reader.store);
   }, [reader]);
+  const onFileDeleted = useCallback((relPath: string) => {
+    if (reader.store) fileDeleted(reader.store, relPath);
+  }, [reader]);
   const expandToPathCb = useCallback(
     (relPath: string, kind?: 'file' | 'directory', refreshTarget?: boolean) =>
       reader.store ? expandToPath(reader.store, relPath, kind, refreshTarget) : Promise.resolve(),
@@ -1142,8 +1173,9 @@ export function useFileTree({
       toggleFolder: toggleFolderCb,
       collapseAll: collapseAllCb,
       refresh: refreshCb,
+      onFileDeleted,
       expandToPath: expandToPathCb,
     }),
-    [snapshot, deviceId, deviceRevealSupported, options, toggleFolderCb, collapseAllCb, refreshCb, expandToPathCb, workdir, remoteHostId],
+    [snapshot, deviceId, deviceRevealSupported, options, toggleFolderCb, collapseAllCb, refreshCb, onFileDeleted, expandToPathCb, workdir, remoteHostId],
   );
 }

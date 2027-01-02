@@ -58,6 +58,51 @@ async function downloadCancellable(
   }
 }
 
+export async function downloadRemoteFileRange(
+  url: string,
+  start: number,
+  end: number,
+  size: number,
+  signal?: AbortSignal,
+  onProgress?: (loaded: number) => void,
+): Promise<Uint8Array | 'unsupported' | null> {
+  if (signal?.aborted) return null;
+  const FileSystem = await import("expo-file-system/legacy");
+  const dir = new Directory(Paths.cache, SHARE_TMP_DIR_NAME);
+  dir.create({ intermediates: true, idempotent: true });
+  const target = new File(dir, `range-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`);
+  const length = end - start + 1;
+  let oversized = false;
+  const task = FileSystem.createDownloadResumable(url, target.uri, {
+    headers: { Range: `bytes=${start}-${end}` },
+    sessionType: FileSystem.FileSystemSessionType.FOREGROUND,
+  }, ({ totalBytesWritten }) => {
+    if (signal?.aborted || oversized) return;
+    if (totalBytesWritten > length) {
+      oversized = true;
+      void task.cancelAsync().catch(() => undefined);
+    } else onProgress?.(totalBytesWritten);
+  });
+  let stop: () => void = () => undefined;
+  const stopped = new Promise<null>(resolve => {
+    stop = () => { resolve(null); void task.cancelAsync().catch(() => undefined); };
+  });
+  signal?.addEventListener("abort", stop, { once: true });
+  try {
+    const result = await Promise.race([task.downloadAsync(), stopped]);
+    if (signal?.aborted) return null;
+    if (oversized || result?.status === 200) return start === 0 && length === size && target.size === size
+      ? await target.bytes() : 'unsupported';
+    if (result?.status !== 206 || target.size !== length) return null;
+    return await target.bytes();
+  } catch {
+    return oversized ? 'unsupported' : null;
+  } finally {
+    signal?.removeEventListener("abort", stop);
+    await FileSystem.deleteAsync(target.uri, { idempotent: true }).catch(() => undefined);
+  }
+}
+
 export async function copyRemoteFile(
   url: string,
   target: File,

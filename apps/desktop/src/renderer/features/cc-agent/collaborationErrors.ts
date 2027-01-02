@@ -1,3 +1,4 @@
+import { remoteAppNotRunningI18nKey } from '../../../shared/remoteAppNotRunning';
 import { ORCA_WORKER_PROJECT_REJECTION_MESSAGES } from '../../../shared/orca-worker-project';
 import { remoteAgentLimitErrorKey } from '../../../shared/remoteAgentLimits';
 import { sharedTaskRecoveryI18nKey } from '../../../shared/sharedTaskRecovery';
@@ -56,6 +57,7 @@ export function getCollaborationStartErrorMessage(
   const accessRevoked = ipcError?.code === 'DEVICE_LINK_ACCESS_REVOKED';
   const recoveryKey = sharedTaskRecoveryI18nKey(err);
   const limitKey = remoteAgentLimitErrorKey(err);
+  const appNotRunningKey = remoteAppNotRunningI18nKey(err);
   const workdirError = ipcError?.code.startsWith('REMOTE_WORKDIR_')
     ? executionDeviceErrorMessage(err, t, options.executionDeviceName, undefined)
     : null;
@@ -65,6 +67,7 @@ export function getCollaborationStartErrorMessage(
     if (err instanceof RemoteWorkerProjectCapabilityError) return t('orca.workerProject.remoteUnsupported');
     if (recoveryKey) return t(recoveryKey);
     if (limitKey) return t(limitKey);
+    if (appNotRunningKey) return t(appNotRunningKey);
     if (options.remoteDevice && ipcError?.code === 'DEVICE_LINK_CHANNEL_NOT_ALLOWED') {
       return t('newChat.collaboration.unsupportedRemoteHint');
     }

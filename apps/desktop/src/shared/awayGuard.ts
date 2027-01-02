@@ -1,4 +1,4 @@
-export type AwayGuardFailure = 'permission' | 'unavailable';
+export type AwayGuardFailure = 'permission' | 'unavailable' | 'lockerUnavailable';
 
 export interface AwayGuardState {
   available: boolean;

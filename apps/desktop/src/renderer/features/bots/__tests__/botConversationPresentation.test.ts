@@ -37,6 +37,13 @@ it('shows a historical scheduled final result so opening the chat can mark it re
   } }], false))).toEqual(['previous']);
 });
 
+it('still reaches a newer reply when an interrupted one was left marked as streaming', () => {
+  const at = (id: string, createdAt: string, extra: Partial<ChatMessage> = {}) => message(id, 'assistant', id, { createdAt, ...extra });
+  expect(latestSettledAssistantMs([
+    at('interrupted', '2026-11-10T10:01:00.000Z', { isStreaming: true }), at('newer', '2026-11-10T10:02:00.000Z'),
+  ])).toBe(Date.parse('2026-11-10T10:02:00.000Z'));
+});
+
 it('keeps working prose through streaming metadata and tools, folding only after the answer', () => {
   const user = message('u', 'user');
   const progress = message('progress', 'assistant', 'Checking the refresh', { isStreaming: true });

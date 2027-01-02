@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
-import { accountVaultKey, serializeAuthSessionRecord } from '@cindy/auth-client';
+import { accountVaultKey, serializeAuthSessionRecord, type AuthRegion } from '@cindy/auth-client';
 import { TEST_CLIENT_ENDPOINTS } from '../../test/vitest/clientEndpointsFixture';
 
 const h = vi.hoisted(() => ({
@@ -61,10 +61,12 @@ function membership(id: string) {
   };
 }
 
+const realm: AuthRegion = import.meta.env.VITE_CINDY_AUTH_REGION === 'global' ? 'global' : 'cn';
+
 function stored(id: string) {
   const { id: membershipId, ...rest } = membership(id);
   return {
-    realm: 'cn',
+    realm,
     refreshToken: `refresh-${id}`,
     metadata: { ...rest, membershipId, avatarUrl: null, orgLogoUrl: null },
     lastUsedAt: 1,
@@ -75,8 +77,8 @@ function json(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 }
 
-const keyA = accountVaultKey('cn', 'account-a');
-const keyB = accountVaultKey('cn', 'account-b');
+const keyA = accountVaultKey(realm, 'account-a');
+const keyB = accountVaultKey(realm, 'account-b');
 
 let auth: typeof import('../authManager');
 let releaseExpiry: () => void;
@@ -112,7 +114,7 @@ beforeAll(async () => {
   configureUserDataDir(path.join(h.root, 'userData'));
   configureAppDataDir(path.join(h.root, 'appData'));
   const { resetClientEndpointsForTest } = await import('../clientEndpointsService');
-  resetClientEndpointsForTest(TEST_CLIENT_ENDPOINTS, { buildRegion: 'cn' });
+  resetClientEndpointsForTest(TEST_CLIENT_ENDPOINTS, { buildRegion: realm });
   auth = await import('../authManager');
 }, 120_000);
 
@@ -164,7 +166,7 @@ it('keeps account B signed in when account A expired while the switch was finish
 
   expect(auth.getAuthState()).toMatchObject({ isAuthenticated: true, user: { id: 'account-b' } });
   expect(auth.getAccessToken()).toBe('access-account-b-2');
-  expect((await savedState()).session).toBe(serializeAuthSessionRecord('cn', 'refresh-account-b-2'));
+  expect((await savedState()).session).toBe(serializeAuthSessionRecord(realm, 'refresh-account-b-2'));
   expect(h.sent).not.toContain('auth:session-expired');
 });
 
@@ -176,7 +178,7 @@ it('keeps the new saved token when account A signed in again before its expiry w
   await refreshA;
 
   expect(auth.getAuthState().user?.id).toBe('account-a');
-  expect(await savedState()).toEqual({ session: serializeAuthSessionRecord('cn', 'refresh-account-a-3'), tokenA: 'refresh-account-a-3' });
+  expect(await savedState()).toEqual({ session: serializeAuthSessionRecord(realm, 'refresh-account-a-3'), tokenA: 'refresh-account-a-3' });
 });
 
 it('still expires account A when the switch to account B failed', async () => {

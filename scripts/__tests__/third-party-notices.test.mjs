@@ -7,6 +7,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import parseSpdxExpression from "spdx-expression-parse";
+import * as noticesGenerator from "../generate-third-party-notices.mjs";
 import {
   WINDOWS_ANDROID_PLATFORM_TOOLS_TARGETS,
   WINDOWS_CARGO_TARGETS,
@@ -949,5 +950,245 @@ metadata:
     );
   } finally {
     fs.rmSync(skillDir, { recursive: true, force: true });
+  }
+});
+
+test("shipped Rust native manifests are registered per platform and merged into desktop and mobile artifacts", (t) => {
+  const {
+    ARTIFACT_CARGO_CONFIGS,
+    ANDROID_CARGO_TARGETS,
+    IOS_CARGO_TARGETS,
+    LINUX_CARGO_TARGETS,
+    MACOS_CARGO_TARGETS,
+    assertShippedCargoManifestsRegistered,
+    collectArtifactCargoClosure,
+  } = noticesGenerator;
+
+  assert.ok(ARTIFACT_CARGO_CONFIGS, "ARTIFACT_CARGO_CONFIGS must be exported");
+  assert.equal(typeof assertShippedCargoManifestsRegistered, "function");
+  assert.equal(typeof collectArtifactCargoClosure, "function");
+
+  assert.deepEqual(MACOS_CARGO_TARGETS, [
+    "x86_64-apple-darwin",
+    "aarch64-apple-darwin",
+  ]);
+  assert.deepEqual(LINUX_CARGO_TARGETS, [
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+  ]);
+  assert.deepEqual(IOS_CARGO_TARGETS, ["aarch64-apple-ios"]);
+  assert.deepEqual(ANDROID_CARGO_TARGETS, [
+    "aarch64-linux-android",
+    "armv7-linux-androideabi",
+    "i686-linux-android",
+    "x86_64-linux-android",
+  ]);
+
+  const toRel = (manifestPath) =>
+    path.relative(repoRoot, manifestPath).split(path.sep).join("/");
+  const expectedByArtifact = {
+    "desktop-win": [
+      "apps/remote-daemon/native-media/Cargo.toml",
+      "apps/remote-daemon/native-windows/Cargo.toml",
+      "packages/agent-net-native/node/Cargo.toml",
+      "apps/desktop/native/region-screenshot/windows-snapshot/Cargo.toml",
+    ],
+    "desktop-macos": [
+      "apps/remote-daemon/native-media/Cargo.toml",
+      "packages/agent-net-native/node/Cargo.toml",
+    ],
+    "desktop-linux": [
+      "apps/remote-daemon/native-media/Cargo.toml",
+      "packages/agent-net-native/node/Cargo.toml",
+    ],
+    "mobile-ios": ["packages/agent-net-native/Cargo.toml"],
+    "mobile-android": ["packages/agent-net-native/Cargo.toml"],
+  };
+  for (const [artifact, expectedManifests] of Object.entries(expectedByArtifact)) {
+    const config = ARTIFACT_CARGO_CONFIGS[artifact];
+    assert.ok(config, `missing Cargo config for ${artifact}`);
+    const registered = new Set(config.manifests.map(toRel));
+    for (const relManifest of expectedManifests) {
+      assert.ok(
+        registered.has(relManifest),
+        `${artifact} Cargo config missing ${relManifest}`,
+      );
+    }
+  }
+
+  assert.doesNotThrow(() => assertShippedCargoManifestsRegistered());
+  assert.throws(
+    () =>
+      assertShippedCargoManifestsRegistered({
+        ...ARTIFACT_CARGO_CONFIGS,
+        "desktop-macos": {
+          targets: MACOS_CARGO_TARGETS,
+          manifests: [],
+        },
+      }),
+    /desktop-macos: apps\/remote-daemon\/native-media\/Cargo\.toml/,
+  );
+
+  const fixtureDir = fs.mkdtempSync(path.join(os.tmpdir(), "cindy-fake-cargo-"));
+  const logFile = path.join(fixtureDir, "invocations.jsonl");
+  const fakeCargoScript = path.join(fixtureDir, "fake-cargo.mjs");
+  t.after(() => fs.rmSync(fixtureDir, { recursive: true, force: true }));
+  fs.writeFileSync(
+    fakeCargoScript,
+    `import fs from "node:fs";
+import path from "node:path";
+const args = process.argv.slice(2);
+const manifest = args[args.indexOf("--manifest-path") + 1];
+const target = args[args.indexOf("--filter-platform") + 1];
+fs.appendFileSync(${JSON.stringify(logFile)}, JSON.stringify({ manifest, target }) + "\\n");
+const lockPath = path.join(path.dirname(manifest), "Cargo.lock");
+const lock = fs.readFileSync(lockPath, "utf8").replace(/\\r\\n/g, "\\n");
+const rawPkgs = [];
+for (const block of lock.split(/\\n\\[\\[package\\]\\]\\n/).slice(1)) {
+  const name = /^name = "([^"]+)"/m.exec(block)?.[1];
+  const version = /^version = "([^"]+)"/m.exec(block)?.[1];
+  const source = /^source = "([^"]+)"/m.exec(block)?.[1] ?? null;
+  if (name && version) rawPkgs.push({ name, version, source });
+}
+const rootToml = fs.readFileSync(manifest, "utf8").replace(/\\r\\n/g, "\\n");
+const rootName = /^name\\s*=\\s*"([^"]+)"/m.exec(rootToml)?.[1] ?? rawPkgs[0]?.name;
+const root = rawPkgs.find((p) => p.name === rootName) ?? rawPkgs[0];
+const rootId = \`\${root.name} \${root.version}\`;
+const packages = rawPkgs.map((p) => {
+  const isLocal = p.source === null;
+  const isVendored = p.name === "webrtc-ice";
+  const manifestPath = isVendored
+    ? path.join(path.dirname(manifest), "vendor", "webrtc-ice", "Cargo.toml")
+    : isLocal && p.name === "agent-net-core"
+      ? path.resolve(${JSON.stringify(repoRoot)}, "packages", "agent-net-core", "Cargo.toml")
+      : isLocal && p.name === "cindy-agent-net-native"
+        ? path.resolve(${JSON.stringify(repoRoot)}, "packages", "agent-net-native", "Cargo.toml")
+        : manifest;
+  return {
+    id: \`\${p.name} \${p.version}\`,
+    name: p.name,
+    version: p.version,
+    source: p.source,
+    publish: isLocal && !isVendored ? [] : null,
+    license: p.name === "webpki-roots" ? "CDLA-Permissive-2.0" : "Apache-2.0 OR MIT",
+    manifest_path: manifestPath,
+  };
+});
+const nodes = [
+  {
+    id: rootId,
+    deps: packages
+      .filter((p) => p.id !== rootId)
+      .map((p) => ({ pkg: p.id, dep_kinds: [{ kind: null }] })),
+  },
+  ...packages.filter((p) => p.id !== rootId).map((p) => ({ id: p.id, deps: [] })),
+];
+process.stdout.write(JSON.stringify({ packages, resolve: { root: rootId, nodes } }));
+`,
+  );
+
+  const cargoCommand = [process.execPath, fakeCargoScript];
+  for (const artifact of ["desktop-win", "desktop-macos", "desktop-linux"]) {
+    const closure = collectArtifactCargoClosure(artifact, { cargoCommand });
+    const names = new Set(closure.packages.map((pkg) => pkg.name));
+    for (const crateName of [
+      "openh264",
+      "rusty-opus",
+      "webpki-roots",
+      "ring",
+      "x25519-dalek",
+      "webrtc-ice",
+    ]) {
+      assert.ok(names.has(crateName), `${artifact} Cargo closure missing ${crateName}`);
+    }
+    assert.ok(!names.has("agent-net-core"), `${artifact} should skip first-party agent-net-core`);
+    assert.ok(
+      !names.has("cindy-agent-net-native"),
+      `${artifact} should skip first-party cindy-agent-net-native`,
+    );
+  }
+  for (const artifact of ["mobile-ios", "mobile-android"]) {
+    const closure = collectArtifactCargoClosure(artifact, { cargoCommand });
+    const names = new Set(closure.packages.map((pkg) => pkg.name));
+    for (const crateName of ["ring", "x25519-dalek"]) {
+      assert.ok(names.has(crateName), `${artifact} Cargo closure missing ${crateName}`);
+    }
+    assert.ok(!names.has("agent-net-core"), `${artifact} should skip first-party agent-net-core`);
+  }
+
+  const invocations = fs
+    .readFileSync(logFile, "utf8")
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  const invokedTargets = new Set(invocations.map((item) => item.target));
+  for (const target of [
+    ...WINDOWS_CARGO_TARGETS,
+    ...MACOS_CARGO_TARGETS,
+    ...LINUX_CARGO_TARGETS,
+    ...IOS_CARGO_TARGETS,
+    ...ANDROID_CARGO_TARGETS,
+  ]) {
+    assert.ok(invokedTargets.has(target), `expected cargo metadata for target ${target}`);
+  }
+});
+
+test("generated desktop and mobile notices and SBOMs disclose shipped Rust native crate closures", () => {
+  for (const artifact of ["desktop-win", "desktop-macos", "desktop-linux"]) {
+    const notice = read(`docs/legal/notices/${artifact}.txt`);
+    const sbom = JSON.parse(read(`docs/legal/notices/sbom/${artifact}.spdx.json`));
+    const sbomNames = new Set(sbom.packages.map((pkg) => pkg.name));
+    assert.match(notice, /SECTION \d+: cargo packages/, `${artifact} has cargo section`);
+    for (const crateName of [
+      "openh264",
+      "rusty-opus",
+      "webpki-roots",
+      "ring",
+      "x25519-dalek",
+      "webrtc-ice",
+    ]) {
+      assert.match(
+        notice,
+        new RegExp(`^- ${crateName}@`, "m"),
+        `${artifact} notice discloses ${crateName}`,
+      );
+      assert.ok(sbomNames.has(crateName), `${artifact} SBOM inventories ${crateName}`);
+    }
+    assert.doesNotMatch(notice, /^- agent-net-core@/m);
+    assert.doesNotMatch(notice, /^- cindy-agent-net-native@/m);
+  }
+  for (const artifact of ["mobile-ios", "mobile-android"]) {
+    const notice = read(`docs/legal/notices/${artifact}.txt`);
+    const sbom = JSON.parse(read(`docs/legal/notices/sbom/${artifact}.spdx.json`));
+    const sbomNames = new Set(sbom.packages.map((pkg) => pkg.name));
+    assert.match(notice, /SECTION \d+: cargo packages/, `${artifact} has cargo section`);
+    for (const crateName of ["ring", "x25519-dalek"]) {
+      assert.match(
+        notice,
+        new RegExp(`^- ${crateName}@`, "m"),
+        `${artifact} notice discloses ${crateName}`,
+      );
+      assert.ok(sbomNames.has(crateName), `${artifact} SBOM inventories ${crateName}`);
+    }
+    assert.doesNotMatch(notice, /^- agent-net-core@/m);
+  }
+  for (const file of [
+    "apps/desktop/resources/THIRD-PARTY-NOTICES.txt",
+    "docs/legal/notices/THIRD-PARTY-NOTICES.txt",
+  ]) {
+    const notice = read(file);
+    for (const crateName of [
+      "openh264",
+      "rusty-opus",
+      "webpki-roots",
+      "ring",
+      "x25519-dalek",
+    ]) {
+      assert.match(
+        notice,
+        new RegExp(`^- ${crateName}@`, "m"),
+        `${file} discloses ${crateName}`,
+      );
+    }
   }
 });

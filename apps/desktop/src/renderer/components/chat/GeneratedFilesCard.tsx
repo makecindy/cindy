@@ -1,11 +1,14 @@
+import { deliveryFileDetail } from '@cindy/maker-shared';
+import { hasVideoCover } from '@cindy/maker-shared/attachment-preview';
 import { FileTypeTile } from '@/components/ui/file-type-tile';
 import { FileTypeIcon } from '@/components/ui/file-type-icon';
 
+import { DeliveryList } from './DeliveryList';
 import { GeneratedPluginPackage } from './GeneratedPluginPackage';
 import { useSessionQuickSend } from './SessionQuickSendContext';
 import { CHAT_FOCUS_CLASS, CHAT_COLOR_TRANSITION_CLASS } from './chatChrome';
-import { memo, useEffect, useRef, useState, type ReactNode } from 'react';
-import { ChevronDown, ChevronUp, Globe2 } from 'lucide-react';
+import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { ChevronDown, ChevronUp, Globe2, Play } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { useSidebarTargetSessionId } from '@/features/cc-agent/embeddedSessionNavigation';
@@ -15,7 +18,7 @@ import {
 } from '@/features/bots/botGeneratedArtifacts';
 import { cn } from '@/lib/utils';
 import type { DocumentArtifactMetadata, GeneratedFileRef } from '@/lib/generatedFiles';
-import { classifyMarkdownHref, toLocalFileUrl } from '@/lib/localPathResolver';
+import { classifyMarkdownHref, isUnrequestedShareFile, toLocalFileUrl, unrequestedSharePath } from '@/lib/localPathResolver';
 import { isRemoteFileOrigin, toRemoteMediaOrigin } from '@/lib/sessionFileOrigin';
 import {
   fetchChatFileWithToasts,
@@ -27,6 +30,9 @@ import {
 } from '@/lib/remoteFileOpen';
 import { shouldOpenTextLightboxForOrigin } from '@/lib/filePreview';
 import { rewriteToRemoteMediaOrigin } from '../../../shared/remoteMediaUrl';
+import { svgPreviewUrl } from '../../../shared/svgPreviewUrl';
+import { videoCoverUrl } from '../../../shared/videoCoverUrl';
+import { imageThumbnailUrl } from '@/lib/mediaThumbnail';
 import { isBrowserOpenablePath } from '../../../shared/browserOpenableExts';
 import { useChatSessionFile } from './ChatSessionFileContext';
 import { useFileChipContextMenu } from './useFileChipContextMenu';
@@ -210,7 +216,7 @@ export function ArtifactPreview({
   return <DocumentCoverPreview artifact={artifact} title={title} />;
 }
 
-type GeneratedFilePresentation = 'default' | 'bot-primary' | 'bot-related';
+type GeneratedFilePresentation = 'delivery' | 'default' | 'bot-primary' | 'bot-related';
 
 function GeneratedFileChip({
   file,
@@ -228,6 +234,7 @@ function GeneratedFileChip({
   const [textLightboxOpen, setTextLightboxOpen] = useState(false);
   const [modelLightboxPath, setModelLightboxPath] = useState<string | null>(null);
   const [thumbnailFailed, setThumbnailFailed] = useState(false);
+  const [thumbnailLoaded, setThumbnailLoaded] = useState(false);
   const htmlWithSession = isHtmlFilePath(file.path) ? fileCtx.sessionId : undefined;
   const sidebarTargetSessionId = useSidebarTargetSessionId(htmlWithSession);
   const ctxMenu = useFileChipContextMenu({
@@ -292,18 +299,28 @@ function GeneratedFileChip({
   const artifactTitle = file.displayTitle || artifact?.title || file.name;
   const fileExtension = generatedFileExtension(file).toUpperCase();
   const localKind = classifyMarkdownHref(file.path);
-  const botImage = presentation === 'bot-primary' && localKind === 'image-local';
+  const delivery = presentation === 'delivery';
+  const detail = delivery ? deliveryFileDetail(file.name, file.size) : '';
+  const canShowThumbnail = presentation === 'bot-primary' || (delivery && (remoteOrigin || fileCtx.localConfirmed));
+  const botImage = canShowThumbnail && localKind === 'image-local';
   const botHtml = presentation === 'bot-primary' && isHtmlFilePath(file.path);
   const botFile = presentation === 'bot-primary' && !artifact && !botImage && !botHtml;
-  const localBotThumbnail = botImage ? toLocalFileUrl(file.path) : null;
+  const videoCover = delivery && canShowThumbnail && remoteOrigin?.kind !== 'ssh' && hasVideoCover(toLocalFileUrl(file.path));
+  const mediaOrigin = toRemoteMediaOrigin(fileCtx.origin, fileCtx.workingDir);
+  const localBotThumbnail =
+    (botImage || videoCover) && !unrequestedSharePath(file.path, fileCtx.workingDir, mediaOrigin)
+      ? toLocalFileUrl(file.path)
+      : null;
   const rewrittenBotThumbnail = localBotThumbnail
-    ? rewriteToRemoteMediaOrigin(
-        localBotThumbnail,
-        toRemoteMediaOrigin(fileCtx.origin, fileCtx.workingDir),
-      )
+    ? rewriteToRemoteMediaOrigin(localBotThumbnail, mediaOrigin)
     : null;
-  const botThumbnail =
+  const reachableBotThumbnail =
     remoteOrigin && rewrittenBotThumbnail === localBotThumbnail ? null : rewrittenBotThumbnail;
+  const botThumbnail = reachableBotThumbnail && /\.svg$/i.test(file.path)
+    ? svgPreviewUrl(reachableBotThumbnail)
+    : reachableBotThumbnail && videoCover
+      ? videoCoverUrl(reachableBotThumbnail)
+      : reachableBotThumbnail && (imageThumbnailUrl(reachableBotThumbnail) ?? reachableBotThumbnail);
   const summaryLabel = artifact?.summary
     ? t(`chat.generatedFiles.summary.${artifact.summary.kind}`, {
         count: formatArtifactSummaryValue(artifact.summary),
@@ -326,7 +343,9 @@ function GeneratedFileChip({
         className={cn(
           CHAT_FOCUS_CLASS,
           CHAT_COLOR_TRANSITION_CLASS,
-          artifact || presentation === 'bot-primary'
+          delivery
+            ? 'm-1 flex min-h-[52px] min-w-0 flex-1 items-center gap-3 rounded-lg px-2 py-1.5 text-left hover:bg-[var(--cmd-palette-item-hover)]'
+            : artifact || presentation === 'bot-primary'
             ? [
                 pending
                   ? 'block overflow-hidden'
@@ -341,7 +360,27 @@ function GeneratedFileChip({
               ),
         )}
       >
-        {artifact ? (
+        {delivery ? (
+          <>
+            <span className="relative grid size-9 shrink-0 place-items-center overflow-hidden rounded-lg bg-[var(--surface-chip)] text-[var(--text-secondary)]">
+              {botThumbnail && !thumbnailFailed ? (
+                <img src={botThumbnail} alt="" loading="lazy" draggable={false} className="absolute inset-0 size-full object-cover"
+                  onLoad={() => setThumbnailLoaded(true)} onError={() => setThumbnailFailed(true)} />
+              ) : null}
+              {!botThumbnail || thumbnailFailed || (videoCover && !thumbnailLoaded) ? (
+                <FileTypeIcon name={file.name} size={19} strokeWidth={1.75} className={botThumbnail && !thumbnailFailed ? 'absolute' : undefined} aria-hidden />
+              ) : videoCover ? (
+                <span className="absolute grid size-[18px] place-items-center rounded-full bg-black/50 text-white" aria-hidden>
+                  <Play size={9} fill="currentColor" strokeWidth={0} className="translate-x-[0.5px]" />
+                </span>
+              ) : null}
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="line-clamp-2 break-words text-14 font-medium leading-[1.429] text-[var(--text-primary)] [overflow-wrap:anywhere]">{artifactTitle}</span>
+              {detail && <span className="mt-0.5 block truncate text-12 tabular-nums leading-[1.333] text-[var(--text-secondary)]">{detail}</span>}
+            </span>
+          </>
+        ) : artifact ? (
           <>
             <ArtifactPreview artifact={artifact} title={artifactTitle} />
             <span className="flex min-w-0 items-center gap-3 px-3 py-2.5">
@@ -525,7 +564,9 @@ export function generatedFileVisibleSignature(file: GeneratedFileRef): string {
   return [
     file.path,
     file.source,
-    file.delivered ? file.displayTitle : '',
+    file.delivered ? 'delivered' : '',
+    file.displayTitle ?? '',
+    String(file.size ?? ''),
     file.artifactConfirmed ? '1' : '0',
     artifactVisibleSignature(file.artifact),
     file.packageToolUseId ?? '',
@@ -655,6 +696,7 @@ export function mergeGeneratedFileStatResults(input: {
 
 const MAX_VISIBLE_FILES = 6;
 const MAX_VISIBLE_BOT_ARTIFACTS = 4;
+const EMPTY_PATH_SET: ReadonlySet<string> = new Set();
 
 function generatedFilesCardPropsEqual(
   prev: {
@@ -690,7 +732,7 @@ function generatedFilesCardPropsEqual(
 
 export const GeneratedFilesCard = memo(function GeneratedFilesCard({
   renderItemKey,
-  files,
+  files: allFiles,
   turnStartMs,
   turnEndMs,
   turnSealed = false,
@@ -711,6 +753,44 @@ export const GeneratedFilesCard = memo(function GeneratedFilesCard({
   const fileCtx = useChatSessionFile();
   const writableSession = useSessionQuickSend();
   const remoteOrigin = isRemoteFileOrigin(fileCtx.origin) ? fileCtx.origin : null;
+  const installSessionId =
+    fileCtx.localConfirmed && fileCtx.origin.kind === 'local' && writableSession ? fileCtx.sessionId : null;
+  const [prevInstallSessionId, setPrevInstallSessionId] = useState(installSessionId);
+  const [pendingDeliveryPackagePaths, setPendingDeliveryPackagePaths] =
+    useState<ReadonlySet<string>>(EMPTY_PATH_SET);
+  if (prevInstallSessionId !== installSessionId) {
+    setPrevInstallSessionId(installSessionId);
+    if (!prevInstallSessionId && installSessionId && !botArtifacts) {
+      const next = new Set(
+        allFiles
+          .filter((file) => file.delivered && /\.cindy$/i.test(file.name))
+          .map((file) => file.path),
+      );
+      setPendingDeliveryPackagePaths(next.size > 0 ? next : EMPTY_PATH_SET);
+    } else if (!installSessionId && pendingDeliveryPackagePaths.size > 0) {
+      setPendingDeliveryPackagePaths(EMPTY_PATH_SET);
+    }
+  }
+  const { deliveries, files } = useMemo(() => {
+    const deliveries: GeneratedFileRef[] = [];
+    const files: GeneratedFileRef[] = [];
+    for (const file of allFiles) {
+      const inspectPackage = installSessionId && !botArtifacts && /\.cindy$/i.test(file.name);
+      if (file.delivered && !inspectPackage) deliveries.push(file);
+      else files.push(file);
+    }
+    return { deliveries, files };
+  }, [allFiles, installSessionId, botArtifacts]);
+  const displayDeliveries = useMemo(() => {
+    if (pendingDeliveryPackagePaths.size === 0) return deliveries;
+    return allFiles.filter(
+      (file) =>
+        file.delivered &&
+        (!(installSessionId && !botArtifacts && /\.cindy$/i.test(file.name)) ||
+          pendingDeliveryPackagePaths.has(file.path)),
+    );
+  }, [allFiles, deliveries, installSessionId, botArtifacts, pendingDeliveryPackagePaths]);
+  const hasDeliveries = deliveries.length > 0;
   const [initialVisible] = useState(() =>
     remoteOrigin
       ? null
@@ -723,7 +803,7 @@ export const GeneratedFilesCard = memo(function GeneratedFilesCard({
   const [expanded, setExpanded] = useState(false);
   const [relatedExpanded, setRelatedExpanded] = useState(false);
   const [remoteVerdictGen, setRemoteVerdictGen] = useState(0);
-  const checkKey = generatedFilesCheckKey(files, turnStartMs, turnEndMs, turnSealed);
+  const checkKey = generatedFilesCheckKey(allFiles, turnStartMs, turnEndMs, turnSealed);
   const filesRef = useRef(files);
   filesRef.current = files;
   const pendingPathsRef = useRef(pendingPaths);
@@ -785,7 +865,8 @@ export const GeneratedFilesCard = memo(function GeneratedFilesCard({
       turnSealed,
     });
     visibleRef.current = plan.visible;
-    if (plan.visible !== null) {
+    if (hasDeliveries) onVisibilityChange?.(checkKey, true);
+    else if (plan.visible !== null) {
       const pendingNow = pendingPathsRef.current;
       const hasConfirmedVisible = plan.visible.some((file) => !pendingNow.has(file.path));
       const pendingOnly = plan.visible.length > 0 && !hasConfirmedVisible;
@@ -804,6 +885,9 @@ export const GeneratedFilesCard = memo(function GeneratedFilesCard({
         )
       : plan.toStat;
     if (toStat.length === 0) {
+      setPendingDeliveryPackagePaths((previous) =>
+        previous.size > 0 ? EMPTY_PATH_SET : previous,
+      );
       return () => {
         cancelled = true;
       };
@@ -831,6 +915,7 @@ export const GeneratedFilesCard = memo(function GeneratedFilesCard({
       } else {
         const statResults = await Promise.all(
           toStat.map(async (file) => {
+            if (isUnrequestedShareFile(file.path, fileCtx.workingDir)) return { path: file.path, stat: null, ok: false };
             try {
               const stat = await window.electronAPI.fsBrowse.statPath(file.path);
               return { path: file.path, stat, ok: isLocalGeneratedFileInTurn(file, stat, turnStartMs, turnEndMs) };
@@ -854,8 +939,11 @@ export const GeneratedFilesCard = memo(function GeneratedFilesCard({
         turnWindowChanged,
       });
       visibleRef.current = merged;
-      onVisibilityChange?.(checkKey, merged.length > 0);
+      onVisibilityChange?.(checkKey, hasDeliveries || merged.length > 0);
       setExisting((prev) => reuseGeneratedFilesIfUnchanged(prev, merged));
+      setPendingDeliveryPackagePaths((previous) =>
+        previous.size > 0 ? EMPTY_PATH_SET : previous,
+      );
       seededRef.current = false;
       setPendingPaths((previous) => {
         if (previous.size === 0) return previous;
@@ -874,19 +962,27 @@ export const GeneratedFilesCard = memo(function GeneratedFilesCard({
     };
   }, [
     checkKey,
+    installSessionId,
     remoteOrigin,
     turnStartMs,
     turnEndMs,
     turnSealed,
     fileCtx.workingDir,
     remoteVerdictGen,
+    hasDeliveries,
     onVisibilityChange,
   ]);
 
-  if (!existing || existing.length === 0) return null;
+  const deliveryList = displayDeliveries.length > 0 ? (
+    <DeliveryList files={displayDeliveries} renderFile={file => <GeneratedFileChip file={file} presentation="delivery" />} />
+  ) : null;
+  const verified = displayDeliveries.length > 0 && existing?.length
+    ? existing.filter(file => !displayDeliveries.some(item => item.path === file.path))
+    : existing;
+  if (!deliveryList && !verified?.length) return null;
 
   if (botArtifacts) {
-    const { primary, related } = partitionBotGeneratedFiles(existing, fileCtx.workingDir);
+    const { primary, related } = partitionBotGeneratedFiles(verified ?? [], fileCtx.workingDir);
     const visiblePrimary = expanded ? primary : primary.slice(0, MAX_VISIBLE_BOT_ARTIFACTS);
     const hiddenPrimaryCount = primary.length - visiblePrimary.length;
 
@@ -896,6 +992,7 @@ export const GeneratedFilesCard = memo(function GeneratedFilesCard({
         className="my-1 flex max-w-[680px] flex-col gap-2"
         data-testid="bot-generated-artifacts"
       >
+        {deliveryList}
         {primary.length > 0 ? (
           <>
             <span className="text-12 font-medium text-[var(--text-secondary)]">
@@ -967,13 +1064,12 @@ export const GeneratedFilesCard = memo(function GeneratedFilesCard({
     return renderBotArtifacts ? renderBotArtifacts(card, renderItemKey) : card;
   }
 
-  const installSessionId =
-    fileCtx.localConfirmed && fileCtx.origin.kind === 'local' && writableSession ? fileCtx.sessionId : null;
+  const remaining = verified ?? [];
   const candidates = installSessionId
-    ? existing.filter((file) => /\.cindy$/i.test(file.name) && !pendingPaths.has(file.path))
+    ? remaining.filter((file) => /\.cindy$/i.test(file.name) && !pendingPaths.has(file.path))
     : [];
   const candidateSet = new Set(candidates);
-  const filesForList = candidates.length ? existing.filter(file => !candidateSet.has(file)) : existing;
+  const filesForList = candidates.length ? remaining.filter(file => !candidateSet.has(file)) : remaining;
   const visible = expanded ? filesForList : filesForList.slice(0, MAX_VISIBLE_FILES);
   const hiddenCount = filesForList.length - visible.length;
 
@@ -982,6 +1078,7 @@ export const GeneratedFilesCard = memo(function GeneratedFilesCard({
 
   return (
     <div data-render-item-key={renderItemKey} className="my-1 flex flex-col gap-2">
+      {deliveryList}
       {installSessionId && candidates.map((file) => (
         <GeneratedPluginPackage key={JSON.stringify([file.path, file.packageToolUseId])} path={file.path} sessionId={installSessionId}>
           <GeneratedFileChip file={file} />
@@ -989,10 +1086,10 @@ export const GeneratedFilesCard = memo(function GeneratedFilesCard({
       ))}
       {!hasOnlyArtifacts && (
         <span className="text-12 font-medium text-[var(--text-secondary)]">
-          {t(existing.some(file => file.delivered) ? 'chat.generatedFiles.botTitle' : 'chat.generatedFiles.title')}
+          {t('chat.generatedFiles.title')}
         </span>
       )}
-      <div className={cn('flex flex-wrap gap-2', hasArtifacts && 'flex-col')}>
+      {filesForList.length > 0 && <div className={cn('flex flex-wrap gap-2', hasArtifacts && 'flex-col')}>
         {visible.map((f) => (
           <GeneratedFileChip
             key={f.path}
@@ -1028,7 +1125,7 @@ export const GeneratedFilesCard = memo(function GeneratedFilesCard({
             <ChevronUp size={14} className="shrink-0" />
           </button>
         )}
-      </div>
+      </div>}
     </div>
   );
 }, generatedFilesCardPropsEqual);

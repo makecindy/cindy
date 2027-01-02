@@ -25,10 +25,17 @@ export function findMobileMessageSearchHits(
 }
 
 function searchMobileItem(item: MobileMessageRenderItem, query: string): MessageSearchHit | null {
-  if (item.type === 'fork_origin' || item.type === 'bot_started_tasks' || item.type === 'pending_send') {
+  if (item.type === 'fork_origin' || item.type === 'history_gap' || item.type === 'bot_started_tasks' || item.type === 'turn_changes' || item.type === 'pending_send') {
     return null;
   }
   if (item.type === 'subagent_group') return searchSubagentGroup(item, query);
+  if (item.type === 'silent_turns') {
+    for (const child of item.turns.flatMap(turn => turn.items)) {
+      const hit = searchMobileItem(child, query);
+      if (hit) return hit;
+    }
+    return null;
+  }
   return findMessageSearchHits([item], query)[0] ?? null;
 }
 

@@ -32,6 +32,7 @@ import { buildProjectDeepLink } from '@/lib/deepLink';
 import { createLogger } from '@/lib/logger';
 import { useProjectLocated } from '@/state/pendingProjectFocus';
 import { SectionCollapse } from '../SectionCollapse';
+import { useExpandLocatedGroup } from '../useSidebarSessionLocator';
 import { SessionEntryList } from '../SessionEntryList';
 import type { SessionClickHandler } from '../SessionItem';
 import type { ProjectNode as ProjectNodeData } from '../../lib/projectGrouping';
@@ -282,6 +283,7 @@ function WorktreeGroupNode({
   hideRemoteIcon: boolean;
   sessionVariant: 'text' | 'list';
 }) {
+  useExpandLocatedGroup(collapsed, group.sessions, onToggle);
   const Chevron = collapsed ? ChevronRight : ChevronDown;
   return (
     <div
@@ -533,7 +535,7 @@ const ProjectHeader = memo(function ProjectHeader({
                   e.preventDefault();
                   void commitRename();
                 }
-                if (e.key === 'Escape') {
+                if (e.key === 'Escape' && !e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229) {
                   e.preventDefault();
                   if (renamePhaseRef.current === 'editing') updateRenamePhase('idle');
                 }
@@ -548,7 +550,7 @@ const ProjectHeader = memo(function ProjectHeader({
               )}
             />
           ) : (
-            <span className="min-w-0 max-w-full shrink truncate">{project.displayName}</span>
+            <span title={project.displayName} data-native-title="truncated-text" className="min-w-0 max-w-full shrink truncate">{project.displayName}</span>
           )}
           {!isEditingName && isDeviceLink && !hideRemoteMachineLabel ? (
             <RemoteProjectIcon

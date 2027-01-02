@@ -1022,6 +1022,134 @@ describe('AppServerHost MCP readiness', () => {
     }
   });
 
+  it('cancels a sleeping readiness probe without respawning the app-server', async () => {
+    vi.useFakeTimers();
+    const status = vi.fn(() => ({ data: [], nextCursor: null }));
+    const createTransport = vi.fn(() => new NotificationTransport(status));
+    const host = new AppServerHost({ createTransport, logger, clientInfo: { name: 'test', version: '0' } });
+    try {
+      const settled = vi.fn();
+      void host.waitForMcpTool('node_repl', 'js', { timeoutMs: 1000 }).then(settled);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(status).toHaveBeenCalledOnce();
+      expect(vi.getTimerCount()).toBe(1);
+      await host.shutdown();
+      expect(settled).toHaveBeenCalledExactlyOnceWith(false);
+      expect(vi.getTimerCount()).toBe(0);
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(createTransport).toHaveBeenCalledOnce();
+      expect(status).toHaveBeenCalledOnce();
+    } finally {
+      await host.shutdown();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['ready', 'missing', 'reject'])('ignores a late %s response after shutdown and preserves the new probe', async (outcome) => {
+    vi.useFakeTimers();
+    const createTransport = vi.fn(() => new NotificationTransport(() => ({
+      data: [{ name: 'node_repl', tools: { js: {} } }],
+      nextCursor: null,
+    })));
+    const host = new AppServerHost({ createTransport, logger, clientInfo: { name: 'test', version: '0' } });
+    const late = Promise.withResolvers<unknown>();
+    const request = host.request.bind(host);
+    const spy = vi.spyOn(host, 'request').mockImplementationOnce(async (method, params, opts) => {
+      await request(method, params, opts);
+      return late.promise;
+    });
+    try {
+      const settled = vi.fn();
+      const first = host.waitForMcpTool('node_repl', 'js');
+      void first.then(settled);
+      await vi.advanceTimersByTimeAsync(0);
+      await host.shutdown();
+      const second = host.waitForMcpTool('node_repl', 'js');
+      await expect(second).resolves.toBe(true);
+      expect(settled).toHaveBeenCalledExactlyOnceWith(false);
+
+      if (outcome === 'reject') late.reject(new Error('old probe failed'));
+      else late.resolve({
+        data: outcome === 'ready' ? [{ name: 'node_repl', tools: { js: {} } }] : [],
+        nextCursor: 'stale-page',
+      });
+      await vi.advanceTimersByTimeAsync(200);
+      expect(host.waitForMcpTool('node_repl', 'js')).toBe(second);
+      expect(spy).toHaveBeenCalledTimes(2);
+      expect(createTransport).toHaveBeenCalledTimes(2);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      late.resolve({ data: [], nextCursor: null });
+      spy.mockRestore();
+      await host.shutdown();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    { cursors: [undefined] },
+    { cursors: [''] },
+    { cursors: [23] },
+    { cursors: ['a', 'a'] },
+    { cursors: ['a', 'b', 'a'] },
+  ])('waits for the next poll after invalid pagination $cursors', async ({ cursors }) => {
+    vi.useFakeTimers();
+    let index = 0;
+    const status = vi.fn(() => {
+      if (index >= cursors.length) return { data: [{ name: 'node_repl', tools: { js: {} } }], nextCursor: null };
+      return { data: [{ name: 'node_repl', tools: {} }], nextCursor: cursors[index++] };
+    });
+    const transport = new NotificationTransport(status);
+    const host = new AppServerHost({ createTransport: () => transport, logger, clientInfo: { name: 'test', version: '0' } });
+    try {
+      const probe = host.waitForMcpTool('node_repl', 'js', { pollIntervalMs: 100 });
+      await vi.advanceTimersByTimeAsync(99);
+      expect(status).toHaveBeenCalledTimes(cursors.length);
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(probe).resolves.toBe(true);
+      expect(status).toHaveBeenCalledTimes(cursors.length + 1);
+    } finally {
+      await host.shutdown();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([null, undefined])('polls again when the server has no tools object (%s)', async (tools) => {
+    vi.useFakeTimers();
+    const status = vi.fn()
+      .mockReturnValueOnce({ data: [{ name: 'node_repl', tools }], nextCursor: null })
+      .mockReturnValue({ data: [{ name: 'node_repl', tools: { js: {} } }], nextCursor: null });
+    const host = new AppServerHost({
+      createTransport: () => new NotificationTransport(status), logger, clientInfo: { name: 'test', version: '0' },
+    });
+    try {
+      const probe = host.waitForMcpTool('node_repl', 'js');
+      await vi.advanceTimersByTimeAsync(100);
+      await expect(probe).resolves.toBe(true);
+      expect(status).toHaveBeenCalledTimes(2);
+    } finally {
+      await host.shutdown();
+      vi.useRealTimers();
+    }
+  });
+
+  it('finds a tool on the third page using each cursor in order', async () => {
+    const pages = [
+      { data: [{ name: 'node_repl', tools: null }], nextCursor: 'a' },
+      { data: [{ name: 'node_repl' }], nextCursor: 'b' },
+      { data: [{ name: 'node_repl', tools: { js: {} } }], nextCursor: null },
+    ];
+    const transport = new NotificationTransport(() => pages.shift());
+    const host = new AppServerHost({ createTransport: () => transport, logger, clientInfo: { name: 'test', version: '0' } });
+    try {
+      await expect(host.waitForMcpTool('node_repl', 'js')).resolves.toBe(true);
+      const requests = transport.lines.map(line => JSON.parse(line)).filter(line => line.method === 'mcpServerStatus/list');
+      expect(requests.map(line => line.params.cursor)).toEqual([null, 'a', 'b']);
+    } finally {
+      await host.shutdown();
+    }
+  });
+
   it('re-probes MCP readiness after the app-server respawns', async () => {
     const firstTransport = new NotificationTransport((method) => (
       method === 'mcpServerStatus/list'
@@ -2597,5 +2725,115 @@ describe('AppServerHost bounded notification buffer and coalesced expiry timers'
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+class LateExitTransport extends NotificationTransport {
+  private readonly exitConfirmedHandlers = new Set<() => void>();
+  private exitConfirmed = false;
+  sqliteInitFailed = false;
+
+  override async writeLine(line: string): Promise<void> {
+    if (this.sqliteInitFailed) {
+      const msg = JSON.parse(line) as { id?: unknown; method?: string };
+      if (msg.id != null && msg.method === 'initialize') {
+        this.emit({ id: msg.id, error: { code: -32_000, message: 'sqlite init failed' } });
+        return;
+      }
+    }
+    await super.writeLine(line);
+  }
+
+  nativeSqliteInitializationFailed(): boolean {
+    return this.sqliteInitFailed;
+  }
+
+  onExitConfirmed(handler: () => void): () => void {
+    if (this.exitConfirmed) {
+      let active = true;
+      queueMicrotask(() => {
+        if (active) handler();
+      });
+      return () => { active = false; };
+    }
+    this.exitConfirmedHandlers.add(handler);
+    return () => this.exitConfirmedHandlers.delete(handler);
+  }
+
+  confirmExit(): void {
+    if (this.exitConfirmed) return;
+    this.exitConfirmed = true;
+    const handlers = [...this.exitConfirmedHandlers];
+    this.exitConfirmedHandlers.clear();
+    for (const handler of handlers) handler();
+  }
+}
+
+describe('AppServerHost late exit confirmation', () => {
+  it('ignores active-host exit and only notifies onProcessExitConfirmed for a retired current client', async () => {
+    const activeTransport = new LateExitTransport();
+    const activeExitCallback = vi.fn();
+    const activeHost = new AppServerHost({
+      createTransport: () => activeTransport,
+      logger,
+      clientInfo: { name: 'cindy-test', version: '0.0.0' },
+      onProcessExitConfirmed: activeExitCallback,
+    });
+    await activeHost.ensureStarted();
+    activeTransport.confirmExit();
+    expect(activeExitCallback).not.toHaveBeenCalled();
+    await activeHost.retire();
+
+    const retiredTransport = new LateExitTransport();
+    const closeSpy = vi.spyOn(retiredTransport, 'close').mockRejectedValue(new Error('exit not confirmed'));
+    const onRetired = vi.fn();
+    const onProcessExitConfirmed = vi.fn();
+    const retiredHost = new AppServerHost({
+      createTransport: () => retiredTransport,
+      logger,
+      clientInfo: { name: 'cindy-test', version: '0.0.0' },
+      onRetired,
+      onProcessExitConfirmed,
+    });
+    await retiredHost.ensureStarted();
+    await expect(retiredHost.retire('retire', { throwOnTransportError: true })).rejects.toThrow('exit not confirmed');
+    expect(onRetired).not.toHaveBeenCalled();
+    expect(onProcessExitConfirmed).not.toHaveBeenCalled();
+
+    closeSpy.mockResolvedValue(undefined);
+    retiredTransport.confirmExit();
+    expect(onProcessExitConfirmed).toHaveBeenCalledOnce();
+    await retiredHost.retire('late exit', { throwOnTransportError: true });
+    expect(onRetired).toHaveBeenCalledOnce();
+    retiredTransport.confirmExit();
+    expect(onProcessExitConfirmed).toHaveBeenCalledOnce();
+  });
+
+  it('does not forward late exit confirmation from a replaced client after native SQLite retry', async () => {
+    const firstTransport = new LateExitTransport();
+    firstTransport.sqliteInitFailed = true;
+    const secondTransport = new LateExitTransport();
+    const secondClose = vi.spyOn(secondTransport, 'close').mockRejectedValue(new Error('exit not confirmed'));
+    const onProcessExitConfirmed = vi.fn();
+    const createTransport = vi.fn()
+      .mockReturnValueOnce(firstTransport)
+      .mockReturnValueOnce(secondTransport);
+    const host = new AppServerHost({
+      createTransport,
+      logger,
+      clientInfo: { name: 'cindy-test', version: '0.0.0' },
+      onProcessExitConfirmed,
+    });
+
+    await host.ensureStarted();
+    expect(createTransport).toHaveBeenCalledTimes(2);
+    await expect(host.retire('retire', { throwOnTransportError: true })).rejects.toThrow('exit not confirmed');
+    firstTransport.confirmExit();
+    expect(onProcessExitConfirmed).not.toHaveBeenCalled();
+
+    secondClose.mockResolvedValue(undefined);
+    secondTransport.confirmExit();
+    expect(onProcessExitConfirmed).toHaveBeenCalledOnce();
+    await host.retire('late exit', { throwOnTransportError: true });
   });
 });

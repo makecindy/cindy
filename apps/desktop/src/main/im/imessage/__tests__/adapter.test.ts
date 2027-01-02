@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import { guestPolicySkipped } from '../../shared/__tests__/guestPolicyProbe';
 import os from 'node:os';
 import path from 'node:path';
 import * as storage from '../../../appSessionState.js';
@@ -42,9 +43,9 @@ it('honors Full access for guest DMs/groups while retaining policy in other mode
       speaker: { id: 'guest@example.test', name: 'Guest', isOwner: false } } as IMMessageEvent;
     const policy = adapter.turnPermissionPolicyFor!(event)!;
     expect(policy.autoReviewContext).toMatchObject({ requesterAuthority: 'guest' });
-    expect(adapter.turnPolicyOptionalForMode?.('bypassPermissions', policy)).toBe(true);
+    expect(guestPolicySkipped(adapter, 'imessage', 'bypassPermissions')).toBe(true);
     for (const mode of ['auto', 'ask', 'acceptEdits'] as const) {
-      expect(adapter.turnPolicyOptionalForMode?.(mode, policy)).toBe(false);
+      expect(guestPolicySkipped(adapter, 'imessage', mode)).toBe(false);
     }
     expect(adapter.channelToolScopeFor?.(event)).toMatchObject({ chatId, requesterIsOwner: false });
     expect(adapter.turnPermissionPolicyFor!({ ...event, speaker: { ...event.speaker!, isOwner: true } })).toBeUndefined();
@@ -99,6 +100,34 @@ it('routes plan review to the verified owner and dismisses it when the owner cha
     expect(unavailable).toMatchObject({ kind: 'plan_review', behavior: 'deny', dismissed: true });
     expect(recordPlanSource).toHaveBeenCalledWith(unavailable, 'system');
     expect(reply).toHaveBeenCalledTimes(1);
+  } finally { await im.dispose(); }
+});
+
+it('keeps digit-prefixed iMessage question replies verbatim while mapping exact option numbers', async () => {
+  const im = new BlueBubblesIM({} as never, {} as never);
+  const replies = [' 2 ', '3 天后再上线', '1个都不要', '2点前必须完成', '0', '99', '下周'];
+  vi.spyOn(im, 'requestTextReply').mockImplementation(async (_chat, _prompt, parse) => parse(replies.shift()!, true)!);
+  const adapter = wireIMessageOrchestrator(im, {} as never, {
+    instanceKey: 'test', companionBotId: 'bot-test', connectionId: 'connection-test',
+  }) as unknown as ImChannelAdapter;
+  const request: InteractionRequest = {
+    kind: 'ask_user_question',
+    requestId: 'imessage-exact-option',
+    questions: [
+      {
+        question: '什么时候上线？',
+        options: [{ label: '今天' }, { label: '明天' }, { label: '取消上线' }],
+      },
+    ],
+  };
+  try {
+    for (const expected of ['明天', '3 天后再上线', '1个都不要', '2点前必须完成', '0', '99', '下周']) {
+      await expect(adapter.handleTextInteraction!('chat-1', request)).resolves.toEqual({
+        kind: 'ask_user_question',
+        answers: { '什么时候上线？': expected },
+        answeredBy: { kind: 'owner' },
+      });
+    }
   } finally { await im.dispose(); }
 });
 

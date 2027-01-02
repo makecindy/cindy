@@ -145,6 +145,7 @@ const MULTI_REASON_TITLE_KEY: Partial<Record<ScheduleFailureReasonCategory, stri
   precheck: 'ccAgent.sidebar.inbox.health.automationMultiPrecheckTitle',
   'session-rebuild': 'ccAgent.sidebar.inbox.health.automationMultiSessionRebuildTitle',
   'plugin-engine': 'ccAgent.sidebar.inbox.health.automationMultiPluginEngineTitle',
+  'model-access-denied': 'ccAgent.sidebar.inbox.health.automationMultiModelAccessDeniedTitle',
   'model-unavailable': 'ccAgent.sidebar.inbox.health.automationMultiModelUnavailableTitle',
   'auth-expired': 'ccAgent.sidebar.inbox.health.automationMultiAuthExpiredTitle',
 };
@@ -159,6 +160,7 @@ const MIXED_REASON_SEGMENT_KEY: Record<AutomationSummaryCategory, string> = {
   precheck: 'ccAgent.sidebar.inbox.health.automationReasonSegment.precheck',
   'session-rebuild': 'ccAgent.sidebar.inbox.health.automationReasonSegment.sessionRebuild',
   'plugin-engine': 'ccAgent.sidebar.inbox.health.automationReasonSegment.pluginEngine',
+  'model-access-denied': 'ccAgent.sidebar.inbox.health.automationReasonSegment.modelAccessDenied',
   'model-unavailable': 'ccAgent.sidebar.inbox.health.automationReasonSegment.modelUnavailable',
   'auth-expired': 'ccAgent.sidebar.inbox.health.automationReasonSegment.authExpired',
   execution: 'ccAgent.sidebar.inbox.health.automationReasonSegment.execution',
@@ -198,6 +200,8 @@ function singleAutomationDescription(
       return { descriptionKey: 'ccAgent.sidebar.inbox.health.automationSessionRebuildDesc' };
     case 'plugin-engine':
       return { descriptionKey: 'ccAgent.sidebar.inbox.health.automationPluginEngineDesc' };
+    case 'model-access-denied':
+      return { descriptionKey: 'chat.errorBanner.modelAccessDenied' };
     case 'model-unavailable':
       return { descriptionKey: 'ccAgent.sidebar.inbox.health.automationModelUnavailableDesc' };
     case 'auth-expired':

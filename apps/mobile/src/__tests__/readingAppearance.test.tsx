@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
-import { act } from 'react';
+import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ThemeOverrideProvider, ThemeProvider, useTheme, useThemedStyles } from '@/theme/ThemeProvider';
+import { WorkerReportsSetting } from '@/settings/ReadingAppearanceSettings';
 import { useReadingScale } from '@/theme/ReadingScaleContext';
 import { createReadingStyles } from '@/theme/useReadingStyles';
 import { saveColorBlindFriendly, saveReadingScale } from '@/theme/readingAppearanceStore';
@@ -21,7 +22,17 @@ vi.mock('@react-native-async-storage/async-storage', () => ({ default: {
   setItem: async (key: string, value: string) => { disk.values.set(key, value); },
   removeItem: async (key: string) => { disk.values.delete(key); },
 } }));
+vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock('@/components/AppText', () => ({ Text: 'span' }));
+vi.mock('@/components/MobilePrimitives', () => ({ StatusDot: () => null }));
+vi.mock('@/session/SettingsGroupRows', () => ({ useSettingsRowStyles: () => ({}) }));
 vi.mock('react-native', () => ({
+  View: ({ children, accessibilityRole, accessibilityLabel }: {
+    children: ReactNode; accessibilityRole?: string; accessibilityLabel?: string;
+  }) => <div role={accessibilityRole} aria-label={accessibilityLabel}>{children}</div>,
+  Pressable: ({ children, onPress, accessibilityState }: {
+    children: ReactNode; onPress: () => void; accessibilityState: { checked: boolean };
+  }) => <button role="radio" aria-checked={accessibilityState.checked} onClick={onPress}>{children}</button>,
   Appearance: { setColorScheme: vi.fn() },
   useColorScheme: () => 'light',
   Platform: { select: () => 'monospace' },
@@ -42,10 +53,11 @@ function Consumer() {
   const reading = useReadingSheet();
   const chrome = useThemedStyles(make);
   return <>
-    <output>{JSON.stringify({ ready: theme.preferenceReady, scale, body: reading.body, code: reading.code,
+    <output>{JSON.stringify({ ready: theme.preferenceReady, oneLine: theme.oneLineWorkerReports, scale, body: reading.body, code: reading.code,
       action: reading.action, sharedChrome: reading.action === chrome.action, dot: chrome.dot.backgroundColor })}</output>
     <button onClick={() => void theme.setReadingScale('xs')}>Size</button>
     <button onClick={() => void theme.setColorBlindFriendly(!theme.colorBlindFriendly)}>Colors</button>
+    <WorkerReportsSetting />
   </>;
 }
 
@@ -64,6 +76,27 @@ describe('reading appearance at launch and while reading', () => {
   async function click(index: number) {
     await act(async () => container.querySelectorAll('button')[index].click());
   }
+
+  it('defaults to previews and remembers the Worker report choice across launches', async () => {
+    await act(async () => draw());
+    expect(value().oneLine).toBe(false);
+    const options = () => container.querySelectorAll<HTMLButtonElement>(
+      '[role="radiogroup"][aria-label="settings.appearance.workerReports.title"] [role="radio"]',
+    );
+    expect(options()[0].textContent).toBe('settings.appearance.workerReports.preview');
+    expect(options()[0].getAttribute('aria-checked')).toBe('true');
+    expect(options()[1].textContent).toBe('settings.appearance.workerReports.oneLine');
+    await act(async () => options()[1].click());
+    expect(value(1).oneLine).toBe(true);
+    act(() => root.render(null));
+    await act(async () => draw());
+    expect(value().oneLine).toBe(true);
+    expect(options()[1].getAttribute('aria-checked')).toBe('true');
+    await act(async () => options()[0].click());
+    act(() => root.render(null));
+    await act(async () => draw());
+    expect(value().oneLine).toBe(false);
+  });
 
   it('waits for saved settings, then refreshes both overridden and main cached palettes on each switch', async () => {
     await saveReadingScale('xl');

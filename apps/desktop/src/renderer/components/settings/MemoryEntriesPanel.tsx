@@ -55,7 +55,7 @@ export function MemoryEntriesPanel({
   const scopes = scopesState?.owner === owner ? scopesState.scopes : (cachedScopes ?? null);
   const [failed, setFailed] = useState(false);
   const [scopeKey, setScopeKey] = useState<string | null>(() => cachedScopes?.[0]?.scopeKey ?? null);
-  const [initialFilename, setInitialFilename] = useState<string | null>(null);
+  const [initialFilename, setInitialFilename] = useState<string | null>(() => (cachedScopes?.[0] ? (initialEntry ?? null) : null));
   const selectedRef = useRef(scopeKey);
   selectedRef.current = scopeKey;
   const taskRef = useRef(initialTask ?? null);

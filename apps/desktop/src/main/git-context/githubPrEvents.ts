@@ -8,7 +8,7 @@ function query(url: string) {
   return match ? { owner: match[1]!, repo: match[2]!, prNumber: Number(match[3]) } : null;
 }
 
-export async function cachedGithubPrHeads(service: PrStatusService, urls: readonly string[]): Promise<Record<string, string>> {
+export async function cachedGithubPrHeads(service: Pick<PrStatusService, 'cachedStatuses'>, urls: readonly string[]): Promise<Record<string, string>> {
   const valid = urls.flatMap(url => { const pr = query(url); return pr ? [{ url, pr }] : []; });
   const statuses = await service.cachedStatuses(valid.map(item => item.pr));
   return Object.fromEntries(valid.flatMap(({ url }, index) => {
@@ -18,7 +18,7 @@ export async function cachedGithubPrHeads(service: PrStatusService, urls: readon
 }
 
 export async function refreshGithubPrEvents(
-  service: PrStatusService,
+  service: Pick<PrStatusService, 'getStatuses'>,
   watch: Pick<PrFollowWatch, 'notify' | 'observedSignature'> &
     Partial<Pick<PrFollowWatch, 'notifyChange' | 'needsCommentReconcile' | 'markCommentReconciled'>>,
   urls: readonly string[],

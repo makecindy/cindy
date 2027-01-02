@@ -37,6 +37,7 @@ export interface BrowserExtensionSlotDeps {
   confirmNativeTakeover?(ghost: InstalledGhost): Promise<boolean>;
   assertAdmission(): void;
   getGhost(id: string): InstalledGhost | null;
+  onRelayDelivered?(instanceId: string): void;
   sendToGhost(ghostId: string, payload: unknown): boolean | Promise<boolean>;
   wake?(ghostId: string): Promise<boolean>;
   policyDir(): string;
@@ -440,6 +441,9 @@ export class GhostBrowserExtensionSlot {
       return;
     }
     if (!stillLive()) return;
+    if (delivered) {
+      try { this.deps.onRelayDelivered?.(instanceId); } catch { }
+    }
     if (delivered)
       this.deps.log?.info('browser extension relay delivered to plugin', {
         instanceId,

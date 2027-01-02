@@ -1,0 +1,6 @@
+{
+  "kind": "event",
+  "channel": "maker:sync-new-maker-draft",
+  "row": "| `maker:sync-new-maker-draft` | event | contract | — | 4 | `maker-ipc/register.ts` 等 2 个文件 |",
+  "retiredDebt": false
+}

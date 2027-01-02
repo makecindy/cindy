@@ -1,6 +1,7 @@
 {
   "nativeOwnerPush": [
     { "channel": "device-link:status-changed", "stampedOnly": true },
-    { "channel": "device-link:connection-issue", "stampedOnly": true }
+    { "channel": "device-link:connection-issue", "stampedOnly": true },
+    { "channel": "remote-desktop:host-service-changed", "stampedOnly": true }
   ]
 }

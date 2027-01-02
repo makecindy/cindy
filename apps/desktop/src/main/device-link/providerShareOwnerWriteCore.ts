@@ -3,6 +3,7 @@ import type { ProviderView } from '@cindy/model-providers';
 import type { ProviderShareCommand, ProviderShareLinkCreated } from '../../shared/providerShare.js';
 import { normalizeProviderShareMemberNote, PROVIDER_SHARE_MEMBER_NOTE_MAX_LENGTH } from '../../shared/providerShareMemberNote.js';
 import { pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
+import { supportsRemoteProviderInvocation } from '../../shared/piGoogleAiUltra.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import type { ProviderShareMemberCommit } from './providerShareListAuthority.js';
 import { requiredText } from './providerShareManagementRuntimeCore.js';
@@ -51,7 +52,7 @@ export interface ProviderSharePluginEngineView {
   remoteUse?: { shareSupported?: boolean };
 }
 
-export interface ProviderShareCreateLinkPorts {
+export interface ProviderShareHostReadinessPorts {
   requireRunning(): void;
   remoteControlEnabled(): boolean;
   remoteInvocationAllowed(providerId: string): boolean;
@@ -59,22 +60,25 @@ export interface ProviderShareCreateLinkPorts {
   pluginEngineView(providerId: string): ProviderSharePluginEngineView | undefined;
   listProviders(): Promise<readonly ProviderView[]>;
   deviceId(): string | null | undefined;
-  createLink(input: { providerId: string; providerLabel: string; deviceName: string }, assertCurrent: () => void):
-    Promise<{ invitation: string; expiresAt: string; linkId?: string }>;
-  markActive(): void;
-  refresh(reason: string): Promise<void>;
-  linkFor(invitation: string): string;
 }
 
-export async function createProviderShareLink(
+export interface ProviderShareHostReadinessResult {
+  providerId: string;
+  providerLabel: string;
+  deviceId: string;
+}
+
+export async function assertProviderShareHostReady(
   providerId: string,
-  ports: ProviderShareCreateLinkPorts,
+  ports: ProviderShareHostReadinessPorts,
   assertCurrent: () => void = () => undefined,
-  requireLinkId = false,
-): Promise<ProviderShareLinkCreated> {
+): Promise<ProviderShareHostReadinessResult> {
   assertCurrent();
   ports.requireRunning();
   if (!ports.remoteControlEnabled()) throwIpcError('PRECONDITION_FAILED', 'Remote control is off');
+  if (!supportsRemoteProviderInvocation(providerId)) {
+    throwIpcError('PRECONDITION_FAILED', 'This provider cannot be shared remotely');
+  }
   if (!ports.remoteInvocationAllowed(providerId)) throwIpcError('PRECONDITION_FAILED', 'Remote invocation is off for this provider');
   let providerLabel: string;
   if (pluginEngineKeyFromProviderId(providerId)) {
@@ -93,14 +97,37 @@ export async function createProviderShareLink(
     if (!provider || !provider.connected || provider.agents.length === 0) throwIpcError('PRECONDITION_FAILED', 'Provider is not available');
     providerLabel = scrubProviderShareLabel(provider.name, [provider.subscriptionAccount?.identity, provider.openAiAccount?.identity], provider.id);
   }
-  if (!ports.deviceId()) throwIpcError('DEVICE_LINK_NOT_CONNECTED', 'Device is not registered');
+  const deviceId = ports.deviceId();
+  if (!deviceId) throwIpcError('DEVICE_LINK_NOT_CONNECTED', 'Device is not registered');
+  assertCurrent();
+  return { providerId, providerLabel, deviceId };
+}
+
+export interface ProviderShareCreateLinkPorts extends ProviderShareHostReadinessPorts {
+  forceV1ForProvider?(providerId: string, assertCurrent: () => void): boolean | Promise<boolean>;
+  createLink(input: { providerId: string; providerLabel: string; deviceName: string; forceLegacy?: boolean }, assertCurrent: () => void):
+    Promise<{ invitation: string; expiresAt: string; linkId?: string }>;
+  markActive(): void;
+  refresh(reason: string): Promise<void>;
+  linkFor(invitation: string): string;
+}
+
+export async function createProviderShareLink(
+  providerId: string,
+  ports: ProviderShareCreateLinkPorts,
+  assertCurrent: () => void = () => undefined,
+  requireLinkId = false,
+): Promise<ProviderShareLinkCreated> {
+  const ready = await assertProviderShareHostReady(providerId, ports, assertCurrent);
+  const forceLegacy = (await ports.forceV1ForProvider?.(providerId, assertCurrent)) === true;
   assertCurrent();
   let created: Awaited<ReturnType<ProviderShareCreateLinkPorts['createLink']>>;
   try {
     created = await ports.createLink({
-      providerId,
-      providerLabel,
+      providerId: ready.providerId,
+      providerLabel: ready.providerLabel,
       deviceName: PROVIDER_SHARE_NEUTRAL_DEVICE_NAME,
+      ...(forceLegacy ? { forceLegacy: true } : {}),
     }, assertCurrent);
   } catch (error) {
     assertCurrent();

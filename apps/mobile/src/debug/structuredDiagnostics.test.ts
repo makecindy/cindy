@@ -945,7 +945,7 @@ it('encodes resource and ANR evidence from the old process across a two-day dela
   const scene = 'active>background|home>session|heap=low|age=2s';
   const base = { source: 'exit_info' as const, timestampMs, status: 0, foreground: false, pssBucket: '1g+' as const,
     origin, work, scene, summaryMs, autoReported: false };
-  const threaded = `${work}|thr=net|js=100|by=native`;
+  const threaded = `${work}|thr=inherit|js=100|by=native|top=75/25`;
   const resource = 'main|cpu=31%|win=300s|bg=601s|limit=25%';
   const env = setup({
     platform: 'android', preference: true, nativeBuildVersion: '9977',
@@ -1178,6 +1178,83 @@ it('backfills disk ack for hydrated launch JS crashes flushed before crash sync 
   expect(third.fetchMock).not.toHaveBeenCalled();
   third.diagnostics.dispose();
 });
+
+it.each([
+  ['render', 'JS_RENDER_ERROR'],
+  ['uncaught', 'JS_UNCAUGHT_ERROR'],
+] as const)(
+  'backfills disk ack for hydrated runtime-stage %s JS crashes flushed before crash sync and prevents duplicate upload on restart',
+  async (kind, expectedCode) => {
+    const timestampMs = 1_700_000_000_000 - 8_000;
+    const storedJs: StoredCrashDiagnosticsSnapshot['launchJsCrashes'] = [{
+      id: `launch-js:${timestampMs}:${kind}:RangeError:12:4`,
+      timestampMs,
+      kind,
+      name: 'RangeError',
+      stage: 'runtime',
+      reason: 'invalid_time_value',
+      line1: 12,
+      column1: 4,
+      autoReported: false,
+    }];
+    const first = setup({
+      platform: 'android',
+      preference: true,
+      readStoredCrashes: async () => ({ nativeCrashes: [], launchJsCrashes: storedJs.map(item => ({ ...item })) }),
+    });
+    first.diagnostics.setAuthScope('acct-1');
+    await first.diagnostics.start();
+    await flushPromises();
+    first.fetchMock.mockResolvedValueOnce(response(503));
+    await first.scheduler.advance(2000);
+    const queue = first.queueStorage.values.get(DIAGNOSTIC_QUEUE_STORAGE_KEY)!;
+    first.diagnostics.dispose();
+
+    let resolveSlowRead!: (value: StoredCrashDiagnosticsSnapshot) => void;
+    const acknowledge = vi.fn(async (ids: { nativeIds?: string[]; jsIds?: string[] }) => {
+      for (const item of storedJs) {
+        if (ids.jsIds?.includes(item.id)) item.autoReported = true;
+      }
+    });
+    const second = setup({
+      platform: 'android',
+      preference: true,
+      queue,
+      readStoredCrashes: () => new Promise(resolve => { resolveSlowRead = resolve; }),
+      acknowledgeStoredCrashes: acknowledge,
+    });
+    second.diagnostics.setAuthScope('acct-1');
+    await second.diagnostics.start();
+    await flushPromises();
+    second.diagnostics.handleAppStateChange('background');
+    await flushPromises();
+    expect(acknowledge).not.toHaveBeenCalled();
+    expect(second.bodies().flatMap(body => body.__logs__).filter(log => log.code === expectedCode)).toHaveLength(1);
+    resolveSlowRead({ nativeCrashes: [], launchJsCrashes: storedJs.map(item => ({ ...item })) });
+    await flushPromises();
+    expect(acknowledge).toHaveBeenCalledExactlyOnceWith({ nativeIds: [], jsIds: [storedJs[0]!.id] });
+    expect(storedJs[0]!.autoReported).toBe(true);
+    expect(second.diagnostics.getState().pendingCount).toBe(0);
+    await second.scheduler.advance(2000);
+    expect(second.bodies().flatMap(body => body.__logs__).filter(log => log.code === expectedCode)).toHaveLength(1);
+    const queueAfterSecond = second.queueStorage.values.get(DIAGNOSTIC_QUEUE_STORAGE_KEY);
+    second.diagnostics.dispose();
+
+    const third = setup({
+      platform: 'android',
+      preference: true,
+      queue: queueAfterSecond,
+      readStoredCrashes: async () => ({ nativeCrashes: [], launchJsCrashes: storedJs.map(item => ({ ...item })) }),
+      acknowledgeStoredCrashes: acknowledge,
+    });
+    third.diagnostics.setAuthScope('acct-1');
+    await third.diagnostics.start();
+    await flushPromises();
+    expect(third.diagnostics.getState().pendingCount).toBe(0);
+    expect(third.fetchMock).not.toHaveBeenCalled();
+    third.diagnostics.dispose();
+  },
+);
 
 it('retries unpersisted disk ack on subsequent sync in the same session without re-uploading', async () => {
   const timestampMs = 1_700_000_000_000 - 6_000;

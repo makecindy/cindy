@@ -83,7 +83,7 @@ export function VoiceOfflineAsrCard({
           <ModelRow status={status} onDownload={downloadModel} />
         ) : null}
 
-        {enabled && supported && modelReady ? (
+        {enabled && supported ? (
           <SettingsRow
             title={t('settings.voiceInput.offlineAsr.alwaysLocal.label')}
             hint={t('settings.voiceInput.offlineAsr.alwaysLocal.hint')}

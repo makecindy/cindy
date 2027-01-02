@@ -418,7 +418,7 @@ async function productionRuntime(t, ownerId, sharedLogin = false) {
   t.after(() => modelAccess.close());
   const mcp = createHostMcpRuntime({ appServerIds: () => [], getRemoteMcpBridgeToken: config.remoteBridgeToken });
   t.after(() => mcp.close());
-  const runtime = createHostCodexRuntime({ profileDir: profile, binaryPath: path.join(root, 'no-codex-binary'), config, modelAccess, mcp,
+  const runtime = createHostCodexRuntime({ profileDir: profile, binaryPath: () => path.join(root, 'no-codex-binary'), config, modelAccess, mcp,
     groupStorage: createHostGroupStorage(() => null), publish: () => {},
     isProfileHeld: () => held });
   t.after(() => runtime.close());
@@ -867,6 +867,7 @@ test.after(() => fs.rmSync(renewalLogDir, { recursive: true, force: true }));
 
 function logLines() {
   initLogger({ logDir: renewalLogDir, level: 'info', isPackaged: true, version: 'renewed-login-fixture' });
+  flushMainLogSync({ enterSyncMode: true });
   const read = () => { flushMainLogSync(); return fs.readFileSync(getCurrentMainLogPath(), 'utf8').split('\n').filter(line => line.includes('codex-renewed-login')); };
   const before = read().length;
   return () => read().slice(before);

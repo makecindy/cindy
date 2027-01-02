@@ -378,7 +378,10 @@ test('fails closed on legacy wildcard controllers and unreadable host drafts, th
 });
 
 test('triggers a non-forced follow-up check after remote unknown state relaxes past the startup grace period', async (t) => {
+  const monotonicBase = performance.now();
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
+  const wallBase = Date.now();
+  t.mock.method(performance, 'now', () => monotonicBase + (Date.now() - wallBase));
   const f = await fixture(t, ['idle-a']);
   subscriptions.subscribe('legacy-1', [subscriptions.LEGACY_TOPIC], 'Legacy');
   for (const document of f.state.documents) await f.protect(document);

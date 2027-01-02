@@ -150,7 +150,9 @@ describe('伙伴成果卡', () => {
     ]);
 
     await screen.findByTestId('bot-generated-artifacts');
-    expect(screen.getByRole('img', { name: 'logo-A.svg' })).toBeTruthy();
+    expect(screen.getByRole('img', { name: 'logo-A.svg' }).getAttribute('src')).toBe(
+      'xdt-file://local/?path=%2Fbot%2Fworkspace%2Flogo-A.svg&svg-preview=1',
+    );
     expect(screen.getByText('logo-A.svg')).toBeTruthy();
     expect(screen.queryByText('index.html')).toBeNull();
     expect(screen.queryByText('C_full.png')).toBeNull();
@@ -174,14 +176,18 @@ describe('伙伴成果卡', () => {
     expect(screen.getByText('styles.css')).toBeTruthy();
   });
 
-  it('缩略图加载失败时只降级当前成果，不让整组消失', async () => {
-    renderCard([generated('/bot/workspace/logo-A.png')]);
+  it.each([
+    ['logo-A.png', 'xdt-file://local/?path=%2Fbot%2Fworkspace%2Flogo-A.png'],
+    ['logo-A.SVG', 'xdt-file://local/?path=%2Fbot%2Fworkspace%2Flogo-A.SVG&svg-preview=1'],
+  ])('缩略图加载失败时只降级当前成果，不让整组消失（%s）', async (name, src) => {
+    renderCard([generated(`/bot/workspace/${name}`)]);
 
-    const image = await screen.findByRole('img', { name: 'logo-A.png' });
+    const image = await screen.findByRole('img', { name });
+    expect(image.getAttribute('src')).toBe(src);
     fireEvent.error(image);
 
-    await waitFor(() => expect(screen.queryByRole('img', { name: 'logo-A.png' })).toBeNull());
-    expect(screen.getByText('logo-A.png')).toBeTruthy();
+    await waitFor(() => expect(screen.queryByRole('img', { name })).toBeNull());
+    expect(screen.getByText(name)).toBeTruthy();
     expect(screen.getByTestId('bot-generated-artifacts')).toBeTruthy();
   });
 

@@ -70,11 +70,13 @@ describe('默认态与持久化', () => {
       discordEnabled: false,
       wecomEnabled: false,
       dingtalkEnabled: false,
+      taptapEnabled: false,
       xCompanionBotId: null,
-      companionBotIds: { slack: null, telegram: null, feishu: null, discord: null, x: null, wecom: null, dingtalk: null },
+      companionBotIds: { slack: null, telegram: null, feishu: null, discord: null, x: null, wecom: null, dingtalk: null, taptap: null },
       urlOverride: null,
       workspaces: {},
       retiredWorkspaces: {},
+      removedProjects: {},
       projectCatalogMigrated: false,
       bindingsCache: [],
       lifecycleAnnouncementOverride: null,
@@ -84,12 +86,14 @@ describe('默认态与持久化', () => {
       discordBindingCache: null,
       wecomBindingCache: null,
       dingtalkBindingCache: null,
+      taptapBindingCache: null,
       xDefaultWorkspace: null,
       telegramDefaultWorkspace: null,
       feishuDefaultWorkspace: null,
       discordDefaultWorkspace: null,
       wecomDefaultWorkspace: null,
       dingtalkDefaultWorkspace: null,
+      taptapDefaultWorkspace: null,
     });
     expect(store.effectiveUrl()).toBe(TEST_DEFAULT_URL);
   });
@@ -349,11 +353,13 @@ describe('旧多连接文件迁移', () => {
       discordEnabled: false,
       wecomEnabled: false,
       dingtalkEnabled: false,
+      taptapEnabled: false,
       xCompanionBotId: null,
-      companionBotIds: { slack: null, telegram: null, feishu: null, discord: null, x: null, wecom: null, dingtalk: null },
+      companionBotIds: { slack: null, telegram: null, feishu: null, discord: null, x: null, wecom: null, dingtalk: null, taptap: null },
       urlOverride: null,
       workspaces: {},
       retiredWorkspaces: {},
+      removedProjects: {},
       projectCatalogMigrated: false,
       bindingsCache: [],
       lifecycleAnnouncementOverride: null,
@@ -363,12 +369,14 @@ describe('旧多连接文件迁移', () => {
       discordBindingCache: null,
       wecomBindingCache: null,
       dingtalkBindingCache: null,
+      taptapBindingCache: null,
       xDefaultWorkspace: null,
       telegramDefaultWorkspace: null,
       feishuDefaultWorkspace: null,
       discordDefaultWorkspace: null,
       wecomDefaultWorkspace: null,
       dingtalkDefaultWorkspace: null,
+      taptapDefaultWorkspace: null,
     });
   });
 });
@@ -568,6 +576,21 @@ describe('provider 与 Cindy 账号隔离', () => {
       });
     });
 
+    it('移除的项目重开后仍在已移除里; 它若是默认项目, 默认回到对话', () => {
+      const store = makeStore();
+      store.setWorkspaces({ cindy: '/code/cindy', docs: '/docs' });
+      store.setProviderDefaultWorkspace('feishu', 'cindy');
+      store.applyProjectWorkspaces({
+        workspaces: { docs: '/docs' }, retired: {}, removed: { cindy: '/code/cindy' }, renames: [],
+      });
+      expect(makeStore().get()).toMatchObject({
+        workspaces: { docs: '/docs' }, removedProjects: { cindy: '/code/cindy' }, feishuDefaultWorkspace: null,
+      });
+
+      store.applyProjectWorkspaces({ workspaces: { docs: '/docs' }, retired: {}, renames: [] });
+      expect(makeStore().get().removedProjects).toEqual({ cindy: '/code/cindy' });
+    });
+
     it('默认项目所有官方机器人共用一个: 任一入口写入或清空, 各处一起变', () => {
       const store = makeStore();
       store.setWorkspaces({ cindy: '/code/cindy', other: '/tmp/other' });
@@ -576,16 +599,19 @@ describe('provider 与 Cindy 账号隔离', () => {
       expect(store.get()).toMatchObject({
         telegramDefaultWorkspace: 'cindy', xDefaultWorkspace: 'cindy', feishuDefaultWorkspace: 'cindy',
         discordDefaultWorkspace: 'cindy', wecomDefaultWorkspace: 'cindy', dingtalkDefaultWorkspace: 'cindy',
+        taptapDefaultWorkspace: 'cindy',
       });
       store.setProviderDefaultWorkspace('x', 'other');
       expect(store.get()).toMatchObject({
         telegramDefaultWorkspace: 'other', xDefaultWorkspace: 'other', feishuDefaultWorkspace: 'other',
         discordDefaultWorkspace: 'other', wecomDefaultWorkspace: 'other', dingtalkDefaultWorkspace: 'other',
+        taptapDefaultWorkspace: 'other',
       });
       store.setProviderDefaultWorkspace('feishu', null);
       expect(store.get()).toMatchObject({
         telegramDefaultWorkspace: null, xDefaultWorkspace: null, feishuDefaultWorkspace: null,
         discordDefaultWorkspace: null, wecomDefaultWorkspace: null, dingtalkDefaultWorkspace: null,
+        taptapDefaultWorkspace: null,
       });
     });
 
@@ -703,7 +729,7 @@ it('persists store Feishu identities by Cindy account and preserves the legacy f
   expect(store.get().feishuBindingsCache).toEqual([rows[1]]);
 });
 
-it.each(['slack', 'telegram', 'feishu', 'discord', 'wecom', 'dingtalk'] as const)(
+it.each(['slack', 'telegram', 'feishu', 'discord', 'wecom', 'dingtalk', 'taptap'] as const)(
   'persists the %s companion per account without touching other channels',
   (provider) => {
     let owner = 'owner-one';
@@ -712,7 +738,7 @@ it.each(['slack', 'telegram', 'feishu', 'discord', 'wecom', 'dingtalk'] as const
     const reloaded = makeStore(undefined, () => owner).get();
     expect(reloaded.companionBotIds?.[provider]).toBe('bot-one');
     expect(reloaded.xCompanionBotId).toBeNull();
-    for (const other of ['slack', 'telegram', 'feishu', 'discord', 'wecom', 'dingtalk'] as const) {
+    for (const other of ['slack', 'telegram', 'feishu', 'discord', 'wecom', 'dingtalk', 'taptap'] as const) {
       if (other !== provider) expect(reloaded.companionBotIds?.[other]).toBeNull();
     }
     owner = 'owner-two';
@@ -769,6 +795,30 @@ it('persists the official DingTalk switch and binding per account without touchi
   });
   owner = 'owner-two';
   expect(store.get()).toMatchObject({ dingtalkEnabled: false, dingtalkBindingCache: null });
+});
+
+it('persists the official TapTap switch and binding per account without touching DingTalk', () => {
+  let owner = 'owner-one';
+  const store = makeStore(undefined, () => owner);
+  expect(store.anyProviderEnabled()).toBe(false);
+  store.setProviderEnabled('taptap', true);
+  const binding = {
+    bindingId: 'binding-t',
+    principalId: '10001',
+    principalName: null,
+    scopeId: '9001',
+    scopeName: null,
+  };
+  store.setProviderBindingCache('taptap', binding);
+  expect(store.anyProviderEnabled()).toBe(true);
+  expect(makeStore(undefined, () => owner).get()).toMatchObject({
+    taptapEnabled: true,
+    taptapBindingCache: binding,
+    dingtalkEnabled: false,
+    dingtalkBindingCache: null,
+  });
+  owner = 'owner-two';
+  expect(store.get()).toMatchObject({ taptapEnabled: false, taptapBindingCache: null });
 });
 
 it('keeps X assignments made through either setter in one place', () => {

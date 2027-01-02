@@ -46,7 +46,7 @@ import type { HostIpcHandlerContext } from '../../ipc-bindings/index.js';
 import { hostOutbound } from '../../outbound.mjs';
 import type { createHostTelegramRuntime } from '../../telegram-runtime.js';
 import { captureImOwnerDatabase, createHostPersonalChannelSource } from '../im-personal-sources.js';
-import { commitGroupActivation, readGroupActivationInput, serializeTeammateChange } from '../im-teammate-sources.js';
+import { commitGroupActivation, readGroupActivationInput, serializeTeammateChange, withConnectionBotLock } from '../im-teammate-sources.js';
 import {
   isRegionalImHandoffActive,
   prepareLocalImActivation,
@@ -156,7 +156,7 @@ interface OwnerSession {
 }
 
 const REGIONAL_CHANNELS = new Set<string>(['wecom', 'dingtalk', 'wechat']);
-const RECOVERABLE_CHANNELS = new Set<string>(['telegram', 'discord', 'feishu']);
+const RECOVERABLE_CHANNELS = new Set<string>(['telegram', 'discord', 'feishu', 'imessage']);
 
 function unavailable(message: string): never { throwIpcError('PRECONDITION_FAILED', message); }
 function unsupported(message: string): never { throwIpcError('UNSUPPORTED_CAPABILITY', message); }
@@ -631,7 +631,7 @@ export function createPersonalImConnectionsRuntime(ports: PersonalImConnectionsP
       readSecret: key => session.secrets(delivery).read(key),
       secretKeyPrefix: secretKeyPrefixFor,
       listKnownGroups: row => row.channel === 'telegram' && row.botContextId ? listTelegramKnownGroups(row.botContextId) : Promise.resolve([]),
-      withBotLock: (id, run) => withBotProfileLocks([id], run),
+      withBotLock: (_id, run) => run(),
       instantiateMissing: false,
       broadcast: () => broadcastConnections(session, delivery),
       listPayload: () => buildListPayload(session, delivery),
@@ -708,7 +708,7 @@ export function createPersonalImConnectionsRuntime(ports: PersonalImConnectionsP
     telegram: TelegramRuntime;
   }, write: Check, delivery: Check, getResources?: () => RegionalResources) {
     const readSecrets = (guard: Check) => session ? session.secrets(guard) : openSecrets(ownerContext.storageKey, guard);
-    return createHostPersonalChannelSource(write, delivery, {
+    return { ...createHostPersonalChannelSource(write, delivery, {
       switchReplyTarget: (channel, commit, options) => {
         const resources = (getResources ?? (() => ownerContext.telegram.captureRegionalResources(write)))();
         const switchReplyTarget = createPersonalReplyTarget({
@@ -728,7 +728,7 @@ export function createPersonalImConnectionsRuntime(ports: PersonalImConnectionsP
         if (!isValid(delivery)) return;
         ports.publish({ type: 'plugin_push', channel: 'imPersonalChannel:changed', payload: state, ownerStamp: { ...ownerContext.stamp } });
       },
-    });
+    }), withBotLocks: <T>(_ids: string[], run: () => Promise<T>) => run() };
   }
 
   function admitRequest(request: HostIpcHandlerContext) {
@@ -876,7 +876,10 @@ export function createPersonalImConnectionsRuntime(ports: PersonalImConnectionsP
         ports.assertWritable();
       });
 
-      return enqueue(session, async () => {
+      const companion = channel === 'imPersonalChannel:set-companion' ? (payload as { companionBotId?: unknown } | null)?.companionBotId : null;
+      const locked = (run: () => Promise<unknown>) => channel === 'botImConnection:update-imessage-config'
+        ? withConnectionBotLock(requireConnectionId(payload), run) : withBotProfileLocks(typeof companion === 'string' ? [companion] : [], run);
+      return locked(() => enqueue(session, async () => {
         write();
         let cachedResources: RegionalResources | undefined;
         const getResources = () => cachedResources ??= session.telegram.captureRegionalResources(write);
@@ -1045,7 +1048,7 @@ export function createPersonalImConnectionsRuntime(ports: PersonalImConnectionsP
         const result = await beginFeishuRegistration(registrationDeps, payload, session.leaseToken);
         delivery();
         return result;
-      });
+      }));
     };
   }
 

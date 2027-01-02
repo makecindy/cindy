@@ -32,16 +32,25 @@ toast 是"说一句就走",错过就没了。要留下一条**持久**的"我这
 { "panel": { "title": "最新内容", "html": "panel.html" }, "badge": true }
 ```
 
-`badge` 与 `notify` 是**并列的两档能力**,谁也不是谁的前置。只想安静点个绿点就
+`badge` 与 `notify` 是**并列的两档能力**,谁也不是谁的前置。只想显示一个点就
 别申请 `notify`——不要让能力清单比实际需求更重。
 两个都要就两个都声明。
 
+桌面侧边栏的插件主视图入口默认显示绿点。有事等用户处理时，发送 `needsAction: true` 显示红点。按当前状态选一条发送。
+
 ```js
-// 有新内容:点亮侧栏插件入口与自己卡片上的绿点,并把摘要显示在卡片简介位
-await cindy.send({ type: 'badge', unread: true, summary: '3 条新工单待处理' });
-// 自己清零(比如插件内已读)
+// 普通未读
+await cindy.send({ type: 'badge', unread: true, summary: '有新消息' });
+// 等用户处理
+await cindy.send({ type: 'badge', unread: true, needsAction: true, summary: '有请求待确认' });
+// 已处理或已读
 await cindy.send({ type: 'badge', unread: false });
 ```
+
+只有布尔值 `true` 表示待处理。下次点亮时省略 `needsAction` 或传 `false` 就会恢复绿点。
+已支持 `badge` 的旧版 Cindy 会忽略这个字段，仍按普通未读显示。无需改清单或提高最低版本。
+入口收在「更多」里时，宽、窄侧栏都在「更多」上显示一个点，红点优先。只展开「更多」不会清除未读。
+颜色不改变亮灭规则，也不显示数字。
 
 规则(都由主机强制):
 

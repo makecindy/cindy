@@ -456,7 +456,7 @@ export async function fetchChatFile(
           },
           onProgress,
           signal,
-          sshCtx ? { revalidate: true } : undefined,
+          { revalidate: true },
         );
         return { ok: true, cachePath, stale: false, size: fetched.size };
       } finally {
@@ -486,7 +486,7 @@ export async function fetchChatFile(
       },
       onProgress,
       signal,
-      sshCtx ? { revalidate: true } : undefined,
+      { revalidate: true },
     );
     if (!consumed) deps.removeRemote(fetched.ossKey);
     return { ok: true, cachePath, stale: false, size: fetched.size };

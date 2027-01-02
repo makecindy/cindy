@@ -970,4 +970,48 @@ describe('useGroupAttachmentDrop', () => {
     });
     reopened.unmount();
   });
+
+  it('clears dropRejections via clearDropRejections and invokes clearRejections on drop', () => {
+    const addFiles = vi.fn();
+    const clearRejections = vi.fn();
+    const { result } = renderHook(() =>
+      useGroupAttachmentDrop({
+        scopeKey: 'bot-group:g1:thread:clear-test',
+        enabled: true,
+        attachmentsCount: 0,
+        addFiles,
+        clearRejections,
+      }),
+    );
+
+    const huge = makeFile('oversized.pdf', BOT_GROUP_ATTACHMENT_MAX_BYTES + 1);
+    act(() => {
+      result.current.dropHandlers.onDrop(
+        makeDragEvent({
+          types: ['Files'],
+          files: [huge] as unknown as FileList,
+          items: [makeFileItem(huge)] as unknown as DataTransferItemList,
+        }),
+      );
+    });
+    expect(clearRejections).toHaveBeenCalledTimes(1);
+    expect(result.current.dropRejections).toHaveLength(1);
+
+    act(() => {
+      result.current.clearDropRejections();
+    });
+    expect(result.current.dropRejections).toHaveLength(0);
+
+    const uri = `cindy-ghost://helper/media/${'b'.repeat(64)}.png`;
+    const handover = JSON.stringify({ uri, sourceToken: 'tok-clear' });
+    act(() => {
+      result.current.dropHandlers.onDrop(
+        makeDragEvent({
+          types: [GHOST_MEDIA_HANDOVER_MIME, 'text/uri-list'],
+          getData: (type: string) => (type === GHOST_MEDIA_HANDOVER_MIME ? handover : type === 'text/uri-list' ? uri : ''),
+        }),
+      );
+    });
+    expect(clearRejections).toHaveBeenCalledTimes(2);
+  });
 });

@@ -27,6 +27,7 @@ import { deviceName } from './deviceName.js';
 import { desktopDirectRuntime } from './directLink.js';
 import { type ProviderMetadataReadOptions, invokeProviderMetadataContinuity } from './providerMetadataContinuity.js';
 import { fetchIdentityCard, rethrowProviderShareError, sha256Hex } from './providerShareApi.js';
+import { providerListTime } from './providerShareListAuthority.js';
 import type { ProviderShareRegionBudget } from '../../shared/providerShare.js';
 import {
   applyCrossRegionListFailure,
@@ -283,13 +284,14 @@ async function peerRequest(
   credential?: string,
   preSend?: () => void,
   expectedErrors?: readonly { status: number }[],
+  beforeWrite?: () => void,
 ): Promise<Record<string, unknown>> {
   let observedRetryAt: number | undefined;
   try {
     const value = await serverApiFetch<unknown>(`${API_PREFIX}${pathname}`, {
       method: 'POST',
       body,
-      baseUrl: preSend ? () => { preSend(); return base; } : base,
+      baseUrl: preSend || beforeWrite ? () => { preSend?.(); beforeWrite?.(); return base; } : base,
       token: null,
       skipAutoRefresh: true,
       skipSessionInvalidation: true,
@@ -554,8 +556,9 @@ function refreshRegion(rt: Runtime, region: Region, options?: { force?: boolean;
   target.readingDirectory = directoryCredential !== null;
   const isCurrent = () => current(rt) && target.requestRevision === revision;
   const run = (async () => {
-    const requestedWall = Date.now();
-    const requestedMono = performance.now();
+    const requested = providerListTime(true);
+    const requestedWall = requested.wall;
+    const requestedMono = requested.mono;
     try {
       const deviceId = getDeviceId();
       if (!deviceId) return;
@@ -597,7 +600,7 @@ function refreshRegion(rt: Runtime, region: Region, options?: { force?: boolean;
       await writeMarker(rt.account, region, shares.length > 0 && !!credential, shares.length === 0, isCurrent).catch((error) =>
         log.warn('cross-region marker write failed', { error: String(error) }));
       if (!isCurrent()) return;
-      state.viewAnchor = viewAnchors.make(region, requestedWall, requestedMono);
+      state.viewAnchor = viewAnchors.make(region, requestedWall, requestedMono, requested.suspendedMs);
       if (shares.length > 0 && credential && !state.client) {
         state.client = createClient(rt, state);
       }
@@ -967,13 +970,15 @@ export async function crossRegionAvailabilityRequest(
   body: unknown,
   preSend?: () => void,
   expectedErrors?: readonly { status: number }[],
+  beforeWrite?: () => void,
 ): Promise<unknown> {
   preSend?.();
+  beforeWrite?.();
   const rt = runtime;
   const state = stateForShare(shareId);
   if (!rt || !current(rt) || !state?.credential || state.expiresAt <= Date.now()) throw new Error('Provider share session unavailable');
   const credential = state.credential;
-  const value = await peerRequest(state.apiBase, `/availability/${encodeURIComponent(shareId)}/${action}`, body, credential, preSend, expectedErrors);
+  const value = await peerRequest(state.apiBase, `/availability/${encodeURIComponent(shareId)}/${action}`, body, credential, preSend, expectedErrors, beforeWrite);
   preSend?.();
   if (!current(rt) || stateForShare(shareId) !== state || state.credential !== credential) throw new Error('Provider share session changed');
   return value;

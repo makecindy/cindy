@@ -271,3 +271,94 @@ it('offers Edit, Delete and Done as text rows with the delete row in the destruc
   const done = container.querySelector<HTMLButtonElement>('[data-testid="companionMemory.done"]')!;
   expect(done.textContent).toBe('memoryDone'); expect(done.disabled).toBe(false);
 });
+
+function holdFollowUpRead() {
+  const read = h.read.getMockImplementation()!;
+  let release!: () => void;
+  h.read.mockImplementationOnce(read);
+  h.read.mockImplementationOnce((...args: any[]) => new Promise((resolve, reject) => { release = () => { read(...args).then(resolve, reject); }; }));
+  return async () => { await act(async () => release()); await settle(); };
+}
+async function saveWithHeldRead(platform = 'android') {
+  await openEditor(platform);
+  const release = holdFollowUpRead();
+  await type('Content', 'Oat latte.');
+  await click('companionMemory.done');
+  expect(memories[0].body).toBe('Oat latte.');
+  return release;
+}
+
+it.each(['android', 'ios'])('leaves the editor with the saved memory while the follow-up read is pending on %s', async platform => {
+  await saveWithHeldRead(platform);
+  expect(h.state.busy).toBe(false); expect(h.state.view).toBe('detail');
+  expect(container.textContent).toContain('Oat latte.'); expect(container.textContent).toContain('Memory saved');
+});
+
+it.each(['back', 'flush'] as const)('settles %s once the memory is written', async leave => {
+  await openEditor('android');
+  holdFollowUpRead();
+  await type('Content', 'Oat latte.');
+  const left = vi.fn();
+  await act(async () => { void h.state[leave]().then(left); }); await settle();
+  expect(left).toHaveBeenCalledWith(true); expect(h.state.busy).toBe(false); expect(h.state.detail.body).toBe('Oat latte.');
+});
+
+it('saves again with a fresh action and ignores the earlier read', async () => {
+  const release = await saveWithHeldRead();
+  await click('memoryEdit'); await type('Content', 'Flat white.'); await click('memoryDone');
+  expect(h.invoke.mock.calls.map(call => call[2].actionId)).toHaveLength(2);
+  expect(new Set(h.invoke.mock.calls.map(call => call[2].actionId)).size).toBe(2);
+  expect(h.state.saveState).toBe('idle'); expect(memories[0].body).toBe('Flat white.');
+  teammateWrites('user_coffee', 'Late answer.');
+  await release();
+  expect(h.state.detail.body).toBe('Flat white.');
+});
+
+it('deletes a just-saved memory without mistaking my own save for a teammate write', async () => {
+  const release = await saveWithHeldRead();
+  await click('Delete Memory');
+  await act(async () => { h.alert.mock.calls[0][2][1].onPress(); }); await settle();
+  expect(h.perform).toHaveBeenLastCalledWith('remove', {}); expect(h.state.view).toBe('list');
+  await release();
+  expect(h.state.view).toBe('list'); expect(h.state.detail).toBeNull();
+});
+
+it('still refuses to delete a just-saved memory that a teammate changed', async () => {
+  await saveWithHeldRead();
+  await click('Delete Memory');
+  teammateWrites('user_coffee', 'Espresso, written by Sora.');
+  await act(async () => { h.alert.mock.calls[0][2][1].onPress(); }); await settle();
+  expect(h.perform).toHaveBeenCalledOnce(); expect(h.state.changed).toBe(true);
+  expect(container.textContent).toContain('Espresso, written by Sora.');
+});
+
+it('keeps a new draft when the late read returns the memory I saved', async () => {
+  const release = await saveWithHeldRead();
+  await click('memoryEdit'); await type('Content', 'Flat white.');
+  await release();
+  expect(h.state.draft.body).toBe('Flat white.'); expect(h.state.dirty).toBe(true); expect(h.state.saveState).toBe('idle');
+  await click('memoryDone');
+  expect(memories[0].body).toBe('Flat white.'); expect(h.state.view).toBe('detail');
+});
+
+it('keeps a new draft and never overwrites a teammate write found by the late read', async () => {
+  const release = await saveWithHeldRead();
+  await click('memoryEdit'); await type('Content', 'Flat white.');
+  teammateWrites('user_coffee', 'Espresso, written by Sora.');
+  await release();
+  expect(h.state.draft.body).toBe('Flat white.');
+  await click('memoryDone');
+  expect(h.perform).toHaveBeenCalledOnce(); expect(memories[0].body).toBe('Espresso, written by Sora.');
+  expect(h.state.saveState).toBe('conflict'); expect(h.state.draft.body).toBe('Flat white.');
+});
+
+it('ignores the earlier read after a second save whose acknowledgement was lost', async () => {
+  const release = await saveWithHeldRead();
+  const perform = h.invoke.getMockImplementation()!;
+  h.invoke.mockImplementationOnce(async (...args: any[]) => { await perform(...args); throw new Error('request timed out'); });
+  await click('memoryEdit'); await type('Content', 'Flat white.'); await click('memoryDone');
+  expect(h.state.view).toBe('detail'); expect(h.state.detail.body).toBe('Flat white.');
+  teammateWrites('user_coffee', 'Late answer.');
+  await release();
+  expect(h.state.detail.body).toBe('Flat white.');
+});

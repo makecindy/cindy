@@ -46,6 +46,7 @@ export type SshErrorCode =
   | 'PRECONDITION_FAILED'
   | 'SSH_CONFIG_RELOAD_REQUIRED'
   | 'SSH_CONFIG_WRITE_FAILED'
+  | 'RESULT_UNKNOWN'
   | 'INTERNAL';
 
 export const PASSWORD_LOGIN_HINT =
@@ -217,6 +218,13 @@ export function classifySshError(
       return {
         errorCode: 'SSH_AUTH_TIMEOUT',
         hint: `TCP 与 SSH 握手都已完成，超时发生在认证阶段：${detail}。请检查本机 ssh-agent 是否在等待确认或缺少密钥、以及服务端认证（如 LDAP/2FA）是否响应缓慢；这不是端口或版本行问题。`,
+      };
+    case 'RESULT_UNKNOWN':
+      return {
+        errorCode: 'RESULT_UNKNOWN',
+        hint:
+          detail ||
+          'SSH 命令已发往远端，执行中途被中断，结果未知。请先核对远端状态再决定是否重试，不要直接重跑。',
       };
     default:
       return {

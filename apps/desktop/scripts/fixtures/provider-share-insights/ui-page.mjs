@@ -9,7 +9,7 @@ export default {
     'Live cross-account transport, persisted permissions, real upstream quota, native save dialogs and filesystem publication. All numbers and names are fixture data.',
   stubs: {
     'src/renderer/hooks/useProviders': {
-      partial: `export const useProviders = () => ({ providers: [{ id: 'xd', name: 'Cindy AI', source: 'builtin', auth: { method: 'oauth', native: 'claude' }, routing: {}, models: {}, subscriptionFastPolicy: { allowFast: true } }], loading: false });`,
+      partial: `export const useProviders = () => ({ providers: [{ id: 'xd', name: 'Cindy AI', source: 'builtin', auth: { method: 'oauth', native: 'claude' }, routing: {}, models: {}, subscriptionFastPolicy: { allowFast: true } }, { id: 'anthropic', name: 'Claude', source: 'builtin', auth: { method: 'oauth', native: 'claude' }, routing: {}, models: {} }], loading: false });`,
     },
     'src/renderer/hooks/useDeviceProviders': {
       partial: `export const useDeviceProviders = () => ({ providers: [{ id: 'xd', name: 'Cindy AI', source: 'builtin', auth: { method: 'oauth', native: 'claude' }, subscriptionFastPolicy: { allowFast: true }, routing: {}, models: { 'claude-code': [{ id: 'claude-sonnet-4-6', name: 'Claude Sonnet 4.6' }, { id: 'claude-opus-4-6', name: 'Claude Opus 4.6' }], codex: [{ id: 'gpt-5.5', name: 'GPT-5.5' }] } }], loading: false, error: null, unsupported: false });`,
@@ -24,6 +24,9 @@ export default {
     },
     'owner-remote': {
       about: 'Same-account remote group management retains a visible, uncompressed account Fast setting',
+    },
+    'account-choice': {
+      about: 'Owner detail of a two-account subscription; changing the choice writes to fixture memory only',
     },
     default: { about: 'Both capabilities; usage collapsed, models visible at desktop height' },
     expanded: {
@@ -63,6 +66,19 @@ export default {
       .waitFor();
   },
   async check(page, ui) {
+    if (ui.case === 'account-choice') {
+      const section = page.getByTestId('share-account-strategy');
+      const select = section.getByRole('combobox', { name: await ui.t('modelGroups.settings.pick') });
+      await select.waitFor();
+      await section.scrollIntoViewIfNeeded();
+      await ui.capture('account-choice');
+      await select.click();
+      await page.getByRole('option', { name: await ui.t('modelGroups.strategy.order.title'), exact: true }).waitFor();
+      await ui.capture('account-choice-open');
+      await page.getByRole('option', { name: await ui.t('modelGroups.strategy.expiring.title'), exact: true }).click();
+      await section.getByText(await ui.t('modelGroups.strategy.expiring.hint'), { exact: true }).waitFor();
+      return;
+    }
     if (ui.case.startsWith('owner')) {
       const exportRoster = page.getByRole('button', { name: await ui.t('providerShare.manage.exportRoster') });
       if (ui.case !== 'owner-remote') await exportRoster.waitFor({ state: 'visible' });

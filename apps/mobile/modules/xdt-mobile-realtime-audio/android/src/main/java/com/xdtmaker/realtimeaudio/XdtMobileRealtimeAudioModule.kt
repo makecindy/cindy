@@ -95,6 +95,7 @@ class XdtMobileRealtimeAudioModule : Module() {
           "sessionActivatedAt" to sessionActivatedAt,
           "engineStartedAt" to engineStartedAt,
           "voiceProcessingActive" to capture.voiceProcessingActive,
+          "captureRound" to capture.captureRound,
         )
       }
     }
@@ -120,9 +121,16 @@ class XdtMobileRealtimeAudioModule : Module() {
       }
     }
 
-    AsyncFunction("setCaptureMuted") { muted: Boolean ->
+    AsyncFunction("setCaptureMuted") { muted: Boolean, requestedRound: Double? ->
       runOnStateThread {
-        capture.captureMuted = muted
+        val round = if (requestedRound != null) {
+          captureRound(requestedRound)
+        } else {
+          capture.captureRound + if (muted == capture.captureMuted) 0L else 1L
+        }
+        if (round == null || !capture.updateCaptureMuted(muted, round)) {
+          throw CodedException("ERR_CAPTURE_ROUND", "Microphone mute request is out of date.", null)
+        }
       }
     }
 
@@ -199,6 +207,9 @@ class XdtMobileRealtimeAudioModule : Module() {
       stateExecutor.shutdown()
     }
   }
+
+  private fun captureRound(value: Double): Long? =
+    value.takeIf { it in 0.0..9_007_199_254_740_991.0 && it == floor(it) }?.toLong()
 
   private fun <T> runOnStateThread(block: () -> T): T {
     return try {
@@ -342,7 +353,12 @@ class XdtMobileRealtimeAudioModule : Module() {
         enterVoiceCommunicationAudioLocked()
         player.start(playbackSampleRate)
       }
-      capture.start(targetSampleRate, voiceProcessing = voiceProcessing) { errorMessage ->
+      capture.start(
+        targetSampleRate,
+        voiceProcessing = voiceProcessing,
+        captureMuted = voiceProcessing && options?.get("captureMuted") == true,
+        captureRound = if (voiceProcessing) (options?.get("captureRound") as? Number)?.toDouble()?.let(::captureRound) ?: 0L else 0L,
+      ) { errorMessage ->
         if (stateExecutor.isShutdown) return@start
         stateExecutor.execute {
           if (!isCapturing || captureId != activeCaptureId) return@execute

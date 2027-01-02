@@ -7,6 +7,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { isDataOwnerPushStampCurrent } from '@/contexts/dataOwnerGeneration';
 import { getFirstRunGuideState, openFirstRunGuide, useFirstRunGuide } from '@/features/first-run-guide/firstRunGuideStore';
 import { createLogger } from '@/lib/logger';
+import { toast } from '@/lib/toast';
 import type { SetupMigrationReloadResume } from '../../../shared/setupMigration';
 import { openChecklistRoute } from './checklistTargets';
 import { readPortableRendererPrefs } from './rendererPrefs';
@@ -110,7 +111,8 @@ function SetupMigrationOfferBanner() {
   const dismissOffer = () => {
     clearSetupMigrationOfferBanner();
     if (persistent) {
-      void window.electronAPI?.setupMigration?.dismiss({ kind: 'pending-offer' }).catch(() => {});
+      void window.electronAPI?.setupMigration?.dismiss({ kind: 'pending-offer' })
+        .catch(() => toast.error(t('settings.agentResource.saveFailed')));
     }
   };
   const startMigration = () => {
@@ -192,7 +194,7 @@ export function SetupMigrationHost() {
   }, [signedInOwner]);
   const startupSeen = useRef(false);
   const askedOwners = useRef(new Set<string>());
-  const checkedPendingOwners = useRef(new Set<string>());
+  const startupPendingOwner = useRef<string | null>(null);
   const resumeRead = useRef<{ generation: number; result: Promise<SetupMigrationReloadResume | null> } | null>(null);
 
   useEffect(() => {
@@ -256,40 +258,49 @@ export function SetupMigrationHost() {
 
   useEffect(() => {
     if (isInitializing) return;
+    let cancelled = false;
+    const current = () => !cancelled && signedInOwnerRef.current === signedInOwner;
+    const cancel = (timer: number) => () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
     if (!startupSeen.current) {
       startupSeen.current = true;
       if (signedInOwner) {
         askedOwners.current.add(signedInOwner);
-        if (!checkedPendingOwners.current.has(signedInOwner)) {
-          checkedPendingOwners.current.add(signedInOwner);
-          const owner = signedInOwner;
-          const timer = window.setTimeout(() => {
-            void (async () => {
-              try {
-                const state = await window.electronAPI?.setupMigration?.state?.();
-                if (!state?.pendingMigrationOffer || signedInOwnerRef.current !== owner) return;
-                const guide = await window.electronAPI?.setupMigration?.firstRunGuide?.({ pendingOnly: true });
-                if (!guide?.show || !guide.migration || signedInOwnerRef.current !== owner) return;
-                if (getSetupMigrationState().open || getFirstRunGuideState().open) return;
-                showSetupMigrationOfferBanner({ kind: 'returning-offer', persistent: true, guide });
-              } catch {
-              }
-            })();
-          }, SIGN_IN_SETTLE_MS);
-          return () => window.clearTimeout(timer);
-        }
+        startupPendingOwner.current = signedInOwner;
       }
-      return;
+    }
+    if (signedInOwner && startupPendingOwner.current === signedInOwner) {
+      const timer = window.setTimeout(() => {
+        void (async () => {
+          try {
+            const state = await window.electronAPI?.setupMigration?.state?.();
+            if (!current() || !state) return;
+            if (state.pendingMigrationOffer) {
+              const guide = await window.electronAPI?.setupMigration?.firstRunGuide?.({ pendingOnly: true, dataOwnerGeneration });
+              if (!current() || !guide?.show) return;
+              if (guide.migration && !getSetupMigrationState().open && !getFirstRunGuideState().open) {
+                showSetupMigrationOfferBanner({ kind: 'returning-offer', persistent: true, guide });
+              }
+            }
+            startupPendingOwner.current = null;
+          } catch {
+          }
+        })();
+      }, SIGN_IN_SETTLE_MS);
+      return cancel(timer);
     }
     if (!signedInOwner || askedOwners.current.has(signedInOwner)) return;
     void window.electronAPI?.localDb?.sessionImport?.scan?.().catch(() => undefined);
     const timer = window.setTimeout(() => {
-      askedOwners.current.add(signedInOwner);
       void (async () => {
         try {
-          await legacyMigrationSettled(() => signedInOwnerRef.current === signedInOwner);
-          const guide = await window.electronAPI?.setupMigration?.firstRunGuide?.();
-          if (!guide?.show || signedInOwnerRef.current !== signedInOwner) return;
+          await legacyMigrationSettled(current);
+          if (!current()) return;
+          const guide = await window.electronAPI?.setupMigration?.firstRunGuide?.({ dataOwnerGeneration });
+          if (!current() || !guide?.show) return;
+          askedOwners.current.add(signedInOwner);
           if (getSetupMigrationState().open || getFirstRunGuideState().open) return;
           if (isUserBusyInWindow()) {
             showSetupMigrationOfferBanner({ kind: 'returning-offer', persistent: false, guide });
@@ -308,8 +319,8 @@ export function SetupMigrationHost() {
         }
       })();
     }, SIGN_IN_SETTLE_MS);
-    return () => window.clearTimeout(timer);
-  }, [isInitializing, signedInOwner]);
+    return cancel(timer);
+  }, [isInitializing, signedInOwner, dataOwnerGeneration]);
 
   return (
     <>

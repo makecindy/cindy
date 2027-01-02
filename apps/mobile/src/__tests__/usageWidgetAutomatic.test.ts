@@ -172,6 +172,30 @@ describe('automatic computer', () => {
     expect(store.autoDeviceId).toBe('laptop');
     expect(store.automatic?.deviceId).toBe('laptop');
   });
+
+  it('does not fall back to a remote-control-off computer when the only remaining enabled computer is offline', async () => {
+    const home = household({ studio: { tokens: 900 }, laptop: { tokens: 100 } });
+    await home.refresh(START);
+    home.computers.studio!.remoteControl = false;
+    home.computers.laptop!.online = false;
+    home.computers.laptop!.remoteControl = true;
+    const storeWithLaptopSnapshot = await home.refresh(START + 60_000);
+    expect(storeWithLaptopSnapshot.autoDeviceId).toBe('laptop');
+    expect(storeWithLaptopSnapshot.automatic?.deviceId).toBe('laptop');
+    expect(storeWithLaptopSnapshot.remoteControlOff).toEqual(['studio']);
+    expect(automaticUsageComputers(storeWithLaptopSnapshot)).toEqual({ name: 'laptop' });
+
+    clearUsageWidgetState();
+    const cold = household({ studio: { tokens: 900 }, laptop: { online: false, remoteControl: true } });
+    await cold.refresh(START);
+    expect(readUsageWidgetStore()?.autoDeviceId).toBe('studio');
+    cold.computers.studio!.remoteControl = false;
+    const storeWithoutLaptopSnapshot = await cold.refresh(START + 60_000);
+    expect(storeWithoutLaptopSnapshot.autoDeviceId).toBeNull();
+    expect(storeWithoutLaptopSnapshot.automatic).toBeUndefined();
+    expect(storeWithoutLaptopSnapshot.remoteControlOff).toEqual(['studio']);
+    expect(automaticUsageComputers(storeWithoutLaptopSnapshot)).toEqual({});
+  });
 });
 
 describe('ranking', () => {

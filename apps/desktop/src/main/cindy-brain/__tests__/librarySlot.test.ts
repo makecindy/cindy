@@ -503,6 +503,73 @@ describe('GhostLibrarySlot', () => {
     expect(backups.some((f) => f.startsWith('pre-migrate-'))).toBe(true);
   });
 
+  it('磁盘低于保留水位时 db.exec 放行只读查询并拦截写语句', async () => {
+    let diskFree = 1024 ** 4;
+    await slot.disposeAll();
+    slot = new GhostLibrarySlot({
+      ...slotDeps,
+      getDiskFreeBytes: async () => diskFree,
+    });
+    const dbPath = 'library.sqlite';
+    expect(await slot.handleLibraryRequest(GHOST_ID, { op: 'db.open', dbPath })).toMatchObject({ ok: true });
+    expect(await slot.handleLibraryRequest(GHOST_ID, {
+      op: 'db.exec', dbPath, sql: 'CREATE TABLE works (title TEXT)',
+    })).toMatchObject({ ok: true });
+    expect(await slot.handleLibraryRequest(GHOST_ID, {
+      op: 'db.exec', dbPath, sql: 'INSERT INTO works VALUES (?)', params: ['draft'],
+    })).toMatchObject({ ok: true });
+
+    diskFree = 512 * 1024 * 1024;
+
+    expect(await slot.handleLibraryRequest(GHOST_ID, {
+      op: 'db.exec', dbPath, sql: 'SELECT title FROM works',
+    })).toMatchObject({ ok: true, op: 'db.exec', rows: [{ title: 'draft' }] });
+    expect(await slot.handleLibraryRequest(GHOST_ID, {
+      op: 'db.exec', dbPath, sql: 'WITH listed AS (SELECT title FROM works) SELECT title FROM listed',
+    })).toMatchObject({ ok: true, op: 'db.exec', rows: [{ title: 'draft' }] });
+
+    const blockedStatements = [
+      "INSERT INTO works VALUES ('new')",
+      "INSERT INTO works VALUES ('ret') RETURNING title",
+      "UPDATE works SET title = 'changed'",
+      'DELETE FROM works',
+      "WITH target AS (SELECT 'draft' AS title) DELETE FROM works WHERE title IN (SELECT title FROM target)",
+      'REINDEX',
+      'PRAGMA user_version = 99',
+      'SELECT 1; DELETE FROM works',
+    ];
+    for (const sql of blockedStatements) {
+      expect(await slot.handleLibraryRequest(GHOST_ID, {
+        op: 'db.exec', dbPath, sql,
+      })).toMatchObject({ ok: false, errorCode: 'DISK_FULL' });
+    }
+    expect(await slot.handleLibraryRequest(GHOST_ID, {
+      op: 'db.batch', dbPath, statements: [{ sql: 'SELECT title FROM works' }],
+    })).toMatchObject({ ok: false, errorCode: 'DISK_FULL' });
+    expect(await slot.handleLibraryRequest(GHOST_ID, {
+      op: 'db.migrate', dbPath, targetVersion: 1, steps: [{ toVersion: 1, sql: ['SELECT 1'] }],
+    })).toMatchObject({ ok: false, errorCode: 'DISK_FULL' });
+    expect(await slot.handleLibraryRequest(GHOST_ID, {
+      op: 'db.exec', dbPath, sql: 'SELECT title FROM works',
+    })).toMatchObject({ ok: true, op: 'db.exec', rows: [{ title: 'draft' }] });
+  });
+
+  it('磁盘低于保留水位且数据库未打开或文件不存在时 db.exec 按 DISK_FULL 拦截且不建新文件', async () => {
+    await slot.disposeAll();
+    slot = new GhostLibrarySlot({
+      ...slotDeps,
+      getDiskFreeBytes: async () => 512 * 1024 * 1024,
+    });
+    expect(await slot.handleLibraryRequest(GHOST_ID, { op: 'open' })).toMatchObject({ ok: true });
+    const root = path.join(defaultRootBase, GHOST_ID);
+    const missingDb = path.join(root, 'missing.sqlite');
+    expect(await slot.handleLibraryRequest(GHOST_ID, {
+      op: 'db.exec', dbPath: 'missing.sqlite', sql: 'SELECT 1',
+    })).toMatchObject({ ok: false, errorCode: 'DISK_FULL' });
+    expect(fs.existsSync(missingDb)).toBe(false);
+    expect(fs.existsSync(path.join(root, '.cindy-library', 'usage.json'))).toBe(false);
+  });
+
   async function relocateLibraryState(
     fromPart: string,
     toPart: string,

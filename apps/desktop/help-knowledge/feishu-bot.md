@@ -65,12 +65,14 @@ Cindy can take requests and send you DMs through a Feishu or Lark bot that you a
 
 **Letting other group members ask questions**
 
-1. Open **Settings > IM bots > Feishu / Lark > Your own bot** (你自己的机器人). A buddy's separate connection on the same page has no **Members can ask too** switch.
-2. Find the group list. It is under **Groups and DMs** (群聊和私聊) when the bot starts new sessions, or under **Group** (群聊) when a buddy replies. You don't need to switch back to **Start new sessions**.
+1. Open **Settings > IM bots > Feishu / Lark > Your own bot** (你自己的机器人). For a buddy's separate bot, use the computer the bot is connected on: open the buddy's **Messaging platforms** page and select the connection instead.
+2. Find the group list. It is under **Groups and DMs** (群聊和私聊) when the bot starts new sessions, or under **Group** (群聊) when a buddy replies. For a buddy's separate bot, it is on the connection's page. You don't need to switch back to **Start new sessions**.
 3. Open the group and turn on **Members can ask too** (群成员也能提问). Each group has its own switch.
 4. Under **Permissions**, you can set the group's approval mode. When a buddy replies, choose **Follow buddy** or a stricter mode. With **Start new sessions**, you can also choose the group's project and model.
 
 Member access is saved separately for **Start new sessions** and for each buddy. After you change who replies, open the group again and check **Members can ask too**. Access you gave under one choice doesn't carry over to another.
+
+For a buddy's separate bot, groups where it was already answering members before this switch was added stay on; you can turn them off here. New groups start off.
 
 With the switch off, other members who @mention the bot may get a brief notice, and no session starts. With it on, their questions run at Auto review at most. By default, after 10 questions in a row while you're away, member questions pause until you @mention the bot there or click **Resume**. You can change the limit under **Questions in a row while you’re away**.
 

@@ -32,7 +32,7 @@ import {
   type AudienceDraft,
   type AudienceMember,
 } from '@cindy/plugin-protocol/audience-draft';
-import { AudienceEmailImport } from './ImportAudienceEmails';
+import { AudienceEmailImport, AudienceEmailRows } from './ImportAudienceEmails';
 
 const copy = 'settings.ghosts.audience.picker';
 const SEARCH_DEBOUNCE_MS = 200;
@@ -358,8 +358,10 @@ export function PluginAudiencePicker({
         <>
           {groupLabel(t(`${copy}.emails`))}
           <ul aria-label={t(`${copy}.emails`)}>
-            {draft.emails.map((email) => pickedRow(`e:${email}`, <Mail size={14} aria-hidden="true" className={iconClass} />, email, undefined,
-              () => setDraft((current) => toggleEmail(current, email, false))))}
+            <AudienceEmailRows emails={draft.emails}>
+              {email => pickedRow(`e:${email}`, <Mail size={14} aria-hidden="true" className={iconClass} />, email, undefined,
+                () => setDraft((current) => toggleEmail(current, email, false)))}
+            </AudienceEmailRows>
           </ul>
         </>
       ) : null}

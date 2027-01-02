@@ -1,5 +1,6 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
+import { DOMParser } from '@xmldom/xmldom';
 import type { Session } from '@cindy/maker-core';
 import type { BrowserWindow } from 'electron';
 import Database from 'better-sqlite3';
@@ -16,6 +17,8 @@ vi.mock('../deepLink', () => ({
   getDeepLinkMainWindow: () => ({ isFocused: () => true, isVisible: () => true, webContents: { getURL: () => chatWindow.url } }),
   openMainWindowChatMessage: vi.fn(),
   openMainWindowSession: vi.fn(),
+  focusAppWindow: vi.fn(),
+  sendWindowDeepLink: vi.fn(),
 }));
 vi.mock('../agent-island/companionIdentity', () => ({ companionAvatarThumbnail: async () => undefined }));
 
@@ -29,9 +32,11 @@ let keepNotificationsOpen = false;
 let notificationSupported = true;
 
 class FakeNotification extends EventEmitter {
+  readonly id = 'toast-' + notificationInstances.length;
+  toastXml = '';
   visible = false;
   readonly close = vi.fn(() => { this.visible = false; });
-  constructor(readonly options: { body?: string }) {
+  constructor(readonly options: { body?: string; id?: string }) {
     super();
     notificationInstances.push(this);
     notificationCtor(options);
@@ -535,6 +540,50 @@ describe('notificationService — channels 分发', () => {
     await invokeHandler({ sessionId: 'original', title: 'Reply', kind: 'done' });
     notificationInstances.at(-1)!.emit('click');
     expect(openMainWindowSession).toHaveBeenLastCalledWith('original', { messageClientId: 'reply-original' });
+  });
+
+  it('routes Windows toast activations by notification tag and handles a duplicate click only once', async () => {
+    const { initNotificationService, showDesktopSessionEvent } = await freshService();
+    const { openMainWindowSession } = await import('../deepLink');
+    vi.mocked(openMainWindowSession).mockClear();
+    initNotificationService({ ...baseDeps(makeFeishuIm(null)), shouldSilenceTaskNotification: kind => kind === 'done' });
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    try {
+      Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+      keepNotificationsOpen = true;
+      showDesktopSessionEvent(() => null, {
+        sessionId: 'completed-task', deviceId: 'remote-pc', messageClientId: 'last-reply',
+        title: 'A & <B> 🌲', body: 'Result <ok> & done', kind: 'done',
+      });
+      showDesktopSessionEvent(() => null, { sessionId: 'other-task', title: 'Other\u0000task', kind: 'error' });
+      const [first, second] = notificationInstances;
+      const parseToast = (notification: FakeNotification) => {
+        expect(notification.toastXml).toBeTruthy();
+        const doc = new DOMParser().parseFromString(notification.toastXml, 'application/xml');
+        const args = new URLSearchParams(doc.documentElement!.getAttribute('launch')!);
+        expect([...args]).toEqual([['type', 'click'], ['tag', notification.id]]);
+        return { doc, tag: args.get('tag') };
+      };
+      const { doc, tag } = parseToast(first!);
+      expect(doc.getElementsByTagName('text').item(0)?.textContent).toBe('Cindy · A & <B> 🌲');
+      expect(doc.getElementsByTagName('text').item(1)?.textContent).toBe('Result <ok> & done');
+      expect(doc.getElementsByTagName('audio').item(0)?.getAttribute('silent')).toBe('true');
+      const other = parseToast(second!);
+      expect(other.doc.getElementsByTagName('audio')).toHaveLength(0);
+      expect(other.doc.getElementsByTagName('text').item(0)?.textContent).toBe('Cindy · Other task');
+      const activated = notificationInstances.find(notification => notification.id === tag)!;
+      activated.emit('click');
+      activated.emit('click');
+      expect(openMainWindowSession).toHaveBeenCalledExactlyOnceWith('completed-task', {
+        deviceId: 'remote-pc', messageClientId: 'last-reply',
+      });
+      ownerScopeCurrent = false;
+      second!.emit('click');
+      expect(openMainWindowSession).toHaveBeenCalledTimes(1);
+    } finally {
+      keepNotificationsOpen = false;
+      Object.defineProperty(process, 'platform', platform);
+    }
   });
 
   it('does not suppress an unread thread merely because its group is focused', async () => {
@@ -1087,6 +1136,69 @@ describe('notificationService — channels 分发', () => {
     expect(markSessionNeedsAttention).toHaveBeenCalledWith('s1');
   });
 
+  it('sends the linked Host companion without waiting for unrelated profiles past the preview deadline', async () => {
+    const { initNotificationService } = await freshService();
+    const preview = await vi.importActual<typeof import('../localDb/sessionNotificationPreview')>('../localDb/sessionNotificationPreview');
+    const listBots = vi.fn(async () => new Promise<never>(() => {}));
+    const readBot = vi.fn(async (id: string) => ({
+      id, name: 'Mochi', avatar: 'cindy://avatar/preset/dash', canonicalSessionId: 'main',
+    }));
+    preview.configureSessionNotificationPreviewHostReader({
+      readSession: async id => ({ id, source: 'bot', companion: { id: 'bot-1', role: 'canonical' }, activeTurnStartedAt: 100, lastTurnEndedAt: 200 }),
+      readBot, listBots,
+      listMessages: async () => [{ role: 'assistant', clientId: 'reply', content: 'Ready', createdAt: 150, agentMeta: { turnCompleted: true } }],
+    });
+    try {
+      readSessionNotificationPreview.mockImplementation(preview.readSessionNotificationPreview);
+      initNotificationService(baseDeps(makeFeishuIm(null)));
+      vi.useFakeTimers();
+      await registeredHandlers.get('notification:show-session-event')!({}, {
+        sessionId: 'main', title: 'Task', kind: 'done', channels: { desktop: false, mobile: true },
+      });
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(sendMobileSessionNotify).toHaveBeenCalledTimes(1);
+      expect(sendMobileSessionNotify).toHaveBeenCalledWith(expect.objectContaining({
+        title: 'Mochi', detail: 'Ready', teammateBotId: 'bot-1', teammateAvatar: { kind: 'preset', value: 'dash' },
+      }));
+      expect(readBot).toHaveBeenCalledWith('bot-1');
+      expect(listBots).not.toHaveBeenCalled();
+    } finally {
+      preview.configureSessionNotificationPreviewHostReader(null);
+    }
+  });
+
+  it.each(['same', 'new portrait', 'new bot'] as const)('only reuses the same portrait of the same sender after persistence (%s)', async change => {
+    const { initNotificationService } = await freshService();
+    const preview = await vi.importActual<typeof import('../localDb/sessionNotificationPreview')>('../localDb/sessionNotificationPreview');
+    const mediaVersion = `cindy-media://blobs/${'a'.repeat(64)}.png`;
+    const avatar = { kind: 'jpeg' as const, value: 'thumbnail', mediaVersion };
+    const read = vi.spyOn(await import('../notificationAvatar'), 'notificationAvatar')
+      .mockResolvedValueOnce(avatar).mockResolvedValue(undefined);
+    let profile = { id: 'bot-1', name: 'Cindy', avatar: mediaVersion, canonicalSessionId: 'main' };
+    preview.configureSessionNotificationPreviewHostReader({
+      readSession: async id => ({ id, source: 'bot', activeTurnStartedAt: 100, lastTurnEndedAt: 200 }),
+      listBots: async () => [profile],
+      listMessages: async () => [{ role: 'assistant', clientId: 'reply', content: 'Ready', createdAt: 150, agentMeta: { turnCompleted: true } }],
+    });
+    try {
+      readSessionNotificationPreview.mockImplementation(preview.readSessionNotificationPreview);
+      drainPersistQueue.mockImplementationOnce(async () => {
+        if (change === 'new portrait') profile = { ...profile, avatar: mediaVersion.replace('aaa', 'bbb') };
+        if (change === 'new bot') profile = { ...profile, id: 'bot-2' };
+      });
+      initNotificationService(baseDeps(makeFeishuIm(null)));
+      await invokeHandler({ sessionId: 'main', title: 'Task', kind: 'done', channels: { desktop: false, mobile: true } });
+      expect(sendMobileSessionNotify).toHaveBeenCalledTimes(1);
+      const sent = (sendMobileSessionNotify.mock.calls[0] as unknown as [Record<string, unknown>])[0];
+      expect(sent).toMatchObject({ teammateBotId: profile.id, detail: 'Ready' });
+      expect(sent.teammateAvatar).toEqual(change === 'same' ? avatar : undefined);
+      expect(read).toHaveBeenCalledTimes(change === 'same' ? 1 : 2);
+    } finally {
+      preview.configureSessionNotificationPreviewHostReader(null);
+      read.mockRestore();
+    }
+  });
+
   it('routes a teammate reply push to that teammate chat', async () => {
     const { initNotificationService } = await freshService();
     initNotificationService(baseDeps(makeFeishuIm('ou_owner')));
@@ -1098,6 +1210,46 @@ describe('notificationService — channels 分发', () => {
     await invokeHandler({ sessionId: 's1', title: 'Cindy', kind: 'done', channels: { desktop: false, feishu: false, mobile: true } });
     await flushAsync();
     expect(sendMobileSessionNotify).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 's1', teammateBotId: 'bot-1', teammateAvatar: { kind: 'preset', value: 'cindy' } }));
+  });
+
+  it.each(['done', 'needs-reply', 'error'] as const)('forwards the topic root of a topic %s to the phone', async (kind) => {
+    const { initNotificationService } = await freshService();
+    initNotificationService(baseDeps(makeFeishuIm('ou_owner')));
+    const threadRoot = { rootSessionId: 'main', rootClientId: 'root-1' };
+    readSessionNotificationPreview.mockImplementation(async (_id, includeReply = true) => ({
+      teammateName: 'Cindy', teammateBotId: 'bot-1', linkToTeammate: false, threadRoot, eventId: 'turn:100:200',
+      ...(includeReply ? { reply: { clientId: 'final-2', text: 'Done' } } : {}),
+    }));
+    await invokeHandler({ sessionId: 'thread-1', title: 'Topic', kind, channels: { desktop: false, feishu: false, mobile: true } });
+    await flushAsync();
+    expect(sendMobileSessionNotify).toHaveBeenLastCalledWith(expect.objectContaining({ sessionId: 'thread-1', linkToTeammate: false, threadRoot }));
+  });
+
+  it.each(['on time', 'late'] as const)('opens the topic, not one message in it, from a desktop notification (%s preview)', async (timing) => {
+    const { initNotificationService } = await freshService();
+    const { openMainWindowSession } = await import('../deepLink');
+    vi.mocked(openMainWindowSession).mockClear();
+    initNotificationService(baseDeps(makeFeishuIm('ou_owner')));
+    getSessionNotificationTurnSignal.mockReturnValue({ id: 'signal:1', ended: true, persistedEventId: 'turn:100:200', fallbackEventId: 'turn:100:200:signal-1' });
+    const barrier = Promise.withResolvers<void>();
+    if (timing === 'on time') barrier.resolve();
+    readSessionNotificationPreview.mockImplementation(async (_id, includeReply = true) => {
+      if (includeReply) await barrier.promise;
+      return { teammateName: 'Cindy', teammateBotId: 'bot-1', linkToTeammate: false, eventId: 'turn:100:200',
+        threadRoot: { rootSessionId: 'main', rootClientId: 'root-1' },
+        ...(includeReply ? { reply: { clientId: 'final-2', text: 'Done' } } : {}) };
+    });
+    vi.useFakeTimers();
+    try {
+      await registeredHandlers.get('notification:show-session-event')!({}, {
+        sessionId: 'thread-1', title: 'Topic', kind: 'done', channels: { desktop: true, feishu: false, mobile: false },
+      });
+      await vi.advanceTimersByTimeAsync(1_000);
+      barrier.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      notificationInstances.at(-1)!.emit('click');
+      expect(openMainWindowSession).toHaveBeenCalledExactlyOnceWith('thread-1', {});
+    } finally { vi.useRealTimers(); }
   });
 
   it('preserves noncanonical session routing when forwarding teammate identity and avatar', async () => {
@@ -1937,7 +2089,7 @@ describe('notificationService — channels 分发', () => {
 });
 
 
-describe('macOS latest session reply notification', () => {
+describe('session reply notifications', () => {
   let service: typeof import('../notificationService');
   const platformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform')!;
   const bodies = () => notificationInstances.filter(n => n.visible).map(n => n.options.body);
@@ -1967,6 +2119,43 @@ describe('macOS latest session reply notification', () => {
     for (const notification of notificationInstances) notification.emit('close');
     keepNotificationsOpen = false;
     Object.defineProperty(process, 'platform', platformDescriptor);
+  });
+
+  it('targets only local Windows completions after the banner times out', () => {
+    Object.defineProperty(process, 'platform', { ...platformDescriptor, value: 'win32' });
+    deliver('First');
+    deliver('Schedule');
+    deliver('Other', { sessionId: 'other' });
+    deliver('Remote', { deviceId: 'phone', markAttention: false });
+    deliver('Error', { kind: 'error' });
+    deliver('Question', { kind: 'needs-reply' });
+    deliver('No session', { sessionId: '' });
+    ownerScopeKey = 'other:1';
+    deliver('Other account');
+    for (const notice of notificationInstances) notice.emit('close', { reason: 'timedOut' });
+    ownerScopeKey = 'reply-account:1';
+    service.dismissReadCompletions('reply-session');
+    expect(notificationInstances.map(n => n.close.mock.calls.length)).toEqual([1, 1, 0, 0, 0, 0, 0, 0]);
+    const ids = notificationInstances.slice(0, 2).map(n => n.options.id);
+    expect(ids[0]).toBeTruthy();
+    expect(ids[1]).toBeTruthy();
+    expect(ids[0]).not.toBe(ids[1]);
+  });
+
+  it('cancels only Windows deliveries started before the read', async () => {
+    Object.defineProperty(process, 'platform', { ...platformDescriptor, value: 'win32' });
+    vi.useFakeTimers();
+    const barrier = Promise.withResolvers<import('../localDb/sessionNotificationPreview').SessionNotificationPreview>();
+    readSessionNotificationPreview.mockReturnValueOnce(barrier.promise);
+    const payload = { sessionId: 'pending-win', title: 'Task', kind: 'done' };
+    await registeredHandlers.get('notification:show-session-event')!({}, payload);
+    service.dismissReadCompletions(payload.sessionId);
+    barrier.resolve({});
+    await vi.advanceTimersByTimeAsync(0);
+    expect(notificationInstances).toHaveLength(0);
+    await registeredHandlers.get('notification:show-session-event')!({}, payload);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(notificationInstances).toHaveLength(1);
   });
 
   it('replaces the previous reply and ignores its delayed close and failed events', () => {
@@ -2009,6 +2198,15 @@ describe('macOS latest session reply notification', () => {
     deliver('First notice', { kind, sessionId });
     deliver('Second notice', { kind, sessionId });
     expect(bodies()).toEqual(['First notice', 'Second notice']);
+  });
+
+  it('keeps native avatar notifications on Windows', () => {
+    Object.defineProperty(process, 'platform', { ...platformDescriptor, value: 'win32' });
+    deliver('Reply', { teammate: true, avatarJpeg: 'YQ==' });
+    expect(notificationInstances[0]!.toastXml).toBe('');
+    expect(notificationCtor).toHaveBeenLastCalledWith(expect.objectContaining({
+      icon: expect.objectContaining({ bytes: Buffer.from('a') }),
+    }));
   });
 
   it('keeps the previous reply when the replacement is muted or unsupported', () => {

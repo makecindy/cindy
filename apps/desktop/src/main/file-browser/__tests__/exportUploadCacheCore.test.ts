@@ -1,6 +1,10 @@
+import { mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import {
   createExportUploadCoordinator,
+  createFileExports,
   createSingleFlightMap,
   startCoordinatedExportJob,
   type ExportJobState,
@@ -240,5 +244,73 @@ describe('exportUploadCacheCore', () => {
     });
     await vi.waitFor(() => expect(jobs.get(guarded.transferId)?.state).toBe('error'));
     expect(coordinator.lookupReusable('r-guard')).toBeNull();
+  });
+
+  it('rejects reusable cache hits when assertCurrent fails before start', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'export-cache-core-'));
+    try {
+      await writeFile(path.join(dir, 'sample.txt'), 'hello', 'utf8');
+      const exports = createFileExports(() => {});
+      let current = true;
+      const upload = vi.fn(async () => ({ key: 'oss/sample', size: 5, contentType: 'text/plain' }));
+      const makeScope = () => ({
+        ownerScope: 'owner-1',
+        dedupScope: ['ctrl-1'],
+        assertCurrent: () => {
+          if (!current) throw new Error('DEVICE_LINK_SCOPE_CHANGED');
+        },
+        resolveCompat: async () => null,
+        upload,
+      });
+
+      const first = await exports.start(dir, { relPath: 'sample.txt', reusable: true }, makeScope);
+      expect(first.ok).toBe(true);
+      if (!first.ok) throw new Error('expected first export to start');
+      await vi.waitFor(() => expect(exports.status(first.transferId)).toMatchObject({ ok: true, state: 'done', key: 'oss/sample' }));
+
+      current = false;
+      const blocked = await exports.start(dir, { relPath: 'sample.txt', reusable: true }, makeScope);
+      expect(blocked).toMatchObject({ ok: false, message: expect.stringContaining('DEVICE_LINK_SCOPE_CHANGED') });
+      expect(upload).toHaveBeenCalledTimes(1);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('allows exporting files under the filesystem root while still rejecting symlink escapes', async () => {
+    const dir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'export-cache-root-')));
+    const outside = await realpath(await mkdtemp(path.join(os.tmpdir(), 'export-cache-outside-')));
+    try {
+      const sampleFile = path.join(dir, 'sample.txt');
+      await writeFile(sampleFile, 'hello', 'utf8');
+      await writeFile(path.join(outside, 'secret.txt'), 'secret', 'utf8');
+      await symlink(path.join(outside, 'secret.txt'), path.join(dir, 'escape.txt'), 'file');
+
+      const exports = createFileExports(() => {});
+      const upload = vi.fn(async () => ({ key: 'oss/sample', size: 5, contentType: 'text/plain' }));
+      const makeScope = () => ({
+        ownerScope: 'owner-1',
+        dedupScope: ['ctrl-1'],
+        assertCurrent: () => {},
+        resolveCompat: async () => null,
+        upload,
+      });
+
+      const fsRoot = path.parse(dir).root;
+      const relPath = path.relative(fsRoot, sampleFile).split(path.sep).join('/');
+      const started = await exports.start(fsRoot, { relPath }, makeScope);
+      expect(started).toMatchObject({ ok: true });
+      if (started.ok) {
+        await vi.waitFor(() =>
+          expect(exports.status(started.transferId)).toMatchObject({ ok: true, state: 'done', key: 'oss/sample' }),
+        );
+      }
+
+      const escaped = await exports.start(dir, { relPath: 'escape.txt' }, makeScope);
+      expect(escaped).toMatchObject({ ok: false, message: expect.stringContaining('path escapes workdir') });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+      await rm(outside, { recursive: true, force: true });
+    }
   });
 });

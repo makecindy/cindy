@@ -95,6 +95,12 @@ export function createTaskManagementStore(options: {
       settings.invalidateIfChanged();
       return settings.read().restoredAt;
     },
+    restoredAtFor(sessionId: string): number | null | undefined {
+      options.scopeKey();
+      settings.invalidateIfChanged();
+      if (settings.isUnreadable()) return null;
+      return settings.read().restoredAt[sessionId];
+    },
     async restored(ids: readonly string[], now: number) {
       options.scopeKey();
       if (!ids.length) return;
