@@ -41,13 +41,36 @@ function isProtectedOrcaCallTool(toolName: string, input: unknown): boolean {
   return input.args === undefined || isPlainObject(input.args);
 }
 
-function canProjectInput(toolName: unknown, input?: unknown): toolName is string {
-  return typeof toolName === 'string' && toolName.length > 0
-    && !['AskUserQuestion', 'ExitPlanMode', 'Edit', 'Write', 'MultiEdit', 'edit', 'write'].includes(toolName)
-    && !isAgentTaskToolName(toolName) && !isAgentPlanToolName(toolName)
-    && !/(?:^|:|__)(?:create_worker|create_workers|send_to_worker)$/.test(toolName)
-    && !isProtectedOrcaCallTool(toolName, input)
-    && !isOrcaCommunicationTool(toolName);
+function unwrapMcpBridgeCall(toolName: string, input: unknown): { toolName: string; input: unknown } | null {
+  if (toolName !== 'cindy_mcp_call_tool' || !isPlainObject(input)) return null;
+  if (!Object.keys(input).every((key) => key === 'server' || key === 'tool' || key === 'args')) return null;
+  if (typeof input.server !== 'string' || typeof input.tool !== 'string') return null;
+  const server = input.server.trim();
+  const tool = input.tool.trim();
+  if (!server || !tool) return null;
+  return { toolName: `mcp:${server}:${tool}`, input: input.args };
+}
+
+function isProtectedOrcaTool(toolName: string, input: unknown): boolean {
+  if (/(?:^|:|__)(?:create_worker|create_workers|send_to_worker)$/.test(toolName)
+    || isProtectedOrcaCallTool(toolName, input)
+    || isOrcaCommunicationTool(toolName)) {
+    return true;
+  }
+  const unwrapped = unwrapMcpBridgeCall(toolName, input);
+  if (!unwrapped) return false;
+  return /(?:^|:|__)(?:create_worker|create_workers|send_to_worker)$/.test(unwrapped.toolName)
+    || isProtectedOrcaCallTool(unwrapped.toolName, unwrapped.input)
+    || isOrcaCommunicationTool(unwrapped.toolName);
+}
+
+function canProjectInput(toolName: unknown, input?: unknown, mcpToolName?: unknown): toolName is string {
+  if (typeof toolName !== 'string' || toolName.length === 0) return false;
+  if (['AskUserQuestion', 'ExitPlanMode', 'Edit', 'Write', 'MultiEdit', 'edit', 'write'].includes(toolName)) return false;
+  if (isAgentTaskToolName(toolName) || isAgentPlanToolName(toolName)) return false;
+  if (isProtectedOrcaTool(toolName, input)) return false;
+  if (typeof mcpToolName === 'string' && mcpToolName.length > 0 && isProtectedOrcaTool(mcpToolName, input)) return false;
+  return true;
 }
 
 function exceedsInputBudget(input: unknown): boolean {
@@ -126,7 +149,7 @@ export function projectMobileToolMessage(message: unknown): unknown {
     const content = record(row.content);
     const toolName = content?.toolName;
     const toolUseId = row.toolUseId || content?.toolUseId;
-    if (!content || !canProjectInput(toolName, content.input) || typeof row.id !== 'string' || !row.id
+    if (!content || !canProjectInput(toolName, content.input, content.mcpToolName) || typeof row.id !== 'string' || !row.id
       || typeof toolUseId !== 'string' || !toolUseId || row.mobileToolInputProjection
       || meta?.remoteContentTruncated === true || !exceedsInputBudget(content.input)) return message;
     return {
@@ -162,7 +185,7 @@ export function projectMobileToolPush(channel: string, payload: unknown): unknow
   if (!event || !data || !['tool_use', 'tool_result', 'tool_result_full'].includes(String(event.type))) return payload;
   let projectedData = data;
   if (event.type === 'tool_use') {
-    if (canProjectInput(data.toolName, data.input) && exceedsInputBudget(data.input)) {
+    if (canProjectInput(data.toolName, data.input, data.mcpToolName) && exceedsInputBudget(data.input)) {
       projectedData = { ...data, input: compactMobileToolInput(data.toolName, data.input, data) };
     }
   } else {
