@@ -211,6 +211,16 @@ export function parseBotSkillFile(source: string): {
   };
 }
 
+async function writeSkillFileAtomic(filePath: string, content: string): Promise<void> {
+  const temporary = path.join(path.dirname(filePath), `.skill-${randomUUID()}.tmp`);
+  try {
+    await fs.writeFile(temporary, content, { encoding: 'utf8', flag: 'wx' });
+    await fs.rename(temporary, filePath);
+  } finally {
+    await fs.rm(temporary, { force: true });
+  }
+}
+
 export async function readCompatibleBotSkillSource(filePath: string, slug: string, persist = true): Promise<string> {
   const source = await fs.readFile(filePath, 'utf8');
   const normalized = source.replace(/\r\n/g, '\n');
@@ -240,7 +250,7 @@ export async function readCompatibleBotSkillSource(filePath: string, slug: strin
       ? path.dirname(agentsDir)
       : null;
     await trackManualTeammateWrite({ workspace }, async () => {
-      await fs.writeFile(filePath, migrated, 'utf8');
+      await writeSkillFileAtomic(filePath, migrated);
       invalidateBotSkillCaches(path.dirname(path.dirname(path.dirname(filePath))));
     });
   }
@@ -622,7 +632,7 @@ export async function saveBotSkillSource(userDataDir: string, botId: string, slu
         await fs.rename(resolveSkillDir(userDataDir, botId, slug, !enabled), skillDir);
       }
       await fs.mkdir(skillDir, { recursive: true });
-      await fs.writeFile(path.join(skillDir, 'SKILL.md'), source, 'utf8');
+      await writeSkillFileAtomic(path.join(skillDir, 'SKILL.md'), source);
       invalidateBotSkillCaches(key);
     });
   });
@@ -698,10 +708,9 @@ async function writeBotSkill(
   await trackManualTeammateWrite({ botId }, async () => {
     await ensureLayout(userDataDir, botId);
     await fs.mkdir(skillDir, { recursive: true });
-    await fs.writeFile(
+    await writeSkillFileAtomic(
       filePath,
       renderBotSkillFile({ slug, name, description, updatedAt, body }),
-      'utf8',
     );
     invalidateBotSkillCaches(botSkillRootDir(userDataDir, botId));
   });

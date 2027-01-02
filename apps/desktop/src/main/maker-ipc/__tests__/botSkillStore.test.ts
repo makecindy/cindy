@@ -563,3 +563,41 @@ describe('skill files for cloud companions', () => {
     expect(await readBotSkillSource(userDataDir, 'bot_a', 'brew')).toContain('steps');
   });
 });
+
+describe('atomic SKILL.md writes', () => {
+  it('preserves original SKILL.md, propagates ENOSPC, and cleans temp file when saveBotSkill write fails', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bot-skill-atomic-'));
+    try {
+      const first = await saveBotSkill(dir, 'bot_a', {
+        slug: 'alpha',
+        name: 'Alpha',
+        description: 'first',
+        body: 'original body',
+      });
+      const original = await fs.readFile(first.record.filePath, 'utf8');
+      const enospc = Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
+      const origWriteFile = fs.writeFile.bind(fs);
+      const spy = vi.spyOn(fs, 'writeFile').mockImplementation(async (target, data, opts) => {
+        if (String(target).includes('.skill-') && String(target).endsWith('.tmp')) {
+          await origWriteFile(target, 'partial-', opts);
+          throw enospc;
+        }
+        return origWriteFile(target, data, opts);
+      });
+      try {
+        await expect(saveBotSkill(dir, 'bot_a', {
+          slug: 'alpha',
+          name: 'Alpha',
+          description: 'second',
+          body: 'new body',
+        })).rejects.toMatchObject({ code: 'ENOSPC' });
+      } finally {
+        spy.mockRestore();
+      }
+      expect(await fs.readFile(first.record.filePath, 'utf8')).toBe(original);
+      expect(await fs.readdir(path.dirname(first.record.filePath))).toEqual(['SKILL.md']);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+});
