@@ -4,6 +4,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { withCheckoutIndex } from '../checkoutIndexCore';
 import { GitExecError } from '../gitExec';
+import { isConfirmedLongPathCheckoutFailure } from '../longPathCheckout';
 
 const state = vi.hoisted(() => ({ index: '' }));
 vi.mock('../gitExec', async original => ({
@@ -85,4 +86,49 @@ it('does not publish or clean up after the owner guard becomes invalid', async (
   })).rejects.toThrow('owner changed');
   expect(await fs.readFile(state.index, 'utf8')).toBe('old index');
   expect(await fs.readdir(root)).toContain('index.lock');
+});
+
+it('recognizes Windows long-path checkout failures interleaved with git --progress output', async () => {
+  vi.spyOn(os, 'platform').mockReturnValue('win32');
+  const args = ['checkout', '--progress', '--no-recurse-submodules', '--force', 'HEAD'];
+  const withProgress = new GitExecError({
+    args,
+    exitCode: 255,
+    stdout: '',
+    stderr: [
+      'Updating files:  12% (12/100)   \rUpdating files:  50% (50/100)\rerror: unable to create file deep/path/file.txt: Filename too long',
+      'error: unable to create file deep/path/file2.txt: File name too long',
+      'Updating files: 100% (100/100), done.',
+      '',
+    ].join('\r\n'),
+  });
+  expect(isConfirmedLongPathCheckoutFailure(withProgress)).toBe(true);
+
+  await expect(withCheckoutIndex(root, {}, () => {}, async options => {
+    await fs.writeFile(options.extraEnv!.GIT_INDEX_FILE, 'recovery index with progress');
+    throw withProgress;
+  })).rejects.toBe(withProgress);
+  expect(await fs.readFile(state.index, 'utf8')).toBe('recovery index with progress');
+
+  const progressOnly = new GitExecError({
+    args,
+    exitCode: 255,
+    stdout: '',
+    stderr: 'Updating files:  50% (50/100)\rUpdating files: 100% (100/100), done.\r\n',
+  });
+  expect(isConfirmedLongPathCheckoutFailure(progressOnly)).toBe(false);
+
+  const mixedError = new GitExecError({
+    args,
+    exitCode: 255,
+    stdout: '',
+    stderr: [
+      'Updating files:  50% (50/100)\rerror: unable to create file deep/path/file.txt: Filename too long',
+      'error: unable to create file other.txt: Permission denied',
+    ].join('\n'),
+  });
+  expect(isConfirmedLongPathCheckoutFailure(mixedError)).toBe(false);
+
+  const emptyStderr = new GitExecError({ args, exitCode: 255, stdout: '', stderr: '' });
+  expect(isConfirmedLongPathCheckoutFailure(emptyStderr)).toBe(false);
 });
