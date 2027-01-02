@@ -95,6 +95,17 @@ function save(ports: McpOAuth, grant: Grant, signal?: AbortSignal) {
   ports.write(JSON.stringify(grant));
 }
 
+function requireValidAuthorizationServerMetadata(
+  server: URL,
+  issuer: string,
+  metadata: Awaited<ReturnType<typeof discoverAuthorizationServerMetadata>>,
+): asserts metadata is Grant['metadata'] {
+  requireValid(metadata && new URL(metadata.issuer).href === new URL(issuer).href);
+  for (const address of [metadata.authorization_endpoint, metadata.token_endpoint, metadata.registration_endpoint]) {
+    requireValid(address && endpoint(server, address).origin === new URL(issuer).origin);
+  }
+}
+
 export async function login(server: URL, ports: McpOAuth, challenge: ReturnType<typeof extractWWWAuthenticateParams>) {
   const signal = ports.signal?.();
   checkActive(ports, signal);
@@ -112,10 +123,7 @@ export async function login(server: URL, ports: McpOAuth, challenge: ReturnType<
   requireValid(issuer && !endpoint(server, issuer).search);
   const metadata = await discoverAuthorizationServerMetadata(issuer, { fetchFn });
   checkActive(ports, signal);
-  requireValid(metadata && new URL(metadata.issuer).href === new URL(issuer).href);
-  for (const address of [metadata.authorization_endpoint, metadata.token_endpoint, metadata.registration_endpoint]) {
-    requireValid(address && endpoint(server, address).origin === new URL(issuer).origin);
-  }
+  requireValidAuthorizationServerMetadata(server, issuer, metadata);
   const state = randomBytes(32).toString('base64url');
   let finish!: (code: string) => void;
   let onAbort: (() => void) | undefined;
@@ -203,16 +211,43 @@ function isTransientRefreshFailure(error: unknown): boolean {
 }
 
 const renewing = new WeakMap<object, { raw: string; promise: Promise<void> }>();
+async function rediscoverMovedTokenEndpoint(server: URL, grant: Grant, signal?: AbortSignal) {
+  try {
+    const issuer = grant.metadata.issuer;
+    const metadata = await discoverAuthorizationServerMetadata(issuer, { fetchFn: guardedFetch(server, signal) });
+    requireValidAuthorizationServerMetadata(server, issuer, metadata);
+    return metadata.token_endpoint === grant.metadata.token_endpoint ? undefined : metadata;
+  } catch (error) {
+    if (isStoppedError(error, signal)) throw error;
+    return undefined;
+  }
+}
+
+async function requestRefresh(server: URL, grant: Grant, metadata: Grant['metadata'], signal?: AbortSignal) {
+  requireValid(grant.tokens.refresh_token);
+  return refreshAuthorization(metadata.issuer, {
+    metadata, clientInformation: grant.client, refreshToken: grant.tokens.refresh_token,
+    resource: grant.resource, fetchFn: guardedFetch(server, signal),
+  });
+}
+
 async function renew(server: URL, ports: McpOAuth, raw: string, grant: Grant, signal?: AbortSignal) {
   try {
     checkActive(ports, signal);
-    requireValid(grant.tokens.refresh_token);
-    const tokens = await refreshAuthorization(grant.metadata.issuer, {
-      metadata: grant.metadata, clientInformation: grant.client, refreshToken: grant.tokens.refresh_token,
-      resource: grant.resource, fetchFn: guardedFetch(server, signal),
-    });
+    let metadata = grant.metadata;
+    let tokens: Grant['tokens'];
+    try {
+      tokens = await requestRefresh(server, grant, metadata, signal);
+    } catch (error) {
+      if (isStoppedError(error, signal) || !isTransientRefreshFailure(error)) throw error;
+      const moved = await rediscoverMovedTokenEndpoint(server, grant, signal);
+      if (!moved) throw error;
+      checkActive(ports, signal);
+      metadata = moved;
+      tokens = await requestRefresh(server, grant, metadata, signal);
+    }
     checkActive(ports, signal);
-    if (ports.read() === raw) save(ports, { ...grant, tokens }, signal);
+    if (ports.read() === raw) save(ports, { ...grant, metadata, tokens }, signal);
   } catch (error) {
     if (isStoppedError(error, signal)) throw error;
     if (isTransientRefreshFailure(error)) throw new Error('MCP_OAUTH_REFRESH_FAILED');
