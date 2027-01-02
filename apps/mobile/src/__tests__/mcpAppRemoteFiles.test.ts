@@ -101,7 +101,10 @@ it('ramps to bounded concurrency after validating the first two blocks, preserve
     '10000000-0000-4000-8000-000000000002',
   ];
   const raw = new Uint8Array(size);
-  for (let i = 0; i < size; i++) raw[i] = (i * 17 + 3) & 0xff;
+  for (let i = 0; i < size; i++) {
+    const blockIdx = Math.floor(i / MCP_APP_FILE_BLOCK_BYTES);
+    raw[i] = (i * 17 + blockIdx * 53 + 3) & 0xff;
+  }
   const blockData = (offset: number) => Buffer.from(raw.subarray(offset, offset + MCP_APP_FILE_BLOCK_BYTES)).toString('base64');
 
   let active = 0;
