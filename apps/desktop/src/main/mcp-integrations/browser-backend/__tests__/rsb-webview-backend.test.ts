@@ -3112,6 +3112,15 @@ describe('RsbWebviewBackend — uploads and page dialogs', () => {
       expect(midShot.ok).toBe(true);
       expect((midShot.data as { lateDownloads?: unknown }).lateDownloads).toBeUndefined();
 
+      const midDomRead = await backend.call({
+        action: 'act',
+        __mcpSessionId: 's1',
+        targetId: 't1',
+        request: { kind: 'evaluate', targetId: 't1', fn: '() => "probe"', domRead: { kind: 'text' } },
+      } as never);
+      expect(midDomRead.ok).toBe(true);
+      expect((midDomRead.data as { lateDownloads?: unknown }).lateDownloads).toBeUndefined();
+
       const freshNext = await backend.call({
         action: 'console',
         __mcpSessionId: 's1',

@@ -210,6 +210,7 @@ export class RsbWebviewArtifacts {
     this.observeDownloads(wc);
     const prep = { webContents: wc, sessionId: context.sessionId, cancelled: false };
     this.preparingCaptures.add(prep);
+    let capture: ArtifactCapture;
     let directory: string;
     try {
       const rootDir = this.rootDir();
@@ -226,54 +227,41 @@ export class RsbWebviewArtifacts {
       directory = await fs.promises.mkdtemp(
         path.join(parent, `${Date.now().toString(36)}-${captureSequence.toString(36)}-`),
       );
-    } finally {
-      this.preparingCaptures.delete(prep);
-    }
-    if (this.disposed) {
-      await this.removeDirectory(directory);
-      this.assertActive();
-    }
-    if (prep.cancelled) {
-      await this.removeDirectory(directory);
-      for (const bg of this.backgroundCaptures) {
-        if (bg.capture.webContents === wc && bg.capture.accepting) bg.closeWindow();
+      if (this.disposed) {
+        await this.removeDirectory(directory);
+        this.assertActive();
       }
-      const guardCapture: ArtifactCapture = {
+      capture = {
         id: `${Date.now().toString(36)}-${captureSequence.toString(36)}`,
         sessionId: context.sessionId,
         webContents: wc,
         directory,
-        accepting: false,
-        backgroundBlocked: true,
+        accepting: !prep.cancelled,
+        backgroundBlocked: prep.cancelled,
         opToken: context.opToken,
         pending: [],
         usedNames: new Set(),
         reservedBytes: 0,
       };
-      this.captures.set(wc, guardCapture);
+      if (!prep.cancelled) {
+        for (const bg of this.backgroundCaptures) {
+          if (bg.capture.webContents === wc && bg.capture.accepting) bg.closeWindow();
+        }
+      }
+      this.captures.set(wc, capture);
+    } finally {
+      this.preparingCaptures.delete(prep);
+    }
+    if (prep.cancelled) {
       try {
+        await this.removeDirectory(directory);
         const value = await action();
         this.assertActive();
         return { value, downloads: [] };
       } finally {
-        this.captures.delete(wc);
+        if (this.captures.get(wc) === capture) this.captures.delete(wc);
       }
     }
-    const capture: ArtifactCapture = {
-      id: `${Date.now().toString(36)}-${captureSequence.toString(36)}`,
-      sessionId: context.sessionId,
-      webContents: wc,
-      directory,
-      accepting: true,
-      opToken: context.opToken,
-      pending: [],
-      usedNames: new Set(),
-      reservedBytes: 0,
-    };
-    for (const bg of this.backgroundCaptures) {
-      if (bg.capture.webContents === wc && bg.capture.accepting) bg.closeWindow();
-    }
-    this.captures.set(wc, capture);
 
     let value: T;
     let actionDoneAt = 0;

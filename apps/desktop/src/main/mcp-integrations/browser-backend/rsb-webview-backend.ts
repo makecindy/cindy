@@ -1816,9 +1816,18 @@ export class RsbWebviewBackend implements BrowserBackend {
       });
       this.assertActive();
       const res = result && typeof result === 'object' ? (result as unknown as BackendResult) : null;
+      const isInternalDomRead = Boolean(
+        req
+        && req.action === 'act'
+        && req.request
+        && typeof req.request === 'object'
+        && 'domRead' in req.request
+        && (req.request as { domRead?: unknown }).domRead !== undefined,
+      );
       if (
         req
         && req.action !== 'screenshot'
+        && !isInternalDomRead
         && res?.ok
         && res.data
         && typeof res.data === 'object'
