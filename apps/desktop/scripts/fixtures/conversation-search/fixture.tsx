@@ -4,8 +4,10 @@ import { forbid, mountPage, subscription } from '../../ui-page/harness';
 import {
   ConversationSearchBox,
   SearchResultsBody,
+  useConversationSearch,
   type SearchResultTaskMenuActions,
 } from '../../../src/renderer/features/cc-agent/sidebar/ConversationSearchBox';
+import { SidebarInlineSearch } from '../../../src/renderer/features/cc-agent/sidebar/SidebarInlineSearch';
 import {
   buildFallbackSessionFromSearchSummary,
   createSearchResultTaskMenuActions,
@@ -99,6 +101,18 @@ const fixtureTaskMenu: SearchResultTaskMenuActions = createSearchResultTaskMenuA
   projectOptions: [],
 });
 
+const noProjects: [] = [];
+function InlineSearchRow() {
+  const search = useConversationSearch({ enabled: true, navigate: () => {}, allKnownProjects: noProjects });
+  return (
+    <div className="p-3">
+      <div data-row="above" className="h-8" />
+      <SidebarInlineSearch search={search} allKnownProjects={noProjects} openSignal={0} />
+      <div data-row="below" className="h-8" />
+    </div>
+  );
+}
+
 mountPage({
   route: '/',
   host: {
@@ -133,7 +147,7 @@ mountPage({
       openSessionInNewWindow: forbid('maker.openSessionInNewWindow'),
     },
   },
-  render: (ctx) => ctx.case === 'pinned-filter' ? (
+  render: (ctx) => ctx.case.startsWith('inline') ? <InlineSearchRow /> : ctx.case === 'pinned-filter' ? (
     <ConversationSearchBox navigate={() => {}} allKnownProjects={filterProjects} allowedSessionIds={[]}
       hiddenProjectKeys={new Set()} defaultOpen />
   ) : (

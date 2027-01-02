@@ -983,6 +983,7 @@ export function MessageRenderer(incomingProps: {
   emptyTestID?: string;
   emptyMessage?: string;
   queueFooter?: ReactNode;
+  inlineFeedbackInteraction?: boolean;
   hasPendingInteraction?: boolean;
   onUserScrollBegin?: () => void;
   scrollResetKey?: string;
@@ -1098,6 +1099,7 @@ export function MessageRenderer(incomingProps: {
   loadEarlierProgressKey,
   focusedRequestKey,
   queueFooter,
+  inlineFeedbackInteraction,
   hasPendingInteraction = false,
   onUserScrollBegin,
   scrollResetKey,
@@ -5061,7 +5063,7 @@ export function MessageRenderer(incomingProps: {
         contentContainerStyle={[
           styles.messages,
           bottomAligned ? styles.messagesNativelyAtEnd : styles.messagesWithRoot,
-          conversationHeader ? styles.messagesBelowOriginal : undefined,
+          conversationHeader || inlineFeedbackInteraction ? styles.messagesMeasuredByContent : undefined,
           { paddingBottom: bottomPadding, paddingTop: topPadding },
           viewportLayout.wideViewport && styles.messagesWide,
           viewportLayout.wideViewport && { maxWidth: viewportLayout.contentMaxWidth },
@@ -12209,7 +12211,7 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   messageListScroller: Platform.OS === 'android' ? { flex: 1, overflow: 'visible' } : { flex: 1 },
   jumpAnchor: { bottom: 0, position: 'absolute', top: 0, width: '100%' },
   messagesWithRoot: { justifyContent: 'flex-start' },
-  messagesBelowOriginal: Platform.OS === 'android' ? { position: 'absolute', width: '100%', minHeight: '100%' } : {},
+  messagesMeasuredByContent: Platform.OS === 'android' ? { position: 'absolute', width: '100%', minHeight: '100%' } : {},
   messagesAtEnd: { marginTop: Platform.OS === 'android' ? 'auto' : undefined },
   messagesNativelyAtEnd: { minHeight: Platform.OS === 'android' ? 0 : undefined },
   messages: {

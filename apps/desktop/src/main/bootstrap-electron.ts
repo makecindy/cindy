@@ -845,6 +845,10 @@ import { readMainHeapSamplingFlag, startMainHeapSampling } from './process-monit
 import { readMainRegexpDiagnosticsFlag, startMainRegexpDiagnostics } from './process-monitor/regexp-diagnostics.js';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { createEventLoopDelayCounters, startMemoryLog } from './process-monitor/memory-log.js';
+import {
+  formatMainWindowMemorySample,
+  registerMainWindowMemorySampleIpc,
+} from './process-monitor/main-window-memory.js';
 import { disposeWindowsProcessScanWorkers } from './process-monitor/windowsProcessScanWorkerClient.js';
 import {
   initAppBadgeService,
@@ -8261,6 +8265,7 @@ const registerIpcHandlers = () => {
   registerWindowMaximizedStateIpc();
   registerMainConfirmationIpc();
   registerUnsentWorkIpc();
+  registerMainWindowMemorySampleIpc();
   if (hasStaleMacLoginSessionNotice()) {
     const showStaleLoginSessionNotice = () => {
       if (!hasStaleMacLoginSessionNotice()) return true;
@@ -13112,16 +13117,20 @@ async function initializeReadyDesktop(): Promise<void> {
     eventLoopDelayHistogram.reset();
     eventLoopDelayHistogram.enable();
   });
+  const memoryLog = createLogger('memory-usage');
   const stopMemoryLog = startMemoryLog({
     getMetrics: () => app.getAppMetrics(),
     getProcessMemoryInfo: () => process.getProcessMemoryInfo(),
+    sampleExtraLines: async (metrics) => [
+      await formatMainWindowMemorySample(mainWindowRef, metrics, { log: memoryLog }),
+    ],
     memoryUsage: () => process.memoryUsage(),
     counters: () => ({
       mcpBridgeSessions: countLiveBridgeMcpSessions(),
       ...remoteMediaMemoryCounters(),
       ...eventLoopDelay.counters(),
     }),
-    log: createLogger('memory-usage'),
+    log: memoryLog,
     intervalMs: app.isPackaged ? 10 * 60_000 : 30_000,
   });
   onQuit('memory-usage-log', () => {

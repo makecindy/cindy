@@ -138,7 +138,9 @@
     "clearSearch": "清除搜尋",
     "loadingDevices": "正在讀取電腦…",
     "openFailedTitle": "無法接收分享",
-    "openFailedMessage": "請從原應用程式重新分享。"
+    "openFailedMessage": "請從原應用程式重新分享。",
+    "openFailedTooLargeMessage": "檔案太大，Cindy 無法開啟。請改用較小的檔案。",
+    "openFailedNoSpaceMessage": "手機儲存空間不足，無法開啟這個檔案。請清出一些空間後再試。"
   },
   "holdToTalk": {
     "releaseToSend": "放開 傳送",

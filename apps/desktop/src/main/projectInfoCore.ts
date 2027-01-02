@@ -297,6 +297,10 @@ async function writeProjectInfoCore(
         : []),
       ...(directories ?? []),
     ];
+    const disjointProjectPaths: string[] = [
+      ...(projectKey !== 'local:' ? [projectKey.slice(6)] : []),
+      ...(directories ?? []).map((item) => item.path),
+    ];
     let usedRetryAuthorization = false;
     const checkSelection = async (checkOnly: boolean) => {
       if (
@@ -311,10 +315,7 @@ async function writeProjectInfoCore(
           repositoryUrl: parsedRepository.url,
           importParent,
           requested: requestedSelection,
-          projectPaths: [
-            ...(projectKey === 'local:' ? [] : [projectKey.slice(6)]),
-            ...requestedSelection.map((item) => item.path),
-          ],
+          projectPaths: disjointProjectPaths,
         });
         if (retryAuthorized) {
           usedRetryAuthorization = true;
@@ -328,6 +329,7 @@ async function writeProjectInfoCore(
         previous: [],
         checkOnly,
         requested: requestedSelection,
+        projectPaths: disjointProjectPaths,
       });
     };
     const confirmImport =

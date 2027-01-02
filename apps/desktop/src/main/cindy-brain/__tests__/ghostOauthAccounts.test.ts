@@ -4915,3 +4915,61 @@ describe('expired default account promotion and fail-closed diagnostics (#14555)
     });
   });
 });
+
+describe('setClientConfig 替换客户端凭据时保住旧密钥', () => {
+  function replaceSetup(options: { transientReadFailures: number; storeClientIdFails: boolean }) {
+    const vault = seededVault();
+    const read = vault.read;
+    let remainingReadFailures = options.transientReadFailures;
+    const secretName = `${KEY}-client-secret`;
+    const isSecretRead = (ghostId: string, key: string) => ghostId === GHOST && key === secretName;
+    vault.read = (ghostId, key) => {
+      if (isSecretRead(ghostId, key) && remainingReadFailures > 0) {
+        remainingReadFailures -= 1;
+        return null;
+      }
+      return read(ghostId, key);
+    };
+    vault.readStrict = (ghostId, key) => {
+      if (isSecretRead(ghostId, key) && remainingReadFailures > 0) {
+        remainingReadFailures -= 1;
+        throw new Error('READ_FAILED');
+      }
+      return read(ghostId, key);
+    };
+    const store = vault.store;
+    vault.store = (ghostId, key, value) => {
+      if (options.storeClientIdFails && key === `${KEY}-client-id`) return false;
+      return store(ghostId, key, value);
+    };
+    const mgr = new GhostOauthAccountManager({ vault, fetchImpl: vi.fn() as unknown as typeof fetch, openExternal: vi.fn() });
+    return { mgr, vault, read };
+  }
+
+  it('读取旧密钥瞬时失败且客户端 ID 写入也失败 → 抛出读取失败且旧密钥仍在', () => {
+    const { mgr, read } = replaceSetup({ transientReadFailures: 1, storeClientIdFails: true });
+    expect(() => mgr.setClientConfig(GHOST, KEY, 'cid-new')).toThrow('READ_FAILED');
+    expect(read(GHOST, `${KEY}-client-secret`)).toBe('csec');
+    expect(read(GHOST, `${KEY}-client-id`)).toBe('cid');
+  });
+
+  it('读取旧密钥瞬时失败 → 不删除旧密钥也不写入新客户端 ID', () => {
+    const { mgr, read } = replaceSetup({ transientReadFailures: 1, storeClientIdFails: false });
+    expect(() => mgr.setClientConfig(GHOST, KEY, 'cid-new')).toThrow('READ_FAILED');
+    expect(read(GHOST, `${KEY}-client-secret`)).toBe('csec');
+    expect(read(GHOST, `${KEY}-client-id`)).toBe('cid');
+  });
+
+  it('旧密钥读取正常但客户端 ID 写入失败 → 回滚恢复旧密钥', () => {
+    const { mgr, read } = replaceSetup({ transientReadFailures: 0, storeClientIdFails: true });
+    expect(mgr.setClientConfig(GHOST, KEY, 'cid-new')).toBe(false);
+    expect(read(GHOST, `${KEY}-client-secret`)).toBe('csec');
+  });
+
+  it('旧密钥读取正常且写入成功 → 清除旧密钥并更新客户端 ID', () => {
+    const { mgr, read } = replaceSetup({ transientReadFailures: 0, storeClientIdFails: false });
+    expect(mgr.setClientConfig(GHOST, KEY, 'cid-new')).toBe(true);
+    expect(read(GHOST, `${KEY}-client-secret`)).toBeNull();
+    expect(read(GHOST, `${KEY}-client-id`)).toBe('cid-new');
+  });
+});

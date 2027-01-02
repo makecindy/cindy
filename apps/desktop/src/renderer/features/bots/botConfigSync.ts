@@ -44,8 +44,9 @@ export type BotConfigSyncErrorCode =
 
 export interface CreatedRemoteSyncTarget {
   botId: string;
-  deviceId: string;
+  deviceId: string | null;
   name: string;
+  localProfile?: BotProfile;
 }
 
 export class BotConfigSyncError extends Error {
@@ -907,6 +908,7 @@ export async function syncBotConfigAcrossDevices(input: {
       ...(config.capabilities.systemSkillsOff ? { systemSkillsOff: [...config.capabilities.systemSkillsOff] } : {}),
     };
     const avatarColor = normalizePortableAvatarColor(config.avatarColor);
+    let createdLocalTarget: CreatedRemoteSyncTarget | undefined;
     try {
       targetBot = await addBotProfileAndWait({
         name: localTarget.name.trim(),
@@ -923,10 +925,13 @@ export async function syncBotConfigAcrossDevices(input: {
         ...(config.capabilities.skills ? { skills: [...config.capabilities.skills] } : {}),
         ...(Object.keys(createCapabilities).length > 0 ? { capabilities: createCapabilities } : {}),
       });
+      createdLocalTarget = { botId: targetBot.id, deviceId: null, name: targetBot.name, localProfile: targetBot };
       assertCurrent();
       targetBot = await ensureLocalCanonicalSession(targetBot, assertCurrent);
     } catch (error) {
-      throw classifyRemoteError(error);
+      const classified = classifyRemoteError(error);
+      if (classified.code === 'OWNER_CHANGED' || !createdLocalTarget) throw classified;
+      throw new BotConfigSyncError(classified.code, classified.message, createdLocalTarget);
     }
 
     if (targetBot.canonicalSessionId) {

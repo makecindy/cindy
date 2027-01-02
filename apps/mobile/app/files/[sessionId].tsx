@@ -103,6 +103,7 @@ import {
   remoteFileMediaUrl,
 } from '@/session/fileBrowserGallery';
 import { useFileBrowserMedia } from '@/session/useFileBrowserMedia';
+import { useStableCallback } from '@/hooks/useStableCallback';
 import { useFileThumbnail } from '@/session/fileThumbnails';
 import {
   ImageLightbox,
@@ -110,7 +111,7 @@ import {
   type ImageLightboxAnnotationConfig,
 } from '@/session/ImageLightbox';
 import type { MobileMessageGalleryImage } from '@/session/messageGallery';
-import type { MobileRemoteMediaPresignResult } from '@/session/remoteMedia';
+import { isDesktopLocalMediaUrl, type MobileRemoteMediaPresignResult } from '@/session/remoteMedia';
 import { imageMimeFromUrl } from '@/session/remoteMediaDiskCache';
 import { downloadRemoteMediaShareTemp } from '@/session/remoteMediaDiskCacheExpo';
 import { nativeFileSave } from '@/session/nativeFileSave';
@@ -133,6 +134,25 @@ const GRID_COLUMNS = 3;
 const NOTICE_DISMISS_MS = 2500;
 const REVALIDATE_MIN_INTERVAL_MS = 10_000;
 const SEARCH_FILES_CAP = 20000;
+
+async function resolveLatestLightboxImage(
+  resolveFileMedia: ReturnType<typeof useFileBrowserMedia>,
+  media: MobileMessageGalleryImage['payload']['media'],
+  displayUri: string,
+  mimeType?: string,
+  signal?: AbortSignal,
+) {
+  if (!isDesktopLocalMediaUrl(media.url)) {
+    return {
+      url: displayUri,
+      mime: mimeType ?? imageMimeFromUrl(displayUri) ?? 'image/jpeg',
+    };
+  }
+  const resolved = await resolveFileMedia(media, { latest: true, ...(signal ? { signal } : {}) });
+  const url = resolved.url;
+  const mime = resolved.mimeType || mimeType || imageMimeFromUrl(url) || 'image/jpeg';
+  return { url, mime };
+}
 
 export default function RemoteFileBrowserScreen() {
   const { sessionId, deviceId } = useLocalSearchParams<{ sessionId: string; deviceId?: string }>();
@@ -429,31 +449,34 @@ function RemoteFileBrowserContent() {
     setLightbox({ images, initialUrl: url });
   }, [absolutePathOf, galleryImages]);
 
-  const shareLightboxImage = useCallback(async (
+  const shareLightboxImage = useStableCallback(async (
     media: MobileMessageGalleryImage['payload']['media'],
     displayUri: string,
     mimeType?: string,
   ) => {
     try {
-      const mime = mimeType ?? imageMimeFromUrl(displayUri) ?? 'image/jpeg';
-      const localUri = await downloadRemoteMediaShareTemp(displayUri, mime, media.title);
+      const { url, mime } = await resolveLatestLightboxImage(resolveFileMedia, media, displayUri, mimeType);
+      const localUri = await downloadRemoteMediaShareTemp(url, mime, media.title);
       if (!localUri) throw new Error('failed to obtain local image file');
+      if (unmountedRef.current) return;
       const sharing = await import('expo-sharing');
+      if (unmountedRef.current) return;
       await sharing.shareAsync(localUri, { mimeType: mime });
     } catch {
       showNotice(t('files.browser.shareFailed'));
     }
-  }, [showNotice, t]);
+  });
   const saveAvailable = !!nativeFileSave();
-  const saveLightboxImage = useCallback(async (
+  const saveLightboxImage = useStableCallback(async (
     media: MobileMessageGalleryImage['payload']['media'],
     displayUri: string,
     mimeType: string | undefined,
     signal: AbortSignal,
   ) => {
-    const mime = mimeType ?? imageMimeFromUrl(displayUri) ?? 'image/jpeg';
-    await saveMediaUrlToPhone(displayUri, mime, media.title || 'image', signal);
-  }, []);
+    const { url, mime } = await resolveLatestLightboxImage(resolveFileMedia, media, displayUri, mimeType, signal);
+    if (signal.aborted) return;
+    await saveMediaUrlToPhone(url, mime, media.title || 'image', signal);
+  });
 
   const openItem = useCallback((item: FileBrowserGridItem) => {
     if (item.kind === 'dir') {

@@ -1080,3 +1080,40 @@ export function createChatGroupManagement(ports: {
     },
   };
 }
+
+export function isStandaloneGroupTopicRoot(message: Message): boolean {
+  return !message.threadRootId
+    && !message.deleted
+    && message.origin !== 'system'
+    && message.origin !== 'integration'
+    && !readBotGroupThreadShareCard(message)
+    && !message.content.some(block =>
+      block.type === 'card'
+      && (block.namespace === 'cindy.plan'
+        || block.namespace === 'cindy.group-notice'
+        || block.namespace === 'cindy.local-history'),
+    );
+}
+
+export function hasGroupThreadReplyHydrationHint(params: {
+  rootId: string;
+  rootSeq?: string;
+  followedRootIds: ReadonlySet<string>;
+  mentionRootIds?: ReadonlySet<string>;
+  readSeqByRoot: ReadonlyMap<string, bigint>;
+  priorityRootIds: ReadonlySet<string>;
+}): boolean {
+  if (params.mentionRootIds?.has(params.rootId) || params.followedRootIds.has(params.rootId)) {
+    return true;
+  }
+  return params.rootSeq !== undefined
+    ? (params.readSeqByRoot.get(params.rootId) ?? 0n) > BigInt(params.rootSeq)
+    : params.priorityRootIds.has(params.rootId);
+}
+
+export function resolveGroupThreadSummaryLocked(
+  root: Pick<Message, 'locked'> | undefined,
+  cachedLocked: boolean | undefined,
+): boolean | undefined {
+  return root ? Boolean(root.locked) : cachedLocked;
+}

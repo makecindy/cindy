@@ -1519,7 +1519,8 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
         }
         if (inFlight.has(key) || !deps.canRun(record)) continue;
         if (record.state === 'failed' && (record.cancelRequested ? hasUncreatedHostSession(record)
-          : record.retryAfterConfirmedMiss || isDurableOutboxUnsent(record))) continue;
+          : record.retryAfterConfirmedMiss
+            || (isDurableOutboxUnsent(record) && record.historyConfirmation !== 'requested'))) continue;
         if ((due.get(key) ?? 0) > Date.now() && (!manualRequest(record) || attempted.has(record))) continue;
         candidates.set(key, record);
       }

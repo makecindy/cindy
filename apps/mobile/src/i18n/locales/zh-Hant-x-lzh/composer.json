@@ -138,7 +138,9 @@
     "clearSearch": "清除尋文",
     "loadingDevices": "方讀機錄…",
     "openFailedTitle": "無法接收分享",
-    "openFailedMessage": "請從原應用程式重新分享。"
+    "openFailedMessage": "請從原應用程式重新分享。",
+    "openFailedTooLargeMessage": "檔案過大，Cindy 無法開啟。請換較小的檔案。",
+    "openFailedNoSpaceMessage": "手機儲存空間不足，無法開啟此檔案。請騰出空間後再試。"
   },
   "holdToTalk": {
     "releaseToSend": "釋指 則發",
