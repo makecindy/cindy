@@ -183,6 +183,20 @@ export function hasLocalModeTransition(profile: string) {
   return fs.lstatSync(path.join(profile, intentFile), { bigint: true, throwIfNoEntry: false }) !== undefined;
 }
 
+export function pendingCloudToLocalTransitionOwner(profile: string, lease: Lease): string | null {
+  const disk = openProfile(profile, lease);
+  try {
+    const intent = journal(disk);
+    if (!intent || intent.from.mode !== 'cloud' || intent.to.mode !== 'local' || disk.mode() !== 'cloud') return null;
+    return intent.from.owner;
+  } finally { disk.close(); }
+}
+
+export function persistedCloudOwnerProof(session: ReturnType<typeof parseAuthSessionRecord>, vault: ReturnType<typeof readAuthAccountVaultFromStore>, owner: string) {
+  const active = vault.activeAccountKey ? vault.resources[vault.activeAccountKey] : undefined;
+  return !session || !active || active.realm !== session.realm || active.refreshToken !== session.refreshToken ? 'unprovable' as const : active.metadata.membershipId === owner ? 'match' as const : 'other-owner' as const;
+}
+
 export function readsLocalStartup(profile: string, lease: Lease) {
   try { return readHostStartupMode(profile, lease) === 'local'; } catch { return false; }
 }
@@ -271,12 +285,9 @@ export async function verifyPersistedCloudOwner(
   const store = await ports.readStore();
   const session = parseAuthSessionRecord(store.read(AUTH_SESSION_KEY));
   if (!session) throw createIpcError('PRECONDITION_FAILED', 'Signed-in account changed');
-  const vault = readAuthAccountVaultFromStore(store, { allowUnreadable: true });
-  const activeResource = vault.activeAccountKey ? vault.resources[vault.activeAccountKey] : undefined;
-  if (activeResource && activeResource.realm === session.realm && activeResource.refreshToken === session.refreshToken) {
-    if (activeResource.metadata.membershipId === owner) return;
-    throw createIpcError('PRECONDITION_FAILED', 'Signed-in account changed');
-  }
+  const proof = persistedCloudOwnerProof(session, readAuthAccountVaultFromStore(store, { allowUnreadable: true }), owner);
+  if (proof === 'match') return;
+  if (proof === 'other-owner') throw createIpcError('PRECONDITION_FAILED', 'Signed-in account changed');
   let resolved: { id: string } | null = null;
   try {
     resolved = await ports.resolveAccountUser(owner, session.realm);
