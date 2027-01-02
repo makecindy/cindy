@@ -1876,6 +1876,7 @@ export class Scheduler extends EventEmitter {
       }
       onDetached?.();
       void background
+        .then((result) => (result.deferred ? undefined : this.answerMissedOnce(schedule)))
         .catch((err) => {
           this.logger?.warn?.('schedule detached runNow failed', {
             scheduleId: schedule.id,

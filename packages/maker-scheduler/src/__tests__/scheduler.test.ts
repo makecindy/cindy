@@ -10344,6 +10344,21 @@ describe('interval phase preservation and pr-status watch concurrency guard', ()
       await scheduler.stop();
     });
 
+    it('settles the miss when a detached catch-up run finishes without reporting a turn', async () => {
+      const storage = new InMemoryStorage();
+      const clock = new FakeClock();
+      clock.setTo(at('2027-01-02T12:00:00'));
+      seed(storage);
+      const { scheduler } = makeHarness({ storage, clock, runnerImpl: async () => ({ sessionId: 'bound-task' }) });
+      await scheduler.start();
+      await scheduler.runNow('once', { returnOnAccept: true });
+      await vi.waitFor(async () => {
+        const run = (await storage.listRuns('once')).find(item => item.firedAt === planned);
+        expect(run?.status).toBe('skipped');
+      });
+      await scheduler.stop();
+    });
+
     it('keeps the miss in the history, settled, once a new time is set', async () => {
       const { scheduler, storage } = await startAt('2027-01-02T12:00:00');
       const reported = (await storage.get('once'))!;
