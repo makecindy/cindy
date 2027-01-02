@@ -15,6 +15,14 @@ import { inspectSettingsFile, isSettingBoolean, isSettingStringList, isSettingsO
 import { controlFileVersion, observeControlCommits } from './controlCommitCore.js';
 import { DEVICE_LINK_SETTINGS_FILE } from './newProfileDefaults.js';
 
+export class DeviceLinkSettingsWriteLockError extends Error {
+  readonly code = 'SETTINGS_WRITE_LOCK_UNAVAILABLE';
+  constructor(key: string) {
+    super(`device-link settings write lock unavailable (key=${key})`);
+    this.name = 'DeviceLinkSettingsWriteLockError';
+  }
+}
+
 export interface DeviceLinkSettings {
   memberEpochs?: Record<string, number>;
   agentNetEnabled?: boolean;
@@ -425,11 +433,19 @@ function projectRemoteControlAccount(current: DeviceLinkSettings, account: strin
 }
 
 let lastReadAccount: string | null | false | undefined;
+let remoteDesktopStopGuard: (() => boolean) | null = null;
+function setRemoteDesktopStopGuard(guard: (() => boolean) | null): void {
+  remoteDesktopStopGuard = guard;
+}
 function readDeviceLinkSettings(forceRead: boolean | 'published' = false, maxAgeMs = 0): DeviceLinkSettings {
   const account = remoteControlAccount();
   const accountChanged = lastReadAccount !== account;
   lastReadAccount = account;
-  return projectRemoteControlAccount(readStoredSettings(forceRead || accountChanged, maxAgeMs), account);
+  const projected = projectRemoteControlAccount(readStoredSettings(forceRead || accountChanged, maxAgeMs), account);
+  if (projected.remoteDesktopEnabled && remoteDesktopStopGuard?.()) {
+    return { ...projected, remoteDesktopEnabled: false };
+  }
+  return projected;
 }
 
 function readStoredSettings(forceRead: boolean | 'published' = false, maxAgeMs = 0): DeviceLinkSettings {
@@ -702,7 +718,7 @@ function queueSettingsWrite<K extends keyof DeviceLinkSettings>(
     const unlock = await acquireWriteLock(file);
     if (!unlock) {
       log.error('device-link settings write lock unavailable, refusing unlocked write', { key });
-      throw new Error(`device-link settings write lock unavailable (key=${String(key)})`);
+      throw new DeviceLinkSettingsWriteLockError(String(key));
     }
     let written: DeviceLinkSettings[K];
     try {
@@ -897,5 +913,5 @@ async function setPeerPathPreference(
 }
 
 const __testing = { normalize };
-return { activateRemoteControlAccount, inspectDeviceLinkSettings, readDeviceLinkSettings, onDeviceLinkSettingChanged, updateDeviceLinkSetting, writeDeviceLinkSetting, readLastKnownDeviceNames, writeLastKnownDeviceNames, setDeviceControlEnabled, setPeerPathPreference, rememberLastKnownDeviceName, forgetLastKnownDeviceName, normalizeCachedDeviceName, isPlaceholderDeviceName, __testing };
+return { activateRemoteControlAccount, inspectDeviceLinkSettings, readDeviceLinkSettings, setRemoteDesktopStopGuard, onDeviceLinkSettingChanged, updateDeviceLinkSetting, writeDeviceLinkSetting, readLastKnownDeviceNames, writeLastKnownDeviceNames, setDeviceControlEnabled, setPeerPathPreference, rememberLastKnownDeviceName, forgetLastKnownDeviceName, normalizeCachedDeviceName, isPlaceholderDeviceName, __testing };
 }

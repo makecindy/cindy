@@ -52,6 +52,9 @@ describe('attached client data isolation source contracts', () => {
     const starts = bootstrapSrc.split('startDesktopStandby({').length - 1;
     expect(starts).toBe(1);
     expect(bootstrapSrc).toContain('if (!hostClientMode && app.isPackaged && !getInstanceConfig()) {\n    await consumeDesktopStop(');
+    const consumeIdx = bootstrapSrc.indexOf('await consumeDesktopStop(');
+    expect(bootstrapSrc.slice(consumeIdx, consumeIdx + 220)).toContain('.catch(');
+    expect(bootstrapSrc.slice(consumeIdx, consumeIdx + 220)).toContain('setRemoteDesktopStopGuard(() => hasPendingDesktopStop(');
     const guardIdx = bootstrapSrc.indexOf('} else if (!hostClientMode && app.isPackaged && !getInstanceConfig() && !process.env.CINDY_USER_DATA_DIR &&');
     expect(guardIdx).toBeGreaterThan(-1);
     expect(bootstrapSrc.indexOf('startDesktopStandby({')).toBeGreaterThan(guardIdx);
