@@ -37,6 +37,10 @@ import {
 } from '@/voice-call/useVoicePickers';
 import { VoiceChoiceSheet } from '@/voice-call/VoiceChoiceSheet';
 import { VoicePickerRow } from '@/voice-call/VoicePickerRow';
+import {
+  formatVoiceKeyboardEntryStatus,
+  useVoiceKeyboardStatus,
+} from '@/voice-keyboard/useVoiceKeyboardStatus';
 
 function readParamString(value: string | string[] | undefined): string {
   return Array.isArray(value) ? (value[0] ?? '') : (value ?? '');
@@ -82,6 +86,7 @@ export default function VoiceSettingsScreen() {
     subscribeMobileSpeakerFilter,
     getMobileSpeakerFilterSnapshot,
   );
+  const { status: voiceKeyboardStatus } = useVoiceKeyboardStatus();
   const [selectedDeviceId, setSelectedDeviceId] = useState(requestedDeviceId);
   const [sheetId, setSheetId] = useState<VoicePickerId | null>(null);
   const [sheetVisible, setSheetVisible] = useState(false);
@@ -345,6 +350,16 @@ export default function VoiceSettingsScreen() {
                 ? 'settings.voiceSpeakerFilter.on'
                 : 'settings.voiceSpeakerFilter.off',
             )}
+          />
+        ) : null}
+        {voiceKeyboardStatus.available ? (
+          <ActionInfoRow
+            accessibilityLabel={t('settings.voiceKeyboard.openAccessibility')}
+            key="voice-keyboard"
+            label={t('settings.voiceKeyboard.label')}
+            onPress={() => router.push('/settings/voice-keyboard')}
+            testID="settings.voice.keyboardRow"
+            value={formatVoiceKeyboardEntryStatus(voiceKeyboardStatus, t)}
           />
         ) : null}
       </SettingsGroup>

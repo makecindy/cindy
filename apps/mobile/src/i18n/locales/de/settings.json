@@ -885,5 +885,34 @@
       "unknownOutcome": "Verbindung vor der Bestätigung unterbrochen. Liste wurde aktualisiert.",
       "actionFailed": "MCP-Server konnte nicht aktualisiert werden. Bitte erneut versuchen."
     }
+  },
+  "voiceKeyboard": {
+    "label": "Sprachtastatur",
+    "screenTitle": "Sprachtastatur",
+    "openAccessibility": "Sprachtastatur-Einstellungen öffnen",
+    "statusAdded": "Hinzugefügt",
+    "statusNotAdded": "Nicht hinzugefügt",
+    "statusSetup": "Einrichten",
+    "unavailable": "Nur für internes TestFlight",
+    "step1Title": "Schritt 1 · Tastatur hinzufügen",
+    "systemStatusLabel": "Systemtastatur",
+    "step1Line1": "Unten auf „iOS-Einstellungen öffnen“ tippen und „Tastaturen“ öffnen",
+    "step1Line2": "„Cindy“ und „Vollen Zugriff erlauben“ aktivieren",
+    "openSettings": "iOS-Einstellungen öffnen",
+    "step1Footer": "„Vollen Zugriff erlauben“ synchronisiert nur Audio und überarbeiteten Text mit Cindy. Andere Eingaben werden nie gespeichert.",
+    "step2Title": "Schritt 2 · Sprachkanal aktivieren",
+    "channelStatusLabel": "Sprachkanal",
+    "channelArmed": "Aktiv · noch {{minutes}} Min.",
+    "channelIdle": "Inaktiv",
+    "enableChannel": "Sprachkanal aktivieren",
+    "extendChannel": "Um 15 Min. verlängern",
+    "disableChannel": "Sprachkanal ausschalten",
+    "armFailed": "Sprachkanal konnte nicht aktiviert werden. Mikrofonzugriff für Cindy in den iOS-Einstellungen erlauben und erneut versuchen.",
+    "openSettingsForMic": "iOS-Einstellungen für Mikrofon öffnen",
+    "step2Footer": "iOS erfordert, dass Cindy den Audiokanal aktiv hält. Nach dem Aktivieren bleibt er 15 Minuten lang in jeder App bereit.",
+    "tryTitle": "Schritt 3 · Direkt ausprobieren",
+    "tryPlaceholder": "Hier tippen, Globus-Taste halten, „Cindy“ wählen und einen Satz sprechen…",
+    "tryFooter": "Zum Diktieren halten, für Freisprechen tippen oder nach rechts wischen zum Übersetzen.",
+    "clearDraft": "Leeren"
   }
 }

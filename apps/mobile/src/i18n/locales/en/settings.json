@@ -885,5 +885,34 @@
       "unknownOutcome": "Connection interrupted before confirmation. List refreshed to show current state.",
       "actionFailed": "Could not update MCP server. Try again."
     }
+  },
+  "voiceKeyboard": {
+    "label": "Voice keyboard",
+    "screenTitle": "Voice keyboard",
+    "openAccessibility": "Open voice keyboard settings",
+    "statusAdded": "Added",
+    "statusNotAdded": "Not added",
+    "statusSetup": "Set up",
+    "unavailable": "Internal TestFlight only",
+    "step1Title": "Step 1 · Add system keyboard",
+    "systemStatusLabel": "System keyboard",
+    "step1Line1": "Tap “Open iOS Settings” below, then open “Keyboards”",
+    "step1Line2": "Turn on “Cindy” and “Allow Full Access”",
+    "openSettings": "Open iOS Settings",
+    "step1Footer": "“Allow Full Access” lets the keyboard sync audio and refined text with Cindy. Other typing is never recorded.",
+    "step2Title": "Step 2 · Enable voice channel",
+    "channelStatusLabel": "Voice channel",
+    "channelArmed": "Active · {{minutes}} min left",
+    "channelIdle": "Not active",
+    "enableChannel": "Enable voice channel",
+    "extendChannel": "Extend 15 min",
+    "disableChannel": "Turn off voice channel",
+    "armFailed": "Could not enable the voice channel. Allow Microphone access for Cindy in iOS Settings and try again.",
+    "openSettingsForMic": "Open iOS Settings for Microphone",
+    "step2Footer": "iOS requires Cindy to keep the audio channel active. Once enabled, it stays ready for 15 minutes across any app.",
+    "tryTitle": "Step 3 · Try it here",
+    "tryPlaceholder": "Tap here, hold the globe key to switch to “Cindy”, and say a sentence…",
+    "tryFooter": "Hold to dictate with AI polish, tap for hands-free mode, or swipe right to translate.",
+    "clearDraft": "Clear"
   }
 }
