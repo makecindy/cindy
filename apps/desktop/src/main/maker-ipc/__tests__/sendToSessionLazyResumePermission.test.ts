@@ -4623,6 +4623,11 @@ describe('sendToSessionInternal two-phase worktree provisioning wiring', () => {
       const removedWorktrees: string[] = [];
       let currentOwner: Record<string, unknown> = { owner: 'account-A' };
       const cancelProvisioning = vi.fn();
+      let duringRemoveGuard: {
+        assertWriteAllowedPassed: boolean;
+        assertWriteError: unknown;
+        canRemoveResult: boolean | undefined;
+      } | null = null;
       const removeWorktreeForSession = vi.fn(
         async (
           id: string,
@@ -4630,8 +4635,16 @@ describe('sendToSessionInternal two-phase worktree provisioning wiring', () => {
         ) => {
           if (mode === 'during-remove') {
             currentOwner = { owner: 'account-B' };
-            expect(() => options?.assertWriteAllowed?.()).toThrow('worktree cleanup owner changed');
-            expect(await options?.canRemove?.()).toBe(false);
+            let assertWriteAllowedPassed = false;
+            let assertWriteError: unknown;
+            try {
+              options?.assertWriteAllowed?.();
+              assertWriteAllowedPassed = true;
+            } catch (error) {
+              assertWriteError = error;
+            }
+            const canRemoveResult = await options?.canRemove?.();
+            duringRemoveGuard = { assertWriteAllowedPassed, assertWriteError, canRemoveResult };
             return;
           }
           removedWorktrees.push(id);
@@ -4714,6 +4727,11 @@ describe('sendToSessionInternal two-phase worktree provisioning wiring', () => {
         expect(removeWorktreeForSession).not.toHaveBeenCalled();
       } else {
         expect(removeWorktreeForSession).toHaveBeenCalledTimes(1);
+        expect(duringRemoveGuard).not.toBeNull();
+        expect(duringRemoveGuard?.assertWriteAllowedPassed).toBe(false);
+        expect(duringRemoveGuard?.assertWriteError).toBeInstanceOf(Error);
+        expect((duringRemoveGuard?.assertWriteError as Error).message).toContain('worktree cleanup owner changed');
+        expect(duringRemoveGuard?.canRemoveResult).toBe(false);
       }
     },
   );
