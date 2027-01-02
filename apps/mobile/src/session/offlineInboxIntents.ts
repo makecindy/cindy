@@ -27,7 +27,12 @@ let writeEpoch = 0;
 let writeSeq = 0;
 let revision = 0;
 let intentsByKey = new Map<string, OfflineInboxIntent>();
-const keyWriteSeq = new Map<string, number>();
+interface IntentWrite {
+  seq: number;
+  failed?: true;
+  before?: { intent?: OfflineInboxIntent; write?: IntentWrite };
+}
+const keyWrites = new Map<string, IntentWrite>();
 let persistQueue: Promise<void> = Promise.resolve();
 const listeners = new Set<() => void>();
 
@@ -117,25 +122,57 @@ export function getMobileOfflineInboxIntentsForDevice(deviceId: string): Offline
   return out;
 }
 
+function beginIntentWrite(key: string): IntentWrite {
+  const write = { seq: ++writeSeq, before: { intent: intentsByKey.get(key), write: keyWrites.get(key) } };
+  keyWrites.set(key, write);
+  return write;
+}
+
+function rollbackIntentWrite(key: string, write: IntentWrite, epoch: number): void {
+  write.failed = true;
+  if (epoch !== writeEpoch || keyWrites.get(key) !== write) return;
+  let before = write.before;
+  while (before?.write?.failed) before = before.write.before;
+  if (before?.write) keyWrites.set(key, before.write);
+  else keyWrites.delete(key);
+  const rolledBack = new Map(intentsByKey);
+  if (before?.intent) rolledBack.set(key, before.intent);
+  else rolledBack.delete(key);
+  intentsByKey = rolledBack;
+  emit();
+}
+
+function canRestoreIntent(intent: OfflineInboxIntent, readSeq: number): boolean {
+  const write = keyWrites.get(offlineInboxIntentKey(intent.deviceId, intent.sessionId));
+  if (!write || write.seq <= readSeq) return true;
+  let before = write.before;
+  while (before?.write?.before) before = before.write.before;
+  if (before && !before.write && !before.intent) before.intent = intent;
+  return false;
+}
+
 export async function hydrateMobileOfflineInboxIntents(userId: string): Promise<void> {
   const trimmed = userId.trim();
   if (trimmed !== activeUserId) {
     activeUserId = trimmed;
-    keyWriteSeq.clear();
+    keyWrites.clear();
     intentsByKey = new Map();
     emit();
   }
   if (!trimmed) return;
   const epoch = writeEpoch;
+  const readSeq = writeSeq;
+  const sameOwner = () => epoch === writeEpoch && activeUserId === trimmed;
+  await persistQueue;
+  if (!sameOwner()) return;
   const raw = await AsyncStorage.getItem(storageKeyForUser(trimmed)).catch(() => null);
-  if (epoch !== writeEpoch || activeUserId !== trimmed) return;
-  if (!raw) return;
+  if (!raw || !sameOwner()) return;
   try {
     const parsed = JSON.parse(raw) as { intents?: unknown };
-    const untouched = normalizeOfflineInboxIntents(parsed?.intents).filter(intent =>
-      !keyWriteSeq.has(offlineInboxIntentKey(intent.deviceId, intent.sessionId)),
-    );
-    replaceIntents([...intentsByKey.values(), ...untouched]);
+    const restored = normalizeOfflineInboxIntents(parsed?.intents).filter((intent) => {
+      return canRestoreIntent(intent, readSeq);
+    });
+    replaceIntents([...intentsByKey.values(), ...restored]);
   } catch {
   }
 }
@@ -150,24 +187,16 @@ export async function upsertMobileOfflineInboxIntent(
   }
   const epoch = writeEpoch;
   const key = offlineInboxIntentKey(intent.deviceId, intent.sessionId);
-  const previous = intentsByKey.get(key);
-  const token = (writeSeq += 1);
-  keyWriteSeq.set(key, token);
+  const write = beginIntentWrite(key);
   const next = new Map(intentsByKey);
   next.set(key, intent);
   intentsByKey = next;
   emit();
-  if (!trimmed) return;
   try {
-    await persistCurrentForUser(trimmed, epoch);
+    if (trimmed) await persistCurrentForUser(trimmed, epoch);
+    write.before = undefined;
   } catch (err) {
-    if (epoch === writeEpoch && keyWriteSeq.get(key) === token) {
-      const rolledBack = new Map(intentsByKey);
-      if (previous) rolledBack.set(key, previous);
-      else rolledBack.delete(key);
-      intentsByKey = rolledBack;
-      emit();
-    }
+    rollbackIntentWrite(key, write, epoch);
     throw err;
   }
 }
@@ -179,9 +208,7 @@ export async function removeMobileOfflineInboxIntent(
 ): Promise<void> {
   const epoch = writeEpoch;
   const key = offlineInboxIntentKey(deviceId, sessionId);
-  const previous = intentsByKey.get(key);
-  const token = (writeSeq += 1);
-  keyWriteSeq.set(key, token);
+  const write = beginIntentWrite(key);
   if (intentsByKey.has(key)) {
     const next = new Map(intentsByKey);
     next.delete(key);
@@ -189,17 +216,11 @@ export async function removeMobileOfflineInboxIntent(
     emit();
   }
   const trimmed = userId.trim() || activeUserId;
-  if (!trimmed) return;
   try {
-    await persistCurrentForUser(trimmed, epoch);
+    if (trimmed) await persistCurrentForUser(trimmed, epoch);
+    write.before = undefined;
   } catch (err) {
-    if (epoch === writeEpoch && keyWriteSeq.get(key) === token) {
-      const rolledBack = new Map(intentsByKey);
-      if (previous) rolledBack.set(key, previous);
-      else rolledBack.delete(key);
-      intentsByKey = rolledBack;
-      emit();
-    }
+    rollbackIntentWrite(key, write, epoch);
     throw err;
   }
 }
@@ -215,7 +236,7 @@ export async function clearMobileOfflineInboxIntentsForDevice(
   const next = new Map<string, OfflineInboxIntent>();
   for (const [key, intent] of intentsByKey) {
     if (intent.deviceId === trimmedDevice) {
-      keyWriteSeq.set(key, ++writeSeq);
+      keyWrites.set(key, { seq: ++writeSeq });
       changed = true;
     } else next.set(key, intent);
   }
@@ -232,7 +253,7 @@ export async function clearMobileOfflineInboxIntentsForDevice(
 export async function clearAllMobileOfflineInboxIntents(): Promise<void> {
   writeEpoch += 1;
   activeUserId = '';
-  keyWriteSeq.clear();
+  keyWrites.clear();
   if (intentsByKey.size > 0) {
     intentsByKey = new Map();
     emit();
@@ -526,7 +547,7 @@ export const __testing = {
     activeUserId = '';
     writeEpoch += 1;
     writeSeq = 0;
-    keyWriteSeq.clear();
+    keyWrites.clear();
     persistQueue = Promise.resolve();
     intentsByKey = new Map();
     inFlightByDevice.clear();
