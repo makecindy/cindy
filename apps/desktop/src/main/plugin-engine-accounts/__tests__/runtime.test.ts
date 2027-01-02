@@ -1707,6 +1707,110 @@ describe('plugin engine account pool', () => {
     expect(hasCachedPluginAccountModels(`${engine2}|${B}`)).toBe(true);
   });
 
+  it('retries remove-provider cache cleanup after write EACCES and prunes stale catalogs on reload', async () => {
+    const nodeFs = await import('node:fs');
+    const {
+      hasCachedPluginAccountModels,
+      onPluginHarnessModelsChanged,
+      resetPluginHarnessModelCacheForTests,
+    } = await import('../../maker-host/pluginEngineModelCache.js');
+    const C = `cindy-${OWNER_PREFIX}-00000000-0000-4000-8000-00000000000c`;
+    h.status.set(C, { state: 'signed-in', identity: { email: 'c@example.com' } });
+    await updatePluginEnginePool(ENGINE, pool => ({
+      ...pool,
+      accounts: [...pool.accounts, { id: C, paused: false, limit: 4, weight: 1 }],
+    }));
+
+    const leaseA = await acquirePluginEngineAccount(PROVIDER, undefined, [], { routedAccountId: A });
+    leaseA!.observeModels([{ id: 'only-a', displayName: 'Only A' }]);
+    leaseA!.release();
+    const leaseB = await acquirePluginEngineAccount(PROVIDER, undefined, [], { routedAccountId: B });
+    leaseB!.observeModels([{ id: 'only-b', displayName: 'Only B' }]);
+    leaseB!.release();
+    const leaseC = await acquirePluginEngineAccount(PROVIDER, undefined, [], { routedAccountId: C });
+    leaseC!.observeModels([{ id: 'only-c', displayName: 'Only C' }]);
+    leaseC!.release();
+
+    await runPluginEngineAccountCommand({ action: 'place', providerId: PROVIDER, accountId: A, target: null });
+    const separate = listPluginEngineSeparateProviders(ENGINE)[0]!;
+    const separateProviderId = `${PROVIDER}~${separate.suffix}`;
+    await runPluginEngineAccountCommand({ action: 'place', providerId: PROVIDER, accountId: C, target: separateProviderId });
+
+    const listener = vi.fn();
+    const off = onPluginHarnessModelsChanged(listener);
+    const originalOpenSync = nodeFs.default.openSync;
+    const openSpy = vi.spyOn(nodeFs.default, 'openSync').mockImplementation((target, ...rest) => {
+      if (String(target).includes('plugin-engine-models.json')) {
+        throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
+      }
+      return originalOpenSync(target, ...rest);
+    });
+    try {
+      await expect(
+        runPluginEngineAccountCommand({ action: 'remove-provider', providerId: separateProviderId }),
+      ).rejects.toThrow('EACCES');
+    } finally {
+      openSpy.mockRestore();
+    }
+    expect(listener).not.toHaveBeenCalled();
+    expect(hasCachedPluginAccountModels(`${ENGINE}|${A}`)).toBe(true);
+    expect(hasCachedPluginAccountModels(`${ENGINE}|${C}`)).toBe(true);
+
+    try {
+      await runPluginEngineAccountCommand({ action: 'remove-provider', providerId: separateProviderId });
+    } finally {
+      off();
+    }
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(hasCachedPluginAccountModels(`${ENGINE}|${A}`)).toBe(false);
+    expect(hasCachedPluginAccountModels(`${ENGINE}|${C}`)).toBe(false);
+    expect(hasCachedPluginAccountModels(`${ENGINE}|${B}`)).toBe(true);
+
+    resetPluginHarnessModelCacheForTests();
+    expect(hasCachedPluginAccountModels(`${ENGINE}|${A}`)).toBe(false);
+    expect(hasCachedPluginAccountModels(`${ENGINE}|${C}`)).toBe(false);
+    expect(hasCachedPluginAccountModels(`${ENGINE}|${B}`)).toBe(true);
+  });
+
+  it('still removes plugin account private directories when uninstall model-cache persistence fails and allows retry', async () => {
+    const nodeFs = await import('node:fs');
+    const path = await import('node:path');
+    const {
+      hasCachedPluginAccountModels,
+      resetPluginHarnessModelCacheForTests,
+    } = await import('../../maker-host/pluginEngineModelCache.js');
+    const { ensurePluginEngineAccountDir, pluginEngineAccountDir } = await import('../paths.js');
+    const { forgetPluginEngineAccountsOfPlugin } = await import('../store.js');
+
+    const accountDir = pluginEngineAccountDir('dsh-plugin', 'dsh', A);
+    await ensurePluginEngineAccountDir(accountDir);
+    nodeFs.default.writeFileSync(path.join(accountDir, 'token.json'), '{"ok":true}');
+
+    const leaseA = await acquirePluginEngineAccount(PROVIDER, undefined, [], { routedAccountId: A });
+    leaseA!.observeModels([{ id: 'only-a', displayName: 'Only A' }]);
+    leaseA!.release();
+
+    const originalOpenSync = nodeFs.default.openSync;
+    const openSpy = vi.spyOn(nodeFs.default, 'openSync').mockImplementation((target, ...rest) => {
+      if (String(target).includes('plugin-engine-models.json')) {
+        throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
+      }
+      return originalOpenSync(target, ...rest);
+    });
+    try {
+      await expect(forgetPluginEngineAccountsOfPlugin('dsh-plugin')).rejects.toThrow('EACCES');
+    } finally {
+      openSpy.mockRestore();
+    }
+
+    expect(nodeFs.default.existsSync(accountDir)).toBe(false);
+    expect(hasCachedPluginAccountModels(`${ENGINE}|${A}`)).toBe(true);
+
+    await forgetPluginEngineAccountsOfPlugin('dsh-plugin');
+    resetPluginHarnessModelCacheForTests();
+    expect(hasCachedPluginAccountModels(`${ENGINE}|${A}`)).toBe(false);
+  });
+
   it('does not switch or cool plugin accounts when session/new or prompt returns acp-action-required', async () => {
     await updatePluginEnginePool(ENGINE, pool => ({ ...pool, strategy: 'order' }));
     const actionError = new AcpActionRequiredError({

@@ -161,16 +161,27 @@ function fileExceedsLimit(filePath: string): boolean {
   return false;
 }
 
-function load(): void {
+function load(options?: { throwOnReadError?: boolean }): void {
   const file = ownerScopedUserDataPath(MODELS_FILE);
   if (harnessModelsFile === file) return;
-  harnessModelsFile = file;
   harnessModels.clear();
   harnessResumeSupport.clear();
-  if (fileExceedsLimit(file)) return;
+  if (fileExceedsLimit(file)) {
+    harnessModelsFile = file;
+    return;
+  }
+  let text: string | null;
   try {
-    const text = readAtomicFileSync(file);
-    const parsed = text ? (JSON.parse(text) as { harnesses?: unknown; resumeSupport?: unknown }) : null;
+    text = readAtomicFileSync(file);
+  } catch (error) {
+    harnessModelsFile = null;
+    if (options?.throwOnReadError) throw error;
+    return;
+  }
+  harnessModelsFile = file;
+  if (!text) return;
+  try {
+    const parsed = JSON.parse(text) as { harnesses?: unknown; resumeSupport?: unknown };
     const entries = parsed?.harnesses && typeof parsed.harnesses === 'object' ? Object.entries(parsed.harnesses) : [];
     for (const [key, models] of entries.slice(-MAX_MODEL_CATALOGS)) {
       if (!key || key.length > MAX_CATALOG_KEY_LEN) continue;
@@ -281,23 +292,59 @@ export function forgetPluginAccountModels(accountKey: string, keepKey?: string):
   if (changed) saveAndNotifyModelsChanged();
 }
 
-export function forgetPluginAccountsModels(accountKeys: readonly string[], exactKeys: readonly string[] = []): void {
-  if (!accountKeys.length && !exactKeys.length) return;
-  load();
-  const prefixes = accountKeys.map((key) => `${key}|`);
-  const exact = new Set(exactKeys);
+function commitModelsUpdate(
+  nextModels: Map<string, CachedPluginEngineModel[]>,
+  nextResume: ReadonlyMap<string, boolean>,
+  modelsChanged: boolean,
+  resumeChanged: boolean,
+): void {
+  if (!modelsChanged && !resumeChanged) return;
+  writePayloadSync(nextModels, nextResume);
+  harnessModels.clear();
+  for (const [key, value] of nextModels) harnessModels.set(key, value);
+  if (resumeChanged) {
+    harnessResumeSupport.clear();
+    for (const [key, value] of nextResume) harnessResumeSupport.set(key, value);
+  }
+}
+
+function removeMatchingModels(shouldDelete: (key: string) => boolean): boolean {
+  load({ throwOnReadError: true });
+  const nextModels = new Map(harnessModels);
   let changed = false;
-  for (const key of [...harnessModels.keys()]) {
-    if (!exact.has(key) && !prefixes.some((prefix) => key.startsWith(prefix))) continue;
-    harnessModels.delete(key);
+  for (const key of [...nextModels.keys()]) {
+    if (!shouldDelete(key)) continue;
+    nextModels.delete(key);
     changed = true;
   }
-  if (changed) saveAndNotifyModelsChanged();
+  if (!changed) return false;
+  commitModelsUpdate(nextModels, harnessResumeSupport, true, false);
+  notifyModelsChanged();
+  return true;
+}
+
+export function forgetPluginAccountsModels(accountKeys: readonly string[], exactKeys: readonly string[] = []): void {
+  if (!accountKeys.length && !exactKeys.length) return;
+  const prefixes = accountKeys.map((key) => `${key}|`);
+  const exact = new Set(exactKeys);
+  removeMatchingModels((key) => exact.has(key) || prefixes.some((prefix) => key.startsWith(prefix)));
+}
+
+export function prunePluginEngineAccountModels(engineKey: string, liveAccountIds: ReadonlySet<string>): boolean {
+  if (!engineKey) return false;
+  const prefix = `${engineKey}|`;
+  return removeMatchingModels((key) => {
+    if (key === engineKey) return !liveAccountIds.has('default');
+    if (!key.startsWith(prefix)) return false;
+    const rest = key.slice(prefix.length);
+    const sep = rest.indexOf('|');
+    return !liveAccountIds.has(sep === -1 ? rest : rest.slice(0, sep));
+  });
 }
 
 export function forgetPluginModelCacheOfPlugin(ghostId: string): void {
   if (!ghostId || ghostId.includes(':')) return;
-  load();
+  load({ throwOnReadError: true });
   const prefix = `${ghostId}:`;
   const nextModels = new Map(harnessModels);
   let modelsChanged = false;
@@ -313,13 +360,7 @@ export function forgetPluginModelCacheOfPlugin(ghostId: string): void {
     nextResume.delete(key);
     resumeChanged = true;
   }
-  if (modelsChanged || resumeChanged) {
-    writePayloadSync(nextModels, nextResume);
-    harnessModels.clear();
-    for (const [key, value] of nextModels) harnessModels.set(key, value);
-    harnessResumeSupport.clear();
-    for (const [key, value] of nextResume) harnessResumeSupport.set(key, value);
-  }
+  commitModelsUpdate(nextModels, nextResume, modelsChanged, resumeChanged);
   const providerPrefix = `acp-plugin:${prefix}`;
   for (const key of [...handoffWindows.keys()]) {
     if (key.startsWith(providerPrefix)) handoffWindows.delete(key);

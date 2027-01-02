@@ -58,6 +58,7 @@ import {
   forgetPluginAccountsModels,
   getCachedPluginHarnessModels,
   hasCachedPluginAccountModels,
+  prunePluginEngineAccountModels,
   rememberPluginHarnessModels,
   type CachedPluginEngineModel,
 } from '../maker-host/pluginEngineModelCache.js';
@@ -444,6 +445,10 @@ export async function warmPluginEnginePoolAccounts(providerId: string): Promise<
   const state = currentRuntime();
   if (runtime !== state || state.owner !== activeOwnerScopeKey() || isAppSessionBoundaryPending()) return;
   const pool = effectivePluginEnginePool(ref.engineKey);
+  try {
+    prunePluginEngineAccountModels(ref.engineKey, new Set(pool.accounts.map(account => account.id)));
+  } catch {
+  }
   const now = Date.now();
   const reportsUsage = Boolean(liveEngine(ref.engineKey)?.reportsUsage);
   const reads = providerAccounts(pool, ref.suffix)
@@ -3026,7 +3031,13 @@ export async function runPluginEngineAccountCommand(
     }
     case 'remove-provider': {
       const pool = effectivePluginEnginePool(ref.engineKey);
-      if (ref.suffix === null || !pool.providers?.[ref.suffix]) throw new Error('Account not found');
+      if (ref.suffix === null) throw new Error('Account not found');
+      if (!pool.providers?.[ref.suffix]) {
+        if (prunePluginEngineAccountModels(ref.engineKey, new Set(pool.accounts.map(account => account.id)))) {
+          return readPluginEnginePoolView(pluginEngineProviderId(ref.engineKey));
+        }
+        throw new Error('Account not found');
+      }
       const ids = new Set(providerAccounts(pool, ref.suffix).map(account => account.id));
       if ([...ids].some(id => (state.running.get(accountKey(ref.engineKey, id))?.size ?? 0) > 0)) throw new Error('Account is in use');
       await withPool(ref, current => {

@@ -649,4 +649,61 @@ describe('plugin engine model list', () => {
     cache.forgetPluginModelCacheOfPlugin('_ns__local__dsh-acp');
     expect(cache.getCachedPluginHarnessModels(`${KEY}|acct-1|d1`)).toEqual([]);
   });
+
+  it('propagates cold-cache read errors on uninstall cleanup and reloads cleanly once readable', () => {
+    const otherKey = '_ns__local__other-acp:other';
+    cache.rememberPluginHarnessModels(`${KEY}|acct-1|d1`, offered);
+    cache.rememberPluginHarnessModels(`${otherKey}|acct-1|d1`, offered.slice(0, 1));
+    cache.rememberPluginHarnessResumeSupport(KEY, true);
+    cache.rememberPluginHarnessResumeSupport(otherKey, true);
+
+    cache.resetPluginHarnessModelCacheForTests();
+    const spy = vi.spyOn(fs, 'readFileSync').mockImplementation(() => {
+      throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
+    });
+    try {
+      expect(() => cache.forgetPluginModelCacheOfPlugin('_ns__local__dsh-acp')).toThrow('EACCES');
+    } finally {
+      spy.mockRestore();
+    }
+
+    cache.forgetPluginModelCacheOfPlugin('_ns__local__dsh-acp');
+    expect(cache.getCachedPluginHarnessModels(`${KEY}|acct-1|d1`)).toEqual([]);
+    expect(cache.getPluginEngineResumeSupport(`acp-plugin:${KEY}`)).toBeNull();
+    expect(cache.getCachedPluginHarnessModels(`${otherKey}|acct-1|d1`)).toHaveLength(1);
+    expect(cache.getPluginEngineResumeSupport(`acp-plugin:${otherKey}`)).toBe(true);
+
+    cache.resetPluginHarnessModelCacheForTests();
+    expect(cache.getCachedPluginHarnessModels(`${KEY}|acct-1|d1`)).toEqual([]);
+    expect(cache.getPluginEngineResumeSupport(`acp-plugin:${KEY}`)).toBeNull();
+    expect(cache.getCachedPluginHarnessModels(`${otherKey}|acct-1|d1`)).toHaveLength(1);
+    expect(cache.getPluginEngineResumeSupport(`acp-plugin:${otherKey}`)).toBe(true);
+  });
+
+  it('keeps batch account model cleanup atomic on write EACCES so retry and reload stay consistent', () => {
+    cache.rememberPluginHarnessModels(`${KEY}|acct-1|d1`, offered);
+    cache.rememberPluginHarnessModels(`${KEY}|acct-2|d2`, offered.slice(1));
+    const listener = vi.fn();
+    const off = cache.onPluginHarnessModelsChanged(listener);
+    const spy = vi.spyOn(fs, 'openSync').mockImplementationOnce(() => {
+      throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
+    });
+    try {
+      expect(() => cache.forgetPluginAccountsModels([`${KEY}|acct-1`])).toThrow('EACCES');
+    } finally {
+      spy.mockRestore();
+    }
+    expect(listener).not.toHaveBeenCalled();
+    expect(cache.getCachedPluginHarnessModels(`${KEY}|acct-1|d1`)).toHaveLength(2);
+
+    cache.forgetPluginAccountsModels([`${KEY}|acct-1`]);
+    off();
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(cache.getCachedPluginHarnessModels(`${KEY}|acct-1|d1`)).toEqual([]);
+    expect(cache.getCachedPluginHarnessModels(`${KEY}|acct-2|d2`)).toHaveLength(1);
+
+    cache.resetPluginHarnessModelCacheForTests();
+    expect(cache.getCachedPluginHarnessModels(`${KEY}|acct-1|d1`)).toEqual([]);
+    expect(cache.getCachedPluginHarnessModels(`${KEY}|acct-2|d2`)).toHaveLength(1);
+  });
 });

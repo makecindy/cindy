@@ -220,7 +220,18 @@ export async function forgetPluginEngineAccountsOfPlugin(ghostId: string, assert
     return Object.keys(engines).length === Object.keys(value.engines).length
       && Object.keys(bindings).length === Object.keys(value.bindings).length ? null : { engines, bindings };
   });
+  let firstError: unknown;
   assertCurrent?.();
-  forgetPluginModelCacheOfPlugin(ghostId);
-  await removePluginEngineAccountsOfPlugin(ghostId);
+  try {
+    forgetPluginModelCacheOfPlugin(ghostId);
+  } catch (error) {
+    firstError = error;
+  }
+  assertCurrent?.();
+  try {
+    await removePluginEngineAccountsOfPlugin(ghostId);
+  } catch (error) {
+    firstError ??= error;
+  }
+  if (firstError !== undefined) throw firstError;
 }
