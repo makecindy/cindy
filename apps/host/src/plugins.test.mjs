@@ -644,6 +644,20 @@ test('Host gateway token overrides keep retry baselines and release committed re
   assert.equal(files.has(`owner_owner_${customMcpPendingStorageKey('active')}`), true);
   activeToken.commit();
   assert.equal(files.get(`owner_owner_${customMcpSecretStorageKey('active')}`), 'active-token');
+
+  const corruptConfig = { ...oldConfig, id: 'corrupt' };
+  const corruptPendingKey = `owner_owner_${customMcpPendingStorageKey('corrupt')}`;
+  const corruptBackupKey = `owner_owner_${customMcpPendingBackupStorageKey('corrupt')}`;
+  const rejectsWithoutLeak = () => assert.throws(
+    () => registryOptions.resolvePendingMcpTokens([corruptConfig]),
+    error => error instanceof Error && error.message === 'MCP_TOKEN_PROMOTION_FAILED' && !error.message.includes('secret-token-fragment'),
+  );
+  files.set(corruptPendingKey, '{"action":"write","token":"secret-token-fragment"');
+  rejectsWithoutLeak();
+  files.delete(corruptPendingKey);
+  files.set(corruptPendingKey, JSON.stringify({ binding: 'other', action: 'write', token: 'other' }));
+  files.set(corruptBackupKey, '{"action":"remove","binding":"secret-token-fragment"');
+  rejectsWithoutLeak();
 });
 
 test('maintenance rejects plugin workers and direct plugin child processes while draining', async t => {

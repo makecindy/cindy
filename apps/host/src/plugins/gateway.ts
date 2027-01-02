@@ -269,8 +269,11 @@ export function createHostPluginGateway(options: GatewayOptions) {
     let raw: string | null;
     try {
       raw = options.credentials.read(storageKey);
-    } catch (error) {
-      if (strict) throw error;
+    } catch {
+      if (strict) {
+        logCustomMcpTokenFailure('remove', 'pending', 'read_failed');
+        throw new Error('MCP_TOKEN_PROMOTION_FAILED');
+      }
       return null;
     }
     if (!raw) return null;
@@ -287,8 +290,11 @@ export function createHostPluginGateway(options: GatewayOptions) {
       }
       if (strict) throw new Error('MCP_TOKEN_PROMOTION_FAILED');
       return null;
-    } catch (error) {
-      if (strict) throw error instanceof Error ? error : new Error('MCP_TOKEN_PROMOTION_FAILED');
+    } catch {
+      if (strict) {
+        logCustomMcpTokenFailure('remove', 'pending', 'parse_failed');
+        throw new Error('MCP_TOKEN_PROMOTION_FAILED');
+      }
       return null;
     }
   };
