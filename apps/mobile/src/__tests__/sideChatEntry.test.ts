@@ -393,7 +393,9 @@ describe('loading side chat rows from the computer', () => {
     cacheHostIds();
     let resolveList!: (rows: Array<{ id: string }>) => void;
     const maker = {
-      listSideChats: vi.fn(() => new Promise<Array<{ id: string }>>(done => { resolveList = done; })),
+      listSideChats: vi.fn()
+        .mockImplementationOnce(() => new Promise<Array<{ id: string }>>(done => { resolveList = done; }))
+        .mockResolvedValueOnce([{ id: 'newer' }]),
       getSession: vi.fn(async (id: string) => chat(id, 5)),
     };
     const pending = resolveSideChatEntry({
@@ -408,6 +410,31 @@ describe('loading side chat rows from the computer', () => {
     const entry = await pending;
     expect(entry).toEqual({ kind: 'open', row: expect.objectContaining({ id: 'newer' }) });
     expect(getCachedSideChats(deviceId, parent.id)?.confirmedHostIds).toEqual(['newer']);
+  });
+
+  it('rechecks serially when a stale non-empty confirmation arrives while entry resolution receives a post-deletion empty list', async () => {
+    cacheHostIds();
+    let resolveList!: (rows: Array<{ id: string }>) => void;
+    const maker = {
+      listSideChats: vi.fn()
+        .mockImplementationOnce(() => new Promise<Array<{ id: string }>>(done => { resolveList = done; }))
+        .mockResolvedValueOnce([]),
+      getSession: vi.fn(async (id: string) => chat(id, 6)),
+    };
+    const pending = resolveSideChatEntry({
+      parent,
+      deviceId,
+      maker,
+      remoteAvailable: true,
+      readPending: async () => [],
+    });
+    cacheHostIds('deleted-chat');
+    resolveList([]);
+    const entry = await pending;
+    expect(entry).toEqual({ kind: 'create' });
+    expect(getCachedSideChats(deviceId, parent.id)?.confirmedHostIds).toEqual([]);
+    expect(maker.listSideChats).toHaveBeenCalledTimes(2);
+    expect(maker.getSession).not.toHaveBeenCalled();
   });
 
   it('shares one in-flight read across wrapper objects wrapping the same getSession transport', async () => {

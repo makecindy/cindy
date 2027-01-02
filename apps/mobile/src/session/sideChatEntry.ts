@@ -178,7 +178,7 @@ export async function resolveSideChatEntry({ parent, deviceId, maker, remoteAvai
         latestEntry?.confirmedHostIds !== undefined
         && (latestEntry.confirmedHostIdsRevision ?? 0) > startConfirmationRevision
       ) {
-        if (latestEntry.confirmedHostIds.length === 0 && listedIds.length > 0) {
+        if ((latestEntry.confirmedHostIds.length === 0) !== (listedIds.length === 0)) {
           if (!isSideChatsCacheScopeCurrent(scope)) return { kind: 'list' };
           const recheckStartRevision = getSideChatConfirmationRevision();
           const recheckedIds = (await maker.listSideChats(parent.id)).map(row => row.id);
