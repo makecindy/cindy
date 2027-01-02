@@ -1358,8 +1358,12 @@ describe('CarPlay recents', () => {
   it.each([
     ['a background turn', { turnScope: 'background' }],
     ['a subagent', { parentToolUseId: 'toolu_subagent_1' }],
+    ['a persisted subagent parentUuid', { parentUuid: 'toolu_subagent_2' }],
   ])('reads the main task answer instead of %s output that is newer', async (_name, agentMeta) => {
-    h.messages.unshift({ role: 'assistant', content: '后台整理已经完成。', agentMeta });
+    h.messages.unshift(
+      { role: 'assistant', content: '后台整理已经完成。', agentMeta },
+      { role: 'user', content: '请去整理后台资料', agentMeta },
+    );
     await mountBoth();
     await emitCommand('read:1');
     expect(native.speak).toHaveBeenCalledWith(h.scope, '1', '第一站是西湖。');
