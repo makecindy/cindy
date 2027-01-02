@@ -18,6 +18,9 @@ import type {
 } from '@cindy/maker-shared/subagent-workspace';
 
 import { formatCompactTokens } from '@/lib/usageFormat';
+import { CODEX_SUBAGENT_EFFORTS } from '../../../../../shared/subagentModelSettings';
+
+const EFFORT_BADGE_LEVELS = new Set<string>(['minimal', ...CODEX_SUBAGENT_EFFORTS]);
 
 export type SubagentDisplayStatus = SubagentChildRun['status'];
 
@@ -92,13 +95,19 @@ export function piThinkingLabel(value: string | null | undefined, t: TFunction):
   return t(`effortLevels.${level ?? 'unknown'}`);
 }
 
+export function subagentEffortLabel(value: string | undefined, t: TFunction): string | undefined {
+  return value && EFFORT_BADGE_LEVELS.has(value) ? t(`effortLevels.${value}`) : undefined;
+}
+
 export function metadata(run: SubagentRun, t: TFunction, includeThinking = false): string[] {
+  const acpEffort = includeThinking && run.provider === 'acp'
+    ? subagentEffortLabel(run.reasoningEffort, t)
+    : undefined;
   return [
     providerLabel(run.provider),
     ...(run.model ? [run.model] : []),
     ...(includeThinking && run.provider === 'pi' ? [piThinkingLabel(run.observedThinking, t)] : []),
-    ...(includeThinking && run.provider === 'acp' && run.reasoningEffort
-      ? [t(`effortLevels.${run.reasoningEffort}`)] : []),
+    ...(acpEffort ? [acpEffort] : []),
     ...usageMetadata(run.usage, t, { includeCost: run.provider === 'pi' }),
   ];
 }

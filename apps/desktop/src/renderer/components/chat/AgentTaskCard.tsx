@@ -1,4 +1,4 @@
-import { piThinkingLabel, reportedActivityLabel } from '@/features/right-sidebar/plugins/subagents/subagentFormat';
+import { piThinkingLabel, reportedActivityLabel, subagentEffortLabel } from '@/features/right-sidebar/plugins/subagents/subagentFormat';
 import type { TFunction } from 'i18next';
 import { formatSessionDuration } from '@/lib/sessionDurationFormat';
 import { Fragment, memo, useEffect, useMemo, useCallback, useId, useRef, useState, useSyncExternalStore } from 'react';
@@ -67,10 +67,7 @@ import { isStreamingContentOnlyUpdate } from './streamingMessageProjection';
 import { cn } from '@/lib/utils';
 import { formatModelShortLabel } from '@/lib/modelShortLabel';
 import { formatCompactTokens } from '@/lib/usageFormat';
-import { CODEX_SUBAGENT_EFFORTS } from '../../../shared/subagentModelSettings';
 import { settleUserSidebarOpen } from '@/features/right-sidebar/lib/sidebarTabLimit';
-
-const EFFORT_BADGE_LEVELS = new Set<string>(['minimal', ...CODEX_SUBAGENT_EFFORTS]);
 
 function formatSubagentActivity(
   activity: SubagentRecentActivity,
@@ -333,7 +330,7 @@ export const AgentTaskCard = memo(function AgentTaskCard({
     : readInputString(toolCall?.toolInput, ['reasoningEffort']);
   const effortLabel = isPiSubagent
     ? piThinkingLabel(update?.observedThinking === undefined ? toolCall?.observedThinking : update.observedThinking, t)
-    : effortRaw && EFFORT_BADGE_LEVELS.has(effortRaw) ? t(`effortLevels.${effortRaw}`) : undefined;
+    : subagentEffortLabel(effortRaw, t);
   const chipLabel = [modelLabel, effortLabel].filter(Boolean).join(' · ');
   const { expanded, setExpanded } = useExpandedBlockMemory(blockId);
   const toggle = useCallback(() => setExpanded((v) => !v), [setExpanded]);
