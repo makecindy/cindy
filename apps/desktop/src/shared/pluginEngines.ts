@@ -3,6 +3,7 @@ import {
   modelProtocolComparison,
   type AgentKind,
   type CatalogModel,
+  type ModelInterfaceSnapshot,
   type ProviderView,
 } from '@cindy/model-providers';
 import { normalizeModelSpeeds, offersFastMode, type FastMode, type ModelSpeed } from '@cindy/maker-shared/agent-capabilities';
@@ -626,14 +627,18 @@ function findHostRoutedCatalogEntry(
   trimmedModel: string,
   stripped: string,
   isXai: boolean,
-): CatalogModel | undefined {
+): { model: CatalogModel; matchedInterface?: ModelInterfaceSnapshot } | undefined {
   const byCatalogId = listed.find(
     (item) => item.id === trimmedModel || stripHostRoutedModelPrefix(item.id, view.id, isXai) === stripped,
   );
-  if (byCatalogId) return byCatalogId;
-  return listed.find((item) => [item.selectedInterface, ...(item.availableInterfaces ?? [])].some(
-    (iface) => iface?.wireModelId === trimmedModel || iface?.wireModelId === stripped,
-  ));
+  if (byCatalogId) return { model: byCatalogId };
+  for (const item of listed) {
+    const matchedInterface = [item.selectedInterface, ...(item.availableInterfaces ?? [])].find(
+      (iface) => iface?.wireModelId === trimmedModel || iface?.wireModelId === stripped,
+    );
+    if (matchedInterface) return { model: item, matchedInterface };
+  }
+  return undefined;
 }
 
 export function resolveHostRoutedPluginProviderModel(
@@ -695,8 +700,8 @@ export function resolveHostRoutedPluginProviderModel(
       if (listed.length > 0) anyListedOnView = true;
       if (view.routing?.[agent]?.disabled) continue;
       const entry = findHostRoutedCatalogEntry(listed, view, trimmedModel, stripped, true);
-      if (!entry || !isPluginHostModelSelectable(entry, { userProvider: view.source === 'user' })) continue;
-      matches.push({ agent, model: entry });
+      if (!entry || !isPluginHostModelSelectable(entry.model, { userProvider: view.source === 'user' })) continue;
+      matches.push({ agent, model: entry.model });
     }
     if (matches.length > 0) {
       const effortSet = new Set<PluginEngineEffort>();
@@ -733,12 +738,23 @@ export function resolveHostRoutedPluginProviderModel(
     if (!entry) continue;
     listedAnywhere = true;
     if (view.routing?.[agent]?.disabled) continue;
-    if (!isPluginHostModelSelectable(entry, { userProvider: view.source === 'user' })) continue;
-    const outbound = modelProtocolComparison(view, { [agent]: entry }).forAgent(agent)?.outbound
+    if (!isPluginHostModelSelectable(entry.model, { userProvider: view.source === 'user' })) continue;
+    const protocolModel = entry.matchedInterface
+      ? {
+          ...entry.model,
+          ...(entry.matchedInterface.api
+            ? { api: entry.matchedInterface.api, piApi: entry.matchedInterface.api }
+            : entry.matchedInterface.route?.wireProtocol
+              ? { api: undefined, piApi: undefined }
+              : {}),
+          ...(entry.matchedInterface.route ? { route: entry.matchedInterface.route } : {}),
+        }
+      : entry.model;
+    const outbound = modelProtocolComparison(view, { [agent]: protocolModel }).forAgent(agent)?.outbound
       ?? view.routing?.[agent]?.wireProtocol
       ?? defaultHostRoutedAgentProtocol(agent);
     if (!outbound || !outboundApiProtocols(outbound).some((protocol) => supported.has(protocol))) continue;
-    matches.push({ agent, model: entry });
+    matches.push({ agent, model: entry.model });
   }
   if (matches.length > 0) {
     const effortSet = new Set<PluginEngineEffort>();

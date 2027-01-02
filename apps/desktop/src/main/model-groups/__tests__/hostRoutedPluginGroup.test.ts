@@ -211,6 +211,38 @@ describe('resolveHostRoutedPluginProviderModel', () => {
     expect(resolveHostRoutedPluginProviderModel(makeDshEngine(), provider(), 'unknown-wire')).toBeNull();
   });
 
+  it('validates protocol against the matched interface rather than the currently selected interface', () => {
+    const anthropicInterface = {
+      wireModelId: 'flash-anthropic',
+      api: 'anthropic-messages',
+      route: { baseUrl: 'https://opencode.ai/zen/go', wireProtocol: 'anthropic-messages' },
+    } as never;
+    const openaiInterface = {
+      wireModelId: 'flash-openai',
+      api: 'openai-completions',
+      route: { baseUrl: 'https://opencode.ai/zen/go/v1', wireProtocol: 'openai-chat' },
+    } as never;
+    const dualProtocolModel = {
+      id: 'deepseek-v4.1-flash',
+      name: 'DeepSeek V4.1 Flash',
+      efforts: ['low'],
+      api: 'anthropic-messages',
+      piApi: 'anthropic-messages',
+      selectedInterface: anthropicInterface,
+      availableInterfaces: [anthropicInterface, openaiInterface],
+    };
+    const provider = makeOpenCodeProvider({
+      models: { 'claude-code': [dualProtocolModel], codex: [], pi: [dualProtocolModel] },
+    } as unknown as Partial<ProviderView>);
+    const anthropicOnly = makeDshEngine({ hostModelRouting: { protocols: ['anthropic-messages'] } });
+    const openaiOnly = makeDshEngine({ hostModelRouting: { protocols: ['openai-chat'] } });
+
+    expect(resolveHostRoutedPluginProviderModel(anthropicOnly, provider, 'flash-anthropic')?.wireModelId).toBe('flash-anthropic');
+    expect(resolveHostRoutedPluginProviderModel(anthropicOnly, provider, 'flash-openai')).toBeNull();
+    expect(resolveHostRoutedPluginProviderModel(openaiOnly, provider, 'flash-openai')?.wireModelId).toBe('flash-openai');
+    expect(resolveHostRoutedPluginProviderModel(openaiOnly, provider, 'flash-anthropic')).toBeNull();
+  });
+
   it('matches xAI subscription providers and strips xai prefixes', () => {
     const xaiProvider = {
       id: 'xai',
