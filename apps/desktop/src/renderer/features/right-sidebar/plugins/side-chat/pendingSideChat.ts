@@ -3,7 +3,9 @@ import {
   isDataOwnerGenerationCurrent,
   type DataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
+import type { InitialComposerSubmit } from '@/lib/composerActionsBus';
 import type { Session } from '@/lib/ccAgent.types';
+import { subscribeActiveSidebarSessionId } from '../../globalTabs';
 
 export type PendingSideChatStatus = 'creating' | 'ready' | 'failed' | 'cancelled';
 
@@ -18,6 +20,7 @@ export interface PendingSideChatRecord {
   errorMessage?: string;
   hasTransferredAttachments: boolean;
   hasQueuedSend: boolean;
+  initialSubmit?: InitialComposerSubmit;
   onRetry?: () => void;
   ownerGeneration: DataOwnerGeneration;
 }
@@ -26,9 +29,19 @@ type Listener = () => void;
 
 const records = new Map<string, PendingSideChatRecord>();
 const listeners = new Set<Listener>();
+const mountedTabCounts = new Map<string, number>();
+let unsubscribeActiveSession: (() => void) | null = null;
 
 function emit(): void {
   for (const listener of listeners) listener();
+}
+
+function ensureActiveSessionWatch(): void {
+  if (unsubscribeActiveSession) return;
+  unsubscribeActiveSession = subscribeActiveSidebarSessionId((activeSessionId) => {
+    if (activeSessionId === undefined) return;
+    clearInitialSubmitsOutsideSession(activeSessionId);
+  });
 }
 
 export function createPendingSideChatDraftKey(): string {
@@ -89,6 +102,7 @@ export function registerPendingSideChat(
     ownerGeneration: getDataOwnerGeneration(),
   };
   records.set(record.tabId, entry);
+  if (entry.initialSubmit) ensureActiveSessionWatch();
   emit();
   return entry;
 }
@@ -104,13 +118,18 @@ export function getPendingSideChat(tabId: string | null | undefined): PendingSid
   return entry;
 }
 
-export function resolvePendingSideChat(tabId: string, childSession: Session): PendingSideChatRecord | undefined {
+export function resolvePendingSideChat(
+  tabId: string,
+  childSession: Session,
+  opts?: { keepInitialSubmit?: boolean },
+): PendingSideChatRecord | undefined {
   const current = getPendingSideChat(tabId);
   if (!current || current.status === 'cancelled') return undefined;
   const next: PendingSideChatRecord = {
     ...current,
     status: 'ready',
     childSession,
+    initialSubmit: opts?.keepInitialSubmit === false ? undefined : current.initialSubmit,
     errorMessage: undefined,
   };
   records.set(tabId, next);
@@ -124,6 +143,7 @@ export function failPendingSideChat(tabId: string, errorMessage: string, childSe
   const next: PendingSideChatRecord = {
     ...current,
     status: 'failed',
+    initialSubmit: undefined,
     errorMessage,
     childSession: childSession ?? current.childSession,
   };
@@ -145,11 +165,62 @@ export function markPendingSideChatRetrying(tabId: string): PendingSideChatRecor
   return next;
 }
 
+export function takeSideChatInitialSubmit(tabId: string, draftKey: string): boolean {
+  const current = getPendingSideChat(tabId);
+  if (current?.status !== 'ready' || current.draftKey !== draftKey || !current.initialSubmit) return false;
+  records.set(tabId, { ...current, initialSubmit: undefined });
+  emit();
+  return true;
+}
+
+export function clearSideChatInitialSubmit(tabId: string): boolean {
+  const current = getPendingSideChat(tabId);
+  if (!current?.initialSubmit) return false;
+  records.set(tabId, { ...current, initialSubmit: undefined });
+  emit();
+  return true;
+}
+
+export function clearInitialSubmitsOutsideSession(activeSessionId: string | null): void {
+  let changed = false;
+  for (const [tabId, entry] of records) {
+    if (!isDataOwnerGenerationCurrent(entry.ownerGeneration)) {
+      records.delete(tabId);
+      changed = true;
+      continue;
+    }
+    if (entry.initialSubmit && entry.parentSessionId !== activeSessionId) {
+      records.set(tabId, { ...entry, initialSubmit: undefined });
+      changed = true;
+    }
+  }
+  if (changed) emit();
+}
+
+export function attachSideChatTabBody(tabId: string): () => void {
+  mountedTabCounts.set(tabId, (mountedTabCounts.get(tabId) ?? 0) + 1);
+  return () => {
+    const next = (mountedTabCounts.get(tabId) ?? 1) - 1;
+    if (next > 0) {
+      mountedTabCounts.set(tabId, next);
+      return;
+    }
+    mountedTabCounts.delete(tabId);
+    queueMicrotask(() => {
+      if (!mountedTabCounts.has(tabId)) clearSideChatInitialSubmit(tabId);
+    });
+  };
+}
+
+export function isSideChatTabBodyMounted(tabId: string): boolean {
+  return (mountedTabCounts.get(tabId) ?? 0) > 0;
+}
+
 export function setPendingSideChatQueuedSend(tabId: string, queued: boolean): boolean {
   const current = getPendingSideChat(tabId);
   if (!current || current.status === 'cancelled') return false;
   if (current.hasQueuedSend !== queued) {
-    records.set(tabId, { ...current, hasQueuedSend: queued });
+    records.set(tabId, { ...current, hasQueuedSend: queued, initialSubmit: undefined });
     emit();
   }
   return true;
@@ -158,7 +229,7 @@ export function setPendingSideChatQueuedSend(tabId: string, queued: boolean): bo
 export function cancelPendingSideChat(tabId: string): PendingSideChatRecord | undefined {
   const current = getPendingSideChat(tabId);
   if (!current) return undefined;
-  const next: PendingSideChatRecord = { ...current, status: 'cancelled' };
+  const next: PendingSideChatRecord = { ...current, status: 'cancelled', initialSubmit: undefined };
   records.set(tabId, next);
   emit();
   return next;
@@ -204,4 +275,7 @@ export function subscribePendingSideChat(listener: Listener): () => void {
 export function __resetPendingSideChatsForTest(): void {
   records.clear();
   listeners.clear();
+  mountedTabCounts.clear();
+  unsubscribeActiveSession?.();
+  unsubscribeActiveSession = null;
 }

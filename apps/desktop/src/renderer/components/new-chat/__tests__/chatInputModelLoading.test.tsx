@@ -3589,6 +3589,72 @@ it.each(['metadata', 'disabled'] as const)('retains screenshot submission until 
   }
 });
 
+it.each(['accepted', 'rejected', 'edited', 'composing', 'composed'] as const)('submits only the original side chat question once: %s', async outcome => {
+  const key = 'side-draft-' + outcome;
+  const text = 'Explain why we limit concurrency';
+  const file = { id: 'shot', name: 'shot.png', path: 'clipboard://shot', ext: '.png',
+    size: 16, category: 'image' as const, url: 'image:shot', mimeType: 'image/png' };
+  const onSend = vi.fn().mockResolvedValue(outcome === 'accepted');
+  const initialSubmit = { storageKey: key, text, attachmentIds: [file.id], take: vi.fn(() => false).mockReturnValueOnce(true) };
+  h.localProviders = [sshNativeCodexProvider([sshModel('gpt-6-astra')])];
+  saveComposerDraft(key, { text: plainTextToTiptapDoc(text), attachments: [file] });
+  const input = { ...props, deviceLinkDeviceId: null, sessionId: 'side-child', draftKey: key, onSend, initialSubmit,
+    initialModel: 'gpt-6-astra', initialProviderId: 'openai', initialEffort: 'medium' as const,
+    attachmentState: { ...attachments, hasAttachments: true, attachments: [file] } };
+  const view = render(<ChatInput {...input} initialSubmit={outcome === 'composed' ? undefined : initialSubmit} disabled />);
+  try {
+    await waitFor(() => expect(h.editor?.getText()).toBe(text));
+    expect(onSend).not.toHaveBeenCalled();
+    if (outcome === 'composing' || outcome === 'composed') fireEvent.compositionStart(h.editor!.view.dom);
+    if (outcome === 'composed') fireEvent.compositionEnd(h.editor!.view.dom);
+    if (outcome === 'edited') act(() => { h.editor!.commands.setContent('<p>new text</p>'); });
+    view.rerender(<ChatInput {...input} />);
+    await waitFor(() => expect(initialSubmit.take).toHaveBeenCalled());
+    if (outcome === 'composing' || outcome === 'composed') {
+      expect(onSend).not.toHaveBeenCalled();
+      if (outcome === 'composing') fireEvent.compositionEnd(h.editor!.view.dom);
+      view.rerender(<ChatInput {...input} />);
+      expect(h.editor!.getText()).toBe(text);
+      expect(onSend).not.toHaveBeenCalled();
+    } else if (outcome === 'edited') {
+      expect(onSend).not.toHaveBeenCalled();
+      expect(h.editor!.getText()).toBe('new text');
+    } else {
+      await waitFor(() => expect(onSend).toHaveBeenCalledOnce());
+      expect(onSend.mock.calls[0][0]).toBe(text);
+      expect(onSend.mock.calls[0][4]).toEqual([file]);
+      if (outcome === 'rejected') {
+        await waitFor(() => expect(h.editor!.getText().trim()).toBe(text));
+        expect(getComposerDraft(key)?.attachments.map(item => item.id)).toEqual([file.id]);
+      }
+      view.rerender(<ChatInput {...input} />);
+      expect(onSend).toHaveBeenCalledOnce();
+    }
+  } finally {
+    view.unmount();
+    clearDraft(key);
+  }
+});
+
+it.each(['/clear this example', '$cindy-github status'] as const)('cancels command-prefixed initial side chat submission without sending: %s', async text => {
+  const key = 'side-command-' + text.slice(1, 6);
+  const onSend = vi.fn().mockResolvedValue(true);
+  const initialSubmit = { storageKey: key, text, attachmentIds: [], take: vi.fn(() => false).mockReturnValueOnce(true) };
+  h.localProviders = [sshNativeCodexProvider([sshModel('gpt-6-astra')])];
+  saveComposerDraft(key, { text: plainTextToTiptapDoc(text), attachments: [] });
+  const input = { ...props, deviceLinkDeviceId: null, sessionId: 'side-child-cmd', draftKey: key, onSend, initialSubmit,
+    initialModel: 'gpt-6-astra', initialProviderId: 'openai', initialEffort: 'medium' as const };
+  const view = render(<ChatInput {...input} />);
+  try {
+    await waitFor(() => expect(initialSubmit.take).toHaveBeenCalledOnce());
+    expect(onSend).not.toHaveBeenCalled();
+    expect(h.editor!.getText()).toBe(text);
+  } finally {
+    view.unmount();
+    clearDraft(key);
+  }
+});
+
 it('hides a missing existing model, recovers from the effective runtime, and preserves new-draft defaults', async () => {
   const onSend = vi.fn();
   const view = render(<ChatInput {...props} hideRuntimeControls={false} onSend={onSend} />);

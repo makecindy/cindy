@@ -33,6 +33,7 @@ import { mergeSidebarWindowBack } from '../../lib/mergeSidebarWindowBack';
 import { closeTab } from '../../store';
 import type { TabKindBodyProps } from '../../types';
 import {
+  attachSideChatTabBody,
   cancelPendingSideChat,
   getPendingSideChat,
   removePendingSideChat,
@@ -294,6 +295,7 @@ function AttachedSideChat({ state, ctx, active, shellVisible = true }: TabKindBo
     void request.then(() => { if (pendingClose.current === request) pendingClose.current = null; });
     return request;
   }, [closeChildId, confirm, ctx.sessionId, ctx.tabId, readChild, state.deviceId, t]);
+  useEffect(() => attachSideChatTabBody(ctx.tabId), [ctx.tabId]);
   useEffect(() => ctx.setCloseInterceptor(close), [ctx, close]);
   const handlePendingSendStateChange = useCallback((queued: boolean) => {
     return setPendingSideChatQueuedSend(ctx.tabId, queued);
@@ -345,6 +347,7 @@ function AttachedSideChat({ state, ctx, active, shellVisible = true }: TabKindBo
           sessionIdProp={effectiveSessionId}
           sessionSnapshotProp={effectiveSnapshot}
           draftKeyProp={effectiveDraftKey}
+          initialSubmit={pending?.status === 'ready' ? pending.initialSubmit : undefined}
           awaitingSessionCreation={awaitingSessionCreation}
           creationFailed={creationFailed}
           onPendingSendStateChange={pending ? handlePendingSendStateChange : undefined}

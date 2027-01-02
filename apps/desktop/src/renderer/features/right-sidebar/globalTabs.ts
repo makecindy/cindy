@@ -72,6 +72,7 @@ let cache: GlobalTabsSnapshot | null = null;
 let cacheOwnerKey: string | null = null;
 let activeGlobalTabId: string | null = null;
 let activeSidebarSessionId: string | null | undefined = undefined;
+const activeSidebarSessionListeners = new Set<(sessionId: string | null | undefined) => void>();
 const subscribers = new Set<() => void>();
 let storageListenerWired = false;
 
@@ -499,8 +500,10 @@ export function getActiveSidebarSessionId(): string | null | undefined {
 
 export function setActiveSidebarSessionId(sessionId: string | null | undefined): void {
   const previous = activeSidebarSessionId;
+  if (previous === sessionId) return;
   activeSidebarSessionId = sessionId;
-  if (!previous || previous === sessionId || sidebarSessionLeaveListeners.size === 0) return;
+  for (const listener of [...activeSidebarSessionListeners]) listener(sessionId);
+  if (!previous || sidebarSessionLeaveListeners.size === 0) return;
   queueMicrotask(() => {
     if (activeSidebarSessionId === previous) return;
     for (const listener of [...sidebarSessionLeaveListeners]) listener(previous);
@@ -514,6 +517,15 @@ export function subscribeSidebarSessionLeave(listener: SidebarSessionLeaveListen
   sidebarSessionLeaveListeners.add(listener);
   return () => {
     sidebarSessionLeaveListeners.delete(listener);
+  };
+}
+
+export function subscribeActiveSidebarSessionId(
+  listener: (sessionId: string | null | undefined) => void,
+): () => void {
+  activeSidebarSessionListeners.add(listener);
+  return () => {
+    activeSidebarSessionListeners.delete(listener);
   };
 }
 

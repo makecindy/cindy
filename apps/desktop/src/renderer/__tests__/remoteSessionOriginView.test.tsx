@@ -18,6 +18,7 @@ import { remoteProjectsStore, useRemoteProjectSessionById } from '@/features/dev
 import { applyRemoteSessionActivity, removeRemoteSessionActivityEntry } from '@/features/device-link/remoteSessionActivityStore';
 import { CCAgentSessionView } from '@/features/cc-agent/CCAgentSessionView';
 import { getBucket } from '@/features/right-sidebar/store';
+import { SideChatTabBody } from '@/features/right-sidebar/plugins/side-chat/SideChatTabBody';
 import { getPendingSideChat } from '@/features/right-sidebar/plugins/side-chat/pendingSideChat';
 import { clearDraft, getDraft, getDraftPresence } from '@/lib/composerDraftStore';
 import {
@@ -764,7 +765,7 @@ it.each(['approval.approve', 'composer.submit'] as const)('requires the loaded g
   }
 });
 
-it.each(['selection', '/side'])('opens a companion follow-up via %s while the main turn runs', async entry => {
+it.each(['selection', '/side', '/side Explain further'])('opens a companion follow-up via %s while the main turn runs', async entry => {
   const row: Session = {
     ...session('Companion chat'), id: `companion-${randomUUID()}`,
     providerId: 'fixture-provider', companion: { id: 'companion', role: 'canonical' },
@@ -812,7 +813,12 @@ it.each(['selection', '/side'])('opens a companion follow-up via %s while the ma
     Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: () => {} });
     try {
       const editor = view.container.querySelector<HTMLElement>('[contenteditable="true"]')!;
-      await user.type(editor, '/side Explain further{Enter}');
+      await user.type(editor, entry);
+      if (entry === '/side') {
+        await user.click(view.getByRole('button', { name: i18n.t('newChat.sendButton.send') }));
+      } else {
+        await user.keyboard('{Enter}');
+      }
       await waitFor(() => {
         expect(screen.queryByRole('alertdialog')).toBeNull();
         expect(createSideChat).toHaveBeenCalledTimes(1);
@@ -828,11 +834,29 @@ it.each(['selection', '/side'])('opens a companion follow-up via %s while the ma
   const draftKey = getPendingSideChat(tab.id)!.draftKey;
   if (entry === 'selection') {
     expect(getDraft(draftKey)?.text).toEqual(appendQuoteToComposerDocument(null, { text: 'these words' }));
+  } else if (entry === '/side') {
+    expect(getDraft(draftKey)?.text).toBeFalsy();
   } else {
     expect(JSON.stringify(getDraft(draftKey)?.text)).toContain('Explain further');
   }
   expect(enqueue).not.toHaveBeenCalled();
   expect(screen.getByText(message.content)).toBe(reply);
+  if (entry !== '/side Explain further') {
+    expect(getPendingSideChat(tab.id)?.initialSubmit).toBeUndefined();
+    return;
+  }
+  await waitFor(() => expect(getPendingSideChat(tab.id)?.status).toBe('ready'));
+  const child = getPendingSideChat(tab.id)!.childSession!;
+  window.electronAPI.localDb.sessions.get = async id => id === child.id ? child : row;
+  const ctx = { tabId: tab.id, sessionId: row.id, workdir: row.workingDir ?? '', remoteHostId: null,
+    patchState: vi.fn(), onVisibilityChange: vi.fn(), setCloseInterceptor: () => () => {} };
+  render(<ConfirmDialogProvider><WorktreeProvider><PrRefsProvider><Tooltip.Provider>
+    <FeatureSidebarSlotProvider isCollapsed={false}><MemoryRouter>
+      <SideChatTabBody state={{ sessionId: child.id, deviceId: null }} ctx={ctx} active />
+    </MemoryRouter></FeatureSidebarSlotProvider>
+  </Tooltip.Provider></PrRefsProvider></WorktreeProvider></ConfirmDialogProvider>);
+  await waitFor(() => expect(enqueue).toHaveBeenCalledOnce());
+  expect(enqueue).toHaveBeenCalledWith(child.id, expect.objectContaining({ text: 'Explain further' }), expect.any(Object));
 });
 
 it.each(['selection', '/side'])('does not offer a side chat from a hidden companion main chat via %s', async entry => {

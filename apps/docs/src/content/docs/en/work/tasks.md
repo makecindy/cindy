@@ -311,7 +311,7 @@ Only enabled plugins with permission to open that file type appear. If the selec
 
 ## Open a side chat with a buddy
 
-After the first reply finishes in your main one-to-one chat with a buddy, use **+** in the right sidebar and select **New side chat**, select text in a reply and choose **Side chat**, or enter `/side`. Selected text becomes a quote, and text after `/side` becomes a draft question. The side chat uses earlier completed turns as context, and the main chat can keep running.
+After the first reply finishes in your main one-to-one chat with a buddy, use **+** in the right sidebar and select **New side chat**, select text in a reply and choose **Side chat**, or enter `/side`. Selected text becomes a quote you can edit around. Submit `/side` alone to open the side chat without sending a message. Submit `/side your question` to send plain questions and any attachments automatically in the new side chat (prompts starting with `/` or a plugin command stay in the draft). The side chat uses earlier completed turns as context, and the main chat can keep running.
 
 ## Merge queued messages
 

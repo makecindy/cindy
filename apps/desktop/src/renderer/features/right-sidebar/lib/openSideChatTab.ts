@@ -29,6 +29,7 @@ import { isSharedTaskPeer, remoteAgentErrorCode } from '@cindy/device-link';
 import { isCodexResumeNotReadyProjectionError } from '@cindy/maker-shared/agent-input-projection';
 import { sharedTaskRecoveryI18nKey } from '../../../../shared/sharedTaskRecovery';
 import { remoteAgentLimitErrorKey } from '../../../../shared/remoteAgentLimits';
+import { parseGhostCommandToken } from '@/cindy-brain/ghostCommand';
 import type { Session } from '@/lib/ccAgent.types';
 import { readSessionBatch } from '@/lib/sessionBatchRead';
 import { standardSessionRoute } from '@/lib/orcaSessionIdentity';
@@ -54,10 +55,12 @@ import {
   getPendingSideChat,
   hasInFlightSideChatForParent,
   isChildClaimedByPendingSideChat,
+  isSideChatTabBodyMounted,
   markPendingSideChatRetrying,
   registerPendingSideChat,
   removePendingSideChat,
   resolvePendingSideChat,
+  takeSideChatInitialSubmit,
 } from '../plugins/side-chat/pendingSideChat';
 
 export interface SideChatTabPlacement {
@@ -68,6 +71,10 @@ export interface SideChatTabPlacement {
 const log = createLogger('side-chat');
 const restoring = new Map<string, { revision: number; schedule: ReturnType<typeof createCoalescedRefresh<void>> }>();
 const deferredRestores = new Set<string>();
+
+function isPlainAutoSubmitPrompt(prompt: string | undefined): prompt is string {
+  return Boolean(prompt && !prompt.startsWith('/') && !parseGhostCommandToken(prompt));
+}
 
 function makerApiForSideChatOrigin(deviceId: string | null) {
   return deviceId ? makerApiForDevice(deviceId) : window.electronAPI.maker;
@@ -135,6 +142,7 @@ function settlePendingSideChatCreation(
   owner: DataOwnerGeneration,
   creationPromise: Promise<Session>,
   onAutoCloseRestore?: () => void,
+  customPlacement = false,
 ): void {
   void creationPromise.then(
     async (child) => {
@@ -175,7 +183,11 @@ function settlePendingSideChatCreation(
         failPendingSideChat(tabId, message, child);
         toast.error(message);
       } else {
-        resolvePendingSideChat(tabId, child);
+        const keepInitialSubmit = isSidebarSessionActive(sessionId)
+          && (isSideChatTabBodyMounted(tabId)
+            || customPlacement
+            || getGroupActiveTabId(getTabGroup(tabId), sessionId) === tabId);
+        resolvePendingSideChat(tabId, child, { keepInitialSubmit });
       }
       flushDeferredRestore(sessionId, owner);
     },
@@ -501,6 +513,7 @@ export async function openSideChatTab(
     await ensureHydrated(sessionId);
     if (!isDataOwnerGenerationCurrent(owner)) return false;
     const previewSession = buildPreviewSideChatSession(sessionId, parentSession, draftKey, deviceId);
+    const prompt = options.prompt?.trim();
     if (options.prompt || options.attachments?.length) {
       saveDraft(draftKey, {
         text: options.prompt ? textToTiptapDoc(options.prompt) : null,
@@ -521,6 +534,12 @@ export async function openSideChatTab(
         status: 'creating',
         childSession: null,
         hasTransferredAttachments,
+        initialSubmit: isPlainAutoSubmitPrompt(prompt) && !options.quote && isSidebarSessionActive(sessionId) ? {
+          storageKey: draftKey,
+          text: prompt,
+          attachmentIds: options.attachments?.map(file => file.id) ?? [],
+          take: () => takeSideChatInitialSubmit(tabId, draftKey),
+        } : undefined,
         onRetry: () => {
           retryPendingSideChatCreation(sessionId, tabId);
         },
@@ -576,6 +595,7 @@ export async function openSideChatTab(
       owner,
       creationPromise,
       () => restorePreviousReveal({ requireBucketActive: true }),
+      Boolean(options.placement?.onOptimisticAdd),
     );
     return true;
   } catch (error) {

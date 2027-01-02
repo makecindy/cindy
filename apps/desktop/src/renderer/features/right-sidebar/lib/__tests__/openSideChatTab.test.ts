@@ -64,6 +64,7 @@ vi.mock('../sidebarCommands', () => ({ requestRightSidebarVisibility: mocks.reve
 import type { Session } from '@/lib/ccAgent.types';
 import {
   __resetPendingSideChatsForTest,
+  attachSideChatTabBody,
   cancelPendingSideChat,
   getPendingSideChat,
   setPendingSideChatQueuedSend,
@@ -134,11 +135,79 @@ describe('side chat task entry', () => {
       text: { type: 'doc', text: 'follow-up' },
       attachments: [],
     });
+    const submit = getPendingSideChat('tab-0')!.initialSubmit!;
+    expect(submit.text).toBe('follow-up');
+    expect(submit.take()).toBe(false);
     finishFork({ id: 'child' });
     await vi.waitFor(() => expect(mocks.tabs).toContainEqual(
       expect.objectContaining({ id: 'tab-0', state: { sessionId: 'child', deviceId: null } }),
     ));
     expect(getPendingSideChat('tab-0')).toMatchObject({ status: 'ready', childSession: { id: 'child' } });
+    expect(submit.take()).toBe(true);
+    expect(submit.take()).toBe(false);
+  });
+
+  it.each([{}, { prompt: '  ' }, { quote: 'selection' }])('opens without sending for %j', async options => {
+    expect(await openSideChatTab('parent', options)).toBe(true);
+    await vi.waitFor(() => expect(getPendingSideChat('tab-0')?.status).toBe('ready'));
+    expect(getPendingSideChat('tab-0')!.initialSubmit).toBeUndefined();
+  });
+
+  it('does not send again after the user submits during creation', async () => {
+    let finish!: (child: { id: string }) => void;
+    mocks.create.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    expect(await openSideChatTab('parent', { prompt: 'first question' })).toBe(true);
+    const submit = getPendingSideChat('tab-0')!.initialSubmit!;
+    expect(setPendingSideChatQueuedSend('tab-0', true)).toBe(true);
+    finish({ id: 'child' });
+    await vi.waitFor(() => expect(getPendingSideChat('tab-0')?.status).toBe('ready'));
+    expect(submit.take()).toBe(false);
+    expect(getPendingSideChat('tab-0')!.initialSubmit).toBeUndefined();
+  });
+
+  it('cancels automatic submission when switching tasks before creation resolves', async () => {
+    setActiveSidebarSessionId('parent');
+    let finish!: (child: { id: string }) => void;
+    mocks.create.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    expect(await openSideChatTab('parent', { prompt: 'follow-up' })).toBe(true);
+    const submit = getPendingSideChat('tab-0')!.initialSubmit!;
+    setActiveSidebarSessionId('other-task');
+    expect(getPendingSideChat('tab-0')!.initialSubmit).toBeUndefined();
+    finish({ id: 'child' });
+    await vi.waitFor(() => expect(getPendingSideChat('tab-0')?.status).toBe('ready'));
+    setActiveSidebarSessionId('parent');
+    expect(submit.take()).toBe(false);
+    expect(getPendingSideChat('tab-0')!.initialSubmit).toBeUndefined();
+  });
+
+  it('cancels automatic submission when the side chat body unmounts while surviving StrictMode replay', async () => {
+    setActiveSidebarSessionId('parent');
+    let finish!: (child: { id: string }) => void;
+    mocks.create.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    expect(await openSideChatTab('parent', { prompt: 'follow-up' })).toBe(true);
+    const submit = getPendingSideChat('tab-0')!.initialSubmit!;
+    const firstDetach = attachSideChatTabBody('tab-0');
+    firstDetach();
+    const secondDetach = attachSideChatTabBody('tab-0');
+    await Promise.resolve();
+    expect(getPendingSideChat('tab-0')!.initialSubmit).toBe(submit);
+    secondDetach();
+    await Promise.resolve();
+    expect(getPendingSideChat('tab-0')!.initialSubmit).toBeUndefined();
+    finish({ id: 'child' });
+    await vi.waitFor(() => expect(getPendingSideChat('tab-0')?.status).toBe('ready'));
+    expect(submit.take()).toBe(false);
+  });
+
+  it('cancels automatic submission when another sidebar tab activates before mount', async () => {
+    setActiveSidebarSessionId('parent');
+    let finish!: (child: { id: string }) => void;
+    mocks.create.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    expect(await openSideChatTab('parent', { prompt: 'follow-up' })).toBe(true);
+    setGroupActiveTabId('right', 'parent', 'other-tab');
+    finish({ id: 'child' });
+    await vi.waitFor(() => expect(getPendingSideChat('tab-0')?.status).toBe('ready'));
+    expect(getPendingSideChat('tab-0')!.initialSubmit).toBeUndefined();
   });
 
   it('reveals a side chat over a global plugin tab when switching to its parent task', async () => {
@@ -196,6 +265,9 @@ describe('side chat task entry', () => {
     const attachments = [{ id: 'img', path: '/staged/image.png', category: 'image', annotated: true }] as any;
     expect(await openSideChatTab('parent', { prompt: 'question', attachments })).toBe(true);
     const firstDraftKey = getPendingSideChat('tab-0')!.draftKey;
+    expect(getPendingSideChat('tab-0')!.initialSubmit).toMatchObject({
+      storageKey: firstDraftKey, text: 'question', attachmentIds: ['img'],
+    });
     expect(mocks.save).toHaveBeenCalledWith(firstDraftKey, { text: { type: 'doc', text: 'question' }, attachments });
     await vi.waitFor(() => expect(mocks.tabs).toContainEqual(
       expect.objectContaining({ id: 'tab-0', state: { sessionId: 'child', deviceId: null } }),
@@ -230,6 +302,7 @@ describe('side chat task entry', () => {
     const draftKey = getPendingSideChat('tab-0')!.draftKey;
     await vi.waitFor(() => expect(mocks.patchTab).toHaveBeenCalledOnce());
     expect(getPendingSideChat('tab-0')).toMatchObject({ status: 'creating', childSession: null });
+    const submit = getPendingSideChat('tab-0')!.initialSubmit!;
     failBinding(new Error('tab write rejected'));
     await vi.waitFor(() => expect(getPendingSideChat('tab-0'))
       .toMatchObject({ status: 'failed', childSession: { id: 'child' }, draftKey }));
@@ -239,6 +312,8 @@ describe('side chat task entry', () => {
     await vi.waitFor(() => expect(getPendingSideChat('tab-0'))
       .toMatchObject({ status: 'ready', childSession: { id: 'child' }, draftKey }));
     expect(mocks.create).toHaveBeenCalledOnce();
+    expect(submit.take()).toBe(false);
+    expect(getPendingSideChat('tab-0')!.initialSubmit).toBeUndefined();
   });
 
   it.each(['fork', 'bind'])('deletes the child if the user closes the pending tab during %s', async phase => {
@@ -1056,6 +1131,41 @@ describe('side chat task entry', () => {
     await vi.waitFor(() => expect(mocks.close).toHaveBeenCalledWith('parent', 'tab-1', { skipBeforeClose: true }));
     expect(getActiveGlobalTabId()).toBeNull();
     expect(getGroupActiveTabId('right', 'parent')).toBe(rightGlobal.id);
+  });
+
+  it.each([
+    '/compact explain this command',
+    '  /clear',
+    '$cindy-github status',
+    '＄bark-push test',
+  ])('keeps command-prefixed side-chat prompt %s in draft without auto-submitting', async prompt => {
+    expect(await openSideChatTab('parent', { prompt })).toBe(true);
+    await vi.waitFor(() => expect(getPendingSideChat('tab-0')?.status).toBe('ready'));
+    expect(getPendingSideChat('tab-0')?.initialSubmit).toBeUndefined();
+    expect(mocks.save).toHaveBeenCalledWith(getPendingSideChat('tab-0')!.draftKey, {
+      text: { type: 'doc', text: prompt },
+      attachments: [],
+    });
+  });
+
+  it('auto-submits plain prompts for remote Device Link and hosted-agent sessions', async () => {
+    mocks.device = 'execution-host';
+    mocks.createRemote.mockResolvedValue({ id: 'remote-child', agentKind: 'cc' });
+    const remoteParent = {
+      id: 'parent',
+      status: 'active',
+      source: 'desktop',
+      agentKind: 'cc',
+      deviceLinkDeviceId: 'execution-host',
+    } as unknown as Session;
+
+    expect(await openSideChatTab('parent', {
+      deviceId: 'execution-host',
+      parentSession: remoteParent,
+      prompt: 'Explain further',
+    })).toBe(true);
+    await vi.waitFor(() => expect(getPendingSideChat('tab-0')?.status).toBe('ready'));
+    expect(getPendingSideChat('tab-0')?.initialSubmit?.text).toBe('Explain further');
   });
 
   it('pins explicit remote device origin before creating a side chat from an unvisited task menu', async () => {

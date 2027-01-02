@@ -174,6 +174,7 @@ import {
   subscribeDataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
 import {
+  type InitialComposerSubmit,
   insertPromptIntoEditor,
   peekComposerSubmitRequest,
   subscribeComposerSubmitRequest,
@@ -784,6 +785,7 @@ interface ChatInputProps {
   focusRequest?: unknown;
   shortcutFocusKey?: string;
   focusOnOpen?: boolean;
+  initialSubmit?: InitialComposerSubmit;
   ownsHardwareComposerActions?: boolean;
   onOpenProjectSettings?: () => void;
   extraDirs?: string[];
@@ -1090,6 +1092,7 @@ export function ChatInput({
   moveDraftOnStorageKeyChange = false,
   focusRequest,
   focusOnOpen = false,
+  initialSubmit,
   shortcutFocusKey,
   ownsHardwareComposerActions: hardwareActionsEnabled = true,
   extraDirs,
@@ -1439,6 +1442,7 @@ export function ChatInput({
   const isRestoringRef = useRef(false);
   const editorStorageKeyRef = useRef<string | undefined>(storageKey);
   const storageKeyForDraftRef = useRef<string | undefined>(storageKey);
+  const cancelledInitialSubmitKeyRef = useRef<string | undefined>(undefined);
   const imeCompositionTokenRef = useRef<{ token: object; localKey: string | undefined } | null>(null);
   const editorDataOwnerRef = useRef(getDataOwnerGeneration());
   const hasHydratedRef = useRef(false);
@@ -2224,6 +2228,7 @@ export function ChatInput({
         compositionstart: () => {
           const previous = imeCompositionTokenRef.current;
           const localKey = storageKeyForDraftRef.current;
+          cancelledInitialSubmitKeyRef.current = localKey;
           if (previous && previous.localKey !== localKey) {
             setComposerDraftImeComposing(false, previous.localKey, 'cancelled', undefined, previous.token);
           }
@@ -5268,9 +5273,10 @@ export function ChatInput({
       if (cmd.name.startsWith('plugin-completion:')) {
         const choice = pluginSlashChoices.find(choice => choice.command === cmd);
         if (!choice || !canInsertPluginCompletion(from, trigger.query, pluginCompletionKey)) return;
-        editor.chain().focus().command(({ tr }) => {
+        const inserted = editor.chain().focus().command(({ tr }) => {
           tr.insertText(choice.item.insertText, from, editor.state.selection.from); return true;
         }).run();
+        if (inserted) cancelledInitialSubmitKeyRef.current = storageKeyForDraftRef.current;
         setSuppressedSlashAt(from);
         return;
       }
@@ -5322,6 +5328,7 @@ export function ChatInput({
           return true;
         })
         .run();
+      if (applied) cancelledInitialSubmitKeyRef.current = storageKeyForDraftRef.current;
       if (applied && planModeCommandConsumed) {
         planModeEntry?.onToggle(!planModeEntry.enabled);
       }
@@ -9249,6 +9256,30 @@ export function ChatInput({
     !commonSendDisabled && (!modeBlocked(runningDeliveryMode) || !modeBlocked(alternateDeliveryMode));
   const modifierSendsAlternate = composerSendShortcutPreference === 'enter';
   composerCanSubmitRef.current = !queueEditActive && !sendButtonDisabled;
+  useEffect(() => {
+    if (!initialSubmit || initialSubmit.storageKey !== storageKey || !sessionId) return;
+    if (initialSubmit.text.startsWith('/') || parseGhostCommandToken(initialSubmit.text)) {
+      if (cancelledInitialSubmitKeyRef.current !== storageKey) {
+        cancelledInitialSubmitKeyRef.current = storageKey;
+        initialSubmit.take();
+      }
+      return;
+    }
+    if (!editor || editor.isDestroyed ||
+        !hasHydratedRef.current || editorStorageKeyRef.current !== storageKey || !composerHydrationGeneration ||
+        queueEditActive || sendButtonDisabled || remoteSendShouldWait || voiceBusyOnCurrentComposer ||
+        composerMutationLockedRef.current || hasPendingAgentSendDispatch(sessionId)) return;
+    const files = latestAttachmentsRef.current;
+    if (files.length < initialSubmit.attachmentIds.length) return;
+    if (!initialSubmit.take()) return;
+    if (cancelledInitialSubmitKeyRef.current === storageKey || editor.view.composing) return;
+    if (serializeEditorContent(editor).text.trim() !== initialSubmit.text || browserCommentsRef.current.length ||
+        files.length !== initialSubmit.attachmentIds.length ||
+        files.some((file, index) => file.id !== initialSubmit.attachmentIds[index])) return;
+    const sendRun = dispatchSend('queue');
+    registerPendingComposerSend(initialSubmit.storageKey, sendRun);
+  }, [initialSubmit, storageKey, sessionId, editor, composerHydrationGeneration,
+    queueEditActive, sendButtonDisabled, remoteSendShouldWait, voiceBusyOnCurrentComposer, attachments, dispatchSend]);
   useEffect(() => {
     voiceInputCanStopAndSendRef.current = !queueEditActive && !sendButtonDisabled;
   }, [queueEditActive, sendButtonDisabled]);
