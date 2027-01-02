@@ -129,8 +129,10 @@ export function useMultiDeviceLiveMonitoring(
     for (const row of rows) syncMobilePeerUpdateVersion(row.device.deviceId, row.device.appVersion);
     const devices = rows.map((row) => row.device);
     syncMobileWolOnlineDevices(devices, { loaded: directoryLoaded });
-    syncMobileRemoteDesktopPeers(devices, { loaded: directoryLoaded });
-  }, [rows, directoryLoaded]);
+    if (focused) {
+      syncMobileRemoteDesktopPeers(devices, { loaded: directoryLoaded });
+    }
+  }, [rows, directoryLoaded, focused]);
 
   const canProbeNow = focused && foreground && link.status === 'online';
   const canProbeNowRef = useRef(canProbeNow);
@@ -287,14 +289,16 @@ export function useSingleDeviceLiveMonitoring(
     if (allRows && allRows.length > 0) {
       const devices = allRows.map((row) => row.device);
       syncMobileWolOnlineDevices(devices, { loaded: true });
-      syncMobileRemoteDesktopPeers(
-        device
-          ? devices.map((item) => (item.deviceId === device.deviceId ? device : item))
-          : devices,
-        { loaded: true },
-      );
+      if (focused) {
+        syncMobileRemoteDesktopPeers(
+          device
+            ? devices.map((item) => (item.deviceId === device.deviceId ? device : item))
+            : devices,
+          { loaded: true },
+        );
+      }
     }
-  }, [allRows, device]);
+  }, [allRows, device, focused]);
 
   const activeOnline = focused && foreground && link.status === 'online';
   const activeOnlineRef = useRef(activeOnline);

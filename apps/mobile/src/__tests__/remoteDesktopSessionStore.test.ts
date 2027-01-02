@@ -390,4 +390,63 @@ describe('mobileRemoteDesktopSessionStore', () => {
     await probeMobileRemoteDesktopSessions(probeInvoke, 'desktop-uncached-cap', { now: () => 20_000 });
     expect(probeSpy).toHaveBeenCalledTimes(2);
   });
+
+  it('ignores out-of-order lockScreen DESKTOP_DISABLED reply after a newer same-connection probe writes ready', async () => {
+    let rejectLock!: (error: Error) => void;
+    const lockInvoke = vi.fn(
+      () => new Promise<unknown>((_resolve, reject) => {
+        rejectLock = reject;
+      }),
+    ) as unknown as MachineStatusInvoker;
+
+    const lockPromise = lockMobileRemoteDesktopScreen(lockInvoke, 'desktop-ooo-direct');
+
+    const probeSpy = vi.fn(async () => ({ version: 1, sessions: [] }));
+    const probeInvoke = probeSpy as unknown as MachineStatusInvoker;
+    await probeMobileRemoteDesktopSessions(probeInvoke, 'desktop-ooo-direct', { force: true, now: () => 2_000 });
+    expect(mobileRemoteDesktopSessionStore.getSnapshot().entries.get('desktop-ooo-direct')?.kind).toBe('ready');
+
+    rejectLock(new Error('DESKTOP_DISABLED'));
+    const result = await lockPromise;
+    expect(result).toEqual({ ok: false, code: 'DESKTOP_DISABLED' });
+    const entry = mobileRemoteDesktopSessionStore.getSnapshot().entries.get('desktop-ooo-direct');
+    expect(entry?.kind).toBe('ready');
+    expect(canLockMobileRemoteDesktop(true, entry)).toBe(true);
+
+    await probeMobileRemoteDesktopSessions(probeInvoke, 'desktop-ooo-direct', { now: () => 20_000 });
+    expect(probeSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('ignores out-of-order lockScreen capabilities disabled reply after a newer same-connection probe writes ready', async () => {
+    let resolveCapabilities!: (reply: unknown) => void;
+    const lockInvoke = vi.fn(async (_deviceId: string, _channel: string, args: unknown[]) => {
+      const op = (args?.[0] as { op?: string } | undefined)?.op;
+      if (op === 'lockScreen') {
+        throw new Error('DESKTOP_UNAVAILABLE');
+      }
+      return new Promise<unknown>((resolve) => {
+        resolveCapabilities = resolve;
+      });
+    }) as unknown as MachineStatusInvoker;
+
+    const lockPromise = lockMobileRemoteDesktopScreen(lockInvoke, 'desktop-ooo-cap');
+    await vi.waitFor(() => {
+      expect(resolveCapabilities).toBeDefined();
+    });
+
+    const probeSpy = vi.fn(async () => ({ version: 1, sessions: [] }));
+    const probeInvoke = probeSpy as unknown as MachineStatusInvoker;
+    await probeMobileRemoteDesktopSessions(probeInvoke, 'desktop-ooo-cap', { force: true, now: () => 2_000 });
+    expect(mobileRemoteDesktopSessionStore.getSnapshot().entries.get('desktop-ooo-cap')?.kind).toBe('ready');
+
+    resolveCapabilities({ version: 1, enabled: false });
+    const result = await lockPromise;
+    expect(result).toEqual({ ok: false, code: 'DESKTOP_DISABLED' });
+    const entry = mobileRemoteDesktopSessionStore.getSnapshot().entries.get('desktop-ooo-cap');
+    expect(entry?.kind).toBe('ready');
+    expect(canLockMobileRemoteDesktop(true, entry)).toBe(true);
+
+    await probeMobileRemoteDesktopSessions(probeInvoke, 'desktop-ooo-cap', { now: () => 20_000 });
+    expect(probeSpy).toHaveBeenCalledTimes(2);
+  });
 });

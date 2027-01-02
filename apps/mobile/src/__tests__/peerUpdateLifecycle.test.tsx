@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { DeviceLinkError, PEER_APP_UPDATE_CHANNEL, REMOTE_DESKTOP_CHANNEL, type DeviceView, type PeerAppUpdateRequest } from '@cindy/device-link';
 import { DeviceInformationNativeList } from '@/device-link/DeviceInformationNativeList.ios';
 import { mobileRemoteDesktopSessionStore } from '@/device-link/remoteDesktopSessionStore';
-import { useSingleDeviceLiveMonitoring } from '@/device-link/useDeviceLiveMonitoring';
+import { useMultiDeviceLiveMonitoring, useSingleDeviceLiveMonitoring } from '@/device-link/useDeviceLiveMonitoring';
 import {
   PEER_UPDATE_PROBE_COOLDOWN_MS,
   peerAppUpdateStore,
@@ -788,4 +788,59 @@ it('keeps an in-flight remote desktop probe when directory rows lag behind a pre
     resolveSessions({ version: 1, sessions: [] });
   });
   expect(result.remoteSessionEntry?.kind).toBe('ready');
+});
+
+it('writes disabled and stops polling when unfocused management list re-renders with stale offline directory while detail presence is online', async () => {
+  vi.useFakeTimers();
+  let rejectSessions!: (error: Error) => void;
+  let sessionProbes = 0;
+  fixture.link.invoke.mockImplementation(async (_deviceId: string, channel: string) => {
+    if (channel === REMOTE_DESKTOP_CHANNEL) {
+      sessionProbes += 1;
+      return new Promise((_resolve, reject) => {
+        rejectSessions = reject;
+      });
+    }
+    return null;
+  });
+
+  const CombinedHarness = ({
+    listRows,
+    detailRows,
+  }: {
+    listRows: Parameters<typeof useMultiDeviceLiveMonitoring>[0];
+    detailRows: Parameters<typeof useSingleDeviceLiveMonitoring>[3];
+  }) => {
+    useMultiDeviceLiveMonitoring(listRows, false, true);
+    result = useSingleDeviceLiveMonitoring(device, true, true, detailRows);
+    return null;
+  };
+
+  const renderCombined = async () => {
+    const staleListRows = [{ device: { ...device, online: false }, canOpen: false }] as unknown as Parameters<
+      typeof useMultiDeviceLiveMonitoring
+    >[0];
+    const staleDetailRows = [{ device: { ...device, online: false }, canOpen: false }] as unknown as Parameters<
+      typeof useSingleDeviceLiveMonitoring
+    >[3];
+    await act(async () => {
+      root.render(createElement(CombinedHarness, { listRows: staleListRows, detailRows: staleDetailRows }));
+    });
+  };
+
+  await renderCombined();
+  expect(sessionProbes).toBe(1);
+  expect(rejectSessions).toBeTypeOf('function');
+
+  await renderCombined();
+
+  await act(async () => {
+    rejectSessions(new DeviceLinkError('INTERNAL', 'DESKTOP_DISABLED'));
+  });
+  expect(result.remoteSessionEntry?.kind).toBe('disabled');
+
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(15_000);
+  });
+  expect(sessionProbes).toBe(1);
 });

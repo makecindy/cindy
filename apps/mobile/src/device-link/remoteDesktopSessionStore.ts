@@ -46,6 +46,8 @@ const entries = new Map<string, MobileRemoteDesktopSessionEntry>();
 const probedAt = new Map<string, number>();
 const observedVersions = new Map<string, string>();
 const probeEpoch = new Map<string, number>();
+const committedSeq = new Map<string, number>();
+let nextRequestSeq = 0;
 const inflight = new Map<string, Promise<MobileRemoteDesktopSessionEntry>>();
 const inflightEpoch = new Map<string, number>();
 const inflightLocks = new Map<string, Set<object>>();
@@ -58,6 +60,10 @@ function bumpEpoch(deviceId: string): number {
   return next;
 }
 
+function canCommitRequest(deviceId: string, seq: number): boolean {
+  return seq > (committedSeq.get(deviceId) ?? 0);
+}
+
 function publish(): void {
   snapshot = { entries: new Map(entries) };
   for (const listener of listeners) listener();
@@ -68,6 +74,7 @@ function clearAllState(): void {
   probedAt.clear();
   observedVersions.clear();
   probeEpoch.clear();
+  committedSeq.clear();
   inflight.clear();
   inflightEpoch.clear();
   inflightLocks.clear();
@@ -205,10 +212,12 @@ export async function probeMobileRemoteDesktopSessions(
 
   const owner: MobileAuthOwnerGeneration = getMobileAuthOwner();
   const relayGeneration = getSelfHostedRelayRouteGeneration();
+  const seq = ++nextRequestSeq;
   const isScopeCurrent = () =>
     isMobileAuthOwnerCurrent(owner)
     && getSelfHostedRelayRouteGeneration() === relayGeneration
-    && (probeEpoch.get(deviceId) ?? 0) === epoch;
+    && (probeEpoch.get(deviceId) ?? 0) === epoch
+    && canCommitRequest(deviceId, seq);
   const version = options.appVersion?.trim() ?? '';
 
   const req = (async (): Promise<MobileRemoteDesktopSessionEntry> => {
@@ -224,6 +233,7 @@ export async function probeMobileRemoteDesktopSessions(
       const next: MobileRemoteDesktopSessionEntry = parsed
         ? { kind: 'ready', sessions: parsed.sessions, fetchedAt: now() }
         : { kind: 'unavailable', fetchedAt: now() };
+      committedSeq.set(deviceId, seq);
       probedAt.set(deviceId, next.fetchedAt);
       if (version) observedVersions.set(deviceId, version);
       entries.set(deviceId, next);
@@ -236,6 +246,7 @@ export async function probeMobileRemoteDesktopSessions(
       const fetchedAt = now();
       if (isUnsupportedSessionError(error)) {
         const next: MobileRemoteDesktopSessionEntry = { kind: 'unsupported', fetchedAt };
+        committedSeq.set(deviceId, seq);
         probedAt.set(deviceId, fetchedAt);
         if (version) observedVersions.set(deviceId, version);
         entries.set(deviceId, next);
@@ -247,6 +258,7 @@ export async function probeMobileRemoteDesktopSessions(
           return entries.get(deviceId) ?? { kind: 'unavailable', fetchedAt: now() };
         }
         const next: MobileRemoteDesktopSessionEntry = { kind: 'disabled', fetchedAt: now() };
+        committedSeq.set(deviceId, seq);
         probedAt.set(deviceId, next.fetchedAt);
         if (version) observedVersions.set(deviceId, version);
         entries.set(deviceId, next);
@@ -262,6 +274,7 @@ export async function probeMobileRemoteDesktopSessions(
         return prior;
       }
       const next: MobileRemoteDesktopSessionEntry = { kind: 'unavailable', fetchedAt };
+      committedSeq.set(deviceId, seq);
       probedAt.set(deviceId, fetchedAt);
       entries.set(deviceId, next);
       publish();
@@ -349,10 +362,11 @@ export async function lockMobileRemoteDesktopScreen(
   const owner = getMobileAuthOwner();
   const relayGeneration = getSelfHostedRelayRouteGeneration();
   const epoch = probeEpoch.get(deviceId) ?? 0;
+  const seq = ++nextRequestSeq;
   const isScopeCurrent = () =>
     isMobileAuthOwnerCurrent(owner) && getSelfHostedRelayRouteGeneration() === relayGeneration;
   const isDeviceCurrent = () =>
-    isScopeCurrent() && (probeEpoch.get(deviceId) ?? 0) === epoch;
+    isScopeCurrent() && (probeEpoch.get(deviceId) ?? 0) === epoch && canCommitRequest(deviceId, seq);
   const lockToken = {};
   let activeLocks = inflightLocks.get(deviceId);
   if (!activeLocks) {
@@ -373,6 +387,7 @@ export async function lockMobileRemoteDesktopScreen(
     if (isDeviceCurrent() && await isRemoteDesktopDisabledByPeer(invoke, deviceId, code)) {
       if (isDeviceCurrent()) {
         const fetchedAt = Date.now();
+        committedSeq.set(deviceId, seq);
         bumpEpoch(deviceId);
         probedAt.set(deviceId, fetchedAt);
         entries.set(deviceId, { kind: 'disabled', fetchedAt });
