@@ -5603,10 +5603,10 @@ a=rtpmap:111 opus/48000/2\r\na=fmtp:111 minptime=20;useinbandfec=1\r\n"
             false,
             false,
             Some(VideoSourceConfig::H264Command {
-                executable: "sh".into(),
+                executable: "bash".into(),
                 args: vec![
                     "-c".into(),
-                    r#"while c=$(dd bs=1 count=1 2>/dev/null) && [ -n "$c" ]; do
+                    r#"while IFS= read -r -n 1 c; do
                         if [ "$c" = j ]; then printf '\000\000\000\005\020\000\000\000\001\377\330\377\377\331'; fi
                     done"#.into(),
                 ],
