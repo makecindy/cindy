@@ -7,6 +7,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { createBetterSqliteDatabase } from '../betterSqliteFactory';
 import { searchChatHistoryHybrid } from '../chatHistorySearch';
 import type { DbClient } from '../client/DbClient';
+import { searchConversations } from '../conversationSearch';
 import { regenerateTitleMaterial } from '../latestMessageText';
 import { runMigrationReplay } from '../migrationRunner';
 import { registerCjkSeg } from '../registerCjkSeg';
@@ -166,6 +167,49 @@ describeWithDb.each(['none', 'collected'] as const)('history search reads (plann
     expect(rowReads.length).toBeGreaterThan(0);
     expect(totalVisits(rowReads)).toBeGreaterThanOrEqual(result.hits.length);
     for (const read of rowReads) expect(read.visits).toBeLessThanOrEqual(500);
+  });
+
+  it('finds single words after JSON whitespace in existing and edited messages', async () => {
+    const search = (query: string) => searchConversations({ query, semanticMode: 'keyword' });
+    const addTask = sqlite.prepare(
+      "INSERT INTO sessions (id, title, created_at, updated_at) VALUES (?, 'Notes', 1, 1)",
+    );
+    const addMessage = sqlite.prepare(
+      "INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, 'user', ?, 2)",
+    );
+    const gaps = [' ', '\n', '\t', '\n ', '\r', '\r\n'];
+    sqlite.exec('SAVEPOINT whitespace');
+    try {
+      for (const [index, gap] of gaps.entries()) {
+        const id = 'note-' + index;
+        addTask.run(id);
+        addMessage.run(id, id, id, JSON.stringify('mineral' + gap + 'Quartz sample'));
+      }
+      addTask.run('unrelated');
+      addMessage.run('noise', 'noise', 'unrelated', JSON.stringify('nquartz tquartz rquartz \\nquartz'));
+      addMessage.run('hidden', 'hidden', 'unrelated', JSON.stringify({
+        text: 'attached', files: [{ name: 'rock\nquartz' }],
+      }));
+
+      const result = await search('quartz');
+      expect(result.vectorUsed).toBe(false);
+      expect(result.poolCapped).toBe(false);
+      expect(result.results.map(item => item.session.id).sort()).toEqual(gaps.map((_, i) => 'note-' + i));
+      for (const item of result.results) {
+        expect(item.contentHits).toMatchObject([{
+          messageId: item.session.id, snippet: 'mineral Quartz sample', vectorRank: null,
+        }]);
+      }
+
+      sqlite.prepare("UPDATE messages SET content = ? WHERE id = 'note-1'")
+        .run(JSON.stringify({ text: 'rock\topal' }));
+      expect((await search('quartz')).results.map(item => item.session.id)).not.toContain('note-1');
+      expect((await search('opal')).results).toMatchObject([{
+        session: { id: 'note-1' }, contentHits: [{ messageId: 'note-1', snippet: 'rock opal' }],
+      }]);
+    } finally {
+      sqlite.exec('ROLLBACK TO whitespace; RELEASE whitespace');
+    }
   });
 
   it('checks the task before reading message rows', async () => {

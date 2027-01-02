@@ -19,6 +19,7 @@ import {
   fuseRRF,
   CLOUD_HISTORY_FTS_ROWIDS_SQL,
   buildCloudHistorySegmentedCjkFtsMatch,
+  buildJsonWhitespaceFtsMatch,
   buildMessagesFtsMatch,
   buildMessagesFtsMatchForTokens,
   buildMessagesFtsPhrase,
@@ -332,6 +333,7 @@ interface FtsStage {
   anyRequiredLiterals: readonly string[];
   stageTier: 1 | 2 | 3;
   cloudHistoryOnly?: boolean;
+  requireVisibleToken?: boolean;
 }
 
 interface FtsQueryRow {
@@ -450,6 +452,17 @@ async function runFtsArm(
     }
   }
 
+  const whitespaceMatch = filterVisible ? buildJsonWhitespaceFtsMatch(args.query) : null;
+  if (whitespaceMatch) {
+    stages.push({
+      match: whitespaceMatch,
+      allRequiredLiterals: [],
+      anyRequiredLiterals: [],
+      stageTier: 1,
+      requireVisibleToken: true,
+    });
+  }
+
   const cloudStageMaxTier: 1 | 2 | 3 =
     queryTokens.length === 1 ? (compoundLiterals.length > 0 && hasCompoundSubToken ? 2 : 1) : 3;
 
@@ -535,7 +548,10 @@ async function runFtsArm(
       row.agentMeta,
       { alreadyProjected: true },
     );
-    if (isCloudStage && !visibleTextMatchesMessagesFtsQuery(visibleText, args.query)) {
+    if (
+      (isCloudStage || stages[sourceStage]?.requireVisibleToken) &&
+      !visibleTextMatchesMessagesFtsQuery(visibleText, args.query)
+    ) {
       if (!existing) hiddenIds.add(row.messageId);
       return false;
     }
