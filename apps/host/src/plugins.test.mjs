@@ -626,6 +626,9 @@ test('Host gateway token overrides keep retry baselines and release committed re
   registryOptions.resolvePendingMcpTokens([newConfig]);
   assert.equal(files.get(liveCrashKey), 'crash-token');
   assert.equal(files.has(pendingCrashKey), false);
+  assert.equal(readToken('crash'), null);
+  await refreshProviders();
+  assert.equal(readToken('crash'), 'crash-token');
 
   const stagedFoo = writeToken('foo', 'foo-new-token', customMcpConnectionBinding({ ...oldConfig, id: 'foo' }));
   assert.ok(stagedFoo);

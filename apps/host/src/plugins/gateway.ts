@@ -262,19 +262,30 @@ export function createHostPluginGateway(options: GatewayOptions) {
     action: 'remove';
   };
   const activeCustomMcpTokenMutations = new Set<string>();
-  const readPendingCustomMcpToken = (id: string): PendingCustomMcpToken | null => {
+  const readPendingCustomMcpToken = (id: string, strict = false): PendingCustomMcpToken | null => {
+    let raw: string | null;
     try {
-      const raw = options.credentials.read(customMcpTokenPendingKey(id));
-      if (!raw) return null;
+      raw = options.credentials.read(customMcpTokenPendingKey(id));
+    } catch (error) {
+      if (strict) throw error;
+      return null;
+    }
+    if (!raw) return null;
+    try {
       const parsed = JSON.parse(raw) as Partial<PendingCustomMcpToken> | null;
-      if (!parsed || (parsed.binding !== null && typeof parsed.binding !== 'string')) return null;
+      if (!parsed || (parsed.binding !== null && typeof parsed.binding !== 'string')) {
+        if (strict) throw new Error('MCP_TOKEN_PROMOTION_FAILED');
+        return null;
+      }
       const binding = parsed.binding ?? null;
       if (parsed.action === 'remove') return { binding, action: 'remove' };
       if (parsed.action === 'write' && typeof parsed.token === 'string') {
         return { binding, action: 'write', token: parsed.token };
       }
+      if (strict) throw new Error('MCP_TOKEN_PROMOTION_FAILED');
       return null;
-    } catch {
+    } catch (error) {
+      if (strict) throw error instanceof Error ? error : new Error('MCP_TOKEN_PROMOTION_FAILED');
       return null;
     }
   };
@@ -306,11 +317,12 @@ export function createHostPluginGateway(options: GatewayOptions) {
     for (const config of configs) {
       const key = customMcpTokenKey(config.id);
       if (activeCustomMcpTokenMutations.has(key)) continue;
-      const pending = readPendingCustomMcpToken(config.id);
+      const pending = readPendingCustomMcpToken(config.id, true);
       if (!pending) continue;
       if (pending.binding === customMcpConnectionBinding(config)) {
         if (!applyPendingCustomMcpToken(config.id)) throw new Error('MCP_TOKEN_PROMOTION_FAILED');
-        customMcpTokenReadOverrides.delete(key);
+        const override = customMcpTokenReadOverrides.get(key);
+        if (override) override.committed = true;
       } else {
         dropPendingCustomMcpToken(config.id);
       }

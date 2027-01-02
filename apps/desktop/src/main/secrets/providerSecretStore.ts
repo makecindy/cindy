@@ -806,12 +806,18 @@ export function resolvePendingCustomMcpTokens(
     const pendingScopedKey = resolveOwnerScopedSecretStorageKey(customMcpPendingStorageKey(config.id));
     if (!scopedKey || !pendingScopedKey || activeCustomMcpTokenMutations.has(scopedKey)) continue;
     const pending = readPendingCustomMcpToken(pendingScopedKey);
-    if (!pending) continue;
+    if (!pending) {
+      if (fs.existsSync(path.join(secretDir(), `${pendingScopedKey}.enc`))) {
+        throw new Error('MCP_TOKEN_PROMOTION_FAILED');
+      }
+      continue;
+    }
     if (pending.binding === customMcpConnectionBinding(config)) {
       if (!applyPendingCustomMcpToken(scopedKey, pendingScopedKey)) {
         throw new Error('MCP_TOKEN_PROMOTION_FAILED');
       }
-      customMcpTokenReadOverrides.delete(scopedKey);
+      const override = customMcpTokenReadOverrides.get(scopedKey);
+      if (override) override.committed = true;
     } else {
       removePendingCustomMcpToken(pendingScopedKey);
     }
@@ -831,6 +837,7 @@ export function captureCustomMcpTokenMutation(mcpId: string, binding?: string): 
     && resolveOwnerScopedSecretStorageKey(customMcpPendingStorageKey(mcpId)) === pendingScopedKey;
   const result = (
     previousOverride: { value: string | null; committedValue: string | null; committed: boolean } | undefined,
+    previousPending: string | null,
   ): CustomMcpTokenMutationResult => ({
     commit() {
       const applied = applyPendingCustomMcpToken(scopedKey, pendingScopedKey);
@@ -846,7 +853,12 @@ export function captureCustomMcpTokenMutation(mcpId: string, binding?: string): 
     },
     rollback() {
       activeCustomMcpTokenMutations.delete(scopedKey);
-      removePendingCustomMcpToken(pendingScopedKey);
+      try {
+        if (previousPending !== null) restoreScopedCustomMcpToken(pendingScopedKey, previousPending);
+        else removePendingCustomMcpToken(pendingScopedKey);
+      } catch {
+        logCustomMcpTokenMutationFailure('write', 'rollback', 'rollback_failed');
+      }
       if (previousOverride) customMcpTokenReadOverrides.set(scopedKey, previousOverride);
       else customMcpTokenReadOverrides.delete(scopedKey);
     },
@@ -863,6 +875,13 @@ export function captureCustomMcpTokenMutation(mcpId: string, binding?: string): 
         logCustomMcpTokenMutationFailure('write', 'snapshot', 'read_failed');
         return null;
       }
+      let previousPending: string | null;
+      try {
+        previousPending = readScopedCustomMcpToken(pendingScopedKey);
+      } catch {
+        logCustomMcpTokenMutationFailure('write', 'pending-snapshot', 'read_failed');
+        return null;
+      }
       const previousReadable = readCustomMcpToken(mcpId);
       const previousOverride = customMcpTokenReadOverrides.get(scopedKey);
       const trimmed = token.trim();
@@ -873,7 +892,7 @@ export function captureCustomMcpTokenMutation(mcpId: string, binding?: string): 
         return null;
       }
       activeCustomMcpTokenMutations.add(scopedKey);
-      return result(previousOverride);
+      return result(previousOverride, previousPending);
     },
     remove(): CustomMcpTokenMutationResult | null {
       if (!current()) {
@@ -886,6 +905,13 @@ export function captureCustomMcpTokenMutation(mcpId: string, binding?: string): 
         logCustomMcpTokenMutationFailure('remove', 'snapshot', 'read_failed');
         return null;
       }
+      let previousPending: string | null;
+      try {
+        previousPending = readScopedCustomMcpToken(pendingScopedKey);
+      } catch {
+        logCustomMcpTokenMutationFailure('remove', 'pending-snapshot', 'read_failed');
+        return null;
+      }
       const previousOverride = customMcpTokenReadOverrides.get(scopedKey);
       customMcpTokenReadOverrides.set(scopedKey, { value: null, committedValue: null, committed: false });
       if (!writePendingCustomMcpToken(pendingScopedKey, { binding: binding ?? null, action: 'remove' })) {
@@ -895,7 +921,7 @@ export function captureCustomMcpTokenMutation(mcpId: string, binding?: string): 
         return null;
       }
       activeCustomMcpTokenMutations.add(scopedKey);
-      return result(previousOverride);
+      return result(previousOverride, previousPending);
     },
   };
 }
