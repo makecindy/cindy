@@ -289,27 +289,37 @@ export const mediaHandlers: AppActionHandlers<typeof mediaActions> = {
   },
   'instructions.read': async () => ({ text: readUserPrompt() }),
   'instructions.update': async ({ text, expected }) => {
+    const sameAccount = pinAccount();
     const owner = getDataOwnerGeneration();
+    sameAccount();
     if (await setUserPrompt(text, expected, () => isDataOwnerGenerationCurrent(owner)) === 'conflict')
       throw new AppActionError('CONFLICT', '自定义指令刚被改过，请重新读取后再修改。');
     return { text: readUserPrompt() };
   },
   'memory-care.read': () => api().maker.memoryTidyStatus(),
   'memory-care.detail': async ({ runId }) => {
+    const sameAccount = pinAccount();
+    sameAccount();
     const detail = await (api().maker.memoryTidyRunDetail?.(runId) ?? unavailable());
     return detail ?? unavailable('没有这次整理的改动记录。');
   },
   'memory-care.set-cadence': async ({ cadence }) => {
+    const sameAccount = pinAccount();
+    sameAccount();
     const next = await api().maker.memoryTidySetCadence(cadence);
     requireApplied(cadence === null ? !next.isCustomCadence : next.cadence === cadence);
     return next;
   },
   'memory-care.run': async () => {
+    const sameAccount = pinAccount();
+    sameAccount();
     const result = await api().maker.memoryTidyRun();
     if (result.outcome === 'error') throw new AppActionError('MEMORY_TIDY_FAILED', result.summary || '记忆整理没有完成。');
     return result;
   },
   'memory-care.undo': async ({ runId }) => {
+    const sameAccount = pinAccount();
+    sameAccount();
     const result = await (api().maker.memoryTidyRunUndo?.(runId) ?? unavailable());
     if (result.status !== 'undone' && result.status !== 'already-undone')
       throw new AppActionError('NOT_APPLIED', `这次整理没有撤销：${result.blockedReason ?? result.status}`);
@@ -382,6 +392,8 @@ export const mediaHandlers: AppActionHandlers<typeof mediaActions> = {
     return next;
   },
   'collaboration.reset': async () => {
+    const sameAccount = pinAccount();
+    sameAccount();
     await api().localDb.orcaWorkflows.resetCollaborationSettings();
     return readCollaboration();
   },

@@ -85,10 +85,12 @@ export async function readProjectsWithOwnModel(api: Api): Promise<string[]> {
   return projectsWithOwnModel([HOOK_CHAT_WORKSPACE_ALIAS, ...Object.keys(hook.workspaces)], prefs.prefs, entries);
 }
 
-export async function saveImProjectModel(api: Api, workspace: string, choice: ImModelChoice): Promise<void> {
+export async function saveImProjectModel(api: Api, workspace: string, choice: ImModelChoice, assertCurrent?: () => void): Promise<void> {
+  assertCurrent?.();
   await api.hookControl.setSharedProjectPrefs(workspace, {
     agentKind: choice.agentKind, model: choice.model, effort: choice.effort,
   });
+  assertCurrent?.();
   await api.hookControl.setWorkspaceProviderSource({
     channel: SHARED,
     teamId: null,
@@ -136,8 +138,7 @@ export async function changeAllImModels(
   await attempt(labels.chat, async () => { projects = await readProjectsWithOwnModel(api); });
   for (const workspace of projects) {
     await attempt(workspace === HOOK_CHAT_WORKSPACE_ALIAS ? labels.chat : workspace, async () => {
-      assertCurrent?.();
-      await saveImProjectModel(api, workspace, choice);
+      await saveImProjectModel(api, workspace, choice, assertCurrent);
     });
   }
   if (result.failed.length > 0) return result;

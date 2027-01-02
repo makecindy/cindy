@@ -358,13 +358,18 @@ const readNetwork = async () => {
 export const devicesHandlers: AppActionHandlers<typeof devicesActions> = {
   'remote-control.read': readRemoteControl,
   'remote-control.set-enabled': async ({ enabled }) => {
+    const sameAccount = pinAccount();
+    sameAccount();
     const result = await link().setEnabled(enabled);
     if (result.pending) return pendingOf(result.confirmationId);
+    sameAccount();
     const state = await readRemoteControl();
     requireApplied(state.remoteControl === enabled);
     return state;
   },
   'remote-control.check-pending': async ({ confirmationId }) => {
+    const sameAccount = pinAccount();
+    sameAccount();
     const { pending } = await link().confirmMemberSettings(confirmationId);
     return pending ? pendingOf(confirmationId) : readRemoteControl();
   },
@@ -379,23 +384,32 @@ export const devicesHandlers: AppActionHandlers<typeof devicesActions> = {
     return readRemoteControl();
   },
   'remote-control.rejoin': async () => {
+    const sameAccount = pinAccount();
+    sameAccount();
     const { agentNet } = await link().rejoin();
     if (agentNet === 'requires-approval')
       throw new AppActionError('REQUIRES_APPROVAL', '需要先在另一台已加入的设备上同意，才能重新加入。');
+    sameAccount();
     return { agentNet, ...(agentNet === 'failed' ? { note: '已重新加入设备列表，但 Agent-Net 连接没有恢复。' } : {}),
       state: await readRemoteControl() };
   },
   'remote-terminal.set-enabled': async ({ enabled }) => {
+    const sameAccount = pinAccount();
     const set = link().setRemoteTerminalEnabled ?? unavailable();
+    sameAccount();
     await set(enabled);
+    sameAccount();
     const state = await readRemoteControl();
     requireApplied(state.remoteTerminal === enabled);
     return state;
   },
   'remote-power.set-enabled': async ({ enabled }) => {
+    const sameAccount = pinAccount();
     if (api().hostSettings?.hostOwned) unavailable();
     const set = link().setRemotePowerControlEnabled ?? unavailable();
+    sameAccount();
     await set(enabled);
+    sameAccount();
     const state = await readRemoteControl();
     requireApplied(state.remotePower === enabled);
     return state;
@@ -405,12 +419,17 @@ export const devicesHandlers: AppActionHandlers<typeof devicesActions> = {
 
   'remote-desktop.read': readRemoteDesktop,
   'remote-desktop.set-enabled': async ({ enabled }) => {
+    const sameAccount = pinAccount();
+    sameAccount();
     await api().remoteDesktop.enable(enabled);
+    sameAccount();
     const state = await readRemoteDesktop();
     requireApplied(state.enabled === enabled);
     return state;
   },
   'remote-desktop.disconnect': async () => {
+    const sameAccount = pinAccount();
+    sameAccount();
     await api().remoteDesktop.stop();
     return readRemoteDesktop();
   },
@@ -418,6 +437,8 @@ export const devicesHandlers: AppActionHandlers<typeof devicesActions> = {
   'device.list': listDevices,
   'device.rename': async ({ deviceId, name }) => ({ deviceId, name: await renameLinkedDevice(deviceId, name) }),
   'device.set-icon': async ({ deviceId, icon }) => {
+    const sameAccount = pinAccount();
+    sameAccount();
     await requireDevice(deviceId);
     setDeviceCustomIcon(deviceId, icon);
     requireApplied(getDeviceCustomIcon(deviceId) === icon);
@@ -445,7 +466,9 @@ export const devicesHandlers: AppActionHandlers<typeof devicesActions> = {
   },
   'device.wake': ({ deviceId, proxyDeviceId }) => wakeDevice(deviceId, proxyDeviceId),
   'device.set-wake-proxy': async ({ deviceId, trusted }) => {
+    const sameAccount = pinAccount();
     const set = link().setWolTrustedProxy ?? unavailable();
+    sameAccount();
     const { trustedProxyDeviceIds } = await set(deviceId, trusted);
     requireApplied(trustedProxyDeviceIds.includes(deviceId) === trusted);
     return { trustedProxyDeviceIds };
@@ -488,7 +511,10 @@ export const devicesHandlers: AppActionHandlers<typeof devicesActions> = {
     return { revoked: true, sessions: result.sessions, state: result.state };
   },
   'ssh-access.end-sessions': async () => {
+    const sameAccount = pinAccount();
+    sameAccount();
     await requireSshAccess();
+    sameAccount();
     const { sessions, state } = await api().sshAccess.endAllSessions();
     if (!sessions.supported) unavailable('这台电脑暂不支持断开 SSH 会话。');
     return { sessions, state };
@@ -513,7 +539,9 @@ export const devicesHandlers: AppActionHandlers<typeof devicesActions> = {
   },
   'unattended-service.read': async () => ({ active: unattendedService().active }),
   'unattended-service.open-setup': async () => {
+    const sameAccount = pinAccount();
     const service = unattendedService();
+    sameAccount();
     if (await service.openAssistant() !== 'opened') unavailable('没有打开设置助手：请确认这台电脑已安装同版本的 Cindy 后台服务。');
     return { opened: true, active: service.active, next: '请用户在打开的终端里完成设置，再重新打开 Cindy。' };
   },
@@ -544,12 +572,17 @@ export const devicesHandlers: AppActionHandlers<typeof devicesActions> = {
   },
   'ssh-host.read-agent': async ({ hostId, agent }) => (await api().remoteSsh.probeAgent(hostId, agent)).probe,
   'ssh-host.install-agent': async ({ hostId, agent }) => {
+    const sameAccount = pinAccount();
+    sameAccount();
     const { result } = await api().remoteSsh.installAgent(hostId, agent);
     if (!result.installed) throw new AppActionError('INSTALL_FAILED', result.error ?? '没有安装成功。');
     return result;
   },
   'ssh-host.uninstall-agent': async ({ hostId, agent }) => {
+    const sameAccount = pinAccount();
+    sameAccount();
     await api().remoteSsh.uninstallAgent(hostId, agent);
+    sameAccount();
     const { probe } = await api().remoteSsh.probeAgent(hostId, agent);
     requireApplied(!probe.installed);
     return probe;
@@ -558,11 +591,16 @@ export const devicesHandlers: AppActionHandlers<typeof devicesActions> = {
 
   'device-share.list': listShares,
   'device-share.create': async ({ policy }) => {
+    const sameAccount = pinAccount();
+    sameAccount();
     const { invitation } = await writeShare(() => api().deviceShare.create(policy));
+    sameAccount();
     return { invitation, shares: await listShares() };
   },
   'device-share.update': ({ shareId, policy }) => updateShare(shareId, policy),
   'device-share.join': async ({ invitation }) => {
+    const sameAccount = pinAccount();
+    sameAccount();
     await writeShare(() => api().deviceShare.join(invitation));
     return listShares();
   },
@@ -618,12 +656,16 @@ export const devicesHandlers: AppActionHandlers<typeof devicesActions> = {
     return state;
   },
   'relay.use-official': async () => {
+    const sameAccount = pinAccount();
+    sameAccount();
     const state = await relayState({ type: 'use-official' });
     requireApplied(state.mode === 'official');
     return state;
   },
   'relay.create-invite': ({ fresh }) => createRelayInvite(fresh === true),
   'relay.decide': async ({ requestId, approve }) => {
+    const sameAccount = pinAccount();
+    sameAccount();
     const { state } = await runRelay({ type: 'state' });
     if (!state.pendingRequests.some(request => request.requestId === requestId))
       throw new AppActionError('NOT_FOUND', '没有找到这个加入请求，可能已经处理过。');
@@ -633,36 +675,52 @@ export const devicesHandlers: AppActionHandlers<typeof devicesActions> = {
   'relay.join-from-my-device': command => joinRelay({ type: 'join-account-relay', ...command }),
   'relay.cancel-join': () => relayState({ type: 'cancel-join' }),
   'relay.stop-sharing': async ({ tenantId }) => {
+    const sameAccount = pinAccount();
+    sameAccount();
     const state = await relayState({ type: 'revoke-tenant', tenantId });
     requireApplied(!state.tenants?.some(tenant => tenant.tenantId === tenantId));
     return state;
   },
   'relay.use-deployment': async ({ relayId }) => {
+    const sameAccount = pinAccount();
+    sameAccount();
     await requireDeployment(relayId);
     return relayState({ type: 'use-deployment', relayId });
   },
   'relay.deploy': command => startRelayJob({ type: 'deploy', ...command }),
   'relay.upgrade': async ({ relayId }) => {
+    const sameAccount = pinAccount();
+    sameAccount();
     await requireDeployment(relayId);
     return startRelayJob({ type: 'upgrade-deployment', relayId });
   },
   'relay.uninstall': async ({ relayId }) => {
+    const sameAccount = pinAccount();
+    sameAccount();
     await requireDeployment(relayId);
     return startRelayJob({ type: 'uninstall-deployment', relayId, removeData: true });
   },
   'relay.forget': async ({ relayId }) => {
+    const sameAccount = pinAccount();
+    sameAccount();
     await requireDeployment(relayId);
+    sameAccount();
     const state = await relayState({ type: 'forget-deployment', relayId });
     requireApplied(!state.deployments.some(item => item.relayId === relayId));
     return state;
   },
   'relay.rename': async ({ relayId, name }) => {
+    const sameAccount = pinAccount();
+    sameAccount();
     await requireDeployment(relayId);
+    sameAccount();
     const state = await relayState({ type: 'rename-deployment', relayId, name });
     requireApplied(state.deployments.some(item => item.relayId === relayId && item.name === name));
     return state;
   },
   'relay.dismiss-job': async () => {
+    const sameAccount = pinAccount();
+    sameAccount();
     const state = await relayState({ type: 'dismiss-deploy-job' });
     requireApplied(state.deployJob === null);
     return state;

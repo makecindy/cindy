@@ -50,7 +50,8 @@ function stillSameAccount(): () => boolean {
 }
 
 const withoutCredentials = (source: string) => source
-  .replace(/^((?:git\+)?https?:\/\/)[^/\s]*@/i, '$1').replace(/^([a-z][a-z0-9+.-]*:\/\/[^/:\s@]*):[^/\s]*@/i, '$1@');
+  .replace(/^((?:git\+)?https?:\/\/)[^/\s]*@/i, '$1').replace(/^([a-z][a-z0-9+.-]*:\/\/[^/:\s@]*):[^/\s]*@/i, '$1@')
+  .replace(/^([a-z][a-z0-9+.-]*:\/\/[^?#\s]*)[?#].*$/i, '$1');
 
 const marketView = <T extends { source: { type: string } }>(summary: T): T => {
   const { source } = summary as { source: { type: string; url?: string } };
@@ -476,16 +477,21 @@ export const extensionsHandlers: AppActionHandlers<typeof extensionsActions> = {
     return readPlugin(findPlugin(id));
   },
   'plugins.reset-placement': async ({ id }) => {
+    const sameAccount = pinAccount();
+    sameAccount();
     await resetPluginPlacementAndReturn(findPlugin(id));
     return readPlugin(findPlugin(id));
   },
   'plugins.request-approval': async ({ id, capability }) => {
+    const sameAccount = pinAccount();
     const ghost = findPlugin(id);
     const instance = installedGhostStoragePart(ghost);
     if (!ghost.enabled) missing('PLUGIN_DISABLED', '请先启用这个插件。');
+    sameAccount();
     const { granted } = capability === 'ui' ? await api().ghosts.requestUiApproval(instance)
       : capability === 'tasks' ? await api().ghosts.requestTaskApproval(instance)
         : await api().ghosts.requestTaskApproval(instance, capability);
+    sameAccount();
     return { approvedByUser: granted, plugin: await readPlugin(findPlugin(id)) };
   },
   'plugin-markets.read': async () => (await api().pluginMarket.listSources()).map(marketView),
@@ -499,6 +505,8 @@ export const extensionsHandlers: AppActionHandlers<typeof extensionsActions> = {
     return marketView(await api().pluginMarket.addSource({ source, ...(ref ? { ref } : {}), ...(sparsePaths?.length ? { sparsePaths } : {}) }));
   },
   'plugin-markets.choose-folder': async () => {
+    const sameAccount = pinAccount();
+    sameAccount();
     const result = await api().pluginMarket.pickLocalSource();
     return result.canceled ? { cancelledByUser: true } : marketView(result.summary);
   },
@@ -529,6 +537,8 @@ export const extensionsHandlers: AppActionHandlers<typeof extensionsActions> = {
     return next && skillView(next);
   },
   'skills.install': async ({ name, version, catalogScope, projectDir: project, overwrite }) => {
+    const sameAccount = pinAccount();
+    sameAccount();
     const result = await api().skillhub.install({ name, version, catalogScope,
       ...(project ? { installPath: joinSkillInstallPath(project, name) } : {}), ...(overwrite ? { force: true } : {}) });
     if (!result.success) {
@@ -536,25 +546,34 @@ export const extensionsHandlers: AppActionHandlers<typeof extensionsActions> = {
         missing(result.errorCode, '这个位置已有用户自己的同名技能；得到用户同意后再用 overwrite: true 覆盖。');
       return missing(result.errorCode ?? 'INSTALL_FAILED', result.message ?? '技能没有安装成功。');
     }
+    sameAccount();
     const installed = (await refreshSkills()).find(skill => skill.absolutePath === result.absolutePath);
     return installed ? skillView(installed) : { name: result.name, version: result.version, path: result.absolutePath };
   },
   'skills.update': async ({ id }) => {
+    const sameAccount = pinAccount();
+    sameAccount();
     const skill = await findSkill(id);
     const entry = skill.registryEntry;
     if (!entry) return unavailable('这个技能不是从技能市场安装的，不能更新。');
     const name = skill.registrySkillName ?? skill.name;
+    sameAccount();
     const info = await refreshInfo(name, entry.catalogScope) ?? missing('SKILL_NOT_IN_MARKET', '技能市场里没有找到这个技能。');
     if (semverCompare(info.latestVersion, entry.version) <= 0) return { ...skillView(skill), alreadyLatest: true };
+    sameAccount();
     const result = await installLocalSkillUpdate(skill.absolutePath,
       { name, latestVersion: info.latestVersion, catalogScope: entry.catalogScope }, stillSameAccount());
     if (!result.success) return missing(result.errorCode ?? 'UPDATE_FAILED', result.message ?? '技能没有更新成功。');
+    sameAccount();
     return skillView(await findSkill(id));
   },
   'skills.delete': async ({ id, name }) => {
+    const sameAccount = pinAccount();
+    sameAccount();
     const skill = await findSkill(id);
     if (skill.name !== name) missing('NAME_MISMATCH', '名字与实际不符，请重新读取后再试。');
     if (!skill.canUninstall) unavailable('这个技能由 Cindy 或插件提供，不能卸载。');
+    sameAccount();
     const outcome = await uninstallLocalSkill(skill);
     if (outcome === 'cancelled') missing('CANCELLED_BY_USER', '用户取消了卸载。');
     if (outcome === 'failed') missing('UNINSTALL_FAILED', '技能没有卸载成功。');
@@ -563,15 +582,22 @@ export const extensionsHandlers: AppActionHandlers<typeof extensionsActions> = {
 
   'mcp.read': readMcp,
   'mcp.edit': async ({ id }) => {
+    const sameAccount = pinAccount();
+    sameAccount();
     await findMcp(id);
+    sameAccount();
     if (!await requestMcpServerEdit(id)) missing('EDITOR_NOT_OPENED', '没有打开编辑窗口；可能已有一个正在编辑的窗口。');
     return { waitingForUser: true };
   },
   'mcp.refresh': async () => { await api().maker.refreshCustomMcpCodex(); return readMcp(); },
   'mcp.disconnect': async ({ id }) => {
+    const sameAccount = pinAccount();
+    sameAccount();
     const server = await findMcp(id);
     if (!server.oauthState || server.oauthState === 'available') unavailable('这个外部工具没有登录账号。');
+    sameAccount();
     await disconnectCustomMcpServer(id);
+    sameAccount();
     requireApplied((await findMcp(id)).oauthState !== 'connected');
     return readMcp();
   },
@@ -584,8 +610,11 @@ export const extensionsHandlers: AppActionHandlers<typeof extensionsActions> = {
     return readMcp();
   },
   'mcp.choose-duplicate': async ({ id, choice }) => {
+    const sameAccount = pinAccount();
+    sameAccount();
     if (!(await api().maker.listMcpDuplicates()).connections.some(item => item.id === id))
       missing('DUPLICATE_NOT_FOUND', '没有找到这组重复的外部工具，请重新读取。');
+    sameAccount();
     await api().maker.chooseMcpDuplicate({ id, choice });
     return readMcp();
   },
@@ -654,8 +683,10 @@ export const extensionsHandlers: AppActionHandlers<typeof extensionsActions> = {
 
   'pi-extensions.read': async () => (await listPi()).map(piView),
   'pi-extensions.install': async ({ source }) => {
+    const sameAccount = pinAccount();
     if (isRelativeLocalPiPackageSource(source)) missing('ABSOLUTE_PATH_REQUIRED', '本机扩展请使用绝对路径。');
     rejectEmbeddedCredentials(source);
+    sameAccount();
     await listPi();
     return mutatePi({ action: 'install', source });
   },
@@ -665,24 +696,35 @@ export const extensionsHandlers: AppActionHandlers<typeof extensionsActions> = {
 
   'engines.read': async () => Promise.all([readEngine('claude-code'), readEngine('codex')]),
   'engines.install': async ({ kind }) => {
+    const sameAccount = pinAccount();
+    sameAccount();
     const state = await managedCli()(kind, 'get');
     if (state.lockedByEnv) unavailable('这个引擎被环境变量禁用了，不能在 Cindy 里安装。');
+    sameAccount();
     requireApplied(!(await managedCli()(kind, 'install')).disabled);
     return readEngine(kind);
   },
   'engines.update': async ({ kind }) => {
+    const sameAccount = pinAccount();
     managedCli();
+    sameAccount();
     const latest = await api().maker.agent.getBinaryVersion(kind, { checkLatest: true });
     if (latest.error === 'engine_disabled') unavailable('这个引擎已卸载，请先安装。');
     if (latest.latestCheckFailed) missing('UPDATE_CHECK_FAILED', '暂时无法检查新版本，请稍后重试。');
+    sameAccount();
     if (!latest.updateAvailable || !latest.latestVersion) return { ...await readEngine(kind), alreadyLatest: true };
+    sameAccount();
     if ((await api().prepareHarnessUpdate(kind, latest.latestVersion)).applied === true) return readEngine(kind);
+    sameAccount();
     await api().relaunchForHarnessUpdate(kind, latest.latestVersion);
     return { restarting: true, targetVersion: latest.latestVersion };
   },
   'engines.uninstall': async ({ kind }) => {
+    const sameAccount = pinAccount();
+    sameAccount();
     const result = await managedCli()(kind, 'uninstall');
     requireApplied(result.disabled);
+    sameAccount();
     return { ...await readEngine(kind), leftoverFiles: result.cleanupIncomplete === true || result.hasResidualFiles === true };
   },
 
@@ -724,6 +766,8 @@ export const extensionsHandlers: AppActionHandlers<typeof extensionsActions> = {
   },
   'im-tasks.read': async () => (await api().maker.imExistingTasksList()).tasks,
   'im-tasks.follow-default': async ({ sessionIds }) => {
+    const sameAccount = pinAccount();
+    sameAccount();
     const known = new Set((await api().maker.imExistingTasksList()).tasks.map(task => task.sessionId));
     if (!sessionIds.every(id => known.has(id))) missing('TASK_NOT_FOUND', '有任务不存在，请重新读取。');
     return api().maker.imExistingTasksFollowDefault(sessionIds);
@@ -734,15 +778,22 @@ export const extensionsHandlers: AppActionHandlers<typeof extensionsActions> = {
     return { ...list, chats: list.chats.map(chatView) };
   },
   'im-chats.update': async ({ channel, chatId, connectionId, route, ...rest }) => {
+    const sameAccount = pinAccount();
+    sameAccount();
     const { list, chat } = await findChat(channel, chatId, connectionId);
     if (rest.projectToken && !list.projects.some(project => project.token === rest.projectToken))
       missing('PROJECT_NOT_FOUND', '没有找到这个项目，请重新读取。');
+    sameAccount();
     const patch = { ...rest, ...(route === undefined ? {} : { route: route && chatRoute(await resolveRoute(route)) }) };
+    sameAccount();
     return chatView(await api().maker.imChatSettingsSet(channel, chatId, patch, chat.name, connectionId));
   },
   'im-chats.resume-members': async ({ channel, chatId, connectionId }) => {
+    const sameAccount = pinAccount();
+    sameAccount();
     const { chat } = await findChat(channel, chatId, connectionId);
     if (!chat.membersPaused) unavailable('这个群没有暂停群成员使用。');
+    sameAccount();
     const next = await api().maker.imChatSettingsResumeMembers(channel, chatId, chat.name, connectionId);
     requireApplied(!next.membersPaused);
     return chatView(next);
@@ -752,10 +803,14 @@ export const extensionsHandlers: AppActionHandlers<typeof extensionsActions> = {
     try { return await readPersonalBot(channel); } catch { return { channel, state: 'unreadable' }; }
   })),
   'personal-bots.connect': async ({ channel }) => {
+    const sameAccount = pinAccount();
+    sameAccount();
     await requirePersonalBot(channel);
+    sameAccount();
     const state = await connectPersonalBot(channel);
     if (state === 'conflict') missing('USED_ELSEWHERE', '另一台设备正在使用这个机器人。');
     if (state !== 'connected' && state !== 'connecting') missing('CONNECT_FAILED', '机器人没有连接成功，请检查网络或让用户重新填写连接信息。');
+    sameAccount();
     return { ...await readPersonalBot(channel), ...(state === 'connecting' ? { stillConnecting: true } : {}) };
   },
   'personal-bots.go-offline': async () => {
@@ -767,8 +822,12 @@ export const extensionsHandlers: AppActionHandlers<typeof extensionsActions> = {
     return readPersonalBot('telegram');
   },
   'personal-bots.disconnect': async ({ channel }) => {
+    const sameAccount = pinAccount();
+    sameAccount();
     await requirePersonalBot(channel);
+    sameAccount();
     await disconnectPersonalBot(channel);
+    sameAccount();
     const next = await readPersonalBot(channel);
     requireApplied(!next.configured);
     return next;
@@ -878,12 +937,18 @@ export const extensionsHandlers: AppActionHandlers<typeof extensionsActions> = {
     return readWecomNotice();
   },
   'wecom-notice.test': async ({ message }) => {
+    const sameAccount = pinAccount();
+    sameAccount();
     await requireWecomNotice();
+    sameAccount();
     await api().wecomGroupNotification.test(message);
     return { sent: true };
   },
   'wecom-notice.clear': async () => {
+    const sameAccount = pinAccount();
+    sameAccount();
     await requireWecomNotice();
+    sameAccount();
     await api().wecomGroupNotification.clear();
     return readWecomNotice();
   },
@@ -920,8 +985,10 @@ export const extensionsHandlers: AppActionHandlers<typeof extensionsActions> = {
     return readOfficial(hook);
   },
   'official-bots.set-companion': async ({ provider, companionId }) => {
+    const sameAccount = pinAccount();
     const companionOf = (hook: SlackHookView) => (provider === 'slack' ? hook.companionBotId : providerOf(hook, provider).companionBotId) ?? null;
     const set = api().hookControl.setProviderCompanion ?? unavailable();
+    sameAccount();
     const { hook } = await set(provider, companionId, companionOf(await officialView()));
     requireApplied(companionOf(hook) === companionId);
     return readOfficial(hook);
@@ -933,7 +1000,7 @@ export const extensionsHandlers: AppActionHandlers<typeof extensionsActions> = {
     if (!chat && !Object.hasOwn((await officialView()).workspaces, project)) missing('PROJECT_NOT_FOUND', '没有找到这个项目，请重新读取。');
     if (chat && worktreeMode !== undefined) unavailable('对话不使用 Git worktree。');
     sameAccount();
-    if (route) await saveImProjectModel(api(), project, await resolveRoute(route));
+    if (route) await saveImProjectModel(api(), project, await resolveRoute(route), sameAccount);
     sameAccount();
     if (permissionMode !== undefined || worktreeMode !== undefined)
       await api().hookControl.setSharedProjectPrefs(project, { ...(permissionMode ? { permissionMode } : {}),
@@ -956,9 +1023,13 @@ export const extensionsHandlers: AppActionHandlers<typeof extensionsActions> = {
     return { ...await readOfficial(hook), ...(applied ? {} : { waitingForUser: true }) };
   },
   'official-bots.use-this-device': async ({ bindingId }) => {
+    const sameAccount = pinAccount();
+    sameAccount();
     const binding = confirmedBinding((await officialView()).feishu, bindingId);
+    sameAccount();
     const { hook } = bindingId ? await api().hookControl.providerBindSelect('feishu', bindingId) : await api().hookControl.providerBindSelect('feishu');
     const device = confirmedBinding(hook.feishu, binding.bindingId ?? undefined).workingDevice;
+    sameAccount();
     return { ...await readOfficial(hook), ...(device?.isCurrent ? {} : { stillSwitching: true }) };
   },
   'official-bots.disconnect': async ({ provider, bindingId }) => {

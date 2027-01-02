@@ -79,3 +79,13 @@ describe('waiting for Cindy to restart after scheduling a cleanup', () => {
     await expect(awaitSlimmingRestart('attempt', () => true)).resolves.toBe('accepted');
   });
 });
+
+describe('a private address kept with a token in its query', () => {
+  it('is shown without the query', async () => {
+    const withQuery = { ...leaky, source: { type: 'git', url: 'https://github.com/acme/plugins.git?access_token=ghp_query456', sparsePaths: [] } };
+    Object.assign(window.electronAPI.pluginMarket, { listSources: async () => [withQuery] });
+    const reply = await run('plugin-markets.read', {});
+    expect(JSON.stringify(reply)).not.toContain('ghp_query456');
+    expect(JSON.stringify(reply)).toContain('github.com/acme/plugins.git');
+  });
+});

@@ -547,7 +547,10 @@ export const tasksHandlers: AppActionHandlers<typeof tasksActions> = {
   'task.set-muted': setMuted,
   'task.set-unread': setUnread,
   'task.open-window': async ({ taskId }) => {
+    const sameAccount = pinAccount();
+    sameAccount();
     const task = await findTask(taskId);
+    sameAccount();
     await api().maker.openSessionInNewWindow(task.id, task.deviceLinkDeviceId);
     return { opened: task.id };
   },
@@ -586,16 +589,24 @@ export const tasksHandlers: AppActionHandlers<typeof tasksActions> = {
   },
   'shared-task.start': startShare,
   'shared-task.create-invite': async ({ sharedTaskId }) => {
+    const sameAccount = pinAccount();
+    sameAccount();
     const share = await findOwnedShare(sharedTaskId);
+    sameAccount();
     const { invitation, invitationLink } = await hostShare<{ invitation: string; invitationLink?: string }>(
       shareDevice(share), { action: 'invite', sharedTaskId });
     return { title: share.title, invitation: invitationLink ?? invitation, note: '拿到它的人都能加入，只交给用户指定的人。' };
   },
   'shared-task.remove-member': async ({ sharedTaskId, memberId }) => {
+    const sameAccount = pinAccount();
+    sameAccount();
     const share = await findOwnedShare(sharedTaskId);
+    sameAccount();
     const member = (await readShare(sharedTaskId)).memberLabels.find(item => item.memberId === memberId);
     if (!member) throw new AppActionError('MEMBER_NOT_FOUND', '这个共享任务里没有这位访客。');
+    sameAccount();
     await hostShare(shareDevice(share), { action: 'remove', sharedTaskId, memberId });
+    sameAccount();
     const detail = await readShare(sharedTaskId);
     if (detail.memberLabels.some(item => item.memberId === memberId))
       throw new AppActionError('NOT_CONFIRMED', '还没能确认访客已被移除，请稍后再查。');
@@ -605,13 +616,18 @@ export const tasksHandlers: AppActionHandlers<typeof tasksActions> = {
   'shared-task.join': joinShare,
   'shared-task.leave': leaveShare,
   'shared-task.reconnect': async ({ sharedTaskId }) => {
+    const sameAccount = pinAccount();
     if (api().hostClientMode) unavailable();
+    sameAccount();
     if (sharedTaskId) await findShare(sharedTaskId);
+    sameAccount();
     await shareAccount({ action: 'retry', ...(sharedTaskId ? { sharedTaskId } : {}) });
     return { status: 'requested', note: '已请求重新连接，是否连上请稍后再查。' };
   },
   'shared-task.read-settings': () => guestDelegation(),
   'shared-task.set-guest-delegation': async ({ allowed }) => {
+    const sameAccount = pinAccount();
+    sameAccount();
     const settings = await guestDelegation(allowed);
     requireApplied(settings.guestDelegationAllowed === allowed);
     return settings;

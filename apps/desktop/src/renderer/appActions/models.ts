@@ -335,6 +335,7 @@ export const modelsHandlers: AppActionHandlers<typeof modelsActions> = {
   },
   'provider.update': async ({ providerId, hidden, icon }) => {
     const sameAccount = pinAccount();
+    sameAccount();
     const { provider, dataOwnerId, ownerGeneration } = await findProvider(providerId);
     if (icon !== undefined) {
       if (provider.source !== 'user') unavailable('只有自己添加的供应商可以更换图标。');
@@ -346,37 +347,45 @@ export const modelsHandlers: AppActionHandlers<typeof modelsActions> = {
       sameAccount();
       await maker().setModelDisable({ kind: 'provider-hidden', providerId, hidden });
     }
+    sameAccount();
     const next = providerControls((await findProvider(providerId)).provider);
     if (hidden !== undefined) requireApplied(next.hidden === hidden);
     return next;
   },
   'provider.remote-access': async ({ providerId, enabled }) => {
     const sameAccount = pinAccount();
+    sameAccount();
     const { provider } = await findProvider(providerId);
     if (provider.subscriptionPoolAlias) unavailable('这条连接已并入账号池，请在账号池上修改。');
     if (enabled) {
       if (!supportsRemoteProviderInvocation(providerId)) unavailable('这个供应商不支持被远程调用。');
+      sameAccount();
       await requireRemoteControl();
     }
     sameAccount();
     await maker().setProviderRemoteAccess({ providerId, enabled });
+    sameAccount();
     const next = providerControls((await findProvider(providerId)).provider);
     requireApplied(next.remoteAccess === enabled);
     return next;
   },
   'provider.run-location': async ({ providerId, computerId }) => {
     const sameAccount = pinAccount();
+    sameAccount();
     const { provider, disabledProviders } = await findProvider(providerId);
+    sameAccount();
     if (computerId !== null && !(await runLocations(provider, disabledProviders)).some(item => item.computerId === computerId))
       unavailable('这台电脑不在线，或没有登录并开放同一个供应商。');
     sameAccount();
     await maker().setProviderRunLocation({ providerId, location: computerId });
+    sameAccount();
     const next = providerControls((await findProvider(providerId)).provider);
     requireApplied((next.runLocation === 'local' ? null : next.runLocation) === computerId);
     return next;
   },
   'provider.disconnect': async ({ providerId, interruptRunningTasks }) => {
     const sameAccount = pinAccount();
+    sameAccount();
     const { provider, dataOwnerId, ownerGeneration } = await findProvider(providerId);
     if (providerId === 'xd') unavailable('断开 Cindy AI 请用 cindy-ai.disconnect。');
     if (isOrganizationManagedProvider(provider)) unavailable('这个供应商由企业提供，不能在这里断开。');
@@ -390,21 +399,25 @@ export const modelsHandlers: AppActionHandlers<typeof modelsActions> = {
         ...(interruptRunningTasks ? { codexImageGenerationRestartPolicy: 'interrupt' as const } : {}) });
     if (result && !result.ok)
       throw new AppActionError('RUNNING_TASKS', '有任务正在使用 Codex，断开会中断它们。用户同意后，把 interruptRunningTasks 设为 true 再执行。');
+    sameAccount();
     const next = (await maker().listProviders()).providers.find(item => item.id === providerId);
     if (next?.connected) throw new AppActionError('STILL_CONNECTED', '已发出断开，但读取结果仍显示已连接；请稍后用 providers.read 确认。');
     return next ? providerControls(next) : { providerId, connected: false };
   },
   'provider.model-engine': async ({ providerId, modelId, engine }) => {
     const sameAccount = pinAccount();
+    sameAccount();
     const { provider } = await findProvider(providerId);
     if (engine && !provider.models[engine]?.some(model => model.id === modelId)) unavailable('这个供应商的型号不支持这个引擎。');
-    sameAccount();
     const agent = engine === 'claude-code' ? 'cc' as const : engine;
     requireApplied(editModelEngineOverrides(providerId, [{ modelId, ...(agent ? { agent } : {}) }]));
     return { providerId, modelId, engine: engine ?? 'auto' };
   },
   'provider-import.scan': async () => {
+    const sameAccount = pinAccount();
+    sameAccount();
     await discardLocalImports();
+    sameAccount();
     const scan = await maker().scanLocalProviderImports();
     localImports = new Map(scan.items.map(item => [item.importId, item]));
     return scan;
@@ -418,9 +431,9 @@ export const modelsHandlers: AppActionHandlers<typeof modelsActions> = {
         throw new AppActionError('ADDRESS_MISMATCH', '地址与实际不符，请重新读取后再执行。');
       if (found.issue) unavailable(`「${found.name}」不能直接导入：${found.issue}。`);
     }
-    sameAccount();
     const added = [];
     for (const { importId, name } of items) {
+      sameAccount();
       const result = await maker().confirmProviderImport(importId).catch((error: unknown) => ({ ok: false as const, code: extractIpcError(error)?.code }));
       if (result.ok) localImports.delete(importId);
       added.push(result.ok ? { name, ok: true, providerId: result.providerId, modelsPending: result.modelsPending,
@@ -433,12 +446,15 @@ export const modelsHandlers: AppActionHandlers<typeof modelsActions> = {
 
   'cindy-ai.read': async () => api().modelAccess.getStatus(),
   'cindy-ai.sync': async () => {
+    const sameAccount = pinAccount();
+    sameAccount();
     const status = await api().modelAccess.retry();
     if (status.state === 'failed') throw new AppActionError(status.errorCode ?? 'SYNC_FAILED', 'Cindy AI 同步失败。');
     return status;
   },
   'cindy-ai.rotate-key': async () => {
     const sameAccount = pinAccount();
+    sameAccount();
     const current = await api().modelAccess.getStatus();
     if (current.state !== 'ok' || current.source !== 'server') unavailable('现在的 Cindy AI 连接不能轮换密钥。');
     sameAccount();
@@ -448,6 +464,7 @@ export const modelsHandlers: AppActionHandlers<typeof modelsActions> = {
   },
   'cindy-ai.disconnect': async () => {
     const sameAccount = pinAccount();
+    sameAccount();
     if (!(await findProvider('xd')).provider.connected) throw new AppActionError('NOT_CONNECTED', 'Cindy AI 本来就没有连接。');
     sameAccount();
     requireApplied(await clearSavedApiKey());
@@ -455,6 +472,8 @@ export const modelsHandlers: AppActionHandlers<typeof modelsActions> = {
   },
   'org-providers.read': async () => api().modelAccess.getByokStatus(),
   'org-providers.retry': async ({ pluginId }) => {
+    const sameAccount = pinAccount();
+    sameAccount();
     const status = await api().modelAccess.retryByok(pluginId);
     if (status.state === 'failed') throw new AppActionError('SYNC_FAILED', '没有取到企业提供的供应商密钥。');
     return status;
@@ -463,6 +482,7 @@ export const modelsHandlers: AppActionHandlers<typeof modelsActions> = {
   'plugin-engines.read': async () => (await maker().listPluginEngines()).map(engineControls),
   'plugin-engine.update': async ({ key, name, hidden, suspended, models, modelEffort }) => {
     const sameAccount = pinAccount();
+    sameAccount();
     const engine = await findEngine(key);
     const set = maker().setPluginEnginePrefs;
     if (!set) unavailable();
@@ -557,18 +577,23 @@ export const modelsHandlers: AppActionHandlers<typeof modelsActions> = {
 
   'codex-reset.read': async ({ providerId }) => codexReset(await readCodexLimits(providerId)),
   'codex-reset.use': async ({ providerId }) => {
+    const sameAccount = pinAccount();
+    sameAccount();
     const snapshot = await readCodexLimits(providerId);
     const offer = snapshot.resetOffer;
     const retry = offer?.retryOnly === true;
     if (!offer || offer.validUntil <= Date.now() || (!retry && summarizeCodexRateLimitReset(snapshot, Date.now())?.canReset !== true))
       unavailable('现在没有可以使用的额度重置。');
+    sameAccount();
     const { outcome } = await maker().usage.consumeCodexRateLimitReset(offer.idempotencyKey, providerId);
     if (outcome !== 'reset' && outcome !== 'alreadyRedeemed')
       throw new AppActionError('NOT_RESET', outcome === 'noCredit' ? '没有可用的重置，额度没有变化。' : '当前没有需要重置的用量上限，额度没有变化。');
+    sameAccount();
     return { outcome, ...codexReset(await maker().usage.getCodexRateLimits(providerId)) };
   },
   'codex-reset.auto-use': async ({ providerId, enabled }) => {
     const sameAccount = pinAccount();
+    sameAccount();
     const { autoUse } = await readCodexLimits(providerId);
     if (!autoUse) unavailable('这个账号不支持自动使用额度重置。');
     sameAccount();
@@ -579,17 +604,21 @@ export const modelsHandlers: AppActionHandlers<typeof modelsActions> = {
 
   'task.thinking': async ({ taskId, enabled }) => {
     const sameAccount = pinAccount();
+    sameAccount();
     const live = (await maker().listActive()).find(item => item.sessionId === taskId);
     if (!live) throw new AppActionError('TASK_NOT_OPEN', '这个任务现在没有在这台电脑上运行，设置不会生效；请在它运行时再改。');
     if (live.agentKind !== 'pi') unavailable('这个任务的引擎没有思考开关，请改用思考强度。');
+    sameAccount();
     if (await maker().getSessionAgentSwitchIntent(taskId))
       throw new AppActionError('SWITCH_PENDING', '这个任务正等待切换模型，请等切换完成后再改。');
+    sameAccount();
     const [session, { providers }] = await Promise.all([api().localDb.sessions.get(taskId), maker().listProviders()]);
     const sourceId = effectiveSourceIdForModel(providers, session.providerId ?? null, session.model, 'pi');
     const model = providers.find(item => item.id === sourceId)?.models.pi?.find(item => item.id === session.model);
     if (!sourceId || model?.thinkingToggle !== true) unavailable('这个任务的模型没有思考开关。');
     sameAccount();
     await maker().setThinkingEnabled(taskId, enabled);
+    sameAccount();
     if (!(await maker().listActive()).some(item => item.sessionId === taskId))
       throw new AppActionError('OUTCOME_UNKNOWN', '任务在修改时结束了，无法确认思考开关是否生效。');
     setProviderModelThinking('pi', sourceId, session.model, enabled);
@@ -599,6 +628,7 @@ export const modelsHandlers: AppActionHandlers<typeof modelsActions> = {
   'routes.read': async () => routeViews(await api().modelGroups.get()),
   'route.reserve': async ({ routeId, percent }) => {
     const sameAccount = pinAccount();
+    sameAccount();
     const { source } = await findRoute(routeId);
     sameAccount();
     const saved = savedRoute(await saveModelGroups(config => source
@@ -608,6 +638,7 @@ export const modelsHandlers: AppActionHandlers<typeof modelsActions> = {
   },
   'route.credits': async ({ routeId, source: wanted, enabled }) => {
     const sameAccount = pinAccount();
+    sameAccount();
     const { source, models } = await findRoute(routeId);
     const matches = <T extends ModelGroupSource | ModelGroupCandidate>(items: readonly T[]): T => {
       const found = items.filter(item => item.providerId === wanted.providerId && item.agentDeviceId === wanted.computerId
@@ -616,16 +647,17 @@ export const modelsHandlers: AppActionHandlers<typeof modelsActions> = {
       if (found.length > 1) throw new AppActionError('AMBIGUOUS_SOURCE', '这个来源对应多个模型，请同时给出 model 和 agent。');
       return found[0] ?? missing('来源');
     };
-    sameAccount();
     const allowCredits = enabled ? true as const : undefined;
     let saved: ModelGroupsConfig;
     if (source) {
       const key = modelGroupSourceKey(matches(source.sources));
+      sameAccount();
       saved = await saveModelGroups(config => patchSourceRouteSources(config, source,
         items => items.map(item => modelGroupSourceKey(item) === key ? { ...item, allowCredits } : item)),
       source.auto ? undefined : { id: routeId, change: 'setting', key, field: 'allowCredits' });
     } else {
       const key = modelGroupCandidateKey(matches(models?.candidates ?? []));
+      sameAccount();
       saved = await saveModelGroups(config => patchModelRouteCandidate(config, routeId, key, item => ({ ...item, allowCredits })));
     }
     const route = saved.sourceRoutes?.find(item => item.id === routeId) ?? saved.routes.find(item => item.id === routeId) ?? missing('智能路由');
@@ -639,6 +671,7 @@ export const modelsHandlers: AppActionHandlers<typeof modelsActions> = {
   },
   'route.alignment.apply': async ({ routeId, planId, days }) => {
     const sameAccount = pinAccount();
+    sameAccount();
     await requireAlignableRoute(routeId);
     sameAccount();
     const { pending } = await api().modelGroups.alignmentApply({ routeId, planId, activityWindow: days });
@@ -646,24 +679,29 @@ export const modelsHandlers: AppActionHandlers<typeof modelsActions> = {
   },
   'route.alignment.undo': async ({ routeId }) => {
     const sameAccount = pinAccount();
+    sameAccount();
     await requireAlignableRoute(routeId);
+    sameAccount();
     const pending = await api().modelGroups.alignmentPending({ routeId });
     if (!pending.length) throw new AppActionError('NOTHING_TO_UNDO', '没有还没切换的任务。');
     sameAccount();
     for (const planId of new Set(pending.map(item => item.planId))) await api().modelGroups.alignmentUndo({ routeId, planId });
+    sameAccount();
     return { stillPending: (await api().modelGroups.alignmentPending({ routeId })).length };
   },
 
   'shares.read': readShares,
   'share.create-link': async ({ providerId }) => {
     const sameAccount = pinAccount();
-    await requireShareable(providerId);
-    await owned();
     sameAccount();
+    await requireShareable(providerId);
+    sameAccount();
+    await owned();
     return providerShareManagementCommand({ action: 'create-link', providerId });
   },
   'share.revoke-link': async ({ linkId }) => {
     const sameAccount = pinAccount();
+    sameAccount();
     if (!(await owned()).some(share => share.links?.some(item => item.linkId === linkId))) missing('未使用的链接');
     sameAccount();
     await providerShareManagementCommand({ action: 'revoke-link', linkId });
@@ -671,6 +709,7 @@ export const modelsHandlers: AppActionHandlers<typeof modelsActions> = {
   },
   'share.approve-request': async ({ requestId, name, pairingCode }) => {
     const sameAccount = pinAccount();
+    sameAccount();
     const request = await findRequest(requestId);
     requireName(request.displayName, name);
     if (request.pairingCode !== pairingCode) throw new AppActionError('PAIRING_CODE_MISMATCH', '配对码与这条申请不符，请重新读取。');
@@ -680,6 +719,7 @@ export const modelsHandlers: AppActionHandlers<typeof modelsActions> = {
   },
   'share.reject-request': async ({ requestId }) => {
     const sameAccount = pinAccount();
+    sameAccount();
     await findRequest(requestId);
     sameAccount();
     await decideProviderShareRequest('reject', requestId);
@@ -687,6 +727,7 @@ export const modelsHandlers: AppActionHandlers<typeof modelsActions> = {
   },
   'share.decide-reshare': async ({ reshareId, name, allowed }) => {
     const sameAccount = pinAccount();
+    sameAccount();
     const reshare = (await owned()).flatMap(share => share.members).flatMap(item => item.reshares ?? [])
       .find(item => item.id === reshareId) ?? missing('使用请求');
     requireName(reshare.name, name);
@@ -696,6 +737,7 @@ export const modelsHandlers: AppActionHandlers<typeof modelsActions> = {
   },
   'share.remove-member': async ({ memberId, name }) => {
     const sameAccount = pinAccount();
+    sameAccount();
     requireMemberName((await findMember(memberId)).member, name);
     sameAccount();
     await providerShareManagementCommand({ action: 'set-member', memberId, status: 'remove' });
@@ -703,10 +745,12 @@ export const modelsHandlers: AppActionHandlers<typeof modelsActions> = {
   },
   'share.member-note': async ({ memberId, note }) => {
     const sameAccount = pinAccount();
+    sameAccount();
     await findMember(memberId);
     const value = normalizeProviderShareMemberNote(note);
     sameAccount();
     await providerShareManagementCommand({ action: 'set-member-note', memberId, note: value });
+    sameAccount();
     requireApplied(((await findMember(memberId)).member.note ?? '') === value);
     return { memberId, note: value };
   },
@@ -716,8 +760,10 @@ export const modelsHandlers: AppActionHandlers<typeof modelsActions> = {
   },
   'share.member-limit.update': async ({ memberId, name, maxTokens, loosen }) => {
     const sameAccount = pinAccount();
+    sameAccount();
     const { share: { providerId }, member } = await findMember(memberId);
     requireMemberName(member, name);
+    sameAccount();
     const current = limitView(await providerShareManagementCommand({ action: 'get-member-token-limit', providerId, memberId })).maxTokens;
     requireDirection(current !== null && (maxTokens === null || maxTokens > current), loosen);
     sameAccount();
@@ -732,7 +778,9 @@ export const modelsHandlers: AppActionHandlers<typeof modelsActions> = {
   },
   'share.own-limit.update': async ({ providerId, maxTokens, loosen }) => {
     const sameAccount = pinAccount();
+    sameAccount();
     await findProvider(providerId);
+    sameAccount();
     const current = limitView(await providerShareManagementCommand({ action: 'get-owner-token-limit', providerId })).maxTokens;
     requireDirection(current !== null && (maxTokens === null || maxTokens > current), loosen);
     sameAccount();
@@ -744,6 +792,7 @@ export const modelsHandlers: AppActionHandlers<typeof modelsActions> = {
   'share.run-limits.read': async () => providerShareManagementCommand({ action: 'get-run-limits' }),
   'share.run-limits.update': async ({ loosen, perDevice, total, ownPerDevice, ownTotal, idleMinutes, guestHistoryDays }) => {
     const sameAccount = pinAccount();
+    sameAccount();
     const { value } = await providerShareManagementCommand({ action: 'get-run-limits' });
     const limits: Partial<RemoteAgentLimits> = {
       ...(perDevice !== undefined ? { perDevice } : {}), ...(total !== undefined ? { total } : {}),
@@ -766,16 +815,22 @@ export const modelsHandlers: AppActionHandlers<typeof modelsActions> = {
     requireApplied(Object.entries(limits).every(([key, wanted]) => next.value[key as keyof RemoteAgentLimits] === wanted));
     return next;
   },
-  'share.run-limits.reset': async () => providerShareManagementCommand({ action: 'reset-run-limits' }),
+  'share.run-limits.reset': async () => {
+    const sameAccount = pinAccount();
+    sameAccount();
+    return providerShareManagementCommand({ action: 'reset-run-limits' });
+  },
   'share.custody.read': async ({ providerId }) => custodyView(await api().providerShare.command({ action: 'get-custody', providerId })),
   'share.custody.update': async ({ providerId, enabled }) => {
     const sameAccount = pinAccount();
+    sameAccount();
     const view = await api().providerShare.command({ action: 'get-custody', providerId });
     if (!view.enabled) unavailable('当前账号或企业没有开启后台托管。');
     if ((view.item?.status === 'active') === enabled)
       throw new AppActionError('NO_CHANGE', enabled ? '这个供应商已经托管。' : '这个供应商没有托管。');
     if (enabled) {
       if (!view.legacyAllowed) unavailable('当前连接模式不支持托管，需要先允许兼容连接。');
+      sameAccount();
       await requireShareable(providerId);
     }
     sameAccount();
@@ -784,8 +839,11 @@ export const modelsHandlers: AppActionHandlers<typeof modelsActions> = {
     return custodyView(next);
   },
   'share.export-roster': async ({ providerId }) => {
+    const sameAccount = pinAccount();
     const { dataOwnerId, generation } = getDataOwnerGeneration();
+    sameAccount();
     if (!(await owned()).some(share => share.providerId === providerId)) missing('分享');
+    sameAccount();
     await api().providerShare.exportRoster(providerId, { dataOwnerId, ownerGeneration: generation });
     return { state: '保存窗口已关闭；由用户确认是否保存了文件。' };
   },
@@ -794,6 +852,7 @@ export const modelsHandlers: AppActionHandlers<typeof modelsActions> = {
   'received-share.preview-link': async ({ link }) => previewLink(link),
   'received-share.join': async ({ link, name }) => {
     const sameAccount = pinAccount();
+    sameAccount();
     const preview = await previewLink(link);
     requireName(preview.name, name);
     if (preview.state !== 'unused') throw new AppActionError('LINK_UNUSABLE', '这条分享链接已被使用或过期，请对方重新生成。');
@@ -806,6 +865,7 @@ export const modelsHandlers: AppActionHandlers<typeof modelsActions> = {
     requestState(await api().providerShare.command({ action: 'get-request', requestId })),
   'received-share.withdraw-request': async ({ requestId }) => {
     const sameAccount = pinAccount();
+    sameAccount();
     const { status } = await api().providerShare.command({ action: 'get-request', requestId });
     if (status !== 'pending') throw new AppActionError('NOT_PENDING', `这条申请已经不在等待中：${status}。`);
     sameAccount();
@@ -814,6 +874,7 @@ export const modelsHandlers: AppActionHandlers<typeof modelsActions> = {
   },
   'received-share.accept-invitation': async ({ memberId, name }) => {
     const sameAccount = pinAccount();
+    sameAccount();
     requireName((await findInvitation(memberId)).owner.displayName, name);
     sameAccount();
     const { shareId, status, ownerPaused } = await api().providerShare.command({ action: 'accept-invitation', memberId });
@@ -822,6 +883,7 @@ export const modelsHandlers: AppActionHandlers<typeof modelsActions> = {
   },
   'received-share.decline-invitation': async ({ memberId }) => {
     const sameAccount = pinAccount();
+    sameAccount();
     await findInvitation(memberId);
     sameAccount();
     await api().providerShare.command({ action: 'leave', memberId });
@@ -830,6 +892,7 @@ export const modelsHandlers: AppActionHandlers<typeof modelsActions> = {
   },
   'received-share.leave': async ({ memberId, name }) => {
     const sameAccount = pinAccount();
+    sameAccount();
     requireName((await findReceived(share => share.memberId === memberId)).owner.displayName, name);
     sameAccount();
     await api().providerShare.command({ action: 'leave', memberId });
@@ -837,6 +900,7 @@ export const modelsHandlers: AppActionHandlers<typeof modelsActions> = {
   },
   'received-share.trust': async ({ shareId, name, enabled }) => {
     const sameAccount = pinAccount();
+    sameAccount();
     requireName((await findReceived(share => share.shareId === shareId)).owner.displayName, name);
     sameAccount();
     const { skip } = await api().providerShare.command({ action: 'set-credential-consent', shareId, skip: enabled });
@@ -844,18 +908,23 @@ export const modelsHandlers: AppActionHandlers<typeof modelsActions> = {
     return { shareId, trusted: skip };
   },
   'received-share.note': async ({ shareId, note }) => {
+    const sameAccount = pinAccount();
     const owner = getDataOwnerGeneration();
+    sameAccount();
     await findReceived(share => share.shareId === shareId);
     const value = normalizeProviderShareMemberNote(note);
+    sameAccount();
     await saveReceivedShareNote(owner, shareId, value);
     return { shareId, note: value };
   },
   'received-share.refresh-models': async ({ shareId }) => {
     const sameAccount = pinAccount();
+    sameAccount();
     await findReceived(share => share.shareId === shareId);
     const computer = providerShareAgentDeviceId(shareId);
     sameAccount();
     await retryProviderShareCatalog(computer);
+    sameAccount();
     const catalog = await prefetchDeviceProviders(computer);
     if (!catalog) throw new AppActionError('MODELS_UNAVAILABLE', '还是没有读到对方分享的模型，可能是对方电脑不在线。');
     return catalog.providers.map(item => ({ name: item.name,

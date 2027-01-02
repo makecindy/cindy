@@ -250,7 +250,9 @@ async function planIn(groupId: string, planId: string) {
 export const groupsHandlers: AppActionHandlers<typeof groupsActions> = {
   'group.read': ({ groupId }) => readGroup(groupId),
   'group.list-hidden': async () => {
+    const sameAccount = pinAccount();
     const onThisComputer = readLocallyHiddenBotGroupIds(owner());
+    sameAccount();
     const [listed, onAllDevices] = await Promise.all([maker().listBotGroups(), hiddenEverywhere()]);
     const names = new Map(accepted(listed).groups.map(group => [group.id, group.name]));
     return {
@@ -262,33 +264,45 @@ export const groupsHandlers: AppActionHandlers<typeof groupsActions> = {
     companions: accepted(await server().ownedBots()).bots.map(({ actorId, botId, name }) => ({ actorId, botId, name })),
   }),
   'group.create': async ({ name, companionIds }) => {
+    const sameAccount = pinAccount();
+    sameAccount();
     const shared = (await server().status()).enabled;
     if (!shared && companionIds.length < BOT_GROUP_MIN_MEMBERS) throw new AppActionError('MEMBERS_REQUIRED', '至少选择一位伙伴。');
+    sameAccount();
     const known = new Set((await ensureBotProfilesLoaded()).map(bot => bot.id));
     if (companionIds.some(id => !known.has(id))) throw new AppActionError('BOT_NOT_FOUND', '这台电脑上没有其中的某位伙伴。');
     const generation = getDataOwnerGeneration();
+    sameAccount();
     const result = await maker().createBotGroup({ name, botIds: [...new Set(companionIds)] });
     const { groupId } = accepted(isDataOwnerGenerationCurrent(generation) ? result : null);
     refreshBotGroups();
     return readGroup(groupId).catch(() => ({ id: groupId, name }));
   },
   'group.update-profile': async ({ groupId, ...change }) => {
+    const sameAccount = pinAccount();
+    sameAccount();
     const group = await load(groupId);
+    sameAccount();
     if (group.serverBacked) return save(await loadManaged(groupId), change);
     if (change.topic !== undefined || change.description !== undefined) unavailable('旧群只能修改名称。');
+    sameAccount();
     await updateLocal({ groupId, name: change.name });
     return readGroup(groupId);
   },
   'group.update-rules': async ({ groupId, topicMode, cindyAnswers, replyMode, ...rest }) => {
+    const sameAccount = pinAccount();
+    sameAccount();
     const current = await load(groupId);
     if (!current.serverBacked) {
       const { speakingMode, ...unsupported } = rest;
       if (topicMode !== undefined || cindyAnswers !== undefined || Object.values(unsupported).some(value => value !== undefined)) {
         unavailable('旧群只能修改接话方式和发言顺序。');
       }
+      sameAccount();
       await updateLocal({ groupId, ...(replyMode ? { replyMode } : {}), ...(speakingMode ? { speakingMode } : {}) });
       return readGroup(groupId);
     }
+    sameAccount();
     const group = await loadManaged(groupId);
     const topicAfter = topicMode ?? group.chatMode === 'topic';
     if (topicMode !== undefined) requireSupport(group.supportsTopicMode);
@@ -319,6 +333,8 @@ export const groupsHandlers: AppActionHandlers<typeof groupsActions> = {
     });
   },
   'group.update-join-rules': async ({ groupId, ...change }) => {
+    const sameAccount = pinAccount();
+    sameAccount();
     const group = await loadManaged(groupId);
     requireActive(group);
     if (!group.supportsJoinControl) {
@@ -364,7 +380,10 @@ export const groupsHandlers: AppActionHandlers<typeof groupsActions> = {
     return { groupId, notifications: next.notificationMode };
   },
   'group.set-project': async ({ groupId, folder, repository }) => {
+    const sameAccount = pinAccount();
+    sameAccount();
     const group = await load(groupId);
+    sameAccount();
     if (group.serverBacked) await loadManaged(groupId);
     if (repository !== undefined) {
       requireSupport(group.serverBacked && group.supportsGroupProject);
@@ -374,12 +393,15 @@ export const groupsHandlers: AppActionHandlers<typeof groupsActions> = {
     }
     if (folder) {
       const generation = getDataOwnerGeneration();
+      sameAccount();
       await askRepositoryTrust(folder);
       if (!isDataOwnerGenerationCurrent(generation)) accepted(null);
     }
+    sameAccount();
     const result = await updateLocal({
       groupId, ...(folder === undefined ? {} : { projectDir: folder }), ...(repository === undefined ? {} : { repository }),
     });
+    sameAccount();
     const next = await readGroup(groupId);
     return { groupId, folder: next.folder, folderIsAutomatic: next.folderIsAutomatic, repository: next.repository,
       ...(result.folderRepository ? { folderRepository: result.folderRepository } : {}) };
@@ -459,8 +481,11 @@ export const groupsHandlers: AppActionHandlers<typeof groupsActions> = {
     return { groupId, actorId, banned: member.name, memberCount: next.members.length };
   },
   'group.unban-member': async ({ groupId, actorId }) => {
+    const sameAccount = pinAccount();
+    sameAccount();
     const group = await loadManaged(groupId);
     if (hasMember(group, actorId)) throw new AppActionError('MEMBER_EXISTS', '这位成员已经在群里。');
+    sameAccount();
     await manage(group, { type: 'member', actorId, action: 'unban' });
     return { groupId, actorId, canJoinAgain: true };
   },
@@ -482,7 +507,10 @@ export const groupsHandlers: AppActionHandlers<typeof groupsActions> = {
   },
 
   'group.read-companion': async ({ groupId, actorId }) => {
+    const sameAccount = pinAccount();
+    sameAccount();
     const { member, client } = await companion(groupId, actorId);
+    sameAccount();
     return companionView(member, await client.read());
   },
   'group.update-companion': async ({ groupId, actorId, guestsCanAsk, project, followCompanionModel, ...rest }) => {
@@ -525,7 +553,10 @@ export const groupsHandlers: AppActionHandlers<typeof groupsActions> = {
     return companionView(memberOf(next, actorId), saved);
   },
   'group.resume-companion': async ({ groupId, actorId }) => {
+    const sameAccount = pinAccount();
+    sameAccount();
     const { member, client } = await companion(groupId, actorId);
+    sameAccount();
     const resumed = await client.resumeGuests();
     requireApplied(!resumed.runtime.guestPaused);
     return companionView(member, resumed);
@@ -552,19 +583,25 @@ export const groupsHandlers: AppActionHandlers<typeof groupsActions> = {
     return { groupId, revoked };
   },
   'group.preview-invite': async ({ link }) => {
+    const sameAccount = pinAccount();
+    sameAccount();
     const { publicAddress: _publicAddress, ...preview } = await previewInvite(link);
     return preview;
   },
   'group.accept-invite': async ({ link, note }) => {
+    const sameAccount = pinAccount();
+    sameAccount();
     const preview = await previewInvite(link);
     const { groupId } = preview;
     if (preview.joined) {
+      sameAccount();
       const hidden = (await hiddenEverywhere()).some(group => group.id === groupId);
       return { status: 'already-joined', groupId, name: preview.name, hiddenOnAllDevices: hidden };
     }
     if (preview.pendingRequest) return { status: 'pending-approval', groupId, name: preview.name, requestedAt: preview.pendingRequest.createdAt };
     if (preview.expiresAt && Date.parse(preview.expiresAt) <= Date.now()) throw new AppActionError('INVITATION_EXPIRED', '邀请链接已过期。');
     const generation = getDataOwnerGeneration();
+    sameAccount();
     const result = await server().acceptInvite({
       link, clientId: crypto.randomUUID(), ...(preview.requiresApproval ? { mode: 'request' as const, ...(note ? { note } : {}) } : {}),
     });
@@ -576,38 +613,53 @@ export const groupsHandlers: AppActionHandlers<typeof groupsActions> = {
     return { status: 'joined', groupId: joined.groupId, name: preview.name };
   },
   'group.withdraw-request': async ({ groupId }) => {
+    const sameAccount = pinAccount();
+    sameAccount();
     accepted(await server().manage({ groupId, action: { type: 'withdrawJoinRequest' } }));
     return { groupId, withdrawn: true };
   },
   'group.list-join-requests': async ({ groupId, before }) => {
+    const sameAccount = pinAccount();
+    sameAccount();
     const group = await loadManaged(groupId);
     requireSupport(group.supportsJoinControl);
+    sameAccount();
     const page = accepted(await server().manage({
       groupId: group.id, action: { type: 'listJoinRequests', status: 'pending', limit: 50, ...(before ? { before } : {}) },
     })).joinRequests;
     return { groupId, requests: (page?.requests ?? []).map(({ avatarUrl: _avatarUrl, ...request }) => request), nextBefore: page?.nextBefore ?? null };
   },
   'group.decide-join-request': async ({ groupId, requestId, decision, reason }) => {
+    const sameAccount = pinAccount();
+    sameAccount();
     const group = await loadManaged(groupId);
     requireSupport(group.supportsJoinControl);
     requireActive(group);
+    sameAccount();
     const { finalStatus } = await manage(group, { type: 'decideJoinRequest', requestId, decision, ...(reason ? { reason } : {}) });
     requireApplied(finalStatus === undefined || (finalStatus === 'approved') === (decision === 'approve'));
+    sameAccount();
     return { groupId, requestId, decision, finalStatus: finalStatus ?? null, pendingJoinRequests: (await load(groupId)).pendingJoinRequestCount ?? null };
   },
 
   'group.open-window': async ({ groupId }) => {
+    const sameAccount = pinAccount();
+    sameAccount();
     const group = await load(groupId);
+    sameAccount();
     await maker().openSessionInNewWindow('/bots/groups/' + encodeURIComponent(group.id));
     return { opened: group.id };
   },
   'group.set-pinned': async ({ groupId, pinned }) => {
+    const sameAccount = pinAccount();
     const ownerId = owner();
+    sameAccount();
     const group = await load(groupId);
     if (!pinned) requireApplied(unpinBotGroup(ownerId, groupId));
     else if (!readPinnedBotGroups(ownerId)[groupId]) {
       requireActive(group);
       if (group.dissolvedAt) throw new AppActionError('GROUP_DISSOLVED', '这个群已经解散。');
+      sameAccount();
       const bots = [...await ensureBotProfilesLoaded(), ...cloudRemoteBots(getCompanionCloudSnapshot(), readRemoteBots())];
       requireApplied(pinBotGroup(ownerId, groupId, bots.map(bot => bot.pinnedAt)));
     }
@@ -623,8 +675,10 @@ export const groupsHandlers: AppActionHandlers<typeof groupsActions> = {
     return view(await settled(groupId, next => Boolean(next.archived) === archived));
   },
   'group.set-hidden-here': async ({ groupId, hidden }) => {
+    const sameAccount = pinAccount();
     const ownerId = owner();
     const ids = readLocallyHiddenBotGroupIds(ownerId);
+    sameAccount();
     if (hidden) await load(groupId);
     if (ids.includes(groupId) !== hidden) {
       requireApplied(writeLocallyHiddenBotGroupIds(ownerId, hidden ? [...ids, groupId] : ids.filter(id => id !== groupId)));
@@ -632,27 +686,36 @@ export const groupsHandlers: AppActionHandlers<typeof groupsActions> = {
     return { groupId, hiddenHere: readLocallyHiddenBotGroupIds(ownerId).includes(groupId) };
   },
   'group.hide-everywhere': async ({ groupId }) => {
+    const sameAccount = pinAccount();
+    sameAccount();
     const group = await load(groupId);
     requireSupport(group.serverBacked && group.supportsListRemoval);
+    sameAccount();
     const { listState } = await manage(group, { type: 'hide' });
     requireApplied(listState?.hidden === true);
     return { groupId, name: group.name, hiddenOnAllDevices: true };
   },
   'group.restore-hidden': async ({ groupId }) => {
+    const sameAccount = pinAccount();
     const api = server().hiddenGroups ?? unavailable();
+    sameAccount();
     const row = (await hiddenEverywhere()).find(group => group.id === groupId);
     if (!row) throw new AppActionError('GROUP_NOT_FOUND', '已移除的群里没有这一个。');
     try {
+      sameAccount();
       accepted(await api({ type: 'restore', id: row.id, revision: row.revision }));
     } catch (error) {
       const code = error instanceof AppActionError ? error.code : extractIpcError(error)?.code;
       if (code !== 'RESULT_UNKNOWN') throw error;
     }
+    sameAccount();
     requireApplied(!(await hiddenEverywhere()).some(group => group.id === groupId));
     refreshBotGroups();
     return { groupId, name: row.name, hiddenOnAllDevices: false };
   },
   'group.leave': async ({ groupId, transferTo }) => {
+    const sameAccount = pinAccount();
+    sameAccount();
     const group = await loadShared(groupId);
     const membership = chatGroupMembership(group);
     const self = selfOf(group);
@@ -662,38 +725,54 @@ export const groupsHandlers: AppActionHandlers<typeof groupsActions> = {
         `你是唯一的群主，请先指定接手的人：${membership.transferCandidates.map(candidate => `${candidate.name}（${candidate.actorId}）`).slice(0, 20).join('、')}`);
     }
     if (!membership.mustTransferToLeave && !membership.canLeave) unavailable('当前不能退出这个群。');
+    sameAccount();
     await manage(group, { type: 'member', actorId: self.actorId, action: 'leave',
       ...(membership.mustTransferToLeave ? { transferToActorId: transferTo } : {}) });
     return { groupId, name: group.name, left: true };
   },
   'group.dissolve': async ({ groupId }) => {
+    const sameAccount = pinAccount();
+    sameAccount();
     const group = await loadShared(groupId);
     requireSupport(group.supportsDissolve);
     if (!chatGroupMembership(group).owner) throw new AppActionError('GROUP_OWNER_REQUIRED', '只有群主可以解散群聊。');
+    sameAccount();
     await manage(group, { type: 'dissolve', expectedRevision: revisionOf(group) });
     return { groupId, name: group.name, dissolved: true };
   },
 
   'group.delete-message': async ({ groupId, messageId }) => {
+    const sameAccount = pinAccount();
+    sameAccount();
     const group = await loadShared(groupId);
     requireSupport(group.supportsMessageDelete);
+    sameAccount();
     await manage(group, { type: 'deleteMessage', messageId });
     return { groupId, messageId, deleted: true };
   },
   'group.lock-topic': async ({ groupId, messageId, locked }) => {
+    const sameAccount = pinAccount();
+    sameAccount();
     const group = await loadShared(groupId);
     requireSupport(group.supportsTopicLock);
+    sameAccount();
     await manage(group, { type: 'lockTopic', messageId, locked });
     return { groupId, messageId, locked };
   },
   'group.rename-topic': async ({ groupId, messageId, title }) => {
+    const sameAccount = pinAccount();
+    sameAccount();
     const group = await loadShared(groupId);
     requireSupport(group.supportsTopicRename);
+    sameAccount();
     await manage(group, { type: 'renameTopic', messageId, title });
     return { groupId, messageId, title };
   },
   'group.follow-topic': async ({ groupId, messageId, following }) => {
+    const sameAccount = pinAccount();
+    sameAccount();
     const group = await loadShared(groupId);
+    sameAccount();
     const result = accepted(await server().followThread({ groupId: group.id, rootId: messageId, following }));
     requireApplied(result.following === following);
     return { groupId, messageId, following: result.following };
@@ -701,19 +780,27 @@ export const groupsHandlers: AppActionHandlers<typeof groupsActions> = {
 
   'group.read-plans': async ({ groupId }) => plansView(await load(groupId)),
   'group.run-plan': async ({ groupId, planId, command }) => {
+    const sameAccount = pinAccount();
+    sameAccount();
     await planIn(groupId, planId);
+    sameAccount();
     accepted(await runBotGroupPlanAction(command, { groupId, planId }));
+    sameAccount();
     return { requested: command, ...plansView(await load(groupId)) };
   },
   'group.edit-plan-step': async ({ groupId, planId, position, command, companionId }) => {
+    const sameAccount = pinAccount();
+    sameAccount();
     const { group, plan } = await planIn(groupId, planId);
     const step = plan.steps.find(candidate => candidate.position === position);
     if (!step) throw new AppActionError('STEP_NOT_FOUND', '分工里没有这一步。');
     if (command === 'reassign' && !group.members.some(member => member.botId === companionId && member.actorKind !== 'human')) {
       throw new AppActionError('MEMBER_NOT_FOUND', '请指定群里的一位伙伴来做这一步。');
     }
+    sameAccount();
     accepted(await editBotGroupPlanStep({ groupId, planId, position, action: command,
       ...(command === 'skip' ? { executionId: step.executionId } : {}), ...(command === 'reassign' ? { botId: companionId } : {}) }));
+    sameAccount();
     return plansView(await load(groupId));
   },
   'group.set-plan-auto-continue': async ({ groupId, enabled }) => {
@@ -728,32 +815,45 @@ export const groupsHandlers: AppActionHandlers<typeof groupsActions> = {
     return plansView(await settled(groupId, next => next.plans.every(plan => !own.includes(plan.id) || plan.autoContinue === enabled)));
   },
   'group.continue-round': async ({ groupId }) => {
+    const sameAccount = pinAccount();
+    sameAccount();
     await load(groupId);
+    sameAccount();
     accepted(await maker().continueBotGroupRound(groupId));
     return { groupId, status: 'requested' };
   },
   'group.stop-round': async ({ groupId, everyone }) => {
+    const sameAccount = pinAccount();
+    sameAccount();
     const group = await load(groupId);
     if (everyone && group.canStopAll !== true) throw new AppActionError('STOP_ALL_NOT_ALLOWED', '你只能停止自己发起的。');
+    sameAccount();
     accepted(await (everyone ? maker().stopBotGroupRound(groupId, 'all') : maker().stopBotGroupRound(groupId)));
     return { groupId, status: 'stop-requested' };
   },
 
   'group.set-local-members': async ({ groupId, companionIds }) => {
+    const sameAccount = pinAccount();
+    sameAccount();
     const group = await load(groupId);
     if (group.serverBacked) unavailable('这个群请用 group.add-companion 和 group.remove-member。');
+    sameAccount();
     const known = new Set([...(await ensureBotProfilesLoaded()).map(bot => bot.id), ...group.members.map(member => member.botId)]);
     if (companionIds.some(id => !known.has(id))) throw new AppActionError('BOT_NOT_FOUND', '没有找到其中的某位伙伴。');
     const generation = getDataOwnerGeneration();
+    sameAccount();
     const result = await maker().setBotGroupMembers({ groupId, botIds: [...new Set(companionIds)] });
     accepted(isDataOwnerGenerationCurrent(generation) ? result : null);
     refreshBotGroups();
     return readGroup(groupId);
   },
   'group.delete-local': async ({ groupId }) => {
+    const sameAccount = pinAccount();
+    sameAccount();
     const group = await load(groupId);
     if (group.serverBacked) unavailable('这个群请用 group.leave 或 group.dissolve。');
     const generation = getDataOwnerGeneration();
+    sameAccount();
     const result = await maker().deleteBotGroup(groupId);
     accepted(isDataOwnerGenerationCurrent(generation) ? result : null);
     refreshBotGroups();
