@@ -255,7 +255,7 @@ vi.mock('@/layout/LayoutRoot', async () => {
 import { makerChatStore, type SessionStatusInfo } from '@/lib/makerChatStore';
 import { MainLayout } from '../MainLayout';
 import '@/features/right-sidebar/plugins/terminal';
-import { __resetGlobalTabsForTest, addGlobalPluginTab, getActiveGlobalTabId, requestRevealSessionTab, setActiveGlobalTabId, subscribeRevealSessionTab } from '@/features/right-sidebar/globalTabs';
+import { __resetGlobalTabsForTest, requestRevealSessionTab, setActiveGlobalTabId, subscribeRevealSessionTab } from '@/features/right-sidebar/globalTabs';
 import { getGroupActiveTabId, setGroupActiveTabId, setTabGroup } from '@/features/right-sidebar/tabGroups';
 import { xtermEntries } from '@/features/right-sidebar/plugins/terminal/lib/xtermEntries';
 
@@ -291,7 +291,7 @@ import { sharedTaskHostPeer } from '@cindy/device-link';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { __resetRsbFractionMigrationForTests } from '@/hooks/useRightSidebarResize';
-import { _resetStore, ensureHydrated, getBucket, patchTabState } from '@/features/right-sidebar/store';
+import { _resetStore, ensureHydrated, patchTabState } from '@/features/right-sidebar/store';
 import { toast } from '@/lib/toast';
 import type { RsbWindowCommand } from '../../../../shared/rightSidebarWindow';
 
