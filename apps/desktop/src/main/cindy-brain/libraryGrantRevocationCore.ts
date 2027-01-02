@@ -7,6 +7,7 @@ import {
   readBoundedFileNoFollowSyncWithStat,
   readBoundedFileNoFollowWithStat,
 } from '../utils/readBoundedFile.js';
+import { samePersistedIdentity } from '../restartStableIdentityCore.js';
 
 export const LIBRARY_GRANT_REVOCATIONS_FILE = 'library-grant-revocations.json';
 export const LIBRARY_GRANT_REVOCATIONS_VERSION = 1;
@@ -121,6 +122,19 @@ export function parseLibraryGrantRevocations(raw: unknown): LibraryGrantRevocati
   };
 }
 
+export function sameExpectedPhysicalDirectoryId(
+  live: string | null,
+  expected: string | null,
+): boolean {
+  if (live === expected) return true;
+  if (!live || !expected) return false;
+  return samePersistedIdentity(live, expected, {
+    separator: '/',
+    expectedParts: 3,
+    requirePositiveBirthtimeIndex: 2,
+  });
+}
+
 export function isPendingLibraryGrantRevocationEffective(
   entry: PendingLibraryGrantRevocation,
   bindings: Readonly<Record<string, BindingRevocationSnapshot | undefined>>,
@@ -137,7 +151,7 @@ export function isPendingLibraryGrantRevocationEffective(
   if (currentGen !== entry.expectedBefore.bindingGeneration || currentRealPath !== entry.expectedBefore.bindingRealPath) {
     return true;
   }
-  return readPhys(entry.root) !== entry.expectedBefore.rootPhysicalId;
+  return !sameExpectedPhysicalDirectoryId(readPhys(entry.root), entry.expectedBefore.rootPhysicalId);
 }
 
 function verifyOwnerBaseContainmentSync(
@@ -401,7 +415,7 @@ export function readVerifiedRevokedLibrarySlotsSync(
     }
     const phys = readPhysicalDirectoryId(entry.root);
     if (phys === 'unreadable') return { kind: 'unverified' };
-    if (phys !== entry.expectedBefore.rootPhysicalId) {
+    if (!sameExpectedPhysicalDirectoryId(phys, entry.expectedBefore.rootPhysicalId)) {
       effectiveEntries.push(entry);
     }
   }

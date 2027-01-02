@@ -3030,4 +3030,56 @@ describe('GhostLibrarySlot', () => {
       vi.useRealTimers();
     }
   });
+
+  it.skipIf(process.platform === 'win32')('tolerates reboot st_dev drift in confirmLiveCustomRoot while rejecting same-run drift on an active session', async () => {
+    const bound = await bindingStore.setBinding(GHOST_ID, candidate);
+    expect(bound.ok).toBe(true);
+    if (!bound.ok) throw new Error('expected binding');
+    const realCandidate = await fs.promises.realpath(candidate);
+    const grandParent = path.dirname(realCandidate);
+    const realLstat = fs.promises.lstat.bind(fs.promises);
+    const realStat = fs.promises.stat.bind(fs.promises);
+    const baseDev = (await realLstat(realCandidate, { bigint: true })).dev;
+    let devShift = 0n;
+    const rewriteStat = <T extends fs.Stats | fs.BigIntStats>(target: string, st: T): T => {
+      const resolved = path.resolve(target);
+      if (resolved !== realCandidate && resolved !== grandParent && !resolved.startsWith(realCandidate + path.sep)) {
+        return st;
+      }
+      const curDev = typeof st.dev === 'bigint' ? st.dev : BigInt(st.dev);
+      if (curDev !== baseDev) return st;
+      const nextDev = baseDev + devShift;
+      return Object.assign(Object.create(Object.getPrototypeOf(st)), st, {
+        dev: typeof st.dev === 'bigint' ? nextDev : Number(nextDev),
+      });
+    };
+    vi.spyOn(fs.promises, 'lstat').mockImplementation((async (target: fs.PathLike, options?: fs.StatOptions) => {
+      const st = await realLstat(target, options as never);
+      return typeof target === 'string' ? rewriteStat(target, st) : st;
+    }) as typeof fs.promises.lstat);
+    vi.spyOn(fs.promises, 'stat').mockImplementation((async (target: fs.PathLike, options?: fs.StatOptions) => {
+      const st = await realStat(target, options as never);
+      return typeof target === 'string' ? rewriteStat(target, st) : st;
+    }) as typeof fs.promises.stat);
+    const probeHandle = await fs.promises.open(realCandidate, 'r');
+    const fileHandleProto = Object.getPrototypeOf(probeHandle) as { stat: (...args: unknown[]) => Promise<fs.Stats | fs.BigIntStats> };
+    await probeHandle.close();
+    const origHandleStat = fileHandleProto.stat;
+    fileHandleProto.stat = async function (this: unknown, ...args: unknown[]) {
+      const st = await Reflect.apply(origHandleStat, this, args) as fs.Stats | fs.BigIntStats;
+      return rewriteStat(realCandidate, st);
+    };
+    try {
+      devShift = 9n;
+      const firstOpen = await slot.handleLibraryRequest(GHOST_ID, { op: 'open' });
+      expect(firstOpen).toMatchObject({ ok: true, state: 'ready', location: 'custom' });
+
+      devShift = 18n;
+      const secondOpen = await slot.handleLibraryRequest(GHOST_ID, { op: 'open' });
+      expect(secondOpen).toMatchObject({ ok: true, state: 'unavailable', reason: 'binding-moved' });
+      await slot.disposeAll();
+    } finally {
+      fileHandleProto.stat = origHandleStat;
+    }
+  });
 });

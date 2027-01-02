@@ -3,6 +3,7 @@ import { pluginSelfUpdateTarget } from '../pluginSelfUpdateCore.js';
 import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -4314,6 +4315,85 @@ describe('GhostManager · uninstall', () => {
     expect(store.readForRecovery(relId).state).toBe('missing');
     expect(store.readPendingMutationSync(relId).state).toBe('missing');
     await expect(manager.install(file)).resolves.toMatchObject({ ghost: { approval: { state: 'approved' } } });
+  });
+
+  it('rejects same-run st_dev drift during corrupt-receipt uninstall while recovering an interrupted uninstall after reboot st_dev drift', async () => {
+    if (process.platform === 'win32') return;
+    const file = await makeCindy('reboot-corrupt.cindy', goodManifest('reboot-corrupt'));
+    const installed = await manager.install(file);
+    if (!('ghost' in installed)) throw new Error('expected installation');
+    const relId = installedGhostPhysicalRelId(installed.ghost);
+    const stateRoot = manager.approvalStateRoot();
+    const store = new GhostInstallReceiptStore(() => stateRoot);
+    const receiptPath = path.join(stateRoot, relId + '.json');
+    fs.writeFileSync(receiptPath, '{broken-corrupt');
+    const approval = store.readForRecovery(relId, undefined, true);
+    if (approval.state !== 'invalid' || !approval.fingerprint) throw new Error('expected corrupt receipt');
+
+    const realLstatSync = fs.lstatSync;
+    const realStatSync = fs.statSync;
+    const realFstatSync = fs.fstatSync;
+    const realRealpathSync = fs.realpathSync;
+    const realRealpathNative = fs.realpathSync.native;
+    const baseDev = realLstatSync(receiptPath, { bigint: true }).dev;
+    let devShift = 0n;
+    const translatePath = <T>(value: T): T => {
+      if (devShift === 0n || process.platform !== 'darwin' || typeof value !== 'string') return value;
+      const shiftedPrefix = `/.vol/${baseDev + devShift}/`;
+      return (value.startsWith(shiftedPrefix) ? `/.vol/${baseDev}/${value.slice(shiftedPrefix.length)}` : value) as T;
+    };
+    const rewrite = <T>(st: T): T => {
+      if (devShift === 0n || !st || typeof st !== 'object' || !('dev' in st)) return st;
+      const entry = st as { dev: bigint | number };
+      if (BigInt(entry.dev) !== baseDev) return st;
+      return Object.assign(Object.create(Object.getPrototypeOf(st)), st, {
+        dev: typeof entry.dev === 'bigint' ? baseDev + devShift : Number(baseDev + devShift),
+      });
+    };
+    fs.lstatSync = ((target: fs.PathLike, options?: fs.StatSyncOptions) =>
+      rewrite(realLstatSync(translatePath(target), options as never))) as typeof fs.lstatSync;
+    fs.statSync = ((target: fs.PathLike, options?: fs.StatSyncOptions) =>
+      rewrite(realStatSync(translatePath(target), options as never))) as typeof fs.statSync;
+    fs.fstatSync = ((...args: Parameters<typeof fs.fstatSync>) =>
+      rewrite(realFstatSync(...args))) as typeof fs.fstatSync;
+    fs.realpathSync = Object.assign(
+      ((target: fs.PathLike, options?: fs.EncodingOption) => realRealpathSync(translatePath(target), options as never)),
+      { native: ((target: fs.PathLike, options?: fs.EncodingOption) => realRealpathNative(translatePath(target), options as never)) },
+    ) as typeof fs.realpathSync;
+    syncBuiltinESMExports();
+    try {
+      await expect(manager.uninstall(relId, {
+        confirmedPackage: {
+          approval: 'invalid',
+          fingerprint: approval.fingerprint,
+          assertCurrent() { devShift = 11n; },
+        },
+      })).resolves.toHaveProperty('rejection.code', 'approval-required');
+      expect(fs.existsSync(receiptPath)).toBe(true);
+
+      devShift = 0n;
+      await store.writePendingMutation(relId, {
+        kind: 'uninstall',
+        approval: 'invalid',
+        approvalFingerprint: approval.fingerprint,
+      });
+      devShift = 29n;
+      const afterRebootManager = new GhostManager({
+        getRootDir: () => rootDir,
+      });
+      try {
+        await expect(afterRebootManager.install(file)).resolves.toMatchObject({ ghost: { approval: { state: 'approved' } } });
+        expect(store.readPendingMutationSync(relId).state).toBe('missing');
+      } finally {
+        afterRebootManager.disposeNotificationIndex();
+      }
+    } finally {
+      fs.lstatSync = realLstatSync;
+      fs.statSync = realStatSync;
+      fs.fstatSync = realFstatSync;
+      fs.realpathSync = realRealpathSync;
+      syncBuiltinESMExports();
+    }
   });
 
   it.each(['other bytes', 'other inode', 'directory', 'unreadable', ...(canLinkFile ? ['symlink'] : [])])(

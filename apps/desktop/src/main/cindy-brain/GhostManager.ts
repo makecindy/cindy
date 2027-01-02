@@ -5596,9 +5596,14 @@ export class GhostManager {
     return this.runExclusiveMutation((mutation) => mutation.removeInstallApproval(id));
   }
 
-  private async removeInstallApprovalUnlocked(id: string, expectedApproval?: string, fingerprint?: string): Promise<boolean> {
+  private async removeInstallApprovalUnlocked(
+    id: string,
+    expectedApproval?: string,
+    fingerprint?: string,
+    expectedSameRunLegacyFingerprint?: string,
+  ): Promise<boolean> {
     try {
-      await this.receiptStore.remove(id, expectedApproval, fingerprint);
+      await this.receiptStore.remove(id, expectedApproval, fingerprint, expectedSameRunLegacyFingerprint);
       this.untrustedApprovals.delete(this.isolationKey(id));
       return true;
     } catch (err) {
@@ -5841,9 +5846,16 @@ export class GhostManager {
     const fingerprint = existingUninstall ? existingUninstall.approvalFingerprint : confirmed ? confirmed.fingerprint :
       observed.state === 'invalid' ? observed.fingerprint : undefined;
     if (approval === 'invalid' && fingerprint === undefined) return changed;
+    const sameRunLegacyFingerprint = !existingUninstall && observed.state === 'invalid'
+      ? observed.legacyFingerprint : undefined;
     const allowMissingReceipt = Boolean(existingUninstall) || approval === 'legacy-unapproved';
-    const currentMatches = () => matchesUninstallApproval(
-      this.receiptStore.readForRecovery(relId, undefined, true), approval, fingerprint, allowMissingReceipt);
+    const currentMatches = () => {
+      const current = this.receiptStore.readForRecovery(relId, undefined, true);
+      if (!matchesUninstallApproval(current, approval, fingerprint, allowMissingReceipt)) return false;
+      if (sameRunLegacyFingerprint !== undefined && current.state === 'invalid' &&
+          current.legacyFingerprint !== sameRunLegacyFingerprint) return false;
+      return true;
+    };
     if (!matchesUninstallApproval(observed, approval, fingerprint, allowMissingReceipt)) return changed;
     const trashId = confirmed && crypto.randomUUID();
     const trashDir = trashId && uninstallTrashPath(dir, trashId);
@@ -5902,7 +5914,7 @@ export class GhostManager {
       }
     }
     const approvalRemoved = existingUninstall && observed.state === 'missing'
-      ? true : await this.removeInstallApprovalUnlocked(relId, approval, fingerprint);
+      ? true : await this.removeInstallApprovalUnlocked(relId, approval, fingerprint, sameRunLegacyFingerprint);
     if (!approvalRemoved && (approval === 'invalid' || !currentMatches())) {
       if (!trashDir) return { rejection: { code: 'io', reason: 'Plugin approval cleanup did not finish' } };
       if (options.notify !== false) this.notifyRosterChanged();

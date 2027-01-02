@@ -1,11 +1,20 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { assertLibraryFileVersion, isLibraryOwnerId, libraryFileStamp, publishLibraryFile, syncDirectory } from './libraryBinding.js';
+import {
+  assertLibraryFileVersion,
+  isLibraryOwnerId,
+  libraryFileStamp,
+  publishLibraryFile,
+  readLiveDirectoryAuthorization,
+  syncDirectory,
+} from './libraryBinding.js';
+import { samePersistedDirectoryAuthorization } from '../restartStableIdentityCore.js';
 
 interface DirectoryIdentity {
   dev: string;
   ino: string;
+  birthtimeNs?: string;
 }
 
 interface LegacyDirectoryIdentity {
@@ -61,7 +70,7 @@ async function directoryIdentity(dir: string): Promise<DirectoryIdentity | null>
   try {
     const stat = await fs.promises.lstat(dir, { bigint: true });
     if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error(`not a real directory: ${dir}`);
-    return { dev: stat.dev.toString(), ino: stat.ino.toString() };
+    return { dev: stat.dev.toString(), ino: stat.ino.toString(), birthtimeNs: stat.birthtimeNs.toString() };
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
     throw error;
@@ -70,11 +79,15 @@ async function directoryIdentity(dir: string): Promise<DirectoryIdentity | null>
 
 function isIdentity(value: unknown, version: 1 | 2): boolean {
   if (!value || typeof value !== 'object') return false;
-  const identity = value as { dev?: unknown; ino?: unknown };
+  const identity = value as { dev?: unknown; ino?: unknown; birthtimeNs?: unknown };
   const isPart = (part: unknown): boolean => version === 2
     ? typeof part === 'string' && /^(0|-?[1-9][0-9]*)$/.test(part)
     : typeof part === 'number' && Number.isInteger(part);
-  return isPart(identity.dev) && isPart(identity.ino);
+  if (!isPart(identity.dev) || !isPart(identity.ino)) return false;
+  if (version === 2 && identity.birthtimeNs !== undefined) {
+    return typeof identity.birthtimeNs === 'string' && /^(0|[1-9][0-9]*)$/.test(identity.birthtimeNs);
+  }
+  return true;
 }
 
 export function isLegacyLibraryReattachJournal(value: unknown): value is LegacyLibraryReattachJournal {
@@ -175,13 +188,27 @@ async function trashIfSame(
 ): Promise<void> {
   if (identity === null) return;
   if (await directoryIdentity(target) !== null) return;
-  const current = await directoryIdentity(dir);
+  let current: Awaited<ReturnType<typeof readLiveDirectoryAuthorization>>;
+  try {
+    current = await readLiveDirectoryAuthorization(dir);
+  } catch (error) {
+    const stat = await fs.promises.lstat(dir, { bigint: true }).catch(() => null);
+    if (!stat) return;
+    if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error(`not a real directory: ${dir}`);
+    throw error;
+  }
   if (current === null) return;
   if ((typeof identity.dev === 'number' && !Number.isSafeInteger(identity.dev)) ||
       (typeof identity.ino === 'number' && !Number.isSafeInteger(identity.ino))) {
     throw new Error('library reattach directory identity has lost precision');
   }
-  if (!isDeepStrictEqual(current, { dev: String(identity.dev), ino: String(identity.ino) })) return;
+  const birthtimeNs = 'birthtimeNs' in identity ? identity.birthtimeNs : undefined;
+  const matches = samePersistedDirectoryAuthorization(current, {
+    dev: identity.dev,
+    ino: identity.ino,
+    ...(birthtimeNs !== undefined ? { birthtimeNs } : {}),
+  });
+  if (!matches) return;
   assertCurrent();
   await fs.promises.mkdir(path.dirname(target), { recursive: true });
   assertCurrent();

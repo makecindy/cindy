@@ -1502,7 +1502,7 @@ for (const phase of ['before','after','rename'] as const) {
     const age = new Date(Date.now() - 60_000);
     fs.utimesSync(lockFile,age,age);
     if (phase === 'rename') {
-      const record = deps.operations.recovery(view.reattachStamp!)!;
+      const record = deps.operations.recovery(view.reattachAnchor!)!;
       assert.equal(record.result,null);
       assert.deepEqual(await readLibraryDirectoryIdentity(source),sourceIdentity);
       assert.equal(await beginLibraryRecovery(deps,interrupted)!.finish(),record.id);
@@ -1514,7 +1514,7 @@ for (const phase of ['before','after','rename'] as const) {
     assert.ok(interrupted.data.bindings[to]);
     assert.equal(fs.existsSync(source),false);
     assert.deepEqual(fs.readFileSync(path.join(target,'art.bin')),content);
-    const record = deps.operations.recovery(view.reattachStamp!)!;
+    const record = deps.operations.recovery(view.reattachAnchor!)!;
     assert.equal(record.result !== null,phase === 'after');
     const [scope,action,fingerprint,originalTarget] = JSON.parse(record.request);
     const request = { scope,action,fingerprint,target: originalTarget };
@@ -1554,7 +1554,7 @@ async function stagedDefaultRecovery(t: TestContext, mode = 'local', sides = 'so
   const stagingId = sides === 'displaced' ? '' : await stage(staging,from);
   const displacedId = sides === 'source' ? '' : await stage(destination,to);
   fs.writeFileSync(deps.bindingFile,JSON.stringify({ version: 1, bindings: {} }));
-  const identify = (dir: string) => {
+  const identify = (dir: string): { dev: string; ino: string; birthtimeNs?: string } => {
     const stats = fs.statSync(dir,{ bigint: true });
     return { dev: stats.dev.toString(), ino: stats.ino.toString() };
   };
@@ -1598,7 +1598,7 @@ test('default recovery uses its accepted operation and checks both source identi
     assert.equal(fs.existsSync(deps.defaultRoot(to)),false);
     assert.equal(fs.existsSync(deps.stagingRoot(to)),false);
     assert.deepEqual(files.map(file => fs.readFileSync(file)),before);
-    assert.equal(deps.operations.recovery(lockedInput.reattachStamp!),undefined);
+    assert.equal(deps.operations.recovery(lockedInput.reattachAnchor!),undefined);
   };
   await assertForeignScopeUntouched(manifestFile,/staging manifest/);
   fs.writeFileSync(intentFile,JSON.stringify({ ...JSON.parse(manifest.toString('utf8')), durable: false,intent: true }));
@@ -1732,7 +1732,7 @@ for (const mode of ['local','cloud'] as const) {
       await assert.rejects(finish(),error => (error as NodeJS.ErrnoException).code === 'EACCES');
     } finally { replace.mock.restore(); }
     const view = await discoverLibraryRecovery(deps);
-    assert.ok(deps.operations.recovery(view.reattachStamp!),'prior recovery row must survive the failed publication');
+    assert.ok(deps.operations.recovery(view.reattachAnchor!),'prior recovery row must survive the failed publication');
     fs.mkdirSync(destination,{ recursive: true });
     fs.writeFileSync(path.join(destination,'foreign.bin'),content);
     const before = recoveryDiskSnapshot(fixture.root);
@@ -1769,7 +1769,7 @@ test('recovery refuses blob-only staging without changing the profile', async t 
     assert.ok(recovery);
     await assert.rejects(recovery.finish(),/staging task owner scope is unproven/);
     assert.deepEqual(recoveryDiskSnapshot(fixture.root),before);
-    assert.equal(deps.operations.recovery(view.reattachStamp!),undefined);
+    assert.equal(deps.operations.recovery(view.reattachAnchor!),undefined);
     assert.equal(deps.operations.getOutcome(operationId,request),'unknown');
   }
   fs.unlinkSync(blob);
@@ -1820,7 +1820,7 @@ for (const mode of ['local','cloud'] as const) {
         assert.equal(fs.existsSync(path.join(staging,'tasks',upload.stagingId)),false);
       } finally { await store.disposeStrict(); }
       assert.deepEqual(fs.readFileSync(stream),content);
-      const identify = (dir: string) => {
+      const identify = (dir: string): { dev: string; ino: string; birthtimeNs?: string } => {
         const stats = fs.statSync(dir,{ bigint: true });
         return { dev: stats.dev.toString(), ino: stats.ino.toString() };
       };
@@ -1840,7 +1840,7 @@ for (const mode of ['local','cloud'] as const) {
       const before = recoveryDiskSnapshot(fixture.root);
       await assert.rejects(beginLibraryRecovery(deps,view)!.finish(),/staging upload stream owner scope is unproven/);
       assert.deepEqual(recoveryDiskSnapshot(fixture.root),before);
-      assert.equal(deps.operations.recovery(view.reattachStamp!),undefined);
+      assert.equal(deps.operations.recovery(view.reattachAnchor!),undefined);
       assert.equal(deps.operations.getOutcome(operationId,request),'unknown');
 
       fs.truncateSync(stream,0);
@@ -1970,7 +1970,7 @@ test('contradictory source meta preserves both journals, binding and directory b
   assert.deepEqual(fs.readFileSync(path.join(source,'art.bin')),content);
   assert.equal(fs.readFileSync(file,'utf8'),bytes);
   assert.deepEqual(await discoverLibraryRecovery(deps),view);
-  assert.equal(deps.operations.recovery(view.reattachStamp!),undefined);
+  assert.equal(deps.operations.recovery(view.reattachAnchor!),undefined);
 });
 
 test('writer replacement before drain permits a fresh generation to acquire both installations', async t => {
@@ -2000,7 +2000,7 @@ test('restart retires committed evidence left after journal removal without repe
   cut.mock.restore();
   const empty = await discoverLibraryRecovery(deps);
   assert.deepEqual(empty.ids,[]);
-  const original = deps.operations.recovery(view.reattachStamp!)!;
+  const original = deps.operations.recovery(view.reattachAnchor!)!;
   assert.ok(original.evidence && original.result);
   let now = Date.now();
   const open = () => new LibraryOperationStore(path.join(fixture.root,'receipts.db'),deps.writer.ownerId,
@@ -2011,9 +2011,9 @@ test('restart retires committed evidence left after journal removal without repe
   ownerScopeKey = 'cloud:owner:7';
   const foreign = beginLibraryRecovery(cleanup,empty);
   if (foreign) await foreign.finish();
-  assert.deepEqual(reopened.recovery(view.reattachStamp!),original,'foreign scope must retain the original cleanup evidence');
+  assert.deepEqual(reopened.recovery(view.reattachAnchor!),original,'foreign scope must retain the original cleanup evidence');
   assert.throws(() => reopened.finishCleanup(original.id,'cloud:owner'),/another owner scope/);
-  assert.deepEqual(reopened.recovery(view.reattachStamp!),original);
+  assert.deepEqual(reopened.recovery(view.reattachAnchor!),original);
   ownerScopeKey = null;
   assert.equal(beginLibraryRecovery(cleanup,empty),null,'cleanup requires an active owner scope');
   ownerScopeKey = deps.captureOwnerScope();
@@ -2025,14 +2025,14 @@ test('restart retires committed evidence left after journal removal without repe
   });
   try {
     await assert.rejects(stale.finish(),/evidence/);
-    assert.deepEqual(reopened.recovery(view.reattachStamp!),original);
+    assert.deepEqual(reopened.recovery(view.reattachAnchor!),original);
   } finally { switchScope.mock.restore(); }
   deps.writer.generation++;
   ownerScopeKey = 'local:owner:8';
   const restart = beginLibraryRecovery(cleanup,empty);
   assert.ok(restart,'orphaned SQLite evidence must have a cleanup entry');
   assert.equal(await restart.finish(),original.id);
-  assert.equal(reopened.recovery(view.reattachStamp!),undefined);
+  assert.equal(reopened.recovery(view.reattachAnchor!),undefined);
   const [scope,action,fingerprint,requestTarget] = JSON.parse(original.request);
   const request = {scope,action,fingerprint,target:requestTarget};
   assert.notEqual(reopened.getOutcome(original.id,request),'unknown');
@@ -2127,4 +2127,203 @@ test('late maintenance close leaves a replacement vault registered for the same 
   }
   assert.ok((await open()).ok);
   assert.equal(creates,2);
+});
+
+test('A9 library recovery survives reboot st_dev drift, second crash mid-staging-park + reboot, resumes pre-upgrade binding-only recovery rows with legacy [undefined, pending] fingerprint, and rejects dual-anchor conflicts, legacy records missing birthtimeNs, and same-run drift', async t => {
+  if (process.platform === 'win32') return;
+  const shiftStats = async (rootDir: string, getShift: () => bigint) => {
+    const baseDev = fs.lstatSync(rootDir, { bigint: true }).dev;
+    const translatePath = <T>(value: T): T => {
+      const shift = getShift();
+      if (shift === 0n || process.platform !== 'darwin' || typeof value !== 'string') return value;
+      const shiftedPrefix = `/.vol/${baseDev + shift}/`;
+      return (value.startsWith(shiftedPrefix) ? `/.vol/${baseDev}/${value.slice(shiftedPrefix.length)}` : value) as T;
+    };
+    const rewrite = <T>(st: T): T => {
+      const shift = getShift();
+      if (shift === 0n || !st || typeof st !== 'object' || !('dev' in st)) return st;
+      const entry = st as { dev: bigint | number };
+      if (BigInt(entry.dev) !== baseDev) return st;
+      entry.dev = typeof entry.dev === 'bigint' ? baseDev + shift : Number(baseDev + shift);
+      return st;
+    };
+    const handle = await fs.promises.open(rootDir);
+    const proto = Object.getPrototypeOf(handle) as object;
+    await handle.close();
+    const lstatSyncOrig = fs.lstatSync;
+    const statSyncOrig = fs.statSync;
+    const fstatSyncOrig = fs.fstatSync;
+    const realpathSyncOrig = fs.realpathSync;
+    const realpathSyncNativeOrig = fs.realpathSync.native;
+    const lstatOrig = fs.promises.lstat;
+    const statOrig = fs.promises.stat;
+    const realpathOrig = fs.promises.realpath;
+    const openOrig = fs.promises.open;
+    const renameOrig = fs.promises.rename;
+    const unlinkOrig = fs.promises.unlink;
+    const openSyncOrig = fs.openSync;
+    const renameSyncOrig = fs.renameSync;
+    const unlinkSyncOrig = fs.unlinkSync;
+    const linkSyncOrig = fs.linkSync;
+    const handleStatOrig = Reflect.get(proto, 'stat') as (...args: unknown[]) => Promise<unknown>;
+    const mocks = [
+      t.mock.method(fs, 'lstatSync', (target: fs.PathLike, options?: fs.StatSyncOptions) =>
+        rewrite(lstatSyncOrig(translatePath(target), options as never))),
+      t.mock.method(fs, 'statSync', (target: fs.PathLike, options?: fs.StatSyncOptions) =>
+        rewrite(statSyncOrig(translatePath(target), options as never))),
+      t.mock.method(fs, 'fstatSync', (...args: Parameters<typeof fs.fstatSync>) => rewrite(fstatSyncOrig(...args))),
+      t.mock.method(fs.promises, 'lstat', async (target: fs.PathLike, options?: fs.StatOptions) =>
+        rewrite(await lstatOrig(translatePath(target), options as never))),
+      t.mock.method(fs.promises, 'stat', async (target: fs.PathLike, options?: fs.StatOptions) =>
+        rewrite(await statOrig(translatePath(target), options as never))),
+      t.mock.method(fs.promises, 'realpath', async (target: fs.PathLike, options?: fs.EncodingOption) =>
+        realpathOrig(translatePath(target), options as never)),
+      t.mock.method(fs.promises, 'open', (target: fs.PathLike, ...rest: unknown[]) =>
+        (openOrig as (...args: unknown[]) => Promise<fs.promises.FileHandle>)(translatePath(target), ...rest)),
+      t.mock.method(fs.promises, 'rename', (from: fs.PathLike, to: fs.PathLike) =>
+        renameOrig(translatePath(from), translatePath(to))),
+      t.mock.method(fs.promises, 'unlink', (target: fs.PathLike) => unlinkOrig(translatePath(target))),
+      t.mock.method(fs, 'openSync', (target: fs.PathLike, ...rest: unknown[]) =>
+        (openSyncOrig as (...args: unknown[]) => number)(translatePath(target), ...rest)),
+      t.mock.method(fs, 'renameSync', (from: fs.PathLike, to: fs.PathLike) =>
+        renameSyncOrig(translatePath(from), translatePath(to))),
+      t.mock.method(fs, 'unlinkSync', (target: fs.PathLike) => unlinkSyncOrig(translatePath(target))),
+      t.mock.method(fs, 'linkSync', (from: fs.PathLike, to: fs.PathLike) =>
+        linkSyncOrig(translatePath(from), translatePath(to))),
+    ];
+    fs.realpathSync = Object.assign(
+      ((target: fs.PathLike, options?: fs.EncodingOption) => realpathSyncOrig(translatePath(target), options as never)),
+      { native: ((target: fs.PathLike, options?: fs.EncodingOption) => realpathSyncNativeOrig(translatePath(target), options as never)) },
+    ) as typeof fs.realpathSync;
+    Reflect.set(proto, 'stat', async function (this: unknown, ...args: unknown[]) {
+      return rewrite(await Reflect.apply(handleStatOrig, this, args));
+    });
+    return () => {
+      for (const m of mocks.reverse()) m.mock.restore();
+      fs.realpathSync = realpathSyncOrig;
+      Reflect.set(proto, 'stat', handleStatOrig);
+    };
+  };
+
+  {
+    const { deps, fixture, library, staging, to, stagingId, exactSource, request, operationId, write } = await stagedDefaultRecovery(t);
+    assert.equal(deps.operations.accept(operationId, request), 'execute');
+    const libStat = fs.lstatSync(library, { bigint: true });
+    const stageStat = fs.lstatSync(staging, { bigint: true });
+    write({
+      ...exactSource,
+      library: { ...exactSource.library, birthtimeNs: libStat.birthtimeNs.toString() },
+      staging: exactSource.staging ? { ...exactSource.staging, birthtimeNs: stageStat.birthtimeNs.toString() } : null,
+    });
+    deps.readIdentity = readLibraryDirectoryIdentity;
+
+    let devShift = 0n;
+    const restoreProto = await shiftStats(fixture.root, () => devShift);
+    try {
+      const view1 = await discoverLibraryRecovery(deps);
+      assert.ok(view1.reattachAnchor && view1.reattachStamp && view1.reattachAnchor !== view1.reattachStamp);
+      const realRename = fs.promises.rename.bind(fs.promises);
+      let parkedOnce = false;
+      const crashSpy = t.mock.method(fs.promises, 'rename', async (a: fs.PathLike, b: fs.PathLike) => {
+        const res = await realRename(a, b);
+        if (!parkedOnce && String(b).includes('.library-recovery-stage-') && String(b).endsWith(`${path.sep}source`)) {
+          parkedOnce = true;
+          throw new Error('simulated power loss after parking staging');
+        }
+        return res;
+      });
+      await assert.rejects(beginLibraryRecovery(deps, view1)!.finish(), /simulated power loss after parking staging/);
+      crashSpy.mock.restore();
+      assert.equal(parkedOnce, true);
+      assert.ok(deps.operations.recovery(view1.reattachAnchor!), 'DB row recorded under stable reattachAnchor');
+
+      devShift = 23n;
+      const view2 = await discoverLibraryRecovery(deps);
+      assert.equal(view2.reattachAnchor, view1.reattachAnchor, 'stable reattachAnchor must survive reboot st_dev drift');
+      assert.notEqual(view2.reattachStamp, view1.reattachStamp, 'same-run reattachStamp still reflects live st_dev');
+      assert.equal(await beginLibraryRecovery(deps, view2)!.finish(), operationId);
+      assert.deepEqual(fs.readFileSync(path.join(deps.defaultRoot(to), 'art.bin')), content);
+      assert.deepEqual(fs.readFileSync(path.join(deps.stagingRoot(to), 'tasks', stagingId, 'blob.bin')), content);
+      assert.equal(fs.existsSync(deps.reattachFile), false);
+      assert.equal(deps.operations.recovery(view2.reattachAnchor!), undefined);
+    } finally {
+      restoreProto();
+    }
+  }
+
+  {
+    const { deps } = await recoveryFixture(t);
+    const view = await discoverLibraryRecovery(deps);
+    assert.ok(view.reattachAnchor && view.reattachStamp && view.reattachAnchor !== view.reattachStamp);
+    const dummyReq = { action: 'reattach-legacy' as const, scope: '[]', target: 'x', fingerprint: 'a'.repeat(64) };
+    deps.operations.acceptRecovery(view.reattachAnchor, dummyReq, 'local:owner', null);
+    deps.operations.acceptRecovery(view.reattachStamp, dummyReq, 'local:owner', null);
+    await assert.rejects(beginLibraryRecovery(deps, view)!.finish(), /evidence/);
+  }
+
+  {
+    const { deps, target } = await recoveryFixture(t);
+    const view = await discoverLibraryRecovery(deps);
+    const legacyReq = {
+      action: 'reattach-legacy' as const,
+      scope: JSON.stringify([view.pair!.journal.fromId, view.pair!.journal.toId]),
+      target: view.pair!.journal.toId,
+      fingerprint: createHash('sha256').update(JSON.stringify([view.reattachStamp, view.data.pendingRelocation])).digest('hex'),
+    };
+    const op = deps.operations.acceptRecovery(view.reattachStamp!, legacyReq, 'local:owner', JSON.stringify(view.data.pendingRelocation));
+    assert.equal(await beginLibraryRecovery(deps, view)!.finish(), op.id);
+    assert.deepEqual(fs.readFileSync(path.join(target, 'art.bin')), content);
+  }
+
+  {
+    const { deps, target } = await recoveryFixture(t);
+    fs.unlinkSync(deps.reattachFile);
+    const view = await discoverLibraryRecovery(deps);
+    assert.equal(view.reattachStamp, undefined);
+    assert.ok(view.data.pendingRelocation);
+    const pending = view.data.pendingRelocation;
+    const legacyReq = {
+      action: 'reattach-legacy' as const,
+      scope: JSON.stringify([pending.fromGhostId, pending.toGhostId]),
+      target: pending.toGhostId,
+      fingerprint: createHash('sha256').update(JSON.stringify([undefined, pending])).digest('hex'),
+    };
+    const anchor = createHash('sha256').update(JSON.stringify(pending)).digest('hex');
+    const op = deps.operations.acceptRecovery(anchor, legacyReq, 'local:owner', JSON.stringify(pending));
+    assert.equal(await beginLibraryRecovery(deps, view)!.finish(), op.id);
+    assert.deepEqual(fs.readFileSync(path.join(target, 'art.bin')), content);
+  }
+
+  {
+    const { deps } = await recoveryFixture(t);
+    const raw = JSON.parse(fs.readFileSync(deps.bindingFile, 'utf8'));
+    delete raw.pendingRelocation.rootIdentity.birthtimeNs;
+    delete raw.pendingRelocation.record.identity.birthtimeNs;
+    raw.bindings[raw.pendingRelocation.fromGhostId] = raw.pendingRelocation.record;
+    fs.writeFileSync(deps.bindingFile, JSON.stringify(raw));
+    const origRead = deps.readIdentity;
+    deps.readIdentity = async dir => {
+      const id = await origRead(dir);
+      if (!id) return null;
+      return { ...id, dev: id.dev + 5n };
+    };
+    const view = await discoverLibraryRecovery(deps);
+    await assert.rejects(beginLibraryRecovery(deps, view)!.finish(), /evidence/);
+  }
+
+  {
+    const { deps, source } = await recoveryFixture(t);
+    const origRead = deps.readIdentity;
+    let calls = 0;
+    deps.readIdentity = async dir => {
+      const id = await origRead(dir);
+      if (!id) return null;
+      if (dir === source && ++calls >= 2) {
+        return { ...id, dev: id.dev + 9n };
+      }
+      return id;
+    };
+    const view = await discoverLibraryRecovery(deps);
+    await assert.rejects(beginLibraryRecovery(deps, view)!.finish(), /evidence/);
+  }
 });

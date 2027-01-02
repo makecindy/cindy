@@ -1,5 +1,6 @@
 import { validByokDownloadHosts } from '../../shared/byokBridgeDownloadHosts.js';
 import { validMarketRouteChange, type MarketRouteChange } from '../plugin-market/ledger.js';
+import { samePersistedDigest } from '../restartStableIdentityCore.js';
 import { acquireApprovalLockSync, withApprovalLock } from './ghostApprovalLock.js';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -235,7 +236,7 @@ export interface GhostInstallReceipt {
 export type GhostInstallReceiptReadResult =
   | { state: 'approved'; receipt: GhostInstallReceipt }
   | { state: 'legacy-unapproved' }
-  | { state: 'invalid'; reason: string; fingerprint?: string };
+  | { state: 'invalid'; reason: string; fingerprint?: string; legacyFingerprint?: string };
 
 export type GhostInstallReceiptRecoveryReadResult =
   | { state: 'approved'; receipt: GhostInstallReceipt }
@@ -248,7 +249,12 @@ export function matchesUninstallApproval(
 ): boolean {
   if (current.state === 'missing') return allowMissing;
   if (current.state === 'approved') return approval === 'approved:' + current.receipt.revision;
-  return current.state === 'invalid' && approval === 'invalid' && fingerprint !== undefined && current.fingerprint === fingerprint;
+  if (current.state !== 'invalid' || approval !== 'invalid' || !current.fingerprint) return false;
+  return samePersistedDigest(
+    current.fingerprint,
+    current.legacyFingerprint ?? current.fingerprint,
+    fingerprint,
+  );
 }
 
 export interface GhostLegacyMigrationLedger {
@@ -468,10 +474,20 @@ export class GhostInstallReceiptStore {
     const parsed = this.parseReceiptBytes(id, read?.bytes ?? null, cacheKey);
     if (parsed.state !== 'invalid' || !read) return parsed;
     const stat = fs.lstatSync(file, { bigint: true });
-    const { dev, ino, size, mtimeNs, ctimeNs } = read.stat;
+    const { dev, ino, size, mtimeNs, ctimeNs, birthtimeNs } = read.stat;
     if (!stat.isFile() || !dev || !ino || stat.dev !== dev || stat.ino !== ino || stat.size !== size ||
-        stat.mtimeNs !== mtimeNs || stat.ctimeNs !== ctimeNs) return parsed;
-    return { ...parsed, fingerprint: crypto.createHash('sha256').update([dev, ino, size, ''].join(':')).update(read.bytes).digest('hex') };
+        stat.mtimeNs !== mtimeNs || stat.ctimeNs !== ctimeNs || stat.birthtimeNs !== birthtimeNs) return parsed;
+    const legacyFingerprint = crypto.createHash('sha256')
+      .update([dev, ino, size, ''].join(':'))
+      .update(read.bytes)
+      .digest('hex');
+    const fingerprint = process.platform !== 'win32' && birthtimeNs > 0n
+      ? crypto.createHash('sha256')
+        .update(['v2', ino, birthtimeNs, size, ''].join(':'))
+        .update(read.bytes)
+        .digest('hex')
+      : legacyFingerprint;
+    return { ...parsed, fingerprint, legacyFingerprint };
   }
 
   private parseReceiptBytes(
@@ -576,7 +592,12 @@ export class GhostInstallReceiptStore {
     await this.pruneStaleSkillSnapshots(receipt);
   }
 
-  async remove(id: string, expectedApproval?: string, fingerprint?: string): Promise<void> {
+  async remove(
+    id: string,
+    expectedApproval?: string,
+    fingerprint?: string,
+    expectedSameRunLegacyFingerprint?: string,
+  ): Promise<void> {
     if (expectedApproval !== undefined) {
       const root = this.rootDir();
       return withApprovalLock(root, id, async () => {
@@ -584,7 +605,9 @@ export class GhostInstallReceiptStore {
           if (this.rootDir() !== root) throw new Error('Plugin approval root changed');
           const current = this.readForRecovery(id, undefined, true);
           const confirmed = expectedApproval.startsWith('approved:') || expectedApproval === 'invalid';
-          if (!matchesUninstallApproval(current, expectedApproval, fingerprint, !confirmed)) {
+          if (!matchesUninstallApproval(current, expectedApproval, fingerprint, !confirmed) ||
+              (expectedSameRunLegacyFingerprint !== undefined && current.state === 'invalid' &&
+                current.legacyFingerprint !== expectedSameRunLegacyFingerprint)) {
             throw new Error('Cannot identify the installed approval');
           }
           return current;

@@ -8,6 +8,11 @@ import { stageExclusiveFileSync } from '../utils/atomicWriteFile.js';
 import { readBoundedFileNoFollowWithStat } from '../utils/readBoundedFile.js';
 import { assertLibraryMetaOwner, isLibraryBindingRecord, isLibraryOwnerId, relocateLibraryMetaOwner, syncDirectory,
   type LibraryBindingFileData } from './libraryBinding.js';
+import {
+  samePersistedDigest,
+  samePersistedDirectoryAuthorization,
+  type PersistedDirectoryAuthorization,
+} from '../restartStableIdentityCore.js';
 import { durableOwnerScopeKey } from './ghostOwnerScope.js';
 import { holdBothLibrarySlots } from './libraryDrain.js';
 import { sameLibraryFilesystemEntry } from './libraryFilesystemIdentity.js';
@@ -19,8 +24,8 @@ import { tryAcquirePluginStorageLock, type PluginStorageResources, type PluginSt
 
 type Pending = NonNullable<LibraryBindingFileData['pendingRelocation']>;
 type Endpoint = Parameters<typeof holdBothLibrarySlots>[1];
-type Exact = { dev: string; ino: string };
-type Identity = { dev: bigint; ino: bigint };
+type Exact = { dev: string; ino: string; birthtimeNs?: string };
+type Identity = { dev: bigint; ino: bigint; birthtimeNs?: bigint };
 type Paths = {
   bindingFile: string; reattachFile: string;
   defaultRoot(id: string): string; stagingRoot(id: string): string; trashRoot: string;
@@ -40,8 +45,12 @@ async function jsonSnapshot(file: string) {
     const read = await readBoundedFileNoFollowWithStat(file, 8 * 1024 * 1024,
       { rejectHardLinks: true, verifyContentStability: true, nonBlocking: true, containWithin: path.dirname(file) });
     requireEvidence(read?.stat.ino);
-    return { value: JSON.parse(read.bytes.toString('utf8')),
-      stamp: [read.stat.dev, read.stat.ino, read.stat.birthtimeNs, hash(read.bytes)].join(':') };
+    const contentHash = hash(read.bytes);
+    const stamp = [read.stat.dev, read.stat.ino, read.stat.birthtimeNs, contentHash].join(':');
+    const anchor = process.platform !== 'win32' && read.stat.birthtimeNs > 0n
+      ? ['v2', read.stat.ino, read.stat.birthtimeNs, contentHash].join(':')
+      : stamp;
+    return { value: JSON.parse(read.bytes.toString('utf8')), stamp, anchor };
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
     throw error;
@@ -49,14 +58,16 @@ async function jsonSnapshot(file: string) {
 }
 
 function legacyIdentity(value: unknown): boolean {
-  const identity = value as { dev?: unknown; ino?: unknown } | null;
-  return typeof identity?.dev === 'number' && typeof identity.ino === 'number';
+  const identity = value as { dev?: unknown; ino?: unknown; birthtimeNs?: unknown } | null;
+  return typeof identity?.dev === 'number' && typeof identity.ino === 'number' &&
+    (identity.birthtimeNs === undefined || (typeof identity.birthtimeNs === 'string' && /^(0|[1-9]\d*)$/.test(identity.birthtimeNs)));
 }
 
 function validExact(value: unknown): value is Exact {
   const v = value as Exact | null;
   return !!v && typeof v.dev === 'string' && /^(0|[1-9]\d*)$/.test(v.dev) &&
-    typeof v.ino === 'string' && /^-?[1-9]\d*$/.test(v.ino);
+    typeof v.ino === 'string' && /^-?[1-9]\d*$/.test(v.ino) &&
+    (v.birthtimeNs === undefined || (typeof v.birthtimeNs === 'string' && /^(0|[1-9]\d*)$/.test(v.birthtimeNs)));
 }
 
 export function libraryReattachRequest(journal: LegacyLibraryReattachJournal, source: Omit<SourceEvidence,'operationId'>): LibraryOperationRequest {
@@ -91,7 +102,14 @@ export async function discoverLibraryRecovery(paths: Paths) {
   const journal = pair?.journal;
   const ids = [...new Set([pending?.fromGhostId,pending?.toGhostId,journal?.fromId,journal?.toId].filter(
     (id): id is string => id !== undefined))];
-  return { data, pair, ids, bindingStamp: binding?.stamp, reattachStamp: reattach?.stamp };
+  return {
+    data,
+    pair,
+    ids,
+    bindingStamp: binding?.stamp,
+    reattachStamp: reattach?.stamp,
+    reattachAnchor: reattach?.anchor,
+  };
 }
 
 export function readUnaffectedLibraryBinding(view: Awaited<ReturnType<typeof discoverLibraryRecovery>>, id: string) {
@@ -108,7 +126,11 @@ export async function readLibraryDirectoryIdentity(dir: string): Promise<Identit
       const named = await fs.promises.lstat(dir, { bigint: true });
       requireEvidence(stat.isDirectory() && named.isDirectory() && stat.ino !== 0n && stat.dev >= 0n &&
         sameLibraryFilesystemEntry(stat,named));
-      return { dev: stat.dev, ino: stat.ino };
+      return {
+        dev: stat.dev,
+        ino: stat.ino,
+        birthtimeNs: stat.birthtimeNs,
+      };
     } finally { await handle.close(); }
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
@@ -116,27 +138,82 @@ export async function readLibraryDirectoryIdentity(dir: string): Promise<Identit
   }
 }
 
-function exact(value: Pending['libraryIdentity'] | Exact): Identity | null {
+function exact(value: Pending['libraryIdentity'] | Exact | { dev: number; ino: number }): PersistedDirectoryAuthorization | null {
   if (value === null) return null;
   if (typeof value.dev === 'number') {
-    requireEvidence(Number.isSafeInteger(value.dev) && Number.isSafeInteger(value.ino) &&
-      typeof value.ino === 'number' &&
-      value.dev >= 0 && value.ino > 0);
-  } else requireEvidence(validExact(value));
-  return { dev: BigInt(value.dev), ino: BigInt(value.ino) };
+    const legacy = value as NonNullable<Pending['libraryIdentity']>;
+    requireEvidence(Number.isSafeInteger(legacy.dev) && Number.isSafeInteger(legacy.ino) &&
+      typeof legacy.ino === 'number' &&
+      legacy.dev >= 0 && legacy.ino > 0);
+    return {
+      dev: BigInt(legacy.dev),
+      ino: BigInt(legacy.ino),
+      ...(legacy.birthtimeNs !== undefined ? { birthtimeNs: legacy.birthtimeNs } : {}),
+    };
+  }
+  requireEvidence(validExact(value));
+  return {
+    dev: value.dev,
+    ino: value.ino,
+    ...(value.birthtimeNs !== undefined ? { birthtimeNs: value.birthtimeNs } : {}),
+  };
 }
 
-function sourceIdentity(old: Pending['libraryIdentity'], witness?: SourceEvidence): Identity | null {
+function sameRecordedExact(
+  a: PersistedDirectoryAuthorization | null,
+  b: PersistedDirectoryAuthorization | null,
+): boolean {
+  if (!a || !b) return a === b;
+  if (BigInt(a.dev) !== BigInt(b.dev) || BigInt(a.ino) !== BigInt(b.ino)) return false;
+  if (a.birthtimeNs !== undefined && a.birthtimeNs !== null && b.birthtimeNs !== undefined && b.birthtimeNs !== null) {
+    return BigInt(a.birthtimeNs) === BigInt(b.birthtimeNs);
+  }
+  return true;
+}
+
+function sameLiveIdentity(a: Identity | null, b: Identity | null): boolean {
+  if (!a || !b) return a === b;
+  if (a.dev !== b.dev || a.ino !== b.ino) return false;
+  if (a.birthtimeNs !== undefined && b.birthtimeNs !== undefined) {
+    return a.birthtimeNs === b.birthtimeNs;
+  }
+  return true;
+}
+
+function matchesPersistedIdentity(
+  live: Identity | null,
+  saved: PersistedDirectoryAuthorization | null,
+): boolean {
+  if (!live || !saved) return live === saved;
+  return samePersistedDirectoryAuthorization(
+    {
+      dev: live.dev,
+      ino: live.ino,
+      birthtimeNs: live.birthtimeNs ?? 0n,
+    },
+    saved,
+  );
+}
+
+function sourceIdentity(old: Pending['libraryIdentity'], witness?: SourceEvidence): PersistedDirectoryAuthorization | null {
   const identity = exact(old);
-  if (witness) requireEvidence(equal(identity,exact(witness.library)));
+  if (witness) {
+    const witnessedIdentity = exact(witness.library);
+    requireEvidence(sameRecordedExact(identity, witnessedIdentity));
+    if (identity && witnessedIdentity && identity.birthtimeNs === undefined && witnessedIdentity.birthtimeNs !== undefined) {
+      return witnessedIdentity;
+    }
+  }
   return identity;
 }
 
 type Rename = { from: string; to: string; identity: Identity };
-type StagingRename = Rename & { parked: string; inventory: string; detached: boolean };
+type StagingRename = Rename & { parked: string; inventory: string; liveInventory: string; detached: boolean };
 
 async function stagingInventory(root: string, check: () => void, detached = false) {
-  const digest = createHash('sha256');
+  const legacyDigest = createHash('sha256');
+  const stableDigest = createHash('sha256');
+  let stableUsable = process.platform !== 'win32';
   const visit = async (parts: string[]) => {
     const kind = stagingRelocationEntryKind(parts);
     requireEvidence(kind);
@@ -151,15 +228,18 @@ async function stagingInventory(root: string, check: () => void, detached = fals
       return;
     }
     requireEvidence(kind === 'file' ? stat.isFile() && stat.nlink === 1n : stat.isDirectory());
-    digest.update(JSON.stringify([relative,String(stat.dev),String(stat.ino),String(stat.birthtimeNs),
-      stat.isDirectory() ? null : [String(stat.size),String(stat.mtimeNs)]]));
+    const fileMeta = stat.isDirectory() ? null : [String(stat.size),String(stat.mtimeNs)];
+    legacyDigest.update(JSON.stringify([relative,String(stat.dev),String(stat.ino),String(stat.birthtimeNs),fileMeta]));
+    if (stat.birthtimeNs <= 0n) stableUsable = false;
+    stableDigest.update(JSON.stringify(['v2',relative,String(stat.ino),String(stat.birthtimeNs),fileMeta]));
     if (stat.isDirectory()) {
       for (const name of (await fs.promises.readdir(file)).sort()) await visit([...parts,name]);
     }
   };
   await visit([]);
   check();
-  return digest.digest('hex');
+  const legacy = legacyDigest.digest('hex');
+  return { legacy, stable: stableUsable ? stableDigest.digest('hex') : legacy };
 }
 
 function occupiedRecoveryDestination() {
@@ -178,20 +258,20 @@ async function publishDirectory(move: Rename, check: () => void) {
 }
 
 async function planMoves(read: typeof readLibraryDirectoryIdentity, from: string, to: string, trash: string,
-  source: Identity | null, occupied: Identity | null): Promise<Rename[]> {
+  source: PersistedDirectoryAuthorization | null, occupied: PersistedDirectoryAuthorization | null): Promise<Rename[]> {
   const [old, next, saved] = await Promise.all([read(from),read(to),read(trash)]);
   const moves: Rename[] = [];
-  requireEvidence(!source || !equal(source,occupied));
+  requireEvidence(!source || !sameRecordedExact(source,occupied));
   if (occupied && !saved) {
-    requireEvidence(equal(next,occupied) && equal(old,source));
-    moves.push({ from: to, to: trash, identity: occupied });
+    requireEvidence(matchesPersistedIdentity(next,occupied) && matchesPersistedIdentity(old,source));
+    moves.push({ from: to, to: trash, identity: next! });
   } else {
-    requireEvidence(equal(saved,occupied));
-    if (!old && equal(next,source)) return moves;
+    requireEvidence(matchesPersistedIdentity(saved,occupied));
+    if (!old && matchesPersistedIdentity(next,source)) return moves;
     requireEvidence(!next);
   }
-  requireEvidence(equal(old,source));
-  if (source) moves.push({ from, to, identity: source });
+  requireEvidence(matchesPersistedIdentity(old,source));
+  if (source) moves.push({ from, to, identity: old! });
   return moves;
 }
 
@@ -288,9 +368,14 @@ async function executeLocked(deps: RecoveryPorts, view: View, ownerScopeKey: str
   const pair = view.pair;
   const j = pair?.journal;
   const pending = view.data.pendingRelocation;
-  const anchor = view.reattachStamp ?? hash(JSON.stringify(pending));
+  const stableAnchor = view.reattachAnchor ?? hash(JSON.stringify(pending));
+  const legacyAnchor = view.reattachStamp ?? hash(JSON.stringify(pending));
   const durableScope = durableOwnerScopeKey(ownerScopeKey);
-  const previous = deps.operations.recovery(anchor);
+  const previousStable = deps.operations.recovery(stableAnchor);
+  const previousLegacy = legacyAnchor !== stableAnchor ? deps.operations.recovery(legacyAnchor) : undefined;
+  requireEvidence(!(previousStable && previousLegacy));
+  const previous = previousStable ?? previousLegacy;
+  const anchor = previousLegacy ? legacyAnchor : stableAnchor;
   if (previous) requireEvidence(previous.ownerScopeKey === durableScope);
   let p = pending;
   if (j?.oldLocation === 'custom' && !p) {
@@ -300,7 +385,7 @@ async function executeLocked(deps: RecoveryPorts, view: View, ownerScopeKey: str
   const from = j?.fromId ?? p!.fromGhostId;
   const to = j?.toId ?? p!.toGhostId;
   const request: LibraryOperationRequest = j && pair?.source ? libraryReattachRequest(j,pair.source) : { action: 'reattach-legacy', scope: JSON.stringify([from,to]),
-    target: to, fingerprint: hash(JSON.stringify([view.reattachStamp,p])) };
+    target: to, fingerprint: hash(JSON.stringify([previousLegacy ? view.reattachStamp : view.reattachAnchor,p])) };
   const clearReattach = async () => {
     const file = await jsonSnapshot(deps.reattachFile);
     requireEvidence(file && file.stamp === view.reattachStamp);
@@ -318,6 +403,8 @@ async function executeLocked(deps: RecoveryPorts, view: View, ownerScopeKey: str
   let stagingWorkspace: string | null = null;
   let library = deps.defaultRoot(to);
   let beforeCommit = false;
+  let verifiedCustomRoot: Identity | null = null;
+  let verifiedCustomLibrary: Identity | null = null;
   if (p) {
     const record = p.record;
     const sourceBinding = view.data.bindings[from];
@@ -326,15 +413,20 @@ async function executeLocked(deps: RecoveryPorts, view: View, ownerScopeKey: str
     requireEvidence(beforeCommit || (sourceBinding === undefined && equal(targetBinding,record)));
     const real = await fs.promises.realpath(record.root);
     const root = await read(real);
-    requireEvidence(root && real === record.realPathAtGrant && equal(root,exact(p.rootIdentity)) &&
-      (!record.identity || equal(root,exact(record.identity))));
+    requireEvidence(root && real === record.realPathAtGrant && matchesPersistedIdentity(root,exact(p.rootIdentity)) &&
+      (!record.identity || !record.identity.ino || matchesPersistedIdentity(root,exact(record.identity))));
+    verifiedCustomRoot = root;
     const expected = sourceIdentity(p.libraryIdentity,witnessed);
     const sourceDir = path.join(real,from);
     library = path.join(real,to);
     const [old, next] = await Promise.all([read(sourceDir),read(library)]);
-    if (expected && beforeCommit && equal(old,expected) && !next) {
-      moves.push({ from: sourceDir,to: library,identity: expected });
-    } else requireEvidence(!old && equal(next,expected) && (expected || record.libraryReady === false));
+    if (expected && beforeCommit && matchesPersistedIdentity(old,expected) && !next) {
+      verifiedCustomLibrary = old!;
+      moves.push({ from: sourceDir,to: library,identity: old! });
+    } else {
+      requireEvidence(!old && matchesPersistedIdentity(next,expected) && (expected || record.libraryReady === false));
+      verifiedCustomLibrary = next;
+    }
   } else {
     requireEvidence(j && witnessed && j.oldLocation === 'default' && !view.data.bindings[from] && !view.data.bindings[to]);
   }
@@ -345,7 +437,7 @@ async function executeLocked(deps: RecoveryPorts, view: View, ownerScopeKey: str
       moves.push(...await planMoves(read,deps.defaultRoot(from),library,trash,
         exact(witnessed!.library),exact(target.newLibrary)));
     } else {
-      requireEvidence(!await read(deps.defaultRoot(to)) && equal(await read(trash),exact(target.newLibrary)));
+      requireEvidence(!await read(deps.defaultRoot(to)) && matchesPersistedIdentity(await read(trash),exact(target.newLibrary)));
     }
     if (!witnessed) requireEvidence(!target.newStaging && !await read(deps.stagingRoot(from)) &&
       !await read(deps.stagingRoot(to)) && !await read(trash + '-staging'));
@@ -356,40 +448,62 @@ async function executeLocked(deps: RecoveryPorts, view: View, ownerScopeKey: str
       const sourceIdentity = exact(witnessed.staging);
       const displacedIdentity = exact(target.newStaging);
       const parent = await fs.promises.realpath(deps.writer.contentRoot);
-      const workspace = path.join(parent,'.library-recovery-stage-' + hash(anchor));
-      const workspaceIdentity = await readLibraryDirectoryIdentity(workspace);
+      const stableWorkspace = path.join(parent,'.library-recovery-stage-' + hash(stableAnchor));
+      const legacyWorkspace = legacyAnchor !== stableAnchor
+        ? path.join(parent,'.library-recovery-stage-' + hash(legacyAnchor))
+        : null;
+      const stableWorkspaceIdentity = await readLibraryDirectoryIdentity(stableWorkspace);
+      const legacyWorkspaceIdentity = legacyWorkspace ? await readLibraryDirectoryIdentity(legacyWorkspace) : null;
+      requireEvidence(!(stableWorkspaceIdentity && legacyWorkspaceIdentity));
+      requireEvidence(!stableWorkspaceIdentity || previousStable);
+      requireEvidence(!legacyWorkspaceIdentity || previousLegacy);
+      const workspace = anchor === legacyAnchor && legacyWorkspace ? legacyWorkspace : stableWorkspace;
+      const workspaceIdentity = workspace === legacyWorkspace ? legacyWorkspaceIdentity : stableWorkspaceIdentity;
       requireEvidence(!workspaceIdentity || previous);
       const markers = workspaceIdentity ? await fs.promises.readdir(workspace) : [];
       const [old,next,saved] = await Promise.all([read(oldStaging),read(newStaging),read(stagingTrash)]);
-      requireEvidence(!sourceIdentity || !equal(sourceIdentity,displacedIdentity));
-      requireEvidence(!saved || equal(saved,displacedIdentity));
+      requireEvidence(!sourceIdentity || !sameRecordedExact(sourceIdentity,displacedIdentity));
+      requireEvidence(!saved || matchesPersistedIdentity(saved,displacedIdentity));
       requireEvidence(sourceIdentity || !old);
       const planStaging = async (side: string, original: string, destination: string, owner: string,
-        identity: Identity | null, atOriginal: Identity | null, atDestination: Identity | null) => {
+        identity: PersistedDirectoryAuthorization | null, atOriginal: Identity | null, atDestination: Identity | null) => {
         const parked = path.join(workspace,side);
         const parkedIdentity = workspaceIdentity ? await readLibraryDirectoryIdentity(parked) : null;
         const stamps = markers.filter(name => name.startsWith(side + '-'));
         requireEvidence(stamps.length <= 1);
-        if (!identity || equal(atDestination,identity)) {
+        if (!identity || matchesPersistedIdentity(atDestination,identity)) {
           requireEvidence(!parkedIdentity);
           if (identity) await assertLibraryStagingRelocatable(destination,owner,to,ownerScopeKey,check);
           return;
         }
-        requireEvidence(parkedIdentity ? equal(parkedIdentity,identity) && stamps.length === 1 : equal(atOriginal,identity));
+        requireEvidence(parkedIdentity
+          ? matchesPersistedIdentity(parkedIdentity,identity) && stamps.length === 1
+          : matchesPersistedIdentity(atOriginal,identity));
+        const liveIdentity = (parkedIdentity ?? atOriginal)!;
         const input = parkedIdentity ? parked : original;
-        const stamp = side + '-' + await stagingInventory(input,check,!!parkedIdentity);
+        const inv = await stagingInventory(input,check,!!parkedIdentity);
+        const stableStamp = side + '-' + inv.stable;
+        const legacyStamp = side + '-' + inv.legacy;
         if (!parkedIdentity) {
           const tmp = await assertLibraryStagingRelocatable(input,owner,to,ownerScopeKey,check);
           if (tmp) stagingTmp.push(tmp);
           await assertLibraryMetaOwner(input,owner);
-          requireEvidence(equal(await read(input),identity));
+          requireEvidence(sameLiveIdentity(await read(input),liveIdentity));
         }
-        requireEvidence(!stamps.length || stamps[0] === stamp);
-        stagingMoves.push({ from: original,to: destination,identity,parked,inventory: stamp,detached: !!parkedIdentity });
+        requireEvidence(!stamps.length || samePersistedDigest(stableStamp,legacyStamp,stamps[0]));
+        stagingMoves.push({
+          from: original,
+          to: destination,
+          identity: liveIdentity,
+          parked,
+          inventory: stamps[0] ?? stableStamp,
+          liveInventory: inv.legacy,
+          detached: !!parkedIdentity,
+        });
       };
       await planStaging('displaced',newStaging,stagingTrash,to,displacedIdentity,next,saved);
       await planStaging('source',oldStaging,newStaging,from,sourceIdentity,old,next);
-      if (next && !equal(next,sourceIdentity) && !equal(next,displacedIdentity)) {
+      if (next && !matchesPersistedIdentity(next,sourceIdentity) && !matchesPersistedIdentity(next,displacedIdentity)) {
         throw occupiedRecoveryDestination();
       }
       if (stagingMoves.length) {
@@ -445,15 +559,19 @@ async function executeLocked(deps: RecoveryPorts, view: View, ownerScopeKey: str
         check();
         await fs.promises.mkdir(path.join(stagingWorkspace,move.inventory),{ recursive: true,mode: 0o700 });
         await syncDirectory(stagingWorkspace);
-        requireEvidence(equal(await read(move.from),move.identity) && !await readLibraryDirectoryIdentity(move.parked));
+        requireEvidence(sameLiveIdentity(await read(move.from),move.identity) && !await readLibraryDirectoryIdentity(move.parked));
         check();
         await fs.promises.rename(move.from,move.parked);
         await syncDirectory(stagingWorkspace);
         await syncDirectory(path.dirname(move.from));
       }
       for (const move of stagingMoves) {
-        const stamp = path.basename(move.parked) + '-' + await stagingInventory(move.parked,check,true);
-        requireEvidence(stamp === move.inventory);
+        const inv = await stagingInventory(move.parked,check,true);
+        const side = path.basename(move.parked);
+        requireEvidence(
+          samePersistedDigest(side + '-' + inv.stable,side + '-' + inv.legacy,move.inventory) &&
+          inv.legacy === move.liveInventory,
+        );
         if (await read(move.to)) throw occupiedRecoveryDestination();
         const tmp = path.join(move.parked,'.cindy-library','tmp');
         check();
@@ -467,7 +585,7 @@ async function executeLocked(deps: RecoveryPorts, view: View, ownerScopeKey: str
     for (const move of moves) {
       check();
       await fs.promises.mkdir(path.dirname(move.to),{ recursive: true });
-      requireEvidence(equal(await read(move.from),move.identity));
+      requireEvidence(sameLiveIdentity(await read(move.from),move.identity));
       check();
       await publishDirectory(move,check);
       await syncDirectory(path.dirname(move.from));
@@ -475,8 +593,8 @@ async function executeLocked(deps: RecoveryPorts, view: View, ownerScopeKey: str
     }
     if (p) {
       const root = await fs.promises.realpath(p.record.root);
-      requireEvidence(root === p.record.realPathAtGrant && equal(await read(root),exact(p.rootIdentity)) &&
-        !await read(path.join(root,from)) && equal(await read(library),sourceIdentity(p.libraryIdentity,witnessed)));
+      requireEvidence(root === p.record.realPathAtGrant && sameLiveIdentity(await read(root),verifiedCustomRoot) &&
+        !await read(path.join(root,from)) && sameLiveIdentity(await read(library),verifiedCustomLibrary));
     }
     if (p && beforeCommit) {
       view.data.bindings[to] = p.record;

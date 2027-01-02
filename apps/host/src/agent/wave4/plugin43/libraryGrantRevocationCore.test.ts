@@ -214,3 +214,87 @@ test('synchronous verified revocation reader fails closed on corrupt bindings, h
   symlinkSync(outside, pathsEscaped.base, 'dir');
   assert.deepEqual(readVerifiedRevokedLibrarySlotsSync(pathsEscaped.base, 'owner-escaped', profile), { kind: 'unverified' });
 });
+
+test('uncommitted revocation stays non-effective across reboot st_dev drift while rejecting recreated dir, swapped disk, and zero birthtime', async t => {
+  if (process.platform === 'win32') return;
+  const root = tempRoot(t);
+  const profile = path.join(root, 'profile');
+  const vault = path.join(root, 'ext', ghostA);
+  mkdirSync(profile, { recursive: true });
+  mkdirSync(vault, { recursive: true });
+  const paths = libraryPaths(profile, 'owner-a');
+  mkdirSync(paths.base, { recursive: true });
+  const physBefore = readPhysicalDirectoryId(vault);
+  assert.ok(physBefore && physBefore !== 'non-directory' && physBefore !== 'unreadable');
+  const [devStr, inoStr, birthStr] = physBefore.split('/');
+  assert.ok(devStr && inoStr && birthStr && BigInt(birthStr) > 0n);
+
+  const shiftedDev = (BigInt(devStr) + 19n).toString();
+  const shiftedPhys = `${shiftedDev}/${inoStr}/${birthStr}`;
+
+  const entry = {
+    id: 'e-reboot',
+    ghostId: ghostA,
+    ownerId: 'owner-a',
+    root: vault,
+    recordedAt: 1,
+    expectedBefore: { bindingGeneration: 1, bindingRealPath: path.dirname(vault), rootPhysicalId: physBefore },
+  };
+  const bindings = { [ghostA]: { generation: 1, realPathAtGrant: path.dirname(vault) } };
+
+  assert.equal(isPendingLibraryGrantRevocationEffective(entry, bindings, () => shiftedPhys), false);
+
+  const zeroBirthEntry = {
+    ...entry,
+    expectedBefore: { ...entry.expectedBefore, rootPhysicalId: `${devStr}/${inoStr}/0` },
+  };
+  assert.equal(isPendingLibraryGrantRevocationEffective(zeroBirthEntry, bindings, () => `${shiftedDev}/${inoStr}/0`), true);
+
+  assert.equal(
+    isPendingLibraryGrantRevocationEffective(entry, bindings, () => `${shiftedDev}/${inoStr}/${(BigInt(birthStr) + 1n).toString()}`),
+    true,
+  );
+
+  writeFileSync(
+    paths.bindingFile,
+    JSON.stringify({ version: 1, bindings: { [ghostA]: { root: path.dirname(vault), realPathAtGrant: path.dirname(vault), generation: 1 } } }),
+  );
+  const firstId = await recordPendingLibraryGrantRevocation({
+    paths,
+    ownerId: 'owner-a',
+    ghostId: ghostA,
+    root: vault,
+    expectedBefore: { bindingGeneration: 1, bindingRealPath: path.dirname(vault), rootPhysicalId: physBefore },
+    check: () => {},
+  });
+  const secondId = await recordPendingLibraryGrantRevocation({
+    paths,
+    ownerId: 'owner-a',
+    ghostId: ghostA,
+    root: vault,
+    expectedBefore: { bindingGeneration: 1, bindingRealPath: path.dirname(vault), rootPhysicalId: shiftedPhys },
+    check: () => {},
+  });
+  assert.equal(secondId, firstId);
+
+  writeFileSync(
+    libraryGrantRevocationsPath(paths.base),
+    JSON.stringify({
+      version: 1,
+      entries: [{
+        ...entry,
+        expectedBefore: { ...entry.expectedBefore, rootPhysicalId: shiftedPhys },
+      }],
+    }),
+  );
+  assert.deepEqual(readVerifiedRevokedLibrarySlotsSync(paths.base, 'owner-a', profile), { kind: 'none' });
+  const loaded = await loadPendingLibraryGrantRevocations({ paths, ownerId: 'owner-a', ghostId: ghostA });
+  assert.equal(loaded.effective.length, 0);
+  assert.equal(loaded.uncommitted.length, 1);
+
+  rmSync(vault, { recursive: true, force: true });
+  mkdirSync(vault, { recursive: true });
+  const afterRecreate = readVerifiedRevokedLibrarySlotsSync(paths.base, 'owner-a', profile);
+  assert.equal(afterRecreate.kind, 'slots');
+  assert.equal(isLibrarySlotRevoked(libraryExtraDirSlot(vault), afterRecreate.slots), true);
+});

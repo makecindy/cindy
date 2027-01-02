@@ -1410,4 +1410,145 @@ describe('validateLibraryCandidateLocation', () => {
     });
     expect(allowed.ok).toBe(true);
   });
+
+  it('tolerates reboot st_dev drift for custom binding and interrupted pendingRelocation while rejecting legacy records missing birthtimeNs, recreated dir, and same-run drift', async () => {
+    if (process.platform === 'win32') return;
+    const candidate = path.join(tmp, 'picked-parent');
+    await fs.promises.mkdir(candidate, { recursive: true });
+    const store = new LibraryBindingStore(deps);
+    const boundA = await store.setBinding('plugin-a', candidate);
+    expect(boundA.ok).toBe(true);
+    if (!boundA.ok) throw new Error('expected binding');
+    expect(boundA.record.identity?.birthtimeNs).toMatch(/^[1-9][0-9]*$/);
+    await fs.promises.mkdir(path.join(candidate, 'plugin-a'));
+    await fs.promises.writeFile(path.join(candidate, 'plugin-a', 'keep.txt'), 'a');
+    await store.markLibraryReady('plugin-a');
+    expect((await store.setBinding('plugin-b', candidate)).ok).toBe(true);
+
+    const realCandidate = await fs.promises.realpath(candidate);
+    const realLstat = fs.promises.lstat.bind(fs.promises);
+    const realStat = fs.promises.stat.bind(fs.promises);
+    const realDev = (await realLstat(realCandidate, { bigint: true })).dev;
+    let devShift = 0n;
+    let birthOverride: bigint | null = null;
+    const rewriteStat = <T extends fs.Stats | fs.BigIntStats>(target: string, stat: T): T => {
+      const resolved = path.resolve(target);
+      const isCandidateOrChild = resolved === realCandidate || resolved.startsWith(realCandidate + path.sep);
+      if (!isCandidateOrChild) return stat;
+      let nextDev = typeof stat.dev === 'bigint' ? stat.dev : BigInt(stat.dev);
+      if (nextDev === realDev) nextDev = realDev + devShift;
+      const hasBirth = 'birthtimeNs' in stat && typeof stat.birthtimeNs === 'bigint';
+      const nextBirth = birthOverride !== null
+        ? birthOverride
+        : (hasBirth ? stat.birthtimeNs : undefined);
+      return Object.assign(Object.create(Object.getPrototypeOf(stat)), stat, {
+        dev: typeof stat.dev === 'bigint' ? nextDev : Number(nextDev),
+        ...(hasBirth && nextBirth !== undefined ? { birthtimeNs: nextBirth } : {}),
+      });
+    };
+    vi.spyOn(fs.promises, 'lstat').mockImplementation((async (target: fs.PathLike, options?: fs.StatOptions) => {
+      const st = await realLstat(target, options as never);
+      return typeof target === 'string' ? rewriteStat(target, st) : st;
+    }) as typeof fs.promises.lstat);
+    vi.spyOn(fs.promises, 'stat').mockImplementation((async (target: fs.PathLike, options?: fs.StatOptions) => {
+      const st = await realStat(target, options as never);
+      return typeof target === 'string' ? rewriteStat(target, st) : st;
+    }) as typeof fs.promises.stat);
+
+    devShift = 7n;
+    const resolvedAfterReboot = await store.resolveLibraryRoot('plugin-a');
+    expect(resolvedAfterReboot).toMatchObject({ kind: 'custom', root: path.join(realCandidate, 'plugin-a') });
+
+    const legacyRecord = {
+      ...boundA.record,
+      identity: { dev: boundA.record.identity!.dev, ino: boundA.record.identity!.ino },
+    };
+    expect(await store.resolveSnapshotRoot('plugin-a', legacyRecord)).toMatchObject({
+      kind: 'custom',
+      root: null,
+      drift: 'binding-moved',
+    });
+    expect(await store.resolveSnapshotRoot('plugin-a', boundA.record)).toMatchObject({
+      kind: 'custom',
+      root: path.join(realCandidate, 'plugin-a'),
+    });
+    birthOverride = BigInt(boundA.record.identity!.birthtimeNs!) + 9999n;
+    expect(await store.resolveSnapshotRoot('plugin-a', boundA.record)).toMatchObject({
+      kind: 'custom',
+      root: null,
+      drift: 'binding-moved',
+    });
+    birthOverride = 0n;
+    expect(await store.resolveSnapshotRoot('plugin-a', boundA.record)).toMatchObject({
+      kind: 'custom',
+      root: null,
+      drift: 'binding-moved',
+    });
+    birthOverride = null;
+
+    const bindingFilePath = deps.getFile();
+    const raw = JSON.parse(await fs.promises.readFile(bindingFilePath, 'utf8'));
+    const libStatBefore = await realLstat(path.join(realCandidate, 'plugin-a'), { bigint: true });
+    raw.pendingRelocation = {
+      version: 1,
+      ownerFile: path.resolve(bindingFilePath),
+      fromGhostId: 'plugin-a',
+      toGhostId: '_ns__acme__plugin-a',
+      record: raw.bindings['plugin-a'],
+      rootIdentity: raw.bindings['plugin-a'].identity,
+      libraryIdentity: {
+        dev: Number(libStatBefore.dev),
+        ino: Number(libStatBefore.ino),
+        birthtimeNs: libStatBefore.birthtimeNs.toString(),
+      },
+    };
+    await fs.promises.writeFile(bindingFilePath, JSON.stringify(raw, null, 2));
+    expect(await store.getBinding('plugin-b')).not.toBeNull();
+    expect(await store.getBinding('_ns__acme__plugin-a')).not.toBeNull();
+    expect(await store.getBinding('plugin-a')).toBeNull();
+    expect(await fs.promises.readFile(path.join(realCandidate, '_ns__acme__plugin-a', 'keep.txt'), 'utf8')).toBe('a');
+
+    const freshStore = new LibraryBindingStore(deps);
+    const currentRecord = (await freshStore.getBinding('_ns__acme__plugin-a'))!;
+    const libNow = await realLstat(path.join(realCandidate, '_ns__acme__plugin-a'), { bigint: true });
+    const raw2 = JSON.parse(await fs.promises.readFile(bindingFilePath, 'utf8'));
+    raw2.pendingRelocation = {
+      version: 1,
+      ownerFile: path.resolve(bindingFilePath),
+      fromGhostId: '_ns__acme__plugin-a',
+      toGhostId: 'plugin-a',
+      record: currentRecord,
+      rootIdentity: currentRecord.identity,
+      libraryIdentity: {
+        dev: Number(libNow.dev),
+        ino: Number(libNow.ino),
+        birthtimeNs: libNow.birthtimeNs.toString(),
+      },
+    };
+    await fs.promises.writeFile(bindingFilePath, JSON.stringify(raw2, null, 2));
+    const realRename = fs.promises.rename.bind(fs.promises);
+    const renameSpy = vi.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
+      const out = await realRename(from, to);
+      if (String(from) === path.join(realCandidate, '_ns__acme__plugin-a')) {
+        devShift += 5n;
+      }
+      return out;
+    });
+    await expect(freshStore.getBinding('plugin-b')).rejects.toThrow(/library relocation root identity changed/);
+    renameSpy.mockRestore();
+
+    devShift = 0n;
+    const freshBinding = (await store.resolveSnapshotRoot('plugin-b', {
+      ...boundA.record,
+      identity: boundA.record.identity,
+    }));
+    expect(freshBinding.root).not.toBeNull();
+    await fs.promises.rm(realCandidate, { recursive: true, force: true });
+    await fs.promises.mkdir(realCandidate, { recursive: true });
+    expect(await store.resolveSnapshotRoot('plugin-b', boundA.record)).toMatchObject({
+      kind: 'custom',
+      root: null,
+      drift: 'binding-moved',
+    });
+  });
 });

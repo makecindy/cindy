@@ -582,4 +582,39 @@ describe('plugin hold during a library swap', () => {
     expect(calls.some((call) => call.startsWith('restart'))).toBe(false);
     expect(calls).not.toContain('panels:done');
   });
+
+  it('finishes an interrupted legacy library reattach after reboot st_dev drift and rejects a deleted-and-recreated destination', async () => {
+    if (process.platform === 'win32') return;
+    plantDefaultPair();
+    await interruptBeforeMoves();
+    const journal = await readLegacyLibraryReattachJournal(path.join(root, 'library-reattach.json'));
+    expect(journal).not.toBeNull();
+
+    const realLstat = fs.promises.lstat.bind(fs.promises);
+    const baseDev = (await realLstat(root, { bigint: true })).dev;
+    const shift = 13n;
+    vi.spyOn(fs.promises, 'lstat').mockImplementation((async (target: fs.PathLike, options?: fs.StatOptions) => {
+      const st = await realLstat(target, options as never);
+      const curDev = typeof st.dev === 'bigint' ? st.dev : BigInt(st.dev);
+      if (curDev !== baseDev) return st;
+      return Object.assign(Object.create(Object.getPrototypeOf(st)), st, {
+        dev: typeof st.dev === 'bigint' ? baseDev + shift : Number(baseDev + shift),
+      });
+    }) as typeof fs.promises.lstat);
+
+    await finishLegacyLibraryReattach(journal!, deps());
+    expectReattached();
+
+    vi.restoreAllMocks();
+    fs.rmSync(root, { recursive: true, force: true });
+    fs.mkdirSync(root, { recursive: true });
+    plantDefaultPair();
+    await interruptBeforeMoves();
+    const journal2 = await readLegacyLibraryReattachJournal(path.join(root, 'library-reattach.json'));
+    const dest = path.join(root, 'libraries', TO);
+    fs.rmSync(dest, { recursive: true, force: true });
+    plantLibrary(dest, TO, 'recreated-user-data');
+    await expect(finishLegacyLibraryReattach(journal2!, deps())).rejects.toThrow(/library reattach destination already exists/);
+    expect(fs.readFileSync(path.join(dest, 'marker.txt'), 'utf8')).toBe('recreated-user-data');
+  });
 });

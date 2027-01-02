@@ -23,7 +23,13 @@ import {
   type LibraryOverviewSnapshot,
   type LibraryVaultDeps,
 } from './libraryVault.js';
-import { LibraryBindingStore, type LibraryLocationResolution } from './libraryBinding.js';
+import {
+  LibraryBindingStore,
+  matchesPersistedLibraryDirectory,
+  readLiveDirectoryAuthorization,
+  type LibraryLocationResolution,
+} from './libraryBinding.js';
+import type { LiveDirectoryAuthorization } from '../restartStableIdentityCore.js';
 import { LibrarySqlService, type LibrarySqlServiceDeps } from './librarySqlService.js';
 import type { LibraryDbResult } from './libraryDbCore.js';
 import {
@@ -153,6 +159,7 @@ interface GhostLibrarySession {
   generation: number;
   identity: string;
   readonlyEpoch: LibraryReadonlyEpoch;
+  verifiedCustomParent?: LiveDirectoryAuthorization | null;
 }
 
 type LibraryReadonlyEpoch = Readonly<{ id: string; state: 'active' | 'invalidated' | 'closing' }>;
@@ -490,7 +497,8 @@ export class GhostLibrarySlot {
     }
     const resolved = await this.deps.bindingStore.resolveLibraryRoot(ghostId);
     this.assertRequestCurrent(ghostId, target);
-    const resolution = await this.confirmLiveCustomRoot(resolved);
+    const confirmed = await this.confirmLiveCustomRootDetailed(resolved, session?.verifiedCustomParent ?? undefined);
+    const resolution = confirmed.resolution;
     this.assertRequestCurrent(ghostId, target);
     const pendingTeardown = this.sessionTeardowns.get(ghostId);
     if (pendingTeardown) {
@@ -514,7 +522,7 @@ export class GhostLibrarySlot {
     }
     this.deps.assertAdmitted?.(ghostId);
     if (!session) {
-      session = this.createSession(ghostId, resolution, scopeKey, target);
+      session = this.createSession(ghostId, resolution, scopeKey, target, confirmed.verifiedCustomParent);
       this.sessions.set(ghostId, session);
       if (session.drift === null) {
         const opened = await this.openSessionVault(session);
@@ -612,31 +620,74 @@ export class GhostLibrarySlot {
 
   private async confirmLiveCustomRoot(
     resolution: LibraryLocationResolution,
+    expectedLive?: LiveDirectoryAuthorization,
   ): Promise<LibraryLocationResolution> {
-    if (resolution.kind !== 'custom' || resolution.root === null) return resolution;
+    return (await this.confirmLiveCustomRootDetailed(resolution, expectedLive)).resolution;
+  }
+
+  private async confirmLiveCustomRootDetailed(
+    resolution: LibraryLocationResolution,
+    expectedLive?: LiveDirectoryAuthorization,
+  ): Promise<{ resolution: LibraryLocationResolution; verifiedCustomParent: LiveDirectoryAuthorization | null }> {
+    if (resolution.kind !== 'custom' || resolution.root === null) {
+      return { resolution, verifiedCustomParent: null };
+    }
     const parent = path.dirname(resolution.root);
     try {
-      const st = await fs.promises.lstat(parent);
+      const st = await fs.promises.lstat(parent, { bigint: true });
       if (st.isSymbolicLink() || !st.isDirectory()) {
-        return { kind: 'custom', root: null, drift: 'disk-missing', record: resolution.record };
+        return {
+          resolution: { kind: 'custom', root: null, drift: 'disk-missing', record: resolution.record },
+          verifiedCustomParent: null,
+        };
       }
       let real: string;
       try {
         real = await fs.promises.realpath(parent);
       } catch {
-        return { kind: 'custom', root: null, drift: 'disk-missing', record: resolution.record };
+        return {
+          resolution: { kind: 'custom', root: null, drift: 'disk-missing', record: resolution.record },
+          verifiedCustomParent: null,
+        };
       }
       if (real !== resolution.record.realPathAtGrant) {
-        return { kind: 'custom', root: null, drift: 'binding-moved', record: resolution.record };
+        return {
+          resolution: { kind: 'custom', root: null, drift: 'binding-moved', record: resolution.record },
+          verifiedCustomParent: null,
+        };
+      }
+      const live = await readLiveDirectoryAuthorization(real, st);
+      if (!live) {
+        return {
+          resolution: { kind: 'custom', root: null, drift: 'binding-moved', record: resolution.record },
+          verifiedCustomParent: null,
+        };
+      }
+      if (
+        expectedLive
+        && (live.dev !== expectedLive.dev
+          || live.ino !== expectedLive.ino
+          || live.birthtimeNs !== expectedLive.birthtimeNs)
+      ) {
+        return {
+          resolution: { kind: 'custom', root: null, drift: 'binding-moved', record: resolution.record },
+          verifiedCustomParent: null,
+        };
       }
       const identity = resolution.record.identity;
-      if (identity && identity.ino !== 0 && (st.dev !== identity.dev || st.ino !== identity.ino)) {
-        return { kind: 'custom', root: null, drift: 'binding-moved', record: resolution.record };
+      if (identity && identity.ino !== 0 && !matchesPersistedLibraryDirectory(live, identity)) {
+        return {
+          resolution: { kind: 'custom', root: null, drift: 'binding-moved', record: resolution.record },
+          verifiedCustomParent: null,
+        };
       }
+      return { resolution, verifiedCustomParent: live };
     } catch {
-      return { kind: 'custom', root: null, drift: 'disk-missing', record: resolution.record };
+      return {
+        resolution: { kind: 'custom', root: null, drift: 'disk-missing', record: resolution.record },
+        verifiedCustomParent: null,
+      };
     }
-    return resolution;
   }
 
   private async latchCustomUnavailable(
@@ -669,6 +720,7 @@ export class GhostLibrarySlot {
     resolution: LibraryLocationResolution,
     scopeKey: string | null,
     requestTarget: GhostLibraryRequestTarget,
+    verifiedCustomParent: LiveDirectoryAuthorization | null = null,
   ): GhostLibrarySession {
     const drift = 'drift' in resolution && resolution.root === null ? resolution.drift : null;
     const root = resolution.kind === 'custom' && resolution.root !== null
@@ -722,6 +774,7 @@ export class GhostLibrarySlot {
       generation,
       identity,
       readonlyEpoch: { id: randomUUID(), state: 'active' },
+      verifiedCustomParent,
     };
     return createdSession;
   }
@@ -1385,6 +1438,7 @@ export class GhostLibrarySlot {
         if (session.locationKind === 'custom') {
           const live = await this.confirmLiveCustomRoot(
             await this.deps.bindingStore.resolveLibraryRoot(ghostId),
+            session.verifiedCustomParent ?? undefined,
           );
           this.assertRequestCurrent(ghostId, session.requestTarget, session);
           if (live.kind !== 'custom' || live.root === null) {

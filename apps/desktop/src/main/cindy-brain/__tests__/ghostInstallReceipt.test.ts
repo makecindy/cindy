@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { composerPetApproval, getPluginHostUi, messageActionApproval } from '@cindy/plugin-protocol';
 import crypto from 'node:crypto';
 import os from 'node:os';
@@ -18,6 +19,7 @@ import {
   type GhostInstallReceipt,
   GhostInstallReceiptStore,
   isValidGhostSourceStateArchiveId,
+  matchesUninstallApproval,
 } from '../ghostInstallReceipt';
 
 describe('GhostInstallReceiptStore cleanup', () => {
@@ -934,5 +936,79 @@ describe('GhostInstallReceiptStore cleanup', () => {
       'keep',
     );
     expect(fs.existsSync(path.join(parent, 'stale'))).toBe(true);
+  });
+
+  it('keeps corrupt receipt uninstall approval valid across reboot st_dev drift while accepting unchanged legacy hash and rejecting recreated file or same-run drift', async () => {
+    if (process.platform === 'win32') return;
+    const receiptFile = path.join(stateRoot, 'broken-plugin.json');
+    const rawBytes = Buffer.from('{corrupt-receipt');
+    await fs.promises.writeFile(receiptFile, rawBytes);
+
+    const before = store.readForRecovery('broken-plugin', undefined, true);
+    expect(before.state).toBe('invalid');
+    if (before.state !== 'invalid' || !before.fingerprint || !before.legacyFingerprint) {
+      throw new Error('expected invalid receipt with fingerprint');
+    }
+    expect(before.fingerprint).toMatch(/^[a-f0-9]{64}$/);
+    expect(before.fingerprint).not.toBe(before.legacyFingerprint);
+    expect(matchesUninstallApproval(before, 'invalid', before.legacyFingerprint)).toBe(true);
+
+    const realLstatSync = fs.lstatSync;
+    const realFstatSync = fs.fstatSync;
+    const realStatSync = fs.statSync;
+    const realRealpathSync = fs.realpathSync;
+    const realRealpathNative = fs.realpathSync.native;
+    const baseDev = realLstatSync(receiptFile, { bigint: true }).dev;
+    const devShift = 17n;
+    const translatePath = <T>(value: T): T => {
+      if (process.platform !== 'darwin' || typeof value !== 'string') return value;
+      const shiftedPrefix = `/.vol/${baseDev + devShift}/`;
+      return (value.startsWith(shiftedPrefix) ? `/.vol/${baseDev}/${value.slice(shiftedPrefix.length)}` : value) as T;
+    };
+    const rewrite = <T>(st: T): T => {
+      if (!st || typeof st !== 'object' || !('dev' in st)) return st;
+      const entry = st as { dev: bigint | number };
+      if (BigInt(entry.dev) !== baseDev) return st;
+      return Object.assign(Object.create(Object.getPrototypeOf(st)), st, {
+        dev: typeof entry.dev === 'bigint' ? baseDev + devShift : Number(baseDev + devShift),
+      });
+    };
+    fs.lstatSync = ((target: fs.PathLike, options?: fs.StatSyncOptions) =>
+      rewrite(realLstatSync(translatePath(target), options as never))) as typeof fs.lstatSync;
+    fs.statSync = ((target: fs.PathLike, options?: fs.StatSyncOptions) =>
+      rewrite(realStatSync(translatePath(target), options as never))) as typeof fs.statSync;
+    fs.fstatSync = ((...args: Parameters<typeof fs.fstatSync>) =>
+      rewrite(realFstatSync(...args))) as typeof fs.fstatSync;
+    fs.realpathSync = Object.assign(
+      ((target: fs.PathLike, options?: fs.EncodingOption) => realRealpathSync(translatePath(target), options as never)),
+      { native: ((target: fs.PathLike, options?: fs.EncodingOption) => realRealpathNative(translatePath(target), options as never)) },
+    ) as typeof fs.realpathSync;
+    syncBuiltinESMExports();
+    try {
+      const after = store.readForRecovery('broken-plugin', undefined, true);
+      expect(after.state).toBe('invalid');
+      if (after.state !== 'invalid') throw new Error('expected invalid');
+      expect(after.fingerprint).toBe(before.fingerprint);
+      expect(matchesUninstallApproval(after, 'invalid', before.fingerprint)).toBe(true);
+      await expect(
+        store.remove('broken-plugin', 'invalid', before.fingerprint, before.legacyFingerprint),
+      ).rejects.toThrow(/Cannot identify the installed approval/);
+      await store.remove('broken-plugin', 'invalid', before.fingerprint);
+      expect(fs.existsSync(receiptFile)).toBe(false);
+    } finally {
+      fs.lstatSync = realLstatSync;
+      fs.statSync = realStatSync;
+      fs.fstatSync = realFstatSync;
+      fs.realpathSync = realRealpathSync;
+      syncBuiltinESMExports();
+    }
+
+    await fs.promises.writeFile(receiptFile, rawBytes);
+    const recreated = store.readForRecovery('broken-plugin', undefined, true);
+    expect(recreated.state).toBe('invalid');
+    expect(matchesUninstallApproval(recreated, 'invalid', before.fingerprint)).toBe(false);
+    await expect(store.remove('broken-plugin', 'invalid', before.fingerprint)).rejects.toThrow(
+      /Cannot identify the installed approval/,
+    );
   });
 });

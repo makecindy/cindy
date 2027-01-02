@@ -20,6 +20,7 @@ import {
   openExistingCustomLibrary,
   type CustomTreeInitResult,
 } from './libraryDirFd.js';
+import { samePersistedDirectoryAuthorization } from '../restartStableIdentityCore.js';
 
 export type LibraryErrorCode =
   | 'LIBRARY_UNAVAILABLE'
@@ -134,7 +135,7 @@ export interface LibraryVaultDeps {
   locationKind?: 'default' | 'custom';
   customParentGrant?: {
     realPathAtGrant: string;
-    identity: { dev: number; ino: number } | null;
+    identity: { dev: number; ino: number; exact?: [string, string]; birthtimeNs?: string } | null;
   };
   allowCustomInit?: boolean;  log?: {
     info: (msg: string, meta?: Record<string, unknown>) => void;
@@ -729,6 +730,7 @@ export class LibraryVault {
   private usageScanIncomplete = false;
   private usage: UsageLedger = { files: 0, bytes: 0, updatedAt: 0, mutations: 0 };
   private usageDirectory: { dev: bigint; ino: bigint } | null = null;
+  private verifiedCustomParent: { dev: bigint; ino: bigint; birthtimeNs: bigint } | null = null;
   private usageNeedsRescan = false;
   private readonly sqliteUsage = new Map<string, { target: string; size: number | null }>();
   private sqliteUsageIgnoreCase: boolean | undefined;
@@ -850,7 +852,7 @@ export class LibraryVault {
     const parent = path.dirname(this.root);
     const grant = this.deps.customParentGrant;
     try {
-      const st = await fs.promises.lstat(parent);
+      const st = await fs.promises.lstat(parent, { bigint: true });
       if (st.isSymbolicLink() || !st.isDirectory()) return this.customRootUnavailable('disk-missing');
       let real: string;
       try {
@@ -859,15 +861,34 @@ export class LibraryVault {
         return this.customRootUnavailable('disk-missing');
       }
       if (grant && real !== grant.realPathAtGrant) return this.customRootUnavailable('binding-moved');
-      const stAfter = await fs.promises.lstat(parent);
+      const stAfter = await fs.promises.lstat(parent, { bigint: true });
       if (stAfter.isSymbolicLink() || !stAfter.isDirectory()) return this.customRootUnavailable('disk-missing');
       if (
-        grant?.identity
-        && grant.identity.ino !== 0
-        && (stAfter.dev !== grant.identity.dev || stAfter.ino !== grant.identity.ino)
+        this.verifiedCustomParent
+        && (stAfter.dev !== this.verifiedCustomParent.dev
+          || stAfter.ino !== this.verifiedCustomParent.ino
+          || stAfter.birthtimeNs !== this.verifiedCustomParent.birthtimeNs)
       ) {
         return this.customRootUnavailable('binding-moved');
       }
+      if (grant?.identity && grant.identity.ino !== 0) {
+        const matched = samePersistedDirectoryAuthorization(
+          {
+            dev: stAfter.dev,
+            ino: stAfter.ino,
+            birthtimeNs: stAfter.birthtimeNs,
+          },
+          {
+            dev: grant.identity.exact ? grant.identity.exact[0] : grant.identity.dev,
+            ino: grant.identity.exact ? grant.identity.exact[1] : grant.identity.ino,
+            ...(grant.identity.birthtimeNs !== undefined ? { birthtimeNs: grant.identity.birthtimeNs } : {}),
+          },
+        );
+        if (!matched) {
+          return this.customRootUnavailable('binding-moved');
+        }
+      }
+      this.verifiedCustomParent = { dev: stAfter.dev, ino: stAfter.ino, birthtimeNs: stAfter.birthtimeNs };
       return null;
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') return this.customRootUnavailable('disk-missing');
@@ -878,12 +899,18 @@ export class LibraryVault {
   private async assertHeldCustomParent(held: {
     dev: bigint;
     ino: bigint;
+    birthtimeNs?: bigint;
   }): Promise<ReturnType<LibraryVault['customRootUnavailable']> | null> {
     const parent = path.dirname(this.root);
     try {
       const st = await fs.promises.lstat(parent, { bigint: true });
       if (st.isSymbolicLink() || !st.isDirectory()) return this.customRootUnavailable('disk-missing');
-      if (held.ino !== 0n && (st.dev !== held.dev || st.ino !== held.ino)) {
+      if (
+        held.ino !== 0n
+        && (st.dev !== held.dev
+          || st.ino !== held.ino
+          || (held.birthtimeNs !== undefined && st.birthtimeNs !== held.birthtimeNs))
+      ) {
         return this.customRootUnavailable('binding-moved');
       }
       return this.inspectCustomParent();
@@ -925,7 +952,7 @@ export class LibraryVault {
             }
             const held = await parentHandle.stat({ bigint: true });
             if (!held.isDirectory()) return this.customRootUnavailable('disk-missing');
-            const heldId = { dev: held.dev, ino: held.ino };
+            const heldId = { dev: held.dev, ino: held.ino, birthtimeNs: held.birthtimeNs };
             const heldBefore = await this.assertHeldCustomParent(heldId);
             if (heldBefore) return heldBefore;
             customUsageDirectory = await this.inspectUsageDirectory();
@@ -3027,6 +3054,7 @@ export class LibraryVault {
     await this.runSerialized(async () => {
       if (this.invalidated) return;
       this.invalidated = true;
+      this.verifiedCustomParent = null;
       const canCheckpoint = checkpointAllowed && this.opened && this.state !== 'unavailable' && this.usageChanged
         && !this.usageTripped && !this.usageScanIncomplete;
       this.state = 'unavailable';
