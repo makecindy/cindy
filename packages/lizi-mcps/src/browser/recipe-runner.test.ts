@@ -346,6 +346,55 @@ describe('runRecipe', () => {
     expect(res.ok).toBe(true);
     expect(res.output).toEqual({ ok: false, note: 'legit' });
   });
+
+  it('propagates lateDownloads consumed during a guarded recipe step once on both success and guard failure', async () => {
+    const recipe: Recipe = {
+      id: 'guarded-click',
+      steps: [
+        {
+          action: 'click',
+          selector: '#submit',
+          guard: { url: 'https://example.test/form', selector: '#submit' },
+        },
+      ],
+    };
+    const lateFile = { id: 'a1', fileName: 'report.csv', state: 'completed', path: '/tmp/report.csv' };
+    let queue: unknown[] = [lateFile];
+    const callWithDrain = async (req: { action: string; request?: { kind?: string } }) => {
+      const drained = queue.splice(0);
+      const isGuard = req.action === 'act' && req.request?.kind === 'evaluate';
+      return {
+        ok: true,
+        action: req.action,
+        data: {
+          ...(isGuard ? { result: true } : { clicked: true }),
+          ...(drained.length > 0 ? { lateDownloads: drained } : {}),
+        },
+      };
+    };
+
+    const okRes = await runRecipe(recipe, {}, { call: callWithDrain as never });
+    expect(okRes.ok).toBe(true);
+    expect(okRes.lateDownloads).toEqual([lateFile]);
+    expect(queue).toEqual([]);
+
+    queue = [lateFile];
+    const failGuardCall = async (req: { action: string }) => {
+      const drained = queue.splice(0);
+      return {
+        ok: true,
+        action: req.action,
+        data: {
+          result: false,
+          ...(drained.length > 0 ? { lateDownloads: drained } : {}),
+        },
+      };
+    };
+    const guardFailRes = await runRecipe(recipe, {}, { call: failGuardCall as never });
+    expect(guardFailRes.ok).toBe(false);
+    expect(guardFailRes.failureKind).toBe('guard');
+    expect(guardFailRes.lateDownloads).toEqual([lateFile]);
+  });
 });
 
 describe('findUnsafeEvaluateInterpolations', () => {

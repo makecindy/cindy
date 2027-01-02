@@ -183,6 +183,10 @@ export class RsbWebviewBackend implements BrowserBackend {
     BackendRequest,
     { sessionId: string; generation: number }
   >();
+  private readonly requestOpContext = new WeakMap<
+    BackendRequest,
+    { sessionId: string; generation: number; opToken: symbol }
+  >();
   private controlGeneration = 0;
   private cursorSeq = 0;
   private readonly lifecycleAbort = new AbortController();
@@ -226,14 +230,21 @@ export class RsbWebviewBackend implements BrowserBackend {
       );
     }
     const requestSessionId = this.resolveSessionId(request);
+    const artifactSessionId = requestSessionId ?? 'rsb';
+    this.activeCallsBySession.set(
+      artifactSessionId,
+      (this.activeCallsBySession.get(artifactSessionId) ?? 0) + 1,
+    );
+    const artifactGeneration = this.sessionClearGeneration.get(artifactSessionId) ?? 0;
+    this.requestOpContext.set(request, {
+      sessionId: artifactSessionId,
+      generation: artifactGeneration,
+      opToken: Symbol('rsb-op'),
+    });
     if (requestSessionId) {
-      this.activeCallsBySession.set(
-        requestSessionId,
-        (this.activeCallsBySession.get(requestSessionId) ?? 0) + 1,
-      );
       this.requestSessionStamp.set(request, {
         sessionId: requestSessionId,
-        generation: this.sessionClearGeneration.get(requestSessionId) ?? 0,
+        generation: artifactGeneration,
       });
     }
     const operation = (async (): Promise<BackendResult> => {
@@ -271,14 +282,12 @@ export class RsbWebviewBackend implements BrowserBackend {
       return await operation;
     } finally {
       this.activeCalls.delete(operation);
-      if (requestSessionId) {
-        const remaining = (this.activeCallsBySession.get(requestSessionId) ?? 1) - 1;
-        if (remaining > 0) {
-          this.activeCallsBySession.set(requestSessionId, remaining);
-        } else {
-          this.activeCallsBySession.delete(requestSessionId);
-          this.sessionClearGeneration.delete(requestSessionId);
-        }
+      const remaining = (this.activeCallsBySession.get(artifactSessionId) ?? 1) - 1;
+      if (remaining > 0) {
+        this.activeCallsBySession.set(artifactSessionId, remaining);
+      } else {
+        this.activeCallsBySession.delete(artifactSessionId);
+        this.sessionClearGeneration.delete(artifactSessionId);
       }
     }
   }
@@ -832,10 +841,11 @@ export class RsbWebviewBackend implements BrowserBackend {
     }
     const tabId = this.extractTargetId(req);
     if (!tabId) return actionFailed(req.action, 'targetId required');
+    const closingWc = this.opts.registry.getWebContentsByTabId(tabId);
     const ownedBySession =
       this.opts.registry.listBySession(sessionId).some((r) => r.tabId === tabId)
       || (
-        !this.opts.registry.getWebContentsByTabId(tabId)
+        !closingWc
         && !this.isTabOwnedByOtherSession(tabId, sessionId)
       );
     const result = await dispatchTabOp(
@@ -844,6 +854,7 @@ export class RsbWebviewBackend implements BrowserBackend {
       () => this.assertActive(),
     );
     if (!result.ok) return actionFailed(req.action, result.error);
+    if (closingWc) void this.artifacts?.clearTab(closingWc);
     if (ownedBySession) {
       this.releaseControlForTab(tabId);
     }
@@ -1023,13 +1034,18 @@ export class RsbWebviewBackend implements BrowserBackend {
         return actionFailed(req.action, 'saveResource.url must be an http(s) URL from snapshot(urls:true)');
       }
       this.automation.assertResource(tabId, inner.url);
-      const sessionId = this.resolveSessionId(requestWithInnerTarget);
-      if (!sessionId) return actionFailed(req.action, 'no active RSB session');
+      const pinnedSessionId = this.requestSessionStamp.get(req)?.sessionId
+        ?? (this.requestOpContext.has(req) ? null : this.resolveSessionId(requestWithInnerTarget));
+      if (!pinnedSessionId) return actionFailed(req.action, 'no active RSB session');
+      const opCtx = this.resolveRequestOpContext(req);
       return this.withControlledTabPin(req, tabId, wc, async () => {
         await this.tryObservePageSignals(wc, tabId);
+        if (this.isArtifactSessionInvalidated(opCtx)) {
+          return actionFailed(req.action, 'browser session was cleared');
+        }
         const captured = await this.artifacts!.capture(
           wc,
-          { sessionId, timeoutMs: inner.timeoutMs ?? req.timeoutMs },
+          { sessionId: opCtx.sessionId, timeoutMs: inner.timeoutMs ?? req.timeoutMs, opToken: opCtx.opToken },
           async () => {
             wc.downloadURL(inner.url!);
             return undefined;
@@ -1051,16 +1067,22 @@ export class RsbWebviewBackend implements BrowserBackend {
       if (typeof inner.fn !== 'string' || inner.fn === '') {
         return actionFailed(req.action, 'evaluate.fn (JS expression source) required');
       }
+      const opCtx = this.resolveRequestOpContext(req);
       return this.withControlledTabPin(req, tabId, wc, async () => {
         await this.tryObservePageSignals(wc, tabId);
+        if (this.isArtifactSessionInvalidated(opCtx)) {
+          return actionFailed(req.action, 'browser session was cleared');
+        }
         let captured: { value: unknown; downloads: BrowserArtifact[] };
         try {
           captured = this.artifacts
             ? await this.artifacts.capture(
               wc,
               {
-                sessionId: this.resolveSessionId(requestWithInnerTarget) ?? 'rsb',
+                sessionId: opCtx.sessionId,
                 timeoutMs: inner.timeoutMs ?? req.timeoutMs,
+                backgroundGrace: true,
+                opToken: opCtx.opToken,
               },
               () => this.automation.evaluate(tabId, wc, automationRequest),
             )
@@ -1190,17 +1212,29 @@ export class RsbWebviewBackend implements BrowserBackend {
         };
       };
 
-      const captured = this.artifacts
-        && mayStartDownload(inner)
-        ? await this.artifacts.capture(
-          wc,
-          {
-            sessionId: this.resolveSessionId(requestWithInnerTarget) ?? 'rsb',
-            timeoutMs: inner.timeoutMs ?? req.timeoutMs,
-          },
-          runAction,
-        )
-        : { value: await runAction(), downloads: [] };
+      const opCtx = this.resolveRequestOpContext(req);
+      if (mayStartDownload(inner) && this.isArtifactSessionInvalidated(opCtx)) {
+        return actionFailed(req.action, 'browser session was cleared');
+      }
+      let captured: { value: Record<string, unknown>; downloads: BrowserArtifact[] };
+      try {
+        captured = this.artifacts && mayStartDownload(inner)
+          ? await this.artifacts.capture(
+            wc,
+            {
+              sessionId: opCtx.sessionId,
+              timeoutMs: inner.timeoutMs ?? req.timeoutMs,
+              opToken: opCtx.opToken,
+            },
+            runAction,
+          )
+          : { value: await runAction(), downloads: [] };
+      } catch (err) {
+        return actionFailed(
+          req.action,
+          err instanceof Error ? err.message : String(err),
+        );
+      }
       return actionOk(req.action, {
         ...captured.value,
         ...(captured.downloads.length > 0 ? { downloads: captured.downloads } : {}),
@@ -1217,7 +1251,7 @@ export class RsbWebviewBackend implements BrowserBackend {
       const buffer = ensureConsoleBuffer(resolved.wc, this.opts.logger);
       const messages = buffer.drain();
       return actionOk(req.action, { tabId, messages });
-    });
+    }, req);
   }
 
   private async handleUpload(req: BackendRequest): Promise<BackendResult> {
@@ -1331,7 +1365,7 @@ export class RsbWebviewBackend implements BrowserBackend {
         clear: req.clear === true,
       });
       return actionOk(req.action, { tabId, requests });
-    });
+    }, req);
   }
 
   private async handleResponseBody(req: BackendRequest): Promise<BackendResult> {
@@ -1349,7 +1383,7 @@ export class RsbWebviewBackend implements BrowserBackend {
         timeoutMs: req.timeoutMs,
       });
       return actionOk(req.action, { tabId, response });
-    });
+    }, req);
   }
 
   private recordActivity(req: BackendRequest, ok: boolean): void {
@@ -1489,6 +1523,7 @@ export class RsbWebviewBackend implements BrowserBackend {
 
   clearSessionMarks(sessionId: string): void {
     if (this.disposing) return;
+    void this.artifacts?.clearSession(sessionId);
     if ((this.activeCallsBySession.get(sessionId) ?? 0) > 0) {
       this.sessionClearGeneration.set(
         sessionId,
@@ -1526,6 +1561,25 @@ export class RsbWebviewBackend implements BrowserBackend {
     return (this.inFlightControlByTab.get(tabId)?.size ?? 0) > 0;
   }
 
+  private resolveRequestOpContext(req: BackendRequest): {
+    sessionId: string;
+    generation: number;
+    opToken: symbol;
+  } {
+    const existing = this.requestOpContext.get(req);
+    if (existing) return existing;
+    const sessionId = this.resolveSessionId(req) ?? 'rsb';
+    return {
+      sessionId,
+      generation: this.sessionClearGeneration.get(sessionId) ?? 0,
+      opToken: Symbol('rsb-op'),
+    };
+  }
+
+  private isArtifactSessionInvalidated(ctx: { sessionId: string; generation: number }): boolean {
+    return (this.sessionClearGeneration.get(ctx.sessionId) ?? 0) !== ctx.generation;
+  }
+
   private isSessionClaimInvalidated(
     req: BackendRequest | undefined,
     sessionId: string | null,
@@ -1548,7 +1602,8 @@ export class RsbWebviewBackend implements BrowserBackend {
       retainControl: () => (() => void),
     ) => Promise<T>,
   ): Promise<T> {
-    const control = this.claimTabControl(this.resolveSessionId(req), tabId, true, req);
+    const sessionId = this.resolveSessionId(req);
+    const control = this.claimTabControl(sessionId, tabId, true, req);
     let controlRetained = false;
     try {
       return await this.withTabPin(tabId, wc, (retainTabPin) => {
@@ -1561,7 +1616,7 @@ export class RsbWebviewBackend implements BrowserBackend {
             return control.release;
           },
         );
-      });
+      }, req);
     } finally {
       if (!controlRetained) control.release();
     }
@@ -1746,6 +1801,7 @@ export class RsbWebviewBackend implements BrowserBackend {
     tabId: string,
     wc: WebContents,
     body: (retainTabPin: () => (() => void)) => Promise<T>,
+    req?: BackendRequest,
   ): Promise<T> {
     this.assertActive();
     const releasePin = this.acquireTabPin(tabId);
@@ -1771,6 +1827,33 @@ export class RsbWebviewBackend implements BrowserBackend {
         return releasePin;
       });
       this.assertActive();
+      const res = result && typeof result === 'object' ? (result as unknown as BackendResult) : null;
+      const isInternalDomRead = Boolean(
+        req
+        && req.action === 'act'
+        && req.request
+        && typeof req.request === 'object'
+        && 'domRead' in req.request
+        && (req.request as { domRead?: unknown }).domRead !== undefined,
+      );
+      if (
+        req
+        && req.action !== 'screenshot'
+        && req.action !== 'recipeCommand'
+        && !isInternalDomRead
+        && res?.ok
+        && res.data
+        && typeof res.data === 'object'
+        && !Array.isArray(res.data)
+      ) {
+        const opCtx = this.resolveRequestOpContext(req);
+        if (!this.isArtifactSessionInvalidated(opCtx)) {
+          const lateDownloads = this.artifacts?.takeLateDownloads(wc, opCtx.sessionId, opCtx.opToken);
+          if (lateDownloads?.length) {
+            return { ...res, data: { ...(res.data as Record<string, unknown>), lateDownloads } } as T;
+          }
+        }
+      }
       return result;
     } finally {
       if (!retained) releasePin();
