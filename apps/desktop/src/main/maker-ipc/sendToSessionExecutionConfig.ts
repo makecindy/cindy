@@ -315,7 +315,7 @@ export function resolveSendToSessionPluginEngineConfig(params: {
   source: {
     agentKind: EngineKind;
     model: string;
-    effort?: Effort;
+    effort?: string;
     fastMode?: boolean | 'ultrafast';
     providerId?: string | null;
     permissionMode?: string | null;

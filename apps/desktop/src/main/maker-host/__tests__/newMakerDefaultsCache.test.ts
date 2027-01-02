@@ -6,6 +6,7 @@ import {
   getNewTaskDraftSelection,
   getSelectedAppDefaultOverlay,
   getSelectedAppDefaultRoute,
+  getSelectedAppDefaultRouteWithRemoteTuning,
   getSelectedNewMakerPermissionMode,
   setWorkerCreationPrefsCache,
   getWorkerCreationSelection,
@@ -826,7 +827,7 @@ it('keeps local built-in fallback isolated from remote app default even when pro
     selectedOverlay: { modelGroupId: 'coding', pluginModel: null },
     agentDeviceModelMemory: {
       'studio-mac': {
-        'codex:openai': { effortByModel: { 'gpt-5.4': 'high' }, fastByModel: { 'gpt-5.4': 'ultrafast' } },
+        'codex:openai': { effortByModel: { 'gpt-5.4': 'medium' }, fastByModel: { 'gpt-5.4': false } },
       },
     },
     lastByVendor: {},
@@ -835,12 +836,14 @@ it('keeps local built-in fallback isolated from remote app default even when pro
   }, owner, 'D:5', false)).toBe(true);
 
   expect(getSelectedAppDefaultRoute('D:5')).toEqual(remoteDefault);
+  expect(getSelectedAppDefaultRouteWithRemoteTuning('D:5')).toEqual({ ...remoteDefault, effort: 'medium', fastMode: false });
+  expect(getSelectedAppDefaultRouteWithRemoteTuning('other:5')).toBeUndefined();
   expect(getSelectedNewMakerRoute('D:5')).toEqual(localFallback);
   expect(getSelectedNewMakerRoute('D:5')?.agentDeviceId).toBeUndefined();
   expect(getSelectedAppDefaultOverlay('D:5')).toEqual({ modelGroupId: 'coding', pluginModel: null });
   expect(getNewMakerRemoteModelTuning('D:5', 'studio-mac', 'codex', 'openai', 'gpt-5.4')).toEqual({
-    effort: 'high',
-    fastMode: 'ultrafast',
+    effort: 'medium',
+    fastMode: false,
   });
   expect(getNewMakerRemoteModelTuning('other:5', 'studio-mac', 'codex', 'openai', 'gpt-5.4')).toEqual({});
 

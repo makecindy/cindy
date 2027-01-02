@@ -1,5 +1,6 @@
 import type { AgentKind } from '@cindy/maker-core';
 import { isSharedTaskPeer, parseProviderSharePeer } from '@cindy/device-link';
+import type { CompanionModelRoute } from '@cindy/maker-shared/model-route';
 import type { openSession, OpenedSessionRow } from '../localDb/sessionOpening.js';
 import type { TaskActionDeliveryGuard } from './taskActionAuthorization.js';
 import type { RemoteSessionCreation, RemoteSessionCreated } from '../../shared/remoteSessionCreation.js';
@@ -133,14 +134,25 @@ export function createRemoteSessionExecutionResolver(deps: {
   isSelfDeviceId(id: string): boolean;
   resolveLocal(input: RemoteSessionCreation): Promise<Execution>;
   readDefault(): SessionExecutionSelection | undefined;
-  readRemoteRouting(deviceId: string, agent: AgentKind): Promise<Parameters<typeof resolveSessionExecutionSelection>[0]['providerRouting']>;
+  readAppDefault(): CompanionModelRoute | undefined;
+  readRemoteRouting(deviceId: string, agent: AgentKind, options?: { live: true }): Promise<Parameters<typeof resolveSessionExecutionSelection>[0]['providerRouting']>;
   readLocalPluginEngines?: (providerId?: string | null, model?: string | null) => readonly PluginEngineView[] | Promise<readonly PluginEngineView[]>;
   readRemotePluginEngines?: (deviceId: string) => Promise<readonly PluginEngineView[]>;
   readLocalPluginEngineSettings?: (provider: { key: string }) => { disabledModels?: readonly string[] };
 }) {
   return async (input: RemoteSessionCreation): Promise<Execution> => {
-    const deviceId = input.agentDeviceId && !deps.isSelfDeviceId(input.agentDeviceId) ? input.agentDeviceId : null;
-    if (input.agentKind === 'acp') {
+    const appDefault = input.agentKind === undefined && input.model === undefined && input.providerId === undefined
+      && input.agentDeviceId === undefined && input.modelGroup === undefined ? deps.readAppDefault() : undefined;
+    const remoteDefault = appDefault?.agentDeviceId && !appDefault.modelGroup && !deps.isSelfDeviceId(appDefault.agentDeviceId)
+      ? appDefault : undefined;
+    const requestedDeviceId = remoteDefault?.agentDeviceId ?? input.agentDeviceId;
+    const deviceId = requestedDeviceId && !deps.isSelfDeviceId(requestedDeviceId) ? requestedDeviceId : null;
+    const requestedAgent = remoteDefault
+      ? (remoteDefault.harness === 'claude' ? 'claude-code' : remoteDefault.harness)
+      : input.agentKind;
+    const model = remoteDefault?.model ?? input.model;
+    const fastMode = input.fast ?? remoteDefault?.fastMode;
+    if (requestedAgent === 'acp') {
       if (deviceId && (isSharedTaskPeer(deviceId) || Boolean(parseProviderSharePeer(deviceId)))) {
         throw Object.assign(new Error('无效的插件引擎运行位置。'), { code: 'INVALID_ARGS' });
       }
@@ -164,7 +176,14 @@ export function createRemoteSessionExecutionResolver(deps: {
         }
       }
       const resolved = resolveSendToSessionPluginEngineConfig({
-        source: { agentKind: 'acp', model: '', permissionMode: input.permissionMode },
+        source: {
+          agentKind: 'acp',
+          providerId: remoteDefault?.providerId,
+          model: remoteDefault?.model ?? '',
+          effort: remoteDefault?.effort,
+          fastMode: remoteDefault?.fastMode,
+          permissionMode: input.permissionMode,
+        },
         overrides: {
           agentKind: 'acp',
           providerId: input.providerId,
@@ -194,17 +213,18 @@ export function createRemoteSessionExecutionResolver(deps: {
       throw Object.assign(new Error('provider_id 仅用于插件引擎(agent_kind="acp")的远程新建。'), { code: 'INVALID_ARGS' });
     }
     if (!deviceId) return deps.resolveLocal(input);
-    const defaults = deps.readDefault();
-    const agentKind = input.agentKind ?? defaults?.agentKind;
+    const defaults = remoteDefault ? undefined : deps.readDefault();
+    const agentKind = requestedAgent ?? defaults?.agentKind;
     if (!agentKind) throw new Error('Select an agent for the remote provider');
     let routing: Awaited<ReturnType<typeof deps.readRemoteRouting>>;
-    try { routing = await deps.readRemoteRouting(deviceId, agentKind); }
+    try { routing = await deps.readRemoteRouting(deviceId, agentKind, remoteDefault ? { live: true } : undefined); }
     catch (error) {
       throw Object.assign(new Error(`Cannot read providers of provider_device_id "${deviceId}": ${error instanceof Error ? error.message : String(error)}`),
         { code: 'PROVIDER_ROUTE_UNAVAILABLE' });
     }
     const selected = resolveSessionExecutionSelection({
-      selection: { agentKind, model: input.model, effort: input.effort, fastMode: input.fast },
+      selection: { agentKind, model, providerId: remoteDefault?.providerId,
+        effort: input.effort ?? (remoteDefault?.effort || undefined), fastMode },
       source: defaults ? { ...defaults, providerId: undefined } : undefined,
       availableAgents: [agentKind], availableModels: routing.remoteCodexModels ?? [], providerRouting: routing,
       hasCindyAiApiKey: true, locationChanged: true,

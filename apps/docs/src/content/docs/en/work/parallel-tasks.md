@@ -30,6 +30,8 @@ Send this example to the coordinator, replacing the projects and assignments wit
 
 While A1 awaits approval, the coordinator can respond to B1 with “B1 reviewed. Two broken links found. B2 assigned.” After approval, ask the coordinator to continue A1 using its original task ID.
 
+When creating an ordinary task on another computer, set `device` to the computer that will hold the task and its files. If that computer's default model comes from another computer, leave the model and provider location unset to use that default. The receipt's `provider_device_id` shows where the model came from. To use a provider on the computer that holds the task, pass `provider_device_id="local"`.
+
 ## Check whether the recipient acted on a report
 
 By default, a report can wake an idle task. If the recipient is busy, the message waits until the current turn ends. Ask Cindy to trace the same label through these steps.

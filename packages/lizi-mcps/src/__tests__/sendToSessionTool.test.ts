@@ -514,6 +514,7 @@ describe('send_to_session tool', () => {
     ['本机供应商', { providerDeviceId: null }, 'local', null],
     ['继承来源任务的另一台电脑', { providerDeviceId: 'mac-mini', providerDeviceInherited: true as const }, 'mac-mini', 'provider_device_id was omitted'],
     ['点名的另一台电脑', { providerDeviceId: 'mac-mini' }, 'mac-mini', 'as requested by provider_device_id'],
+    ['目标电脑保存的远程默认', { targetDeviceId: 'mac-studio', providerDeviceId: 'mac-mini' }, 'mac-mini', 'destination computer\'s new-task defaults'],
     ['旧版本目标电脑没回报', { targetDeviceId: 'mac-studio' }, undefined, 'older version'],
     ['本机 SSH 任务不适用', {}, undefined, null],
   ] as const)('create 回执写明模型由哪台电脑提供: %s', async (_label, hostFields, expectedId, note) => {

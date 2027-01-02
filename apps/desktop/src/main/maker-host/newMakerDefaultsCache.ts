@@ -468,6 +468,13 @@ export function getNewMakerRemoteModelTuning(
   };
 }
 
+export function getSelectedAppDefaultRouteWithRemoteTuning(ownerScope: string): CompanionModelRoute | undefined {
+  const route = getSelectedAppDefaultRoute(ownerScope);
+  if (!route?.agentDeviceId || route.harness === 'acp') return route;
+  const agent = route.harness === 'claude' ? 'claude-code' : route.harness;
+  return { ...route, ...getNewMakerRemoteModelTuning(ownerScope, route.agentDeviceId, agent, route.providerId ?? '', route.model) };
+}
+
 export function getSelectedNewMakerPluginEngine(ownerScope: string): NewTaskPluginEngineSelection | undefined {
   return selectedRouteOwner === ownerScope ? cache?.selectedPluginEngine : undefined;
 }

@@ -9,6 +9,7 @@ import { createRemoteSessionHandoff } from '../../mcp-integrations/sessionHandof
 import { validateRemoteTaskActionReceipt } from '../remoteTaskActionReceipt.js';
 import { bindTaskActionInput, settleTaskActionInput, taskActionInputGuard } from '../taskActionAuthorization.js';
 import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
+import type { PluginEngineView } from '../../../shared/pluginEngines.js';
 import { SUPPORTED_LOCALES } from '../../../shared/locale.js';
 import { formatForwardedRequest } from '../../../shared/forwardedRequest.js';
 import { describe, expect, it, vi } from 'vitest';
@@ -239,6 +240,8 @@ describe('maker:session:handoff (receiving computer)', () => {
       deps.resolveExecution = createRemoteSessionExecutionResolver({
         isSelfDeviceId: () => false, resolveLocal: vi.fn(), readRemoteRouting,
         readDefault: () => ({ agentKind: 'codex', model: 'saved-model', providerId: 'target-local-provider', effort: 'high', fastMode: true }),
+        readAppDefault: () => ({ harness: 'pi', model: 'app-default', providerId: 'app-provider',
+          effort: 'low', fastMode: false, agentDeviceId: 'app-provider-computer' }),
       });
       const send = vi.fn(async () => ({ ok: true as const, agentKind: 'codex', wakeKind: 'queued' as const,
         targetTitle: null, targetLastUserSendAt: null }));
@@ -250,7 +253,7 @@ describe('maker:session:handoff (receiving computer)', () => {
         ...(scenario === 'override' ? { effort: 'medium', fast: false } : {}),
         ...(scenario === 'invalid-tuning' ? { effort: 'ultra' } : {}),
       } });
-      expect(readRemoteRouting).toHaveBeenCalledWith('provider-computer', 'codex');
+      expect(readRemoteRouting).toHaveBeenCalledWith('provider-computer', 'codex', undefined);
       if (['offline', 'missing-model', 'invalid-tuning'].includes(scenario)) {
         expect(result).toMatchObject({ ok: false, errorCode: scenario === 'invalid-tuning' ? 'INVALID_ARGS' : 'PROVIDER_ROUTE_UNAVAILABLE' });
         expect(insert).not.toHaveBeenCalled(); expect(send).not.toHaveBeenCalled();
@@ -261,6 +264,56 @@ describe('maker:session:handoff (receiving computer)', () => {
           effort: scenario === 'defaults' ? 'high' : 'medium', fastMode: scenario === 'defaults' });
         expect(send).toHaveBeenCalledOnce();
       }
+    },
+  );
+
+  it.each(['saved-route', 'tuning-override', 'provider-unavailable', 'explicit-local', 'explicit-model'] as const)(
+    'uses the destination app default for remote creation: %s', async scenario => {
+      const { id, deps, insert, rows } = creationFixture();
+      const model = { id: 'saved-model', efforts: ['medium', 'high'], defaultEffort: 'medium', supportsFastMode: true };
+      const otherProvider = { id: 'other-provider', name: 'Other', models: [model.id], fastModels: [model.id] };
+      const savedProvider = { ...otherProvider, id: 'saved-provider' };
+      const readRemoteRouting = vi.fn(async () => ({
+        availability: { 'claude-code': [], pi: [], codex: scenario === 'provider-unavailable'
+          ? [otherProvider] : [otherProvider, savedProvider] },
+        remoteCodexModels: [model],
+        resolveDefaultProviderIdForModel: () => otherProvider.id,
+      }));
+      const resolveLocal = vi.fn(async () => ({ agentKind: 'codex' as const, model: 'local-model', fastMode: false }));
+      deps.resolveExecution = createRemoteSessionExecutionResolver({
+        isSelfDeviceId: () => false, resolveLocal, readRemoteRouting,
+        readDefault: () => ({ agentKind: 'codex', model: 'local-model', effort: 'medium', fastMode: false }),
+        readAppDefault: () => ({ harness: 'codex', model: model.id, providerId: savedProvider.id,
+          effort: 'high', fastMode: true, agentDeviceId: 'default-provider-computer' }),
+      });
+      const send = vi.fn(async () => ({ ok: true as const, agentKind: 'codex', wakeKind: 'queued' as const,
+        targetTitle: null, targetLastUserSendAt: null }));
+      const handle = createSessionHandoffHandler({ create: createRemoteSessionOpener(deps), send, validate: async () => true });
+      const result = await handle('source-device', { ...request, sessionId: id, action: 'create', create: {
+        permissionMode: 'ask',
+        ...(scenario === 'tuning-override' ? { effort: 'medium', fast: false } : {}),
+        ...(scenario === 'explicit-local' ? { agentDeviceId: null } : {}),
+        ...(scenario === 'explicit-model' ? { model: 'local-model' } : {}),
+      } });
+      if (scenario === 'explicit-local' || scenario === 'explicit-model') {
+        expect(resolveLocal).toHaveBeenCalledOnce();
+        expect(readRemoteRouting).not.toHaveBeenCalled();
+        expect(result).toMatchObject({ ok: true, agentDeviceId: null, model: 'local-model' });
+        return;
+      }
+      expect(resolveLocal).not.toHaveBeenCalled();
+      expect(readRemoteRouting).toHaveBeenCalledWith('default-provider-computer', 'codex', { live: true });
+      if (scenario === 'provider-unavailable') {
+        expect(result).toMatchObject({ ok: false, errorCode: 'PROVIDER_ROUTE_UNAVAILABLE' });
+        expect(insert).not.toHaveBeenCalled();
+        expect(send).not.toHaveBeenCalled();
+        return;
+      }
+      const route = { agentDeviceId: 'default-provider-computer', providerId: savedProvider.id, model: model.id,
+        effort: scenario === 'tuning-override' ? 'medium' : 'high', fastMode: scenario !== 'tuning-override' };
+      expect(result).toMatchObject({ ok: true, wakeKind: 'created', ...route });
+      expect(rows.get(id)).toMatchObject(route);
+      expect(send).toHaveBeenCalledOnce();
     },
   );
 
@@ -509,26 +562,34 @@ describe('maker:session:handoff (receiving computer)', () => {
       .toMatchObject({ ok: true });
   });
 
-  it('resolves plugin-engine ordinary creation on the destination computer', async () => {
+  it.each([
+    'explicit-local', 'saved-remote', 'obsolete-saved-speed', 'unsupported-explicit-speed',
+  ] as const)('resolves plugin-engine ordinary creation: %s', async scenario => {
     const { id, deps, insert, rows } = creationFixture();
     const resolveLocal = vi.fn();
     const providerId = 'acp-plugin:antigravity:antigravity';
+    const engines = (): PluginEngineView[] => [{
+      key: 'antigravity:antigravity',
+      providerId,
+      ghostId: 'antigravity',
+      harnessId: 'antigravity',
+      name: 'Antigravity',
+      availability: { state: 'available' },
+      models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon', efforts: ['low', 'medium', 'high', 'xhigh'],
+        speeds: scenario === 'saved-remote' ? ['standard', 'fast'] : ['standard'] }],
+      permissionModes: [{ id: 'default', displayName: 'Default' }, { id: 'bypassPermissions', displayName: 'Full access' }],
+      defaultPermissionMode: 'default',
+    }];
+    const readRemotePluginEngines = vi.fn(async () => engines());
     deps.resolveExecution = createRemoteSessionExecutionResolver({
       isSelfDeviceId: () => false,
       resolveLocal,
       readDefault: () => undefined,
+      readAppDefault: () => ({ harness: 'acp', providerId, model: 'gemini-4-neon', effort: 'xhigh',
+        fastMode: true, agentDeviceId: 'default-provider-computer' }),
       readRemoteRouting: vi.fn(),
-      readLocalPluginEngines: () => [{
-        key: 'antigravity:antigravity',
-        providerId,
-        ghostId: 'antigravity',
-        harnessId: 'antigravity',
-        name: 'Antigravity',
-        availability: { state: 'available' },
-        models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon', efforts: ['low', 'medium', 'high', 'xhigh'] }],
-        permissionModes: [{ id: 'default', displayName: 'Default' }, { id: 'bypassPermissions', displayName: 'Full access' }],
-        defaultPermissionMode: 'default',
-      }],
+      readLocalPluginEngines: engines,
+      readRemotePluginEngines,
     });
     const send = vi.fn(async () => ({
       ok: true as const, agentKind: 'acp', wakeKind: 'queued' as const,
@@ -539,10 +600,22 @@ describe('maker:session:handoff (receiving computer)', () => {
     });
     const result = await handle('source-device', {
       ...request, sessionId: id, action: 'create',
-      create: { permissionMode: 'ask', agentKind: 'acp', providerId, model: 'gemini-4-neon', effort: 'xhigh' },
+      create: { permissionMode: 'ask', ...(scenario === 'explicit-local'
+        ? { agentKind: 'acp', providerId, model: 'gemini-4-neon', effort: 'xhigh' } : {}),
+        ...(scenario === 'unsupported-explicit-speed' ? { fast: true } : {}) },
     });
+    if (scenario === 'explicit-local') expect(readRemotePluginEngines).not.toHaveBeenCalled();
+    else expect(readRemotePluginEngines).toHaveBeenCalledWith('default-provider-computer');
+    if (scenario === 'unsupported-explicit-speed') {
+      expect(result).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+      expect(insert).not.toHaveBeenCalled();
+      expect(send).not.toHaveBeenCalled();
+      return;
+    }
+    const fastMode = scenario === 'saved-remote';
     expect(result).toMatchObject({
-      ok: true, wakeKind: 'created', agentKind: 'acp', providerId, model: 'gemini-4-neon', effort: 'xhigh', fastMode: false,
+      ok: true, wakeKind: 'created', agentKind: 'acp', providerId, model: 'gemini-4-neon', effort: 'xhigh', fastMode,
+      agentDeviceId: scenario === 'explicit-local' ? null : 'default-provider-computer',
     });
     expect(rows.get(id)).toMatchObject({
       agentKind: 'acp', providerId, model: 'gemini-4-neon', effort: 'xhigh', permissionMode: 'default',

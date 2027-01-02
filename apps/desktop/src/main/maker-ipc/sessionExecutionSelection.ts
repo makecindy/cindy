@@ -56,7 +56,8 @@ export function resolveSessionExecutionSelection(params: {
     fastMode: selection.fastMode ?? (sameIdentity ? source?.fastMode : false) ?? false,
   };
   const result = resolveSendToSessionExecutionConfig({
-    source: candidate, overrides: { effort: candidate.effort, fastMode: candidate.fastMode },
+    source: candidate,
+    overrides: { providerId: selection.providerId ?? undefined, effort: candidate.effort, fastMode: candidate.fastMode },
     availableModels: params.availableModels, providerRouting, hasCindyAiApiKey: params.hasCindyAiApiKey,
     locationChanged: params.locationChanged,
   });
