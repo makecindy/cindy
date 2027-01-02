@@ -27022,6 +27022,7 @@
       "waitForLead": "没有首条任务的成员会先待命，由 Lead 派活",
       "closeAddMember": "关闭添加成员",
       "addMemberHint": "选一个角色就能加进团队，之后还能再改细节。",
+      "remoteLeadWorkerOnlyHint": "主任务运行在远端电脑时，目前仅支持添加 Worker，暂不支持选择已有伙伴。",
       "favorites": {
         "title": "常用团队",
         "navigation": "常用团队和模板",

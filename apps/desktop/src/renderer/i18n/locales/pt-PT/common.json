@@ -27541,6 +27541,7 @@
       "waitForLead": "Os membros sem instruções iniciais aguardam pelas indicações de Lead.",
       "closeAddMember": "Fechar a adição de membros",
       "addMemberHint": "Escolhe uma função para adicionar um membro e ajusta as definições à direita.",
+      "remoteLeadWorkerOnlyHint": "Quando a tarefa principal é executada num computador remoto, por enquanto apenas Workers podem ser adicionados. Assistentes existentes ainda não são suportados.",
       "favorites": {
         "title": "Equipas guardadas",
         "navigation": "Equipas guardadas e modelos",

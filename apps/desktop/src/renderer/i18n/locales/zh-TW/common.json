@@ -27019,6 +27019,7 @@
       "waitForLead": "沒有初始任務的成員會先待命，由 Lead 分派。",
       "closeAddMember": "關閉新增成員",
       "addMemberHint": "選擇角色加入團隊，再到右側調整設定。",
+      "remoteLeadWorkerOnlyHint": "主任務執行在遠端電腦時，目前僅支援新增 Worker，暫不支援選擇現有夥伴。",
       "favorites": {
         "title": "常用團隊",
         "navigation": "常用團隊和範本",

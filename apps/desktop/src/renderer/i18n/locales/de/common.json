@@ -27205,6 +27205,7 @@
       "waitForLead": "Mitglieder ohne Startanweisung warten auf Lead.",
       "closeAddMember": "Mitglieder hinzufügen schließen",
       "addMemberHint": "Wähle eine Rolle und passe die Einstellungen des Mitglieds rechts an.",
+      "remoteLeadWorkerOnlyHint": "Wenn die Hauptaufgabe auf einem entfernten Computer läuft, können derzeit nur Worker hinzugefügt werden. Vorhandene Companions werden noch nicht unterstützt.",
       "favorites": {
         "title": "Gespeicherte Teams",
         "navigation": "Gespeicherte Teams und Vorlagen",

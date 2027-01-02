@@ -27019,6 +27019,7 @@
       "waitForLead": "未有初命之员，待 Lead 分事。",
       "closeAddMember": "闭增员窗",
       "addMemberHint": "择一职即增其员，细目于右改之。",
+      "remoteLeadWorkerOnlyHint": "主事运行于远端，今仅可添 Worker，暂不可择旧伴。",
       "favorites": {
         "title": "常用团队",
         "navigation": "常用团队与范式",

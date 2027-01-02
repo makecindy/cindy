@@ -27019,6 +27019,7 @@
       "waitForLead": "초기 작업이 없는 멤버는 Lead의 지시를 기다립니다.",
       "closeAddMember": "멤버 추가 닫기",
       "addMemberHint": "역할을 선택하여 멤버를 추가하고 오른쪽에서 설정을 조정하세요.",
+      "remoteLeadWorkerOnlyHint": "기본 작업이 원격 컴퓨터에서 실행 중일 때는 현재 Worker만 추가할 수 있으며 기존 멤버는 아직 선택할 수 없습니다.",
       "favorites": {
         "title": "저장한 팀",
         "navigation": "저장한 팀 및 템플릿",

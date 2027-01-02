@@ -27203,6 +27203,7 @@
       "waitForLead": "Members without initial instructions wait for the Lead.",
       "closeAddMember": "Close add member",
       "addMemberHint": "Choose a role to add a member, then adjust their settings on the right.",
+      "remoteLeadWorkerOnlyHint": "When the main session runs on a remote computer, only Workers can be added for now. Existing buddies are not supported yet.",
       "favorites": {
         "title": "Saved teams",
         "navigation": "Saved teams and templates",

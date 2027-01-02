@@ -131,6 +131,7 @@ export interface WorkerTeamViewProps {
   roles: readonly string[];
   removeRole?: (role: string) => Promise<void>;
   companions: readonly SelectableCompanion[];
+  companionUnavailableHint?: string;
   limits: WorkerTeamLimits | null;
   onOpenLimitSettings?: (runningRunId?: string) => void;
   restoreMember: (seed: WorkerTeamMemberSeed) => WorkerDraftValues;
@@ -212,7 +213,7 @@ function AppendTeamSubtitle({ lead, existing, pending }: { lead: string; existin
 }
 
 export function WorkerTeamView({
-  open, onClose, lead, draft, existingMembers, existingTeamId, onSaveExistingMember, existingMemberRuntime, identityReadOnlyReason, occupiedLabels = [], existingMemberHostId, existingLeadSessionId, onOpenExistingMemberSession, draftMemoryScope = null, onDraftChange, devices, devicesReady = true, roles, removeRole, companions, limits, onOpenLimitSettings,
+  open, onClose, lead, draft, existingMembers, existingTeamId, onSaveExistingMember, existingMemberRuntime, identityReadOnlyReason, occupiedLabels = [], existingMemberHostId, existingLeadSessionId, onOpenExistingMemberSession, draftMemoryScope = null, onDraftChange, devices, devicesReady = true, roles, removeRole, companions, companionUnavailableHint, limits, onOpenLimitSettings,
   restoreMember, changeRole, validateMember, memberWarning, memberNeedsGoal, memberError, memberNotice, modelLabel, projectName, worktreeBranch, engineName, memberPermission, Editor, favoritesContext, onSubmit, title, headerControls,
   onArchiveExistingMember, archivingExistingMember = false, prepareAllMembers = false, submitLabel, submitHint, onCancelEmpty, autoOpenAddMember = false, activeCreationDeviceIds, memberStatus, progress,
 }: WorkerTeamViewProps) {
@@ -1235,6 +1236,7 @@ export function WorkerTeamView({
       blockedReason={blockedReason}
       roles={roleChoices}
       companions={companionsForDevice(deviceId)}
+      companionUnavailableHint={companionUnavailableHint}
       removeRole={removeRole}
       roleLabel={roleLabel}
       onAddRole={(role, customRole) => addMember({ kind: 'worker', role, executionDeviceId: deviceId }, customRole)}
@@ -1969,7 +1971,7 @@ function DisabledTeamActionTip({ label, reason, children }: {
 }
 
 function TeamAddMember({
-  label, name, description, roles, roleLabel, companions, open, onOpenChange, triggerRef, blockedReason, refreshing, onAddRole, onAddCompanion, portalContainer, removeRole,
+  label, name, description, roles, roleLabel, companions, companionUnavailableHint, open, onOpenChange, triggerRef, blockedReason, refreshing, onAddRole, onAddCompanion, portalContainer, removeRole,
 }: {
   label: string;
   name: string;
@@ -1977,6 +1979,7 @@ function TeamAddMember({
   roles: readonly string[];
   roleLabel: (role: string) => string;
   companions: readonly SelectableCompanion[];
+  companionUnavailableHint?: string;
   open: boolean;
   onOpenChange: (next: boolean) => void;
   triggerRef?: Ref<HTMLButtonElement>;
@@ -2032,6 +2035,9 @@ function TeamAddMember({
             <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-default)] bg-[var(--surface-chip)] px-3 py-1.5 text-13">
               <Bot size={14} aria-hidden />{t('orca.createWorker.plainWorker')}
             </span>
+            {companionUnavailableHint ? (
+              <p className="mt-2 text-12 text-[var(--text-secondary)]">{companionUnavailableHint}</p>
+            ) : null}
           </div>
         )}
         <fieldset disabled={refreshing} className="min-w-0">

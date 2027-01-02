@@ -27122,6 +27122,7 @@
       "waitForLead": "Anggota tanpa instruksi awal menunggu arahan dari Lead.",
       "closeAddMember": "Tutup penambahan anggota",
       "addMemberHint": "Pilih peran untuk menambah anggota, lalu sesuaikan pengaturannya di sebelah kanan.",
+      "remoteLeadWorkerOnlyHint": "Saat tugas utama berjalan di komputer jarak jauh, untuk saat ini hanya Worker yang dapat ditambahkan. Rekan yang ada belum didukung.",
       "favorites": {
         "title": "Tim tersimpan",
         "navigation": "Tim tersimpan dan templat",
