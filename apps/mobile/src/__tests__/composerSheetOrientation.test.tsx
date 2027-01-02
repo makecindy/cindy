@@ -153,6 +153,7 @@ it('keeps native form actions outside the roster and waits for completed dismiss
     expect(container.querySelector('[data-testid=close]')?.getAttribute('data-system-image')).toBe('xmark');
     expect(container.querySelector('[data-testid=close]')?.getAttribute('aria-label')).toBe('Close');
     expect(container.querySelector('[data-testid=create]')?.textContent).toBe('Create');
+    expect(state.formScreen.headerConfig.headerRightBarButtonItems[0].variant).toBe('done');
     act(() => (container.querySelector('[data-testid=close]') as HTMLButtonElement).click());
     act(() => (container.querySelector('[data-testid=create]') as HTMLButtonElement).click());
     expect(close).toHaveBeenCalledOnce();

@@ -13,5 +13,6 @@ export type FormSheetProps = Pick<ComposerSheetProps,
 };
 
 export function FormSheet(props: FormSheetProps) {
-  return <CompanionSheet {...props} initialSnap="full" keyboardAvoidingBehavior="padding" />;
+  return <CompanionSheet {...props} trailingAction={{ tone: 'primary', ...props.trailingAction }}
+    balanceTitleForTrailingAction initialSnap="full" keyboardAvoidingBehavior="padding" />;
 }
