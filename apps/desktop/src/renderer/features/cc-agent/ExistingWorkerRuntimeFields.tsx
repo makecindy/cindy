@@ -18,6 +18,7 @@ import { extractIpcError, mapIpcErrorToI18nKey } from '@/utils/ipcError';
 import { modelCatalogKey } from '../../../shared/controlledModelCatalog';
 import { findModelGroupRoute, modelGroupRouteEffort } from '../../../shared/modelGroups';
 import { isPluginEngineSelectable } from '../../../shared/pluginEngines';
+import { resolvePluginEngineFastMode } from '@/lib/pluginEngineSelection';
 import { orcaTeamEngineName } from './OrcaTeamEngineMark';
 import {
   changeWorkerRouteTaskEffort, pendingWorkerRoute, pickWorkerMergedRoute,
@@ -235,21 +236,33 @@ export function ExistingWorkerRuntimeFields({ member, editor, blocked, leadDevic
             pluginEngines={features.engine ? {
               engines: pluginPicker.engines.filter(engine => (!engine.deviceId || features.relocate
                 || engine.deviceId === worker?.agentDeviceId) && isPluginEngineSelectable(engine)),
+              speedConfigurable: true,
               active: activePlugin && { providerId: draft.providerId!, modelId: draft.model,
+                ...(draft.fastMode ? { fastMode: draft.fastMode } : {}),
                 ...(draft.agentDeviceId ? { deviceId: draft.agentDeviceId } : {}) },
               onSelect: selection => {
                 editor.changeRuntime({
                   agentKind: 'acp', agentDeviceId: selection.deviceId ?? null, providerId: selection.providerId,
-                  model: selection.modelId, effort: selection.effort ?? null, fastMode: false, group: null, routeTaskEffort: null,
+                  model: selection.modelId, effort: selection.effort ?? null,
+                  fastMode: selection.fastMode ?? false, group: null, routeTaskEffort: null,
                 });
               },
+              ...(activePlugin ? { onSelectSpeed: fastMode => editor.changeRuntime({ ...draft, fastMode }) } : {}),
               readCatalogue: pluginPicker.readCatalogue,
             } : undefined}
             pluginEngineSession={activePlugin && draft.providerId ? {
               engine: activePlugin, engineName: activePlugin.name, providerId: draft.providerId,
               agentDeviceId: draft.agentDeviceId, modelId: draft.model, effort: draft.effort,
-              onSelectModel: (model, effort) => editor.changeRuntime({ ...draft, model, effort: effort ?? draft.effort, fastMode: false, group: null, routeTaskEffort: null }),
-              onSelectEffort: effort => editor.changeRuntime({ ...draft, effort, fastMode: false }),
+              fastMode: draft.fastMode, speedConfigurable: true,
+              onSelectModel: (model, effort, fastMode) => editor.changeRuntime({
+                ...draft, model, effort: effort ?? draft.effort,
+                fastMode: resolvePluginEngineFastMode(activePlugin, model, fastMode ?? draft.fastMode),
+                group: null, routeTaskEffort: null,
+              }),
+              onSelectSpeed: fastMode => editor.changeRuntime({ ...draft, fastMode }),
+              onSelectEffort: effort => editor.changeRuntime({
+                ...draft, effort, fastMode: resolvePluginEngineFastMode(activePlugin, draft.model, draft.fastMode),
+              }),
               readCatalogue: pluginPicker.readCatalogue,
             } : undefined}
           />

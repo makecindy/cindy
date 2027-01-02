@@ -1,5 +1,7 @@
+import { pendingUpdateForGhost } from '../plugin-market/pendingUpdateCore.js';
 import { EvaluationError } from '../cindy-evaluate/errors.js';
-import { getPluginToolUi } from '@cindy/plugin-protocol';
+import { feedbackId, getPluginToolUi, parseFeedbackWrite, threadCursor } from '@cindy/plugin-protocol';
+import type { AuthorReply, AuthorReplyApproval, ReviewMarkReadInput, ReviewReadQuery } from '../plugin-contributions/apiCore.js';
 
 import { pluginToolVisible, compareCindyVersions, PLUGIN_UI_MIN_CINDY_VERSION } from '@cindy/plugin-protocol';
 
@@ -12,7 +14,8 @@ import type { PluginMarketService } from '../plugin-market/service.js';
 import type { AgentPluginOperation } from '../cindy-brain/agentPluginManagement.js';
 import type { PrepareAgentPluginUninstall } from '../cindy-brain/agentPluginUninstall.js';
 import type { PluginUninstallConfirmation } from '../../shared/pluginManagement.js';
-import type { ContributionReleaseView, MyPluginFilter } from '../../shared/pluginContributions.js';
+import { delistRequest, type DelistRequest } from '../../shared/pluginContributionContract.js';
+import type { ContributionReleaseView, MyPluginFilter, MyPluginDetailView } from '../../shared/pluginContributions.js';
 import { HOST_CONFIRM_TIMEOUT_MS } from '../maker-ipc/hostConfirmTiming.js';
 
 import { throwIpcError } from '../utils/ipcValidate.js';
@@ -81,7 +84,9 @@ import { classifyLocalAttachmentPath } from '../cindy-brain/ghostLocalPathGrant.
 
 import { toolNotFoundMessage } from '../cindy-brain/pipeDispatcher.js';
 
+import { sharedWorkspaceForGhost } from '../device-link/deviceShareBindingCore.js';
 import {
+  ownerScopedUserDataPath,
   activeOwnerScopeKey,
   getActiveAppSession,
   isAppSessionBoundaryPending,
@@ -123,6 +128,7 @@ import { fitGhostModelImages } from '../cindy-brain/ghostModelImages.js';
 import { compressInlineImage } from './inlineImageCompressor.js';
 
 import { drainGhostCallMedia } from '../cindy-brain/ghostMediaLedger.js';
+import { withBlobIngestShared } from '../cindy-media/blobIngestGate.js';
 
 import { GhostInstallTargetRequiredError } from '../cindy-brain/ghostInstallTarget.js';
 
@@ -151,7 +157,7 @@ import { invalidManualArgument, lookupManual, searchManuals } from '../cindy-bra
 import { isGhostDisabledForWorkdir } from '../cindy-brain/ghostWorkdirPrefs.js';
 
 import {
-  FORGE_GUIDE, FORGE_PAGE_MANUAL, packGhostDir, prepareForgePackage, scaffoldGhostDir,
+  loadForgeGuide, packGhostDir, prepareForgePackage, scaffoldGhostDir,
   type ForgePackOptions, type ForgePackResult, type ForgePreparedResult,
 } from '../cindy-brain/forge.js';
 import { describeForgeAuthoring } from '../cindy-brain/forgeAuthoringReview.js';
@@ -163,7 +169,8 @@ import {
   releaseForgePackStaging,
 } from '../cindy-brain/forgePackStaging.js';
 
-import { consumeForgePackForPublish } from '../cindy-brain/forgePackPublishConsume.js';
+import { ForgeAudienceError, ForgeAudiencePreviews } from '../plugin-publisher/forgeAudienceCore.js';
+import { consumeForgePackForPublish, sameActiveAppSessionOwner } from '../cindy-brain/forgePackPublishConsume.js';
 
 import { workdirWriteVerdict } from '../cindy-brain/fsSlot.js';
 
@@ -186,6 +193,8 @@ import {
 import { connectGithubSignInResult } from '../git-context/githubConnection.js';
 import { canUseGithubHostCredentials } from '../cindy-brain/GhostManager.js';
 
+import { isSessionSharedTaskActive } from '../device-link/sharedTaskDispatch.js';
+import { isSharedGuestTurnActive } from '../maker-host/sharedGuestTurnRegistry.js';
 import { createLogger } from '../logger.js';
 
 import { isIpcError } from '../../shared/ipc-errors.js';
@@ -233,7 +242,11 @@ export interface ContributionSessionSource {
     listMyPlugins(input: { query: string; filter: MyPluginFilter; cursor?: string }): Promise<unknown>;
     myPluginDetail(pluginId: string, cursor?: string): Promise<unknown>;
     myPluginSubmission(pluginId: string, submissionId: string): Promise<unknown>;
+    readReviews(query: ReviewReadQuery): Promise<Record<string, unknown>>;
+    markReviewRead(input: ReviewMarkReadInput): Promise<boolean>;
+    replyToReview(input: AuthorReply, approve: AuthorReplyApproval): Promise<boolean>;
     myPluginReviewTarget(pluginId: string, releaseId: string): Promise<{ name: string; release: ContributionReleaseView }>;
+    delistPlugin(input: DelistRequest): Promise<unknown>;
     cancelPluginReview(pluginId: string, release: { releaseId: string; sha256: string; revision: string }, confirmed: ContributionConfirmation): Promise<unknown>;
   };
   mapContributionError(error: unknown): never;
@@ -265,6 +278,7 @@ export interface GhostGatewayPorts {
   prepareAgentPluginUninstall?: PrepareAgentPluginUninstall;
   createRemotePluginAgent?: typeof import('./remotePluginAgent.js').createRemotePluginAgent;
   listInstalledGhostsAsync: typeof import('../cindy-brain/index.js').listInstalledGhostsAsync;
+  onManualRead?(instanceId: string): void;
   getGhostPipeDispatcher: typeof import('../cindy-brain/index.js').getGhostPipeDispatcher;
   getGhostSetupAssessment: typeof import('../cindy-brain/index.js').getGhostSetupAssessment;
   ghostForgeForbiddenRootDirs: typeof import('../cindy-brain/index.js').ghostForgeForbiddenRootDirs;
@@ -274,6 +288,12 @@ export interface GhostGatewayPorts {
   isGhostAvailableForActiveSession: typeof import('../cindy-brain/index.js').isGhostAvailableForActiveSession;
   getGhostHandoffStore: typeof import('../cindy-brain/index.js').getGhostHandoffStore;
   writeForgeScaffoldWithStableParent: typeof import('../cindy-brain/forgeScaffoldCapability.js').writeForgeScaffoldWithStableParent;
+  forgeAudienceAccess: () => {
+    lease: string;
+    current(): boolean;
+    api: import('../plugin-author/api.js').PluginAuthorApi;
+    confirm: typeof import('../plugin-publisher/host.js').confirmVisibilityChange;
+  } | null;
   currentPublisherIdentity: typeof import('../plugin-publisher/host.js').currentPublisherIdentity;
   currentPublishTargets: typeof import('../plugin-publisher/host.js').currentPublishTargets;
   getPluginPublisherOrchestrator: typeof import('../plugin-publisher/host.js').getPluginPublisherOrchestrator;
@@ -296,7 +316,7 @@ interface LocalSettingsToolCall {
   timeoutMs?: number;
 }
 
-type PlatformService = "callEvaluate" | "readEvaluationImageFile" | "resolveEvaluationImage" | "community" | "contributionOwnerKey" | "assertContributionOwner" | "getPreparedContribution" | "createPluginMarketAgentTools" | "createTaskInstallConsentPrompt" | "publishImage" | "ghostForgeForbiddenRootDirs" | "installOrUpdateLocalGhostPackageFromForge" | "writeForgeScaffoldWithStableParent" | "currentPublisherIdentity" | "currentPublishTargets" | "getPluginPublisherOrchestrator" | "startPluginPublish" | "callCindyMedia" | "forkForgeIconConversionHost" | "openGithubSignIn" | "readGithubConnection" | "startGithubDeviceFlow";
+type PlatformService = "callEvaluate" | "readEvaluationImageFile" | "resolveEvaluationImage" | "community" | "contributionOwnerKey" | "assertContributionOwner" | "getPreparedContribution" | "createPluginMarketAgentTools" | "createTaskInstallConsentPrompt" | "publishImage" | "ghostForgeForbiddenRootDirs" | "installOrUpdateLocalGhostPackageFromForge" | "writeForgeScaffoldWithStableParent" | "forgeAudienceAccess" | "currentPublisherIdentity" | "currentPublishTargets" | "getPluginPublisherOrchestrator" | "startPluginPublish" | "callCindyMedia" | "forkForgeIconConversionHost" | "openGithubSignIn" | "readGithubConnection" | "startGithubDeviceFlow";
 export type PluginGatewayPorts = Omit<GhostGatewayPorts, PlatformService> & Partial<Pick<GhostGatewayPorts, PlatformService>> & {
   getGhostGrantConfirmBridge?: typeof desktopGrantBridge;
   getGhostSetupCoordinator?: typeof desktopSetupCoordinator;
@@ -370,6 +390,7 @@ const { publishPluginAppResult, pluginModelResult, getBotAuthorizationService, i
 const getGhostGrantConfirmBridge = ports.getGhostGrantConfirmBridge ?? desktopGrantBridge;
 const getGhostSetupCoordinator = ports.getGhostSetupCoordinator ?? desktopSetupCoordinator;
 const defaultRemoteGhostCallTracker = new RemoteGhostCallTracker();
+const audiencePreviews = new ForgeAudiencePreviews();
 const getRemoteGhostCallTracker = () => ports.getRemoteGhostCallTracker?.() ?? defaultRemoteGhostCallTracker;
 const getRemotePluginCallService = () => ports.getRemotePluginCallService?.() ?? null;
 
@@ -760,16 +781,31 @@ function dirGrantMemoryKey(
 }
 
 
+function acceptsSharedWorkspace(manifest: InstalledGhost['manifest']) {
+  return manifest.schemaVersion === 3 && manifest.sharedWorkspaceContext === true;
+}
+
 async function buildGhostSessionContext(
   sessionId: string | null,
   alsWorkdir: string | null,
+  sharedWorkspaceContext: boolean,
+  remoteDeviceId?: string,
 ): Promise<GhostSessionContextInjected> {
+  if (remoteDeviceId) return deriveGhostSessionContext(sessionId, null, null, remoteDeviceId);
   const [snapshot, goalActive] = await Promise.all([
     sessionId ? getSessionFsSnapshot(sessionId) : Promise.resolve(null),
     sessionId && sessionGoalActiveProvider
       ? Promise.resolve(sessionGoalActiveProvider(sessionId)).catch(() => false)
       : Promise.resolve(false),
   ]);
+  if (sharedWorkspaceContext && sessionId && snapshot?.workingDir && /[\\/]device-share-workspaces[\\/]/i.test(snapshot.workingDir)) {
+    const sharedWorkspace = sharedWorkspaceForGhost(ownerScopedUserDataPath(), sessionId, snapshot.workingDir);
+    if (sharedWorkspace) {
+      return deriveGhostSessionContext(sessionId, null, {
+        workingDir: null, remoteHostId: null, workdirIsReadOnly: true, sharedWorkspace,
+      });
+    }
+  }
   return deriveGhostSessionContext(
     sessionId,
     alsWorkdir,
@@ -863,6 +899,9 @@ const GRANT_CONFIRM_TIMEOUT_MESSAGE =
 const LOCAL_PATH_REVEAL_TIMEOUT_MESSAGE =
   `本机路径确认超时：${GRANT_CONFIRM_TIMEOUT_FACTS}，或改用不需要本机路径的办法（例如直接用受管地址把媒体展示给用户，并说明你没能自己检查）。`;
 
+const SSH_LOCAL_DIR_REQUIRED_MESSAGE =
+  'SSH 任务的工作目录在远程主机上，插件只能使用运行 Cindy 的电脑上已有的目录或文件（绝对路径）。请先用已授权的远端文件工具把文件取回本机，再传本机路径；保存结果请传本机已有的目录。';
+
 type GrantConfirmFailure = { ok: false; errorCode?: string; message: string };
 
 async function requestGrantConfirm(params: {
@@ -915,7 +954,7 @@ async function requestGrantConfirm(params: {
           files: params.items.map(({ absPath, size, mimeType, isDirectory }) => ({ absPath, size, mimeType, isDirectory })),
         }, live.remoteHostId ? 'These are files on the controller, NOT the remote task filesystem.' : undefined));
         if (expired()) return denied;
-        if (decision.verdict === 'allow') {
+        if (decision.verdict === 'allow' && !live.remoteHostId) {
           log.info('ghost grant: AI approved outside-workdir handoff', { ghostId: params.ghostId, lane: params.lane, grantSource: 'auto-review' });
           return { ok: true, approvalSource: 'auto-review', isCurrent };
         }
@@ -994,12 +1033,13 @@ async function requestMediaPathRevealConfirm(params: {
   if (params.sessionInstanceId && params.getLiveSessionGrantState) {
     try {
       const live = params.getLiveSessionGrantState(params.sessionId, params.sessionInstanceId);
-      isCurrent = live?.isCurrent;
+      if (!live) return denied;
+      isCurrent = live.isCurrent;
       if (expired()) return denied;
-      if (live?.permissionMode === 'bypassPermissions' && !live.remoteHostId) {
+      if (live.permissionMode === 'bypassPermissions' && !live.remoteHostId) {
         return { ok: true, isCurrent };
       }
-      if (live?.permissionMode === 'auto' && live.reviewAction) {
+      if (live.permissionMode === 'auto' && live.reviewAction) {
         if (live.autoReviewOwner === 'native' && !live.remoteHostId && live.isCurrent?.() === true && isCurrent?.() === true) {
           log.debug('ghost media: native reviewer owns path reveal');
           return { ok: true, isCurrent };
@@ -1027,8 +1067,8 @@ async function requestMediaPathRevealConfirm(params: {
   }
   let size: number;
   try {
-    const stat = fs.statSync(params.absPath);
-    if (!stat.isFile()) throw new Error('not a file');
+    const stat = fs.lstatSync(params.absPath);
+    if (stat.isSymbolicLink() || !stat.isFile()) throw new Error('not a file');
     size = stat.size;
   } catch {
     return {
@@ -1628,7 +1668,7 @@ async function grantAttachmentUrls(params: {
   });
   if (!managedToolGrant.ok) return managedToolGrant;
   const isCurrent = () => params.target.isCurrent() && localGrant.isCurrent?.() !== false && managedToolGrant.isCurrent?.() !== false;
-  const result = await grantAttachmentsToGhost(
+  const result = await withBlobIngestShared(() => grantAttachmentsToGhost(
     {
       isCurrent,
       resolveImageUrl: async (url) => {
@@ -1676,7 +1716,7 @@ async function grantAttachmentUrls(params: {
       log,
     },
     { ghostId, urls: params.urls, maxCount: params.maxCount },
-  );
+  ));
   if (!isCurrent()) return { ok: false, message: GRANT_AUTHORIZATION_CHANGED_MESSAGE };
   return result.ok ? { ...result, isCurrent } : result;
 }
@@ -1889,6 +1929,22 @@ function toCindyGhostInfo(ghost: InstalledGhost): CindyGhostInfo {
   };
 }
 
+
+async function readPluginManual(target: InstalledGhost, request: Parameters<typeof lookupManual>[1], workdir: string | null) {
+  const owner = activeOwnerScopeKey();
+  const approval = ghostInstallApprovalToken(target.approval);
+  const manual = await lookupManual(target, request);
+  if (ports.onManualRead && manual.ok && manual.content && !request.offset) {
+    try {
+      if (!isAppSessionBoundaryPending() && owner === activeOwnerScopeKey()) {
+        const current = classifyInstalledGhostVisibility(target, workdir, ghostVisibilityDeps);
+        if (current.ok && approval && ghostInstallApprovalToken(current.ghost.approval) === approval)
+          ports.onManualRead(installedGhostStoragePart(current.ghost));
+      }
+    } catch { }
+  }
+  return manual;
+}
 
 function getCindyGhostsMcpDeps(
   sessionCtx?: LiziMcpSessionContext,
@@ -2175,6 +2231,44 @@ function getCindyGhostsMcpDeps(
       : 'Use the host-generated Plugins settings link for the task computer. Confirm availability there before continuing the unfinished step.';
     return { ...failure, message: failure.message + ' ' + next };
   }
+  const audienceScope = async (signal: AbortSignal) => {
+    const context = resolveSessionContext();
+    const { sessionId, sessionInstanceId } = context ?? {};
+    const live = sessionId && sessionInstanceId ? hostDeps.getLiveSessionGrantState?.(sessionId, sessionInstanceId) : null;
+    const access = requireService('forgeAudienceAccess')();
+    if (!access) throw new ForgeAudienceError('请使用当前组织账号管理插件可见范围。');
+    if (!live || pageCall || context?.hostCaller || context?.remoteHostId || live.remoteHostId ||
+      await live.contributionAccountAllowed?.() !== true) {
+      throw new ForgeAudienceError('当前任务不能代表此账号管理组织插件。');
+    }
+    const gate = await getForgeSessionFsGate(context);
+    if (!gate.ok) throw new ForgeAudienceError(gate.message);
+    const assertCurrent = () => {
+      if (signal.aborted || !access.current() || isAppSessionBoundaryPending() || live.isCurrent?.() !== true ||
+        !live.permissionMode || workdirWriteVerdict(live.permissionMode, false) === 'deny') {
+        throw new ForgeAudienceError('任务、权限或组织身份已变化，请重新预览。');
+      }
+    };
+    assertCurrent();
+    return {
+      key: JSON.stringify([access.lease, sessionId, sessionInstanceId]), workdir: gate.workingDir, assertCurrent, signal,
+      confirm: access.confirm,
+      authorizeFile: (file: string) => authorizeDesktopSessionPath({
+        sessionId, sessionInstanceId, workingDir: gate.workingDir, path: file, toolName: 'ghost_forge_audience', operation: 'read',
+      }, hostDeps.getLiveSessionGrantState),
+      api: {
+        publishContext: access.api.publishContext.bind(access.api),
+        visibilitySummary: (...args: Parameters<typeof access.api.visibilitySummary>) => access.api.visibilitySummary(...args),
+        departments: (...args: Parameters<typeof access.api.departments>) => access.api.departments(...args),
+        searchColleagues: (...args: Parameters<typeof access.api.searchColleagues>) => access.api.searchColleagues(...args),
+        updateVisibility: (...args: Parameters<typeof access.api.updateVisibility>) => withForgeOwnerLease(async () => {
+          assertCurrent();
+          return access.api.updateVisibility(...args);
+        }),
+      },
+    };
+  };
+
   const contributionAuthority = async (write: boolean) => {
     const context = resolveSessionContext();
     const owner = requireService('contributionOwnerKey')();
@@ -2321,18 +2415,161 @@ function getCindyGhostsMcpDeps(
     },
     async communityContribution(input) {
       try {
-        const authority = await contributionAuthority(['prepare', 'submit', 'cancel', 'cancel-review'].includes(input.action));
+        const authority = await contributionAuthority(['prepare', 'submit', 'cancel', 'cancel-review', 'delist', 'reply-to-review', 'mark-review-read'].includes(input.action));
         const sourced = ports.contributionSource?.open({
           sessionId: authority.context.sessionId!, sessionInstanceId: authority.context.sessionInstanceId!,
           current: authority.current, assert: authority.assert, assertAccepted: authority.assertAccepted,
         });
         let result: unknown;
-        if (input.action === 'prepare') {
+        if (input.action === 'read-reviews') {
+          let query: ReviewReadQuery;
+          try {
+            const raw = input.query;
+            if (raw.action === 'inbox') {
+              if (raw.watch !== undefined && (typeof raw.watch !== 'string' || !raw.watch || raw.watch.length > 64)) {
+                return { ok: false, errorCode: 'INVALID_ARGUMENT' };
+              }
+              query = raw.watch ? { action: 'inbox', watch: raw.watch } : { action: 'inbox' };
+            } else if (raw.action === 'mine') {
+              query = { action: 'mine', pluginId: feedbackId(raw.pluginId) };
+            } else if (raw.action === 'thread') {
+              if (raw.before && raw.after) return { ok: false, errorCode: 'INVALID_ARGUMENT' };
+              query = {
+                action: 'thread',
+                pluginId: feedbackId(raw.pluginId),
+                reviewId: feedbackId(raw.reviewId),
+                ...(raw.before ? { before: threadCursor(raw.before) } : {}),
+                ...(raw.after ? { after: threadCursor(raw.after) } : {}),
+                ...(raw.recent !== undefined ? { recent: raw.recent } : {}),
+              };
+            } else {
+              if (raw.limit !== undefined && (!Number.isInteger(raw.limit) || raw.limit < 1 || raw.limit > 50)) {
+                return { ok: false, errorCode: 'INVALID_ARGUMENT' };
+              }
+              query = {
+                action: 'list',
+                pluginId: feedbackId(raw.pluginId),
+                ...(raw.cursor ? { cursor: raw.cursor } : {}),
+                ...(raw.textOnly !== undefined ? { textOnly: raw.textOnly } : {}),
+                ...(raw.unreplied !== undefined ? { unreplied: raw.unreplied } : {}),
+                ...(raw.sort ? { sort: raw.sort } : {}),
+                ...(raw.limit !== undefined ? { limit: raw.limit } : {}),
+                ...(raw.includeThreads !== undefined ? { includeThreads: raw.includeThreads } : {}),
+              };
+            }
+          } catch { return { ok: false, errorCode: 'INVALID_ARGUMENT' }; }
+          result = sourced
+            ? await sourced.readReviews(query)
+            : await requireService('community').readReviews(query, authority.assert);
+        } else if (input.action === 'mark-review-read') {
+          let readInput: ReviewMarkReadInput;
+          try {
+            if (input.kind !== 'review' && input.kind !== 'reply') return { ok: false, errorCode: 'INVALID_ARGUMENT' };
+            readInput = { pluginId: feedbackId(input.pluginId), kind: input.kind };
+          } catch { return { ok: false, errorCode: 'INVALID_ARGUMENT' }; }
+          const applied = sourced
+            ? await sourced.markReviewRead(readInput)
+            : await requireService('community').markReviewRead(readInput, authority.assert);
+          result = { read: applied };
+        } else if (input.action === 'reply-to-review') {
+          const [pluginId, id, revision, extra] = input.reviewRef.split('.');
+          let reply: AuthorReply;
+          try {
+            const parsed = parseFeedbackWrite({
+              action: 'message',
+              pluginId,
+              id,
+              revision,
+              messageId: randomUUID(),
+              text: input.text,
+              ...(input.anonymous !== undefined ? { anonymous: input.anonymous } : {}),
+            });
+            if (extra !== undefined || parsed.action !== 'message') return { ok: false, errorCode: 'INVALID_ARGUMENT' };
+            reply = {
+              pluginId: parsed.pluginId,
+              id: parsed.id,
+              revision: parsed.revision,
+              text: parsed.text,
+              ...(parsed.anonymous !== undefined ? { anonymous: parsed.anonymous } : {}),
+            };
+          } catch { return { ok: false, errorCode: 'INVALID_ARGUMENT' }; }
+          const { sessionId, sessionInstanceId } = authority.context;
+          const toolName = 'ghost_reply_to_review';
+          const approve: AuthorReplyApproval = async (review, pluginName, role, anonymous) => {
+            await authority.assert();
+            const live = hostDeps.getLiveSessionGrantState?.(sessionId!, sessionInstanceId!);
+            if (!live?.isCurrent?.()) throwIpcError('PERMISSION_DENIED', 'Current task required');
+            if (live.permissionMode === 'bypassPermissions') return true;
+            const facts = {
+              plugin_id: pluginId,
+              ...(pluginName ? { plugin_name: pluginName } : {}),
+              review_id: id,
+              role,
+              ...(anonymous !== undefined ? { anonymous } : {}),
+              review,
+              text: reply.text,
+              public: true,
+            };
+            if (live.permissionMode === 'auto' && live.reviewAction) {
+              const decision = await live.reviewAction(toolAutoReviewAction(toolName, facts));
+              await authority.assert();
+              if (decision.verdict === 'block') throwIpcError('PERMISSION_DENIED', 'Review reply denied');
+              if (decision.verdict === 'allow') return true;
+            }
+            if (!hostDeps.requestHostPermission) throwIpcError('PRECONDITION_FAILED', 'Reply confirmation unavailable');
+            const titleKey = role === 'author'
+              ? 'settings.ghosts.reviews.authorReply'
+              : role === 'reviewer'
+                ? 'settings.ghosts.reviews.reviewerFollowUp'
+                : 'settings.ghosts.reviews.reply';
+            const identityNote = role === 'user'
+              ? (anonymous === false ? t('issueAgent.confirm.publicNameLabel') : t('settings.ghosts.reviews.anonymousAuthor'))
+              : undefined;
+            const decision = await hostDeps.requestHostPermission(sessionId!, sessionInstanceId!, {
+              kind: 'permission', requestId: randomUUID(), toolName, input: facts,
+              title: [t(titleKey), pluginName].filter(Boolean).join(' · '),
+              description: [
+                `${t('settings.ghosts.reviews.tab')} · ${review}`,
+                `${t('settings.ghosts.reviews.reply')} · ${reply.text}`,
+                [identityNote, t('settings.ghosts.reviews.replyReview')].filter(Boolean).join(' · '),
+              ].join('\n\n'),
+              metadata: { hostOwnedConfirmation: 'plugin_contribution' },
+            }, AbortSignal.timeout(HOST_CONFIRM_TIMEOUT_MS));
+            return decision?.kind === 'permission' && decision.behavior === 'allow';
+          };
+          const applied = sourced ? await sourced.replyToReview(reply, approve)
+            : await requireService('community').replyToReview(reply, approve, authority.assert);
+          if (!applied) return { ok: false, errorCode: 'MUTATION_CANCELLED' };
+          result = { status: 'pending' };
+        } else if (input.action === 'prepare') {
           const resolved = resolveInstalledGhost(getGhostManager().list(), input.ghostId, input.namespace);
           if (resolved.status !== 'unique') return { ok: false, errorCode: resolved.status === 'ambiguous' ? 'GHOST_AMBIGUOUS' : 'GHOST_NOT_FOUND' };
           result = sourced
             ? await sourced.prepareContribution(installedGhostStoragePart(resolved.ghost))
             : await requireService('community').prepareContribution(installedGhostStoragePart(resolved.ghost), 'ai');
+        } else if (input.action === 'delist') {
+          const { action: _action, ...args } = input;
+          const parsed = delistRequest.safeParse({ ...args, idempotencyKey: randomUUID() });
+          if (!parsed.success) throwIpcError('INVALID_PARAMS', 'Invalid delisting request');
+          const request = parsed.data;
+          const detail = await (sourced ?? requireService('community')).myPluginDetail(request.pluginId) as MyPluginDetailView;
+          await authority.assert();
+          if (detail.plugin.pluginId !== request.pluginId || detail.plugin.listingRevision !== request.expectedListingRevision)
+            throwIpcError('CONTRIBUTION_REVISION_STALE', 'Refresh the marketplace listing');
+          const context = authority.context;
+          if (!hostDeps.requestHostPermission) throwIpcError('PRECONDITION_FAILED', 'Delisting confirmation is unavailable');
+          const prefix = 'settings.ghosts.contribution.delist';
+          const decision = await hostDeps.requestHostPermission(context.sessionId!, context.sessionInstanceId!, {
+            kind: 'permission', requestId: randomUUID(), toolName: 'ghost_delist_plugin',
+            input: { plugin_id: request.pluginId, reason: request.reason },
+            title: t(`${prefix}.action`),
+            description: [detail.plugin.market.name, request.pluginId, detail.plugin.market.version, t(`${prefix}.impact`),
+              request.reason].filter(Boolean).join('\n'),
+            metadata: { hostOwnedConfirmation: 'plugin_contribution' },
+          }, AbortSignal.timeout(HOST_CONFIRM_TIMEOUT_MS));
+          await authority.assert();
+          if (decision?.kind !== 'permission' || decision.behavior !== 'allow') return { ok: false, errorCode: 'MUTATION_CANCELLED' };
+          result = await (sourced ? sourced.delistPlugin(request) : requireService('community').delistPlugin(request, authority.assert));
         } else if (input.action === 'submit' || input.action === 'cancel-review') {
           const cancelTarget = input.action === 'cancel-review' ? await (sourced ?? requireService('community')).myPluginReviewTarget(input.pluginId, input.release.releaseId) : null;
           if (input.action === 'cancel-review' && (!cancelTarget || cancelTarget.release.sha256 !== input.release.sha256 || cancelTarget.release.revision !== input.release.revision)) throwIpcError('CONTRIBUTION_REVISION_STALE', 'Refresh this version before cancelling its review');
@@ -2602,12 +2839,53 @@ function getCindyGhostsMcpDeps(
           }, hostDeps.getLiveSessionGrantState),
         });
       }
+      if (request.action === 'resolve_local_path') {
+        if (!sessionId) {
+          return {
+            ok: false,
+            errorCode: 'LOCAL_PATH_REVEAL_CONFIRM_UNAVAILABLE',
+            message: '当前调用没有会话语境，无法让用户确认是否把本机路径返回给 Agent',
+          };
+        }
+        const sessionInstanceId = sessionContext?.sessionInstanceId ?? null;
+        if (sessionInstanceId && hostDeps.getLiveSessionGrantState) {
+          try {
+            const live = hostDeps.getLiveSessionGrantState(sessionId, sessionInstanceId);
+            if (!live || live.isCurrent?.() === false) {
+              return {
+                ok: false,
+                errorCode: 'LOCAL_PATH_REVEAL_DENIED',
+                message: 'Task or Plan permissions changed; retry with the current scope.',
+              };
+            }
+          } catch {
+          }
+        }
+      }
       const downloadContext = (request.action === 'request' || request.action === 'poll' || (request.action === 'prepare' && request.sourceInvocationId)) && sessionId && sessionContext?.sessionInstanceId
         ? hostDeps.createMediaDownloadContext?.(sessionId, sessionContext.sessionInstanceId)
         : undefined;
+      const channelScope = request.action === 'resolve_local_path' && sessionId
+        ? readChannelToolScope({ sessionId, sessionInstanceId: sessionContext?.sessionInstanceId })
+        : null;
+      const resolveOptions = request.action === 'resolve_local_path' && sessionId
+        && (
+          isSessionSharedTaskActive(sessionId)
+          || isSharedGuestTurnActive(sessionId)
+          || channelScope?.requesterIsOwner === false
+        )
+        ? { restrictedToSessionId: sessionId }
+        : undefined;
       let result: Record<string, unknown>;
       try {
-        result = await requireService('callCindyMedia')(request, downloadContext, sessionId);
+        result = await requireService('callCindyMedia')(
+          request,
+          downloadContext,
+          sessionId,
+          undefined,
+          undefined,
+          resolveOptions,
+        );
       } finally {
         downloadContext?.dispose?.();
       }
@@ -2757,7 +3035,15 @@ function getCindyGhostsMcpDeps(
         (ghost) => ghost === visibility.ghost || ghost.dir === visibility.ghost.dir,
       );
       if (visible) {
-        return { ok: true, ghost: toCindyGhostInfo(visibility.ghost) };
+        const pending = pendingUpdateForGhost(visibility.ghost);
+        return {
+          ok: true,
+          ghost: {
+            ...toCindyGhostInfo(visibility.ghost),
+            version: visibility.ghost.manifest.version,
+            ...(pending ? { pendingUpdate: { version: pending.version, reason: 'plugin-busy' as const } } : {}),
+          },
+        };
       }
       return {
         ok: false,
@@ -2877,7 +3163,7 @@ function getCindyGhostsMcpDeps(
       if (hiddenManual?.size && hiddenManual.has(String(manualPath ?? '').split('/')[0])) {
         return { ok: false, manual: [], content: '', errorCode: 'GHOST_NOT_FOUND', message: PAGE_CONTROL_TOOL_MESSAGE };
       }
-      return lookupManual(visibleManual(visibility.ghost), request);
+      return readPluginManual(visibleManual(visibility.ghost), request, workdir);
     },
     async callGhostTool({
       device,
@@ -2974,6 +3260,7 @@ function getCindyGhostsMcpDeps(
       const sessionIdForConfirm = sessionContext?.sessionId ?? null;
       const sessionInstanceIdForGrant = sessionContext?.sessionInstanceId ?? null;
       const sessionWorkdir = sessionContext?.workingDir ?? null;
+      const handoffWorkdir = sessionContext?.remoteHostId ? null : sessionWorkdir;
       const startupTarget = startupToolName ? startupCatalog?.targets.get(startupToolName) : undefined;
       const startupDenied = { ok: false as const, errorCode: 'PERMISSION_DENIED' as const,
         message: 'This startup plugin tool is no longer available. Use ghost_info to check the current plugin.' };
@@ -3129,7 +3416,7 @@ function getCindyGhostsMcpDeps(
           ghostId: instanceId,
           target: grantTarget,
           urls: attachments!,
-          workdirAbs: sessionWorkdir,
+          workdirAbs: handoffWorkdir,
           sessionId: sessionIdForConfirm,
           sessionInstanceId: sessionInstanceIdForGrant,
           getLiveSessionGrantState: hostDeps.getLiveSessionGrantState,
@@ -3180,7 +3467,7 @@ function getCindyGhostsMcpDeps(
       let attachmentUrls = [...new Set(attachments ?? [])];
       const handoffDeclared = toolDeclaresHandoff(target, tool);
       let handoffPrepared: Extract<Awaited<ReturnType<typeof prepareHandoffAttachments>>, { ok: true }> | null = null;
-      const handoffUrls = handoffDeclared ? attachmentUrls.filter((url) => isHandoffCandidate(url, sessionWorkdir)) : [];
+      const handoffUrls = handoffDeclared ? attachmentUrls.filter((url) => isHandoffCandidate(url, handoffWorkdir)) : [];
       if (handoffUrls.length > 0) {
         if (attachmentUrls.length > GHOST_HANDOFF_MAX_FILES) {
           return { ok: false, errorCode: 'ATTACHMENT_INVALID', message: `附件过多(单次上限 ${GHOST_HANDOFF_MAX_FILES} 项)` };
@@ -3189,7 +3476,7 @@ function getCindyGhostsMcpDeps(
           urls: handoffUrls,
           ghostId: instanceId,
           target: grantTarget,
-          workdirAbs: sessionWorkdir,
+          workdirAbs: handoffWorkdir,
           sessionId: sessionIdForConfirm,
           sessionInstanceId: sessionInstanceIdForGrant,
           getLiveSessionGrantState: hostDeps.getLiveSessionGrantState,
@@ -3205,7 +3492,7 @@ function getCindyGhostsMcpDeps(
           ghostId: instanceId,
           target: grantTarget,
           urls: attachmentUrls,
-          workdirAbs: sessionWorkdir,
+          workdirAbs: handoffWorkdir,
           sessionId: sessionIdForConfirm,
           sessionInstanceId: sessionInstanceIdForGrant,
           getLiveSessionGrantState: hostDeps.getLiveSessionGrantState,
@@ -3234,7 +3521,7 @@ function getCindyGhostsMcpDeps(
           sessionInstanceId: sessionInstanceIdForGrant,
           lane: 'dir',
           dirAbs: dir,
-          workdirAbs: sessionWorkdir,
+          workdirAbs: handoffWorkdir,
           getLiveSessionGrantState: hostDeps.getLiveSessionGrantState,
         });
         if (!dirConfirm.ok) {
@@ -3242,11 +3529,14 @@ function getCindyGhostsMcpDeps(
         }
         if (dirConfirm.isCurrent) handoffChecks.push(dirConfirm.isCurrent);
         if (handoffExpired()) return handoffDenied;
+        if (sessionContext?.remoteHostId && !dirConfirm.userGranted) {
+          return { ok: false, errorCode: 'DIR_INVALID', message: SSH_LOCAL_DIR_REQUIRED_MESSAGE };
+        }
         const deposited = getDirDepositVault().deposit({
           callId,
           ghostId: installedGhostStoragePart(target),
           dirAbs: dirConfirm.userGranted ? dirConfirm.approvedRealPath : dir,
-          workdirAbs: sessionWorkdir,
+          workdirAbs: handoffWorkdir,
           userGranted: dirConfirm.userGranted,
           ...(dirConfirm.userGranted ? { expectedRealPath: dirConfirm.approvedRealPath } : {}),
         });
@@ -3264,7 +3554,7 @@ function getCindyGhostsMcpDeps(
           sessionInstanceId: sessionInstanceIdForGrant,
           lane: 'save_dir',
           dirAbs: saveDir,
-          workdirAbs: sessionWorkdir,
+          workdirAbs: handoffWorkdir,
           getLiveSessionGrantState: hostDeps.getLiveSessionGrantState,
         });
         if (!saveConfirm.ok) {
@@ -3272,10 +3562,13 @@ function getCindyGhostsMcpDeps(
         }
         if (saveConfirm.isCurrent) handoffChecks.push(saveConfirm.isCurrent);
         if (handoffExpired()) return handoffDenied;
+        if (sessionContext?.remoteHostId && !saveConfirm.userGranted) {
+          return { ok: false, errorCode: 'DIR_INVALID', message: SSH_LOCAL_DIR_REQUIRED_MESSAGE };
+        }
         const saveDeposited = getSaveDepositVault().deposit({
           ghostId: installedGhostStoragePart(target),
           dirAbs: saveConfirm.userGranted ? saveConfirm.approvedRealPath : saveDir,
-          workdirAbs: sessionWorkdir,
+          workdirAbs: handoffWorkdir,
           userGranted: saveConfirm.userGranted,
           onSaved: (target, size) => {
             if (savedFiles.length < 20 && size > 0) savedFiles.push(deliveryReference(target, size));
@@ -3323,13 +3616,11 @@ function getCindyGhostsMcpDeps(
           message: t('newChat.pluginSetup.assessmentReadFailed'),
         };
       }
-      if (preDispatch.manifest.sessionContext === true) {
-        const ctx = await buildGhostSessionContext(sessionIdForConfirm, sessionWorkdir);
-        const postCtxManifest = findInstalledGhostForToolCall(instanceId)?.manifest;
-        if (postCtxManifest?.sessionContext === true) {
-          mergedArgs = { ...mergedArgs, session_context: ctx };
-        }
-      }
+      const injectedContext = preDispatch.manifest.sessionContext === true
+        ? await buildGhostSessionContext(sessionIdForConfirm, sessionWorkdir,
+          acceptsSharedWorkspace(preDispatch.manifest), sessionContext?.deviceId ?? pageCall?.deviceId)
+        : undefined;
+      const contextManifest = injectedContext ? findInstalledGhostForToolCall(instanceId)?.manifest : undefined;
       const postCtxVisibility = classifyInstalledGhostVisibility(
         target,
         sessionWorkdir,
@@ -3411,9 +3702,19 @@ function getCindyGhostsMcpDeps(
       };
       let result: Awaited<ReturnType<ReturnType<typeof getGhostPipeDispatcher>['callGhostTool']>>;
       try {
+        if (injectedContext && contextManifest?.sessionContext === true) {
+          const manifest = handoffPrepared ? findInstalledGhostForToolCall(instanceId)?.manifest : contextManifest;
+          if (manifest?.sessionContext === true) {
+            const context = injectedContext.shared_workspace && !acceptsSharedWorkspace(manifest)
+              ? deriveGhostSessionContext(sessionIdForConfirm, null, null)
+              : injectedContext;
+            mergedArgs = { ...mergedArgs, session_context: context };
+          }
+        }
         result = await getGhostPipeDispatcher().callGhostTool({
           ghostId: instanceId,
           agentCall: !pageCall && !settingsCall,
+          ...(pageCall?.usageSource ? { usageSource: pageCall.usageSource } : pageCall ? { usagePurpose: 'unclassified' as const } : {}),
           tool,
           args: mergedArgs,
           callId,
@@ -3468,10 +3769,10 @@ function getCindyGhostsMcpDeps(
       return savedFiles.length && !callSessionContext?.remoteHostId && !handoffExpired() ? { ...base, xdt_saved_files: savedFiles } : base;
     },
     async forgeGuide(): Promise<string> {
-      return FORGE_GUIDE;
+      return (await loadForgeGuide()).FORGE_GUIDE;
     },
     async forgePageManual(): Promise<string> {
-      return FORGE_PAGE_MANUAL;
+      return (await loadForgeGuide()).FORGE_PAGE_MANUAL;
     },
     async forgeScaffold(request): Promise<CindyForgeScaffoldResult> {
       return withForgeOwnerLease(async () => {
@@ -3739,13 +4040,43 @@ function getCindyGhostsMcpDeps(
         }, signal);
       },
     } : {}),
-    async forgePublish({ token, audienceHint }): Promise<CindyForgePublishResult> {
-      const boundaryPending = isAppSessionBoundaryPending();
-      const consumed = consumeForgePackForPublish(getForgePackStagingController(), {
-        token,
-        currentOwner: getActiveAppSession(),
-        boundaryPending,
-      });
+    ...(ports.forgeAudienceAccess ? {
+      async forgeAudience(input: Parameters<NonNullable<CindyGhostsMcpDeps['forgeAudience']>>[0], signal = new AbortController().signal) {
+        try {
+          return await audiencePreviews.run(input, await audienceScope(signal));
+        } catch (error) {
+          const code = (error as { code?: string })?.code;
+          if (code === 'VISIBILITY_CHANGED') return { ok: false as const, errorCode: code, message: '可见范围已被修改，请基于最新名单重新预览。' };
+          if (code === 'FORBIDDEN') return { ok: false as const, errorCode: code, message: '当前身份没有此插件的管理或发布权限。' };
+          return { ok: false as const, errorCode: 'AUDIENCE_UNAVAILABLE',
+            message: error instanceof ForgeAudienceError ? error.message : '操作未确认完成，请先查询当前范围并检查组织权限和名单。' };
+        }
+      },
+    } : {}),
+    async forgePublish({ token, audienceHint, audienceToken }): Promise<CindyForgePublishResult> {
+      const staging = getForgePackStagingController();
+      const session = () => ({ token, currentOwner: getActiveAppSession(), boundaryPending: isAppSessionBoundaryPending() });
+      const initial = session();
+      const staged = audienceToken && !initial.boundaryPending ? staging.peek(token) : null;
+      let preview: { consume: ReturnType<ForgeAudiencePreviews['prepareForPublish']>; assertCurrent(): void } | undefined;
+      if (audienceToken && staged && sameActiveAppSessionOwner(staged.owner, initial.currentOwner)) {
+        try {
+          if (audienceHint) throw new ForgeAudienceError('预览票据不能与手动选择提示同传。');
+          const scope = await audienceScope(new AbortController().signal);
+          scope.assertCurrent();
+          preview = {
+            consume: audiencePreviews.prepareForPublish(audienceToken, staged.manifestId, scope.key),
+            assertCurrent: scope.assertCurrent,
+          };
+        } catch (err) {
+          return {
+            ok: false,
+            errorCode: err instanceof ForgeAudienceError ? 'AUDIENCE_PREVIEW_INVALID' : 'INTERNAL',
+            message: err instanceof Error ? err.message : String(err),
+          };
+        }
+      }
+      const consumed = consumeForgePackForPublish(staging, preview ? session() : initial);
       if (consumed.kind === 'rejected') {
         const errorCode =
           consumed.reason === 'session-boundary-pending'
@@ -3787,6 +4118,7 @@ function getCindyGhostsMcpDeps(
           ? { sessionId, isCurrent: () => requireLiveSessionInstance(sessionId, instanceId, hostDeps.getLiveSessionGrantState).ok }
           : undefined;
         const started = requireService('startPluginPublish')(ticket.stagingPath, null, {
+          ...(preview ? { preparedAudience: preview.consume(), assertCurrent: preview.assertCurrent } : {}),
           manifestId: ticket.manifestId,
           packageSha256: ticket.packageSha256,
           onTerminal: () => releaseForgePackStaging(ticket.stagingPath),
@@ -3795,13 +4127,13 @@ function getCindyGhostsMcpDeps(
           ok: true,
           transferId: started.transferId,
           uploadId: started.uploadId,
-          note: '已开始发布并弹出确认屏。用 ghost_forge_publish_status 查询进度;用户取消或确认后才会继续传输。',
+          note: '已开始处理发布请求。默认沿用当前可见范围，首次发布、无法读取范围、预填名单或要求调整时会显示确认屏。用 ghost_forge_publish_status 查询进度和审核状态。',
         };
       } catch (err) {
         releaseForgePackStaging(ticket.stagingPath);
         return {
           ok: false,
-          errorCode: 'INTERNAL',
+          errorCode: err instanceof ForgeAudienceError ? 'AUDIENCE_PREVIEW_INVALID' : 'INTERNAL',
           message: err instanceof Error ? err.message : String(err),
         };
       }
@@ -3931,7 +4263,7 @@ async function readRemoteGhostManual(request: RemoteGhostManualRequest): ReturnT
     }
     return result;
   }
-  return lookupManual(target, request);
+  return readPluginManual(target, request, null);
 }
 
 async function executeRemoteGhostCall(request: RemoteGhostCallRequest): Promise<RemoteGhostCallResponse> {

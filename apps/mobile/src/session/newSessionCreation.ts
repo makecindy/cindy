@@ -12,6 +12,7 @@ import { isTransientRemoteError, withTransientRemoteRetry } from '@/device-link/
 import { formatRemoteError, isAutoRecoveringRemoteError } from '@/device-link/remoteStatus';
 import type { MobileMakerTransport, MobileOrcaEnableOptions } from '@/device-link/mobileMakerTransport';
 import { describeOrcaError, enableOrcaTeam, rememberOrcaStartFailure, type OrcaWorkerFormValue } from '@/session/orcaTeam';
+import { syncCreationOrcaEnable } from './orcaEnableOptions';
 import { buildQueuedTextMessage } from '@/session/inputProjection';
 import {
   extractMobileSessionReferences,
@@ -493,7 +494,7 @@ export async function prepareNewSessionCreationForEdit(
         emit();
       }, { maxAttempts: 2 });
     } catch (err) {
-      if (isStaleNewSessionOwnerError(err)) {
+      if (isStaleNewSessionOwnerError(err) || !isTaskOwnerCurrent(task)) {
         cancelStaleOwnerTask(task);
         return null;
       }
@@ -629,27 +630,73 @@ export async function withNewSessionCreationRemoval<T>(
   if (localFailure && !release) throw new Error(i18n.t('session.new.worktreeCleanupPending'));
   const retire = async (preserveUnsent = false) => {
     if (!isCurrent()) return;
-    const group = getCurrentMobileOutboxRecords().filter(r => r.deviceId === deviceId && r.item.sessionId === sessionId);
-    const preserveFollowUps = preserveUnsent && group.some(r => r.creation && (isCommittedCreationInput(r) || r.enqueueStarted));
-    let hasRecovery = localFailure || !!savedDraft;
-    for (const record of group) {
-      if (!isMobileAuthOwnerCurrent(owner)) throw new Error('STALE_AUTH_OWNER');
-      if (!isCurrent()) return;
-      if (preserveFollowUps && !record.creation) continue;
-      hasRecovery = true;
-      if (preserveUnsent && isCommittedCreationInput(record)) {
-        await mobileDurableOutbox.update(record, { state: 'failed', error: undefined });
-        continue;
+    const releaseRetire = holdDurableOutboxCreation(sessionId);
+    try {
+      const readAfterConflict = (error: unknown, previous: DurableOutboxRecord) => {
+        if (!isMobileAuthOwnerCurrent(owner)) throw new Error('STALE_AUTH_OWNER');
+        if (!isCurrent()) return null;
+        if (!(error instanceof Error) || error.message !== 'OUTBOX_STALE_WRITE') throw error;
+        const current = getCurrentMobileOutboxRecords().find(r => r.deviceId === deviceId
+          && r.item.sessionId === sessionId && r.item.clientId === previous.item.clientId);
+        if (!current || current.historyConfirmed || current.cancelRequested) return null;
+        if (current === previous || current.accountId !== previous.accountId
+          || current.localSeq !== previous.localSeq || current.createdAt !== previous.createdAt
+          || !!current.creation !== !!previous.creation
+          || (isDurableCreationDraft(current) && !isDurableCreationDraft(previous))) throw error;
+        return current;
+      };
+      const group = getCurrentMobileOutboxRecords().filter(r => r.deviceId === deviceId && r.item.sessionId === sessionId);
+      let preserveFollowUps = preserveUnsent && group.some(r => r.creation && (isCommittedCreationInput(r) || r.enqueueStarted));
+      let hasRecovery = localFailure || !!savedDraft;
+      const retireRecord = async (initial: DurableOutboxRecord) => {
+        let current = initial;
+        for (;;) {
+          if (!isMobileAuthOwnerCurrent(owner)) throw new Error('STALE_AUTH_OWNER');
+          if (!isCurrent()) return;
+          const preserveCommitted = preserveUnsent && isCommittedCreationInput(current);
+          if (preserveUnsent && current.creation && current.enqueueStarted) {
+            preserveFollowUps = true;
+            return;
+          }
+          if (preserveCommitted) preserveFollowUps = true;
+          try {
+            if (preserveCommitted) {
+              await mobileDurableOutbox.update(current, { state: 'failed', error: undefined });
+            } else {
+              await mobileDurableOutbox.update(current, {
+                suspended: true, state: 'host-owned', cleanupOutcome: 'cancelled', cancelRequested: true, error: undefined,
+              });
+            }
+            return;
+          } catch (error) {
+            const next = readAfterConflict(error, current);
+            if (!next) return;
+            if (preserveUnsent && next.creation && (isCommittedCreationInput(next) || next.enqueueStarted)) {
+              preserveFollowUps = true;
+              current = next;
+              continue;
+            }
+            if (hasUncreatedHostSession(next) && !canDiscardUncreatedSession(next)) throw error;
+            if (hasUncreatedHostSession(current) && !hasUncreatedHostSession(next)) throw error;
+            if (isDurableOutboxUnsent(current) && !isDurableOutboxUnsent(next)) throw error;
+            current = next;
+          }
+        }
+      };
+      for (const record of group) {
+        if (!isMobileAuthOwnerCurrent(owner)) throw new Error('STALE_AUTH_OWNER');
+        if (!isCurrent()) return;
+        if (preserveFollowUps && !record.creation) continue;
+        hasRecovery = true;
+        await retireRecord(record);
       }
-      if (preserveUnsent && record.creation && record.enqueueStarted) continue;
-      await mobileDurableOutbox.update(record, {
-        suspended: true, state: 'host-owned', cleanupOutcome: 'cancelled', cancelRequested: true, error: undefined,
-      });
+      if (!isMobileAuthOwnerCurrent(owner)) throw new Error('STALE_AUTH_OWNER');
+      if (!hasRecovery || !isCurrent()) return;
+      dismissNewSessionCreation(sessionId, { removeSyntheticRow: true });
+      dismissRecoveredPrecreatedSession({ sessionId, deviceId });
+    } finally {
+      releaseRetire();
     }
-    if (!isMobileAuthOwnerCurrent(owner)) throw new Error('STALE_AUTH_OWNER');
-    if (!hasRecovery || !isCurrent()) return;
-    dismissNewSessionCreation(sessionId, { removeSyntheticRow: true });
-    dismissRecoveredPrecreatedSession({ sessionId, deviceId });
   };
   try {
     const unresolvedCreation = getCurrentMobileOutboxRecords().some(record => record.deviceId === deviceId
@@ -853,7 +900,17 @@ export async function appendNewSessionEditComposer(sessionId: string, deviceId: 
       }
       await mobileDurableOutbox.update(record, {
         ...(input.draftHandoff ? { draftHandoff: input.draftHandoff } : {}),
-        creation: { ...record.creation, draft: nextDraft, notice },
+        creation: {
+          ...record.creation,
+          draft: nextDraft,
+          orcaEnable: syncCreationOrcaEnable({
+            collabDraft: record.creation.collabDraft,
+            firstMessage: nextDraft.firstMessage,
+            existingOrcaEnable: record.creation.orcaEnable,
+            collabApplied: record.creation.collabApplied,
+          }),
+          notice,
+        },
         uploads: [...record.uploads, ...copies.uploads],
         item: { ...record.item,
           text: [record.item.text, input.text].filter(Boolean).join('\n\n'),

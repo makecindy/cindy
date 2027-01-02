@@ -138,4 +138,22 @@ describe('Node runtime packaging contract', () => {
     expect(adapter).toContain('GHOST_NODE_CHILD_MODE_FLAG');
     expect(adapter).toContain('utilityProcess.fork');
   });
+
+  it('LSP 启动器遵守 RunAsNode=false 契约，不使用 process.execPath 或 ELECTRON_RUN_AS_NODE', () => {
+    const forge = fs.readFileSync(path.join(desktopRoot, 'forge.config.ts'), 'utf8');
+    const repoRoot = path.resolve(desktopRoot, '..', '..');
+    const launcherDir = path.join(repoRoot, 'packages/lizi-mcps/src/lsp/launcher');
+    const launcherFiles = fs
+      .readdirSync(launcherDir)
+      .filter((name) => name.endsWith('.ts'))
+      .sort();
+
+    expect(forge).toContain('[FuseV1Options.RunAsNode]: false');
+    expect(launcherFiles.length).toBeGreaterThan(0);
+    for (const file of launcherFiles) {
+      const source = fs.readFileSync(path.join(launcherDir, file), 'utf8');
+      expect(source).not.toContain('ELECTRON_RUN_AS_NODE');
+      expect(source).not.toContain('process.execPath');
+    }
+  });
 });

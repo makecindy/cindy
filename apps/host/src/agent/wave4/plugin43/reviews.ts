@@ -1,3 +1,4 @@
+import { delistRequest } from '../../../../../desktop/src/shared/pluginContributionContract.js';
 import { z } from 'zod';
 import { matchesHostIpcOwnerStamp, type HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
 import { getCurrentDbClientSnapshot } from '../../../../../desktop/src/main/localDb/client/current.js';
@@ -47,7 +48,7 @@ function membership(ports: PluginReviewPorts, owner: string) {
 export function createPluginReviewSource(ports: PluginReviewPorts) {
   return function capture(name: string, request: HostIpcHandlerContext, grant: Grant) {
     if (name !== 'plugin-contributions:review-updates' && name !== 'plugin-author:review-updates' &&
-        name !== 'plugin-contributions:mark-review-read' && name !== 'plugin-contributions:cancel-review') return null;
+        name !== 'plugin-contributions:delist' && name !== 'plugin-contributions:mark-review-read' && name !== 'plugin-contributions:cancel-review') return null;
     const { registration, signal } = grant;
     const { document, owner, connection } = registration;
     const stamp = { ...owner };
@@ -100,6 +101,8 @@ export function createPluginReviewSource(ports: PluginReviewPorts) {
     async function execute(raw: unknown) {
       write();
       switch (name) {
+        case 'plugin-contributions:delist':
+          return runtime.contributions.delistPlugin(parse(delistRequest, raw), undefined, scope);
         case 'plugin-contributions:cancel-review': {
           const { pluginId, release } = parse(cancel, raw);
           return runtime.contributions.cancelPluginReview(pluginId, release, undefined, scope);

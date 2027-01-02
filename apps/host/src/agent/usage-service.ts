@@ -142,15 +142,16 @@ export interface HostCodexRateLimitsPorts {
 export interface HostUsagePorts {
   readApiKey?(): string | null;
   readClaudeAccountUsageSnapshot?(): ClaudeAccountUsageSnapshot | null;
+  peekClaudeAccountUsageSnapshot?(): ClaudeAccountUsageSnapshot | null;
   readClaudeAccountQuotaClear?(): ClaudeQuotaClear | null;
   triggerClaudeAccountUsageRefresh?(force: boolean): Promise<void>;
   readClaudeSubscriptionUsageSnapshot?(
     providerId?: string,
-    options?: { fresh?: boolean },
+    options?: { fresh?: boolean; background?: boolean; cacheOnly?: boolean },
   ): Promise<ClaudeSubscriptionUsageSnapshot | null>;
   readXaiSubscriptionUsageSnapshot?(
     providerId?: string,
-    options?: { fresh?: boolean },
+    options?: { fresh?: boolean; cacheOnly?: boolean },
   ): Promise<XaiSubscriptionUsageSnapshot | null>;
   codexRateLimits?: HostCodexRateLimitsPorts;
   readGatewayModelPricing?(): Promise<ModelPricingMap | null>;
@@ -187,6 +188,7 @@ export type HostUsageAccountResult =
 
 export interface HostUsageService {
   cachedEnterpriseQuota(): ClaudeAccountUsageSnapshot | ClaudeQuotaClear | null;
+  peekEnterpriseQuota(): ClaudeAccountUsageSnapshot | null;
   readApiKeyPresent(): { present: boolean };
   readToday(agentKind: unknown): Promise<AgentTodayUsage>;
   readAccount(agentKind: unknown, providerId?: unknown): Promise<HostUsageAccountResult>;
@@ -204,11 +206,11 @@ export interface HostUsageService {
   ): Promise<MobileCodexRateLimitsResult>;
   readClaudeSubscription(
     providerId?: unknown,
-    options?: { fresh?: boolean },
+    options?: { fresh?: boolean; background?: boolean; cacheOnly?: boolean },
   ): Promise<ClaudeSubscriptionUsageSnapshot | null>;
   readXaiSubscription(
     providerId?: unknown,
-    options?: { fresh?: boolean },
+    options?: { fresh?: boolean; cacheOnly?: boolean },
   ): Promise<XaiSubscriptionUsageSnapshot | null>;
   readUsageHistory(opts?: unknown): Promise<UsageHistoryPayload>;
   readSubscriptionCapacity(query?: unknown): SubscriptionCapacityEstimate[];
@@ -511,6 +513,10 @@ export function createHostUsageService(args: HostUsageServiceArgs): HostUsageSer
       assertCurrent();
       return usagePorts?.readClaudeAccountUsageSnapshot?.() ?? usagePorts?.readClaudeAccountQuotaClear?.() ?? null;
     },
+    peekEnterpriseQuota() {
+      assertCurrent();
+      return usagePorts?.peekClaudeAccountUsageSnapshot?.() ?? null;
+    },
     readApiKeyPresent() {
       assertCurrent();
       return { present: Boolean(usagePorts?.readApiKey?.()) };
@@ -682,7 +688,7 @@ export function createHostUsageService(args: HostUsageServiceArgs): HostUsageSer
 
     async readClaudeSubscription(
       providerId?: unknown,
-      options?: { fresh?: boolean },
+      options?: { fresh?: boolean; background?: boolean; cacheOnly?: boolean },
     ): Promise<ClaudeSubscriptionUsageSnapshot | null> {
       assertCurrent();
       const id = providerId === undefined ? undefined : requireString(providerId, 'providerId');
@@ -714,7 +720,7 @@ export function createHostUsageService(args: HostUsageServiceArgs): HostUsageSer
 
     async readXaiSubscription(
       providerId?: unknown,
-      options?: { fresh?: boolean },
+      options?: { fresh?: boolean; cacheOnly?: boolean },
     ): Promise<XaiSubscriptionUsageSnapshot | null> {
       assertCurrent();
       const id = providerId === undefined ? undefined : requireString(providerId, 'providerId');

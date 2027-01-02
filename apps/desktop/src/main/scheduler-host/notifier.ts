@@ -1,4 +1,5 @@
-import type { NotifySender } from '@cindy/device-link';
+import type { NotificationAvatar } from '../notificationAvatar.js';
+import { classifyScheduleFailure, isScheduleModelAccessDenied } from '@cindy/maker-shared/schedule-model';
 import type { Notifier, Schedule, ScheduleRun } from '@cindy/maker-scheduler';
 import { stripXdtFileLinks, stripXdtImageLinks, type FeishuIM } from '@cindy/im';
 
@@ -28,14 +29,22 @@ export interface ScheduleNotifierRuntime {
     targetSessionId?: string;
     workingDir?: string;
     botId?: string;
-  }): Promise<{ teammateBotId: string; teammateAvatar?: NotifySender['avatar'] } | undefined>;
+  }): Promise<{ teammateBotId: string; teammateAvatar?: NotificationAvatar } | undefined>;
   showSessionNotification(payload: { sessionId: string; title: string; kind: 'done' | 'error'; body?: string }): void;
   formatFailureNotificationBody?: (run: ScheduleRun) => string | undefined;
   sendMobileSessionNotify(payload: {
     sessionId: string; title: string; kind: 'done' | 'error'; generation: number; detail?: string;
-    eventId: string; attentionExempt: true; teammateBotId?: string; teammateAvatar?: NotifySender['avatar'];
+    eventId: string; attentionExempt: true; teammateBotId?: string; teammateAvatar?: NotificationAvatar;
     linkToTeammate: false;
   }): void;
+}
+
+function notificationError(run: ScheduleRun): string | undefined {
+  return run.status === 'failed' && isScheduleModelAccessDenied({
+    failureKind: classifyScheduleFailure(run), errorMsg: run.errorMsg,
+  })
+    ? imText('chat.errorBanner.modelAccessDenied')
+    : run.errorMsg;
 }
 
 export class ScheduleNotifier implements Notifier {
@@ -94,7 +103,7 @@ export class ScheduleNotifier implements Notifier {
         if (this.runtime.getMobileNotifyGeneration() !== generation) return;
         const detail = run.status === 'success'
           ? [run.groupNeedsConfirmation && imText('scheduler.groupRunPending'), run.resultText].filter(Boolean).join('\n\n')
-          : run.errorMsg;
+          : notificationError(run);
         this.runtime.sendMobileSessionNotify({
           sessionId: run.sessionId,
           title: schedule.name,
@@ -116,7 +125,9 @@ export class ScheduleNotifier implements Notifier {
   private notifyDesktop(schedule: Schedule, run: ScheduleRun): void {
     const body = run.status === 'failed'
       ? this.runtime.formatFailureNotificationBody?.(run)
-      : run.groupNeedsConfirmation ? imText('scheduler.groupRunPending') : undefined;
+      : run.groupNeedsConfirmation
+        ? imText('scheduler.groupRunPending')
+        : run.status === 'success' ? run.errorMsg : undefined;
     this.runtime.showSessionNotification({
       sessionId: run.sessionId ?? '',
       title: schedule.name,
@@ -156,7 +167,7 @@ function renderExternalMessage(schedule: Schedule, run: ScheduleRun): string {
   const lines: string[] = [`${statusEmoji(run.status)} **${schedule.name}**`];
 
   if (run.status === 'failed' && run.errorMsg) {
-    const errorMsg = omitScheduleRemoteSource(run.errorMsg);
+    const errorMsg = omitScheduleRemoteSource(notificationError(run) ?? run.errorMsg);
     const scriptExit = schedule.executionMode === 'script'
       ? /^(script exited with code [^:]+: )([\s\S]*)$/.exec(errorMsg)
       : null;

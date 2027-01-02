@@ -1,6 +1,6 @@
 import type { AuthFlowState } from '@cindy/auth-client';
 import {
-  readHostUnavailableReason,
+  readHostUnavailable,
   type HostUnavailable,
 } from '../../shared/hostStartFailure';
 import type {
@@ -10,6 +10,7 @@ import type {
   DesktopAccountDeletionConfirmInput,
   DesktopAccountDeletionConfirmResult,
   DesktopAccountDeletionStatusResult,
+  SharedExecutionConfirmation,
   DesktopAccountSwitcherSnapshot,
   DesktopLoginAction,
   DesktopLoginActionResult,
@@ -50,6 +51,7 @@ export interface AuthState {
   accountDeletionRestored: boolean;
   credentialStoreUnavailable: boolean;
   recoveringSession?: boolean;
+  localSessionBlock?: 'other-instance' | 'unavailable';
   hostUnavailable?: HostUnavailable;
 }
 
@@ -64,11 +66,11 @@ export interface AuthService extends AuthStateObserver {
   initialize(): Promise<AuthState>;
   getLoginState(): Promise<DesktopLoginActionResult>;
   dispatchLoginAction(action: DesktopLoginAction): Promise<DesktopLoginActionResult>;
-  logout(): Promise<void>;
+  logout(options?: SharedExecutionConfirmation): Promise<void>;
   listAccounts(): Promise<DesktopAccountSwitcherSnapshot>;
   syncAccounts(): Promise<DesktopAccountSwitcherSnapshot>;
-  switchAccount(accountKey: string, options?: { interruptConfirmed?: boolean }): Promise<void>;
-  beginAddAccount(): Promise<DesktopLoginActionResult>;
+  switchAccount(accountKey: string, options?: SharedExecutionConfirmation & { interruptConfirmed?: boolean }): Promise<void>;
+  beginAddAccount(options?: SharedExecutionConfirmation): Promise<DesktopLoginActionResult>;
   cancelAddAccount(): Promise<void>;
   enterLocalMode(): Promise<AuthState>;
   exitLocalMode(): Promise<AuthState>;
@@ -83,6 +85,12 @@ export interface AuthService extends AuthStateObserver {
 
 const log = createLogger('auth-service');
 let rendererService: AuthService | null = null;
+
+export function getDataOwnerAuthMode(owner: { dataOwnerId: string | null; generation: number }) {
+  const state = rendererService?.getSnapshot();
+  if (!state || state.ownerBoundaryPending || state.dataOwnerId !== owner.dataOwnerId || state.ownerGeneration !== owner.generation) return;
+  return state.mode;
+}
 
 function normalizeAuthState(raw: Awaited<ReturnType<typeof window.electronAPI.authInitialize>>): AuthState {
   return {
@@ -99,13 +107,15 @@ function normalizeAuthState(raw: Awaited<ReturnType<typeof window.electronAPI.au
     accountDeletionRestored: raw.accountDeletionRestored === true,
     credentialStoreUnavailable: raw.credentialStoreUnavailable === true,
     recoveringSession: raw.recoveringSession === true,
+    ...(raw.recoveringSession && (raw.localSessionBlock === 'other-instance' || raw.localSessionBlock === 'unavailable')
+      ? { localSessionBlock: raw.localSessionBlock } : {}),
     ...hostUnavailableField(raw),
   };
 }
 
 function hostUnavailableField(raw: { hostUnavailable?: unknown }): { hostUnavailable?: HostUnavailable } {
-  const reason = readHostUnavailableReason(raw);
-  return reason ? { hostUnavailable: { reason } } : {};
+  const unavailable = readHostUnavailable(raw);
+  return unavailable ? { hostUnavailable: unavailable } : {};
 }
 
 export function createAuthService(): AuthService {
@@ -171,8 +181,9 @@ export function createAuthService(): AuthService {
       return window.electronAPI.authDispatchLoginAction(action);
     },
 
-    async logout(): Promise<void> {
-      await window.electronAPI.authLogout();
+    async logout(options): Promise<void> {
+      if (options) await window.electronAPI.authLogout(options);
+      else await window.electronAPI.authLogout();
     },
 
     listAccounts() {
@@ -189,8 +200,8 @@ export function createAuthService(): AuthService {
         : window.electronAPI.authSwitchAccount(accountKey, options);
     },
 
-    beginAddAccount() {
-      return window.electronAPI.authBeginAddAccount();
+    beginAddAccount(options) {
+      return options ? window.electronAPI.authBeginAddAccount(options) : window.electronAPI.authBeginAddAccount();
     },
 
     cancelAddAccount() {

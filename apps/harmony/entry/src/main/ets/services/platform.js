@@ -5,7 +5,7 @@ import webSocket from '@ohos.net.webSocket';
 import asset from '@ohos.security.asset';
 import util from '@ohos.util';
 import preferences from '@ohos.data.preferences';
-import { BOT_AVATAR_MAX_BYTES, authApiBaseUrl, deviceLinkApiBaseUrl } from './protocol.generated';
+import { BOT_AVATAR_MAX_BYTES, authApiBaseUrl, deviceLinkApiBaseUrl, chatApiBaseUrl } from './protocol.generated';
 
 export const relayUrl = deviceLinkApiBaseUrl.replace(/^https:/, 'wss:') + '/api/device-link/ws';
 export const accountUrl = authApiBaseUrl;
@@ -15,6 +15,7 @@ export async function request(url, body, token, method, chatActor) {
   const client = http.createHttp();
   try {
     const headers = { 'Content-Type': 'application/json' };
+    if (url.startsWith(chatApiBaseUrl + '/v1/conversations/')) headers['X-Chat-Join-Control'] = '1';
     if (chatActor) headers['X-Chat-Actor'] = chatActor;
     if (token) headers.Authorization = 'Bearer ' + token;
     const response = await client.request(url, {
@@ -38,6 +39,30 @@ export async function request(url, body, token, method, chatActor) {
     return response.result ? JSON.parse(response.result) : {};
   } finally {
     client.destroy();
+  }
+}
+
+export async function relayFetch(url, init) {
+  const client = http.createHttp();
+  const signal = init.signal;
+  let destroyed = false;
+  const destroy = () => {
+    if (destroyed) return;
+    destroyed = true;
+    client.destroy();
+  };
+  if (signal) signal.abort = destroy;
+  try {
+    if (signal?.aborted) throw feedbackError('relay_failed');
+    const response = await client.request(url, {
+      method: init.method, header: init.headers || {}, extraData: init.body,
+      connectTimeout: 10000, readTimeout: 25000, maxRedirects: 0, usingCache: false, maxLimit: 2 * 1024 * 1024
+    });
+    const status = response.responseCode;
+    return { status, ok: status >= 200 && status < 300, json: async () => response.result ? JSON.parse(response.result) : {} };
+  } finally {
+    if (signal) signal.abort = undefined;
+    destroy();
   }
 }
 

@@ -241,6 +241,10 @@
       "value": "Arrêter"
     },
     {
+      "name": "stopping",
+      "value": "Arrêt en cours…"
+    },
+    {
       "name": "resume",
       "value": "Reprendre la file"
     },
@@ -2344,6 +2348,9 @@
       "name": "feedback_duplicate_picture",
       "value": "Le brouillon contient déjà cette image"
     },
+    {"name": "feedback_resume_neutral", "value": "Se reconnecter"},
+    {"name": "feedback_resume_succeeded", "value": "Reconnecté"},
+    {"name": "feedback_resume_failed", "value": "Échec de la reconnexion"},
     {
       "name": "feedback_action_unavailable",
       "value": "Action indisponible pour cet ordinateur ou cette tâche"
@@ -2503,6 +2510,14 @@
     {
       "name": "feedback_send_receipt",
       "value": "En attente de confirmation de réception"
+    },
+    {
+      "name": "feedback_stop_not_delivered",
+      "value": "Impossible d’envoyer l’arrêt à l’ordinateur. La tâche est peut-être encore en cours d’exécution."
+    },
+    {
+      "name": "feedback_request_closed",
+      "value": "Cette demande a expiré ou a été traitée sur un autre appareil"
     },
     {
       "name": "feedback_send_not_received",
@@ -3291,6 +3306,10 @@
     {
       "name": "guest_stop_sharing",
       "value": "Arrêter le partage"
+    },
+    {
+      "name": "guest_switch_discard",
+      "value": "Ouvrir une autre tâche supprimera le brouillon et les pièces jointes. Continuer ?"
     },
     {
       "name": "guest_leave_confirm",

@@ -1,6 +1,7 @@
 import { createAccountRecordActions, editAccountMessage, restoreAccountSession, type AccountOperationScope,
   type AccountRecordPorts } from '../../../desktop/src/main/localDb/ipc/accountRecordActionsCore.js';
 import type { DbClient } from '../../../desktop/src/main/localDb/client/DbClient.js';
+import { trackShownCardWrite } from '../../../desktop/src/main/git-context/shownCards.js';
 import { safeStringify } from '../../../desktop/src/main/localDb/mapper.js';
 import { assertGenericSessionLifecycleAllowed } from '../../../desktop/src/main/localDb/archivedTaskRestore.js';
 import { invalidateSessionGetFlight } from '../../../desktop/src/main/localDb/ipc/sessionGetSingleFlight.js';
@@ -74,9 +75,14 @@ export function assembleAccountRecordOperations(
       finally { invalidateSessionGetFlight(id); }
     },
     async editMessage(id, clientId, content, guard) {
-      if (!db.withMemberDatabase) throwIpcError('UNSUPPORTED_CAPABILITY', 'Atomic message writer unavailable');
+      const { withMemberDatabase } = db;
+      if (!withMemberDatabase) throwIpcError('UNSUPPORTED_CAPABILITY', 'Atomic message writer unavailable');
       invalidateSessionGetFlight(id);
-      try { return db.withMemberDatabase(handle => editAccountMessage(handle, id, clientId, safeStringify(content), guard)); }
+      const serialized = safeStringify(content);
+      try {
+        return await trackShownCardWrite(db, { sessionId: id, clientId, content: serialized }, () =>
+          withMemberDatabase(handle => editAccountMessage(handle, id, clientId, content, guard)));
+      }
       finally { invalidateSessionGetFlight(id); }
     },
   };

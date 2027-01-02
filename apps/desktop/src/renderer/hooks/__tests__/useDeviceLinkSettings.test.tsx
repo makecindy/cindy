@@ -750,7 +750,7 @@ describe('useDeviceLinkSettings when the state of this computer cannot be read',
     connectionIssue: null,
     standby: false,
     controlledBy: [],
-    revokedControllers: [],
+    revokedControllers: [] as string[],
     disabledControlDeviceIds: [],
     unresponsiveDeviceIds: [],
   };
@@ -823,6 +823,27 @@ describe('useDeviceLinkSettings when the state of this computer cannot be read',
     act(() => statusChanged?.({ status: 'online' }));
     await settle();
     expect(result.current).toMatchObject({ stateKnown: true, enabled: true });
+    unmount();
+  });
+
+  it('waits for controller permissions even when the remembered list includes this computer', async () => {
+    const self = { ...peer, deviceId: 'self', name: 'Self', isSelf: true };
+    const devices = [self, peer];
+    vi.mocked(window.electronAPI.deviceLink.listDevices).mockResolvedValue({ devices });
+    getState
+      .mockRejectedValueOnce(new Error('unreadable'))
+      .mockRejectedValueOnce(new Error('unreadable'))
+      .mockResolvedValue({ ...allowed, revokedControllers: [peer.deviceId] });
+    const first = renderHook(() => useDeviceLinkSettings());
+    await settle();
+    first.unmount();
+
+    const { result, unmount } = renderHook(() => useDeviceLinkSettings());
+    expect(result.current).toMatchObject({ devices, stateKnown: false });
+    await settle();
+    expect(result.current.stateKnown).toBe(false);
+    await settle(30_000);
+    expect(result.current).toMatchObject({ stateKnown: true, revokedControllers: [peer.deviceId] });
     unmount();
   });
 

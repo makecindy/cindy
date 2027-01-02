@@ -3,6 +3,7 @@ import { MAKER_INVOKE } from '../channels.js';
 import type { IpcHandlerRegistry } from '../ipcHandlerRegistry.js';
 import { registerMakerSessionCreateHandler } from '../sessionCreateHandler.js';
 import { acceptModelGroupRouteNote } from '../../model-groups/routeNote.js';
+import { UNTRUSTED_REPOSITORY_HINT } from '../../worktree/errorClassifier.js';
 import { createMainI18n } from '../../i18n.js';
 import { modelGroupResolveResultForRemote, sanitizeModelGroupRouteNote, type ModelGroupResolveResult } from '../../../shared/modelGroups.js';
 import {
@@ -13,6 +14,12 @@ import {
 } from '../sessionCreateAndEnqueueCore.js';
 
 const warn = vi.hoisted(() => vi.fn());
+const detectLocalCwd = vi.hoisted(() => vi.fn<typeof import('../../worktree/detectCwd.js').detectCwd>());
+vi.mock('../../worktree/detectCwd.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../worktree/detectCwd.js')>();
+  detectLocalCwd.mockImplementation(actual.detectCwd);
+  return { ...actual, detectCwd: detectLocalCwd };
+});
 vi.mock('../../logger.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../logger.js')>();
   return {
@@ -151,6 +158,54 @@ describe('runSessionCreateAndEnqueue', () => {
     }));
   });
 
+  it('forwards on-demand source, actual session engine, and sparse profile when retrying an existing unsent session', async () => {
+    const beginWorktreeProvisioning = vi.fn<NonNullable<SessionCreateAndEnqueuePorts['beginWorktreeProvisioning']>>(
+      async () => ({ state: 'provisioning' as const }),
+    );
+    const ports = makePorts({
+      getExistingSession: vi.fn(async () => ({
+        id: 'session-atomic-1',
+        status: 'active',
+        agentKind: 'codex',
+        model: 'gpt-5.4',
+        workingDir: '/repo',
+        projectDir: '/repo',
+        worktreePath: null,
+      })),
+      hasAcceptedInput: vi.fn(async () => false),
+      getWorktreeProvisioningStatus: vi.fn(() => null),
+      detectWorktreeCwd: vi.fn(async () => ({ isGitRepo: true, repoRoot: '/repo', defaultBranch: 'main' })),
+      beginWorktreeProvisioning,
+    });
+    const result = await runSessionCreateAndEnqueue(baseRequest({
+      agentKind: 'claude-code',
+      worktree: { workingDir: '/repo', onDemand: true, agentKind: 'pi', sourceBranch: 'topic', sparseProfile: 'client' },
+    }), ports);
+    expect(result.status).toBe('accepted');
+    expect(result.worktreeProvisioning).toBe(true);
+    expect(beginWorktreeProvisioning).toHaveBeenCalledWith(expect.objectContaining({
+      sessionId: 'session-atomic-1',
+      baseRepo: '/repo',
+      workingDir: '/repo',
+      sourceRef: 'topic',
+      sparseProfile: 'client',
+      onDemand: true,
+      agentKind: 'codex',
+      reconcileExistingRegistration: true,
+    }));
+
+    beginWorktreeProvisioning.mockClear();
+    await runSessionCreateAndEnqueue(baseRequest({
+      agentKind: 'claude-code',
+      orcaEnable: { mode: 'auto' },
+      worktree: { workingDir: '/repo', onDemand: true, sourceBranch: 'topic', sparseProfile: 'client' },
+    }), ports);
+    const orcaCall = beginWorktreeProvisioning.mock.calls[0]?.[0];
+    expect(orcaCall?.sparseProfile).toBe('client');
+    expect(orcaCall?.onDemand).toBeUndefined();
+    expect(orcaCall?.agentKind).toBeUndefined();
+  });
+
   it('starts async worktree provisioning without blocking acceptance', async () => {
     const beginWorktreeProvisioning = vi.fn(async () => ({ state: 'provisioning' as const }));
     const ports = makePorts({
@@ -229,6 +284,41 @@ describe('runSessionCreateAndEnqueue', () => {
       ),
     ).rejects.toThrow('[WORKTREE_UNAVAILABLE] bad ref');
     expect(deleteUnsentSession).toHaveBeenCalledExactlyOnceWith('session-atomic-1');
+    expect(ports.enqueueInput).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['local', 'openai'], ['remote', 'openai'],
+    ['local', null], ['remote', undefined],
+  ])('blocks the same unapproved credits fallback during %s atomic creation (provider %s)', async (mode, providerId) => {
+    const result: ModelGroupResolveResult = {
+      outcome: 'unavailable', groupName: 'Daily',
+      creditsExcludedSources: [{ providerId: 'openai', accountId: 'default', soleAccount: true }],
+      trace: [{ state: 'skipped', why: 'limited', agentKind: 'codex', model: 'gpt-5', providerId: 'openai',
+        modelName: 'GPT', sourceName: 'OpenAI', quota: null }],
+    };
+    const ports = makePorts({
+      resolveModelGroup: async () => ({ ...(mode === 'local' ? result : modelGroupResolveResultForRemote(result)) }),
+    });
+    await expect(runSessionCreateAndEnqueue(baseRequest({
+      agentKind: 'codex', model: 'gpt-5', providerId, modelRoute: { routeId: 'daily', isSourceRoute: true },
+    }), ports)).rejects.toThrow(/MODEL_SELECTION_UNAVAILABLE.*limited/);
+    expect(ports.prepareDeferredSession).not.toHaveBeenCalled();
+    expect(ports.enqueueInput).not.toHaveBeenCalled();
+  });
+
+  it('reports missing authentication when the fallback source is also excluded from using credits', async () => {
+    const ports = makePorts({
+      checkProviderAuth: async () => ({ authenticated: false, message: 'login required' }),
+      resolveModelGroup: async () => ({
+        outcome: 'unavailable', groupName: 'Daily', trace: [],
+        creditsExcludedSources: [{ providerId: 'openai', soleAccount: true }],
+      }),
+    });
+    await expect(runSessionCreateAndEnqueue(baseRequest({
+      agentKind: 'codex', model: 'gpt-5', providerId: 'openai', modelRoute: { routeId: 'daily', isSourceRoute: true },
+    }), ports)).rejects.toThrow('[AUTH_REQUIRED] login required');
+    expect(ports.prepareDeferredSession).not.toHaveBeenCalled();
     expect(ports.enqueueInput).not.toHaveBeenCalled();
   });
 
@@ -403,6 +493,29 @@ describe('runSessionCreateAndEnqueue', () => {
     ).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
     expect(createSession).not.toHaveBeenCalled();
     expect(enqueueInput).not.toHaveBeenCalled();
+  });
+
+  it('explains that an untrusted repository must be confirmed on its own computer', async () => {
+    detectLocalCwd.mockResolvedValueOnce({
+      isGitRepo: false, isInsideWorktree: false, gitInstalled: true, dubiousOwnership: true,
+    });
+    const beginWorktreeProvisioning = vi.fn(async () => ({ state: 'provisioning' as const }));
+    const ports = createDispatchBackedSessionCreateAndEnqueuePorts({
+      modelGroupNoteText,
+      assertOwnerCurrent: vi.fn(),
+      getExistingSession: vi.fn(async () => null),
+      dispatchLocal: vi.fn(async (channel: string) => channel === 'worktree:detect-cwd'
+        ? { isGitRepo: false, isInsideWorktree: false, gitInstalled: true } : null),
+      prepareDeferredSession: vi.fn(async () => { throw new Error('should not create a session'); }),
+      beginWorktreeProvisioning,
+      getWorktreeProvisioning: () => null,
+      hasAcceptedInput: async () => false,
+    });
+    await expect(runSessionCreateAndEnqueue(baseRequest({
+      worktree: { workingDir: '/workspace/repo', baseRepo: '/workspace/repo', recoveryKey: 'rk-untrusted' },
+    }), ports)).rejects.toThrow(UNTRUSTED_REPOSITORY_HINT);
+    expect(detectLocalCwd).toHaveBeenCalledWith('/workspace/repo', { repairSafeDirectory: false });
+    expect(beginWorktreeProvisioning).not.toHaveBeenCalled();
   });
 
   it('invokes worktree:detect-cwd with { cwd }, reads repoRoot, and rejects probe errors without base-dir fallback', async () => {

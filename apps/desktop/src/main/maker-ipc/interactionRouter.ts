@@ -255,7 +255,10 @@ class SessionInteractionRouter {
       ? null : channelRoute;
     if (request.kind === 'permission' && active?.route.sourceDescription) {
       request = { ...request,
-        metadata: { ...request.metadata, imSourceDescription: active.route.sourceDescription },
+        metadata: {
+          ...request.metadata,
+          imSourceDescription: [active.route.sourceDescription, request.metadata?.imSourceDescription].filter(Boolean).join('\n\n'),
+        },
         description: [active.route.sourceDescription, request.description].filter(Boolean).join('\n\n'),
       };
     }

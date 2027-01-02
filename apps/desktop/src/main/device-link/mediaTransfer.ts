@@ -21,6 +21,7 @@ import { describeErrorChain } from '../utils/errorChain.js';
 import { createLogger } from '../logger.js';
 import { sourceFileReadError, withSourceFileHandleContext } from './sourceFileError';
 import { mimeOf, MIME_BY_EXT } from './mediaMime';
+import { createConnectionLine, DOWNLOAD_STALL_TIMEOUT_MS, DOWNLOAD_STALLED, trackStreamEnd } from './mediaStreamCore';
 import { hasAgentNetMediaTarget, isAgentNetMediaReference, openThroughAgentNet, removeThroughAgentNet, uploadThroughAgentNet, captureAgentNetMediaGuard, assertLegacyMediaAllowed } from './agentNetMediaRouting.js';
 export { DirectMediaRouteState } from '@cindy/agent-net-protocol';
 export { mimeOf } from './mediaMime';
@@ -59,13 +60,15 @@ export interface MediaTransferPorts {
   officialDeviceLinkApiFetch: ReturnType<typeof import('./deviceLinkApi.js').createDeviceLinkApi>['officialDeviceLinkApiFetch'];
   requireAppCapability: typeof import('../appCapabilities.js').requireAppCapability;
   mediaRouteForUpload: (sharedTaskId: string | undefined) => DirectMediaRouteState;
+  streamThreshold?: number;
+  connectionsPerHost?: number;
 }
 
 export function createMediaTransfer(ports: MediaTransferPorts) {
 const { deviceLinkApiFetch, officialDeviceLinkApiFetch, requireAppCapability } = ports;
 const log = createLogger('device-link:mediaTransfer');
 
-const STREAM_THRESHOLD = 64 * 1024 * 1024;
+const STREAM_THRESHOLD = ports.streamThreshold ?? 64 * 1024 * 1024;
 
 const PRESIGN_PUT_PATH = '/api/device-link/media/presign-put';
 const PRESIGN_GET_PATH = '/api/device-link/media/presign-get';
@@ -114,7 +117,7 @@ function abortable<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
 const REMOVE_REMOTE_TIMEOUT_MS = 15_000;
 const DOWNLOAD_PRESIGN_TIMEOUT_MS = 8_000;
 const DOWNLOAD_START_TIMEOUT_MS = 12_000;
-const DOWNLOAD_STALL_TIMEOUT_MS = 15_000;
+const joinConnectionLine = createConnectionLine(ports.connectionsPerHost);
 
 function mediaApiFetchFor(key: string): typeof deviceLinkApiFetch {
   return isSharedTaskMediaKey(key) ? officialDeviceLinkApiFetch : deviceLinkApiFetch;
@@ -248,7 +251,8 @@ async function putBytesToOss(
     const resp = await impl(putUrl, init as RequestInit);
     if (!resp.ok) {
       const txt = await resp.text().catch(() => '');
-      log.warn(`OSS PUT rejected status=${resp.status} host=${host} body=${txt.slice(0, 200)}`);
+      const code = /<Code>([\w.-]{1,64})<\/Code>/.exec(txt)?.[1] ?? 'unknown';
+      log.warn(`OSS PUT rejected status=${resp.status} host=${host} code=${code}`);
       throw new NonRetriableOssPutError(
         Object.assign(new Error(`OSS PUT 失败 (${resp.status})`), { httpStatus: resp.status }),
         resp.status,
@@ -597,6 +601,7 @@ async function uploadLocalFile(
     extHint?: string;
     maxBytes?: number;
     onProgress?: (uploadedBytes: number) => void;
+    onSourceRead?: (bytes: number) => void;
     signal?: AbortSignal;
     assertCurrent?: () => void;
   } = {},
@@ -636,6 +641,10 @@ async function uploadLocalFile(
         }
         if (offset + length === size) {
           const final = await handle.stat(); if (final.size !== size || final.mtimeMs !== initial.mtimeMs) throw new Error('MEDIA_SOURCE_CHANGED');
+        }
+        if (opts.onSourceRead) {
+          opts.assertCurrent?.(); opts.signal?.throwIfAborted();
+          opts.onSourceRead(offset + length);
         }
         return bytes;
       }, opts);
@@ -758,24 +767,24 @@ async function uploadLocalFile(
       await (opts.signal?.aborted ? Promise.all(sourcesClosed) : removing);
       throw error;
     }
-    log.debug(`uploaded key=${key} size=${size} ct=${contentType} integrity=sha256`);
+    log.debug(`uploaded size=${size} ct=${contentType} integrity=sha256`);
     return { key, size, contentType, sha256: prepared.sha256 };
   }
 
   const presigned = await abortable(presignPut(size, ext, contentType, sharedTaskId), opts.signal);
   const { key } = presigned;
   let sha256: string;
+  interface StreamAttempt {
+    sent: number;
+    sha256: string;
+    sourceError: unknown;
+    dispose(): void;
+  }
+  const attempts: StreamAttempt[] = [];
 
   try {
     opts.assertCurrent?.();
     opts.signal?.throwIfAborted();
-    interface StreamAttempt {
-      sent: number;
-      sha256: string;
-      sourceError: unknown;
-      dispose(): void;
-    }
-    const attempts: StreamAttempt[] = [];
     let progressSink: ((bytesSent: number) => void) | undefined;
     const bodySource: OssPutBodySource = {
       create(): ReadableStream {
@@ -846,11 +855,13 @@ async function uploadLocalFile(
     opts.assertCurrent?.();
     opts.signal?.throwIfAborted();
   } catch (error) {
+    for (const attempt of attempts) attempt.dispose();
     const removing = removeRemote(key);
-    await (opts.signal?.aborted ? Promise.all(sourcesClosed) : removing);
+    await Promise.all(sourcesClosed);
+    if (!opts.signal?.aborted) await removing;
     throw error;
   }
-  log.debug(`uploaded key=${key} size=${size} ct=${contentType} integrity=sha256`);
+  log.debug(`uploaded size=${size} ct=${contentType} integrity=sha256`);
   return { key, size, contentType, sha256 };
 }
 
@@ -892,7 +903,7 @@ async function uploadBuffer(
     if (!opts.signal?.aborted) await removing;
     throw error;
   }
-  log.debug(`uploaded(buffer) key=${key} size=${size} ct=${contentType} integrity=sha256`);
+  log.debug(`uploaded(buffer) size=${size} ct=${contentType} integrity=sha256`);
   return { key, size, contentType, sha256 };
 }
 
@@ -907,42 +918,7 @@ function exactArrayBuffer(buf: Buffer): ArrayBuffer {
   return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) as ArrayBuffer;
 }
 
-async function downloadToBuffer(key: string): Promise<DownloadResult> {
-  if (isAgentNetMediaReference(key)) { const response = await openThroughAgentNet(key); return { bytes: Buffer.from(await response.arrayBuffer()), contentType: response.headers.get('content-type') }; }
-  const { getUrl } = await presignGet(key);
-  const resp = await ports.fetch(getUrl, { method: 'GET' });
-  if (!resp.ok) {
-    throw new Error(`OSS GET 失败 (${resp.status})`);
-  }
-  const ab = await resp.arrayBuffer();
-  return { bytes: Buffer.from(ab), contentType: resp.headers.get('content-type') };
-}
-
-async function openMediaStream(
-  key: string,
-  rangeHeader?: string,
-  signal?: AbortSignal,
-): Promise<Response> {
-  if (isAgentNetMediaReference(key)) return openThroughAgentNet(key, rangeHeader, signal);
-  const { getUrl } = await presignGet(key);
-  const headers: Record<string, string> = {};
-  if (rangeHeader) headers['Range'] = rangeHeader;
-  const resp = await ports.fetch(getUrl, { method: 'GET', headers, signal });
-  if (!resp.ok && resp.status !== 206) {
-    throw new Error(`OSS GET(range) 失败 (${resp.status})`);
-  }
-  return resp;
-}
-
-async function downloadToFile(
-  key: string,
-  destPath: string,
-  expected?: AttachmentIntegrity,
-  onProgress?: (downloadedBytes: number) => void,
-  signal?: AbortSignal,
-  guard?: DestinationGuard,
-): Promise<void> {
-  const scope = guard && captureDestination(destPath, guard);
+function watchDownload(signal?: AbortSignal) {
   const controller = new AbortController();
   const forwardAbort = () => controller.abort(signal?.reason);
   if (signal?.aborted) forwardAbort();
@@ -950,6 +926,8 @@ async function downloadToFile(
   let stalled = false;
   let watchdog: ReturnType<typeof setTimeout> | undefined;
   let startWatchdog: ReturnType<typeof setTimeout> | undefined;
+  let waitingForConnection = false;
+  let leaveConnectionLine = () => {};
   const abortStalled = () => {
     stalled = true;
     controller.abort();
@@ -973,22 +951,119 @@ async function downloadToFile(
         .then(resolve, reject)
         .finally(() => controller.signal.removeEventListener('abort', onAbort));
     });
+  const stopTimers = () => {
+    waitingForConnection = false;
+    clearTimeout(watchdog);
+    clearTimeout(startWatchdog);
+  };
+  const enterConnectionLine = (url: string, untimedWhileWaiting: boolean) => {
+    const place = joinConnectionLine(hostOf(url), () => {
+      if (!waitingForConnection) return;
+      waitingForConnection = false;
+      startWatchdog = setTimeout(abortStalled, DOWNLOAD_START_TIMEOUT_MS);
+    });
+    leaveConnectionLine = place.leave;
+    controller.signal.addEventListener('abort', place.leave, { once: true });
+    if (!place.waiting || !untimedWhileWaiting) return;
+    stopTimers();
+    waitingForConnection = true;
+  };
+  return {
+    controller,
+    noteByteProgress,
+    stopTimers,
+    async open(key: string, stream?: { range?: string }): Promise<Response> {
+      startWatchdog = setTimeout(abortStalled, DOWNLOAD_START_TIMEOUT_MS);
+      expectProgressWithin(DOWNLOAD_PRESIGN_TIMEOUT_MS);
+      const signed = isAgentNetMediaReference(key) ? null : await untilAborted(presignGet(key, DOWNLOAD_PRESIGN_TIMEOUT_MS + 1_000));
+      expectProgressWithin(DOWNLOAD_STALL_TIMEOUT_MS);
+      if (signed) enterConnectionLine(signed.getUrl, stream !== undefined);
+      const headers: Record<string, string> = stream?.range ? { Range: stream.range } : {};
+      const resp = await untilAborted(signed ? ports.fetch(signed.getUrl, { method: 'GET', headers, signal: controller.signal })
+        : openThroughAgentNet(key, undefined, controller.signal, noteByteProgress));
+      if (!resp.ok) throw Object.assign(new Error(`OSS GET 失败 (${resp.status})`), { code: 'OSS_DOWNLOAD_FAILED', status: resp.status });
+      expectProgressWithin(DOWNLOAD_STALL_TIMEOUT_MS);
+      return resp;
+    },
+    failure: (error: unknown) => stalled
+      ? Object.assign(new Error('附件下载超时:网络长时间没有响应。'), { code: DOWNLOAD_STALLED })
+      : error,
+    dispose() {
+      stopTimers();
+      leaveConnectionLine();
+      signal?.removeEventListener('abort', forwardAbort);
+    },
+  };
+}
+
+async function downloadToBuffer(key: string): Promise<DownloadResult> {
+  const watch = watchDownload();
   try {
-    startWatchdog = setTimeout(abortStalled, DOWNLOAD_START_TIMEOUT_MS);
-    expectProgressWithin(DOWNLOAD_PRESIGN_TIMEOUT_MS);
-    const signed = isAgentNetMediaReference(key) ? null : await untilAborted(presignGet(key, DOWNLOAD_PRESIGN_TIMEOUT_MS + 1_000));
-    expectProgressWithin(DOWNLOAD_STALL_TIMEOUT_MS);
-    const resp = await untilAborted(signed ? ports.fetch(signed.getUrl, { method: 'GET', signal: controller.signal })
-      : openThroughAgentNet(key, undefined, controller.signal, noteByteProgress));
-    if (!resp.ok) throw Object.assign(new Error(`OSS GET 失败 (${resp.status})`), { code: 'OSS_DOWNLOAD_FAILED', status: resp.status });
+    const resp = await watch.open(key);
+    const chunks: Buffer[] = [];
+    if (resp.body) {
+      await pipeline(
+        Readable.fromWeb(resp.body as Parameters<typeof Readable.fromWeb>[0]),
+        async (source: AsyncIterable<Buffer>) => {
+          for await (const chunk of source) {
+            watch.noteByteProgress(chunk.length);
+            chunks.push(chunk);
+          }
+        },
+        { signal: watch.controller.signal },
+      );
+    }
+    return { bytes: Buffer.concat(chunks), contentType: resp.headers.get('content-type') };
+  } catch (error) {
+    watch.controller.abort();
+    throw watch.failure(error);
+  } finally {
+    watch.dispose();
+  }
+}
+
+async function openMediaStream(
+  key: string,
+  rangeHeader?: string,
+  signal?: AbortSignal,
+): Promise<Response> {
+  if (isAgentNetMediaReference(key)) return openThroughAgentNet(key, rangeHeader, signal);
+  const watch = watchDownload(signal);
+  try {
+    const resp = await watch.open(key, { range: rangeHeader });
+    watch.stopTimers();
+    if (!resp.body) {
+      watch.dispose();
+      return resp;
+    }
+    return new Response(trackStreamEnd(resp.body, watch.dispose), { status: resp.status, headers: resp.headers });
+  } catch (error) {
+    watch.controller.abort();
+    watch.dispose();
+    throw watch.failure(error);
+  }
+}
+
+async function downloadToFile(
+  key: string,
+  destPath: string,
+  expected?: AttachmentIntegrity,
+  onProgress?: (downloadedBytes: number) => void,
+  signal?: AbortSignal,
+  guard?: DestinationGuard,
+): Promise<void> {
+  const scope = guard && captureDestination(destPath, guard);
+  const watch = watchDownload(signal);
+  const { controller } = watch;
+  try {
+    const resp = await watch.open(key);
     if (!resp.body) throw Object.assign(new Error('OSS GET 响应无 body'), { code: 'OSS_DOWNLOAD_EMPTY', status: resp.status });
-    expectProgressWithin(DOWNLOAD_STALL_TIMEOUT_MS);
     const partPath = `${destPath}.${randomUUID()}.part`;
     const hasher = createHash('sha256');
     let size = 0;
     const counter = new Transform({
       transform(chunk: Buffer, _enc, cb) {
-        noteByteProgress(chunk.length);
+        watch.noteByteProgress(chunk.length);
         size += chunk.length;
         if (expected && size > expected.size) {
           cb(new AttachmentIntegrityError('size', '附件下载超出声明大小。'));
@@ -1018,8 +1093,7 @@ async function downloadToFile(
         stage ? stage.handle.createWriteStream() : createWriteStream(partPath, { flags: 'wx' }),
         { signal: controller.signal },
       );
-      clearTimeout(watchdog);
-      clearTimeout(startWatchdog);
+      watch.stopTimers();
       const sha256 = hasher.digest('hex');
       if (expected && size !== expected.size) {
         throw new AttachmentIntegrityError(
@@ -1045,8 +1119,7 @@ async function downloadToFile(
         stage?.verify(destPath);
       }
     } catch (error) {
-      clearTimeout(watchdog);
-      clearTimeout(startWatchdog);
+      watch.stopTimers();
       if (!controller.signal.aborted) controller.abort();
       await resp.body.cancel().catch(() => undefined);
       if (scope) await stage?.discard();
@@ -1054,14 +1127,9 @@ async function downloadToFile(
       throw error;
     }
   } catch (error) {
-    if (!stalled) throw error;
-    throw Object.assign(new Error('附件下载超时:网络长时间没有响应。'), {
-      code: 'OSS_DOWNLOAD_STALLED',
-    });
+    throw watch.failure(error);
   } finally {
-    clearTimeout(watchdog);
-    clearTimeout(startWatchdog);
-    signal?.removeEventListener('abort', forwardAbort);
+    watch.dispose();
   }
 }
 
@@ -1076,9 +1144,9 @@ async function removeRemote(key: string, assertCurrent?: () => void): Promise<vo
       timeoutMs: REMOVE_REMOTE_TIMEOUT_MS,
       ...(assertCurrent && { beforeHop: assertCurrent, beforeDispatch: assertCurrent }),
     });
-    log.debug(`removed key=${key}`);
+    log.debug('removed');
   } catch (err) {
-    log.warn(`removeRemote failed key=${key}: ${String(err)}`);
+    log.warn(`removeRemote failed: ${String(err)}`);
   }
 }
 

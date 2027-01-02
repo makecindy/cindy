@@ -31,17 +31,19 @@ export async function openDirInSidebarFileBrowser(
       const nonce = typeof base.revealDirNonce === 'number' ? base.revealDirNonce : 0;
       return { ...base, revealDirPath: relDirPath, revealDirNonce: nonce + 1 };
     });
+    requestRevealSessionTab(sessionId, existing.id);
   } else {
-    await addTab(sessionId, 'file-browser', {
+    const tab = await addTab(sessionId, 'file-browser', {
       selectedFilePath: null,
       revealDirPath: relDirPath,
       revealDirNonce: 1,
     });
+    requestRevealSessionTab(sessionId, tab.id);
   }
   requestRightSidebarVisibility('open', { sessionId });
 }
 
-function normalizeRelFilePath(path: string): string {
+export function normalizeRelFilePath(path: string): string {
   return path
     .replace(/\\/g, '/')
     .replace(/\/+/g, '/')

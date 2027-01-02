@@ -137,7 +137,7 @@ function readCachedSettings(api: object | null): HydratedDeviceLinkSettings | nu
 }
 
 function knowsState(cached: HydratedDeviceLinkSettings | null): boolean {
-  return cached?.state !== undefined || cached?.seedEnabled !== undefined;
+  return cached?.state !== undefined;
 }
 
 function writeCachedStateFull(

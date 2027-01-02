@@ -986,7 +986,7 @@ describe('normalizeTaskSource', () => {
     fr.finish();
   });
 
-  it('laneKind 派生: telegram group/topic、飞书话题、Discord 频道、企业微信群与钉钉群 externalKey → group, DM 与 Slack → dm', async () => {
+  it('laneKind 派生: telegram group/topic、飞书话题、Discord 频道、企业微信群与钉钉群 externalKey → group, DM、Slack 与 TapTap → dm', async () => {
     const fr = fakeRunner();
     const { d } = makeDispatcher({ runner: fr.runner });
     const c = collector();
@@ -1004,6 +1004,7 @@ describe('normalizeTaskSource', () => {
       'wecom:dm:aib-bot-1:member-1:g0',
       'dingtalk:grp:official:corp-1:cid1:staff-1:g0',
       'dingtalk:dm:dingrobot1:staff-1:g0',
+      'taptap:thr:9001:10001:0123456789abcdef0123456789abcdef:g0',
     ];
     for (const [i, externalKey] of keys.entries()) {
       d.handleDispatch('conn-1', dispatch({ requestId: `req-lane-${i}`, externalKey }), c.send);
@@ -1012,7 +1013,7 @@ describe('normalizeTaskSource', () => {
       await tick();
     }
     expect(fr.calls.map((call) => call.laneKind)).toEqual([
-      'group', 'group', 'dm', 'dm', 'group', 'dm', 'group', 'dm', 'group', 'dm', 'group', 'dm',
+      'group', 'group', 'dm', 'dm', 'group', 'dm', 'group', 'dm', 'group', 'dm', 'group', 'dm', 'dm',
     ]);
     expect(fr.calls[0]?.groupHistoryAccess).toEqual({
       access: 'lane',
@@ -2027,6 +2028,25 @@ describe('dispatcher 核心语义', () => {
       result: 'rejected',
       reason: 'workspace_not_allowed',
     });
+  });
+
+  it('子项目已从 IM 移除: 上级项目还在, 也不能接管或接着它的任务', async () => {
+    const nested = path.join(WS_DIR, 'sub');
+    const fr = fakeRunner({ sessions: { nested: { workingDir: nested, usable: true } } });
+    const bindings = memoryBindings();
+    bindings.set('conn-1', 'team-slack:C1:1.1', 'nested');
+    const { d } = makeDispatcher({ runner: fr.runner, bindings, config: { ...CONFIG, removedProjectRoots: [nested] } });
+    const c = collector();
+
+    d.handleDispatch('conn-1', dispatch({ sessionId: 'nested', workspace: null }), c.send);
+    await tick();
+    expect(c.last('task.ack')?.payload).toMatchObject({ result: 'rejected', reason: 'workspace_not_allowed' });
+
+    d.handleDispatch('conn-1', dispatch({ requestId: 'r2' }), c.send);
+    await tick();
+    expect(c.last('task.ack')?.payload).toMatchObject({ result: 'accepted' });
+    expect(fr.calls).toHaveLength(1);
+    expect(fr.calls[0]).toMatchObject({ isNew: true, workingDir: WS_DIR });
   });
 
   it('rejects an explicit takeover of a private teammate session inside an allowed project', async () => {
@@ -7285,7 +7305,7 @@ describe('official X companion assignment', () => {
     expect(out.last('task.ack')?.payload.result).toBe('rejected');
     dispatcher.dispose();
   });
-  it.each(['telegram', 'feishu', 'discord', 'wecom', 'dingtalk', 'slack'] as const)(
+  it.each(['telegram', 'feishu', 'discord', 'wecom', 'dingtalk', 'taptap', 'slack'] as const)(
     'routes a %s dispatch to the companion lane of that channel',
     async (provider) => {
       const config = { ...CONFIG, id: `account:${provider}`, workspaces: {}, companionBotId: 'bot-one' };
@@ -7451,7 +7471,7 @@ describe('会话被其他来源占用时 hook 任务等待空闲而不报失败'
     return { d, fr, c, abortSession };
   }
 
-  it.each(['outcome', 'throw'] as const)(
+  it.each(['outcome', 'throw', 'persisted'] as const)(
     '发送前撞上 SESSION_RUNNING (%s) 不发 error turn.end，会话空闲后同一请求重跑一次',
     async (via) => {
       vi.useFakeTimers();
@@ -7473,6 +7493,7 @@ describe('会话被其他来源占用时 hook 任务等待空闲而不报失败'
                 code: 'SESSION_RUNNING',
               });
             }
+            if (via === 'persisted') return { ...sessionBusyBeforeDispatchOutcome(0), busyRetryInputId: 'input-1' };
             return sessionBusyBeforeDispatchOutcome(0);
           }
           return { status: 'ok', finalText: '接上了', errorMessage: null, durationMs: 1 };
@@ -7496,6 +7517,7 @@ describe('会话被其他来源占用时 hook 任务等待空闲而不报失败'
         await vi.advanceTimersByTimeAsync(2_000);
         await tick(30);
         expect(calls).toHaveLength(2);
+        expect(calls[1].busyRetryInputId).toBe(via === 'persisted' ? 'input-1' : undefined);
         expect(calls[1]).toMatchObject({ sessionId: LIVE, isNew: false, prompt: calls[0].prompt });
         const ends = c.ofType('turn.end').map((m) => m.payload);
         expect(ends).toHaveLength(1);

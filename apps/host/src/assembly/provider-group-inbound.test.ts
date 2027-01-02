@@ -70,7 +70,7 @@ test('the wired inbound serves a linked read and refuses a local-looking caller'
     lifetime: new AbortController().signal, localDeviceId: () => 'self-1', sameAccount: () => true, captureController: () => () => true,
     readOwner: () => ({ dataOwnerId: 'owner-a', ownerGeneration: 1 }), ownerKey: () => 'key-a', isBoundaryPending: () => false,
     isProfileHeld: () => false, holdGeneration: () => 0, assertWritable() {}, isRemoteAllowed: () => true,
-    readGroup: () => GROUP, scope: () => null, now: () => 1, acceptReportedUsage: async () => true, sessionGroup: async () => ({}) as never,
+    readGroup: () => GROUP, readLocalReservePercent: () => 0, scope: () => null, now: () => 1, acceptReportedUsage: async () => true, sessionGroup: async () => ({}) as never,
     writes: { captureLinked: () => async () => ({}) }, accounts: { executeLinked: async () => ({ ok: true }) }, reads: reads(calls),
   } as unknown as HostProviderGroupInboundDeps;
   const inbound = createHostProviderGroupInbound(deps);
@@ -87,6 +87,7 @@ test('the fast policy ports become the pick binder unless one is given directly'
     lifetime: new AbortController().signal, localDeviceId: () => 'self-1', sameAccount: () => true, captureController: () => () => true,
     readOwner: () => ({ dataOwnerId: 'owner-a', ownerGeneration: 1 }), ownerKey: () => 'key-a', isBoundaryPending: () => false,
     isProfileHeld: () => false, holdGeneration: () => 0, assertWritable() {}, isRemoteAllowed: () => true, readGroup: () => GROUP,
+    readLocalReservePercent: () => 0,
     scope: () => ({
       router: { async pick() { return { kind: 'member', member: LOCAL, label: 'This' }; } }, externalLoad: { recordPick() {} }, isCurrent: () => true,
     }), now: () => 1, acceptReportedUsage: async () => true, sessionGroup: async () => ({}) as never,
@@ -108,7 +109,7 @@ test('the fast policy ports become the pick binder unless one is given directly'
   assert.deepEqual(log, ['receive', 'notify', 'direct']);
 });
 
-test('only the dormant remote assembly loads it, no handler registration here, nativeOnly untouched', () => {
+test('only the remote assembly loads it, no handler registration here, and the local command stays native only', () => {
   const sources: string[] = [];
   const walk = (dir: string) => {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -126,6 +127,6 @@ test('only the dormant remote assembly loads it, no handler registration here, n
     assert.doesNotMatch(text, /setProviderGroupRemoteHandler\(|HOST_IPC_ENTRIES|nativeOnly\s*:\s*(true|false)/, file);
   }
   assert.deepEqual(PROVIDER_GROUP_COMMAND_IPC.audience, ['local']);
-  assert.equal((PROVIDER_GROUP_COMMAND_IPC as { nativeOnly?: boolean }).nativeOnly, undefined);
+  assert.equal(PROVIDER_GROUP_COMMAND_IPC.nativeOnly, true);
   assert.ok(HOST_PROVIDER_GROUP_INBOUND_NOTES.nativeOnly.includes('nativeOnly'));
 });

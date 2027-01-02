@@ -50,7 +50,7 @@ it.each([false, true])('downloads encrypted bytes once with initial miss = %s', 
     vi.advanceTimersByTime(1);
   }
   expect(await (await download).text()).toBe('attachment');
-  expect(state.lookup.mock.calls).toEqual(miss ? [[slot, networkId], [slot, networkId]] : [[slot, networkId]]);
+  expect(state.lookup.mock.calls).toEqual(miss ? [[slot, networkId, false], [slot, networkId, true]] : [[slot, networkId, false]]);
   expect(mediaResponse).toHaveBeenCalledTimes(1);
 });
 

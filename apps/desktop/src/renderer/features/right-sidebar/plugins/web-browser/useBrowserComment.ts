@@ -206,6 +206,10 @@ export function useBrowserComment(
 
   const leaveMode = useCallback(
     (discardEditorDraft: boolean) => {
+      const target = webviewRef.current;
+      if (modeRef.current !== 'off' && target && document.activeElement === target) {
+        target.blur();
+      }
       const committedEpoch = committedSubmissionEpochRef.current;
       submitEpochRef.current += 1;
       bufferedStartupSelectionRef.current = null;

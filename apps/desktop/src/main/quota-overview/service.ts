@@ -57,6 +57,7 @@ import {
 import { serverApiFetch } from '../serverApiClient.desktop.js';
 import { isCreditUsageRateLimited, isCreditUsageTransportGated } from '../model-access/creditUsageRateLimit.js';
 import { observeClaudeAccountUsage, readClaudeAccountUsageRevision, readClaudeAccountUsageSnapshot, triggerClaudeAccountUsageRefresh } from '../usage/claudeAccountUsage.js';
+import { organizationQuotaBalance } from '../usage/organizationAccountUsageCore.js';
 import { currentLedgerCurrency } from '../usage/ledgerCurrency.js';
 import {
   observePluginEngineCapacityQuota,
@@ -370,10 +371,13 @@ export class QuotaOverviewService {
     this.scheduleRebuild(0, force);
   }
 
+  private isBackgroundRead(): boolean {
+    return !this.interactive && !this.attendedNext;
+  }
+
   private refreshLegacySubscriptions(force: boolean, providersToRefresh?: ReadonlySet<string>): void {
     if (providersToRefresh?.size === 0) return;
-    void getDesktopProviderService()
-      .listProviders({ allowSideEffects: false })
+    void listQuotaProviders(!force && this.isBackgroundRead(), providersToRefresh)
       .then((providers) => {
         for (const provider of providers) {
           if (!provider.connected || provider.suspended || provider.removed) continue;
@@ -411,7 +415,9 @@ export class QuotaOverviewService {
       onActiveCatalogChanged(() => this.scheduleRebuild()),
       onMenubarRouteConfigChanged(() => this.scheduleRebuild()),
       onAppSessionStable(() => {
-        if (this.readyPeers.size) this.scheduleRebuild(0);
+        const ownerRestored = getActiveAppSession().dataOwnerId === this.usageOwnerId;
+        if (ownerRestored) this.sharedReader?.refresh();
+        if (ownerRestored || this.readyPeers.size) this.scheduleRebuild(0);
       }),
       onDeviceLinkConnectivitySignal(signal => {
         if (signal.kind === 'network-changed') return;
@@ -596,7 +602,7 @@ export class QuotaOverviewService {
     this.building = true;
     const force = this.forceNext;
     this.forceNext = false;
-    const background = !this.interactive && !this.attendedNext;
+    const background = this.isBackgroundRead();
     this.attendedNext = false;
     const resetReads = this.resetReadsNext;
     this.resetReadsNext = null;
@@ -659,9 +665,11 @@ export class QuotaOverviewService {
     const collected = await collectMenubarInputs({
       nowMs,
       now: Date.now,
-      listProviders: () => getDesktopProviderService().listProviders({ allowSideEffects: false }),
+      listProviders: () => listQuotaProviders(background && !force, resetReads?.providers),
       listPluginEngines: () => listPluginEngineViews(),
-      readPluginEnginePool: (providerId) => readPluginEnginePoolView(providerId, undefined, forceProvider(providerId)),
+      readPluginEnginePool: (providerId) => readPluginEnginePoolView(
+        providerId, undefined, forceProvider(providerId) || (background ? 'background' : false),
+      ),
       readLocalPluginAccountQuotaModels,
       readSubscriptionCapacity: readMenubarCapacityEstimates,
       readPluginEngineUsage: (key, providerId) => this.readPluginUsage(key, forceProvider(providerId), nowMs),
@@ -1053,23 +1061,11 @@ export class QuotaOverviewService {
   private async fetchQuota(accountKey: string, force: boolean): Promise<MenubarBalanceReading | null> {
     await triggerClaudeAccountUsageRefresh(force);
     if (this.balanceAccountKey() !== accountKey) return null;
-    const quota = readClaudeAccountUsageSnapshot();
-    if (!quota || !(quota.maxBudget > 0)) return null;
-    const available = Math.max(0, quota.maxBudget - quota.spend);
-    const samples = this.creditSamples.record(`quota:${CURRENT_CINDY_REGION}:${quota.currency}`, available, quota.fetchedAt);
-    const resetsAtMs = quota.budgetResetAt ? Date.parse(quota.budgetResetAt) : NaN;
-    return {
-      available,
-      fullAmount: quota.maxBudget,
-      burnPerDay: estimateDailyBurn(samples, quota.fetchedAt),
-      observedAtMs: quota.fetchedAt,
-      currency: quota.currency,
-      quota: {
-        resetsAtMs: Number.isFinite(resetsAtMs) ? resetsAtMs : null,
-        todaySpend: Number.isFinite(quota.todaySpend) ? quota.todaySpend : null,
-        dailyLimitEnabled: quota.dailyLimitEnabled,
-      },
-    };
+    const balance = organizationQuotaBalance(readClaudeAccountUsageSnapshot());
+    if (!balance) return null;
+    const samples = this.creditSamples.record(
+      `quota:${CURRENT_CINDY_REGION}:${balance.currency}`, balance.available, balance.observedAtMs);
+    return { ...balance, burnPerDay: estimateDailyBurn(samples, balance.observedAtMs) };
   }
 
   private async fetchBalance(accountKey: string): Promise<MenubarBalanceReading | null> {
@@ -1170,6 +1166,13 @@ function sharedQuotaScope(): string | null {
 
 function isSharedSource(source: MenubarSourceInput): boolean {
   return source.kind === 'subscription' && !!source.shared;
+}
+
+function listQuotaProviders(background: boolean, resetProviders?: ReadonlySet<string>) {
+  return getDesktopProviderService().listProviders({
+    allowSideEffects: false,
+    ...(background ? { backgroundQuota: { resetProviders } } : {}),
+  });
 }
 
 function hasDataOwner(): boolean {

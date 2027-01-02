@@ -73,6 +73,11 @@ export function isDbTransportOutcomeUnknown(error: unknown): boolean {
   );
 }
 
+export function isDbTransportFailure(error: unknown): boolean {
+  const code = typeof error === 'object' && error !== null ? (error as { code?: unknown }).code : undefined;
+  return code === DB_TRANSPORT_NOT_SENT || code === DB_TRANSPORT_OUTCOME_UNKNOWN || code === DB_RPC_CANCELLED;
+}
+
 export interface DbTransportTerminationInfo {
   code: number | null;
   signal: string | null;
@@ -101,7 +106,17 @@ export interface RpcRequest {
   args?: unknown;
 }
 
-export interface RpcTiming { startedAt: number; finishedAt: number }
+export interface SlowWriteTiming {
+  cpuMs?: number;
+  lockMs?: number;
+  statementsMs?: number;
+  commitMs?: number;
+  contentChars?: number;
+  walPages?: number;
+  walCheckpointedPages?: number;
+}
+
+export interface RpcTiming { startedAt: number; finishedAt: number; slowWrite?: SlowWriteTiming }
 
 export type RpcResponse = (
   | { id: number; ok: true; result: unknown }

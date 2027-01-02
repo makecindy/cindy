@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { McpAppSdkCache, type McpAppDocument } from '../../../shared/mcpApps.js';
 import { handleMcpAppOperation } from '../operations.js';
 import { gzipSync } from 'node:zlib';
-import { hostAppSdkAsset } from '../hostSdk.js';
+import { loadHostAppSdkAsset } from '../hostSdk.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js';
 import { encodeReliableFrames } from '../../../../../../packages/device-link/src/transport.js';
@@ -105,8 +105,8 @@ async function initialized(host: McpAppsHost, caller: string) {
   return { viewId, after };
 }
 
-it('keeps the two shipped helper modules within the fixed raw and gzip budget', () => {
-  const addon = hostAppSdkAsset.addons['cindy/view-state'];
+it('keeps the two shipped helper modules within the fixed raw and gzip budget', async () => {
+  const addon = (await loadHostAppSdkAsset()).addons['cindy/view-state'];
   const modules = [addon.source, addon.reactSource];
   expect(modules.reduce((n, source) => n + Buffer.byteLength(source), 0)).toBeLessThanOrEqual(16 * 1024);
   expect(modules.reduce((n, source) => n + gzipSync(source).length, 0)).toBeLessThanOrEqual(6 * 1024);

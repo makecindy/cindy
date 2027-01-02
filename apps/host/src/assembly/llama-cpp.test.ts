@@ -189,7 +189,8 @@ test('a parent-format installed runtime releases its actual loopback listener fo
   await writeFile(path.join(directory, 'model.json'), JSON.stringify(model));
   const bin = path.join(root, 'listener');
   const listener = "require('node:http').createServer((_,r)=>r.end('ok')).listen(Number(process.argv[process.argv.indexOf('--port')+1]),'127.0.0.1')";
-  await writeFile(bin, `#!${process.execPath}\n${listener}\n`, { mode: 0o700 });
+  await writeFile(`${bin}.cjs`, listener);
+  await writeFile(bin, `#!/bin/sh\nexec '${process.execPath.replaceAll("'", "'\\''")}' "$0.cjs" "$@"\n`, { mode: 0o700 });
   const manifest = JSON.stringify({ version: 'fixture', binary: 'listener' });
   await writeFile(path.join(root, 'current.json'), manifest);
   const probe = createServer();

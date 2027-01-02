@@ -14,6 +14,8 @@ const INPUT_START_TIMEOUT_MS = 8_000;
 const INPUT_ACK_TIMEOUT_MS = 10_000;
 const INPUT_HEARTBEAT_MS = 2_000;
 const INPUT_RELEASE_TIMEOUT_MS = 1_500;
+const INPUT_TERMINATION_GRACE_MS = 750;
+const INPUT_KILL_CLOSE_TIMEOUT_MS = 750;
 
 function helperErrorCode(line: string): string | undefined {
   const match = /^error ([a-z_]{1,32}) (\d{1,10})$/.exec(line.trim());
@@ -687,12 +689,38 @@ export class NativeInputBridge {
     this.child = null;
     if (child?.pid && child.exitCode === null && child.signalCode === null) {
       this.stopping = new Promise<void>((resolve) => {
-        const deadline = setTimeout(() => child.kill(), INPUT_RELEASE_TIMEOUT_MS);
-        deadline.unref();
-        child.once('close', () => {
+        let deadline: ReturnType<typeof setTimeout>;
+        const finish = () => {
           clearTimeout(deadline);
+          child.off('close', finish);
           resolve();
-        });
+        };
+        const arm = (action: () => void, delayMs: number) => {
+          deadline = setTimeout(action, delayMs);
+          deadline.unref();
+        };
+        const signal = (name: NodeJS.Signals) => {
+          if (child.exitCode !== null || child.signalCode !== null) return;
+          try {
+            child.kill(name);
+          } catch {
+          }
+        };
+        const finishWithoutClose = () => {
+          child.stdin.destroy();
+          child.stdout.destroy();
+          child.stderr.destroy();
+          child.unref();
+          finish();
+        };
+        child.once('close', finish);
+        arm(() => {
+          arm(() => {
+            arm(finishWithoutClose, INPUT_KILL_CLOSE_TIMEOUT_MS);
+            signal('SIGKILL');
+          }, INPUT_TERMINATION_GRACE_MS);
+          signal('SIGTERM');
+        }, INPUT_RELEASE_TIMEOUT_MS);
         if (!child.stdin.destroyed) child.stdin.end('[{"kind":"release"}]\n');
       });
     }

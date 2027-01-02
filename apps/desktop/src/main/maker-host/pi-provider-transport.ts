@@ -41,6 +41,11 @@ export function invocationModelRecord(model: CatalogModel, upstream: string, api
 }
 
 export const NATIVE_ADAPTER_ERROR_BODY_LIMIT = 16 * 1024;
+const NATIVE_CONTEXT_REJECTION_MESSAGES = [
+  /^Your input exceeds the context window of this model\.?(?: Please adjust your input and try again\.?)?$/i,
+  /^Prompt is too long(?:: \d+ tokens(?: > \d+ maximum)?)?\.?$/i,
+  /^This model's maximum context length is \d+ tokens\. However, your messages resulted in \d+ tokens\.?$/i,
+];
 
 const BEDROCK_FAILURE_CODES = new Set([
   'AccessDeniedException', 'ResourceNotFoundException', 'ThrottlingException',
@@ -159,6 +164,7 @@ export interface PiProviderTransportOptions {
   headers?: Record<string, string>;
   env?: Record<string, string>;
   onPayload?: (payload: unknown) => unknown;
+  acceptAlternateContextErrors?: boolean;
   fetchImpl: typeof fetch;
 }
 
@@ -271,6 +277,23 @@ export async function probePiProvider(options: PiProviderTransportOptions, signa
   }).result();
 }
 
+const LUNA_CHAT_MODEL_ID_RE = /(^|[/.])gpt-6-luna(?:\[1m\])?$/i;
+
+export function lunaChatToolPayload(payload: unknown, model: { api?: string; id?: string }): unknown {
+  if (model.api !== 'openai-completions' || !payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    return payload;
+  }
+  const body = payload as Record<string, unknown>;
+  if (!Array.isArray(body.tools) || typeof body.reasoning_effort !== 'string'
+      || !body.reasoning_effort || body.reasoning_effort === 'none') return payload;
+  const id = typeof body.model === 'string' ? body.model : model.id;
+  if (typeof id !== 'string' || !LUNA_CHAT_MODEL_ID_RE.test(id)
+      || !body.tools.some(tool => tool && typeof tool === 'object' && (tool as { type?: unknown }).type === 'function')) {
+    return payload;
+  }
+  return { ...body, reasoning_effort: 'none' };
+}
+
 export function createPiProviderFetch(options: PiProviderTransportOptions): typeof fetch {
   return async (_url, init) => {
     const request = JSON.parse(String(init?.body)) as ResponsesRequest;
@@ -349,10 +372,14 @@ export function createPiProviderFetch(options: PiProviderTransportOptions): type
           try {
             const parsed: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'));
             if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
-            const error = (parsed as Record<string, unknown>).error;
+            const payload = parsed as Record<string, unknown>;
+            const error = options.acceptAlternateContextErrors && !('error' in payload) ? payload : payload.error;
             if (!error || typeof error !== 'object' || Array.isArray(error)) return;
-            const { code, type } = error as Record<string, unknown>;
-            if (code === 'context_length_exceeded' || type === 'context_length_exceeded') {
+            const { code, type, message } = error as Record<string, unknown>;
+            const knownContextMessage = 'error' in payload && typeof message === 'string'
+              && NATIVE_CONTEXT_REJECTION_MESSAGES.some(pattern => pattern.test(message.trim()));
+            if (code === 'context_length_exceeded' || type === 'context_length_exceeded'
+              || (options.acceptAlternateContextErrors && (code === 'context_length' || type === 'context_length' || knownContextMessage))) {
               rejectionReason = 'context_length_exceeded';
             }
           } catch { }
@@ -379,12 +406,14 @@ export function createPiProviderFetch(options: PiProviderTransportOptions): type
     const sessionId = nativeBridgeSessionId(init);
     const addPriorityTier = options.row.supportsFastMode === true && request.service_tier === 'priority' &&
       ['openai-responses', 'azure-openai-responses', 'openai-completions'].includes(model.api);
-    const onPayload = options.onPayload || addPriorityTier
+    const lunaChatCandidate = model.api === 'openai-completions' && LUNA_CHAT_MODEL_ID_RE.test(model.id);
+    const onPayload = options.onPayload || addPriorityTier || lunaChatCandidate
       ? (payload: unknown) => {
         const transformed = options.onPayload ? options.onPayload(payload) : payload;
-        return addPriorityTier && transformed && typeof transformed === 'object' && !Array.isArray(transformed)
+        const withTier = addPriorityTier && transformed && typeof transformed === 'object' && !Array.isArray(transformed)
           ? { ...transformed, service_tier: 'priority' }
           : transformed;
+        return lunaChatToolPayload(withTier, model);
       }
       : undefined;
     const routeHeaders = withOpenCodeGoSessionHeader(withProviderAppAttribution(model.baseUrl, options.headers), {
@@ -472,6 +501,7 @@ export function createPiProviderFetch(options: PiProviderTransportOptions): type
 
 export async function handlePiProviderRequest(
   fetchImpl: typeof fetch, body: ResponsesRequest, res: ServerResponse,
+  beforeResponse?: () => void,
 ): Promise<void> {
   const abort = new AbortController();
   const closed = () => abort.abort();
@@ -483,6 +513,7 @@ export async function handlePiProviderRequest(
     if (!response.body) throw new Error('Native provider returned no response');
     if (body.stream !== true) {
       const text = await response.text();
+      beforeResponse?.();
       const terminal = text.split('\n\n').map(frame => frame.split('\n').find(line => line.startsWith('data: ')))
         .filter((line): line is string => !!line).map(line => JSON.parse(line.slice(6)))
         .find(event => ['response.completed', 'response.incomplete', 'response.failed'].includes(event.type));
@@ -491,9 +522,12 @@ export async function handlePiProviderRequest(
       res.end(JSON.stringify(terminal.response));
       return;
     }
-    res.writeHead(response.status, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
     const reader = response.body.getReader();
     try {
+      const first = beforeResponse ? await reader.read() : undefined;
+      beforeResponse?.();
+      res.writeHead(response.status, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
+      if (first && !first.done && !res.write(first.value)) await once(res, 'drain', { signal: abort.signal });
       while (!res.destroyed) {
         const next = await reader.read();
         if (next.done) break;

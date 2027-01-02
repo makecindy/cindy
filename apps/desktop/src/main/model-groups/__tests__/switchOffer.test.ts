@@ -238,6 +238,48 @@ describe('automatic recovery and preflight routing', () => {
 });
 
 describe('computeModelGroupSwitchOffer', () => {
+  it.each([false, true])('limits retry exhaustion to the retried candidate on a lost connection (discard %s)', async discard => {
+    const current = { agentKind: 'acp' as const, providerId: 'acp-plugin:b:b', model: 'two' };
+    const previous = { ...current, model: 'one' };
+    const other = { ...current, model: 'opencode/other-untried-model' };
+    const candidates = [previous, current, other, { ...current, model: 'four', off: true }];
+    const d = deps({ config: { routes: [{ ...route('order'), candidates }] }, row: current, pickedKey: modelGroupCandidateKey(current) });
+    const failures = new Map([[modelGroupCandidateKey(previous), 'limited' as const]]);
+    const recordStop = vi.fn();
+    const recordUnavailable = vi.fn();
+    expect(await computeModelGroupSwitchOffer(d, 's1', {
+      current, visited: new Set(failures.keys()), accountUnavailable: true, connectionUnreachable: true,
+      discardUnavailableOnNull: discard || undefined, recordUnavailable,
+      diagnostics: { failureReason: 'retryLimit', failures, recordStop },
+    })).toBeNull();
+    expect(recordStop).toHaveBeenCalledExactlyOnceWith({ stop: 'candidates-exhausted', candidates: [
+      { modelName: 'one', reason: 'limited' }, { modelName: 'two', reason: 'retryLimit' },
+      { modelName: other.model, reason: 'unavailable' }, { modelName: 'four', reason: 'off' },
+    ] });
+    expect(failures.get(modelGroupCandidateKey(other))).toBe(discard ? undefined : 'unavailable');
+    expect(recordUnavailable).toHaveBeenCalledTimes(discard ? 0 : candidates.length);
+  });
+
+  it('explains an exhausted route even when every entry is excluded before checking quota', async () => {
+    const one = { agentKind: 'acp' as const, providerId: 'acp-plugin:a:a', model: 'one' };
+    const two = { ...one, model: 'two' };
+    const three = { ...one, model: 'three', off: true };
+    const d = deps({
+      config: { routes: [{ ...route('order'), candidates: [one, two, three] }] },
+      row: two, pickedKey: modelGroupCandidateKey(two),
+    });
+    const recordStop = vi.fn();
+    expect(await computeModelGroupSwitchOffer(d, 's1', {
+      current: two, visited: new Set([modelGroupCandidateKey(one)]),
+      accountUnavailable: false, recordUnavailable: vi.fn(),
+      diagnostics: { failureReason: 'retryLimit', failures: new Map([[modelGroupCandidateKey(one), 'limited']]), recordStop },
+    })).toBeNull();
+    expect(d.candidateFacts).not.toHaveBeenCalled();
+    expect(recordStop).toHaveBeenCalledExactlyOnceWith({ stop: 'candidates-exhausted', candidates: [
+      { modelName: 'one', reason: 'limited' }, { modelName: 'two', reason: 'retryLimit' }, { modelName: 'three', reason: 'off' },
+    ] });
+  });
+
   it('reports why each ordered candidate was skipped when recovery runs out of candidates', async () => {
     const current = { agentKind: 'acp' as const, providerId: 'acp-plugin:a:a', model: 'one' };
     const visited = { ...current, providerId: 'acp-plugin:b:b', model: 'two' };
@@ -1377,6 +1419,59 @@ describe('model group session bindings', () => {
     expect(readModelGroupSessionBinding('new')).toEqual({ selection: { type: 'route', id: 'r2' }, pickedKey: CURRENT, at: 10_000 });
   });
 
+  it.each([
+    ['bind', 'EBUSY'], ['bind', 'EIO'], ['detach', 'EIO'],
+  ])('preserves other tasks when %s cannot read the file (%s)', async (action, code) => {
+    const selection = { type: 'route', id: 'r1' } as const;
+    expect(bindModelGroupSession('a', selection, CURRENT, 1, { taskEffort: true, taskEffortLevel: 'high' })).toBe(true);
+    expect(bindModelGroupSession('b', selection, CURRENT, 2)).toBe(true);
+    unbindModelGroupSession('detached', 3);
+    const original = fs.readFileSync(paths.file, 'utf8');
+    const changed = vi.fn();
+    const unsubscribe = subscribeModelGroupSessionBindings(changed);
+    const read = vi.spyOn(atomicFiles, 'readAtomicFileSync').mockImplementation(() => {
+      throw Object.assign(new Error('read failed'), { code });
+    });
+    try {
+      if (action === 'bind') {
+        expect.soft(bindModelGroupSession('c', selection, CURRENT, 4)).toBe(false);
+      } else {
+        expect.soft(() => unbindModelGroupSession('b', 5, { throwOnFailure: true }))
+          .toThrow(expect.objectContaining({ code: 'PRECONDITION_FAILED' }));
+      }
+      expect(fs.readFileSync(paths.file, 'utf8')).toBe(original);
+      expect(changed).not.toHaveBeenCalled();
+      expect(await readModelGroupBindingForDispatch('a')).toMatchObject({ taskEffortLevel: 'high' });
+      expect(await readModelGroupBindingForDispatch('c')).toBeNull();
+    } finally {
+      read.mockRestore();
+      unsubscribe();
+    }
+    expect(bindModelGroupSession('c', selection, CURRENT, 6)).toBe(true);
+    expect(readModelGroupSessionBinding('a')).toMatchObject({ taskEffortLevel: 'high' });
+    expect(readModelGroupSessionBinding('b')).toMatchObject({ at: 2 });
+    expect(readModelGroupSessionBinding('c')).toMatchObject({ at: 6 });
+    expect(isModelGroupSessionDetached('detached')).toBe(true);
+  });
+
+  it('retries a failed cold read and preserves recovered backup entries on the next save', () => {
+    const selection = { type: 'route', id: 'r1' } as const;
+    const entry = { selection, pickedKey: CURRENT, at: 1 };
+    fs.writeFileSync(paths.file + '.bak', JSON.stringify({ bindings: { a: entry }, detached: { b: 2 } }));
+    const read = vi.spyOn(atomicFiles, 'readAtomicFileSync').mockImplementationOnce(() => {
+      throw new atomicFiles.AtomicBackupUnrecoverableError(paths.file);
+    });
+    try {
+      expect(isModelGroupSessionDetached('b')).toBe(false);
+      expect(isModelGroupSessionDetached('b')).toBe(true);
+    } finally {
+      read.mockRestore();
+    }
+    expect(bindModelGroupSession('c', selection, CURRENT, 3)).toBe(true);
+    expect(readModelGroupSessionBinding('a')).toEqual(entry);
+    expect(isModelGroupSessionDetached('b')).toBe(true);
+  });
+
   it('reads a damaged file or a record left by an old mode as no record, and overwrites it on the next write', () => {
     fs.writeFileSync(paths.file, JSON.stringify({ bindings: { s1: { selection: { type: 'mode', id: 'm1' }, pickedKey: CURRENT, at: 1 } } }));
     expect(readModelGroupSessionBinding('s1')).toBeNull();
@@ -1636,6 +1731,7 @@ describe('model group session bindings', () => {
         providerId: input.providerId,
         model: input.model || 'default',
         effort: '',
+        fastMode: false,
         permissionMode: 'auto',
       }),
       pendingSwitches,
@@ -1799,6 +1895,36 @@ describe('model group session bindings', () => {
       }
     },
   );
+
+  it.each([
+    { from: 'named', to: 'named', switched: true }, { from: undefined, to: undefined, switched: true },
+    { from: 'named', to: undefined, switched: false }, { from: undefined, to: 'named', switched: false },
+    { from: 'named', to: 'other', switched: false },
+  ])('replaces a disabled model while its Codex account is awaited only on the same account ($from -> $to)', async ({ from, to, switched }) => {
+    const sessionId = 'presend-awaited-account';
+    const candidate = (model: string, accountId: string | undefined) =>
+      ({ agentKind: 'codex' as const, providerId: 'openai', model, ...(accountId ? { accountId } : {}) });
+    const current = candidate('old', from);
+    bindModelGroupSession(sessionId, { type: 'route', id: 'r1' }, modelGroupCandidateKey(current), NOW);
+    const applySameEngineRoute = vi.fn<RunModelGroupBeforeSendPorts['applySameEngineRoute']>(async () => ({ persistedRoute: true }));
+    const performCrossSwitch = vi.fn(async () => ({ switched: true }));
+    const result = await runModelGroupBeforeSend({
+      commitRoutePick: () => {},
+      readSession: async () => ({ agentKind: 'codex', providerId: 'openai', model: 'old', agentDeviceId: null, source: 'desktop', sdkSessionId: 'native' }),
+      isAwaitingCodexAccount: () => true,
+      evaluateTurnRouting: (id, row, turn) => evaluateModelGroupBeforeSend({
+        readBinding: readModelGroupSessionBinding,
+        config: () => ({ routes: [{ ...route('order'), candidates: [current, candidate('new', to)] }] }),
+        candidateFacts: async () => [fact('Old', null, false), fact('New', null)],
+        now: () => NOW,
+      }, id, row, turn),
+      applySameEngineRoute, performCrossSwitch, writeSwitchNote: async () => {},
+    }, sessionId);
+    expect(result.switched).toBe(switched);
+    expect(applySameEngineRoute).toHaveBeenCalledTimes(switched ? 1 : 0);
+    expect(performCrossSwitch).not.toHaveBeenCalled();
+    expect(readModelGroupSessionBinding(sessionId)?.pickedKey).toBe(modelGroupCandidateKey(switched ? candidate('new', to) : current));
+  });
 
   it.each([
     { outcome: 'rebuilt', failure: null },

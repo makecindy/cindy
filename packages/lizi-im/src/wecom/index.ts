@@ -71,6 +71,7 @@ import {
   safeWecomFilename,
 } from "./media.js";
 import { tt } from "../transportText.js";
+import { commandReference, referencedCommandFilename } from "../verbatim.js";
 
 const BOT_ID_SECRET_KEY = "wecom-bot-id";
 const BOT_SECRET_SECRET_KEY = "wecom-bot-secret";
@@ -764,6 +765,9 @@ export class WecomIM extends BaseIM implements RichChannelIM {
     if (built.longBodyMarkdown) {
       await this.sendCardMarkdown(client, targetId, built.longBodyMarkdown);
     }
+    if (built.verbatimFileText !== undefined) {
+      await this.sendCardFile(client, generation, targetId, built.verbatimFileText, referencedCommandFilename(commandReference(taskId)));
+    }
 
     if (!this.isCurrent(client, generation)) throw new Error("WECOM_NOT_CONNECTED");
     await client.sendMessage(targetId, {
@@ -799,11 +803,12 @@ export class WecomIM extends BaseIM implements RichChannelIM {
   ): Promise<void> {
     const record = this.cardRegistry.get(messageId);
     if (!record) return;
+    const verbatim = spec.verbatim ?? record.spec.verbatim;
     record.spec = spec;
     if (opts?.questionRespondentId !== undefined) {
       record.questionRespondentId = opts.questionRespondentId;
     }
-    const visibleSpec = withOwnerDmNote(spec, record.ownerDmNote);
+    const visibleSpec = withOwnerDmNote(verbatim ? { ...spec, verbatim } : spec, record.ownerDmNote);
     const built = buildWecomTemplateCard(visibleSpec, messageId);
     const client = this.client;
     if (!client || !client.isConnected) return;
@@ -843,6 +848,16 @@ export class WecomIM extends BaseIM implements RichChannelIM {
         markdown: { content: chunk },
       });
     }
+  }
+
+  private async sendCardFile(client: WSClient, generation: number, targetId: string, text: string, filename: string): Promise<void> {
+    if (!this.isCurrent(client, generation)) throw new Error("WECOM_NOT_CONNECTED");
+    const uploaded = await client.uploadMedia(Buffer.from(text, "utf8"), {
+      type: "file",
+      filename,
+    });
+    if (!this.isCurrent(client, generation)) throw new Error("WECOM_NOT_CONNECTED");
+    await client.sendMediaMessage(targetId, "file", uploaded.media_id);
   }
 
   async startStreamingText(

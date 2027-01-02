@@ -35,13 +35,16 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.useRealTimers();
 });
-function setup() {
-  const child = Object.assign(new EventEmitter(), {
+function makeChild() {
+  return Object.assign(new EventEmitter(), {
     stdin: new PassThrough(),
     stdout: new PassThrough(),
     stderr: new PassThrough(),
     kill: vi.fn(),
   });
+}
+function setup() {
+  const child = makeChild();
   h.spawn.mockReturnValue(child);
   const owner = new NativeDesktopCapture();
   owners.push(owner);
@@ -231,6 +234,121 @@ it('records a GNOME monitor through its own helper with the monitor scale', asyn
   const frame = { jpeg: 'anBlZw==', cursor: null };
   child.stdout.write(JSON.stringify(frame) + '\n');
   await expect(pending).resolves.toEqual(frame);
+});
+
+it('notifies onUserStopped and ends GNOME capture on exit code 6 without auto-restart while keeping recovery for ordinary errors', async () => {
+  h.gnomeMonitor.mockResolvedValue({
+    id: 'eDP-1',
+    name: '',
+    x: 0,
+    y: 0,
+    width: 1280,
+    height: 800,
+    scale: 2,
+    primary: true,
+  });
+  const firstChild = makeChild();
+  const secondChild = makeChild();
+  const thirdChild = makeChild();
+  h.spawn
+    .mockReturnValueOnce(firstChild)
+    .mockReturnValueOnce(secondChild)
+    .mockReturnValueOnce(thirdChild);
+
+  let sessionActive = true;
+  const onUserStopped = vi.fn(() => {
+    sessionActive = false;
+    owner.stop();
+  });
+  const owner = new NativeDesktopCapture({ encodeOnRequest: true, onUserStopped });
+  owners.push(owner);
+
+  const frame = { jpeg: 'anBlZw==', cursor: null };
+  const initial = owner.frame('gnome:eDP-1', true);
+  await vi.waitFor(() => expect(h.spawn).toHaveBeenCalledTimes(1));
+  firstChild.stdout.write(JSON.stringify(frame) + '\n');
+  await expect(initial).resolves.toEqual(frame);
+
+  const stoppedFrame = owner.frame('gnome:eDP-1', true);
+  firstChild.emit('exit', 6, null);
+  await expect(stoppedFrame).rejects.toThrow('DESKTOP_STOPPED');
+  expect(onUserStopped).toHaveBeenCalledOnce();
+  expect(sessionActive).toBe(false);
+  expect(h.spawn).toHaveBeenCalledTimes(1);
+
+  sessionActive = true;
+  const erroredFrame = owner.frame('gnome:eDP-1', true);
+  await vi.waitFor(() => expect(h.spawn).toHaveBeenCalledTimes(2));
+  secondChild.emit('exit', 1, null);
+  await expect(erroredFrame).rejects.toThrow('DESKTOP_VIDEO_UNAVAILABLE');
+  expect(onUserStopped).toHaveBeenCalledOnce();
+  expect(sessionActive).toBe(true);
+
+  const recovered = owner.frame('gnome:eDP-1', true);
+  await vi.waitFor(() => expect(h.spawn).toHaveBeenCalledTimes(3));
+  thirdChild.stdout.write(JSON.stringify(frame) + '\n');
+  await expect(recovered).resolves.toEqual(frame);
+});
+
+it('notifies onUserStopped for GNOME exit code 6 while idle or after stdin EPIPE, but ignores local stop and non-GNOME exit code 6', async () => {
+  h.gnomeMonitor.mockResolvedValue({
+    id: 'eDP-1',
+    name: '',
+    x: 0,
+    y: 0,
+    width: 1280,
+    height: 800,
+    scale: 2,
+    primary: true,
+  });
+  const idleChild = makeChild();
+  const epipeChild = makeChild();
+  const localStopChild = makeChild();
+  const waylandChild = makeChild();
+  const waylandRecoveredChild = makeChild();
+  h.spawn
+    .mockReturnValueOnce(idleChild)
+    .mockReturnValueOnce(epipeChild)
+    .mockReturnValueOnce(localStopChild)
+    .mockReturnValueOnce(waylandChild)
+    .mockReturnValueOnce(waylandRecoveredChild);
+
+  const onUserStopped = vi.fn();
+  const owner = new NativeDesktopCapture({ encodeOnRequest: true, onUserStopped });
+  owners.push(owner);
+  const frame = { jpeg: 'anBlZw==', cursor: null };
+
+  const first = owner.frame('gnome:eDP-1', true);
+  await vi.waitFor(() => expect(h.spawn).toHaveBeenCalledTimes(1));
+  idleChild.stdout.write(JSON.stringify(frame) + '\n');
+  await expect(first).resolves.toEqual(frame);
+  idleChild.emit('exit', 6, null);
+  expect(onUserStopped).toHaveBeenCalledTimes(1);
+
+  const second = owner.frame('gnome:eDP-1', true);
+  await vi.waitFor(() => expect(h.spawn).toHaveBeenCalledTimes(2));
+  epipeChild.stdin.emit('error', Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }));
+  await expect(second).resolves.toBeNull();
+  epipeChild.emit('exit', 6, null);
+  expect(onUserStopped).toHaveBeenCalledTimes(2);
+
+  const third = owner.frame('gnome:eDP-1', true);
+  await vi.waitFor(() => expect(h.spawn).toHaveBeenCalledTimes(3));
+  owner.stop();
+  await expect(third).resolves.toBeNull();
+  localStopChild.emit('exit', 6, null);
+  expect(onUserStopped).toHaveBeenCalledTimes(2);
+
+  const waylandFirst = owner.frame('wayland-portal', true);
+  await vi.waitFor(() => expect(h.spawn).toHaveBeenCalledTimes(4));
+  waylandChild.emit('exit', 6, null);
+  await expect(waylandFirst).rejects.toThrow('DESKTOP_VIDEO_UNAVAILABLE');
+  expect(onUserStopped).toHaveBeenCalledTimes(2);
+
+  const waylandRecovered = owner.frame('wayland-portal', true);
+  await vi.waitFor(() => expect(h.spawn).toHaveBeenCalledTimes(5));
+  waylandRecoveredChild.stdout.write(JSON.stringify(frame) + '\n');
+  await expect(waylandRecovered).resolves.toEqual(frame);
 });
 
 it('confirms X11 Composite exclusion through preparePrivacy and fails closed when capture stalls', async () => {

@@ -82,7 +82,7 @@ function looksLikeWebp(bytes: Uint8Array): boolean {
 function looksLikeWav(bytes: Uint8Array): boolean {
   if (bytes.byteLength < 20 || !asciiAt(bytes, 0, 'RIFF') || !asciiAt(bytes, 8, 'WAVE')) return false;
   const declaredSize = readUint32Le(bytes, 4);
-  if (declaredSize < 12 || declaredSize % 2 !== 0) return false;
+  if (declaredSize < 12) return false;
   const scanEnd = Math.min(bytes.byteLength, declaredSize + 8);
   for (let offset = 12; offset + 8 <= scanEnd;) {
     const chunkSize = readUint32Le(bytes, offset + 4);

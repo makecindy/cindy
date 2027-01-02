@@ -25,7 +25,7 @@ import {
   type RegionalMoney,
 } from '../../../shared/regionalMoney.js';
 import type { Message } from '../../../renderer/lib/ccAgent.types';
-import { createHistoryViewReader } from './historyViewReader';
+import { createHistoryViewReader, HISTORY_OUTLINE_BATCH_SIZE, HISTORY_OUTLINE_QUERY_CHUNK } from './historyViewReader';
 import { HISTORY_SESSION_WRITES_TABLE } from '../historySessionWrites';
 import { measureTraceOperation } from '../../performance-trace/measure';
 import { createLogger } from '../../logger';
@@ -48,7 +48,6 @@ export interface LocalHistoryViewReaderPorts extends LocalHistoryReadPorts {
 
 const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 100;
-const OUTLINE_QUERY_CHUNK = 200;
 const UNAVAILABLE_LOG_INTERVAL_MS = 60_000;
 const UNAVAILABLE_LOG_MAX_KEYS = 64;
 
@@ -72,7 +71,7 @@ export interface PriorUserRoundCost {
 export function createReadMessagesList(ports: LocalHistoryReadPorts) {
   return async function readMessagesList(sessionId: unknown, opts: unknown, skipImport = false, outline = false) {
     const sid = requireString(sessionId, 'sessionId');
-    const limit = outline ? 1000 : clampLimit((opts as { limit?: number } | undefined)?.limit);
+    const limit = clampLimit((opts as { limit?: number } | undefined)?.limit, outline);
     const before = (opts as { before?: string } | undefined)?.before;
     const beforeTs = (opts as { beforeTs?: number } | undefined)?.beforeTs;
     const after = (opts as { after?: string } | undefined)?.after;
@@ -144,7 +143,7 @@ export function createReadMessagesList(ports: LocalHistoryReadPorts) {
       .limit(batchLimit);
     const rows: Awaited<ReturnType<typeof read>> = [];
     let delivery: ReturnType<typeof readGroupRunDeliveries> | undefined;
-    const queryLimit = outline ? OUTLINE_QUERY_CHUNK : MAX_LIMIT;
+    const queryLimit = outline ? HISTORY_OUTLINE_QUERY_CHUNK : MAX_LIMIT;
     let batchLimit = Math.min(limit, queryLimit);
     while (rows.length < limit) {
       const batch = await measureTraceOperation('local-db:messages:query', async () => read(batchLimit));
@@ -213,6 +212,16 @@ function createUnavailablePageLog() {
   };
 }
 
+function historyBatchByKey(sessionId: string, clearedAt: number | null, ids: string[], clientIds: string[] = []) {
+  return and(
+    clientIds.length ? eq(messages.sessionId, sessionId) : eq(sql`+${messages.sessionId}`, sessionId),
+    isNull(messages.rewindAt),
+    or(ids.length || !clientIds.length ? inArray(messages.id, ids) : undefined,
+      clientIds.length ? inArray(messages.clientId, clientIds) : undefined),
+    clearedAt !== null ? gt(sql`+${messages.createdAt}`, clearedAt) : undefined,
+  );
+}
+
 export function createLocalHistoryViewReader(ports: LocalHistoryViewReaderPorts) {
   const readMessagesList = createReadMessagesList(ports);
   const readRunning = (sessionId: string) => ports.running(sessionId);
@@ -235,8 +244,7 @@ export function createLocalHistoryViewReader(ports: LocalHistoryViewReaderPorts)
       for (let offset = 0; offset < ids.length; offset += 100) {
         const batch = ids.slice(offset, offset + 100);
         const rows = await db.select({ ...getMessageSelectFields(), rowid: messageRowid }).from(messages)
-          .where(and(eq(messages.sessionId, sid), inArray(messages.id, batch), isNull(messages.rewindAt),
-            session.clearedAt !== null ? gt(messages.createdAt, session.clearedAt) : undefined));
+          .where(historyBatchByKey(sid, session.clearedAt, batch));
         if (rows.length !== batch.length) throwIpcError('NOT_FOUND', 'History range changed');
         result.push(...(ports.restoreTaskImages ? await ports.restoreTaskImages(imageDbClient, rows) : rows).map(messageToCamelWithRowid));
       }
@@ -255,10 +263,7 @@ export function createLocalHistoryViewReader(ports: LocalHistoryViewReaderPorts)
         const storedIds = batch.filter((id) => !id.startsWith('history-live:'));
         const clientIds = batch.filter((id) => id.startsWith('history-live:')).map((id) => id.slice('history-live:'.length));
         const rows = await db.select({ id: messages.id, clientId: messages.clientId }).from(messages)
-          .where(and(eq(messages.sessionId, sid), isNull(messages.rewindAt),
-            or(storedIds.length ? inArray(messages.id, storedIds) : undefined,
-              clientIds.length ? inArray(messages.clientId, clientIds) : undefined),
-            session.clearedAt !== null ? gt(messages.createdAt, session.clearedAt) : undefined));
+          .where(historyBatchByKey(sid, session.clearedAt, storedIds, clientIds));
         for (const row of rows) { valid.add(row.id); valid.add(`history-live:${row.clientId}`); }
       }
       if (ids.some((id) => !valid.has(id))) throwIpcError('NOT_FOUND', 'History range changed');
@@ -295,10 +300,10 @@ export function createLocalHistoryViewReader(ports: LocalHistoryViewReaderPorts)
   };
 }
 
-function clampLimit(raw: unknown): number {
+function clampLimit(raw: unknown, outline: boolean): number {
   const n = typeof raw === 'number' ? raw : Number(raw);
-  if (!Number.isFinite(n) || n <= 0) return DEFAULT_LIMIT;
-  return Math.min(Math.max(Math.floor(n), 1), MAX_LIMIT);
+  if (!Number.isFinite(n) || n <= 0) return outline ? HISTORY_OUTLINE_BATCH_SIZE : DEFAULT_LIMIT;
+  return Math.min(Math.max(Math.floor(n), 1), outline ? HISTORY_OUTLINE_BATCH_SIZE : MAX_LIMIT);
 }
 
 export function getMessageSelectFields() {

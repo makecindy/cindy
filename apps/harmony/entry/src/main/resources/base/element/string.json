@@ -241,6 +241,10 @@
       "value": "停止"
     },
     {
+      "name": "stopping",
+      "value": "正在停止…"
+    },
+    {
       "name": "resume",
       "value": "继续队列"
     },
@@ -2983,6 +2987,10 @@
     {
       "name": "guest_stop_sharing",
       "value": "停止共享"
+    },
+    {
+      "name": "guest_switch_discard",
+      "value": "打开另一个任务会丢弃当前草稿和附件。"
     },
     {
       "name": "guest_leave_confirm",

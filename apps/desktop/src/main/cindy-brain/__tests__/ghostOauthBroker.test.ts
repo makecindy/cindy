@@ -10,6 +10,29 @@ function apiError(code: string, statusCode: number, message = 'x'): Error {
 }
 
 describe('createGhostOauthBrokerClient', () => {
+  it.each([
+    ['jira', 'refresh', 'JIRA_REAUTHORIZATION_SUGGESTED', 502, true],
+    ['jira', 'refresh', 'JIRA_REAUTHORIZATION_SUGGESTED', 503, false],
+    ['jira', 'refresh', 'JIRA_OAUTH_FAILED', 502, false],
+    ['jira', 'exchange', 'JIRA_REAUTHORIZATION_SUGGESTED', 502, false],
+    ['slack', 'refresh', 'JIRA_REAUTHORIZATION_SUGGESTED', 502, false],
+  ] as const)('%s %s 收到 %s %i 时,建议重新连接为 %s', async (slug, action, code, status, suggested) => {
+    const client = createGhostOauthBrokerClient({ apiPost: async () => { throw apiError(code, status); }, hasLoginToken: () => true });
+    const result = action === 'refresh'
+      ? await client.refresh(slug, { refreshToken: 'rt-1' })
+      : await client.exchange(slug, { code: 'c1', redirectUri: 'http://127.0.0.1:53682/callback' });
+    expect(result).toEqual({ ok: false, error: 'SERVICE_UNAVAILABLE', invalidGrant: false,
+      ...(suggested ? { reauthorizationSuggested: true } : {}) });
+  });
+
+  it('建议重新连接的错误码以 401 返回时,不当作登录失效', async () => {
+    const client = createGhostOauthBrokerClient({
+      apiPost: async () => { throw apiError('JIRA_REAUTHORIZATION_SUGGESTED', 401); }, hasLoginToken: () => true });
+    const result = await client.refresh('jira', { refreshToken: 'rt-1' });
+    expect(result).toMatchObject({ ok: false, invalidGrant: false });
+    expect(result).not.toHaveProperty('reauthorizationSuggested');
+  });
+
   it('exchange:POST 到 /api/integrations/<slug>/oauth/exchange 并映射 bundle', async () => {
     const apiPost = vi.fn(async (path: string, body: Record<string, unknown>) => {
       expect(path).toBe('/api/integrations/jira/oauth/exchange');

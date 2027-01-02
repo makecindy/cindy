@@ -6,7 +6,7 @@ import { buildUserProvider, runtimeCustomProviderId, type CustomProviderConfig }
 const state = vi.hoisted(() => ({ root: '', generation: 1 }));
 const fetch = vi.hoisted(() => vi.fn());
 vi.mock('../preferences.js', () => ({ manageAppPreferences: vi.fn() }));
-vi.mock('../../ownerContext.js', () => ({ activeDataOwnerId: () => 'owner', isOwnerBoundaryPending: () => false,
+vi.mock('../../ownerContext.js', () => ({ configureOwnerContext: () => {}, activeDataOwnerId: () => 'owner', isOwnerBoundaryPending: () => false,
   ownerScopedPath: (name: string) => path.join(state.root, name) }));
 vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => 'https://metadata.example' }));
 vi.mock('../../serverApiClient.desktop.js', () => ({ serverApiFetch: fetch,

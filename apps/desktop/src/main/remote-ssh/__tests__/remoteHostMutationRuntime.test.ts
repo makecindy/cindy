@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { execFile, execSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, readFileSync, symlinkSync, rmSync, realpathSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, mkdirSync, readFileSync, symlinkSync, rmSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -461,6 +461,118 @@ describe('remote SSH mutation runtime semantics', () => {
       exec.mockRestore();
       connect.mockRestore();
       status.mockRestore();
+    }
+  });
+
+  it('marks missing remote directories with ENOENT while keeping non-directory files untagged', async () => {
+    await getRemoteSshPool().hydrate([host('worker-dir')]);
+    const remote = getRemoteSshPool().get('worker-dir')!;
+    const status = vi.spyOn(remote, 'getStatus').mockReturnValue('ready');
+    const exec = vi.spyOn(remote, 'exec');
+    try {
+      exec.mockResolvedValueOnce({ exitCode: 0, signal: null, stdout: 'missing /remote/gone\n', stderr: '' });
+      await expect(probeRemoteWorkingDirectory('worker-dir', '/remote/gone')).rejects.toMatchObject({
+        message: 'Remote working directory is unavailable',
+        code: 'ENOENT',
+      });
+
+      exec.mockResolvedValueOnce({ exitCode: 0, signal: null, stdout: 'file /remote/not-dir\n', stderr: '' });
+      const fileError = await probeRemoteWorkingDirectory('worker-dir', '/remote/not-dir').catch((err) => err);
+      expect(fileError).toBeInstanceOf(Error);
+      expect(fileError.message).toBe('Remote working directory is unavailable');
+      expect((fileError as NodeJS.ErrnoException).code).toBeUndefined();
+
+      exec.mockResolvedValueOnce({ exitCode: 0, signal: null, stdout: 'symlink-missing /remote/dangling\n', stderr: '' });
+      const linkError = await probeRemoteWorkingDirectory('worker-dir', '/remote/dangling').catch((err) => err);
+      expect(linkError).toBeInstanceOf(Error);
+      expect(linkError.message).toBe('Remote working directory is unavailable');
+      expect((linkError as NodeJS.ErrnoException).code).toBeUndefined();
+
+      exec.mockResolvedValueOnce({ exitCode: 0, signal: null, stdout: 'inaccessible /remote/private/nested/ref\n', stderr: '' });
+      await expect(probeRemoteWorkingDirectory('worker-dir', '/remote/private/nested/ref')).rejects.toMatchObject({
+        message: 'Remote working directory is inaccessible',
+        code: 'EACCES',
+      });
+    } finally {
+      exec.mockRestore();
+      status.mockRestore();
+    }
+  });
+
+  // symlink-platform-skip: Requires POSIX bash to execute the remote stat script locally.
+  it.skipIf(process.platform === 'win32')('does not tag dangling SSH symlinks or symlinked missing ancestors with ENOENT', async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'cindy-ssh-dangling-')));
+    await getRemoteSshPool().hydrate([host('worker-dir')]);
+    const remote = getRemoteSshPool().get('worker-dir')!;
+    const status = vi.spyOn(remote, 'getStatus').mockReturnValue('ready');
+    const identity = vi.spyOn(remote, 'captureReadyHostKey').mockResolvedValue({ fingerprint: 'fixture', assertCurrent() {} });
+    const exec = vi.spyOn(remote, 'exec').mockImplementation(async (command) => ({
+      exitCode: 0,
+      signal: null,
+      stdout: execSync(command, { encoding: 'utf8' }),
+      stderr: '',
+    }));
+    try {
+      const genuineMissing = join(root, 'genuine-missing');
+      await expect(probeRemoteWorkingDirectory('worker-dir', genuineMissing)).rejects.toMatchObject({
+        message: 'Remote working directory is unavailable',
+        code: 'ENOENT',
+      });
+
+      const danglingLink = join(root, 'dangling-link');
+      symlinkSync(join(root, 'no-such-target'), danglingLink);
+      const danglingError = await probeRemoteWorkingDirectory('worker-dir', danglingLink).catch((err) => err);
+      expect(danglingError).toBeInstanceOf(Error);
+      expect(danglingError.message).toBe('Remote working directory is unavailable');
+      expect((danglingError as NodeJS.ErrnoException).code).toBeUndefined();
+
+      const trailingSlashError = await probeRemoteWorkingDirectory('worker-dir', `${danglingLink}/`).catch((err) => err);
+      expect(trailingSlashError).toBeInstanceOf(Error);
+      expect(trailingSlashError.message).toBe('Remote working directory is unavailable');
+      expect((trailingSlashError as NodeJS.ErrnoException).code).toBeUndefined();
+
+      const ancestorChildError = await probeRemoteWorkingDirectory('worker-dir', join(danglingLink, 'child')).catch((err) => err);
+      expect(ancestorChildError).toBeInstanceOf(Error);
+      expect(ancestorChildError.message).toBe('Remote working directory is unavailable');
+      expect((ancestorChildError as NodeJS.ErrnoException).code).toBeUndefined();
+
+      const existingTarget = join(root, 'existing-other');
+      mkdirSync(existingTarget);
+      const redirectedAncestor = join(root, 'redirected-ancestor');
+      symlinkSync(existingTarget, redirectedAncestor);
+      const redirectedChildError = await probeRemoteWorkingDirectory('worker-dir', join(redirectedAncestor, 'missing-child')).catch((err) => err);
+      expect(redirectedChildError).toBeInstanceOf(Error);
+      expect(redirectedChildError.message).toBe('Remote working directory is unavailable');
+      expect((redirectedChildError as NodeJS.ErrnoException).code).toBeUndefined();
+
+      await expect(handler(REMOTE_SSH_INVOKE.STAT_REMOTE_PATH)({}, { id: 'worker-dir', path: danglingLink }))
+        .resolves.toMatchObject({ kind: 'missing' });
+
+      if (process.getuid?.() !== 0) {
+        const privateDir = join(root, 'private');
+        const nestedRef = join(privateDir, 'nested', 'ref');
+        mkdirSync(nestedRef, { recursive: true });
+        chmodSync(privateDir, 0o000);
+        try {
+          await expect(probeRemoteWorkingDirectory('worker-dir', nestedRef)).rejects.toMatchObject({
+            message: 'Remote working directory is inaccessible',
+            code: 'EACCES',
+          });
+          await expect(probeRemoteWorkingDirectory('worker-dir', join(privateDir, 'nested'))).rejects.toMatchObject({
+            message: 'Remote working directory is inaccessible',
+            code: 'EACCES',
+          });
+          await expect(handler(REMOTE_SSH_INVOKE.STAT_REMOTE_PATH)({}, { id: 'worker-dir', path: nestedRef }))
+            .rejects.toThrow('inaccessible');
+        } finally {
+          chmodSync(privateDir, 0o700);
+        }
+      }
+    } finally {
+      exec.mockRestore();
+      identity.mockRestore();
+      status.mockRestore();
+      rmSync(root, { recursive: true, force: true });
     }
   });
 

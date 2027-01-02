@@ -33,6 +33,22 @@ export const additionalSettings = defineSettings({
     }: Pick<SettingsSearchContext, 'platform' | 'supportsBetaUpdateChannel'>) =>
       supportsBetaUpdateChannel ?? platform !== 'linux',
   },
+  hostSwitch: {
+    id: 'general.hostSwitch',
+    tab: 'general',
+    targetId: 'settings-host-switch',
+    titleKey: 'settings.hostSwitch.title',
+    descriptionKey: 'settings.hostSwitch.description',
+    keywordKeys: [
+      'settings.hostSwitch.confirmTitle',
+      'settings.hostSwitch.confirmDescription',
+      'settings.betaChannel.restartTitle',
+      'settings.betaChannel.restartBusyDescription',
+    ],
+    sectionKey: 'settings.sections.experimental',
+    aliases: ['后台服务', '后台运行', 'background service'],
+    isVisible: ({ hostSwitchOffered }: Pick<SettingsSearchContext, 'hostSwitchOffered'>) => hostSwitchOffered === true,
+  },
   messageNavRail: {
     id: 'personalization.messageNavRail',
     tab: 'personalization',
@@ -41,6 +57,15 @@ export const additionalSettings = defineSettings({
     descriptionKey: 'settings.messageNavRail.cell.description',
     sectionKey: 'settings.sections.compatMode',
     aliases: ['提问导航', '消息导航'],
+  },
+  sessionRecap: {
+    id: 'personalization.sessionRecap',
+    tab: 'personalization',
+    targetId: 'settings-session-recap',
+    titleKey: 'settings.sessionRecap.cell.label',
+    descriptionKey: 'settings.sessionRecap.cell.description',
+    sectionKey: 'settings.sections.compatMode',
+    aliases: ['进展回顾', '任务回顾', 'session recap'],
   },
   worktreeModelNaming: {
     id: 'personalization.worktreeModelNaming',

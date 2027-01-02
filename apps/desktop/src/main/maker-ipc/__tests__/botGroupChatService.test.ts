@@ -492,6 +492,26 @@ describe('botGroupChatService', () => {
     expect(harness.dispatches[0]!.prompt).toContain('NO_REPLY');
   });
 
+  it.each([true, false])('group steering handles a late local acknowledgement (%s)', async accepted => {
+    const harness = createHarness((_bot, _prompt, index) => index === 0 ? null : 'NO_REPLY');
+    const groupId = await createGroup(harness);
+    await harness.service.sendMessage({ groupId, text: '继续', mentions: { all: false, botIds: [] }, clientId: 'source' });
+    await vi.waitFor(() => expect(harness.dispatches).toHaveLength(3));
+    const { sessionId, clientId } = harness.dispatches[0]!;
+    const ack = Promise.withResolvers<boolean>();
+    const ended = { sessionId, activeInputClientId: clientId, activeInputClientIds: ['earlier'],
+      outcome: 'done' as const, resultText: '已完成', pendingSteerAcceptance: ack.promise };
+    await harness.service.settleLaneTurn(ended);
+    expect((await harness.service.getGroup(groupId))).toMatchObject({ group: { round: { status: 'running' } } });
+    ack.resolve(accepted);
+    await Promise.resolve();
+    if (!accepted) expect(await harness.service.settleLaneTurn({
+      sessionId, activeInputClientId: clientId, outcome: 'done', resultText: '下一轮',
+    })).toBe(true);
+    const group = await waitForIdle(harness, groupId);
+    expect(group.messages.filter(m => m.authorKind === 'bot').map(m => m.content)).toEqual([accepted ? '已完成' : '下一轮']);
+  });
+
   it('a broadcast thinks in parallel first, then members answer each other in turn', async () => {
     const replies: Record<string, string[]> = {
       mimi: ['咪咪的看法', 'NO_REPLY'],
@@ -512,7 +532,7 @@ describe('botGroupChatService', () => {
     for (const call of [...harness.dispatches]) {
       await harness.service.settleLaneTurn({
         sessionId: call.sessionId,
-        activeInputClientId: call.clientId,
+        activeInputClientId: 'steer', activeInputClientIds: [call.clientId, 'steer'],
         outcome: 'done',
         resultText: replies[call.botId]!.shift()!,
       });
@@ -717,6 +737,25 @@ describe('botGroupChatService', () => {
     expect(harness.dispatches).toHaveLength(1);
     expect(harness.dispatches[0]!.prompt).toContain('换个问题');
     expect(group.messages.filter((m) => m.authorKind === 'bot').map((m) => m.content)).toEqual(['mimi 新一轮']);
+  });
+
+  it('drops a member whose turn was interrupted and tells it so on the next message', async () => {
+    const readReplyText = vi.fn(async () => 'half a reply');
+    const harness = createHarness((_botId, _prompt, index) => index === 0 ? null : '第二次回复', { readReplyText });
+    const groupId = await createGroup(harness, ['mimi']);
+    await harness.service.sendMessage({ groupId, text: '你好', mentions: { all: false, botIds: [] }, clientId: 'c-1' });
+    await vi.waitFor(() => expect(harness.dispatches).toHaveLength(1));
+    const { sessionId, clientId } = harness.dispatches[0]!;
+    expect(await harness.service.settleLaneTurn({
+      sessionId, activeInputClientId: clientId, outcome: 'done', resultText: '', interrupted: true,
+    })).toBe(true);
+    const stopped = await waitForIdle(harness, groupId);
+    expect(stopped.messages.filter((m) => m.authorKind === 'bot')).toEqual([]);
+    expect(readReplyText).not.toHaveBeenCalled();
+    await harness.service.sendMessage({ groupId, text: '再说一次', mentions: { all: false, botIds: [] }, clientId: 'c-2' });
+    const next = await waitForIdle(harness, groupId);
+    expect(harness.dispatches[1]!.prompt).toContain('was stopped before it was posted');
+    expect(next.messages.filter((m) => m.authorKind === 'bot').map((m) => m.content)).toEqual(['第二次回复']);
   });
 
   it('stop ends the round and aborts the speaking lane', async () => {
@@ -1286,6 +1325,22 @@ describe('botGroupChatService 分工', () => {
     expect(second.steps.map((step) => step.botName)).toEqual(['小满', '阿布']);
     expect(h.sqlite!.prepare('SELECT request_text AS text FROM bot_group_plans WHERE id = ?').get(second.id))
       .toEqual({ text: '帮我给官网做一个介绍页' });
+  });
+
+  it('leaves an interrupted plan step retryable without posting its partial result', async () => {
+    const harness = createHarness(() => null, { decidePlan: async () => THREE_STEPS, workDir: fakeWorkDir() });
+    const groupId = await createGroup(harness);
+    const plan = await proposePlan(harness, groupId);
+    await harness.service.startPlan({ groupId, planId: plan.id });
+    await vi.waitFor(() => expect(harness.dispatches.at(-1)?.sessionId).toBe('plan-mimi'));
+    const { sessionId, clientId } = harness.dispatches.at(-1)!;
+    await harness.service.settleLaneTurn({
+      sessionId, activeInputClientId: clientId, outcome: 'done', resultText: '', interrupted: true,
+    });
+    const group = await waitForIdle(harness, groupId);
+    expect(openPlan(group).status).toBe('waiting');
+    expect(openPlan(group).steps[0].status).toBe('failed');
+    expect(group.messages.filter((message) => message.kind === 'message' && message.planId === plan.id)).toEqual([]);
   });
 
   it('preserves the timeout category when a local plan step times out', async () => {

@@ -140,6 +140,17 @@ function remote(t, c, archive) {
   };
 }
 
+test('the running plugin runtime supplies reconnect suggestions until it closes', async t => {
+  const c = await client(t);
+  const asked = t.mock.method(c.runtime.authorization.oauth, 'reconnectSuggestion', () => ({ sourcePluginName: 'Source' }));
+  const suggestions = () => projectGhostRoster(c.manager.list()).map(ghost => ghost.oauthReauthorizationSuggested);
+  assert.deepEqual(suggestions(), [{ sourcePluginName: 'Source' }]);
+  assert.equal(asked.mock.calls[0].arguments[0], c.cardId);
+  await c.runtime.close();
+  assert.deepEqual(suggestions(), [undefined]);
+  assert.equal(asked.mock.callCount(), 1);
+});
+
 test('a remote file install refreshes the visible list after the addition time is recorded', async t => {
   const c = await client(t);
   const install = remote(t, c, await writeArchive(c.profile, 'cmp-probe', 'Zeta Skill Probe'));

@@ -29,7 +29,7 @@ describe('伙伴行的间距基线', () => {
   it('唯一的可点区域用对称的 10px 左右内边距,行高与任务列表模式的一条任务相同', () => {
     expect(source).toContain(ROW_BUTTON_CLASS);
     expect(ROW_BUTTON_CLASS).toContain('px-2.5');
-    expect(source).toContain(`'${ROW_BUTTON_CLASS} outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring', SIDEBAR_LIST_ROW_HEIGHT_CLASS)`);
+    expect(source).toContain(`'${ROW_BUTTON_CLASS} outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring', compact ? COMPACT_TEAMMATE_ROW_CLASS : SIDEBAR_LIST_ROW_HEIGHT_CLASS)`);
     expect(ROW_BUTTON_CLASS).not.toMatch(/\bp[lrxse]-(?!2\.5)/);
   });
 
@@ -48,7 +48,7 @@ describe('伙伴行的间距基线', () => {
   it('五要素的字号与固定尺寸不漂', () => {
     expect(source).toContain("'min-w-0 flex-1 truncate text-14 leading-5',");
     expect(source).toContain("'min-w-0 truncate text-12 leading-4',");
-    expect(code.match(/<TeammateAvatar\s+\{\.\.\.avatarPropsForBot\(bot, \{[\s\S]*?\}\)\}\s+size="row"\s*\/>/g)).toHaveLength(2);
+    expect(code.match(/<TeammateAvatar\s+\{\.\.\.avatarPropsForBot\(bot, \{[\s\S]*?\}\)\}\s+size=\{compact \? 'strip' : 'row'\}\s*\/>/g)).toHaveLength(2);
     expect(source).toContain('<BotAvatar');
     expect(source).toMatch(/<RemoteCompanionAvatar\n\s+deviceId=\{deviceId\}/);
   });
@@ -62,7 +62,7 @@ describe('伙伴行的间距基线', () => {
     const secondLine = code.slice(code.indexOf(timestamp), code.indexOf('</button>', code.indexOf(timestamp)));
     expect(secondLine).toContain(`'flex min-h-4 items-center justify-end gap-1', ${kind}HasNested && 'pr-5'`);
     expect(secondLine).toContain('<TeammateRowStatus');
-    expect(code).toContain(`<span className="absolute right-2 bottom-2 z-10 flex items-center">{renderNestedToggle(${rowKey})}</span>`);
+    expect(code).toContain(`<span className={cn('absolute right-2 z-10 flex items-center', compact ? 'bottom-1' : 'bottom-2')}>{renderNestedToggle(${rowKey})}</span>`);
   });
 
   it('管理菜单不再占据消息行宽度', () => {
@@ -139,7 +139,7 @@ describe('折叠头像条与列表行同一套头像契约', () => {
     expect(strip).not.toMatch(/\b(deviceId|sessionId|ownerId|ownerKey|activity|avatarColor)=/);
   });
 
-  it('三处头像位都经 avatarPropsForBot 取 props，折叠条为 strip、两条列表行为 row', () => {
+  it('三处头像位都经 avatarPropsForBot 取 props，折叠条为 strip、两条列表行按密度切换', () => {
     const avatarSites = code.split('<TeammateAvatar').slice(1);
     expect(avatarSites).toHaveLength(3);
     const sizes = avatarSites.map((site) => {
@@ -147,18 +147,18 @@ describe('折叠头像条与列表行同一套头像契约', () => {
       expect(element.trimStart()).toMatch(/^\{\.\.\.avatarPropsForBot\(/);
       expect(element).not.toContain('<BotAvatar');
       expect(element).not.toContain('<RemoteCompanionAvatar');
-      return /size="(row|strip)"/.exec(element)?.[1];
+      return element.match(/size=(.*)/)?.[1];
     });
-    expect(sizes.filter((size) => size === 'row')).toHaveLength(2);
-    expect(sizes.filter((size) => size === 'strip')).toHaveLength(1);
+    expect(sizes.filter((size) => size === "{compact ? 'strip' : 'row'}")).toHaveLength(2);
+    expect(sizes.filter((size) => size === '"strip"')).toHaveLength(1);
   });
 
-  it('远端与本机两条列表行的头像槽只放带 row 尺寸的 TeammateAvatar', () => {
+  it('远端与本机两条列表行的头像槽只放按密度切换尺寸的 TeammateAvatar', () => {
     const slots = code.split('<span className="relative flex shrink-0">').slice(1);
     expect(slots).toHaveLength(2);
     for (const slot of slots) {
       const element = slot.slice(0, slot.indexOf('/>') + 2);
-      expect(element.trimStart()).toMatch(/^<TeammateAvatar\s+\{\.\.\.avatarPropsForBot\(bot, \{[\s\S]*?\}\)\}\s+size="row"\s*\/>$/);
+      expect(element.trimStart()).toMatch(/^<TeammateAvatar\s+\{\.\.\.avatarPropsForBot\(bot, \{[\s\S]*?\}\)\}\s+size=\{compact \? 'strip' : 'row'\}\s*\/>$/);
       expect(element).not.toContain('<BotAvatar');
     }
   });

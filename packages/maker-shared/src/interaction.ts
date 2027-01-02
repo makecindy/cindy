@@ -1,8 +1,10 @@
 import { formatCommandArguments } from './commandDisplay.js';
 import { findInlineCodeRanges } from './mathMarkdown.js';
 import { permissionPreviewText, type PermissionFileChange } from './permissionPreview.js';
+import { describeSessionPermissionScope } from './permissionSuggestionScope.js';
 import { presentationText, type PresentationLocalizer } from './presentationLocalization.js';
 import { unwrapCindyCallTool, unwrapCindyCallToolEnvelope, unwrapOrcaCallTool, unwrapOrcaCallToolEnvelope } from './cindyCallTool.js';
+import { isSyntheticTriggerText } from './syntheticTrigger.js';
 export * from './permissionPreview.js';
 export { splitQuestionReferences } from './questionReferences.js';
 
@@ -138,11 +140,13 @@ export interface AskQuestionContextMessage {
   askUserRequestId?: string;
   hasImage?: boolean;
   imageRefs?: readonly string[];
+  isSyntheticTrigger?: boolean;
 }
 
 export interface AskQuestionContextTarget {
   clientId: string;
   kind: 'image' | 'context';
+  resolveAroundAnchor?: boolean;
 }
 
 export interface AskUserFollowUpEntry {
@@ -232,7 +236,7 @@ export function placeAnsweredAsyncQuestionsAtReplies<T>(
     const inserted = afterReply.get(index);
     if (inserted) result.push(...inserted);
   }
-  if (tail.length > 0) result.push(...tail);
+  for (const row of tail) result.push(row);
   return result;
 }
 
@@ -283,11 +287,26 @@ export function formatAsyncQuestionReplyDisplay(
   return readableQuestionReplies(resolvedReplies);
 }
 
+const CLARIFIED_LATE_ANSWER_CONTEXT = LATE_ANSWER_CONTEXT.replace(
+  'This is a delayed answer to an earlier question.',
+  'The user has now responded to an earlier question.',
+);
+
+export function clarifyAsyncQuestionReplyForModel(text: string): string {
+  if (!text.endsWith(LATE_ANSWER_CONTEXT)) return text;
+  return text.slice(0, -LATE_ANSWER_CONTEXT.length) + CLARIFIED_LATE_ANSWER_CONTEXT;
+}
+
+function stripLateAnswerContext(text: string): string {
+  if (text.endsWith(LATE_ANSWER_CONTEXT)) return text.slice(0, -LATE_ANSWER_CONTEXT.length);
+  if (text.endsWith(CLARIFIED_LATE_ANSWER_CONTEXT)) return text.slice(0, -CLARIFIED_LATE_ANSWER_CONTEXT.length);
+  return text;
+}
+
 export function parseAsyncQuestionReplyWireText(
   text: string,
 ): { displayText: string; hasAuthoredAnswer: boolean; isNativeFormat: boolean } | null {
-  const hasLateContext = text.endsWith(LATE_ANSWER_CONTEXT);
-  const body = hasLateContext ? text.slice(0, -LATE_ANSWER_CONTEXT.length) : text;
+  const body = stripLateAnswerContext(text);
   if (body.startsWith(NATIVE_REPLY_OPEN) && body.endsWith(NATIVE_REPLY_CLOSE)) {
     try {
       const replies: unknown = JSON.parse(body.slice(NATIVE_REPLY_OPEN.length, -NATIVE_REPLY_CLOSE.length));
@@ -310,15 +329,14 @@ export function parseAsyncQuestionReplyWireText(
     }
     return null;
   }
-  if (!hasLateContext || !body) return null;
+  if (body === text || !body) return null;
   const hasAuthoredAnswer = body.split('\n').some((line) => line.length > 0 && !line.startsWith('> '));
   return { displayText: body, hasAuthoredAnswer, isNativeFormat: false };
 }
 
 export function asyncQuestionReplyDisplayText(text: string): string {
   const parsed = parseAsyncQuestionReplyWireText(text);
-  if (parsed) return parsed.displayText;
-  return text.endsWith(LATE_ANSWER_CONTEXT) ? text.slice(0, -LATE_ANSWER_CONTEXT.length) : text;
+  return parsed?.displayText ?? stripLateAnswerContext(text);
 }
 
 export function codexImportUserContentForDisplay(clientId: string, content: unknown): unknown {
@@ -394,6 +412,7 @@ export interface PermissionReviewPresentation {
   autoReviewQuotaExhausted?: true;
   autoReviewReason: string | null;
   canAlwaysAllow: boolean;
+  sessionAllowScope?: readonly string[];
   code: string;
   description: string | null;
   riskSummary: string | null;
@@ -560,7 +579,12 @@ export function buildPermissionReviewPresentation(
   const input = permissionInput(request);
   const action = describePermissionAction(toolName, input);
   const riskSummary = permissionRiskSummary(request, localizer);
-  const canAlwaysAllow = sessionScopedPermissionSuggestions(request.suggestions).length > 0;
+  const sessionSuggestions = sessionScopedPermissionSuggestions(request.suggestions);
+  const canAlwaysAllow = sessionSuggestions.length > 0;
+  const sessionAllowScope = describeSessionPermissionScope(sessionSuggestions, {
+    editFolder: (path) => presentationText(localizer, 'interaction.presentation.permission.scopeEditFolder', `修改「${path}」中的文件`, { path }),
+    accessFolder: (path) => presentationText(localizer, 'interaction.presentation.permission.scopeAccessFolder', `访问「${path}」中的文件（修改按当前权限）`, { path }),
+  });
   const sharedProviderTrust = sharedProviderCredentialTrustInfo(request);
   const sourceDescription = permissionSourceDescription(request);
   let description = permissionDescription(request);
@@ -578,6 +602,7 @@ export function buildPermissionReviewPresentation(
     autoReviewReason: permissionAutoReviewUnavailable(request) ? null : permissionAutoReviewReason(request),
     ...(sourceDescription ? { sourceDescription } : {}),
     canAlwaysAllow,
+    ...(sessionAllowScope ? { sessionAllowScope } : {}),
     code: permissionPreviewText(action, {
       maxLength: permissionActionShownWhole(action) ? Number.POSITIVE_INFINITY : PERMISSION_CODE_MAX,
       localizer,
@@ -1119,6 +1144,7 @@ export interface PermissionActionSummary {
   device?: string;
   preview: string;
   files?: PermissionFileChange[];
+  patch?: string;
 }
 
 const PERMISSION_CODE_MAX = 20_000;
@@ -1128,8 +1154,11 @@ export function permissionActionShownWhole(action: PermissionActionSummary): boo
 }
 
 const COMMAND_TOOLS = new Set(['bash', 'powershell', 'exec', 'shell', 'run_command', 'local_shell']);
+const BROWSER_TOOL_NAME = /^[\w:.-]+$/;
+const PLUGIN_CALL_TOOL_NAME = /^(?:mcp(?:__?|:)cindy(?:_ghosts)?(?:__?|:)|cindy___)?ghost_call$/;
 const FILE_READ_TOOLS = new Set(['read', 'glob', 'grep', 'find', 'ls']);
-const FILE_WRITE_TOOLS = new Set(['edit', 'write', 'multiedit', 'notebookedit', 'file_change', 'apply_patch', 'patch']);
+const PATCH_TOOLS = new Set(['file_change', 'apply_patch', 'patch']);
+const FILE_WRITE_TOOLS = new Set(['edit', 'write', 'multiedit', 'notebookedit', ...PATCH_TOOLS]);
 
 function previewOf(value: unknown): string {
   return typeof value === 'string' ? value : stringifyCompact(value);
@@ -1160,10 +1189,42 @@ export function parseMcpToolName(toolName: string): { server: string; tool: stri
   return tool ? { server, tool } : null;
 }
 
-function directFilePath(input: Record<string, unknown>, search: boolean): string | null {
-  const path = readString(input.file_path) ?? readString(input.path) ?? readString(input.notebook_path);
-  const query = search ? readString(input.pattern) ?? readString(input.query) : null;
-  return query ? (path ? `${query} \u2192 ${path}` : query) : path;
+function distinctStrings(...values: unknown[]): string[] {
+  return [...new Set(values.map(readString).filter((value): value is string => value !== null))];
+}
+
+function filePaths(input: Record<string, unknown>): string[] {
+  return distinctStrings(input.file_path, input.path, input.notebook_path);
+}
+
+function directFilePath(input: Record<string, unknown>, search: boolean): string {
+  const path = filePaths(input).join('\n');
+  const query = search ? distinctStrings(input.pattern, input.query).join('\n') : '';
+  return [query, path].filter(Boolean).join(' \u2192 ');
+}
+
+function forwardedCall(input: Record<string, unknown>): { name: string; args: Record<string, unknown> } | null {
+  if (Object.keys(input).some((key) => key !== 'name' && key !== 'args')) return null;
+  const name = readString(input.name);
+  if (!name) return null;
+  let args = input.args ?? {};
+  if (typeof args === 'string') {
+    try { args = JSON.parse(args); } catch { return null; }
+  }
+  return isRecord(args) ? { name, args } : null;
+}
+
+function pluginCallAction(input: Record<string, unknown>): PermissionActionSummary {
+  const tool = readString(input.tool);
+  const toolArgs = argsObject(input.args);
+  const forwarded = tool === 'call_tool' ? forwardedCall(toolArgs) : null;
+  const device = readString(input.device);
+  return {
+    kind: 'plugin',
+    subject: readString(input.ghost_id)!,
+    ...(device && device !== 'local' ? { device } : {}),
+    preview: [forwarded?.name ?? tool, argsPreview(forwarded?.args ?? toolArgs)].filter(Boolean).join(' ') || previewOf(input),
+  };
 }
 
 function takeString(record: Record<string, unknown>, keys: readonly string[]): string | null {
@@ -1212,6 +1273,14 @@ function fileChangesPreview(files: readonly PermissionFileChange[]): string {
   }).join('\n');
 }
 
+function patchText(input: Record<string, unknown>, changesShown: boolean): string {
+  const others = withoutEmptyFields(input);
+  const bodies = [others.patch, others.input].filter((value) => value !== undefined).map(previewOf);
+  if (!bodies.length) return '';
+  for (const key of ['file_path', 'path', 'notebook_path', 'patch', 'input', ...(changesShown ? ['changes'] : [])]) delete others[key];
+  return [...(Object.keys(others).length ? [JSON.stringify(others)] : []), ...new Set(bodies)].join('\n');
+}
+
 function browserStep(args: Record<string, unknown>): string {
   const action = readString(args.action);
   if (!action) return previewOf(args);
@@ -1227,10 +1296,9 @@ export function permissionAlertOperation(action: PermissionActionSummary): strin
 
 export function describePermissionAction(toolName: string, input: Record<string, unknown>): PermissionActionSummary {
   const name = toolName.toLowerCase();
-  const innerName = readString(input.name);
-  const innerArgs = argsObject(input.args);
-  if (name.includes('browser') || innerName === 'browser') {
-    return { kind: 'browser', preview: browserStep(innerName === 'browser' ? innerArgs : input) };
+  const forwarded = /(?:^|[_:])call_tool$/.test(name) ? forwardedCall(input) : null;
+  if (name.includes('browser') && BROWSER_TOOL_NAME.test(name)) {
+    return { kind: 'browser', preview: browserStep(forwarded?.name === 'browser' ? forwarded.args : input) };
   }
   const cindyEnvelope = (name === 'mcp:cindy' || name === 'cindy')
     && input.serverName === 'cindy'
@@ -1241,16 +1309,7 @@ export function describePermissionAction(toolName: string, input: Record<string,
       : null;
   if (cindyEnvelope) {
     if (cindyEnvelope.name === 'ghost_call' && readString(cindyEnvelope.args.ghost_id)) {
-      const ghostInnerArgs = argsObject(cindyEnvelope.args.args);
-      const tool = readString(cindyEnvelope.args.tool);
-      const dispatched = tool === 'call_tool' && readString(ghostInnerArgs.name);
-      const call = dispatched || tool;
-      const args = dispatched ? argsObject(ghostInnerArgs.args) : ghostInnerArgs;
-      const rawDevice = readString(cindyEnvelope.args.device);
-      const remoteDevice = rawDevice && rawDevice !== 'local' ? rawDevice : undefined;
-      return { kind: 'plugin', subject: cindyEnvelope.args.ghost_id as string,
-        ...(remoteDevice ? { device: remoteDevice } : {}),
-        preview: [call, argsPreview(args)].filter(Boolean).join(' ') || previewOf(cindyEnvelope.args) };
+      return pluginCallAction(cindyEnvelope.args);
     }
     return { kind: 'mcp', subject: 'cindy', preview: [cindyEnvelope.name, argsPreview(cindyEnvelope.args)].filter(Boolean).join(' ') };
   }
@@ -1271,31 +1330,16 @@ export function describePermissionAction(toolName: string, input: Record<string,
     && isRecord(input.toolParams)
     && readString(input.toolParams.ghost_id);
   const ghostCallInput =
-    /(^|[_:])ghost_call$/.test(name) && readString(input.ghost_id)
+    PLUGIN_CALL_TOOL_NAME.test(name) && readString(input.ghost_id)
       ? input
       : isTrustedCindyGhostCallWrapper
         ? input.toolParams as Record<string, unknown>
         : null;
-  if (ghostCallInput) {
-    const ghostInnerArgs = argsObject(ghostCallInput.args);
-    const tool = readString(ghostCallInput.tool);
-    const dispatched = tool === 'call_tool' && readString(ghostInnerArgs.name);
-    const call = dispatched || tool;
-    const args = dispatched ? argsObject(ghostInnerArgs.args) : ghostInnerArgs;
-    const rawDevice = readString(ghostCallInput.device);
-    const remoteDevice = rawDevice && rawDevice !== 'local' ? rawDevice : undefined;
-    return {
-      kind: 'plugin',
-      subject: readString(ghostCallInput.ghost_id)!,
-      ...(remoteDevice ? { device: remoteDevice } : {}),
-      preview: [call, argsPreview(args)].filter(Boolean).join(' ') || previewOf(ghostCallInput),
-    };
-  }
+  if (ghostCallInput) return pluginCallAction(ghostCallInput);
   if (COMMAND_TOOLS.has(name)) {
-    const command = formatCommandArguments(input.command ?? input.cmd);
-    const cwd = readString(input.cwd) ?? readString(input.workdir);
+    const command = distinctStrings(formatCommandArguments(input.command), formatCommandArguments(input.cmd)).join('\n');
     if (command) {
-      const context = [cwd && `# cwd: ${cwd}`,
+      const context = [...distinctStrings(input.cwd, input.workdir).map((cwd) => `# cwd: ${cwd}`),
         input.environmentId && `# environment: ${String(input.environmentId)}`,
         input.networkApprovalContext && `# network: ${JSON.stringify(input.networkApprovalContext)}`,
         input.approvalKind === 'humanCommand' && '# humanCommand'];
@@ -1305,20 +1349,20 @@ export function describePermissionAction(toolName: string, input: Record<string,
   if (FILE_READ_TOOLS.has(name) || FILE_WRITE_TOOLS.has(name)) {
     const kind = FILE_READ_TOOLS.has(name) ? 'file-read' : 'file-write';
     const direct = directFilePath(input, FILE_READ_TOOLS.has(name) && name !== 'read');
-    if (direct) return { kind, preview: direct };
-    const files = fileChanges(input);
-    if (files.length) return { kind, preview: fileChangesPreview(files), files };
+    const changes = !direct || PATCH_TOOLS.has(name) ? fileChanges(input) : [];
+    const patch = PATCH_TOOLS.has(name) ? patchText(input, changes.length > 0) : '';
+    if (changes.length) {
+      const files = [...filePaths(input).filter((path) => !changes.some((change) => change.path === path)).map((path) => ({ path })), ...changes];
+      const preview = fileChangesPreview(files);
+      return patch ? { kind, preview: `${preview}\n${patch}`, files, patch } : { kind, preview, files };
+    }
+    if (direct) return { kind, preview: patch ? `${direct}\n${patch}` : direct };
   }
   const mcp = parseMcpToolName(toolName);
   if (mcp) {
-    const dispatched = mcp.tool === 'call_tool'
-      && innerName
-      && !(mcp.server === 'cindy' && (name === 'mcp:cindy:call_tool' || name === 'mcp__cindy__call_tool'))
-      && !(mcp.server === 'cindy_orca' && (name === 'mcp:cindy_orca:call_tool' || name === 'mcp__cindy_orca__call_tool'))
-      ? innerName
-      : null;
-    const args = dispatched ? innerArgs : input;
-    return { kind: 'mcp', subject: mcp.server, preview: [dispatched || mcp.tool, argsPreview(args)].filter(Boolean).join(' ') };
+    const strictGateway = mcp.server === 'cindy' || mcp.server === 'cindy_orca';
+    const call = mcp.tool === 'call_tool' && !strictGateway ? forwarded : null;
+    return { kind: 'mcp', subject: mcp.server, preview: [call?.name ?? mcp.tool, argsPreview(call?.args ?? input)].filter(Boolean).join(' ') };
   }
   return { kind: 'tool', preview: previewOf(input) };
 }
@@ -1872,6 +1916,16 @@ export function normalizeAndStampAskUserDecision<
   } as T & { dismissed?: boolean; answeredBy?: AskQuestionResponder };
 }
 
+export const RESTORED_QUESTION_ALREADY_ANSWERED = 'RESTORED_QUESTION_ALREADY_ANSWERED';
+
+export function isRestoredQuestionAlreadyAnswered(error: unknown): boolean {
+  const message = error instanceof Error ? error.message
+    : typeof error === 'string' ? error
+      : error && typeof error === 'object' && typeof (error as { message?: unknown }).message === 'string'
+        ? (error as { message: string }).message : '';
+  return /\[PRECONDITION_FAILED\]/.test(message) && new RegExp(`\\b${RESTORED_QUESTION_ALREADY_ANSWERED}\\b`).test(message);
+}
+
 export function parseAskUserFollowUpClientId(clientId: unknown): string | null {
   if (typeof clientId !== 'string' || !clientId.startsWith(ASYNC_QUESTION_FOLLOWUP_CLIENT_ID_PREFIX)) {
     return null;
@@ -2001,6 +2055,9 @@ export function findAskQuestionContextTarget(
     requestId?: string | null;
     questions?: readonly AskQuestion[];
     isPending?: boolean;
+    hasUnloadedOlderHistory?: boolean;
+    assumeNewerMessages?: boolean;
+    allowPendingAnchorTarget?: boolean;
   },
 ): AskQuestionContextTarget | null {
   if (!messages.length) return null;
@@ -2022,6 +2079,24 @@ export function findAskQuestionContextTarget(
     }
     return msg.clientId || null;
   };
+
+  const hasContextImage = (msg: AskQuestionContextMessage): boolean =>
+    msg.hasImage === true
+    || (msg.imageRefs !== undefined && msg.imageRefs.length > 0)
+    || (msg.role === 'assistant' && messageHasInlineImage(msg.text));
+
+  const isRenderableAssistant = (msg: AskQuestionContextMessage): boolean =>
+    msg.role === 'assistant' && (
+      msg.text === undefined
+      || msg.text.trim().length > 0
+      || hasContextImage(msg)
+    );
+
+  const isConversationUser = (msg: AskQuestionContextMessage): boolean =>
+    msg.role === 'user'
+    && msg.isSyntheticTrigger !== true
+    && !isAnsweredAsyncQuestionClientId(msg.clientId)
+    && (msg.text === undefined || !isSyntheticTriggerText(msg.text));
 
   let anchorIndex = -1;
   for (let i = messages.length - 1; i >= 0; i -= 1) {
@@ -2051,6 +2126,7 @@ export function findAskQuestionContextTarget(
     for (let i = scanStart; i >= 0; i -= 1) {
       const msg = messages[i]!;
       if (msg.role !== 'assistant' && msg.role !== 'tool_result') continue;
+      if (msg.role === 'assistant' && !isRenderableAssistant(msg)) continue;
       const targetId = jumpClientIdFor(msg);
       if (!targetId) continue;
       const candidates = new Set<string>();
@@ -2071,36 +2147,84 @@ export function findAskQuestionContextTarget(
   }
 
   let nearestAssistantInTurn: string | null = null;
+  let nearestToolUseInTurn: string | null = null;
+  let turnUserClientId: string | null = null;
   for (let i = scanStart; i >= 0; i -= 1) {
     const msg = messages[i]!;
-    if (msg.role === 'user') break;
+    if (msg.role === 'user') {
+      if (isConversationUser(msg) && msg.clientId) {
+        turnUserClientId = msg.clientId;
+      }
+      break;
+    }
+    if (msg.role === 'tool_use') {
+      if (msg.clientId && !nearestToolUseInTurn) {
+        nearestToolUseInTurn = msg.clientId;
+      }
+      continue;
+    }
     if (msg.role !== 'assistant' && msg.role !== 'tool_result') continue;
     const targetId = jumpClientIdFor(msg);
     if (!targetId) continue;
-    if (msg.role === 'assistant' && !nearestAssistantInTurn) {
+    const hasImg = hasContextImage(msg);
+    if (msg.role === 'assistant' && isRenderableAssistant(msg) && !nearestAssistantInTurn) {
       nearestAssistantInTurn = targetId;
     }
-    const hasImg = msg.hasImage === true || (msg.imageRefs && msg.imageRefs.length > 0) || (msg.role === 'assistant' && messageHasInlineImage(msg.text));
     if (hasImg) {
       return { clientId: targetId, kind: 'image' };
     }
   }
 
   if (anchor.isPending && anchorIndex >= 0) {
-    let hasNewerConversationMessage = false;
+    let hasNewerConversationMessage = anchor.assumeNewerMessages === true;
+    let nearestAssistantAfterInTurn: string | null = null;
+    let hitNextUserBoundary = false;
     for (let i = anchorIndex + 1; i < messages.length; i += 1) {
-      const role = messages[i]!.role;
-      if (role === 'user' || role === 'assistant') {
+      const msg = messages[i]!;
+      if (msg.role === 'user') {
+        hitNextUserBoundary = true;
+        if (isConversationUser(msg)) {
+          hasNewerConversationMessage = true;
+        }
+      } else if (isRenderableAssistant(msg)) {
+        if (!hitNextUserBoundary && !nearestAssistantAfterInTurn && msg.clientId) {
+          nearestAssistantAfterInTurn = msg.clientId;
+        }
         hasNewerConversationMessage = true;
+      }
+      if (hasNewerConversationMessage && (hitNextUserBoundary || nearestAssistantAfterInTurn)) {
         break;
       }
     }
     if (hasNewerConversationMessage) {
-      const fallbackId = nearestAssistantInTurn || messages[anchorIndex]!.clientId || null;
+      const anchorClientId = messages[anchorIndex]!.clientId || anchor.persistId || null;
+      const allowPendingAnchor = anchor.allowPendingAnchorTarget !== false;
+      const fallbackId = allowPendingAnchor
+        ? (nearestAssistantInTurn || anchorClientId)
+        : (
+            nearestAssistantInTurn
+            || nearestAssistantAfterInTurn
+            || turnUserClientId
+            || nearestToolUseInTurn
+            || null
+          );
       if (fallbackId) {
         return { clientId: fallbackId, kind: 'context' };
       }
+      if (anchor.hasUnloadedOlderHistory && anchorClientId) {
+        return { clientId: anchorClientId, kind: 'context', resolveAroundAnchor: true };
+      }
     }
+  }
+
+  if (
+    anchor.isPending
+    && anchorIndex < 0
+    && anchor.hasUnloadedOlderHistory
+    && anchor.persistId
+    && messages.some((msg) => isConversationUser(msg) || isRenderableAssistant(msg))
+  ) {
+    return { clientId: anchor.persistId, kind: 'context', resolveAroundAnchor: true };
   }
 
   return null;

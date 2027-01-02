@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { createFeishuGroupTurnPermissionPolicy } from '../permissionPolicy';
 
 describe('feishu group turn permission policy', () => {
-  const policy = createFeishuGroupTurnPermissionPolicy('om_trigger');
+  const policy = createFeishuGroupTurnPermissionPolicy('om_trigger')!;
 
   it('只读工具放行', () => {
     expect(policy.forceConfirmToolCall('Read', { path: 'README.md' })).toBe(false);
@@ -46,8 +46,8 @@ describe('feishu group turn permission policy', () => {
 });
 
 
-it('keeps trusted requester authority separate from message text', () => {
-  expect(createFeishuGroupTurnPermissionPolicy('message', true).autoReviewContext).toEqual({ requesterAuthority: 'owner', source: 'group' });
-  expect(createFeishuGroupTurnPermissionPolicy('message', false).autoReviewContext).toEqual({ requesterAuthority: 'guest', source: 'group' });
-  expect(createFeishuGroupTurnPermissionPolicy('message').autoReviewContext?.requesterAuthority).toBe('unknown');
+it('returns no turn policy for owner self-zone turns and keeps guest/unknown authority', () => {
+  expect(createFeishuGroupTurnPermissionPolicy('message', true)).toBeUndefined();
+  expect(createFeishuGroupTurnPermissionPolicy('message', false)?.autoReviewContext).toEqual({ requesterAuthority: 'guest', source: 'group' });
+  expect(createFeishuGroupTurnPermissionPolicy('message')?.autoReviewContext?.requesterAuthority).toBe('unknown');
 });

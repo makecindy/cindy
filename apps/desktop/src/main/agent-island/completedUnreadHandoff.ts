@@ -9,7 +9,8 @@ export interface CompletedUnreadHandoffEntry {
   completedAt: number;
 }
 
-export type AwaitingQuestionHandoffEntry = { sessionId: string; until: number };
+export type AwaitingQuestionCard = { clientId: string; requestId: string; until: number };
+export type AwaitingQuestionHandoffEntry = { sessionId: string; until: number; questions?: AwaitingQuestionCard[] };
 
 const HANDOFF_FILENAME = 'completed-unread-handoff.json';
 const HANDOFF_VERSION = 1;
@@ -17,18 +18,31 @@ const HANDOFF_MAX_ENTRIES = 500;
 const HANDOFF_TTL_MS = 24 * 60 * 60 * 1_000;
 
 let writer: (() => void) | null = null;
-let awaitingQuestionSource = (): { sessionId: string; minutes: number }[] => [];
+export type PendingAsyncQuestionSnapshot = { sessionId: string; minutes: number; questions: { clientId: string; requestId: string }[] };
+let awaitingQuestionSource = (): PendingAsyncQuestionSnapshot[] => [];
 export const registerAwaitingQuestionSource = (source: typeof awaitingQuestionSource) => { awaitingQuestionSource = source; };
 export const listPendingAsyncQuestions = () => awaitingQuestionSource();
 
 type QuestionSession = Pick<Session, 'id' | 'agentKind' | 'remoteHostId' | 'agentDeviceId' | 'getStatus' | 'manageAsyncUserQuestions'>;
 
-export function collectPendingAsyncQuestions(sessions: readonly QuestionSession[], windowMinutes: (agentKind?: string) => number) {
+export function collectPendingAsyncQuestions(
+  sessions: readonly QuestionSession[],
+  windowMinutes: (agentKind?: string) => number,
+  persistIdOf: (sessionId: string, requestId: string) => string | undefined = () => undefined,
+): PendingAsyncQuestionSnapshot[] {
   return sessions.flatMap((session) => {
+    let pending: string[];
     try {
-      if (session.getStatus() !== 'active' || !session.manageAsyncUserQuestions({ action: 'list' }).questions?.some((q) => q.status === 'pending')) return [];
+      if (session.getStatus() !== 'active') return [];
+      pending = (session.manageAsyncUserQuestions({ action: 'list' }).questions ?? [])
+        .flatMap((q) => q.status === 'pending' && typeof q.request_id === 'string' && q.request_id ? [q.request_id] : []);
     } catch { return []; }
-    return [{ sessionId: session.id, minutes: session.remoteHostId || session.agentDeviceId ? 0 : windowMinutes(session.agentKind) }];
+    if (!pending.length) return [];
+    const questions = pending.flatMap((requestId) => {
+      const clientId = persistIdOf(session.id, requestId);
+      return clientId ? [{ clientId, requestId }] : [];
+    });
+    return [{ sessionId: session.id, minutes: session.remoteHostId || session.agentDeviceId ? 0 : windowMinutes(session.agentKind), questions }];
   });
 }
 
@@ -70,11 +84,22 @@ function isValidEntry(value: unknown, now: number): value is CompletedUnreadHand
     && entry.completedAt <= now && now - entry.completedAt < HANDOFF_TTL_MS;
 }
 
+const isLiveUntil = (until: unknown, now: number): until is number =>
+  typeof until === 'number' && Number.isFinite(until) && until > now && until - now <= HANDOFF_TTL_MS;
+
 const isValidAwaiting = (value: unknown, now: number): value is AwaitingQuestionHandoffEntry => {
   const entry = value as Partial<AwaitingQuestionHandoffEntry> | null;
-  return !!entry && typeof entry.sessionId === 'string' && entry.sessionId.length > 0 && typeof entry.until === 'number'
-    && Number.isFinite(entry.until) && entry.until > now && entry.until - now <= HANDOFF_TTL_MS;
+  return !!entry && typeof entry.sessionId === 'string' && entry.sessionId.length > 0 && isLiveUntil(entry.until, now);
 };
+
+const isShortId = (value: unknown): value is string => typeof value === 'string' && value.length > 0 && value.length <= 256;
+
+function readAwaitingCards(value: unknown, now: number): AwaitingQuestionCard[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  return value.flatMap((card: Partial<AwaitingQuestionCard> | null) =>
+    card && isShortId(card.clientId) && isShortId(card.requestId) && isLiveUntil(card.until, now)
+      ? [{ clientId: card.clientId, requestId: card.requestId, until: card.until }] : []).slice(0, HANDOFF_MAX_ENTRIES);
+}
 
 export function takeCompletedUnreadHandoff(userDataDir: string, ownerId: string, now: number = Date.now()): CompletedUnreadHandoffEntry[] {
   return takeUnreadHandoff(userDataDir, ownerId, now).entries;
@@ -101,7 +126,10 @@ export function takeUnreadHandoff(userDataDir: string, ownerId: string, now: num
     return { entries: parsed.entries.filter((entry) => isValidEntry(entry, now)).slice(0, HANDOFF_MAX_ENTRIES)
       .map(({ sessionId, completionToken, completedAt }) => ({ sessionId, completionToken, completedAt })),
     awaitingQuestions: awaiting.filter((entry) => isValidAwaiting(entry, now)).slice(0, HANDOFF_MAX_ENTRIES)
-      .map(({ sessionId, until }) => ({ sessionId, until })) };
+      .map(({ sessionId, until, questions }) => {
+        const cards = readAwaitingCards(questions, now);
+        return cards ? { sessionId, until, questions: cards } : { sessionId, until };
+      }) };
   } catch {
     return none;
   }

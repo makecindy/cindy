@@ -49,7 +49,7 @@ import { makerBotGroupOutboxIpcBindings } from '../ipc-bindings/maker-bot-group-
 import { groupMessageEditFamily } from '../assembly/group-message-edit.ts';
 import { testAssemblyContext } from '../test-support/assembly-context.mjs';
 import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.ts';
-import { getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.ts';
+import { beginAppSessionBoundary, getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.ts';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.ts';
 import { findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
 import { createHostGroupToolAuthority } from './group-execution-local.ts';
@@ -86,7 +86,7 @@ async function until(predicate, label) {
   throw new Error(`Did not observe ${label}`);
 }
 
-async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, startupLosses, extraRooms = 0,
+async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, startupLosses, extraRooms = 0, privateGroup = false,
   loopback = false, roomKind = 'group', upload, decidePlan, beforeRequest, native, dropEditReceipt = false, teammateMentions = false } = {}) {
   const profile = mkdtempSync(path.join(os.tmpdir(), 'cindy-g2-host-'));
   const sharedProfile = process.env.XDT_OFFICIAL_SHARED_PROFILE;
@@ -115,7 +115,7 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
   const peer = { id: peerActor, kind: 'bot', externalId: peerId, name: 'Desktop buddy', homeDeviceId: deskId };
   const cindy = { id: assistantId, kind: 'bot', externalId: 'group-assistant', name: 'Cindy' };
   const guest = { id: guestId, kind: 'human', externalId: 'other-account', name: 'Guest' };
-  const actors = [human, actor, peer, cindy, guest];
+  const actors = privateGroup ? [human, actor, peer, cindy] : [human, actor, peer, cindy, guest];
   const members = actors.map(a => ({ ...a, state: 'joined', role: a.id === humanId ? 'owner' : 'member',
     ownerActorId: a.id === guestId ? guestId : a.id === assistantId ? null : humanId,
     ...(a.kind === 'bot' ? { guestAccess: 'chat', accessRevision: 1 } : {}) }));
@@ -125,6 +125,7 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
   const messages = [];
   const requests = [];
   const emitted = [];
+  const hooks = {};
   const failures = [];
   const waiting = new Set();
   const sockets = [];
@@ -187,7 +188,7 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
       lose('identity');
       return { actor: human, deviceId: hostId, capabilities: legacy ? {} : sendCaps, groupAssistantActorId: assistantId };
     }
-    if (route === '/actors') { lose('directory'); return structuredClone(actors); }
+    if (route === '/actors') { lose('directory'); return structuredClone(privateGroup ? [human, actor, peer] : actors); }
     if (route === '/conversations?limit=100') return rooms;
     if (route === '/executions/availability') {
       assert.equal(actorId, undefined, 'availability uses the signed-in account, not a delegated bot');
@@ -453,6 +454,7 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
       taskActions: { input: id => queue.taskActionInput(id) },
     });
     bound = createHostGroupEntry({
+      translate: key => key,
       changed: native?.changed,
       endpoint: () => endpoint, token: () => 'test-account-token', profileHeld: () => profileHeld,
       profileHoldGeneration() {
@@ -479,7 +481,11 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
             companionCanClaim: id => actors.some(a => a.externalId === id && a.homeDeviceId === hostId),
             readPrimaryRoute: async () => ({ harness: 'claude', model: 'stored-model', providerId: 'xd' }),
             openDefaults: async () => ({ agentKind: 'cc', model: 'stored-model', providerId: 'xd' }),
-            sessionCreated: () => {}, sessionPatched: () => {}, pendingInteraction: id => waiting.has(id), translate: key => key,
+            sessionCreated: () => {}, pendingInteraction: id => waiting.has(id), translate: key => key,
+            sessionPatched: (sessionId, patch, ownerStamp) => {
+              emitted.push({ type: 'session_changed', sessionId, patch, ownerStamp });
+              hooks.onSessionPatched?.();
+            },
             async readLocalActivity(id) {
               const gate = pausedCardActivity;
               if (gate?.id === id) {
@@ -535,7 +541,7 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
       await advance();
     }
   } else await get();
-  return { scope, rooms, human, botActor, actor, assistantId, guest, peerActor, actors, database, requests, sockets, messages, members, failures, executions, plans, waiting, chatEndpoint: endpoint,
+  return { emitted, hooks, scope, rooms, human, botActor, actor, assistantId, guest, peerActor, actors, database, requests, sockets, messages, members, failures, executions, plans, waiting, chatEndpoint: endpoint,
     get, act, send, say, enqueue, notice, push, advance, tools, launch,
     listScheduleGroupRooms: () => bound.listScheduleGroupRooms(),
     listReadOnlyGroups: () => bound.list(context, { client: client(false), collectionId: BOT_GROUP_REMOTE_COLLECTION_ID }),
@@ -574,7 +580,7 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
       t.after(() => gate.resume.resolve());
       return gate;
     },
-    queue: () => queue, maker: () => maker, chat: request, loss: (phase, count = 1) => lostReceipts.set(phase, count),
+    emitted, queue: () => queue, maker: () => maker, chat: request, loss: (phase, count = 1) => lostReceipts.set(phase, count),
     executionReady: () => bound.executionReady(), stopExecution: () => bound.stopExecution(),
     invalidateProfileGeneration() { profileGeneration++; },
     profileGenerationReads: () => profileGenerationReads,
@@ -796,6 +802,7 @@ test('Host group lists keep the last spoken message behind the snapshot and the 
   for (let i = 0; i < 21; i++) f.say(f.human, 'Member joined', { origin: 'system', createdAt });
   for (let i = 0; i < 100; i++) f.say(f.human, 'Topic reply', { threadRootId: spoken.id, createdAt });
   const entry = createHostGroupEntry({
+    translate: key => key,
     profileHoldGeneration: () => 0,
     profileHeld: () => false,
     captureAccess: () => () => {},
@@ -836,7 +843,7 @@ async function outboxFixture(t, afterService, options = {}) {
   });
   let runtime = createRuntime();
   const command = findHostIpcEntry('maker:bot-group:outbox-command');
-  const send = findHostIpcEntry('maker:bot-group:send');
+  const send = findHostIpcEntry(options.pluginCard ? 'maker:bot-group:send:v2' : 'maker:bot-group:send');
   const entries = [findHostIpcEntry('maker:bot-group:outbox'), command, send];
   const proxy = await groupIpcProxy(t, f, entries, Object.fromEntries(entries.map(({ channel }) => [channel,
     (args, ctx) => makerBotGroupOutboxIpcBindings(runtime)[channel](args, ctx)])));
@@ -844,7 +851,8 @@ async function outboxFixture(t, afterService, options = {}) {
   const windowAbort = new AbortController();
   let document = { id: 'window-1', signal: windowAbort.signal };
   const cmd = (action, fields, caller = document) => proxy.invoke(command, [{ owner: owner(), action, ...fields }], caller);
-  const input = { groupId: f.scope.id, clientId: 'outbox-live-message', text: 'Fixture', mentions: { all: false, botIds: [] },
+  const input = { groupId: f.scope.id, clientId: 'outbox-live-message', text: options.pluginCard ? '' : 'Fixture', mentions: { all: false, botIds: [] },
+    ...(options.pluginCard ? { pluginCard: options.pluginCard } : {}),
     ...(options.conversationKind ? { conversationKind: options.conversationKind } : {}),
     ...(options.division ? { division: true } : {}) };
   async function submit(input, enqueueOperationId, createdAt, files = []) {
@@ -891,6 +899,16 @@ async function outboxFixture(t, afterService, options = {}) {
     }),
   };
 }
+
+test('outbox delivers a standalone plugin card through the Host proxy and group service', async t => {
+  const pluginCard = { type: 'card', namespace: 'cindy.plugin', schemaRevision: 1,
+    data: { pluginId: 'c' + 'p'.repeat(24), scope: 'public' }, fallback: '[插件] GitHub' };
+  const h = await outboxFixture(t, undefined, { pluginCard });
+  assert.equal((await h.send()).ok, true);
+  const posts = h.f.requests.filter(req => req.method === 'POST' && req.body?.operationId === 'outbox-live-message');
+  assert.equal(posts.length, 1);
+  assert.deepEqual(posts[0].body.content, [pluginCard]);
+});
 
 test('outbox dispatch uses the real group service and fences the last hop', async t => {
   for (const scenario of ['normal', 'hold', 'hold cycle', 'owner switch', 'lost receipt', 'lost receipt while held']) {
@@ -1411,6 +1429,171 @@ test('routes group Cindy into a visible task, and stops only its leased input', 
   assert.equal(f.requests.filter(req => req.body?.action === 'cancel').length, 1);
 });
 
+for (const [engine, terminal] of [
+  ['Codex', { type: 'done', source: 'codex', data: { cancelled: true, raw: { id: 'turn-1', status: 'interrupted' } } }],
+  ['Claude Code', { type: 'done', source: 'claude-code', data: { is_error: true, terminal_reason: 'aborted_streaming' } }],
+]) test(`never posts the last message of an interrupted ${engine} turn to the group`, async t => {
+  const f = await fixture(t);
+  const posted = () => JSON.stringify(f.requests.filter(req => req.body?.action === 'complete').map(req => req.body.content));
+  await f.send('Please draft this', [f.assistantId]);
+  await f.advance();
+  const session = await until(() => f.maker().listActiveSessions().find(routeActor), 'the group task');
+  const first = [...f.executions.values()][0];
+  session.emit({ type: 'text', source: terminal.source, data: { text: 'Unapproved draft', isFinal: true } });
+  session.emit(terminal);
+  await until(() => !['queued', 'running'].includes(first.status), 'the interrupted receipt');
+  assert.doesNotMatch(posted(), /Unapproved draft/);
+  assert.equal(first.status, 'cancelled');
+  await f.send('Try again', [f.assistantId]);
+  await f.advance();
+  await until(() => session.sent.length === 2, 'the next group input');
+  session.emit({ type: 'text', source: terminal.source, data: { text: 'Approved reply', isFinal: true } });
+  session.emit({ type: 'done', source: terminal.source, data: { raw: { id: 'turn-2', status: 'completed' } } });
+  await until(() => [...f.executions.values()][1]?.status === 'succeeded', 'the next reply receipt');
+  assert.match(posted(), /Approved reply/);
+  assert.doesNotMatch(posted(), /Unapproved draft/);
+});
+
+for (const [name, terminal, status] of [
+  ['drops the draft when a stopped turn never reports its end', undefined, 'cancelled'],
+  ['keeps a finished reply whose end arrives right after the stop', { type: 'done', source: 'pi', data: { status: 'cancelled', replyDelivered: true } }, 'succeeded'],
+]) test(name, async t => {
+  const f = await fixture(t);
+  await f.send('Please draft this', [f.assistantId]);
+  await f.advance();
+  const session = await until(() => f.maker().listActiveSessions().find(routeActor), 'the group task');
+  const execution = [...f.executions.values()][0];
+  session.emit({ type: 'text', source: 'pi', data: { text: 'Last message', isFinal: true } });
+  const abort = session.abort;
+  session.abort = async () => {
+    await abort();
+    if (terminal) void Promise.resolve().then(() => {}).then(() => session.emit(terminal));
+  };
+  await f.queue().abortSession(session.id);
+  await until(() => !['queued', 'running'].includes(execution.status), 'the stopped receipt');
+  const posted = JSON.stringify(f.requests.filter(req => req.body?.action === 'complete').map(req => req.body.content));
+  assert.equal(execution.status, status);
+  assert.equal(posted.includes('Last message'), status === 'succeeded');
+});
+
+for (const [name, end, status] of [
+  ['posts the finished reply once when the engine rejects the stop', 'reply', 'succeeded'],
+  ['cancels once when a second stop succeeds after a rejected one', 'stop', 'cancelled'],
+]) test(name, async t => {
+  const f = await fixture(t);
+  await f.send('Please draft this', [f.assistantId]);
+  await f.advance();
+  const session = await until(() => f.maker().listActiveSessions().find(routeActor), 'the group task');
+  const execution = [...f.executions.values()][0];
+  const requests = action => f.requests.filter(req => req.body?.action === action);
+  let running = true;
+  let rejected = true;
+  session.isTurnRunning = () => running;
+  session.wasStopRejected = () => rejected;
+  session.abort = async () => { running = false; };
+  session.emit({ type: 'text', source: 'claude-code', data: { text: 'Last message', isFinal: true } });
+  await assert.rejects(f.queue().abortSession(session.id), /Stop request was rejected/);
+  await f.advance();
+  assert.equal(requests('cancel').length, 0);
+  assert.equal(execution.status, 'running');
+  if (end === 'reply') session.emit({ type: 'done', source: 'claude-code', data: { raw: { id: 'turn-1', status: 'completed' } } });
+  if (end === 'stop') {
+    rejected = false;
+    await f.queue().abortSession(session.id);
+  }
+  await until(() => !['queued', 'running'].includes(execution.status), 'the receipt');
+  await f.advance(30_000);
+  assert.equal(execution.status, status);
+  assert.equal(['complete', 'cancel', 'fail'].flatMap(requests).length, 1);
+  assert.equal(JSON.stringify(requests('complete').map(req => req.body.content)).includes('Last message'), end === 'reply');
+});
+
+for (const rejectedStop of [0, 1]) for (const rejectedFirst of [true, false]) {
+  test(`cancels once when overlapping stops disagree (rejected=${rejectedStop}, first=${rejectedFirst})`, async t => {
+    const f = await fixture(t);
+    await f.send('Please draft this', [f.assistantId]);
+    await f.advance();
+    const session = await until(() => f.maker().listActiveSessions().find(routeActor), 'the group task');
+    const execution = [...f.executions.values()][0];
+    const attempts = [Promise.withResolvers(), Promise.withResolvers()];
+    let calls = 0;
+    let running = true;
+    session.isTurnRunning = () => running;
+    session.abort = async () => attempts[calls++]?.promise;
+    session.emit({ type: 'text', source: 'claude-code', data: { text: 'Half a reply', isFinal: true } });
+    const stops = [f.queue().abortSession(session.id), f.queue().abortSession(session.id)]
+      .map(stop => stop.then(() => 'stopped', () => 'rejected'));
+    await until(() => calls === 2, 'both stops reaching the engine');
+    const reject = async () => { attempts[rejectedStop].reject(new Error('control rejected')); assert.equal(await stops[rejectedStop], 'rejected'); };
+    if (rejectedFirst) await reject();
+    running = false;
+    attempts[1 - rejectedStop].resolve();
+    if (!rejectedFirst) await reject();
+    assert.equal(await stops[1 - rejectedStop], 'stopped');
+    await until(() => !['queued', 'running'].includes(execution.status), 'the receipt');
+    session.emit({ type: 'done', source: 'claude-code', data: { is_error: true, terminal_reason: 'aborted_streaming' } });
+    await f.advance();
+    assert.equal(execution.status, 'cancelled');
+    assert.deepEqual(['complete', 'cancel', 'fail'].map(action => f.requests.filter(req => req.body?.action === action).length), [0, 1, 0]);
+  });
+}
+
+test('waits for the second stop before settling a turn whose first stop was rejected', async t => {
+  const f = await fixture(t);
+  await f.send('Please draft this', [f.assistantId]);
+  await f.advance();
+  const session = await until(() => f.maker().listActiveSessions().find(routeActor), 'the group task');
+  const execution = [...f.executions.values()][0];
+  const second = Promise.withResolvers();
+  let calls = 0;
+  session.isTurnRunning = () => calls === 0;
+  session.wasStopRejected = () => true;
+  session.abort = async () => { if (++calls === 2) await second.promise; };
+  session.emit({ type: 'text', source: 'claude-code', data: { text: 'Finished reply', isFinal: true } });
+  await assert.rejects(f.queue().abortSession(session.id), /Stop request was rejected/);
+  const stopping = Promise.resolve(f.queue().stop(session.id)).then(() => {}, () => {});
+  await until(() => calls === 2, 'the second stop reaching the engine');
+  for (let i = 0; i < 4; i += 1) await f.advance();
+  assert.equal(execution.status, 'running');
+  second.resolve();
+  await stopping;
+  await f.advance();
+  assert.equal(execution.status, 'running');
+  session.emit({ type: 'done', source: 'claude-code', data: { raw: { id: 'turn-1', status: 'completed' } } });
+  await until(() => !['queued', 'running'].includes(execution.status), 'the receipt');
+  assert.equal(execution.status, 'succeeded');
+  assert.equal(f.requests.filter(req => req.body?.action === 'cancel').length, 0);
+});
+
+test('stays cancelled when another stop loses its authority after the first one succeeded', async t => {
+  const f = await fixture(t);
+  await f.send('Please draft this', [f.assistantId]);
+  await f.advance();
+  const session = await until(() => f.maker().listActiveSessions().find(routeActor), 'the group task');
+  const execution = [...f.executions.values()][0];
+  let running = true;
+  let late;
+  let succeeded = false;
+  let revoked = false;
+  session.isTurnRunning = () => running;
+  session.abort = async () => { running = false; };
+  session.emit({ type: 'text', source: 'claude-code', data: { text: 'Half a reply', isFinal: true } });
+  const push = f.emitted.push;
+  f.emitted.push = event => {
+    if (event.type === 'turn_stopped' && !succeeded) {
+      succeeded = true;
+      late = f.queue().abortSession(session.id, () => { if (revoked) throw new Error('revoked'); })
+        .then(() => 'stopped', error => error.message);
+    } else if (event.type === 'turn_stop_requested' && succeeded) revoked = true;
+    return push.call(f.emitted, event);
+  };
+  await f.queue().abortSession(session.id);
+  await until(() => !['queued', 'running'].includes(execution.status), 'the receipt');
+  assert.equal(await late, 'revoked');
+  assert.equal(execution.status, 'cancelled');
+  assert.equal(f.requests.filter(req => req.body?.action === 'complete').length, 0);
+});
+
 test('claims busy group Cindy requests across same-group thread and another group when /executions omits conversation_id', async t => {
   const f = await fixture(t, { extraRooms: 1 });
   const otherRoom = f.rooms[1];
@@ -1452,6 +1635,23 @@ test('denies revoked group tools and keeps failures and continue in the same gro
   assert.ok(group.executionFailures.some(failure => failure.executionId === row.id));
   await f.act('continue', {});
   assert.equal([...f.executions.values()].at(-1).source_message_id, row.source_message_id);
+});
+
+test('reports cloud-group on denied assistant handoffs to a companion in an owner lane', async t => {
+  const f = await fixture(t, { privateGroup: true });
+  const assistant = f.actors.find(actor => actor.id === f.assistantId);
+  const message = f.say(assistant, '@Cloud buddy review the proposal', {
+    origin: 'bot', actingFor: { actorId: f.human.id, name: f.human.name },
+  });
+  f.enqueue(message, { requester_id: f.human.id, access_mode: 'owner' });
+  await f.advance();
+  const source = await until(() => f.maker().listActiveSessions().find(routeActor), 'the companion handoff');
+  for (const target of [{ title: 'Review' }, { target_session_id: randomUUID() }]) {
+    const result = await f.sendToSession(source.id, { ...target, message: 'Review the proposal' });
+    assert.equal(result.errorCode, 'TASK_ACTION_AUTHORIZATION_REQUIRED', JSON.stringify(result));
+    assert.match(result.data.hint, /External surface "cloud-group"/);
+  }
+  done(source);
 });
 
 async function startDetachedReview(t, f) {
@@ -1551,6 +1751,45 @@ test('runs an authorized group handoff and retries task card updates after the l
   const retiredProfileReads = f.profileGenerationReads();
   await f.advance(15_000);
   assert.equal(f.profileGenerationReads(), retiredProfileReads, 'a stale executor stops checking cards');
+});
+
+test('keeps direct turns private between group dispatch and a card thread follow-up', async t => {
+  const f = await fixture(t);
+  const target = await startDetachedReview(t, f);
+  const root = f.messages.find(message => message.content.some(block => readBotGroupLiveTaskCard(block)?.taskId === target.id));
+  const summary = () => root.content.map(readBotGroupLiveTaskCard).find(Boolean)?.summary;
+  const replies = () => f.requests.filter(req => req.body?.operationId?.startsWith('task-reply:'));
+  done(target, 'MARKER_GROUP_DISPATCH');
+  await until(() => replies().length === 1 && summary() === 'MARKER_GROUP_DISPATCH', 'the group dispatch');
+  assert.equal(replies()[0].body.threadRootId, root.id);
+  await f.queue().enqueue(target.id, { clientId: 'direct-input', text: 'Independent later instruction' });
+  await until(() => target.sent.length === 2, 'the direct task input');
+  done(target, 'MARKER_DIRECT_PRIVATE');
+  await until(() => f.queue().acceptedInputProvenance(target.id) === null, 'the private turn ending');
+  await f.advance(15_000);
+  assert.equal(summary(), 'MARKER_GROUP_DISPATCH');
+  assert.equal(JSON.stringify(f.requests).includes('MARKER_DIRECT_PRIVATE'), false);
+  const question = f.say(f.human, 'Follow up on this review', { threadRootId: root.id });
+  const follow = f.enqueue(question);
+  await f.advance();
+  await until(() => target.sent.length === 3, 'the thread input');
+  done(target, 'MARKER_THREAD_FOLLOWUP');
+  await until(() => follow.status === 'succeeded' && summary() === 'MARKER_THREAD_FOLLOWUP', 'the thread reply');
+  assert.equal(replies().length, 1);
+  assert.equal(follow.source_message_id, question.id);
+  const completions = f.requests.filter(req => req.body?.action === 'complete' && req.route.endsWith('/' + follow.id));
+  assert.equal(completions.length, 1);
+  assert.equal(completions[0].body.content.some(block => block.text === 'MARKER_THREAD_FOLLOWUP'), true);
+  assert.equal(f.messages.filter(message => message.content.some(block => block.text === 'MARKER_THREAD_FOLLOWUP')).length, 1);
+  await f.restart();
+  await f.advance(60_000);
+  const store = chatServerTaskCards('https://chat.test', f.human.id, () => true);
+  const card = Object.values(store.read()).find(entry => entry.taskId === target.id);
+  assert.equal(card?.lastLine, 'MARKER_THREAD_FOLLOWUP');
+  assert.equal(card.outbox?.length ?? 0, 0);
+  assert.equal(JSON.stringify(card).includes('MARKER_DIRECT_PRIVATE'), false);
+  assert.equal(JSON.stringify(f.requests).includes('MARKER_DIRECT_PRIVATE'), false);
+  assert.equal(replies().length, 1);
 });
 
 test('recovers the queued task card refresh after a terminal overlaps the Host timer', async t => {
@@ -1794,6 +2033,25 @@ test('keeps a live group receipt and chat-only permissions across a context rebu
   done(second, 'Answered with the rebuilt context');
   await until(() => row.status === 'succeeded', 'the original group lease receiving its reply');
   assert.deepEqual(f.requests.flatMap(request => ['fail', 'complete'].includes(request.body?.action) ? [request.body.action] : []), ['complete']);
+});
+
+test('settles an unsupported ACP guest turn with a chat-only notice and clears the queue', async t => {
+  const f = await fixture(t);
+  const maker = f.maker();
+  const createSession = maker.createSession.bind(maker);
+  let session;
+  t.mock.method(maker, 'createSession', async options => {
+    session = await createSession({ ...options, agentKind: 'acp' });
+    return session;
+  });
+  const row = f.enqueue(f.say(f.guest, 'Explain this in the group'));
+  await f.advance();
+  await until(() => session && (f.queue().projection(session.id).error || row.status !== 'running' || session.sent.length), 'the guest dispatch result');
+  assert.equal(session.agentKind, 'acp');
+  assert.equal(session.sent.length, 0);
+  await until(() => row.status === 'succeeded', 'completion after the capability rejection');
+  assert.equal(f.requests.filter(r => r.body?.operationId === `capability:${row.id}:${row.epoch}:CHAT_ONLY_ENGINE_UNSUPPORTED`).length, 1);
+  assert.equal(f.queue().projection(session.id).pendingQueue.length, 0);
 });
 
 test('joins a new cloud buddy to an existing lane room and keeps guest requests chat-only', async t => {
@@ -2076,6 +2334,7 @@ test('host agentTools prioritizes visible groups over personally hidden groups d
   let listStateReads = 0;
   const clock = 1_000;
   const entry = createHostGroupEntry({
+    translate: key => key,
     profileHoldGeneration: () => 0,
     profileHeld: () => false,
     now: () => clock,
@@ -2410,4 +2669,104 @@ test('native group stop losing its lease during validation preserves an edit rer
   patch.resolve({ id: message, revision: 2 });
   assert.equal(live, false);
   assert.equal((await editing).rerun, 'restarted');
+});
+
+const archivedNotices = f => f.emitted.filter(event => event.type === 'session_changed' && event.patch?.status === 'archived');
+const taskStatus = (f, id) => f.sqlite.prepare('SELECT status FROM sessions WHERE id = ?').get(id).status;
+
+async function finishedCompanionLane(f) {
+  await f.send('Please draft this', [f.botActor]);
+  await f.advance();
+  const session = await until(() => f.maker().listActiveSessions().find(routeActor), 'the companion lane');
+  done(session);
+  await until(() => [...f.executions.values()][0].status === 'succeeded', 'the execution receipt');
+  assert.equal(await dbLaneCount(session.id), 1);
+  return session.id;
+}
+
+function cloneLane(f, sourceId, routeKey) {
+  const id = randomUUID();
+  f.sqlite.prepare('CREATE TEMP TABLE task_clone AS SELECT * FROM sessions WHERE id = ?').run(sourceId);
+  f.sqlite.prepare('UPDATE task_clone SET id = ?').run(id);
+  f.sqlite.prepare('CREATE TEMP TABLE link_clone AS SELECT * FROM bot_session_links WHERE session_id = ?').run(sourceId);
+  f.sqlite.prepare('UPDATE link_clone SET id = ?, session_id = ?, route_key = ?').run(randomUUID(), id, routeKey);
+  f.sqlite.exec(`INSERT INTO sessions SELECT * FROM task_clone; INSERT INTO bot_session_links SELECT * FROM link_clone;
+    DROP TABLE task_clone; DROP TABLE link_clone`);
+  return id;
+}
+
+test('tells task lists when a removed owner’s finished companion lane is archived', async t => {
+  const f = await fixture(t, { extraRooms: 1 });
+  const lane = await finishedCompanionLane(f);
+  await f.send('@Cindy Check the proposal', [f.assistantId]);
+  await f.advance();
+  const cindy = await until(() => f.maker().listActiveSessions().find(session => session.id !== lane && routeActor(session)), 'the group Cindy task');
+  done(cindy);
+  await until(() => [...f.executions.values()].every(row => row.status === 'succeeded'), 'the group Cindy receipt');
+  const otherRoomLane = cloneLane(f, lane, `group:${f.rooms[1].id}:access:owner:1`);
+  await f.restart();
+  assert.equal(f.maker().listActiveSessions().some(session => session.id === lane), false);
+  f.scope.state = 'left';
+  assert.equal((await f.groupEntry().listDesktopGroups()).ok, true);
+  await until(() => taskStatus(f, lane) === 'archived', 'the archived lane row');
+  await until(() => archivedNotices(f).length, 'the archived task notice');
+  assert.deepEqual(archivedNotices(f).map(({ sessionId, patch, ownerStamp }) => ({ sessionId, patch, ownerStamp })),
+    [{ sessionId: lane, patch: { status: 'archived' }, ownerStamp: getActiveDataOwnerPushStamp() }]);
+  assert.equal(taskStatus(f, otherRoomLane), 'active');
+  assert.equal(taskStatus(f, cindy.id), 'active');
+  await f.groupEntry().cleanupDetachedRoom(f.scope.id);
+  assert.equal(archivedNotices(f).length, 1);
+});
+
+for (const [change, mutate] of [
+  ['was restored', (f, id) => { f.sqlite.prepare("UPDATE sessions SET status = 'active' WHERE id = ?").run(id); }],
+  ['was deleted', (f, id) => { f.sqlite.prepare("UPDATE sessions SET status = 'deleted' WHERE id = ?").run(id); }],
+  ['belongs to a retiring account', () => beginAppSessionBoundary()],
+]) test(`does not announce an archived lane that ${change} before the notice`, async t => {
+  const f = await fixture(t);
+  const lane = await finishedCompanionLane(f);
+  const { client } = getCurrentDbClientSnapshot();
+  const transact = client.tx;
+  let archived = false, release;
+  t.mock.method(client, 'tx', async (name, args) => {
+    const result = await transact.call(client, name, args);
+    if (name === 'botGroups.archiveLanes' && result.archivedSessionIds.includes(lane)) {
+      archived = true;
+      release = mutate(f, lane);
+    }
+    return result;
+  });
+  try { await f.groupEntry().cleanupDetachedRoom(f.scope.id); }
+  finally { release?.(); }
+  assert.equal(archived, true);
+  assert.deepEqual(archivedNotices(f), []);
+});
+
+test('stops announcing lanes once the account starts switching', async t => {
+  const f = await fixture(t);
+  const lane = await finishedCompanionLane(f);
+  cloneLane(f, lane, `group:${f.scope.id}:access:chat:1`);
+  let release;
+  f.hooks.onSessionPatched = () => { release ??= beginAppSessionBoundary(); };
+  try { await f.groupEntry().cleanupDetachedRoom(f.scope.id); }
+  finally { release?.(); }
+  assert.equal(archivedNotices(f).length, 1);
+});
+
+test('keeps closing lanes and refreshing the group when an archive notice fails', async t => {
+  const refreshed = [];
+  const f = await fixture(t, { native: { changed: id => refreshed.push(id) } });
+  const lane = await finishedCompanionLane(f);
+  const second = cloneLane(f, lane, `group:${f.scope.id}:access:chat:1`);
+  let failed = false;
+  f.hooks.onSessionPatched = () => {
+    if (failed) return;
+    failed = true;
+    throw new Error('LISTENER_FAILED');
+  };
+  const before = refreshed.length;
+  await f.groupEntry().cleanupDetachedRoom(f.scope.id);
+  assert.deepEqual(archivedNotices(f).map(event => event.sessionId).sort(), [lane, second].sort());
+  await until(() => !f.maker().listActiveSessions().some(session => session.id === lane), 'the lane runtime close');
+  assert.ok(refreshed.slice(before).includes(f.scope.id));
 });

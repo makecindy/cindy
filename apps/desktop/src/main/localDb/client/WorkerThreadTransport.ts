@@ -21,6 +21,7 @@ import {
   type VecStatusEvent,
   type WorkerMessage,
 } from './DbTransport.js';
+import { invokeDbTiming, type InvokeDbTiming } from './invokeDbTiming.js';
 import { getInlineDbWorkerCode } from './inlineDbWorkerCode.js';
 import { isSqliteCorruption, createCorruptDbUnavailableError } from './sqliteCorruption.js';
 import { currentReplanRpcLimit, isBackgroundDbRpc, type ReplanRpcLimit } from './rpcAdmission.js';
@@ -34,6 +35,7 @@ interface RpcDispatch {
 }
 
 interface PendingRpc extends RpcDispatch {
+  invokeTiming?: InvokeDbTiming;
   admitMember?: () => void;
   resolve: (value: unknown) => void;
   reject: (err: Error) => void;
@@ -51,6 +53,7 @@ function elapsedMs(from: number, to: number): number {
 }
 
 interface QueuedRpc {
+  invokeTiming?: InvokeDbTiming;
   replan?: ReplanRpcLimit;
   preSend?: () => void;
   enqueuedAt: number;
@@ -266,6 +269,7 @@ export class WorkerThreadTransport implements DbTransport {
   private static nextId = 1;
   private closed = false;
   private closing = false;
+  private workerTerminated = false;
   private corruptionError: Error | null = null;
   private readonly corruptionFlag = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
   private vecLoaded = false;
@@ -296,12 +300,18 @@ export class WorkerThreadTransport implements DbTransport {
     if (this.corruptionError && op !== 'closeDb') {
       return Promise.reject(createCorruptDbUnavailableError(this.corruptionError));
     }
+    if (this.workerTerminated) {
+      return Promise.reject(createDbTransportError(DB_TRANSPORT_NOT_SENT, 'db worker has exited'));
+    }
     const id = WorkerThreadTransport.nextId++;
     const req: RpcRequest = { id, op, args, memberFence: op === 'tx' ? memberWriter.getStore() : undefined };
     const replan = currentReplanRpcLimit();
     const background = isBackgroundDbRpc();
     return new Promise<R>((resolve, reject) => {
+      const invokeTiming = invokeDbTiming.getStore();
+      if (invokeTiming) invokeTiming.submitted++;
       const queued: QueuedRpc = {
+        invokeTiming,
         replan,
         preSend,
         enqueuedAt: performance.timeOrigin + performance.now(),
@@ -437,6 +447,11 @@ export class WorkerThreadTransport implements DbTransport {
     if (verdict.kind === 'rearm') {
       item.budgetStartedAtMs = now;
     } else {
+      if (item.invokeTiming) {
+        item.invokeTiming.queueTimeouts++;
+        item.invokeTiming.maxQueueMs = Math.max(item.invokeTiming.maxQueueMs,
+          elapsedMs(item.enqueuedAt, performance.timeOrigin + performance.now()));
+      }
       item.reject(
         createDbTransportError(
           DB_TRANSPORT_NOT_SENT,
@@ -509,6 +524,7 @@ export class WorkerThreadTransport implements DbTransport {
       const cancelledBeforeStart = startState !== undefined &&
         Atomics.exchange(startState, 0, 1) === 0;
       this.pending.delete(id);
+      if (pending.invokeTiming) pending.invokeTiming.timeouts++;
       const { enqueuedAt, dispatchedAt } = pending;
       const target = resolveDispatchTarget(pending);
       const timedOutAt = performance.timeOrigin + performance.now();
@@ -559,7 +575,13 @@ export class WorkerThreadTransport implements DbTransport {
       (transaction === 'context.rebuild' && tx?.args?.manualAcp !== undefined));
     const state = guarded ? new Int32Array(new SharedArrayBuffer(4)) : undefined;
     if (state) item.req.memberAdmission = state;
+    const dispatchedAt = performance.timeOrigin + performance.now();
+    if (item.invokeTiming) {
+      item.invokeTiming.dispatched++;
+      item.invokeTiming.maxQueueMs = Math.max(item.invokeTiming.maxQueueMs, elapsedMs(item.enqueuedAt, dispatchedAt));
+    }
     this.pending.set(id, {
+      invokeTiming: item.invokeTiming,
       admitMember: state && (() => {
         let admitted = -1;
         try {
@@ -572,7 +594,7 @@ export class WorkerThreadTransport implements DbTransport {
       op,
       rawTarget: captureRawTarget(op, item.req.args),
       enqueuedAt: item.enqueuedAt,
-      dispatchedAt: performance.timeOrigin + performance.now(),
+      dispatchedAt,
       resolve: item.resolve,
       reject: item.reject,
       timeout,
@@ -634,11 +656,10 @@ export class WorkerThreadTransport implements DbTransport {
   private spawnWorker(): Worker {
     const worker = this.createWorker();
     trackMemoryWorker('db', worker, () => this.sampleRpcPressure());
-    let workerTerminated = false;
     worker.on('message', (msg: WorkerMessage) => this.handleMessage(msg));
     worker.on('error', (err) => {
-      if (workerTerminated) return;
-      workerTerminated = true;
+      if (this.workerTerminated) return;
+      this.workerTerminated = true;
       const error = toError(err);
       this.rejectAllPending(
         createDbTransportError(DB_TRANSPORT_OUTCOME_UNKNOWN, error.message, error),
@@ -647,8 +668,8 @@ export class WorkerThreadTransport implements DbTransport {
       this.emitTerminated({ code: null, signal: null, error });
     });
     worker.on('exit', (code) => {
-      if (workerTerminated) return;
-      workerTerminated = true;
+      if (this.workerTerminated) return;
+      this.workerTerminated = true;
       const err = new Error(`db worker exited with code ${code}`);
       this.rejectAllPending(
         createDbTransportError(DB_TRANSPORT_OUTCOME_UNKNOWN, err.message, err),
@@ -740,6 +761,17 @@ export class WorkerThreadTransport implements DbTransport {
       }
       this.pending.delete(msg.id);
       clearTimeout(pending.timeout);
+      const db = pending.invokeTiming;
+      if (db) {
+        db.replies++;
+        if (msg.timing) {
+          const { startedAt, finishedAt } = msg.timing;
+          db.measured++;
+          db.maxWorkerWaitMs = Math.max(db.maxWorkerWaitMs ?? 0, elapsedMs(pending.dispatchedAt, startedAt));
+          db.maxWorkerExecutionMs = Math.max(db.maxWorkerExecutionMs ?? 0, elapsedMs(startedAt, finishedAt));
+          db.maxDeliveryMs = Math.max(db.maxDeliveryMs ?? 0, elapsedMs(finishedAt, receivedAt));
+        }
+      }
       if (receivedAt - pending.enqueuedAt >= RPC_SLOW_DEBUG_MS) {
         this.emitRpcDiagnostic('rpc.slow', msg.id, pending, receivedAt, this.replyTiming(msg, pending, receivedAt));
       }
@@ -769,12 +801,13 @@ export class WorkerThreadTransport implements DbTransport {
 
   private replyTiming(msg: RpcResponse, rpc: RpcDispatch, receivedAt: number) {
     if (!msg.timing) return { ok: msg.ok, workerTiming: 'unknown' };
-    const { startedAt, finishedAt } = msg.timing;
+    const { startedAt, finishedAt, slowWrite } = msg.timing;
     return {
       ok: msg.ok,
       workerWaitMs: elapsedMs(rpc.dispatchedAt, startedAt),
       workerExecutionMs: elapsedMs(startedAt, finishedAt),
       deliveryMs: elapsedMs(finishedAt, receivedAt),
+      ...slowWrite,
     };
   }
 

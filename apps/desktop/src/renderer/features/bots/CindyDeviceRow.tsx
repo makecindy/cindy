@@ -3,6 +3,7 @@ import {
   preventMiddleClickAutoscroll,
   type SidebarClickModifiers,
 } from '@/lib/sidebarNewWindowActivation';
+import { COMPACT_TEAMMATE_ROW_CLASS } from './teammateRowStyle';
 import { SIDEBAR_LIST_ROW_ACTIVE_CLASS, SIDEBAR_LIST_ROW_HEIGHT_CLASS } from '@/features/cc-agent/sidebar/listRowStyle';
 import type { KeyboardEventHandler, MouseEventHandler, PointerEventHandler, ReactNode } from 'react';
 import { Pin } from 'lucide-react';
@@ -21,6 +22,7 @@ export function CindyDeviceRow({
   current,
   options,
   selected,
+  compact = false,
   status,
   catState,
   subtitle,
@@ -38,6 +40,7 @@ export function CindyDeviceRow({
   current: CindyDeviceOption;
   options: readonly CindyDeviceOption[];
   selected: boolean;
+  compact?: boolean;
   status: TeammateStatus;
   catState?: CompanionCatState;
   subtitle: ReactNode;
@@ -61,7 +64,7 @@ export function CindyDeviceRow({
       data-testid="cindy-device-row"
       className={cn(
         'group relative flex w-full items-center gap-2.5 rounded-lg px-2.5 transition-colors',
-        SIDEBAR_LIST_ROW_HEIGHT_CLASS,
+        compact ? COMPACT_TEAMMATE_ROW_CLASS : SIDEBAR_LIST_ROW_HEIGHT_CLASS,
         selected
           ? SIDEBAR_LIST_ROW_ACTIVE_CLASS
           : 'text-[var(--sidebar-nav-text)] hover:bg-sidebar-item-hover',
@@ -89,7 +92,7 @@ export function CindyDeviceRow({
       <span className={cn('relative flex shrink-0', isLiveBlackCatAvatar(bot.avatar) ? 'z-10' : 'pointer-events-none')}>
         <BotAvatar
           bot={bot}
-          size="row"
+          size={compact ? 'strip' : 'row'}
           liveState={catState ?? resolveCompanionCatState({ status, online: !('deviceId' in bot) || bot.online })}
           livePriority={selected ? 'high' : 'normal'}
           sidebarPresenceKey={companionPresenceKey(bot.id, 'deviceId' in bot ? bot.deviceId : undefined)}
@@ -115,6 +118,7 @@ export function CindyDeviceRow({
             onSelect={onSelect}
             className={cn(
               'pointer-events-auto min-w-0 shrink px-1 text-11 text-inherit focus-visible:ring-inset',
+              compact && 'h-auto min-h-6 leading-tight before:[--button-face-outset:0px]',
               '[--button-face-bg:transparent] [--button-face-border:transparent] [--button-face-outset:0px]',
               'enabled:[&:not([aria-disabled=true])]:hover:[--button-face-bg:hsl(var(--sidebar-item-hover))] enabled:[&:not([aria-disabled=true])]:active:[--button-face-bg:hsl(var(--sidebar-item-hover))]',
               selected &&
@@ -130,7 +134,7 @@ export function CindyDeviceRow({
           {showRunning ? <TeammateRunningPreview>{subtitle}</TeammateRunningPreview> : subtitle}
         </span>
         <span className="flex min-h-4 items-center justify-end gap-1">
-          <TeammateRowStatus status={status} inline />
+          <TeammateRowStatus status={status} unreadCount={current.unreadCount} inline />
           {trailingAction}
         </span>
       </div>

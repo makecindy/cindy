@@ -9,6 +9,7 @@ import { AskUserQuestionPrompt } from '@/components/new-chat/AskUserQuestionProm
 import { PermissionPrompt } from '@/components/new-chat/PermissionPrompt';
 import { InputHandoffCard } from '@/features/input-handoff/InputHandoffCard';
 import { makerChatStore } from '@/lib/makerChatStore';
+import { useQuestionDecisionInFlight } from '@/lib/questionDecisionsInFlight';
 import * as sessionService from '@/lib/sessionService';
 import { useAgentIslandActivity } from '@/state/agentIslandActivity';
 import { BotGroupViewSessionContext } from './botGroupViewSessionContext';
@@ -31,6 +32,7 @@ export function BotGroupPendingInteraction({
   const getSnapshot = useCallback(() => makerChatStore.getLightSnapshot(sessionId), [sessionId]);
   const light = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
   const questionRequestId = light.pendingAskUser?.requestId;
+  const answeringQuestion = useQuestionDecisionInFlight(sessionId, questionRequestId);
   const [questionFiles, setQuestionFiles] = useState<{
     sessionId: string; requestId: string; workingDir: string; remoteHostId: string | null;
   } | null>(null);
@@ -60,11 +62,14 @@ export function BotGroupPendingInteraction({
   }, [missedCard, sessionId]);
 
   const permission = light.pendingPermission;
+  if (permission ? permission.submitting : answeringQuestion) return null;
   if (permission) {
     return (
       <PermissionPrompt
         permission={permission}
         companion={bot}
+        keyboardShortcutsEnabled={false}
+        showShortcutHints={false}
         onRespond={(result) => makerChatStore.respondToPermission(sessionId, result, { requestId: permission.requestId })}
       />
     );
@@ -72,6 +77,8 @@ export function BotGroupPendingInteraction({
   if (light.pendingAskUser) {
     return (
       <AskUserQuestionPrompt
+        keyboardShortcutsEnabled={false}
+        showShortcutHints={false}
         sessionId={sessionId}
         workingDir={currentQuestionFiles?.workingDir ?? ''}
         remoteHostId={currentQuestionFiles?.remoteHostId}

@@ -170,6 +170,7 @@ const input = {
       projection(sessionId, { pendingQueue: [item] }),
   ),
   move: vi.fn(async (sessionId: string) => projection(sessionId)),
+  setHold: vi.fn(async (sessionId: string) => projection(sessionId)),
   setExpanded: vi.fn(async (sessionId: string, expanded: boolean) =>
     projection(sessionId, { queueExpanded: expanded }),
   ),
@@ -390,6 +391,184 @@ describe('renderer input queue facade', () => {
     expect(makerChatStore.getSnapshot(sid).pendingQueue).toEqual([]);
     expect(remoteInvoke.mock.calls.some((call) => call[1] === 'maker:input:enqueue' || call[1] === 'maker:input:steer')).toBe(false);
     expect(cleanupStagedChatAttachments).not.toHaveBeenCalled();
+    resetDesktopRemoteOutboxForTest();
+  });
+
+  it.each(['queue', 'steer'] as const)('keeps offline backoff when another %s persists during dispatch', async (mode) => {
+    const sid = `outbox-inflight-offline-${mode}`;
+    setDataOwnerGeneration(sid);
+    resetDesktopRemoteOutboxForTest();
+    remoteProjectsStore.pinSessionOrigin('mac-mini', sid);
+    let rejectFirst!: (error: Error) => void;
+    const channel = mode === 'steer' ? 'maker:input:steer' : 'maker:input:enqueue';
+    const response = new Promise<never>((_, reject) => { rejectFirst = reject; });
+    remoteInvoke.mockImplementation(async (_, name) => name === channel ? response : undefined);
+    const send = mode === 'steer' ? makerChatStore.steerMessage : makerChatStore.sendMessage;
+    expect(await send(sid, 'first message', MODEL, EFFORT, PERM, WD)).toBe(true);
+    await vi.waitFor(() => expect(remoteInvoke.mock.calls.some((call) => call[1] === channel)).toBe(true));
+    vi.useFakeTimers();
+    try {
+      expect(await send(sid, 'second message', MODEL, EFFORT, PERM, WD)).toBe(true);
+      rejectFirst(new Error('[DEVICE_LINK_DEVICE_OFFLINE] offline'));
+      await vi.advanceTimersByTimeAsync(100);
+      expect(remoteInvoke.mock.calls.filter((call) => call[1] === channel)).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+      resetDesktopRemoteOutboxForTest();
+    }
+  });
+
+  it.each(['queue', 'steer'] as const)('preserves offline backoff when a prepended %s fails to persist', async (mode) => {
+    const sid = `outbox-prepend-offline-${mode}`;
+    setDataOwnerGeneration(sid);
+    resetDesktopRemoteOutboxForTest();
+    remoteProjectsStore.pinSessionOrigin('mac-mini', sid);
+    const bridge = (globalThis as unknown as { window: { electronAPI: { remoteOutbox: { upsert: unknown } } } }).window.electronAPI;
+    bridge.remoteOutbox.upsert = vi.fn(async (record: { queued?: { content?: string } }) => {
+      if (record.queued?.content === 'prepended') throw new Error('ENOSPC');
+    });
+    const dispatched: string[] = [];
+    remoteInvoke.mockImplementation(async (_, channel, args) => {
+      if (channel === 'maker:input:steer' || channel === 'maker:input:enqueue') {
+        dispatched.push(args[1].text);
+        throw new Error('[DEVICE_LINK_DEVICE_OFFLINE] offline');
+      }
+    });
+    vi.useFakeTimers();
+    try {
+      expect(await makerChatStore.steerMessage(sid, 'existing', MODEL, EFFORT, PERM, WD)).toBe(true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(dispatched).toEqual(['existing']);
+      const send = mode === 'steer' ? makerChatStore.steerMessage : makerChatStore.sendMessage;
+      const opts: Parameters<typeof makerChatStore.sendMessage>[8] = {
+        firstMessageIdentity: { clientId: 'prepended', createdAt: new Date().toISOString() },
+      };
+      expect(await send(sid, 'prepended', MODEL, EFFORT, PERM, WD, undefined, undefined, opts)).toBe(false);
+      await vi.advanceTimersByTimeAsync(1_499);
+      expect(dispatched).toEqual(['existing']);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(dispatched).toEqual(['existing', 'existing']);
+    } finally {
+      vi.useRealTimers();
+      resetDesktopRemoteOutboxForTest();
+    }
+  });
+
+  it.each(['queue', 'steer'] as const)('preserves successor backoff when a %s write fails during acceptance', async (mode) => {
+    const sid = `outbox-accept-offline-${mode}`;
+    setDataOwnerGeneration(sid);
+    resetDesktopRemoteOutboxForTest();
+    remoteProjectsStore.pinSessionOrigin('mac-mini', sid);
+    let accept!: (accepted: boolean) => void;
+    let rejectWrite!: (error: Error) => void;
+    const response = new Promise<boolean>((resolve) => { accept = resolve; });
+    const bridge = (globalThis as unknown as { window: { electronAPI: { remoteOutbox: { upsert: unknown } } } }).window.electronAPI;
+    bridge.remoteOutbox.upsert = vi.fn((record: { queued?: { content?: string } }) =>
+      record.queued?.content === 'middle'
+        ? new Promise<void>((_, reject) => { rejectWrite = reject; })
+        : Promise.resolve());
+    const dispatched: string[] = [];
+    remoteInvoke.mockImplementation((_, channel, args) => {
+      if (channel === 'maker:input:steer' || channel === 'maker:input:enqueue') {
+        dispatched.push(args[1].text);
+        if (args[1].text === 'first') return response;
+        return Promise.reject(new Error('[DEVICE_LINK_DEVICE_OFFLINE] offline'));
+      }
+      return Promise.resolve(undefined);
+    });
+    await makerChatStore.steerMessage(sid, 'first', MODEL, EFFORT, PERM, WD);
+    await vi.waitFor(() => expect(dispatched).toEqual(['first']));
+    const send = mode === 'steer' ? makerChatStore.steerMessage : makerChatStore.sendMessage;
+    const middle = send(sid, 'middle', MODEL, EFFORT, PERM, WD);
+    await makerChatStore.sendMessage(sid, 'last', MODEL, EFFORT, PERM, WD);
+    vi.useFakeTimers();
+    try {
+      rejectWrite(new Error('ENOSPC'));
+      accept(true);
+      expect(await middle).toBe(false);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(dispatched).toEqual(['first', 'last']);
+    } finally {
+      vi.useRealTimers();
+      resetDesktopRemoteOutboxForTest();
+    }
+  });
+
+  it.each([
+    ['queue', 'queue', 'successor persisted earlier'],
+    ['queue', 'queue', 'same turn'],
+    ['steer', 'queue', 'successor persisted earlier'],
+    ['steer', 'queue', 'same turn'],
+    ['queue', 'steer', 'successor persisted earlier'],
+    ['queue', 'steer', 'same turn'],
+    ['steer', 'steer', 'successor persisted earlier'],
+    ['steer', 'steer', 'same turn'],
+  ] as const)('after an earlier %s fails local outbox persistence, dispatches the waiting %s (%s)', async (firstMode, secondMode, timing) => {
+    setDataOwnerGeneration(`outbox-fail-unblocks-next-${firstMode}-${secondMode}-${timing}`);
+    resetDesktopRemoteOutboxForTest();
+    const sid = `outbox-fail-unblocks-next-${firstMode}-${secondMode}-${timing}`;
+    remoteProjectsStore.pinSessionOrigin('mac-mini', sid);
+    let rejectFirst!: (error: Error) => void;
+    let resolveSecond!: () => void;
+    const bridge = (globalThis as unknown as { window: { electronAPI: Record<string, unknown> } }).window.electronAPI;
+    const upsert = vi.fn((record: { kind?: string; state?: string; queued?: { content?: string } }) => {
+      if (record.kind === 'message' && record.state === 'queued' && record.queued?.content === 'first message') {
+        return new Promise<void>((_resolve, reject) => {
+          rejectFirst = reject;
+        });
+      }
+      if (record.kind === 'message' && record.state === 'queued' && record.queued?.content === 'second message') {
+        return new Promise<void>((resolve) => {
+          resolveSecond = resolve;
+        });
+      }
+      return Promise.resolve();
+    });
+    bridge.remoteOutbox = {
+      list: vi.fn(async () => []),
+      upsert,
+      remove: vi.fn(async () => {}),
+      removeSession: vi.fn(async () => {}),
+    };
+    const sendFirst = firstMode === 'steer' ? makerChatStore.steerMessage : makerChatStore.sendMessage;
+    const sendSecond = secondMode === 'steer' ? makerChatStore.steerMessage : makerChatStore.sendMessage;
+    const firstSending = sendFirst(sid, 'first message', MODEL, EFFORT, PERM, WD);
+    const secondSending = sendSecond(sid, 'second message', MODEL, EFFORT, PERM, WD);
+    await vi.waitFor(() => expect(upsert).toHaveBeenCalledTimes(2));
+
+    if (timing === 'same turn') {
+      rejectFirst(new Error('ENOSPC'));
+      resolveSecond();
+      expect(await secondSending).toBe(true);
+    } else {
+      resolveSecond();
+      expect(await secondSending).toBe(true);
+      expect(remoteInvoke.mock.calls.some((call) => call[1] === 'maker:input:enqueue' || call[1] === 'maker:input:steer')).toBe(false);
+      if (secondMode === 'queue') {
+        expect(makerChatStore.getSnapshot(sid).pendingQueue).toMatchObject([
+          { text: 'second message', remoteDelivery: { state: 'waiting' } },
+        ]);
+      }
+
+      rejectFirst(new Error('ENOSPC'));
+    }
+    expect(await firstSending).toBe(false);
+
+    const expectedChannel = secondMode === 'steer' ? 'maker:input:steer' : 'maker:input:enqueue';
+    await vi.waitFor(() => {
+      expect(
+        remoteInvoke.mock.calls.some(
+          (call) =>
+            call[1] === expectedChannel &&
+            (call[2]?.[1] as { text?: string } | undefined)?.text === 'second message',
+        ),
+      ).toBe(true);
+    });
+    if (secondMode === 'queue') {
+      expect(makerChatStore.getSnapshot(sid).pendingQueue).not.toEqual(
+        expect.arrayContaining([expect.objectContaining({ remoteDelivery: { state: 'waiting' } })]),
+      );
+    }
     resetDesktopRemoteOutboxForTest();
   });
 
@@ -785,6 +964,43 @@ describe('renderer input queue facade', () => {
     expect(input.setInteractionLock).toHaveBeenCalledWith(sid, 'drag', true);
     expect(input.setEditLock).toHaveBeenCalledWith(sid, item.clientId, true);
     expect(legacySteer).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['remove', (sid: string): void => makerChatStore.removeFromQueue(sid, 'a'), { order: 'bc' }],
+    ['move', (sid: string) => makerChatStore.moveQueueItem(sid, 'b', 0), { order: 'bac' }],
+    ['setHold', (sid: string) => makerChatStore.setQueueHold(sid, 'b'), { held: 'b' }],
+    ['steer', (sid: string): void => void makerChatStore.steerQueuedMessage(sid, 'a').catch(() => false), { steering: 'a' }],
+    ['resume', (sid: string) => makerChatStore.resumeQueue(sid), { paused: false }],
+  ] as const)('shows a queue %s at once, keeps it over an older host push, and restores the queue when it fails', async (action, change, changed) => {
+    const sid = `optimistic-${action}-${crypto.randomUUID()}`;
+    const shown = () => {
+      const now = makerChatStore.getSnapshot(sid);
+      const ids = (rows: readonly { clientId: string }[]) => rows.map((row) => row.clientId).join('');
+      return {
+        order: ids(now.pendingQueue), held: ids(now.pendingQueue.filter((row) => row.held)),
+        steering: now.steeringQueueClientIds.join(''), paused: now.queuePaused,
+      };
+    };
+    const push = (...ids: string[]) => projectionHandler?.(projection(sid, {
+      queuePaused: action === 'resume', pendingQueue: ids.map((id) => queued(id, id)),
+    }));
+    const toastError = vi.spyOn(toast, 'error').mockReturnValue('error');
+    onTestFinished(() => toastError.mockRestore());
+    const answer = Promise.withResolvers<never>();
+    input[action].mockImplementationOnce(() => answer.promise);
+    makerChatStore.initGlobalListeners();
+    push('a', 'b', 'c');
+    const before = shown();
+
+    change(sid);
+    expect(shown()).toEqual({ ...before, ...changed });
+    push('a', 'b', 'c', 'd');
+    expect(shown()).toEqual({ ...before, ...changed, order: `${'order' in changed ? changed.order : before.order}d` });
+
+    answer.reject(new Error('offline'));
+    await vi.waitFor(() => expect(toastError.mock.calls.length > 0 || makerChatStore.getSnapshot(sid).error !== null).toBe(true));
+    expect(shown()).toEqual({ ...before, order: 'abcd' });
   });
 
   it('refuses to steer a row the host marks as the stop point', async () => {

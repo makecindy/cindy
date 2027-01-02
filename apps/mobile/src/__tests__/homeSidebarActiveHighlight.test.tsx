@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, createContext, createElement as el, useContext } from 'react';
+import { act, createContext, createElement as el, Profiler, useContext } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -8,6 +8,8 @@ const h = vi.hoisted(() => ({
   mode: 'light' as 'light' | 'dark',
 }));
 
+vi.mock('react-native-reanimated', async () => (await import('./homeRowFixture')).rowReanimatedModule(({ testID }: any) => el('i', { 'data-testid': testID })));
+vi.mock('@/platform/gestureHandler', async () => (await import('./homeRowFixture')).rowGestureModule);
 vi.mock('react-native', () => ({
   LayoutAnimation: { configureNext: vi.fn(), Presets: { easeInEaseOut: {} } },
   View: ({ children, testID, style }: any) => el('div', {
@@ -73,11 +75,13 @@ vi.mock('@/theme/wallpaper', async (importOriginal) => ({
   useWallpaper: () => ({ selected: useContext(wallpaperSelection), dynamic: false, custom: null, appearance: { visibility: 100, blur: 0 } }),
 }));
 
+import { touchRow } from './homeRowFixture';
 import { fontWeight, palettes } from '@/theme/tokens';
 import { wallpaperRaisedFill } from '@/theme/wallpaper';
 import type { HostedRemoteCollectionItem } from '@/device-link/remoteResources';
 import { BotGroupListRow } from '@/session/BotGroupList';
 import { CompanionListRow } from '@/session/CompanionListRow';
+import { beginPendingOpen, cancelWaitingOpen } from '@/session/pendingOpen';
 import {
   HomeActiveSelectionProvider,
   isBotGroupRowActive,
@@ -135,6 +139,7 @@ function makeSummary(sessions: RemoteSession[]): MobileTeammateTasksSummary {
     working: [],
     snoozed: [],
     archived: [],
+    channelTasks: [],
     inboxCount: items.length,
     workingCount: 0,
     snoozedCount: 0,
@@ -323,6 +328,84 @@ describe('iPad sidebar active highlight rendering', () => {
       expect(stripInactive.getAttribute('aria-selected')).toBe('false');
       expect(stripInactive.getAttribute('data-fill')).toBeNull();
     }
+  });
+
+  it('turns the current row dark while another one opens and back on if it never opens, without redrawing the other groups', async () => {
+    const renders: string[] = [];
+    const nested = (key: string, id: string) => el(Profiler, { key, id: key, onRender: () => renders.push(key) }, el(HomeTeammateNestedTasks, {
+      teammateKey: key, summary: makeSummary([makeSession(id), makeSession(`${id}-other`)]), expanded: true, lastPartner: false, onOpenTask }));
+    const onOpenTask = vi.fn();
+    const show = (selection: object) => act(async () => root.render(el(HomeActiveSelectionProvider, { value: { highlightSidebarSelection: true, deviceId: 'mac-1', ...selection } },
+      nested('open', 't1'), nested('quiet', 'q1'),
+      el(BotGroupListRow, { row: makeGroupRow('g1', 'mac-1'), online: true, active: 'groupId' in selection, onPress: vi.fn() }),
+      el(BotGroupListRow, { row: makeGroupRow('g2', 'mac-1'), online: true, onPress: vi.fn() }))));
+    const spoken = (id: string) => container.querySelector(`[data-testid="${id}"]`)!.getAttribute('aria-selected');
+    const filled = () => ['home.teammateTask.t1', 'home.teammateTask.t1-other', 'home.teammateTask.q1', 'botGroups.item.mac-1.g1']
+      .filter(id => container.querySelector(`[data-testid="${id}"]`)!.getAttribute('data-fill'));
+    try {
+      await show({ sessionId: 't1' });
+      expect(filled()).toEqual(['home.teammateTask.t1']);
+      renders.length = 0;
+      await act(async () => { beginPendingOpen({ kind: 'task', id: 'elsewhere', deviceId: 'mac-1' }); });
+      expect(filled()).toEqual([]);
+      expect(renders).toEqual(['open']);
+      expect(['home.teammateTask.t1', 'home.teammateTask.t1-other', 'botGroups.item.mac-1.g2'].map(spoken)).toEqual(['true', 'false', null]);
+      await act(async () => cancelWaitingOpen());
+      expect(filled()).toEqual(['home.teammateTask.t1']);
+      await show({ groupId: 'g1' });
+      expect(filled()).toEqual(['botGroups.item.mac-1.g1']);
+      await act(async () => { beginPendingOpen({ kind: 'task', id: 't1', deviceId: 'mac-1' }); });
+      expect(filled()).toEqual([]);
+      expect(spoken('botGroups.item.mac-1.g1')).toBe('true');
+    } finally { await act(async () => cancelWaitingOpen()); }
+  });
+
+  it('dims both kinds of nested task rows from the touch alone', async () => {
+    const summary = makeSummary([makeSession('t1')]);
+    const entries: MobileStripPartnerTaskEntry[] = summary.sidebarTasks.map(item => ({
+      teammateKey: 'mac-1:cindy', teammateName: 'Cindy', deviceId: 'mac-1', avatar: undefined, online: true, item }));
+    await act(async () => root.render(el('div', null,
+      el(HomeTeammateNestedTasks, { teammateKey: 'mac-1:cindy', summary, expanded: true, lastPartner: false, onOpenTask: vi.fn() }),
+      el(HomeTeammatesStripActiveTasks, { entries, expanded: true, onToggleExpand: vi.fn(), onOpenTask: vi.fn() }))));
+    for (const id of ['home.teammateTask.t1', 'home.teammatesStripTask.t1']) {
+      const opacity = () => container.querySelector<HTMLElement>(`[data-testid="${id}"]`)!.style.opacity;
+      const finger = touchRow(id);
+      expect(opacity()).toBe('1');
+      await act(async () => finger.down());
+      expect(opacity()).toBe('0.72');
+      await act(async () => finger.cancelled());
+      expect(opacity()).toBe('1');
+    }
+  });
+
+  it('lights the row being opened in every companion, group and nested task layout, never on top of the current one', async () => {
+    const summary = makeSummary([makeSession('t1'), makeSession('t2')]);
+    const entries: MobileStripPartnerTaskEntry[] = summary.sidebarTasks.map(item => ({
+      teammateKey: 'mac-1:cindy', teammateName: 'Cindy', deviceId: 'mac-1', avatar: undefined, online: true, item }));
+    const companion = (testID: string, extra: object) => el(CompanionListRow, {
+      avatar: el('span'), title: 'Cindy', trailing: { kind: 'time' }, preview: '', accessibilityLabel: testID, active: false,
+      opens: { kind: 'companion', id: 'cindy', deviceId: 'mac-1' }, onPress: vi.fn(), testID, ...extra });
+    await act(async () => root.render(el(HomeActiveSelectionProvider, { value: { highlightSidebarSelection: true, sessionId: 't2', deviceId: 'mac-1' } },
+      el(HomeTeammateNestedTasks, { teammateKey: 'mac-1:cindy', summary, expanded: true, lastPartner: false, onOpenTask: vi.fn() }),
+      el(HomeTeammatesStripActiveTasks, { entries, expanded: true, onToggleExpand: vi.fn(), onOpenTask: vi.fn() }),
+      companion('plain', {}), companion('current', { active: true }),
+      el('section', { 'data-testid': 'withAction' }, companion('inner', { trailingAction: el('span') })),
+      el(BotGroupListRow, { row: makeGroupRow('g1', 'mac-1'), online: true, active: false, onPress: vi.fn() }),
+    )));
+    const ids = ['home.teammateTask.t1', 'home.teammateTask.t2', 'home.teammatesStripTask.t1', 'home.teammatesStripTask.t2',
+      'plain', 'current', 'withAction', 'botGroups.item.mac-1.g1'];
+    const lit = () => ids.filter(id => container.querySelector(`[data-testid="${id}"] [data-testid="home.pendingOpen"]`));
+    expect(lit()).toEqual([]);
+    try {
+      await act(async () => { beginPendingOpen({ kind: 'task', id: 't1', deviceId: 'mac-1' }); });
+      expect(lit()).toEqual(['home.teammateTask.t1', 'home.teammatesStripTask.t1']);
+      await act(async () => { beginPendingOpen({ kind: 'task', id: 't2', deviceId: 'mac-1' }); });
+      expect(lit()).toEqual([]);
+      await act(async () => { beginPendingOpen({ kind: 'companion', id: 'cindy', deviceId: 'mac-1' }); });
+      expect(lit()).toEqual(['plain', 'withAction']);
+      await act(async () => { beginPendingOpen({ kind: 'group', id: 'g1', deviceId: 'mac-1' }); });
+      expect(lit()).toEqual(['botGroups.item.mac-1.g1']);
+    } finally { await act(async () => cancelWaitingOpen()); }
   });
 
   it.each(['light', 'dark'] as const)('highlights CompanionListRow with and without trailingAction and aligns BotGroupListRow status dot cutout in %s mode', async (mode) => {
