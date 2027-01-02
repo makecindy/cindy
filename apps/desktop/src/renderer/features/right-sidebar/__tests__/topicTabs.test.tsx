@@ -11,6 +11,7 @@ vi.mock('react-i18next', async (importOriginal) => ({
 
 vi.mock('@/cindy-brain/useInstalledGhosts', () => ({
   useInstalledGhosts: () => [],
+  readInstalledGhostsSnapshot: () => [],
 }));
 
 vi.mock('@/features/bots/botStore', () => ({
@@ -145,6 +146,7 @@ import {
   setDataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
 import { UnavailableWorktreeProvider } from '@/contexts/WorktreeContext';
+import * as sidebarStore from '@/features/right-sidebar/store';
 import { DmThreadTabBody } from '../plugins/dm-thread/DmThreadTabBody';
 import { GroupThreadListTabBody, GroupThreadTabBody } from '../plugins/group-thread/GroupThreadTabBody';
 
@@ -223,6 +225,32 @@ describe('RightSidebar topic tabs (group & companion DM)', () => {
     await screen.findByText('bots.dmThread.clientUnavailable');
     expect(screen.queryByRole('button', { name: 'bots.retry' })).toBeNull();
     expect(ensure).toHaveBeenCalledTimes(1);
+  });
+
+  it('protects the pinned topic on Escape and closes it after unpinning', async () => {
+    mocks.inSidebarWindow = true;
+    mocks.inSidebarTabWindow = true;
+    render(<DmThreadTabBody
+      state={{ botId: 'companion', rootSessionId: 'dm', rootClientId: 'root', threadSessionId: 'topic' }}
+      ctx={{ sessionId: 'dm', tabId: 'topic-tab', workdir: '', remoteHostId: null,
+        patchState: vi.fn(), onVisibilityChange: () => () => {}, setCloseInterceptor: () => () => {} }}
+    />);
+    const target = screen.getByRole('textbox', { name: 'Topic reply' }).parentElement!;
+    target.tabIndex = -1;
+    const close = vi.spyOn(sidebarStore, 'closeTab').mockResolvedValue(undefined);
+    const key = 'right-sidebar-pins-v1:dm';
+    try {
+      target.focus();
+      localStorage.setItem(key, '["topic-tab"]');
+      fireEvent.keyDown(target, { key: 'Escape' });
+      expect(close).not.toHaveBeenCalled();
+      localStorage.removeItem(key);
+      fireEvent.keyDown(target, { key: 'Escape' });
+      expect(close).toHaveBeenCalledExactlyOnceWith('dm', 'topic-tab');
+    } finally {
+      close.mockRestore();
+      localStorage.removeItem(key);
+    }
   });
 
   it('shows the companion topic reply box in a detached sidebar window', () => {

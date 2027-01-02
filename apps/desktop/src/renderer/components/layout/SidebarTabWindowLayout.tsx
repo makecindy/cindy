@@ -5,6 +5,8 @@ import { SUBAGENT_PROVIDERS } from '@cindy/maker-shared/subagent-workspace';
 
 import { RightSidebarShell } from '@/features/right-sidebar/RightSidebarShell';
 import { DisableAutoSidebarPreviewProvider } from '@/components/chat/SidebarPreviewAction';
+import { currentTabAvailabilities, projectAvailableTabs } from '@/features/right-sidebar/tabAvailability';
+import { isTabPinned } from '@/features/right-sidebar/tabPins';
 import { ToastContainer } from '@/components/ui/toast';
 import { useDeviceLinkRemoteProjects } from '@/features/device-link/useDeviceLinkRemoteProjects';
 import { mergeSidebarWindowBack } from '@/features/right-sidebar/lib/mergeSidebarWindowBack';
@@ -339,26 +341,36 @@ export function SidebarTabWindowLayout() {
   );
 
   const closeHostedTab = useCallback(
-    async (tabId: string) => {
+    async (tabId: string, hiddenOnly = false) => {
       if (tearingDownRef.current) return;
       const ref = refFor(tabId);
       if (!ref) return;
-      if (ref.sessionId === null || isGlobalTabId(tabId)) {
-        if (findGlobalTab(tabId)) removeGlobalTab(tabId);
+      const global = ref.sessionId === null || isGlobalTabId(tabId);
+      const tab = global ? findGlobalTab(tabId) : getBucket(ref.sessionId).tabs.find(t => t.id === tabId);
+      if (!tab) return;
+      const availability = currentTabAvailabilities(assignment?.context ?? undefined);
+      if (!projectAvailableTabs([tab], null, global ? availability.global : availability.session).tabs.length) {
+        await mergeSidebarWindowBack(ref.sessionId, tabId, tabAssignmentsRef.current?.get(tabId)?.refresh);
         return;
       }
+      if (hiddenOnly) return;
+      if (ref.sessionId === null || global) {
+        removeGlobalTab(tabId);
+        return;
+      }
+      if (isTabPinned(ref.sessionId, tabId)) return;
       await closeTab(ref.sessionId, tabId);
       setRecheck((n) => n + 1);
     },
-    [refFor],
+    [assignment, refFor],
   );
 
-  const closeAllHostedTabs = useCallback(() => {
+  const closeAllHostedTabs = useCallback((hiddenOnly = false) => {
     if (!assignment || tearingDownRef.current) return;
     void (async () => {
       for (const ref of assignment.tabs) {
         try {
-          await closeHostedTab(ref.tabId);
+          await closeHostedTab(ref.tabId, hiddenOnly);
         } catch (err) {
           log.warn('close popped-out tab failed', { tabId: ref.tabId, err });
         }
@@ -390,6 +402,7 @@ export function SidebarTabWindowLayout() {
   useCloseShortcutShellOwner();
   useAppShortcut('close-tab-or-window', () => {
     if (tearingDownRef.current) return true;
+    if (!activeTabId && contentReady) closeAllHostedTabs(true);
     if (activeTabId) {
       void closeHostedTab(activeTabId).catch((err) => {
         log.warn('close active popped-out tab failed', { tabId: activeTabId, err });
@@ -444,7 +457,7 @@ export function SidebarTabWindowLayout() {
           className="flex h-full shrink-0 items-center"
           style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
         >
-          <WindowControls key={windowChromeRevision} onClose={closeAllHostedTabs} />
+          <WindowControls key={windowChromeRevision} onClose={() => closeAllHostedTabs()} />
         </div>
       )}
     </>

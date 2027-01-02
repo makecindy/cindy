@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
@@ -58,6 +58,7 @@ vi.mock('@/features/cc-agent/CCAgentSessionView', () => ({
 }));
 vi.mock('@/lib/sidebarWindow', () => ({ isSidebarWindow: () => h.sidebarWindow }));
 
+import * as sidebarStore from '@/features/right-sidebar/store';
 import { DmThreadTabBody } from '@/features/right-sidebar/plugins/dm-thread/DmThreadTabBody';
 import type { DmThreadTabState } from '@/features/bots/botGroupSidebarSession';
 import { BotDmThreadPanel } from '@/features/bots/BotDmThreadViews';
@@ -176,6 +177,26 @@ describe('remote companion topic tab', () => {
     expect(h.localEnsure).not.toHaveBeenCalled();
     expect(h.localGet).not.toHaveBeenCalled();
     expect(h.localAround).not.toHaveBeenCalled();
+  });
+
+  it('protects the pinned topic on Escape and closes it after unpinning', async () => {
+    render(<DmThreadTabBody state={{ ...restoredState, threadSessionId: 'remote-topic' }} ctx={ctx()} />);
+    const target = await screen.findByText('Remote root question', {}, { timeout: 5000 });
+    target.tabIndex = -1;
+    const close = vi.spyOn(sidebarStore, 'closeTab').mockResolvedValue(undefined);
+    const key = 'right-sidebar-pins-v1:canonical';
+    try {
+      target.focus();
+      localStorage.setItem(key, '["topic-tab"]');
+      fireEvent.keyDown(target, { key: 'Escape' });
+      expect(close).not.toHaveBeenCalled();
+      localStorage.removeItem(key);
+      fireEvent.keyDown(target, { key: 'Escape' });
+      expect(close).toHaveBeenCalledExactlyOnceWith('canonical', 'topic-tab');
+    } finally {
+      close.mockRestore();
+      localStorage.removeItem(key);
+    }
   });
 
   it('passes a topic read in a popped-out window on to the main window without sending it itself', async () => {

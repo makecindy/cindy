@@ -29,6 +29,7 @@ import { useBrowserTabAutomationFeedback } from '../../lib/browserAutomationFeed
 import { forceKillBrowserTab, setForegroundBrowserTab } from '../../lib/rsbBrowserBridge';
 import { isLocalHtmlFileUrl } from '../../lib/openInSidebarBrowser';
 import { closeTab } from '../../store';
+import { isTabPinned } from '../../tabPins';
 import { useBrowserWebview, type UseBrowserWebviewResult } from '../../hooks/useBrowserWebview';
 import { useBrowserWebviewSlotSync } from '../../hooks/useBrowserWebviewSlotSync';
 import { useBrowserWebviewSwipe } from '../../hooks/useBrowserWebviewSwipe';
@@ -314,6 +315,7 @@ export function BrowserTabBody({ state, ctx, active, shellVisible }: BrowserTabB
       } else if (command === 'go-forward') {
         if (canGoForwardRef.current) goForwardRef.current();
       } else if (command === 'close-tab') {
+        if (isTabPinned(sessionId, tabId)) return;
         void closeTab(sessionId, tabId, { recordClosed: !isSidebarTabWindow() }).catch((err) => {
           log.warn('close tab via guest shortcut failed', err);
         });

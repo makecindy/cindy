@@ -1,3 +1,5 @@
+import { isTabPinned } from '@/features/right-sidebar/tabPins';
+import { closeSidebarTabShortcut } from '@/features/right-sidebar/closeSidebarTabShortcut';
 import { CHROME_ACTIONS_MAC_RIGHT_EDGE } from './chromeActionsGeometry';
 import { useRightSidebarMaximizeEscape } from './useRightSidebarMaximizeEscape';
 import { useRememberedPluginMaximize } from './useRememberedPluginMaximize';
@@ -2157,7 +2159,7 @@ function MainLayoutContent() {
               reviewTab != null &&
               bucket.activeTabId === reviewTab.id;
             if (reviewIsActive && reviewTab) {
-              await closeTab(sessionId, reviewTab.id);
+              if (!isTabPinned(sessionId, reviewTab.id)) await closeTab(sessionId, reviewTab.id);
               return;
             }
             requestRightSidebarVisibility('open', { sessionId });
@@ -2215,10 +2217,15 @@ function MainLayoutContent() {
       !rsbDetached &&
       !isRightSidebarCollapsed &&
       !rightSidebarForceCollapsed &&
-      userInRsb &&
-      closeDisplayedSidebarTab(rightSidebarActiveTabRef.current, sessionId, onCloseError)
+      userInRsb
     ) {
-      return true;
+      if (sessionId) {
+        const active = rightSidebarActiveTabRef.current;
+        const displayed = active?.sessionId === sessionId ? active.tabId : null;
+        if (closeSidebarTabShortcut(sessionId, displayed, onCloseError)) return true;
+      } else if (closeDisplayedSidebarTab(rightSidebarActiveTabRef.current, sessionId, onCloseError)) {
+        return true;
+      }
     }
     if (!isMac) return false;
     window.electronAPI.windowCloseSelf();

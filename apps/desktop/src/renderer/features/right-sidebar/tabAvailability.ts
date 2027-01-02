@@ -3,7 +3,11 @@ import { getApprovedGhostHostUi } from '../../../shared/ghost';
 import { CINDY_MAKE_ENABLED } from '@cindy/maker-shared/cindy-make-feature';
 import { FEATURE_RETIREMENTS } from '../../../shared/featureRetirements';
 import { installedGhostStoragePart } from '../../../shared/pluginIdentity';
-import { isGlobalTabCapableGhost, type PluginViewTabState } from './globalTabs';
+import { readInstalledGhostsSnapshot } from '@/cindy-brain/useInstalledGhosts';
+import { isSidebarTabWindow } from '@/lib/sidebarTabWindow';
+import { getGlobalTabs, isGlobalTabCapableGhost, type PluginViewTabState } from './globalTabs';
+import { isTabHostedHere } from './lib/tabHosting';
+import { DEFAULT_TAB_GROUP, getTabGroup, type TabGroupId } from './tabGroups';
 import type { TabState } from './types';
 
 export interface RightSidebarTabAvailability {
@@ -99,6 +103,44 @@ export function projectAvailableTabs(
       ? activeTabId
       : (visibleTabs[0]?.id ?? null),
   };
+}
+
+type SidebarContext = Pick<TabAvailabilityInput, 'remoteHostId' | 'deviceLinkDeviceId' | 'subagentsAvailable'>;
+
+let currentShell: { sessionId: string; context: SidebarContext } | undefined;
+
+export function bindSidebarContext(sessionId: string, context: SidebarContext) {
+  const shell = { sessionId, context };
+  currentShell = shell;
+  return () => {
+    if (currentShell === shell) currentShell = undefined;
+  };
+}
+
+export function currentTabAvailabilities(context?: SidebarContext) {
+  return buildTabAvailabilities({
+    installedGhosts: readInstalledGhostsSnapshot(),
+    remoteHostId: null,
+    deviceLinkDeviceId: null,
+    ...context,
+  });
+}
+
+function inCurrentStrip(tabId: string, group: TabGroupId): boolean {
+  return isTabHostedHere(tabId) && (isSidebarTabWindow() || getTabGroup(tabId) === group);
+}
+
+export function getDisplayedSessionTabs(sessionId: string, tabs: readonly TabState[], group: TabGroupId) {
+  const local = tabs.filter(tab => inCurrentStrip(tab.id, group));
+  const context = currentShell?.sessionId === sessionId ? currentShell.context : undefined;
+  return projectAvailableTabs(local, null, currentTabAvailabilities(context).session).tabs;
+}
+
+export function getDisplayedGlobalTabs(groupId: TabGroupId = DEFAULT_TAB_GROUP): readonly TabState[] {
+  const tabs = getGlobalTabs().filter(tab => inCurrentStrip(tab.id, groupId));
+  if (!tabs.length) return tabs;
+  const { global } = currentTabAvailabilities();
+  return projectAvailableTabs(tabs, null, global).tabs;
 }
 
 export function mergeAvailableTabOrder(

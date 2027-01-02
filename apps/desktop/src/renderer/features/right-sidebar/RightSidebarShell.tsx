@@ -1,9 +1,11 @@
+import { isTabPinned, tabStripOrder } from './tabPins';
 import { DockedSidebarChromeSpacer } from '@/components/layout/DockedSidebarChromeSpacer';
 import {
   memo,
   Suspense,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -71,6 +73,7 @@ import {
   useGlobalTabs,
 } from './globalTabs';
 import {
+  bindSidebarContext,
   buildTabAvailabilities,
   mergeAvailableTabOrder,
   projectAvailableTabs,
@@ -228,6 +231,11 @@ export const RightSidebarShell = memo(function RightSidebarShell({
     });
   }, [isPrimaryGroup, sessionId, shellVisible, soloMode]);
 
+  useLayoutEffect(() => {
+    if (!sessionId || (!isPrimaryGroup && !soloMode)) return;
+    return bindSidebarContext(sessionId, { remoteHostId, deviceLinkDeviceId, subagentsAvailable });
+  }, [deviceLinkDeviceId, isPrimaryGroup, remoteHostId, sessionId, soloMode, subagentsAvailable]);
+
   const availabilities = useMemo(
     () =>
       buildTabAvailabilities({
@@ -266,7 +274,8 @@ export const RightSidebarShell = memo(function RightSidebarShell({
     : null;
   const keepGlobalPage = passiveGroup !== null &&
     allPinnedTabs.some((tab) => tabGroupOf(groupAssignments, tab.id) === passiveGroup);
-  const sessionActiveTabId = keepGlobalPage ? null : projectedTabs.activeTabId;
+  const hasGlobalSelection = bucket.activeTabId === null && allPinnedTabs.some(tab => tab.id === activeGlobalTabId);
+  const sessionActiveTabId = keepGlobalPage || hasGlobalSelection ? null : projectedTabs.activeTabId;
   const tabs = useMemo(() => [...pinnedTabs, ...sessionTabs], [pinnedTabs, sessionTabs]);
   const groupRememberedActiveId = groupActiveVersion;
   const defaultTab = keepGlobalPage && passiveGroup === groupId
@@ -657,19 +666,20 @@ export const RightSidebarShell = memo(function RightSidebarShell({
     (direction: RightTabDirection): boolean => {
       if (!sessionId && !soloMode) return false;
       if (!shellVisible || tabs.length < 2) return true;
-      const activeIndex = tabs.findIndex((tab) => tab.id === activeTabId);
+      const orderedTabs = tabStripOrder(sessionId, sessionTabs, pinnedTabs);
+      const activeIndex = orderedTabs.findIndex((tab) => tab.id === activeTabId);
       const nextIndex =
         activeIndex < 0
           ? direction === 'next'
             ? 0
             : tabs.length - 1
           : (activeIndex + (direction === 'next' ? 1 : -1) + tabs.length) % tabs.length;
-      const nextTabId = tabs[nextIndex]?.id;
+      const nextTabId = orderedTabs[nextIndex]?.id;
       if (!nextTabId || nextTabId === activeTabId) return false;
       handleActivate(nextTabId);
       return true;
     },
-    [activeTabId, handleActivate, sessionId, shellVisible, soloMode, tabs],
+    [activeTabId, handleActivate, pinnedTabs, sessionId, sessionTabs, shellVisible, soloMode, tabs.length],
   );
 
   const currentShellStateRef = useRef({ sessionId, shellVisible, mounted: true });
@@ -714,7 +724,7 @@ export const RightSidebarShell = memo(function RightSidebarShell({
   const handleCloseOthers = useCallback(
     async (keepTabId: string) => {
       if (!sessionId) return;
-      const targets = sessionTabs.filter((t) => t.id !== keepTabId).map((t) => t.id);
+      const targets = sessionTabs.filter((t) => t.id !== keepTabId && !isTabPinned(sessionId, t.id)).map((t) => t.id);
       for (const tabId of targets) {
         try {
           await closeTab(sessionId, tabId, { recordClosed: !soloMode });
@@ -729,7 +739,7 @@ export const RightSidebarShell = memo(function RightSidebarShell({
 
   const handleCloseAll = useCallback(async () => {
     if (!sessionId) return;
-    const targets = sessionTabs.map((t) => t.id);
+    const targets = sessionTabs.filter((t) => !isTabPinned(sessionId, t.id)).map((t) => t.id);
     for (const tabId of targets) {
       try {
         await closeTab(sessionId, tabId, { recordClosed: !soloMode });

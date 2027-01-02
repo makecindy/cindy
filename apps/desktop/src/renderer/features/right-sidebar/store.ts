@@ -13,7 +13,10 @@ import { closeNativePopupForTab } from './lib/nativePopupTabs';
 import { isTabHostedHere } from './lib/tabHosting';
 import { isSidebarTabWindow } from '@/lib/sidebarTabWindow';
 import { isTabPoppedOut } from '@/lib/sidebarTabWindowState';
-import { clearTabGroup, setTabGroup, type TabGroupId } from './tabGroups';
+import { clearTabGroup, getGroupActiveTabId, getTabGroup, setGroupActiveTabId, setTabGroup, type TabGroupId } from './tabGroups';
+import { getActiveGlobalTabId, isSidebarSessionActive, setActiveGlobalTabId } from './globalTabs';
+import { getDisplayedGlobalTabs, getDisplayedSessionTabs } from './tabAvailability';
+import { tabStripOrder } from './tabPins';
 import type { TabKindId, TabState } from './types';
 import type { RsbWindowTabSnapshot } from '../../../shared/rightSidebarWindow';
 import type { SidebarTabReturnSnapshot } from '../../../shared/sidebarTabWindow';
@@ -415,7 +418,9 @@ export function removeTabLocally(sessionId: string, tabId: string): void {
   const tab = bucket?.tabs.find((candidate) => candidate.id === tabId);
   if (!bucket || !tab) return;
   const tabs = bucket.tabs.filter((candidate) => candidate.id !== tabId);
-  const activeTabId = bucket.activeTabId === tabId ? (tabs[0]?.id ?? null) : bucket.activeTabId;
+  const activeTabId = bucket.activeTabId === tabId
+    ? activeNeighborAfterClose(sessionId, bucket.tabs, tabId)
+    : bucket.activeTabId;
   setBucket(sessionId, { tabs, activeTabId });
   forgetClosedTab(sessionId, tabId, tab.kind);
 }
@@ -512,6 +517,7 @@ export async function refreshSessionFromDb(
     }
     merged.push(dbTab);
   }
+  const removed: TabState[] = [];
   current.tabs.forEach((local, index) => {
     if (dbIds.has(local.id)) return;
     if (pendingTabCreates.has(local.id)) {
@@ -519,7 +525,7 @@ export async function refreshSessionFromDb(
       return;
     }
     if (closingTabIds.has(local.id)) return;
-    if (keepLocal(local.id)) forgetClosedTab(sessionId, local.id, local.kind);
+    if (keepLocal(local.id)) removed.push(local);
   });
   let activeTabId = current.activeTabId;
   if (
@@ -531,8 +537,12 @@ export async function refreshSessionFromDb(
     activeTabId = result.activeTabId;
   }
   if (activeTabId !== null && !merged.some((tab) => tab.id === activeTabId)) {
-    activeTabId = merged[0]?.id ?? null;
+    const remaining = new Set(merged.map((tab) => tab.id));
+    const previousStrip = current.tabs.filter((tab) => tab.id === activeTabId || remaining.has(tab.id));
+    activeTabId = activeNeighborAfterClose(sessionId, previousStrip, activeTabId)
+      ?? getDisplayedSessionTabs(sessionId, merged, getTabGroup(activeTabId))[0]?.id ?? null;
   }
+  for (const tab of removed) forgetClosedTab(sessionId, tab.id, tab.kind);
   if (activeTabId === current.activeTabId && tabsEqual(current.tabs, merged)) return;
   setBucket(sessionId, { tabs: merged, activeTabId });
 }
@@ -859,6 +869,48 @@ function forgetClosedTab(sessionId: string, tabId: string, kind: TabKindId): voi
   }
 }
 
+function activeNeighborAfterClose(
+  sessionId: string,
+  tabs: readonly TabState[],
+  tabId: string,
+  globalTabs: readonly TabState[] = [],
+  displayed = getDisplayedSessionTabs(sessionId, tabs, getTabGroup(tabId)),
+) {
+  const ids = new Set(displayed.map(tab => tab.id));
+  const strip = tabStripOrder(sessionId, tabs.filter(tab => tab.id === tabId || ids.has(tab.id)), globalTabs);
+  const index = strip.findIndex((tab) => tab.id === tabId);
+  if (index < 0) return null;
+  return strip[index + 1]?.id ?? strip[index - 1]?.id ?? null;
+}
+
+function survivingGroupSelection(
+  sessionId: string,
+  remainingTabs: readonly TabState[],
+  closingGroup: TabGroupId,
+  canActivateGlobal: boolean,
+): { kind: 'session' | 'global'; id: string } | null {
+  const seenGroups = new Set<TabGroupId>();
+  let rememberedGlobal: string | null = null;
+  for (const tab of remainingTabs) {
+    const otherGroup = getTabGroup(tab.id);
+    if (otherGroup === closingGroup || seenGroups.has(otherGroup)) continue;
+    seenGroups.add(otherGroup);
+    const remembered = getGroupActiveTabId(otherGroup, sessionId);
+    if (!remembered) continue;
+    if (getDisplayedSessionTabs(sessionId, remainingTabs, otherGroup).some((candidate) => candidate.id === remembered)) {
+      return { kind: 'session', id: remembered };
+    }
+    if (
+      canActivateGlobal &&
+      rememberedGlobal === null &&
+      getDisplayedGlobalTabs(otherGroup).some((candidate) => candidate.id === remembered)
+    ) {
+      rememberedGlobal = remembered;
+    }
+  }
+  return rememberedGlobal ? { kind: 'global', id: rememberedGlobal } : null;
+}
+
 export async function closeTab(
   sessionId: string,
   tabId: string,
@@ -910,8 +962,100 @@ export async function closeTab(
       : null;
     const nextTabs = prev.tabs.filter((t) => t.id !== tabId);
     let nextActiveId = prev.activeTabId;
-    if (tabId === prev.activeTabId) {
-      nextActiveId = nextTabs[idx]?.id ?? nextTabs[idx - 1]?.id ?? null;
+    let chosenGlobalSuccessor: string | null = null;
+    let previousGlobalTabId: string | null = null;
+    let previousGlobalGroup: TabGroupId | null = null;
+    let previousClosingGroupActiveId: string | null = null;
+    let updatedClosingGroupActiveId: string | null | undefined;
+    let previousOtherSessionGroup: TabGroupId | null = null;
+    let previousOtherSessionGroupActiveId: string | null = null;
+    let updatedOtherSessionGroupActiveId: string | null | undefined;
+    const group = getTabGroup(tabId);
+    const displayed = getDisplayedSessionTabs(sessionId, prev.tabs, group);
+    const displayedGlobals = getDisplayedGlobalTabs(group);
+    const activeGlobalId = getActiveGlobalTabId();
+    const rememberedInGroup = getGroupActiveTabId(group, sessionId);
+    const groupDisplaysGlobal = activeGlobalId !== null && displayedGlobals.some((tab) => tab.id === activeGlobalId);
+    const groupDisplaysSessionActive = !groupDisplaysGlobal && prev.activeTabId !== null && displayed.some((tab) => tab.id === prev.activeTabId);
+    const hasDisplayedRemembered = rememberedInGroup !== null && (
+      displayed.some((tab) => tab.id === rememberedInGroup) ||
+      displayedGlobals.some((tab) => tab.id === rememberedInGroup)
+    );
+    const displayedActiveInGroup = groupDisplaysGlobal
+      ? activeGlobalId
+      : groupDisplaysSessionActive
+        ? prev.activeTabId
+        : hasDisplayedRemembered
+          ? rememberedInGroup
+          : (displayed[0]?.id ?? null);
+    const closingDisplayed = displayedActiveInGroup === tabId;
+    const closingSessionActive = tabId === prev.activeTabId;
+    if (closingSessionActive || closingDisplayed) {
+      const otherGroupHasLiveMarker =
+        !closingSessionActive &&
+        prev.activeTabId !== null &&
+        getTabGroup(prev.activeTabId) !== group &&
+        nextTabs.some((tab) => tab.id === prev.activeTabId);
+      const visibleGlobals = (prev.activeTabId || closingDisplayed) && isSidebarSessionActive(sessionId)
+        ? displayedGlobals
+        : [];
+      const candidates = visibleGlobals.some((tab) => tab.id === activeGlobalId) ? [] : visibleGlobals;
+      const neighborId = activeNeighborAfterClose(sessionId, prev.tabs, tabId, candidates, displayed);
+      if (neighborId && candidates.some((tab) => tab.id === neighborId)) {
+        nextActiveId = null;
+        chosenGlobalSuccessor = neighborId;
+        previousGlobalTabId = activeGlobalId;
+        previousClosingGroupActiveId = rememberedInGroup;
+        updatedClosingGroupActiveId = neighborId;
+        if (otherGroupHasLiveMarker && prev.activeTabId) {
+          const otherSessionGroup = getTabGroup(prev.activeTabId);
+          const rememberedOther = getGroupActiveTabId(otherSessionGroup, sessionId);
+          if (rememberedOther !== prev.activeTabId) {
+            previousOtherSessionGroup = otherSessionGroup;
+            previousOtherSessionGroupActiveId = rememberedOther;
+            updatedOtherSessionGroupActiveId = prev.activeTabId;
+            setGroupActiveTabId(otherSessionGroup, sessionId, prev.activeTabId);
+          }
+        }
+        if (activeGlobalId) {
+          const otherGroup = getTabGroup(activeGlobalId);
+          if (otherGroup !== group && getDisplayedGlobalTabs(otherGroup).some(tab => tab.id === activeGlobalId)) {
+            previousGlobalGroup = otherGroup;
+            setGroupActiveTabId(otherGroup, sessionId, activeGlobalId);
+          }
+        }
+        setGroupActiveTabId(group, sessionId, neighborId);
+        setActiveGlobalTabId(neighborId);
+      } else if (neighborId) {
+        nextActiveId = otherGroupHasLiveMarker ? prev.activeTabId : neighborId;
+        previousClosingGroupActiveId = rememberedInGroup;
+        updatedClosingGroupActiveId = neighborId;
+        setGroupActiveTabId(group, sessionId, neighborId);
+      } else {
+        previousClosingGroupActiveId = rememberedInGroup;
+        updatedClosingGroupActiveId = null;
+        setGroupActiveTabId(group, sessionId, null);
+        if (otherGroupHasLiveMarker) {
+          nextActiveId = prev.activeTabId;
+        } else {
+          const surviving = survivingGroupSelection(
+            sessionId,
+            nextTabs,
+            group,
+            activeGlobalId === null && isSidebarSessionActive(sessionId),
+          );
+          if (surviving?.kind === 'session') {
+            nextActiveId = surviving.id;
+          } else if (surviving?.kind === 'global') {
+            nextActiveId = null;
+            chosenGlobalSuccessor = surviving.id;
+            previousGlobalTabId = activeGlobalId;
+            setActiveGlobalTabId(surviving.id);
+          } else {
+            nextActiveId = null;
+          }
+        }
+      }
     }
 
     setBucket(sessionId, { tabs: nextTabs, activeTabId: nextActiveId });
@@ -977,12 +1121,32 @@ export async function closeTab(
         return;
       }
       log.error('closeTab IPC failed; rolling back cache', { sessionId, tabId, err });
+      if (
+        updatedClosingGroupActiveId !== undefined &&
+        getGroupActiveTabId(group, sessionId) === updatedClosingGroupActiveId
+      ) {
+        setGroupActiveTabId(group, sessionId, previousClosingGroupActiveId);
+      }
+      if (
+        previousOtherSessionGroup !== null &&
+        updatedOtherSessionGroupActiveId !== undefined &&
+        getGroupActiveTabId(previousOtherSessionGroup, sessionId) === updatedOtherSessionGroupActiveId
+      ) {
+        setGroupActiveTabId(previousOtherSessionGroup, sessionId, previousOtherSessionGroupActiveId);
+      }
+      if (chosenGlobalSuccessor && getActiveGlobalTabId() === chosenGlobalSuccessor) {
+        const switched = previousGlobalGroup !== null &&
+          getGroupActiveTabId(previousGlobalGroup, sessionId) !== previousGlobalTabId;
+        setActiveGlobalTabId(switched ? null : previousGlobalTabId);
+      }
       const now = getBucket(sessionId);
       if (now.hydrated && !now.tabs.some((t) => t.id === tabId)) {
         const restored = [...now.tabs];
         restored.splice(Math.min(idx, restored.length), 0, prev.tabs[idx]);
         const activeTabId =
-          prev.activeTabId === tabId && now.activeTabId === nextActiveId ? tabId : now.activeTabId;
+          (closingSessionActive || closingDisplayed) && now.activeTabId === nextActiveId
+            ? prev.activeTabId
+            : now.activeTabId;
         setBucket(sessionId, { tabs: restored, activeTabId });
       }
       throw err;

@@ -10,6 +10,16 @@ import { installedGhostStoragePart } from '../../../../shared/pluginIdentity';
 import type { SidebarTabWindowOpenRequest } from '../../../../shared/sidebarTabWindow';
 import type { TerminalExitEvent } from '../../../../shared/terminal-bridge';
 
+import { addGlobalPluginTab, getActiveGlobalTabId, getGlobalTabs } from '@/features/right-sidebar/globalTabs';
+import { getBucket, importTabSnapshot } from '@/features/right-sidebar/store';
+
+const sidebar = vi.hoisted(() => ({
+  review: undefined as (() => boolean) | undefined,
+  close: undefined as (() => boolean) | undefined,
+  selection: undefined as ((id: string | null) => void) | undefined,
+  plugins: [] as string[],
+}));
+
 const noopUnsubscribe = () => () => {};
 const emptyArray: never[] = [];
 const sharedTasks = vi.hoisted(() => ({ enabled: false }));
@@ -55,7 +65,9 @@ vi.mock('@/cindy-brain/PluginUiContributions', () => ({
   PluginUiSlotControls: () => null,
 }));
 vi.mock('@/cindy-brain/useInstalledGhosts', () => ({
-  readInstalledGhostsSnapshot: () => emptyArray,
+  readInstalledGhostsSnapshot: () => sidebar.plugins.length ? sidebar.plugins.map(id => ({
+    manifest: { id, name: id, panel: { html: 'p.html' } }, enabled: true, approval: { state: 'approved' },
+  })) : emptyArray,
   useInstalledGhosts: () => terminalHarness.ghosts,
 }));
 vi.mock('@/layout/PanelDragController', () => ({ PanelDragController: () => null }));
@@ -70,8 +82,10 @@ vi.mock('@/features/right-sidebar/TabDragController', () => ({
 const terminalHarness = vi.hoisted(() => ({ enabled: false, focus: vi.fn(), ghosts: [] as InstalledGhost[] }));
 vi.mock('@/features/right-sidebar/RightSidebarShell', async (original) => {
   const actual = await original<typeof import('@/features/right-sidebar/RightSidebarShell')>();
-  return { ...actual, RightSidebarShell: (props: React.ComponentProps<typeof actual.RightSidebarShell>) =>
-    terminalHarness.enabled ? <actual.RightSidebarShell {...props} /> : null };
+  return { ...actual, RightSidebarShell: (props: React.ComponentProps<typeof actual.RightSidebarShell>) => {
+    sidebar.selection = props.onActiveTabChange;
+    return terminalHarness.enabled ? <actual.RightSidebarShell {...props} /> : null;
+  } };
 });
 vi.mock('@/features/right-sidebar/tabGroupPanes', () => ({ useTabGroupPanes: () => false }));
 vi.mock('@/features/right-sidebar/plugins/orca-workers/OrcaWorkersAttentionIcon', () => ({
@@ -199,8 +213,11 @@ vi.mock('@/hooks/useCloseWindowShortcut', () => ({ useCloseShortcutShellOwner: (
 vi.mock('@/hooks/useAppShortcut', async (original) => {
   const actual = await original<typeof import('@/hooks/useAppShortcut')>();
   return {
-    useAppShortcut: (id: Parameters<typeof actual.useAppShortcut>[0], callback: Parameters<typeof actual.useAppShortcut>[1], options?: Parameters<typeof actual.useAppShortcut>[2]) =>
-      actual.useAppShortcut(id, (event) => terminalHarness.enabled && id === 'open-terminal' ? callback(event) : false, options),
+    useAppShortcut: (id: Parameters<typeof actual.useAppShortcut>[0], callback: Parameters<typeof actual.useAppShortcut>[1], options?: Parameters<typeof actual.useAppShortcut>[2]) => {
+      if (id === 'toggle-review-tab') sidebar.review = callback as () => boolean;
+      if (id === 'close-tab-or-window') sidebar.close = callback as () => boolean;
+      return actual.useAppShortcut(id, (event) => terminalHarness.enabled && id === 'open-terminal' ? callback(event) : false, options);
+    },
     useAppShortcutDisplay: () => undefined,
   };
 });
@@ -238,7 +255,7 @@ vi.mock('@/layout/LayoutRoot', async () => {
 import { makerChatStore, type SessionStatusInfo } from '@/lib/makerChatStore';
 import { MainLayout } from '../MainLayout';
 import '@/features/right-sidebar/plugins/terminal';
-import { __resetGlobalTabsForTest, addGlobalPluginTab, getActiveGlobalTabId, requestRevealSessionTab, setActiveGlobalTabId, subscribeRevealSessionTab } from '@/features/right-sidebar/globalTabs';
+import { __resetGlobalTabsForTest, requestRevealSessionTab, setActiveGlobalTabId, subscribeRevealSessionTab } from '@/features/right-sidebar/globalTabs';
 import { getGroupActiveTabId, setGroupActiveTabId, setTabGroup } from '@/features/right-sidebar/tabGroups';
 import { xtermEntries } from '@/features/right-sidebar/plugins/terminal/lib/xtermEntries';
 
@@ -274,7 +291,7 @@ import { sharedTaskHostPeer } from '@cindy/device-link';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { __resetRsbFractionMigrationForTests } from '@/hooks/useRightSidebarResize';
-import { _resetStore, ensureHydrated, getBucket, patchTabState } from '@/features/right-sidebar/store';
+import { _resetStore, ensureHydrated, patchTabState } from '@/features/right-sidebar/store';
 import { toast } from '@/lib/toast';
 import type { RsbWindowCommand } from '../../../../shared/rightSidebarWindow';
 
@@ -357,6 +374,7 @@ function installElectronApi(platform: 'win32' | 'darwin', layout: Layout = creat
   let currentLayout = layout;
   const stub = {
     platform,
+    windowCloseSelf: vi.fn(),
     terminal: {
       create: vi.fn(async () => ({ shellId: 'zsh', shellDisplayName: 'zsh', pid: 1 })),
       resize: vi.fn(async () => {}),
@@ -381,11 +399,11 @@ function installElectronApi(platform: 'win32' | 'darwin', layout: Layout = creat
       }),
     },
     rightSidebarWindow: {
+      sendCommand: vi.fn(async () => 'attached'),
       getState: vi.fn(async () => ({ detached: false, lastOpen: false, open: false })),
       onStateChanged: vi.fn(noopUnsubscribe),
       onTabHandoff: vi.fn(noopUnsubscribe),
       onCommand: vi.fn(noopUnsubscribe),
-      sendCommand: vi.fn(async () => 'attached'),
       setContext: vi.fn(async () => {}),
       open: vi.fn(async () => {}),
       close: vi.fn(async () => {}),
@@ -439,6 +457,7 @@ async function mountDraftRoute(opts: {
 
 afterEach(() => {
   cleanup();
+  sidebar.plugins = [];
   if (terminalHarness.enabled) Reflect.deleteProperty(HTMLElement.prototype, 'scrollTo');
   terminalHarness.enabled = false;
   terminalHarness.ghosts = [];
@@ -451,6 +470,56 @@ afterEach(() => {
   localStorage.clear();
   vi.unstubAllGlobals();
   vi.clearAllMocks();
+});
+
+it.each(['darwin', 'win32'] as const)('protects pinned Review on the toggle shortcut on %s', async platform => {
+  const sessionId = 'main-review';
+  const { trigger } = await mountDraftRoute({ platform, sessionId, deviceLinkDeviceId: 'remote-device-1' });
+  await act(async () => { fireEvent.click(trigger.querySelector('button')!); });
+  act(() => {
+    importTabSnapshot({
+      sessionId, persistable: false, activeTabId: 'review',
+      tabs: [{ id: 'review', kind: 'review', state: null }],
+    });
+  });
+  const key = 'right-sidebar-pins-v1:' + sessionId;
+  localStorage.setItem(key, '["review"]');
+  await act(async () => { expect(sidebar.review?.()).toBe(true); });
+  expect(getBucket(sessionId).activeTabId).toBe('review');
+  localStorage.removeItem(key);
+  await act(async () => { expect(sidebar.review?.()).toBe(true); });
+  await waitFor(() => expect(getBucket(sessionId).tabs).toEqual([]));
+});
+
+it('keeps the Mac main window open until Files, Beta and the displayed Alpha have closed', async () => {
+  const sessionId = 'main-fallback';
+  sidebar.plugins = ['alpha', 'beta'];
+  const alpha = addGlobalPluginTab('alpha')!;
+  const beta = addGlobalPluginTab('beta')!;
+  const { api, trigger } = await mountDraftRoute({ platform: 'darwin', sessionId });
+  await act(async () => { fireEvent.click(trigger.querySelector('button')!); });
+  fireEvent.pointerDown(document.querySelector('[data-panel-drag-root="right-tabs"]')!);
+  act(() => {
+    importTabSnapshot({
+      sessionId, persistable: false, activeTabId: 'files',
+      tabs: [{ id: 'files', kind: 'file-browser', state: null }],
+    });
+  });
+  const pressClose = async (id: string | null) => {
+    act(() => sidebar.selection?.(id));
+    await act(async () => { expect(sidebar.close?.()).toBe(true); });
+  };
+  await pressClose('files');
+  expect(getBucket(sessionId).tabs).toEqual([]);
+  expect(getActiveGlobalTabId()).toBe(beta.id);
+  await pressClose(beta.id);
+  expect(getActiveGlobalTabId()).toBeNull();
+  expect(getGlobalTabs().map(tab => tab.id)).toEqual([alpha.id]);
+  await pressClose(alpha.id);
+  expect(getGlobalTabs()).toEqual([]);
+  expect(api.windowCloseSelf).not.toHaveBeenCalled();
+  await pressClose(null);
+  expect(api.windowCloseSelf).toHaveBeenCalledOnce();
 });
 
 it.each(['saved', 'rejected'] as const)('opens a persisted preview only after its queued URL update is %s', async (result) => {

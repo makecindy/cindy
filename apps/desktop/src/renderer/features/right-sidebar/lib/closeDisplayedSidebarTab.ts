@@ -1,6 +1,7 @@
 import { isGlobalTabId, removeGlobalTab } from '../globalTabs';
 import { closeTab, getBucket } from '../store';
 import { DEFAULT_TAB_GROUP, getTabGroup, type TabGroupId } from '../tabGroups';
+import { isTabPinned } from '../tabPins';
 
 export interface DisplayedSidebarTab {
   sessionId: string | null;
@@ -33,8 +34,10 @@ export function closeDisplayedSidebarTab(
     return true;
   }
   if (!sessionId) return false;
-  void closeTab(sessionId, tabId, { recordClosed: true }).catch((err) => {
-    onCloseError?.(err);
-  });
+  if (!isTabPinned(sessionId, tabId)) {
+    void closeTab(sessionId, tabId, { recordClosed: true }).catch((err) => {
+      onCloseError?.(err);
+    });
+  }
   return true;
 }

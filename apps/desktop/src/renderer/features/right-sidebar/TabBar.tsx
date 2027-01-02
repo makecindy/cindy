@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Activity, MessagesSquare, Bot, FolderTree, Globe, ImagePlay, Terminal, GitPullRequestArrow, UsersRound, LayoutGrid, ListTodo, Pin, Plus, Puzzle, X, Maximize2, Minimize2, PictureInPicture2, Wrench } from 'lucide-react';
+import { partitionTabs, useTabPins } from './tabPins';
+import { ChevronLeft, ChevronRight, Activity, MessagesSquare, Bot, FolderTree, Globe, ImagePlay, Terminal, GitPullRequestArrow, UsersRound, LayoutGrid, ListTodo, Pin, Plus, Puzzle, X, Maximize2, Minimize2, PictureInPicture2, Wrench } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
@@ -263,6 +264,141 @@ export function TabBar({
   );
 }
 
+function ScrollableTabs({
+  sessionId,
+  tabsScrollRef,
+  pillVariant,
+  fixed,
+  className,
+  children,
+}: {
+  sessionId: string | null;
+  tabsScrollRef: React.RefObject<HTMLDivElement | null>;
+  pillVariant: TabStripProps['pillVariant'];
+  fixed?: boolean;
+  className?: string;
+  children: ReactNode;
+}) {
+  const { t } = useTranslation();
+  const reducedMotion = useReducedMotion();
+  const dimensions = useRef({ width: 0, contentWidth: 0 });
+  const [edgeFade, setEdgeFade] = useState({ left: false, right: false });
+  const updateEdgeFade = useCallback(() => {
+    const el = tabsScrollRef.current;
+    if (!el) return;
+    const overflow = el.scrollWidth > (el.parentElement?.clientWidth || el.clientWidth) + 1;
+    const left = overflow && el.scrollLeft > 1;
+    const right = overflow && el.scrollLeft + el.clientWidth < el.scrollWidth - 1;
+    setEdgeFade((prev) => (prev.left === left && prev.right === right ? prev : { left, right }));
+  }, [tabsScrollRef]);
+  useEffect(() => {
+    const el = tabsScrollRef.current;
+    if (!el) return;
+    updateEdgeFade();
+    el.addEventListener('scroll', updateEdgeFade, { passive: true });
+    const reveal = (requestedId?: string) => {
+      if (!el.clientWidth || el.scrollWidth <= el.clientWidth) return;
+      const pill = el.querySelector('[data-keep-tab-visible]')?.closest<HTMLElement>('[data-tab-pill]');
+      if (!pill || (requestedId !== undefined && requestedId !== pill.dataset.tabPill)) return;
+      scrollTabIntoContainerView(el, pill, 'instant');
+    };
+    const onResize = () => {
+      const { width, contentWidth } = dimensions.current;
+      const next = el.clientWidth;
+      const nextContentWidth = el.scrollWidth;
+      if (next < width || !width || (next === width && nextContentWidth !== contentWidth)) reveal();
+      dimensions.current = { width: next, contentWidth: nextContentWidth };
+      updateEdgeFade();
+    };
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(onResize) : null;
+    ro?.observe(el);
+    if (el.parentElement) ro?.observe(el.parentElement);
+    for (const child of el.children) ro?.observe(child);
+    const unsubscribe = subscribeRevealSessionTab((target, id) => {
+      if (target === sessionId) reveal(id);
+    });
+    return () => {
+      unsubscribe();
+      el.removeEventListener('scroll', updateEdgeFade);
+      ro?.disconnect();
+    };
+  }, [sessionId, tabsScrollRef, updateEdgeFade, children]);
+  useEffect(() => {
+    function wheel(event: WheelEvent) {
+      const el = event.currentTarget as HTMLElement;
+      if (event.ctrlKey || event.shiftKey || Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return;
+      if (el.scrollWidth <= el.clientWidth) return;
+      const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? el.clientWidth : 1;
+      event.preventDefault();
+      el.scrollLeft += event.deltaY * unit;
+      updateEdgeFade();
+    }
+    const el = tabsScrollRef.current;
+    el?.addEventListener('wheel', wheel, { passive: false });
+    return () => el?.removeEventListener('wheel', wheel);
+  }, [tabsScrollRef, updateEdgeFade]);
+  function arrow(left: boolean) {
+    if (!edgeFade.left && !edgeFade.right) return null;
+    const Icon = left ? ChevronLeft : ChevronRight;
+    const label = left ? t('rightSidebar.tabs.scrollLeft') : t('rightSidebar.tabs.scrollRight');
+    return (
+      <Tip text={label} side="bottom">
+        <button
+          type="button"
+          aria-label={label}
+          disabled={left ? !edgeFade.left : !edgeFade.right}
+          className="inline-flex h-7 w-5 shrink-0 items-center justify-center rounded text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] disabled:text-[var(--text-tertiary)] disabled:hover:bg-transparent"
+          onClick={() => {
+            const el = tabsScrollRef.current;
+            if (!el) return;
+            el.scrollBy({
+              left: (left ? -1 : 1) * Math.max(48, el.clientWidth * 0.8),
+              behavior: reducedMotion ? 'instant' : 'smooth',
+            });
+          }}
+        >
+          <Icon size={14} />
+        </button>
+      </Tip>
+    );
+  }
+
+  const fadeMaskImage =
+    edgeFade.left || edgeFade.right
+      ? `linear-gradient(to right, ${
+          edgeFade.left ? 'transparent 0, black 24px' : 'black 0'
+        }, ${edgeFade.right ? 'black calc(100% - 24px), transparent 100%' : 'black 100%'})`
+      : undefined;
+
+  return (
+    <div
+      className={cn('flex min-w-0 items-center', className)}
+      data-testid={fixed ? 'right-sidebar-fixed-tabs' : undefined}
+      style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
+    >
+      {arrow(true)}
+      <div
+        ref={tabsScrollRef}
+        className={cn(
+          'flex min-w-0 gap-1 overflow-x-auto scrollbar-hide',
+          pillVariant === 'chip' ? 'items-center' : 'items-end',
+        )}
+        style={
+          {
+            WebkitAppRegion: 'no-drag',
+            scrollPaddingInline: 16,
+            WebkitMaskImage: fadeMaskImage,
+            maskImage: fadeMaskImage,
+          } as React.CSSProperties
+        }
+      >
+        {children}
+      </div>
+      {arrow(false)}
+    </div>
+  );
+}
+
 export function TabStrip({
   tabs,
   pinnedTabs = [],
@@ -290,6 +426,9 @@ export function TabStrip({
   const closeTabShortcut = useAppShortcutDisplay('close-tab-or-window');
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const closeDropdown = useCallback(() => setDropdownOpen(false), []);
+  const pins = useTabPins(sessionId);
+  const { fixedTabs, regularTabs } = useMemo(() => partitionTabs(tabs, pins.ids), [tabs, pins.ids]);
+  const fixedRef = useRef<HTMLDivElement | null>(null);
   const tabsScrollRef = useRef<HTMLDivElement | null>(null);
   const addButtonWrapperRef = useRef<HTMLDivElement | null>(null);
   const existingKinds = useMemo(() => new Set<TabKindId>(tabs.map((t) => t.kind)), [tabs]);
@@ -308,60 +447,8 @@ export function TabStrip({
     onDetachTab && contextTab && isTabKindDetachable(contextTab.kind),
   );
 
-  const [edgeFade, setEdgeFade] = useState({ left: false, right: false });
-  const updateEdgeFade = useCallback(() => {
-    const el = tabsScrollRef.current;
-    if (!el) return;
-    const left = el.scrollLeft > 1;
-    const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 1;
-    setEdgeFade((prev) => (prev.left === left && prev.right === right ? prev : { left, right }));
-  }, []);
-  useEffect(() => {
-    const el = tabsScrollRef.current;
-    if (!el) return;
-    const frame = requestAnimationFrame(updateEdgeFade);
-    el.addEventListener('scroll', updateEdgeFade, { passive: true });
-    const reveal = (requestedId?: string) => {
-      if (!el.clientWidth || el.scrollWidth <= el.clientWidth) return;
-      const pill = el.querySelector('[data-keep-tab-visible]')?.closest<HTMLElement>('[data-tab-pill]');
-      if (!pill || (requestedId !== undefined && requestedId !== pill.dataset.tabPill)) return;
-      scrollTabIntoContainerView(el, pill, 'instant');
-    };
-    let width = el.clientWidth;
-    let contentWidth = el.scrollWidth;
-    const onResize = () => {
-      const next = el.clientWidth;
-      const nextContentWidth = el.scrollWidth;
-      if (next < width || !width || (next === width && nextContentWidth !== contentWidth)) reveal();
-      width = next;
-      contentWidth = nextContentWidth;
-      updateEdgeFade();
-    };
-    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(onResize) : null;
-    ro?.observe(el);
-    const tabList = el.lastElementChild;
-    if (tabList) ro?.observe(tabList);
-    const unsubscribe = subscribeRevealSessionTab((target, id) => {
-      if (target === sessionId) reveal(id);
-    });
-    return () => {
-      cancelAnimationFrame(frame);
-      el.removeEventListener('scroll', updateEdgeFade);
-      ro?.disconnect();
-      unsubscribe();
-    };
-  }, [sessionId, updateEdgeFade]);
-  useEffect(() => {
-    const frame = requestAnimationFrame(updateEdgeFade);
-    return () => cancelAnimationFrame(frame);
-  }, [tabs, updateEdgeFade]);
-  const fadeMaskImage =
-    edgeFade.left || edgeFade.right
-      ? `linear-gradient(to right, ${
-          edgeFade.left ? 'transparent 0, black 24px' : 'black 0'
-        }, ${edgeFade.right ? 'black calc(100% - 24px), transparent 100%' : 'black 100%'})`
-      : undefined;
-
+  const locked = contextMenu && !contextMenu.pinned && pins.ids.has(contextMenu.tabId);
+  const canCloseOthers = regularTabs.some((tab) => tab.id !== contextMenu?.tabId);
   return (
     <div
       data-testid="right-sidebar-tab-strip"
@@ -372,21 +459,38 @@ export function TabStrip({
         className,
       )}
     >
-      <div
-        ref={tabsScrollRef}
-        className={cn(
-          'flex min-w-0 gap-1 overflow-x-auto scrollbar-hide',
-          pillVariant === 'chip' ? 'items-center' : 'items-end',
-        )}
-        style={
-          {
-            WebkitAppRegion: 'no-drag',
-            scrollPaddingInline: 16,
-            WebkitMaskImage: fadeMaskImage,
-            maskImage: fadeMaskImage,
-          } as React.CSSProperties
-        }
-      >
+      {fixedTabs.length > 0 && (
+        <ScrollableTabs
+          sessionId={sessionId}
+          tabsScrollRef={fixedRef}
+          pillVariant={pillVariant}
+          fixed
+          className={regularTabs.length || pinnedTabs.length ? 'max-w-[45%] shrink-0' : 'max-w-full'}
+        >
+          {fixedTabs.map((tab) => (
+            <TabPill
+              key={tab.id}
+              tab={tab}
+              active={tab.id === activeTabId}
+              locked
+              pillVariant={pillVariant}
+              sessionId={sessionId}
+              fallbackLabel={t(labelKeyForTabKind(tab.kind))}
+              t={t}
+              onActivate={() => onActivate(tab.id)}
+              onClose={() => pins.toggle(tab.id)}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                setContextMenu({ pos: { x: e.clientX, y: e.clientY }, tabId: tab.id, pinned: false });
+              }}
+              scrollContainerRef={fixedRef}
+              closeAriaLabel={t('rightSidebar.tabs.unpin')}
+            />
+          ))}
+        </ScrollableTabs>
+      )}
+      <ScrollableTabs sessionId={sessionId} tabsScrollRef={tabsScrollRef} pillVariant={pillVariant}>
         {pinnedTabs.length > 0 && (
           <div
             data-testid="right-sidebar-pinned-tabs"
@@ -420,9 +524,9 @@ export function TabStrip({
           </div>
         )}
         <SortableList
-          items={tabs}
+          items={regularTabs}
           getId={(tab) => tab.id}
-          onReorder={onReorder}
+          onReorder={(ids) => onReorder([...fixedTabs.map((tab) => tab.id), ...ids])}
           reducedMotion={reducedMotion}
           fallbackTolerance={8}
           filter="input, textarea, select, a, [data-no-drag]"
@@ -449,7 +553,7 @@ export function TabStrip({
             />
           )}
         />
-      </div>
+      </ScrollableTabs>
       <div
         ref={addButtonWrapperRef}
         className={cn('relative flex shrink-0 items-center', addButtonWrapperClassName)}
@@ -510,7 +614,18 @@ export function TabStrip({
         >
           {contextMenu && (
             <>
+              {!contextMenu.pinned && (
+                <DropdownMenuItem
+                  onClick={() => {
+                    pins.toggle(contextMenu.tabId);
+                    closeContextMenu();
+                  }}
+                >
+                  {locked ? t('rightSidebar.tabs.unpin') : t('rightSidebar.tabs.pin')}
+                </DropdownMenuItem>
+              )}
               <DropdownMenuItem
+                disabled={Boolean(locked)}
                 onClick={() => {
                   const id = contextMenu.tabId;
                   closeContextMenu();
@@ -524,9 +639,9 @@ export function TabStrip({
               </DropdownMenuItem>
               {!contextMenu.pinned && (
                 <DropdownMenuItem
-                  disabled={tabs.length <= 1}
+                  disabled={!canCloseOthers}
                   onClick={() => {
-                    if (tabs.length <= 1) return;
+                    if (!canCloseOthers) return;
                     const id = contextMenu.tabId;
                     closeContextMenu();
                     onCloseOthers?.(id);
@@ -537,6 +652,7 @@ export function TabStrip({
               )}
               {!contextMenu.pinned && (
                 <DropdownMenuItem
+                  disabled={regularTabs.length === 0}
                   onClick={() => {
                     closeContextMenu();
                     onCloseAll?.();
@@ -628,6 +744,7 @@ function TabPill({
   tab,
   active,
   pinned = false,
+  locked = false,
   pillVariant,
   sessionId,
   fallbackLabel,
@@ -642,6 +759,7 @@ function TabPill({
   tab: TabState;
   active: boolean;
   pinned?: boolean;
+  locked?: boolean;
   pillVariant: 'flush' | 'chip';
   sessionId: string | null;
   fallbackLabel: string;
@@ -667,7 +785,7 @@ function TabPill({
   return (
     <div
       ref={pillRef}
-      data-pinned={pinned || undefined}
+      data-pinned={pinned || locked || undefined}
       data-tab-pill={tab.id}
       data-agent-controlling={agentControlling ? 'true' : undefined}
       onContextMenu={onContextMenu}
@@ -675,7 +793,7 @@ function TabPill({
         if (e.button !== 1) return;
         e.preventDefault();
         e.stopPropagation();
-        onClose();
+        if (!locked) onClose();
       }}
       onMouseDown={(e) => {
         if (e.button === 1) e.preventDefault();
@@ -736,10 +854,10 @@ function TabPill({
           aria-label={closeAriaLabel}
           className={cn(
             'inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[var(--text-tertiary)] transition-opacity hover:text-[var(--text-primary)]',
-            pillVariant === 'flush' && 'opacity-0 group-hover:opacity-100',
+            !locked && pillVariant === 'flush' && 'opacity-0 group-hover:opacity-100',
           )}
         >
-          <X size={10} />
+          {locked ? <Pin size={12} /> : <X size={10} />}
         </button>
       </Tip>
     </div>

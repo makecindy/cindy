@@ -89,6 +89,7 @@ import {
   type SidebarVisibilityRequestOptions,
 } from '../lib/sidebarCommands';
 import { _resetStore, addTab, closeTab, getBucket, setActiveTab } from '../store';
+import { closeSidebarTabShortcut } from '../closeSidebarTabShortcut';
 import {
   __resetSidebarTabWindowsStateForTest,
   __setSidebarTabWindowsStateForTest,
@@ -97,9 +98,11 @@ import {
   __resetGlobalTabsForTest,
   addGlobalPluginTab,
   getActiveGlobalTabId,
+  getGlobalTabs,
+  setActiveGlobalTabId,
   requestRevealSessionTab,
 } from '../globalTabs';
-import { __resetTabGroupsForTest, getTabGroup, setTabGroup } from '../tabGroups';
+import { __resetTabGroupsForTest, getGroupActiveTabId, getTabGroup, setTabGroup } from '../tabGroups';
 import { toast } from '@/lib/toast';
 import { writePanelCollapsed } from '@/layout/collapsePrefs';
 import { CHROME_ACTIONS_GEOMETRY } from '@/components/layout/chromeActionsGeometry';
@@ -429,6 +432,718 @@ describe('RightSidebarShell empty state', () => {
     expect(getBucket('s1').activeTabId).toBeNull();
     fireEvent.click(screen.getByText('rightSidebar.tabs.kinds.subagents'));
     expect(active).toHaveBeenLastCalledWith(getBucket('s1').tabs[0].id);
+  });
+
+  it.each([
+    ['files', 'terminal'],
+    ['terminal', 'files'],
+  ])('selects the visible neighbor after closing %s with interleaved pins', async (activeTabId, neighbor) => {
+    const sessionId = 'pin-close';
+    tabsIpc.list.mockResolvedValueOnce({
+      tabs: [
+        { id: 'files', kind: 'file-browser', state: null },
+        { id: 'browser', kind: 'web-browser', state: null },
+        { id: 'terminal', kind: 'terminal', state: null },
+        { id: 'review', kind: 'review', state: null },
+      ],
+      activeTabId,
+    });
+    render(createElement(RightSidebarShell, {
+      sessionId, workdir: '/tmp/repo', remoteHostId: null, deviceLinkDeviceId: null, isMac: true, unifiedTopbar: true,
+    }));
+    const strip = await screen.findByTestId('right-sidebar-tab-strip');
+    const order = () => Array.from(strip.querySelectorAll<HTMLElement>('[data-tab-pill]'), (el) => el.dataset.tabPill);
+    await waitFor(() => expect(order()).toEqual(['files', 'browser', 'terminal', 'review']));
+    for (const id of ['browser', 'review']) {
+      fireEvent.contextMenu(strip.querySelector(`[data-tab-pill="${id}"]`)!);
+      fireEvent.click(screen.getByText('rightSidebar.tabs.pin'));
+    }
+    expect(order()).toEqual(['browser', 'review', 'files', 'terminal']);
+    fireEvent.click(strip.querySelector(`[data-tab-pill="${activeTabId}"] [aria-label="rightSidebar.tabs.tabCloseAria"]`)!);
+    await waitFor(() => expect(tabsIpc.setActive).toHaveBeenLastCalledWith({ sessionId, id: neighbor }));
+    expect(getBucket(sessionId).activeTabId).toBe(neighbor);
+    expect(getBucket(sessionId).tabs.map((tab) => tab.id)).toEqual(
+      ['files', 'browser', 'terminal', 'review'].filter((id) => id !== activeTabId),
+    );
+  });
+
+  it.each([true, false])('closes the displayed global fallback before the window (unifiedTopbar=%s)', async (unifiedTopbar) => {
+    installedGhostsMock.list = [
+      { manifest: { id: 'alpha', name: 'Alpha', panel: { html: 'p.html' } }, enabled: true },
+      { manifest: { id: 'beta', name: 'Beta', panel: { html: 'p.html' } }, enabled: true },
+    ];
+    const alpha = addGlobalPluginTab('alpha')!;
+    const beta = addGlobalPluginTab('beta')!;
+    const sessionId = 'global-fallback-' + unifiedTopbar;
+    tabsIpc.list.mockResolvedValueOnce({
+      tabs: [{ id: 'files', kind: 'file-browser', state: null }],
+      activeTabId: 'files',
+    });
+    let displayed: string | null = null;
+    const onError = vi.fn();
+    const pressClose = () => closeSidebarTabShortcut(sessionId, displayed, onError);
+    render(createElement(RightSidebarShell, {
+      sessionId, workdir: '/tmp/repo', remoteHostId: null, deviceLinkDeviceId: null, isMac: true, unifiedTopbar,
+      onActiveTabChange: (id: string | null) => { displayed = id; },
+    }));
+    for (const expected of ['files', beta.id, alpha.id]) {
+      await waitFor(() => expect(displayed).toBe(expected));
+      if (expected === alpha.id) expect(getActiveGlobalTabId()).toBeNull();
+      await act(async () => { expect(pressClose()).toBe(true); });
+    }
+    expect(getGlobalTabs()).toEqual([]);
+    expect(tabsIpc.close).toHaveBeenCalledTimes(1);
+    expect(pressClose()).toBe(false);
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it('selects an adjacent global tab after closing the active task tab', async () => {
+    installedGhostsMock.list = [
+      { manifest: { id: 'alpha', name: 'Alpha', panel: { html: 'p.html' } }, enabled: true },
+    ];
+    const plugin = addGlobalPluginTab('alpha')!;
+    const sessionId = 'global-close';
+    let displayed: string | null = null;
+    const onError = vi.fn();
+    const pressClose = () => closeSidebarTabShortcut(sessionId, displayed, onError);
+    tabsIpc.list.mockResolvedValueOnce({
+      tabs: [
+        { id: 'files', kind: 'file-browser', state: null },
+        { id: 'browser', kind: 'web-browser', state: null },
+      ],
+      activeTabId: 'files',
+    });
+    render(createElement(RightSidebarShell, {
+      sessionId, workdir: '/tmp/repo', remoteHostId: null, deviceLinkDeviceId: null, isMac: true, unifiedTopbar: true,
+      onActiveTabChange: (id: string | null) => { displayed = id; },
+    }));
+    const strip = await screen.findByTestId('right-sidebar-tab-strip');
+    const order = () => Array.from(strip.querySelectorAll<HTMLElement>('[data-tab-pill]'), (el) => el.dataset.tabPill);
+    await waitFor(() => expect(order()).toEqual([plugin.id, 'files', 'browser']));
+    fireEvent.contextMenu(strip.querySelector('[data-tab-pill="browser"]')!);
+    fireEvent.click(screen.getByText('rightSidebar.tabs.pin'));
+    expect(order()).toEqual(['browser', plugin.id, 'files']);
+    fireEvent.click(strip.querySelector('[data-tab-pill="files"] [aria-label="rightSidebar.tabs.tabCloseAria"]')!);
+    await waitFor(() => expect(getActiveGlobalTabId()).toBe(plugin.id));
+    expect(getBucket(sessionId).activeTabId).toBeNull();
+    await act(async () => { expect(pressClose()).toBe(true); });
+    await waitFor(() => expect(displayed).toBe('browser'));
+    expect(getActiveGlobalTabId()).toBeNull();
+    expect(getBucket(sessionId).activeTabId).toBeNull();
+    expect(pressClose()).toBe(true);
+    expect(tabsIpc.close).not.toHaveBeenCalledWith({ id: 'browser' });
+    expect(order()).toEqual(['browser']);
+    fireEvent.click(screen.getByRole('button', { name: 'rightSidebar.tabs.unpin' }));
+    await act(async () => { expect(pressClose()).toBe(true); });
+    await waitFor(() => expect(tabsIpc.close).toHaveBeenCalledWith({ id: 'browser' }));
+    expect(pressClose()).toBe(false);
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it.each(['disabled', 'invalid-active', 'remote', 'popped-out', 'other-group'])(
+    'keeps unavailable task tabs out of close selection and subsequent shortcuts: %s',
+    async (scenario) => {
+      const sessionId = 'task-successor';
+      installedGhostsMock.list = [
+        { manifest: { id: 'disabled', name: 'Local', taskView: { html: 'task.html' } }, enabled: scenario === 'remote' },
+        { manifest: { id: 'alpha', name: 'Alpha', panel: { html: 'a.html' } }, enabled: true },
+      ];
+      const alpha = addGlobalPluginTab('alpha')!;
+      setActiveGlobalTabId(null);
+      if (scenario === 'popped-out') {
+        __setSidebarTabWindowsStateForTest({ hidden: { windowId: 'outside', sessionId, open: true } });
+      }
+      if (scenario === 'other-group') setTabGroup('hidden', 'left');
+      localStorage.setItem('right-sidebar-pins-v1:' + sessionId, '["browser"]');
+      tabsIpc.list.mockResolvedValueOnce({
+        tabs: [
+          { id: 'files', kind: 'file-browser', state: null },
+          { id: 'browser', kind: 'web-browser', state: null },
+          scenario === 'disabled' || scenario === 'invalid-active' || scenario === 'remote'
+            ? { id: 'hidden', kind: 'plugin-task', state: { instanceId: 'disabled' } }
+            : { id: 'hidden', kind: 'web-browser', state: null },
+        ],
+        activeTabId: scenario === 'invalid-active' ? 'hidden' : 'files',
+      });
+      let displayed: string | null = null;
+      render(createElement(RightSidebarShell, {
+        sessionId, workdir: '/tmp/repo', remoteHostId: null, isMac: true, unifiedTopbar: true,
+        deviceLinkDeviceId: scenario === 'remote' ? 'remote-device' : null,
+        onActiveTabChange: (id: string | null) => { displayed = id; },
+      }));
+      await waitFor(() => expect(displayed).toBe('files'));
+      const pressClose = () => closeSidebarTabShortcut(sessionId, displayed, vi.fn());
+      await act(async () => { expect(pressClose()).toBe(true); });
+      expect(tabsIpc.close).toHaveBeenCalledWith({ id: 'files' });
+      expect(getBucket(sessionId).activeTabId).toBeNull();
+      expect(tabsIpc.setActive).toHaveBeenLastCalledWith({ sessionId, id: null });
+      expect(getActiveGlobalTabId()).toBe(alpha.id);
+      expect(displayed).toBe(alpha.id);
+      await act(async () => { expect(pressClose()).toBe(true); });
+      expect(displayed).toBe('browser');
+      expect(pressClose()).toBe(true);
+      expect(tabsIpc.close).toHaveBeenCalledTimes(1);
+      expect(getBucket(sessionId).tabs.map(tab => tab.id)).toEqual(['browser', 'hidden']);
+      if (scenario === 'disabled') {
+        installedGhostsMock.list = [{
+          manifest: { id: 'disabled', name: 'Enabled', taskView: { html: 'task.html' } }, enabled: true,
+        }];
+        localStorage.removeItem('right-sidebar-pins-v1:' + sessionId);
+        await act(async () => { expect(pressClose()).toBe(true); });
+        expect(getBucket(sessionId).activeTabId).toBe('hidden');
+        expect(tabsIpc.setActive).toHaveBeenLastCalledWith({ sessionId, id: 'hidden' });
+      }
+    },
+  );
+
+  it.each(['disabled', 'disabled-selected', 'popped-out', 'other-group'])(
+    'limits close successors and shortcuts to displayed global tabs: %s',
+    async (scenario) => {
+      const sessionId = 'visible-successor';
+      const disabled = scenario.startsWith('disabled');
+      installedGhostsMock.list = [
+        { manifest: { id: 'alpha', name: 'Alpha', panel: { html: 'a.html' } }, enabled: true },
+        { manifest: { id: 'beta', name: 'Beta', panel: { html: 'b.html' } }, enabled: !disabled },
+      ];
+      const alpha = disabled ? null : addGlobalPluginTab('alpha')!;
+      const beta = addGlobalPluginTab('beta')!;
+      if (scenario === 'popped-out') {
+        __setSidebarTabWindowsStateForTest({ [beta.id]: { windowId: 'beta-window', sessionId, open: true } });
+      }
+      if (scenario === 'other-group') setTabGroup(beta.id, 'left');
+      if (scenario !== 'disabled') setActiveGlobalTabId(beta.id);
+      localStorage.setItem('right-sidebar-pins-v1:' + sessionId, '["browser"]');
+      tabsIpc.list.mockResolvedValueOnce({
+        tabs: [
+          { id: 'browser', kind: 'web-browser', state: null },
+          { id: 'files', kind: 'file-browser', state: null },
+        ],
+        activeTabId: 'files',
+      });
+      let displayed: string | null = null;
+      render(createElement(RightSidebarShell, {
+        sessionId, workdir: '/tmp/repo', remoteHostId: null, deviceLinkDeviceId: null, isMac: true, unifiedTopbar: true,
+        onActiveTabChange: (id: string | null) => { displayed = id; },
+      }));
+      const strip = await screen.findByTestId('right-sidebar-tab-strip');
+      await waitFor(() => expect(displayed).toBe('files'));
+      expect(Array.from(strip.querySelectorAll<HTMLElement>('[data-tab-pill]'), el => el.dataset.tabPill))
+        .toEqual(alpha ? ['browser', alpha.id, 'files'] : ['browser', 'files']);
+      const pressClose = () => closeSidebarTabShortcut(sessionId, displayed, vi.fn());
+      await act(async () => { expect(pressClose()).toBe(true); });
+      expect(tabsIpc.close).toHaveBeenCalledWith({ id: 'files' });
+      expect(getBucket(sessionId).activeTabId).toBe(alpha ? null : 'browser');
+      expect(displayed).toBe(alpha?.id ?? 'browser');
+      if (alpha) expect(getActiveGlobalTabId()).toBe(alpha.id);
+      await act(async () => { expect(pressClose()).toBe(true); });
+      expect(getGlobalTabs().map(tab => tab.id)).toEqual([beta.id]);
+      expect(getBucket(sessionId).tabs.map(tab => tab.id)).toEqual(['browser']);
+      expect(tabsIpc.close).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('keeps the selected global tab when closing an inactive task tab', async () => {
+    installedGhostsMock.list = [
+      { manifest: { id: 'alpha', name: 'Alpha', panel: { html: 'a.html' } }, enabled: true },
+      { manifest: { id: 'beta', name: 'Beta', panel: { html: 'b.html' } }, enabled: true },
+    ];
+    const alpha = addGlobalPluginTab('alpha')!;
+    addGlobalPluginTab('beta');
+    const sessionId = 'global-close-inactive';
+    tabsIpc.list.mockResolvedValueOnce({
+      tabs: [{ id: 'files', kind: 'file-browser', state: null }],
+      activeTabId: 'files',
+    });
+    render(createElement(RightSidebarShell, {
+      sessionId, workdir: '/tmp/repo', remoteHostId: null, deviceLinkDeviceId: null, isMac: true, unifiedTopbar: true,
+    }));
+    const strip = await screen.findByTestId('right-sidebar-tab-strip');
+    await waitFor(() => expect(strip.querySelector('[data-tab-pill="files"]')).not.toBeNull());
+    fireEvent.click(strip.querySelector(`[data-tab-pill="${alpha.id}"] button`)!);
+    await waitFor(() => expect(getActiveGlobalTabId()).toBe(alpha.id));
+    fireEvent.click(strip.querySelector('[data-tab-pill="files"] [aria-label="rightSidebar.tabs.tabCloseAria"]')!);
+    await waitFor(() => expect(getBucket(sessionId).tabs).toHaveLength(0));
+    expect(getActiveGlobalTabId()).toBe(alpha.id);
+  });
+
+  it.each(['rollback', 'switch', 'success'])('keeps the global successor during a delayed close: %s', async outcome => {
+    installedGhostsMock.list = [
+      { manifest: { id: 'alpha', name: 'Alpha', panel: { html: 'a.html' } }, enabled: true },
+    ];
+    const plugin = addGlobalPluginTab('alpha')!;
+    const sessionId = 'global-close-' + outcome;
+    tabsIpc.list.mockResolvedValueOnce({
+      tabs: [
+        { id: 'files', kind: 'file-browser', state: null },
+        { id: 'browser', kind: 'web-browser', state: null },
+      ],
+      activeTabId: 'files',
+    });
+    let finish!: () => void;
+    tabsIpc.close.mockImplementationOnce(() => new Promise((resolve, reject) => {
+      finish = () => outcome === 'success' ? resolve({ ok: true }) : reject(new Error('close failed'));
+    }));
+    let displayed: string | null = null;
+    render(createElement(RightSidebarShell, {
+      subagentsAvailable: outcome !== 'switch',
+      onActiveTabChange: (id: string | null) => { displayed = id; },
+      sessionId, workdir: '/tmp/repo', remoteHostId: null, deviceLinkDeviceId: null, isMac: true, unifiedTopbar: true,
+    }));
+    const strip = await screen.findByTestId('right-sidebar-tab-strip');
+    await waitFor(() => expect(strip.querySelector('[data-tab-pill="browser"]')).not.toBeNull());
+    fireEvent.contextMenu(strip.querySelector('[data-tab-pill="browser"]')!);
+    fireEvent.click(screen.getByText('rightSidebar.tabs.pin'));
+    expect(Array.from(strip.querySelectorAll<HTMLElement>('[data-tab-pill]'), (el) => el.dataset.tabPill)).toEqual([
+      'browser', plugin.id, 'files',
+    ]);
+    fireEvent.click(strip.querySelector('[data-tab-pill="files"] [aria-label="rightSidebar.tabs.tabCloseAria"]')!);
+    await waitFor(() => expect(tabsIpc.close).toHaveBeenCalledWith({ id: 'files' }));
+    expect(displayed).toBe(plugin.id);
+    expect(getBucket(sessionId).activeTabId).toBeNull();
+    expect(tabsIpc.setActive).not.toHaveBeenCalledWith({ sessionId, id: 'browser' });
+    if (outcome === 'switch') {
+      fireEvent.click(strip.querySelector('[data-tab-pill="browser"] button')!);
+      await waitFor(() => expect(displayed).toBe('browser'));
+    }
+    await act(async () => { finish(); });
+    if (outcome === 'success') {
+      expect(getActiveGlobalTabId()).toBe(plugin.id);
+      expect(displayed).toBe(plugin.id);
+      expect(getBucket(sessionId).tabs.map(tab => tab.id)).toEqual(['browser']);
+      expect(tabsIpc.setActive).toHaveBeenLastCalledWith({ sessionId, id: null });
+      return;
+    }
+    const expected = outcome === 'switch' ? 'browser' : 'files';
+    expect(getBucket(sessionId).tabs.map(tab => tab.id)).toEqual(['files', 'browser']);
+    expect(getBucket(sessionId).activeTabId).toBe(expected);
+    expect(displayed).toBe(expected);
+    expect(getActiveGlobalTabId()).toBeNull();
+  });
+
+  it.each(['success', 'rollback', 'switch'])('keeps global selections independent across groups on close: %s', async outcome => {
+    installedGhostsMock.list = [
+      { manifest: { id: 'alpha', name: 'Alpha', panel: { html: 'a.html' } }, enabled: true },
+      { manifest: { id: 'beta', name: 'Beta', panel: { html: 'b.html' } }, enabled: true },
+    ];
+    const alpha = addGlobalPluginTab('alpha')!;
+    const beta = addGlobalPluginTab('beta')!;
+    const sessionId = 'split-close-' + outcome;
+    setTabGroup(beta.id, 'left');
+    setTabGroup('files', 'left');
+    tabsIpc.list.mockResolvedValueOnce({
+      tabs: [
+        { id: 'browser', kind: 'web-browser', state: null },
+        { id: 'files', kind: 'file-browser', state: null },
+      ],
+      activeTabId: 'files',
+    });
+    let finish!: () => void;
+    tabsIpc.close.mockImplementationOnce(() => new Promise((resolve, reject) => {
+      finish = () => outcome === 'success' ? resolve({ ok: true }) : reject(new Error('close failed'));
+    }));
+    const shown = { left: null as string | null, right: null as string | null };
+    const mount = (groupId: 'left' | 'right') => render(createElement(RightSidebarShell, {
+      groupId, sessionId, workdir: '/tmp/repo', remoteHostId: null, deviceLinkDeviceId: null,
+      isMac: false, subagentsAvailable: true, onActiveTabChange: (id: string | null) => { shown[groupId] = id; },
+    })).container;
+    const right = mount('right');
+    await waitFor(() => expect(getBucket(sessionId).hydrated).toBe(true));
+    const left = mount('left');
+    fireEvent.click(right.querySelector(`[data-tab-pill="${alpha.id}"] button`)!);
+    expect(shown).toEqual({ left: 'files', right: alpha.id });
+    fireEvent.click(left.querySelector('[data-tab-pill="files"] [aria-label="rightSidebar.tabs.tabCloseAria"]')!);
+    await waitFor(() => expect(tabsIpc.close).toHaveBeenCalledWith({ id: 'files' }));
+    try {
+      expect(shown).toEqual({ left: beta.id, right: alpha.id });
+      if (outcome === 'switch') {
+        fireEvent.click(right.querySelector('[data-tab-pill="browser"] button')!);
+        expect(shown).toEqual({ left: beta.id, right: 'browser' });
+      }
+    } finally {
+      await act(async () => { finish(); });
+    }
+    expect(shown).toEqual({
+      left: outcome === 'success' ? beta.id : 'files',
+      right: outcome === 'switch' ? 'browser' : alpha.id,
+    });
+  });
+
+  it.each(['success', 'rollback'] as const)('remembers the global successor in its own group across later global clicks: %s', async outcome => {
+    installedGhostsMock.list = [
+      { manifest: { id: 'alpha', name: 'Alpha', panel: { html: 'a.html' } }, enabled: true },
+      { manifest: { id: 'beta', name: 'Beta', panel: { html: 'b.html' } }, enabled: true },
+    ];
+    const alpha = addGlobalPluginTab('alpha')!;
+    const beta = addGlobalPluginTab('beta')!;
+    const sessionId = 'split-close-remember-' + outcome;
+    setTabGroup(beta.id, 'left');
+    setTabGroup('browser', 'left');
+    setTabGroup('files', 'left');
+    localStorage.setItem('right-sidebar-pins-v1:' + sessionId, '["browser"]');
+    tabsIpc.list.mockResolvedValueOnce({
+      tabs: [
+        { id: 'browser', kind: 'web-browser', state: null },
+        { id: 'files', kind: 'file-browser', state: null },
+      ],
+      activeTabId: 'files',
+    });
+    let finish!: () => void;
+    tabsIpc.close.mockImplementationOnce(() => new Promise((resolve, reject) => {
+      finish = () => outcome === 'success' ? resolve({ ok: true }) : reject(new Error('close failed'));
+    }));
+    const shown = { left: null as string | null, right: null as string | null };
+    const mount = (groupId: 'left' | 'right') => render(createElement(RightSidebarShell, {
+      groupId, sessionId, workdir: '/tmp/repo', remoteHostId: null, deviceLinkDeviceId: null,
+      isMac: false, subagentsAvailable: true, onActiveTabChange: (id: string | null) => { shown[groupId] = id; },
+    })).container;
+    const right = mount('right');
+    await waitFor(() => expect(getBucket(sessionId).hydrated).toBe(true));
+    const left = mount('left');
+    fireEvent.click(right.querySelector(`[data-tab-pill="${alpha.id}"] button`)!);
+    expect(shown).toEqual({ left: 'files', right: alpha.id });
+
+    fireEvent.click(left.querySelector('[data-tab-pill="files"] [aria-label="rightSidebar.tabs.tabCloseAria"]')!);
+    await waitFor(() => expect(tabsIpc.close).toHaveBeenCalledWith({ id: 'files' }));
+    expect(shown).toEqual({ left: beta.id, right: alpha.id });
+    await act(async () => { finish(); });
+
+    if (outcome === 'success') {
+      fireEvent.click(right.querySelector(`[data-tab-pill="${alpha.id}"] button`)!);
+      expect(shown).toEqual({ left: beta.id, right: alpha.id });
+    } else {
+      expect(shown).toEqual({ left: 'files', right: alpha.id });
+    }
+  });
+
+  it('keeps a group remembered task displayed when closing an inactive first task while activeTabId is null', async () => {
+    installedGhostsMock.list = [
+      { manifest: { id: 'beta', name: 'Beta', panel: { html: 'b.html' } }, enabled: true },
+    ];
+    const beta = addGlobalPluginTab('beta')!;
+    const sessionId = 'split-close-remembered-task';
+    setTabGroup(beta.id, 'left');
+    setTabGroup('left-files', 'left');
+    tabsIpc.list.mockResolvedValueOnce({
+      tabs: [
+        { id: 'one', kind: 'web-browser', state: null },
+        { id: 'two', kind: 'web-browser', state: null },
+        { id: 'three', kind: 'web-browser', state: null },
+        { id: 'left-files', kind: 'file-browser', state: null },
+      ],
+      activeTabId: 'three',
+    });
+    const shown = { left: null as string | null, right: null as string | null };
+    const mount = (groupId: 'left' | 'right') => render(createElement(RightSidebarShell, {
+      groupId, sessionId, workdir: '/tmp/repo', remoteHostId: null, deviceLinkDeviceId: null,
+      isMac: false, subagentsAvailable: true, onActiveTabChange: (id: string | null) => { shown[groupId] = id; },
+    })).container;
+    const right = mount('right');
+    await waitFor(() => expect(getBucket(sessionId).hydrated).toBe(true));
+    const left = mount('left');
+    fireEvent.click(right.querySelector('[data-tab-pill="three"] button')!);
+    expect(shown.right).toBe('three');
+    fireEvent.click(left.querySelector('[data-tab-pill="left-files"] button')!);
+    await waitFor(() => expect(getBucket(sessionId).activeTabId).toBe('left-files'));
+
+    fireEvent.click(left.querySelector('[data-tab-pill="left-files"] [aria-label="rightSidebar.tabs.tabCloseAria"]')!);
+    await waitFor(() => expect(getBucket(sessionId).activeTabId).toBeNull());
+    expect(shown).toEqual({ left: beta.id, right: 'three' });
+
+    fireEvent.click(right.querySelector('[data-tab-pill="one"] [aria-label="rightSidebar.tabs.tabCloseAria"]')!);
+    await waitFor(() => expect(getBucket(sessionId).tabs.some(tab => tab.id === 'one')).toBe(false));
+    expect(shown).toEqual({ left: beta.id, right: 'three' });
+    expect(getBucket(sessionId).activeTabId).toBeNull();
+  });
+
+  it.each(['success', 'rollback'] as const)('preserves the surviving group remembered task when another group becomes empty: %s', async outcome => {
+    const sessionId = 'split-close-empty-group-' + outcome;
+    setTabGroup('left-files', 'left');
+    tabsIpc.list.mockResolvedValueOnce({
+      tabs: [
+        { id: 'one', kind: 'web-browser', state: null },
+        { id: 'two', kind: 'web-browser', state: null },
+        { id: 'left-files', kind: 'file-browser', state: null },
+      ],
+      activeTabId: 'two',
+    });
+    let finish!: () => void;
+    tabsIpc.close.mockImplementationOnce(() => new Promise((resolve, reject) => {
+      finish = () => outcome === 'success' ? resolve({ ok: true }) : reject(new Error('close failed'));
+    }));
+    const shown = { left: null as string | null, right: null as string | null };
+    const mount = (groupId: 'left' | 'right') => render(createElement(RightSidebarShell, {
+      groupId, sessionId, workdir: '/tmp/repo', remoteHostId: null, deviceLinkDeviceId: null,
+      isMac: false, subagentsAvailable: true, onActiveTabChange: (id: string | null) => { shown[groupId] = id; },
+    })).container;
+    const right = mount('right');
+    await waitFor(() => expect(getBucket(sessionId).hydrated).toBe(true));
+    const left = mount('left');
+    fireEvent.click(right.querySelector('[data-tab-pill="two"] button')!);
+    expect(shown.right).toBe('two');
+    fireEvent.click(left.querySelector('[data-tab-pill="left-files"] button')!);
+    await waitFor(() => expect(getBucket(sessionId).activeTabId).toBe('left-files'));
+    expect(shown).toEqual({ left: 'left-files', right: 'two' });
+
+    fireEvent.click(left.querySelector('[data-tab-pill="left-files"] [aria-label="rightSidebar.tabs.tabCloseAria"]')!);
+    await waitFor(() => expect(tabsIpc.close).toHaveBeenCalledWith({ id: 'left-files' }));
+    expect(shown).toEqual({ left: null, right: 'two' });
+    expect(getBucket(sessionId).activeTabId).toBe('two');
+
+    await act(async () => { finish(); });
+    if (outcome === 'success') {
+      expect(shown).toEqual({ left: null, right: 'two' });
+      expect(getBucket(sessionId).activeTabId).toBe('two');
+    } else {
+      expect(shown).toEqual({ left: 'left-files', right: 'two' });
+      expect(getBucket(sessionId).activeTabId).toBe('left-files');
+    }
+  });
+
+  it.each(['success', 'rollback'] as const)('advances a closing remembered task to its neighbor when activeTabId is null: %s', async outcome => {
+    installedGhostsMock.list = [
+      { manifest: { id: 'beta', name: 'Beta', panel: { html: 'b.html' } }, enabled: true },
+    ];
+    const beta = addGlobalPluginTab('beta')!;
+    const sessionId = 'split-close-advance-remembered-' + outcome;
+    setTabGroup(beta.id, 'left');
+    setTabGroup('left-files', 'left');
+    tabsIpc.list.mockResolvedValueOnce({
+      tabs: [
+        { id: 'one', kind: 'web-browser', state: null },
+        { id: 'two', kind: 'web-browser', state: null },
+        { id: 'three', kind: 'web-browser', state: null },
+        { id: 'left-files', kind: 'file-browser', state: null },
+      ],
+      activeTabId: 'three',
+    });
+    const shown = { left: null as string | null, right: null as string | null };
+    const mount = (groupId: 'left' | 'right') => render(createElement(RightSidebarShell, {
+      groupId, sessionId, workdir: '/tmp/repo', remoteHostId: null, deviceLinkDeviceId: null,
+      isMac: false, subagentsAvailable: true, onActiveTabChange: (id: string | null) => { shown[groupId] = id; },
+    })).container;
+    const right = mount('right');
+    await waitFor(() => expect(getBucket(sessionId).hydrated).toBe(true));
+    const left = mount('left');
+    fireEvent.click(right.querySelector('[data-tab-pill="three"] button')!);
+    expect(shown.right).toBe('three');
+    fireEvent.click(left.querySelector('[data-tab-pill="left-files"] button')!);
+    await waitFor(() => expect(getBucket(sessionId).activeTabId).toBe('left-files'));
+
+    fireEvent.click(left.querySelector('[data-tab-pill="left-files"] [aria-label="rightSidebar.tabs.tabCloseAria"]')!);
+    await waitFor(() => expect(getBucket(sessionId).activeTabId).toBeNull());
+    expect(shown).toEqual({ left: beta.id, right: 'three' });
+
+    let finish!: () => void;
+    tabsIpc.close.mockImplementationOnce(() => new Promise((resolve, reject) => {
+      finish = () => outcome === 'success' ? resolve({ ok: true }) : reject(new Error('close failed'));
+    }));
+    fireEvent.click(right.querySelector('[data-tab-pill="three"] [aria-label="rightSidebar.tabs.tabCloseAria"]')!);
+    await waitFor(() => expect(tabsIpc.close).toHaveBeenCalledWith({ id: 'three' }));
+    expect(shown).toEqual({ left: beta.id, right: 'two' });
+
+    await act(async () => { finish(); });
+    if (outcome === 'success') {
+      expect(shown).toEqual({ left: beta.id, right: 'two' });
+      expect(getBucket(sessionId).activeTabId).toBe('two');
+    } else {
+      expect(shown).toEqual({ left: beta.id, right: 'three' });
+      expect(getBucket(sessionId).activeTabId).toBeNull();
+    }
+  });
+
+  it.each(['success', 'rollback'] as const)('preserves another group live activeTabId when closing a fallback after restart: %s', async outcome => {
+    const sessionId = 'split-close-live-marker-' + outcome;
+    setTabGroup('left-files', 'left');
+    tabsIpc.list.mockResolvedValueOnce({
+      tabs: [
+        { id: 'one', kind: 'web-browser', state: null },
+        { id: 'two', kind: 'web-browser', state: null },
+        { id: 'left-files', kind: 'file-browser', state: null },
+      ],
+      activeTabId: 'two',
+    });
+    let finish!: () => void;
+    tabsIpc.close.mockImplementationOnce(() => new Promise((resolve, reject) => {
+      finish = () => outcome === 'success' ? resolve({ ok: true }) : reject(new Error('close failed'));
+    }));
+    const shown = { left: null as string | null, right: null as string | null };
+    const mount = (groupId: 'left' | 'right') => render(createElement(RightSidebarShell, {
+      groupId, sessionId, workdir: '/tmp/repo', remoteHostId: null, deviceLinkDeviceId: null,
+      isMac: false, subagentsAvailable: true, onActiveTabChange: (id: string | null) => { shown[groupId] = id; },
+    })).container;
+    mount('right');
+    await waitFor(() => expect(getBucket(sessionId).hydrated).toBe(true));
+    const left = mount('left');
+    expect(shown).toEqual({ left: 'left-files', right: 'two' });
+
+    fireEvent.click(left.querySelector('[data-tab-pill="left-files"] [aria-label="rightSidebar.tabs.tabCloseAria"]')!);
+    await waitFor(() => expect(tabsIpc.close).toHaveBeenCalledWith({ id: 'left-files' }));
+    expect(shown).toEqual({ left: null, right: 'two' });
+    expect(getBucket(sessionId).activeTabId).toBe('two');
+
+    await act(async () => { finish(); });
+    if (outcome === 'success') {
+      expect(shown).toEqual({ left: null, right: 'two' });
+      expect(getBucket(sessionId).activeTabId).toBe('two');
+    } else {
+      expect(shown).toEqual({ left: 'left-files', right: 'two' });
+      expect(getBucket(sessionId).activeTabId).toBe('two');
+    }
+  });
+
+  it.each(['success', 'rollback'] as const)('refreshes stale other-group memory from live activeTabId before switching to a global successor: %s', async outcome => {
+    const sessionId = 'split-close-refresh-stale-mem-' + outcome;
+    installedGhostsMock.list = [
+      { manifest: { id: 'beta', name: 'Beta', panel: { html: 'b.html' } }, enabled: true },
+    ];
+    const beta = addGlobalPluginTab('beta')!;
+    setTabGroup(beta.id, 'left');
+    setTabGroup('left-files', 'left');
+    setActiveGlobalTabId(null);
+    tabsIpc.list.mockResolvedValueOnce({
+      tabs: [
+        { id: 'one', kind: 'web-browser', state: null },
+        { id: 'left-files', kind: 'file-browser', state: null },
+      ],
+      activeTabId: 'one',
+    });
+    let finish!: () => void;
+    tabsIpc.close.mockImplementationOnce(() => new Promise((resolve, reject) => {
+      finish = () => outcome === 'success' ? resolve({ ok: true }) : reject(new Error('close failed'));
+    }));
+    const shown = { left: null as string | null, right: null as string | null };
+    const mount = (groupId: 'left' | 'right') => render(createElement(RightSidebarShell, {
+      groupId, sessionId, workdir: '/tmp/repo', remoteHostId: null, deviceLinkDeviceId: null,
+      isMac: false, subagentsAvailable: true, onActiveTabChange: (id: string | null) => { shown[groupId] = id; },
+    })).container;
+    const right = mount('right');
+    await waitFor(() => expect(getBucket(sessionId).hydrated).toBe(true));
+    const left = mount('left');
+
+    fireEvent.click(right.querySelector('[data-tab-pill="one"] button')!);
+    expect(getGroupActiveTabId('right', sessionId)).toBe('one');
+
+    const two = await act(async () => addTab(sessionId, 'web-browser', {}));
+    expect(getBucket(sessionId).activeTabId).toBe(two.id);
+    expect(getGroupActiveTabId('right', sessionId)).toBe('one');
+    expect(shown).toEqual({ left: 'left-files', right: two.id });
+
+    fireEvent.click(left.querySelector('[data-tab-pill="left-files"] [aria-label="rightSidebar.tabs.tabCloseAria"]')!);
+    await waitFor(() => expect(tabsIpc.close).toHaveBeenCalledWith({ id: 'left-files' }));
+    expect(shown).toEqual({ left: beta.id, right: two.id });
+    expect(getActiveGlobalTabId()).toBe(beta.id);
+    expect(getGroupActiveTabId('right', sessionId)).toBe(two.id);
+    expect(getBucket(sessionId).activeTabId).toBeNull();
+
+    await act(async () => { finish(); });
+    if (outcome === 'success') {
+      expect(shown).toEqual({ left: beta.id, right: two.id });
+      expect(getActiveGlobalTabId()).toBe(beta.id);
+      expect(getGroupActiveTabId('right', sessionId)).toBe(two.id);
+      expect(getBucket(sessionId).activeTabId).toBeNull();
+    } else {
+      expect(shown).toEqual({ left: 'left-files', right: two.id });
+      expect(getActiveGlobalTabId()).toBeNull();
+      expect(getGroupActiveTabId('right', sessionId)).toBe('one');
+      expect(getBucket(sessionId).activeTabId).toBe(two.id);
+    }
+  });
+
+  it('does not overwrite a concurrent right-group re-selection when rolling back a global-successor close', async () => {
+    const sessionId = 'split-close-refresh-stale-mem-concurrent-rollback';
+    installedGhostsMock.list = [
+      { manifest: { id: 'beta', name: 'Beta', panel: { html: 'b.html' } }, enabled: true },
+    ];
+    const beta = addGlobalPluginTab('beta')!;
+    setTabGroup(beta.id, 'left');
+    setTabGroup('left-files', 'left');
+    setActiveGlobalTabId(null);
+    tabsIpc.list.mockResolvedValueOnce({
+      tabs: [
+        { id: 'one', kind: 'web-browser', state: null },
+        { id: 'three', kind: 'web-browser', state: null },
+        { id: 'left-files', kind: 'file-browser', state: null },
+      ],
+      activeTabId: 'one',
+    });
+    let failClose!: () => void;
+    tabsIpc.close.mockImplementationOnce(() => new Promise((_, reject) => {
+      failClose = () => reject(new Error('close failed'));
+    }));
+    const shown = { left: null as string | null, right: null as string | null };
+    const mount = (groupId: 'left' | 'right') => render(createElement(RightSidebarShell, {
+      groupId, sessionId, workdir: '/tmp/repo', remoteHostId: null, deviceLinkDeviceId: null,
+      isMac: false, subagentsAvailable: true, onActiveTabChange: (id: string | null) => { shown[groupId] = id; },
+    })).container;
+    const right = mount('right');
+    await waitFor(() => expect(getBucket(sessionId).hydrated).toBe(true));
+    const left = mount('left');
+
+    fireEvent.click(right.querySelector('[data-tab-pill="one"] button')!);
+    const two = await act(async () => addTab(sessionId, 'web-browser', {}));
+    expect(getGroupActiveTabId('right', sessionId)).toBe('one');
+
+    fireEvent.click(left.querySelector('[data-tab-pill="left-files"] [aria-label="rightSidebar.tabs.tabCloseAria"]')!);
+    await waitFor(() => expect(tabsIpc.close).toHaveBeenCalledWith({ id: 'left-files' }));
+    expect(getGroupActiveTabId('right', sessionId)).toBe(two.id);
+
+    fireEvent.click(right.querySelector('[data-tab-pill="three"] button')!);
+    await waitFor(() => expect(getGroupActiveTabId('right', sessionId)).toBe('three'));
+
+    await act(async () => { failClose(); });
+    expect(getGroupActiveTabId('right', sessionId)).toBe('three');
+    expect(shown.right).toBe('three');
+  });
+
+  it('skips tabs in other groups and windows when choosing a neighbor beside a pin', async () => {
+    const sessionId = 'pin-close-group';
+    tabsIpc.list.mockResolvedValueOnce({
+      tabs: [
+        { id: 'files', kind: 'file-browser', state: null },
+        { id: 'browser', kind: 'web-browser', state: null },
+        { id: 'left-tab', kind: 'web-browser', state: null },
+        { id: 'other-window', kind: 'web-browser', state: null },
+        { id: 'terminal', kind: 'terminal', state: null },
+      ],
+      activeTabId: 'files',
+    });
+    setTabGroup('left-tab', 'left');
+    __setSidebarTabWindowsStateForTest({ 'other-window': { windowId: 'w2', sessionId, open: true } });
+    localStorage.setItem('right-sidebar-pins-v1:' + sessionId, '["browser"]');
+    render(createElement(RightSidebarShell, {
+      sessionId, workdir: '/tmp/repo', remoteHostId: null, isMac: true, unifiedTopbar: true,
+    }));
+    await screen.findByTestId('right-sidebar-fixed-tabs');
+    await act(async () => { await closeTab(sessionId, 'files'); });
+    expect(getBucket(sessionId).activeTabId).toBe('terminal');
+    expect(tabsIpc.setActive).toHaveBeenLastCalledWith({ sessionId, id: 'terminal' });
+  });
+
+  it('preserves pinned task tabs when closing all from another tab', async () => {
+    tabsIpc.list.mockResolvedValueOnce({
+      tabs: [
+        { id: 'tab-files', kind: 'file-browser', state: null },
+        { id: 'tab-web', kind: 'web-browser', state: null },
+      ],
+      activeTabId: 'tab-files',
+    });
+    render(createElement(RightSidebarShell, {
+      sessionId: 'pin-test',
+      workdir: '/tmp/repo',
+      remoteHostId: null,
+      isMac: true,
+      unifiedTopbar: true,
+      subagentsAvailable: false,
+    }));
+    const files = await screen.findByText('rightSidebar.tabs.kinds.fileBrowser');
+    fireEvent.contextMenu(files.closest('.group')!);
+    fireEvent.click(screen.getByText('rightSidebar.tabs.pin'));
+    fireEvent.contextMenu(screen.getByText('rightSidebar.tabs.kinds.browser').closest('.group')!);
+    fireEvent.click(screen.getByText('rightSidebar.tabs.contextMenu.closeAll'));
+    await waitFor(() => expect(tabsIpc.close).toHaveBeenCalledWith({ id: 'tab-web' }));
+    expect(tabsIpc.close).toHaveBeenCalledTimes(1);
+    expect(getBucket('pin-test').tabs.map((tab) => tab.id)).toEqual(['tab-files']);
+    fireEvent.click(screen.getByRole('button', { name: 'rightSidebar.tabs.unpin' }));
   });
 
   it('pins global plugin-view tabs across tasks without touching the task bucket active marker', async () => {
@@ -1547,6 +2262,31 @@ describe('RightSidebarShell empty state', () => {
     await waitFor(() =>
       expect(tabsIpc.setActive).toHaveBeenCalledWith({ sessionId: 's1', id: 'tab-terminal' }),
     );
+  });
+
+  it('cycles in both directions through the displayed order after pinning a middle tab', async () => {
+    const sessionId = 'pin-cycle';
+    tabsIpc.list.mockResolvedValueOnce({
+      tabs: [
+        { id: 'files', kind: 'file-browser', state: null },
+        { id: 'browser', kind: 'web-browser', state: null },
+        { id: 'terminal', kind: 'terminal', state: null },
+      ],
+      activeTabId: 'browser',
+    });
+    render(createElement(RightSidebarShell, {
+      sessionId, workdir: '/tmp/repo', remoteHostId: null, isMac: true, unifiedTopbar: true,
+    }));
+    const browser = await screen.findByText('rightSidebar.tabs.kinds.browser');
+    fireEvent.contextMenu(browser.closest('.group')!);
+    fireEvent.click(screen.getByText('rightSidebar.tabs.pin'));
+    dispatchShortcut('BracketRight', { metaKey: true, shiftKey: true });
+    await waitFor(() => expect(getBucket(sessionId).activeTabId).toBe('files'));
+    for (const id of ['browser', 'terminal']) {
+      act(() => rsbBrowserCommandListeners.forEach((listener) => listener({ command: 'right-tab-prev' })));
+      await waitFor(() => expect(getBucket(sessionId).activeTabId).toBe(id));
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'rightSidebar.tabs.unpin' }));
   });
 
   it('cycles tabs from a focused webview guest command', async () => {

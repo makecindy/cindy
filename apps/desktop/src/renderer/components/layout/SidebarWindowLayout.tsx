@@ -1,3 +1,4 @@
+import { closeSidebarTabShortcut } from '@/features/right-sidebar/closeSidebarTabShortcut';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { PanelRight } from 'lucide-react';
@@ -83,7 +84,9 @@ export function SidebarWindowLayout() {
   }, []);
   const activeTabRef = useRef<DisplayedSidebarTab | null>(null);
   const [activeNamedView, setActiveNamedView] = useState(false);
+  const displayedTabRef = useRef<string | null>(null);
   const handleActiveTabChange = useCallback((id: string | null) => {
+    displayedTabRef.current = id;
     const currentCtx = contextRef.current;
     activeTabRef.current = {
       sessionId: currentCtx?.available ? currentCtx.sessionId : null,
@@ -254,13 +257,16 @@ export function SidebarWindowLayout() {
   useCloseShortcutShellOwner();
   useAppShortcut('close-tab-or-window', () => {
     const shellInteractive = windowVisible && (Boolean(interactiveSessionId) || activeNamedView);
-    if (
-      shellInteractive &&
-      closeDisplayedSidebarTab(activeTabRef.current, interactiveSessionId, (err) => {
+    if (shellInteractive) {
+      if (interactiveSessionId) {
+        if (closeSidebarTabShortcut(interactiveSessionId, displayedTabRef.current, (err) => {
+          log.warn('close tab via shortcut failed', err);
+        })) return true;
+      } else if (closeDisplayedSidebarTab(activeTabRef.current, null, (err) => {
         log.warn('close tab via shortcut failed', err);
-      })
-    ) {
-      return true;
+      })) {
+        return true;
+      }
     }
     void window.electronAPI.rightSidebarWindow.close().catch((err) => {
       log.warn('close window via shortcut failed', err);
