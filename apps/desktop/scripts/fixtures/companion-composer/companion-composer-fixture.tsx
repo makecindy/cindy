@@ -2,6 +2,7 @@ import { useEffect, useState, type ComponentProps } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ctx, mountPage, subscription } from '../../ui-page/harness';
 import type { UiPageRuntime } from '../../ui-page/harness/types';
+import { SessionSubscriptionAccountProvider } from '../../../src/renderer/components/new-chat/SessionSubscriptionAccount';
 import { ChatInput } from '../../../src/renderer/components/new-chat/ChatInput';
 import { UserMessage } from '../../../src/renderer/components/chat/UserMessage';
 import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES } from '../../../src/renderer/cindy-brain/PluginUiContributions';
@@ -166,6 +167,7 @@ function Fixture() {
             switchError: '[DEVICE_LINK_TIMEOUT] Target preparation timed out' }} />}
         {ctx.data.headerStack && <div data-header-goal><GoalIndicator sessionId="fixture-companion" /></div>}
         <ChatInput
+          buddy={ctx.data.sessionQuota ? { id: 'fixture', name: 'Fixture' } : undefined}
           sessionId={ctx.data.headerNewTask || ctx.data.remoteModelsBusy ? undefined : 'fixture-companion'}
           composerHeaderTarget={ctx.data.headerRuntime ? headerTarget : undefined}
           initialWorkingDir="/fixture"
@@ -235,6 +237,16 @@ function Fixture() {
 void mountPage({
   route: '/bots/fixture',
   host: {
+    ...(ctx.data.sessionQuota ? { subscriptionAccounts: {
+      sessionAccount: async () => ({ providerId: 'openai', state: 'bound', account: {
+        number: 1, isDefault: true, status: 'ready', paused: false,
+        usage: { codex: { buckets: { codex: {
+          primary: { usedPercent: 18, windowMinutes: 300, resetsAt: Date.now() / 1000 + 3600 },
+          secondary: { usedPercent: 36, windowMinutes: 10080, resetsAt: Date.now() / 1000 + 86400 },
+        } } } },
+      } }),
+      onChanged: subscription('account-changed'),
+    } } : {}),
     ...(ctx.data.headerRuntime ? { localDb: { sessions: { get: async (id: string) => ({ id, activeTurnStartedAt: 1000, turnElapsedMs: 12000 }) } } } : {}),
     getFilePath: (file: File) => `/fixture/${file.name}`,
     cacheImageFromPath: async () => new Promise<{ url: string }>(resolve => {
@@ -304,6 +316,13 @@ void mountPage({
     else localStorage.removeItem('chat.sendShortcutPreference');
     (window as unknown as { __pluginActions: string[] }).__pluginActions = pluginActions;
     (window as unknown as { __pluginItemValues: string[] }).__pluginItemValues = pluginItemValues;
+    if (ctx.data.sessionQuota) return (
+      <PluginUiProvider>
+        <SessionSubscriptionAccountProvider providerId="openai" deviceId={null} sessionId="fixture-companion" nativeSessionId={null}>
+          <Fixture />
+        </SessionSubscriptionAccountProvider>
+      </PluginUiProvider>
+    );
     return <PluginUiProvider>{ctx.case === 'late-attachment' || ctx.case === 'pending-image' ? <CacheScenario /> : <Fixture />}</PluginUiProvider>;
   },
 });

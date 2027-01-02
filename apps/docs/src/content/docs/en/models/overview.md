@@ -4,6 +4,8 @@ description: "Send a first message using Cindy AI, a subscription, an API key or
 sidebar:
   order: 1
 sources:
+  - "apps/desktop/src/renderer/components/new-chat/SessionModelQuota.tsx"
+  - "apps/desktop/src/renderer/components/new-chat/ModelSelector.tsx"
   - "apps/desktop/src/renderer/components/new-chat/UnifiedModelPanel.tsx"
   - "apps/desktop/src/renderer/components/new-chat/ByokGroupQuota.tsx"
   - "apps/desktop/src/renderer/components/new-chat/useByokGroupQuota.ts"
@@ -79,6 +81,12 @@ Quit Cindy and open `model-catalog-overrides.json` in the current account's data
 ```
 
 Save and restart Cindy. All reasoning levels use the same positive integer limit. Pi reduces the budget to leave 1024 tokens for the answer and omits it when the output limit is 1024 or less. Remove `thinkingTokenBudget` and restart to restore defaults. Generic custom connections omit the budget by default, and the vLLM preset calculates it from the reasoning level.
+
+## Check a companion’s remaining quota on desktop
+
+Open the companion chat and look beside the model name in the composer. The percentage shows the available quota for the OpenAI or Claude subscription used by this chat. After you switch sources, the number appears once Cindy confirms the new account.
+
+When several limits apply, the percentage usually reflects the weekly allowance. It drops to 0% if the shorter window runs out. Open the model picker to check the source. The percentage stays hidden when the account or its quota is unknown.
 
 ## Check your organization’s model group quotas on desktop
 
