@@ -35,7 +35,10 @@ function isChinaPlanRoute(
   if (oauth?.flow !== 'device-code'
       || oauth.deviceAuthorizationUrl !== CHINA_PLAN_OAUTH_DEVICE_URL
       || oauth.tokenUrl !== CHINA_PLAN_OAUTH_TOKEN_URL) return false;
-  const baseUrl = route.baseUrl.replace(/\/+$/, '');
+  const rawBaseUrl = route.baseUrl;
+  let end = rawBaseUrl.length;
+  while (end > 0 && rawBaseUrl[end - 1] === '/') end -= 1;
+  const baseUrl = rawBaseUrl.slice(0, end);
   const isMessages = baseUrl === 'https://api.minimaxi.com/anthropic'
     && route.wireProtocol === 'anthropic-messages'
     && (!route.requestPath || route.requestPath === '/v1/messages');
