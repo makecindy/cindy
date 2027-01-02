@@ -21128,6 +21128,8 @@
       "switchClaudeSubscriptionTitle": "이 작업을 Claude.ai 구독으로 전환하고 다시 시도",
       "switchingClaudeSubscription": "Claude.ai로 전환하는 중…",
       "claudeSubscriptionSwitchFailed": "Claude.ai로 전환하거나 이 작업을 다시 시도할 수 없습니다: {{msg}}",
+      "turnOutcomeUnknown": "이 메시지는 이미 실행되었을 수 있습니다. 먼저 변경된 내용이 있는지 확인하고, 다시 실행하려면 원래 메시지를 복사해 보내세요.",
+      "turnOutcomeUnknownWithAttachments": "이 메시지는 이미 실행되었을 수 있습니다. 먼저 변경된 내용이 있는지 확인하고, 다시 실행하려면 원래 메시지를 복사해 보내세요. 첨부 파일은 다시 추가해야 합니다.",
       "codexAppServerRetired": "Codex 연결이 끊겨 진행 중이던 요청이 중단되었습니다. 이 작업에서 계속할 수 있습니다.",
       "codexAuthMissing": "원격 Codex가 아직 로그인되지 않았습니다(401 Unauthorized). 「인증 동기화」를 클릭하여 로컬 Codex 자격 증명을 원격 Cindy Codex home으로 푸시한 후 다시 시도하세요.",
       "codexAuthMissingLocal": "이 컴퓨터의 “{{provider}}” 연결을 인증하지 못했습니다. 설정에서 해당 연결의 로그인 상태를 확인하고 연결을 복구한 뒤 이 작업으로 돌아와 계속하세요.",

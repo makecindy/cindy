@@ -27682,7 +27682,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         settleTerminalChildTaskFailure(sessionId);
       }
     },
-    persistTerminalSendError: (sessionId, message, attemptToken, actionRequired) => {
+    persistTerminalSendError: (sessionId, message, attemptToken, actionRequired, reason) => {
       if (attemptToken !== undefined) {
         autoResumeBookkeeping.stashSuppressedError(sessionId, { message }, attemptToken);
         return;
@@ -27695,6 +27695,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           message,
           ...(actionRequired ? { reason: ACP_ACTION_REQUIRED_REASON, actionRequired } : {}),
           ...(!actionRequired && isPiPromptRpcTimeoutError({ message }) ? { reason: 'pi-prompt-timeout' } : {}),
+          ...(reason ? { reason } : {}),
         },
         null,
       );

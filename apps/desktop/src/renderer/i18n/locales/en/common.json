@@ -21270,6 +21270,8 @@
       "switchClaudeSubscriptionTitle": "Switch this session to the Claude.ai subscription and retry",
       "switchingClaudeSubscription": "Switching to Claude.ai…",
       "claudeSubscriptionSwitchFailed": "Couldn’t switch to Claude.ai or retry this session: {{msg}}",
+      "turnOutcomeUnknown": "This message may already have run. Check for changes first. To run it again, copy the original message and send it.",
+      "turnOutcomeUnknownWithAttachments": "This message may already have run. Check for changes first. To run it again, copy the original message and send it. Add the attachments again.",
       "codexAppServerRetired": "The connection to Codex was lost. The current request was interrupted. You can continue in this session.",
       "codexAuthMissing": "Remote Codex hasn't been signed in yet (401 Unauthorized). Click “Sync auth” to push your local Codex credentials to the remote Cindy Codex home, then retry.",
       "codexAuthMissingLocal": "The “{{provider}}” connection on this computer could not authenticate. Check its sign-in status in settings, then return to this session after restoring the connection.",

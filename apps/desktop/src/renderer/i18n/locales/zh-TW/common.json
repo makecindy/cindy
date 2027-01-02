@@ -21127,6 +21127,8 @@
       "switchClaudeSubscriptionTitle": "把當前任務切換到 Claude.ai 訂閱並重試",
       "switchingClaudeSubscription": "正在切換到 Claude.ai…",
       "claudeSubscriptionSwitchFailed": "無法切換到 Claude.ai 或重試當前任務：{{msg}}",
+      "turnOutcomeUnknown": "這則訊息可能已經執行。請先看看有沒有變更；需要再做一次時，複製原文重新傳送。",
+      "turnOutcomeUnknownWithAttachments": "這則訊息可能已經執行。請先看看有沒有變更；需要再做一次時，複製原文重新傳送。附件需要重新加入。",
       "codexAppServerRetired": "與 Codex 的連線已中斷，本次請求也已中斷。你可以在目前的任務中繼續。",
       "codexAuthMissing": "遠端 Codex 還沒同步登入狀態（401 Unauthorized）。點選右側「同步登入狀態」把本機 Codex 憑證推送到遠端 Cindy Codex home，然後重試傳送。",
       "codexAuthMissingLocal": "本機的「{{provider}}」連線未通過驗證。請前往該連線的設定檢查登入狀態，修復後回到此任務繼續。",

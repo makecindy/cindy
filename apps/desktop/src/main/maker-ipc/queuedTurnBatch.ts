@@ -167,6 +167,7 @@ export function queuedBatchDeliveryUncertain(attempt: QueuedTurnBatchAttempt | u
   if (
     attempt?.accepted
     || failure?.code === 'TURN_DISPATCH_UNCONFIRMED'
+    || failure?.code === 'TURN_OUTCOME_UNKNOWN'
     || failure?.code === 'DELIVERY_UNKNOWN'
     || failure?.name === 'TurnDispatchUnconfirmedError'
   ) return true;

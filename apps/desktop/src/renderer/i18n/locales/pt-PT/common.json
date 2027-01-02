@@ -21466,6 +21466,8 @@
       "switchClaudeSubscriptionTitle": "Mudar esta tarefa para a subscrição Claude.ai e tentar novamente",
       "switchingClaudeSubscription": "A mudar para Claude.ai…",
       "claudeSubscriptionSwitchFailed": "Não foi possível mudar para Claude.ai ou repetir esta tarefa: {{msg}}",
+      "turnOutcomeUnknown": "Esta mensagem pode já ter sido executada. Primeiro, verifica se houve alterações. Para a executares de novo, copia a mensagem original e envia-a.",
+      "turnOutcomeUnknownWithAttachments": "Esta mensagem pode já ter sido executada. Primeiro, verifica se houve alterações. Para a executares de novo, copia a mensagem original e envia-a. Adiciona novamente os anexos.",
       "codexAppServerRetired": "A ligação ao Codex perdeu-se e o pedido em curso foi interrompido. Podes continuar nesta tarefa.",
       "codexAuthMissing": "Ainda não foi iniciada sessão no Codex remoto (401 Unauthorized). Clique em «Sincronizar autenticação» para enviar as credenciais locais do Codex para o Cindy Codex home remoto e tente novamente.",
       "codexAuthMissingLocal": "Não foi possível autenticar a ligação «{{provider}}» neste computador. Verifique o estado de início de sessão nas definições e volte a esta tarefa depois de restabelecer a ligação.",

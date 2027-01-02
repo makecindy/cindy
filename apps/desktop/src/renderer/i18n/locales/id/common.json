@@ -21215,6 +21215,8 @@
       "switchClaudeSubscriptionTitle": "Ganti tugas ini ke langganan Claude.ai lalu coba lagi",
       "switchingClaudeSubscription": "Mengganti ke Claude.ai…",
       "claudeSubscriptionSwitchFailed": "Tidak bisa mengganti ke Claude.ai atau mencoba ulang tugas ini: {{msg}}",
+      "turnOutcomeUnknown": "Pesan ini mungkin sudah dijalankan. Periksa dulu apakah ada perubahan. Untuk menjalankannya lagi, salin pesan aslinya lalu kirim.",
+      "turnOutcomeUnknownWithAttachments": "Pesan ini mungkin sudah dijalankan. Periksa dulu apakah ada perubahan. Untuk menjalankannya lagi, salin pesan aslinya lalu kirim. Tambahkan lagi lampirannya.",
       "codexAppServerRetired": "Layanan Codex dimulai ulang atau diganti. Permintaan saat ini terputus; jalankan lagi.",
       "codexAuthMissing": "Status login Codex jarak jauh belum disinkronkan (401 Unauthorized). Klik “Sinkronkan status login” untuk mendorong kredensial Codex lokal ke Cindy Codex home jarak jauh, lalu coba kirim lagi.",
       "codexAuthMissingLocal": "Koneksi “{{provider}}” di komputer ini gagal diverifikasi. Buka pengaturan koneksi tersebut untuk memeriksa status login, lalu kembali ke tugas ini setelah diperbaiki.",

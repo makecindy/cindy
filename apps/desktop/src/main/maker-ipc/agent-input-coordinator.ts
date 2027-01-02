@@ -37,7 +37,7 @@ import {
   TurnDispatchRejectedError,
   UPSTREAM_OVERLOAD_REASON,
 } from '@cindy/maker-core';
-import { ASYNC_QUESTION_ANSWER, SUPERSEDE_ASYNC_QUESTIONS, AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT } from '@cindy/maker-core';
+import { ASYNC_QUESTION_ANSWER, SUPERSEDE_ASYNC_QUESTIONS, AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT, REPORT_UNKNOWN_TURN_OUTCOME } from '@cindy/maker-core';
 import { getDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
 import { assertSharedTaskQueueMutation } from './sharedTaskInput.js';
 import { isKnownOrcaWorkerSession } from './orcaManualInterrupt.js';
@@ -89,6 +89,7 @@ import {
   ACP_BYOK_MODEL_RELAY_REVOKED_REASON,
   ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON,
   ACP_POLICY_REFUSAL_REASON,
+  TURN_OUTCOME_UNKNOWN_REASON,
   PROVIDER_SAFETY_REFUSAL_REASON,
   isProviderSafetyRefusalError,
   isSafetyRefusalStopReason,
@@ -432,6 +433,7 @@ export interface AgentInputSendOpts {
   toolsDisabled?: boolean;
   readonly [AUTO_REVIEW_SOURCE_CONTENT]?: string;
   readonly [AUTO_REVIEW_USER_INTENT]?: string;
+  readonly [REPORT_UNKNOWN_TURN_OUTCOME]?: true;
   readonly [AUTO_REVIEW_COMPOSER_QUOTES]?: readonly AutoReviewQuotedMessage[];
   readonly [REPLY_QUOTE_SOURCE_CONTENT]?: string;
   messageUuid?: string;
@@ -691,7 +693,7 @@ export interface AgentInputCoordinatorDeps {
     error: string,
     location: UndispatchedInputFailureLocation,
   ) => void;
-  persistTerminalSendError?: (sessionId: string, message: string, attemptToken?: number, actionRequired?: AcpActionRequiredDetails) =>
+  persistTerminalSendError?: (sessionId: string, message: string, attemptToken?: number, actionRequired?: AcpActionRequiredDetails, reason?: string) =>
     string | { persistId: string; errorInstanceId: string } | void;
   onPersistedSendRejected?: (
     sessionId: string, message: string, item?: AgentInputQueuedMessage, recovering?: boolean,
@@ -811,6 +813,7 @@ interface ActiveTurn {
   controlKind?: 'compact';
   vendorTurnGeneration: number | null;
   dispatchedInstanceId?: string | null;
+  reservedInstanceId?: string | null;
   workerRecoverySource?: {
     runtime: object;
     item: AgentInputQueuedMessage;
@@ -832,6 +835,8 @@ interface ActiveTurn {
   stopOutcome?: Promise<boolean>;
   settleUnpersistedOnStop?: SessionInputState;
   unpersistedStoppedSettled?: boolean;
+  outcomeUnknown?: boolean;
+  sendRejected?: boolean;
 }
 
 interface PendingCompactRequest {
@@ -1341,7 +1346,12 @@ function errorMessage(err: unknown): string {
 function isTurnDispatchUnconfirmedError(err: unknown): boolean {
   if (!err || typeof err !== 'object') return false;
   const rec = err as { name?: unknown; code?: unknown };
-  return rec.code === 'TURN_DISPATCH_UNCONFIRMED' || rec.name === 'TurnDispatchUnconfirmedError';
+  return rec.code === 'TURN_DISPATCH_UNCONFIRMED' || rec.name === 'TurnDispatchUnconfirmedError'
+    || isTurnOutcomeUnknownError(err);
+}
+
+function isTurnOutcomeUnknownError(err: unknown): boolean {
+  return (err as { code?: unknown } | null)?.code === 'TURN_OUTCOME_UNKNOWN';
 }
 
 function isSessionRunningSendFailure(result: AgentInputSendFailure): boolean {
@@ -1593,6 +1603,7 @@ export class AgentInputCoordinator {
   private readonly inFlightPeerSteerClientIds = new Map<string, Map<string, number>>();
   private readonly undispatchedActiveTurnRecoveries = new WeakSet<object>();
   private readonly deliveryUncertainRecoveries = new WeakSet<object>();
+  private readonly unknownOutcomeRecoveries = new WeakMap<object, ActiveTurn | null>();
   private readonly undeliveredActiveTurnRecoveries = new WeakSet<object>();
   private readonly directInputReceipts = new WeakMap<object, DirectInputReceipt>();
   private readonly providerGroupOnlyDirectInputs = new WeakSet<AgentInputQueuedMessage>();
@@ -2285,6 +2296,43 @@ export class AgentInputCoordinator {
 
   private isIsolatableUncertainItem(item: AgentInputQueuedMessage | null | undefined): boolean {
     return isOrcaPeerDeliveryItem(item) || resolveOrcaPeerHostNoticeClientId(item) !== null;
+  }
+
+  private reportsUnknownOutcome(items: readonly AgentInputQueuedMessage[]): boolean {
+    const [item] = items;
+    return items.length === 1 && item !== undefined
+      && !isAutomaticInputOriginKind(item.origin?.kind)
+      && !isUiContinuationItem(item)
+      && !this.isIsolatableUncertainItem(item)
+      && (item.autoResume !== true || isAutomaticInputReplay(item));
+  }
+
+  private hasUnknownOutcome(state: SessionInputState): boolean {
+    return state.recovery !== null && this.unknownOutcomeRecoveries.has(state.recovery);
+  }
+
+  private isLostTurnError(
+    sessionId: string,
+    state: SessionInputState,
+    meta?: { sessionTurnGeneration?: number; sessionInstanceId?: string },
+  ): boolean {
+    const lost = state.recovery && this.unknownOutcomeRecoveries.get(state.recovery);
+    const generation = meta?.sessionTurnGeneration;
+    if (typeof lost?.vendorTurnGeneration !== 'number' || generation === undefined) return true;
+    if (meta?.sessionInstanceId && lost.reservedInstanceId && meta.sessionInstanceId !== lost.reservedInstanceId) return false;
+    const generationReused = lost.sendRejected === true
+      && this.deps.getTurnGeneration?.(sessionId) === lost.vendorTurnGeneration;
+    return generation < lost.vendorTurnGeneration || (generation === lost.vendorTurnGeneration && !generationReused);
+  }
+
+  private holdUnknownOutcome(state: SessionInputState, item: AgentInputQueuedMessage, lost: ActiveTurn | null): void {
+    this.setActiveTurnRecovery(state, item, { persistedFailure: true });
+    state.errorReason = TURN_OUTCOME_UNKNOWN_REASON;
+    this.clearCredentialSwitchWait(state);
+    this.tailFailureEpochs.set(state, (this.tailFailureEpochs.get(state) ?? 0) + 1);
+    if (!state.recovery) return;
+    this.deliveryUncertainRecoveries.add(state.recovery);
+    this.unknownOutcomeRecoveries.set(state.recovery, lost);
   }
 
   private collectIsolatableUncertainClientIds(
@@ -3380,6 +3428,10 @@ export class AgentInputCoordinator {
         sessionId,
         clientId: item.clientId,
       });
+      opts?.onDuplicate?.();
+      return this.getProjection(sessionId);
+    }
+    if (this.hasUnknownOutcome(state) && isUiContinuationItem(item)) {
       opts?.onDuplicate?.();
       return this.getProjection(sessionId);
     }
@@ -5967,7 +6019,7 @@ export class AgentInputCoordinator {
       || recovery.clientId !== expectedHead || !this.drainRowAtFront(sessionId, state, expectedHead))) {
       return { projection: this.getProjection(sessionId), outcome: 'superseded' };
     }
-    if (this.isUncertainPeerDeliveryRecovery(state, recovery)) {
+    if (this.hasUnknownOutcome(state) || this.isUncertainPeerDeliveryRecovery(state, recovery)) {
       return { projection: this.getProjection(sessionId), outcome: 'no-progress' };
     }
     const usageWait = opts?.usageLimitWait;
@@ -7875,6 +7927,9 @@ export class AgentInputCoordinator {
       return;
     }
     const active = state.activeTurn;
+    const errorBesideUnknownOutcome = type === 'error' && !active && this.hasUnknownOutcome(state);
+    const lostTurnError = errorBesideUnknownOutcome && this.isLostTurnError(sessionId, state, meta);
+    if (errorBesideUnknownOutcome && !lostTurnError) state.recovery = null;
     let directItem: AgentInputQueuedMessage | undefined;
     let directGroupOnlyItem: AgentInputQueuedMessage | undefined;
     let directCanContinue = false;
@@ -7937,6 +7992,10 @@ export class AgentInputCoordinator {
     state.queueAbortPending = false;
     state.abortBoundaryToken = null;
     if (type === 'error') {
+      if (lostTurnError) {
+        this.emit(sessionId);
+        return;
+      }
       state.providerContinuationCandidate = undefined;
       if (
         active &&
@@ -8001,6 +8060,21 @@ export class AgentInputCoordinator {
           return;
         }
         state.recovery = null;
+      }
+      if (activePastDispatchHooks && active?.item && signals?.reason === TURN_OUTCOME_UNKNOWN_REASON
+        && this.reportsUnknownOutcome(active.batchItems ?? [active.item])) {
+        if (active.item.autoResume) {
+          this.commitAutoResumeDispatch(sessionId, active.item, 'unconfirmed');
+          this.notifyUnconfirmedAutoResumeTurn(sessionId, active.item);
+        }
+        active.outcomeUnknown = true;
+        state.activeTurn = null;
+        state.stickyError = null;
+        state.error = message ?? state.error;
+        setErrorProjectionSignals(state, signals);
+        this.holdUnknownOutcome(state, active.item, active);
+        this.emit(sessionId);
+        return;
       }
       if (activePastDispatchHooks || directItem || pendingSteerWorkerItem) {
         const item = pendingSteerWorkerItem ?? active?.item ?? directItem ?? null;
@@ -8667,7 +8741,7 @@ export class AgentInputCoordinator {
     const retryQueueHead = state.recovery?.kind === 'queue-head'
       ? this.drainRowAtFront(sessionId, state, state.recovery.clientId)
       : undefined;
-    const errorRetryText = retryQueueHead
+    const errorRetryText = this.hasUnknownOutcome(state) ? null : retryQueueHead
       ? projectionRetryText([retryQueueHead], state.recovery)
       : projectionRetryText(state.pendingQueue, state.recovery);
     const tailRecovery = this.toTailRecovery(state, error, turnError, turnInProgress, errorRetryText);
@@ -8768,7 +8842,7 @@ export class AgentInputCoordinator {
     const id = known && known.epoch === epoch && known.queueHead === queueHead && known.detached === detached
       && known.error === error ? known.id : crypto.randomUUID();
     if (id !== known?.id) this.tailRecoveryIds.set(state, { epoch, queueHead, detached, error, id });
-    if (!turnError || state.errorReason === ACP_POLICY_REFUSAL_REASON) return { id, action: 'dismiss' };
+    if (!turnError || this.hasUnknownOutcome(state) || state.errorReason === ACP_POLICY_REFUSAL_REASON) return { id, action: 'dismiss' };
     const requiresChange = state.errorReason !== ACP_ACTION_REQUIRED_REASON && requiresTailRecoveryChange(turnError);
     if (recovery && errorRetryText !== null) {
       return requiresChange
@@ -8935,6 +9009,7 @@ export class AgentInputCoordinator {
   ): void {
     if (!this.isActiveTurnCurrent(sessionId, active)) return;
     active.vendorTurnGeneration = generation;
+    active.reservedInstanceId = readSessionInstanceId(this.deps.getTurnSessionIdentity?.(sessionId));
     this.yieldSettledStopGeneration(sessionId, generation);
   }
 
@@ -10239,6 +10314,7 @@ export class AgentInputCoordinator {
         ...(head.peerInbox && { peerInbox: head.peerInbox }),
         ...(head.channelGuestInput && { channelGuestInput: head.channelGuestInput }),
         throwOnStartFailure: true,
+        ...(this.reportsUnknownOutcome(items) ? { [REPORT_UNKNOWN_TURN_OUTCOME]: true as const } : {}),
         onVendorTurnReserved: (generation) =>
           this.captureReservedVendorGeneration(sessionId, active, generation),
         ...(reconnectRecovery ? { reconnectRecovery: {
@@ -10403,6 +10479,11 @@ export class AgentInputCoordinator {
       const caughtState = this.states.get(sessionId);
       if (caughtState?.remoteStartupLease?.clientId === head.clientId) {
         this.cancelRemoteStartupLease(caughtState, { clearProjection: true });
+      }
+      active.sendRejected = true;
+      if (active.outcomeUnknown) {
+        await this.supersedeRetriedUserTurns(sessionId, items);
+        return;
       }
       if (this.discardOnStaleActiveTurn(sessionId, active)) return;
       const deliveryUncertain = queuedBatchDeliveryUncertain(batchAttempt, err);
@@ -10674,6 +10755,8 @@ export class AgentInputCoordinator {
       if (deliveryUncertain && latest.recovery) {
         this.deliveryUncertainRecoveries.add(latest.recovery);
       }
+      const outcomeUnknown = isTurnOutcomeUnknownError(err);
+      if (outcomeUnknown) this.holdUnknownOutcome(latest, head, active);
       latest.activeTurn = null;
       const recovering = !rewound && (
         this.recoverPersistedSchedulerPreparation(sessionId, latest, active, head, errorMessage(err), err)
@@ -10708,6 +10791,7 @@ export class AgentInputCoordinator {
       }
       if (
         !uncertainPeerTurn &&
+        !outcomeUnknown &&
         !rewound &&
         !recovering &&
         !switchingProvider &&
@@ -12328,14 +12412,17 @@ export class AgentInputCoordinator {
     outcome: unknown,
     message = errorMessage(outcome),
   ): void {
+    const active = state.activeTurn;
     state.activeTurn = null;
     this.notifyPersistedSendRejected(sessionId, message, item);
-    if (isTurnDispatchUnconfirmedError(outcome) && this.autoResumeAttemptIsCurrent(state, item)) {
+    const outcomeUnknown = isTurnOutcomeUnknownError(outcome);
+    if (outcomeUnknown || (isTurnDispatchUnconfirmedError(outcome) && this.autoResumeAttemptIsCurrent(state, item))) {
       this.commitAutoResumeDispatch(sessionId, item, 'unconfirmed');
       this.notifyUnconfirmedAutoResumeTurn(sessionId, item);
       state.error = message;
       clearErrorProjectionSignals(state);
       state.stickyError = null;
+      if (outcomeUnknown) this.holdUnknownOutcome(state, item, active);
       this.notifyRejectedUserTurn(sessionId, item);
       this.persistTerminalSendError(sessionId, message);
       log.warn('auto-resume send unconfirmed after persist; committed without replay', {
@@ -14813,6 +14900,8 @@ export class AgentInputCoordinator {
       const receipt =
         state?.errorReason === ACP_ACTION_REQUIRED_REASON
           ? this.deps.persistTerminalSendError?.(sessionId, message, attemptToken, state.actionRequired ?? {})
+          : state && this.hasUnknownOutcome(state)
+          ? this.deps.persistTerminalSendError?.(sessionId, message, attemptToken, undefined, TURN_OUTCOME_UNKNOWN_REASON)
           : attemptToken === undefined
           ? this.deps.persistTerminalSendError?.(sessionId, message)
           : this.deps.persistTerminalSendError?.(sessionId, message, attemptToken);

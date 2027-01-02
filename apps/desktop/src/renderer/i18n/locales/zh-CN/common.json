@@ -21128,6 +21128,8 @@
       "switchClaudeSubscriptionTitle": "把当前任务切换到 Claude.ai 订阅并重试",
       "switchingClaudeSubscription": "正在切换到 Claude.ai…",
       "claudeSubscriptionSwitchFailed": "无法切换到 Claude.ai 或重试当前任务：{{msg}}",
+      "turnOutcomeUnknown": "这条消息可能已经执行。请先看看有没有改动；需要再做一次时，复制原文重新发送。",
+      "turnOutcomeUnknownWithAttachments": "这条消息可能已经执行。请先看看有没有改动；需要再做一次时，复制原文重新发送。附件需要重新添加。",
       "codexAppServerRetired": "与 Codex 的连接已断开，本次请求已中断。你可以在当前任务中继续。",
       "codexAuthMissing": "远端 Codex 还没同步登录态（401 Unauthorized）。点击右侧「同步登录态」把本机 Codex 凭证推到远端 Cindy Codex home，然后重试发送。",
       "codexAuthMissingLocal": "本机的「{{provider}}」连接未通过验证。请前往该连接的设置检查登录状态，修复后回到此任务继续。",
