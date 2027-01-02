@@ -734,7 +734,7 @@ export function useFileContent(
     if (displayed.kind !== 'stream') return null;
     const { size, mtimeMs } = displayed.stat;
     const copy = await fetchRemotePreview({ relPath: displayed.stat.relPath, size, mtimeMs }, displayed);
-    return copy.kind === 'cached' && !copy.stale ? copy.cachePath : null;
+    return copy.kind === 'cached' ? copy.cachePath : null;
   }, [workdir, relPath, sourceKey, fetchRemotePreview]);
 
   const videoStream = useMemo(() => ({ downloadInstead, fetchCopy }), [downloadInstead, fetchCopy]);

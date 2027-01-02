@@ -18,6 +18,7 @@ export interface OpenInSystemActionsProps {
   canOpen?: boolean;
   primaryOnly?: boolean;
   onOpened?: () => void;
+  onFetchingChange?: (fetching: boolean) => void;
 }
 
 export function canOpenSystemPreview() {
@@ -50,6 +51,7 @@ export function OpenInSystemActions({
   canOpen = true,
   primaryOnly = false,
   onOpened,
+  onFetchingChange,
 }: OpenInSystemActionsProps) {
   const { t } = useTranslation();
   const isCindyPackage = isCindyPackageFilePath(fileName ?? (typeof absPath === 'string' ? absPath : ''));
@@ -62,8 +64,10 @@ export function OpenInSystemActions({
     const button = event.currentTarget;
     if (typeof absPath === 'string') return action(absPath, button);
     setFetching(true);
+    onFetchingChange?.(true);
     const path = await absPath().catch(() => null);
     setFetching(false);
+    onFetchingChange?.(false);
     if (!button.isConnected) return;
     if (path) await action(path, button);
     else toast.error(t('ccAgent.common.openFailed'));

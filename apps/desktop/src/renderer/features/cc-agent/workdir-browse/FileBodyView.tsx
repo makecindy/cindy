@@ -1745,6 +1745,7 @@ function StreamedVideoPreview({ url, coverUrl, stat, visible, actions }: {
   const [src, setSrc] = useState(url);
   const [ready, setReady] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [copying, setCopying] = useState(false);
   const videoRef = useRef<HTMLVideoElement>(null);
   const resumeAt = useRef(0);
   const downloadInstead = actions?.downloadInstead;
@@ -1758,10 +1759,10 @@ function StreamedVideoPreview({ url, coverUrl, stat, visible, actions }: {
     if (!visible) videoRef.current?.pause();
   }, [visible]);
   useEffect(() => {
-    if (ready || failed || !visible || !downloadInstead) return;
+    if (ready || failed || copying || !visible || !downloadInstead) return;
     const timer = setTimeout(downloadInstead, FIRST_FRAME_TIMEOUT_MS);
     return () => clearTimeout(timer);
-  }, [ready, failed, visible, downloadInstead]);
+  }, [ready, failed, copying, visible, downloadInstead]);
   if (failed) {
     return (
       <div
@@ -1814,7 +1815,7 @@ function StreamedVideoPreview({ url, coverUrl, stat, visible, actions }: {
       </div>
       <VideoFileMeta stat={stat} />
       {actions && (
-        <OpenInSystemActions absPath={actions.fetchCopy} fileName={stat.relPath} className="shrink-0" />
+        <OpenInSystemActions absPath={actions.fetchCopy} fileName={stat.relPath} className="shrink-0" onFetchingChange={setCopying} />
       )}
     </div>
   );

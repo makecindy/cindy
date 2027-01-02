@@ -197,6 +197,36 @@ it('fetches a copy for the system app while the video keeps playing', async () =
   expect(player()).toBe(video);
 });
 
+it('does not treat the time spent fetching a copy for the system app as a failed start', async () => {
+  const copy = Promise.withResolvers<unknown>();
+  fetchRemote.mockReturnValue(copy.promise);
+  const file = await openVideo();
+  fireEvent.click(button('ccAgent.workdirBrowse.unrenderable.openInSystem'));
+  expect(fetchRemote).toHaveBeenCalledTimes(1);
+  await settle(60_000);
+  expect(player()?.getAttribute('src')).toBe(file.url());
+  expect(fetchRemote).toHaveBeenCalledTimes(1);
+  copy.resolve({ ok: true, cachePath: '/cache/trailer.mp4' });
+  await settle();
+  expect(openPath).toHaveBeenCalledExactlyOnceWith('/cache/trailer.mp4');
+  expect(player()?.getAttribute('src')).toBe(file.url());
+  await settle(7_000);
+  expect(fetchRemote).toHaveBeenCalledTimes(1);
+  await settle(1_000);
+  expect(fetchRemote).toHaveBeenCalledTimes(2);
+  expect(player()?.getAttribute('src')).toContain(encodeURIComponent('/cache/trailer.mp4'));
+});
+
+it('opens a stale copy for the system app when the other computer cannot be reached', async () => {
+  fetchRemote.mockResolvedValue({ ok: true, cachePath: '/cache/old.mp4', stale: true });
+  await openVideo();
+  fireEvent.loadedData(player()!);
+  fireEvent.click(button('ccAgent.workdirBrowse.unrenderable.openInSystem'));
+  await settle();
+  expect(openPath).toHaveBeenCalledExactlyOnceWith('/cache/old.mp4');
+  expect(player()).not.toBeNull();
+});
+
 it.each([
   ['an SSH host', { deviceId: null, remoteHostId: 'host' }],
   ['a shared task', { deviceId: SHARED }],
