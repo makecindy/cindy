@@ -17,7 +17,7 @@ import { settleLocalProfileMigrationLock, withLocalProfileMigrationStartupBarrie
 import { admitHostProfile } from './handover-admission.js';
 import { settleHostStop } from './hostStopCore.js';
 import { acquireDesktopStartupBarrier } from './platform-startup-barrier.js';
-import { captureCutoverStartup, monitorOriginalRegistration, openProductionCutover } from './production-cutover.js';
+import { captureCutoverStartup, listenForCutoverClient, monitorOriginalRegistration, openProductionCutover } from './production-cutover.js';
 import { createCoexistenceMonitor } from './profile-coexistence.js';
 import { observeProfileLoss } from './profile-loss.js';
 import { registerDesktop } from '../test-support/register-desktop.js';
@@ -197,6 +197,63 @@ for (const when of ['before', 'after'] as const) test(`a desktop that took the l
     monitor?.close();
     db.close();
   }
+});
+
+const platformBefore = process.platform;
+
+function listenAt(profile: string) {
+  const barrier = { signal: new AbortController().signal, assertCurrent() {}, async release() {} };
+  const endpoint = { instanceId: randomUUID(), baseUrl: 'http://127.0.0.1:18080', pid: process.pid };
+  return listenForCutoverClient({ profile, assertCurrent() {} } as Parameters<typeof listenForCutoverClient>[0], endpoint, 'token', async () => barrier);
+}
+
+test('on Linux a local data lock that already exists but cannot be taken stops the Host from listening, with no leftover to clear', { timeout: 15_000 }, async t => {
+  const profile = profileDirectory(t);
+  writeFileSync(join(profile, registrationName), Buffer.alloc(4096, 'not a database'));
+  if (process.platform !== 'linux') {
+    // the checks below run the Linux branch; other systems already took this lock when the cutover opened
+    Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
+    t.after(() => { Object.defineProperty(process, 'platform', { value: platformBefore, configurable: true }); });
+  }
+  await assert.rejects(listenAt(profile).then(close => close()), { code: 'HANDOVER_UNVERIFIED' });
+});
+
+test("a file that cannot be read while a killed desktop's lock is cleared counts as a change and raises nothing", { timeout: 20_000 }, async t => {
+  const profile = profileDirectory(t);
+  const settings = join(profile, 'settings.json');
+  writeFileSync(settings, '{}');
+  writeFileSync(join(profile, registrationName), '');
+  writeFileSync(join(profile, registrationName + '-journal'), Buffer.alloc(512));
+  const raised: unknown[] = [];
+  const onRaised = (error: unknown) => { raised.push(error); };
+  process.on('uncaughtException', onRaised);
+  t.after(() => process.off('uncaughtException', onRaised));
+  const original = fs.lstatSync;
+  let unreadable = false, refused = 0;
+  fs.lstatSync = ((path: Parameters<typeof original>[0], ...rest: unknown[]) => {
+    if (unreadable && String(path) === settings) { refused++; throw Object.assign(new Error('EACCES: permission denied, lstat'), { code: 'EACCES' }); }
+    return (original as (...args: unknown[]) => unknown)(path, ...rest);
+  }) as typeof original;
+  syncBuiltinESMExports();
+  t.after(() => { fs.lstatSync = original; syncBuiltinESMExports(); });
+  let changes = 0;
+  const exec = Database.prototype.exec;
+  t.mock.method(Database.prototype, 'exec', function (this: Database.Database, sql: string) {
+    if (sql === 'BEGIN IMMEDIATE' && this.name.endsWith(registrationName) && !changes++) {
+      unreadable = true;
+      writeFileSync(settings, '{"changed":true}');
+    }
+    return exec.call(this, sql);
+  });
+  const close = await listenAt(profile);
+  try {
+    // real-wait: the watch callback runs on a later turn of the event loop
+    await delay(300);
+  } finally { await close(); }
+  assert.ok(changes > 0);
+  assert.ok(refused > 0, 'the unreadable file was looked at');
+  assert.equal(existsSync(join(profile, registrationName + '-journal')), false);
+  assert.deepEqual(raised, []);
 });
 
 const otherProcess = {

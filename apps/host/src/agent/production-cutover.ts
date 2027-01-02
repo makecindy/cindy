@@ -82,8 +82,10 @@ async function clearLeftoverJournal(profile: string) {
   const kept = new Map(readdirSync(profile).map(name => [name, inode(name)]));
   let touched = false, report = () => {};
   const watcher = watch(profile, { persistent: false }, (_, name) => {
-    if (name != null && leftovers.includes(name)) report();
-    else if (name == null || name !== registrationLock && (!kept.has(name) || kept.get(name) !== inode(name))) touched = true;
+    try {
+      if (name != null && leftovers.includes(name)) report();
+      else if (name == null || name !== registrationLock && (!kept.has(name) || kept.get(name) !== inode(name))) touched = true;
+    } catch { touched = true; }
   });
   watcher.on('error', () => { touched = true; });
   waitUntilWatching(profile);
@@ -195,7 +197,10 @@ async function listenForProfileClient(lease: Pick<AdmissionLease, 'profile' | 'a
   try {
     if (barrier) {
       await clearLeftoverJournal(lease.profile);
-      if (!lstatSync(join(lease.profile, registrationLock), { bigint: true, throwIfNoEntry: false })) takeRegistrationLock(lease.profile);
+      // macOS and Windows took an existing lock when the cutover opened, and taking it again would look like a writer
+      // to that watch; Linux has no such watch, so an existing lock is only proven usable here.
+      if (process.platform === 'linux' || !lstatSync(join(lease.profile, registrationLock), { bigint: true, throwIfNoEntry: false }))
+        takeRegistrationLock(lease.profile);
       registration = monitorOriginalRegistration(lease.profile);
     }
   } catch (error) { await barrier?.release(); throw error; }
