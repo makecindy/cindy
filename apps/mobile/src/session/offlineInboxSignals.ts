@@ -43,6 +43,24 @@ export function readTaskInboxSignals(live: {
   }, live.activity?.turnInboxPolicy);
 }
 
+export interface OfflineInboxSignalHoldOptions {
+  interactionWaitingOnly?: boolean;
+}
+
+export function readTaskInboxSignalHold(live: {
+  activity: RemoteSessionLiveActivity | null;
+  pendingInteractionCount: number;
+  running: boolean;
+}): { signals: OfflineInboxSignals | undefined; interactionWaitingOnly: boolean } {
+  const signals = readTaskInboxSignals(live);
+  const attentionPhase = live.activity?.attention === true ? live.activity.phase : undefined;
+  const nonInteractionWaiting = attentionPhase === 'error' || attentionPhase === 'needs-interaction';
+  return {
+    signals,
+    interactionWaitingOnly: Boolean(signals?.waiting) && live.pendingInteractionCount > 0 && !nonInteractionWaiting,
+  };
+}
+
 export function readWorkerInboxSignals(
   worker: RemoteSession,
   lead: RemoteSession | undefined,
@@ -59,6 +77,31 @@ export function readWorkerInboxSignals(
     }),
     asking: !!lead && projectOrcaQuestionRows([lead, worker], workerOnly, undefined, true).pendingCounts.has(lead.id),
   });
+}
+
+export function readWorkerInboxSignalHold(
+  worker: RemoteSession,
+  lead: RemoteSession | undefined,
+  live: OrcaQuestionSignals & OrcaWorkerRunStateReader,
+  options?: { readonly mirroredQuestionFlag?: boolean },
+): { signals: OfflineInboxSignals | undefined; interactionWaitingOnly: boolean } {
+  const signals = readWorkerInboxSignals(worker, lead, live);
+  if (!signals?.asking || !lead) return { signals, interactionWaitingOnly: false };
+  const deviceId = worker.deviceLinkDeviceId ?? undefined;
+  const hasPendingQuestion = live.getPendingInteractions(worker.id, deviceId)
+    .some(item => item.request.kind === 'ask_user_question');
+  const activity = live.getSessionLiveActivity(worker.id, deviceId);
+  const nonInteractionActivity = activity?.phase === 'needs-interaction'
+    && (!activity.interactionKind
+      || activity.interactionKind === 'ask_user_question'
+      || (!worker.orcaRemoteLead && worker.orcaRole === 'worker'
+        && (activity.interactionKind === 'permission'
+          || activity.interactionKind === 'plan_review'
+          || activity.interactionKind === 'input_handoff')));
+  return {
+    signals,
+    interactionWaitingOnly: (hasPendingQuestion || Boolean(options?.mirroredQuestionFlag)) && !nonInteractionActivity,
+  };
 }
 
 export function parseOfflineInboxSignals(raw: unknown): OfflineInboxSignals | undefined {
@@ -113,7 +156,11 @@ export function projectUncachedOrcaWorkerInboxSignals(
 }
 
 export function createOfflineInboxSignalHold() {
-  const held = new Map<string, { deviceId: string; signals: OfflineInboxSignals }>();
+  const held = new Map<string, {
+    deviceId: string;
+    signals: OfflineInboxSignals;
+    interactionWaitingOnly: boolean;
+  }>();
   let index: OfflineInboxSignalIndex | null = null;
   const release = (sessionId: string): boolean => {
     if (!held.delete(sessionId)) return false;
@@ -121,15 +168,64 @@ export function createOfflineInboxSignalHold() {
     return true;
   };
   return {
-    hold(sessionId: string, deviceId: string, seen: OfflineInboxSignals | undefined): boolean {
+    hold(
+      sessionId: string,
+      deviceId: string,
+      seen: OfflineInboxSignals | undefined,
+      options?: OfflineInboxSignalHoldOptions,
+    ): boolean {
       const current = held.get(sessionId);
       const signals = mergeOfflineInboxSignals(current?.signals, seen);
-      if (!signals || (signals === current?.signals && deviceId === current.deviceId)) return false;
-      held.set(sessionId, { deviceId, signals });
+      if (!signals) return false;
+      const seenHasWaiting = Boolean(seen?.waiting || seen?.asking);
+      const currentHasWaiting = Boolean(current?.signals.waiting || current?.signals.asking);
+      const seenInteractionOnly = options?.interactionWaitingOnly === true;
+      const interactionWaitingOnly = !seenHasWaiting
+        ? (current?.interactionWaitingOnly ?? false)
+        : currentHasWaiting
+          ? (current?.interactionWaitingOnly ?? false) && seenInteractionOnly
+          : seenInteractionOnly;
+      const visibleChanged = !current || signals !== current.signals || deviceId !== current.deviceId;
+      if (!visibleChanged && interactionWaitingOnly === current.interactionWaitingOnly) return false;
+      held.set(sessionId, { deviceId, signals, interactionWaitingOnly });
+      if (visibleChanged) index = null;
+      return visibleChanged;
+    },
+    release,
+    releaseInteractionWaiting(
+      sessionId: string,
+      remaining?: { readonly hasAny: boolean; readonly hasQuestion: boolean },
+    ): boolean {
+      const current = held.get(sessionId);
+      if (!current || !current.interactionWaitingOnly) {
+        return false;
+      }
+      const clearWaiting = Boolean(current.signals.waiting) && !(remaining?.hasAny ?? false);
+      const clearAsking = Boolean(current.signals.asking) && !(remaining?.hasQuestion ?? false);
+      if (!clearWaiting && !clearAsking) {
+        return false;
+      }
+      const next: Partial<Record<InboxSignalFlag, boolean>> = {};
+      for (const flag of INBOX_SIGNAL_FLAGS) {
+        if (!current.signals[flag]) continue;
+        if (flag === 'waiting' && clearWaiting) continue;
+        if (flag === 'asking' && clearAsking) continue;
+        next[flag] = true;
+      }
+      const stillWaiting = Boolean(next.waiting || next.asking);
+      const signals = presentSignals(next, current.signals.turnInboxPolicy);
+      if (signals) {
+        held.set(sessionId, {
+          deviceId: current.deviceId,
+          signals,
+          interactionWaitingOnly: stillWaiting ? current.interactionWaitingOnly : false,
+        });
+      } else {
+        held.delete(sessionId);
+      }
       index = null;
       return true;
     },
-    release,
     releaseWhere(matches: (sessionId: string, deviceId: string) => boolean): boolean {
       let released = false;
       for (const [sessionId, { deviceId }] of held) {
