@@ -449,4 +449,34 @@ describe('mobileRemoteDesktopSessionStore', () => {
     await probeMobileRemoteDesktopSessions(probeInvoke, 'desktop-ooo-cap', { now: () => 20_000 });
     expect(probeSpy).toHaveBeenCalledTimes(2);
   });
+
+  it('allows a newer in-flight probe to restore ready after an older lockScreen reports disabled', async () => {
+    let rejectLock!: (error: Error) => void;
+    let resolveProbe!: (reply: unknown) => void;
+    const lockInvoke = vi.fn(
+      () => new Promise<unknown>((_resolve, reject) => {
+        rejectLock = reject;
+      }),
+    ) as unknown as MachineStatusInvoker;
+    const probeInvoke = vi.fn(
+      () => new Promise<unknown>((resolve) => {
+        resolveProbe = resolve;
+      }),
+    ) as unknown as MachineStatusInvoker;
+
+    const lockPromise = lockMobileRemoteDesktopScreen(lockInvoke, 'desktop-newer-inflight');
+    const probePromise = probeMobileRemoteDesktopSessions(probeInvoke, 'desktop-newer-inflight', {
+      force: true,
+      now: () => 2_000,
+    });
+
+    rejectLock(new Error('DESKTOP_DISABLED'));
+    await lockPromise;
+    expect(mobileRemoteDesktopSessionStore.getSnapshot().entries.get('desktop-newer-inflight')?.kind).toBe('disabled');
+
+    resolveProbe({ version: 1, sessions: [] });
+    const entry = await probePromise;
+    expect(entry.kind).toBe('ready');
+    expect(mobileRemoteDesktopSessionStore.getSnapshot().entries.get('desktop-newer-inflight')?.kind).toBe('ready');
+  });
 });

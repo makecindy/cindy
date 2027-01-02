@@ -388,7 +388,6 @@ export async function lockMobileRemoteDesktopScreen(
       if (isDeviceCurrent()) {
         const fetchedAt = Date.now();
         committedSeq.set(deviceId, seq);
-        bumpEpoch(deviceId);
         probedAt.set(deviceId, fetchedAt);
         entries.set(deviceId, { kind: 'disabled', fetchedAt });
         publish();
