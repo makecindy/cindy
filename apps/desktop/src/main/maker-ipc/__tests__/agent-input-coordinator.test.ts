@@ -93,6 +93,7 @@ import {
   taskActionInputEditGuard,
   type PersistedLocalTaskActionAuth,
 } from '../taskActionAuthorization.js';
+import { TaskActionLeaseBook } from '../taskActionLease.js';
 import { isBotCandidateUnavailable } from '../botCandidateRecovery.js';
 import { computeModelGroupSwitchOffer } from '../../model-groups/switchOffer.js';
 import { createSessionRuntimeFallback } from '../sessionRuntimeFallback.js';
@@ -968,6 +969,87 @@ describe('task action dispatch authorization', () => {
     }
     expect(h.onUndispatchedUserTurn).not.toHaveBeenCalled();
   });
+
+  it.each(['first', 'queued', 'expired', 'revoked', 'changed during hook', 'changed after hook'] as const)(
+    'checks task action delivery across a ghost rewrite (%s)', async scenario => {
+      const h = createHarness(), sid = 'rewrite-target';
+      const delivered = vi.fn(), settled = vi.fn(async () => {});
+      let now = 0;
+      const leases = new TaskActionLeaseBook(() => now);
+      leases.open('sender', 'receipt');
+      const validate = vi.fn(() => leases.assertCurrent('sender', 'receipt'));
+      const item = makeSessionBatchItem('original');
+      bindTaskActionInput(sid, item, Object.assign(validate, { onSettled: settled }));
+      h.setScreenUserMessage(async (_id, _text, row) => {
+        if (scenario === 'expired') now += 61 * 60_000;
+        if (scenario === 'revoked') leases.renew('sender', { renew: [], revoke: ['receipt'] });
+        if (scenario === 'changed during hook') row.text = 'unapproved';
+        return {
+          action: 'rewrite', ghostId: 'g', ghostName: 'guard',
+          text: scenario === 'changed during hook' ? 'original' : 'rewritten',
+        };
+      });
+      h.onUserMessageRewritten.mockImplementation((_id, row) => {
+        if (scenario === 'changed after hook') row.text = 'original';
+      });
+      h.onDiscardedQueuedMessage.mockImplementation((_id, row) => { void settleTaskActionInput(row); });
+      h.onDispatchedUserTurn.mockImplementation(async (_id, row) => { await settleTaskActionInput(row); });
+      h.sendToAgent.mockImplementation(async (id, message, _create, opts) => {
+        await opts[MCP_APP_MESSAGE_GUARD]?.();
+        await persistQueuedUserMessage(id, opts);
+        delivered(message);
+        return sendSuccess();
+      });
+      await h.coordinator.ensureQueueRestored(sid);
+      h.setRunning(scenario === 'queued');
+      h.coordinator.enqueue(sid, item, { handoffFirstInput: scenario === 'first' });
+      if (scenario === 'queued') {
+        h.setRunning(false);
+        h.coordinator.onTurnEvent(sid, 'done');
+      }
+      await vi.waitFor(() => expect(settled).toHaveBeenCalledOnce());
+      expect(h.onUserMessageRewritten).toHaveBeenCalledOnce();
+      if (scenario === 'first' || scenario === 'queued') {
+        expect(delivered).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ content: 'rewritten' }));
+        expect(mocks.createMessage.mock.calls[0]?.[1]).toMatchObject({ clientId: 'original', content: 'rewritten' });
+        expect(h.onDiscardedQueuedMessage).not.toHaveBeenCalled();
+      } else {
+        expect(h.onDiscardedQueuedMessage).toHaveBeenCalledOnce();
+        expect(mocks.createMessage).not.toHaveBeenCalled();
+        expect(delivered).not.toHaveBeenCalled();
+      }
+      if (scenario === 'expired' || scenario === 'revoked') expect(validate).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it.each(['valid', 'wrong target', 'wrong client', 'wrong body'] as const)(
+    'checks the original task action before steering a ghost rewrite (%s)', async scenario => {
+      const h = createHarness(), sid = 'steer-target';
+      h.coordinator.enqueue(sid, makeItem('first', 'start'));
+      await flush();
+      const item = makeItem('follow-up', 'original');
+      bindTaskActionInput(scenario === 'wrong target' ? 'other' : sid, item, async () => {});
+      if (scenario === 'wrong client') item.clientId = 'another';
+      if (scenario === 'wrong body') item.text = 'unapproved';
+      h.setScreenUserMessage(async () => ({ action: 'rewrite', ghostId: 'g', ghostName: 'guard', text: 'rewritten' }));
+      const delivered = vi.fn();
+      h.steerToAgent.mockImplementation(async (_id, message, opts) => {
+        await opts?.[MCP_APP_MESSAGE_GUARD]?.();
+        delivered(message);
+      });
+      h.coordinator.enqueue(sid, item);
+      const ok = await h.coordinator.steer(sid, item, { removeFromQueue: true });
+      expect(h.onUserMessageRewritten).toHaveBeenCalledOnce();
+      expect(ok).toBe(scenario === 'valid');
+      if (ok) {
+        expect(delivered).toHaveBeenCalledExactlyOnceWith({ type: 'user', content: 'rewritten' });
+        expect(mocks.createMessage.mock.calls[1]?.[1]).toMatchObject({ clientId: 'follow-up', content: 'rewritten' });
+      } else {
+        expect(delivered).not.toHaveBeenCalled();
+        expect(mocks.createMessage).toHaveBeenCalledOnce();
+      }
+    },
+  );
 
   describe('recovery of an accepted task action turn', () => {
     const TAKEOVER = { error: 'API Error: Connection closed mid-response.', attempt: 1, maxAttempts: 5, sessionTotal: 1 } as const;
@@ -5518,6 +5600,115 @@ describe('AgentInputCoordinator trusted session reference snapshots', () => {
     );
     expect(latestProjection(h.projections).pendingQueue).toHaveLength(0);
   });
+
+  async function restoredAuthorizedSteer() {
+    const sid = 'restored-steer';
+    const original = 'Review cindy://session/source-session';
+    const item = makeItem('quoted', original, {
+      sessionRefs: [{ sessionId: 'source-session', deviceId: 'source-device' }],
+      trustedSessionReferenceContexts: [trustedContext],
+      sessionReferencesRequireTrustedSnapshot: true,
+    });
+    const baseline = { senderSessionId: 'sender', senderClearedAt: null, senderClearBoundaryMs: null };
+    const live = createHarness();
+    await live.coordinator.ensureQueueRestored(sid);
+    live.setRunning(true);
+    bindTaskActionInput(sid, item, tagLocalTaskActionDeliveryGuard(async () => {}, baseline));
+    live.coordinator.enqueue(sid, item);
+    const snapshot = JSON.parse(JSON.stringify(live.persistQueueSnapshot.mock.calls.at(-1)?.[1]));
+    expect(snapshot[0].localTaskActionAuth).toBeDefined();
+    expect(snapshot[0].trustedSessionReferenceContexts).toBeUndefined();
+
+    const validate = vi.fn(async () => {});
+    const h = createHarness({
+      restoreLocalTaskActionGuard: () => tagLocalTaskActionDeliveryGuard(validate, baseline),
+    });
+    h.setLoadQueueSnapshot(async () => snapshot);
+    await h.coordinator.ensureQueueRestored(sid);
+    h.setRunning(true);
+    h.steerToAgent.mockImplementation(async (_id, _message, opts) => {
+      await opts?.[MCP_APP_MESSAGE_GUARD]?.();
+      throw new Error('failed before delivery');
+    });
+    const delivered = vi.fn();
+    h.sendToAgent.mockImplementation(async (id, message, _create, opts) => {
+      await opts[MCP_APP_MESSAGE_GUARD]?.();
+      await persistQueuedUserMessage(id, opts);
+      delivered(typeof message === 'string' ? message : message.content);
+      return sendSuccess();
+    });
+    const steer = () => h.coordinator.steer(sid, item, { removeFromQueue: true });
+    return { h, sid, original, steer, validate, delivered };
+  }
+
+  it.each(['allow', 'rewrite'] as const)(
+    'delivers the rewritten restored reference after a failed steer and a second %s', async second => {
+      const { h, sid, original, steer, delivered, validate } = await restoredAuthorizedSteer();
+      const screened: string[] = [];
+      h.setScreenUserMessage(async (_id, text) => {
+        screened.push(text);
+        if (screened.length === 2 && second === 'allow') return { action: 'allow' };
+        return { action: 'rewrite', ghostId: 'g', ghostName: 'guard', text: screened.length === 1 ? 'first rewrite' : 'second rewrite' };
+      });
+      await expect(steer()).resolves.toBe(false);
+      expect(h.onSteerAccepted).not.toHaveBeenCalled();
+      const queued = h.coordinator.getProjection(sid).pendingQueue.map(row => row.text);
+      h.setRunning(false);
+      h.coordinator.resume(sid);
+      await vi.waitFor(() => expect(h.onDispatchedUserTurn.mock.calls.length + h.onDiscardedQueuedMessage.mock.calls.length).toBe(1));
+      const expected = second === 'allow' ? 'first rewrite' : 'second rewrite';
+      expect({
+        queued, screened,
+        discarded: h.onDiscardedQueuedMessage.mock.calls.length,
+        sent: delivered.mock.calls.map(([text]) => text),
+        writes: mocks.createMessage.mock.calls.length,
+      }, second).toEqual({
+        queued: ['first rewrite'], screened: [original, 'first rewrite'],
+        discarded: 0, sent: [expected], writes: 1,
+      });
+      expect(validate).toHaveBeenCalledTimes(3);
+      expect(mocks.createMessage.mock.calls[0]?.[1]).toMatchObject({ clientId: 'quoted', content: expected });
+      expect(h.onAcceptedQueuedMessage).toHaveBeenCalledExactlyOnceWith(sid, expect.objectContaining({ clientId: 'quoted' }), true);
+    },
+  );
+
+  it.each(['edit', 'remove', 'move', 'clear', 'replace'] as const)(
+    'respects a queue %s while a restored steer waits for its rewrite', async action => {
+      const { h, sid, original, steer } = await restoredAuthorizedSteer();
+      const entered = deferred<void>();
+      const release = deferred<void>();
+      h.setScreenUserMessage(async () => {
+        entered.resolve();
+        await release.promise;
+        return { action: 'rewrite', ghostId: 'g', ghostName: 'guard', text: 'rewritten' };
+      });
+      h.coordinator.enqueue(sid, makeItem('other', 'other'));
+      const pending = steer();
+      await entered.promise;
+      if (action === 'edit' || action === 'remove') {
+        h.coordinator.stop(sid, { keepQueue: true, pauseQueue: true });
+        if (action === 'edit') h.coordinator.updateText(sid, 'quoted', 'edited');
+        else h.coordinator.remove(sid, 'quoted');
+      }
+      if (action === 'move') h.coordinator.move(sid, 'other', 0);
+      if (action === 'clear') h.coordinator.clearSession(sid);
+      if (action === 'replace') h.coordinator.updateQueuedWorkingDir(sid, '/new-project');
+      release.resolve();
+      await expect(pending).resolves.toBe(false);
+      const queue = h.coordinator.getProjection(sid).pendingQueue;
+      const expected = {
+        edit: ['edited', 'other'], remove: ['other'], move: ['other', 'rewritten'], clear: [], replace: [original, 'other'],
+      };
+      expect(queue.map(row => row.text)).toEqual(expected[action]);
+      expect(h.steerToAgent).toHaveBeenCalledTimes(action === 'move' ? 1 : 0);
+      expect(h.sendToAgent).not.toHaveBeenCalled();
+      if (action === 'replace') {
+        expect(queue[0]?.workingDir).toBe('/new-project');
+        const row = h.coordinator.getQueueControlSnapshot(sid).pendingQueue[0]!;
+        await expect(taskActionInputGuard(sid, row)!()).resolves.toBeUndefined();
+      }
+    },
+  );
 
   it('merges a fresh device-link snapshot into a restored marker-only queued steer', async () => {
     const h = createHarness();
