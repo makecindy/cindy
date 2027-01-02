@@ -56,8 +56,11 @@ export class PathWatchServer {
         if (answered) {
           const gap = heartbeat && this.mayHaveMissedChanges;
           if (gap) this.mayHaveMissedChanges = false;
-          this.post({ type: 'alive', gap });
-        } else this.mayHaveMissedChanges = true;
+          this.post({ type: 'alive', heartbeat, gap });
+        } else {
+          this.mayHaveMissedChanges = true;
+          this.post({ type: 'unanswered' });
+        }
         if (heartbeat) this.requests.unshift(...this.failed.values());
         if (this.requests.length > 0) this.apply();
       }
@@ -90,22 +93,26 @@ export class PathWatchServer {
   private apply(): void {
     const requests = this.requests;
     this.requests = [];
-    const added: number[] = [];
+    const older = [...this.watchers.keys()];
+    const opened: number[] = [];
     let rebuilt = false;
     for (const request of requests) {
       if (request.op === 'watch') {
-        if (this.open(request)) added.push(request.id);
+        if (!this.open(request)) continue;
+        opened.push(request.id);
+        rebuilt = true;
       } else {
         this.watchers.get(request.id)?.close();
         this.failed.delete(request.id);
         if (this.watchers.delete(request.id)) rebuilt = true;
       }
     }
-    if (added.length === 0 && !rebuilt) return;
-    if (this.watchers.size > added.length) this.mayHaveMissedChanges = true;
+    if (!rebuilt) return;
+    if (older.some(id => this.watchers.has(id))) this.mayHaveMissedChanges = true;
     this.waitForStream();
     this.flushEvents();
-    if (added.length > 0) this.post({ type: 'covered', ids: added });
+    const ids = opened.filter(id => this.watchers.has(id));
+    if (ids.length > 0) this.post({ type: 'covered', ids });
   }
 
   private open(request: WatchRequest): boolean {

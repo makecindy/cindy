@@ -52,7 +52,7 @@ it('forwards names unchanged and asks the caller to re-read once its own watch i
   children[0]!.emit({ type: 'events', events: [{ id: 2, event: 'change', name: 'a.json' }] });
   expect(late.mock.calls).toEqual([['rename', null], ['change', 'a.json']]);
   expect(early).toHaveBeenCalledTimes(1);
-  children[0]!.emit({ type: 'alive', gap: true });
+  children[0]!.emit({ type: 'alive', heartbeat: true, gap: true });
   expect(early).toHaveBeenCalledTimes(2);
   expect(late).toHaveBeenCalledTimes(3);
 });
@@ -65,7 +65,7 @@ it('throws an unreadable path synchronously and keeps no intent for it', async (
 });
 
 it.each([
-  ['silence after working', PROOF_TIMEOUT_MS, (child: FakeChild) => child.emit({ type: 'alive', gap: false })],
+  ['silence after working', PROOF_TIMEOUT_MS, (child: FakeChild) => child.emit({ type: 'alive', heartbeat: true, gap: false })],
   ['silence while starting', START_TIMEOUT_MS, () => undefined],
 ] as const)('replaces the process after %s, re-registers every open watch and has it re-read', async (_name, timeout, before) => {
   const { client, children, probes } = await setup();
@@ -98,7 +98,7 @@ it('stays on the same process while proof keeps arriving', async () => {
   children[0]!.emit({ type: 'covered', ids: [1] });
   for (let beat = 0; beat < 5; beat++) {
     await vi.advanceTimersByTimeAsync(PROOF_TIMEOUT_MS - 1);
-    children[0]!.emit({ type: 'alive', gap: false });
+    children[0]!.emit({ type: 'alive', heartbeat: true, gap: false });
   }
   expect(children).toHaveLength(1);
 });
@@ -116,17 +116,31 @@ it('keeps callers registered through stream failures and backs off until a proce
     await vi.advanceTimersByTimeAsync(1);
     expect(children).toHaveLength(count + 1);
   }
-  children.at(-1)!.emit({ type: 'alive', gap: false });
+  children.at(-1)!.emit({ type: 'alive', heartbeat: true, gap: false });
   children.at(-1)!.emitExit(1);
   await vi.advanceTimersByTimeAsync(500);
   expect(children).toHaveLength(5);
   expect(error).not.toHaveBeenCalled();
 });
 
+it('keeps backing off when every new process answers first and then fails to start the stream', async () => {
+  const { client, children } = await setup();
+  client.watch('/dir', {}, vi.fn());
+  for (const delay of [500, 1_000, 2_000, 4_000, 8_000, 16_000, 30_000, 30_000]) {
+    const count = children.length;
+    children.at(-1)!.emit({ type: 'alive', heartbeat: false, gap: false });
+    children.at(-1)!.emit({ type: 'stream-failed', code: 'EMFILE' });
+    await vi.advanceTimersByTimeAsync(delay - 1);
+    expect(children).toHaveLength(count);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(children).toHaveLength(count + 1);
+  }
+});
+
 it('does not count finished requests as proof of health', async () => {
   const { client, children } = await setup();
   client.watch('/dir', {}, vi.fn());
-  children[0]!.emit({ type: 'alive', gap: false });
+  children[0]!.emit({ type: 'alive', heartbeat: true, gap: false });
   for (let elapsed = 0; elapsed < PROOF_TIMEOUT_MS; elapsed += 15_000) {
     children[0]!.emit({ type: 'covered', ids: [1] });
     await vi.advanceTimersByTimeAsync(15_000);
@@ -150,6 +164,20 @@ it('says a watch is live only while a process covers it, so caches stop trusting
   expect(isPathWatchLive(watcher)).toBe(true);
 });
 
+it('restores only the folders that are really covered once missed probes are made up for', async () => {
+  const { client, children } = await setup();
+  const covered = client.watch('/covered', {}, vi.fn());
+  const broken = client.watch('/broken', {}, vi.fn());
+  const child = children[0]!;
+  child.emit({ type: 'path-error', id: 2, code: 'EACCES' });
+  child.emit({ type: 'unanswered' });
+  child.emit({ type: 'covered', ids: [1] });
+  child.emit({ type: 'alive', heartbeat: false, gap: false });
+  expect([covered, broken].map(isPathWatchLive)).toEqual([false, false]);
+  child.emit({ type: 'alive', heartbeat: true, gap: true });
+  expect([covered, broken].map(isPathWatchLive)).toEqual([true, false]);
+});
+
 it('runs each listener in the async context that opened the watch', async () => {
   const { client, children } = await setup();
   const scope = new AsyncLocalStorage<string>();
@@ -171,7 +199,7 @@ it('closes at once, emits close once, and drops events already on their way', as
   await new Promise<void>(resolve => process.nextTick(resolve));
   expect(closed).toHaveBeenCalledOnce();
   children[0]!.emit({ type: 'events', events: [{ id: 1, event: 'change', name: 'late' }] });
-  children[0]!.emit({ type: 'alive', gap: true });
+  children[0]!.emit({ type: 'alive', heartbeat: true, gap: true });
   expect(listener).not.toHaveBeenCalled();
   expect(children[0]!.sent.at(-1)).toEqual({ op: 'close', id: 1 });
 });

@@ -30,6 +30,7 @@ interface Entry {
   recursive: boolean;
   listener: PathWatchListener;
   watcher: RemotePathWatcher;
+  mounted: boolean;
 }
 
 class RemotePathWatcher extends EventEmitter implements PathWatcher {
@@ -51,6 +52,7 @@ export class PathWatchClient {
   private proofTimer: ReturnType<typeof setTimeout> | null = null;
   private restartTimer: ReturnType<typeof setTimeout> | null = null;
   private failures = 0;
+  private answering = true;
   private isReady = false;
   private disposed = false;
 
@@ -66,7 +68,7 @@ export class PathWatchClient {
     const watcher = new RemotePathWatcher(() => this.release(id));
     if (this.disposed) return watcher;
     this.deps.assertReadable(target);
-    const entry = { path: target, recursive: options.recursive === true, listener: AsyncResource.bind(listener), watcher };
+    const entry = { path: target, recursive: options.recursive === true, listener: AsyncResource.bind(listener), watcher, mounted: false };
     this.entries.set(id, entry);
     if (this.child) this.register(this.child, id, entry);
     else this.startIfNeeded();
@@ -118,7 +120,9 @@ export class PathWatchClient {
     const probeDir = this.probeDir;
     this.child = null;
     this.probeDir = null;
-    for (const entry of this.entries.values()) entry.watcher.live = false;
+    this.answering = true;
+    for (const entry of this.entries.values()) entry.mounted = false;
+    this.refreshLive();
     child?.kill();
     if (probeDir) this.deps.removeProbeDir(probeDir);
   }
@@ -150,9 +154,16 @@ export class PathWatchClient {
         for (const id of message.ids) this.cover(id);
         return;
       case 'alive':
-        this.failures = 0;
+        if (message.heartbeat) this.failures = 0;
         this.armProofTimer(PROOF_TIMEOUT_MS);
-        if (message.gap) for (const id of [...this.entries.keys()]) this.notify(id, 'rename', null);
+        if (!message.gap) return;
+        this.answering = true;
+        this.refreshLive();
+        for (const id of [...this.entries.keys()]) this.notify(id, 'rename', null);
+        return;
+      case 'unanswered':
+        this.answering = false;
+        this.refreshLive();
         return;
       case 'path-error':
         this.deps.log.warn('path watch will be retried', { code: message.code });
@@ -172,10 +183,15 @@ export class PathWatchClient {
     }
   }
 
+  private refreshLive(): void {
+    for (const { watcher, mounted } of this.entries.values()) watcher.live = mounted && this.answering;
+  }
+
   private cover(id: number): void {
     const entry = this.entries.get(id);
     if (!entry) return;
-    entry.watcher.live = true;
+    entry.mounted = true;
+    this.refreshLive();
     this.notify(id, 'rename', null);
   }
 }

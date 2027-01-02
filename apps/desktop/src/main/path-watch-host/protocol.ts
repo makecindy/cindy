@@ -11,6 +11,7 @@ export interface PathWatchEvent {
 export type PathWatchMessage =
   | { type: 'events'; events: PathWatchEvent[] }
   | { type: 'covered'; ids: number[] }
-  | { type: 'alive'; gap: boolean }
+  | { type: 'alive'; heartbeat: boolean; gap: boolean }
+  | { type: 'unanswered' }
   | { type: 'path-error'; id: number; code: string }
   | { type: 'stream-failed'; code: string };
