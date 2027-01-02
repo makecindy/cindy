@@ -4,13 +4,14 @@ import path from 'node:path';
 
 import type { AgentKind, ModelRegistry, Provider } from '@cindy/model-providers';
 
-import { modelCostQuote, modelPricingKey } from '../../shared/modelPriceQuote.js';
+import { modelPricingKey } from '../../shared/modelPriceQuote.js';
 import {
   DEEPSEEK_TIME_OF_USE_SCHEDULE,
   isTimeOfUseSchedule,
 } from '../../shared/deepseekTimeOfUse.js';
 import {
   accountReferencePriceQuote as providerReferencePriceQuote,
+  accountModelCostQuote,
   blocksStaticModelCostFallback,
   isOfficialDeepSeekDirectTarget,
   providerRegistryTariffEndedAt,
@@ -550,7 +551,7 @@ export function modelPriceOverrideReference(
   ) {
     return undefined;
   }
-  return modelCostQuote(providerId, model);
+  return accountModelCostQuote(provider, model, agent);
 }
 
 function resolveOverrideProvider(
