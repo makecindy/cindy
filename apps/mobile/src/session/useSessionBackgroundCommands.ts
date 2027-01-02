@@ -21,6 +21,7 @@ type BackgroundCommandsQuery = {
 export interface SessionBackgroundCommands {
   commands: readonly BackgroundCommand[];
   failure: BackgroundCommandsFailure | null;
+  hasSnapshot: boolean;
   refresh(): Promise<BackgroundCommand[] | null>;
 }
 
@@ -29,18 +30,27 @@ const INTERACTIVE_POLL_MS = 5_000;
 const FAILURE_POLL_MS = 15_000;
 const NO_COMMANDS: readonly BackgroundCommand[] = [];
 
-type Snapshot = { scope: string; commands: readonly BackgroundCommand[]; failure: BackgroundCommandsFailure | null };
+type Snapshot = {
+  sessionScope: string;
+  pollScope: string;
+  commands: readonly BackgroundCommand[];
+  failure: BackgroundCommandsFailure | null;
+};
 
 export function useSessionBackgroundCommands({
   enabled, interactive = false, deviceId, sessionId, invoke, accountGeneration, connectionEpoch,
 }: BackgroundCommandsQuery): SessionBackgroundCommands {
-  const scope = enabled ? JSON.stringify([accountGeneration, deviceId, sessionId, connectionEpoch]) : null;
+  const sessionScope = enabled ? JSON.stringify([accountGeneration, deviceId, sessionId]) : null;
+  const pollScope = enabled ? JSON.stringify([accountGeneration, deviceId, sessionId, connectionEpoch]) : null;
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const refreshRef = useRef<(() => Promise<BackgroundCommand[] | null>) | null>(null);
 
   useEffect(() => {
-    if (!scope) {
-      setSnapshot(null);
+    if (!sessionScope) setSnapshot(null);
+  }, [sessionScope]);
+
+  useEffect(() => {
+    if (!sessionScope || !pollScope) {
       return;
     }
     const pollMs = interactive ? INTERACTIVE_POLL_MS : IDLE_POLL_MS;
@@ -64,8 +74,9 @@ export function useSessionBackgroundCommands({
         const commands = pickBackgroundCommands(result);
         if (seq > applied) {
           applied = seq;
-          setSnapshot(previous => previous?.scope === scope && previous.failure === null
-            && sameBackgroundCommands(previous.commands, commands) ? previous : { scope, commands, failure: null });
+          setSnapshot(previous => previous?.sessionScope === sessionScope && previous.pollScope === pollScope
+            && previous.failure === null && sameBackgroundCommands(previous.commands, commands)
+            ? previous : { sessionScope, pollScope, commands, failure: null });
         }
         return commands;
       } catch (error) {
@@ -73,8 +84,9 @@ export function useSessionBackgroundCommands({
         const failure = classifyBackgroundCommandsFailure(error);
         if (seq > applied) {
           applied = seq;
-          setSnapshot(previous => previous?.scope === scope && previous.failure === failure ? previous
-            : { scope, commands: NO_COMMANDS, failure });
+          setSnapshot(previous => previous?.sessionScope === sessionScope && previous.pollScope === pollScope
+            && previous.failure === failure
+            ? previous : { sessionScope, pollScope, commands: NO_COMMANDS, failure });
         }
         if (failure !== 'unreachable') terminal = true;
         return null;
@@ -104,9 +116,14 @@ export function useSessionBackgroundCommands({
       clearTimeout(timer);
       refreshRef.current = null;
     };
-  }, [deviceId, interactive, invoke, scope, sessionId]);
+  }, [deviceId, interactive, invoke, pollScope, sessionId, sessionScope]);
 
   const refresh = useCallback(() => refreshRef.current?.() ?? Promise.resolve(null), []);
-  const current = snapshot && snapshot.scope === scope ? snapshot : null;
-  return { commands: current?.commands ?? NO_COMMANDS, failure: current?.failure ?? null, refresh };
+  const current = snapshot && snapshot.sessionScope === sessionScope ? snapshot : null;
+  return {
+    commands: current?.commands ?? NO_COMMANDS,
+    failure: current?.failure ?? null,
+    hasSnapshot: current !== null,
+    refresh,
+  };
 }

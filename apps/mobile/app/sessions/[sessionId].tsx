@@ -15200,6 +15200,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             invoke={invoke}
             commands={sessionBackgroundCommands.commands}
             failure={backgroundCommandsFailure}
+            hasSnapshot={sessionBackgroundCommands.hasSnapshot}
             refresh={sessionBackgroundCommands.refresh}
             canStop={!isSharedTaskPeer(deviceId)}
             onClose={() => setBackgroundCommandsOpen(false)}

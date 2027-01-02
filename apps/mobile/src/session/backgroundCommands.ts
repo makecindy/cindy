@@ -34,25 +34,42 @@ export function pickBackgroundCommands(result: unknown): BackgroundCommand[] {
   return [...picked.values()];
 }
 
-export function sameBackgroundCommands(a: readonly BackgroundCommand[], b: readonly BackgroundCommand[]): boolean {
-  return a.length === b.length && a.every((task, index) => (
-    task.taskId === b[index].taskId && task.title === b[index].title
-    && task.service === b[index].service && task.toolUseId === b[index].toolUseId
-  ));
+export function sameBackgroundCommand(a: BackgroundCommand, b: BackgroundCommand): boolean {
+  return a.taskId === b.taskId && a.title === b.title && a.service === b.service && a.toolUseId === b.toolUseId;
 }
 
-function errorCode(error: unknown): string {
-  if (error instanceof DeviceLinkError) return error.code;
-  const code = (error as { code?: unknown } | null)?.code;
-  return typeof code === 'string' ? code : '';
+export function sameBackgroundCommands(a: readonly BackgroundCommand[], b: readonly BackgroundCommand[]): boolean {
+  return a.length === b.length && a.every((task, index) => sameBackgroundCommand(task, b[index]));
+}
+
+function errorCodes(error: unknown): string[] {
+  const codes: string[] = [];
+  if (error instanceof DeviceLinkError && error.code) codes.push(error.code);
+  else {
+    const code = (error as { code?: unknown } | null)?.code;
+    if (typeof code === 'string' && code) codes.push(code);
+  }
+  const message = error instanceof Error
+    ? error.message
+    : typeof (error as { message?: unknown } | null)?.message === 'string'
+      ? (error as { message: string }).message
+      : typeof error === 'string' ? error : '';
+  for (const match of message.matchAll(/\[([A-Z0-9_]+)\]/g)) {
+    if (match[1]) codes.push(match[1]);
+  }
+  return codes;
 }
 
 export function classifyBackgroundCommandsFailure(error: unknown): BackgroundCommandsFailure {
-  const code = errorCode(error);
-  if (code === 'CHANNEL_NOT_ALLOWED' || code === 'DEVICE_LINK_CHANNEL_NOT_ALLOWED' || code === 'UNSUPPORTED_CAPABILITY') {
+  const codes = errorCodes(error);
+  if (codes.some(code => (
+    code === 'CHANNEL_NOT_ALLOWED'
+    || code === 'DEVICE_LINK_CHANNEL_NOT_ALLOWED'
+    || code === 'UNSUPPORTED_CAPABILITY'
+  ))) {
     return 'unsupported';
   }
-  if (code === 'ACCESS_REVOKED') return 'revoked';
+  if (codes.includes('ACCESS_REVOKED')) return 'revoked';
   return 'unreachable';
 }
 

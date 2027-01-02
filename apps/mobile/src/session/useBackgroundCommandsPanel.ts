@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { useDeviceLink } from '@/device-link/DeviceLinkContext';
 import {
   classifyBackgroundCommandsFailure,
+  sameBackgroundCommand,
   type BackgroundCommand,
   type BackgroundCommandOutputResult,
   type BackgroundCommandsFailure,
@@ -27,6 +28,7 @@ export interface BackgroundCommandsPanelInput {
   invoke: Invoke;
   commands: readonly BackgroundCommand[];
   failure: BackgroundCommandsFailure | null;
+  hasSnapshot?: boolean;
   refresh(): Promise<BackgroundCommand[] | null>;
   canStop: boolean;
 }
@@ -44,13 +46,23 @@ export interface BackgroundCommandsPanel {
 const OUTPUT_POLL_MS = 5_000;
 
 function mergeKnown(known: readonly BackgroundCommand[], commands: readonly BackgroundCommand[]): readonly BackgroundCommand[] {
-  const ids = new Set(known.map(command => command.taskId));
-  const added = commands.filter(command => !ids.has(command.taskId));
-  return added.length === 0 ? known : [...known, ...added];
+  if (commands.length === 0) return known;
+  const liveById = new Map(commands.map(command => [command.taskId, command]));
+  let changed = false;
+  const updated = known.map(existing => {
+    const live = liveById.get(existing.taskId);
+    if (!live) return existing;
+    liveById.delete(existing.taskId);
+    if (sameBackgroundCommand(existing, live)) return existing;
+    changed = true;
+    return live;
+  });
+  if (liveById.size === 0) return changed ? updated : known;
+  return [...updated, ...liveById.values()];
 }
 
 export function useBackgroundCommandsPanel({
-  visible, deviceId, sessionId, invoke, commands, failure, refresh, canStop,
+  visible, deviceId, sessionId, invoke, commands, failure, hasSnapshot = true, refresh, canStop,
 }: BackgroundCommandsPanelInput): BackgroundCommandsPanel {
   const [known, setKnown] = useState<readonly BackgroundCommand[]>([]);
   const [expandedId, setExpandedId] = useState<string | null>(null);
@@ -75,8 +87,10 @@ export function useBackgroundCommandsPanel({
     setKnown(previous => mergeKnown(previous, commands));
   }, [scopeKey, commands]);
 
-  const runningIds = new Set(commands.map(command => command.taskId));
   const shown = failure ? [] : mergeKnown(known, commands);
+  const runningIds = hasSnapshot
+    ? new Set(commands.map(command => command.taskId))
+    : new Set(shown.map(command => command.taskId));
   const effectiveExpanded = shown.length === 1 ? shown[0].taskId : expandedId;
   const expandedEnded = effectiveExpanded !== null && !runningIds.has(effectiveExpanded);
 
@@ -128,7 +142,7 @@ export function useBackgroundCommandsPanel({
     setNotices(previous => {
       const next = { ...previous };
       for (const [taskId, failed] of results) {
-        const stillRunning = list?.some(command => command.taskId === taskId) === true;
+        const stillRunning = list === null || list.some(command => command.taskId === taskId);
         const notice = failed ?? (stillRunning ? 'stopPending' : null);
         if (notice) next[taskId] = notice;
         else delete next[taskId];

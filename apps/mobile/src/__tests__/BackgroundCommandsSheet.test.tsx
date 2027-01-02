@@ -64,7 +64,7 @@ vi.mock('@/session/SessionDetailsNative', async () => {
   return { SessionDetailsNative: ({ visible, children, title }: any) => (visible ? React.createElement('section', { 'aria-label': title }, children) : null) };
 });
 
-type Task = { taskId: string; taskType: string; title?: string; provider?: string; backgroundCommandKind?: 'work' | 'service'; outputFile?: string };
+type Task = { taskId: string; taskType: string; title?: string; toolUseId?: string; provider?: string; backgroundCommandKind?: 'work' | 'service'; outputFile?: string };
 const task = (taskId: string, title: string, extra: Partial<Task> = {}): Task => ({ taskId, title, taskType: 'local_bash', provider: 'claude-code', ...extra });
 
 function computer(initial: Task[]) {
@@ -94,14 +94,16 @@ function computer(initial: Task[]) {
   return { state, invoke };
 }
 
-function Harness({ invoke, canStop = true, open = true }: { invoke: ReturnType<typeof computer>['invoke']; canStop?: boolean; open?: boolean }) {
+function Harness({ invoke, canStop = true, open = true, connectionEpoch = 1 }: {
+  invoke: ReturnType<typeof computer>['invoke']; canStop?: boolean; open?: boolean; connectionEpoch?: number;
+}) {
   const background = useSessionBackgroundCommands({
-    enabled: true, interactive: open, deviceId: 'computer', sessionId: 'session', invoke: invoke as never, accountGeneration: 1, connectionEpoch: 1,
+    enabled: true, interactive: open, deviceId: 'computer', sessionId: 'session', invoke: invoke as never, accountGeneration: 1, connectionEpoch,
   });
   return (
     <BackgroundCommandsSheet
       visible={open} deviceId="computer" sessionId="session" invoke={invoke as never} canStop={canStop} onClose={() => {}}
-      commands={background.commands} failure={background.failure} refresh={background.refresh}
+      commands={background.commands} failure={background.failure} hasSnapshot={background.hasSnapshot} refresh={background.refresh}
     />
   );
 }
@@ -303,5 +305,100 @@ describe('background commands sheet', () => {
     expect(invoke.mock.calls.length).toBeGreaterThan(before);
     expect(byTestId('session.backgroundCommands.row.a')).toBeNull();
     expect(screen.getByTestId('session.backgroundCommands.row.b')).toBeTruthy();
+  });
+
+  it('recognizes serialized [UNSUPPORTED_CAPABILITY] errors from stop as stopUnsupported', async () => {
+    const { invoke } = computer([task('a', 'npm run dev'), task('b', 'pytest -x')]);
+    const wrapped = vi.fn(async (device: string, channel: string, args: unknown[], options?: { background?: boolean }) => {
+      if (channel === 'maker:agent-task:stop') {
+        throw new Error('[UNSUPPORTED_CAPABILITY] stopBackgroundTask is not supported for this session');
+      }
+      return invoke(device, channel, args, options);
+    });
+    render(<Harness invoke={wrapped as never} />);
+    await settle();
+    await click('session.backgroundCommands.stop.a');
+    expect(screen.getByTestId('session.backgroundCommands.notice.a').textContent).toBe('session.backgroundCommands.stopUnsupported');
+    expect(screen.getByTestId('session.backgroundCommands.row.a').textContent).not.toContain('session.backgroundCommands.ended');
+  });
+
+  it('does not mark running commands ended while reconnecting on a new connectionEpoch', async () => {
+    let finishReconnect!: (value: { tasks: Task[]; pendingContinuations: number }) => void;
+    const { state, invoke } = computer([task('a', 'npm run dev'), task('b', 'pytest -x')]);
+    let holdNextList = false;
+    const wrapped = vi.fn(async (device: string, channel: string, args: unknown[], options?: { background?: boolean }) => {
+      if (channel === 'maker:session-background-tasks:list' && holdNextList) {
+        holdNextList = false;
+        return new Promise<{ tasks: Task[]; pendingContinuations: number }>(resolve => { finishReconnect = resolve; });
+      }
+      return invoke(device, channel, args, options);
+    });
+    const view = render(<Harness invoke={wrapped as never} connectionEpoch={1} />);
+    await settle();
+    expect(screen.getByTestId('session.backgroundCommands.stop.a')).toBeTruthy();
+
+    holdNextList = true;
+    view.rerender(<Harness invoke={wrapped as never} connectionEpoch={2} />);
+    expect(screen.getByTestId('session.backgroundCommands.row.a').textContent).not.toContain('session.backgroundCommands.ended');
+    expect(screen.getByTestId('session.backgroundCommands.stop.a')).toBeTruthy();
+    expect(screen.getByTestId('session.backgroundCommands.stopAll')).toBeTruthy();
+
+    state.tasks = state.tasks.filter(item => item.taskId !== 'a');
+    finishReconnect({ tasks: state.tasks, pendingContinuations: 0 });
+    await settle();
+    expect(screen.getByTestId('session.backgroundCommands.row.a').textContent).toContain('session.backgroundCommands.ended');
+    expect(byTestId('session.backgroundCommands.stop.a')).toBeNull();
+  });
+
+  it('keeps stopPending when the post-stop refresh returns null', async () => {
+    const initial = [task('a', 'npm run dev'), task('b', 'pytest -x')];
+    const invoke = vi.fn(async (_device: string, channel: string) => {
+      if (channel === 'maker:agent-task:stop') return { ok: true };
+      return { tasks: initial, pendingContinuations: 0 };
+    });
+    const refresh = vi.fn<() => Promise<null>>().mockResolvedValue(null);
+    const commands = [
+      { taskId: 'a', title: 'npm run dev', service: false },
+      { taskId: 'b', title: 'pytest -x', service: false },
+    ];
+    const view = render(
+      <BackgroundCommandsSheet
+        visible deviceId="computer" sessionId="session" invoke={invoke as never} canStop onClose={() => {}}
+        commands={commands} failure={null} hasSnapshot refresh={refresh}
+      />,
+    );
+    await click('session.backgroundCommands.stop.a');
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('session.backgroundCommands.notice.a').textContent).toBe('session.backgroundCommands.stopPending');
+    expect(screen.getByTestId('session.backgroundCommands.row.a').textContent).not.toContain('session.backgroundCommands.ended');
+
+    view.rerender(
+      <BackgroundCommandsSheet
+        visible deviceId="computer" sessionId="session" invoke={invoke as never} canStop onClose={() => {}}
+        commands={[commands[1]]} failure={null} hasSnapshot refresh={refresh}
+      />,
+    );
+    expect(byTestId('session.backgroundCommands.notice.a')).toBeNull();
+    expect(screen.getByTestId('session.backgroundCommands.row.a').textContent).toContain('session.backgroundCommands.ended');
+  });
+
+  it('updates running command metadata in place while preserving row order', async () => {
+    const { state, invoke } = computer([task('a', ''), task('b', 'pytest -x')]);
+    render(<Harness invoke={invoke} />);
+    await settle();
+    expect(screen.getByTestId('session.backgroundCommands.row.a').textContent).toContain('session.backgroundCommands.untitled');
+    expect(screen.getByTestId('session.backgroundCommands.row.a').textContent).not.toContain('session.backgroundCommands.service');
+
+    state.tasks = [
+      task('b', 'pytest -x'),
+      task('a', 'pnpm dev --port 5173', { backgroundCommandKind: 'service', toolUseId: 'tu-1' }),
+    ];
+    await settle(5000);
+    const rowA = screen.getByTestId('session.backgroundCommands.row.a');
+    expect(rowA.textContent).toContain('pnpm dev --port 5173');
+    expect(rowA.textContent).toContain('session.backgroundCommands.service');
+    const rowIds = Array.from(document.querySelectorAll('[data-testid^="session.backgroundCommands.row."]'))
+      .map(el => el.getAttribute('data-testid'));
+    expect(rowIds).toEqual(['session.backgroundCommands.row.a', 'session.backgroundCommands.row.b']);
   });
 });

@@ -133,4 +133,36 @@ describe('session background commands', () => {
     expect(ids(view)).toEqual(['new']);
     expect(invoke).toHaveBeenCalledTimes(3);
   });
+
+  it('recognizes serialized IPC error prefixes like [UNSUPPORTED_CAPABILITY] and [CHANNEL_NOT_ALLOWED]', async () => {
+    const invoke = vi.fn().mockRejectedValue(new Error('[UNSUPPORTED_CAPABILITY] stopTask unavailable'));
+    const view = renderHook(() => useSessionBackgroundCommands({ ...session, invoke }));
+    await advance(0);
+    expect(view.result.current.failure).toBe('unsupported');
+    await advance(60000);
+    expect(invoke).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the previous session snapshot while reconnecting on a new connectionEpoch', async () => {
+    let finishReconnect!: (snapshot: { tasks: ReturnType<typeof bash>[] }) => void;
+    const invoke = vi.fn()
+      .mockResolvedValueOnce(two)
+      .mockReturnValueOnce(new Promise<{ tasks: ReturnType<typeof bash>[] }>(resolve => { finishReconnect = resolve; }));
+    const view = renderHook(
+      (connectionEpoch: number) => useSessionBackgroundCommands({ ...session, connectionEpoch, invoke }),
+      { initialProps: 3 },
+    );
+    await advance(0);
+    expect(ids(view)).toEqual(['a', 'b']);
+    expect(view.result.current.hasSnapshot).toBe(true);
+
+    view.rerender(4);
+    expect(ids(view)).toEqual(['a', 'b']);
+    expect(view.result.current.hasSnapshot).toBe(true);
+    expect(invoke).toHaveBeenCalledTimes(2);
+
+    finishReconnect({ tasks: [bash('b')] });
+    await advance(0);
+    expect(ids(view)).toEqual(['b']);
+  });
 });
