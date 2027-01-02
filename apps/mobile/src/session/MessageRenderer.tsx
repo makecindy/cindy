@@ -966,6 +966,7 @@ export function MessageRenderer(incomingProps: {
   topOverlayHeight?: number;
   focusedItemKey?: string | null;
   focusedRequestKey?: number | string | null;
+  opensAtMessage?: boolean;
   followLatestRequestKey?: number | string | null;
   detachedReading?: boolean;
   detachedReadingPosition?: {
@@ -1098,6 +1099,7 @@ export function MessageRenderer(incomingProps: {
   loadingEarlier,
   loadEarlierProgressKey,
   focusedRequestKey,
+  opensAtMessage = false,
   queueFooter,
   hasPendingInteraction = false,
   onUserScrollBegin,
@@ -1188,6 +1190,7 @@ export function MessageRenderer(incomingProps: {
   const listMetricsRef = useRef<LegendListMetrics>({ footerSize: 0, headerSize: 0 });
   const listTopPaddingRef = useRef(0);
   const listBottomPaddingRef = useRef(0);
+  const opensAwayFromEndRef = useRef(false);
   const shareableMessageViewsRef = useRef(new Map<string, ViewInstance>());
   const windowDimensions = usePaneViewport();
   const paneEdge = useSettledPaneEdge();
@@ -1794,6 +1797,7 @@ export function MessageRenderer(incomingProps: {
         },
         seekEnd: (animated) => {
           markProgrammaticScroll(animated);
+          if (opensAwayFromEndRef.current) return listRef.current?.scrollToEnd({ animated });
           return seekMobileMessageListEnd(listRef.current, animated, {
             bottomPadding: listBottomPaddingRef.current, footerSize: listMetricsRef.current.footerSize,
           });
@@ -4497,8 +4501,13 @@ export function MessageRenderer(incomingProps: {
   ]);
 
   const hasListRows = listData.length > 0;
+  const opensAwayFromEnd = useMemo(() => Boolean(
+    opensAtMessage || focusedItemKeyRef.current || bookmarkHydrating || shouldRestoreSavedPosition
+    || (companion && findFirstUnreadCompanionReplyIndex(listDataRef.current, companionEntryRef.current?.readAt) >= 0),
+  ), [historyViewportKey, hasListRows]);
+  opensAwayFromEndRef.current = opensAwayFromEnd;
   const entryRowHeight = useMemo(
-    () => estimateMobileEntryRowHeight(listDataRef.current), [historyViewportKey, hasListRows],
+    () => estimateMobileEntryRowHeight(opensAwayFromEnd ? [] : listDataRef.current), [historyViewportKey, hasListRows],
   );
   useLayoutEffect(() => {
     if (initialAnchorDoneRef.current) return;

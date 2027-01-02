@@ -19,6 +19,7 @@ import {
 } from '@cindy/maker-shared/turn-top-anchor';
 import { userImageTileHeight } from '@cindy/maker-shared/user-image-strip';
 import type { SessionComposerSlot } from '@cindy/maker-shared/session-operation';
+import { spacing } from '@/theme/tokens';
 import {
   countRunningAgentTasks,
   type MobileMessageRenderItem,
@@ -979,9 +980,10 @@ export function findMobileTurnQuestionLead(
           typeof item.key === 'string' && item.key.length > 0 ? item.key : String(questionIndex + offset),
         ))
         : [];
-      measuredLeadHeightPx = rowSizes.includes(undefined)
-        ? rowSizes.reduce<number>((sum, size) => sum + (size ?? UNMEASURED_ROW_HEIGHT), 0)
-        : rPos - qPos;
+      const isMeasured = (size: number | undefined) => size !== undefined && Number.isFinite(size) && size > 0;
+      measuredLeadHeightPx = rowSizes.every(isMeasured)
+        ? rPos - qPos
+        : rowSizes.reduce<number>((sum, size) => sum + (isMeasured(size) ? size! : UNMEASURED_ROW_HEIGHT + spacing.lg), 0);
     }
   }
 
@@ -1119,11 +1121,12 @@ export function isMobileReplyForSendRequest(
   return false;
 }
 
+const ENTRY_ROW_ESTIMATE_MAX = 200;
 const ENTRY_SCREEN_HEIGHT = 800;
 const ENTRY_FOLDED_ROW_HEIGHT = 48;
 const ENTRY_FOLDED_REPORT_HEIGHT = 120;
 const ENTRY_LINE_HEIGHT = 26;
-const ENTRY_LINE_WIDTH = 24;
+const ENTRY_LINE_WIDTH = 42;
 
 function roughTextHeight(text: string, limit: number): number {
   let height = ENTRY_LINE_HEIGHT;
@@ -1155,7 +1158,7 @@ export function estimateMobileEntryRowHeight(items: readonly MobileMessageRender
     rows += 1;
   }
   return rows === 0 ? UNMEASURED_ROW_HEIGHT
-    : Math.min(ENTRY_SCREEN_HEIGHT, Math.max(UNMEASURED_ROW_HEIGHT, Math.round(filled / rows)));
+    : Math.min(ENTRY_ROW_ESTIMATE_MAX, Math.max(UNMEASURED_ROW_HEIGHT, Math.round(filled / rows)));
 }
 
 export function seekMobileMessageListEnd(

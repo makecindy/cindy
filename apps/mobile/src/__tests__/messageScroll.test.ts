@@ -1093,8 +1093,9 @@ describe('estimateMobileEntryRowHeight', () => {
   it('follows the rows that fill the opening screen, not older ones', () => {
     const short = Array.from({ length: 40 }, () => row('好'));
     expect(estimateMobileEntryRowHeight([long, ...short])).toBe(100);
-    expect(estimateMobileEntryRowHeight([...short, long])).toBe(800);
-    expect(estimateMobileEntryRowHeight([...short, long, row('好')])).toBe(413);
+    expect(estimateMobileEntryRowHeight([...short, long])).toBe(200);
+    expect(estimateMobileEntryRowHeight([...short, ...Array.from({ length: 6 }, () => row('好')), long])).toBe(200);
+    expect(estimateMobileEntryRowHeight([...short, long, ...Array.from({ length: 6 }, () => row('好'))])).toBe(137);
   });
 
   it('does not read folded reports as long replies', () => {
@@ -1114,9 +1115,9 @@ describe('estimateMobileEntryRowHeight', () => {
       } finally {
         charCodeAt.mockRestore();
       }
-      expect(height).toBe(800);
+      expect(height).toBe(200);
       expect(reads).toBeGreaterThan(0);
-      expect(reads).toBeLessThan(1_000);
+      expect(reads).toBeLessThan(2_000);
     });
 });
 
@@ -1130,7 +1131,7 @@ describe('question lead before its rows are measured', () => {
   })!.leadHeightPx;
 
   it.each([100, 800])('does not depend on the height the list guesses for it (%i)', (guess) => {
-    expect(lead(new Map(), guess)).toBe(100);
+    expect(lead(new Map(), guess)).toBe(116);
     expect(lead(new Map([[items[0].key, guess]]), guess)).toBe(guess);
   });
 });

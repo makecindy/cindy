@@ -111,7 +111,8 @@ function harness(richContent: RichContentRuntime | null = new RichContentRuntime
   const environment = {
     richContent,
     processViewport,
-    listBottomPaddingRef: ref(0), listMetricsRef: ref({ footerSize: 0, headerSize: 0 }),
+    listBottomPaddingRef: ref(0),
+    opensAwayFromEndRef: { current: false }, listMetricsRef: ref({ footerSize: 0, headerSize: 0 }),
     remoteDeviceId: 'remote-device', scrollResetKey: 'session',
     readingPosition: { write: vi.fn() }, reopeningPosition: undefined,
 
