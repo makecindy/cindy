@@ -54,6 +54,8 @@ vi.mock('@/hooks/useGitSafetySettings', () => ({
   evictDeviceGitSafetySettings: vi.fn(),
 }));
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import { applyRemoteSessionActivity } from '@/features/device-link/remoteSessionActivityStore';
+import { remoteLampOf } from '@/features/cc-agent/lib/sessionLampAggregation';
 import { useLocalControlEpoch } from '@/features/device-link/localDeviceControl';
 import { useDeviceLinkRemoteProjects } from '@/features/device-link/useDeviceLinkRemoteProjects';
 import { useDeviceLinkSettings } from '@/hooks/useDeviceLinkSettings';
@@ -150,14 +152,21 @@ it('preserves only the authenticated direct mirror across relay loss and disconn
   await act(async () => {
     remoteProjectsStore.setDeviceSessions('M', 'M', [row('m-task')]);
     remoteProjectsStore.setDeviceSessions('other', 'Other', [row('other-task')]);
+    applyRemoteSessionActivity('M', { sessionId: 'm-task', phase: 'running' });
+    applyRemoteSessionActivity('other', { sessionId: 'other-task', phase: 'running' });
   });
+  expect(remoteLampOf('m-task', 'M')?.running).toBe(true);
+  expect(remoteLampOf('other-task', 'other')?.running).toBe(true);
   const epoch = remoteProjectsStore.getDeviceLifecycleEpoch('M');
   await act(async () => { f.dataStatus('connecting', ['M']); await vi.advanceTimersByTimeAsync(60_000); });
   expect(remoteProjectsStore.getDeviceSessions('M')[0].deviceLinkConnectionStatus).toBe('connected');
   expect(remoteProjectsStore.getDeviceLifecycleEpoch('M')).toBe(epoch);
   expect(remoteProjectsStore.getDeviceSessions('other')[0].deviceLinkConnectionStatus).toBe('disconnected');
+  expect(remoteLampOf('m-task', 'M')?.running).toBe(true);
+  expect(remoteLampOf('other-task', 'other')).toBeNull();
   await act(async () => { f.dataStatus('connecting', [], 'M'); });
   expect(remoteProjectsStore.getDeviceSessions('M')[0].deviceLinkConnectionStatus).toBe('disconnected');
+  expect(remoteLampOf('m-task', 'M')).toBeNull();
 });
 
 it('keeps a cached shard when a stale directory omits its device', async () => {
