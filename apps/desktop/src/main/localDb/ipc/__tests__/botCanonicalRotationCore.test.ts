@@ -2528,4 +2528,67 @@ describe('buildBotNativeRotationHandoff & syncPostCanonicalRotationRuntime', () 
     });
     expect(retargetSpy).toHaveBeenCalledWith('sess-new', 'sess-old');
   });
+
+  it('restores queue before locking and skips oversized native rotation when pending input exists or arrives before commit', async () => {
+    const { sqlite, client } = createFixtureDb();
+    try {
+      const now = 50_000;
+      seedCompanion(sqlite, { botId: 'bot-unrestored', sessionId: 'sess-unrestored', createdAt: 40_000, lastActivityAt: 48_000, messageCount: 12 });
+      seedCompanion(sqlite, { botId: 'bot-queued', sessionId: 'sess-queued', createdAt: 40_000, lastActivityAt: 48_000, messageCount: 12 });
+      seedCompanion(sqlite, { botId: 'bot-late-input', sessionId: 'sess-late-input', createdAt: 40_000, lastActivityAt: 48_000, messageCount: 12 });
+      seedCompanion(sqlite, { botId: 'bot-clean', sessionId: 'sess-clean', createdAt: 40_000, lastActivityAt: 48_000, messageCount: 12 });
+
+      const order: string[] = [];
+      let latePending = false;
+      configureBotCanonicalReplacementCoordinator(async (sessionId, operation) => {
+        order.push(`lock:${sessionId}`);
+        return operation();
+      });
+
+      const rotationPolicy = {
+        softMessages: 5,
+        hardMessages: 10,
+        softBytes: 500,
+        hardBytes: 1000,
+        maxAgeMs: 100_000,
+        ageMinMessages: 2,
+        idleMs: 1_000,
+      };
+      const closeSession = vi.fn(async (sessionId: string) => {
+        if (sessionId === 'sess-late-input') latePending = true;
+      });
+      const pendingHandoff = createAgentHandoffPendingRegistry(async () => null);
+      const rotated = await rotateOversizedBotCanonicalSessions({
+        pendingHandoff,
+        client,
+        assertCurrent: () => {},
+        assertWritable: () => {},
+        closeSession,
+        ensureQueueRestored: async (sessionId) => {
+          order.push(`restore:${sessionId}`);
+          await Promise.resolve();
+          return sessionId !== 'sess-unrestored';
+        },
+        hasPendingInput: (sessionId) =>
+          sessionId === 'sess-queued' || (sessionId === 'sess-late-input' && latePending),
+        now: () => now,
+        policy: rotationPolicy,
+      });
+
+      expect(rotated.map(item => item.sessionId)).toEqual(['sess-clean']);
+      expect(order.indexOf('restore:sess-clean')).toBeLessThan(order.indexOf('lock:sess-clean'));
+      expect(order).not.toContain('lock:sess-unrestored');
+      expect(closeSession.mock.calls.map(([id]) => id).sort()).toEqual(['sess-clean', 'sess-late-input']);
+      const rows = sqlite.prepare('SELECT id, sdk_session_id FROM sessions WHERE id IN (?, ?, ?, ?) ORDER BY id')
+        .all('sess-clean', 'sess-late-input', 'sess-queued', 'sess-unrestored') as Array<{ id: string; sdk_session_id: string | null }>;
+      expect(rows).toEqual([
+        { id: 'sess-clean', sdk_session_id: null },
+        { id: 'sess-late-input', sdk_session_id: 'sdk-sess-late-input' },
+        { id: 'sess-queued', sdk_session_id: 'sdk-sess-queued' },
+        { id: 'sess-unrestored', sdk_session_id: 'sdk-sess-unrestored' },
+      ]);
+    } finally {
+      sqlite.close();
+    }
+  });
 });

@@ -352,6 +352,7 @@ it('wires desktop draft checks, runtime close, and broadcasts for companion nati
   const [readPorts] = embedded.startBotCanonicalRotationMaintenance.mock.calls[0];
   const ports = readPorts()!;
   expect(ports.pendingHandoff).toBe(agentHandoffPending);
+  expect(ports.assertWritable).toBe(ports.assertCurrent);
   expect(await ports.ensureQueueRestored('ready')).toBe(true);
   expect(ports.hasPendingInput('busy')).toBe(true);
   expect(ports.getScheduleReplyOrigins()).toBe(scheduleReplyOrigins);

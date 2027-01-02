@@ -4158,11 +4158,19 @@ bindOrcaTeamStoreOutput({
   compactSessionToolResults: input => compactHostToolResults({ ...input, drainWrites: () => inputQueue.drainHistories() },
     () => captureHostTaskWriteAdmission(taskWriteAdmission)),
 });
-configureBotCanonicalReplacementCoordinator((id, operation) => withSendToSessionLock(id, async () => {
-  if (inputQueue.schedulerQueue().isSessionBusy(id) || inputQueue.isTurnRunning(id) || inputQueue.hasPendingQueuedWork(id))
+configureBotCanonicalReplacementCoordinator(async (id, operation) => {
+  if (!(await inputQueue.schedulerQueue().ensureQueueRestored(id))) {
     throwIpcError('SESSION_RUNNING', 'Companion task is still running');
-  return operation();
-}));
+  }
+  return withSendToSessionLock(id, async () => {
+    if (inputQueue.schedulerQueue().isSessionBusy(id)
+      || inputQueue.isTurnRunning(id)
+      || inputQueue.hasPendingQueuedWork(id)
+      || inputQueue.schedulerQueue().hasPendingInput(id))
+      throwIpcError('SESSION_RUNNING', 'Companion task is still running');
+    return operation();
+  });
+});
 configureBotModelSelectionCoordinator(createBotModelSelectionCoordinator({
   acquireSessionLock: acquireSendToSessionLock,
   cancelRecovery: () => {},

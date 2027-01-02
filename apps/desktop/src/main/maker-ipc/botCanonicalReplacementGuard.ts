@@ -4,6 +4,7 @@ export interface BotCanonicalReplacementActivity {
   trackedTurn: boolean;
   leasedTurn: boolean;
   pendingInteraction: boolean;
+  pendingQueuedInput?: boolean;
 }
 
 export function isBotCanonicalReplacementBusy(
@@ -14,6 +15,7 @@ export function isBotCanonicalReplacementBusy(
     activity.backgroundTaskCount > 0 ||
     activity.trackedTurn ||
     activity.leasedTurn ||
-    activity.pendingInteraction
+    activity.pendingInteraction ||
+    activity.pendingQueuedInput === true
   );
 }

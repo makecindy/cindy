@@ -7185,6 +7185,7 @@ export async function assertBotCanonicalReplacementIdle(sessionId: string): Prom
     trackedTurn: sessionTurnActivityTracker.isSessionInTurn(sessionId),
     leasedTurn: await sessionTurnLeaseTracker.isTurnActive(sessionId),
     pendingInteraction: hasPendingAgentInteractionForSession(sessionId),
+    pendingQueuedInput: hasPendingSchedulerTargetInput(sessionId),
   });
   if (busy) {
     throwIpcError(
@@ -7193,12 +7194,18 @@ export async function assertBotCanonicalReplacementIdle(sessionId: string): Prom
     );
   }
 }
-configureBotCanonicalReplacementCoordinator((sessionId, operation) =>
-  withSendToSessionLock(sessionId, async () => {
+configureBotCanonicalReplacementCoordinator(async (sessionId, operation) => {
+  if (!(await ensureSchedulerQueueRestored(sessionId))) {
+    throwIpcError(
+      'SESSION_RUNNING',
+      '伙伴主任务仍在运行或等待处理，现在不能恢复替代任务',
+    );
+  }
+  return withSendToSessionLock(sessionId, async () => {
     await assertBotCanonicalReplacementIdle(sessionId);
     return operation();
-  }),
-);
+  });
+});
 let reviewOwnerLivenessHandle: ReviewOwnerLivenessHandle | null = null;
 const ensureReviewOwnerLivenessReady = createRetryableReviewInitialization(async () => {
   const handle = reviewOwnerLivenessHandle ?? (await startReviewOwnerLiveness());
