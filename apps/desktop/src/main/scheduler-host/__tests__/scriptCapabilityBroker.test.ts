@@ -40,6 +40,7 @@ vi.mock('../posix-scoped-process.js', () => ({
   },
 }));
 vi.mock('../windows-background-process.js', () => ({
+  hasWindowsJobAddon: () => true,
   spawnWindowsJobProcess: (options: { shellCommand: string }) => {
     expect(options.shellCommand).toBe('read');
     const child = spawnMock();

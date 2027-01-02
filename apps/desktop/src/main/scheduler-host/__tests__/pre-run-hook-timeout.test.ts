@@ -6,7 +6,7 @@ import { configurePreRunPosixLauncher, configurePreRunWindowsJobAddon, executePr
 
 const spawnScoped = vi.hoisted(() => vi.fn());
 vi.mock('../posix-scoped-process.js', () => ({ spawnPosixScopedProcess: spawnScoped }));
-vi.mock('../windows-background-process.js', () => ({ spawnWindowsJobProcess: spawnScoped }));
+vi.mock('../windows-background-process.js', () => ({ hasWindowsJobAddon: () => true, spawnWindowsJobProcess: spawnScoped }));
 
 configurePreRunWindowsJobAddon(path.resolve('native/windows-process-job/dist', process.arch, 'cindy-windows-process-job.node'));
 configurePreRunPosixLauncher(path.resolve('native/posix-scope-launcher/dist', `${process.platform}-${process.arch}`, 'cindy-posix-scope-launcher'));
