@@ -342,6 +342,33 @@ describe('conversationSearch.pure', () => {
       .toMatchObject({ keywordMatchedVisibleText: true });
   });
 
+  it.each([
+    ['echo', 'echo', '...er echo ta...'],
+    ['会话', '会话', '...ker 会话 tai...'],
+    ['"red fox"', 'red fox', '...red fox t...'],
+    ['echo absent', 'echo', '...er echo ta...'],
+  ])('anchors %s without scanning subsequent occurrences', (query, term, snippet) => {
+    const content = `marker ${term} tail ${`${term} `.repeat(256)}`;
+    const indexOf = vi.spyOn(String.prototype, 'indexOf');
+    try {
+      const preview = normalizeConversationContentPreview('user', content, query, 10);
+      const lookups = indexOf.mock.calls.filter(([needle]) => needle === term);
+      expect(preview).toMatchObject({ snippet, keywordMatchedVisibleText: true });
+      expect(lookups).toHaveLength(1);
+    } finally {
+      indexOf.mockRestore();
+    }
+  });
+
+  it.each([
+    ['0000abcdefab9999', 'ab bcde', 4, '...bcde...'],
+    ['0000abbcdefab9999', 'ab bcde', 4, '...0abb...'],
+    ['0000abxxab bcde9999', 'ab bcde', 7, '...ab bcde...'],
+    ['0000😀İxİx9999', '"😀i" "\u0307xİx"', 3, '...İxİ...'],
+  ])('preserves phrase priority and original-text overlap for %s', (content, query, max, snippet) => {
+    expect(normalizeConversationContentPreview('user', content, query, max).snippet).toBe(snippet);
+  });
+
   it('promotes an existing content-only session when a later hit in that session scores higher', () => {
     const first = session('s1', 'First', '2026-01-02T00:00:00.000Z');
     const second = session('s2', 'Second', '2026-01-01T00:00:00.000Z');

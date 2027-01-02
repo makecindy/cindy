@@ -935,6 +935,15 @@ async function handleIncomingMessage(
   }
 }
 
+async function prepareGuestAccess(): Promise<void> {
+  try {
+    await getScope().prepareGuests?.();
+  } catch (err) {
+    const code = err instanceof Error && 'code' in err && typeof err.code === 'string' ? err.code : 'lookup_failed';
+    getLog().warn(`[feishu/wsClient] member access lookup failed (reason=${code})`);
+  }
+}
+
 async function processClaimedMessage(
   botAppId: string,
   service: BotCredentials['service'],
@@ -964,17 +973,26 @@ async function processClaimedMessage(
       return;
     }
     if (!ownerGuard.check(senderOpenId) && !getScope().guestsFor(chatId)) {
-      const last = S().strangerNoticeAt.get(senderOpenId) ?? 0;
-      if (Date.now() - last >= STRANGER_NOTICE_COOLDOWN_MS) {
-        S().strangerNoticeAt.set(senderOpenId, Date.now());
-        try {
-          await outbound.replyText(messageId, transportMessages.group.strangerNotice);
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
-          log.warn(`[feishu/wsClient] stranger notice failed (non-fatal): ${msg}`);
+      await prepareGuestAccess();
+      if (!isActiveConnection(generation, botAppId)) {
+        if (S().inboundInFlight.get(`${botAppId}:${messageId}`)?.generation === generation) {
+          abandonInboundTurn(botAppId, messageId);
         }
+        return;
       }
-      return;
+      if (!getScope().guestsFor(chatId)) {
+        const last = S().strangerNoticeAt.get(senderOpenId) ?? 0;
+        if (Date.now() - last >= STRANGER_NOTICE_COOLDOWN_MS) {
+          S().strangerNoticeAt.set(senderOpenId, Date.now());
+          try {
+            await outbound.replyText(messageId, transportMessages.group.strangerNotice);
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            log.warn(`[feishu/wsClient] stranger notice failed (non-fatal): ${msg}`);
+          }
+        }
+        return;
+      }
     }
 
     const createTime = data.message?.create_time;

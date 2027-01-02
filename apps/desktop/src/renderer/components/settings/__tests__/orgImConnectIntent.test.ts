@@ -1,5 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import {
+  __testing as dataOwnerTesting,
+  getDataOwnerGeneration,
+  setDataOwnerGeneration,
+} from '@/contexts/dataOwnerGeneration';
 import type { ProviderBindingView, ProviderHookView } from '../../../../shared/hookControlIpc';
 import {
   ORG_IM_CONNECT_INTENT_TTL_MS,
@@ -46,6 +51,7 @@ describe('org IM connect intent', () => {
   afterEach(() => {
     clearOrgImConnectIntent('wecom');
     clearOrgImConnectIntent('dingtalk');
+    dataOwnerTesting.reset();
   });
 
   it('is one-shot, expires after the TTL and notifies subscribers', () => {
@@ -73,6 +79,46 @@ describe('org IM connect intent', () => {
     expect(hasOrgImConnectIntent('dingtalk', 1_000)).toBe(true);
     clearOrgImConnectIntent('dingtalk');
     expect(hasOrgImConnectIntent('dingtalk', 1_000)).toBe(false);
+  });
+
+  it.each(['wecom', 'dingtalk'] as const)('scopes %s pending intents to the data owner generation and invalidates on owner switches or rollbacks', (provider) => {
+    const listener = vi.fn();
+    const unsubscribe = subscribeOrgImConnectIntent(listener);
+    try {
+      setDataOwnerGeneration('owner-a', 1);
+      const ownerA = getDataOwnerGeneration();
+      expect(listener).not.toHaveBeenCalled();
+
+      requestOrgImConnect(provider, 1_000);
+      expect(listener).toHaveBeenCalledTimes(1);
+      expect(hasOrgImConnectIntent(provider, 1_000)).toBe(true);
+
+      setDataOwnerGeneration('owner-b', 2);
+      const ownerB = getDataOwnerGeneration();
+      expect(listener).toHaveBeenCalledTimes(2);
+      expect(hasOrgImConnectIntent(provider, 1_000)).toBe(false);
+
+      requestOrgImConnect(provider, 1_000, ownerA);
+      expect(listener).toHaveBeenCalledTimes(2);
+      expect(hasOrgImConnectIntent(provider, 1_000)).toBe(false);
+
+      requestOrgImConnect(provider, 1_000, ownerB);
+      expect(listener).toHaveBeenCalledTimes(3);
+      clearOrgImConnectIntent(provider, ownerA);
+      expect(hasOrgImConnectIntent(provider, 1_000)).toBe(true);
+
+      setDataOwnerGeneration(null, 3);
+      setDataOwnerGeneration('owner-b', 2);
+      expect(hasOrgImConnectIntent(provider, 1_000)).toBe(false);
+      requestOrgImConnect(provider, 1_000, ownerB);
+      expect(hasOrgImConnectIntent(provider, 1_000)).toBe(false);
+
+      requestOrgImConnect(provider, 2_000);
+      dataOwnerTesting.reset();
+      expect(hasOrgImConnectIntent(provider, 2_000)).toBe(false);
+    } finally {
+      unsubscribe();
+    }
   });
 });
 

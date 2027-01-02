@@ -338,6 +338,17 @@ describe('shared session composer action model', () => {
     expect(doneEmpty.send.visible).toBe(false);
   });
 
+  it('keeps Stop usable while a queue change is syncing, and waits only when nothing can be stopped', () => {
+    const input = {
+      attachmentBusy: false, attachmentCount: 0, attachmentPickerOpen: false,
+      draftText: '', queueBusy: true, sending: false, voiceState: 'idle' as const,
+    };
+    expect(buildSessionComposerLayout({ ...input, canStop: true }).stop)
+      .toEqual({ disabled: false, disabledReason: null, label: '停止', visible: true });
+    expect(buildSessionComposerLayout({ ...input, canStop: false }).stop)
+      .toEqual({ disabled: true, disabledReason: '队列操作同步中，暂时不能停止。', label: '处理中', visible: true });
+  });
+
   it('marks busy operations with disabled reasons without changing layout shape', () => {
     const layout = buildSessionComposerLayout({
       attachmentBusy: true,
@@ -370,9 +381,9 @@ describe('shared session composer action model', () => {
       label: '转写中',
     });
     expect(layout.stop).toEqual({
-      disabled: true,
-      disabledReason: '队列操作同步中，暂时不能停止。',
-      label: '处理中',
+      disabled: false,
+      disabledReason: null,
+      label: '停止',
       visible: true,
     });
     expect(layout.send).toEqual({

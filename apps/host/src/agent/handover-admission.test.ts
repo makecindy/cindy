@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import {
-  chmodSync, copyFileSync, linkSync, mkdtempSync, mkdirSync, lstatSync, readdirSync, readFileSync,
-  renameSync, realpathSync, rmSync, symlinkSync, truncateSync, unlinkSync, writeFileSync,
+  appendFileSync, chmodSync, copyFileSync, linkSync, mkdtempSync, mkdirSync, lstatSync, readdirSync, readFileSync,
+  renameSync, realpathSync, rmSync, symlinkSync, truncateSync, unlinkSync, utimesSync, writeFileSync,
 } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test, { type TestContext } from 'node:test';
+import Database from 'better-sqlite3';
 import {
   acquireHostAdmission, AdmissionError, enterLegacyWriter, isHostProfileAdopted,
   WRITER_ADMISSION_LEDGER_FILE, WRITER_ADMISSION_MARKER_FILE, type HandoverGate,
@@ -830,8 +831,11 @@ for (const scenario of fenceScenarios) {
       finally { ledger.close(); }
       assert.throws(() => enterLegacyWriter(profile), { code: 'HOST_PROFILE_ADOPTED' });
       if (!succeeds) {
+        const expectedBoot = ['missing shm', 'symlink', 'hardlink', 'replaced database'].includes(scenario)
+          ? original.boot.boot
+          : reboot.boot.boot;
         const receipt = new DatabaseSync(join(profile, 'handover-reboot.sqlite'), { readOnly: true });
-        try { assert.equal(receipt.prepare('SELECT boot FROM reboot').get()?.boot, original.boot.boot); }
+        try { assert.equal(receipt.prepare('SELECT boot FROM reboot').get()?.boot, expectedBoot); }
         finally { receipt.close(); }
       }
     }
@@ -963,5 +967,103 @@ for (const journal of ['delete', 'wal']) {
         finally { messages.close(); }
       } finally { recovered.release(); }
     } finally { await next.release(); }
+  });
+}
+
+type CtimeFenceCase =
+  | 'ctime-only'
+  | 'two-dbs-one-ctime-only'
+  | 'modified-before-lock'
+  | 'mtime-changed-after-lock'
+  | 'size-changed-after-lock'
+  | 'mode-changed-during-lock';
+
+for (const scenario of [
+  'ctime-only',
+  'two-dbs-one-ctime-only',
+  'modified-before-lock',
+  'mtime-changed-after-lock',
+  'size-changed-after-lock',
+  'mode-changed-during-lock',
+] as const satisfies readonly CtimeFenceCase[]) {
+  test('fenceDatabases ctime-only tolerance on first takeover: ' + scenario, { skip: process.platform !== 'darwin' }, async t => {
+    const { profile, dbPath, drizzle } = fixture(t);
+    chmodSync(dbPath, 0o644);
+    const secondDb = join(profile, 'cindy-second-owner.db');
+    if (scenario === 'two-dbs-one-ctime-only') {
+      const extra = new DatabaseSync(secondDb);
+      try {
+        extra.exec("CREATE TABLE migration_meta(key,value); INSERT INTO migration_meta VALUES('schema_version','0'); CREATE TABLE messages(body TEXT);");
+      } finally { extra.close(); }
+      chmodSync(secondDb, 0o644);
+      prepareMigrationRuntimeManifest(secondDb, drizzle, 0);
+    }
+    const targetDb = realpathSync(scenario === 'two-dbs-one-ctime-only' ? secondDb : dbPath);
+    await retireDesktopTransports(profile, () => ({ dataOwnerId: 'local-v1', generation: 1 }), () => true, async () => {});
+    const preflight = await openMatrixBoot(profile);
+    try { await assert.rejects(admitHostProfile(profile, drizzle, preflight.cutover), { code: 'WRITER_RESTART_REQUIRED' }); }
+    finally { await preflight.release(); }
+
+    const beforeStat = lstatSync(targetDb, { bigint: true });
+    const runtime = await openMatrixBoot(profile, 'next-boot-ctime-' + scenario);
+    let ctimeBumped = false;
+    let checks = 0;
+    const origExec = Database.prototype.exec;
+    const execMock = t.mock.method(Database.prototype, 'exec', function (this: Database.Database, sql: string) {
+      const result = origExec.call(this, sql);
+      if (sql === 'BEGIN IMMEDIATE' && this.name === targetDb && !ctimeBumped) {
+        const mode = beforeStat.mode & 0o777n;
+        const nextMode = scenario === 'mode-changed-during-lock' ? (mode === 0o600n ? 0o644 : 0o600) : Number(mode);
+        chmodSync(targetDb, nextMode);
+        const afterStat = lstatSync(targetDb, { bigint: true });
+        assert.notEqual(afterStat.ctimeNs, beforeStat.ctimeNs);
+        ctimeBumped = true;
+      }
+      return result;
+    });
+    const shouldSucceed = scenario === 'ctime-only' || scenario === 'two-dbs-one-ctime-only';
+    try {
+      const cutover = {
+        ...runtime.cutover,
+        async verifyRetirement(...args: Parameters<typeof runtime.cutover.verifyRetirement>) {
+          checks += 1;
+          if (checks === 2) {
+            if (scenario === 'mtime-changed-after-lock') {
+              const now = new Date(Date.now() + 60_000);
+              utimesSync(targetDb, now, now);
+            }
+            if (scenario === 'size-changed-after-lock') {
+              appendFileSync(targetDb, Buffer.alloc(4096));
+            }
+          }
+          const evidence = await runtime.cutover.verifyRetirement(...args);
+          if (checks === 1 && scenario === 'modified-before-lock') {
+            const writer = new DatabaseSync(targetDb);
+            try { writer.exec("CREATE TABLE IF NOT EXISTS probe(x); INSERT INTO probe VALUES(1);"); }
+            finally { writer.close(); }
+          }
+          return evidence;
+        },
+      };
+      if (shouldSucceed) {
+        const occupancy = await admitHostProfile(profile, drizzle, cutover);
+        try {
+          occupancy.admission!.assertCurrent();
+        } finally { occupancy.release(); }
+        const ledger = new DatabaseSync(join(profile, WRITER_ADMISSION_LEDGER_FILE), { readOnly: true });
+        try { assert.equal(ledger.prepare('SELECT state FROM handover').get()?.state, 'host'); }
+        finally { ledger.close(); }
+      } else {
+        await assert.rejects(admitHostProfile(profile, drizzle, cutover), {
+          code: 'WRITER_RESTART_REQUIRED',
+          reason: 'recheck-fingerprint',
+        });
+      }
+      assert.equal(ctimeBumped, true);
+      assert.equal(checks, 2);
+    } finally {
+      execMock.mock.restore();
+      await runtime.release();
+    }
   });
 }

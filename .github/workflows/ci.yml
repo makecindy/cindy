@@ -340,7 +340,7 @@ jobs:
           pnpm_config_cache_dir: ${{ runner.temp }}/pnpm-cache
         run: pnpm install --frozen-lockfile
 
-      # 主进程分两片依次检查，每片都远离堆上限；上限由 typecheck-shard.mjs 统一给定，
+      # 主进程分三片依次检查，每片都远离堆上限；上限由 typecheck-shard.mjs 统一给定，
       # 它会报出每片堆用量，超过 85% 打 warning（拆分原因见 tsconfig.main.json 开头）。
       - name: Typecheck desktop (main)
         working-directory: apps/desktop
@@ -389,11 +389,15 @@ jobs:
           pnpm_config_cache_dir: ${{ runner.temp }}/pnpm-cache
         run: pnpm install --frozen-lockfile
 
+      # 渲染器分四片依次检查（拆分原因见 tsconfig.renderer.json 开头）。
       - name: Typecheck desktop (renderer)
         working-directory: apps/desktop
         run: |
           node scripts/check-typecheck-shards.mjs
           node scripts/typecheck-shard.mjs tsconfig.renderer.json
+          node scripts/typecheck-shard.mjs tsconfig.renderer-tests.json
+          node scripts/typecheck-shard.mjs tsconfig.renderer-tests-b.json
+          node scripts/typecheck-shard.mjs tsconfig.renderer-tests-c.json
 
   typecheck-mobile:
     name: Typecheck (Mobile)

@@ -260,6 +260,7 @@ function RemoteFileBrowserContent() {
     unmountedRef.current = true;
   }, []);
 
+  const [sessionRetry, setSessionRetry] = useState(0);
   useEffect(() => {
     if (knownSession) {
       setSession(knownSession);
@@ -282,7 +283,7 @@ function RemoteFileBrowserContent() {
       })
       .catch((err) => { if (!cancelled) setError(formatRemoteError(err)); });
     return () => { cancelled = true; };
-  }, [deviceId, deviceUnresponsive, knownSession, maker, openLink, router, sessionId]);
+  }, [deviceId, deviceUnresponsive, knownSession, maker, openLink, router, sessionId, sessionRetry]);
 
   useEffect(() => {
     if (!workdir) return undefined;
@@ -1048,7 +1049,10 @@ function RemoteFileBrowserContent() {
           lastSyncedAt={lastSyncedAt}
           loading={loading}
           onSync={() => {
-            if (!visibleDirectoryError && visibleSearchError) setSearchRetry((attempt) => attempt + 1);
+            if (!workdir) {
+              setError(null);
+              setSessionRetry((attempt) => attempt + 1);
+            } else if (!visibleDirectoryError && visibleSearchError) setSearchRetry((attempt) => attempt + 1);
             else void loadDirectory();
           }}
           status={status}
