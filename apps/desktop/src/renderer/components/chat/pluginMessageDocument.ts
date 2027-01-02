@@ -53,6 +53,24 @@ function readable(node: PhrasingContent): string {
   }
 }
 
+function footnoteNumbers(root: Root): ReadonlyMap<string, number> {
+  const numbers = new Map<string, number>();
+  const visit = (node: Nodes) => {
+    if (node.type === 'footnoteDefinition') return;
+    if (node.type === 'footnoteReference' && !numbers.has(node.identifier)) numbers.set(node.identifier, numbers.size + 1);
+    if ('children' in node) node.children.forEach(visit);
+  };
+  visit(root);
+  return numbers;
+}
+
+function withFootnoteNumbersAsText(children: PhrasingContent[], numbers: ReadonlyMap<string, number>): PhrasingContent[] {
+  return children.map((child): PhrasingContent => {
+    if (child.type === 'footnoteReference') return { type: 'text', value: String(numbers.get(child.identifier) ?? '') };
+    return 'children' in child ? { ...child, children: withFootnoteNumbersAsText(child.children, numbers) } : child;
+  });
+}
+
 function tableCellCopyText(node: PhrasingContent): string {
   return 'children' in node ? node.children.map(tableCellCopyText).join('') : readable(node);
 }
@@ -149,6 +167,7 @@ export const rehypeSlugWithOriginalHeadings: Plugin<[], HastRoot> = () => {
 };
 
 export const remarkMessageSlots: Plugin<[number, MessageLayout], Root> = (part, layout) => tree => {
+  const numbers = footnoteNumbers(tree);
   walkBlocks(tree, part, (node, parent, id) => {
     const positions = layout.get(id) ?? layout.get('*');
     if (!positions) return;
@@ -159,7 +178,7 @@ export const remarkMessageSlots: Plugin<[number, MessageLayout], Root> = (part, 
           node.data.hProperties = { ...node.data.hProperties, 'data-cindy-original-cell': node.children.map(tableCellCopyText).join('') };
         }
         node.children = node.type === 'heading'
-          ? [{ type: 'emphasis', children: node.children, data: { hName: 'span', hProperties: { [ORIGINAL_HEADING]: 'true' } } },
+          ? [{ type: 'emphasis', children: withFootnoteNumbersAsText(node.children, numbers), data: { hName: 'span', hProperties: { [ORIGINAL_HEADING]: 'true' } } },
             slot(id, 'replace')]
           : [slot(id, 'replace')];
       } else insertInline(node, id, positions);
