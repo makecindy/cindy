@@ -807,31 +807,37 @@ export class GoalController {
       signal.throwIfAborted();
       if (this.turns.get(sessionId) !== boundary) throw new GoalUpdateSupersededError();
       const preserved = shouldPreserveExistingGoal(existing) ? existing : null;
+      const { limits } = input;
+      const keepPaused = preserved?.status === 'paused' && limits?.maxTurns === null;
       const now = this.now();
       const state: GoalState = preserved
         ? {
             ...preserved,
             objective,
-            status: 'active',
-            ...(input.limits ?? {}),
+            maxTurns: limits?.maxTurns ?? preserved.maxTurns,
+            budgetTokens: limits?.budgetTokens ?? preserved.budgetTokens,
+            noProgressLimit: limits ? limits.noProgressLimit : preserved.noProgressLimit,
             agentKind: input.agentKind,
-            noProgressStreak: 0,
-            usageResetAt: null,
-            networkFirstFailedAt: null,
-            networkOnlineAttempts: 0,
-            lastReason: null,
+            ...(keepPaused ? {} : {
+              status: 'active',
+              noProgressStreak: 0,
+              usageResetAt: null,
+              networkFirstFailedAt: null,
+              networkOnlineAttempts: 0,
+              lastReason: null,
+            }),
             updatedAt: now,
           }
-        : newGoalState(sessionId, objective, input.agentKind, input.limits ?? this.deps.getDefaults(), now);
-      if (exceedsGoalBudget(state)) {
-        const limited: GoalState = {
+        : newGoalState(sessionId, objective, input.agentKind, limits ?? this.deps.getDefaults(), now);
+      if (keepPaused || exceedsGoalBudget(state)) {
+        const stopped: GoalState = keepPaused ? state : {
           ...state,
           status: 'budgetLimited',
           lastReason: 'budget limit reached',
         };
         const saved = await this.trackPersistence(
           boundary,
-          preserved ? this.persistPreservedGoal(preserved, limited) : this.deps.storage.upsert(limited).then(() => true),
+          preserved ? this.persistPreservedGoal(preserved, stopped) : this.deps.storage.upsert(stopped).then(() => true),
           async (ok) => {
             if (!ok) return;
             this.clarificationApplied.delete(sessionId);
@@ -843,7 +849,7 @@ export class GoalController {
         );
         if (!saved) throw new GoalUpdateSupersededError();
         if (this.turns.get(sessionId) === boundary) {
-          this.emit(limited, preserved?.status);
+          this.emit(stopped, preserved?.status);
           this.stopSession(sessionId);
         }
         return;
