@@ -460,6 +460,7 @@ export function normalizeSuggestedWorktreeName(value: unknown, now?: number): st
 export interface WorktreeCreateRequest {
   onDemand?: true;
   agentKind?: string;
+  projectDir?: string;
   sessionId: string;
   baseRepo: string;
   name: string;
@@ -509,6 +510,7 @@ export function parseWorktreeCreateResult(
 export function buildWorktreeCreateRequest(input: {
   onDemand?: true;
   agentKind?: string;
+  projectDir?: string | null;
   sessionId: string;
   eligibility: Extract<NewSessionWorktreeEligibility, { status: 'eligible' }>;
   sourceBranch?: string | null;
@@ -516,11 +518,13 @@ export function buildWorktreeCreateRequest(input: {
   recoveryKey: string;
   now?: number;
 }): WorktreeCreateRequest {
+  const projectDir = input.onDemand && input.agentKind ? input.projectDir?.trim() : undefined;
   return {
     sessionId: input.sessionId,
     baseRepo: input.eligibility.baseRepo,
     name: normalizeSuggestedWorktreeName(input.suggestedName, input.now),
     ...(input.onDemand && input.agentKind ? { onDemand: true, agentKind: input.agentKind } : {}),
+    ...(projectDir && projectDir !== input.eligibility.baseRepo ? { projectDir } : {}),
     sourceBranch: input.sourceBranch?.trim() || input.eligibility.sourceBranch,
     recoveryKey: input.recoveryKey,
   };

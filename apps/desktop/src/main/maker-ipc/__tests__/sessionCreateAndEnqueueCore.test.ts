@@ -1491,6 +1491,37 @@ describe('runSessionCreateAndEnqueue', () => {
     });
   });
 
+  it('keeps a checked-out subdirectory session bound to its worktree when the first message was not accepted', async () => {
+    const subdirBegin = vi.fn(async () => ({ state: 'provisioning' as const }));
+    const subdirPorts = makePorts({
+      getExistingSession: vi.fn(async () => ({
+        id: 'session-atomic-1',
+        status: 'active',
+        agentKind: 'claude-code',
+        model: 'claude-sonnet-4-6',
+        workingDir: '/workspace/.worktrees/wt-1/packages/app',
+        projectDir: '/workspace/repo/packages/app',
+        worktreePath: '/workspace/.worktrees/wt-1',
+      })),
+      hasAcceptedInput: vi.fn(async () => false),
+      getWorktreeProvisioningStatus: vi.fn(() => null),
+      detectWorktreeCwd: vi.fn(async () => ({ isGitRepo: true, repoRoot: '/workspace/repo', defaultBranch: 'main' })),
+      beginWorktreeProvisioning: subdirBegin,
+    });
+    const subdirResult = await runSessionCreateAndEnqueue(
+      baseRequest({ worktree: { workingDir: '/workspace/repo/packages/app', recoveryKey: 'rec-bound-subdir' } }),
+      subdirPorts,
+    );
+    expect(subdirResult.status).toBe('accepted');
+    expect(subdirResult.workDir).toBe('/workspace/.worktrees/wt-1/packages/app');
+    expect(subdirResult.worktreeProvisioning).toBeUndefined();
+    expect(subdirBegin).not.toHaveBeenCalled();
+    expect(subdirPorts.detectWorktreeCwd).not.toHaveBeenCalled();
+    const enqueuedItem = (subdirPorts.enqueueInput as ReturnType<typeof vi.fn>).mock.calls[0][1] as Record<string, unknown>;
+    expect(enqueuedItem.workingDir).toBe('/workspace/.worktrees/wt-1/packages/app');
+    expect((enqueuedItem.createOpts as Record<string, unknown>).workingDir).toBe('/workspace/.worktrees/wt-1/packages/app');
+  });
+
   it('localizes the first route note with the mobile request uiLanguage', async () => {
     const result: ModelGroupResolveResult = {
       outcome: 'routed', groupName: 'Daily', modelName: 'Astra', sourceName: 'Work',

@@ -416,6 +416,7 @@ export async function prepareHandoffWorktree(
     sessionId, baseRepo, name, sourceBranch,
     ...(options?.onDemand ? { onDemand: true as const, agentKind: options.agentKind } : {}),
     ...(options?.sparseProfile !== undefined ? { sparseProfile: options.sparseProfile } : {}),
+    ...(options?.onDemand && path.resolve(workingDir) !== path.resolve(baseRepo) ? { projectDir: workingDir } : {}),
     ...(staleBase ? { baseStale: staleBase } : {}),
   };
   const resp = createOpts

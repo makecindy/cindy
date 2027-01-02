@@ -7770,6 +7770,11 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY, received }: {
               resetDraftWorkspaceAfterSend();
               navigate(`/cc-agent/${presetSessionId}`, { replace: true, flushSync: true });
             }
+            const onDemandRequest = onDemandWorktreeRequest(
+              wt.onDemand && !shouldEnableCollab, persistedAgentKind, routeAgentDeviceId,
+            );
+            const projectDir = 'onDemand' in onDemandRequest && selectedWorkingDir && selectedWorkingDir !== wt.baseRepo
+              ? selectedWorkingDir : undefined;
             let created: { sessionId: string; workDir?: string };
             try {
               if (
@@ -7787,7 +7792,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY, received }: {
                   baseRepo: wt.baseRepo,
                   name: wt.name,
                   sourceBranch: wt.sourceBranch,
-                  ...onDemandWorktreeRequest(wt.onDemand && !shouldEnableCollab, persistedAgentKind, routeAgentDeviceId),
+                  ...onDemandRequest,
+                  ...(projectDir ? { projectDir } : {}),
                   ...(wt.sparseProfile ? { sparseProfile: wt.sparseProfile } : {}),
                   resolveName: (name) => resolveTaskWorktreeName(message, name),
                   makeRecoveryKey: makeDraftSessionId,
@@ -7822,6 +7828,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY, received }: {
               }
               if (precreatedWorktree) {
                 createArgs.workingDir = precreatedWorktree.path;
+                if (projectDir) createArgs.projectDir = projectDir;
                 updateRemoteCreationPrecreatedWorktree(presetSessionId, {
                   createdPath: precreatedWorktree.path,
                   recoveryKey: precreatedWorktree.recoveryKey,
@@ -8198,12 +8205,17 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY, received }: {
                     name: branchName,
                   });
                 }
+                const onDemandRequest = onDemandWorktreeRequest(
+                  wt.onDemand && !shouldEnableCollab, persistedAgentKind, routeAgentDeviceId,
+                );
                 const resp = await window.electronAPI.worktreeCreate({
-                  ...onDemandWorktreeRequest(wt.onDemand && !shouldEnableCollab, persistedAgentKind, routeAgentDeviceId),
+                  ...onDemandRequest,
                   sessionId: newSession.id,
                   baseRepo,
                   name,
                   sourceBranch: wt.sourceBranch.trim() || 'HEAD',
+                  ...('onDemand' in onDemandRequest && workingDir && workingDir !== baseRepo
+                    ? { projectDir: workingDir } : {}),
                   ...(wt.sparseProfile ? { sparseProfile: wt.sparseProfile } : {}),
                 });
                 if (!resp.ok) {

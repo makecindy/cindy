@@ -63,6 +63,7 @@ import {
 import { isUndecryptableCredentialError } from '../../desktop/src/main/authSafeStorageHealth.js';
 import { AuthRefreshBackoff } from '../../desktop/src/main/authRefreshBackoff.js';
 import { AUTH_ACCOUNT_VAULT_LOCK_FILE } from '../../desktop/src/main/authRefreshCommit.js';
+import { setSessionWorkingDir } from '../../desktop/src/main/localDb/ipc/sessionWorkingDirCore.js';
 import { setSessionOpeningModelAdmission } from '../../desktop/src/main/localDb/sessionOpening.js';
 import { resolveSessionExecutionSelection } from '../../desktop/src/main/maker-ipc/sessionExecutionSelection.js';
 import { buildLocalProviderRoutingContext } from '../../desktop/src/main/maker-ipc/orcaProviderRoutingContext.js';
@@ -2270,7 +2271,20 @@ async function ensureRuntime(
         ...params,
         isSessionRuntimeAlive: (id) => Boolean(agentGraph?.maker.getSession(id)),
       }),
-    onWorktreeChanged: (sessionId) => {
+    onWorktreeChanged: async (sessionId, workingDir) => {
+      if (!toolOwnerCurrent()) return;
+      if (workingDir) {
+        const client = getCurrentDbClientSnapshot();
+        if (client) {
+          try {
+            await setSessionWorkingDir(client.client, sessionId, workingDir);
+            if (!toolOwnerCurrent() || getCurrentDbClientSnapshot() !== client) return;
+            eventHub.publish({ type: 'session_changed', sessionId, patch: { workingDir } });
+          } catch (error) {
+            hostLog.warn('worktree checkout workingDir sync failed', { error: String(error) });
+          }
+        }
+      }
       if (!toolOwnerCurrent()) return;
       eventHub.publish({
         type: 'plugin_push',
@@ -7150,9 +7164,12 @@ function startDeviceLink(): void {
           .limit(1);
         if (!row) return { state: 'missing' };
         if (row.status === 'deleted' || row.status === 'archived') return { state: 'terminal' };
+        const boundRelative = row.worktreePath && row.workingDir
+          ? path.relative(path.resolve(row.worktreePath), path.resolve(row.workingDir)) : null;
         return {
           state: 'active',
-          boundWorktreePath: row.worktreePath && row.workingDir === row.worktreePath ? row.worktreePath : null,
+          boundWorktreePath: row.worktreePath && boundRelative !== null && boundRelative !== '..'
+            && !boundRelative.startsWith('..' + path.sep) && !path.isAbsolute(boundRelative) ? row.worktreePath : null,
         };
       },
       getRegisteredWorktree: (sessionId) => getForSession(sessionId),

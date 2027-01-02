@@ -173,7 +173,7 @@ export type HostWorktreeMeta = Omit<HostCreatedWorktreeMeta, 'multiboxWarnings'>
 
 const WORKTREE_META_KEYS = [
   'sessionId', 'name', 'path', 'baseRepo', 'branch', 'sourceBranch', 'createdAt', 'generation',
-  'recoveryKey', 'quarantinePath', 'backgroundCheckoutPending', 'ephemeral', 'pendingCommit', 'creationMs', 'sparseProfile', 'multibox', 'multiboxEnv',
+  'recoveryKey', 'quarantinePath', 'backgroundCheckoutPending', 'ephemeral', 'pendingCommit', 'projectSubdir', 'creationMs', 'sparseProfile', 'multibox', 'multiboxEnv',
   'pendingSessionTransfer', 'ownerStamp',
 ] as const satisfies readonly (keyof HostWorktreeMeta)[];
 

@@ -64,7 +64,7 @@ export interface HibernateTaskWorktreePorts {
       options?: HibernateWorktreeOptions;
     },
   ): Promise<HibernateWorktreeResult>;
-  onWorktreeChanged(sessionId: string): void;
+  onWorktreeChanged(sessionId: string, workingDir?: string): void;
 }
 
 interface SessionGuardRow {

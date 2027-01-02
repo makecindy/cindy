@@ -12,7 +12,7 @@ export const MAKER_SESSION_LIFECYCLE_IPC: readonly HostIpcEntry[] = [
     params: [{ type: 'record', values: { type: 'json' } }], result: { type: 'json' } },
   { channel: 'maker:create-session', contractVersion: 1, audience: ['local'], sender: 'trusted-app-renderer',
     access: 'write', awaitsAcceptedWork: true, params: [{ type: 'object', properties: {
-      id: text, intentStartedAt: { type: 'number', integer: true, optional: true }, agentKind: text, model: text, workspaceKind: optional, workingDir: optional, title: optional,
+      id: text, intentStartedAt: { type: 'number', integer: true, optional: true }, agentKind: text, model: text, workspaceKind: optional, workingDir: optional, projectDir: optional, title: optional,
       effort: optional, displayReasoning: optional, permissionMode: optional, providerId: optional,
       planMode: flag, fastMode: { type: 'oneOf', variants: [{ type: 'boolean' }, { type: 'string', enum: ['ultrafast'] }], optional: true },
       deferRuntimeStart: flag, extraDirs: dirs, writableDirs: dirs,

@@ -169,7 +169,7 @@ export interface HostAgentGraphOptions {
   orca?: Pick<import('./orca.js').HostOrca, 'prepareStart' | 'started'>;
   readSessionForRun?: ReturnType<typeof createHostSessionReader>;
   onSessionClose?: (id: string, close: { reason: string; transient: boolean }) => unknown;
-  onWorktreeChanged?: (sessionId: string) => void;
+  onWorktreeChanged?: (sessionId: string, workingDir?: string) => void | Promise<void>;
   isSessionInTurn?: (id: string) => boolean;
   hasQueuedWorkerUserInput?: (id: string) => boolean;
   resolveLocalMcpDuplicateChoices?: AgentDeps['resolveLocalMcpDuplicateChoices'];
