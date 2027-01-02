@@ -1369,7 +1369,7 @@ function hasPendingActivityAfterTurn(sessionId: string, event: Record<string, un
     silentStopPending.add(sessionId);
     return true;
   }
-  return !!projection && (!!projection.autoResumePending || projection.pendingQueue.length > 0);
+  return !!projection && (!!projection.autoResumePending || projection.compactQueued === true || projection.pendingQueue.length > 0);
 }
 
 function deleteSessionLiveActivity(

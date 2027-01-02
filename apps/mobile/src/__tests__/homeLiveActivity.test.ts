@@ -80,6 +80,11 @@ describe('mobile Home live activity', () => {
       event: { type: 'error', data: { isTerminal: true } },
     },
     {
+      scenario: 'compaction with no queued message',
+      projection: { compactQueued: true, pendingQueue: [] },
+      event: { type: 'done' },
+    },
+    {
       scenario: 'queued follow-up',
       projection: { pendingQueue: [queuedFollowUp] },
       event: { type: 'done' },

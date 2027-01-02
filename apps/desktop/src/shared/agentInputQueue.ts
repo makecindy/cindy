@@ -450,6 +450,7 @@ export interface AgentInputProjection extends InputDeliveryProjection {
   queueSnapshot?: { host: string; sequence: number; dispatchClientId?: string | null; pendingSteerClientIds?: string[] };
   turnInProgress?: boolean;
   pendingQueue: AgentInputQueuedMessage[];
+  compactQueued?: true;
   clearBoundaryMs?: number | null;
   continuationInFlightClientId?: string | null;
   continuationTurnClientId?: string | null;

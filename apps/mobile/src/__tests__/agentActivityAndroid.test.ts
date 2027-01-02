@@ -281,6 +281,14 @@ describe('Android 16 Live Updates', () => {
   const claudeIdle = { type: 'status', source: 'claude-code', data: { status: 'Done', isRunning: false } };
   it.each([
     { scenario: 'direct completion', pending: [] },
+    {
+      scenario: 'compact queued until a later push batch',
+      compactQueued: true,
+      pending: [
+        { type: 'done', data: {} },
+        { type: 'status', data: { status: 'Done', isRunning: false } },
+      ],
+    },
     { scenario: 'Claude completion', pending: [claudeIdle] },
     {
       scenario: 'Pi silent stop with a trailing Done before resume',
@@ -298,7 +306,7 @@ describe('Android 16 Live Updates', () => {
         { type: 'status', source: 'claude-code', data: { isRunning: true } },
       ],
     },
-  ])('ends a self-hosted live update only on final completion ($scenario)', async ({ pending }) => {
+  ])('ends a self-hosted live update only on final completion ($scenario)', async ({ pending, compactQueued }) => {
     fixture.relay = { baseUrl: 'https://relay.example.invalid' };
     const row = makeSession('run-1', 'Android Build');
     remoteSessionStore.setDeviceSessions('mac-1', 'Mac', [row]);
@@ -313,6 +321,13 @@ describe('Android 16 Live Updates', () => {
       expect(fixture.native.setState).toHaveBeenLastCalledWith(expect.stringContaining('"status":"running"'));
     });
 
+    if (compactQueued) {
+      await act(async () => {
+        remoteSessionStore.applyRemotePush('mac-1', 'maker:input:projection', {
+          sessionId: row.id, pendingQueue: [], compactQueued: true,
+        });
+      });
+    }
     for (const event of pending) {
       await act(async () => {
         remoteSessionStore.applyRemotePush('mac-1', 'maker:event', { sessionId: row.id, event });
@@ -321,6 +336,14 @@ describe('Android 16 Live Updates', () => {
       expect(fixture.native.setState).toHaveBeenLastCalledWith(expect.stringContaining('"status":"running"'));
     }
 
+    if (compactQueued) {
+      await act(async () => {
+        remoteSessionStore.applyRemotePush('mac-1', 'maker:input:projection', { sessionId: row.id, pendingQueue: [] });
+        remoteSessionStore.applyRemotePush('mac-1', 'maker:event', {
+          sessionId: row.id, event: { type: 'status', data: { isRunning: true } },
+        });
+      });
+    }
     await act(async () => {
       remoteSessionStore.applyRemotePush('mac-1', 'maker:event', {
         sessionId: row.id, event: { type: 'done', data: {} },

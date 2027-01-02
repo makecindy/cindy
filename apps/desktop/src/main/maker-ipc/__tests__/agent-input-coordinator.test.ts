@@ -8020,10 +8020,12 @@ describe('AgentInputCoordinator send transaction', () => {
     expect(mocks.createMessage).not.toHaveBeenCalled();
     expect(latestProjection(h.projections).error).toBeNull();
 
+    expect(latestProjection(h.projections)).toMatchObject({ pendingQueue: [], compactQueued: true });
     h.setRunning(false);
     h.coordinator.onTurnEvent(sid, 'done');
     await flush();
 
+    expect(h.coordinator.getProjection(sid).compactQueued).toBeUndefined();
     expect(h.sendToAgent).toHaveBeenCalledTimes(1);
     expect(h.sendToAgent).toHaveBeenCalledWith(
       sid,
