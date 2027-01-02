@@ -431,9 +431,13 @@ export async function saveWorkerRuntime(
     if (result.supportsDeferredSessionSelection
       && (read.pending || changesSource || !sameWorkerModelLocation(next, read.effective) || changesAcpAccount)) {
       await check();
-      const staged = await writeBinding({ sessionId, selection, deferSelection: context });
+      const deferSelection: ModelGroupDeferredChoice = normalized.fastMode === false
+        && (read.effective.fastMode || read.pending?.fastMode || read.binding?.deferredFastMode)
+        ? { ...context, fastMode: false }
+        : context;
+      const staged = await writeBinding({ sessionId, selection, deferSelection });
       if (!staged?.deferred) throw new Error('[PRECONDITION_FAILED]');
-      return { decision: 'deferred', selection: next, stagedGroup: context };
+      return { decision: 'deferred', selection: next, stagedGroup: deferSelection };
     }
     decision = await writeSelection(target, read.effective, next, !!read.pending && !sameWorkerRuntime(read.pending, next), features, check);
     try {
