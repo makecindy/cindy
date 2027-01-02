@@ -48,6 +48,7 @@ const observedVersions = new Map<string, string>();
 const probeEpoch = new Map<string, number>();
 const inflight = new Map<string, Promise<MobileRemoteDesktopSessionEntry>>();
 const inflightEpoch = new Map<string, number>();
+const inflightLocks = new Map<string, Set<object>>();
 let snapshot: Snapshot = { entries: new Map() };
 const listeners = new Set<() => void>();
 
@@ -69,6 +70,7 @@ function clearAllState(): void {
   probeEpoch.clear();
   inflight.clear();
   inflightEpoch.clear();
+  inflightLocks.clear();
   publish();
 }
 
@@ -106,20 +108,28 @@ export function syncMobileRemoteDesktopPeers(
   options: { readonly loaded: boolean },
 ): void {
   const byId = new Map(devices.map((device) => [device.deviceId, device]));
+  const trackedIds = new Set<string>([
+    ...entries.keys(),
+    ...inflight.keys(),
+    ...inflightLocks.keys(),
+  ]);
   let changed = false;
-  for (const [deviceId, entry] of entries) {
+  for (const deviceId of trackedIds) {
+    const entry = entries.get(deviceId);
     const peer = byId.get(deviceId);
     const offline = peer === undefined ? options.loaded : !peer.online;
     const nextVersion = peer?.appVersion?.trim() ?? '';
     const prevVersion = observedVersions.get(deviceId) ?? '';
     const versionChanged = Boolean(nextVersion && prevVersion && nextVersion !== prevVersion);
-    if (offline || (entry.kind === 'unsupported' && versionChanged)) {
-      entries.delete(deviceId);
+    if (offline || (entry?.kind === 'unsupported' && versionChanged)) {
+      if (entry !== undefined) {
+        entries.delete(deviceId);
+        changed = true;
+      }
       probedAt.delete(deviceId);
       observedVersions.delete(deviceId);
       bumpEpoch(deviceId);
-      changed = true;
-    } else if (nextVersion) {
+    } else if (entry !== undefined && nextVersion) {
       observedVersions.set(deviceId, nextVersion);
     }
   }
@@ -343,6 +353,13 @@ export async function lockMobileRemoteDesktopScreen(
     isMobileAuthOwnerCurrent(owner) && getSelfHostedRelayRouteGeneration() === relayGeneration;
   const isDeviceCurrent = () =>
     isScopeCurrent() && (probeEpoch.get(deviceId) ?? 0) === epoch;
+  const lockToken = {};
+  let activeLocks = inflightLocks.get(deviceId);
+  if (!activeLocks) {
+    activeLocks = new Set();
+    inflightLocks.set(deviceId, activeLocks);
+  }
+  activeLocks.add(lockToken);
   try {
     const raw = await invoke<unknown>(deviceId, REMOTE_DESKTOP_CHANNEL, [{ op: 'lockScreen' }], {
       noResultCache: true,
@@ -364,5 +381,11 @@ export async function lockMobileRemoteDesktopScreen(
       return { ok: false, code: 'DESKTOP_DISABLED' };
     }
     return { ok: false, code };
+  } finally {
+    const tracked = inflightLocks.get(deviceId);
+    if (tracked) {
+      tracked.delete(lockToken);
+      if (tracked.size === 0) inflightLocks.delete(deviceId);
+    }
   }
 }

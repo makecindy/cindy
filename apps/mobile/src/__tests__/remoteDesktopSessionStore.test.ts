@@ -327,4 +327,67 @@ describe('mobileRemoteDesktopSessionStore', () => {
     await probeMobileRemoteDesktopSessions(probeInvoke, 'desktop-cap-race', { now: () => 20_000 });
     expect(probeSpy).toHaveBeenCalledTimes(2);
   });
+
+  it('invalidates an uncached in-flight lockScreen when peer goes offline before first probe completes', async () => {
+    let rejectLock!: (error: Error) => void;
+    const lockInvoke = vi.fn(
+      () => new Promise<unknown>((_resolve, reject) => {
+        rejectLock = reject;
+      }),
+    ) as unknown as MachineStatusInvoker;
+
+    expect(mobileRemoteDesktopSessionStore.getSnapshot().entries.get('desktop-uncached-lock')).toBeUndefined();
+    const lockPromise = lockMobileRemoteDesktopScreen(lockInvoke, 'desktop-uncached-lock');
+
+    syncMobileRemoteDesktopPeers([{ deviceId: 'desktop-uncached-lock', online: false }], { loaded: true });
+    const probeSpy = vi.fn(async () => ({ version: 1, sessions: [] }));
+    const probeInvoke = probeSpy as unknown as MachineStatusInvoker;
+    await probeMobileRemoteDesktopSessions(probeInvoke, 'desktop-uncached-lock', { now: () => 2_000 });
+    expect(mobileRemoteDesktopSessionStore.getSnapshot().entries.get('desktop-uncached-lock')?.kind).toBe('ready');
+
+    rejectLock(new Error('DESKTOP_DISABLED'));
+    const result = await lockPromise;
+    expect(result).toEqual({ ok: false, code: 'DESKTOP_DISABLED' });
+    const entry = mobileRemoteDesktopSessionStore.getSnapshot().entries.get('desktop-uncached-lock');
+    expect(entry?.kind).toBe('ready');
+    expect(canLockMobileRemoteDesktop(true, entry)).toBe(true);
+
+    await probeMobileRemoteDesktopSessions(probeInvoke, 'desktop-uncached-lock', { now: () => 20_000 });
+    expect(probeSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('invalidates an uncached in-flight lockScreen capabilities check when peer drops from directory before first probe completes', async () => {
+    let resolveCapabilities!: (reply: unknown) => void;
+    const lockInvoke = vi.fn(async (_deviceId: string, _channel: string, args: unknown[]) => {
+      const op = (args?.[0] as { op?: string } | undefined)?.op;
+      if (op === 'lockScreen') {
+        throw new Error('DESKTOP_UNAVAILABLE');
+      }
+      return new Promise<unknown>((resolve) => {
+        resolveCapabilities = resolve;
+      });
+    }) as unknown as MachineStatusInvoker;
+
+    expect(mobileRemoteDesktopSessionStore.getSnapshot().entries.get('desktop-uncached-cap')).toBeUndefined();
+    const lockPromise = lockMobileRemoteDesktopScreen(lockInvoke, 'desktop-uncached-cap');
+    await vi.waitFor(() => {
+      expect(resolveCapabilities).toBeDefined();
+    });
+
+    syncMobileRemoteDesktopPeers([], { loaded: true });
+    const probeSpy = vi.fn(async () => ({ version: 1, sessions: [] }));
+    const probeInvoke = probeSpy as unknown as MachineStatusInvoker;
+    await probeMobileRemoteDesktopSessions(probeInvoke, 'desktop-uncached-cap', { now: () => 2_000 });
+    expect(mobileRemoteDesktopSessionStore.getSnapshot().entries.get('desktop-uncached-cap')?.kind).toBe('ready');
+
+    resolveCapabilities({ version: 1, enabled: false });
+    const result = await lockPromise;
+    expect(result).toEqual({ ok: false, code: 'DESKTOP_DISABLED' });
+    const entry = mobileRemoteDesktopSessionStore.getSnapshot().entries.get('desktop-uncached-cap');
+    expect(entry?.kind).toBe('ready');
+    expect(canLockMobileRemoteDesktop(true, entry)).toBe(true);
+
+    await probeMobileRemoteDesktopSessions(probeInvoke, 'desktop-uncached-cap', { now: () => 20_000 });
+    expect(probeSpy).toHaveBeenCalledTimes(2);
+  });
 });
