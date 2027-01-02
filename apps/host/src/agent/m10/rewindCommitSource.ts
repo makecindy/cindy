@@ -98,7 +98,7 @@ function inspectNativeBoundary(db: Database.Database, session: Session, anchor: 
     agent_meta AS agentMeta, created_at AS createdAt
     FROM messages WHERE session_id = ? AND created_at > ? AND (rewind_at IS NULL OR role = 'context_rebuild')
     AND role IN ('user','assistant','tool_use','tool_result','thinking','agent_switch','context_rebuild')
-    ORDER BY created_at, id`).all(session.id, anchor.clear ?? -1) as (CodexNativeBoundaryRow & {
+    ORDER BY created_at, rowid`).all(session.id, anchor.clear ?? -1) as (CodexNativeBoundaryRow & {
       id: string;
       clientId: string;
       boundaryConsumed: number;
@@ -110,11 +110,17 @@ function inspectNativeBoundary(db: Database.Database, session: Session, anchor: 
     })[];
   const index = rows.findIndex(row => row.id === anchor.id);
   if (index < 0) return { kind: 'changed' as const };
+  const before = rows.slice(0, index);
   const tail = rows.slice(index);
+  if (
+    before.some(row => row.createdAt === anchor.createdAt && row.id > anchor.id) ||
+    tail.some(row => row.createdAt === anchor.createdAt && row.id < anchor.id)
+  ) {
+    return { kind: 'unsupported' as const };
+  }
   if (tail.some(row => row.role === 'agent_switch' || row.role === 'context_rebuild')) return { kind: 'unsupported' as const };
   const turns = tail.filter(row => row.role === 'user');
   if (turns.some(row => row.agentMeta && JSON.parse(row.agentMeta)?.queuedBatchHeadClientId)) return { kind: 'unsupported' as const };
-  const before = rows.slice(0, index);
   let lastBoundaryIndex = -1;
   for (let i = before.length - 1; i >= 0; i -= 1) {
     const row = before[i]!;

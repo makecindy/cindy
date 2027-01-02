@@ -353,35 +353,37 @@ test('failed compensation before dispatch blocks both retry modes', async t => {
   assert.equal(f.state.dispatched, 0);
 });
 
-test('readTimeline breaks same-millisecond created_at ties by id like tx.ts under slow-disk drain', async t => {
+test('readTimeline breaks same-millisecond created_at ties by id like tx.ts under slow-disk drain and refuses inverted native order', async t => {
   const slowGate = Promise.withResolvers<void>();
   const f = await fixture(t, 'normal', {
-    tailTurnsToDrop: 2,
-    ids: ['later-turn', 'q', 'reply'],
+    tailTurnsToDrop: 1,
+    ids: ['q', 'reply'],
     onDrainAsync: () => slowGate.promise,
   });
   f.db.raw.prepare('DELETE FROM messages').run();
   f.db.raw.prepare(
     "INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, 'source', ?, ?, ?)",
-  ).run('z-later', 'later-turn', 'user', '"later"', 10);
+  ).run('a-kept', 'kept-turn', 'user', '"kept"', 10);
   f.db.raw.prepare(
     "INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, 'source', ?, ?, ?)",
-  ).run('a-target', 'q', 'user', '"question"', 10);
+  ).run('z-target', 'q', 'user', '"question"', 10);
   f.db.raw.prepare(
     "INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, 'source', ?, ?, ?)",
   ).run('reply', 'reply', 'assistant', '"answer"', 11);
 
-  const { commit: laterCommit } = await createShadowSavepoint(f.workDir, {
+  const keptFile = path.join(f.workDir, 'kept.txt');
+  fs.writeFileSync(keptFile, 'kept-v1');
+  const { commit: keptCommit } = await createShadowSavepoint(f.workDir, {
     sessionId: 'source',
-    label: 'later-start',
-    meta: { kind: 'turn-start', anchor: 'later-turn' },
+    label: 'kept-start',
+    meta: { kind: 'turn-start', anchor: 'kept-turn' },
   });
-  assert.ok(laterCommit);
-  fs.writeFileSync(f.file, 'edited-twice');
+  assert.ok(keptCommit);
+  fs.writeFileSync(keptFile, 'kept-v2');
   await createShadowSavepoint(f.workDir, {
     sessionId: 'source',
-    label: 'later-edit',
-    meta: { kind: 'after-edit', anchor: 'later-turn', baselineCommit: laterCommit },
+    label: 'kept-after',
+    meta: { kind: 'after-edit', anchor: 'kept-turn', baselineCommit: keptCommit },
   });
 
   const profileDir = path.join(path.dirname(f.workDir), 'CindyHost', process.env.CINDY_HOST_REGION || 'global');
@@ -390,10 +392,7 @@ test('readTimeline breaks same-millisecond created_at ties by id like tx.ts unde
     current: () => f.session,
     ownerRoot: ownerScopedPath(profileDir, f.db.owner),
     targetMessageClientId: 'q',
-    userMessages: () => [
-      { clientId: 'q', createdAt: 10 },
-      { clientId: 'later-turn', createdAt: 10 },
-    ],
+    userMessages: () => [{ clientId: 'q', createdAt: 10 }],
     assertCurrent() {},
   })).revision;
 
@@ -405,4 +404,25 @@ test('readTimeline breaks same-millisecond created_at ties by id like tx.ts unde
   assert.equal(f.state.dispatched, 1);
   assert.equal(f.state.published, 1);
   assert.equal(f.bytes(), 'before');
+  assert.equal(fs.readFileSync(keptFile, 'utf8'), 'kept-v2');
+  assert.equal(
+    f.db.raw.prepare("SELECT rewind_at FROM messages WHERE client_id = 'kept-turn'").pluck().get(),
+    null,
+  );
+
+  const inverted = await fixture(t, 'normal', { tailTurnsToDrop: 1 });
+  inverted.db.raw.prepare('DELETE FROM messages').run();
+  inverted.db.raw.prepare(
+    "INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, 'source', ?, ?, ?)",
+  ).run('z-first', 'first-turn', 'user', '"first"', 10);
+  inverted.db.raw.prepare(
+    "INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, 'source', ?, ?, ?)",
+  ).run('a-second', 'q', 'user', '"second"', 10);
+  inverted.db.raw.prepare(
+    "INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, 'source', ?, ?, ?)",
+  ).run('reply', 'reply', 'assistant', '"answer"', 11);
+  await assert.rejects(inverted.run(), { code: 'UNSUPPORTED_CAPABILITY' });
+  assert.equal(inverted.state.dispatched, 0);
+  assert.equal(inverted.count(), 0);
+  assert.equal(inverted.bytes(), 'edited');
 });
