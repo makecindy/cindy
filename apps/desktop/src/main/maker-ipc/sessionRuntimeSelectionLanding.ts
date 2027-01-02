@@ -75,7 +75,6 @@ export function createReadSessionRuntimeProfiles(ports: {
   const readSessionRuntimeProfiles = async (sessionId: string) => {
     const meta = await maker.getSessionMeta(sessionId);
     if (!meta || !hasBuiltinAgentKind(meta)) return null;
-    const pendingIntent = agentSwitchPending.get(sessionId);
     let baseline: SessionRuntimeProfile = {
       agentDeviceId: null,
       agentKind: meta.agentKind,
@@ -113,6 +112,7 @@ export function createReadSessionRuntimeProfiles(ports: {
         error: error instanceof Error ? error.message : String(error),
       });
     }
+    const pendingIntent = agentSwitchPending.get(sessionId);
     const control = getSessionRuntimeControlSnapshot(sessionId);
     const live = maker.getSession(sessionId);
     const effective: SessionRuntimeProfile = control.effectiveOverride

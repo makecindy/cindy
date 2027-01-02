@@ -682,6 +682,43 @@ describe('Claude Code translator is_error result guard', () => {
       expect((await limitTurn(ctx))?.data).toMatchObject({ usageResetAt: pastSec * 1000 });
       expect((await limitTurn(ctx))?.data).not.toHaveProperty('usageResetAt');
     });
+
+    it('preserves main weekly limit reset time when a subagent emits api_retry afterward', async () => {
+      const ctx = { ...createCtx(new UsageTracker(), 'anthropic'), nativeSubscription: true };
+      const resetsAtSec = Math.floor(Date.now() / 1000) + 86_400;
+      const weeklyText = "You've hit your weekly limit · resets May 1 at 1am";
+      rateLimitEvent(ctx, 'rejected', 'seven_day', resetsAtSec);
+      const queue = createAsyncQueue<AgentEvent>();
+      translateSdkMessage({
+        type: 'assistant',
+        uuid: 'main-weekly-limit',
+        parent_tool_use_id: null,
+        error: 'rate_limit',
+        message: { content: [{ type: 'text', text: weeklyText }] },
+      }, queue, ctx);
+      translateSdkMessage({
+        type: 'system',
+        subtype: 'api_retry',
+        parent_tool_use_id: 'toolu_child',
+        attempt: 1,
+        max_retries: 2,
+        error_status: 429,
+        error: 'rate_limit',
+      }, queue, ctx);
+      translateSdkMessage({
+        type: 'result',
+        is_error: true,
+        terminal_reason: 'api_error',
+        result: weeklyText,
+      }, queue, ctx);
+      const events = await drain(queue);
+      const terminal = events.filter(isTerminalAgentErrorEvent);
+      expect(terminal).toHaveLength(1);
+      expect(terminal[0]?.data).toMatchObject({
+        sdkError: 'rate_limit',
+        usageResetAt: resetsAtSec * 1000,
+      });
+    });
   });
 
   it('falls back to reason=turn-failed when is_error carries no result text', async () => {

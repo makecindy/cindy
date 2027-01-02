@@ -437,7 +437,7 @@ inPlace('the real Host refuses a profile without touching it and the desktop log
   const checked = vi.fn(() => launcher.checkManagedRetirement(120_000));
   const hint = vi.fn(() => true);
   const gate = createRoutineHandoverGate({
-    handingOver: launcher.hasManagedRetirement, working: async () => [], unsent: async () => [], sharing: async () => 'none', selfHostedRelay: () => 'none', stayNow: () => null, ownerRoot: () => path.join(f.source, 'owners', 'a'),
+    handingOver: launcher.hasManagedRetirement, working: async () => [], unsent: async () => [], notInApplications: () => false, sharing: async () => 'none', selfHostedRelay: () => 'none', stayNow: () => null, ownerRoot: () => path.join(f.source, 'owners', 'a'),
     waiting: async () => [], check: checked, retire: () => launcher.requestManagedRetirement(owner),
     postpone: launcher.postponeManagedSwitch, hint, show: () => false, notify: () => false, onShowable: () => () => {},
   });

@@ -51,18 +51,24 @@ export function createPiIdleReleaseClose(
   });
 }
 
-export function createPiIdleReleaseCandidateQueries(getDbClient: () => Pick<DbClient, 'drizzle'>): Pick<
+export function createPiIdleReleaseCandidateQueries(
+  getDbClient: () => Pick<DbClient, 'drizzle'>,
+  listSessions: () => readonly Pick<Session, 'id' | 'agentKind'>[],
+): Pick<
   PiIdleReleaseWatcherDeps,
   'listCandidates' | 'readIdleSinceMs'
 > {
   return {
     listCandidates: async (idleBeforeMs) => {
+      const ids = listSessions().filter(session => session.agentKind === 'pi').map(session => session.id);
+      if (!ids.length) return [];
       const idleSince = piIdleReleaseIdleSince();
       const rows = await getDbClient()
         .drizzle
         .select({ id: sessions.id, idleSinceMs: idleSince })
-        .from(sessions)
-        .where(and(piIdleReleaseCandidateWhere(), sql`${idleSince} < ${idleBeforeMs}`));
+        .from(sql`json_each(${JSON.stringify(ids)}) AS live`)
+        .crossJoin(sessions)
+        .where(and(eq(sessions.id, sql`live.value`), piIdleReleaseCandidateWhere(), sql`${idleSince} < ${idleBeforeMs}`));
       return rows.map((row) => ({ id: row.id, idleSinceMs: Number(row.idleSinceMs) }));
     },
     readIdleSinceMs: async (sessionId) => {

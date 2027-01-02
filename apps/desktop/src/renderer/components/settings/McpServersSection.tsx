@@ -24,7 +24,7 @@ import { SettingsCard, SettingsSection } from '@/components/ui/settings-rows';
 import { McpServerDialog } from './McpServerDialog';
 import { McpDuplicateNotice } from './McpDuplicateNotice';
 
-import type { CustomMcpConfig } from '@/../shared/customMcp';
+import { MCP_TOOL_SCHEMA_INVALID, type CustomMcpConfig } from '@/../shared/customMcp';
 import type { CustomMcpServerEntry } from '@/lib/customMcpServers';
 
 type DialogState = { mode: 'create' } | { mode: 'edit'; config: CustomMcpConfig } | null;
@@ -262,7 +262,8 @@ export function McpServersSection() {
           url: config.url,
           transport: config.transport,
         });
-        if (result === 'tools_unavailable') toast.error(t('settings.mcp.oauthToolsFailed'));
+        if (result === MCP_TOOL_SCHEMA_INVALID) toast.error(t('settings.builtinTools.loadFailed'));
+        else if (result === 'tools_unavailable') toast.error(t('settings.mcp.oauthToolsFailed'));
         else if (!result) toast.error(t('settings.mcp.oauthActionFailed'));
       } finally {
         setOauthBusy(null);

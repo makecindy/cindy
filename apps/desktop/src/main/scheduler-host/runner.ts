@@ -118,7 +118,7 @@ import {
 import { withRehydrateCloseSuppressed } from '../maker-host/rehydrateCloseSuppression.js';
 import { PluginEngineUnsupportedError } from '../maker-host/engineKind.js';
 import { dbToMakerEngineKind, isPluginEngineKind, makerToDbEngineKind } from '../../shared/agentKindConversion.js';
-import { modelGroupCandidateKey } from '../../shared/modelGroups.js';
+import { modelGroupCandidateKey, sanitizeLocalCustomModelGroupSelection } from '../../shared/modelGroups.js';
 import {
   isConnectionUnreachableError,
   isRemoteDeviceOffline,
@@ -167,7 +167,14 @@ import type { ScheduledGroupRecovery } from '../model-groups/applyTurnRouting.js
 import type { ModelGroupSessionStart, ModelGroupStartRoute } from '../model-groups/sessionStart.js';
 import { modelGroupStartRouteKey } from '../model-groups/startRetry.js';
 import { runBoundedWorkdirOperation } from '../workdir-probe-host/index.js';
+import { RemotePluginEngineNoticeError } from '../remote-agent/controller/pluginEngineNotice.js';
 
+
+class ScheduledRemoteEngineNoticeError extends Error {
+  constructor(message: string, readonly agentDeviceId: string, options: ErrorOptions) {
+    super(message, options);
+  }
+}
 
 const NEUTRAL_HOOK_CWD_PROBE_TIMEOUT_MS = 1_000;
 const MAX_BOUND_MODEL_GROUP_ATTEMPTS = 6;
@@ -342,7 +349,7 @@ export interface SchedulerQueueDeps {
 export interface MakerScheduleRunnerDeps {
   replyRequest?: (schedule: Schedule, isActiveStandaloneRun?: () => boolean) => Promise<ChannelReplyRequest | undefined>;
   projectForNewTask?: ScheduleProjectLookup;
-  modelGroupStart?: Pick<ModelGroupSessionStart, 'prepare' | 'canRoute' | 'exists'> & Partial<Pick<ModelGroupSessionStart, 'retryNext' | 'isBound' | 'settleOnlyWhileBound'>>;
+  modelGroupStart?: Pick<ModelGroupSessionStart, 'prepare' | 'canRoute' | 'exists'> & Partial<Pick<ModelGroupSessionStart, 'retryNext' | 'isBound' | 'settleOnlyWhileBound' | 'discard'>>;
   resolveBoundModelGroup?: (
     request: BoundScheduleModelGroupRequest,
   ) => Promise<BoundScheduleModelGroupResolution>;
@@ -789,10 +796,11 @@ export class MakerScheduleRunner implements ScheduleRunner {
     if (previous && routeKeys.every(key => schedule[key] === previous[key]) && !axesChanged) return;
     const groupId = schedule.modelGroup?.trim();
     if (groupId && this.deps.modelGroupStart) {
-      if (!await this.startsNewTask(schedule) && await this.deps.modelGroupStart.exists(groupId).catch(() => false)) return;
+      if (!await this.startsNewTask(schedule)) return;
       const usable = await this.deps.modelGroupStart.canRoute(groupId, { localOnly: !!schedule.primaryHostKey?.trim() })
         .catch(() => false);
       if (usable) return;
+      throw new Error('schedule route unavailable: ' + groupId);
     }
     if (agentKind === 'acp') {
       const target = schedule.targetSessionId
@@ -877,7 +885,11 @@ export class MakerScheduleRunner implements ScheduleRunner {
       });
     } catch (error) {
       if (!resolvedDeviceId && isIpcError(error) && error.code === 'MODEL_CATALOG_UNCONFIRMED') throw error;
-      throw new Error(`schedule route unavailable: ${error instanceof Error ? error.message : String(error)}`);
+      const message = `schedule route unavailable: ${error instanceof Error ? error.message : String(error)}`;
+      if (resolvedDeviceId && error instanceof RemotePluginEngineNoticeError) {
+        throw new ScheduledRemoteEngineNoticeError(message, resolvedDeviceId, { cause: error });
+      }
+      throw new Error(message);
     }
   }
 
@@ -910,6 +922,9 @@ export class MakerScheduleRunner implements ScheduleRunner {
         && (error.message === 'remote invoke expired before dispatch'
           || /^request expired before socket write within [0-9]+ms$/.test(error.message))) {
         throw new RemoteCatalogBeforeDispatchTimeout(message, { cause: error });
+      }
+      if (deviceId && error instanceof RemotePluginEngineNoticeError) {
+        throw new ScheduledRemoteEngineNoticeError(message, deviceId, { cause: error });
       }
       throw new Error(message);
     }
@@ -1302,22 +1317,22 @@ export class MakerScheduleRunner implements ScheduleRunner {
       : undefined;
     const prepared = await this.deps.modelGroupStart.prepare(groupId, {
       scheduled: true,
+      throwOnResolveError: true,
       keptModelName: schedule.model?.trim() || schedule.modelAgentKind || schedule.agentKind,
       localOnly: !!schedule.primaryHostKey?.trim(),
       ...(routeContext ? { context: routeContext } : {}),
-    }).catch((error: unknown) => {
-      this.deps.logger.warn?.('[runner] model group pick failed; using the saved model', {
-        scheduleId: schedule.id,
-        error: error instanceof Error ? error.message : String(error),
-      });
-      return null;
     });
     throwIfFireAborted(ctx.signal, 'runner entry');
-    if (prepared) {
+    if (prepared?.route) {
       holder.modelGroupStart = prepared.token;
       holder.modelGroupRoute = prepared.route;
+      return this.applyResolvedModelGroupRoute(schedule, prepared.route);
     }
-    return prepared?.route ? this.applyResolvedModelGroupRoute(schedule, prepared.route) : schedule;
+    if (prepared) this.deps.modelGroupStart.discard?.(prepared.token);
+    if (!prepared && sanitizeLocalCustomModelGroupSelection({ type: 'route', id: groupId })) {
+      return { ...effectiveScheduledTargetModel(schedule, false), agentDeviceId: undefined };
+    }
+    throw new Error(`schedule route unavailable: ${prepared?.unavailable?.groupName || groupId}`);
   }
 
   private async tryRetryModelGroupStart(
@@ -1483,6 +1498,18 @@ export class MakerScheduleRunner implements ScheduleRunner {
       || isRemoteAgentResumeRejectedError(error.message)) return error;
     const name = this.deps.remoteSourceName?.(agentDeviceId)?.trim();
     return name ? new ScheduleRemoteSourceError(error.message, name, { cause: error }) : error;
+  }
+
+  private withRemoteEngineNoticeSource(error: unknown): unknown {
+    const notice = error instanceof QueuedRouteDisabledError ? error.cause : error;
+    if (!(notice instanceof ScheduledRemoteEngineNoticeError)) return error;
+    let name: string | undefined;
+    try {
+      name = this.deps.remoteSourceName?.(notice.agentDeviceId)?.trim();
+    } catch {
+      return error;
+    }
+    return name ? new ScheduleRemoteSourceError(notice.message, name, { cause: error }) : error;
   }
 
   private async acquireBoundSelection(
@@ -1728,7 +1755,12 @@ export class MakerScheduleRunner implements ScheduleRunner {
       && !!this.deps.modelGroupStart;
     const startsNewTask = groupApplies && await this.startsNewTask(schedule);
     if (groupApplies && startsNewTask) {
-      schedule = await this.prepareModelGroupForNewTask(schedule, ctx, holder);
+      try {
+        schedule = await this.prepareModelGroupForNewTask(schedule, ctx, holder);
+      } catch (error) {
+        if (!ctx.signal.aborted) await this.notifyPreDispatchRouteFailure(schedule, ctx, holder, error);
+        throw error;
+      }
     }
     const closeQuietOutput = hidesScheduledTranscript(schedule)
       ? beginQuietScheduledOutput(schedule.id, ctx.runId)
@@ -1742,7 +1774,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
       if (error instanceof ScheduledModelSelectionApplyError) {
         this.deps.logger.warn?.(`[runner] ${error.message}`, { scheduleId: schedule.id, runId: ctx.runId });
       }
-      throw error;
+      throw this.withRemoteEngineNoticeSource(error);
     } finally {
       holder.feishuDelivery?.release();
       this.rejectedBillingProviders.delete(ctx.runId);
@@ -1819,10 +1851,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
         || (target.status === 'archived' && this.runtime.isManagedScheduledTarget(target)))) {
         return { outcome: await this.retireHeartbeat(schedule, ctx, target.status), target, confirmedSessionId };
       }
-      const scheduleForRefusal = schedule.modelGroup?.trim() && this.deps.modelGroupStart
-        && await this.deps.modelGroupStart.exists(schedule.modelGroup.trim()).catch(() => false)
-        ? effectiveScheduledTargetModel(schedule, true)
-        : schedule;
+      const scheduleForRefusal = effectiveScheduledTargetModel(schedule, true);
       const refusal = target && (isPluginEngineKind(target.agentKind) || scheduleForRefusal.modelAgentKind === 'acp')
         ? boundPluginEngineRefusal(scheduleForRefusal, target) : null;
       if (refusal) {
@@ -2027,6 +2056,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
         savedDefinition.executionMode !== 'script') {
       preparedDelivery = true;
       let matched: 'personal' | 'official' | undefined;
+      let deliveryPromise: ReturnType<NonNullable<SchedulerRunnerRuntime['beginFeishuDelivery']>> | undefined;
       try {
         const row = boundTarget ?? (savedDefinition.source === 'bot'
           ? await awaitWithAbort(
@@ -2037,14 +2067,18 @@ export class MakerScheduleRunner implements ScheduleRunner {
           : null);
         matched = this.runtime.scheduledFeishuTarget?.(savedDefinition, row);
         if (matched) {
+          deliveryPromise = this.runtime.beginFeishuDelivery(savedDefinition, ctx.runId, ctx.signal,
+            () => this.scheduler!.get(savedDefinition.id), matched);
           holder.feishuDelivery = await awaitWithAbort(
-            this.runtime.beginFeishuDelivery(savedDefinition, ctx.runId, ctx.signal,
-              () => this.scheduler!.get(savedDefinition.id), matched),
+            deliveryPromise,
             ctx.signal,
             'delivery preparation',
           );
         }
       } catch (error) {
+        if (deliveryPromise) {
+          void deliveryPromise.then((h) => h?.release(), () => {});
+        }
         if (ctx.signal.aborted) throw error;
         this.deps.logger.warn?.('[runner] could not prepare scheduled Feishu delivery');
         if (matched) holder.feishuDelivery = { release() {}, finish: async () => this.runtime.feishuDeliveryUnavailable?.() ?? 'Feishu delivery unavailable' };
@@ -2094,11 +2128,21 @@ export class MakerScheduleRunner implements ScheduleRunner {
       throwIfFireAborted(ctx.signal, 'delivery preparation');
     }
 
-    if (!ctx.resumeSessionId && !schedule.model?.trim()) {
-      const inherited = await this.deps.resolveInheritedModel?.(schedule);
-      ctx.assertFireContext?.();
-      throwIfFireAborted(ctx.signal, 'inherited model resolution');
-      if (inherited) schedule = { ...schedule, ...inherited };
+    if (!ctx.resumeSessionId && !schedule.model?.trim() && !schedule.modelGroup?.trim() && schedule.executionMode !== 'script') {
+      try {
+        const inherited = await this.deps.resolveInheritedModel?.(schedule);
+        ctx.assertFireContext?.();
+        throwIfFireAborted(ctx.signal, 'inherited model resolution');
+        if (inherited) {
+          schedule = { ...schedule, ...inherited };
+          if (inherited.modelGroup && await this.startsNewTask(schedule)) {
+            schedule = await this.prepareModelGroupForNewTask(schedule, ctx, holder);
+          }
+        }
+      } catch (error) {
+        if (!ctx.signal.aborted) await this.notifyPreDispatchRouteFailure(schedule, ctx, holder, error, confirmedBoundSessionId);
+        throw error;
+      }
     }
 
     const boundGroupId = !ctx.resumeSessionId && (schedule.executionMode ?? 'agent') !== 'script'
@@ -2122,31 +2166,22 @@ export class MakerScheduleRunner implements ScheduleRunner {
           try {
             boundResolution = await this.deps.resolveBoundModelGroup({ ...boundRequest, target: liveTarget });
           } catch (error) {
-            if (!(schedule.modelAgentKind && schedule.model?.trim())) {
-              const resolvePreSnapshotSessionId = (): Promise<string | undefined> =>
-                this.resolveConfirmedBoundSessionId(schedule, schedule.targetSessionId!, confirmedBoundSessionId);
-              await this.notifyPreDispatchRouteFailure(schedule, ctx, holder, error, resolvePreSnapshotSessionId);
-              throw error;
-            }
-            this.deps.logger.warn?.('[runner] bound model group resolve failed; keeping saved model', {
-              scheduleId: schedule.id,
-              groupId: boundGroupId,
-              error: error instanceof Error ? error.message : String(error),
-            });
+            const resolveTarget = () => this.resolveConfirmedBoundSessionId(schedule, schedule.targetSessionId!, confirmedBoundSessionId);
+            await this.notifyPreDispatchRouteFailure(schedule, ctx, holder, error, resolveTarget);
+            throw error;
           }
           ctx.assertFireContext?.();
           throwIfFireAborted(ctx.signal, 'credential switch setup');
-          if (boundResolution?.kind === 'follow-target') {
-            schedule = effectiveScheduledTargetModel(schedule, true);
+          const retired = boundResolution.kind === 'missing'
+            && sanitizeLocalCustomModelGroupSelection({ type: 'route', id: boundGroupId });
+          if (boundResolution.kind === 'follow-target' || retired) {
+            schedule = effectiveScheduledTargetModel(schedule, !retired);
             holder.boundModelGroupId = undefined;
             holder.boundModelGroupDecisionId = undefined;
             holder.boundModelGroupAccountId = undefined;
           } else if (boundResolution?.kind === 'route') {
             schedule = this.adoptBoundModelGroupRoute(schedule, holder, boundRequest, boundResolution);
-          } else if (
-            (boundResolution?.kind === 'unavailable' || boundResolution?.kind === 'missing')
-            && !(schedule.modelAgentKind && schedule.model?.trim())
-          ) {
+          } else {
             const err = new Error(
               boundResolution.kind === 'unavailable'
                 ? `schedule route unavailable: ${boundResolution.message}`
@@ -2157,8 +2192,10 @@ export class MakerScheduleRunner implements ScheduleRunner {
             await this.notifyPreDispatchRouteFailure(schedule, ctx, holder, err, resolvePreSnapshotSessionId);
             throw err;
           }
-        } else if (await this.deps.modelGroupStart?.exists(boundGroupId).catch(() => false)) {
+        } else if (this.deps.modelGroupStart) {
+          const exists = await this.deps.modelGroupStart.exists(boundGroupId);
           schedule = effectiveScheduledTargetModel(schedule, true);
+          if (!exists) schedule = { ...schedule, modelGroup: undefined };
         }
       }
     }
@@ -4614,7 +4651,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
                 });
               } catch (error) {
                 if (error instanceof RemoteCatalogBeforeDispatchTimeout) throw error;
-                throw new QueuedRouteDisabledError(error instanceof Error ? error.message : String(error));
+                throw new QueuedRouteDisabledError(error instanceof Error ? error.message : String(error), { cause: error });
               }
             }
           } else {
@@ -5001,7 +5038,10 @@ export class MakerScheduleRunner implements ScheduleRunner {
         if (err instanceof RemoteCatalogBeforeDispatchTimeout) {
           await this.notifyPreDispatchRouteFailure(schedule, ctx, holder, err, sessionId);
         } else if (!(err instanceof ScheduledBillingWaitError) || claimScheduledBillingNotice(err.providerId)) {
-          await this.notifyFailureSilent(schedule, ctx, err.message, holder.preRunHookResult, sessionId);
+          const named = this.withRemoteEngineNoticeSource(err);
+          await this.notifyFailureSilent(
+            schedule, ctx, named instanceof Error ? named.message : err.message, holder.preRunHookResult, sessionId,
+          );
         }
         throw err;
       }
@@ -5258,7 +5298,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
         });
       } catch (error) {
         if (error instanceof RemoteCatalogBeforeDispatchTimeout) throw error;
-        throw new QueuedRouteDisabledError(error instanceof Error ? error.message : String(error));
+        throw new QueuedRouteDisabledError(error instanceof Error ? error.message : String(error), { cause: error });
       }
       return;
     }
@@ -6126,10 +6166,11 @@ export class MakerScheduleRunner implements ScheduleRunner {
       if (holder.preRunHookResult?.recheckPending === true && error instanceof RemoteCatalogBeforeDispatchTimeout && resolvedSessionId
         && await ctx.tryQuietRecheckDispatchFailure?.(resolvedSessionId, errMsg)) return;
       if (ctx.signal.aborted || !this.isFireOwnerStillCurrent(ctx, holder)) return;
+      const named = this.withRemoteEngineNoticeSource(error);
       await this.notifyFailureSilent(
         schedule,
         ctx,
-        errMsg,
+        named instanceof Error ? named.message : errMsg,
         holder.preRunHookResult,
         resolvedSessionId,
       );

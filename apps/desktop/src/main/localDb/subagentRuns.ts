@@ -640,10 +640,9 @@ export async function persistSubagentTaskUpdate(
       update.model === null
         ? null
         : (boundedText(update.model, TEXT_LIMITS.model) ?? existing?.model ?? null),
-    reasoningEffort:
-      boundedText(update.reasoningEffort, TEXT_LIMITS.reasoningEffort) ??
-      existing?.reasoningEffort ??
-      null,
+    reasoningEffort: update.provider === 'acp' && update.reasoningEffort === ''
+      ? null
+      : (boundedText(update.reasoningEffort, TEXT_LIMITS.reasoningEffort) ?? existing?.reasoningEffort ?? null),
     totalTokens:
       boundedNumber(update.usage?.totalTokens) ?? (resumed ? null : existing?.totalTokens ?? null),
     toolUses: boundedNumber(update.usage?.toolUses) ?? (resumed ? null : existing?.toolUses ?? null),

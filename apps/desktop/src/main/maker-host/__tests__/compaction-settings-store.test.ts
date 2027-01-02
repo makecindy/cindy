@@ -117,6 +117,40 @@ describe('compaction settings store', () => {
     expect(fs.existsSync(path.join(tempRoot, 'pi-compaction-migrated.json'))).toBe(true);
   });
 
+  it.each(['compaction-settings.json', 'pi-compaction-settings.json'])('waits for the next start when %s cannot be read during the migration', (name) => {
+    writeCompactionPct(72);
+    const piFile = path.join(tempRoot, 'pi-compaction-settings.json');
+    if (name === 'pi-compaction-settings.json') fs.writeFileSync(piFile, JSON.stringify({ piAutoCompactPct: 61 }));
+    __testing.resetStores();
+    const original = fs.readFileSync;
+    const spy = vi.spyOn(fs, 'readFileSync').mockImplementation(((target: unknown, ...rest: unknown[]) => {
+      if (target === path.join(tempRoot, name)) throw Object.assign(new Error('EBUSY: simulated'), { code: 'EBUSY' });
+      return (original as (...args: unknown[]) => unknown)(target, ...rest);
+    }) as never);
+    readPiCompactionPct();
+    spy.mockRestore();
+    expect(fs.existsSync(path.join(tempRoot, 'pi-compaction-migrated.json'))).toBe(false);
+
+    __testing.resetStores();
+    expect(readPiCompactionPct()).toBe(name === 'pi-compaction-settings.json' ? 61 : 72);
+    expect(fs.existsSync(path.join(tempRoot, 'pi-compaction-migrated.json'))).toBe(true);
+  });
+
+  it('does not remigrate Pi when only the record of the finished migration cannot be read', () => {
+    writeCompactionPct(72);
+    const marker = path.join(tempRoot, 'pi-compaction-migrated.json');
+    fs.writeFileSync(marker, JSON.stringify({ version: 1 }));
+    __testing.resetStores();
+    const original = fs.readFileSync;
+    const spy = vi.spyOn(fs, 'readFileSync').mockImplementation(((target: unknown, ...rest: unknown[]) => {
+      if (target === marker) throw Object.assign(new Error('EBUSY: simulated'), { code: 'EBUSY' });
+      return (original as (...args: unknown[]) => unknown)(target, ...rest);
+    }) as never);
+    expect(readPiCompactionPct()).not.toBe(72);
+    spy.mockRestore();
+    expect(fs.existsSync(path.join(tempRoot, 'pi-compaction-settings.json'))).toBe(false);
+  });
+
   it('does not remigrate Pi after the user restores the Pi default', () => {
     writeCompactionPct(80);
     __testing.resetStores();

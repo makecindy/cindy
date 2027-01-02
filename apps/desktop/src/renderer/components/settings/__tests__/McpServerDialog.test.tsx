@@ -62,6 +62,7 @@ it('associates field errors and focuses the first invalid field without sending 
 
 it.each([
   [new Error("Error invoking remote method 'desktop:mcp:authorize': Error: [MCP_TOOL_LIST_FAILED] loading tools"), 'settings.mcp.oauthToolsFailed'],
+  [new Error('[PRECONDITION_FAILED] MCP_TOOL_SCHEMA_INVALID'), 'settings.builtinTools.loadFailed'],
   [new Error('other error'), 'settings.mcp.oauthFailed'],
 ])('keeps the saved configuration and reports only the failed sign-in stage (%s)', async (error, key) => {
   const authorizeCustomMcp = vi.fn().mockRejectedValue(error);

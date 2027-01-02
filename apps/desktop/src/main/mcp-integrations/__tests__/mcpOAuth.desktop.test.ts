@@ -47,6 +47,7 @@ vi.mock('../../logger.js', () => ({
 
 import { AppConnection } from '../../mcp-apps/connection.js';
 import { getCustomMcpServer } from '../../maker-host/custom-mcp-store.desktop.js';
+import { McpToolSchemaError } from '../../../shared/customMcp.js';
 import { authorizeMcp, desktopMcpOAuth, forgetMcpOAuth, setMcpOAuthReloginListener } from '../mcpOAuth.desktop.js';
 
 afterEach(() => {
@@ -55,6 +56,27 @@ afterEach(() => {
   state.secrets.clear();
   state.failRead = false;
   state.failWrite = false;
+  state.log.warn.mockClear();
+  vi.restoreAllMocks();
+});
+
+it('keeps discovery schema failures distinct from authorization failures', async () => {
+  const config = { id: 'tools', name: 'Tools', transport: 'http' as const, url: 'https://example.test/mcp', headers: {} };
+  vi.mocked(getCustomMcpServer).mockResolvedValue(config);
+  desktopMcpOAuth(config)!.write('fixture grant');
+  const authorize = vi.spyOn(AppConnection.prototype, 'authorize').mockResolvedValue(undefined);
+  const schemaError = new McpToolSchemaError();
+  const tools = vi.spyOn(AppConnection.prototype, 'tools').mockRejectedValue(schemaError);
+
+  await expect(authorizeMcp(config)).rejects.toBe(schemaError);
+  expect(desktopMcpOAuth(config)?.state()).toBe('connected');
+  expect(tools).toHaveBeenCalledOnce();
+  expect(state.log.warn.mock.calls).toEqual([['tools/list MCP_TOOL_SCHEMA_INVALID']]);
+
+  authorize.mockRejectedValueOnce(new Error('authorization challenge failed'));
+  await expect(authorizeMcp(config)).rejects.toThrow('MCP_OAUTH_FAILED');
+  expect(tools).toHaveBeenCalledOnce();
+  expect(state.log.warn).toHaveBeenLastCalledWith('MCP_OAUTH_FAILED');
 });
 
 function grant(origin: string, tokens: { access_token?: string; refresh_token?: string } = {}) {
@@ -136,7 +158,7 @@ it.each(['rejected', 'rotated'])('notifies only after a tool call leaves OAuth n
   }
 });
 
-it.each(['invalid-list', 'owner-changed', 'login-denied'] as const)(
+it.each(['invalid-list', 'invalid-schema', 'owner-changed', 'login-denied'] as const)(
   'reports unavailable tools only for the current signed-in account (%s)', async mode => {
     const server = createServer(async (req, res) => {
       if (!req.headers.authorization) return void res.writeHead(401, { 'WWW-Authenticate': 'Bearer' }).end();
@@ -148,7 +170,7 @@ it.each(['invalid-list', 'owner-changed', 'login-denied'] as const)(
       if (method === 'tools/list' && mode === 'owner-changed') state.owner = {};
       const result = method === 'initialize'
         ? { protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'mock', version: '1' } }
-        : { tools: [{ name: 'private-server-data' }] };
+        : { tools: mode === 'invalid-list' ? 'private-server-data' : [{ name: 'private-server-data' }] };
       res.setHeader('Content-Type', 'application/json');
       res.end(JSON.stringify({ jsonrpc: '2.0', id, result }));
     });
@@ -168,6 +190,10 @@ it.each(['invalid-list', 'owner-changed', 'login-denied'] as const)(
         await expect(authorizeMcp(config)).resolves.toBe('tools_unavailable');
         expect(oauth.state()).toBe('connected');
         expect(state.log.warn).toHaveBeenCalledExactlyOnceWith('MCP_TOOL_LIST_FAILED');
+      } else if (mode === 'invalid-schema') {
+        await expect(authorizeMcp(config)).rejects.toBeInstanceOf(McpToolSchemaError);
+        expect(oauth.state()).toBe('connected');
+        expect(state.log.warn).toHaveBeenCalledExactlyOnceWith('tools/list MCP_TOOL_SCHEMA_INVALID');
       } else {
         await expect(authorizeMcp(config)).rejects.toThrow('MCP_OAUTH_FAILED');
         expect(state.log.warn).toHaveBeenCalledExactlyOnceWith('MCP_OAUTH_FAILED');

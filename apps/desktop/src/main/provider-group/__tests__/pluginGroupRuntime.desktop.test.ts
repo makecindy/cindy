@@ -2,12 +2,15 @@ import { describe, expect, it, vi } from 'vitest';
 import type { PluginEngineView } from '../../../shared/pluginEngines.js';
 import type { GhostHarnessUsage } from '@cindy/plugin-protocol';
 
-const h = vi.hoisted(() => ({ usage: undefined as GhostHarnessUsage | null | undefined }));
+const h = vi.hoisted(() => ({
+  usage: undefined as GhostHarnessUsage | null | undefined,
+  readPoolView: vi.fn(async () => ({ accounts: [] })),
+}));
 vi.mock('../../maker-ipc/pluginEnginesIpc.js', () => ({ listPluginEngineViewsForAdmission: async () => [] }));
 vi.mock('../../cindy-brain/pluginHarnesses.js', () => ({ readPluginHarnessUsage: async () => h.usage }));
 vi.mock('../../plugin-engine-accounts/runtime.js', () => ({
   listPluginEnginePoolSources: () => null,
-  readPluginEnginePoolView: async () => ({ accounts: [] }),
+  readPluginEnginePoolView: h.readPoolView,
 }));
 
 import { desktopPluginGroupPorts } from '../pluginGroupRuntime.desktop.js';
@@ -43,5 +46,24 @@ describe('local plugin group quota', () => {
     const facts = await desktopPluginGroupPorts().readQuota(engine);
     expect(pluginGroupUsageState(facts, 'gemini-4-hydrogen', now)).toMatchObject({ limited: false, resetAtMs: null });
     expect(pluginGroupUsageState(facts, 'claude-sonnet-4-6', now)).toMatchObject({ limited: true, resetAtMs: claudeResetsAt });
+  });
+
+  it('reads pooled plugin engine quota on the foreground status cadence so model restrictions stay fresh for routing', async () => {
+    h.readPoolView.mockClear();
+    const engine: PluginEngineView = {
+      key: 'antigravity:agy',
+      providerId: 'acp-plugin:antigravity:agy',
+      ghostId: 'antigravity',
+      harnessId: 'agy',
+      name: 'Antigravity',
+      availability: { state: 'available' },
+      reportsUsage: true,
+      accounts: { methods: [{ id: 'oauth', label: 'Google', kind: 'browser' }] },
+      models: [{ id: 'model-x', displayName: 'Model X' }],
+      permissionModes: [],
+      defaultPermissionMode: 'ask',
+    };
+    await desktopPluginGroupPorts().readQuota(engine);
+    expect(h.readPoolView).toHaveBeenCalledExactlyOnceWith(engine.providerId);
   });
 });

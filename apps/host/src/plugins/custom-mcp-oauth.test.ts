@@ -24,7 +24,7 @@ function createFakeOAuthMcpServer() {
   let activeAccessTokens = new Set<string>(['desktop-access-1']);
   let expectedRefreshToken = 'desktop-refresh-1';
   let tokenCounter = 1;
-  let listMode: 'ok' | 'pagination' | 'invalid' | 'missing' | 'timeout' | 'unknown' | 'forbidden' | 'revoked' = 'ok';
+  let listMode: 'ok' | 'pagination' | 'invalid' | 'invalid-schema' | 'missing' | 'timeout' | 'unknown' | 'forbidden' | 'revoked' = 'ok';
   let rejectRefresh = false;
   let refreshGate: Promise<void> | null = null;
   let onTokenRequest: (() => void) | null = null;
@@ -162,10 +162,10 @@ function createFakeOAuthMcpServer() {
           id: message.id,
           result: {
             ...(listMode === 'pagination' ? { nextCursor: 'same-cursor' } : {}),
-            tools: listMode === 'invalid' ? [{ name: 'private-server-data' }] : [{
+            tools: listMode === 'invalid' ? 'private-server-data' : [{
               name: 'ping',
               description: 'Ping fake OAuth MCP',
-              inputSchema: { type: 'object', properties: {} },
+              inputSchema: listMode === 'invalid-schema' ? null : { type: 'object', properties: {} },
             }],
           },
         }));
@@ -449,6 +449,10 @@ test('refresh failure marks needs_relogin, re-auth recovers end-to-end, and forg
     assert.equal(hostOAuth.oauthState(config), 'connected');
     assert.equal(reloginEvents, 1);
   }
+  fakeServer.setListMode('invalid-schema');
+  await assert.rejects(hostOAuth.authorizeMcp(config), { message: 'MCP_TOOL_SCHEMA_INVALID' });
+  assert.equal(hostOAuth.oauthState(config), 'connected');
+  assert.equal(reloginEvents, 1);
   for (const mode of ['forbidden', 'unknown'] as const) {
     fakeServer.setListMode(mode);
     await assert.rejects(hostOAuth.authorizeMcp(config), /MCP_OAUTH_FAILED/);

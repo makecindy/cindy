@@ -47,8 +47,12 @@ it.each(['http', 'sse'] as const)('authorizes %s once, renews credentials and re
     if (req.method !== 'POST') return void res.writeHead(405).end();
     const { method, id } = JSON.parse(body);
     if (id == null) return void res.writeHead(202).end();
+    const tool = { name: 'assets', inputSchema: { type: 'object' }, ...(transport === 'http' ? {
+      outputSchema: { type: 'object', properties: { asset: true } },
+    } : {}) };
     const result = method === 'initialize' ? { protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'mock', version: '1' } }
-      : method === 'tools/list' ? { tools: [{ name: 'assets', inputSchema: { type: 'object' } }] } : { content: [] };
+      : method === 'tools/list' ? { tools: [tool, { name: 'ordinary', inputSchema: { type: 'object' } }] }
+        : { content: [], ...(transport === 'http' ? { structuredContent: { asset: ['example'] } } : {}) };
     const reply = { jsonrpc: '2.0', id, result };
     if (!stream) return json(reply);
     stream.write('event: message\ndata: ' + JSON.stringify(reply) + '\n\n');
@@ -83,9 +87,13 @@ it.each(['http', 'sse'] as const)('authorizes %s once, renews credentials and re
     mismatch = false;
     await connection.authorize();
     const client = await connection.getClient();
-    expect((await client.listTools()).tools[0]?.name).toBe('assets');
+    const { tools } = await client.listTools();
+    expect(tools.map((tool) => tool.name)).toEqual(['assets', 'ordinary']);
+    if (transport === 'http') expect(tools[0]?.outputSchema?.properties).toEqual({ asset: {} });
     now += 3601_000;
-    expect((await client.callTool({ name: 'assets' })).content).toEqual([]);
+    const result = await client.callTool({ name: 'assets' });
+    expect(result.content).toEqual([]);
+    if (transport === 'http') expect(result.structuredContent).toEqual({ asset: ['example'] });
     expect(refreshes).toBe(1);
     now += 3601_000;
     await expect(client.listTools()).rejects.toThrow();

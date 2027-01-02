@@ -19,6 +19,8 @@ const captured = vi.hoisted(() => ({
       query: string;
       total: number;
       current: number;
+      searching?: boolean;
+      failed?: boolean;
       activeRow: number | null;
       onToggle(): void;
       onQueryChange(value: string): void;
@@ -308,9 +310,34 @@ describe('PagedTextDocument paging context', () => {
     await flush(250);
     expect(captured.props?.find.total).toBe(0);
     expect(captured.props?.find.current).toBe(0);
+    expect(captured.props?.find.failed).toBe(false);
     act(() => captured.props!.find.onClose());
     await flush();
     expect(captured.props?.find.open).toBe(false);
     expect(captured.props?.find.query).toBe('');
+  });
+
+  it('marks search as failed when page reading rejects and clears failure on a later successful query', async () => {
+    const lines = blockLines(70);
+    lines[49] = `L0050 RECOVERED-TOKEN ${'x'.repeat(2024)}`;
+    const file = fixture(lines.join('\n') + '\n');
+    const pages = await openTextPages(file);
+    await renderDocument(pages);
+    vi.spyOn(file, 'open').mockImplementationOnce(() => { throw new Error('EIO'); });
+    act(() => captured.props!.find.onToggle());
+    act(() => captured.props!.find.onQueryChange('BROKEN-QUERY'));
+    await flush(250);
+    expect(captured.props?.find.searching).toBe(false);
+    expect(captured.props?.find.failed).toBe(true);
+    expect(captured.props?.find.total).toBe(0);
+    expect(captured.props?.find.current).toBe(0);
+
+    act(() => captured.props!.find.onQueryChange('RECOVERED-TOKEN'));
+    expect(captured.props?.find.failed).toBe(false);
+    await flush(250);
+    expect(captured.props?.find.searching).toBe(false);
+    expect(captured.props?.find.failed).toBe(false);
+    expect(captured.props?.find.total).toBe(1);
+    expect(captured.props?.find.current).toBe(1);
   });
 });

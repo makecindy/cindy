@@ -20,7 +20,7 @@ import {
 } from '@/lib/customMcpServers';
 
 import type { McpSetupProposal } from '@/../shared/mcpSetup';
-import { MCP_TRANSPORTS, type CustomMcpConfig, type McpTransport } from '@/../shared/customMcp';
+import { MCP_TOOL_SCHEMA_INVALID, MCP_TRANSPORTS, type CustomMcpConfig, type McpTransport } from '@/../shared/customMcp';
 
 export interface McpServerPersistence {
   create(config: CustomMcpConfig): Promise<void>;
@@ -170,8 +170,11 @@ export function McpServerDialog({ initial, proposal, embedded, teammate, existin
         toast.success(t('settings.mcp.toast.created'));
       }
       if (authorize && !persistence) {
-        const result = await authorizeCustomMcpServer({ id: configId, url: trimmedUrl, transport });
-        if (result === 'tools_unavailable') toast.error(t('settings.mcp.oauthToolsFailed'));
+        const result = await authorizeCustomMcpServer({
+          id: configId, url: trimmedUrl, transport,
+        });
+        if (result === MCP_TOOL_SCHEMA_INVALID) toast.error(t('settings.builtinTools.loadFailed'));
+        else if (result === 'tools_unavailable') toast.error(t('settings.mcp.oauthToolsFailed'));
         else if (!result) toast.error(t('settings.mcp.oauthFailed'));
       }
       onSaved(configId);

@@ -267,6 +267,9 @@ export function createBotRemoteSettingsOps(deps: BotSettingsOpsDeps): Partial<Re
       return deps.lifecycle({ botId, action: action as BotLifecycleActionRequest['action'], confirmName, keepLocalProject, worktreeDisposition, keepTaskHistory },
         async () => call.assertCurrent());
     },
+    'lifecycle.deleteKeepLocalProject': async () => {
+      fail('Use lifecycle.run');
+    },
     'models.default': async () => {
       let modelGroups: ModelGroupsConfig | undefined;
       try { modelGroups = deps.defaultModelGroups?.(); } catch { modelGroups = undefined; }

@@ -92,6 +92,7 @@ function hasOverrides(chat: ImChatSettingsView): boolean {
   return Boolean(
     chat.project ||
     chat.route ||
+    chat.inheritedEffort ||
     chat.permissionMode ||
     chat.members ||
     chat.receiveTopicVideos ||
@@ -140,7 +141,7 @@ function resolveChatDefaults(
   const baseRoute = isCompanion
     ? (list.companionDefaults?.route ?? (defaults ? channelRoute(defaults) : FALLBACK_ROUTE))
     : (defaults ? channelRoute(defaults) : FALLBACK_ROUTE);
-  const inheritedRoute = followedProject
+  const inheritedRoute = !isCompanion && followedProject
     ? (followedProject.route ?? { ...baseRoute, model: '' })
     : baseRoute;
   const fallbackPermission: ImDefaultPermissionMode = isCompanion
@@ -504,7 +505,7 @@ function statusOf(
   const memberAll = chat.members && !chat.membersPaused && chat.memberPermission === 'all';
   const parts = [
     chat.project ? (chat.project.available ? chat.project.name : t(`${K}.project.missing`, { name: chat.project.name })) : null,
-    chat.route || chat.permissionMode || chat.receiveTopicVideos ? t(`${K}.statusCustom`) : null,
+    chat.route || chat.inheritedEffort || chat.permissionMode || chat.receiveTopicVideos ? t(`${K}.statusCustom`) : null,
     chat.groupActivation === 'always' ? t(`${K}.groupActivation.alwaysChip`) : null,
     chat.members
       ? t(chat.membersPaused ? `${K}.members.pausedChip` : memberAll ? `${K}.members.allChip` : `${K}.members.chip`)
@@ -549,7 +550,9 @@ function ChatRow({
   const { t, i18n } = useTranslation();
   const setting = channel === 'feishu' ? imBotSettings.feishuGroups : channel === 'imessage' ? imBotSettings.imBot : imBotSettings[channel];
   const resolved = resolveChatDefaults(channel, chat, list, defaults, isCompanion);
-  const route = chat.route ?? resolved.inheritedRoute;
+  const route = chat.route ?? (chat.inheritedEffort
+    ? { ...resolved.inheritedRoute, effort: chat.inheritedEffort }
+    : resolved.inheritedRoute);
   const permissionLabel = (mode: string) => {
     const key = `newChat.permissionSelector.modes.${route.agentKind}.${mode}.label`;
     return i18n?.exists?.(key) ? t(key) : mode;
@@ -746,6 +749,25 @@ function ChatEditor({
   const projectValue = chat.project ? (chat.project.available ? chat.project.token : MISSING) : FOLLOW;
 
   const saveRoute = (next: ImChatRoute) => (next.model.trim() ? onSave({ route: next }) : false);
+  const changeEffort = (effort: string) => {
+    if (!isImDefaultEffort(effort) || effort === route.effort) return;
+    if (isCompanion && !customizedRoute) {
+      return onSave({ route: null, ...(effort !== resolved.inheritedRoute.effort ? { inheritedEffort: effort } : {}) });
+    }
+    return saveRoute({ ...route, effort });
+  };
+  const isCurrentPluginModel = (selection: PluginEngineSelection) =>
+    isPluginEngineRoute && selection.modelId === route.model && selection.providerId === route.providerId
+    && (selection.deviceId ?? null) === agentDeviceId;
+  const selectPluginModel = (selection: PluginEngineSelection, modelGroup: string | null = null) =>
+    saveRoute({
+      agentKind: 'acp',
+      providerId: selection.providerId,
+      model: selection.modelId || PLUGIN_ENGINE_DEFAULT_MODEL,
+      agentDeviceId: selection.deviceId ?? null,
+      effort: selection.effort ?? (isCurrentPluginModel(selection) && isPluginEngineEffort(route.effort) ? route.effort : ''),
+      modelGroup,
+    });
   const selectChatModelGroup = async (selection: ModelGroupSelection) => {
     const item = modelGroupsConfig.routes.find((r) => r.id === selection.id);
     const preview = await previewModelGroup(selection);
@@ -852,20 +874,19 @@ function ChatEditor({
                 }
               : null,
             readCatalogue: settingsPluginEngines.readCatalogue,
-            onSelect: (selection: PluginEngineSelection) => {
-              void saveRoute({
-                agentKind: 'acp',
-                providerId: selection.providerId,
-                model: selection.modelId || PLUGIN_ENGINE_DEFAULT_MODEL,
-                agentDeviceId: selection.deviceId ?? null,
-                effort: selection.effort ?? '',
-                modelGroup: null,
-              });
+            onSelect: (selection) => selectPluginModel(selection),
+            onSelectMerged: selectPluginModel,
+            onSelectEffort: (selection) => {
+              if (isCurrentPluginModel(selection) && selection.effort) {
+                return changeEffort(selection.effort);
+              }
+              return selectPluginModel(selection);
             },
           } : undefined}
           fallbackOption={{
             active: !customizedRoute,
-            label: followedProject
+            allowEffortChange: isCompanion,
+            label: !isCompanion && followedProject
               ? t(`${K}.model.followProject`, { project: followedProject.name })
               : t(isCompanion ? `${K}.model.followCompanion` : `${K}.model.followDefault`),
             badge: t('newChat.modelSelector.follow.badgeDefault'),
@@ -900,10 +921,7 @@ function ChatEditor({
           modelId={route.model}
           effort={route.effort}
           onModelChange={(modelId) => saveRoute({ ...route, model: modelId, modelGroup: null })}
-          onEffortChange={(effort) => {
-            if (!isImDefaultEffort(effort) || (customizedRoute && effort === route.effort)) return;
-            return saveRoute({ ...route, effort });
-          }}
+          onEffortChange={changeEffort}
           onProviderChange={(providerId, modelId, reconciledEffort) =>
             saveRoute({
               ...route,

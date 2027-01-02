@@ -54,10 +54,10 @@ export function shareAvailabilityRequest<T>(
   action: string,
   body: unknown = {},
   guest = false,
-  options?: { expectedErrors?: readonly { status: number }[]; preSend?: () => void },
+  options?: { expectedErrors?: readonly { status: number }[]; preSend?: () => void; beforeWrite?: () => void },
 ): Promise<T> {
   return requestAvailability<T>(shareId, action, body, guest && isCrossRegionShare(shareId)
-    ? () => crossRegionAvailabilityRequest(shareId, action, body, options?.preSend, options?.expectedErrors) : undefined, options);
+    ? () => crossRegionAvailabilityRequest(shareId, action, body, options?.preSend, options?.expectedErrors, options?.beforeWrite) : undefined, options);
 }
 
 const publishOwnedShareAvailability = createShareAvailabilityPublisher({
@@ -89,8 +89,15 @@ export function publishShareAvailability(shares: readonly ProviderShareOwned[]):
   return publishOwnedShareAvailability(shares);
 }
 
-export async function allocateShareAvailability(shareId: string, sessionId: string, kind: AgentKind, model: string, preSend?: () => void) {
-  const row = await shareAvailabilityRequest<Assignment>(shareId, 'allocate', { sessionId, kind, model }, true, preSend ? { preSend } : undefined);
+export async function allocateShareAvailability(
+  shareId: string,
+  sessionId: string,
+  kind: AgentKind,
+  model: string,
+  preSend?: (() => void) | { preSend?: () => void; beforeWrite?: () => void },
+) {
+  const options = typeof preSend === 'function' ? { preSend } : preSend;
+  const row = await shareAvailabilityRequest<Assignment>(shareId, 'allocate', { sessionId, kind, model }, true, options);
   if (row.shareId !== shareId || row.sessionId !== sessionId || row.kind !== kind || row.model !== model
     || typeof row.executorDeviceId !== 'string' || !/^[0-9a-f-]{36}$/.test(row.generation)
     || !Number.isSafeInteger(row.expiresAt) || row.expiresAt <= Date.now()) throw new Error('Invalid shared executor assignment');

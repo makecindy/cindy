@@ -4,7 +4,7 @@ import type { IpcErrorCode } from '../../shared/ipc-errors.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { ALL_MAKER_ENGINE_KINDS, type MakerAgentKindWire } from '../../shared/agentKindConversion.js';
-import type { CustomMcpListContext, CustomMcpOAuthState } from '../../shared/customMcp.js';
+import { MCP_TOOL_SCHEMA_INVALID, McpToolSchemaError, type CustomMcpListContext, type CustomMcpOAuthState } from '../../shared/customMcp.js';
 import type { McpDuplicateChoice, McpDuplicateReport } from '../../shared/customMcp.js';
 import { BOT_MODEL_CHAIN_INPUT_MAX, normalizeBotModelRoute, type BotModelRoute } from '../../shared/botModelChain.js';
 import type { BotProfileRuntimeDeps } from './botProfileRuntime.js';
@@ -179,11 +179,15 @@ export function registerMcpHandlers(registry: IpcHandlerRegistry, deps: McpHandl
     if (!parsed.success || !deps.authorizeMcp) return false;
     let result;
     try {
-      result = await deps.authorizeMcp(parsed.data);
+      result = await deps.authorizeMcp(parsed.data).catch((error: unknown) => {
+        if (error instanceof McpToolSchemaError) return error;
+        throw error;
+      });
       await afterChange();
     } catch {
       return false;
     }
+    if (result instanceof McpToolSchemaError) throwIpcError('PRECONDITION_FAILED', MCP_TOOL_SCHEMA_INVALID);
     if (result === 'tools_unavailable') throwIpcError('MCP_TOOL_LIST_FAILED', 'Could not load the MCP tool list');
     return true;
   });

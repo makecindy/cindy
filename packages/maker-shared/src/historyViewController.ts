@@ -75,8 +75,31 @@ export interface HistoryViewTransport<T extends HistoryMessageSource> {
   isUnchanged?(cached: unknown, item: unknown): boolean;
 }
 
-export function hasSameHistoryContent(cached: unknown, item: unknown): boolean {
-  return JSON.stringify(cached) === JSON.stringify(item);
+export function hasSameHistoryContent(left: unknown, right: unknown): boolean {
+  if (left === right) return true;
+  if (left === null || right === null || typeof left !== 'object' || typeof right !== 'object') return false;
+  if ('toJSON' in left || 'toJSON' in right) return false;
+  if (Array.isArray(left)) {
+    if (!Array.isArray(right) || left.length !== right.length) return false;
+    for (let i = 0; i < left.length; i++) if (!hasSameHistoryContent(left[i], right[i])) return false;
+    return true;
+  }
+  if (Array.isArray(right)) return false;
+  if (Object.getPrototypeOf(left) !== Object.prototype || Object.getPrototypeOf(right) !== Object.prototype) return false;
+  const a = left as Record<string, unknown>;
+  const b = right as Record<string, unknown>;
+  const keys = Object.keys(a);
+  const other = Object.keys(b);
+  let j = 0;
+  for (const key of keys) {
+    const value = a[key];
+    if (value === undefined) continue;
+    while (j < other.length && b[other[j]] === undefined) j++;
+    if (key !== other[j] || !hasSameHistoryContent(value, b[key])) return false;
+    j++;
+  }
+  while (j < other.length && b[other[j]] === undefined) j++;
+  return j === other.length;
 }
 
 export interface HistoryViewExpansionLoop {

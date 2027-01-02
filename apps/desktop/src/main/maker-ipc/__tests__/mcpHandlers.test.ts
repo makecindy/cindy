@@ -14,7 +14,7 @@ import {
   registerCustomMcpArrays,
   resetCustomMcpRegistry,
 } from '../../mcp-integrations/custom-mcp-registry.desktop.js';
-import type { CustomMcpConfig } from '../../../shared/customMcp.js';
+import { McpToolSchemaError, type CustomMcpConfig } from '../../../shared/customMcp.js';
 import { MAKER_INVOKE } from '../channels.js';
 import { createBotModelRouteReconciler } from '../botModelRouteReconciler.js';
 import {
@@ -124,6 +124,7 @@ describe('mcp:custom:* CRUD handlers', () => {
     const harness = new IpcHarness();
     const authorizeMcp = vi.fn<NonNullable<McpHandlerDeps['authorizeMcp']>>()
       .mockRejectedValueOnce(new Error('login failed'))
+      .mockRejectedValueOnce(new McpToolSchemaError())
       .mockResolvedValueOnce('tools_unavailable');
     const deps = makeDeps({ authorizeMcp });
     registerMcpHandlers(harness, deps);
@@ -131,10 +132,14 @@ describe('mcp:custom:* CRUD handlers', () => {
     const invoke = () => harness.invoke(MAKER_INVOKE.MCP_CUSTOM_AUTHORIZE, { id, url, transport });
     expect(await invoke()).toBe(false);
     expect(deps.refreshProviders).not.toHaveBeenCalled();
-    await expect(invoke()).rejects.toMatchObject({ code: 'MCP_TOOL_LIST_FAILED' });
+    await expect(invoke()).rejects.toMatchObject({ code: 'PRECONDITION_FAILED', message: '[PRECONDITION_FAILED] MCP_TOOL_SCHEMA_INVALID' });
     expect(deps.refreshProviders).toHaveBeenCalledOnce();
     expect(deps.broadcastChanged).toHaveBeenCalledOnce();
     expect(deps.invalidateCodex).toHaveBeenCalledOnce();
+    await expect(invoke()).rejects.toMatchObject({ code: 'MCP_TOOL_LIST_FAILED' });
+    expect(deps.refreshProviders).toHaveBeenCalledTimes(2);
+    expect(deps.broadcastChanged).toHaveBeenCalledTimes(2);
+    expect(deps.invalidateCodex).toHaveBeenCalledTimes(2);
   });
   it('rejects untrusted duplicate reads and writes before accessing preferences', async () => {
     const harness = new IpcHarness();

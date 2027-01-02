@@ -7274,14 +7274,21 @@ describe('远程任务选择 Claude 模型时的窗口提示', () => {
       remoteProvidersRef.providers = [{ ...remoteSessionProviders[0]!, models: { 'claude-code': [
         { ...remoteSessionProviders[0]!.models['claude-code'][1]!, contextWindow: window },
       ] } }];
+      linkedDevices.list = [
+        { deviceId: 'host', name: 'Host', online: true, appVersion: '0.1.192' },
+        { deviceId: 'supplier', name: 'Supplier', online: true, appVersion: '0.1.198' },
+      ];
       renderPanel({
         actualRoute: true, vendorKey: 'cc', modelId: 'claude-opus-5',
         currentProviderId: 'anthropic', remoteAgent, onUnifiedSelect: vi.fn(),
       }, { keepInitialRail: true });
-      expect(within(rowFor('Opus 4')).getByText('newChat.modelSelector.unified.windowUnverified')).toBeTruthy();
+      const row = rowFor('Opus 4');
+      expect(within(row).getByText('newChat.modelSelector.unified.windowUnverified')).toBeTruthy();
+      expect(within(row).getByText('Cindy 版本不同。任务电脑 0.1.192，模型供应电脑 0.1.198。')).toBeTruthy();
+      expect(document.querySelector('[data-model-window-warning]')).toBeNull();
     },
   );
-  it('uses the remote candidate of a merged Claude model for window and version notices', () => {
+  it('uses the remote candidate of a merged Claude model for window and version notices only when unverified', () => {
     remoteProvidersRef.providers = remoteSessionProviders;
     linkedDevices.list = [
       { deviceId: 'host', name: 'Host', online: true, appVersion: '0.1.192' },
@@ -7291,20 +7298,28 @@ describe('远程任务选择 Claude 模型时的窗口提示', () => {
     const source = { agentDeviceId: 'supplier', providerId: 'anthropic' };
     const config = {
       sourceRoutes: [{ ...parent, strategy: 'expiring' as const, sources: [{ providerId: 'anthropic' }, source] }],
-      routes: [{ id: 'opus', name: 'Merged Opus', strategy: 'expiring' as const, parent,
-        candidates: [{ ...source, agentKind: 'cc' as const, model: 'claude-opus-5' }] }],
+      routes: [
+        { id: 'opus-5', name: 'Merged Opus 5', strategy: 'expiring' as const, parent,
+          candidates: [{ ...source, agentKind: 'cc' as const, model: 'claude-opus-5' }] },
+        { id: 'opus-4', name: 'Merged Opus 4', strategy: 'expiring' as const, parent,
+          candidates: [{ ...source, agentKind: 'cc' as const, model: 'claude-opus-4' }] },
+      ],
     };
     renderPanel({
       actualRoute: true, vendorKey: 'cc', modelId: 'claude-opus-4', currentProviderId: 'anthropic', onUnifiedSelect: vi.fn(),
       remoteAgent: { ...remoteAgent, selectedDeviceId: null, currentAgentDeviceId: null },
       modelGroups: { config, active: null, onSelect: vi.fn(), onPickMerged: vi.fn() },
     });
-    const row = document.querySelector('[data-unified-anchor="model::sroute:mixed::claude-opus-5"]');
-    expect(row).toBeTruthy();
-    expect(row!.textContent).toContain('newChat.modelSelector.unified.windowUnverified');
-    expect(row!.textContent).toContain('Cindy 版本不同。任务电脑 0.1.192，模型供应电脑 0.1.198。');
+    const unverifiedRow = document.querySelector('[data-unified-anchor="model::sroute:mixed::claude-opus-5"]');
+    expect(unverifiedRow).toBeTruthy();
+    expect(unverifiedRow!.textContent).toContain('newChat.modelSelector.unified.windowUnverified');
+    expect(unverifiedRow!.textContent).toContain('Cindy 版本不同。任务电脑 0.1.192，模型供应电脑 0.1.198。');
+    const verifiedRow = document.querySelector('[data-unified-anchor="model::sroute:mixed::claude-opus-4"]');
+    expect(verifiedRow).toBeTruthy();
+    expect(verifiedRow!.textContent).not.toContain('newChat.modelSelector.unified.windowUnverified');
+    expect(verifiedRow!.textContent).not.toContain('Cindy 版本不同');
   });
-  it('marks an unverified window and shows the version difference without disabling selection', async () => {
+  it('marks an unverified window with the version difference on that row only without disabling selection', async () => {
     remoteProvidersRef.providers = remoteSessionProviders;
     linkedDevices.list = [
       { deviceId: 'self', name: 'Self', isSelf: true, online: true, appVersion: '0.1.190' },
@@ -7317,10 +7332,13 @@ describe('远程任务选择 Claude 模型时的窗口提示', () => {
       currentProviderId: 'anthropic', remoteAgent, onUnifiedSelect,
     }, { keepInitialRail: true });
     const unverified = rowFor('Opus 5');
+    const verified = rowFor('Opus 4');
+    expect(document.querySelector('[data-model-window-warning]')).toBeNull();
     expect(within(unverified).getByText('newChat.modelSelector.unified.windowUnverified')).toBeTruthy();
-    expect(within(rowFor('Opus 4')).queryByText('newChat.modelSelector.unified.windowUnverified')).toBeNull();
+    expect(within(unverified).getByText('Cindy 版本不同。任务电脑 0.1.192，模型供应电脑 0.1.198。')).toBeTruthy();
+    expect(within(verified).queryByText('newChat.modelSelector.unified.windowUnverified')).toBeNull();
+    expect(within(verified).queryByText(/Cindy 版本不同/)).toBeNull();
     expect(unverified.getAttribute('aria-disabled')).not.toBe('true');
-    expect(screen.getByText('Cindy 版本不同。任务电脑 0.1.192，模型供应电脑 0.1.198。')).toBeTruthy();
     expect(document.body.textContent).not.toContain('0.1.190');
     await act(async () => fireEvent.click(unverified));
     expect(onUnifiedSelect).toHaveBeenCalledWith(expect.objectContaining({
@@ -7424,7 +7442,7 @@ describe('远程任务选择 Claude 模型时的窗口提示', () => {
     const sharedFavorite = document.querySelector('[data-unified-anchor="fav::fav-share"]') as HTMLElement;
     expect(within(sharedFavorite).queryByText('newChat.modelSelector.unified.windowUnverified')).toBeNull();
   });
-  it('labels a remote supplier favorite while browsing this computer', () => {
+  it('labels only unverified remote supplier favorites while browsing this computer', () => {
     remoteProvidersRef.providers = remoteSessionProviders;
     linkedDevices.list = [
       { deviceId: 'self', name: 'Self', isSelf: true, online: true, appVersion: '0.1.190' },
@@ -7436,6 +7454,8 @@ describe('远程任务选择 Claude 模型时的窗口提示', () => {
         items: [
           { uid: 'fav-supplier', providerId: agentDeviceFavoriteSource({ deviceId: 'supplier', providerId: 'anthropic' }),
             modelId: 'claude-opus-5', agent: 'cc', effort: 'medium', fast: false },
+          { uid: 'fav-supplier-verified', providerId: agentDeviceFavoriteSource({ deviceId: 'supplier', providerId: 'anthropic' }),
+            modelId: 'claude-opus-4', agent: 'cc', effort: 'medium', fast: false },
         ],
         store: { get: () => undefined, add: () => {}, update: () => {}, remove: () => {} },
       },
@@ -7453,5 +7473,9 @@ describe('远程任务选择 Claude 模型时的窗口提示', () => {
     expect(supplierFavorite).toBeTruthy();
     expect(within(supplierFavorite).getByText('newChat.modelSelector.unified.windowUnverified')).toBeTruthy();
     expect(supplierFavorite.textContent).toContain('Cindy 版本不同。任务电脑 0.1.190，模型供应电脑 0.1.198。');
+    const verifiedFavorite = document.querySelector('[data-unified-anchor="fav::fav-supplier-verified"]') as HTMLElement;
+    expect(verifiedFavorite).toBeTruthy();
+    expect(within(verifiedFavorite).queryByText('newChat.modelSelector.unified.windowUnverified')).toBeNull();
+    expect(verifiedFavorite.textContent).not.toContain('Cindy 版本不同');
   });
 });
