@@ -335,7 +335,10 @@ describe('call-bound pick lifetime', () => {
       await vi.advanceTimersByTimeAsync(0);
       const picked = h.slot.handleRequest('pick-ghost', { mode, into: 'media', callId: 'active', deposit: true });
       await vi.advanceTimersByTimeAsync(331_000);
-      expect(h.dispatcher.getPendingCallSignal('pick-ghost', 'active')?.aborted).toBe(false);
+      const signal = h.dispatcher.getPendingCallSignal('pick-ghost', 'active');
+      expect(signal?.aborted).toBe(false);
+      const showDialog = mode === 'directory' ? h.deps.showDirectoryDialog : h.deps.showFileDialog!;
+      expect(vi.mocked(showDialog).mock.lastCall?.[0].signal).toBe(signal);
       h.select(['/selected/file.png']);
       expect(await picked).toMatchObject({ ok: true });
       h.dispatcher.handleToolResult('pick-ghost', { callId: 'active', ok: true, result: 'done' });
