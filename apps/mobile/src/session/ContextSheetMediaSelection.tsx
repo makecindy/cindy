@@ -7,7 +7,10 @@ export interface ContextSheetMediaSelection {
   assets: readonly ContextSheetMediaAsset[];
   order: ReadonlyMap<string, number>;
   toggle: (asset: ContextSheetMediaAsset) => void;
-  retainVisible: (visibleAssets: readonly ContextSheetMediaAsset[]) => void;
+  retainVisible: (
+    visibleAssets: readonly ContextSheetMediaAsset[],
+    isAvailable?: (asset: ContextSheetMediaAsset) => Promise<boolean>,
+  ) => void;
 }
 
 export function useContextSheetMediaSelection({ open, getRemainingSlots, onLimitReached, onChanged }: {
@@ -41,13 +44,26 @@ export function useContextSheetMediaSelection({ open, getRemainingSlots, onLimit
     callbacks.current.onChanged?.();
   }, []);
 
-  const retainVisible = useCallback((visibleAssets: readonly ContextSheetMediaAsset[]) => {
+  const retainVisible = useCallback((
+    visibleAssets: readonly ContextSheetMediaAsset[],
+    isAvailable?: (asset: ContextSheetMediaAsset) => Promise<boolean>,
+  ) => {
     const visibleIds = new Set(visibleAssets.map((item) => item.id));
-    const retained = assetsRef.current.filter((item) => visibleIds.has(item.id));
-    if (retained.length === assetsRef.current.length) return;
-    assetsRef.current = retained;
-    setAssets(retained);
-    callbacks.current.onChanged?.();
+    const outside = assetsRef.current.filter((item) => !visibleIds.has(item.id));
+    if (outside.length === 0) return;
+    const drop = (goneIds: ReadonlySet<string>) => {
+      const retained = assetsRef.current.filter((item) => !goneIds.has(item.id));
+      if (retained.length === assetsRef.current.length) return;
+      assetsRef.current = retained;
+      setAssets(retained);
+      callbacks.current.onChanged?.();
+    };
+    if (!isAvailable) {
+      drop(new Set(outside.map((item) => item.id)));
+      return;
+    }
+    void Promise.all(outside.map(async (item) => (await isAvailable(item).catch(() => true)) ? null : item.id))
+      .then((ids) => drop(new Set(ids.filter((id): id is string => id !== null))));
   }, []);
 
   const order = useMemo(() => new Map(assets.map((item, index) => [item.id, index + 1])), [assets]);
