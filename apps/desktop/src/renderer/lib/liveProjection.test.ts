@@ -138,8 +138,8 @@ describe('projectLiveView', () => {
 });
 
 describe('canvas mirroring', () => {
-  function canvasFixture() {
-    const { host, view } = createDocuments('<canvas width="4" height="3"></canvas>');
+  function canvasFixture(width = 4, height = 3) {
+    const { host, view } = createDocuments(`<canvas width="${width}" height="${height}"></canvas>`);
     const hostCanvas = host.querySelector('canvas')!;
     const hostGetContext = vi.spyOn(Object.getPrototypeOf(hostCanvas), 'getContext');
     const calls: string[] = [];
@@ -169,7 +169,7 @@ describe('canvas mirroring', () => {
       const mirrored = view.querySelector('canvas')!;
       return contextFor(mirrored);
     };
-    return { host, view, hostCanvas, hostGetContext, calls, probeAlpha, mirroredContext };
+    return { host, view, hostCanvas, hostGetContext, calls, probeAlpha, mirroredContext, contexts };
   }
 
   it('clears the mirrored canvas before every repaint so transparent frames do not stack', async () => {
@@ -215,6 +215,18 @@ describe('canvas mirroring', () => {
     await flushProjection();
     await vi.advanceTimersByTimeAsync(240);
     expect(mirroredContext().clearRect).toHaveBeenCalledWith(0, 0, 4, 3);
+  });
+
+  it('bounds the confirming readback of a large transparent source instead of reading every pixel', async () => {
+    const { host, view, probeAlpha, contexts } = canvasFixture(3840, 2160);
+    probeAlpha.quick = 0;
+    probeAlpha.exact = 0;
+    stop = projectLiveView(host, view);
+    await flushProjection();
+    await vi.advanceTimersByTimeAsync(360);
+    const reads = [...contexts.values()].flatMap((context) => context.getImageData.mock.calls);
+    expect(reads.length).toBeGreaterThan(0);
+    for (const [, , width, height] of reads) expect(width * height).toBeLessThanOrEqual(512 * 512);
   });
 
   it('never requests a context on the source canvas', async () => {

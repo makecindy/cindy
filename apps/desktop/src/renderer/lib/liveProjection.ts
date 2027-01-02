@@ -26,6 +26,7 @@ html, body, #root, [data-plugin-ui-element="workspace"] { height: 100vh !importa
 }`;
 
 const canvasProbeSize = 32;
+const canvasConfirmMaxSide = 512;
 const browserCanvasAttribute = 'data-live-projection-browser-canvas';
 
 function isMirroredBrowserCanvas(node: Node) {
@@ -331,11 +332,15 @@ export function projectLiveView(host: Document, view: Document) {
     for (let index = 3; index < data.length; index += 4) if (data[index]) return true;
     return false;
   }
+  function confirmSize(source: HTMLCanvasElement): [number, number] {
+    const scale = Math.min(1, canvasConfirmMaxSide / Math.max(source.width, source.height));
+    return [Math.max(1, Math.round(source.width * scale)), Math.max(1, Math.round(source.height * scale))];
+  }
   function hasVisiblePixels(source: HTMLCanvasElement): boolean {
     try {
       return (
         readsVisible(source, canvasProbeSize, canvasProbeSize) ||
-        readsVisible(source, source.width, source.height)
+        readsVisible(source, ...confirmSize(source))
       );
     } catch {
       return true;
