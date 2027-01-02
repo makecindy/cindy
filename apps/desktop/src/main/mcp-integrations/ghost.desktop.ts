@@ -15,7 +15,6 @@ import { createPluginAuthorApi, pluginAuthorOrganizationScope } from '../plugin-
 import { confirmVisibilityChange, currentPublisherIdentity, currentPublishTargets, getPluginPublisherOrchestrator, startPluginPublish } from '../plugin-publisher/host.js';
 import { ingestMedia } from '../cindy-media/ingest.js';
 import { captureMediaRefCompensationScope } from '../cindy-media/refCompensationJournal.desktop.js';
-import { downloadToFile } from '../device-link/mediaTransfer.desktop.js';
 import * as blobStore from '../cindy-media/blobStore.desktop.js';
 import { commitMessageMediaRefs } from '../cindy-media/chatAttachments.js';
 import { callCindyMedia } from '../cindy-media/invocationService.js';
@@ -87,7 +86,7 @@ const gateway = createGhostGateway({
   blobStore,
   pluginMedia: {
     ingestMedia, captureMediaRefCompensationScope,
-    captureTransfer: () => ({ downloadToFile, isCurrent: () => true }),
+    captureTransfer: () => getActiveRemotePluginCallService()?.captureMediaTransfer() ?? null,
   },
   commitMessageMediaRefs: (...args) => commitMessageMediaRefs(...args),
   callCindyMedia: (request, context, sessionId, observeResponse, _settlementObserver, resolveOptions) =>

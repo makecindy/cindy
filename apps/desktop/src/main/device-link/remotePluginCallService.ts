@@ -23,6 +23,7 @@ import type {
   RemoteGhostCallResponse,
   RemoteGhostManualRequest,
 } from '../mcp-integrations/ghost.js';
+import type { createMediaTransfer } from './mediaTransfer.js';
 import {
   RemotePluginCallClient,
   RemotePluginCallManager,
@@ -47,6 +48,7 @@ export type RemotePluginPeerStatus =
 
 export interface RemotePluginCallServiceDeps {
   getSelfDeviceName?(): string | undefined;
+  downloadMediaToFile?: ReturnType<typeof createMediaTransfer>['downloadToFile'];
   isPeerEligible(deviceId: string): boolean;
   canRecoverRevokedPeer?(deviceId: string): boolean;
   onPeerRemoteAccessRestored?(deviceId: string): void;
@@ -1213,6 +1215,10 @@ export function createRemotePluginCallService(deps: RemotePluginCallServiceDeps)
     getRemotePluginInfo,
     readRemotePluginManual,
     callRemotePluginTool,
+    captureMediaTransfer() {
+      const downloadToFile = deps.downloadMediaToFile;
+      return downloadToFile ? { downloadToFile, isCurrent: () => true } : null;
+    },
     captureMediaSource(deviceId: string, url: string) {
       const gen = accountGen;
       const peer = peerGen(deviceId);
