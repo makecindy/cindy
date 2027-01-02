@@ -23,6 +23,14 @@ describe('reserve of one account', () => {
     expect(accountReserveOf({ reservePercent: 40 }, 'anthropic').percent).toBe(40);
   });
 
+  it('lets the account’s own percent replace the provider value handed back as a floor', () => {
+    h.inherited = 15;
+    expect(accountReserveOf({ reservePercent: 0 }, 'anthropic', 15)).toEqual({ percent: 0 });
+    expect(accountReserveOf({ reservePercent: 5 }, 'anthropic', 15)).toEqual({ percent: 5 });
+    expect(accountReserveOf({ reservePercent: 0 }, 'anthropic', 30)).toEqual({ percent: 30, always: 30 });
+    expect(accountReserveOf({}, 'anthropic', 15)).toEqual({ percent: 15, always: 15 });
+  });
+
   it('opens the reserve only for the task the user allowed', () => {
     grantReserveForRequest('task-1');
     expect(accountReserveOf({ reservePercent: 20 }, 'anthropic', 0, 'task-1').percent).toBe(0);
