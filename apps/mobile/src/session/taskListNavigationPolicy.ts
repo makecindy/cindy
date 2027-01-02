@@ -37,6 +37,15 @@ export function taskListDestination(href: Href, sidebar: boolean): Href {
   return { ...href, params: { ...href.params, taskListEntry: 'sidebar' } } as Href;
 }
 
+export function rootStackScreenAnimation(
+  platform: string,
+  params: unknown,
+  preparing = false,
+): 'none' | 'default' {
+  if (platform === 'android') return 'none';
+  return taskListScreenAnimation(params, preparing);
+}
+
 export function taskListScreenAnimation(params: unknown, preparing = false): 'none' | 'default' {
   return preparing || taskListEntryParams(params).taskListEntry === 'sidebar' ? 'none' : 'default';
 }

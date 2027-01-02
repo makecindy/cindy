@@ -4,7 +4,7 @@ import { WatchVoiceBridge } from '@/watch-voice/WatchVoiceBridge';
 import { VoiceKeyboardBridge } from '@/voice-keyboard/VoiceKeyboardBridge';
 import { OwnedSharedTasksProvider } from '@/session/OwnedSharedTasksProvider';
 import { SharedTaskListProvider } from '@/session/SharedTaskList';
-import { taskListScreenAnimation } from '@/session/taskListNavigationPolicy';
+import { rootStackScreenAnimation } from '@/session/taskListNavigationPolicy';
 import { recoverUnownedPrecreatedWorktrees } from '@/session/completePrecreatedWorktreeRecovery';
 import { recentTaskKey } from '@/session/recentTasks';
 import { TaskListTransitionContext, useTaskListTransition } from '@/session/SessionDrawerNavigationContext';
@@ -177,7 +177,7 @@ function AdaptiveNavigationStack({ accountGeneration, statusBarStyle }: {
       key={accountGeneration}
       screenListeners={{ transitionEnd: finishTaskListSwitch, state: finishTaskListSwitch }}
       screenOptions={({ route }) => ({
-        animation: taskListScreenAnimation(route.params, instant),
+        animation: rootStackScreenAnimation(Platform.OS, route.params, instant),
         headerShown: false,
         title: '',
         contentStyle: { backgroundColor: colors.surface },
@@ -198,7 +198,9 @@ function AdaptiveNavigationStack({ accountGeneration, statusBarStyle }: {
       <Stack.Screen name="plugins" options={iosSearchScreenHeaderOptions} />
       <Stack.Screen name="settings/wallpaper" options={{ fullScreenGestureEnabled: false }} />
       <Stack.Screen name="sessions/new" options={({ route }) => ({
-        animation: readComposerEntry((route.params as { composerMorph?: string } | undefined)?.composerMorph) ? 'none' : 'default',
+        animation: Platform.OS === 'android'
+          || readComposerEntry((route.params as { composerMorph?: string } | undefined)?.composerMorph)
+          ? 'none' : 'default',
       })} />
       <Stack.Screen
         name="add-account"
