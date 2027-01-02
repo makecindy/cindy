@@ -383,6 +383,69 @@ describe('cleanupClaudeJsonlUnparsedToolBlocksText', () => {
     expect(entries[0]).toMatchObject({ uuid: 'a_valid' });
     expect(entries[1]).toMatchObject({ uuid: 'u_valid_err' });
   });
+
+  it('pairs a complete replayed result batch by ordinal even after individual results consumed both calls', () => {
+    const validErr = parseFailureResult('toolu_batch');
+    const text = [
+      assistantLine('a_batch', [unparsedToolUse('toolu_batch'), validToolUse('toolu_batch')], { parentUuid: 'u0' }),
+      userLine('u_single_1', [parseFailureResult('toolu_batch')], {
+        parentUuid: 'a_batch',
+        sourceToolAssistantUUID: 'a_batch',
+      }),
+      userLine('u_single_2', [validErr], {
+        parentUuid: 'a_batch',
+        sourceToolAssistantUUID: 'a_batch',
+      }),
+      userLine('u_batch_copy', [parseFailureResult('toolu_batch'), validErr], {
+        parentUuid: 'a_batch',
+        sourceToolAssistantUUID: 'a_batch',
+      }),
+    ].join('\n') + '\n';
+
+    const result = cleanupClaudeJsonlUnparsedToolBlocksText(text);
+    expect(result.changed).toBe(true);
+    expect(result.removedToolUseCount).toBe(1);
+    expect(result.removedToolResultCount).toBe(2);
+    const entries = parseLines(result.text);
+    expect(entries.map((entry) => entry.uuid)).toEqual(['a_batch', 'u_single_2', 'u_batch_copy']);
+    expect(contentOf(entries[2]!)).toEqual([validErr]);
+  });
+
+  it('does not shift remaining-result pairing when an unmatched tool_result is replayed', () => {
+    const text = [
+      userLine('u_dangling', [{ type: 'tool_result', tool_use_id: 'toolu_shift', is_error: false, content: 'stale' }]),
+      userLine('u_dangling', [{ type: 'tool_result', tool_use_id: 'toolu_shift', is_error: false, content: 'stale' }]),
+      assistantLine('a_orphan', [validToolUse('toolu_shift')], { parentUuid: 'u_dangling' }),
+      assistantLine('a_bad', [unparsedToolUse('toolu_shift')], { parentUuid: 'a_orphan' }),
+      userLine('u_bad_err', [parseFailureResult('toolu_shift')], { parentUuid: 'u_other' }),
+    ].join('\n') + '\n';
+
+    const result = cleanupClaudeJsonlUnparsedToolBlocksText(text);
+    expect(result.changed).toBe(true);
+    expect(result.removedToolUseCount).toBe(1);
+    expect(result.removedToolResultCount).toBe(1);
+    const entries = parseLines(result.text);
+    expect(entries.map((entry) => entry.uuid)).toEqual(['u_dangling', 'u_dangling', 'a_orphan']);
+  });
+
+  it('does not let an out-of-order non-validation error steal an unparsed call in fallback pairing', () => {
+    const text = [
+      assistantLine('a_orphan', [validToolUse('toolu_ooo')], { parentUuid: 'u0' }),
+      assistantLine('a_bad', [unparsedToolUse('toolu_ooo')], { parentUuid: 'a_orphan' }),
+      assistantLine('a_valid', [validToolUse('toolu_ooo')], { parentUuid: 'a_bad' }),
+      userLine('u_valid_err', [{ type: 'tool_result', tool_use_id: 'toolu_ooo', is_error: true, content: 'Command failed' }], {
+        parentUuid: 'u_other',
+      }),
+      userLine('u_bad_err', [parseFailureResult('toolu_ooo')], { parentUuid: 'u_other' }),
+    ].join('\n') + '\n';
+
+    const result = cleanupClaudeJsonlUnparsedToolBlocksText(text);
+    expect(result.changed).toBe(true);
+    expect(result.removedToolUseCount).toBe(1);
+    expect(result.removedToolResultCount).toBe(1);
+    const entries = parseLines(result.text);
+    expect(entries.map((entry) => entry.uuid)).toEqual(['a_orphan', 'a_valid', 'u_valid_err']);
+  });
 });
 
 describe('cleanupClaudeSessionJsonlUnparsedToolBlocks', () => {

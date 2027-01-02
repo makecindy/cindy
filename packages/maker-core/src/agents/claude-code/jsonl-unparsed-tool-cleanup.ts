@@ -38,7 +38,7 @@ interface CleanupPlan {
   removeToolUseResult: Set<number>;
   removedUuidToParent: Map<string, string | undefined>;
   consumedCalls: Set<ToolUseCall>;
-  resolvedUserResults: Map<string, ToolUseCall[]>;
+  resolvedUserResults: Map<string, Array<ToolUseCall | undefined>>;
   consumedResultCountByScopeId: Map<string, number>;
   removedToolUseCount: number;
   removedToolResultCount: number;
@@ -192,10 +192,16 @@ function resolveToolUseCall(
   lineIndex: number,
   consumedCalls: ReadonlySet<ToolUseCall>,
   remainingResultsBeforeNextCall: number,
+  ordinal: number,
+  countInLine: number,
+  isValidationError: boolean,
 ): ToolUseCall | undefined {
   if (!calls || calls.length === 0) return undefined;
   if (sourceAssistantUuid !== undefined) {
     const matched = calls.filter((call) => call.assistantUuid === sourceAssistantUuid);
+    if (matched.length === countInLine && ordinal < matched.length) {
+      return matched[ordinal];
+    }
     return matched.find((call) => !consumedCalls.has(call)) ?? matched[matched.length - 1];
   }
   const preceding = calls.filter((call) => call.lineIndex < lineIndex);
@@ -203,6 +209,9 @@ function resolveToolUseCall(
   if (parentUuid !== undefined) {
     const directParent = preceding.filter((call) => call.assistantUuid === parentUuid);
     if (directParent.length > 0) {
+      if (directParent.length === countInLine && ordinal < directParent.length) {
+        return directParent[ordinal];
+      }
       return directParent.find((call) => !consumedCalls.has(call)) ?? directParent[directParent.length - 1];
     }
   }
@@ -211,7 +220,12 @@ function resolveToolUseCall(
   const unconsumed = scoped.filter((call) => !consumedCalls.has(call));
   if (unconsumed.length === 0) return scoped[scoped.length - 1];
   const orphanCount = Math.max(0, unconsumed.length - Math.max(1, remainingResultsBeforeNextCall));
-  return unconsumed[orphanCount];
+  const window = unconsumed.slice(orphanCount);
+  if (!isValidationError) {
+    const validInWindow = window.find((call) => !call.unparsed);
+    if (validInWindow) return validInWindow;
+  }
+  return window[0];
 }
 
 function countRemainingResultsBeforeNextCall(
@@ -308,10 +322,11 @@ function planEntryCleanup(
         countById.set(block.tool_use_id, (countById.get(block.tool_use_id) ?? 0) + 1);
       }
     }
-    const lineRecorded = new Map<string, ToolUseCall[]>();
+    const lineRecorded = new Map<string, Array<ToolUseCall | undefined>>();
     blocks.forEach((block, blockIndex) => {
       if (!isToolResultBlock(block)) return;
       const toolUseId = block.tool_use_id;
+      const isValidationError = isUnparsedValidationResultBlock(block, unparsedIds);
       const ordinal = ordinalById.get(toolUseId) ?? 0;
       ordinalById.set(toolUseId, ordinal + 1);
       const countInLine = countById.get(toolUseId) ?? 1;
@@ -340,17 +355,18 @@ function planEntryCleanup(
           lineIndex,
           plan.consumedCalls,
           remainingResultsBeforeNextCall,
+          ordinal,
+          countInLine,
+          isValidationError,
         );
-        if (matched) {
-          plan.consumedCalls.add(matched);
-          if (replayKey !== undefined) {
-            const recorded = lineRecorded.get(replayKey) ?? [];
-            recorded.push(matched);
-            lineRecorded.set(replayKey, recorded);
-          }
+        if (matched) plan.consumedCalls.add(matched);
+        if (replayKey !== undefined) {
+          const recorded = lineRecorded.get(replayKey) ?? [];
+          recorded.push(matched);
+          lineRecorded.set(replayKey, recorded);
         }
       }
-      if (!isUnparsedValidationResultBlock(block, unparsedIds)) return;
+      if (!isValidationError) return;
       if (!matched?.unparsed) return;
       remove.add(blockIndex);
     });
