@@ -6332,6 +6332,46 @@ describe('turn.reopen: 失败任务在桌面端被续跑后接回原消息', () 
     d.dispose();
     expect(sig.listenerCount()).toBe(0);
   });
+
+  it('continuation turn.end becomes cancelled without attachments if cancelled while awaiting publishFinal', async () => {
+    const { cr, sig, c, d, sessionId } = await failOneTask({
+      features: [
+        ...REOPEN_FEATURES,
+        HOOK_FEATURE_MESSAGE_OPS,
+        HOOK_FEATURE_TELEGRAM_PROGRESS_OPS,
+        HOOK_FEATURE_TELEGRAM_FINAL_OPS,
+      ],
+      dispatchOverrides: { externalKey: 'telegram:dm:bot:user:g0', source: { im: 'telegram' } },
+    });
+    sig.retry(sessionId);
+    await tick();
+    const { requestId } = c.last('turn.reopen')!.payload;
+
+    cr.latest().onEnd({
+      status: 'ok',
+      finalText: 'continuation final answer',
+      errorMessage: null,
+      durationMs: 1,
+    });
+    await vi.waitFor(() =>
+      expect(
+        c.ofType('msg.op').some((op) => op.payload.requestId === requestId && op.payload.purpose === 'turn-final'),
+      ).toBe(true),
+    );
+    const finalOp = c.ofType('msg.op').find(
+      (op) => op.payload.requestId === requestId && op.payload.purpose === 'turn-final',
+    )!;
+
+    d.cancel('conn-1', requestId);
+    d.onMessageOpResult({ opId: finalOp.payload.opId, ok: true, messageId: '801' });
+    await vi.waitFor(() =>
+      expect(c.ofType('turn.end').some((m) => m.payload.requestId === requestId)).toBe(true),
+    );
+
+    const end = c.ofType('turn.end').find((m) => m.payload.requestId === requestId)!;
+    expect(end.payload.status).toBe('cancelled');
+    expect(end.payload.attachments).toBeUndefined();
+  });
 });
 
 describe('官方 bot ack 表情(msg.op)', () => {

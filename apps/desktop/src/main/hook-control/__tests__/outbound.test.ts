@@ -1008,4 +1008,47 @@ describe('Telegram video attachments', () => {
     const midResult = await midPromise;
     expect(midResult.attachments).toEqual([]);
   });
+
+  it('rejects an image larger than MAX_SHRINK_INPUT_BYTES before readFile when upload degrades to inline', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'hook-oversize-img-degrade-'));
+    try {
+      const filePath = path.join(root, 'huge.png');
+      const fh = await fs.open(filePath, 'w');
+      try {
+        await fh.truncate(49 * 1024 * 1024);
+      } finally {
+        await fh.close();
+      }
+      let available = true;
+      const upload = Object.assign(
+        vi.fn(async () => {
+          available = false;
+          throw new Error('UPLOAD_DEGRADED');
+        }),
+        { isAvailable: () => available },
+      );
+      const readFile = vi.fn(async () => Buffer.from('should-not-read'));
+      const shrinkImage = vi.fn(async () => ({ buffer: Buffer.from('small'), mime: 'image/jpeg' }));
+      const result = await collectOutboundAttachments(
+        '![huge](cindy-media://blobs/huge.png)',
+        [],
+        {
+          resolveImageUrl: () => ({ absPath: filePath, mimeType: 'image/png' }),
+          readFile,
+          shrinkImage,
+          provider: 'slack',
+          uploadAttachment: upload,
+          log,
+        },
+      );
+      expect(upload).toHaveBeenCalledTimes(1);
+      expect(readFile).not.toHaveBeenCalled();
+      expect(shrinkImage).not.toHaveBeenCalled();
+      expect(result.attachments).toEqual([]);
+      expect(result.skipped).toBe(1);
+      expect(result.text).toContain('huge');
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
 });

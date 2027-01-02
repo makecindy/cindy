@@ -1703,9 +1703,8 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       onSettling: enterSettling,
       onEnd: (outcome) => {
         void (async () => {
-        const wasCancelled = cancelRequested.has(requestKey);
-        const status: 'ok' | 'error' | 'cancelled' = wasCancelled ? 'cancelled' : outcome.status;
-        const attachments = status === 'cancelled' ? undefined : outcome.attachments;
+        let status: 'ok' | 'error' | 'cancelled' = cancelRequested.has(requestKey) ? 'cancelled' : outcome.status;
+        let attachments = status === 'cancelled' ? undefined : outcome.attachments;
         let clientFinal: TurnEndClientFinal | null = null;
         try {
           if (turnCarrier && !revoked && claimed && isCurrentGeneration(entry.accountGeneration)) {
@@ -1725,6 +1724,10 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
               (err instanceof Error ? err.message : String(err)),
           );
         } finally {
+          if (cancelRequested.has(requestKey)) {
+            status = 'cancelled';
+            attachments = undefined;
+          }
           cleanup();
         }
         if (revoked || !claimed || !isCurrentGeneration(entry.accountGeneration)) return;

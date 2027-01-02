@@ -411,6 +411,7 @@ export async function collectOutboundAttachments(
     }
     const currentUpload = channel ? resolveUpload() : undefined;
     let fallbackToInline = !currentUpload;
+    let statSize: number | undefined;
     if (currentUpload && channel) {
       const key = mediaKey(absPath);
       if (attempted.has(key)) return sentMediaPaths.has(key);
@@ -420,6 +421,7 @@ export async function collectOutboundAttachments(
       try {
         const info = await fsp.stat(absPath);
         if (!info.isFile() || !info.size) throw new Error('UPLOAD_NOT_FILE');
+        statSize = info.size;
         const liveUploadNow = resolveUpload();
         if (!liveUploadNow) {
           fallbackToInline = true;
@@ -488,13 +490,22 @@ export async function collectOutboundAttachments(
       deps.log.warn(`outbound attachment skipped by size (${absPath}: ${size} bytes)`);
       return false;
     };
+    const canShrinkImage = Boolean(deps.shrinkImage && SHRINKABLE_IMAGE_MIMES.has(mimeType));
+    const canReadSize = (size: number): boolean => {
+      if (size <= 0) return fits(0);
+      if (size <= maxBytes && totalBytes + size <= MAX_OUT_TOTAL_BYTES) return true;
+      if (canShrinkImage && size <= MAX_SHRINK_INPUT_BYTES) return true;
+      return fits(size);
+    };
     let bytes: Buffer;
     try {
-      if (channel && !deps.readFile && !mimeType.startsWith('image/')) {
+      let sizeToCheck = statSize;
+      if (sizeToCheck === undefined && channel && !deps.readFile) {
         const stat = await fsp.stat(absPath);
         if (deps.signal?.aborted) return false;
-        if (!fits(stat.isFile() ? stat.size : 0)) return false;
+        sizeToCheck = stat.isFile() ? stat.size : 0;
       }
+      if (sizeToCheck !== undefined && !canReadSize(sizeToCheck)) return false;
       bytes = await readFile(absPath);
       if (deps.signal?.aborted) return false;
     } catch (err) {
