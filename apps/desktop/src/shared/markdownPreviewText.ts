@@ -68,6 +68,19 @@ function sliceSafeCodeUnitPrefix(text: string, maxCodeUnits: number): string {
   return text.slice(0, end);
 }
 
+function dropUnclosedLinkTail(text: string): string {
+  const destinationStart = text.lastIndexOf('](');
+  if (destinationStart < 0 || text.indexOf(')', destinationStart) !== -1) return text;
+  const labelStart = text.lastIndexOf('[', destinationStart);
+  if (labelStart < 0) return text;
+  return text.slice(0, labelStart > 0 && text[labelStart - 1] === '!' ? labelStart - 1 : labelStart);
+}
+
+function sliceBoundedSourcePrefix(text: string, maxCodeUnits: number): string {
+  const prefix = sliceSafeCodeUnitPrefix(text, maxCodeUnits);
+  return prefix.length < text.length ? dropUnclosedLinkTail(prefix) : prefix;
+}
+
 function projectBoundedText(
   source: string,
   options: MarkdownPreviewTextOptions,
@@ -85,14 +98,14 @@ function projectBoundedText(
       Math.max(BOUNDED_PREVIEW_INITIAL_SOURCE_CHARS, Math.ceil(maxChars * 8)),
     );
     const initial = projectMarkdownPreview(
-      transform(sliceSafeCodeUnitPrefix(source, initialBudget)),
+      transform(sliceBoundedSourcePrefix(source, initialBudget)),
       options,
     );
     if (countCodePoints(initial.text) >= maxChars || initialBudget >= BOUNDED_PREVIEW_MAX_SOURCE_CHARS) {
       return initial.text;
     }
     return projectMarkdownPreview(
-      transform(sliceSafeCodeUnitPrefix(source, BOUNDED_PREVIEW_MAX_SOURCE_CHARS)),
+      transform(sliceBoundedSourcePrefix(source, BOUNDED_PREVIEW_MAX_SOURCE_CHARS)),
       options,
     ).text;
   }

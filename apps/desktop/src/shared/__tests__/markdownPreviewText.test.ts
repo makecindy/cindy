@@ -55,4 +55,27 @@ describe('markdownPreviewText', () => {
     expect(bounded.isWellFormed()).toBe(true);
     expect(bounded.startsWith('a'.repeat(280))).toBe(true);
   });
+
+  it('drops an unfinished data URI image cut by the bounded source window', () => {
+    const dataUri = `![screenshot](data:image/png;base64,${'QUJD'.repeat(10_000)})`;
+    const source = `前言 ${dataUri} 后记`;
+    expect(source.length).toBeGreaterThan(32_768);
+
+    const narrow = markdownTextPreview(source, { maxChars: 280 });
+    expect(narrow).toBe('前言');
+
+    const wide = markdownTextPreview(`前言 ${'x'.repeat(30_000)} ${dataUri}`, { maxChars: 5_000 });
+    expect(wide).not.toContain('base64');
+    expect(wide).not.toContain('![');
+    expect(wide.startsWith('前言 xxx')).toBe(true);
+
+    const richAnswer = markdownPreviewText(source, { maxChars: 280 });
+    expect(richAnswer).not.toContain('base64');
+  });
+
+  it('keeps a link that closes before the source window ends', () => {
+    const source = `[note](https://example.com/a) ${'b'.repeat(40_000)}`;
+    const preview = markdownTextPreview(source, { maxChars: 280 });
+    expect(preview.startsWith('note bbb')).toBe(true);
+  });
 });
