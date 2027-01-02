@@ -208,6 +208,94 @@ describe('push notification realm routing', () => {
     controller.dispose();
   });
 
+  it('writes back 1 after an interleaved 1 -> 2 -> 1 non-forced sync and preserves forced rewrites', async () => {
+    let count = 1;
+    let releaseTwo!: () => void;
+    const written: number[] = [];
+    const controller = createTaskBadgeSync(
+      () => count,
+      () => true,
+      async (next) => {
+        written.push(next);
+        if (next === 2) {
+          await new Promise<void>(resolve => { releaseTwo = resolve; });
+        }
+      },
+    );
+
+    await controller.sync();
+    count = 2;
+    const inflight = controller.sync();
+    await vi.waitFor(() => expect(releaseTwo).toBeTypeOf('function'), { interval: 1 });
+    count = 1;
+    const followUp = controller.sync();
+    releaseTwo();
+    await Promise.all([inflight, followUp]);
+    expect(written).toEqual([1, 2, 1]);
+
+    let releaseForced!: () => void;
+    const forcedWritten: number[] = [];
+    const forcedController = createTaskBadgeSync(
+      () => 3,
+      () => true,
+      async (next) => {
+        forcedWritten.push(next);
+        if (forcedWritten.length === 1) {
+          await new Promise<void>(resolve => { releaseForced = resolve; });
+        }
+      },
+    );
+    const firstForced = forcedController.sync();
+    await vi.waitFor(() => expect(releaseForced).toBeTypeOf('function'), { interval: 1 });
+    const secondForced = forcedController.sync(true);
+    releaseForced();
+    await Promise.all([firstForced, secondForced]);
+    expect(forcedWritten).toEqual([3, 3]);
+
+    controller.dispose();
+    forcedController.dispose();
+
+    const retryWritten: number[] = [];
+    let releaseFailed!: () => void;
+    const retryController = createTaskBadgeSync(
+      () => 4,
+      () => true,
+      async (next) => {
+        retryWritten.push(next);
+        if (retryWritten.length === 1) {
+          await new Promise<void>(resolve => { releaseFailed = resolve; });
+          return false;
+        }
+        return true;
+      },
+    );
+    const firstAttempt = retryController.sync();
+    await vi.waitFor(() => expect(releaseFailed).toBeTypeOf('function'), { interval: 1 });
+    const coalescedRetry = retryController.sync();
+    releaseFailed();
+    await Promise.all([firstAttempt, coalescedRetry]);
+    expect(retryWritten).toEqual([4, 4]);
+    retryController.dispose();
+
+    const restoreWritten: number[] = [];
+    let currentRestoreCount = 1;
+    const restoreController = createTaskBadgeSync(
+      () => currentRestoreCount,
+      () => true,
+      async (next) => {
+        restoreWritten.push(next);
+        return next !== 2;
+      },
+    );
+    await restoreController.sync();
+    currentRestoreCount = 2;
+    await restoreController.sync();
+    currentRestoreCount = 1;
+    await restoreController.sync();
+    expect(restoreWritten).toEqual([1, 2, 1]);
+    restoreController.dispose();
+  });
+
   it('does not restore an old account count after sign-out during a native write', async () => {
     expect(isNotificationRouteVisible('/companions/groups/group?threadRootId=thread',
       { pathname: '/companions/groups/group' })).toBe(false);

@@ -22,10 +22,14 @@ export function createTaskBadgeSync(read: () => number | undefined, current: () 
   let disposed = false;
   let pending = false;
   let dirty = false;
+  let forceGeneration = 0;
   let last: number | undefined;
   const sync = async (force = false): Promise<void> => {
     if (disposed) return;
-    if (force) last = undefined;
+    if (force) {
+      forceGeneration += 1;
+      last = undefined;
+    }
     dirty = true;
     if (pending) return;
     pending = true;
@@ -33,11 +37,13 @@ export function createTaskBadgeSync(read: () => number | undefined, current: () 
       while (dirty && !disposed) {
         dirty = false;
         await queueNotificationBadgeUpdate(async () => {
+          const generation = forceGeneration;
           if (disposed || !current()) return;
           const count = read();
           if (count === undefined || count === last || !Number.isSafeInteger(count) || count < 0) return;
-          await write(count);
-          if (!disposed && !dirty) last = count;
+          last = undefined;
+          const applied = await write(count);
+          if (applied !== false && !disposed && generation === forceGeneration) last = count;
         });
       }
     } finally { pending = false; }
