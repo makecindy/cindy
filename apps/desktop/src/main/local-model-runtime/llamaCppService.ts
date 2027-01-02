@@ -106,6 +106,8 @@ export function createLlamaCppService(
   let ownerProof: ReviewOwnerLivenessHandle | undefined;
   let disposing = false;
   let stopping: Promise<void> | undefined;
+  let lockHeld = false;
+  let sideStart: AbortController | undefined;
 
   async function installed(): Promise<{ binary: string; version: string } | undefined> {
     try {
@@ -202,10 +204,29 @@ export function createLlamaCppService(
         signal.throwIfAborted();
         await validateConnection();
         signal.throwIfAborted();
-        return fn();
+        lockHeld = true;
+        try {
+          return await fn();
+        } finally {
+          lockHeld = false;
+          await starting?.catch(() => {});
+        }
       },
       signal,
     );
+  }
+  async function besideDownload<T>(fn: (signal: AbortSignal) => Promise<T>, lifetime?: AbortSignal): Promise<T> {
+    lifetime?.throwIfAborted();
+    const current = new AbortController();
+    const abort = () => current.abort();
+    sideStart = current;
+    lifetime?.addEventListener('abort', abort, { once: true });
+    try {
+      return await fn(current.signal);
+    } finally {
+      lifetime?.removeEventListener('abort', abort);
+      sideStart = undefined;
+    }
   }
   async function exclusive<T>(
     kind: NonNullable<LlamaCppSnapshot['operation']>['kind'],
@@ -522,24 +543,28 @@ export function createLlamaCppService(
   }
   async function start(reload = false, assertWritable: () => void = () => {}, writer: Writer = direct, lifetime?: AbortSignal): Promise<void> {
     if (disposing || stopping) throw new Error('BUSY');
-    if (operation?.kind === 'download' && child && controller) {
-      const signal = controller.signal;
-      const running = child;
-      if (child === running && (await reuseRuntime(reload, signal))) return;
-      throw new Error('BUSY');
-    }
     if (starting) {
       await starting;
       return start(reload, assertWritable, writer, lifetime);
     }
-    starting = exclusive('start', async (signal) => {
+    if (operation?.kind === 'download' && child) {
+      if (ready && !reload) return;
+      throw new Error('BUSY');
+    }
+    const joining = operation?.kind === 'download' && lockHeld;
+    const claim = (fn: (signal: AbortSignal) => Promise<void>) =>
+      joining ? besideDownload(fn, lifetime) : exclusive('start', fn, writer, lifetime);
+    const lockStartup: typeof withCrossProcessLock = joining
+      ? (_path, _options, task) => task({ held: true })
+      : withCrossProcessLock;
+    starting = claim(async (signal) => {
       signal.throwIfAborted();
       assertWritable();
       if (await reuseRuntime(reload, signal)) return;
       signal.throwIfAborted();
       assertWritable();
       await mkdir(root, { recursive: true });
-      return withCrossProcessLock(
+      return lockStartup(
         path.join(root, 'server-start.lock'),
         { label: 'llamacpp startup', waitMs: 35_000, beforeAttempt: assertWritable },
         async (lock) => {
@@ -683,7 +708,7 @@ export function createLlamaCppService(
         },
         signal,
       );
-    }, writer, lifetime);
+    });
     try {
       await starting;
     } finally {
@@ -699,6 +724,7 @@ export function createLlamaCppService(
     stopping = (async () => {
       assertWritable?.();
       cancel();
+      sideStart?.abort();
       await settled;
       await starting?.catch(() => {});
       await writer(async () => {
@@ -747,6 +773,7 @@ export function createLlamaCppService(
     dispose: async () => {
       disposing = true;
       cancel();
+      sideStart?.abort();
       await settled;
       await stopRequested();
       if (!child) {

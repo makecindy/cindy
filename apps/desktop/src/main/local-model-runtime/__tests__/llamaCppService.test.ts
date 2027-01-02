@@ -93,6 +93,43 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true });
 });
 
+async function holdDownloadWhileStopped(validate?: () => Promise<void>) {
+  const runtime = path.join(root, 'llamacpp-runtime');
+  await mkdir(runtime);
+  await writeFile(path.join(runtime, 'server'), 'stub');
+  await writeFile(path.join(runtime, 'current.json'), JSON.stringify({ binary: 'server', version: 'test' }));
+  const child = Object.assign(new EventEmitter(), {
+    kill: vi.fn(() => {
+      child.emit('exit');
+      return true;
+    }),
+  });
+  mocks.spawn.mockReturnValue(child);
+  const health = vi.fn(async () => Response.json({ status: 'ok' }));
+  vi.stubGlobal('fetch', health);
+  const service = createLlamaCppService(root, undefined, validate);
+  await service.download({ repo: 'owner/installed', file: 'model.gguf' }, downloadPorts);
+  let entered!: () => void;
+  const downloading = new Promise<void>((resolve) => {
+    entered = resolve;
+  });
+  let finish!: (error?: Error) => void;
+  mocks.download.mockImplementationOnce(async (_asset, dest, _source, signal: AbortSignal) => {
+    entered();
+    await new Promise<void>((resolve, reject) => {
+      finish = (error) => (error ? reject(error) : resolve());
+      signal.addEventListener('abort', () => reject(new DOMException('cancelled', 'AbortError')), { once: true });
+    });
+    await writeFile(dest, 'GGUF');
+  });
+  const transfer = service.download({ repo: 'owner/new-model', file: 'model.gguf' }, downloadPorts).then(
+    () => 'published',
+    (error: Error) => (error.name === 'AbortError' ? 'canceled' : error.message),
+  );
+  await downloading;
+  return { runtime, child, health, service, transfer, finish };
+}
+
 describe('managed llama.cpp model lifecycle', () => {
   it.each(['install', 'download', 'configure'] as const)(
     'revalidates %s under the configuration lock after deletion and cancellation',
@@ -988,6 +1025,140 @@ describe('managed llama.cpp model lifecycle', () => {
       if (who === 'borrower') await service.dispose();
     },
   );
+  it.each([false, true])(
+    'starts an installed model during a download when llama.cpp is stopped (reload=%s)',
+    async (reload) => {
+      const { service, transfer, finish } = await holdDownloadWhileStopped();
+      const heldByDownload = <T>(): Promise<T> => Promise.reject(new Error('BUSY'));
+      try {
+        await service.start(reload, () => {}, heldByDownload);
+        expect(mocks.spawn).toHaveBeenCalledOnce();
+        const snapshot = await service.snapshot();
+        expect(snapshot.running).toBe(true);
+        expect(snapshot.operation?.kind).toBe('download');
+        expect(snapshot.models).toHaveLength(1);
+        await expect(service.configure(async () => {})).rejects.toThrow('BUSY');
+        await expect(
+          service.download({ repo: 'owner/new-model', file: 'model.gguf' }, downloadPorts),
+        ).rejects.toThrow('BUSY');
+      } finally {
+        finish();
+        await transfer;
+        await service.dispose();
+      }
+    },
+  );
+  it('rejects a start until the download holds the configuration lock', async () => {
+    const validate = vi.fn(async () => {});
+    const { service, transfer, finish } = await holdDownloadWhileStopped(validate);
+    finish();
+    await transfer;
+    let release!: () => void;
+    validate.mockClear();
+    validate.mockImplementationOnce(() => new Promise<void>((resolve) => {
+      release = resolve;
+    }));
+    const next = service.download({ repo: 'owner/after', file: 'model.gguf' }, downloadPorts);
+    await vi.waitFor(() => expect(validate).toHaveBeenCalled());
+    try {
+      await expect(service.start()).rejects.toThrow('BUSY');
+      expect(mocks.spawn).not.toHaveBeenCalled();
+    } finally {
+      release();
+      await next;
+      await service.dispose();
+    }
+  });
+  it.each([
+    ['succeeds', 'published', 2],
+    ['fails', 'NETWORK', 1],
+    ['is canceled', 'canceled', 1],
+  ] as const)(
+    'holds the configuration lock until a start begun during a download settles when the download %s',
+    async (outcome, expected, installed) => {
+      const { runtime, child, health, service, transfer, finish } = await holdDownloadWhileStopped();
+      let healthy!: () => void;
+      health.mockImplementationOnce(
+        () => new Promise<Response>((resolve) => {
+          healthy = () => resolve(Response.json({ status: 'ok' }));
+        }),
+      );
+      const starts = Promise.all([service.start(), service.start()]);
+      await vi.waitFor(() => expect(health).toHaveBeenCalled());
+      if (outcome === 'is canceled') service.cancel();
+      else finish(outcome === 'fails' ? new Error('NETWORK') : undefined);
+      await vi.waitFor(async () =>
+        expect((await readdir(runtime)).filter((name) => name.startsWith('model-download-'))).toEqual([]),
+      );
+      await expect(createLlamaCppService(root).remove(async () => {})).rejects.toThrow('BUSY');
+      await expect(
+        service.download({ repo: 'owner/after', file: 'model.gguf' }, downloadPorts),
+      ).rejects.toThrow('BUSY');
+      healthy();
+      await starts;
+      expect(await transfer).toBe(expected);
+      expect(mocks.spawn).toHaveBeenCalledOnce();
+      expect(child.kill).not.toHaveBeenCalled();
+      const snapshot = await service.snapshot();
+      expect(snapshot.running).toBe(true);
+      expect(snapshot.operation).toBeUndefined();
+      expect(snapshot.models).toHaveLength(installed);
+      await service.download({ repo: 'owner/after', file: 'model.gguf' }, downloadPorts);
+      await service.dispose();
+    },
+  );
+  it.each([
+    ['stop', 'canceled'],
+    ['dispose', 'canceled'],
+    ['remove', 'canceled'],
+    ['caller abort', 'published'],
+  ] as const)(
+    'ends a start begun during a download on %s without leaving a process or owner record',
+    async (action, expected) => {
+      const { runtime, child, health, service, transfer, finish } = await holdDownloadWhileStopped();
+      health.mockImplementation(async () => new Response('', { status: 503 }));
+      const caller = new AbortController();
+      const pending = service.start(false, () => {}, undefined, caller.signal).then(
+        () => 'started',
+        (error: Error) => error.name,
+      );
+      await vi.waitFor(() => expect(health).toHaveBeenCalled());
+      const deleteConnection = vi.fn(async () => {});
+      if (action === 'stop') await service.stop();
+      else if (action === 'dispose') await service.dispose();
+      else if (action === 'remove') await service.remove(deleteConnection);
+      else caller.abort();
+      expect(await pending).toBe('AbortError');
+      if (action === 'caller abort') finish();
+      expect(await transfer).toBe(expected);
+      expect(child.kill).toHaveBeenCalled();
+      expect(deleteConnection).toHaveBeenCalledTimes(action === 'remove' ? 1 : 0);
+      expect(
+        (await readdir(runtime)).filter(
+          (name) => name === 'server-owner.json' || name.startsWith('server-start.lock') || name.startsWith('model-download-'),
+        ),
+      ).toEqual([]);
+      await service.dispose();
+    },
+  );
+  it('keeps the download going after a start during it fails and lets the next start retry', async () => {
+    const { child, health, service, transfer, finish } = await holdDownloadWhileStopped();
+    health.mockImplementationOnce(async () => {
+      child.emit('exit');
+      return new Response('', { status: 503 });
+    });
+    try {
+      await expect(service.start()).rejects.toThrow('START_FAILED');
+      await service.start();
+      expect(mocks.spawn).toHaveBeenCalledTimes(2);
+      expect((await service.snapshot()).running).toBe(true);
+    } finally {
+      finish();
+      expect(await transfer).toBe('published');
+      await service.dispose();
+    }
+  });
+
   it.each(['stop', 'dispose'] as const)(
     'waits for canceled download cleanup before %s resolves',
     async (action) => {
