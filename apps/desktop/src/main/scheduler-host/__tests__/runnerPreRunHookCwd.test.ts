@@ -113,6 +113,7 @@ function createRunner(
     recyclePiRuntimeIfResourcesDrifted: vi.fn(async () => false),
   } as unknown as Maker;
   const runner = new MakerScheduleRunner({
+    readSessionRuntimeProfile: async () => null,
     maker,
     getDb: () => ({}) as never,
     notifier,
@@ -772,6 +773,7 @@ describe('MakerScheduleRunner pre-run hook cwd 解析', () => {
         recyclePiRuntimeIfResourcesDrifted: vi.fn(async () => false),
       } as unknown as Maker;
       const runner = new MakerScheduleRunner({
+        readSessionRuntimeProfile: async () => null,
         maker,
         getDb: () => ({}) as never,
         notifier,
@@ -877,6 +879,7 @@ describe('MakerScheduleRunner pre-run hook cwd 解析', () => {
           recyclePiRuntimeIfResourcesDrifted: vi.fn(async () => false),
         } as unknown as Maker;
         const runner = new MakerScheduleRunner({
+          readSessionRuntimeProfile: async () => null,
           maker,
           getDb: () => ({}) as never,
           notifier,

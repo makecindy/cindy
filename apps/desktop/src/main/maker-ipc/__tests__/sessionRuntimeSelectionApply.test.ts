@@ -418,6 +418,7 @@ describe('Pi model changes under the session lock', () => {
       } as unknown as Maker,
       getDb: () => ({ update: () => ({ set: () => ({ where: vi.fn() }) }) }) as never,
       notifier: { notify }, logger: { ...f.log, error: vi.fn() },
+      readSessionRuntimeProfile: async () => null,
       applyPiModelSelectionUnderLock: createDesktopPiSelection(f.select),
       schedulerQueue: entry === 'queued' ? {
         isSessionBusy: () => true, hasQueuedPrompt: () => false, isPromptTracked: () => true, removeQueuedPrompt: vi.fn(),
@@ -471,6 +472,20 @@ describe('Pi model changes under the session lock', () => {
     expect(f.rehydrate).toHaveBeenCalledTimes(cold ? 4 : 0);
     expect(f.prepareModelWindowSwitch).not.toHaveBeenCalled();
     expect(f.closeSession).not.toHaveBeenCalled();
+  });
+
+  it('keeps the saved session model when inherited scheduled Pi preparation refreshes configuration', async () => {
+    const f = await scheduledPiSession('openai');
+    const { id, model, providerId } = f.row;
+    Object.assign(f.row, { model: 'saved-model' });
+    const apply = createDesktopPiSelection(f.select);
+    const result = await apply(id, model, providerId, { model, providerId }, {
+      source: 'agent',
+      refreshPiConfiguration: true,
+      routeChangeAttribution: { by: 'scheduler', reason: 'scheduled' },
+    });
+    expect(result.status).toBe('applied');
+    expect(f.row.model).toBe('saved-model');
   });
 
   async function scheduledPiCustomModel(targetContextWindow?: number) {

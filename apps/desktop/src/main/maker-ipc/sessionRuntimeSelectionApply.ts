@@ -2270,6 +2270,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
         let persistedRoute = result.persistedRoute === true;
         if (
           !persistedRoute &&
+          !followingLocalPiRoute &&
           (modelWindowRebuilt ||
             (runtimeAgentKind === 'pi' && (runtimeRouteChanged || piConfigurationRefresh)) ||
             appliedToolModelChoice ||

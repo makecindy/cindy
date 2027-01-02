@@ -1,5 +1,6 @@
 import { inheritedSessionSpeed } from '../../shared/pluginEngines.js';
 import { ACP_ACTION_REQUIRED_REASON, ACP_POLICY_REFUSAL_REASON } from '@cindy/maker-shared/error-redaction';
+import { setScheduledSessionRuntimeProfileReader } from './scheduledSessionRuntimeProfile.js';
 import {
   evaluateMessageSourcePolicy,
   resolveHostExecutionSubject,
@@ -22733,6 +22734,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   settlePendingSessionRuntimeControlHolder = settlePendingSessionRuntimeControl;
 
   const readSessionRuntimeProfiles = createReadSessionRuntimeProfiles({ maker, agentSwitchPending, log });
+  setScheduledSessionRuntimeProfileReader(readSessionRuntimeProfiles);
 
   const stageSessionRouteSelection = async (
     sessionId: string,

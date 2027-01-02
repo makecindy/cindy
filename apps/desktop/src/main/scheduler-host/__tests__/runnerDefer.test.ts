@@ -133,7 +133,8 @@ function createRunnerHarness(session: Session, options: RunnerHarnessOptions = {
     isSessionAlive: vi.fn(() => options.sessionAlive ?? true),
     recyclePiRuntimeIfResourcesDrifted: vi.fn(async () => false),
   } as unknown as Maker;
-  const runner = new MakerScheduleRunner({ maker, getDb: () => ({}) as never, notifier, logger,
+  const runner = new MakerScheduleRunner({
+    readSessionRuntimeProfile: async () => null, maker, getDb: () => ({}) as never, notifier, logger,
     findUsageLimitWait: options.findUsageLimitWait });
   return { runner, logger, notifier, maker };
 }

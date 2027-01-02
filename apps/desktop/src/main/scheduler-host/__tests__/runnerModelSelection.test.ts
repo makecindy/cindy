@@ -37,6 +37,7 @@ const mocks = vi.hoisted(() => ({
   setSessionProvider: vi.fn(),
   hydrateSessionProvider: vi.fn(),
   setSessionFastMode: vi.fn(),
+  getSessionFastMode: vi.fn(() => false),
   setSessionEffort: vi.fn(),
   isSessionInTurn: vi.fn(),
 }));
@@ -49,6 +50,7 @@ vi.mock('../../maker-host/session-provider-store.js', () => ({
 
 vi.mock('../../maker-host/session-effort-store.js', () => ({
   setSessionFastMode: mocks.setSessionFastMode,
+  getSessionFastMode: mocks.getSessionFastMode,
   setSessionEffort: mocks.setSessionEffort,
 }));
 
@@ -308,6 +310,7 @@ function createRunnerHarness(
   const notifier: Notifier = { notify: vi.fn(async () => undefined) };
   const logger = createLogger();
   const runner = new MakerScheduleRunner({
+    readSessionRuntimeProfile: async () => null,
     maker,
     bootstrapSession: opts.bootstrapSession,
     resolveBillingFallback: opts.resolveBillingFallback,

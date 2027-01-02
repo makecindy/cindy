@@ -116,6 +116,7 @@ export interface HostSchedulerPorts extends TaskPorts {
   remoteSourceName: NonNullable<ConstructorParameters<typeof MakerScheduleRunner>[0]['remoteSourceName']>;
   applyPiModelSelectionUnderLock(assertWritable: () => void, ...args: Parameters<ApplyPiModelSelection>): ReturnType<ApplyPiModelSelection>;
   readAutoReviewHistory: NonNullable<ConstructorParameters<typeof MakerScheduleRunner>[0]['readAutoReviewHistory']>;
+  readSessionRuntimeProfile: NonNullable<ConstructorParameters<typeof MakerScheduleRunner>[0]['readSessionRuntimeProfile']>;
   boundModel?(): Pick<ReturnType<typeof createHostRuntimeSelection>, 'useScheduledModel' | 'prepareScheduledModelPreferences'>;
   prepareBoundTaskForSend?(sessionId: string, options: {
     signal?: AbortSignal; modelOverride: boolean; assertCurrent(): void;
@@ -362,6 +363,7 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
             return result;
           },
           readAutoReviewHistory: ports.readAutoReviewHistory,
+          readSessionRuntimeProfile: ports.readSessionRuntimeProfile,
           ...(ports.boundModel ? {
             applyQueuedModelSelection: useBoundModel,
             async prepareModelPreferences(sessionId: string, override: boolean, modelGroupId: string | null = null) {

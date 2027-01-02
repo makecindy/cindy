@@ -360,6 +360,7 @@ export async function exerciseHostCompanion(t, ready, harness = 'pi') {
   orca = await startOrca();
   let slowDeletionPlan;
   const scheduler = createHostScheduler({
+    readSessionRuntimeProfile: async () => null,
     teammateProjects: {
       readModelChain: config => assembly.local().readEffectiveBotModelChain(config),
       async captureHome(id) {

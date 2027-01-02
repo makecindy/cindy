@@ -55,6 +55,7 @@ import {
   onSchedulerAutoResumeFailed,
   removeQueuedSchedulerPrompt,
 } from '../maker-ipc/register.js';
+import { readScheduledSessionRuntimeProfile } from '../maker-ipc/scheduledSessionRuntimeProfile.js';
 import { DrizzleScheduleStorage } from './storage.desktop';
 import { withoutScheduleReplyOrigin } from './replyOrigin';
 import { scheduledReplyRequest, shouldSendScheduleOwnerNotification } from './replyOrigin.desktop';
@@ -179,6 +180,7 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
         return readAutoReviewHistoryPage(sessionId);
       },
       onUndispatchedUserTurn: deps.onUndispatchedUserTurn,
+      readSessionRuntimeProfile: readScheduledSessionRuntimeProfile,
       resolveInheritedModel: schedule => resolveTeammateScheduleModel(schedule, {
         follows: (dir, id): Promise<boolean> => desktop.getProjectAutomationLoader().followsTeammateModel(dir, id),
         isOwnProject: async dir => (await ownTeammateProjectState(dir)) !== null,
