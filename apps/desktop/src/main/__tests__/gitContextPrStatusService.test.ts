@@ -2955,7 +2955,7 @@ describe('PR follow watch', () => {
     const transport = new GithubReadTransport(async () => new Response(JSON.stringify({
       data: null,
       errors: [{ type: 'FORBIDDEN', message: 'Resource protected by organization SAML enforcement' }],
-    })));
+    })), Date.now, undefined, undefined, { quotaScope: scope => scope });
     const executeGraphql = vi.fn()
       .mockImplementationOnce((query, variables) =>
         transport.read('scope', 'synthetic-token', '/graphql', { body: { query, variables }, ttl: 0 }))
@@ -2981,7 +2981,7 @@ describe('PR follow watch', () => {
           'x-github-sso': 'required; url=https://github.com/orgs/acme/sso?authorization_request=REQ1',
         },
       }),
-    );
+    Date.now, undefined, undefined, { quotaScope: scope => scope });
     await expect(transport.read('scope-1', 'synthetic-token', '/repos/acme/ios/pulls/1')).rejects.toMatchObject({
       status: 403,
       code: 'GITHUB_SAML_SSO_REQUIRED',

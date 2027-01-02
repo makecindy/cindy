@@ -54,11 +54,26 @@ export async function shouldPreferGithubRest(token: string): Promise<boolean> {
   return rest !== 'exhausted';
 }
 
+let lastConfirmedTokenDigest: string | null = null;
+let lastConfirmedTokenOwner: string | null = null;
+
 export async function githubReadScope(): Promise<string> {
   const account = getCurrentDbClientSnapshot();
   const read = await readGithubTokenDetailed();
   if (account !== getCurrentDbClientSnapshot()) throw new Error('ACCOUNT_CHANGED');
-  return `${account?.userId ?? 'none'}:${account?.clientEpoch ?? 0}:${read.ok ? digest(read.token) : 'no-token'}`;
+  const owner = `${account?.userId ?? 'none'}:${account?.clientEpoch ?? 0}`;
+  if (read.ok) {
+    lastConfirmedTokenDigest = digest(read.token);
+    lastConfirmedTokenOwner = owner;
+    return `${owner}:${lastConfirmedTokenDigest}`;
+  }
+  if ((read.reason === 'gh-timeout' || read.reason === 'gh-exec-failed')
+    && lastConfirmedTokenDigest !== null && lastConfirmedTokenOwner === owner) {
+    return `${owner}:${lastConfirmedTokenDigest}`;
+  }
+  lastConfirmedTokenDigest = null;
+  lastConfirmedTokenOwner = null;
+  return `${owner}:no-token`;
 }
 
 export type GithubItemResolution =

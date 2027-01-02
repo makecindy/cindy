@@ -25,7 +25,7 @@ export interface GithubRateLimitStatus {
 
 export interface GithubReadTransportOptions {
   sharedRateLimit?: SharedGithubRateLimitStore | null;
-  quotaScope?: (scope: string, token: string) => string;
+  quotaScope: (scope: string, token: string) => string;
 }
 
 interface QuotaEntry {
@@ -121,12 +121,12 @@ export class GithubReadTransport {
     private readonly now = Date.now,
     maxConcurrent = DEFAULT_MAX_CONCURRENT_REQUESTS,
     maxCacheEntries = MAX_CACHE_ENTRIES,
-    options?: GithubReadTransportOptions,
+    options: GithubReadTransportOptions,
   ) {
     this.maxConcurrent = Math.max(1, Math.floor(maxConcurrent));
     this.maxCacheEntries = Math.max(1, Math.floor(maxCacheEntries));
-    this.sharedRateLimit = options?.sharedRateLimit ?? null;
-    this.quotaScope = options?.quotaScope ?? ((scope) => scope);
+    this.sharedRateLimit = options.sharedRateLimit ?? null;
+    this.quotaScope = options.quotaScope;
   }
 
   private putCache(

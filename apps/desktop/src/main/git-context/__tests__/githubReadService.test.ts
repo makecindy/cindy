@@ -3,19 +3,34 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { GithubReadService, type Journal } from '../githubReadService';
-import { GithubReadTransport } from '../githubReadTransport';
+import { GithubReadTransport as SharedGithubReadTransport, type GithubReadTransportOptions } from '../githubReadTransport';
+class GithubReadTransport extends SharedGithubReadTransport {
+  constructor(
+    fetchImpl: typeof fetch,
+    now?: () => number,
+    maxConcurrent?: number,
+    maxCacheEntries?: number,
+    options?: Partial<GithubReadTransportOptions>,
+  ) {
+    super(fetchImpl, now, maxConcurrent, maxCacheEntries, {
+      quotaScope: scope => scope,
+      ...options,
+    });
+  }
+}
 import { createSharedGithubRateLimitStore } from '../sharedGithubRateLimit';
 import { parseGithubPr } from '@cindy/maker-shared';
 
 const host = vi.hoisted(() => ({
   account: null as unknown,
   fetch: vi.fn(),
+  tokenRead: null as unknown,
 }));
 vi.mock('../../authManager', () => ({ getDeviceId: () => 'computer' }));
 vi.mock('../../localDb/client/current', () => ({ getCurrentDbClientSnapshot: () => host.account }));
 vi.mock('../../maker-host/outbound-fetch.desktop', () => ({ outboundFetch: host.fetch }));
 vi.mock('../githubToken.desktop.js', () => ({
-  readGithubTokenDetailed: async () => ({ ok: true, token: 'fake', source: 'gh-cli' }),
+  readGithubTokenDetailed: async () => host.tokenRead ?? { ok: true, token: 'fake', source: 'gh-cli' },
 }));
 
 function setup() {
@@ -1099,5 +1114,29 @@ it('preserves simultaneous GraphQL and REST observations from two stores', async
     });
   } finally {
     await fs.rm(stateDir, { recursive: true, force: true });
+  }
+});
+
+it('keeps the confirmed read scope across transient token failures', async () => {
+  const previousAccount = host.account;
+  const previousToken = host.tokenRead;
+  try {
+    host.account = { userId: 'u1', clientEpoch: 1 };
+    const { githubReadScope } = await import('../githubReadHost');
+    host.tokenRead = { ok: true, token: 'token-a', source: 'gh-cli' };
+    const first = await githubReadScope();
+    host.tokenRead = { ok: false, reason: 'gh-timeout' };
+    expect(await githubReadScope()).toBe(first);
+    host.tokenRead = { ok: false, reason: 'gh-exec-failed' };
+    expect(await githubReadScope()).toBe(first);
+    host.tokenRead = { ok: false, reason: 'gh-not-logged-in' };
+    expect(await githubReadScope()).not.toBe(first);
+    host.tokenRead = { ok: false, reason: 'gh-timeout' };
+    expect(await githubReadScope()).toContain(':no-token');
+    host.tokenRead = { ok: true, token: 'token-b', source: 'gh-cli' };
+    expect(await githubReadScope()).not.toBe(first);
+  } finally {
+    host.account = previousAccount;
+    host.tokenRead = previousToken;
   }
 });

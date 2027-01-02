@@ -139,7 +139,10 @@ export function createHostPullRequestReader(deps: {
     if (gitlabChains.size > 64) gitlabChains.delete(gitlabChains.keys().next().value!);
     return entry;
   }
-  const transport = new GithubReadTransport((url, init) => active().scope.fetchGithub(url, init));
+  const transport = new GithubReadTransport(
+    (url, init) => active().scope.fetchGithub(url, init), Date.now, undefined, undefined,
+    { quotaScope: scope => scope },
+  );
   const transportScope = (token: string) => digest([active().scope.key, token]);
   async function run<T>(ctx: Context, github: boolean, hosts: string[], refresh: boolean, work: () => Promise<T>, allowCredentialRefresh = true) {
     let credentialGenerationAtStart = credentialGeneration;
