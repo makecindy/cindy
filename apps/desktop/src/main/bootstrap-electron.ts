@@ -1040,7 +1040,7 @@ import { observeDesktopDeviceControl, onDeviceLinkSettingChanged, readDeviceLink
 import { createDesktopSettingsObservationSource } from './device-link/settingsObservationSourceCore.js';
 import { agentNetIdentityRefused, agentNetReenrollmentApprovalRequired, agentNetSelectionKey } from './device-link/agentNetRuntime.js';
 import { createDesktopTurnProvisioner } from './remote-daemon-bridge/desktopTurn.js';
-import { consumeDesktopStop, hasPendingDesktopStop, startDesktopStandby } from './remote-daemon-bridge/standby.js';
+import { consumeDesktopStop, hasPendingDesktopStop, reportStartupDesktopStopFailure, startDesktopStandby } from './remote-daemon-bridge/standby.js';
 import {
   ensureAndAttachIndependentRemoteDaemon,
   isIndependentRemoteDaemonOptIn,
@@ -12801,10 +12801,7 @@ async function initializeReadyDesktop(): Promise<void> {
   if (!hostClientMode && app.isPackaged && !getInstanceConfig()) {
     await consumeDesktopStop(desktopServiceProfile(), disableDesktop).catch((error) => {
       setRemoteDesktopStopGuard(() => hasPendingDesktopStop(desktopServiceProfile()));
-      const code = typeof (error as { code?: unknown } | null)?.code === 'string'
-        ? (error as { code: string }).code
-        : (error instanceof Error ? error.name : typeof error);
-      createLogger('remote-desktop-service').warn('could not save desktop stop request during startup', { code });
+      reportStartupDesktopStopFailure(error);
     });
   }
   initDeviceLinkService({

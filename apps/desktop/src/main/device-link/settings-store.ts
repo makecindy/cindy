@@ -15,6 +15,14 @@ import { inspectSettingsFile, isSettingBoolean, isSettingStringList, isSettingsO
 import { controlFileVersion, observeControlCommits } from './controlCommitCore.js';
 import { DEVICE_LINK_SETTINGS_FILE } from './newProfileDefaults.js';
 
+export class DeviceLinkSettingsWriteLockError extends Error {
+  readonly code = 'SETTINGS_WRITE_LOCK_UNAVAILABLE';
+  constructor(key: string) {
+    super(`device-link settings write lock unavailable (key=${key})`);
+    this.name = 'DeviceLinkSettingsWriteLockError';
+  }
+}
+
 export interface DeviceLinkSettings {
   memberEpochs?: Record<string, number>;
   agentNetEnabled?: boolean;
@@ -710,7 +718,7 @@ function queueSettingsWrite<K extends keyof DeviceLinkSettings>(
     const unlock = await acquireWriteLock(file);
     if (!unlock) {
       log.error('device-link settings write lock unavailable, refusing unlocked write', { key });
-      throw new Error(`device-link settings write lock unavailable (key=${String(key)})`);
+      throw new DeviceLinkSettingsWriteLockError(String(key));
     }
     let written: DeviceLinkSettings[K];
     try {

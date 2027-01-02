@@ -6,13 +6,14 @@ import {
   applyAttachedClientElectronPaths, prepareAttachedClientDataDir, resetAttachedClientDataForTest, resolveAttachedServiceProfile,
 } from '../../attachedClientDataCore.js';
 import { markDeviceRemoved, readGrant, stopRequestPath } from '../../../../../remote-daemon/src/credentials/recovery.js';
-import { consumeDesktopStop, hasPendingDesktopStop, startDesktopStandby } from '../standby.js';
+import { consumeDesktopStop, hasPendingDesktopStop, reportStartupDesktopStopFailure, startDesktopStandby } from '../standby.js';
 import { createDeviceLinkSettingsStore } from '../../device-link/settings-store.js';
 
 const hooks = vi.hoisted(() => ({
   migrate: vi.fn(), busy: false, matches: false, taskRemoved: vi.fn(), attach: vi.fn(), uninstall: vi.fn(), revoke: vi.fn(), send: vi.fn(), attached: false,
+  logWarn: vi.fn(), logError: vi.fn(),
 }));
-vi.mock('../../logger.js', () => ({ createLogger: () => ({ info: vi.fn(), warn: vi.fn(), debug: vi.fn(), error: vi.fn() }) }));
+vi.mock('../../logger.js', () => ({ createLogger: () => ({ info: vi.fn(), warn: hooks.logWarn, debug: vi.fn(), error: hooks.logError }) }));
 vi.mock('../../../../../remote-daemon/src/service/serviceManager.js', () => ({
   uninstallPlatformService: hooks.uninstall, runServiceCommand: vi.fn(),
 }));
@@ -322,6 +323,86 @@ it('checks macOS permissions once after an idle migration and skips repeated che
     hooks.attached = false;
     vi.unstubAllGlobals();
     vi.useRealTimers();
+    fs.rmSync(profile, { recursive: true, force: true });
+  }
+});
+
+it('logs write-lock timeout once without duplicate startup warning and keeps stop guard active', async () => {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'startup-stop-lock-'));
+  const stopFile = stopRequestPath(path.join(profile, 'remote-desktop-service'));
+  const lockFile = path.join(profile, 'device-link-settings.json.lock');
+  const store = createDeviceLinkSettingsStore({
+    getUserDataDir: () => profile,
+    withAvailabilityPolicyMutation: async (_providerId, work) => work(),
+    preserveUnreadable: false,
+  });
+  vi.clearAllMocks();
+  try {
+    await store.writeDeviceLinkSetting('remoteDesktopEnabled', true);
+    fs.mkdirSync(path.dirname(stopFile), { recursive: true });
+    fs.writeFileSync(stopFile, 'stopped');
+    fs.writeFileSync(lockFile, '99999');
+
+    vi.useFakeTimers();
+    const startup = consumeDesktopStop(profile, () => store.writeDeviceLinkSetting('remoteDesktopEnabled', false)).catch((error) => {
+      store.setRemoteDesktopStopGuard(() => hasPendingDesktopStop(profile));
+      reportStartupDesktopStopFailure(error);
+    });
+    await vi.advanceTimersByTimeAsync(6_000);
+    const activeLockAt = new Date(Date.now());
+    fs.utimesSync(lockFile, activeLockAt, activeLockAt);
+    await vi.advanceTimersByTimeAsync(7_000);
+    await startup;
+
+    expect(hooks.logError).toHaveBeenCalledTimes(1);
+    expect(hooks.logError).toHaveBeenCalledWith(
+      'device-link settings write lock unavailable, refusing unlocked write',
+      { key: 'remoteDesktopEnabled' },
+    );
+    expect(hooks.logWarn).not.toHaveBeenCalled();
+    expect(fs.existsSync(stopFile)).toBe(true);
+    expect(store.readDeviceLinkSettings().remoteDesktopEnabled).toBe(false);
+  } finally {
+    vi.useRealTimers();
+    fs.rmSync(profile, { recursive: true, force: true });
+  }
+});
+
+it('logs a single startup warning with error code on disk write failure and keeps stop guard active', async () => {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'startup-stop-disk-'));
+  const stopFile = stopRequestPath(path.join(profile, 'remote-desktop-service'));
+  const store = createDeviceLinkSettingsStore({
+    getUserDataDir: () => profile,
+    withAvailabilityPolicyMutation: async (_providerId, work) => work(),
+    preserveUnreadable: false,
+  });
+  vi.clearAllMocks();
+  try {
+    await store.writeDeviceLinkSetting('remoteDesktopEnabled', true);
+    fs.mkdirSync(path.dirname(stopFile), { recursive: true });
+    fs.writeFileSync(stopFile, 'stopped');
+
+    const writeSpy = vi.spyOn(fs, 'writeFileSync').mockImplementationOnce(() => {
+      throw Object.assign(new Error('no space left on device'), { code: 'ENOSPC' });
+    });
+    try {
+      await consumeDesktopStop(profile, () => store.writeDeviceLinkSetting('remoteDesktopEnabled', false)).catch((error) => {
+        store.setRemoteDesktopStopGuard(() => hasPendingDesktopStop(profile));
+        reportStartupDesktopStopFailure(error);
+      });
+    } finally {
+      writeSpy.mockRestore();
+    }
+
+    expect(hooks.logError).not.toHaveBeenCalled();
+    expect(hooks.logWarn).toHaveBeenCalledTimes(1);
+    expect(hooks.logWarn).toHaveBeenCalledWith(
+      'could not save desktop stop request during startup',
+      { code: 'ENOSPC' },
+    );
+    expect(fs.existsSync(stopFile)).toBe(true);
+    expect(store.readDeviceLinkSettings().remoteDesktopEnabled).toBe(false);
+  } finally {
     fs.rmSync(profile, { recursive: true, force: true });
   }
 });

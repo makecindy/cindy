@@ -13,9 +13,21 @@ import {
   ensureAndAttachIndependentRemoteDaemon, getActiveRemoteDaemonBridge,
   revokeRemoteDaemonEdge, syncSettingsToRemoteDaemon,
 } from './bridgeCore.js';
+import { DeviceLinkSettingsWriteLockError } from '../device-link/settings-store.js';
 import { createLogger } from '../logger.js';
 
 const log = createLogger('remote-desktop-service');
+
+export function reportStartupDesktopStopFailure(
+  error: unknown,
+  logger: Pick<ReturnType<typeof createLogger>, 'warn'> = log,
+): void {
+  if (error instanceof DeviceLinkSettingsWriteLockError) return;
+  const code = typeof (error as { code?: unknown } | null)?.code === 'string'
+    ? (error as { code: string }).code
+    : (error instanceof Error ? error.name : typeof error);
+  logger.warn('could not save desktop stop request during startup', { code });
+}
 
 export function hasPendingDesktopStop(profile: string): boolean {
   try {
