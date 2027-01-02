@@ -143,7 +143,7 @@ export function useTeammateCreateController({ targets, groupTargets = [], prefer
       onDeviceChange={(deviceId) => changeDevice('bot', deviceId)}
       onClose={() => { if (activeSession.current === botOpen.sessionId) setVisible(false); }} onCreated={(ref) => { if (sheetVisible.current && activeSession.current === botOpen.sessionId) receipt.current = ref; }}
       onClosed={() => {
-        if (activeSession.current !== botOpen.sessionId) return;
+        if (sheetVisible.current || activeSession.current !== botOpen.sessionId) return;
         activeSession.current = 0;
         const ref = receipt.current; receipt.current = null;
         if (ref && mounted.current && currentAccount.current === account) onCreated(botOpen.host, ref);
@@ -154,7 +154,7 @@ export function useTeammateCreateController({ targets, groupTargets = [], prefer
       onClose={() => { if (groupSessionId && activeSession.current === groupSessionId) setVisible(false); }}
       onCreated={(groupId) => { if (sheetVisible.current && groupSessionId && activeSession.current === groupSessionId) groupReceipt.current = groupId; }}
       onClosed={() => {
-        if (!groupSessionId || activeSession.current !== groupSessionId) return;
+        if (sheetVisible.current || !groupSessionId || activeSession.current !== groupSessionId) return;
         activeSession.current = 0;
         const groupId = groupReceipt.current; groupReceipt.current = null;
         if (groupId && groupOpen && mounted.current && currentAccount.current === account) onGroupCreated?.(groupOpen.host, groupId);

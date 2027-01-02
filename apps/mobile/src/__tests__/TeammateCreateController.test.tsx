@@ -213,3 +213,20 @@ it('keeps a reopened group form visible and submittable when a stale creation in
   await act(async () => h.groupSheet.onClosed());
   expect(h.groupCreated).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ deviceId: 'pc' }), 'fresh-group');
 });
+
+it('keeps a reopened group form closable when a late onClosed arrives on the latest callback while visible', async () => {
+  await render(hosts, hosts);
+  await act(async () => h.menu.onAction('group'));
+  await render(hosts, hosts, {}, true);
+  await render(hosts, hosts, {}, false);
+  await act(async () => h.menu.onAction('group'));
+  expect(h.groupSheet.visible).toBe(true);
+
+  await act(async () => h.groupSheet.onClosed());
+  expect(h.groupSheet.visible).toBe(true);
+
+  await act(async () => { h.groupSheet.onCreated('fresh-group'); h.groupSheet.onClose(); });
+  expect(h.groupSheet.visible).toBe(false);
+  await act(async () => h.groupSheet.onClosed());
+  expect(h.groupCreated).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ deviceId: 'pc' }), 'fresh-group');
+});
