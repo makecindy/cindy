@@ -59,6 +59,10 @@ const sameModels = (left: readonly CatalogModel[] | undefined, right: readonly C
 const keepLonger = (previous: CatalogModel[] | undefined, next: CatalogModel[]) => previous && previous.length > next.length ? previous : next;
 
 export function createHostNativeModelDiscovery(ports: HostNativeModelDiscoveryPorts) {
+  const readCodexCache = (bound: boolean) => readCodexDiscoveredModelsFromHome(ports.codexHome(), bound, {
+    userDataDir: ports.profileDir,
+    warn: (message, fields) => log.warn(message, fields),
+  });
   const owner = activeOwnerScopeKey();
   const isBound = ports.isBound ?? ((provider: SubscriptionProvider) => isNativeProviderAuthBound(provider, { repair: false }));
   const authorization = ports.authorization ?? captureNativeProviderAuthorizationGeneration;
@@ -282,7 +286,7 @@ export function createHostNativeModelDiscovery(ports: HostNativeModelDiscoveryPo
         if (ownSnapshot?.models.length) applyCodexMainModels(ownSnapshot.models, 'cache', true);
         return;
       }
-      const cached = await readCodexDiscoveredModelsFromHome(ports.codexHome(), bound);
+      const cached = await readCodexCache(bound);
       if (!stillCurrent()) return;
       let resolved = cached && cached.length > 0 ? cached : null;
       if (!resolved && currentKey) {
@@ -332,7 +336,7 @@ export function createHostNativeModelDiscovery(ports: HostNativeModelDiscoveryPo
           : 0;
         if (!stillCurrent()) return;
         if (restoredModels.length === 0 || (cacheMtime > 0 && cacheMtime > (restored?.confirmedAt ?? 0))) {
-          const fallback = await readCodexDiscoveredModelsFromHome(ports.codexHome(), isBound('openai')).catch(() => null);
+          const fallback = await readCodexCache(isBound('openai')).catch(() => null);
           if (!stillCurrent()) return;
           if (fallback?.length && (restoredModels.length === 0 || fallback.length >= restoredModels.length)) {
             restoredModels = fallback;

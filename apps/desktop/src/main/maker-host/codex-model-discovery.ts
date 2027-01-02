@@ -1,6 +1,7 @@
 import { app } from 'electron';
 import path from 'node:path';
 import type { CatalogModel } from '@cindy/model-providers';
+import { desktopMakerLogger } from './logger-adapter.js';
 import { isNativeProviderAuthBound } from './nativeProviderAuthBinding.js';
 import {
   CODEX_MODELS_CACHE_MAX_AGE_MS,
@@ -18,7 +19,10 @@ function desktopCodexHome(): string {
 }
 
 export function readCodexDiscoveredModels(): Promise<CatalogModel[] | null> {
-  return readCodexDiscoveredModelsFromHome(desktopCodexHome(), isNativeProviderAuthBound('openai'));
+  return readCodexDiscoveredModelsFromHome(desktopCodexHome(), isNativeProviderAuthBound('openai'), {
+    userDataDir: app.getPath('userData'),
+    warn: (message, fields) => desktopMakerLogger.warn(message, fields),
+  });
 }
 
 export function isDesktopCodexModelsCacheStale(currentCodexVersion: string): Promise<boolean> {

@@ -3,6 +3,13 @@ import path from 'node:path';
 import type { CatalogModel } from '@cindy/model-providers';
 import { isBinaryVersionNotOlder, normalizeBinaryVersion } from '../agent-binaries/binary-version-probe.js';
 import { shouldSuppressLocalCodexAuth } from './codex-auth-invalidation.js';
+import {
+  filterOfficialOpenAiCodexModels,
+  inspectCodexConfigExternalOverrides,
+  reportCodexExternalConfigOverrideOnce,
+  reportCodexNonOfficialModelsFilteredOnce,
+  type CodexConfigInspectionOptions,
+} from './codexConfigIsolationCore.js';
 import { mapCodexModelsToCatalog } from './codexModelMapping.js';
 
 export { mapCodexModelsToCatalog, mapCodexAppServerModelsToCatalog } from './codexModelMapping.js';
@@ -29,8 +36,13 @@ export async function hasActiveCodexOAuthInHome(
 export async function readCodexDiscoveredModelsFromHome(
   codexHome: string,
   isBound: boolean,
+  options: Required<Pick<CodexConfigInspectionOptions, 'userDataDir' | 'warn'>>,
 ): Promise<CatalogModel[] | null> {
   if (!(await hasActiveCodexOAuthInHome(codexHome, isBound))) return [];
+  const scope = 'codex-models-cache';
+  const overrides = await inspectCodexConfigExternalOverrides(codexHome, { ...options, diagnosticScope: scope });
+  reportCodexExternalConfigOverrideOnce(scope, codexHome, overrides, options.warn);
+  if (overrides.hasExternalOverride) return null;
   try {
     const raw: unknown = JSON.parse(
       await fsp.readFile(path.join(codexHome, 'models_cache.json'), 'utf-8'),
@@ -38,7 +50,9 @@ export async function readCodexDiscoveredModelsFromHome(
     if (!raw || typeof raw !== 'object' || !Array.isArray((raw as { models?: unknown }).models)) {
       return null;
     }
-    return mapCodexModelsToCatalog(raw);
+    const filtered = filterOfficialOpenAiCodexModels(mapCodexModelsToCatalog(raw));
+    reportCodexNonOfficialModelsFilteredOnce(scope, filtered.rejectedCount, options.warn);
+    return filtered.models;
   } catch {
     return null;
   }

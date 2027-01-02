@@ -3238,7 +3238,7 @@ assertRouteCurrent();
 
   private async withStartedAccountHost<T>(providerId: string | undefined, operation: (host: AppServerHost) => Promise<T>, startupTimeoutMs?: number): Promise<T> {
     const credentialMode = 'oauth-bearer';
-    const key = providerId ? `local-account:${providerId}:control-plane` : localControlPlaneHostKey(credentialMode);
+    const key = providerId ? `local-account:${providerId}:control-plane` : `${localControlPlaneHostKey(credentialMode)}:account`;
     let accountBeforeStart: string | undefined;
     for (let attempt = 0; attempt < MAX_ACCOUNT_HOST_STARTS; attempt += 1) {
       const outcome = await this.withHostOperation(async () => ({
@@ -3353,7 +3353,7 @@ assertRouteCurrent();
       assertModelRefreshCurrent(options);
       const init = await observe('codex-host-start', () => host.ensureStarted());
       assertModelRefreshCurrent(options);
-      if (init.codexHome && !options?.providerId && !nativeSubscriptionAccount && credentialMode !== 'provider-oauth') this.codexHome = init.codexHome;
+      if (init.codexHome && !options?.providerId && !nativeSubscriptionAccount && credentialMode !== 'provider-oauth' && credentialMode !== 'oauth-bearer') this.codexHome = init.codexHome;
 
       const models: CodexModelListResponse['data'] = [];
       const seenCursors = new Set<string>();

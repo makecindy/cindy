@@ -277,16 +277,16 @@ describe('CodexAgent account processes after the signed-in account changes', () 
     }
   });
 
-  it('checks a main-account process that a model refresh started', async () => {
+  it('keeps the main-account process apart from a model refresh and replaces it when the account changes', async () => {
     let account = 'first';
     const agent = createAgent(async () => account);
     try {
       await agent.refreshLocalModels({ credentialMode: 'oauth-bearer' });
       await agent.readAccountRateLimits();
-      expect(closed()).toEqual([false]);
+      expect(closed()).toEqual([false, false]);
       account = 'second';
       await agent.readAccountRateLimits();
-      expect(closed()).toEqual([true, false]);
+      expect(closed()).toEqual([false, true, false]);
     } finally {
       await agent.dispose();
     }

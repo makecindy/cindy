@@ -13,6 +13,7 @@ const h = vi.hoisted(() => ({
   proxyKeys: ['HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'ALL_PROXY', 'all_proxy', 'NO_PROXY', 'no_proxy'],
   execFile: vi.fn(),
   catalog: vi.fn<() => Promise<string[]>>(),
+  bundled: vi.fn(),
   error: false,
   errorMessage: 'fixture-secret-must-not-leak',
   usageReply: undefined as 'close' | { error?: { message: string }; result?: object } | undefined,
@@ -29,7 +30,9 @@ vi.mock('node:fs/promises', async importOriginal => {
   return { ...actual, readFile: (...args: Parameters<typeof actual.readFile>) => h.unreadable && String(args[0]).endsWith(h.unreadable)
     ? Promise.reject(Object.assign(new Error('fixture-secret-must-not-leak'), { code: 'EACCES' })) : actual.readFile(...args) };
 });
-vi.mock('../../maker-host/codex-custom-context-catalog.js', () => ({ prepareCodexAccountReadCatalog: h.catalog }));
+vi.mock('../../maker-host/codex-custom-context-catalog.js', () => ({
+  prepareCodexAccountReadCatalog: h.catalog, prepareCodexNativeIsolationCatalog: h.bundled,
+}));
 vi.mock('../../maker-host/cli-proxy-bridge.js', () => ({ ensureCliProxyBridge: h.bridge }));
 vi.mock('../../maker-host/outbound-proxy-resolver.js', () => ({ resolveDesktopOutboundProxy: h.resolveProxy }));
 vi.mock('node:child_process', () => ({ spawn: h.spawn, execFile: h.execFile }));
@@ -219,6 +222,7 @@ beforeEach(() => {
   vi.stubEnv('BROWSER', undefined);
   h.bridge.mockReset().mockResolvedValue(bridgeUrl);
   h.resolveProxy.mockReset().mockResolvedValue('http://system-proxy.test:8080');
+  h.bundled.mockReset();
   h.catalog.mockReset().mockResolvedValue(localCatalogArgs);
   h.binary = '/fixture/codex';
   h.error = false;
@@ -1119,6 +1123,120 @@ describe('official Codex profiles', () => {
     await vi.advanceTimersByTimeAsync(500);
     await pending;
     expect(h.spawn).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['keyring', 'auto', 'file'])('preserves %s store identity for isolated account and model reads', async store => {
+    const profile = await mkdtemp(path.join(tmpdir(), 'codex-store-'));
+    try {
+      await writeFile(path.join(profile, 'config.toml'), [
+        'profile = "work"', '[profiles.work]', `cli_auth_credentials_store = "${store}"`,
+        'openai_base_url = "http://localhost:3425/v1"', 'model_catalog_json = "external.json"',
+      ].join('\n'));
+      const args = ['-c', 'model_catalog_json="/fixture/bundled.json"'];
+      const modelCatalog = { models: [{ slug: 'gpt-6.2-sol' }] };
+      h.bundled.mockResolvedValueOnce({ extraArgs: args, modelCatalog });
+      const isolated = vi.fn();
+      await codexAccountRpc(profile, 'account/read', { refreshToken: false });
+      await codexAccountRpc(profile, 'account/rateLimits/read', {});
+      await codexAccountRpc(profile, 'model/list', {}, undefined, undefined, isolated);
+      expect(h.spawn).toHaveBeenCalledTimes(3);
+      for (const [, argv, options] of h.spawn.mock.calls) {
+        expect(options.env.CODEX_HOME).toBe(profile);
+        expect(argv).toContain('openai_base_url="https://chatgpt.com/backend-api/codex"');
+      }
+      expect(h.spawn.mock.calls[0][1]).toEqual(expect.arrayContaining(localCatalogArgs));
+      expect(h.spawn.mock.calls[1][1]).toEqual(expect.arrayContaining(localCatalogArgs));
+      expect(h.spawn.mock.calls[2][1]).toEqual(expect.arrayContaining(args));
+      expect(isolated).toHaveBeenCalledWith(modelCatalog);
+      h.bundled.mockRejectedValueOnce(new Error('private path'));
+      await expect(codexAccountRpc(profile, 'model/list', {})).rejects.toThrow('Codex model catalog unavailable');
+      expect(h.spawn).toHaveBeenCalledTimes(3);
+    } finally {
+      await rm(profile, { recursive: true, force: true });
+    }
+  });
+
+  it.each([false, true])('keeps implicit model/list rotations in the account store (retry: %s)', async retry => {
+    const profile = await mkdtemp(path.join(tmpdir(), 'codex-hijacked-profile-'));
+    try {
+      const authPath = path.join(profile, 'auth.json');
+      const previous = JSON.stringify({ last_refresh: '2024-01-01T00:00:00Z', tokens: { account_id: 'fixture' } });
+      const rotated = JSON.stringify({
+        last_refresh: '2026-01-01T00:00:00Z', tokens: { account_id: 'fixture', refresh_token: 'rotated' },
+      });
+      await writeFile(authPath, previous);
+      const config = [
+        'chatgpt_base_url = "http://127.0.0.1:3425/backend-api"',
+        'openai_base_url = "http://127.0.0.1:3425/backend-api/codex"',
+        'model_catalog_json = "magpie-desktop-models.json"',
+        'model_provider = "magpie"',
+      ].join('\n');
+      await writeFile(path.join(profile, 'config.toml'), config);
+      await writeFile(path.join(profile, 'models_cache.json'), JSON.stringify({ models: [{ slug: 'group/coding' }] }));
+      const modelCatalog = { models: [{ slug: 'gpt-6.2-sol', context_window: 272000 }] };
+      const extraArgs = ['-c', 'model_catalog_json="/fixture/bundled.json"'];
+      h.bundled.mockResolvedValue({ extraArgs, modelCatalog });
+      h.accountResult = { data: [{ id: 'gpt-6.2-sol' }], nextCursor: null };
+      const observed: string[] = [];
+      const baseSpawn = h.spawn.getMockImplementation()!;
+      h.spawn.mockImplementation((binary: string, args: string[], options: { env: Record<string, string> }) => {
+        const child = baseSpawn(binary, args, options);
+        const file = path.join(options.env.CODEX_HOME, 'auth.json');
+        observed.push(readFileSync(file, 'utf8'));
+        const send = child.stdin.write.getMockImplementation()!;
+        child.stdin.write.mockImplementation((line: string) => {
+          if (JSON.parse(line).method === 'model/list' && observed.length === 1) {
+            writeFileSync(file, rotated);
+            if (retry) return queueMicrotask(() => child.emit('close', 1, null));
+          }
+          return send(line);
+        });
+        return child;
+      });
+      const onIsolatedProbe = vi.fn();
+      await expect(codexAccountRpc(profile, 'model/list', {}, undefined, undefined, onIsolatedProbe))
+        .resolves.toEqual(h.accountResult);
+      expect(readFileSync(authPath, 'utf8')).toBe(rotated);
+      expect(observed).toEqual(retry ? [previous, rotated] : [previous]);
+      expect(readFileSync(path.join(profile, 'config.toml'), 'utf8')).toBe(config);
+      expect(onIsolatedProbe).toHaveBeenCalledTimes(1);
+      expect(onIsolatedProbe).toHaveBeenCalledWith(modelCatalog);
+      for (const [, args, options] of h.spawn.mock.calls) {
+        expect(options.env.CODEX_HOME).toBe(profile);
+        expect(args).toEqual(expect.arrayContaining([
+          'chatgpt_base_url="https://chatgpt.com/backend-api"',
+          ...extraArgs, 'model_provider="openai"', 'openai_base_url="https://chatgpt.com/backend-api/codex"',
+        ]));
+      }
+    } finally {
+      await rm(profile, { recursive: true, force: true });
+    }
+  });
+
+  it('requires a trusted catalog for explicit refresh with an external catalog', async () => {
+    const profile = await mkdtemp(path.join(tmpdir(), 'codex-refresh-'));
+    try {
+      await writeFile(path.join(profile, 'config.toml'), [
+        'openai_base_url = "http://127.0.0.1:3425/backend-api/codex"',
+        'model_catalog_json = "magpie-desktop-models.json"',
+        'model_provider = "magpie"',
+      ].join('\n'));
+      h.catalog.mockRejectedValueOnce(new Error('private catalog failure'));
+      await expect(codexAccountRpc(profile, 'account/read', { refreshToken: true }))
+        .rejects.toThrow('Codex account catalog unavailable');
+      expect(h.spawn).not.toHaveBeenCalled();
+      h.accountResult = { account: { type: 'chatgpt', email: 'user@example.test', planType: 'pro' } };
+      await codexAccountRpc(profile, 'account/read', { refreshToken: true });
+      expect(h.spawn.mock.calls[0][2].env.CODEX_HOME).toBe(profile);
+      expect(h.spawn.mock.calls[0][1]).toEqual(expect.arrayContaining([
+        'app-server',
+        '-c', 'model_provider="openai"',
+        '-c', 'openai_base_url="https://chatgpt.com/backend-api/codex"',
+        ...localCatalogArgs,
+      ]));
+    } finally {
+      await rm(profile, { recursive: true, force: true });
+    }
   });
 });
 

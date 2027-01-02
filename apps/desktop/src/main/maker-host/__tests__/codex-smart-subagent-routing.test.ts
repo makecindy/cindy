@@ -235,6 +235,25 @@ describe('Codex smart Subagent catalog', () => {
     }
   });
 
+  it('uses the isolated base without importing models from the account cache', () => {
+    const codexHome = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-smart-isolation-'));
+    try {
+      fs.writeFileSync(path.join(codexHome, 'models_cache.json'), JSON.stringify({
+        models: [...baseCatalog.models, { slug: 'group/coding' }],
+      }));
+      const result = prepareCodexSmartSubagentConfig({
+        codexHome, baseCatalog, providerViews: [provider('xd', [model('deepseek/deepseek-v4-flash')])],
+        allowChatGptOAuth: true, catalogRevision: 1,
+      });
+      const slugs = result?.modelCatalog.models.map(entry => entry.slug);
+      expect(slugs).toContain('deepseek/deepseek-v4-flash');
+      expect(slugs).not.toContain('group/coding');
+      expect(JSON.parse(fs.readFileSync(result!.catalogPath, 'utf8'))).toEqual(result!.modelCatalog);
+    } finally {
+      fs.rmSync(codexHome, { recursive: true, force: true });
+    }
+  });
+
   it('skips rewriting the smart catalog when content is unchanged and updates it when routes change', () => {
     const codexHome = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-smart-subagent-'));
     try {
