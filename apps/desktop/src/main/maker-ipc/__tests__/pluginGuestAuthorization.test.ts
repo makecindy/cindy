@@ -6,7 +6,7 @@ import type { PluginTaskMessageRelay } from '../../../shared/pluginTasks.js';
 import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
 import { createAutoPermissionReviewer } from '../../maker-host/auto-permission-reviewer.js';
 import { createAutoReviewAskText } from '../../maker-host/autoReviewAskText.js';
-import { AgentInputCoordinator } from '../agent-input-coordinator.js';
+import { AgentInputCoordinator, isRestartRecoverableInput } from '../agent-input-coordinator.js';
 import type { AutoReviewHistoryMessage } from '../autoReviewUserIntent.js';
 import { commitBotAuthorizationInput } from '../botAuthorizationService.js';
 import { createMakerSendTransaction, type MakerSendTransactionDeps, type MakerSendTransactionSession } from '../makerSendTransaction.js';
@@ -69,7 +69,7 @@ function createApp(disk: { queue: AgentInputQueuedMessage[]; history: AutoReview
     isTurnRunning: () => task.running, isLiveTurnRunning: () => task.running, hasPendingInteraction: () => false,
     getAgentKind: () => 'codex', getSdkSessionId: async () => 'sdk',
     createUserMessage: vi.fn(), touchUserSend: async () => {}, emitProjection: vi.fn(), onDispatchedUserTurn: accepted,
-    persistQueueSnapshot: (_id, items) => { disk.queue = JSON.parse(JSON.stringify(items)); },
+    persistQueueSnapshot: (_id, items) => { disk.queue = JSON.parse(JSON.stringify(items)); }, awaitQueuePersistence: async () => {},
     loadQueueSnapshot: async () => JSON.parse(JSON.stringify(disk.queue)), loadClearBoundary: async () => null,
   });
   const enqueueSendToSessionMessage = compileRegisterSlice<(params: Record<string, unknown>) => Promise<void>>(
@@ -79,7 +79,7 @@ function createApp(disk: { queue: AgentInputQueuedMessage[]; history: AutoReview
         agentKind: 'codex', model: 'model', effort: '', permissionMode: 'auto', workingDir: task.workDir,
       }),
       orcaInterAgentDispatcher: { registerQueuedOrcaInterAgentAcceptedCallback: vi.fn() },
-      commitBotAuthorizationInput, inputCoordinator, log: { info: () => {} },
+      commitBotAuthorizationInput, inputCoordinator, isRestartRecoverableInput, activeOwnerScopeKey: () => 'owner', isAppSessionBoundaryPending: () => false, log: { info: () => {} },
     }, 'enqueueSendToSessionMessage');
   const dispatch = compileRegisterSlice<Dispatch>(
     '      dispatch: async (pluginId, taskId, clientId, text', '      inspect:', {

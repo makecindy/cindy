@@ -86,6 +86,13 @@ export type ImCompanionLane =
   | { kind: 'guest-dm'; userId: string }
   | { kind: 'direct-topic'; userId: string; scopeKey: string };
 
+export type ImInputReceipt = { kind: 'received' | 'uncertain' } | {
+  kind: 'ready';
+  clientId: string;
+  beforeProviderStart(): Promise<void>;
+  notDispatched?(): Promise<void>;
+};
+
 export interface ImChannelAdapter {
   companionLane?: (userId: string, scopeKey?: string) => ImCompanionLane;
   steerWhileBusy?(botId: string, chatId: string): boolean;
@@ -124,6 +131,7 @@ export interface ImChannelAdapter {
     requestId: string,
     decision: InteractionDecision,
   ): boolean;
+  prepareInputReceipt?(event: IMMessageEvent, sessionId: string): Promise<ImInputReceipt | undefined>;
   onUserMessagePersisted?(args: {
     sessionId: string;
     userMessageId: string | null;

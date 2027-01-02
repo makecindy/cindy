@@ -1187,6 +1187,7 @@ export async function createMessage(
     deferMediaRefs?: boolean;
     expectedClearBoundaryMs?: number | null;
     requireNoUserMessage?: boolean;
+    acceptInboxInput?: boolean;
     broadcastOwnerScope?: DataOwnerBroadcastScope | null;
   },
 ): Promise<Message> {

@@ -2,14 +2,26 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 
-import { runSchedulerQueuedPreparation } from '../schedulerQueuedPreparation';
+import { createSchedulerQueueBridge, type SchedulerQueuedPromptRequest } from '../schedulerQueueBridge';
+
+const req = (patch: Partial<SchedulerQueuedPromptRequest> = {}): SchedulerQueuedPromptRequest => ({
+  sessionId: 'task', text: 'work', persistedContent: 'work',
+  origin: { kind: 'scheduler', scheduleId: 's', scheduleName: 'Schedule' }, onAccepted: () => {}, ...patch,
+});
+const bridge = (discardAcceptedCallback = vi.fn()) => createSchedulerQueueBridge({
+  coordinator: { ensureQueueRestored: async () => {}, isQueueRestored: () => true, isQueuePaused: () => false,
+    hasPendingQueuedWork: () => false, hasQueuedItemWhere: () => false, remove: vi.fn() },
+  isSessionBusy: () => false, getSessionMeta: async () => null, getSessionRowSnapshot: async () => null,
+  createId: () => 'unused', discardAcceptedCallback, enqueue: async () => {},
+});
 
 describe('queued scheduler pre-send preparation', () => {
   it('finishes once before the queued send captures its runtime', async () => {
     const events: string[] = [];
-    const preparations = new Map([['queued-1', { onPreparing: async () => { events.push('prepare'); } }]]);
+    const queue = bridge();
+    queue.trackPrompt('queued-1', req({ onPreparing: async () => { events.push('prepare'); } }));
     const send = async () => {
-      await runSchedulerQueuedPreparation('queued-1', preparations, () => {});
+      await queue.runSchedulerQueuedPreparation('task', 'queued-1');
       events.push('capture-session');
     };
     await send();
@@ -26,14 +38,36 @@ describe('queued scheduler pre-send preparation', () => {
     const error = new Error('target window cannot be prepared');
     const onPreparationFailed = vi.fn();
     const onFailure = vi.fn();
-    const preparations = new Map([['queued-2', {
-      onPreparing: async () => { throw error; }, onPreparationFailed,
-    }]]);
-    await expect(runSchedulerQueuedPreparation('queued-2', preparations, onFailure)).rejects.toMatchObject({
+    const queue = bridge(onFailure);
+    queue.trackPrompt('queued-2', req({ onPreparing: async () => { throw error; }, onPreparationFailed }));
+    await expect(queue.runSchedulerQueuedPreparation('task', 'queued-2')).rejects.toMatchObject({
       name: 'SchedulerQueuedPreparationError', cause: error,
     });
     expect(onPreparationFailed).toHaveBeenCalledExactlyOnceWith(error);
     expect(onFailure).toHaveBeenCalledOnce();
-    expect(preparations.size).toBe(0);
+    await queue.runSchedulerQueuedPreparation('task', 'queued-2');
+    expect(onPreparationFailed).toHaveBeenCalledOnce();
   });
+
+  it('does not let a late preparation failure remove a newer receipt', async () => {
+    const failure = Promise.withResolvers<void>();
+    const discard = vi.fn(), newer = vi.fn(), olderFailed = vi.fn();
+    const queue = bridge(discard);
+    queue.trackPrompt('same', req({ onPreparing: () => failure.promise, onPreparationFailed: olderFailed }));
+    const old = queue.runSchedulerQueuedPreparation('task', 'same');
+    const rejected = expect(old).rejects.toThrow('Scheduled prompt preparation failed');
+    queue.trackPrompt('same', req({ onPreparing: newer, onDiscarded: discard }));
+    failure.reject(new Error('old run failed'));
+    await rejected;
+    expect(olderFailed).toHaveBeenCalledOnce();
+    expect(discard).not.toHaveBeenCalled();
+    await queue.runSchedulerQueuedPreparation('other-task', 'same');
+    expect(newer).not.toHaveBeenCalled();
+    await queue.runSchedulerQueuedPreparation('task', 'same');
+    expect(newer).toHaveBeenCalledOnce();
+    queue.takeQueueDiscarded('task', 'same')?.();
+    queue.takeQueueDiscarded('task', 'same')?.();
+    expect(discard).toHaveBeenCalledOnce();
+  });
+
 });

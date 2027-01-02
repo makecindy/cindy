@@ -760,7 +760,7 @@ describe('Desktop archive post-execution prevention', () => {
       coordinator: f.coordinator,
       isSessionBusy: (sid, held) => f.coordinator.shouldQueueNewTurn(sid, false, held),
       getSessionMeta: async () => null, getSessionRowSnapshot: async () => null, createId: () => 'unused',
-      preparations: new Map(), discardWatchers: new Map(), enqueue: async () => { throw new Error('unexpected enqueue'); },
+      enqueue: async () => { throw new Error('unexpected enqueue'); },
     });
     expect(bridge.isSessionBusy(id)).toBe(true);
     expect(bridge.hasPendingInput(id)).toBe(true);

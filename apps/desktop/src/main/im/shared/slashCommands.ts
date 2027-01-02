@@ -49,6 +49,7 @@ export function looksLikeSlashCommand(text: string): boolean {
 
 export interface SlashCtx {
   scopeKey?: string;
+  cancelPendingInputs?: () => Promise<number>;
   directChat?: { chatId: string; generation: number };
   botContextId: string;
   userId: string;
@@ -216,7 +217,9 @@ export function createSlashHandlers(
         if (turnRunner.rotateCompanionLane && !bindingStore.get(identity)) {
           let companionNew: 'unbound' | 'owner-dm' | 'rotated' | { unavailable: string };
           try {
-            companionNew = await turnRunner.rotateCompanionLane(ctx.botContextId, ctx.userId, ...scopeArgs);
+            companionNew = ctx.cancelPendingInputs
+              ? await turnRunner.rotateCompanionLane(ctx.botContextId, ctx.userId, ctx.scopeKey, ctx.cancelPendingInputs)
+              : await turnRunner.rotateCompanionLane(ctx.botContextId, ctx.userId, ...scopeArgs);
           } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);
             log.error(`/new companion lane rotation failed: ${msg}`);
@@ -252,6 +255,7 @@ export function createSlashHandlers(
           return true;
         }
         if (adapter.sessions.createTaskOnNew !== false && repo.createFreshSession) {
+          await ctx.cancelPendingInputs?.();
           const attachedTargetSessionId = bindingStore.get(identity);
           const { previous } = await repo.createFreshSession(
             ctx.botContextId,
@@ -272,6 +276,7 @@ export function createSlashHandlers(
         if (adapter.sessions.createTaskOnNew) {
           throw new Error(`${channel} session rotation is not available`);
         }
+        await ctx.cancelPendingInputs?.();
         const existing = await repo.findActiveSession(ctx.botContextId, ctx.userId, ...scopeArgs);
         const row =
           existing ?? (await repo.createSession(ctx.botContextId, ctx.userId, ctx.scopeKey, prepared));

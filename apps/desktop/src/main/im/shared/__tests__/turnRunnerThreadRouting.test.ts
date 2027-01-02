@@ -68,6 +68,7 @@ vi.mock('../../../maker-host/createDesktopProviderService', () => ({
   getDesktopProviderService: () => ({ listProviders: mocks.listProviders }),
 }));
 vi.mock('../../../localDb/client/current', () => ({
+  getCurrentDbClientSnapshot: () => null,
   getDbClient: vi.fn(() => ({
     drizzle: { select: mocks.dbSelect, update: vi.fn() },
   })),

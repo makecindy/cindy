@@ -28,7 +28,7 @@ export function compileRegisterSlice<T>(from: string, to: string, bindings: Reco
 
 export function createSendToSessionInternal(overrides: Record<string, unknown>) {
   return compileRegisterSlice<(params: Record<string, unknown>) => Promise<{ ok: boolean }>>(
-    '  async function sendToSessionInternal(params: {', '  const welcomeDispatchReceipts', {
+    '  async function sendToSessionInternal(params: {', '  const dispatchBotSessionMessage', {
       assertTaskActionCurrent: async () => {}, hasTaskActionAuthorization: () => false, readTaskActionDispatchReceipt: () => undefined,
       sessionQueueOriginForDispatcher: () => undefined, readSenderIdentity: async () => ({}),
       extractPlainText: (text: string) => text,

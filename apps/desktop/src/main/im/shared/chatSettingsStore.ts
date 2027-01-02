@@ -1,7 +1,9 @@
 import fs from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 
 import {
+  IM_CHAT_LEGACY_MEMBER_CHANNELS,
   IM_CHAT_TRANSPORT_MEMBER_CHANNELS,
   isImChatId,
   isImChatMemberLimit,
@@ -38,6 +40,8 @@ export interface StoredImChatSettings {
   members: boolean | null;
   memberPermission?: 'all';
   membersPaused: boolean;
+  memberRevision?: string;
+  membersPauseInputId?: string;
   memberLimit: ImChatMemberLimit | null;
   receiveTopicVideos?: true;
 }
@@ -61,6 +65,7 @@ export interface ImChatSettingsUpdate {
   members?: boolean | null;
   memberPermission?: ImChatMemberPermission | null;
   membersPaused?: boolean;
+  membersPauseInputId?: string;
   memberLimit?: ImChatMemberLimit | null;
   receiveTopicVideos?: boolean;
 }
@@ -109,9 +114,11 @@ function normalizeEntry(raw: unknown): StoredImChatSettings | null {
     members: typeof r.members === 'boolean' ? r.members : null,
     ...(r.memberPermission === 'all' && r.members !== false ? { memberPermission: 'all' as const } : {}),
     membersPaused: r.membersPaused === true && r.members !== false,
+    ...(typeof r.memberRevision === 'string' ? { memberRevision: r.memberRevision } : {}),
+    ...(r.membersPaused === true && typeof r.membersPauseInputId === 'string' ? { membersPauseInputId: r.membersPauseInputId } : {}),
     memberLimit: isImChatMemberLimit(r.memberLimit) ? r.memberLimit : null,
   };
-  return hasContent(entry) ? entry : null;
+  return hasContent(entry) || entry.memberRevision ? entry : null;
 }
 
 function isRecord(raw: unknown): raw is Record<string, unknown> {
@@ -184,7 +191,7 @@ function fileIdentity(file: string): string | null {
   }
 }
 
-function readDocument(channel: ImChatSettingsChannel, rootPath?: string): StoredDocument {
+function readDocument(channel: ImChatSettingsChannel, rootPath?: string, strict = false): StoredDocument {
   try {
     const file = filePath(channel, rootPath);
     const identity = fileIdentity(file);
@@ -194,13 +201,16 @@ function readDocument(channel: ImChatSettingsChannel, rootPath?: string): Stored
     try {
       doc = readDocumentStrict(channel, rootPath);
     } catch (err) {
+      if (strict) throw err;
+      cache.delete(channel);
       log.warn(`${channel} chat settings unreadable; chats follow channel settings: ${err instanceof Error ? err.message : String(err)}`);
-      doc = emptyDocument();
+      return emptyDocument();
     }
     if (identity) cache.set(channel, { file, identity, doc });
     else cache.delete(channel);
     return doc;
   } catch (err) {
+    if (strict) throw err;
     log.warn(`${channel} chat settings unavailable: ${err instanceof Error ? err.message : String(err)}`);
     return emptyDocument();
   }
@@ -218,7 +228,7 @@ export function readImChatSettings(
 ): StoredImChatSettings | null {
   if (!BOT_ID_RE.test(botId) || !isImChatSettingsKey(channel, chatId)) return null;
   const entry = readDocument(channel, rootPath).bots[botId]?.groups[chatId];
-  return entry ? copyEntry(entry) : null;
+  return entry && hasContent(entry) ? copyEntry(entry) : null;
 }
 
 export function listImChatSettings(
@@ -228,7 +238,7 @@ export function listImChatSettings(
 ): Array<{ chatId: string; settings: StoredImChatSettings }> {
   if (!BOT_ID_RE.test(botId)) return [];
   const groups = readDocument(channel, rootPath).bots[botId]?.groups ?? {};
-  return Object.entries(groups).map(([chatId, settings]) => ({ chatId, settings: copyEntry(settings) }));
+  return Object.entries(groups).filter(([, settings]) => hasContent(settings)).map(([chatId, settings]) => ({ chatId, settings: copyEntry(settings) }));
 }
 
 export function imChatMembersOffBotIds(channel: ImChatSettingsChannel, rootPath?: string): Map<string, string[]> {
@@ -258,6 +268,17 @@ export function imChatMembersAllowed(
   return IM_CHAT_TRANSPORT_MEMBER_CHANNELS.includes(channel);
 }
 
+export function imChatMemberGrant(channel: ImChatSettingsChannel, botId: string, chatId: string): string | undefined {
+  if (!BOT_ID_RE.test(botId) || !isImChatSettingsKey(channel, chatId)) return;
+  try {
+    const bot = readDocument(channel, undefined, true).bots[botId];
+    const entry = bot?.groups[chatId];
+    const allowed = entry?.members ?? (IM_CHAT_TRANSPORT_MEMBER_CHANNELS.includes(channel) ||
+      (IM_CHAT_LEGACY_MEMBER_CHANNELS.includes(channel) && !bot?.seeded));
+    return allowed ? entry?.memberRevision ?? 'legacy:' + String(entry?.members ?? null) : undefined;
+  } catch { return; }
+}
+
 function writeDocument(channel: ImChatSettingsChannel, doc: StoredDocument, rootPath?: string): void {
   cache.delete(channel);
   atomicWriteFileSync(filePath(channel, rootPath), `${JSON.stringify(doc, null, 2)}\n`);
@@ -278,7 +299,7 @@ export function writeImChatSettings(
   const bot = doc.bots[botId];
   const groups = bot?.groups ?? {};
   const previous = groups[chatId] ?? null;
-  if (!previous && Object.keys(groups).length >= MAX_IM_CHAT_SETTINGS) throw new Error('IM_CHAT_SETTINGS_LIMIT');
+  if ((!previous || !hasContent(previous)) && Object.values(groups).filter(hasContent).length >= MAX_IM_CHAT_SETTINGS) throw new Error('IM_CHAT_SETTINGS_LIMIT');
   const members = update.members === undefined ? previous?.members ?? null : update.members;
   const nextMemberPermission = members === false
     ? undefined
@@ -297,6 +318,9 @@ export function writeImChatSettings(
     route: update.route === undefined ? previous?.route ?? null : update.route,
     permissionMode: update.permissionMode === undefined ? previous?.permissionMode ?? null : update.permissionMode,
     members,
+    ...(update.members !== undefined ? { memberRevision: randomUUID() } : previous?.memberRevision ? { memberRevision: previous.memberRevision } : {}),
+    ...(update.members === undefined && update.membersPaused !== false && (update.membersPauseInputId ?? previous?.membersPauseInputId)
+      ? { membersPauseInputId: update.membersPauseInputId ?? previous?.membersPauseInputId } : {}),
     ...(nextMemberPermission ? { memberPermission: nextMemberPermission } : {}),
     ...((update.receiveTopicVideos ?? previous?.receiveTopicVideos) ? { receiveTopicVideos: true } : {}),
     membersPaused: update.members !== undefined
@@ -304,7 +328,7 @@ export function writeImChatSettings(
       : members === false ? false : update.membersPaused ?? previous?.membersPaused ?? false,
     memberLimit: update.memberLimit === undefined ? previous?.memberLimit ?? null : update.memberLimit,
   };
-  const keep = hasContent(next);
+  const keep = hasContent(next) || Boolean(next.memberRevision);
   const nextGroups = { ...groups };
   if (keep) nextGroups[chatId] = next;
   else delete nextGroups[chatId];
@@ -336,7 +360,7 @@ export function seedImChatMembers(
   if (bot?.seeded) return;
   const groups = { ...(bot?.groups ?? {}) };
   for (const chat of chats) {
-    if (!isImChatId(channel, chat.chatId)) continue;
+    if (!isImChatId(channel, chat.chatId) || Object.values(groups).filter(hasContent).length >= MAX_IM_CHAT_SETTINGS) continue;
     const previous = groups[chat.chatId];
     if (previous ? previous.members !== null : Object.keys(groups).length >= MAX_IM_CHAT_SETTINGS) continue;
     groups[chat.chatId] = {
@@ -348,6 +372,7 @@ export function seedImChatMembers(
       ...(previous?.receiveTopicVideos ? { receiveTopicVideos: true } : {}),
       members: true,
       membersPaused: false,
+      memberRevision: previous?.memberRevision ?? 'legacy:null',
       memberLimit: previous?.memberLimit ?? null,
     };
   }

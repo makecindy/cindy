@@ -10,6 +10,10 @@ vi.mock('electron', () => ({
 vi.mock('../maker-ipc/broadcastTargets', () => ({
   selectMakerBroadcastTargets: (windows: unknown[]) => windows,
 }));
+vi.mock('../device-link/broadcast-tap', () => ({
+  getSafeDataOwnerPushStamp: vi.fn(() => undefined),
+  tapWindowBroadcast: vi.fn(),
+}));
 vi.mock('../../shared/brandRegion', () => ({
   CURRENT_CINDY_REGION: 'cn',
   CURRENT_APP_ID: 'com.xd.cindycn',

@@ -81,6 +81,7 @@ const REVIEWED_SESSION_REFERENCES = new Set([
   'pi_usage_receipts.session_id',
   'auxiliary_usage_receipts.session_id',
   'video_settlements.session_id',
+  'agent_input_queue_snapshots.target_session_id',
 ]);
 
 const ALL = { tasks: true, projects: true, schedules: true, partners: true, customProviders: true };
@@ -1461,6 +1462,8 @@ describe('guest adoption snapshot', () => {
       'session_goals',
       'right_sidebar_tabs',
       'agent_input_queue_snapshots',
+      'task_inbox_waits',
+      'task_inbox_observations',
       'session_task_tags',
       'task_tags',
       'orca_workers',

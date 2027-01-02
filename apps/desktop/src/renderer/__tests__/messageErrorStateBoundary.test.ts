@@ -6,9 +6,9 @@ const dismissErrorMock = vi.fn<(...args: unknown[]) => Promise<unknown>>(async (
 
 vi.mock('@/lib/messageService', () => ({
   list: vi.fn(async () => []),
-  aroundClientId: vi.fn(async () => []),
   create: vi.fn(async () => ({}) as unknown),
   updateContent: vi.fn(async () => ({}) as unknown),
+  aroundClientId: vi.fn(async () => []),
   dismissError: (...args: unknown[]) => dismissErrorMock(...args),
 }));
 

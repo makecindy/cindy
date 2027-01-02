@@ -75,7 +75,7 @@ import { runCancellableHandoffWorktree, shouldRecycleHandoffWorktreeOnFailure } 
 import { handoffSourceResolvers } from '../handoffSourceResolvers.js';
 import { builtinAgentKindOrNull, hasBuiltinAgentKind, requireBuiltinAgentKind } from '../../maker-host/engineKind.js';
 import { createGhostAgentTurnRunner, type GhostAgentTurnRunnerDeps } from '../ghostAgentTurnRunner.js';
-import { AgentInputCoordinator, type AgentInputCoordinatorDeps } from '../agent-input-coordinator.js';
+import { AgentInputCoordinator, isRestartRecoverableInput, type AgentInputCoordinatorDeps } from '../agent-input-coordinator.js';
 import { providerGroupSwitchCause } from '../../provider-group/failurePolicy.js';
 import { sanitizeSourceName, buildMessageSourceNote, messageSourceSenderFromMeta } from '@cindy/maker-shared/message-source';
 import { prependNoteToWireUserMessage } from '../agentHandoff.js';
@@ -166,7 +166,7 @@ function botTaskDispatchSlice(): string {
     return registerSource.slice(start, end);
   };
   const sendToSessionInternal =
-    slice('async function sendToSessionInternal(params: {', '\n  const welcomeDispatchReceipts');
+    slice('async function sendToSessionInternal(params: {', '\n  const dispatchBotSessionMessage');
   const sendWithBaseline = slice('async function sendUserMessageWithAwaitedGitBaseline(', '\n  async function readSenderIdentity(');
   const dispatchBotSessionMessage = slice(
     'const dispatchBotSessionMessage = async (params: {',
@@ -180,9 +180,9 @@ function botTaskDispatchSlice(): string {
   const pluginSource = slice('function hostPluginInputSource()', '  const keepSessionTaskChoice = createKeepSessionTaskChoice(');
   const sendToSession = slice('sendToSession: async (params', ',\n    enableOrca: enableOrcaInternal,')
     .replace('sendToSession:', 'const sendToSession =');
-  const remoteExecWake = slice('send: (input) =>', '\n      cancelQueued:',
-    registerSource.indexOf('const remoteExecBackgroundWakes = new BackgroundWakeDeferral({'))
-    .slice('send: '.length).replace(/,\s*$/, '');
+  const remoteExecWake = slice('deliver: (input) =>', '\n      removeDelivered:',
+    registerSource.indexOf('const remoteExecBackgroundWakes = new TaskEventInbox<RemoteExecBackgroundDispatchInput>({'))
+    .slice('deliver: '.length).replace(/,\s*$/, '');
   return ts.transpileModule(
     `${sendWithBaseline}
 ${sendToSessionInternal}
@@ -390,6 +390,7 @@ function botTaskDispatchHarness(
     createId: () => 'generated-client-id',
     permissionModeOrAsk,
     canRecoverDirectSessionOrigin, isKeyedScriptDelivery,
+    isRestartRecoverableInput, activeOwnerScopeKey: () => 'user:1', isAppSessionBoundaryPending: () => false,
     toTaskFile: toGroupTaskFile,
     readSenderIdentity: async () => ({}),
     sessionQueueOriginForDispatcher: noop,
@@ -522,11 +523,18 @@ describe('keyed script dispatch', () => {
   function fixture() {
     const sqlite = new Database(':memory:');
     sqlite.exec(`
-      CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER);
+      CREATE TABLE agent_input_queue_snapshots (session_id TEXT, payload TEXT NOT NULL, updated_at INTEGER NOT NULL,
+        source TEXT, message_id TEXT, authority TEXT, phase TEXT, target_session_id TEXT, target_client_id TEXT,
+        FOREIGN KEY (session_id) REFERENCES sessions (id));
+      CREATE UNIQUE INDEX agent_input_queue_snapshots_session_idx ON agent_input_queue_snapshots (session_id);
+      CREATE UNIQUE INDEX task_inbox_ingress_key_idx ON agent_input_queue_snapshots (source, message_id);
+      CREATE UNIQUE INDEX task_inbox_receipt_idx ON agent_input_queue_snapshots (target_session_id, target_client_id);
       CREATE TABLE messages (id TEXT, session_id TEXT, client_id TEXT, role TEXT, content TEXT,
         tool_use_id TEXT, agent_meta TEXT, agent_kind TEXT, rewind_at INTEGER, created_at INTEGER, UNIQUE(session_id, client_id));
       CREATE TABLE sessions (id TEXT PRIMARY KEY, cleared_at INTEGER, list_message_count INTEGER);
     `);
+    sqlite.prepare('INSERT INTO sessions (id) VALUES (?)').run(sid);
+    sqlite.prepare('INSERT INTO sessions (id) VALUES (?)').run('other-target');
     const db = { drizzle: drizzle(sqlite) } as unknown as DbClient;
     onTestFinished(() => {
       clearCurrentDbClient(db);
@@ -1138,7 +1146,8 @@ describe('private topic delivery ownership between bots', () => {
         agent_kind TEXT DEFAULT 'cc', scheduled_model_baseline TEXT, updated_at INTEGER DEFAULT 0);
       CREATE TABLE schedules (id TEXT PRIMARY KEY, target_session_id TEXT, created_at INTEGER);
       CREATE TABLE schedule_runs (session_id TEXT, schedule_id TEXT REFERENCES schedules(id));
-      CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER);
+      CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER,
+        source TEXT, message_id TEXT, authority TEXT, phase TEXT, target_session_id TEXT, target_client_id TEXT);
       CREATE TABLE bot_profiles (id TEXT PRIMARY KEY, status TEXT, canonical_session_id TEXT);
       CREATE TABLE bot_session_links (id TEXT PRIMARY KEY, bot_id TEXT, session_id TEXT, role TEXT, route_key TEXT, archived_at INTEGER);
       CREATE TABLE messages (id TEXT PRIMARY KEY, client_id TEXT, session_id TEXT, role TEXT, content TEXT, agent_meta TEXT, created_at INTEGER, rewind_at INTEGER);
@@ -4597,7 +4606,7 @@ it.each(['teammate-refusal:fixture', 'child-task-failure:fixture'])(
     const h = botTaskDispatchHarness({ creator: { permissionMode: 'auto', planModeEnabled: false } }, {}, {
       getPersistedInputClientIds: async () => persisted,
       awaitAgentInputQueueSnapshotPersistence: async () => {},
-      inputCoordinator: { ensureQueueRestored: async () => {}, hasKnownClientId: (_id: string, key: string) => known.has(key) },
+      inputCoordinator: { ensureQueueRestored: async () => {}, hasKnownClientId: (_id: string, key: string) => known.has(key), flushQueueSnapshot: async () => {} },
       enqueueSendToSessionMessage: enqueue,
     });
     const receipt = { targetSessionId: 'creator', clientId,

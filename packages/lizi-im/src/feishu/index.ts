@@ -1,4 +1,5 @@
 
+import { decodeLaneUserId } from './codec.js';
 import { ConnectionRetry } from '../connectionRetry.js';
 import type { FileDeliveryPayload } from './fileDeliveryLedger.js';
 import { BaseIM } from '../BaseIM.js';
@@ -446,6 +447,39 @@ export class FeishuIM extends BaseIM implements ChannelIM {
     return clearAndDisconnect(assertWritable);
   }
 
+  restoreInboxInput(event: IMMessageEvent): void {
+    const status = this.getStatus();
+    if (status.kind !== 'connected' || status.appId !== event.contextId || event.channelName !== 'feishu' ||
+        (event.speaker ? event.speaker.isOwner !== (event.speaker.id === this.getOwnerOpenId()) ||
+          decodeLaneUserId(event.senderId)?.chatId !== event.chatId : event.senderId !== this.getOwnerOpenId())) {
+      throw new Error('Feishu input binding changed');
+    }
+    if (event.speaker) outbound.pushReplyAnchor(event.senderId, event.messageId, event.feishuTopicRootId);
+  }
+
+  releaseInboxInput(event: IMMessageEvent): void {
+    if (event.speaker) outbound.removePendingReplyAnchor(event.senderId, event.messageId);
+  }
+
+  beginOutboundTurn(userId: string, sourceMessageId?: string): string {
+    const token = outbound.beginRoundAnchor(userId, sourceMessageId);
+    if (sourceMessageId && decodeLaneUserId(userId) && outbound.hasReplyAnchor(userId, sourceMessageId)) {
+      outbound.selectInboxReplyAnchor(userId, sourceMessageId, token);
+    }
+    return token;
+  }
+
+  endOutboundTurn(token: string): void {
+    outbound.endRoundAnchor(token);
+    outbound.releaseInboxReplyAnchor(token);
+  }
+
+  override installInboundAdmission(admit: (event: IMMessageEvent) => Promise<boolean>): () => void {
+    const off = super.installInboundAdmission(admit);
+    this.scope.admitInbound = event => this.admitInbound(event);
+    return () => { off(); delete this.scope.admitInbound; };
+  }
+
   onMessage(handler: (e: IMMessageEvent) => void): () => void {
     feishuEvents.on('message', handler);
     return () => feishuEvents.off('message', handler);
@@ -517,14 +551,6 @@ export class FeishuIM extends BaseIM implements ChannelIM {
     opts?: { threadTs?: string; turn?: string; verifyGroupTopic?: () => void; readTopicBindingCreatedAt?: () => Promise<number | undefined> },
   ): Promise<StreamingTextHandle> {
     return streamingText.start(userId, initial, opts, { resultOnly: this.resultOnlyReplies() });
-  }
-
-  beginOutboundTurn(userId: string, sourceMessageId?: string): string {
-    return outbound.beginRoundAnchor(userId, sourceMessageId);
-  }
-
-  endOutboundTurn(token: string): void {
-    outbound.endRoundAnchor(token);
   }
 
   resolveGroupTopicReplyAnchor(

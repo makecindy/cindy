@@ -21,6 +21,7 @@ import {
 } from './chatSources.js';
 import {
   imChatMembersAllowed,
+  imChatMemberGrant,
   imChatMembersOffBotIds,
   imChatSettingsFile,
   isImChatMembersSeeded,
@@ -166,7 +167,8 @@ export function imChatMemberSettingsBotId(
 }
 
 export interface PersonalGuestGate {
-  admit(event: IMMessageEvent, notify: (text: string) => Promise<void>): Promise<boolean>;
+  admit(event: IMMessageEvent, notify: (text: string) => Promise<void>, inputId?: string): Promise<boolean>;
+  authority?(event: IMMessageEvent): string | undefined;
   ownerSpoke(event: IMMessageEvent): Promise<void>;
 }
 
@@ -180,6 +182,7 @@ export function createPersonalGuestGate(
   pausedNotice: () => string,
   options?: PersonalGuestGateOptions,
 ): PersonalGuestGate {
+  const lastApplied = new Map<string, string>();
   const companionIdFor = (chatId: string): string | null => {
     const companion = options?.companionBotId;
     if (typeof companion === 'function') return companion(chatId);
@@ -187,7 +190,12 @@ export function createPersonalGuestGate(
     return channel === 'imessage' ? null : readPersonalChannelChoice(channel).companionBotId;
   };
   return {
-    async admit(event, notify) {
+    authority(event) {
+      const chatId = imChatIdOfLane(channel, event.senderId);
+      const botId = chatId ? imCompanionSettingsKey(event.contextId, companionIdFor(chatId)) : undefined;
+      return chatId && botId ? imChatMemberGrant(channel, botId, chatId) : undefined;
+    },
+    async admit(event, notify, inputId) {
       const chatId = imChatIdOfLane(channel, event.senderId);
       if (!chatId) return channel === 'imessage';
       const companionId = companionIdFor(chatId);
@@ -201,17 +209,19 @@ export function createPersonalGuestGate(
           ? options.fallbackAllowed(event.contextId, chatId)
           : imChatMembersAllowed(channel, botId, chatId);
       if (!allowed) return false;
+      const key = streakKey(channel, botId, chatId);
+      if (inputId && (lastApplied.get(key) === inputId || settings?.membersPauseInputId === inputId)) return true;
       if (settings?.membersPaused) return false;
       const limit = settings?.memberLimit ?? IM_CHAT_MEMBER_BREAKER_LIMIT;
       if (limit === IM_CHAT_MEMBER_UNLIMITED) return true;
-      const key = streakKey(channel, botId, chatId);
       const prior = streaks.get(key) ?? 0;
       if (prior >= limit) return false;
       const count = prior + 1;
       streaks.set(key, count);
+      if (inputId) lastApplied.set(key, inputId);
       if (count >= limit) {
         try {
-          writeImChatSettings(channel, botId, chatId, { membersPaused: true }, null);
+          writeImChatSettings(channel, botId, chatId, { membersPaused: true, ...(inputId ? { membersPauseInputId: inputId } : {}) }, null);
           streaks.delete(key);
         } catch (err) {
           log.warn(`${channel} member pause not saved: ${err instanceof Error ? err.message : String(err)}`);

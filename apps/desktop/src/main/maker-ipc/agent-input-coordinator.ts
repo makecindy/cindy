@@ -1,4 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { notifyTaskInboxAvailability } from './task-event-inbox.js';
+import { createQueuedDispatchReceipts } from './queuedDispatchReceipts.js';
 import { ACP_ACTION_REQUIRED_REASON, type AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import { cancelSessionUsageWait, editQueueText, finalizeQueueContent, hasQueuedCompactBarrier, nextSessionClearBoundary, toggleQueueLock, updateInteractionLock } from './sessionControlCore.js';
 import { bindRemoteRunResume, type RemoteRunResumePin } from '../remote-agent/controller/readRecovery';
@@ -758,6 +760,7 @@ export interface AgentInputCoordinatorDeps {
   ) => void | Promise<void>;
   loadClearBoundary?: (sessionId: string) => Promise<unknown>;
   loadQueueSnapshot?: (sessionId: string) => Promise<AgentInputQueuedMessage[] | AgentInputQueueSnapshotState>;
+  discardTransientInbox?: () => void;
   getPersistedClientIds?: (sessionId: string, clientIds: string[], batchRecoveryIds?: ReadonlySet<string>) => Promise<Set<string>>;
   readPersistedInputReceipts?: (sessionId: string, clientIds: string[]) => Promise<Map<string, 'accepted' | 'removed' | 'absent'>>;
   verifyRestoredPeerQueueItems?: (
@@ -1429,6 +1432,18 @@ function isSchedulerManagedInput(item: AgentInputQueuedMessage | null | undefine
   return isSchedulerOriginItem(item) && !isIndependentSchedulerOrigin(item?.origin);
 }
 
+function isQueueSnapshotOwnedInput(item: AgentInputQueuedMessage): boolean {
+  return !isSchedulerManagedInput(item) && !isRemoteExecBackgroundWakeupClientId(item.clientId);
+}
+
+export function isRestartRecoverableInput(item: AgentInputQueuedMessage): boolean {
+  return isQueueSnapshotOwnedInput(item)
+    && !isUnrestorableLegacyBotQueueClientId(item.clientId)
+    && !isBotGroupClientId(item.clientId)
+    && !Object.hasOwn(item, MCP_APP_MESSAGE_GUARD)
+    && !isUnrestorableMcpAppMessage(item);
+}
+
 function isScheduledQuotaRecovery(
   item: AgentInputQueuedMessage | null | undefined,
   message?: string,
@@ -1586,6 +1601,7 @@ type DirectInputReceipt = {
 export type DirectInputRecoveryReceipt = (() => void) & { confirm?: () => void };
 
 export class AgentInputCoordinator {
+  private dispatchReceipts?: ReturnType<typeof createQueuedDispatchReceipts>;
   private readonly projectionHost = crypto.randomUUID();
   private readonly editLeases = new WeakMap<QueueEditHolder, string>();
   private projectionSequence = 0;
@@ -2186,6 +2202,7 @@ export class AgentInputCoordinator {
     const state = this.states.get(sessionId);
     if (state) this.emittedTailRecoveries.set(state, tailRecoveryKey(projection.tailRecovery));
     this.deps.emitProjection(projection);
+    notifyTaskInboxAvailability(sessionId);
   }
 
   private hasPotentialTailError(state: SessionInputState): boolean {
@@ -2787,8 +2804,7 @@ export class AgentInputCoordinator {
     const staleGroupItems = restorable.filter((item) => isBotGroupClientId(item.clientId));
     const staleAppItems = restorable.filter((item) =>
       !isSchedulerManagedInput(item) && !isBotGroupClientId(item.clientId) && isUnrestorableMcpAppMessage(item));
-    const restored = restorable.filter((item) =>
-      !isSchedulerManagedInput(item) && !isBotGroupClientId(item.clientId) && !isUnrestorableMcpAppMessage(item));
+    const restored = restorable.filter(isRestartRecoverableInput);
     const restoredTaskActionGuards = new Map<SnapshotQueueItem, TaskActionDeliveryGuard>();
     if (this.deps.restoreLocalTaskActionGuard) {
       try {
@@ -3335,13 +3351,62 @@ export class AgentInputCoordinator {
     }
   }
 
+  enqueueForDispatch(
+    sessionId: string,
+    item: AgentInputQueuedMessage,
+    opts?: Parameters<AgentInputCoordinator['enqueue']>[2],
+    beforeEnqueue?: () => void,
+    welcome = false,
+  ): Promise<boolean> {
+    const receipts = this.dispatchReceipts ??= createQueuedDispatchReceipts();
+    return receipts.dispatch(sessionId, item.clientId, () => {
+      beforeEnqueue?.();
+      this.enqueue(sessionId, item, { ...opts, onDuplicate: () => {
+        receipts.settle(sessionId, item.clientId, false);
+        opts?.onDuplicate?.();
+      } });
+    }, welcome);
+  }
+
+  hasWelcomeDispatchReceipt(sessionId: string, clientId: string): boolean {
+    return this.dispatchReceipts?.hasWelcome(sessionId, clientId) === true;
+  }
+
+  async enqueueAndFlushSnapshot(
+    sessionId: string,
+    item: AgentInputQueuedMessage,
+    opts?: Parameters<AgentInputCoordinator['enqueue']>[2],
+    sharedReconnectTarget?: Session,
+    onEnqueued?: () => void,
+  ): Promise<AgentInputProjection> {
+    if (!this.deps.awaitQueuePersistence) throw new Error('Durable input is unavailable');
+    const projection = this.enqueue(sessionId, item, opts, sharedReconnectTarget);
+    onEnqueued?.();
+    await this.flushQueueSnapshot(sessionId);
+    return projection;
+  }
+
+  async flushQueueSnapshot(sessionId: string): Promise<void> {
+    if (!this.deps.awaitQueuePersistence) throw new Error('Durable input is unavailable');
+    this.maybePersistQueueSnapshot(sessionId);
+    await this.deps.awaitQueuePersistence(sessionId);
+  }
+
   async enqueueDurably(
     sessionId: string,
     item: AgentInputQueuedMessage,
     ownerIsCurrent: () => boolean = () => true,
     onQueueOwned?: () => void,
-    options?: { beforeNewInput?: () => void; inputIsCurrent?: () => boolean; preserveExistingRecovery?: boolean },
+    options?: {
+      enqueueOptions?: Parameters<AgentInputCoordinator['enqueue']>[2];
+      sharedReconnectTarget?: Session;
+      beforeEnqueue?: () => void;
+      beforeNewInput?: () => void;
+      inputIsCurrent?: () => boolean;
+      preserveExistingRecovery?: boolean;
+    },
   ): Promise<void> {
+    if (!isRestartRecoverableInput(item)) throw new Error('Input source owns recovery; no durable queue receipt');
     const state = this.getState(sessionId);
     const generation = state.generation;
     await this.ensureQueueRestored(sessionId);
@@ -3373,24 +3438,30 @@ export class AgentInputCoordinator {
         throw new Error('Peer delivery receipt check unavailable');
       }
     }
-    const lock = `durable-input:${item.clientId}`;
+    const baseLock = `durable-input:${item.clientId}`;
+    const lock = state.queueInteractionLocks.includes(baseLock) ? `${baseLock}:${crypto.randomUUID()}` : baseLock;
     this.setInteractionLock(sessionId, lock, true);
     let admitted: AgentInputQueuedMessage | undefined;
+    let owned: AgentInputQueuedMessage | undefined;
     try {
       let duplicate = false;
-      this.enqueue(sessionId, item, {
-        beforeNewInput: options?.beforeNewInput,
-        preserveExistingRecovery: options?.preserveExistingRecovery,
-        onDuplicate: () => { duplicate = true; },
+      options?.beforeEnqueue?.();
+      if (!current() || state.generation !== generation) throw new Error('Durable input was cancelled');
+      await this.enqueueAndFlushSnapshot(sessionId, item, {
+        ...options?.enqueueOptions,
+        ...(options?.beforeNewInput ? { beforeNewInput: options.beforeNewInput } : {}),
+        ...(options?.preserveExistingRecovery === true ? { preserveExistingRecovery: true } : {}),
+        onDuplicate: () => { duplicate = true; options?.enqueueOptions?.onDuplicate?.(); },
+      }, options?.sharedReconnectTarget, () => {
+        owned = state.pendingQueue.find(entry => entry.clientId === item.clientId);
+        if (owned) {
+          if (!duplicate) admitted = owned;
+          onQueueOwned?.();
+        }
       });
-      const queued = state.pendingQueue.find(entry => entry.clientId === item.clientId);
-      if (queued) {
-        if (!duplicate) admitted = queued;
-        onQueueOwned?.();
-      }
-      await this.deps.awaitQueuePersistence(sessionId);
-      if (!current() || options?.inputIsCurrent?.() === false
-        || !state.pendingQueue.some(queued => queued.clientId === item.clientId)) {
+      if (!current() || options?.inputIsCurrent?.() === false || !owned || !state.pendingQueue.some(queued =>
+        queued.clientId === item.clientId && isRestartRecoverableInput(queued)
+        && (state.generation === generation || queued === owned))) {
         throw new Error('Durable input was cancelled');
       }
     } catch (error) {
@@ -6619,6 +6690,7 @@ export class AgentInputCoordinator {
     ...args: Parameters<NonNullable<AgentInputCoordinatorDeps['onDiscardedQueuedMessage']>>
   ): void {
     const [sessionId, item, options] = args;
+    this.dispatchReceipts?.settle(sessionId, item.clientId, false);
     const recovery = this.states.get(sessionId)?.recovery;
     this.deps.onDiscardedQueuedMessage?.(...args);
     observeSendDiagnostic(() => {
@@ -8607,7 +8679,7 @@ export class AgentInputCoordinator {
       return receipts?.length ? { ...sanitized, ownedAttachmentReceipts: receipts } : sanitized;
     };
     return [...queued, ...steeringReports]
-      .filter((item) => !isSchedulerManagedInput(item) && !isRemoteExecBackgroundWakeupClientId(item.clientId))
+      .filter(isQueueSnapshotOwnedInput)
       .map((item) => {
         const sanitized = snapshotItem(item);
         if (state.startupDispatch?.clientId === item.clientId) sanitized.startupDispatchPending = true;
@@ -10462,6 +10534,7 @@ export class AgentInputCoordinator {
       this.clearCredentialSwitchWait(dispatchedState);
       this.cancelRemoteStartupLease(dispatchedState);
       for (const item of items) {
+        this.dispatchReceipts?.settle(sessionId, item.clientId, true);
         try {
           await this.deps.onDispatchedUserTurn?.(sessionId, item, preVendorDispatchAt,
             ...(item === head && queueHeadAttemptToken !== undefined ? [queueHeadAttemptToken] : []));
@@ -11611,6 +11684,7 @@ export class AgentInputCoordinator {
 
   wakeSession(sessionId: string, reason: string): void {
     this.scheduleDrain(sessionId, reason);
+    notifyTaskInboxAvailability(sessionId);
   }
 
   private deferQueueHeadForBotCapabilityRefresh(
@@ -11856,6 +11930,7 @@ export class AgentInputCoordinator {
   }
 
   disposeRemoteStartupRecoveries(): void {
+    this.deps.discardTransientInbox?.();
     for (const state of this.states.values()) {
       this.cancelRemoteStartupLease(state, { clearProjection: true });
     }
@@ -14787,6 +14862,7 @@ export class AgentInputCoordinator {
     error?: string,
     confirmedNotDispatched?: true,
   ): void {
+    this.dispatchReceipts?.settle(sessionId, item.clientId, false);
     try {
       if (confirmedNotDispatched) this.deps.onRecordedDispatchRejected?.(item);
       if (error === undefined) this.deps.onUndispatchedUserTurn?.(sessionId, item, disposition);
@@ -14853,6 +14929,7 @@ export class AgentInputCoordinator {
   }
 
   private notifyRejectedUserTurn(sessionId: string, item: AgentInputQueuedMessage): void {
+    this.dispatchReceipts?.settle(sessionId, item.clientId, false);
     try {
       this.deps.onRejectedUserTurn?.(sessionId, item);
     } catch (err) {

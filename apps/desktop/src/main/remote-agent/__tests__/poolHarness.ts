@@ -163,7 +163,7 @@ const compiledStopAll = compileRegisterPart('  const backgroundCommands = create
 const compiledAccountHandoff = compileRegisterPart('    needsNativeSessionHandoff:', '    classifyCodexHistory:',
   source => `return ({${source}}).needsNativeSessionHandoff;`);
 
-const compiledSendToSessionInternal = compileRegisterPart('  async function sendToSessionInternal(', '\n  const welcomeDispatchReceipts', source => source);
+const compiledSendToSessionInternal = compileRegisterPart('  async function sendToSessionInternal(', '\n  const dispatchBotSessionMessage', source => source);
 const compiledDirectSend = compileRegisterPart('  async function sendUserMessageWithAwaitedGitBaseline(', '\n  async function readSenderIdentity(', source => source);
 const compiledEnqueueSessionMessage = compileRegisterPart('  async function enqueueSendToSessionMessage(', '  const workerInputs =', source => source);
 const compiledCollabSendToSession = compileRegisterPart('    sendToSession: async (params', ',\n    enableOrca:', source =>

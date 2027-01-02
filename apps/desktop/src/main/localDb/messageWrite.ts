@@ -33,6 +33,7 @@ export interface MessageWriteOptions {
   requireNoUserMessage?: boolean;
   assertCommit?: () => void;
   onLateCommit?: (row: MessageRow) => Promise<unknown>;
+  acceptInboxInput?: boolean;
 }
 
 export async function readVisibleMessage(dbClient: DbClient, rowId: string): Promise<MessageRow | undefined> {
@@ -196,6 +197,7 @@ async function insertMessageRow(
     guarded,
     expectedClearBoundaryMs: guarded ? (expected ?? null) : undefined,
     ...(opts?.requireNoUserMessage ? { requireNoUserMessage: true } : {}),
+    ...(opts?.acceptInboxInput ? { acceptInboxInput: true } : {}),
   };
   opts?.assertCommit?.();
   try {

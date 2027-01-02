@@ -1,3 +1,4 @@
+import { TaskEventInbox } from '../../maker-ipc/task-event-inbox.js';
 import { ChildProcess, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
@@ -6,12 +7,14 @@ import path from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
-  BackgroundWakeDeferral,
   countCommandsHoldingWake,
+  type RemoteExecBackgroundDispatchInput,
   DEFAULT_BACKGROUND_WAKE_SETTLE_MS,
   MAX_BACKGROUND_WAKE_DELIVERY_ATTEMPTS,
   DEFAULT_BACKGROUND_WAKEUP_COALESCE_MS,
   formatBackgroundJobContinuationMessage,
+  noteBackgroundWakeQueued,
+  noteBackgroundWakeWaiting,
   RemoteExecBackgroundNotifier,
   type BackgroundJobExitEvent,
   type RemoteExecBackgroundContinuation,
@@ -98,13 +101,13 @@ describe('RemoteExecBackgroundNotifier', () => {
 
   it('cancels a queued continuation once all jobs in the batch are observed', async () => {
     vi.useFakeTimers();
-    const cancelQueued = vi.fn(() => true);
+    const withdrawQueued = vi.fn(() => 'withdrawn' as const);
     const continuation: RemoteExecBackgroundContinuation = {
       dispatch: vi.fn(async (input) => {
         input.assertDispatchCurrent?.();
         return { ok: true, queuedMessageId: `q-${input.clientId}` };
       }),
-      cancelQueued,
+      withdrawQueued,
     };
     const notifier = new RemoteExecBackgroundNotifier({
       sessionId: 'sess-queued',
@@ -118,16 +121,16 @@ describe('RemoteExecBackgroundNotifier', () => {
     await vi.advanceTimersByTimeAsync(DEFAULT_BACKGROUND_WAKEUP_COALESCE_MS);
 
     notifier.onJobObserved('bash_1');
-    expect(cancelQueued).not.toHaveBeenCalled();
+    expect(withdrawQueued).not.toHaveBeenCalled();
 
     notifier.onJobObserved('bash_2');
-    expect(cancelQueued).toHaveBeenCalledOnce();
-    expect(cancelQueued).toHaveBeenCalledWith('sess-queued', 'q-remote-exec-bg:batch-1');
+    expect(withdrawQueued).toHaveBeenCalledOnce();
+    expect(withdrawQueued).toHaveBeenCalledWith('sess-queued', 'q-remote-exec-bg:batch-1');
   });
 
   it('aborts in-flight dispatch via assertDispatchCurrent and cancels post-enqueue race on observe/dispose', async () => {
     vi.useFakeTimers();
-    const cancelQueued = vi.fn(() => true);
+    const withdrawQueued = vi.fn(() => 'withdrawn' as const);
     let releaseDispatch!: () => void;
     let fenceThrew = false;
     const continuation: RemoteExecBackgroundContinuation = {
@@ -143,7 +146,7 @@ describe('RemoteExecBackgroundNotifier', () => {
         }
         return { ok: true, queuedMessageId: input.clientId };
       }),
-      cancelQueued,
+      withdrawQueued,
     };
     const notifier = new RemoteExecBackgroundNotifier({
       sessionId: 'sess-race',
@@ -160,12 +163,12 @@ describe('RemoteExecBackgroundNotifier', () => {
     await Promise.resolve();
 
     expect(fenceThrew).toBe(true);
-    expect(cancelQueued).not.toHaveBeenCalled();
+    expect(withdrawQueued).not.toHaveBeenCalled();
   });
 
   it('suppresses pre-abort jobs after onAbort() while allowing post-abort jobs to wake normally', async () => {
     vi.useFakeTimers();
-    const cancelQueued = vi.fn(() => true);
+    const withdrawQueued = vi.fn(() => 'withdrawn' as const);
     const dispatched: string[] = [];
     const continuation: RemoteExecBackgroundContinuation = {
       dispatch: vi.fn(async (input) => {
@@ -173,7 +176,7 @@ describe('RemoteExecBackgroundNotifier', () => {
         dispatched.push(input.message);
         return { ok: true, queuedMessageId: input.clientId };
       }),
-      cancelQueued,
+      withdrawQueued,
     };
     let seq = 0;
     const notifier = new RemoteExecBackgroundNotifier({
@@ -188,7 +191,7 @@ describe('RemoteExecBackgroundNotifier', () => {
     expect(dispatched).toHaveLength(1);
 
     notifier.onAbort();
-    expect(cancelQueued).toHaveBeenCalledWith('sess-abort', 'remote-exec-bg:id-1');
+    expect(withdrawQueued).toHaveBeenCalledWith('sess-abort', 'remote-exec-bg:id-1');
 
     notifier.onJobExited({ id: 'bash_old_late', exitCode: 0, errored: false }, preAbortEpoch);
     await vi.advanceTimersByTimeAsync(DEFAULT_BACKGROUND_WAKEUP_COALESCE_MS);
@@ -205,7 +208,7 @@ describe('RemoteExecBackgroundNotifier', () => {
 
   it('cancels pending and queued continuations on dispose() and ignores subsequent exits', async () => {
     vi.useFakeTimers();
-    const cancelQueued = vi.fn(() => true);
+    const withdrawQueued = vi.fn(() => 'withdrawn' as const);
     const dispatch = vi.fn(async (input: { clientId: string; assertDispatchCurrent?: () => void }) => {
       input.assertDispatchCurrent?.();
       return { ok: true, queuedMessageId: input.clientId };
@@ -213,7 +216,7 @@ describe('RemoteExecBackgroundNotifier', () => {
     let seq = 0;
     const notifier = new RemoteExecBackgroundNotifier({
       sessionId: 'sess-dispose',
-      continuation: { dispatch, cancelQueued },
+      continuation: { dispatch, withdrawQueued },
       newId: () => `id-${++seq}`,
     });
 
@@ -223,7 +226,7 @@ describe('RemoteExecBackgroundNotifier', () => {
     notifier.onJobExited({ id: 'bash_2', exitCode: 0, errored: false }, epoch);
 
     notifier.dispose();
-    expect(cancelQueued).toHaveBeenCalledWith('sess-dispose', 'remote-exec-bg:id-1');
+    expect(withdrawQueued).toHaveBeenCalledWith('sess-dispose', 'remote-exec-bg:id-1');
 
     notifier.onJobExited({ id: 'bash_3', exitCode: 0, errored: false }, notifier.currentEpoch());
     await vi.advanceTimersByTimeAsync(DEFAULT_BACKGROUND_WAKEUP_COALESCE_MS * 2);
@@ -239,7 +242,7 @@ describe('RemoteExecBackgroundNotifier', () => {
         queued.set(input.clientId, input.message);
         return { ok: true, queuedMessageId: input.clientId };
       }),
-      cancelQueued: vi.fn((_sessionId, clientId) => queued.delete(clientId)),
+      withdrawQueued: vi.fn((_sessionId, clientId) => queued.delete(clientId) ? 'withdrawn' as const : 'absent' as const),
     };
     let seq = 0;
     const notifier = new RemoteExecBackgroundNotifier({
@@ -333,13 +336,14 @@ describe('RemoteExecBackgroundNotifier', () => {
   });
 });
 
-describe('BackgroundWakeDeferral', () => {
+describe('TaskEventInbox (remote background events)', () => {
   afterEach(() => {
     vi.useRealTimers();
   });
 
   function setup(opts?: {
     beforeEnqueue?: (state: { ready: boolean; runningCommands: number }) => void | Promise<void>;
+    beforeSend?: (input: RemoteExecBackgroundDispatchInput) => Promise<void>;
     rejectSends?: number;
     beforeReject?: () => void;
     throwSends?: number;
@@ -355,18 +359,29 @@ describe('BackgroundWakeDeferral', () => {
     let rejectionsLeft = opts?.rejectSends ?? 0;
     let throwsLeft = opts?.throwSends ?? 0;
     let restored = !opts?.unrestored;
-    const deferral = new BackgroundWakeDeferral({
-      port: {
-        canStartNow: () => state.ready && restored,
-        commandsHoldingWake: () => {
-          if (opts?.failSampling) throw new TypeError('unexpected task snapshot');
-          return state.runningCommands > 0 ? { engine: 'codex', running: state.runningCommands } : null;
-        },
-        cancelQueued: () => opts?.withdrawable === true && sent.pop() !== undefined,
+    const log = {
+      info: (message: string, meta?: Record<string, unknown>) => {
+        if (opts?.failLogs) throw new Error('log unavailable');
+        logged.push([message, meta]);
+      },
+    };
+    const commandsHoldingWake = () => {
+      if (opts?.failSampling) throw new TypeError('unexpected task snapshot');
+      return state.runningCommands > 0 ? { engine: 'codex', running: state.runningCommands } : null;
+    };
+    const deferral = new TaskEventInbox<RemoteExecBackgroundDispatchInput>({
+      settleMs: DEFAULT_BACKGROUND_WAKE_SETTLE_MS,
+      maxAttempts: MAX_BACKGROUND_WAKE_DELIVERY_ATTEMPTS,
+      log: { warn: () => undefined },
+      policy: {
+        eligible: () => state.ready && restored,
         prepare: async () => {
           restored = true;
         },
-        send: async (input) => {
+        onWaiting: (input) => noteBackgroundWakeWaiting(input, commandsHoldingWake, log),
+        onDelivered: (input) => noteBackgroundWakeQueued(input, log),
+        removeDelivered: () => opts?.withdrawable === true && sent.pop() !== undefined,
+        deliver: async (input) => {
           if (rejectionsLeft > 0) {
             rejectionsLeft -= 1;
             opts?.beforeReject?.();
@@ -376,18 +391,12 @@ describe('BackgroundWakeDeferral', () => {
             throwsLeft -= 1;
             throw new Error('host temporarily unavailable');
           }
+          await opts?.beforeSend?.(input);
           await opts?.beforeEnqueue?.(state);
           input.assertDispatchCurrent?.();
           sent.push(input.message);
           return { ok: true, queuedMessageId: input.clientId };
         },
-      },
-      log: {
-        info: (message, meta) => {
-          if (opts?.failLogs) throw new Error('log unavailable');
-          logged.push([message, meta]);
-        },
-        warn: () => undefined,
       },
     });
     let seq = 0;
@@ -401,7 +410,7 @@ describe('BackgroundWakeDeferral', () => {
       await vi.advanceTimersByTimeAsync(DEFAULT_BACKGROUND_WAKEUP_COALESCE_MS);
     };
     const signal = async () => {
-      deferral.onSessionMaybeIdle('sess-wake');
+      deferral.notifyAvailability('sess-wake');
       await vi.advanceTimersByTimeAsync(DEFAULT_BACKGROUND_WAKE_SETTLE_MS);
     };
     return { state, sent, logged, notifier, exit, signal };
@@ -444,7 +453,47 @@ describe('BackgroundWakeDeferral', () => {
     expect(t.sent).toEqual([]);
   });
 
-  it('excludes observed jobs from a merged wake while it is held', async () => {
+  it('does not invalidate a still-delivering retained batch when a newer result arrives', async () => {
+    let release!: () => void;
+    const t = setup({
+      beforeSend: async (input) => {
+        if (input.message.includes('bash_first')) await new Promise<void>(resolve => { release = resolve; });
+      },
+    });
+    await t.exit('bash_first');
+    t.state.ready = true;
+    await t.signal();
+    expect(release).toBeTypeOf('function');
+    await t.exit('bash_second');
+    expect(t.sent).toEqual([]);
+    release();
+    await vi.advanceTimersByTimeAsync(DEFAULT_BACKGROUND_WAKE_SETTLE_MS + 1);
+    expect(t.sent).toHaveLength(2);
+    expect(t.sent[0]).toContain('bash_first');
+    expect(t.sent[1]).toContain('bash_second');
+  });
+
+  it('rebuilds the payload when a result is observed during asynchronous handoff', async () => {
+    let release!: () => void;
+    const t = setup({
+      beforeSend: async (input) => {
+        if (input.message.includes('bash_observed')) await new Promise<void>(resolve => { release = resolve; });
+      },
+    });
+    t.notifier.onJobExited({ id: 'bash_observed', exitCode: 0, errored: false }, t.notifier.currentEpoch());
+    await t.exit('bash_remaining');
+    t.state.ready = true;
+    await t.signal();
+    expect(release).toBeTypeOf('function');
+    t.notifier.onJobObserved('bash_observed');
+    release();
+    await vi.advanceTimersByTimeAsync(DEFAULT_BACKGROUND_WAKE_SETTLE_MS + 1);
+    expect(t.sent).toHaveLength(1);
+    expect(t.sent[0]).toContain('bash_remaining');
+    expect(t.sent[0]).not.toContain('bash_observed');
+  });
+
+  it('renders only still-unobserved results when a retained batch is finally dispatched', async () => {
     const t = setup();
     await t.exit('bash_read');
     await t.exit('bash_unread');
@@ -819,12 +868,6 @@ describe('RemoteExecutor background exit notifications', () => {
     try {
       const bashDef = executor.toolDefinitions().find((tool) => tool.name === 'Bash');
       expect(bashDef?.description).toContain('notify you automatically when they finish');
-      expect(bashDef?.description).toContain('while any other background command (such as a dev server) is still running');
-      expect(bashDef?.description).toContain('run a command in the foreground if you need its result');
-      const compact = makeExecutor({ compactToolCatalog: true, onExit: () => undefined });
-      expect(compact.toolDefinitions().find((tool) => tool.name === 'Bash')?.description)
-        .toContain('auto-notify once no other background command is running');
-      await compact.close();
 
       const workStarted = text(await executor.callTool('Bash', {
         command: 'echo work-done; exit 7',
