@@ -250,7 +250,7 @@ export async function createHostRuntimeSession(ports: HostRuntimeSessionCreatePo
       ...(createdRuntime && agentGraph ? {
         closeCreatedRuntime: async () => {
           if (ports.getAgentGraph()?.maker !== agentGraph.maker) return;
-          await agentGraph.maker.closeSessionIfCurrent?.(createdRuntime, 'runtime-refresh', { onlyIfIdle: true });
+          await agentGraph.maker.closeSessionIfCurrent?.(createdRuntime, 'runtime-refresh');
         },
       } : {}),
     });

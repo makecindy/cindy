@@ -567,6 +567,9 @@ async function rollbackUnsentSession(
   } catch {
     return;
   }
+  if (ports.hasLiveSessionInput?.(sessionId) === true) {
+    return;
+  }
   const deleted = await ports.deleteUnsentSession?.(sessionId)
     .then((result) => result === true)
     .catch(() => false) ?? false;

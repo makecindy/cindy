@@ -63,6 +63,7 @@ async function harness(
       assertCurrent: () => void,
       onOutcome?: (outcome: HostRuntimeSessionCreateOutcome) => void,
     ) => Promise<unknown>;
+    hasQueuedItems?: (sessionId: string) => boolean;
   },
 ) {
   const t = lifoCleanup(input);
@@ -143,6 +144,7 @@ async function harness(
   const host = createHostDeviceLink({
     profileHoldGeneration: () => profileState.generation,
     profileDir: profile, worktree: createHostWorktreeLifecycle(profile), version: 'test', sessionInTurn: () => false,
+    ...(overrides?.hasQueuedItems ? { hasQueuedItems: overrides.hasQueuedItems } : {}),
     getWsUrl: () => url, getToken: async () => 'synthetic-host', canRegister: () => true,
     invoke: overrides?.invoke ?? (async (route: string) => ({ status: 404, body: { message: `unexpected ${route}` } })),
     subscribe: () => () => {},
@@ -519,6 +521,8 @@ test('a remote control change that waited for the settings lock across a hold is
 test('Host create-session-and-enqueue rollback cleans up project session row, model group binding, and created runtime while preserving enqueue error', async t => {
   setSessionOpeningModelAdmission(async body => body);
   const boundSessions = new Set<string>();
+  let bindCalls = 0;
+  let unbindCalls = 0;
   const live = new Map<string, Session>();
   const closedRuntimes: Session[] = [];
   const runtimeMaker: Pick<Maker, 'createSession' | 'closeSessionIfCurrent'> = {
@@ -573,18 +577,21 @@ test('Host create-session-and-enqueue rollback cleans up project session row, mo
           status: 200,
           body: {
             outcome: 'routed',
-            routeId: 'route-1',
-            agentKind: 'codex',
-            providerId: 'xd',
-            model: 'fixture-model',
+            route: {
+              agentKind: 'codex',
+              providerId: 'xd',
+              model: 'fixture-model',
+            },
           },
         };
       }
       if (route === '/api/model-groups/bind-session') {
+        bindCalls += 1;
         if (typeof req.sessionId === 'string') boundSessions.add(req.sessionId);
         return { status: 200, body: { ok: true, bound: true } };
       }
       if (route === '/api/model-groups/unbind-session') {
+        unbindCalls += 1;
         if (typeof req.sessionId === 'string') boundSessions.delete(req.sessionId);
         return { status: 200, body: { ok: true } };
       }
@@ -615,8 +622,124 @@ test('Host create-session-and-enqueue rollback cleans up project session row, mo
   assert.equal(reply.ok, false);
   assert.match(reply.error.message, /queue offline/);
   assert.equal((await h.drizzle.select().from(sessions)).length, 0);
+  assert.equal(bindCalls, 1);
+  assert.equal(unbindCalls, 1);
   assert.equal(boundSessions.size, 0);
   assert.equal(live.size, 0);
   assert.equal(closedRuntimes.length, 1);
   assert.equal(closedRuntimes[0]?.id, 'proj-enqueue-fail');
+});
+
+test('Host create-session-and-enqueue preserves session row, binding, and runtime when enqueue fails with retained queued input', async t => {
+  setSessionOpeningModelAdmission(async body => body);
+  const boundSessions = new Set<string>();
+  let bindCalls = 0;
+  let unbindCalls = 0;
+  const retainedSessions = new Set<string>();
+  const live = new Map<string, Session>();
+  const closedRuntimes: Session[] = [];
+  const runtimeMaker: Pick<Maker, 'createSession' | 'closeSessionIfCurrent'> = {
+    async createSession(opts, _signal, observer) {
+      observer?.assertStartCurrent();
+      const existing = live.get(opts.id!);
+      if (existing) return existing;
+      const session = { id: opts.id, agentKind: opts.agentKind, workDir: opts.workingDir, capabilities: {} } as Session;
+      live.set(session.id, session);
+      observer?.onCreated?.(session);
+      return session;
+    },
+    async closeSessionIfCurrent(session) {
+      if (live.get(session.id) === session) {
+        live.delete(session.id);
+        closedRuntimes.push(session);
+      }
+      return 'closed';
+    },
+  };
+  let hostProfile = '';
+  const runtimePorts = (): HostRuntimeSessionCreatePorts => ({
+    ...hostSessionRowPorts(),
+    getAgentGraph: () => ({ maker: runtimeMaker }),
+    isPiSelectionInvalid: () => false,
+    assertProviderExecutionSupported() {},
+    admitLocalRoute: async () => {},
+    serverDeps: {
+      createSession: (body, guard) => createUserSession(body, {
+        senderId: 0,
+        userDataDir: hostProfile,
+        assertCurrent: guard?.assertCurrent,
+        expectedWorkspaceKind: guard?.expectedWorkspaceKind,
+        assertBeforeInsert: guard?.beforeInsert,
+        didInsert: guard?.didInsert,
+        notifyPluginSessionCreated() {},
+      }),
+    },
+  });
+  const h = await harness(t, undefined, undefined, {
+    hasQueuedItems: (sessionId) => retainedSessions.has(sessionId),
+    createRuntimeSession: (rawInput, check, onOutcome) =>
+      createHostRuntimeSession(runtimePorts(), rawInput, { assertCurrent: check }, true, onOutcome),
+    invoke: async (route, body) => {
+      const req = (body ?? {}) as Record<string, unknown>;
+      if (route === '/api/sessions/get') {
+        const rows = await h.drizzle.select().from(sessions);
+        const found = rows.find((row) => row.id === req.sessionId);
+        return { status: 200, body: found ?? null };
+      }
+      if (route === '/api/model-groups/resolve') {
+        return {
+          status: 200,
+          body: {
+            outcome: 'routed',
+            route: {
+              agentKind: 'codex',
+              providerId: 'xd',
+              model: 'fixture-model',
+            },
+          },
+        };
+      }
+      if (route === '/api/model-groups/bind-session') {
+        bindCalls += 1;
+        if (typeof req.sessionId === 'string') boundSessions.add(req.sessionId);
+        return { status: 200, body: { ok: true, bound: true } };
+      }
+      if (route === '/api/model-groups/unbind-session') {
+        unbindCalls += 1;
+        if (typeof req.sessionId === 'string') boundSessions.delete(req.sessionId);
+        return { status: 200, body: { ok: true } };
+      }
+      if (route === '/api/input/enqueue') {
+        if (typeof req.sessionId === 'string') retainedSessions.add(req.sessionId);
+        return { status: 500, body: { message: 'snapshot persist failed' } };
+      }
+      return { status: 404, body: { message: `unexpected ${route}` } };
+    },
+  });
+  hostProfile = h.profile;
+
+  const projectDir = path.join(h.profile, 'project-retained');
+  fs.mkdirSync(projectDir, { recursive: true });
+  const reply = await h.desktop.invoke('host', {
+    channel: CREATE_SESSION_AND_ENQUEUE_CHANNEL,
+    args: [{
+      id: 'proj-enqueue-retained',
+      agentKind: 'codex',
+      workingDir: projectDir,
+      workspaceKind: 'project',
+      model: 'fixture-model',
+      providerId: 'xd',
+      modelRoute: { routeId: 'route-1' },
+      firstMessage: { clientId: 'first-msg-retained', text: 'hello' },
+    }],
+  });
+
+  assert.equal(reply.ok, false);
+  assert.match(reply.error.message, /snapshot persist failed/);
+  assert.equal((await h.drizzle.select().from(sessions)).length, 1);
+  assert.equal(bindCalls, 1);
+  assert.equal(unbindCalls, 0);
+  assert.equal(boundSessions.has('proj-enqueue-retained'), true);
+  assert.equal(live.has('proj-enqueue-retained'), true);
+  assert.equal(closedRuntimes.length, 0);
 });

@@ -1982,6 +1982,13 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         deleteUnsentSession: async (sessionId) => {
           assertCurrent();
           scope.assertWriteAllowed();
+          if (
+            deps.sessionInTurn(sessionId) ||
+            deps.hasPendingQueuedWork?.(sessionId) === true ||
+            deps.hasQueuedItems?.(sessionId) === true
+          ) {
+            return false;
+          }
           const deleted = Boolean(await deleteUnsentSessionRow(sessionId, undefined, () => {
             assertCurrent();
             scope.assertWriteAllowed();
