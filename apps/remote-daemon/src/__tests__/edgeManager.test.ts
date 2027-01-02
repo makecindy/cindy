@@ -800,6 +800,64 @@ describe('RemoteDaemonEdgeManager (Scheme B-精简) & production CLI edge startu
     expect((edgeManager as unknown as { activeConfig: { certificate?: { signature?: string }; desktopTurn?: unknown } }).activeConfig)
       .toMatchObject({ certificate: renewedWithTurn.certificate, desktopTurn: undefined });
     expect((credStore.stored as { desktopTurn?: unknown })?.desktopTurn).toBeUndefined();
+
+    const callsBeforeRetry = socket.replaceClient.mock.calls.length;
+    await edgeManager.applyConfig({ ...renewedWithTurn, desktopTurn: undefined } as never);
+    expect(socket.replaceClient).toHaveBeenCalledTimes(callsBeforeRetry + 1);
+    await edgeManager.applyConfig({ ...renewedWithTurn, desktopTurn: undefined } as never);
+    expect(socket.replaceClient).toHaveBeenCalledTimes(callsBeforeRetry + 1);
+
+    const renewedWithConcurrentStale = createSignedAgentNetConfig({ relayUrl, rootKey, now: now + 15_000, identity: initial });
+    let releaseConcurrentPersist!: () => void;
+    const concurrentPersistGate = new Promise<void>((resolve) => { releaseConcurrentPersist = resolve; });
+    credStore.store.write = async (cfg) => {
+      await concurrentPersistGate;
+      await baseWrite(cfg);
+    };
+    const callsBeforeConcurrent = socket.replaceClient.mock.calls.length;
+    const concurrentRenewal = edgeManager.applyConfig(renewedWithConcurrentStale);
+    await Promise.resolve();
+    const concurrentStale = edgeManager.applyConfig({ ...renewedWithTurn, desktopTurn: undefined } as never);
+    releaseConcurrentPersist();
+    await Promise.all([concurrentRenewal, concurrentStale]);
+    credStore.store.write = baseWrite;
+    expect((edgeManager as unknown as { activeConfig: { certificate?: { signature?: string } } }).activeConfig.certificate?.signature)
+      .toBe(renewedWithConcurrentStale.certificate.signature);
+    expect(socket.replaceClient).toHaveBeenCalledTimes(callsBeforeConcurrent + 1);
+    expect(socket.replaceClient).toHaveBeenLastCalledWith(
+      expect.objectContaining({ certificate: renewedWithConcurrentStale.certificate }),
+    );
+
+    edgeManager.handleSettingsChanged({ remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] });
+    const renewedWithFailedTurnStrip = {
+      ...createSignedAgentNetConfig({ relayUrl, rootKey, now: now + 20_000, identity: initial }),
+      desktopTurn: { baseUrl: 'https://turn.example.test', grantId: 'B'.repeat(43), expiresAt: now + 60_000 },
+    };
+    let releaseFailedStripPersist!: () => void;
+    let failedStripWriteCount = 0;
+    const failedStripGate = new Promise<void>((resolve) => { releaseFailedStripPersist = resolve; });
+    credStore.store.write = async (cfg) => {
+      failedStripWriteCount += 1;
+      if (failedStripWriteCount === 1) {
+        await failedStripGate;
+        await baseWrite(cfg);
+        return;
+      }
+      if (failedStripWriteCount === 2) {
+        throw new Error('corrective strip write failed');
+      }
+      await baseWrite(cfg);
+    };
+    const failedStripRenewal = edgeManager.applyConfig(renewedWithFailedTurnStrip as never);
+    await Promise.resolve();
+    edgeManager.handleSettingsChanged({ remoteControlEnabled: true, remoteDesktopEnabled: false, revokedControllers: [] });
+    releaseFailedStripPersist();
+    await expect(failedStripRenewal).rejects.toThrow('EDGE_CONFIG_PERSISTENCE_FAILED');
+    expect((edgeManager as unknown as { activeConfig: { certificate?: { signature?: string }; desktopTurn?: unknown } }).activeConfig)
+      .toMatchObject({ certificate: renewedWithFailedTurnStrip.certificate, desktopTurn: undefined });
+    await edgeManager.applyConfig({ ...renewedWithFailedTurnStrip, desktopTurn: undefined } as never);
+    credStore.store.write = baseWrite;
+    expect((credStore.stored as { desktopTurn?: unknown })?.desktopTurn).toBeUndefined();
   });
 
   it('requires complete authorization after daemon startup and keeps authorized remote desktop alive after bridge disconnects', async () => {
