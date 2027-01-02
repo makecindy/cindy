@@ -108,7 +108,7 @@ function useCompanionLiveCatState(bot: BotChatIdentity): CompanionCatState {
       activity: directActivity ?? remote?.teammateActivity,
       workingPhase: directActivity?.workingPhase ?? remote?.generation?.phase,
       online,
-      voiceActive: isCompanionVoiceActive(voiceActiveIds, sessionId, bot.id),
+      voiceActive: isCompanionVoiceActive(voiceActiveIds, sessionId, bot.id, bot.deviceId),
       typingActive: isCompanionTypingActive(typingActiveIds, sessionId),
     });
   }

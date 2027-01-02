@@ -10,6 +10,8 @@ import {
 } from '@/features/device-link/remoteSessionActivityStore';
 import { setRemoteBotsSnapshot } from '../remoteBotsSnapshot';
 import { LIVE_BLACK_CAT_AVATAR } from '../botAvatarIdentity';
+import { setMessageReadAloudVoiceActive } from '../companionVoiceActivity';
+import { publishVoiceCallStatus } from '../voice/voiceCallStore';
 import {
   companionPresenceKey,
   resetSidebarCompanionVisibilityForTest,
@@ -699,6 +701,47 @@ describe('BotSessionContentHeader', () => {
 
     deviceData.attention = new Map();
     view.rerender(<BotSessionContentHeader bot={target} />);
+    expect(screen.getByTestId('bot-avatar').dataset.state).toBe('idle');
+  });
+
+  it('keeps local read-aloud on the local cat when another device shares the default bot id', () => {
+    const remote = { ...remoteCindy, avatar: LIVE_BLACK_CAT_AVATAR };
+    const local = { id: remote.id, name: remote.name, avatar: remote.avatar, sessionId: 'local-chat' };
+    deviceData.remote = [remote];
+    const view = render(<BotSessionContentHeader bot={remote} />);
+    try {
+      act(() => setMessageReadAloudVoiceActive('local-topic', local.id, true));
+      expect(screen.getByTestId('bot-avatar').dataset.state).toBe('idle');
+      view.rerender(<BotSessionContentHeader bot={local} />);
+      expect(screen.getByTestId('bot-avatar').dataset.state).toBe('voice');
+    } finally {
+      act(() => setMessageReadAloudVoiceActive('local-topic', local.id, false));
+    }
+    expect(screen.getByTestId('bot-avatar').dataset.state).toBe('idle');
+  });
+
+  it.each(['desk-chat', remoteCindy.sessionId])('isolates calls when the other device uses session %s', sessionId => {
+    const target = { ...remoteCindy, avatar: LIVE_BLACK_CAT_AVATAR };
+    const other = { ...target, deviceId: 'desk', sessionId };
+    deviceData.remote = [target, other];
+    const view = render(<BotSessionContentHeader bot={target} />);
+    try {
+      act(() => publishVoiceCallStatus({
+        open: true, bot: target, sessionId: target.sessionId, callId: 'call',
+        loading: false, blocked: false, configurationError: false, questionPending: false, questionElsewhere: false,
+        state: {
+          phase: 'listening', transcript: '', unsent: '', level: 0, error: null, muted: false,
+          microphonePending: false, microphoneError: false, speakerFiltered: false, exitCountdown: null,
+        },
+      }));
+      expect(screen.getByTestId('bot-avatar').dataset.state).toBe('voice');
+      view.rerender(<BotSessionContentHeader bot={other} />);
+      expect(screen.getByTestId('bot-avatar').dataset.state).toBe('idle');
+      view.rerender(<BotSessionContentHeader bot={{ ...target, sessionId: 'topic' }} />);
+      expect(screen.getByTestId('bot-avatar').dataset.state).toBe('voice');
+    } finally {
+      act(() => publishVoiceCallStatus(null));
+    }
     expect(screen.getByTestId('bot-avatar').dataset.state).toBe('idle');
   });
 
