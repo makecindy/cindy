@@ -1,4 +1,5 @@
 import { isTaskListSession } from '@cindy/maker-shared/session-identity';
+import { isSubagentParentToolUseId } from '@cindy/maker-shared/message-render';
 import { isProviderShareAgentDeviceId } from '@/session/providerShareAgentDevice';
 import type { RemoteMessage, RemoteSession } from '@/session/types';
 import { condenseWatchConclusion } from '@/watch-voice/taskProjections';
@@ -19,10 +20,13 @@ export type CarPlayTarget = {
 
 const sensitive = /(?:https?:\/\/|www\.|[\\/][\w.-]+[\\/]|-----BEGIN|api[_ -]?key|password|secret|token|bearer\s|验证码|密码|密钥|\b\d{6,}\b|[\w.+-]@[\w.-]+\.\w+)/i;
 
+const isSideOutput = (message: RemoteMessage): boolean => message.agentMeta?.turnScope === 'background'
+  || typeof message.agentMeta?.parentToolUseId === 'string' && isSubagentParentToolUseId(message.agentMeta.parentToolUseId);
+
 export function carPlayConclusion(newestFirst: RemoteMessage[]): string {
   const last = newestFirst.find((message) =>
-    message?.role === 'user' || message?.role === 'error' ||
-    (message?.role === 'assistant' && !message.agentMeta?.voiceCall),
+    message?.role === 'user' ||
+    ((message?.role === 'error' || (message?.role === 'assistant' && !message.agentMeta?.voiceCall)) && !isSideOutput(message)),
   );
   if (last?.role !== 'assistant') return '';
   const text = extractMessageText(last);
