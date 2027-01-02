@@ -98,7 +98,7 @@ const ACTIVE_NONE = { format: 'active-sessions-v2', sessions: [] };
 async function boot(
   preferencesReady = true,
   saved: Partial<cache.HomeListSnapshot> = {},
-  options: { useRealReadTeammateTasks?: boolean } = {},
+  options: { useRealReadTeammateTasks?: boolean; rosterVersion?: number } = {},
 ) {
   vi.useFakeTimers();
   const read = Promise.withResolvers<string | null>();
@@ -124,7 +124,7 @@ async function boot(
   const owner = ref(1);
   const route = ref(1);
   vi.spyOn(routing, 'getSelfHostedRelayRouteGeneration').mockImplementation(() => route.current);
-  const rosterVersionRef = ref(0);
+  const rosterVersionRef = ref(options.rosterVersion ?? 0);
   const directoryBudgetRef = ref({ expired: false, wallUntil: Infinity, monoUntil: Infinity });
   const readDeviceList = vi.fn(async () => directory);
   const historyQuery = Promise.withResolvers<{ ok: boolean; sessions: RemoteSession[] }>();
@@ -146,13 +146,13 @@ async function boot(
     HOME_LIST_SUBSCRIPTION_OWNER: 'home', HOME_DEVICE_HYDRATE_CONCURRENCY: 2, LIST_LIMIT: 200,
     homeCacheUserId: user, homeDeviceDirectoryScopeKey, homeRelayRouteGeneration: route.current,
     accountGeneration: 1, homeAccountGenerationRef: owner,
-    getMobileAuthOwner, isMobileAuthOwnerCurrent, firstRemoteTaskPage,
+    getMobileAuthOwner, isMobileAuthOwnerCurrent, firstRemoteTaskPage, isOptimisticConnectionError,
     getSelfHostedRelayRouteGeneration: routing.getSelfHostedRelayRouteGeneration, getActiveSelfHostedRelay: routing.getActiveSelfHostedRelay, rosterVersionRef, directoryBudgetRef,
     mobileAgentNetRequiresEncryption: () => agentNetEncrypted.current,
     deviceIdentityCacheReady: true, homeViewPreferencesHydrated: preferencesReady, homeListCacheHydrated: false, yielding: false,
-    screenFocusedRef: ref(true), devicesRef: ref([]), deviceRosterStateRef: ref('none'),
+    screenFocusedRef: ref(true), devicesRef: ref([]), deviceRosterStateRef: ref(options.rosterVersion ? 'cleared' : 'none'),
     homeDeviceRosterPublisher: new HomeDeviceRosterPublisher(), selectedDeviceIdRef: ref(null),
-    homeCacheDirectoryRef: ref('waiting'), pendingHomeCacheRestoreRef: ref(null), lastSyncedAtRef: ref(null),
+    lastCompleteCacheDirectoryRef: ref(null), homeCacheDirectoryRef: ref('waiting'), pendingHomeCacheRestoreRef: ref(null), lastSyncedAtRef: ref(null),
     homeFullReloadOnFocusRef: ref(null), syncInFlightRef: ref(null), syncQueuedRef: ref(null), silentHomeSyncThisTickRef: ref(null), loadHomeRef,
     presenceFreshnessRef: ref(presence.createPresenceFreshnessTracker()), revokedDevices,
     revokedDevicesStore: { getSnapshot: () => revokedDevices }, readDeviceList, invoke,
@@ -175,7 +175,7 @@ async function boot(
     invalidateOfflineScheduleIndexFailureFor: noop, reconcileHomeDeviceSyncScope: noop, markHomeScheduleIndexDirty: noop,
     requestHomeFullReload: noop, updateDeviceConnectionState: noop, setRefreshing: noop, setDevices: noop,
     setCompleteRosterRoute, setLastSyncedAt: noop, setHomeDirectoryRetryAttempt: noop, setDirectoryAuthoritative: noop,
-    setDeviceRosterState: noop, setDeviceConnectionStates: noop, setDisplayOrderSeed, hydrateRemoteProjectAliases,
+    setCacheRestorePending: vi.fn(), setDeviceRosterState: noop, setDeviceConnectionStates: noop, setDisplayOrderSeed, hydrateRemoteProjectAliases,
     collectHomeListSnapshot, restoreSessionScheduleIndexEntries,
     setScheduleIndex: (update: (current: ScheduleIndex) => ScheduleIndex) =>
       getHomeViewSession().write(HOME_SCHEDULE_INDEX_KEY, update(readScheduleIndex())),
@@ -392,6 +392,121 @@ async function checkRows(ids: string[]) {
     cache.getHomeDeviceDirectoryScopeKey(getMobileAuthOwner().accountKey),
   )).devices)).toEqual(ids);
 }
+
+it.each([1, 1999])('seeds the display order before syncing a cleared roster at %i ms', async ms => {
+  const app = await boot(true, {}, { rosterVersion: 1 });
+  await advance(ms);
+  app.deliver();
+  await advance();
+  expect(app.setDisplayOrderSeed).toHaveBeenCalledWith({ scope: 'cached', keys: ['old-b', 'old-a'] });
+  expect(app.setDisplayOrderSeed.mock.invocationCallOrder[0]).toBeLessThan(app.readDeviceList.mock.invocationCallOrder[0]);
+  expect(remoteSessionStore.getSessions()).toEqual([]);
+  app.finish();
+  await advance();
+  await checkRows(['new-a', 'old-b']);
+  expect(app.setDisplayOrderSeed).toHaveBeenCalledTimes(1);
+});
+
+it.each(['partial', 'stale', 'non-account'])('uses the first complete directory after a queued retry of a %s sync', async reason => {
+  const app = await boot(true, {}, { rosterVersion: 1 });
+  const first = Promise.withResolvers<typeof app.directory>();
+  app.readDeviceList.mockReturnValueOnce(first.promise);
+  app.deliver();
+  await advance();
+  void app.loadHome();
+  first.resolve({ ...app.directory, partial: reason === 'partial', stale: reason === 'stale', accountDirectory: reason !== 'non-account' });
+  app.finish();
+  await advance();
+  expect(app.readDeviceList).toHaveBeenCalledTimes(2);
+  await checkRows(['new-a', 'old-b']);
+});
+
+it('retains a staged snapshot when the retry starts after a partial sync finishes', async () => {
+  const app = await boot(true, {}, { rosterVersion: 1 });
+  app.readDeviceList.mockResolvedValueOnce({ ...app.directory, partial: true });
+  app.deliver();
+  app.finish();
+  await advance();
+  expect(app.bindings.syncInFlightRef.current).toBeNull();
+  expect(app.bindings.setCacheRestorePending).toHaveBeenLastCalledWith(true);
+  await cache.flushHomeListSnapshotPersist();
+  await advance(1200);
+  expect(JSON.parse(disk.get(key)!).devices.map((device: { deviceId: string }) => device.deviceId)).toEqual(['a', 'b']);
+  await app.loadHome();
+  await advance();
+  expect(app.bindings.setCacheRestorePending).toHaveBeenLastCalledWith(false);
+  await checkRows(['new-a', 'old-b']);
+});
+
+it.each(['encrypted', 'relay'])('releases staged ordering without hydrating a %s directory', async mode => {
+  if (mode === 'relay') routing.setActiveSelfHostedRelay({
+    relayId: 'test', name: 'test', baseUrl: 'https://test.invalid', credential: null, signing: null,
+  });
+  try {
+    const app = await boot(true, {}, { rosterVersion: 1 });
+    app.directory.accountDirectory = false;
+    app.directory.encryptedOnly = mode === 'encrypted';
+    app.deliver();
+    app.finish();
+    await advance();
+    expect(app.bindings.setCacheRestorePending).toHaveBeenLastCalledWith(false);
+    expect(app.bindings.pendingHomeCacheRestoreRef.current).toBeNull();
+    await checkRows(['new-a']);
+  } finally {
+    if (mode === 'relay') routing.setActiveSelfHostedRelay(null);
+  }
+});
+
+it('lets a queued complete directory restore the snapshot after a failed initial read', async () => {
+  const app = await boot(false, {}, { rosterVersion: 1 });
+  app.deliver();
+  await advance();
+  const setError = vi.fn();
+  Object.assign(app.bindings, { formatRemoteError, setError });
+  const { loadHome } = app.mount();
+  const first = Promise.withResolvers<typeof app.directory>();
+  app.readDeviceList.mockReturnValueOnce(first.promise);
+  void loadHome();
+  void loadHome();
+  first.reject(new Error('SYNC_TIMEOUT'));
+  app.finish();
+  await advance();
+  expect(setError).toHaveBeenCalledWith('SYNC_TIMEOUT');
+  expect(app.readDeviceList).toHaveBeenCalledTimes(2);
+  await checkRows(['new-a', 'old-b']);
+});
+
+it('retains a prior complete exclusion across an intervening partial directory', async () => {
+  const app = await boot(true, {}, { rosterVersion: 1 });
+  app.readDeviceList.mockResolvedValueOnce({ ...app.directory, devices: [app.directory.devices[0]] })
+    .mockImplementationOnce(async () => {
+      void app.loadHome();
+      return { ...app.directory, partial: true };
+    });
+  app.deliver();
+  await advance();
+  void app.loadHome();
+  app.finish();
+  await advance();
+  expect(app.readDeviceList).toHaveBeenCalledTimes(3);
+  await checkRows(['new-a']);
+  expect(app.hydrateRemoteProjectAliases).not.toHaveBeenCalled();
+});
+
+it.each(['removed', 'disabled'])('keeps an earlier directory exclusion across a queued sync (%s)', async reason => {
+  const app = await boot(true, {}, { rosterVersion: 1 });
+  const [a, b] = app.directory.devices;
+  app.directory.devices = reason === 'removed' ? [a] : [a, { ...b, online: true, remoteControlEnabled: false }];
+  app.deliver();
+  await advance();
+  void app.loadHome();
+  app.directory.devices = [a, b];
+  app.finish();
+  await advance();
+  expect(app.readDeviceList).toHaveBeenCalledTimes(2);
+  await checkRows(['new-a']);
+  expect(app.hydrateRemoteProjectAliases).not.toHaveBeenCalled();
+});
 
 it.each(['early', 'during', 'after', 'persisted', 'queued', 'preferences'])('restores only unrefreshed Home rows (%s)', async timing => {
   const app = await boot(timing !== 'preferences');

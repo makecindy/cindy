@@ -37,6 +37,7 @@ export function useStableHomeSections(input: {
   revision: number;
   ready: boolean;
   settled: boolean;
+  cacheRestorePending?: boolean;
   visible: boolean;
   session: HomeViewSession;
   seed: HomeDisplayOrder | null;
@@ -61,7 +62,7 @@ export function useStableHomeSections(input: {
       const rows = section.data.map(row => row.key);
       return isDeviceSection(section) ? [sectionOrderKey(section), ...rows] : rows;
     });
-    if (keys.length === 0 && !input.settled) {
+    if (input.cacheRestorePending || (keys.length === 0 && !input.settled)) {
       committed.current = {
         session: input.session,
         order: baseline ?? (reset ? { scope: input.scope, keys: [] } : null),

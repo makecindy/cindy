@@ -572,6 +572,16 @@ interface HomeListPersist {
 let pendingPersist: HomeListPersist | null = null;
 let latestPersist: HomeListPersist | null = null;
 
+const stagedRestores = new Set<{ userId: string; scopeKey: string }>();
+
+export function deferHomeListSnapshotPersist(userId: string, scopeKey: string): () => void {
+  const token = { userId, scopeKey };
+  stagedRestores.add(token);
+  if (pendingPersist?.userId === userId && pendingPersist.scopeKey === scopeKey) pendingPersist = null;
+  if (latestPersist?.userId === userId && latestPersist.scopeKey === scopeKey) latestPersist = null;
+  return () => { stagedRestores.delete(token); };
+}
+
 export function flushHomeListSnapshotPersist(): Promise<void> {
   if (persistTimer) {
     clearTimeout(persistTimer);
@@ -598,6 +608,9 @@ export function scheduleHomeListSnapshotPersist(
 ): void {
   const owner = getMobileAuthOwner();
   if (owner.switching || (owner.accountId && owner.accountId !== userId)) return;
+  for (const staged of stagedRestores) {
+    if (staged.userId === userId && staged.scopeKey === scopeKey) return;
+  }
   latestPersist = pendingPersist = { userId, scopeKey, collect, owner, route: getSelfHostedRelayRouteGeneration() };
   if (persistTimer) clearTimeout(persistTimer);
   persistTimer = setTimeout(() => {
@@ -611,6 +624,7 @@ registerBackgroundCacheFlusher('home-list', () => {
 });
 
 function resetHomeListMemoryOnRouteChange(): void {
+  stagedRestores.clear();
   writeEpoch += 1;
   prefetchedHomeList = null;
   displayOrderOwner = '';
@@ -630,6 +644,7 @@ subscribeSelfHostedRelayRoute(() => {
 
 export async function clearCachedHomeListSnapshot(): Promise<void> {
   writeEpoch += 1;
+  stagedRestores.clear();
   cacheClearEpoch += 1;
   prefetchedHomeList = null;
   displayOrderOwner = '';

@@ -399,6 +399,7 @@ import {
 import { useHomeDeviceSelectionCleanup, useHomeDeviceSelectionSync } from '@/session/useHomeDeviceSelectionSync';
 import { homeNavigationOwner, useHomeMode } from '@/session/useHomeMode';
 import {
+  deferHomeListSnapshotPersist,
   getCachedHomeListState,
   getHomeDeviceDirectoryScopeKey,
   getHomeDeviceDeletions,
@@ -816,7 +817,8 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const projectAliases = useRemoteProjectAliases();
   const syncInFlightRef = useRef<Promise<void> | null>(null);
   const syncQueuedRef = useRef<HomeSyncRequest | null>(null);
-  const homeCacheDirectoryRef = useRef<ReadonlySet<string> | 'waiting' | null>('waiting');
+  const lastCompleteCacheDirectoryRef = useRef<ReadonlySet<string> | null>(null);
+  const homeCacheDirectoryRef = useRef<ReadonlySet<string> | 'waiting' | 'ineligible' | null>('waiting');
   const pendingHomeCacheRestoreRef = useRef<(() => void) | null>(null);
   const loadHomeRef = useRef<(options?: HomeSyncRequest) => Promise<void>>(async () => undefined);
   const homeLiveActivityIndexRef = useRef(new Map<string, RemoteSessionLiveActivity>());
@@ -888,6 +890,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const [homeAppActive, setHomeAppActive] = useState(() => getEffectiveAppState() === 'active');
   const [homeAppBackgrounded, setHomeAppBackgrounded] = useState(() => getEffectiveAppState() === 'background');
   const displayOrderScopeRef = useRef('');
+  const [cacheRestorePending, setCacheRestorePending] = useState(false);
   const [displayOrderSeed, setDisplayOrderSeed] = useState<HomeDisplayOrder | null>(null);
   const [displayOrderRevision, setDisplayOrderRevision] = useRetainedHomeState(viewSession, 'displayOrderRevision', 0);
   const resetDisplayOrder = useCallback(() => setDisplayOrderRevision(value => value + 1), [setDisplayOrderRevision]);
@@ -1183,7 +1186,9 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   useLayoutEffect(() => {
     syncInFlightRef.current = null;
     syncQueuedRef.current = null;
+    lastCompleteCacheDirectoryRef.current = null;
     homeCacheDirectoryRef.current = 'waiting';
+    setCacheRestorePending(false);
     pendingHomeCacheRestoreRef.current = null;
     devicesRef.current = [];
     homeSyncTargetDeviceIdsRef.current.clear();
@@ -2000,8 +2005,16 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
           homeDeviceRosterPublisher.claim(accountGenerationAtStart, HOME_LIST_SUBSCRIPTION_OWNER);
         }
         setDevices(nextDevices);
-        if (directoryComplete && res.accountDirectory === true) {
-          homeCacheDirectoryRef.current = new Set(listedDevices.map(device => device.deviceId));
+        if (res.encryptedOnly === true || getActiveSelfHostedRelay() !== null) {
+          homeCacheDirectoryRef.current = 'ineligible';
+        } else if (directoryComplete && res.accountDirectory === true) {
+          const previousDirectory = lastCompleteCacheDirectoryRef.current;
+          const listed = toDeviceListItems(listedDevices, now, revokedDevicesStore.getSnapshot());
+          homeCacheDirectoryRef.current = new Set(listed
+            .filter(item => (previousDirectory === null || previousDirectory.has(item.device.deviceId))
+              && (item.canOpen || deviceMirrorCleanupDisposition(item.state) === 'soft'))
+            .map(item => item.device.deviceId));
+          lastCompleteCacheDirectoryRef.current = homeCacheDirectoryRef.current;
         }
         if (!staleDirectory) {
           lastSyncedAtRef.current = now;
@@ -2119,16 +2132,40 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       getCachedHomeListState(homeCacheUserId, homeDeviceDirectoryScopeKey),
       { devices: [], displayOrder: null },
     );
-    const applySnapshot = (snapshot: Awaited<ReturnType<typeof getCachedHomeListState>>, late: boolean) => {
-      if (cancelled || !sameScope()) return;
+    let releasePersist: (() => void) | undefined;
+    const finishRestore = () => {
+      if (releasePersist) {
+        releasePersist();
+        releasePersist = undefined;
+        if (sameScope()) {
+          scheduleHomeListSnapshotPersist(homeCacheUserId, collectHomeListSnapshot, undefined, homeDeviceDirectoryScopeKey);
+        }
+      }
+      setCacheRestorePending(false);
+    };
+    const applySnapshot = (snapshot: Awaited<ReturnType<typeof getCachedHomeListState>>, late: boolean, early = false) => {
+      if (cancelled) return;
+      if (!sameScope()) {
+        finishRestore();
+        return;
+      }
       const directory = homeCacheDirectoryRef.current;
       const allowed = new Map<string, string>();
       if (late) {
-        if (syncInFlightRef.current || directory === 'waiting') {
-          pendingHomeCacheRestoreRef.current = () => applySnapshot(snapshot, true);
+        if (directory === 'ineligible' || getActiveSelfHostedRelay() !== null) {
+          finishRestore();
           return;
         }
-        if (!directory || deviceRosterStateRef.current !== 'complete'
+        if (syncInFlightRef.current || directory === 'waiting' || directory === null) {
+          if (early && (snapshot.devices.length > 0 || snapshot.displayOrder)) {
+            releasePersist ??= deferHomeListSnapshotPersist(homeCacheUserId, homeDeviceDirectoryScopeKey);
+            setCacheRestorePending(true);
+          }
+          pendingHomeCacheRestoreRef.current = () => applySnapshot(snapshot, true, early);
+          return;
+        }
+        finishRestore();
+        if (deviceRosterStateRef.current !== 'complete'
           || !homeDeviceRosterPublisher.canPublish(expectedAccountGeneration, HOME_LIST_SUBSCRIPTION_OWNER,
             deviceRosterStateRef.current, devicesRef.current.length).publishIdentity
           || observeDirectoryBudgetExpiry(directoryBudgetRef.current)) return;
@@ -2137,17 +2174,16 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
             allowed.set(item.device.deviceId, item.device.name);
           }
         }
-      } else {
-        setDisplayOrderSeed(snapshot.displayOrder);
       }
       let restored = false;
       for (const device of snapshot.devices) {
         const name = late ? allowed.get(device.deviceId) : device.deviceName;
         if (name === undefined) continue;
+        const sessions = late ? device.sessions.filter(session => !remoteSessionStore.getSessionDeviceId(session.id)) : device.sessions;
         const added = remoteSessionStore.hydrateDeviceSessionsIfEmpty(
           device.deviceId,
           name,
-          device.sessions,
+          sessions,
           new Map(Object.entries(device.inboxSignals ?? {})),
         );
         if (added) setScheduleIndex((current) => restoreSessionScheduleIndexEntries(current, device.scheduleIndex));
@@ -2162,7 +2198,9 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     void read.initial
       .then((initial) => {
         if (!initial.timedOut) {
-          applySnapshot(initial.value, homeCacheDirectoryRef.current !== 'waiting');
+          if (cancelled || !sameScope()) return;
+          setDisplayOrderSeed(initial.value.displayOrder);
+          applySnapshot(initial.value, deviceRosterStateRef.current !== 'none' || homeCacheDirectoryRef.current !== 'waiting', true);
           return;
         }
         void read.completion.then((late) => {
@@ -2177,6 +2215,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       });
     return () => {
       cancelled = true;
+      releasePersist?.();
       pendingHomeCacheRestoreRef.current = null;
       offOfflineIntents();
     };
@@ -3568,6 +3607,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     revision: displayOrderRevision,
     ready: homeListCacheHydrated && homeViewPreferencesHydrated && deviceIdentityCacheReady,
     settled: lastSyncedAt !== null,
+    cacheRestorePending,
     visible: screenFocused && active && homeAppActive,
     session: viewSession,
     seed: displayOrderSeed,
