@@ -2371,7 +2371,7 @@ it('leads a request for an interface-only feature to the action that performs it
       expect((found.items as Array<{ key: string; availability: string }>)[0], query).toMatchObject({ key, availability: 'available' });
     }
     expect(await run('window.update')).toMatchObject({ ok: true, result: { menuBar: true } });
-    expect(call).toHaveBeenLastCalledWith({ callerSessionId: 'owner', sessionInstanceId: undefined, operation: 'run', action: 'window.update', args: { menuBar: true } });
+    expect(call).toHaveBeenLastCalledWith({ callerSessionId: 'owner', sessionInstanceId: undefined, operation: 'run', action: 'window.update', args: { menuBar: true } }, expect.any(AbortSignal));
     expect(await run('groups.dissolve')).toMatchObject({ ok: false, errorCode: 'USER_CANCELLED' });
     call.mockRejectedValueOnce(new Error('socket closed'));
     expect(await run('window.update')).toMatchObject({ ok: false, errorCode: 'APP_ACTION_FAILED' });

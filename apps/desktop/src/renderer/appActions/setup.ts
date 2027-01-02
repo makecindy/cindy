@@ -5,13 +5,14 @@ import { applySelectedSetup, previewSetup } from '@/features/setup-migration/app
 import { notifySetupMigrationStateChanged, openSetupMigration } from '@/features/setup-migration/setupMigrationStore';
 import { openFirstRunGuide } from '@/features/first-run-guide/firstRunGuideStore';
 import { offersOriginalSessions } from '../../shared/pluginEngines';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, type DataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { AppActionError, requireAccount, unavailable } from './error';
 
 const PLAN_LIMIT = 4;
-const plans = new Map<string, SetupMigrationPlan>();
+const plans = new Map<string, { plan: SetupMigrationPlan; owner: DataOwnerGeneration }>();
 const api = () => window.electronAPI;
 
-export const plannedSource = (planId: string) => plans.get(planId)?.source.name;
+export const plannedSource = (planId: string) => plans.get(planId)?.plan.source.name;
 
 function planItems(plan: SetupMigrationPlan) {
   const item = (kind: string, { key, state, reason }: { key: string; state: string; reason?: string }, name: string, needsUser?: string) =>
@@ -59,13 +60,21 @@ export const setupHandlers: AppActionHandlers<typeof setupActions> = {
   },
   'setup-migration.preview': async ({ deviceId }) => {
     requireAccount();
+    const owner = getDataOwnerGeneration();
     const plan = await previewSetup(deviceId);
-    plans.set(plan.planId, plan);
+    if (!isDataOwnerGenerationCurrent(owner)) throw new AppActionError('OWNER_CHANGED', '账号已切换，这份迁移预览已作废。');
+    plans.set(plan.planId, { plan, owner });
     for (const oldest of [...plans.keys()].slice(0, -PLAN_LIMIT)) plans.delete(oldest);
     return { planId: plan.planId, from: plan.source.name, items: planItems(plan), notReadable: plan.unavailable };
   },
   'setup-migration.apply': async ({ planId, keys }) => {
-    const plan = plans.get(planId) ?? unavailable('这份迁移预览已失效，请重新用 setup-migration.preview 读取。');
+    requireAccount();
+    const planned = plans.get(planId) ?? unavailable('这份迁移预览已失效，请重新用 setup-migration.preview 读取。');
+    if (!isDataOwnerGenerationCurrent(planned.owner)) {
+      plans.delete(planId);
+      throw new AppActionError('OWNER_CHANGED', '账号已切换，这份迁移预览已作废，请重新预览。');
+    }
+    const { plan, owner } = planned;
     const items = new Map(planItems(plan).map(item => [item.key, item]));
     for (const key of keys) {
       const item = items.get(key);
@@ -73,6 +82,7 @@ export const setupHandlers: AppActionHandlers<typeof setupActions> = {
       if (key === SETUP_MIGRATION_SECRETS_KEY || item.needsUser)
         throw new AppActionError('USER_REQUIRED', `「${item.name}」${item.needsUser}，请用 setup-migration.open 打开迁移助理。`);
     }
+    if (!isDataOwnerGenerationCurrent(owner)) throw new AppActionError('OWNER_CHANGED', '账号已切换，没有迁移。');
     const { results, checklist, prefsChanged } = await applySelectedSetup(plan, keys, [], () => {});
     plans.delete(planId);
     notifySetupMigrationStateChanged();

@@ -13,12 +13,19 @@ export interface AppActionRequest {
 }
 
 export interface AppActionCaller {
+  signal?: AbortSignal;
   assertCurrent(): Promise<void>;
   confirm?(labelKey: string, args: Record<string, unknown>): Promise<boolean>;
 }
 
 const DETAIL_LIMIT = 6;
 const DEFAULT_TIMEOUT_MS = 30_000;
+
+const stillCurrent = async ({ signal, assertCurrent }: AppActionCaller): Promise<void> => {
+  signal?.throwIfAborted();
+  await assertCurrent();
+  signal?.throwIfAborted();
+};
 
 export function createAppActionsService(
   actions: Readonly<Record<string, AppActionDefinition>>,
@@ -35,7 +42,7 @@ export function createAppActionsService(
   const find = (id: string) => (Object.hasOwn(actions, id) ? actions[id] : undefined);
 
   return async (request: AppActionRequest, caller: AppActionCaller): Promise<Record<string, unknown>> => {
-    await caller.assertCurrent();
+    await stillCurrent(caller);
     if (request.operation === 'list') {
       const terms = request.query?.trim().toLowerCase().split(/\s+/u).filter(Boolean) ?? [];
       const exact = request.query && find(request.query.trim());
@@ -60,9 +67,9 @@ export function createAppActionsService(
       if (!await caller.confirm(appActionConfirmKey(id, definition, args), await preview(id, args)))
         return { ok: false, errorCode: 'USER_CANCELLED', message: '用户没有确认，未执行。不要重复请求，除非用户再次要求。' };
     }
-    await caller.assertCurrent();
+    await stillCurrent(caller);
     const outcome = await perform(id, parsed.data, { timeoutMs: definition.timeoutMs ?? DEFAULT_TIMEOUT_MS, confirmed });
-    await caller.assertCurrent();
+    await stillCurrent(caller);
     if (!outcome.ok) return { ok: false, action: id, errorCode: outcome.code,
       message: outcome.message ?? (outcome.code === 'OUTCOME_UNKNOWN'
         ? '没有等到执行结果，可能已经生效；请先读取当前状态，不要直接重试。' : '操作没有完成。') };

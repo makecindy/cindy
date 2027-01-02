@@ -30,5 +30,5 @@ export function appActionPolicy(input: unknown): AppActionRisk {
   if (typeof args !== 'object' || Array.isArray(args)) return 'change';
   const definition = Object.hasOwn(APP_ACTIONS, request.action) ? APP_ACTIONS[request.action] : undefined;
   const parsed = definition?.input.safeParse(args);
-  return definition && parsed?.success ? appActionRisk(definition, parsed.data) : 'read';
+  return definition && parsed?.success ? appActionRisk(definition, parsed.data) : 'change';
 }

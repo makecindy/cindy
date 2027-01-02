@@ -69,4 +69,16 @@ describe('app actions', () => {
     const { actions: found } = await setup().list('修改 电源') as { actions: Array<Record<string, unknown>> };
     expect(found).toEqual([expect.objectContaining({ action: 'power.update', confirmation: 'depends-on-args', schema: expect.any(Object) })]);
   });
+
+  it('does nothing once the task was stopped, whether before or while the user was deciding', async () => {
+    const { run, confirm, perform, assertCurrent } = setup();
+    const stopped = new AbortController();
+    stopped.abort();
+    await expect(run('power.update', { open: true }, { assertCurrent, confirm, signal: stopped.signal } as never)).rejects.toThrow();
+    expect(confirm).not.toHaveBeenCalled();
+    const deciding = new AbortController();
+    confirm.mockImplementation(async () => { deciding.abort(); return true; });
+    await expect(run('power.update', { open: true }, { assertCurrent, confirm, signal: deciding.signal } as never)).rejects.toThrow();
+    expect(perform).not.toHaveBeenCalled();
+  });
 });

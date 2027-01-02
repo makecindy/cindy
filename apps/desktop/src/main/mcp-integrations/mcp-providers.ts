@@ -2957,7 +2957,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
             await assertTaskActionCurrent();
             if (callerSessionId && !deps.isCurrentLocalSessionInstance?.(callerSessionId, sessionInstanceId)) throw new Error('Task instance changed');
           };
-          return manageAppActions(input, { assertCurrent: current, ...(callerSessionId ? {
+          return manageAppActions(input, { assertCurrent: current, ...(signal ? { signal } : {}), ...(callerSessionId ? {
             confirm: (label: string, args: Record<string, unknown>) =>
               confirmTaskAction(callerSessionId, 'run_app_action', args, { server: 'cindy_helper', label: t(label) }, signal),
           } : {}) });

@@ -52,6 +52,12 @@ function stillSameAccount(): () => boolean {
 const withoutCredentials = (source: string) => source
   .replace(/^((?:git\+)?https?:\/\/)[^/\s]*@/i, '$1').replace(/^([a-z][a-z0-9+.-]*:\/\/[^/:\s@]*):[^/\s]*@/i, '$1@');
 
+const marketView = <T extends { source: { type: string } }>(summary: T): T => {
+  const { source } = summary as { source: { type: string; url?: string } };
+  return source.type === 'git' && typeof source.url === 'string'
+    ? { ...summary, source: { ...source, url: withoutCredentials(source.url) } } : summary;
+};
+
 function rejectEmbeddedCredentials(source: string): void {
   if (withoutCredentials(source) !== source)
     missing('CREDENTIALS_NOT_ALLOWED', '地址里不能带账号密码；请让用户先在这台电脑上配置好访问权限。');
@@ -474,22 +480,22 @@ export const extensionsHandlers: AppActionHandlers<typeof extensionsActions> = {
         : await api().ghosts.requestTaskApproval(instance, capability);
     return { approvedByUser: granted, plugin: await readPlugin(findPlugin(id)) };
   },
-  'plugin-markets.read': async () => api().pluginMarket.listSources(),
+  'plugin-markets.read': async () => (await api().pluginMarket.listSources()).map(marketView),
   'plugin-markets.add': async ({ source, ref, sparsePaths }) => {
     if (looksLikeLocalPath(source)) missing('LOCAL_FOLDER', '本机文件夹需要用户自己挑选，请用 plugin-markets.choose-folder。');
     rejectEmbeddedCredentials(source);
     if (!(await api().pluginMarket.gitPreflight()).ok) unavailable('这台电脑没有可用的 Git，不能添加插件市场。');
-    return api().pluginMarket.addSource({ source, ...(ref ? { ref } : {}), ...(sparsePaths?.length ? { sparsePaths } : {}) });
+    return marketView(await api().pluginMarket.addSource({ source, ...(ref ? { ref } : {}), ...(sparsePaths?.length ? { sparsePaths } : {}) }));
   },
   'plugin-markets.choose-folder': async () => {
     const result = await api().pluginMarket.pickLocalSource();
-    return result.canceled ? { cancelledByUser: true } : result.summary;
+    return result.canceled ? { cancelledByUser: true } : marketView(result.summary);
   },
-  'plugin-markets.refresh': async ({ name }) => { await findMarket(name); return api().pluginMarket.refreshSource(name); },
+  'plugin-markets.refresh': async ({ name }) => { await findMarket(name); return marketView(await api().pluginMarket.refreshSource(name)); },
   'plugin-markets.remove': async ({ name }) => {
     await findMarket(name);
     await api().pluginMarket.removeSource(name);
-    return api().pluginMarket.listSources();
+    return (await api().pluginMarket.listSources()).map(marketView);
   },
 
   'skills.read': async ({ query, projectDir: project }) => {
