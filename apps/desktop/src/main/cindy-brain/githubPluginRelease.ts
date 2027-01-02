@@ -6,6 +6,8 @@ import { join } from 'node:path';
 import type { DownloadProgress } from '../../shared/downloadProgress.js';
 import { createIpcError } from '../../shared/ipc-errors.js';
 import { compareAppUpdateVersions, parseAppUpdateVersion } from '../updateVersionPolicy.js';
+import { ghostInstallApprovalToken, type InstalledGhost } from '../../shared/ghost.js';
+import { installedGhostStoragePart } from '../../shared/pluginIdentity.js';
 import { type GithubPluginRelease, type GithubPluginReleaseCheck, type GithubPluginReleaseResult } from '../../shared/githubPluginRelease.js';
 
 const releaseApi = (repository: string) => 'https://api.github.com/repos/' + repository.split('/').map(encodeURIComponent).join('/') + '/releases';
@@ -137,6 +139,7 @@ export async function checkGithubPluginRelease(
   repository: string,
   pluginId: string,
   currentVersion: string,
+  stableOnly = false,
 ): Promise<{ check: GithubPluginReleaseCheck; authenticated: boolean }> {
   if (!parseAppUpdateVersion(currentVersion)) return { check: { status: 'unavailable' }, authenticated: false };
   const { data, authenticated } = await readGithubReleasesWithFallback(fetch, token, { repository });
@@ -144,7 +147,7 @@ export async function checkGithubPluginRelease(
   let release: GithubPluginRelease | undefined;
   for (const item of data.releases) {
     const candidate = readCandidates(item, pluginId)[0];
-    if (candidate && (!release || compareAppUpdateVersions(candidate.version, release.version) === 'newer')) {
+    if (candidate && !(stableOnly && candidate.prerelease) && (!release || compareAppUpdateVersions(candidate.version, release.version) === 'newer')) {
       const { pluginId: _id, ...matchingRelease } = candidate;
       release = matchingRelease;
     }
@@ -229,4 +232,48 @@ export async function installCheckedGithubPluginRelease(input: {
     if (dir) await rm(dir, { recursive: true, force: true }).catch(() => {});
     pending.delete(updateKey);
   }
+}
+
+export function updateInstalledGithubPlugin(input: {
+  target: InstalledGhost;
+  repository: string;
+  check: GithubPluginReleaseCheck;
+  access: string | null;
+  expectedAssetId: number;
+  fetch: typeof fetch;
+  pending: Set<string>;
+  scope: readonly unknown[];
+  tempRoot: string;
+  isCurrentOwner: () => boolean;
+  emit: (instanceId: string, progress: DownloadProgress) => void;
+  update: (
+    file: string,
+    options: { expectedPackageSha256: string; expectedInstalledApproval: string; expectedInstalledInstanceId: string },
+    source: { pluginId: string; version: string; repository: string },
+  ) => Promise<{ ghost: InstalledGhost }>;
+}): Promise<GithubPluginReleaseResult> {
+  const { target, repository } = input;
+  const pluginId = target.manifest.id;
+  const instance = installedGhostStoragePart(target);
+  const approval = ghostInstallApprovalToken(target.approval);
+  return installCheckedGithubPluginRelease({
+    check: input.check,
+    expectedAssetId: input.expectedAssetId,
+    pending: input.pending,
+    updateKey: JSON.stringify([...input.scope, instance]),
+    tempRoot: input.tempRoot,
+    isCurrentOwner: input.isCurrentOwner,
+    emit: progress => { input.emit(instance, progress); },
+    download: (file, release, callbacks) => downloadGithubPluginRelease(
+      input.fetch, input.access, repository, { ...release, pluginId }, file, callbacks,
+    ),
+    async install(file, release) {
+      const { ghost } = await input.update(file, {
+        expectedPackageSha256: release.sha256,
+        expectedInstalledApproval: approval,
+        expectedInstalledInstanceId: instance,
+      }, { pluginId, version: release.version, repository });
+      return ghost.manifest.version;
+    },
+  });
 }

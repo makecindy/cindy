@@ -11679,6 +11679,67 @@ describe('Chat Server result delivery and refresh', () => {
       expect(lockCall?.[2]).toMatchObject({ locked: false });
     });
 
+    it('excludes integration/group-notice/local-history standalone roots, hydrates followed zero-reply roots, and emits explicit locked: false', async () => {
+      const members = [makeMember(selfId, 'human', 'AdminSelf', 'admin'), makeMember(peerId, 'human', 'Peer', 'member')];
+      const topicRoom = { ...room(roomId), chat_mode: 'topic' };
+      const unlockedRootId = '00000000-0000-4000-8000-00000000a031';
+      const integrationId = '00000000-0000-4000-8000-00000000a032';
+      const noticeId = '00000000-0000-4000-8000-00000000a033';
+      const localHistoryId = '00000000-0000-4000-8000-00000000a034';
+      const filler = Array.from({ length: 100 }, (_, i) =>
+        makeMessage(`00000000-0000-4000-8000-${String(i + 1).padStart(12, '0')}`, i + 1, peerId, {
+          content: [{ type: 'text', text: `filler ${i + 1}` }],
+        }),
+      );
+      const unlockedRoot = makeMessage(unlockedRootId, 101, peerId, { title: 'Unlocked Topic', locked: false, replyCount: 0 });
+      const integrationMsg = makeMessage(integrationId, 102, peerId, { origin: 'integration', replyCount: 0 });
+      const noticeMsg = makeMessage(noticeId, 103, peerId, {
+        replyCount: 0,
+        content: [{ type: 'card', namespace: 'cindy.group-notice', schemaRevision: 1, data: { code: 'TEST' } }],
+      });
+      const localHistoryMsg = makeMessage(localHistoryId, 104, peerId, {
+        replyCount: 0,
+        content: [{ type: 'card', namespace: 'cindy.local-history', schemaRevision: 1, data: {} }],
+      });
+      const hydratedReply = makeMessage('00000000-0000-4000-8000-00000000a035', 105, peerId, {
+        threadRootId: unlockedRootId,
+        content: [{ type: 'text', text: 'Hydrated reply' }],
+      });
+      const snapshotMessages = [localHistoryMsg, noticeMsg, integrationMsg, unlockedRoot, ...filler.reverse()];
+      fixture.handle.mockImplementation((route) => {
+        if (route === '/me') return { body: { actor: { id: selfId, kind: 'human' }, capabilities: { groupTopicMode: 1, groupTopicLock: 1 } } };
+        if (route === '/conversations?limit=100') return { body: [topicRoom] };
+        if (route.endsWith('/snapshot')) {
+          return {
+            body: {
+              room: topicRoom,
+              members,
+              messages: snapshotMessages,
+              cursor: '104',
+              reads: [{ thread_key: unlockedRootId, read_seq: '101', following: true }],
+            },
+          };
+        }
+        if (route.startsWith(`/conversations/${roomId}/messages?threadRootId=${unlockedRootId}`)) {
+          return { body: [hydratedReply] };
+        }
+        if (route.startsWith(`/conversations/${roomId}/messages?limit=`)) return { body: snapshotMessages };
+        return response(route);
+      });
+
+      await service.chatServer!.refreshProfile();
+      await service.getGroup(roomId, { includeHistoricalThreads: true });
+      await vi.waitFor(async () => {
+        const detail = await service.getGroup(roomId, { includeHistoricalThreads: true });
+        if (!detail.ok) throw new Error('Expected group detail');
+        const byRoot = new Map((detail.group.threads ?? []).map(t => [t.rootId, t]));
+        expect(byRoot.has(integrationId)).toBe(false);
+        expect(byRoot.has(noticeId)).toBe(false);
+        expect(byRoot.has(localHistoryId)).toBe(false);
+        expect(byRoot.get(unlockedRootId)).toMatchObject({ locked: false, replyCount: 1 });
+      });
+    });
+
     it('blocks slowmode update and lockTopic when server lacks groupSlowmode/groupTopicLock capabilities', async () => {
       const members = [makeMember(selfId, 'human', 'AdminSelf', 'admin')];
       const topicRoom = { ...room(roomId), chat_mode: 'topic' };

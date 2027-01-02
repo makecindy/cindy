@@ -17,7 +17,7 @@ import { tmpdir } from 'node:os';
 import { getActiveAppSession } from '../../../desktop/src/main/appSessionState.js';
 import { readConfirmedGhostUninstall, assertConfirmedGhostUninstallOwner } from '../../../desktop/src/main/cindy-brain/confirmedGhostUninstall.js';
 import { installGithubPluginRelease } from '../../../desktop/src/main/cindy-brain/githubPluginInstallCore.js';
-import { checkGithubPluginRelease, downloadGithubPluginRelease, installCheckedGithubPluginRelease } from '../../../desktop/src/main/cindy-brain/githubPluginRelease.js';
+import { checkGithubPluginRelease, updateInstalledGithubPlugin } from '../../../desktop/src/main/cindy-brain/githubPluginRelease.js';
 import { inspectLocalPluginInstall, inspectLocalPluginUpdate, selectedLocalPackage, selectedUpdateTarget, type PluginReleaseTarget } from '../../../desktop/src/main/cindy-brain/localPluginPackageCore.js';
 import { installApprovedGhostPackage } from '../../../desktop/src/main/cindy-brain/ghostPackageInstallCore.js';
 import { revokeForgeInstallAutoConsent } from '../../../desktop/src/main/cindy-brain/ghostInstallAutoConsent.js';
@@ -325,34 +325,25 @@ export function createHostPluginLifecycle(env: LifecycleEnvironment) {
       );
       scope.check();
       if (action === 'check' || typeof expectedAssetId !== 'number') return check;
-      const instance = installedGhostStoragePart(target);
-      const approval = ghostInstallApprovalToken(target.approval);
-      return installCheckedGithubPluginRelease({
+      return updateInstalledGithubPlugin({
+        target,
+        repository,
         check,
+        access: authenticated ? token : null,
         expectedAssetId,
+        fetch: github.fetch,
         pending: pendingGithubUpdates,
-        updateKey: JSON.stringify([runtime.ownerId, scope.owner.generation, instance]),
+        scope: [runtime.ownerId, scope.owner.generation],
         tempRoot: tmpdir(),
         isCurrentOwner: () => { try { scope.check(); return true; } catch { return false; } },
-        emit(progress) {
+        emit(instanceId, progress) {
           try {
             scope.check();
-            github.publish(instance, progress);
+            github.publish(instanceId, progress);
           } catch {
           }
         },
-        download: (file, release, callbacks) => downloadGithubPluginRelease(
-          github.fetch, authenticated ? token : null, repository,
-          { ...release, pluginId: target.manifest.id }, file, callbacks,
-        ),
-        async install(file, release) {
-          const updated = await update(scope, file, {
-            expectedPackageSha256: release.sha256,
-            expectedInstalledApproval: approval,
-            expectedInstalledInstanceId: instance,
-          }, prompt, { pluginId: target.manifest.id, version: release.version, repository });
-          return updated.ghost.manifest.version;
-        },
+        update: (file, options, source) => update(scope, file, options, prompt, source),
       });
     },
     bindLocalShare(receiver: LocalShareReceiver, prompt: GhostInstallConsentPrompt) {

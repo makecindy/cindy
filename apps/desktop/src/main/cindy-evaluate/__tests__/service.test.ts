@@ -368,15 +368,15 @@ describe('decisions with a configured System One model', () => {
     questions, state: 'Please refund order 42',
   };
   const reply = () => Response.json({
-    answers: [
-      { name: 'q0', type: 'predicate', probability: 0.86 },
-      { name: 'q1', type: 'choice', choice: 'refund', confidence: 0.9, probabilities: [
-        { value: 'refund', probability: 0.9 }, { value: 'other', probability: 0.1 },
-      ] },
-      { name: 'q2', type: 'score', score: 1.75, confidence: 0.8, probabilities: [
-        { value: 0, probability: 0 }, { value: 1, probability: 0.25 }, { value: 2, probability: 0.75 },
-      ] },
-    ],
+    model: systemOne.id,
+    answers: {
+      q0: { type: 'noul', noul: 0.86 },
+      q1: { type: 'choice', choice: 'refund', confidence: 0.9, probabilities: { refund: 0.9, other: 0.1 } },
+      q2: {
+        type: 'score', score: 1.75, confidence: 0.8,
+        probabilities: { 0: 0, 1: 0.25, 2: 0.75 }, legend: { 0: 'low', 1: 'normal', 2: 'high' },
+      },
+    },
   });
 
   it('lists the model with own source and native capabilities without leaking routing details', async () => {
@@ -417,12 +417,12 @@ describe('decisions with a configured System One model', () => {
     expect(mocks.routeHeaders).toHaveBeenCalledWith(systemOne);
     const sent = JSON.parse(mocks.fetch.mock.calls[0][1].body);
     expect(sent).toEqual({
-      model: systemOne.id, input: 'Please refund order 42',
-      questions: [
-        { type: 'predicate', name: 'q0', instructions: 'Request?\nThe condition is true when: asks for action\nThe condition is false when: just chat' },
-        { type: 'choice', name: 'q1', instructions: 'Choose', choices: [{ value: 'refund', description: 'Refund' }, { value: 'other', description: 'Other' }] },
-        { type: 'score', name: 'q2', instructions: 'Severity?', levels: [{ label: '0', description: 'low' }, { label: '1', description: 'normal' }, { label: '2', description: 'high' }] },
-      ],
+      model: systemOne.id, state: 'Please refund order 42',
+      questions: {
+        q0: { type: 'noul', instructions: 'Request?', criteria: { true: 'asks for action', false: 'just chat' } },
+        q1: { type: 'choice', instructions: 'Choose', criteria: { refund: 'Refund', other: 'Other' } },
+        q2: { type: 'score', instructions: 'Severity?', criteria: ['low', 'normal', 'high'] },
+      },
     });
     expect(mocks.utility).not.toHaveBeenCalled();
     expect(mocks.pricing).not.toHaveBeenCalled();

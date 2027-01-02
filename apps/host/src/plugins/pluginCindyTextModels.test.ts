@@ -271,8 +271,15 @@ test('an approved plugin lists and selects a configured System One model through
   });
   assert.deepEqual(f.gw.posts, ['/v1/systemone']);
   assert.deepEqual(f.gw.auths, ['Bearer fixture-system-one-key']);
-  assert.equal(f.gw.bodies[0]?.model, 'system-one-local');
-  assert.equal(f.gw.bodies[0]?.input, 'Please refund order 42');
+  assert.deepEqual(f.gw.bodies[0], {
+    model: 'system-one-local',
+    state: 'Please refund order 42',
+    questions: {
+      q0: { type: 'noul', instructions: 'Request?', criteria: { true: 'asks for action', false: 'just chat' } },
+      q1: { type: 'choice', instructions: 'Kind', criteria: { refund: 'Refund', other: 'Other' } },
+      q2: { type: 'score', instructions: 'Urgency', criteria: ['low', 'normal', 'high'] },
+    },
+  });
   assert.equal(f.a.charged(), 0);
 });
 

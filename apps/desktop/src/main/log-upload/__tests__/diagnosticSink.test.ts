@@ -293,6 +293,9 @@ describe('diagnosticSink', () => {
       ['Agent-Net session send backlog is full', 'SESSION_SEND_BUFFER_FULL'],
       ['invoke expired before session dispatch', 'SESSION_QUEUE_EXPIRED'],
       ['remote invoke execution queue is full', 'REMOTE_EXECUTION_QUEUE_FULL'],
+      ['Too many pending requests', 'REMOTE_REPLY_TABLE_FULL'],
+      ['[DEVICE_LINK_BUSY] Too many pending requests', 'REMOTE_REPLY_TABLE_FULL'],
+      ['Too many pending requests PRIVATE_ALICE', 'OTHER'],
       ['remote invoke execution queue is full PRIVATE_ALICE', 'OTHER'],
       ['PRIVATE_ALICE for peer a1b2c3d4', 'OTHER'],
       [undefined, 'OTHER'],
@@ -303,7 +306,7 @@ describe('diagnosticSink', () => {
     const events = recorder.mock.calls.map(([event]) => event);
     expect(events.map(event => [event.code, event.meta.reason, event.meta.code]))
       .toEqual(cases.map(([, cause]) => ['SYNC_BACKPRESSURE', 'BACKPRESSURE', cause]));
-    expect(JSON.stringify(events)).not.toMatch(/PRIVATE_ALICE|a1b2c3d4|expired before|is full/);
+    expect(JSON.stringify(events)).not.toMatch(/PRIVATE_ALICE|a1b2c3d4|expired before|is full|Too many/);
   });
 
   const UNREACHABLE = 'peer is listed online but could not be reached yet';

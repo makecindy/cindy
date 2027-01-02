@@ -285,8 +285,11 @@ export function confirmWorkerRuntimeWrite(
     const matchesOptions = (candidateEffort: string | null | undefined, candidateFastMode: WorkerRuntimeSelection['fastMode']) =>
       (effort === undefined || candidateEffort === effort) && (fastMode === undefined || candidateFastMode === fastMode);
     if (read.binding?.pendingSwitch) {
+      const confirmedFastMode = fastMode === false
+        ? (read.binding.deferredFastMode ?? read.pending?.fastMode ?? read.effective.fastMode)
+        : (read.binding.deferredFastMode ?? false);
       if (sameWorkerModelGroup(read.binding.selection, selection.group)
-        && matchesOptions(read.binding.deferredEffort, read.binding.deferredFastMode ?? false)) return 'deferred';
+        && matchesOptions(read.binding.deferredEffort, confirmedFastMode)) return 'deferred';
       throw new Error('[CONFLICT]');
     }
     const candidate = read.pending ?? read.effective;
@@ -431,9 +434,13 @@ export async function saveWorkerRuntime(
     if (result.supportsDeferredSessionSelection
       && (read.pending || changesSource || !sameWorkerModelLocation(next, read.effective) || changesAcpAccount)) {
       await check();
-      const staged = await writeBinding({ sessionId, selection, deferSelection: context });
+      const deferSelection: ModelGroupDeferredChoice = normalized.fastMode === false
+        && (read.effective.fastMode || read.pending?.fastMode || read.binding?.deferredFastMode)
+        ? { ...context, fastMode: false }
+        : context;
+      const staged = await writeBinding({ sessionId, selection, deferSelection });
       if (!staged?.deferred) throw new Error('[PRECONDITION_FAILED]');
-      return { decision: 'deferred', selection: next, stagedGroup: context };
+      return { decision: 'deferred', selection: next, stagedGroup: deferSelection };
     }
     decision = await writeSelection(target, read.effective, next, !!read.pending && !sameWorkerRuntime(read.pending, next), features, check);
     try {

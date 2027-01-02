@@ -115,6 +115,7 @@ import { botGroupInputElement, registerBotGroupMemberMention, type BotGroupIniti
 import { isLongPasteText } from '@/components/new-chat/longPasteText';
 import { BotGroupTextEditor } from './BotGroupTextEditor';
 import { botGroupListDoc } from './botGroupEditorText';
+import { computeTextareaBackspace, computeTextareaContinuation } from '@/lib/composerListTextarea';
 import { useUnsentWork } from '@/lib/unsentWork';
 
 const THREAD_ALL_ALIASES = ['所有人', 'all', 'everyone'] as const;
@@ -997,6 +998,49 @@ export function BotGroupComposer({
       void send();
       return;
     }
+    if (
+      !richText &&
+      !sending &&
+      !voice.isBusy &&
+      textareaRef.current instanceof HTMLTextAreaElement &&
+      !textareaRef.current.readOnly &&
+      !textareaRef.current.disabled
+    ) {
+      const el = textareaRef.current;
+      const selStart = el.selectionStart;
+      const selEnd = el.selectionEnd;
+      if (selStart !== null && selEnd !== null) {
+        const isPlainNewlineKey =
+          event.key === 'Enter' &&
+          !event.metaKey &&
+          !event.ctrlKey &&
+          (enterIntent === 'native' || event.shiftKey || event.altKey);
+        if (isPlainNewlineKey) {
+          const edit = computeTextareaContinuation(el.value, selStart, selEnd);
+          if (edit && (!thread || edit.value.length <= BOT_GROUP_MESSAGE_MAX_CHARS)) {
+            event.preventDefault();
+            mention.onChange(edit.value);
+            groupMask?.participate();
+            requestAnimationFrame(() => {
+              if (textareaRef.current === el) el.setSelectionRange(edit.caret, edit.caret);
+            });
+            return;
+          }
+        }
+        if (event.key === 'Backspace' && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) {
+          const edit = computeTextareaBackspace(el.value, selStart, selEnd);
+          if (edit) {
+            event.preventDefault();
+            mention.onChange(edit.value);
+            groupMask?.participate();
+            requestAnimationFrame(() => {
+              if (textareaRef.current === el) el.setSelectionRange(edit.caret, edit.caret);
+            });
+            return;
+          }
+        }
+      }
+    }
     if (event.key === 'Backspace' && division && !text) {
       event.preventDefault();
       setDivision(false);
@@ -1067,7 +1111,25 @@ export function BotGroupComposer({
         if (event.target === botGroupInputElement(textareaRef.current)) mention.composingRef.current = true;
       }}
       onCompositionEndCapture={event => {
-        if (event.target === botGroupInputElement(textareaRef.current)) mention.composingRef.current = false;
+        if (event.target === botGroupInputElement(textareaRef.current)) {
+          mention.composingRef.current = false;
+          if (
+            !richText &&
+            !sending &&
+            !voice.isBusy &&
+            !mention.list &&
+            textareaRef.current instanceof HTMLTextAreaElement
+          ) {
+            const el = textareaRef.current;
+            if (!el.readOnly && !el.disabled && document.activeElement === el && botGroupListDoc(el.value)) {
+              setInput(current => ({
+                ...current,
+                richText: true,
+                initialListSelection: { start: el.selectionStart, end: el.selectionEnd },
+              }));
+            }
+          }
+        }
       }}>
       <div className={cn(BOT_GROUP_COMPOSER_COLUMN, thread && 'max-w-none')}>
         {error ? <ErrorNotice role="alert" className="mb-2" message={error} onDismiss={() => setError('')} /> : null}

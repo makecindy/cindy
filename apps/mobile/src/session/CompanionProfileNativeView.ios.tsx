@@ -10,7 +10,7 @@ import { useTheme } from '@/theme';
 import { ComposerSheet } from './ComposerSheet';
 import { ComposerNativeSection as Section } from './ComposerNativeSection';
 import type { CompanionProfileNativeViewProps } from './CompanionProfileNativeView';
-import { companionEditorSections, type ProfilePanel, type ProfileValues } from './companionProfileData';
+import { companionEditorSections, linkedProjectListHint, type ProfilePanel, type ProfileValues } from './companionProfileData';
 import { useNativeTextDraft } from './nativeTextDraft';
 import { CompanionPortraitPicker } from './CompanionPortraitPicker';
 import { CompanionNativeContent } from './CompanionNativeContent.ios';
@@ -70,6 +70,7 @@ export function CompanionProfileNativeView(p: CompanionProfileNativeViewProps) {
     {target.action.fields?.map(field => <Field key={field.id} field={field} values={p.values} onChange={p.onChange} busy={p.busy || !p.online || !!target.action?.disabled} />)}
     {headerSavePanel !== target ? <Section>{action(tr('save'), () => p.onSubmit(target), !p.online || !p.dirty || p.conflict || !!target.action.disabled)}</Section> : null}
   </> : note(target?.text || tr('hostUpgrade'));
+  const projectHint = linkedProjectListHint(p.editor);
   const automations = p.page === 'editor' && p.panel?.id === 'automations' ? p.automations : undefined;
   const automationsView = automations?.rows?.length ? <Section footer={p.panel?.text ? <Text modifiers={[font({ textStyle: 'footnote' }), foregroundStyle(colors.textSecondary)]}>{p.panel.text}</Text> : undefined}>{automations.rows.map(row => <Toggle key={row.id} isOn={row.on}
       onIsOnChange={on => automations.toggle(row.id, on)} testID={`companionProfile.automation.${row.id}`}
@@ -121,7 +122,9 @@ export function CompanionProfileNativeView(p: CompanionProfileNativeViewProps) {
       <Section>{action(label(p.confirmation.action.confirmation.confirmLabel ?? p.confirmation.action.label), () => p.onSubmit(p.confirmation!, true), !p.online, p.confirmation.action.tone === 'destructive')}
         {action(t('devices.common.cancel'), () => p.onConfirm(null))}</Section>
       {p.busy ? <Section><ProgressView /></Section> : null}
-    </> : p.page === 'home' ? home : p.loading ? <Section><ProgressView /></Section> : p.page === 'editor' ? p.panel?.id === 'automations' ? automationsView ?? <Section><ProgressView /></Section> : p.panel ? <>{panel(p.panel)}{p.editor?.panels.filter(item => item.id === 'remove' && item.action).map(item => <Section key={item.id}>{action(label(item.action!.label), () => p.onConfirm(item), !p.online, true)}</Section>)}</> : <>{companionEditorSections(p.editor?.panels ?? []).map(section => <Section key={section.key} title={section.title ? label(section.title) : undefined}>{section.panels.flatMap(item => item.entries?.length ? item.entries.map(entry => <Fragment key={`${item.id}:${entry.resourceId}`}>{entry.subtitle ? detailRow(label(entry.title), label(entry.subtitle), () => p.onEditor(entry.resourceId)) : action(label(entry.title), () => p.onEditor(entry.resourceId))}</Fragment>) : [item.action ? <Fragment key={item.id}>{action(label(item.title ?? item.action.label), () => p.onEditorPanel(item))}</Fragment> : <Text key={item.id}>{item.text || tr('emptyEditor')}</Text>])}</Section>)}</>
+    </> : p.page === 'home' ? home : p.loading ? <Section><ProgressView /></Section> : p.page === 'editor' ? p.panel?.id === 'automations' ? automationsView ?? <Section><ProgressView /></Section> : p.panel ? <>{panel(p.panel)}{p.editor?.panels.filter(item => item.id === 'remove' && item.action).map(item => <Section key={item.id}>{action(label(item.action!.label), () => p.onConfirm(item), !p.online, true)}</Section>)}</> : <>
+      {projectHint ? note(projectHint) : null}
+      {companionEditorSections(p.editor?.panels ?? []).map(section => <Section key={section.key} title={section.title ? label(section.title) : undefined}>{section.panels.flatMap(item => item.entries?.length ? item.entries.map(entry => <Fragment key={`${item.id}:${entry.resourceId}`}>{entry.subtitle ? detailRow(label(entry.title), label(entry.subtitle), () => p.onEditor(entry.resourceId)) : action(label(entry.title), () => p.onEditor(entry.resourceId))}</Fragment>) : [item.action ? <Fragment key={item.id}>{action(label(item.title ?? item.action.label), () => p.onEditorPanel(item))}</Fragment> : <Text key={item.id}>{item.text || tr('emptyEditor')}</Text>])}</Section>)}</>
       : p.page === 'models' ? p.panel?.action ? <Section><CompanionNativeContent>{p.models}</CompanionNativeContent></Section> : note(p.panel?.text || tr('hostUpgrade'))
       : p.page === 'settings' ? <Section>{row('permissions', 'hand.raised')}</Section>
       : p.page === 'skills' ? <>{p.data?.panels.find(item => item.id === 'skills')?.entries?.length ? <Section>{row('personalSkills', 'sparkles')}</Section> : note(p.data?.panels.find(item => item.id === 'skills')?.text || tr('skillsEmpty'))}{p.data?.panels.find(item => item.id === 'connections')?.entries?.length ? <Section>{row('connections', 'link')}</Section> : note(p.data?.panels.find(item => item.id === 'connections')?.text || tr('emptyEditor'))}</>

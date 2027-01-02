@@ -1586,6 +1586,8 @@ test('Host sole-writer recovers default install, automatic upgrade and org remov
   assert.equal(downloadCalls, 2);
 });
 
+const selfUpdating = { settingsHtml: 'settings.html', githubRelease: 'example/plugin', selfUpdate: true };
+
 function replyAction(tool: string) {
   return {
     ui: { resources: [], tools: { [tool]: { visibility: ['app', 'model'] } } },
@@ -1622,6 +1624,7 @@ test('wave4-market routes plugin-market:install over HTTP/SSE with original-wind
       version: ver,
       entry: 'main.js',
       mcpApps: replyAction('ping'),
+      ...selfUpdating,
       tools: [{ name: 'ping', description: 'Ping', parameters: { type: 'object' } }],
     };
     const pkgPath = await writeTestCindyPackage(
@@ -1768,7 +1771,9 @@ test('wave4-market routes plugin-market:install over HTTP/SSE with original-wind
   assert.equal(v1Body.result.ghost.manifest.id, marketGhostId);
   assert.equal(v1Body.result.ghost.manifest.version, '1.0.0');
   assert.equal('approvedMessageActions' in v1Body.result.ghost, false);
+  assert.equal('approvedSelfUpdate' in v1Body.result.ghost, false);
   assert.ok(prepared.manager.listReadOnly().find(g => g.manifest.id === marketGhostId)?.approvedMessageActions);
+  assert.equal(prepared.manager.listReadOnly().find(g => g.manifest.id === marketGhostId)?.approvedSelfUpdate, 'example/plugin');
   assert.equal(v1Body.result.deferred, undefined);
   assert.equal(activeAuto.has(storagePart, sourceDir), false);
   assert.equal(activeAuto.has(marketGhostId, sourceDir), false);
@@ -1878,6 +1883,7 @@ test('wave4-market routes plugin-market:install-local-share over HTTP/SSE reject
     version: '1.0.0',
     entry: 'main.js',
     mcpApps: replyAction('echo'),
+    ...selfUpdating,
     tools: [{ name: 'echo', description: 'Echo', parameters: { type: 'object' } }],
   };
   const sharePkgPath = await writeTestCindyPackage(
@@ -2034,7 +2040,9 @@ test('wave4-market routes plugin-market:install-local-share over HTTP/SSE reject
   assert.equal(shareBody.result.ghost.manifest.id, shareGhostId);
   assert.equal(shareBody.result.ghost.manifest.version, '1.0.0');
   assert.equal('approvedMessageActions' in shareBody.result.ghost, false);
+  assert.equal('approvedSelfUpdate' in shareBody.result.ghost, false);
   assert.ok(prepared.manager.listReadOnly().find(g => g.manifest.id === shareGhostId)?.approvedMessageActions);
+  assert.equal(prepared.manager.listReadOnly().find(g => g.manifest.id === shareGhostId)?.approvedSelfUpdate, 'example/plugin');
   assert.equal(activeAuto.has(shareStorage, sourceDir), false);
   assert.equal(siblingAuto.has(shareStorage, sourceDir), true);
 
