@@ -4,5 +4,11 @@
     "closeA11y": "Aufgabenliste schließen",
     "home": "Startseite",
     "empty": "Noch keine Aufgaben"
+  },
+  "pendingOutbox": {
+    "pending": "Ausstehend",
+    "uploading": "Anhang wird hochgeladen",
+    "creating": "Wird erstellt",
+    "failed": "Senden fehlgeschlagen, zum Öffnen tippen"
   }
 }

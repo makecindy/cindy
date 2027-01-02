@@ -4,5 +4,11 @@
     "closeA11y": "Fermer la liste des tâches",
     "home": "Accueil",
     "empty": "Aucune tâche"
+  },
+  "pendingOutbox": {
+    "pending": "En attente",
+    "uploading": "Envoi de la pièce jointe",
+    "creating": "Création",
+    "failed": "Échec de l'envoi, appuyez pour ouvrir"
   }
 }

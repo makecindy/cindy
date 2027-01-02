@@ -4,5 +4,11 @@
     "closeA11y": "Close session list",
     "home": "Home",
     "empty": "No sessions yet"
+  },
+  "pendingOutbox": {
+    "pending": "Pending",
+    "uploading": "Uploading attachment",
+    "creating": "Creating",
+    "failed": "Send failed, tap to open"
   }
 }

@@ -36,6 +36,7 @@ import { firstRemoteTaskPage, type RemoteTaskPages } from './remoteTaskPages';
 import { deviceDisplayName } from '@/device-link/deviceName';
 import { MountOnFirstOpen } from './MountOnFirstOpen';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
+import { HomePendingOutboxSection } from '@/session/HomePendingOutboxSection';
 import { getActiveSelfHostedRelay, getSelfHostedRelayRouteGeneration, subscribeSelfHostedRelayRoute } from '@/device-link/selfHostedRelayRouting';
 import { TaskTagDots } from '@/session/TaskTags';
 import { ResidentHomeList, useResidentHomeList } from './ResidentHomeList';
@@ -4838,6 +4839,10 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   ), [searchOpen, searchQuery, dismissSearch, openSearchFilter, searchFilterA11y, searchFilterMenu.filterActions,
     searchFilterMenu.onFilterAction, indexedSearch.activeFilterCount, indexedSearch.status,
     indexedSearch.poolCapped, indexedSearch.setQuery]);
+  const pendingOutboxFormalSessionKeys = useMemo(
+    () => new Set(sessions.map((session) => `${session.deviceLinkDeviceId ?? selectedDeviceId ?? ''}:${session.id}`)),
+    [sessions, selectedDeviceId],
+  );
   const listHeaderComponent = useMemo(
     () => (
       <>
@@ -4847,6 +4852,17 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
           {searchBar}
         </Reanimated.View>
       ) : null}
+      <HomePendingOutboxSection
+        accountKey={homeAuthOwner.accountKey}
+        formalSessionKeys={pendingOutboxFormalSessionKeys}
+        deviceIdFilter={selectedDeviceId ?? undefined}
+        onOpenEntry={(entry) => {
+          guardedPush({
+            pathname: '/sessions/[sessionId]',
+            params: { sessionId: entry.sessionId, deviceId: entry.deviceId },
+          });
+        }}
+      />
       <HomeListHeader
         importDeviceId={selectedDeviceId}
         importDeviceNames={homeDeviceNameMap}
@@ -4891,6 +4907,8 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       pullToReveal,
       pullRevealStyle,
       searchBar,
+      homeAuthOwner.accountKey,
+      pendingOutboxFormalSessionKeys,
       selectedDeviceId,
       homeDeviceNameMap,
       teammatesViewMode,

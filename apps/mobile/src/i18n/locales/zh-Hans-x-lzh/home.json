@@ -4,5 +4,11 @@
     "closeA11y": "阖差事录",
     "home": "首页",
     "empty": "尚无差事，吾闲极矣"
+  },
+  "pendingOutbox": {
+    "pending": "待发",
+    "uploading": "上传附件中",
+    "creating": "创建中",
+    "failed": "发未成，轻触查看"
   }
 }

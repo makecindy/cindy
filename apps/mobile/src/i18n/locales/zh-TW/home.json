@@ -4,5 +4,11 @@
     "closeA11y": "關閉任務列表",
     "home": "首頁",
     "empty": "暫無任務"
+  },
+  "pendingOutbox": {
+    "pending": "待傳送",
+    "uploading": "上傳附件中",
+    "creating": "建立中",
+    "failed": "傳送失敗，點擊檢視"
   }
 }

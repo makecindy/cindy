@@ -4,5 +4,11 @@
     "closeA11y": "闔差事錄",
     "home": "首頁",
     "empty": "尚無差事，吾閒極矣"
+  },
+  "pendingOutbox": {
+    "pending": "待發",
+    "uploading": "上傳附件中",
+    "creating": "創建中",
+    "failed": "發未成，輕觸檢視"
   }
 }

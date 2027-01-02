@@ -4,5 +4,11 @@
     "closeA11y": "작업 목록 닫기",
     "home": "홈",
     "empty": "아직 작업이 없습니다"
+  },
+  "pendingOutbox": {
+    "pending": "전송 대기 중",
+    "uploading": "첨부 파일 업로드 중",
+    "creating": "생성 중",
+    "failed": "전송 실패, 탭하여 열기"
   }
 }

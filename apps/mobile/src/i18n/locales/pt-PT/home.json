@@ -4,5 +4,11 @@
     "closeA11y": "Fechar lista de tarefas",
     "home": "Início",
     "empty": "Ainda não há tarefas"
+  },
+  "pendingOutbox": {
+    "pending": "Pendente",
+    "uploading": "A carregar anexo",
+    "creating": "A criar",
+    "failed": "Falha ao enviar, toque para abrir"
   }
 }

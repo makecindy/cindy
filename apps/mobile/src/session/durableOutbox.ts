@@ -334,6 +334,7 @@ export interface DurableOutboxRecord {
     draft: NewSessionDraft;
     needsHostCreation?: true;
     hostCreated?: true;
+    hostArchived?: true;
     hostCreateStarted?: true;
     atomicEnqueueStarted?: true;
     originalWorkingDir?: string;

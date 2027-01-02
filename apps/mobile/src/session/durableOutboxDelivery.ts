@@ -744,6 +744,7 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
             ...record.creation!,
             needsHostCreation: undefined,
             hostCreated: true,
+            hostArchived: archived ? true : undefined,
             failureKind: undefined,
             ...(found?.orcaRole === 'lead' ? { collabApplied: true } : {}),
           },

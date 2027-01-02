@@ -4,5 +4,11 @@
     "closeA11y": "タスク一覧を閉じる",
     "home": "ホーム",
     "empty": "タスクはまだありません"
+  },
+  "pendingOutbox": {
+    "pending": "送信待ち",
+    "uploading": "添付ファイルをアップロード中",
+    "creating": "作成中",
+    "failed": "送信に失敗しました。タップして開く"
   }
 }

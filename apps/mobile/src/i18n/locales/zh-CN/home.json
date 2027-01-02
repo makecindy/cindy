@@ -4,5 +4,11 @@
     "closeA11y": "关闭任务列表",
     "home": "主页",
     "empty": "暂无任务"
+  },
+  "pendingOutbox": {
+    "pending": "待发送",
+    "uploading": "上传附件中",
+    "creating": "创建中",
+    "failed": "发送失败，点击查看"
   }
 }
