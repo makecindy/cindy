@@ -7,6 +7,12 @@ import type { ModelAccessCredentialsStore } from './credentialsStore.js';
 export interface CredentialsFetchError {
   code: string;
   statusCode: number;
+  retryAt?: number;
+}
+
+interface TransientFailure {
+  recoverable: boolean;
+  retryAt: number;
 }
 
 function asFetchError(err: unknown): CredentialsFetchError {
@@ -39,6 +45,11 @@ export function isValidCredentialsPayload(p: unknown): p is CredentialsPayload {
   }
 }
 
+function isRecoverable({ code, statusCode }: CredentialsFetchError): boolean {
+  return code !== 'ACCOUNT_UNAVAILABLE'
+    && (statusCode < 400 || statusCode === 408 || statusCode === 429 || statusCode >= 500);
+}
+
 interface CredentialsOperationFence {
   isCurrent(): boolean;
   refusal(): Error;
@@ -51,6 +62,12 @@ export interface CredentialsRotationScope {
 
 type KeyWriter = (key: string, assertCommit?: () => void) => boolean | Promise<boolean>;
 
+export interface CredentialsAutoRecoveryOptions {
+  minIntervalMs: number;
+  maxDelayMs: number;
+  maxAttempts: number;
+}
+
 export interface CredentialsSyncDeps {
   isProviderEnabled?(): boolean;
   captureOperationFence?(): CredentialsOperationFence;
@@ -62,6 +79,7 @@ export interface CredentialsSyncDeps {
   store: ModelAccessCredentialsStore;
   onStatusChange(status: ModelAccessStatus): void;
   retryDelaysMs?: number[];
+  autoRecovery?: CredentialsAutoRecoveryOptions;
   sleep?(ms: number): Promise<void>;
   log?: {
     info(msg: string): void;
@@ -73,6 +91,7 @@ export interface CredentialsSync {
   getStatus(): ModelAccessStatus;
   sync(): Promise<ModelAccessStatus>;
   retry(): Promise<ModelAccessStatus>;
+  recoverFromFailure(minIntervalMs: number): void;
   resyncAfterKeyRejection(): Promise<ModelAccessStatus>;
   resumeDeferredSync(silent: boolean): Promise<ModelAccessStatus>;
   handleProviderAccessChange(): void;
@@ -108,8 +127,39 @@ export function createCredentialsSync(deps: CredentialsSyncDeps): CredentialsSyn
   let inflightEpoch = -1;
   let currentUserId: string | null = null;
   let currentRealm: AuthRegion | null = null;
+  let recoverableFailure: { at: number; retryAt: number } | null = null;
+  let recoveryTimer: ReturnType<typeof setTimeout> | null = null;
+  let autoRecoveryAttempts = 0;
 
   const isProviderEnabled = () => deps.isProviderEnabled?.() !== false;
+
+  function clearAutoRecoveryTimer(): void {
+    if (recoveryTimer === null) return;
+    clearTimeout(recoveryTimer);
+    recoveryTimer = null;
+  }
+
+  function scheduleAutoRecovery(myEpoch: number): void {
+    const policy = deps.autoRecovery;
+    if (!policy || !recoverableFailure || myEpoch !== epoch) return;
+    if (currentUserId === null || deps.store.getSource() === 'manual' || !isProviderEnabled()) return;
+    if (autoRecoveryAttempts >= policy.maxAttempts) return;
+    const now = Date.now();
+    const delayMs = recoverableFailure.retryAt > now
+      ? recoverableFailure.retryAt - now
+      : policy.minIntervalMs;
+    if (!Number.isFinite(delayMs) || delayMs < 0 || delayMs > policy.maxDelayMs) return;
+    clearAutoRecoveryTimer();
+    const timer = setTimeout(() => {
+      if (recoveryTimer === timer) recoveryTimer = null;
+      if (myEpoch !== epoch || !recoverableFailure || currentUserId === null) return;
+      if (deps.store.getSource() === 'manual' || !isProviderEnabled()) return;
+      autoRecoveryAttempts += 1;
+      void startSync(false, true).catch(() => undefined);
+    }, delayMs);
+    (timer as { unref?: () => void }).unref?.();
+    recoveryTimer = timer;
+  }
 
   function canContinueSync(myEpoch: number, isAdmitted: () => boolean): boolean {
     if (myEpoch !== epoch || !isAdmitted()) return false;
@@ -133,6 +183,9 @@ export function createCredentialsSync(deps: CredentialsSyncDeps): CredentialsSyn
 
   function setStatus(state: ModelAccessStatus['state'], errorCode?: string): ModelAccessStatus {
     status = snapshot(state, errorCode);
+    recoverableFailure = null;
+    clearAutoRecoveryTimer();
+    if (state !== 'failed' && state !== 'syncing') autoRecoveryAttempts = 0;
     deps.onStatusChange(status);
     return status;
   }
@@ -150,7 +203,7 @@ export function createCredentialsSync(deps: CredentialsSyncDeps): CredentialsSyn
     myEpoch: number,
     mode: SyncMode,
     isAdmitted: () => boolean,
-  ): Promise<ModelAccessStatus | 'retryable' | 'stale'> {
+  ): Promise<ModelAccessStatus | TransientFailure | 'stale'> {
     let payload: CredentialsPayload;
     try {
       payload = await deps.fetchCredentials();
@@ -166,12 +219,13 @@ export function createCredentialsSync(deps: CredentialsSyncDeps): CredentialsSyn
         return setStatusIfFresh(myEpoch, 'unsupported');
       }
       deps.log?.warn(`model-access credentials fetch failed: ${e.code} (${e.statusCode})`);
-      return 'retryable';
+      const retryAt = typeof e.retryAt === 'number' && Number.isFinite(e.retryAt) ? e.retryAt : 0;
+      return { recoverable: isRecoverable(e), retryAt };
     }
     if (!canContinueSync(myEpoch, isAdmitted)) return 'stale';
     if (!isValidCredentialsPayload(payload)) {
       deps.log?.warn('model-access credentials response invalid (empty key / bad endpoint), kept local');
-      return 'retryable';
+      return { recoverable: true, retryAt: 0 };
     }
     return applyPayload(payload, myEpoch, mode, isAdmitted);
   }
@@ -209,21 +263,31 @@ export function createCredentialsSync(deps: CredentialsSyncDeps): CredentialsSyn
       if (!canContinueSync(myEpoch, isAdmitted)) return status;
       const result = await attemptOnce(myEpoch, mode, isAdmitted);
       if (result === 'stale' || myEpoch !== epoch) return status;
-      if (result !== 'retryable') return result;
+      if ('state' in result) return result;
       if (!isAdmitted()) return status;
-      if (attempt >= retryDelays.length) {
+      const serverWaitMs = result.retryAt - Date.now();
+      if (attempt >= retryDelays.length || serverWaitMs > Math.max(...retryDelays)) {
         if (mode.silent) {
           deps.log?.warn('model-access re-sync after key rejection failed, keeping current status');
           return status;
         }
-        return setStatusIfFresh(myEpoch, 'failed', 'SYNC_FAILED');
+        const failed = setStatus('failed', 'SYNC_FAILED');
+        if (result.recoverable) {
+          recoverableFailure = { at: Date.now(), retryAt: result.retryAt };
+          scheduleAutoRecovery(myEpoch);
+        }
+        return failed;
       }
-      await sleep(retryDelays[attempt]);
+      await sleep(Math.max(retryDelays[attempt], serverWaitMs));
       if (myEpoch !== epoch) return status;
     }
   }
 
-  function startSync(silent = false): Promise<ModelAccessStatus> {
+  function startSync(silent = false, fromAutoRecovery = false): Promise<ModelAccessStatus> {
+    if (!fromAutoRecovery && !silent) {
+      clearAutoRecoveryTimer();
+      autoRecoveryAttempts = 0;
+    }
     const fence = deps.captureOperationFence?.();
     if (fence?.isCurrent() === false) {
       deps.onSyncDeferred?.(silent);
@@ -310,6 +374,12 @@ export function createCredentialsSync(deps: CredentialsSyncDeps): CredentialsSyn
       return startSync();
     },
 
+    recoverFromFailure(minIntervalMs) {
+      if (!recoverableFailure || currentUserId === null || deps.store.getSource() === 'manual') return;
+      if (Date.now() < Math.max(recoverableFailure.at + minIntervalMs, recoverableFailure.retryAt)) return;
+      void startSync().catch(() => undefined);
+    },
+
     resyncAfterKeyRejection() {
       if (status.state === 'unsupported' || status.state === 'disabled') {
         return Promise.resolve(status);
@@ -323,6 +393,8 @@ export function createCredentialsSync(deps: CredentialsSyncDeps): CredentialsSyn
 
     handleProviderAccessChange() {
       epoch++;
+      clearAutoRecoveryTimer();
+      autoRecoveryAttempts = 0;
       if (status.state === 'syncing') setStatus('idle');
       if (currentUserId !== null && isProviderEnabled()) {
         void startSync().catch(() => undefined);
@@ -343,6 +415,8 @@ export function createCredentialsSync(deps: CredentialsSyncDeps): CredentialsSyn
           )
         ) {
           epoch++;
+          clearAutoRecoveryTimer();
+          autoRecoveryAttempts = 0;
         }
         if (userId !== null) currentUserId = userId;
         if (realm !== null) currentRealm = realm;

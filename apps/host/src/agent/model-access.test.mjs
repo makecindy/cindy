@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { configureHostOwner } from './claude-auth.mjs';
 import { createHostModelAccess } from './model-access.ts';
+import { createProviderCatalog } from './providers.mjs';
 import { effectiveXdGatewayBaseUrl } from '../../../desktop/src/main/model-access/effectiveEndpoint.ts';
 
 function fixture(request) {
@@ -101,4 +102,124 @@ test('an agent turn rejected on the current key resynchronizes once per window',
     assert.equal(f.service.gateway.credential, 'fixture-key-2');
     assert.equal(f.requests, 2, 'the second report inside the window sends nothing');
   } finally { f.close(); }
+});
+
+test('standalone Host recovers at retryAt after startup 429 Retry-After: 9 and lifts catalog hold', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const startAt = Date.now();
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'host-model-access-recovery-'));
+  configureHostOwner({ userDataDir: profile, ownerId: 'gateway-owner' });
+  let key = null;
+  let requests = 0;
+  let modelFetches = 0;
+  let models = [];
+  const listProviders = createProviderCatalog({
+    readProviders: async () => [{ id: 'xd', models }],
+    fetchModels: async () => { modelFetches += 1; return [{ id: 'claude-sonnet-4-5' }]; },
+    applyModels: next => { models = next; },
+    readModels: () => models,
+  });
+  const service = createHostModelAccess({
+    ownerId: 'gateway-owner',
+    region: 'global',
+    readKey: () => key,
+    writeKey: value => { key = value; return true; },
+    request: async () => {
+      requests += 1;
+      if (Date.now() < startAt + 9_000) {
+        throw Object.assign(new Error('rate limited'), {
+          code: 'RATE_LIMITED',
+          statusCode: 429,
+          retryAt: startAt + 9_000,
+        });
+      }
+      return { endpoint: 'https://gateway.invalid', apiKey: 'fixture-key-recovered' };
+    },
+    publish: status => { listProviders.noteCredentialStatus(status); },
+    onKeyChanged: () => {},
+    isProfileHeld: () => false,
+    profileHoldGeneration: () => 0,
+  });
+  try {
+    const initial = await service.start();
+    assert.equal(initial.state, 'failed');
+    assert.equal(requests, 1);
+    await listProviders({ ownerId: 'gateway-owner', gateway: null });
+    assert.equal(modelFetches, 0);
+
+    t.mock.timers.tick(8_999);
+    await new Promise(r => setImmediate(r));
+    assert.equal(requests, 1);
+    assert.equal(service.sync.getStatus().state, 'failed');
+
+    t.mock.timers.tick(1);
+    await new Promise(r => setImmediate(r));
+    assert.equal(requests, 2);
+    assert.equal(service.sync.getStatus().state, 'ok');
+    assert.equal(service.gateway.credential, 'fixture-key-recovered');
+
+    await listProviders({
+      ownerId: 'gateway-owner',
+      gateway: { endpoint: service.gateway.endpoint, credential: service.gateway.credential },
+    });
+    assert.equal(modelFetches, 1);
+    assert.deepEqual(models, [{ id: 'claude-sonnet-4-5' }]);
+  } finally {
+    service.close();
+    configureHostOwner({ userDataDir: profile, ownerId: null });
+    fs.rmSync(profile, { recursive: true, force: true });
+  }
+});
+
+test('standalone Host bounds auto-recovery attempts and cancels timers on close or owner change', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const f1 = fixture(async () => {
+    throw Object.assign(new Error('rate limited'), {
+      code: 'RATE_LIMITED',
+      statusCode: 429,
+      retryAt: Date.now() + 9_000,
+    });
+  });
+  try {
+    const initial = await f1.service.start();
+    assert.equal(initial.state, 'failed');
+    assert.equal(f1.requests, 1);
+    for (let i = 0; i < 6; i += 1) {
+      t.mock.timers.tick(9_000);
+      await new Promise(r => setImmediate(r));
+    }
+    assert.equal(f1.requests, 4, 'initial attempt plus 3 bounded auto-recovery retries');
+  } finally { f1.close(); }
+
+  const f2 = fixture(async () => {
+    throw Object.assign(new Error('rate limited'), {
+      code: 'RATE_LIMITED',
+      statusCode: 429,
+      retryAt: Date.now() + 9_000,
+    });
+  });
+  try {
+    await f2.service.start();
+    assert.equal(f2.requests, 1);
+    f2.service.close();
+    t.mock.timers.tick(120_000);
+    await new Promise(r => setImmediate(r));
+    assert.equal(f2.requests, 1, 'close() cancels pending auto-recovery timer');
+  } finally { f2.close(); }
+
+  const f3 = fixture(async () => {
+    throw Object.assign(new Error('rate limited'), {
+      code: 'RATE_LIMITED',
+      statusCode: 429,
+      retryAt: Date.now() + 9_000,
+    });
+  });
+  try {
+    await f3.service.start();
+    assert.equal(f3.requests, 1);
+    configureHostOwner({ userDataDir: f3.profile, ownerId: 'other-owner' });
+    t.mock.timers.tick(120_000);
+    await new Promise(r => setImmediate(r));
+    assert.equal(f3.requests, 1, 'owner change blocks pending auto-recovery request');
+  } finally { f3.close(); }
 });

@@ -435,6 +435,7 @@ let unsubscribeProviderDisable: (() => void) | null = null;
 
 export const BYOK_FOREGROUND_REFRESH_INTERVAL_MS = 5 * 60_000;
 const BYOK_PICKER_REFRESH_INTERVAL_MS = 60_000;
+const CREDENTIALS_RECOVERY_INTERVAL_MS = 60_000;
 let byokRuntime: ReturnType<typeof createByokRuntime> | null = null;
 let byokCodexHostRefreshQueued = false;
 let byokCodexHostRefreshRunning = false;
@@ -469,6 +470,11 @@ function scheduleByokCodexHostRefresh(): void {
 export function requestByokPickerRefresh(): void {
   if (isAppSessionBoundaryPending() || authManager.isPassiveSharedUserDataInstance()) return;
   void byokRuntime?.sync(BYOK_PICKER_REFRESH_INTERVAL_MS).catch(() => undefined);
+  recoverFailedCredentials();
+}
+
+function recoverFailedCredentials(): void {
+  if (!isAppSessionBoundaryPending()) getSync().recoverFromFailure(CREDENTIALS_RECOVERY_INTERVAL_MS);
 }
 
 function getSync(): CredentialsSync {
@@ -676,6 +682,7 @@ export function initModelAccess(): void {
   }
   foregroundRefreshListener = () => {
     void byok.sync(BYOK_FOREGROUND_REFRESH_INTERVAL_MS);
+    recoverFailedCredentials();
     if (!lastAuthUserId || getSync().getStatus().state !== 'ok') return;
     if (Date.now() - lastModelsSyncStartedAt < XD_MODELS_FOREGROUND_REFRESH_INTERVAL_MS) return;
     scheduleModelsSync();
