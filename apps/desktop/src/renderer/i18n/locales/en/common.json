@@ -31861,9 +31861,9 @@
       }
     },
     "remote-desktop": {
-      "disconnect": "Disconnect the active remote desktop",
+      "disconnect": "Disconnect the current remote desktop",
       "set-enabled": {
-        "off": "Turn off remote desktop and end active connections",
+        "off": "Turn off remote desktop and end open connections",
         "on": "Let my other devices view and control this screen"
       }
     },
@@ -31872,7 +31872,7 @@
     },
     "remote-terminal": {
       "set-enabled": {
-        "off": "Turn off remote terminal and end active terminals",
+        "off": "Turn off remote terminal and end open terminals",
         "on": "Let my other devices use a terminal on this computer"
       }
     },
@@ -31897,6 +31897,9 @@
       "decide-reshare": "Let this person use my provider through a provider group",
       "member-limit": {
         "update": "Raise or remove this person's usage limit"
+      },
+      "own-limit": {
+        "update": "Raise or remove the usage limit for my other computers"
       },
       "remove-member": "Remove this person's access and stop their running sessions",
       "run-limits": {
@@ -31926,7 +31929,7 @@
       "remove-key": "Remove this SSH key",
       "restore-default": "Restore the default SSH access setting",
       "set-enabled": {
-        "off": "Turn off SSH access and disconnect active connections",
+        "off": "Turn off SSH access and disconnect open connections",
         "on": "Let my other devices sign in to this computer over SSH"
       }
     },
@@ -31972,6 +31975,7 @@
       "update": "Change the speech recognition service, which will receive your audio"
     },
     "wallpaper": {
+      "import": "Use this file from this computer as the custom wallpaper",
       "remove-custom": "Delete the custom wallpaper"
     },
     "wecom-notice": {

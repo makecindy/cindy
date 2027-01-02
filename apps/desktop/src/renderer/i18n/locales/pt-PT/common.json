@@ -32301,6 +32301,9 @@
       "member-limit": {
         "update": "Aumentar ou remover o limite de utilização desta pessoa"
       },
+      "own-limit": {
+        "update": "Aumentar ou remover o limite de utilização dos meus outros computadores"
+      },
       "remove-member": "Retirar o acesso a esta pessoa e parar as suas tarefas em curso",
       "run-limits": {
         "reset": "Repor os limites predefinidos de tarefas remotas",
@@ -32375,6 +32378,7 @@
       "update": "Mudar o serviço de reconhecimento de voz, que passará a receber o seu áudio"
     },
     "wallpaper": {
+      "import": "Usar este ficheiro do computador como imagem de fundo personalizada",
       "remove-custom": "Eliminar a imagem de fundo personalizada"
     },
     "wecom-notice": {

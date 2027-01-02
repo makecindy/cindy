@@ -31683,6 +31683,9 @@
       "member-limit": {
         "update": "提高或取消对方的用量上限"
       },
+      "own-limit": {
+        "update": "提高或取消我的其他电脑的用量上限"
+      },
       "remove-member": "不再让对方使用，并停止对方正在运行的任务",
       "run-limits": {
         "reset": "把远程任务上限恢复默认",
@@ -31757,6 +31760,7 @@
       "update": "更换语音识别服务，录音会发送到新的服务"
     },
     "wallpaper": {
+      "import": "把本机上的这个文件设为自定义壁纸",
       "remove-custom": "删除自定义壁纸"
     },
     "wecom-notice": {

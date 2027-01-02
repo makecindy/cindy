@@ -571,8 +571,9 @@ export const extensionsHandlers: AppActionHandlers<typeof extensionsActions> = {
     if (tool.essential) unavailable('这个工具是 Cindy 运行所必需的，不能修改。');
     const turnsOn = enabled ?? tool.productDefaultEnabled;
     if (id === 'computer' && turnsOn) await requireComputerReady();
-    const result = id === 'android' && enabled !== null ? await setAndroidAutomationEnabled(enabled)
+    const result = id === 'android' && enabled !== null && !dir ? await setAndroidAutomationEnabled(enabled)
       : await saveBuiltinToolSwitch(id, enabled, dir);
+    if (id === 'android' && enabled && dir) await api().maker.android.prepareAdb();
     announceBuiltinToolSwitch();
     const tools = await readBuiltinTools(dir);
     const next = tools.find(item => item.id === id);

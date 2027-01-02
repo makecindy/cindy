@@ -31685,6 +31685,9 @@
       "member-limit": {
         "update": "增或除其耗用上限"
       },
+      "own-limit": {
+        "update": "增或除我他机之耗用上限"
+      },
       "remove-member": "不复许其用，并止其方行之差事",
       "run-limits": {
         "reset": "远程差事上限复归常例",
@@ -31759,6 +31762,7 @@
       "update": "易语音识别服务，录音将送往新服务"
     },
     "wallpaper": {
+      "import": "以此机之文为自订壁纸",
       "remove-custom": "删自订壁纸"
     },
     "wecom-notice": {

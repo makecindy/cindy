@@ -31809,6 +31809,9 @@
       "member-limit": {
         "update": "Naikkan atau hapus batas penggunaan orang ini"
       },
+      "own-limit": {
+        "update": "Naikkan atau hapus batas penggunaan komputer saya yang lain"
+      },
       "remove-member": "Cabut akses orang ini dan hentikan tugasnya yang sedang berjalan",
       "run-limits": {
         "reset": "Pulihkan batas tugas jarak jauh ke default",
@@ -31883,6 +31886,7 @@
       "update": "Ganti layanan pengenalan suara, yang akan menerima audiomu"
     },
     "wallpaper": {
+      "import": "Pakai file dari komputer ini sebagai wallpaper kustom",
       "remove-custom": "Hapus wallpaper kustom"
     },
     "wecom-notice": {

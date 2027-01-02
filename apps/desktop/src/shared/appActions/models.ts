@@ -125,7 +125,7 @@ export const modelsActions = {
   'share.member-limit.read': action('读取一个分享成员的用量上限', 'read', member),
   'share.member-limit.update': action('设置一个分享成员的用量上限', loosening, member.extend({ name, maxTokens: tokens, loosen })),
   'share.own-limit.read': action('读取我的其他电脑调用一个供应商的用量上限', 'read', provider),
-  'share.own-limit.update': action('设置我的其他电脑调用一个供应商的用量上限', 'change', provider.extend({ maxTokens: tokens })),
+  'share.own-limit.update': action('设置我的其他电脑调用一个供应商的用量上限', loosening, provider.extend({ maxTokens: tokens, loosen })),
   'share.run-limits.read': action('读取这台电脑的远程任务上限和闲置收回设置', 'read', none),
   'share.run-limits.update': action('修改这台电脑的远程任务上限、闲置收回和受邀者历史数据保留天数', args =>
     args.loosen || args.guestHistoryDays || args.idleMinutes === 0 ? 'confirm' : 'change', z.strictObject({

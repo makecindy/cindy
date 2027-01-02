@@ -676,8 +676,10 @@ export const modelsHandlers: AppActionHandlers<typeof modelsActions> = {
     await findProvider(providerId);
     return limitView(await providerShareManagementCommand({ action: 'get-owner-token-limit', providerId }));
   },
-  'share.own-limit.update': async ({ providerId, maxTokens }) => {
+  'share.own-limit.update': async ({ providerId, maxTokens, loosen }) => {
     await findProvider(providerId);
+    const current = limitView(await providerShareManagementCommand({ action: 'get-owner-token-limit', providerId })).maxTokens;
+    requireDirection(current !== null && (maxTokens === null || maxTokens > current), loosen);
     const next = limitView(await providerShareManagementCommand({
       action: 'set-owner-token-limit', providerId, tokenLimit: tokenLimit(maxTokens) }));
     requireApplied(next.maxTokens === maxTokens);

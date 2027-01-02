@@ -32301,6 +32301,9 @@
       "member-limit": {
         "update": "Aumentar o quitar el límite de uso de esta persona"
       },
+      "own-limit": {
+        "update": "Aumentar o quitar el límite de uso de mis otros equipos"
+      },
       "remove-member": "Quitar el acceso a esta persona y detener sus tareas en curso",
       "run-limits": {
         "reset": "Restaurar los límites predeterminados de tareas remotas",
@@ -32375,6 +32378,7 @@
       "update": "Cambiar el servicio de reconocimiento de voz, que recibirá tu audio"
     },
     "wallpaper": {
+      "import": "Usar este archivo de este equipo como fondo de pantalla personalizado",
       "remove-custom": "Eliminar el fondo de pantalla personalizado"
     },
     "wecom-notice": {

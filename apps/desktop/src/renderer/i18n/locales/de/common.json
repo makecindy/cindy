@@ -31900,6 +31900,9 @@
       "member-limit": {
         "update": "Nutzungslimit dieser Person erhöhen oder aufheben"
       },
+      "own-limit": {
+        "update": "Nutzungslimit meiner anderen Computer erhöhen oder aufheben"
+      },
       "remove-member": "Dieser Person den Zugriff entziehen und ihre laufenden Aufgaben stoppen",
       "run-limits": {
         "reset": "Standardlimits für Remote-Aufgaben wiederherstellen",
@@ -31974,6 +31977,7 @@
       "update": "Spracherkennungsdienst wechseln, der dann deine Aufnahmen erhält"
     },
     "wallpaper": {
+      "import": "Diese lokale Datei als eigenes Hintergrundbild festlegen",
       "remove-custom": "Eigenes Hintergrundbild löschen"
     },
     "wecom-notice": {

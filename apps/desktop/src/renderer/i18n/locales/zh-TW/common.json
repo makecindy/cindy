@@ -31680,6 +31680,9 @@
       "member-limit": {
         "update": "提高或取消對方的用量上限"
       },
+      "own-limit": {
+        "update": "提高或取消我其他電腦的用量上限"
+      },
       "remove-member": "不再讓對方使用，並停止對方執行中的任務",
       "run-limits": {
         "reset": "將遠端任務上限恢復預設",
@@ -31754,6 +31757,7 @@
       "update": "更換語音辨識服務，錄音會傳送到新的服務"
     },
     "wallpaper": {
+      "import": "將本機上的這個檔案設為自訂桌布",
       "remove-custom": "刪除自訂桌布"
     },
     "wecom-notice": {

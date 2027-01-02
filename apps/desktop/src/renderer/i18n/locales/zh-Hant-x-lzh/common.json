@@ -31685,6 +31685,9 @@
       "member-limit": {
         "update": "增或除其耗用上限"
       },
+      "own-limit": {
+        "update": "增或除我他機之耗用上限"
+      },
       "remove-member": "不復許其用，並止其方行之差事",
       "run-limits": {
         "reset": "遠端差事上限復歸常例",
@@ -31759,6 +31762,7 @@
       "update": "易語音識別服務，錄音將送往新服務"
     },
     "wallpaper": {
+      "import": "以此機之文為自訂桌布",
       "remove-custom": "刪自訂桌布"
     },
     "wecom-notice": {

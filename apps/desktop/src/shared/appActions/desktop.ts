@@ -54,7 +54,7 @@ export const desktopActions = {
     mediaPreview: z.enum(['modal', 'sidebar']).optional(),
     terminalPrefersCtrlShortcuts: z.boolean().optional(), vimMode: z.boolean().optional(),
   })),
-  'wallpaper.import': action('把一张本机图片或 MP4 视频设为自定义壁纸；不给路径时打开选图窗口由用户挑选', 'change', z.strictObject({
+  'wallpaper.import': action('把一张本机图片或 MP4 视频设为自定义壁纸；不给路径时打开选图窗口由用户挑选；指定路径须用户确认', args => args.file ? 'confirm' : 'change', z.strictObject({
     file: z.string().min(1).max(4096).optional().describe('本机绝对路径；PNG、JPEG、WebP 不超过 20 MB，MP4 不超过 100 MB。'),
   }), { timeoutMs: 600_000 }),
   'wallpaper.remove-custom': action('删除自定义壁纸图片', 'confirm', none),
