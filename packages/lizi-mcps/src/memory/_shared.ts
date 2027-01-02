@@ -40,6 +40,8 @@ export type WithStoreContext = {
   open(scope: MemoryScopeName, opts?: { createIfMissing?: boolean }): Promise<MakerMemoryStore | null>;
 };
 
+export const separatorKey = (filename: string): string => filename.toLowerCase().replace(/[-_]+/g, '-');
+
 export type MemoryScopeName = 'user' | 'project';
 export type ReadScopeName = MemoryScopeName | 'parent';
 const SCOPE_NAMES: readonly MemoryScopeName[] = ['project', 'user'];

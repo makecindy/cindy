@@ -2,7 +2,7 @@ import { z } from 'zod';
 
 import { MemoryError, type MakerMemoryStore } from '@cindy/maker-core';
 
-import { availableScopes, memoryReadScopeArg, withStore, type MemoryScopeName, type ReadScopeName } from './_shared.js';
+import { availableScopes, memoryReadScopeArg, separatorKey, withStore, type MemoryScopeName, type ReadScopeName } from './_shared.js';
 import type { MemoryMcpDeps, MemoryProviderHit } from '../types.js';
 import type { MemoryToolRegistry } from '../cindy_memoryToolRegistry.js';
 
@@ -38,9 +38,9 @@ export function registerMemorySearchTool(registry: MemoryToolRegistry, deps: Mem
         if (limit) opts.limit = limit;
         const max = limit ?? 10;
         const shadowed = new Set<string>();
-        if (ctx.parents.length) {
+        if (ctx.parents.length && scope === undefined) {
           const project = await ctx.open('project', { createIfMissing: false }).catch(() => null);
-          if (project) for (const record of await project.list()) shadowed.add(record.filename);
+          if (project) for (const record of await project.list()) shadowed.add(separatorKey(record.filename));
         }
         const searchScope = async (target: ReadScopeName) => {
           if (target !== 'parent') {
@@ -49,9 +49,9 @@ export function registerMemorySearchTool(registry: MemoryToolRegistry, deps: Mem
           }
           const queues: Array<Array<Awaited<ReturnType<MakerMemoryStore['search']>>[number] & { scope: ReadScopeName }>> = [];
           for (const store of ctx.parents) {
-            const own = (await store.list()).map((record) => record.filename);
-            const hits = await store.search(query, opts);
-            queues.push(hits.filter((hit) => !shadowed.has(hit.filename)).map((hit) => ({ ...hit, scope: target })));
+            const own = (await store.list()).map((record) => separatorKey(record.filename));
+            const hits = await store.search(query, { ...opts, limit: 50 });
+            queues.push(hits.filter((hit) => !shadowed.has(separatorKey(hit.filename))).map((hit) => ({ ...hit, scope: target })));
             for (const name of own) shadowed.add(name);
           }
           return queues;

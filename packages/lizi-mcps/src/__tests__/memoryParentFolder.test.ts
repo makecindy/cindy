@@ -96,6 +96,21 @@ it('covers every containing folder, and the nearer one wins on the same name', a
   expect((await read('memory_search', { query: 'nearer rule', scope: 'parent' })).hits.map((hit: any) => hit.filename)).toEqual(['feedback_icon-quality.md']);
 });
 
+it('filters shadowed outer entries before limiting, ignores project shadowing for scope parent, and treats _ and - alike', async () => {
+  const outer = await manager.getStore(folder);
+  for (let i = 0; i < 12; i += 1) await outer.write(entry(`rim-${i}`, `orbs rim rule ${i} orbs orbs`));
+  await outer.write(entry('rim-unique', 'orbs'));
+  for (let i = 0; i < 12; i += 1) await (await manager.getStore(repo)).write(entry(`rim_${i}`, `project rim ${i}`));
+  const search = async (args: Record<string, unknown>) => (await call('memory_search', args)).data.hits.map((hit: any) => hit.filename);
+  const all = await search({ query: 'orbs', limit: 50 });
+  expect(all).toContain('feedback_rim-unique.md');
+  for (let i = 0; i < 12; i += 1) expect(all).not.toContain(`feedback_rim-${i}.md`);
+  expect(await search({ query: 'orbs', scope: 'parent', limit: 50 })).toContain('feedback_rim-3.md');
+  const listed = (await call('memory_list', {})).data.filter((item: any) => item.scope === 'parent').map((item: any) => item.filename);
+  expect(listed).toContain('feedback_rim-unique.md');
+  expect(listed).not.toContain('feedback_rim-3.md');
+});
+
 it('does not change the containing folder’s memories from the repository', async () => {
   expect((await call('memory_delete', { filename: 'feedback_icon-quality.md' })).failed).toBe(true);
   expect((await call('memory_write', { ...entry('icon-quality', 'changed'), mode: 'update' })).failed).toBe(true);

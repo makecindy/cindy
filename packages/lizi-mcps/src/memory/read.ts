@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { MemoryError, type MemoryRecord } from '@cindy/maker-core';
 
 import {
-  memoryProjectArg, memoryReadScopeArg, storeHolding, withStore,
+  memoryProjectArg, memoryReadScopeArg, separatorKey, storeHolding, withStore,
   type MemoryScopeName, type ReadScopeName, type WithStoreContext,
 } from './_shared.js';
 import type { MemoryMcpDeps } from '../types.js';
@@ -36,8 +36,6 @@ async function readParentRecord(ctx: WithStoreContext, filename: string): Promis
   }
   throw new MemoryError('not-found', `memory not found: ${filename}`);
 }
-
-const separatorKey = (filename: string): string => filename.toLowerCase().replace(/[-_]+/g, '-');
 
 function findApproved(records: readonly MemoryRecord[], filename: string): MemoryRecord | undefined {
   const exact = records.find((record) => record.filename === filename);
