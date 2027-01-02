@@ -1768,6 +1768,13 @@ export class ExecutorWorkspace {
         };
       };
       const variableValue = (name: string): string | undefined => {
+        if (payloadStart > 0 && state.quote === 'double') {
+          let escapes = 0;
+          for (let i = expansion - 1; i >= payloadStart && text[i] === '\\'; i -= 1) escapes += 1;
+          if (escapes % 2 === 0) {
+            return assignedVariableValue(text, 0, payloadStart, name, codeEndAt(0)).value;
+          }
+        }
         let initialValue: string | undefined;
         if (payloadStart > 0) {
           const prefix = parseCommandPrefixes(text.slice(state.segmentStart, payloadStart - 1), name);
@@ -1776,7 +1783,7 @@ export class ExecutorWorkspace {
           } else {
             const parent = assignedVariableValue(text, 0, payloadStart, name, codeEndAt(0));
             if (parent.exported === true) initialValue = parent.value;
-            else if (parent.exported === false) initialValue = parent.value === undefined ? undefined : '';
+            else if (parent.exported === false) initialValue = parent.assigned ? '' : undefined;
             else initialValue = parent.value === '' ? '' : undefined;
           }
         }
