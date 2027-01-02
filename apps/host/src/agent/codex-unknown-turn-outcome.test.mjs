@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, afterEach, test } from 'node:test';
@@ -41,8 +41,10 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
-const FAKE_CODEX = `#!${process.execPath}
-const fs = require('fs'), path = require('path');
+const FAKE_CODEX = `const fs = require('fs'), path = require('path'), Module = require('module');
+const resolveFilename = Module._resolveFilename;
+Module._resolveFilename = (request, ...rest) =>
+  path.basename(request) === 'app-server' ? path.join(__dirname, 'entry.cjs') : resolveFilename(request, ...rest);
 const ledger = path.join(__dirname, 'ledger.jsonl');
 const mode = fs.readFileSync(path.join(__dirname, 'mode'), 'utf8');
 const send = value => process.stdout.write(JSON.stringify(value) + '\\n');
@@ -101,7 +103,7 @@ const settle = () => new Promise(resolve => realSetTimeout(resolve, 150));
 
 async function createHost(mode) {
   const profileDir = mkdtempSync(path.join(os.tmpdir(), 'cindy-unknown-outcome-'));
-  cleanups.push(() => rmSync(profileDir, { recursive: true, force: true }));
+  cleanups.push(() => rmSync(profileDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
   const ownerId = `unknown-outcome-${randomUUID().slice(0, 8)}`;
   configureAppDataDir(path.join(profileDir, 'app-data'));
   configureHostOwner({ userDataDir: profileDir, ownerId });
@@ -118,14 +120,15 @@ async function createHost(mode) {
     (id, title, working_dir, model, effort, permission_mode, status, agent_kind, source, workspace_kind, created_at, updated_at)
     VALUES (?, ?, ?, 'gpt-5.4', 'medium', 'default', 'active', 'codex', 'desktop', 'project', ?, ?)`)
     .run(SESSION_ID, SESSION_ID, profileDir, now, now);
-  const binaryPath = path.join(profileDir, 'codex.cjs');
-  writeFileSync(binaryPath, FAKE_CODEX);
-  chmodSync(binaryPath, 0o755);
+  const fakeCodexPath = path.join(profileDir, 'codex.cjs');
+  writeFileSync(fakeCodexPath, FAKE_CODEX);
+  writeFileSync(path.join(profileDir, 'entry.cjs'), '');
+  const fakeCodexEnv = { NODE_OPTIONS: `--require ${JSON.stringify(fakeCodexPath.replaceAll('\\', '/'))}` };
   writeFileSync(path.join(profileDir, 'mode'), mode);
   const authenticated = async () => ({ authenticated: true });
   const agent = new CodexAgent({
-    auth: { getState: authenticated, triggerLogin: authenticated, async logout() {}, async getAuthEnv() { return {}; } },
-    runtimeConfig: {}, binaryPath, logger: silentLogger,
+    auth: { getState: authenticated, triggerLogin: authenticated, async logout() {}, async getAuthEnv() { return fakeCodexEnv; } },
+    runtimeConfig: {}, binaryPath: process.execPath, logger: silentLogger,
   });
   const maker = new Maker({ agents: { codex: agent }, storage: memoryStorage(), logger: silentLogger });
   cleanups.push(() => agent.dispose());

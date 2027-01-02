@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -27,8 +27,10 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
-const FAKE_CODEX = `#!${process.execPath}
-const fs = require('fs'), path = require('path');
+const FAKE_CODEX = `const fs = require('fs'), path = require('path'), Module = require('module');
+const resolveFilename = Module._resolveFilename;
+Module._resolveFilename = (request, ...rest) =>
+  path.basename(request) === 'app-server' ? path.join(__dirname, 'entry.cjs') : resolveFilename(request, ...rest);
 const ledger = path.join(__dirname, 'ledger.jsonl');
 const mode = fs.readFileSync(path.join(__dirname, 'mode'), 'utf8');
 const send = value => process.stdout.write(JSON.stringify(value) + '\\n');
@@ -56,18 +58,19 @@ require('readline').createInterface({ input: process.stdin }).on('line', line =>
 
 function createDesktop(mode: 'timeout' | 'exit') {
   const root = mkdtempSync(path.join(os.tmpdir(), 'cindy-desktop-unknown-outcome-'));
-  cleanups.push(() => rmSync(root, { recursive: true, force: true }));
-  const binaryPath = path.join(root, 'codex.cjs');
-  writeFileSync(binaryPath, FAKE_CODEX);
-  chmodSync(binaryPath, 0o755);
+  cleanups.push(() => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  const fakeCodexPath = path.join(root, 'codex.cjs');
+  writeFileSync(fakeCodexPath, FAKE_CODEX);
+  writeFileSync(path.join(root, 'entry.cjs'), '');
+  const fakeCodexEnv = { NODE_OPTIONS: `--require ${JSON.stringify(fakeCodexPath.replaceAll('\\', '/'))}` };
   writeFileSync(path.join(root, 'mode'), mode);
   vi.spyOn(globalThis, 'setTimeout').mockImplementation(((callback: () => void, delay?: number, ...args: []) =>
     realSetTimeout(callback, delay && delay > 50_000 && delay <= 60_000 ? 400 : delay, ...args)) as typeof setTimeout);
   const logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return logger; } };
   const authenticated = async () => ({ authenticated: true });
   const agent = new CodexAgent({
-    auth: { getState: authenticated, triggerLogin: authenticated, async logout() {}, async getAuthEnv() { return {}; } },
-    runtimeConfig: {}, binaryPath, logger,
+    auth: { getState: authenticated, triggerLogin: authenticated, async logout() {}, async getAuthEnv() { return fakeCodexEnv; } },
+    runtimeConfig: {}, binaryPath: process.execPath, logger,
   } as unknown as ConstructorParameters<typeof CodexAgent>[0]);
   cleanups.push(() => agent.dispose());
   const rows = new Map<string, Record<string, unknown>>();
