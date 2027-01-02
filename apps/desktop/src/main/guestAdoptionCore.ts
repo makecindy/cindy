@@ -1,3 +1,4 @@
+import type { GuestAdoptionWorkspace } from './guestAdoptionPaths.js';
 import {
   GUEST_ADOPTION_ITEMS,
   isGuestAdoptionObserve,
@@ -22,6 +23,7 @@ export interface GuestAdoptionRecord {
   status: GuestAdoptionRecordStatus;
   selection?: GuestAdoptionSelection;
   nativeTransferPending?: true;
+  selectionPending?: true;
   decidedAt: number;
 }
 
@@ -38,7 +40,7 @@ export interface GuestAdoptionCoreDeps {
   hasPendingDatabasePublication(ownerId: string): boolean;
   isOwnerDbOpen(ownerId: string): boolean;
   countMemoryFiles(ownerId: string): number;
-  copyOwnerFiles(fromOwnerId: string, toOwnerId: string, selection: GuestAdoptionFileSelection): Promise<void>;
+  copyOwnerFiles(fromOwnerId: string, toOwnerId: string, selection: GuestAdoptionFileSelection): Promise<readonly GuestAdoptionWorkspace[] | void>;
   discardCopiedOwnerFiles(ownerId: string): Promise<void>;
   forgetCopiedOwnerFiles(ownerId: string): Promise<void>;
   inspectNativeSubscriptions(ownerId: string): number | null;
@@ -133,6 +135,7 @@ export function parseGuestAdoptionRecord(raw: string | null): GuestAdoptionRecor
       decidedAt: value.decidedAt,
       ...(selection ? { selection } : {}),
       ...(value.nativeTransferPending === true ? { nativeTransferPending: true as const } : {}),
+      ...(value.status === 'adopting' && value.selectionPending === true ? { selectionPending: true as const } : {}),
     };
   } catch {
     return null;
@@ -149,9 +152,11 @@ function writeRecord(
   status: GuestAdoptionRecordStatus,
   selection?: GuestAdoptionSelection,
   nativeTransferPending = false,
+  selectionPending = false,
 ): void {
   const record: GuestAdoptionRecord = {
     status,
+    ...(selectionPending ? { selectionPending: true } : {}),
     decidedAt: deps.now(),
     ...(selection ? { selection } : {}),
     ...(nativeTransferPending ? { nativeTransferPending: true as const } : {}),
@@ -187,9 +192,10 @@ type OfferInspection =
   | { kind: 'skipped' }
   | { kind: 'offer'; inspected: InspectedOffer };
 
-function inspectAdoptionCandidate(deps: GuestAdoptionCoreDeps, ownerId: string): OfferInspection {
+function inspectAdoptionCandidate(deps: GuestAdoptionCoreDeps, ownerId: string, allowPendingSelection = false): OfferInspection {
   if (!isCloudOwner(deps, ownerId)) return { kind: 'not-applicable' };
-  if (readRecord(deps, ownerId)) return { kind: 'not-applicable' };
+  const record = readRecord(deps, ownerId);
+  if (record && !(allowPendingSelection && record.selectionPending)) return { kind: 'not-applicable' };
   if (!guestDataBelongsTo(deps, ownerId)) return { kind: 'not-applicable' };
   const targetDb = deps.ownerDbPath(ownerId);
   if (deps.fileExists(targetDb) && (deps.isOwnerDbOpen(ownerId) || !deps.isDbEmpty(targetDb))) {
@@ -281,7 +287,10 @@ async function adoptDatabase(
   options: Omit<LocalProfileDatabaseAdoptionOptions, 'selection'> = {},
 ): Promise<void> {
   const result = await deps.adoptDatabase(ownerId, { ...options, selection: databaseSelection(selection) });
-  if (result.status === 'failed') throw new Error(`guest adoption database copy failed: ${result.error}`);
+  if (result.status === 'failed') {
+    if (result.reason === 'unmigrated-checkout') throw new GuestAdoptionStepError('database', result.reason);
+    throw new Error(`guest adoption database copy failed: ${result.error}`);
+  }
   if (result.status === 'claimed-by-other-owner') {
     throw new Error('guest adoption database copy failed: guest data belongs to another account');
   }
@@ -354,9 +363,9 @@ async function finishAdoption(
   await deps.forgetCopiedOwnerFiles(ownerId).catch(() => undefined);
 }
 
-type ApplyAdoptionResult =
-  | { kind: 'adopted' }
-  | { kind: 'publication-recovery-failed'; code: string };
+type ApplyAdoptionResult = Extract<GuestAdoptionResolution, {
+  kind: 'adopted' | 'decision-required' | 'publication-recovery-failed';
+}>;
 
 async function applyAdoption(
   deps: GuestAdoptionCoreDeps,
@@ -365,21 +374,28 @@ async function applyAdoption(
   resumed: boolean,
   listener: GuestAdoptionProgressListener | undefined,
   alreadyCommitted = false,
+  selectionPending = false,
 ): Promise<ApplyAdoptionResult> {
   const report = createProgressReporter(resumed, listener);
   if (!alreadyCommitted) {
     report('files', 0);
     let ambiguousFailureCode: string | null = null;
+    let canReselect = false;
     try {
-      await atStep('files', () =>
+      const workspaces = await atStep('files', () =>
         deps.copyOwnerFiles(deps.guestOwnerId, ownerId, {
           projects: selection.projects,
           memory: selection.memory,
           partners: selection.partners,
         }),
       );
+      const confirm = selectionPending ? () => writeRecord(deps, ownerId, 'adopting', selection) : undefined;
+      const validateWorkspaceBindings = selection.schedules || selection.partners;
+      if (!validateWorkspaceBindings) confirm?.();
       await atStep('database', () =>
         adoptDatabase(deps, ownerId, selection, {
+          ...(validateWorkspaceBindings && confirm ? { confirmSelection: confirm } : {}),
+          ...(workspaces?.length ? { workspaces } : {}),
           replaceEmptyTarget: (targetDb) => !deps.isOwnerDbOpen(ownerId) && deps.isDbEmpty(targetDb),
           onProgress: (phase, fraction) => {
             if (phase !== 'publishing') report(phase, fraction);
@@ -392,10 +408,21 @@ async function applyAdoption(
           ambiguousFailureCode = state.code;
           return;
         }
+        canReselect = !!validateWorkspaceBindings && !!confirm && error instanceof GuestAdoptionStepError
+          && error.code === 'unmigrated-checkout';
         throw error;
       });
     } catch (error) {
-      await deps.discardCopiedOwnerFiles(ownerId).catch(() => undefined);
+      const discarded = await deps.discardCopiedOwnerFiles(ownerId).then(() => true, () => false);
+      if (canReselect && discarded && readRecord(deps, ownerId)?.selectionPending) {
+        const inspection = inspectAdoptionCandidate(deps, ownerId, true);
+        if (inspection.kind === 'offer') {
+          return {
+            kind: 'decision-required',
+            offer: { ...inspection.inspected.offer, reselection: { reason: 'unmigrated-checkout', selection } },
+          };
+        }
+      }
       throw error;
     }
     if (ambiguousFailureCode !== null) {
@@ -459,6 +486,15 @@ export async function resolveGuestAdoption(
       deps.keepNativeSubscriptionsWithGuest(ownerId);
       return { kind: 'declined' };
     }
+    if (record.selectionPending && commitState.kind === 'uncommitted' && decision?.accept) {
+      await atStep('discard', () => deps.discardCopiedOwnerFiles(ownerId));
+      const inspection = inspectAdoptionCandidate(deps, ownerId, true);
+      if (inspection.kind !== 'offer') return { kind: inspection.kind };
+      const selection = normalizeSelection(decision.selection, inspection.inspected);
+      const selectionPending = selection.partners || selection.schedules;
+      writeRecord(deps, ownerId, 'adopting', selection, false, selectionPending);
+      return applyAdoption(deps, ownerId, selection, true, listener, false, selectionPending);
+    }
     return applyAdoption(
       deps,
       ownerId,
@@ -466,6 +502,7 @@ export async function resolveGuestAdoption(
       true,
       listener,
       commitState.kind === 'committed',
+      record.selectionPending,
     );
   }
   if (decision?.accept === false) {
@@ -488,6 +525,7 @@ export async function resolveGuestAdoption(
   }
   if (!decision) return { kind: 'decision-required', offer: inspection.inspected.offer };
   const selection = normalizeSelection(decision.selection, inspection.inspected);
-  writeRecord(deps, ownerId, 'adopting', selection);
-  return applyAdoption(deps, ownerId, selection, false, listener);
+  const selectionPending = selection.partners || selection.schedules;
+  writeRecord(deps, ownerId, 'adopting', selection, false, selectionPending);
+  return applyAdoption(deps, ownerId, selection, false, listener, false, selectionPending);
 }

@@ -7,9 +7,13 @@ const logger = vi.hoisted(() => ({ warn: vi.fn(), info: vi.fn() }));
 vi.mock('../../logger.js', () => ({ createLogger: () => logger }));
 
 import type { ProviderShareActivity } from '../../device-link/providerShareActivityCore.js';
+import type { SelfHostedRelayActivity } from '../../device-link/selfHostedRelayActivityCore.js';
 import type { ProfileCheck } from '../../managedProfileCheckCore.js';
 import { todoCheckRoutineId } from '../../bot-autonomy/todoCheckRoutine.js';
-import { buddiesWithUnconvertedRoutines, createRoutineHandoverGate, mayHaveUnconvertedRoutines, v1RoutinesFile } from '../v1RoutineHandoverCore.js';
+import {
+  buddiesWithUnconvertedRoutines, createRoutineHandoverGate, mayHaveUnconvertedRoutines,
+  type RoutineHandoverPostponeReason, v1RoutinesFile,
+} from '../v1RoutineHandoverCore.js';
 
 let root: string;
 const ada = { id: 'ada', name: 'Ada' }, ben = { id: 'ben', name: 'Ben' };
@@ -33,11 +37,13 @@ function gate(buddies = [ada, ben], handingOver = true) {
   const watchers = new Set<() => void>();
   const state = { root, busy: false, window: true, notifications: true, handingOver };
   const unsent = vi.fn(async (): Promise<readonly string[]> => []);
+  const notInApplications = vi.fn(() => false);
   const sharing = vi.fn(async (): Promise<ProviderShareActivity> => 'none');
-  const stayNow = vi.fn((): 'sharing' | null => null);
+  const stayNow = vi.fn((): RoutineHandoverPostponeReason | null => null);
+  const selfHostedRelay = vi.fn((): SelfHostedRelayActivity => 'none');
   const waiting = vi.fn(async () => buddiesWithUnconvertedRoutines(root, buddies));
-  return { retire, tell, notify, watchers, state, waiting, check, unsent, sharing, stayNow, postpone, hinted, ...createRoutineHandoverGate({
-    unsent, sharing, stayNow, handingOver: () => state.handingOver, working: async () => state.busy ? ['session-in-turn'] : [], ownerRoot: () => state.root, waiting, retire, check, postpone,
+  return { retire, tell, notify, watchers, state, waiting, check, unsent, notInApplications, sharing, selfHostedRelay, stayNow, postpone, hinted, ...createRoutineHandoverGate({
+    unsent, notInApplications, sharing, selfHostedRelay, stayNow, handingOver: () => state.handingOver, working: async () => state.busy ? ['session-in-turn'] : [], ownerRoot: () => state.root, waiting, retire, check, postpone,
     hint(reason) { if (state.window) hinted(reason); return state.window; },
     show(names) { if (state.window) tell(names); return state.window; },
     notify(names) { if (state.notifications) notify(names); return state.notifications; },
@@ -421,6 +427,51 @@ it('says nothing about sharing after another account signed in', async () => {
   expect(run.retire).not.toHaveBeenCalled();
 });
 
+it.each([['active', 'self-hosted-relay'], ['unknown', 'check']] as const)('stays on Desktop when self-hosted relay is %s, after sharing and before work or check', async (relay, reason) => {
+  const run = gate();
+  run.state.busy = true;
+  run.check.mockResolvedValue({ ok: true });
+  run.selfHostedRelay.mockReturnValue(relay);
+  await run.signedIn();
+  expect(run.sharing).toHaveBeenCalledOnce();
+  expect(run.sharing.mock.invocationCallOrder[0]).toBeLessThan(run.selfHostedRelay.mock.invocationCallOrder[0]);
+  expect(run.check).not.toHaveBeenCalled();
+  expect(run.retire).not.toHaveBeenCalled();
+  expect(run.postpone).toHaveBeenCalledExactlyOnceWith(reason);
+  expect(run.hinted).toHaveBeenCalledExactlyOnceWith(reason);
+});
+
+it('stays on Desktop when self-hosted relay is enabled during the profile check', async () => {
+  const run = gate();
+  run.check.mockImplementation(async () => { run.selfHostedRelay.mockReturnValue('active'); return { ok: true }; });
+  await run.signedIn();
+  expect(run.selfHostedRelay).toHaveBeenCalledTimes(2);
+  expect(run.unsent).not.toHaveBeenCalled();
+  expect(run.retire).not.toHaveBeenCalled();
+  expect(run.postpone).toHaveBeenCalledExactlyOnceWith('self-hosted-relay');
+});
+
+it('after an upgrade, names self-hosted relay when sharing is off and a task is running too', async () => {
+  const run = gate();
+  run.state.busy = true;
+  run.selfHostedRelay.mockReturnValue('active');
+  await run.upgraded();
+  expect(run.sharing).toHaveBeenCalledOnce();
+  expect(run.selfHostedRelay).toHaveBeenCalledOnce();
+  expect(run.postpone).toHaveBeenCalledExactlyOnceWith('self-hosted-relay');
+  expect(run.hinted).toHaveBeenCalledExactlyOnceWith('self-hosted-relay');
+});
+
+it.each([['nothing else is going on', []], ['something is not sent', ['draft']]])('stays on Desktop when stayNow reports self-hosted relay while waiting for windows to answer and %s', async (_, unsent) => {
+  const run = gate();
+  run.check.mockResolvedValue({ ok: true });
+  run.unsent.mockImplementation(async () => { run.stayNow.mockReturnValue('self-hosted-relay'); return unsent; });
+  await run.signedIn();
+  expect(run.retire).not.toHaveBeenCalled();
+  expect(run.postpone).toHaveBeenCalledExactlyOnceWith('self-hosted-relay');
+  expect(run.hinted).toHaveBeenCalledExactlyOnceWith('self-hosted-relay');
+});
+
 it('ignores running work at upgraded once signedIn has already locked in retirement', async () => {
   const run = gate();
   run.check.mockResolvedValue({ ok: true });
@@ -526,4 +577,89 @@ it('still postpones and hints for running work when retire did not lock in', asy
   expect(run.retire).toHaveBeenCalledOnce();
   expect(run.postpone).toHaveBeenCalledExactlyOnceWith('busy');
   expect(run.hinted).toHaveBeenCalledExactlyOnceWith('busy');
+});
+
+it('says nothing about self-hosted relay once the switch has been decided', async () => {
+  const run = gate();
+  run.check.mockResolvedValue({ ok: true });
+  await run.signedIn();
+  expect(run.retire).toHaveBeenCalledOnce();
+  run.selfHostedRelay.mockReturnValue('active');
+  run.stayNow.mockReturnValue('self-hosted-relay');
+  run.state.busy = true;
+  await run.upgraded();
+  await run.signedIn();
+  expect(run.postpone).not.toHaveBeenCalled();
+  expect(run.hinted).not.toHaveBeenCalled();
+  expect(run.retire).toHaveBeenCalledOnce();
+});
+
+it('says nothing about self-hosted relay when the switch is decided while the end of the upgrade is still looking at sharing', async () => {
+  const run = gate();
+  const slowSharing = Promise.withResolvers<ProviderShareActivity>();
+  run.check.mockResolvedValue({ ok: true });
+  run.state.busy = true;
+  run.sharing.mockReturnValueOnce(slowSharing.promise);
+  const upgraded = run.upgraded();
+  await vi.waitFor(() => expect(run.sharing).toHaveBeenCalledOnce());
+  run.state.busy = false;
+  await run.signedIn();
+  expect(run.retire).toHaveBeenCalledOnce();
+  run.selfHostedRelay.mockReturnValue('active');
+  slowSharing.resolve('none');
+  await upgraded;
+  expect(run.postpone).not.toHaveBeenCalled();
+  expect(run.hinted).not.toHaveBeenCalled();
+});
+
+it('still names self-hosted relay when asking to switch did not go through', async () => {
+  const run = gate();
+  run.check.mockResolvedValue({ ok: true });
+  run.retire.mockReturnValueOnce(false);
+  await run.signedIn();
+  run.selfHostedRelay.mockReturnValue('active');
+  await run.signedIn();
+  expect(run.postpone).toHaveBeenCalledExactlyOnceWith('self-hosted-relay');
+});
+
+it.each(['signedIn', 'upgraded'] as const)('prioritizes not-in-applications ahead of sharing, self-hosted relay, busy and unsent (%s)', async event => {
+  const run = gate();
+  run.notInApplications.mockReturnValue(true);
+  run.sharing.mockResolvedValue('sharing');
+  run.selfHostedRelay.mockReturnValue('active');
+  run.state.busy = true;
+  run.unsent.mockResolvedValue(['draft']);
+  await run[event]();
+  expect(run.postpone).toHaveBeenCalledExactlyOnceWith('not-in-applications');
+  expect(run.hinted).toHaveBeenCalledExactlyOnceWith('not-in-applications');
+  expect(run.sharing).not.toHaveBeenCalled();
+  expect(run.selfHostedRelay).not.toHaveBeenCalled();
+  expect(run.check).not.toHaveBeenCalled();
+  expect(run.unsent).not.toHaveBeenCalled();
+  expect(run.retire).not.toHaveBeenCalled();
+});
+
+it('shows not-in-applications on signedIn even when unconverted V1 routines exist, without later showing ROUTINES_WAITING', async () => {
+  await save([{ id: 'r1', botId: 'ada' }]);
+  const run = gate();
+  run.notInApplications.mockReturnValue(true);
+  await run.signedIn();
+  await run.upgraded();
+  expect(run.postpone).toHaveBeenCalledExactlyOnceWith('not-in-applications');
+  expect(run.hinted).toHaveBeenCalledExactlyOnceWith('not-in-applications');
+  expect(run.tell).not.toHaveBeenCalled();
+  expect(run.notify).not.toHaveBeenCalled();
+});
+
+it('shows not-in-applications on upgraded even before signedIn when unconverted V1 routines exist', async () => {
+  await save([{ id: 'r1', botId: 'ada' }]);
+  const run = gate();
+  run.notInApplications.mockReturnValue(true);
+  await run.upgraded();
+  await run.signedIn();
+  expect(run.postpone).toHaveBeenCalledExactlyOnceWith('not-in-applications');
+  expect(run.hinted).toHaveBeenCalledExactlyOnceWith('not-in-applications');
+  expect(run.tell).not.toHaveBeenCalled();
+  expect(run.notify).not.toHaveBeenCalled();
+  expect(run.waiting).not.toHaveBeenCalled();
 });

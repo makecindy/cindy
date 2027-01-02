@@ -6,6 +6,7 @@ import { stripStrictGoalVerdictBlock } from '@cindy/maker-shared/goal-verdict';
 import type { Message } from '@/lib/ccAgent.types';
 import { stripChatQuoteMarkerLines } from '@/lib/chatQuotes';
 import { parseUserContent } from '@/lib/imageRef';
+import { closeUnclosedCodeFences } from '@/lib/markdownCodeFences';
 import { aroundMessagesByClientIdFor } from '@/lib/makerTransport';
 
 type MessageTextFormat = 'display' | 'markdown';
@@ -33,11 +34,16 @@ export function sessionMessageDisplayText(
     ].filter(Boolean);
     if (format === 'markdown') {
       const names = attachmentNames
-        .map((name) => name.replace(/[\\`*_{}[\]<>#!|]/g, '\\$&').replace(/[\r\n]+/g, ' ').trim())
+        .map((name) => name
+          .replace(/[\\`*_{}[\]<>#!|]/g, '\\$&')
+          .replace(/&(?=[a-z][a-z\d]*;)/gi, '&amp;')
+          .replace(/[\r\n]+/g, ' ')
+          .trim())
         .join(' · ')
         .replace(/^([-+])(?=\s)/, '\\$1')
         .replace(/^(\d+)(\.)(?=\s)/, '$1\\$2');
-      return [text, names].filter(Boolean).join('\n\n') || null;
+      if (text && names) return `${closeUnclosedCodeFences(text)}\n\n${names}`;
+      return text || names || null;
     }
     if (text) return text;
     return attachmentNames.length > 0 ? attachmentNames.join(' · ') : null;

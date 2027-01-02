@@ -17,6 +17,9 @@ import {
   TASK_MIGRATION_MAX_TRANSCRIPTS,
 } from '@cindy/device-link';
 
+import type { ProviderView } from '@cindy/model-providers';
+import type { ShareImportDraftPrefs } from '../../session-share/sessionShareImportCore';
+
 const state = vi.hoisted(() => ({
   root: '',
   context: null as unknown as AsyncLocalStorage<{ device: string; peer?: string }>,
@@ -40,6 +43,7 @@ const state = vi.hoisted(() => ({
   stallUpload: undefined as undefined | (() => void),
   stallPartLimitProbe: undefined as undefined | (() => void),
   loseReply: '' as string,
+  refuseReceive: 0,
   importsFail: false,
   afterImport: undefined as (() => void) | undefined,
   revoked: false,
@@ -72,6 +76,13 @@ const state = vi.hoisted(() => ({
   oldTarget: false,
   copyOnlyTarget: false,
   oldTargetNoAcp: false,
+  noAnyModelTarget: false,
+  providers: new Map<string, ProviderView[]>(),
+  deviceReads: [] as string[],
+  unreadableDevice: '' as string,
+  fallbackModel: { model: 'target-model', providerId: 'target-provider' } as null | { model: string; providerId: string },
+  onlyEngine: null as null | string,
+  importPrefs: new Map<string, ShareImportDraftPrefs | undefined>(),
   acpHarnesses: new Map<
     string,
     Array<{ key: string; availability: { state: 'available' | 'unavailable' | 'unknown' } }>
@@ -129,6 +140,15 @@ vi.mock('../resources', async (original) => {
 function device() {
   return state.context.getStore()?.device ?? 'A';
 }
+function packagedFidelity() {
+  const rows = state.rows.get('A');
+  const members = ['fork', ...state.workers]
+    .map((id) => rows?.get(id))
+    .filter((row): row is Record<string, unknown> => Boolean(row));
+  const withTranscript = members.filter((row) => row.agentKind !== 'acp' && !row.agentDeviceId);
+  if (withTranscript.length === members.length) return 'full';
+  return withTranscript.length ? 'partial' : 'db-only';
+}
 vi.mock('../../appSessionState', () => ({
   ownerScopedUserDataPath: (...parts: string[]) => path.join(state.root, device(), ...parts),
   activeOwnerScopeKey: () => `${device()}:owner`,
@@ -178,13 +198,20 @@ vi.mock('../../device-link', () => ({
       throw new DeviceLinkError('INVOKE_TIMEOUT', 'no invoke-result within 180000ms');
     }
     const peer = device();
-    if (args[0].action === 'receive') state.lastReceive = args[0];
+    if (args[0].action === 'receive') {
+      state.lastReceive = args[0];
+      if (state.refuseReceive > 0) {
+        state.refuseReceive--;
+        return { ok: false, error: { code: 'IPC_ERROR', message: 'download interrupted' } };
+      }
+    }
     const result = await state.context.run({ device: target, peer }, () =>
       requestTaskMigration(args[0]),
     );
     if (state.oldTarget && args[0].action === 'caps') delete result.externalTranscripts;
     if (state.copyOnlyTarget && args[0].action === 'caps') delete result.taskMove;
     if (state.noGitMoveTarget && args[0].action === 'caps') delete result.gitMove;
+    if (state.noAnyModelTarget && args[0].action === 'caps') delete result.anyModel;
     if (state.oldTargetNoAcp && args[0].action === 'caps' && Array.isArray(result.agents)) {
       result.agents = result.agents.filter((a) => a !== 'acp');
       delete result.acpProviders;
@@ -194,6 +221,31 @@ vi.mock('../../device-link', () => ({
       throw new Error('connection lost after commit');
     }
     return { ok: true, result };
+  },
+  remoteBackgroundInvoke: async (
+    target: string,
+    _channel: string,
+    _args: unknown[],
+    opts?: { preSend?(): void },
+  ) => {
+    opts?.preSend?.();
+    expect(state.context.getStore()?.peer).toBeUndefined();
+    state.deviceReads.push(target);
+    if (state.unreadableDevice === target) throw new Error('device went offline');
+    return { ok: true, result: { providers: state.providers.get(target) ?? [] } };
+  },
+}));
+vi.mock('../../remote-agent/controller/deviceCatalog.desktop', () => ({
+  readRemotePluginEngines: async (target: string, opts: { preSend(): void }) => {
+    opts.preSend();
+    state.deviceReads.push(target);
+    return (state.acpHarnesses.get(target) ?? []).map((engine) => ({
+      ...engine,
+      name: engine.key,
+      models: [{ id: 'plugin-model', label: 'Plugin model' }],
+      permissionModes: [{ id: 'ask' }, { id: 'acceptEdits' }],
+      defaultPermissionMode: 'ask',
+    }));
   },
 }));
 vi.mock('../../device-link/filePeer', () => ({ tryUploadPeerAttachment: async (...args: unknown[]) => {
@@ -242,6 +294,10 @@ vi.mock('../../device-link/remoteAttachment', () => ({
     await fs.writeFile(destination, state.uploadedBytes.get(ref.ossKey)!);
   },
 }));
+vi.mock('../moveRetryCore', async (original) => ({
+  ...(await original<typeof import('../moveRetryCore')>()),
+  MOVE_RETRY_DELAYS_MS: [1, 1, 1],
+}));
 vi.mock('../../security/trustedAppRenderer', () => ({ assertTrustedAppRendererEvent() {} }));
 vi.mock('../../cindy-media/refCompensationJournal.desktop', () => ({
   captureMediaRefCompensationScope: () => ({}),
@@ -257,10 +313,12 @@ vi.mock('../../maker-host', () => ({
   }),
 }));
 vi.mock('../../maker-host/createDesktopProviderService', () => ({
-  getDesktopProviderService: () => ({ listProviders: async () => [] }),
+  getDesktopProviderService: () => ({ listProviders: async () => state.providers.get(device()) ?? [] }),
 }));
-vi.mock('../../maker-host/model-route-guard', () => ({
-  pickEnabledFallbackModel: () => ({ model: 'target-model', providerId: 'target-provider' }),
+vi.mock('../../maker-host/model-route-guard', async (original) => ({
+  ...(await original<typeof import('../../maker-host/model-route-guard')>()),
+  pickEnabledFallbackModel: (_views: unknown, agent: string) =>
+    state.onlyEngine && agent !== state.onlyEngine ? null : state.fallbackModel,
 }));
 vi.mock('../../cindy-brain/pluginHarnesses', () => ({
   getPluginHarnessRegistry: () => ({
@@ -294,23 +352,9 @@ vi.mock('../../session-share/sessionShareExport', () => ({
         : [];
     for (const transcript of staged)
       await fs.writeFile(path.join(external!.dir, transcript.file), state.transcript);
-    const sourceRow = state.rows.get('A')?.get('fork');
-    const workerRows = state.workers
-      .map((id) => state.rows.get('A')?.get(id))
-      .filter((row): row is Record<string, unknown> => Boolean(row));
-    const isAcpLead = sourceRow?.agentKind === 'acp';
-    const hasAcpWorker = workerRows.some((row) => row.agentKind === 'acp');
-    const hasBuiltinWorker = workerRows.some((row) => row.agentKind !== 'acp');
-    const fidelity = isAcpLead
-      ? hasBuiltinWorker
-        ? 'partial'
-        : 'db-only'
-      : hasAcpWorker
-        ? 'partial'
-        : 'full';
     return {
       status: 'ok',
-      fidelity,
+      fidelity: packagedFidelity(),
       missingTranscripts: [],
       ...state.exportMedia,
       ...(external ? { externalTranscripts: staged } : {}),
@@ -326,20 +370,11 @@ vi.mock('../../session-share/sessionShareImport', () => ({
     const agentKind = (sourceRow?.agentKind as 'cc' | 'codex' | 'pi' | 'acp') ?? 'cc';
     const acpWorkers = workerRows.filter((row) => row.agentKind === 'acp');
     const hasAcpWorker = acpWorkers.length > 0;
-    const hasBuiltinWorker = workerRows.some((row) => row.agentKind !== 'acp');
-    const fidelity =
-      agentKind === 'acp'
-        ? hasBuiltinWorker
-          ? 'partial'
-          : 'db-only'
-        : hasAcpWorker
-          ? 'partial'
-          : 'full';
     return {
       draftId: 'draft',
       encrypted: false,
       preview: {
-        fidelity,
+        fidelity: packagedFidelity(),
         orcaWorkerCount: state.workers.length,
         agentKind,
         ...(agentKind === 'acp'
@@ -358,9 +393,10 @@ vi.mock('../../session-share/sessionShareImport', () => ({
   },
   cancelShareDraft() {},
   commitShareImport: async (
-    _opts: unknown,
+    opts: { draftPrefs?: ShareImportDraftPrefs },
     scope: {
       migration: {
+        memberPrefs?: ReadonlyMap<string, ShareImportDraftPrefs>;
         sessionId: string;
         workingDir: string;
         workers?: Array<{ sessionId: string; sourceSessionId: string; workingDir: string }>;
@@ -371,6 +407,7 @@ vi.mock('../../session-share/sessionShareImport', () => ({
     },
   ) => {
     state.imports();
+    state.importPrefs = new Map([[scope.migration.sessionId, opts.draftPrefs], ...(scope.migration.memberPrefs ?? [])]);
     scope.migration.beforeCommit?.();
     if (state.importRejects) {
       const code = state.importRejects;
@@ -383,20 +420,7 @@ vi.mock('../../session-share/sessionShareImport', () => ({
         content: await fs.readFile(file, 'utf8'),
       });
     const sourceRow = state.rows.get('A')?.get('fork');
-    const workerRows = state.workers
-      .map((id) => state.rows.get('A')?.get(id))
-      .filter((row): row is Record<string, unknown> => Boolean(row));
     const agentKind = (sourceRow?.agentKind as 'cc' | 'codex' | 'pi' | 'acp') ?? 'cc';
-    const hasAcpWorker = workerRows.some((row) => row.agentKind === 'acp');
-    const hasBuiltinWorker = workerRows.some((row) => row.agentKind !== 'acp');
-    const fidelity =
-      agentKind === 'acp'
-        ? hasBuiltinWorker
-          ? 'partial'
-          : 'db-only'
-        : hasAcpWorker
-          ? 'partial'
-          : 'full';
     const { sessionId, workingDir } = scope.migration;
     state.rows.get(device())!.set(sessionId, {
       id: sessionId,
@@ -427,7 +451,7 @@ vi.mock('../../session-share/sessionShareImport', () => ({
       state.importsFail = false;
       throw new Error('DB committed but acknowledgement lost');
     }
-    return { fidelity };
+    return { fidelity: packagedFidelity() };
   },
 }));
 vi.mock('../workspace', async (original) => ({
@@ -569,6 +593,7 @@ describe('resumable cross-computer copy', () => {
     state.close.mockClear();
     state.remove.mockReset();
     state.loseReply = '';
+    state.refuseReceive = 0;
     state.importsFail = false;
     state.afterImport = undefined;
     state.revoked = false;
@@ -581,6 +606,13 @@ describe('resumable cross-computer copy', () => {
     state.workers = [];
     state.estimateLimits = [];
     state.oldTargetNoAcp = false;
+    state.noAnyModelTarget = false;
+    state.providers.clear();
+    state.deviceReads = [];
+    state.unreadableDevice = '';
+    state.fallbackModel = { model: 'target-model', providerId: 'target-provider' };
+    state.importPrefs.clear();
+    state.onlyEngine = null;
     state.acpHarnesses.clear();
     state.timeoutAction = '';
     state.offlineError = null;
@@ -973,13 +1005,13 @@ describe('resumable cross-computer copy', () => {
     expect(state.exported).not.toHaveBeenCalled();
   });
 
-  it('rejects a task whose agent runs on another computer with MIGRATION_REMOTE_AGENT_UNSUPPORTED while keeping same-machine project move available', async () => {
+  it('copies no task whose agent runs on another computer, while estimates and same-machine project moves stay available', async () => {
     const row = state.rows.get('A')!.get('fork')!;
     row.agentDeviceId = 'B';
     await expect(start()).rejects.toThrow('MIGRATION_REMOTE_AGENT_UNSUPPORTED');
-    await expect(
-      requestTaskMigration({ action: 'estimate', sessionId: 'fork' }),
-    ).rejects.toThrow('MIGRATION_REMOTE_AGENT_UNSUPPORTED');
+    expect(
+      (await requestTaskMigration({ action: 'estimate', sessionId: 'fork' })).estimate,
+    ).toMatchObject({ fileCount: 1, bytes: 8 });
     expect(state.exported).not.toHaveBeenCalled();
     expect(state.snapshot).not.toHaveBeenCalled();
 
@@ -2740,6 +2772,186 @@ describe('resumable cross-computer copy', () => {
       expect(state.snapshot).not.toHaveBeenCalled();
     });
 
+    const queued = JSON.stringify([{
+      clientId: 'queued', text: 'pending', persistedContent: '"pending"', chatMessage: {},
+      createOpts: { agentKind: 'claude-code' },
+    }]);
+
+    it('lets queued messages finish first, then moves without asking again', async () => {
+      const row = state.rows.get('A')!.get('fork')!;
+      row.payload = queued;
+      state.boundaryBusy = true;
+      host.hasInputSince.mockResolvedValue(true);
+      expect(
+        (await requestTaskMigration({ action: 'move-info', sessionId: 'fork' })).moveInfo,
+      ).toMatchObject({ running: true, queued: true });
+      expect(await startMove({ autoContinue: false, whenRunning: 'stop' })).toMatchObject({
+        waitingForTurn: true, waitingFor: 'queue',
+      });
+      expect(host.stopTurn).not.toHaveBeenCalled();
+      state.boundaryBusy = false;
+      idle('fork');
+      await vi.waitFor(() => expect(state.drain).toHaveBeenCalled());
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(migrationScope().read('fork')).toMatchObject({ stage: 'preparing', waitingFor: 'queue' });
+      expect(state.snapshot).not.toHaveBeenCalled();
+      row.payload = '[]';
+      idle('fork');
+      expect(await moved()).not.toHaveProperty('waitingFor');
+    });
+
+    it('does not wait on queued messages that nothing will send', async () => {
+      state.rows.get('A')!.get('fork')!.payload = queued;
+      await expect(startMove({ autoContinue: false })).rejects.toThrow('MIGRATION_TASK_QUEUED');
+      expect(
+        (await requestTaskMigration({ action: 'move-info', sessionId: 'fork' })).moveInfo,
+      ).toMatchObject({ blocked: 'MIGRATION_TASK_QUEUED' });
+    });
+
+    it.each(['before', 'while'] as const)(
+      'waits for another task in the same folder that started %s the move began',
+      async (when) => {
+        if (when === 'before') state.siblingRunning = true;
+        else host.patched.mockImplementationOnce(() => { state.siblingRunning = true; });
+        await startMove({ autoContinue: false });
+        await vi.waitFor(async () =>
+          expect(await requestTaskMigration({ action: 'status', sessionId: 'fork' })).toMatchObject({
+            stage: 'preparing', waitingForTurn: true, waitingFor: 'directory', running: false,
+          }),
+        );
+        expect(readTaskMoveState('fork')).toBeNull();
+        expect(state.snapshot).not.toHaveBeenCalled();
+        state.siblingRunning = false;
+        idle('sibling');
+        await moved();
+        expect(state.imports).toHaveBeenCalledOnce();
+      },
+    );
+
+    it('says it is waiting for the folder when another task takes it before the turn ends', async () => {
+      state.boundaryBusy = true;
+      await startMove({ autoContinue: false });
+      state.siblingRunning = true;
+      state.boundaryBusy = false;
+      idle('fork');
+      await vi.waitFor(async () =>
+        expect(await requestTaskMigration({ action: 'status', sessionId: 'fork' })).toMatchObject({
+          stage: 'preparing', waitingForTurn: true, waitingFor: 'directory',
+        }),
+      );
+      state.siblingRunning = false;
+      idle('sibling');
+      await moved();
+    });
+
+    it('resumes by itself after Cindy restarted while packing', async () => {
+      state.boundaryBusy = true;
+      await startMove({ autoContinue: false });
+      const journal = migrationScope();
+      const record = journal.read('fork');
+      if (record?.kind !== 'outgoing') throw new Error('Expected an outgoing move');
+      journal.save({ ...record, waitingForTurn: undefined });
+      state.boundaryBusy = false;
+      const status = () => requestTaskMigration({ action: 'status', sessionId: 'fork' });
+      expect(await status()).toMatchObject({ stage: 'preparing', running: false });
+      expect(await status()).toMatchObject({ stage: 'preparing', running: false });
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 11_000);
+      try {
+        expect((await status()).running).toBe(true);
+      } finally {
+        clock.mockRestore();
+      }
+      await moved();
+      expect(state.imports).toHaveBeenCalledOnce();
+    });
+
+    it('packs again by itself when the project changes underneath it', async () => {
+      state.snapshot.mockImplementationOnce(() => { throw new Error('MIGRATION_WORKSPACE_CHANGED'); });
+      await startMove({ autoContinue: false });
+      await moved();
+      expect(state.snapshot).toHaveBeenCalledTimes(2);
+      expect(state.imports).toHaveBeenCalledOnce();
+    });
+
+    it('sends again by itself after a dropped connection', async () => {
+      const { DeviceLinkError } = await import('@cindy/device-link');
+      state.uploadedProgress.mockRejectedValueOnce(new DeviceLinkError('PEER_RESET', 'peer reset'));
+      await startMove({ autoContinue: false });
+      await moved();
+      expect(state.snapshot).toHaveBeenCalledOnce();
+      expect(state.imports).toHaveBeenCalledOnce();
+    });
+
+    it('sends again by itself when the other computer could not finish receiving', async () => {
+      state.refuseReceive = 2;
+      await startMove({ autoContinue: false });
+      await moved();
+      expect(state.refuseReceive).toBe(0);
+      expect(state.snapshot).toHaveBeenCalledOnce();
+      expect(state.imports).toHaveBeenCalledOnce();
+    });
+
+    it('unlocks the task here when the other computer never became reachable', async () => {
+      const { DeviceLinkError } = await import('@cindy/device-link');
+      await startMove({ autoContinue: false });
+      state.offlineError = new DeviceLinkError('DEVICE_OFFLINE', 'offline');
+      expect(await settled()).toMatchObject({ stage: 'cancelled', error: 'DEVICE_OFFLINE' });
+      expect(readTaskMoveState('fork')).toBeNull();
+      expect(state.imports).not.toHaveBeenCalled();
+    });
+
+    describe('when it is unclear whether the task arrived', () => {
+      const checkAfter = async (ms: number) => {
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + ms);
+        try {
+          await requestTaskMigration({ action: 'status', sessionId: 'fork' });
+        } finally {
+          clock.mockRestore();
+        }
+        return settled();
+      };
+
+      it('finds out by itself, without sending the project twice', async () => {
+        state.loseReply = 'receive';
+        await startMove({ autoContinue: false });
+        expect(await settled()).toMatchObject({ stage: 'transferring', confirming: true });
+        const sent = state.uploadSizes.length;
+        await checkAfter(31_000);
+        await moved();
+        expect(state.uploadSizes).toHaveLength(sent);
+        expect(state.imports).toHaveBeenCalledOnce();
+      });
+
+      it('sends it once more when the other computer stopped halfway', async () => {
+        state.importsFail = true;
+        await startMove({ autoContinue: false });
+        expect(await settled()).toMatchObject({ stage: 'transferring', confirming: true });
+        const sent = state.uploadSizes.length;
+        expect(await checkAfter(31_000)).toMatchObject({ stage: 'transferring', confirming: true });
+        expect(await checkAfter(61_000)).toMatchObject({ stage: 'transferring', confirming: true });
+        expect(state.uploadSizes).toHaveLength(sent);
+        await checkAfter(121_000);
+        await moved();
+        expect(state.uploadSizes).toHaveLength(sent * 2);
+        expect(state.imports).toHaveBeenCalledOnce();
+      });
+    });
+
+    it('stops trying as soon as the user cancels', async () => {
+      const retryCore = await import('../moveRetryCore');
+      const assertCurrent = vi.fn();
+      const abort = new AbortController();
+      const step = vi.fn(async () => { throw new Error('MIGRATION_TIMEOUT'); });
+      const attempt = retryCore.withMoveRetries(step, {
+        delays: [3_600_000], signal: abort.signal, assertCurrent, mayRecover: () => true, retrying: () => {
+          assertCurrent.mockImplementation(() => { throw new Error('MIGRATION_CANCELLED'); });
+          abort.abort();
+        },
+      });
+      await expect(attempt).rejects.toThrow('MIGRATION_CANCELLED');
+      expect(step).toHaveBeenCalledOnce();
+    });
+
     it('stops the running turn when asked to and then moves', async () => {
       state.boundaryBusy = true;
       const started = await startMove({ autoContinue: true, whenRunning: 'stop' });
@@ -2908,18 +3120,171 @@ describe('resumable cross-computer copy', () => {
       expect(state.snapshot).not.toHaveBeenCalled();
     });
 
-    it('reports MIGRATION_REMOTE_AGENT_UNSUPPORTED on move-info and startMove once the task switches to another computer’s agent', async () => {
-      const row = state.rows.get('A')!.get('fork')!;
-      expect(
-        (await requestTaskMigration({ action: 'move-info', sessionId: 'fork' })).moveInfo?.blocked,
-      ).toBeUndefined();
-      row.agentDeviceId = 'B';
-      await expect(startMove({ autoContinue: true })).rejects.toThrow('MIGRATION_REMOTE_AGENT_UNSUPPORTED');
-      expect(
-        (await requestTaskMigration({ action: 'move-info', sessionId: 'fork' })).moveInfo,
-      ).toMatchObject({ blocked: 'MIGRATION_REMOTE_AGENT_UNSUPPORTED' });
-      expect(state.exported).not.toHaveBeenCalled();
-      expect(state.snapshot).not.toHaveBeenCalled();
+    describe('choosing the model a moved task continues with', () => {
+      const catalog = (...models: string[]): ProviderView[] => [
+        {
+          id: 'shared-source',
+          name: 'Shared source',
+          connected: true,
+          remoteInvocationEnabled: true,
+          agents: ['claude-code', 'codex'],
+          routing: { 'claude-code': {}, codex: {} },
+          models: Object.fromEntries(
+            ['claude-code', 'codex'].map((agent) => [
+              agent,
+              models.map((id) => ({ id, name: id, efforts: ['high'], defaultEffort: 'high' })),
+            ]),
+          ),
+        } as unknown as ProviderView,
+      ];
+      const kept = {
+        model: 'opus',
+        effort: 'high',
+        permissionMode: 'acceptEdits',
+        planMode: 1,
+        fastMode: 0,
+        providerId: 'shared-source',
+      };
+      const task = (id = 'fork') => state.rows.get('A')!.get(id)!;
+      const arrived = (id: string) => state.importPrefs.get(id);
+      const arrivalNote = (id: string) =>
+        host.writeDivider.mock.calls.find(([session, key]) => session === id && key.endsWith(':in'))?.[2];
+      const arrive = async (autoContinue = true) => {
+        await startMove({ autoContinue });
+        const id = (await moved()).targetSessionId!;
+        await vi.waitFor(() => expect(arrivalNote(id)).toBeDefined());
+        return id;
+      };
+      beforeEach(() => Object.assign(task(), kept));
+
+      it('uses the same model on the computer it arrives on without asking the one it left', async () => {
+        state.providers.set('A', catalog('opus'));
+        state.providers.set('B', catalog('opus'));
+        const id = await arrive();
+        expect(arrived(id)).toMatchObject({
+          model: 'opus', providerId: 'shared-source', permissionMode: 'acceptEdits', planMode: true,
+        });
+        expect(arrived(id)).not.toHaveProperty('agentDeviceId');
+        expect(arrived(id)).not.toHaveProperty('handoffOnly');
+        expect(arrivalNote(id)).toEqual({ direction: 'in', from: 'Laptop', to: 'Studio' });
+        expect(state.deviceReads).toEqual([]);
+        await vi.waitFor(() => expect(host.continueTask).toHaveBeenCalledOnce());
+      });
+
+      it('keeps the model of the computer it left when the destination lacks it', async () => {
+        state.providers.set('A', catalog('opus'));
+        state.providers.set('B', catalog('sonnet'));
+        const id = await arrive();
+        expect(arrived(id)).toMatchObject({
+          model: 'opus', providerId: 'shared-source', permissionMode: 'acceptEdits',
+          agentDeviceId: 'A', handoffOnly: true,
+        });
+        expect(arrivalNote(id)).toEqual({
+          direction: 'in', from: 'Laptop', to: 'Studio', modelHost: 'Laptop',
+        });
+        await vi.waitFor(() => expect(host.continueTask).toHaveBeenCalledOnce());
+      });
+
+      it.each(['missing', 'unreachable', 'not open to other computers'] as const)(
+        'continues on a local model when the one it used is %s',
+        async (reason) => {
+          const offered = reason === 'missing' ? [] : catalog('opus');
+          if (reason === 'not open to other computers') offered[0].remoteInvocationEnabled = false;
+          state.providers.set('A', offered);
+          state.unreadableDevice = reason === 'unreachable' ? 'A' : '';
+          const id = await arrive();
+          expect(arrived(id)).toMatchObject({
+            model: 'target-model', providerId: 'target-provider', permissionMode: 'acceptEdits',
+          });
+          expect(arrived(id)).not.toHaveProperty('agentDeviceId');
+          expect(arrivalNote(id)).toMatchObject({ model: { from: 'opus', to: 'target-model' } });
+        },
+      );
+
+      it('still arrives without any usable model, and waits for one to be chosen', async () => {
+        state.fallbackModel = null;
+        const id = await arrive();
+        expect(state.rows.get('B')!.has(id)).toBe(true);
+        expect(arrived(id)).toMatchObject({ model: 'opus', handoffOnly: true });
+        expect(arrived(id)).not.toHaveProperty('agentDeviceId');
+        expect(arrivalNote(id)).toMatchObject({ needsModel: true });
+        expect(host.continueTask).not.toHaveBeenCalled();
+        expect(readTaskMoveState('fork')?.state).toBe('moved');
+      });
+
+      it('continues on another engine when nothing there runs the one it used', async () => {
+        state.onlyEngine = 'codex';
+        const id = await arrive();
+        expect(arrived(id)).toMatchObject({
+          agentKind: 'codex', model: 'target-model', providerId: 'target-provider',
+          permissionMode: 'acceptEdits', handoffOnly: true,
+        });
+        expect(arrivalNote(id)).toMatchObject({ model: { from: 'opus', to: 'target-model' } });
+        await vi.waitFor(() => expect(host.continueTask).toHaveBeenCalledOnce());
+      });
+
+      it('moves a plugin-engine task to a computer without that plugin', async () => {
+        Object.assign(task(), {
+          agentKind: 'acp', providerId: 'acp-plugin:dsh-acp:dsh', model: 'plugin-model',
+        });
+        state.acpHarnesses.set('A', [{ key: 'dsh-acp:dsh', availability: { state: 'available' } }]);
+        const id = await arrive();
+        expect(arrived(id)).toMatchObject({
+          model: 'plugin-model', providerId: 'acp-plugin:dsh-acp:dsh', agentDeviceId: 'A', handoffOnly: true,
+        });
+        expect(arrivalNote(id)).toMatchObject({ modelHost: 'Laptop' });
+      });
+
+      it('keeps using a third computer that already runs the task', async () => {
+        names.C = 'Server';
+        task().agentDeviceId = 'C';
+        state.providers.set('C', catalog('opus'));
+        expect(
+          (await requestTaskMigration({ action: 'move-info', sessionId: 'fork' })).moveInfo,
+        ).toMatchObject({ anyModel: true });
+        const id = await arrive();
+        expect(state.deviceReads).toEqual(['C']);
+        expect(arrived(id)).toMatchObject({ model: 'opus', agentDeviceId: 'C', handoffOnly: true });
+        expect(arrivalNote(id)).toMatchObject({ modelHost: 'Server' });
+      });
+
+      it('runs locally again once the task reaches the computer that provided its model', async () => {
+        task().agentDeviceId = 'B';
+        state.providers.set('B', catalog('opus'));
+        const id = await arrive();
+        expect(arrived(id)).toMatchObject({ model: 'opus', providerId: 'shared-source', handoffOnly: true });
+        expect(arrived(id)).not.toHaveProperty('agentDeviceId');
+        expect(arrivalNote(id)).toEqual({ direction: 'in', from: 'Laptop', to: 'Studio' });
+        expect(state.deviceReads).toEqual([]);
+      });
+
+      it('decides separately for every member of a team', async () => {
+        await team();
+        Object.assign(task('shared-worker'), { model: 'gpt', agentKind: 'codex' });
+        state.providers.set('A', catalog('opus', 'gpt'));
+        state.providers.set('B', catalog('opus'));
+        const id = await arrive();
+        const receipt = state.context.run({ device: 'B' }, () => migrationScope().readIncoming(id))!;
+        const worker = (source: string) =>
+          receipt.workers!.find((member) => member.sourceSessionId === source)!.sessionId;
+        expect(arrived(id)).not.toHaveProperty('agentDeviceId');
+        expect(arrived(worker('separate-worker'))).not.toHaveProperty('agentDeviceId');
+        expect(arrived(worker('shared-worker'))).toMatchObject({ model: 'gpt', agentDeviceId: 'A' });
+        expect(arrivalNote(worker('shared-worker'))).toMatchObject({ modelHost: 'Laptop' });
+        expect(arrivalNote(worker('separate-worker'))).not.toHaveProperty('modelHost');
+      });
+
+      it('asks to update a destination that cannot receive a borrowed model', async () => {
+        state.noAnyModelTarget = true;
+        task().agentDeviceId = 'C';
+        await expect(startMove({ autoContinue: true })).rejects.toThrow('MIGRATION_UNSUPPORTED');
+        Object.assign(task(), {
+          agentDeviceId: null, agentKind: 'acp', providerId: 'acp-plugin:dsh-acp:dsh',
+        });
+        await expect(startMove({ autoContinue: true })).rejects.toThrow('MIGRATION_TARGET_MODEL_UNAVAILABLE');
+        expect(state.snapshot).not.toHaveBeenCalled();
+        expect(readTaskMoveState('fork')).toBeNull();
+      });
     });
 
     it('moves the whole team and locks every member', async () => {

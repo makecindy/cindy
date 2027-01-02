@@ -115,6 +115,7 @@ export interface BotGroupOutboxEntry extends BotGroupOutboxDraft {
   deliveryPending?: true;
   unsubmitted?: true;
   prepareStorageFailure?: BotGroupOutboxOwner;
+  rateLimitStopped?: true;
   enqueueOperationId?: string;
   legacyNeedsExplicitSubmit?: boolean;
 }
@@ -247,13 +248,15 @@ function applyCoordinatorResult(result: BotGroupOutboxCommandResult, full = fals
     const row = hostOwnsOutbox && raw.status !== 'sent' && !isExplicitBotGroupOutboxSubmission(raw)
       ? { ...raw, status: 'failed' as const, legacyNeedsExplicitSubmit: true }
       : raw;
+    const rateLimitStopped = !hostOwnsOutbox && value.status === 'failed' && value.postRateLimited === true
+      && value.retryAt !== undefined && row.retryable === true;
     const group = groupOf(row.input.groupId);
     const previous = group.entries.find(entry => entry.input.clientId === row.input.clientId);
     const failure = previous?.prepareStorageFailure;
     const keepFailure = sameInstance && failure && isDataOwnerGenerationCurrent(failure)
       && previous.entryRevision === row.entryRevision && row.status === 'sending' && row.unsubmitted && !row.editHold;
     group.entries = [...group.entries.filter(entry => entry.input.clientId !== row.input.clientId),
-      keepFailure ? { ...row, prepareStorageFailure: failure } : row]
+      keepFailure ? { ...row, prepareStorageFailure: failure } : rateLimitStopped ? { ...row, rateLimitStopped } : row]
       .sort((a, b) => (a.queueOrdinal ?? Infinity) - (b.queueOrdinal ?? Infinity));
   }
   emit();
@@ -1148,7 +1151,8 @@ export function getBotGroupOutboxBlockedIds(groupId: string): ReadonlySet<string
   const head = entries.find(waitingForSend);
   if (!coordinator() || !head || head.input.conversationKind !== undefined || head.queueOrdinal === undefined) return blocked;
   const localFailure = head.prepareStorageFailure && isDataOwnerGenerationCurrent(head.prepareStorageFailure);
-  if (!localFailure && (head.status !== 'failed' || head.retryable !== false
+  const rateLimitStopped = head.status === 'failed' && head.rateLimitStopped;
+  if (!localFailure && !rateLimitStopped && (head.status !== 'failed' || head.retryable !== false
     || head.retryAt !== undefined || !head.errorKey)) return blocked;
   const ordinals = new Set<number>();
   for (const entry of entries) {
@@ -1158,7 +1162,8 @@ export function getBotGroupOutboxBlockedIds(groupId: string): ReadonlySet<string
     if (ordinal === undefined) continue;
     if (!Number.isSafeInteger(ordinal) || ordinal <= 0 || ordinals.has(ordinal)) return new Set();
     ordinals.add(ordinal);
-    if (ordinal > head.queueOrdinal && entry.status === 'sending' && entry.retryAt === undefined && waitingForSend(entry)) {
+    if (ordinal > head.queueOrdinal && entry.status === 'sending' && entry.retryAt === undefined && waitingForSend(entry)
+      && (!rateLimitStopped || (entry.unsubmitted && entry.prepared === undefined))) {
       blocked.add(entry.input.clientId);
     }
   }

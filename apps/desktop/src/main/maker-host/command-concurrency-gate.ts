@@ -85,6 +85,10 @@ function slotKey(sessionId: string, toolUseId: string): string {
   return `${sessionId}\0${toolUseId}`;
 }
 
+function creditKey(sessionId: string, heavy: boolean): string {
+  return `${sessionId}\0${heavy ? 'heavy' : 'light'}`;
+}
+
 export function createCommandConcurrencyGate(
   options: CommandConcurrencyGateOptions,
 ): CommandConcurrencyGate {
@@ -156,7 +160,13 @@ export function createCommandConcurrencyGate(
     }
   }
 
+  function clearRefusedCredit(slot: Pick<Slot, 'sessionId' | 'heavy' | 'background'>): void {
+    if (slot.heavy) refusedSince.delete(creditKey(slot.sessionId, true));
+    if (!slot.background) refusedSince.delete(creditKey(slot.sessionId, false));
+  }
+
   function admit(slot: Slot): void {
+    clearRefusedCredit(slot);
     running.set(slotKey(slot.sessionId, slot.toolUseId), {
       toolUseId: slot.toolUseId,
       sessionId: slot.sessionId,
@@ -194,7 +204,6 @@ export function createCommandConcurrencyGate(
     lastOverflowAt = at;
     removeWaiter(waiter);
     admit(waiter);
-    refusedSince.delete(waiter.sessionId);
     log.warn('command gate queue wait timed out, admitting one over limit', {
       toolUseId: waiter.toolUseId,
       sessionId: waiter.sessionId,
@@ -206,18 +215,27 @@ export function createCommandConcurrencyGate(
     settleWaiter(waiter, 'wait-timeout');
   }
 
-  function inheritedQueuedAt(sessionId: string, at: number): number {
+  function takeInheritedQueuedAt(sessionId: string, heavy: boolean, at: number): number {
     for (const [id, entry] of refusedSince) {
       if (at - entry.refusedAt >= queueWaitMaxMs) refusedSince.delete(id);
     }
-    return refusedSince.get(sessionId)?.queuedAt ?? at;
+    const key = creditKey(sessionId, heavy);
+    const entry = refusedSince.get(key);
+    if (!entry) return at;
+    refusedSince.delete(key);
+    return entry.queuedAt;
   }
 
   function refuseExpired(): void {
     const at = now();
     for (const waiter of queue.filter((item) => item.giveUpAt <= at)) {
       removeWaiter(waiter);
-      refusedSince.set(waiter.sessionId, { queuedAt: waiter.queuedAt, refusedAt: at });
+      const key = creditKey(waiter.sessionId, waiter.heavy);
+      const existing = refusedSince.get(key);
+      const queuedAt = existing && at - existing.refusedAt < queueWaitMaxMs
+        ? Math.min(existing.queuedAt, waiter.queuedAt)
+        : waiter.queuedAt;
+      refusedSince.set(key, { queuedAt, refusedAt: at });
       settleWaiter(waiter, 'refused');
     }
   }
@@ -230,7 +248,6 @@ export function createCommandConcurrencyGate(
       if (!fits(waiter, limit)) continue;
       removeWaiter(waiter);
       admit(waiter);
-      refusedSince.delete(waiter.sessionId);
       settleWaiter(waiter, 'queued');
     }
     admitOverdue(limit);
@@ -262,7 +279,7 @@ export function createCommandConcurrencyGate(
       const at = now();
       const waiter: Waiter = {
         ...slot,
-        queuedAt: inheritedQueuedAt(sessionId, at),
+        queuedAt: takeInheritedQueuedAt(sessionId, heavy, at),
         giveUpAt: args.giveUpAfterMs === undefined ? Infinity : at + args.giveUpAfterMs,
         resolve,
         signal,
@@ -334,6 +351,10 @@ export function createCommandConcurrencyGate(
     reason: string,
     releaseOptions?: { mainThreadOnly?: boolean; subagentId?: string; foregroundOnly?: boolean },
   ): void {
+    if (!releaseOptions?.foregroundOnly && !releaseOptions?.mainThreadOnly && releaseOptions?.subagentId === undefined) {
+      refusedSince.delete(creditKey(sessionId, true));
+      refusedSince.delete(creditKey(sessionId, false));
+    }
     const matchesTarget = (slot: Slot): boolean => {
       if (slot.sessionId !== sessionId) return false;
       if (releaseOptions?.foregroundOnly && slot.background) return false;

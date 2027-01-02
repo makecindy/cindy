@@ -6,6 +6,7 @@ import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy
 import { useAuth } from '@/auth/AuthContext';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { useCloudCompanionHome } from '@/chat/useCloudCompanion';
+import { appNotRunningI18nKey } from '@/device-link/appNotRunningCopy';
 import { useDeviceLinkHomeState } from '@/device-link/deviceLinkStateStore';
 import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { getRemoteResource } from '@/device-link/remoteResources';
@@ -28,7 +29,7 @@ import type { RemoteSession } from './types';
 import { forgetRemoteResource } from '@/device-link/remoteResourceCache';
 
 export const SESSION_ENTRY_LOOKUP_TIMEOUT_MS = 20_000;
-type Lookup = { key: string; status: 'loading' | 'failed' | 'missing' | 'timedOut' | 'loaded'; waitingForChange?: string };
+type Lookup = { key: string; status: 'loading' | 'failed' | 'missing' | 'timedOut' | 'loaded'; waitingForChange?: string; errorKey?: string | null };
 
 function subscribeForeground(onChange: () => void) {
   const subscription = subscribeAppForegroundState(onChange);
@@ -167,7 +168,7 @@ export function CindyMakeSessionGate({ sessionId, deviceId: routeDeviceId, child
           }
           clearTimeout(timeout);
           if (result.status !== 'found') {
-            setLookup({ key, status: result.status });
+            setLookup({ key, ...result });
             return;
           }
           if (revokedDevicesStore.has(result.deviceId)) {
@@ -219,7 +220,7 @@ export function CindyMakeSessionGate({ sessionId, deviceId: routeDeviceId, child
           if (user?.id && cachedRef.current) void forgetRemoteResource(user.id, cachedRef.current.ref.id, deviceId);
           forgetHistory();
         }
-        setLookup({ key, status: denied ? 'missing' : 'failed' });
+        setLookup(denied ? { key, status: 'missing' } : { key, status: 'failed', errorKey: appNotRunningI18nKey(error) });
       })
       .finally(() => clearTimeout(timeout));
     return dispose;
@@ -236,8 +237,9 @@ export function CindyMakeSessionGate({ sessionId, deviceId: routeDeviceId, child
   if (source === 'plugin-page' && renderPage && blockedScope !== scope) return page ? renderPage(page, deviceId) : null;
   if (blockedScope === scope || ((!CINDY_MAKE_ENABLED || renderPage) && source === undefined)) {
     const status = blockedScope === scope ? 'missing' : lookup?.key === key ? lookup.status : 'loading';
+    const errorKey = status === 'failed' ? lookup?.errorKey : null;
     return <SessionEntryStatus title={t('session.entry.title')}
-      copy={t(`session.entry.${status}`)} loading={status === 'loading'} resetHeader onBack={onBack}>
+      copy={t(errorKey ?? `session.entry.${status}`)} loading={status === 'loading'} resetHeader onBack={onBack}>
       {status !== 'loading' ? <MainWindowActionButton action={{
         label: t('session.entry.retry'), testID: 'session.entryRetry',
         onPress: () => setAttempt(value => value + 1),
@@ -346,7 +348,7 @@ export function CompanionHomeEntryResolver({
         ];
         const missing = missingCodes.includes(code ?? '')
           || missingCodes.some((value) => String(error).includes(`[${value}]`));
-        setLookup({ key, status: missing ? 'missing' : 'failed' });
+        setLookup(missing ? { key, status: 'missing' } : { key, status: 'failed', errorKey: appNotRunningI18nKey(error) });
       })
       .finally(() => clearTimeout(timeout));
     return () => {
@@ -359,7 +361,7 @@ export function CompanionHomeEntryResolver({
   return (
     <SessionEntryStatus
       title={t('session.entry.title')}
-      copy={t(`session.entry.${status}`)}
+      copy={t((status === 'failed' && lookup.errorKey) || `session.entry.${status}`)}
       loading={status === 'loading'}
       resetHeader
       onBack={onBack}

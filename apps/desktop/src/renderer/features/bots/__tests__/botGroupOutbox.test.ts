@@ -1927,6 +1927,8 @@ describe('messages held behind a definite refusal', () => {
     coordinated: true, entryRevision: 1, queueOrdinal, enqueueOperationId: clientId, ...patch,
   }) as BotGroupOutboxStoredEntry;
   const direct = { conversationKind: 'direct' as const };
+  const limit = { ...refusal, retryable: true, retryAt: 1, postRateLimited: true };
+  const fresh = { unsubmitted: true };
   async function blocked(entries: BotGroupOutboxStoredEntry[], host = false) {
     mocks.storage = async () => entries;
     mocks.command = async request => ({ ok: true, owner: request.owner, instanceId: 'blocked-test', revision: 1, entries,
@@ -1952,6 +1954,14 @@ describe('messages held behind a definite refusal', () => {
     ['head with retryAt', [stored('head', 1, { ...refusal, retryAt: 1 }), stored('next', 2)]],
     ['retryable rate-limited head', [stored('head', 1, { ...refusal, retryable: true, retryAt: 1 }), stored('next', 2)]],
     ['retryable head', [stored('head', 1, { ...refusal, retryable: true }), stored('next', 2)]],
+    ['rate-limited head without a retry time', [stored('head', 1, { ...limit, retryAt: undefined }), stored('next', 2, fresh)]],
+    ['first rate limit still waiting', [stored('head', 1, { ...limit, status: 'sending' }), stored('next', 2, fresh)]],
+    ['rate-limited head with unknown result', [stored('head', 1, { ...limit, errorKey: 'newChat.remoteOutbox.deliveryUnconfirmed' }), stored('next', 2, fresh)]],
+    ['rate-limited head under edit', [stored('head', 1, { ...limit, editHold: { operationId: 'edit', revision: 1 } }), stored('next', 2, fresh)]],
+    ['rate-limited head on the host', [stored('head', 1, limit), stored('next', 2, fresh)], true],
+    ['follower that may have been submitted', [stored('head', 1, limit), stored('next', 2)]],
+    ['prepared follower behind a rate limit', [stored('head', 1, limit), stored('next', 2, { ...fresh, prepared: [] })]],
+    ['direct rate-limited conversation', [stored('head', 1, limit, direct), stored('next', 2, fresh, direct)]],
     ['head without retryable', [stored('head', 1, { ...refusal, retryable: undefined }), stored('next', 2)]],
     ['head without a reason', [stored('head', 1, { ...refusal, errorKey: undefined }), stored('next', 2)]],
     ['unknown result', [stored('head', 1, { ...refusal, errorKey: 'newChat.remoteOutbox.deliveryUnconfirmed' }), stored('next', 2)]],
@@ -2023,6 +2033,119 @@ describe('messages held behind a definite refusal', () => {
       await vi.advanceTimersByTimeAsync(5_000);
       expect(mocks.send.mock.calls.map(([input]) => input.clientId)).toEqual(['head', 'next']);
     } finally { stop(); vi.unstubAllGlobals(); vi.useRealTimers(); }
+  });
+});
+
+describe('messages held behind a rate-limited head that needs a manual retry', () => {
+  const owner = { dataOwnerId: 'account-1', generation: 0 };
+  const limited = (): BotGroupSendResult => ({ ok: false, errorCode: 'SERVICE_ERROR', message: 'limited',
+    retryAt: Date.now() + 8_000, postRateLimited: true });
+  const sent = async (input: BotGroupSendInput): Promise<BotGroupSendResult> => ({ ok: true, messageId: input.clientId });
+
+  async function twiceLimited() {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
+    vi.stubGlobal('window', new EventTarget());
+    const root = mkdtempSync(path.join(tmpdir(), 'cindy-group-limited-'));
+    tempRoots.push(root);
+    const sender = Object.assign(new EventEmitter(), { isDestroyed: () => false });
+    const listeners = new Set<(event: BotGroupOutboxChanged) => void>();
+    mocks.onOutboxChanged = listener => { listeners.add(listener); return () => { listeners.delete(listener); }; };
+    const seen: string[][] = [];
+    const connect = () => {
+      const main = createBotGroupOutboxStorage({ currentOwner: () => owner, boundaryPending: () => false,
+        ownerRoot: () => root, retain: async () => async () => {}, release: async () => {},
+        publish: event => { for (const listener of listeners) listener(event); } });
+      mocks.storage = request => main.access(request);
+      mocks.command = request => {
+        seen.push([...getBotGroupOutboxBlockedIds('g1')]);
+        return main.command(sender, request);
+      };
+      mocks.mainSend = (input, execution) => main.send(sender, input, execution, mocks.send);
+      return () => main.command(sender, { action: 'snapshot', owner });
+    };
+    let snapshot = connect();
+    mocks.getBotGroup.mockResolvedValue({ ok: true, group: { messages: [] } });
+    mocks.send.mockImplementationOnce(async () => limited()).mockImplementationOnce(async () => limited())
+      .mockImplementation(sent);
+    let stop = startBotGroupOutbox();
+    const advance = async (ms: number) => {
+      await vi.advanceTimersByTimeAsync(ms);
+      for (let i = 0; i < 20; i += 1) await vi.advanceTimersByTimeAsync(0);
+    };
+    await advance(0);
+    await enqueueBotGroupSend(draft({ clientId: 'head' }));
+    await advance(8_000);
+    await enqueueBotGroupSend(draft({ clientId: 'next' }));
+    await enqueueBotGroupSend(draft({ clientId: 'later' }));
+    await advance(35_000);
+    return {
+      advance,
+      seen,
+      blocked: () => [...getBotGroupOutboxBlockedIds('g1')],
+      stored: async () => (await snapshot()).entries,
+      posted: () => mocks.send.mock.calls.map(([input]) => input.clientId),
+      async restart() {
+        stop();
+        resetBotGroupOutboxForTests();
+        snapshot = connect();
+        stop = startBotGroupOutbox();
+        await advance(35_000);
+      },
+      dispose() { stop(); vi.unstubAllGlobals(); vi.useRealTimers(); },
+    };
+  }
+
+  it('names the never-submitted followers, also after restart, until the head is retried', async () => {
+    const queue = await twiceLimited();
+    try {
+      const rows = await queue.stored();
+      expect(rows[0]).toMatchObject({ status: 'failed', retryable: true, postRateLimited: true, retryAt: expect.any(Number) });
+      for (const row of rows.slice(1)) {
+        expect(row).toMatchObject({ status: 'sending', unsubmitted: true });
+        expect(row.prepared).toBeUndefined();
+      }
+      expect(queue.posted()).toEqual(['head', 'head']);
+      expect(queue.blocked()).toEqual(['next', 'later']);
+      await queue.restart();
+      expect(queue.posted()).toEqual(['head', 'head']);
+      expect(queue.blocked()).toEqual(['next', 'later']);
+      retryBotGroupSend('g1', 'head');
+      await queue.advance(0);
+      expect(queue.blocked()).toEqual([]);
+      await queue.advance(5_000);
+      expect(queue.posted()).toEqual(['head', 'head', 'head', 'next', 'later']);
+      expect(queue.blocked()).toEqual([]);
+    } finally { queue.dispose(); }
+  });
+
+  it('stays silent while a manual retry waits, fails again and retries by itself', async () => {
+    const queue = await twiceLimited();
+    try {
+      const attempt = deferred();
+      mocks.send.mockImplementationOnce(() => attempt.promise);
+      retryBotGroupSend('g1', 'head');
+      await queue.advance(0);
+      expect(queue.posted()).toHaveLength(3);
+      expect(queue.blocked()).toEqual([]);
+      queue.seen.length = 0;
+      attempt.resolve({ ok: false, errorCode: 'SERVICE_ERROR', message: '' });
+      await queue.advance(20_000);
+      expect(queue.posted()).toEqual(['head', 'head', 'head', 'head', 'next', 'later']);
+      expect(queue.seen.filter(ids => ids.length)).toEqual([]);
+    } finally { queue.dispose(); }
+  });
+
+  it.each(['edit', 'remove'] as const)('stops naming followers after %s of the head', async action => {
+    const queue = await twiceLimited();
+    const unregister = registerBotGroupComposer('g1', { restore: () => true, notifyFailed: () => {} });
+    try {
+      expect(queue.blocked()).toEqual(['next', 'later']);
+      if (action === 'edit') expect(await editBotGroupSend('g1', 'head')).toBe(true);
+      else await discardFailedBotGroupSend(getBotGroupOutbox('g1')[0]!, owner);
+      expect(queue.blocked()).toEqual([]);
+      await queue.advance(5_000);
+      expect(queue.posted()).toEqual(['head', 'head', 'next', 'later']);
+    } finally { unregister(); queue.dispose(); }
   });
 });
 

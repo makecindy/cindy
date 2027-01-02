@@ -18,6 +18,9 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
   private var peer: RTCPeerConnection?
   private var channel: RTCDataChannel?
   private var moveChannel: RTCDataChannel?
+  private let sendQueue = DispatchQueue(label: "cindy.remote-desktop.send", qos: .userInitiated)
+  private var sendGeneration = 0
+  private var pendingSends = 0
   private var lastReliableSequence = 0
   private var track: RTCVideoTrack?
   private var audioTrack: RTCAudioTrack?
@@ -331,6 +334,7 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
   func stop() {
     guard !stopped else { return }
     stopped = true
+    cancelPendingSends()
     pendingViewChallenge = nil
     for task in [timer, iceTimer, disconnectTimer, firstFrameTimer, statsTimer] { task?.invalidate() }
     if let sink { track?.remove(sink) }
@@ -365,35 +369,69 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
       }
     }
   }
-  func sendInput(_ message: [String: Any]) -> Bool {
-    guard !stopped, !isPresenting(), UIApplication.shared.applicationState == .active,
-          peer?.connectionState == .connected, let channel, channel.readyState == .open,
-          channel.bufferedAmount < 16384, let sequence = RemoteDesktopBridgeNumber.integer(message["sequence"]), sequence >= 0,
-          let events = message["events"] as? [[String: Any]], events.count <= 64 else { return false }
-    if isUnorderedMoveBatch(events), let moveChannel, moveChannel !== channel,
-       moveChannel.readyState == .open, moveChannel.bufferedAmount < 16384 {
-      guard let data = try? JSONSerialization.data(
-        withJSONObject: ["sequence": sequence, "after": lastReliableSequence, "events": events]
-      ), data.count <= 32_768 else { return false }
-      return moveChannel.sendData(RTCDataBuffer(data: data, isBinary: false))
-    }
-    guard let data = try? JSONSerialization.data(withJSONObject: ["sequence": sequence, "events": events]),
-          data.count <= 32_768 else { return false }
-    let sent = channel.sendData(RTCDataBuffer(data: data, isBinary: false))
-    if sent, sequence > lastReliableSequence { lastReliableSequence = sequence }
-    return sent
+  func cancelPendingSends() {
+    sendGeneration &+= 1
   }
-  func sendRequest(_ message: [String: Any]) -> Bool {
-    guard !stopped, !isPresenting(), UIApplication.shared.applicationState == .active,
-          peer?.connectionState == .connected, let channel, channel.readyState == .open,
-          channel.bufferedAmount < 16384,
-          let id = message["id"] as? String, !id.isEmpty, id.utf8.count <= 64,
-          let request = message["request"] as? [String: Any] else { return false }
-    let envelope: [String: Any] = ["type": "request", "id": id, "request": request]
-    guard JSONSerialization.isValidJSONObject(envelope),
-          let data = try? JSONSerialization.data(withJSONObject: envelope),
-          data.count <= 32_768 else { return false }
-    return channel.sendData(RTCDataBuffer(data: data, isBinary: false))
+  private var canSend: Bool {
+    !stopped && !isPresenting() && UIApplication.shared.applicationState == .active
+  }
+  func sendInput(_ message: [String: Any], completion: @escaping (Bool) -> Void) {
+    guard let sequence = RemoteDesktopBridgeNumber.integer(message["sequence"]), sequence >= 0,
+          let events = message["events"] as? [[String: Any]], events.count <= 64 else {
+      completion(false)
+      return
+    }
+    send(["sequence": sequence, "events": events], sequence: sequence,
+         allowMove: isUnorderedMoveBatch(events), completion: completion)
+  }
+  func sendRequest(_ message: [String: Any], completion: @escaping (Bool) -> Void) {
+    guard let id = message["id"] as? String, !id.isEmpty, id.utf8.count <= 64,
+          let request = message["request"] as? [String: Any] else {
+      completion(false)
+      return
+    }
+    send(["type": "request", "id": id, "request": request], completion: completion)
+  }
+  private func send(_ envelope: [String: Any], sequence: Int? = nil, allowMove: Bool = false,
+                    completion: @escaping (Bool) -> Void) {
+    guard canSend, let peer, let channel, pendingSends < 64 else {
+      completion(false)
+      return
+    }
+    let generation = sendGeneration
+    let move = allowMove ? moveChannel : nil
+    pendingSends += 1
+    sendQueue.async { [weak self] in
+      let target = Self.writableChannel(peer, channel, move)
+      let data: Data? = DispatchQueue.main.sync {
+        guard let self, let target, self.sendGeneration == generation, self.canSend,
+              self.peer === peer, self.channel === channel else { return nil }
+        var packet = envelope
+        if target !== channel { packet["after"] = self.lastReliableSequence }
+        guard JSONSerialization.isValidJSONObject(packet),
+              let data = try? JSONSerialization.data(withJSONObject: packet),
+              data.count <= 32_768 else { return nil }
+        return data
+      }
+      let sent = data.map { target?.sendData(RTCDataBuffer(data: $0, isBinary: false)) == true } ?? false
+      DispatchQueue.main.async { [weak self] in
+        if let self {
+          self.pendingSends -= 1
+          if sent, target === channel, let sequence {
+            self.lastReliableSequence = max(self.lastReliableSequence, sequence)
+          }
+        }
+        completion(sent)
+      }
+    }
+  }
+  private static func writableChannel(_ peer: RTCPeerConnection, _ channel: RTCDataChannel,
+                                      _ move: RTCDataChannel?) -> RTCDataChannel? {
+    guard peer.connectionState == .connected, channel.readyState == .open else { return nil }
+    if let move, move !== channel, move.readyState == .open, move.bufferedAmount < 16384 {
+      return move
+    }
+    return channel.bufferedAmount < 16384 ? channel : nil
   }
   func retryDelay(reason: String?, delays: [Double], retries: inout Int) -> Double? {
     if relayAfterDirect && ["connect-timeout", "transport", "disconnected", "candidates"].contains(reason ?? "") {
@@ -535,6 +573,9 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
     DispatchQueue.main.async { [weak self] in
       guard let self, !self.stopped, self.peer === peerConnection else { return }
       self.diagnose("connection", ["stateCode": newState.rawValue])
+      if newState == .disconnected || newState == .failed || newState == .closed {
+        self.cancelPendingSends()
+      }
       if self.privacyActive && (self.wasConnected || self.frameReady) &&
           (newState == .disconnected || newState == .failed || newState == .closed) {
         self.post("channelClosed")
@@ -545,6 +586,8 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
         self.updateFirstFrameDeadline(active: false)
         self.resetStats()
         guard self.disconnectTimer == nil else { return }
+        self.frameReady = false
+        self.sink?.discardPending()
         self.post("reconnecting")
         self.disconnectTimer = Timer.scheduledTimer(withTimeInterval: self.seconds("disconnectedMs", 5_000), repeats: false) { [weak self] _ in self?.fail("disconnected") }
       } else if newState == .connected {
@@ -572,7 +615,7 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
       }
       let sink = RemoteDesktopFrameSink()
       sink.onFrame = { [weak self] frame in
-        guard let self, !self.stopped else { return true }
+        guard let self, !self.stopped, self.disconnectTimer == nil else { return true }
         guard self.onFrame(frame) else { return false }
         if !self.frameReady {
           self.frameReady = true
@@ -654,6 +697,12 @@ private final class RemoteDesktopFrameSink: NSObject, RTCVideoRenderer {
   private var latest: RTCVideoFrame?
   private var revision = 0
   private var queued = false
+  func discardPending() {
+    lock.lock()
+    latest = nil
+    revision &+= 1
+    lock.unlock()
+  }
   func setSize(_ size: CGSize) {}
   func renderFrame(_ frame: RTCVideoFrame?) {
     guard let frame else { return }

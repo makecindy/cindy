@@ -73,7 +73,10 @@ export function createWaitingMoveSettlement<S extends WaitingScope>(ports: {
       if (!host || !boundary || ports.running(scope, sessionId)) return;
       const members = ports.members(record);
       let keep: string | undefined;
-      const input = await host.hasInputSince(members, record.waitingForTurn);
+      let directoryBusy = false;
+      const wroteHere = async () =>
+        record.waitingFor !== 'queue' && await host.hasInputSince(members, record.waitingForTurn);
+      const input = await wroteHere();
       if (!waiting.resume(pending)) return;
       if (input) keep = 'MIGRATION_KEPT_HERE';
       else {
@@ -84,8 +87,10 @@ export function createWaitingMoveSettlement<S extends WaitingScope>(ports: {
           await ports.inspect(scope, sessionId);
         } catch (error) {
           const code = migrationErrorCode(error);
-          if (code === 'MIGRATION_TASK_RUNNING') return;
-          keep = code === 'MIGRATION_TASK_QUEUED' ? 'MIGRATION_KEPT_HERE' : code;
+          directoryBusy = code === 'MIGRATION_SHARED_DIRECTORY_BUSY';
+          if (code === 'MIGRATION_TASK_RUNNING' || (directoryBusy && record.waitingFor === 'directory')) return;
+          if (code === 'MIGRATION_TASK_QUEUED' && record.waitingFor === 'queue') return;
+          if (!directoryBusy) keep = code === 'MIGRATION_TASK_QUEUED' ? 'MIGRATION_KEPT_HERE' : code;
         }
       }
       if (!waiting.resume(pending)) return;
@@ -96,17 +101,23 @@ export function createWaitingMoveSettlement<S extends WaitingScope>(ports: {
           async (lock) => {
             if (!lock.held || !waiting.resume(pending) || ports.running(scope, sessionId)) return;
             if (!isDeepStrictEqual(scope.read(sessionId), record)) return;
-            if (!keep && await host.hasInputSince(members, record.waitingForTurn))
+            if (!keep && await wroteHere())
               keep = 'MIGRATION_KEPT_HERE';
             if (!waiting.resume(pending) || !isDeepStrictEqual(scope.read(sessionId), record)) return;
             if (keep) {
-              const cancelled: Outgoing = { ...record, stage: 'cancelled', error: keep, waitingForTurn: undefined };
+              const cancelled: Outgoing = { ...record, stage: 'cancelled', error: keep, waitingForTurn: undefined, waitingFor: undefined };
               finishCancellation = beginCancellation(scope, cancelled);
               ports.publish(scope, cancelled);
               return cancelled;
             }
+            if (directoryBusy) {
+              ports.publish(scope, { ...record, waitingForTurn: Date.now(), waitingFor: 'directory' });
+              return;
+            }
             if (members.some(ports.busy)) return;
-            const { waitingForTurn: _since, ...next } = record;
+            const next: Outgoing = { ...record };
+            delete next.waitingForTurn;
+            delete next.waitingFor;
             scope.save(next);
             return next;
           },
@@ -126,5 +137,5 @@ export function createWaitingMoveSettlement<S extends WaitingScope>(ports: {
     }
   }
 
-  return { watch: waiting.watch, get: waiting.get, settle, closing, beginCancellation, release };
+  return { watch: waiting.watch, get: waiting.get, all: waiting.all, settle, closing, beginCancellation, release };
 }

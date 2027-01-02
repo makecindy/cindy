@@ -11,11 +11,13 @@ import {
   clearComposerVoiceDictation,
   clearDraft,
   flushDraft,
+  getComposerSuggestionPrefixLength,
   getDraft,
   hasComposerVoiceDictation,
   markComposerVoiceDictation,
   plainTextToTiptapDoc,
   saveDraft,
+  setComposerSuggestionPrefix,
   tiptapDocHasContent,
 } from '@/lib/composerDraftStore';
 import { normalizeComposerDocumentJSON } from '@/lib/composerListDocument';
@@ -23,14 +25,12 @@ import { prefillErrorDiagnosisDraft } from '@/lib/errorDiagnosisPrompt';
 
 function loadFillComposerWithSuggestion(): (prompt: string) => boolean {
   const source = readFileSync(resolve(__dirname, '../features/cc-agent/NewMakerDraftRoute.tsx'), 'utf8');
-  const helperStart = source.indexOf('const insertedSuggestionPrompts = new Set<string>();');
-  const helperEnd = source.indexOf('export function NewMakerDraftRoute()');
   const start = source.indexOf('  const fillComposerWithSuggestion = useCallback(');
   const end = source.indexOf('  const handleResolveBranchConflict = useCallback(');
-  if (helperStart < 0 || helperEnd <= helperStart || start < 0 || end <= start) {
+  if (start < 0 || end <= start) {
     throw new Error('fillComposerWithSuggestion not found in NewMakerDraftRoute.tsx');
   }
-  const snippet = `${source.slice(helperStart, helperEnd)}\n${source.slice(start, end)}\nreturn fillComposerWithSuggestion;`;
+  const snippet = `${source.slice(start, end)}\nreturn fillComposerWithSuggestion;`;
   const code = ts.transpileModule(snippet, {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
   }).outputText;
@@ -39,8 +39,10 @@ function loadFillComposerWithSuggestion(): (prompt: string) => boolean {
     sendInFlightRef: { current: false },
     composerMutationLockedRef: { current: false },
     flushDraft,
+    getComposerSuggestionPrefixLength,
     getComposerDraft: getDraft,
     saveComposerDraft: saveDraft,
+    setComposerSuggestionPrefix,
     clearComposerVoiceDictation,
     plainTextToTiptapDoc,
     tiptapDocHasContent,

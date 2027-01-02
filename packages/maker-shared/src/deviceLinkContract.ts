@@ -596,6 +596,8 @@ export const PEER_APP_UNAVAILABLE_REMOTE_ERROR_MARKERS = [
   'REMOTE_DAEMON_STOPPED',
 ] as const;
 
+export const PEER_APP_NOT_RUNNING_REMOTE_ERROR_MARKER = 'CINDY_UPSTREAM_DISCONNECTED';
+
 const TRANSIENT_REMOTE_ERROR_MARKERS = [
   ...PEER_APP_UNAVAILABLE_REMOTE_ERROR_MARKERS,
   'DbClient not ready',
@@ -796,6 +798,26 @@ export function isTransientRemoteError(error: unknown): boolean {
   const text = formatRemoteError(error);
   if (PERMANENT_REMOTE_ERROR_MARKERS.some((marker) => text.includes(marker))) return false;
   return TRANSIENT_REMOTE_ERROR_MARKERS.some((marker) => text.includes(marker));
+}
+
+const PEER_APP_NOT_RUNNING_PATTERN = new RegExp(
+  `(?:^|[\\[\\]:：(（\\n])\\s*${PEER_APP_NOT_RUNNING_REMOTE_ERROR_MARKER}(?![\\w/-]|\\.\\w)`,
+);
+
+export function isPeerAppNotRunningError(error: unknown): boolean {
+  const code = readStringField(error, 'code');
+  const message = readStringField(error, 'message') ?? String(error);
+  const text = code ? `[${code}] ${message}` : message;
+  return PEER_APP_NOT_RUNNING_PATTERN.test(text) && isTransientRemoteError(text);
+}
+
+export const SHARED_TASK_APP_NOT_RUNNING_MARKER = '[SHARED_TASK_CODE_APP_NOT_RUNNING]';
+
+export function appNotRunningTarget(error: unknown): 'peer' | 'agent' | null {
+  const message = readStringField(error, 'message') ?? String(error);
+  if (message.includes(SHARED_TASK_APP_NOT_RUNNING_MARKER)) return 'agent';
+  if (!isPeerAppNotRunningError(error)) return null;
+  return message.includes('[REMOTE_AGENT_') ? 'agent' : 'peer';
 }
 
 export async function withTransientRemoteRetry<T>(

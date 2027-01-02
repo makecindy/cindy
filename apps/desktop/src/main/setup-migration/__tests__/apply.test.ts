@@ -16,6 +16,7 @@ import type { SetupMigrationProgress } from '../../../shared/setupMigration.js';
 import { applySetupPlan, type InstalledGhostRef, type SetupApplyDeps } from '../apply.js';
 import { buildSetupPlan } from '../plan.js';
 import { captureSetupExecution } from '../setupExecutionCore.js';
+import { runSetupSkillWrite } from '../setupLocalSkillPortsCore.js';
 import { installFacts, planInputs, plugin, snapshot } from './fixtures.js';
 
 const manifest = (id: string) => ({ id, name: id, version: '1.0.0' }) as unknown as GhostManifest;
@@ -563,6 +564,304 @@ describe('applySetupPlan', () => {
       kind: 'provider-sign-in',
       label: 'Claude',
       ref: 'anthropic',
+    });
+  });
+
+  describe('disabled skill and plugin retry recovery', () => {
+    it('resumes only disable for a disabled market skill across repeated disable failures and fails closed if re-enabled after settling', async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-setup-disabled-skill-'));
+      onTestFinished(() => fs.rmSync(dir, { recursive: true, force: true }));
+      const source = snapshot({
+        skills: [{ name: 'deploy', version: '1.0.0', catalogScope: 'market', origin: 'installed', enabled: false }],
+      });
+      const skillState: {
+        current: { absolutePath: string; enabled: boolean; version: string | null; catalogScope: string | null } | null;
+      } = { current: null };
+      let remainingDisableFailures = 2;
+      const installSkill = vi.fn(async (name: string) => {
+        skillState.current = { absolutePath: path.join(dir, name), enabled: true, version: '1.0.0', catalogScope: 'market' };
+        return { absolutePath: skillState.current.absolutePath };
+      });
+      const setSkillEnabled = vi.fn<SetupApplyDeps['setSkillEnabled']>(async (_absolutePath, enabled, scope) => {
+        await runSetupSkillWrite(scope, async () => {
+          if (remainingDisableFailures > 0) {
+            remainingDisableFailures -= 1;
+            throw Object.assign(new Error('disk busy'), { code: 'SKILL_DISABLE_FAILED' });
+          }
+          if (skillState.current) skillState.current.enabled = enabled;
+        });
+      });
+
+      const runOnce = async () => {
+        const plan = buildSetupPlan(
+          planInputs({
+            snapshot: source,
+            localSkills: skillState.current ? new Map([['deploy', { enabled: skillState.current.enabled }]]) : new Map(),
+          }),
+        );
+        const execute = await captureSetupExecution(() => dir, () => {});
+        return execute(plan.source.deviceId, async () => async (publish) => publish?.(), async (execution) => {
+          const { deps } = harness({
+            execution,
+            installSkill,
+            setSkillEnabled,
+            findSkill: vi.fn(async () => (skillState.current ? { ...skillState.current } : null)),
+          });
+          const applied = await applySetupPlan(
+            { plan, snapshot: source, keys: new Set(['skill:deploy']), approvedPluginKeys: new Set(), emit: () => {} },
+            deps,
+          );
+          await execution.finishSummary((publish) => publish(() => {}));
+          return applied.results;
+        });
+      };
+
+      expect(await runOnce()).toEqual([{ key: 'skill:deploy', outcome: 'failed', code: 'SKILL_DISABLE_FAILED' }]);
+      expect(installSkill).toHaveBeenCalledTimes(1);
+      expect(skillState.current?.enabled).toBe(true);
+
+      expect(await runOnce()).toEqual([{ key: 'skill:deploy', outcome: 'failed', code: 'SKILL_DISABLE_FAILED' }]);
+      expect(installSkill).toHaveBeenCalledTimes(1);
+
+      expect(await runOnce()).toEqual([{ key: 'skill:deploy', outcome: 'done' }]);
+      expect(installSkill).toHaveBeenCalledTimes(1);
+      expect(skillState.current?.enabled).toBe(false);
+
+      skillState.current!.enabled = true;
+      expect(await runOnce()).toEqual([{ key: 'skill:deploy', outcome: 'failed', code: 'PRECONDITION_FAILED' }]);
+      expect(installSkill).toHaveBeenCalledTimes(1);
+    });
+
+    it('fails closed without reinstalling when a previously installed disabled skill disappears before retry', async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-setup-missing-skill-'));
+      onTestFinished(() => fs.rmSync(dir, { recursive: true, force: true }));
+      const source = snapshot({
+        skills: [{ name: 'deploy', version: '1.0.0', catalogScope: 'market', origin: 'installed', enabled: false }],
+      });
+      let localSkill: { absolutePath: string; enabled: boolean; version: string | null; catalogScope: string | null } | null = null;
+      const installSkill = vi.fn(async (name: string) => {
+        localSkill = { absolutePath: path.join(dir, name), enabled: true, version: '1.0.0', catalogScope: 'market' };
+        return { absolutePath: localSkill.absolutePath };
+      });
+      const setSkillEnabled = vi.fn<SetupApplyDeps['setSkillEnabled']>(async (_absolutePath, _enabled, scope) => {
+        await runSetupSkillWrite(scope, async () => {
+          throw Object.assign(new Error('disk busy'), { code: 'SKILL_DISABLE_FAILED' });
+        });
+      });
+
+      const runOnce = async () => {
+        const plan = buildSetupPlan(
+          planInputs({
+            snapshot: source,
+            localSkills: localSkill ? new Map([['deploy', { enabled: localSkill.enabled }]]) : new Map(),
+          }),
+        );
+        const execute = await captureSetupExecution(() => dir, () => {});
+        return execute(plan.source.deviceId, async () => async (publish) => publish?.(), async (execution) => {
+          const { deps } = harness({
+            execution,
+            installSkill,
+            setSkillEnabled,
+            findSkill: vi.fn(async () => (localSkill ? { ...localSkill } : null)),
+          });
+          const applied = await applySetupPlan(
+            { plan, snapshot: source, keys: new Set(['skill:deploy']), approvedPluginKeys: new Set(), emit: () => {} },
+            deps,
+          );
+          await execution.finishSummary((publish) => publish(() => {}));
+          return applied.results;
+        });
+      };
+
+      expect(await runOnce()).toEqual([{ key: 'skill:deploy', outcome: 'failed', code: 'SKILL_DISABLE_FAILED' }]);
+      localSkill = null;
+      expect(await runOnce()).toEqual([{ key: 'skill:deploy', outcome: 'failed', code: 'PRECONDITION_FAILED' }]);
+      expect(installSkill).toHaveBeenCalledTimes(1);
+    });
+
+    it('resumes only disable for a disabled custom-market plugin without re-adding its market or reinstalling, and verifies live identity', async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-setup-disabled-plugin-'));
+      onTestFinished(() => fs.rmSync(dir, { recursive: true, force: true }));
+      const source = snapshot({
+        marketSources: [{ name: 'Team Market', url: 'https://market.example.com', ref: null, sparsePaths: [] }],
+        plugins: [
+          plugin({
+            ghostId: 'tool',
+            namespace: 'team',
+            source: 'custom-market',
+            pluginId: 'custom:team/tool',
+            marketName: 'Team Market',
+            version: '1.0.0',
+            enabled: false,
+          }),
+        ],
+      });
+      let liveGhost: InstalledGhostRef | null = null;
+      let failDisable = true;
+      const addMarketSource = vi.fn(async () => {});
+      const installPlugin = vi.fn<SetupApplyDeps['installPlugin']>(async (pluginId) => {
+        liveGhost = {
+          instanceKey: 'team__tool',
+          pluginId,
+          version: '1.2.0',
+          enabled: true,
+          approval: 'approved:1',
+        };
+        return liveGhost;
+      });
+      const setPluginEnabled = vi.fn<SetupApplyDeps['setPluginEnabled']>(async (ghost, enabled) => {
+        if (failDisable) throw Object.assign(new Error('host busy'), { code: 'PLUGIN_DISABLE_FAILED' });
+        ghost.enabled = enabled;
+      });
+
+      const runOnce = async (beforeSecondCheck?: () => void) => {
+        const plan = buildSetupPlan(
+          planInputs({
+            snapshot: source,
+            ghosts: liveGhost
+              ? [{ ghostId: 'tool', namespace: 'team', instanceKey: liveGhost.instanceKey, enabled: liveGhost.enabled, builtin: false }]
+              : [],
+            catalog: new Map([
+              [
+                'custom:team/tool',
+                { pluginId: 'custom:team/tool', releaseId: 'r2', version: '1.2.0', consent: installFacts('tool') },
+              ],
+            ]),
+          }),
+        );
+        const execute = await captureSetupExecution(() => dir, () => {});
+        return execute(plan.source.deviceId, async () => async (publish) => publish?.(), async (execution) => {
+          let findCount = 0;
+          const { deps } = harness({
+            execution,
+            addMarketSource,
+            pluginDetail: vi.fn(async () => ({
+              releaseId: 'r2',
+              manifest: { id: 'tool', name: 'tool', version: '1.2.0' } as unknown as GhostManifest,
+            })),
+            installPlugin,
+            setPluginEnabled,
+            findGhost: vi.fn(() => {
+              findCount += 1;
+              if (findCount >= 3) beforeSecondCheck?.();
+              return liveGhost;
+            }),
+          });
+          const applied = await applySetupPlan(
+            {
+              plan,
+              snapshot: source,
+              keys: new Set(['plugin:team:tool']),
+              approvedPluginKeys: new Set(['plugin:team:tool']),
+              emit: () => {},
+            },
+            deps,
+          );
+          await execution.finishSummary((publish) => publish(() => {}));
+          return applied.results;
+        });
+      };
+
+      expect(await runOnce()).toEqual([{ key: 'plugin:team:tool', outcome: 'failed', code: 'PLUGIN_DISABLE_FAILED' }]);
+      expect(addMarketSource).toHaveBeenCalledTimes(1);
+      expect(installPlugin).toHaveBeenCalledTimes(1);
+
+      expect(
+        await runOnce(() => {
+          if (liveGhost) liveGhost = { ...liveGhost, approval: 'approved:tampered' };
+        }),
+      ).toEqual([{ key: 'plugin:team:tool', outcome: 'failed', code: 'PRECONDITION_FAILED' }]);
+      expect(addMarketSource).toHaveBeenCalledTimes(1);
+      expect(installPlugin).toHaveBeenCalledTimes(1);
+
+      liveGhost = { ...liveGhost!, approval: 'approved:1' };
+      failDisable = false;
+      expect(await runOnce()).toEqual([{ key: 'plugin:team:tool', outcome: 'done' }]);
+      expect(addMarketSource).toHaveBeenCalledTimes(1);
+      expect(installPlugin).toHaveBeenCalledTimes(1);
+      expect(liveGhost.enabled).toBe(false);
+    });
+
+    it('resumes only disable for a disabled local-transfer skill without re-transferring or re-importing', async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-setup-disabled-local-skill-'));
+      onTestFinished(() => fs.rmSync(dir, { recursive: true, force: true }));
+      const source = snapshot({
+        transfer: 2,
+        skills: [{ name: 'local-disabled', version: null, catalogScope: null, origin: null, enabled: false }],
+      });
+      const localState: {
+        current: { absolutePath: string; enabled: boolean; version: string | null; catalogScope: string | null } | null;
+      } = { current: null };
+      let failDisable = true;
+      const transfer = vi.fn(async () => ({
+        secrets: null,
+        ssh: null,
+        skills: [{ name: 'local-disabled', outcome: 'approved' as const }],
+        fetchSkillArchive: async () => Buffer.from('PK\x03\x04zip'),
+        finishSkills: async () => {},
+      }));
+      const importLocalSkill = vi.fn(async (name: string) => {
+        localState.current = { absolutePath: path.join(dir, name), enabled: true, version: null, catalogScope: null };
+        return { absolutePath: localState.current.absolutePath };
+      });
+      const setSkillEnabled = vi.fn<SetupApplyDeps['setSkillEnabled']>(async (_absolutePath, enabled, scope) => {
+        await runSetupSkillWrite(scope, async () => {
+          if (failDisable) throw Object.assign(new Error('disk busy'), { code: 'SKILL_DISABLE_FAILED' });
+          if (localState.current) localState.current.enabled = enabled;
+        });
+      });
+
+      const runOnce = async () => {
+        const plan = buildSetupPlan(
+          planInputs({
+            snapshot: source,
+            localSkills: localState.current ? new Map([['local-disabled', { enabled: localState.current.enabled }]]) : new Map(),
+          }),
+        );
+        const execute = await captureSetupExecution(() => dir, () => {});
+        return execute(plan.source.deviceId, async () => async (publish) => publish?.(), async (execution) => {
+          const { deps } = harness({
+            execution,
+            setSkillEnabled,
+            findSkill: vi.fn(async () => (localState.current ? { ...localState.current } : null)),
+            transfer: {
+              transfer,
+              createProvider: vi.fn(async () => 'done' as const),
+              createMcpServer: vi.fn(),
+              hasBuiltinKey: () => false,
+              storeBuiltinKey: vi.fn(() => true),
+              pluginInstanceKey: () => null,
+              storePluginSecrets: vi.fn(() => 0),
+              generateSshKey: vi.fn(),
+              addSshHost: vi.fn(),
+              importLocalSkill,
+              setSkillEnabled: (absolutePath, enabled, writer) => setSkillEnabled(absolutePath, enabled, writer),
+            },
+          });
+          const applied = await applySetupPlan(
+            {
+              plan,
+              snapshot: source,
+              keys: new Set(['skill:local-disabled']),
+              approvedPluginKeys: new Set(),
+              emit: () => {},
+            },
+            deps,
+          );
+          await execution.finishSummary((publish) => publish(() => {}));
+          return applied.results;
+        });
+      };
+
+      expect(await runOnce()).toEqual([{ key: 'skill:local-disabled', outcome: 'failed', code: 'SKILL_DISABLE_FAILED' }]);
+      expect(transfer).toHaveBeenCalledTimes(1);
+      expect(importLocalSkill).toHaveBeenCalledTimes(1);
+
+      failDisable = false;
+      expect(await runOnce()).toEqual([{ key: 'skill:local-disabled', outcome: 'done' }]);
+      expect(transfer).toHaveBeenCalledTimes(1);
+      expect(importLocalSkill).toHaveBeenCalledTimes(1);
+      expect(localState.current?.enabled).toBe(false);
     });
   });
 });

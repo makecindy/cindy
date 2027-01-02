@@ -114,6 +114,7 @@ import { DeviceLinkProvider, useDeviceLink, type DeviceLinkContextValue } from '
 import { markDeviceAccessRevoked } from '../device-link/accessRevoked';
 import { isSharedTaskHostSessionLost, onSharedTaskHostSessionReady } from '../device-link/sharedTaskHostSession';
 import { withTransientRemoteRetry } from '../device-link/remoteRetry';
+import { onSessionsSubscriptionOutcome } from '../device-link/sessionsSubscriptionOutcome';
 import { revokedDevicesStore } from '../device-link/revokedDevicesStore';
 import { getActiveSelfHostedRelay, setActiveSelfHostedRelay } from '../device-link/selfHostedRelayRouting';
 import { presignMobileAttachmentUpload } from '../session/mobileAttachmentUpload';
@@ -1126,5 +1127,71 @@ describe('checking whether a silent computer answers again', () => {
     await finishDial('relay');
     expect(open.result()).toMatchObject({ value: { appVersion: 'test' } });
     expect(opens()).toBe(1);
+  });
+});
+
+describe('a sessions subscription on a computer whose Cindy is closed', () => {
+  const outcomes = vi.fn();
+  let off: () => void;
+  let failure: string | null;
+  let reads: string[];
+  const channelOf = (env: Envelope) => (env.payload as { channel?: string } | undefined)?.channel ?? '';
+  const waitUntil = async (done: () => boolean) => {
+    for (let i = 0; i < 40 && !done(); i += 1) {
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+      await finishDial('relay');
+    }
+    expect(done()).toBe(true);
+  };
+  const subscribe = async (owner: string, topic: 'sessions' | 'session:task') => {
+    const request = await start(() => context.subscribe(owner, 'host', [topic]));
+    await finishDial('relay');
+    return request;
+  };
+
+  beforeEach(async () => {
+    outcomes.mockClear();
+    off = onSessionsSubscriptionOutcome(outcomes);
+    failure = null;
+    reads = [];
+    wire.answer = env => acceptFor(env, { capabilities: [] });
+    wire.answerInvoke = env => {
+      if (!channelOf(env).startsWith('device-link:')) { reads.push(channelOf(env)); return null; }
+      const payload = failure
+        ? { ok: false, error: { code: 'IPC_ERROR', message: failure } }
+        : { ok: true, result: { ok: true, result: null } };
+      return { v: 1, kind: 'invoke-result', id: env.id, src: env.dst, dst: 'mobile', payload };
+    };
+    await mount();
+    await start();
+    await finishDial('relay');
+  });
+  afterEach(() => off());
+
+  it('reports it as running again once the computer confirms, even if the task content then times out', async () => {
+    failure = 'CINDY_UPSTREAM_DISCONNECTED';
+    const failed = await subscribe('home', 'sessions');
+    expect(String(failed.result()?.error)).toContain('CINDY_UPSTREAM_DISCONNECTED');
+    expect(outcomes.mock.calls.every(([, outcome]) => outcome === 'appNotRunning')).toBe(true);
+    await subscribe('task', 'session:task');
+    failure = null;
+    await waitUntil(() => reads.length > 0);
+    expect(outcomes).toHaveBeenLastCalledWith('host', 'acknowledged');
+  });
+
+  it.each([
+    ['CINDY_UPSTREAM_DISCONNECTED', true],
+    ['CINDY_APP_UPGRADING', false],
+  ])('reports a computer that already synced when its next subscription answers %s: %s', async (message, reported) => {
+    await subscribe('home', 'sessions');
+    expect(outcomes).toHaveBeenLastCalledWith('host', 'acknowledged');
+    outcomes.mockClear();
+    failure = message;
+    wire.sent.length = 0;
+    await act(async () => { relay().push({ v: 1, kind: 'link-close', src: 'host', dst: 'mobile', payload: { reason: 'transport-timeout' } }); });
+    await waitUntil(() => wire.sent.filter(env => channelOf(env).startsWith('device-link:')).length > 1);
+    expect(outcomes.mock.calls).toEqual(reported ? expect.arrayContaining([['host', 'appNotRunning']]) : []);
+    failure = null;
+    await waitUntil(() => outcomes.mock.lastCall?.[1] === 'acknowledged');
   });
 });

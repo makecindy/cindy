@@ -10,6 +10,7 @@ import * as placement from '../../subscription-accounts/placement.js';
 import * as accounts from '../../subscription-accounts/store.js';
 import { describe, expect, it, vi } from 'vitest';
 
+import { WorkingDirectoryNotReadyError } from '../workingDirectoryPreflight';
 import {
   applyPendingAgentSwitchIfIdle,
   applySetModelThenCancelAgentSwitchIntent,
@@ -5005,4 +5006,65 @@ it.each([true, false])('switches a plugin engine to another computer with an exp
   expect(handoff).toContain('"session_ids":["s1"]');
   expect(deps.bootstrapSwitchedSession).not.toHaveBeenCalled();
   expect(clearProviderGroupBinding).toHaveBeenCalledTimes(group ? 0 : 1);
+});
+
+it('blocks native-resume switch before closing session or writing DB when working directory is not ready', async () => {
+  const pending = createPendingAgentSwitchRegistry();
+  const { deps } = makeDeps({
+    pendingSwitches: pending,
+    getSessionRow: vi.fn(async () => makeRow({
+      agentKind: 'pi',
+      workingDir: '/repo',
+      model: 'claude-fable-5',
+      providerId: 'anthropic',
+      agentDeviceId: null,
+      sdkSessionId: 'pi-native-1',
+    })),
+    relocateNativeHistory: vi.fn(async () => 'pi-native-2'),
+    prepareWorkingDirForStart: vi.fn(async () => false),
+    assertAgentDeviceRouteUsable: vi.fn(async () => undefined),
+  });
+  await performSessionAgentSwitch(deps, {
+    sessionId: 's1',
+    targetAgentKind: 'pi',
+    model: 'claude-fable-5',
+    providerId: 'anthropic',
+    agentDeviceId: 'studio-mac',
+  });
+  await expect(applyPendingAgentSwitchIfIdle(deps, 's1', { bootstrapAfterSwitch: true }))
+    .rejects.toBeInstanceOf(WorkingDirectoryNotReadyError);
+  expect(deps.closeSession).not.toHaveBeenCalled();
+  expect(deps.relocateNativeHistory).not.toHaveBeenCalled();
+  expect(deps.applyAgentSwitchToDb).not.toHaveBeenCalled();
+  expect(pending.get('s1')).toBeDefined();
+});
+
+it('falls back to full replay handoff without starting a fresh engine when working directory disappears before relocated native resume', async () => {
+  const { deps } = makeDeps({
+    getSessionRow: vi.fn(async () => makeRow({
+      agentKind: 'pi',
+      workingDir: '/repo',
+      model: 'claude-fable-5',
+      providerId: 'anthropic',
+      agentDeviceId: null,
+      sdkSessionId: 'pi-native-1',
+    })),
+    relocateNativeHistory: vi.fn(async () => 'pi-native-2'),
+    prepareWorkingDirForStart: vi.fn(async () => true),
+    assertAgentDeviceRouteUsable: vi.fn(async () => undefined),
+    bootstrapSwitchedSession: vi.fn(async () => {
+      throw new WorkingDirectoryNotReadyError('s1');
+    }),
+  });
+  const result = await performSessionAgentSwitch(deps, {
+    sessionId: 's1',
+    targetAgentKind: 'pi',
+    model: 'claude-fable-5',
+    providerId: 'anthropic',
+    agentDeviceId: 'studio-mac',
+    applyNow: true,
+  });
+  expect(result).toMatchObject({ switched: true, engineReady: false });
+  expect(deps.applyResumeFallbackAtomically).toHaveBeenCalledTimes(1);
+  expect(deps.bootstrapSwitchedSession).toHaveBeenCalledTimes(1);
 });

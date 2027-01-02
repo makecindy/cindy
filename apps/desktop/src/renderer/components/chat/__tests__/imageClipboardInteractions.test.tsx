@@ -20,6 +20,7 @@ import {
   parseRemoteMediaUrl,
   stripRemoteMediaPreview,
   stripRemoteMediaRetry,
+  toRequestedRemoteMediaUrl,
 } from '../../../../shared/remoteMediaUrl';
 
 vi.mock('@/contexts/AuthContext', async (importOriginal) => ({
@@ -227,7 +228,7 @@ describe('shared production image interactions', () => {
     expect(Boolean(parseRemoteMediaPreview(remoteSrc))).toBe(origin.kind === 'device');
     await copyFromMenu(img);
     await waitFor(() => expect(nativeCopy).toHaveBeenCalledTimes(1));
-    expect(readBytes).toHaveBeenCalledWith({ url: canonicalSrc });
+    expect(readBytes).toHaveBeenCalledWith({ url: toRequestedRemoteMediaUrl(canonicalSrc) });
     await downloadFromMenu(img);
     expect(save).toHaveBeenCalledWith({ url: canonicalSrc });
     save.mockClear();
@@ -288,6 +289,26 @@ describe('shared production image interactions', () => {
     expect(fileCopy).not.toHaveBeenCalled();
     expect(webCopy).not.toHaveBeenCalled();
     expect(toast.success).toHaveBeenCalledWith(label('chat.media.imageCopied'));
+  });
+
+  it('reads a remote picture ahead of thumbnails when saving it with annotations', async () => {
+    vi.mocked(HTMLCanvasElement.prototype.getContext).mockReturnValue({
+      drawImage: vi.fn(), beginPath: vi.fn(), moveTo: vi.fn(), lineTo: vi.fn(), stroke: vi.fn(),
+    } as unknown as CanvasRenderingContext2D);
+    vi.spyOn(HTMLImageElement.prototype, 'naturalWidth', 'get').mockReturnValue(200);
+    vi.spyOn(HTMLImageElement.prototype, 'naturalHeight', 'get').mockReturnValue(100);
+    vi.mocked(HTMLCanvasElement.prototype.toBlob).mockImplementation((callback) => callback(new Blob(['png'], { type: 'image/png' })));
+    const remoteSrc = buildRemoteMediaUrl({ kind: 'device', deviceId: 'dev-1' }, managed);
+    render(
+      <ImageLightbox
+        src={remoteSrc}
+        initialStrokes={[{ points: [{ x: 0.1, y: 0.2 }, { x: 0.5, y: 0.5 }] }]}
+        onClose={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: label('chat.media.saveAs') }));
+    await waitFor(() => expect(readBytes).toHaveBeenCalledWith({ url: toRequestedRemoteMediaUrl(remoteSrc) }));
+    await waitFor(() => expect(save).toHaveBeenCalledWith({ url: expect.stringMatching(/^data:image\/png/) }));
   });
 
   it.each(['returned', 'thrown'])(
@@ -356,7 +377,7 @@ describe('shared production image interactions', () => {
     expect(img.style.display).toBe('');
     await copyFromMenu(img);
     await waitFor(() => expect(nativeCopy).toHaveBeenCalled());
-    expect(readBytes).toHaveBeenCalledWith({ url: canonicalSrc });
+    expect(readBytes).toHaveBeenCalledWith({ url: toRequestedRemoteMediaUrl(canonicalSrc) });
     expect(fileCopy).not.toHaveBeenCalled();
   });
 
@@ -414,13 +435,13 @@ describe('shared production image interactions', () => {
     const remoteSrc = buildRemoteMediaUrl({ kind: 'device', deviceId: 'dev-1' }, managed);
     render(<ImageLightbox src={remoteSrc} onClose={vi.fn()} />);
     const img = document.querySelector('[data-lightbox-layer] img')!;
-    expect(img.getAttribute('src')).toBe(remoteSrc);
+    expect(img.getAttribute('src')).toBe(toRequestedRemoteMediaUrl(remoteSrc));
     fireEvent.error(img);
     fireEvent.click(screen.getByRole('button', { name: label('attachmentPreview.retry') }));
     await waitFor(() => {
       const retried = document.querySelector('[data-lightbox-layer] img')?.getAttribute('src') ?? '';
       expect(parseRemoteMediaManualRetry(retried)).toBeTruthy();
-      expect(stripRemoteMediaRetry(retried)).toBe(remoteSrc);
+      expect(stripRemoteMediaRetry(retried)).toBe(toRequestedRemoteMediaUrl(remoteSrc));
     });
     fireEvent.click(screen.getByRole('button', { name: label('chat.media.saveAs') }));
     await waitFor(() => expect(save).toHaveBeenCalledWith({ url: remoteSrc }));

@@ -51,6 +51,7 @@ type DesktopAccountDeletionConfirmResult =
   import('../shared/authIpc').DesktopAccountDeletionConfirmResult;
 type DesktopAccountDeletionStatusResult =
   import('../shared/authIpc').DesktopAccountDeletionStatusResult;
+type SharedExecutionConfirmation = import('../shared/authIpc').SharedExecutionConfirmation;
 type DesktopAccountSwitcherSnapshot = import('../shared/authIpc').DesktopAccountSwitcherSnapshot;
 type DesktopContactChangeAvailability = import('../shared/authIpc').DesktopContactChangeAvailability;
 type DesktopContactChangeCodeSent = import('../shared/authIpc').DesktopContactChangeCodeSent;
@@ -2748,11 +2749,11 @@ interface ElectronAPI {
   ) => Promise<import('../shared/authIpc').DesktopQrHandoffDecisionResult>;
   /** 登录 captcha 托管挑战页地址(不含 query);LoginCaptchaOverlay 装载 webview 用。 */
   authGetCaptchaChallengeUrl: () => Promise<string>;
-  authLogout: () => Promise<void>;
-  authListAccounts: () => Promise<DesktopAccountSwitcherSnapshot>;
+  authLogout: (options?: SharedExecutionConfirmation) => Promise<void>;
+  authListAccounts: (input?: import('../shared/authIpc').AccountLeavePreview) => Promise<DesktopAccountSwitcherSnapshot>;
   authSyncAccounts: () => Promise<DesktopAccountSwitcherSnapshot>;
-  authSwitchAccount: (accountKey: string, options?: { interruptConfirmed?: boolean }) => Promise<void>;
-  authBeginAddAccount: () => Promise<DesktopLoginActionResult>;
+  authSwitchAccount: (accountKey: string, options?: SharedExecutionConfirmation & { interruptConfirmed?: boolean }) => Promise<void>;
+  authBeginAddAccount: (options?: SharedExecutionConfirmation) => Promise<DesktopLoginActionResult>;
   authCancelAddAccount: () => Promise<void>;
   authEnterLocal: () => Promise<AuthStateChangePayload>;
   authExitLocal: () => Promise<AuthStateChangePayload>;
@@ -3837,7 +3838,7 @@ interface ElectronAPI {
         | { type: 'installed-plugin'; ghostId?: string }
         | { type: 'ask'; plugin?: string; namespace?: string | null; prompt?: string }
         | { type: 'gift-card'; code: string }
-        | { type: 'settings-navigation'; target: import('@cindy/maker-shared/settings-navigation').SettingsNavigationTarget; orgImConnect?: 'wecom' | 'dingtalk' }
+        | { type: 'settings-navigation'; target: import('@cindy/maker-shared/settings-navigation').SettingsNavigationTarget; orgImConnect?: 'wecom' | 'dingtalk'; ownerStamp?: import('../shared/dataOwnerPush').DataOwnerPushStamp }
         | { type: 'plugin-engine-settings'; engineKey: string }
         | { type: 'device-management' }
         | { type: 'settings'; tab: 'voice-input' | 'providers' | 'billing' | 'remote-control' | 'builtin-tools' | 'im-bot' | 'model-groups'; focusDeviceId?: string; connect?: string; intent?: 'topup'; imGroup?: 'cindy' | 'personal'; imApp?: 'wechat' | 'feishu' | 'telegram' | 'slack' | 'discord' | 'wecom' | 'dingtalk' | 'x' },
@@ -3868,7 +3869,7 @@ interface ElectronAPI {
     | { type: 'installed-plugin'; ghostId?: string }
     | { type: 'ask'; plugin?: string; namespace?: string | null; prompt?: string }
     | { type: 'gift-card'; code: string }
-    | { type: 'settings-navigation'; target: import('@cindy/maker-shared/settings-navigation').SettingsNavigationTarget; orgImConnect?: 'wecom' | 'dingtalk' }
+    | { type: 'settings-navigation'; target: import('@cindy/maker-shared/settings-navigation').SettingsNavigationTarget; orgImConnect?: 'wecom' | 'dingtalk'; ownerStamp?: import('../shared/dataOwnerPush').DataOwnerPushStamp }
     | { type: 'plugin-engine-settings'; engineKey: string }
     | { type: 'device-management' }
     | { type: 'settings'; tab: 'voice-input' | 'providers' | 'billing' | 'remote-control' | 'builtin-tools' | 'im-bot' | 'model-groups'; focusDeviceId?: string; connect?: string; intent?: 'topup'; imGroup?: 'cindy' | 'personal'; imApp?: 'wechat' | 'feishu' | 'telegram' | 'slack' | 'discord' | 'wecom' | 'dingtalk' | 'x' }
@@ -4735,10 +4736,11 @@ interface ElectronAPI {
     source(kind: 'claude-code' | 'codex', action: 'get' | 'choose' | 'reset'): Promise<{ path: string; invalid: boolean }>;
     managedCli?(
       kind: 'claude-code' | 'codex',
-      action: 'get' | 'uninstall' | 'install',
+      action: 'get' | 'uninstall' | 'install' | 'wait-install',
     ): Promise<{
       disabled: boolean;
       lockedByEnv: boolean;
+      installing?: boolean;
       cleanupIncomplete?: boolean;
       hasResidualFiles?: boolean;
     }>;
@@ -5012,6 +5014,7 @@ interface ElectronAPI {
   fetchReleaseNotesIndex: () => Promise<string[] | null>;
 
   // ── Device Link (设备互联/跨设备远程控制) ─────────────────────────────
+  prepareRemoteDesktop?: () => Promise<void>;
   openRemoteDesktop: (target: { deviceId: string; name: string; handoff?: string }) => Promise<void>;
   getActiveRemoteDesktopTargets?: () => Promise<string[]>;
   onActiveRemoteDesktopTargetsChanged?: (cb: (deviceIds: string[]) => void) => () => void;
@@ -5765,56 +5768,69 @@ interface ElectronAPI {
   };
 
   gitReview: {
+    repos?: (params: {
+      sessionId: string;
+    }) => Promise<import('@/lib/gitReview.types').ReviewReposResult>;
     get: (params: {
       sessionId: string;
       ignoreWhitespace?: boolean;
+      repoPath?: string | null;
     }) => Promise<import('@/lib/gitReview.types').ReviewData>;
     summary: (params: {
       sessionId: string;
+      repoPath?: string | null;
     }) => Promise<import('@/lib/gitReview.types').ReviewDirtySummary>;
     commits: (params: {
       sessionId: string;
       baseRef?: string | null;
+      repoPath?: string | null;
     }) => Promise<import('@/lib/gitReview.types').ReviewCommitListData>;
     commitDiff: (params: {
       sessionId: string;
       oid: string;
       ignoreWhitespace?: boolean;
+      repoPath?: string | null;
     }) => Promise<import('@/lib/gitReview.types').ReviewCommitDiffData>;
     branchDiff: (params: {
       sessionId: string;
       baseRef?: string | null;
       ignoreWhitespace?: boolean;
+      repoPath?: string | null;
     }) => Promise<import('@/lib/gitReview.types').ReviewBranchDiffData>;
     fileDiff: (
-      params: { sessionId: string } & import('@/lib/gitReview.types').ReviewFileDiffRequest,
+      params: { sessionId: string; repoPath?: string | null } & import('@/lib/gitReview.types').ReviewFileDiffRequest,
     ) => Promise<import('@/lib/gitReview.types').ReviewFileDiffData>;
     imagePreview: (params: {
       sessionId: string;
       diff: import('@/lib/gitReview.types').FileDiff;
       commitOid?: string | null;
       branchBaseRef?: string | null;
+      repoPath?: string | null;
     }) => Promise<import('@/lib/gitReview.types').ReviewImagePreviewData>;
     markdownPreview: (params: {
       sessionId: string;
       diff: import('@/lib/gitReview.types').FileDiff;
       commitOid?: string | null;
       branchBaseRef?: string | null;
+      repoPath?: string | null;
     }) => Promise<import('@/lib/gitReview.types').ReviewMarkdownPreviewData>;
-    openFile: (params: { sessionId: string; path: string }) => Promise<void>;
+    openFile: (params: { sessionId: string; path: string; repoPath?: string | null }) => Promise<void>;
     stageFile: (params: {
       sessionId: string;
       targets: import('@/lib/gitReview.types').ReviewFileTarget[];
+      repoPath?: string | null;
     }) => Promise<import('@/lib/gitReview.types').ReviewStageOperationResult>;
     unstageFile: (params: {
       sessionId: string;
       targets: import('@/lib/gitReview.types').ReviewFileTarget[];
+      repoPath?: string | null;
     }) => Promise<import('@/lib/gitReview.types').ReviewStageOperationResult>;
     discardFile: (params: {
       sessionId: string;
       targets: import('@/lib/gitReview.types').ReviewFileTarget[];
       expectedRepoRoot?: string | null;
       ignoreWhitespace?: boolean;
+      repoPath?: string | null;
     }) => Promise<import('@/lib/gitReview.types').ReviewStageOperationResult>;
     stageHunk: (
       params: import('@/lib/gitReview.types').ReviewHunkOperationRequest,
@@ -5828,16 +5844,19 @@ interface ElectronAPI {
     stageAll: (params: {
       sessionId: string;
       targets: import('@/lib/gitReview.types').ReviewFileTarget[];
+      repoPath?: string | null;
     }) => Promise<import('@/lib/gitReview.types').ReviewStageOperationResult>;
     unstageAll: (params: {
       sessionId: string;
       targets: import('@/lib/gitReview.types').ReviewFileTarget[];
+      repoPath?: string | null;
     }) => Promise<import('@/lib/gitReview.types').ReviewStageOperationResult>;
     discardAll: (params: {
       sessionId: string;
       targets: import('@/lib/gitReview.types').ReviewFileTarget[];
       expectedRepoRoot?: string | null;
       ignoreWhitespace?: boolean;
+      repoPath?: string | null;
     }) => Promise<import('@/lib/gitReview.types').ReviewStageOperationResult>;
     commit: (
       params: import('@/lib/gitReview.types').ReviewCommitRequest,
@@ -5848,6 +5867,7 @@ interface ElectronAPI {
       sessionId: string;
       confirmForce?: import('@/lib/gitReview.types').ReviewPushConfirmForce;
       syncBeforePush?: boolean;
+      repoPath?: string | null;
     }) => Promise<import('@/lib/gitReview.types').ReviewPushResult>;
   };
 
@@ -8717,7 +8737,7 @@ interface ElectronAPI {
       onReferenceModelPricingChanged: (
         cb: (pricing: import('../shared/regionalMoney').ModelPricingCatalog) => void,
       ) => () => void;
-      /** 用量历史聚合 (首页仪表盘)。wire 形态与 main/usage/usageHistory.ts 的 UsageHistoryPayload 同形。 */
+      /** 用量历史聚合 (首页仪表盘)。wire 形态与 shared/usageHistory.ts 的 UsageHistoryPayload 同形。 */
       getHistory: (opts?: {
         currency?: 'USD' | 'CNY';
         days?: number | 'all';
@@ -8727,7 +8747,7 @@ interface ElectronAPI {
         /** 附带「最耗 token 的任务」数据;只有设置 → 用量历史需要。 */
         includeTasks?: boolean;
         forceRefresh?: boolean;
-      }) => Promise<import('../main/usage/usageHistory').UsageHistoryPayload>;
+      }) => Promise<import('../shared/usageHistory').UsageHistoryPayload>;
       /** 本机订阅套餐容量估算（只读、非敏感）。 */
       getSubscriptionCapacity?: (query: {
         providerId?: string | null;

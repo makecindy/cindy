@@ -297,6 +297,19 @@ describe('TerminalTabBody sidebar visibility', () => {
     expect(resize).toHaveBeenCalledWith('terminal-1', 100, 24);
   });
 
+  it('pushes the measured grid after an initially zero-sized terminal becomes visible', () => {
+    const width = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(0);
+    const height = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(0);
+    render(<TerminalTabBody state={{ created: true, exited: null, title: '', shellId: '', shellDisplayName: '' }} ctx={makeContext()} active />);
+    expect(resize).not.toHaveBeenCalled();
+    width.mockReturnValue(800);
+    height.mockReturnValue(480);
+    entry.terminal.cols = 120;
+    entry.terminal.rows = 40;
+    act(() => TestResizeObserver.callback?.([], {} as ResizeObserver));
+    expect(resize).toHaveBeenCalledWith('terminal-1', 120, 40);
+  });
+
   it('reattaches a yielded terminal only when its retained body becomes visible', async () => {
     const ctx = makeContext();
     const state = { created: true, exited: null, title: '', shellId: '', shellDisplayName: '' };

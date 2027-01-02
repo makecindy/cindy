@@ -34,6 +34,7 @@ import { degradedAnswerParts, shouldDegradeMarkdownToPlainText, splitPlainTextCh
 import { remarkGroupMessageLines } from './remarkGroupMessageLines';
 import { withMessageSnapshot } from './remarkMessageSnapshot';
 import { remarkUnicodeListMarkers } from './remarkUnicodeListMarkers';
+import { remarkTableLineBreaks } from './remarkTableLineBreaks';
 import remarkCjkFriendly from 'remark-cjk-friendly';
 import remarkMath from 'remark-math';
 import {
@@ -237,6 +238,7 @@ function isCarouselCodeChild(child: ReactNode): boolean {
 export const REMARK_PLUGINS: PluggableList = [
   remarkUnicodeListMarkers,
   [remarkGfm, { singleTilde: false }],
+  remarkTableLineBreaks,
   remarkFastLabelEnd,
   remarkCjkFriendly,
   remarkMath,
@@ -250,6 +252,7 @@ export const REMARK_PLUGINS: PluggableList = [
 export const REMARK_PLUGINS_PRIVILEGED: PluggableList = [
   remarkUnicodeListMarkers,
   [remarkGfm, { singleTilde: false }],
+  remarkTableLineBreaks,
   remarkFastLabelEnd,
   remarkCjkFriendly,
   remarkMath,

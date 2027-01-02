@@ -24,9 +24,16 @@ interface PiUsageOwner {
   account?: () => boolean;
   scope: ReturnType<typeof captureDataOwnerBroadcastScope>;
   currency?: ReturnType<typeof currentLedgerCurrency>;
-  contexts: Map<string, TurnUsageContext>;
+  contexts: Map<string, TurnUsageContext | Promise<TurnUsageContext>>;
 }
 const owners = new WeakMap<Session, PiUsageOwner>();
+
+function settlementContext({ contexts }: PiUsageOwner, settlementId: string, context: TurnUsageContext | Promise<TurnUsageContext>) {
+  const settled = contexts.get(settlementId) ?? context;
+  contexts.set(settlementId, settled);
+  if (contexts.size > 64) contexts.delete(contexts.keys().next().value!);
+  return settled;
+}
 
 function confirmedOwnerCurrency(owner: PiUsageOwner) {
   if (isDataOwnerBroadcastScopeCurrent(owner.scope) && isLedgerCurrencyKnown()) {
@@ -58,7 +65,7 @@ export function isPiReceiptPayload(value: unknown): value is PiReceiptPayload {
     && v.settlementId.length <= 128 && Array.isArray(v.receipts);
 }
 
-export function recordPiUsageReceipts(session: Session, usage: PiReceiptPayload, context: TurnUsageContext): void {
+export function recordPiUsageReceipts(session: Session, usage: PiReceiptPayload, context: TurnUsageContext | Promise<TurnUsageContext>): void {
   const sessionId = session.id;
   let owner = owners.get(session);
   const account = turnUsageAdmission.getStore();
@@ -70,7 +77,11 @@ export function recordPiUsageReceipts(session: Session, usage: PiReceiptPayload,
     owners.set(session, owner);
   }
   const execution = session.agentDeviceId ? 'peer' : session.remoteHostId ? 'ssh' : 'local';
-  trackPiUsageWrite(persistPiUsageReceipts(owner, sessionId, usage, context, execution));
+  const target = owner;
+  const settled = settlementContext(target, usage.settlementId, context);
+  trackPiUsageWrite(settled instanceof Promise
+    ? settled.then(resolved => persistPiUsageReceipts(target, sessionId, usage, resolved, execution))
+    : persistPiUsageReceipts(target, sessionId, usage, settled, execution));
 }
 
 const RECOVERY_YIELD_INTERVAL = 25;
@@ -80,11 +91,8 @@ async function persistPiUsageReceipts(owner: PiUsageOwner, sessionId: string, us
     pricing: Awaited<ReturnType<typeof getGatewayModelPricing>>;
     readReferencePricing: () => ReturnType<typeof getReferenceModelPricing>;
     changed: (hasCost: boolean) => void }): Promise<void> {
-  const { db, scope, contexts } = owner;
+  const { db, scope } = owner;
   const tokenCurrency = confirmedOwnerCurrency(owner) ?? LEDGER_CURRENCY_FALLBACK;
-  context = contexts.get(usage.settlementId) ?? context;
-  contexts.set(usage.settlementId, context);
-  if (contexts.size > 64) contexts.delete(contexts.keys().next().value!);
   let initialReferencePricing: ReturnType<typeof getReferenceModelPricing> | null | undefined;
   const subscriptionCurrencyFor = (model: string) => {
     if (initialReferencePricing === undefined) {
@@ -110,7 +118,7 @@ async function persistPiUsageReceipts(owner: PiUsageOwner, sessionId: string, us
     const { route, billing } = piModelBilling(context, model);
     const subscription = route === 'subscription';
     const unpriced = value.unpriced === true;
-    const needsPricing = !unpriced && (route !== 'provider-api' || context.accessKind === 'managed');
+    const needsPricing = !unpriced && route !== 'unknown' && (route !== 'provider-api' || context.accessKind === 'managed');
     const rowCurrency = (subscription ? subscriptionCurrencyFor(model) : undefined) ?? tokenCurrency;
     const row: PiUsageWrite = {
       attribution: execution === 'local' ? tokenAttribution(billing, context)
@@ -256,7 +264,8 @@ export function retryPendingPiUsageReceipts(signal?: AbortSignal): Promise<void>
                 || typeof saved.day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(saved.day)) continue;
             if (!owner.currency && (saved.currency === 'USD' || saved.currency === 'CNY')) owner.currency = saved.currency;
             await persistPiUsageReceipts(owner, row.sessionId,
-              { settlementId: row.settlementId, receipts: [saved.receipt] }, saved.context, 'peer', {
+              { settlementId: row.settlementId, receipts: [saved.receipt] },
+              await settlementContext(owner, row.settlementId, saved.context), 'peer', {
                 day: saved.day, current,
                 pricing: gatewayPricing,
                 readReferencePricing,

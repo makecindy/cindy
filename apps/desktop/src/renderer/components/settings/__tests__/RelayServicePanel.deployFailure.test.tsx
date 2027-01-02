@@ -43,9 +43,11 @@ const baseDeployment: SelfHostedRelayDeploymentView = {
 function makeState(overrides: {
   deployments?: SelfHostedRelayDeploymentView[];
   deployJob?: SelfHostedRelayDeployJobView | null;
+  unsupported?: true;
 } = {}): SelfHostedRelayState {
   return {
     available: true,
+    ...(overrides.unsupported ? { unsupported: true } : {}),
     mode: 'official',
     relay: null,
     issue: null,
@@ -304,5 +306,13 @@ describe('RelayServicePanel deploy failure handling', () => {
       relayId: firstTimeIncomplete.relayId,
       removeData: true,
     });
+  });
+
+  it('shows an unsupported notice and hides relay controls in background service mode', async () => {
+    const { controller } = makeController(makeState({ unsupported: true }));
+    render(<RelayServicePanel controller={controller} />);
+    await act(async () => {});
+    expect(screen.getByRole('status').textContent).toBe('hostClient.selfHostedRelay');
+    expect(screen.queryByRole('button')).toBeNull();
   });
 });

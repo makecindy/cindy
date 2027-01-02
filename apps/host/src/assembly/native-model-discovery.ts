@@ -50,11 +50,13 @@ export interface HostNativeModelDiscoveryPorts {
 }
 
 interface PoolClaudeSnapshot { identity?: string; models: CatalogModel[]; failedAt?: number }
-interface PoolCodexSnapshot { accountKey: string; models: CatalogModel[]; retainedDisplay?: CatalogModel[]; probedInSession?: boolean }
+interface PoolCodexSnapshot { accountKey: string; models: CatalogModel[]; retainedDisplay?: CatalogModel[]; probedInSession?: boolean; confirmedAt?: number }
+interface NotedCodexModels { models: CatalogModel[]; generation: number; epoch: number }
 interface PoolCatalogReadOptions { includeBoundAccounts?: boolean; includeLastConfirmed?: boolean }
 
 const sameModels = (left: readonly CatalogModel[] | undefined, right: readonly CatalogModel[] | undefined) =>
   left === right || (Boolean(left && right && left.length === right.length) && JSON.stringify(left) === JSON.stringify(right));
+const keepLonger = (previous: CatalogModel[] | undefined, next: CatalogModel[]) => previous && previous.length > next.length ? previous : next;
 
 export function createHostNativeModelDiscovery(ports: HostNativeModelDiscoveryPorts) {
   const owner = activeOwnerScopeKey();
@@ -77,7 +79,11 @@ export function createHostNativeModelDiscovery(ports: HostNativeModelDiscoveryPo
   let retiredClaudeKey: string | null = null;
   let allowNextClaudeShrink = false;
   let hadClaudePool = false;
-  let pendingDefaultCodexSnapshotSave: Promise<void> = Promise.resolve();
+  let unidentifiedCodexNote: NotedCodexModels | undefined;
+  const codexNoteScopesReading = new Set<Omit<NotedCodexModels, 'models'>>();
+  let codexNoteReads: Promise<void> = Promise.resolve();
+  let queuedCodexSave: (NotedCodexModels & { accountKey: string; confirmedAt: number }) | undefined;
+  let codexSaveLoop: Promise<void> | undefined;
   const claudePoolSnapshots = new Map<string, PoolClaudeSnapshot>();
   const codexPoolSnapshots = new Map<string, PoolCodexSnapshot>();
   const claudePoolAuth = new Map<string, { authenticated: boolean; identity?: string }>();
@@ -319,25 +325,35 @@ export function createHostNativeModelDiscovery(ports: HostNativeModelDiscoveryPo
       const restored = await restoreCodexModelSnapshot(account.id, accountKey).catch(() => undefined);
       if (!stillCurrent()) return;
       let restoredModels = restored?.models ?? [];
+      let restoredAt = restored?.confirmedAt;
       if (account.id === 'default') {
         const cacheMtime = pool.legacyCodexDefault === true
-          ? await fsp.stat(path.join(ports.codexHome(), 'models_cache.json')).then(s => s.mtimeMs, () => 0)
+          ? await fsp.stat(path.join(ports.codexHome(), 'models_cache.json')).then(s => Math.floor(s.mtimeMs), () => 0)
           : 0;
         if (!stillCurrent()) return;
         if (restoredModels.length === 0 || (cacheMtime > 0 && cacheMtime > (restored?.confirmedAt ?? 0))) {
           const fallback = await readCodexDiscoveredModelsFromHome(ports.codexHome(), isBound('openai')).catch(() => null);
           if (!stillCurrent()) return;
-          if (fallback?.length && (restoredModels.length === 0 || fallback.length >= restoredModels.length)) restoredModels = fallback;
+          if (fallback?.length && (restoredModels.length === 0 || fallback.length >= restoredModels.length)) {
+            restoredModels = fallback;
+            restoredAt = cacheMtime || undefined;
+          }
         }
       }
       if (restoredModels.length > 0) {
-        const nextModels = !allowShrink && existing?.accountKey === accountKey && existing.models.length > restoredModels.length
-          ? existing.models : restoredModels;
+        const latest = codexPoolSnapshots.get(account.id);
+        const live = latest?.accountKey === accountKey ? latest : undefined;
+        const liveNotOlder = live?.confirmedAt !== undefined && live.confirmedAt >= (restoredAt ?? 0);
+        const keepLive = live && (live.models.length > restoredModels.length
+          ? !allowShrink || liveNotOlder
+          : live.models.length === restoredModels.length && liveNotOlder);
+        const nextModels = keepLive ? live.models : restoredModels;
         codexPoolSnapshots.set(account.id, {
-          accountKey, models: nextModels, probedInSession: forceReloadSnapshots ? true : existing?.probedInSession ?? false,
+          accountKey, models: nextModels, probedInSession: forceReloadSnapshots ? true : latest?.probedInSession ?? false,
+          ...(keepLive ? { confirmedAt: live.confirmedAt } : {}),
           ...(restored?.retainedDisplay ? { retainedDisplay: restored.retainedDisplay.models } : {}),
         });
-        if (!sameModels(existing?.models, nextModels)) changed = true;
+        if (!sameModels(latest?.models, nextModels)) changed = true;
       }
     }
     const mergedMain = readSubscriptionPoolCodexModels('openai', { includeLastConfirmed: true });
@@ -738,6 +754,48 @@ export function createHostNativeModelDiscovery(ports: HostNativeModelDiscoveryPo
     if (resumedGeneration !== undefined) void refresh('anthropic', { force: true });
   }
 
+  const sameCodexScope = (left: Omit<NotedCodexModels, 'models'> | undefined, right: Omit<NotedCodexModels, 'models'>) =>
+    left?.generation === right.generation && left.epoch === right.epoch;
+  const codexScopeCurrent = (scope: Omit<NotedCodexModels, 'models'>) =>
+    writable() && sameCodexScope(scope, { generation: ports.holdGeneration(), epoch: codexAuthEpoch });
+  const errorCode = (error: unknown) => (error as NodeJS.ErrnoException | null)?.code ?? (error instanceof Error ? error.name : typeof error);
+
+  async function saveQueuedCodexModels(): Promise<void> {
+    while (queuedCodexSave) {
+      const next = queuedCodexSave;
+      queuedCodexSave = undefined;
+      try {
+        if (codexScopeCurrent(next)) await saveCodexModelSnapshot('default', next.accountKey, next, () => codexScopeCurrent(next));
+      } catch (error) { log.warn('could not save Codex model snapshot', { error: errorCode(error) }); }
+    }
+    codexSaveLoop = undefined;
+  }
+
+  function commitNotedCodexModels(accountKey: string, noted: NotedCodexModels): void {
+    const prev = codexPoolSnapshots.get('default');
+    const models = keepLonger(prev?.accountKey === accountKey ? prev.models : undefined, noted.models);
+    const confirmedAt = Date.now();
+    codexPoolAuth.set('default', { authenticated: true, accountKey });
+    codexPoolSnapshots.set('default', { accountKey, models, probedInSession: true, confirmedAt });
+    queuedCodexSave = { ...noted, models, accountKey, confirmedAt };
+    codexSaveLoop ??= Promise.resolve().then(saveQueuedCodexModels);
+    const mergedMain = readSubscriptionPoolCodexModels('openai', { includeLastConfirmed: true });
+    if (!mergedMain?.length || !applyCodexMainModels([...mergedMain], 'list', false)) notifyChanged('openai');
+  }
+
+  async function identifyNotedCodexModels(scope: Omit<NotedCodexModels, 'models'>): Promise<void> {
+    codexNoteScopesReading.add(scope);
+    const preview = await readCodexLocalAuthPreview(ports.codexHome()).catch(() => null);
+    codexNoteScopesReading.delete(scope);
+    const noted = sameCodexScope(unidentifiedCodexNote, scope) ? unidentifiedCodexNote : undefined;
+    if (!noted) return;
+    const accountKey = preview?.authenticated && preview.authSource === 'oauth' ? preview.accountKey : undefined;
+    if (accountKey || ![...codexNoteScopesReading].some(other => sameCodexScope(other, scope))) unidentifiedCodexNote = undefined;
+    if (!accountKey || !codexScopeCurrent(noted)) return;
+    try { commitNotedCodexModels(accountKey, noted); }
+    catch (error) { log.warn('could not publish Codex model list', { error: errorCode(error) }); }
+  }
+
   function noteCodexModels(rawModels: Parameters<typeof mapCodexAppServerModelsToCatalog>[0]): boolean {
     if (!writable()) return false;
     const mapped = mapCodexAppServerModelsToCatalog(rawModels);
@@ -745,43 +803,13 @@ export function createHostNativeModelDiscovery(ports: HostNativeModelDiscoveryPo
     const pool = readPool('openai');
     if (!pool) return applyCodexMainModels(mapped, 'list', false);
     if (pool.legacyCodexDefault !== true) return false;
-    const gen = ports.holdGeneration();
-    const epoch = codexAuthEpoch;
-    const applyPooledDefault = (accountKey: string): Promise<void> | undefined => {
-      if (!writable() || ports.holdGeneration() !== gen || codexAuthEpoch !== epoch) return undefined;
-      const prev = codexPoolSnapshots.get('default');
-      const nextModels = prev?.accountKey === accountKey && prev.models.length > mapped.length ? prev.models : mapped;
-      codexPoolAuth.set('default', { authenticated: true, accountKey });
-      codexPoolSnapshots.set('default', { accountKey, models: nextModels, probedInSession: true });
-      const saved = saveCodexModelSnapshot(
-        'default',
-        accountKey,
-        { models: nextModels, confirmedAt: Date.now() },
-        () => writable() && ports.holdGeneration() === gen && codexAuthEpoch === epoch,
-      ).then(() => undefined, () => undefined);
-      pendingDefaultCodexSnapshotSave = saved;
-      const mergedMain = readSubscriptionPoolCodexModels('openai', { includeLastConfirmed: true });
-      if (mergedMain && mergedMain.length > 0) {
-        if (!applyCodexMainModels([...mergedMain], 'list', false)) notifyChanged('openai');
-      } else {
-        notifyChanged('openai');
-      }
-      return saved;
-    };
+    const scope = { generation: ports.holdGeneration(), epoch: codexAuthEpoch };
+    const noted = { ...scope, models: keepLonger(sameCodexScope(unidentifiedCodexNote, scope) ? unidentifiedCodexNote?.models : undefined, mapped) };
     const knownKey = codexPoolAuth.get('default')?.accountKey
       ?? ports.subscriptionAccounts?.()?.facts.known('openai', 'default')?.accountKey;
-    if (knownKey) {
-      applyPooledDefault(knownKey);
-      return true;
-    }
-    const identified: Promise<void> = readCodexLocalAuthPreview(ports.codexHome()).then(preview => {
-      if (preview.authenticated && preview.authSource === 'oauth' && preview.accountKey) {
-        const newer = pendingDefaultCodexSnapshotSave === identified ? undefined : pendingDefaultCodexSnapshotSave;
-        return applyPooledDefault(preview.accountKey) ?? newer;
-      }
-      return undefined;
-    }, () => undefined);
-    pendingDefaultCodexSnapshotSave = identified;
+    unidentifiedCodexNote = knownKey ? undefined : noted;
+    if (knownKey) commitNotedCodexModels(knownKey, noted);
+    else codexNoteReads = Promise.all([codexNoteReads, identifyNotedCodexModels(scope)]).then(() => undefined);
     return true;
   }
 
@@ -849,7 +877,8 @@ export function createHostNativeModelDiscovery(ports: HostNativeModelDiscoveryPo
     },
     discoverAnthropicScoped: (scope: CredentialsRotationScope) => discoverScoped('anthropic', scope),
     async syncCodexPoolSnapshots() {
-      await pendingDefaultCodexSnapshotSave;
+      await codexNoteReads;
+      await codexSaveLoop;
       if (readPool('openai')) await hydrateCodexCache(ports.holdGeneration(), false, true);
     },
     waitForIdleForTest: () => anthropicDiscovery.waitForIdleForTest(),
@@ -860,6 +889,8 @@ export function createHostNativeModelDiscovery(ports: HostNativeModelDiscoveryPo
       offClaudeStatus();
       if (activeClaudeSupportedModelsListener === liveListener) { activeClaudeSupportedModelsListener = null; setClaudeSupportedModelsListener(null); }
       clearPoolState();
+      unidentifiedCodexNote = undefined;
+      queuedCodexSave = undefined;
       lastCodexModels = [];
       void anthropicDiscovery.clear(false).catch(() => undefined);
       setDiscoveredCodexModels([], { source: 'cache' });

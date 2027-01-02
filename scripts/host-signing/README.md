@@ -17,7 +17,7 @@ node --import tsx --input-type=module -e "import {digest} from './scripts/window
 
 ## macOS
 
-由签名任务注入 APPLE_ID、APPLE_TEAM_ID、APPLE_SIGN_IDENTITY 和 APPLE_APP_PASSWORD。使用有时间戳的 Developer ID Application 签名。Host 随 Desktop 一起分发时，先按[内嵌进 Desktop](#内嵌进-desktop只供隔离验收)签 Host。下面是独立分发 Host 的做法。
+由签名任务注入 APPLE_ID、APPLE_TEAM_ID、APPLE_SIGN_IDENTITY 和 APPLE_APP_PASSWORD。使用有时间戳的 Developer ID Application 签名。Host 随 Desktop 一起分发时，先签 Host，隔离验收见[内嵌进 Desktop](#内嵌进-desktop只供隔离验收)，正式发布见[正式发布](#内嵌进-desktop正式发布)。下面是独立分发 Host 的做法。
 
 Desktop 为同批已公证并贴票的独立应用。desktop.sha256 是从可信 Desktop 原件得到的目录摘要。可在打包机用下面的命令计算，两端不得从 QA 待验目录自行选定信任身份。
 
@@ -74,16 +74,16 @@ node --import tsx scripts/host-signing/release.mts mac "$CONFIG"
 
 每个文件另有同名的 .sha256。目录里还有签名用的 jit.plist 和 node.plist，不必交付。
 
-**这套输出只供隔离验收，不得用于正式发布，不得放进任何更新渠道。** 一次性密钥只证明打包时用的是刚签好的这份 Host。正式发布用哪把密钥、由谁保管另行决定。
+**这套输出只供隔离验收，不得用于正式发布，不得放进任何更新渠道。** 一次性密钥只证明打包时用的是刚签好的这份 Host。
 
-打包机先用独立的构建记录核对 acceptance-only.json 的 SHA-256，再核对公钥文件的 SHA-256 等于其中的 publicKeySha256。预检输出的 sha256 须等于其中的 inventorySha256，三项都一致才能打包。只看预检通过，不能证明拿到的是同一次签出的 Host。预检不需要 Cindy.app。
+打包机先用独立的构建记录核对 acceptance-only.json 的 SHA-256，再核对公钥文件的 SHA-256 等于其中的 publicKeySha256。下面的 HOST_SHA256 取核对过的交付单里的 inventorySha256，预检和打包都会拿它比对清单，不符就停。预检不需要 Cindy.app。
 
 ```sh
-node --import tsx apps/desktop/scripts/check-managed-host.mts --host "$SIGNED/host" --key "$SIGNED/acceptance-only.pem" --commit "$SOURCE_SHA" --platform darwin --arch arm64 --version 1.2.3 --region global
-node apps/desktop/scripts/package-desktop.mjs --version 1.2.3 --region global --arch arm64 --managed-host "$SIGNED/host" --managed-host-key "$SIGNED/acceptance-only.pem"
+node --import tsx apps/desktop/scripts/check-managed-host.mts --host "$SIGNED/host" --key "$SIGNED/acceptance-only.pem" --sha256 "$HOST_SHA256" --commit "$SOURCE_SHA" --platform darwin --arch arm64 --version 1.2.3 --region global
+node apps/desktop/scripts/package-desktop.mjs --version 1.2.3 --region global --arch arm64 --managed-host "$SIGNED/host" --managed-host-key "$SIGNED/acceptance-only.pem" --managed-host-sha256 "$HOST_SHA256"
 ```
 
-Desktop 完成外层签名、公证和贴票后，需要 releasePolicy.json 时用 mac-policy 单独生成。它只核对，不重签 Host，不需要 Apple 账号。signed 是上一步的整个输出目录，receiptSha256 是独立记录的 acceptance-only.json 摘要，desktop 与 qa 的填法同前。Host 签后有改动时会拒绝。内嵌的 Host 先过 Desktop 启动时的同一段校验，再与签好的逐项比对文件、目录、链接和执行权限，有改动、多出或缺少都会拒绝。输出目录里有 releasePolicy.json 和同一份 acceptance-only.json，两者一起交付，同样只供隔离验收。
+Desktop 完成外层签名、公证和贴票后，需要 releasePolicy.json 时用 mac-policy 单独生成。它只核对，不重签 Host，不需要 Apple 账号。signed 是上一步的整个输出目录，receiptSha256 是独立记录的 acceptance-only.json 摘要（正式发布时是 release-signing.json），desktop 与 qa 的填法同前。Host 签后有改动时会拒绝。内嵌的 Host 先过 Desktop 启动时的同一段校验，再与签好的逐项比对文件、目录、链接和执行权限，有改动、多出或缺少都会拒绝。输出目录里有 releasePolicy.json 和同一份交付单，两者一起交付，用途与交付单相同。
 
 ```json
 {
@@ -97,6 +97,31 @@ Desktop 完成外层签名、公证和贴票后，需要 releasePolicy.json 时�
 ```sh
 node --import tsx scripts/host-signing/release.mts mac-policy "$POLICY_CONFIG"
 ```
+
+### 内嵌进 Desktop（正式发布）
+
+用 mac-release 动作，配置和上一节的五个字段相同，签名、公证和核对也相同。每次用一次性密钥，签完即弃，没有长期密钥要保管。交付单是 release-signing.json，公钥是 release-signing.pem，其余文件同上表。没有设 APPLE_* 变量时，和打包 Desktop 一样按 region 从 release-regions.json 取签名账号。签好不等于可以发布，包还要通过[发版启动检查](../../docs/dev-rules/environment-setup.md)才会列为可发布文件。
+
+**防止 Host 被换掉靠的是清单摘要，不是公钥。** 公钥每次都不同，和 Host 放在一起传，能换掉 Host 的人也能一起换掉公钥。所以签名命令的标准输出只有一行，就是签后 Host 的清单摘要，日志都走标准错误。打包和外层签名都必须传入这个摘要。缺少、格式不对或对不上都会停下，不留成品。
+
+摘要只能来自签名那一步的输出，不要和 Host 放在一起传，也不要从收到的 Host、应用或交付单里现算或照抄。运行这些命令的 Node 须同一个主版本。
+
+同一台机器、同一个作业做完时，直接用变量传给打包命令。外层签名前后各核对一次应用里的 Host，不用另外运行。
+
+```sh
+set -euo pipefail
+HOST_SHA256="$(node --import tsx scripts/host-signing/release.mts mac-release "$CONFIG")"
+node apps/desktop/scripts/package-desktop.mjs --version 1.2.3 --region global --arch arm64 --managed-host "$SIGNED/host" --managed-host-key "$SIGNED/release-signing.pem" --managed-host-sha256 "$HOST_SHA256"
+```
+
+打包和签名分两台机器时，签名机留下自己签 Host 时得到的摘要，外层签名时用留下的那份。打包机上的摘要只用来早点发现拿错，不能代替签名机的核对。
+
+```sh
+node apps/desktop/scripts/package-desktop.mjs --stage build --version 1.2.3 --region global --arch arm64 --managed-host "$SIGNED/host" --managed-host-key "$SIGNED/release-signing.pem" --managed-host-sha256 "$HOST_SHA256"
+pnpm --dir apps/desktop release:sign --build-info "$BUILD_INFO" --managed-host-sha256 "$RETAINED_HOST_SHA256"
+```
+
+第一条在打包机运行，第二条在签名机运行。签名机还会先比对 build-info.json 里有没有 Host 的记录，和是否传了摘要不一致就停。应用里带了 Host 却没传摘要，或传了摘要却没有 Host，签名机都会拒绝。这一步只核对 Host，Desktop 自己的代码仍以打包机为准。
 
 ## Windows x64
 

@@ -766,7 +766,7 @@ describe('reply before user echo', () => {
         fileCount: 1,
         additions: 2,
         deletions: 0,
-        fileNames: ['a.ts'],
+        files: [{ name: 'a.ts', additions: 1, deletions: 0 }],
         partial: false,
       }],
     );
@@ -828,7 +828,7 @@ describe('reply before user echo', () => {
         fileCount: 1,
         additions: 2,
         deletions: 0,
-        fileNames: ['a.ts'],
+        files: [{ name: 'a.ts', additions: 1, deletions: 0 }],
         partial: false,
       }],
     );
@@ -902,7 +902,7 @@ describe('reply before user echo', () => {
         fileCount: 1,
         additions: 2,
         deletions: 0,
-        fileNames: ['a.ts'],
+        files: [{ name: 'a.ts', additions: 1, deletions: 0 }],
         partial: false,
       }],
     );

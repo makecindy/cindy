@@ -108,6 +108,7 @@ export async function sharedProfileFingerprint(root: string, fencedRegistry?: st
 
 type ShmFields = Map<string, string>;
 
+const MAIN_LOG_RESERVE = /^\.main-log-reserve-\d+-(?:0|[lm]\d+)-[a-z0-9]{0,8}(?:\.tmp)?$/;
 const MANAGED_REMOTE_DAEMON_DIRS = new Set(['remote-daemon', 'remote-desktop-service']);
 const MANAGED_REMOTE_DAEMON_LINKS = new Set(['current', 'previous']);
 const DESKTOP_SERVICE_DIR = 'remote-desktop-service';
@@ -379,6 +380,11 @@ async function scanProfile(root: string, hostOwned: boolean, fencedRegistry: str
           name === 'handover-reboot.sqlite' || name === 'handover-reboot.sqlite-journal' ||
           /^Singleton(?:Lock|Cookie|Socket)$/.test(name) ||
           /^cindy-.+\.db\.migration-runtime\.json$/.test(name))) continue;
+      if (directory === logs && MAIN_LOG_RESERVE.test(name)) {
+        const reserve = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+        if (reserve && (!reserve.isFile() || reserve.nlink !== 1n)) throw new AdmissionError('HANDOVER_UNVERIFIED');
+        continue;
+      }
       const stat = lstatSync(path, { bigint: true });
       if (isFinderFile(name, stat)) continue;
       if (path === proxyHelper || (hostOwned && path === desktopServiceDir)) {

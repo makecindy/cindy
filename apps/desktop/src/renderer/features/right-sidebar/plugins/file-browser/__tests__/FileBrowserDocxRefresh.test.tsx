@@ -153,6 +153,12 @@ function waitForHeading(text: string) {
   return waitFor(() => expect(screen.getByRole('heading', { name: text })).toBeTruthy());
 }
 
+async function flushActMicrotasks() {
+  await act(async () => {
+    for (let index = 0; index < 24; index += 1) await Promise.resolve();
+  });
+}
+
 async function resolveInAct<T>(deferredValue: Deferred<T>, value: NoInfer<T>) {
   await act(async () => {
     deferredValue.resolve(value);
@@ -881,6 +887,7 @@ describe('FileBrowserBody remote DOCX refresh', () => {
   });
 
   it('does not stack focus refresh with a pending queue retry', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const cache = '/cache/focus-queue-v1-report.docx';
     const currentMeta = meta(100, 1000);
     const readFile = vi.fn(async () => ({ ok: false as const, code: 'BINARY_FILE' as const }));
@@ -899,19 +906,38 @@ describe('FileBrowserBody remote DOCX refresh', () => {
     const ctx = browserContext({ remoteHostId: 'ssh-a' });
     const state: FileBrowserState = { selectedFilePath: REL_PATH };
     const view = render(<FileBrowserBody ctx={ctx} state={state} active />);
-    await waitFor(() => expect(readDocxPreview).toHaveBeenCalledTimes(1));
+    await flushActMicrotasks();
+    expect(readDocxPreview).toHaveBeenCalledTimes(1);
+    expect(fetchRemote).toHaveBeenCalledTimes(1);
+
     await act(async () => {
       window.dispatchEvent(new Event('focus'));
-      await Promise.resolve();
-      await Promise.resolve();
     });
-    await waitFor(() => expect(readFile).toHaveBeenCalledTimes(2));
-    await waitFor(() => expect(stat).toHaveBeenCalledTimes(2));
+    await flushActMicrotasks();
+    expect(readFile).toHaveBeenCalledTimes(2);
+    expect(stat).toHaveBeenCalledTimes(2);
     expect(fetchRemote).toHaveBeenCalledTimes(2);
     expect(readDocxPreview).toHaveBeenCalledTimes(1);
-    await waitForHeading('队列恢复版');
+    expect(screen.queryByRole('heading')).toBeNull();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(100);
+    });
+    await flushActMicrotasks();
     expect(readDocxPreview).toHaveBeenCalledTimes(2);
+    expect(readDocxPreview.mock.calls.map(([args]) => args)).toEqual([
+      { filePath: cache },
+      { filePath: cache },
+    ]);
     expect(screen.getByRole('heading', { name: '队列恢复版' })).toBeTruthy();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(readDocxPreview).toHaveBeenCalledTimes(2);
+    expect(readFile).toHaveBeenCalledTimes(2);
+    expect(stat).toHaveBeenCalledTimes(2);
+    expect(fetchRemote).toHaveBeenCalledTimes(2);
     view.unmount();
   });
 

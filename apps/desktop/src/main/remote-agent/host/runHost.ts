@@ -1,4 +1,4 @@
-import { ACP_SPEED_UNAVAILABLE_CODE, formatUnavailableModelGroup } from '@cindy/maker-shared/error-redaction';
+import { ACP_ACTION_REQUIRED_REASON, ACP_SPEED_UNAVAILABLE_CODE, formatUnavailableModelGroup } from '@cindy/maker-shared/error-redaction';
 import { acpCompanyTokens, parseAcpTurnUsage } from '../../usage/acpPromptUsage.js';
 import { recordCompanyPiRoots } from '../../usage/companyPiReceipts.js';
 import { companyExecutionReporting, companyModelTokens, type CaptureCompanyUsage } from '../../usage/companyTokenFacts.js';
@@ -750,6 +750,7 @@ function isAccountSendFailure(failure: RemoteAgentErrorInfo): boolean {
 }
 
 function isPluginAccountFailure(failure: RelayRunFailure): boolean {
+  if (failure.reason === ACP_ACTION_REQUIRED_REASON) return false;
   return isAccountFailure(failure) || failure.message?.startsWith('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE]') === true;
 }
 

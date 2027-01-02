@@ -35,6 +35,7 @@ export interface SessionPeerOptions {
   onPush?(channel: string, payload: unknown): void | Promise<void>;
   onPresence?(payload: unknown): void | Promise<void>;
   onDrain?(): void;
+  onResultDropped?(id: string): void;
   onBroken?(code: string): void;
 }
 
@@ -172,7 +173,7 @@ export class SessionPeer {
   }
 
   respond(id: string, result: SessionResult): void {
-    if (this.cancelledInFlight.delete(id)) { this.inboundLane.delete(id); return; }
+    if (this.cancelledInFlight.delete(id)) { this.inboundLane.delete(id); this.options.onResultDropped?.(id); return; }
     const lane = this.inboundLane.get(id) ?? 'normal';
     this.send(lane, 'result', { t: 'result', id, result, at: performance.now() }, { id });
     this.inboundLane.delete(id);

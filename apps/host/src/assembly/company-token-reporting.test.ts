@@ -75,7 +75,7 @@ const usage = createHostUsageRecording({
     getGatewayAccountCurrency: async () => 'USD',
   },
   isOpenAiSubscriptionProviderId: () => false,
-  readGatewayKey: () => null,
+  readGatewayKey: () => null, loadDeviceProviders: async () => undefined,
   codexProxyAuthInjection: () => 'env-key',
   isProfileHeld: () => false,
 });

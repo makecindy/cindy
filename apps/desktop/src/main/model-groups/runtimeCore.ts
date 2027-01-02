@@ -645,7 +645,7 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
         ...(options.context ? { context: options.context } : {}),
       }, { readOnlyLocal: options.readOnlyLocal, acceptLocalModel: options.acceptLocalModel });
     } catch (error) {
-      pickLog.warn('model group pick failed; keeping the saved model', { error: error instanceof Error ? error.message : String(error) });
+      pickLog.warn('model group pick failed', { error: error instanceof Error ? error.message : String(error) });
       return null;
     }
     if (result.outcome !== 'routed') return null;

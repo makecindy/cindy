@@ -442,9 +442,11 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
           checkModelRoute: (...args) => verdictForModelRouteWithProviders(listProvidersForFire, ...args),
           async resolveDefaultModelRoute(agent, provider, model) {
             const views = await listProvidersForFire();
-            const draft = model?.trim() ? null : await getHostNewTaskDraftSelection(agent);
+            const explicitModel = model?.trim();
+            const draft = explicitModel ? null : await getHostNewTaskDraftSelection(agent);
             assertOwner();
-            return resolveDefaultScheduleRouteFromProviders(views, () => draft, agent, provider, model);
+            const candidates = explicitModel ? views : visibleDiscoveryProviders(views, readHostModelVisibility);
+            return resolveDefaultScheduleRouteFromProviders(candidates, () => draft, agent, provider, model);
           },
           async resolveRouteCopyCapabilities(agent, provider, model) {
             const views = await listProvidersForFire().catch(() => null);

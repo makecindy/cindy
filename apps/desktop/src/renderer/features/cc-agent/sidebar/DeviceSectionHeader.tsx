@@ -61,6 +61,8 @@ function RemoteDesktopShortcut({
         <button
           type="button"
           data-device-header-action="true"
+          onMouseEnter={busy ? undefined : availability.prepare}
+          onFocus={busy ? undefined : availability.prepare}
           aria-label={label}
           aria-disabled={busy}
           aria-busy={busy || undefined}

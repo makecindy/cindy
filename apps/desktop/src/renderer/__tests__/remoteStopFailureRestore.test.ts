@@ -41,6 +41,7 @@ vi.mock('@/lib/composerDraftStore', () => ({
 import { i18n } from '@/i18n';
 import { toast } from '@/lib/toast';
 import { makerChatStore } from '@/lib/makerChatStore';
+import { clearSessionStarting, getStartingSessionIds, markSessionStarting } from '@/lib/sessionStartingStore';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 
 const OWNER = { dataOwnerId: 'owner-1', ownerGeneration: 1 };
@@ -275,6 +276,23 @@ describe('remote stopSession failure recovery', () => {
       recovered.messages.find((m) => m.role === 'ask_user' && m.askUserRequestId === 'ask-1')
         ?.askUserStatus,
     ).toBe('pending');
+  });
+
+  it('hides the starting state at once and brings it back with a warning when the stop cannot reach the computer', async () => {
+    pinRemoteSession(sessionId);
+    markSessionStarting(sessionId, 'starting-message');
+    const stopDeferred = Promise.withResolvers<AgentInputProjection>();
+    remoteStopHandler = () => stopDeferred.promise;
+
+    makerChatStore.stopSession(sessionId, { keepQueue: true, pauseQueue: true });
+    expect(getStartingSessionIds().has(sessionId)).toBe(false);
+
+    stopDeferred.reject(new Error('[DEVICE_LINK_INVOKE_TIMEOUT] timed out'));
+    await flushMicrotasks();
+    expect(getStartingSessionIds().has(sessionId)).toBe(true);
+    expect(makerChatStore.getSnapshot(sessionId).turnStoppedByUser).toBe(false);
+    expect(toastWarningSpy).toHaveBeenCalledExactlyOnceWith(i18n.t('ccAgent.remoteSession.stopNotDelivered'));
+    clearSessionStarting(sessionId);
   });
 
   it('keeps the remote session stopped without warning when stop succeeds', async () => {

@@ -16,6 +16,7 @@ import { createQueueEditDraftScope } from '@/session/queueEditDraft';
 import { discardComposerAnnotationSnapshot } from '@/session/composerAnnotationSnapshot';
 import { buildPendingSendItems } from '@/session/pendingSendItems';
 import { acquireQueueEditLock, commitQueueEdit, releaseQueueEditLockAfter } from '@/session/queueEditLifecycle';
+import { createSessionStopRequests } from '@/session/sessionStopRequest';
 import type { RemoteSession } from '@/session/types';
 import { createComposerDraftSource } from '@/session/composerDraftSource';
 import { createComposerVoiceDictationMarks } from '@/session/composerVoiceDictation';
@@ -620,7 +621,8 @@ it.each(['cancel', 'switch', 'dictated-save', 'original-dictation', 'resume-save
       ...bindings, remoteSessionStore, maker: { input: { updateContent } },
       getCurrentMobileOutboxRecords: () => [], hasUncreatedHostSession,
       messageEditSubmittingRef: { current: false }, composerDraftHydrated: true, voiceState: 'idle', sending: false,
-      setSending: vi.fn(), getMobileAuthOwner: () => ({ accountKey: 'account' }), isMobileAuthOwnerCurrent: () => true,
+      setSending: vi.fn(), sendingClientIdRef: { current: null }, setSendingMessage: vi.fn(), sessionStopRequests: createSessionStopRequests(), createOutboxClientId: () => 'edited-send',
+      getMobileAuthOwner: () => ({ accountKey: 'account' }), isMobileAuthOwnerCurrent: () => true,
       beginSendHandoff: () => undefined, params: {}, readRouteParam: () => undefined, slashCommandsRef: { current: [] },
       canUseComposer: true, deviceIdRef: { current: 'device' }, outboxSessionAliveRef: { current: 'task' },
       outboxConnectionBlockedNow: () => false, invalidateHistoryRecoveryNavigation: vi.fn(),
@@ -1730,6 +1732,7 @@ it.each(['ios-native', 'android-webview', 'message-edit-resend'] as const)('only
     sendInFlightRef: { current: false },
     sending: false,
     setSending: vi.fn(),
+    sendingClientIdRef: { current: null }, setSendingMessage: vi.fn(), sessionStopRequests: createSessionStopRequests(),
     remoteSessionStore: { acquireSessionMessageWork: () => ({ release: () => {} }) },
     params: {}, readRouteParam: () => undefined,
     sessionId: 's1',
@@ -1823,68 +1826,43 @@ it.each(['ios-native', 'android-webview', 'message-edit-resend'] as const)('only
   await running;
 });
 
-it('dispatches only one Android Stop before the busy state commits and allows a later retry', async () => {
-  const declarations = new Map<string, ts.VariableStatement>();
-  const collect = (node: ts.Node) => {
-    if (ts.isVariableStatement(node)) {
-      for (const declaration of node.declarationList.declarations) {
-        const name = declaration.name.getText(pageSource);
-        if (!declarations.has(name)) declarations.set(name, node);
-      }
-    }
-    ts.forEachChild(node, collect);
+it('sends one Android Stop for a double tap, hides the button at once, and restores it when delivery fails', async () => {
+  let stopNode: ts.Expression | undefined;
+  const visit = (node: ts.Node) => {
+    if (ts.isVariableDeclaration(node) && node.name.getText(pageSource) === 'stopSession') stopNode = node.initializer;
+    ts.forEachChild(node, visit);
   };
-  collect(pageSource);
-  const declaration = (name: string) => {
-    const node = declarations.get(name);
-    if (!node) throw new Error(`Missing production stop declaration: ${name}`);
-    return node;
-  };
-  const start = declaration('[stopPending, setStopPending]');
-  const end = declaration('pendingImagePreview');
-  const compiled = ts.transpileModule(`
-    ${declaration('RouteActionButton').getText(pageSource)}
-    (() => function StopButton() {
-      ${declaration('[queueBusy, setQueueBusy]').getText(pageSource)}
-      ${declaration('runQueueAction').getText(pageSource)}
-      ${pageSource.text.slice(start.getStart(pageSource), end.getStart(pageSource))}
-      const composerStopDisabled = queueBusy, composerStopDisabledReason = null, secondaryStop = false, splitComposer = false;
-      ${declaration('stopTint').getText(pageSource)}
-      ${declaration('renderComposerStopButton').getText(pageSource)}
-      return renderComposerStopButton();
-    })()
-  `, { compilerOptions: { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React } }).outputText;
+  visit(pageSource);
+  const compiled = ts.transpileModule(`(${stopNode!.getText(pageSource)})`, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText;
   let failStop!: (error: Error) => void;
-  const pending = new Promise<boolean>((_, reject) => { failStop = reject; });
-  const stop = vi.fn().mockReturnValueOnce(pending).mockResolvedValue(true);
-  const setError = vi.fn();
-  const target = document.createElement('div');
-  root = createRoot(target);
-  const sessionId = 'synthetic-task', deviceId = 'synthetic-device';
-  const StopButton = runInNewContext(compiled, {
-    React: { createElement }, forwardRef, useCallback, useRef, useState, useComposerPressFallback,
-    Platform: { OS: 'android' }, makeStyles: () => ({}), useThemedStyles: () => ({}), styles: {},
-    colors: {}, iconSize: {}, Square: () => null, ActivityIndicator: () => null,
-    COMPOSER_CONTROL_HIT_SLOP: 0, t: (key: string) => key,
-    sessionId, deviceId, outboxSessionAliveRef: { current: sessionId }, deviceIdRef: { current: deviceId },
+  const stop = vi.fn()
+    .mockReturnValueOnce(new Promise((_, reject) => { failStop = reject; }))
+    .mockResolvedValue({});
+  const sessionStopRequests = createSessionStopRequests();
+  const target = { deviceId: 'synthetic-device', sessionId: 'synthetic-task' };
+  const failed = vi.fn();
+  sessionStopRequests.onFailure(target, failed);
+  const press = runInNewContext(compiled, {
+    ...target, sessionStopRequests, queueBusy: true, Platform: { OS: 'android' },
+    outboxSessionAliveRef: { current: target.sessionId }, deviceIdRef: { current: target.deviceId },
     outboxOwner: {}, isMobileAuthOwnerCurrent: () => true, navigation: { isFocused: () => true },
-    remoteStopUnavailable: false, outboxConnectionDispatchBlocked: false, playHaptic: vi.fn(),
+    canStopBeforeArrival: false, canStopQueue: false, canStopCurrentRun: true, hostStopUnavailable: false,
+    sendInFlightRef: { current: false }, outboxConnectionDispatchBlocked: false, playHaptic: vi.fn(), setError: vi.fn(),
     remoteSessionStore: { captureInputProjectionAuthorityEpoch: () => 1 }, applyProjectionIfCurrent: vi.fn(),
-    setError, formatRemoteError: (error: Error) => error.message, maker: { input: { stop } },
+    maker: { input: { stop } },
     captureRemoteInputStop: (input: { stop: typeof stop }, _device: string, id: string, options: unknown) =>
       () => input.stop(id, options),
-    Pressable: ({ children, disabled, onPress, testID }: {
-      children: ReactNode; disabled: boolean; onPress?: () => void; testID: string;
-    }) => createElement('button', { disabled, onClick: onPress, 'data-testid': testID }, children),
-  }) as ComponentType;
-  act(() => root!.render(createElement(StopButton)));
-  const button = () => target.querySelector<HTMLButtonElement>('[data-testid="session.stopButton"]')!;
-  act(() => { button().click(); button().click(); });
-  expect(stop).toHaveBeenCalledExactlyOnceWith(sessionId, { keepQueue: true, pauseQueue: true });
-  expect(button().disabled).toBe(true);
-  await act(async () => failStop(new Error('fixture connection interrupted')));
-  expect(setError).toHaveBeenLastCalledWith('fixture connection interrupted');
-  expect(button().disabled).toBe(false);
-  await act(async () => button().click());
+  }) as () => void;
+  press();
+  press();
+  expect(stop).toHaveBeenCalledExactlyOnceWith(target.sessionId, { keepQueue: true, pauseQueue: true, stopTrigger: 'stop-button' });
+  expect(sessionStopRequests.phase(target)).toBe('requested');
+  failStop(new Error('fixture connection interrupted'));
+  await vi.waitFor(() => expect(failed).toHaveBeenCalledExactlyOnceWith(new Error('fixture connection interrupted')));
+  expect(sessionStopRequests.phase(target)).toBeNull();
+  press();
   expect(stop).toHaveBeenCalledTimes(2);
+  sessionStopRequests.reset();
 });

@@ -216,7 +216,7 @@
     }
   ],
   "fileCount": 335,
-  "contentHash": "cb94a57587dc368ff8c02a0300a7bc13c8acb6a8dcafb2874f7935a4bc158d89",
+  "contentHash": "1826c132afda78f0bc969ca1840f62ec01da5f9a672c8c55594b1dbfd8f8853a",
   "fsSafe": {
     "package": "@openclaw/fs-safe",
     "version": "0.4.0"

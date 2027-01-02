@@ -1,7 +1,7 @@
 import { localizeSubscriptionSelectionError } from '@cindy/maker-shared/subscription-selection';
 import { omittedImageName } from '@/lib/omittedImageName';
 import { remoteRunInterruptionKey } from '@cindy/maker-shared/synthetic-trigger';
-import { ACP_ACTION_REQUIRED_REASON, ACP_POLICY_REFUSAL_REASON, type AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
+import { ACP_ACTION_REQUIRED_REASON, ACP_POLICY_REFUSAL_REASON, TURN_OUTCOME_UNKNOWN_REASON, type AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import { ModelGroupRecoveryDetails } from './ModelGroupRecoveryDetails';
 import { PluginActionRequiredNotice } from './PluginActionRequiredNotice';
 import type { ModelGroupRecoveryStop } from '../../../shared/modelGroupRecoveryStop';
@@ -17,6 +17,7 @@ import { rememberFailedToolModel } from '@/lib/toolFailureRecovery';
 import { isProviderShareAgentDeviceId } from '../../../shared/providerShare';
 import { remoteAgentLimitErrorKey } from '../../../shared/remoteAgentLimits';
 import { sharedTaskRecoveryFor } from '../../../shared/sharedTaskRecovery';
+import { remoteAppNotRunningI18nKey } from '../../../shared/remoteAppNotRunning';
 import { pluginEngineKeyFromProviderId } from '../../../shared/pluginEngines';
 import { isPluginEngineProviderIdShape } from '../../../shared/subscriptionAccounts';
 import { useCodexRateLimits } from '@/hooks/useCodexRateLimits';
@@ -141,6 +142,7 @@ interface ErrorBannerProps {
   failureId?: string;
   pendingModelSwitch?: PendingModelSwitch | null;
   savedInterruptedReply?: boolean;
+  failedInputHasAttachments?: boolean;
   retryAsContinuation?: boolean;
   errorReason?: string | null;
   actionRequired?: AcpActionRequiredDetails;
@@ -233,6 +235,7 @@ export function ErrorBanner({
   failureId,
   pendingModelSwitch,
   savedInterruptedReply,
+  failedInputHasAttachments,
   retryAsContinuation,
   errorReason,
   actionRequired,
@@ -470,7 +473,7 @@ export function ErrorBanner({
   const upstreamStatusError = !isProviderSafetyRefusal ? parseUpstreamStatusError(error) : null;
   const showSavedInterruptedReply = savedInterruptedReply && !isRecoverable && !isProviderSafetyRefusal;
   const continueSavedReply = showSavedInterruptedReply && retryAsContinuation;
-  const reasonKey = resolveErrorReasonI18nKey(errorReason, error);
+  const reasonKey = resolveErrorReasonI18nKey(errorReason, error, sessionSource);
   const toolModelChanged = useToolFailureModelChanged(
     reasonKey === 'chat.errorBanner.modelToolsUnsupported' ? failureId : undefined,
     modelId,
@@ -492,6 +495,7 @@ export function ErrorBanner({
     && contextTokens >= contextWindow * 0.75;
   const errorReasonI18nKey = toolModelChanged ? 'chat.errorBanner.replyFailed'
     : ollamaContextNearLimit ? 'chat.errorBanner.piOllamaContextNearLimit'
+    : failedInputHasAttachments && errorReason === TURN_OUTCOME_UNKNOWN_REASON ? 'chat.errorBanner.turnOutcomeUnknownWithAttachments'
     : reasonKey;
   const mediaLimit = errorReasonI18nKey === 'chat.errorBanner.acpInlineMediaLimit';
   const continueWithText = mediaLimit && agentKind === 'acp' && isLocalAuthSession && sessionSource === 'desktop'
@@ -601,7 +605,7 @@ export function ErrorBanner({
   });
   const safetyRefusalNeedsModelSwitch = isProviderSafetyRefusal && !modelSwitchedSinceRefusal;
   const blockMediaRetry = mediaLimit && (!agentKind || agentKind === 'acp') && !continueWithText;
-  const hideRetryBase = blockMediaRetry || isAttachmentSourceUnavailable || modelChangeRequired || byokBindingRemoved || (reselectRequired && !!reselectModel) ||
+  const hideRetryBase = errorReason === TURN_OUTCOME_UNKNOWN_REASON || blockMediaRetry || isAttachmentSourceUnavailable || modelChangeRequired || byokBindingRemoved || (reselectRequired && !!reselectModel) ||
     (remoteErrorCode === 'REMOTE_AGENT_RESUME_UNAVAILABLE' && !(isRemoteResumeRejected && onResendAfterReroute)) ||
     remoteErrorCode === 'REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED' ||
     isMemberBudgetPaused(error) || isMemberTokenLimitPaused(error) ||
@@ -1046,7 +1050,7 @@ export function ErrorBanner({
     'REMOTE_AGENT_UNRESPONSIVE', 'REMOTE_AGENT_OFFLINE', 'REMOTE_AGENT_ACCESS_DENIED',
   ].includes(remoteErrorCode ?? '');
   if (sharedRecoveryReason && !keepRemoteGuidance && !remoteRunKey) {
-    displayError = t(`sharedTaskRecovery.reason.${sharedRecoveryReason}`);
+    displayError = t(remoteAppNotRunningI18nKey(error) ?? `sharedTaskRecovery.reason.${sharedRecoveryReason}`);
     explain = undefined;
   }
   const canShowErrorDetails =

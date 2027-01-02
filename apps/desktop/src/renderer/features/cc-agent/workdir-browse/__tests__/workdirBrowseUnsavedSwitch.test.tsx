@@ -242,6 +242,17 @@ describe('WorkdirBrowseRoute unsaved edits when switching session tabs', () => {
     }));
   });
 
+  it('keeps tab rename draft on composing Escape, then closes after composition ends', () => {
+    state.sessions = [{ id: 'main-task', title: 'Old title', status: 'active', workingDir: 'd:/ai/project', workspaceKind: 'project' } as Session];
+    renderRoute('/cc-agent/files/main-task?file=notes.txt');
+    fireEvent.doubleClick(screen.getByText('Old title'));
+    const input = screen.getByDisplayValue('Old title') as HTMLInputElement;
+    fireEvent.change(input, { target: { value: 'New title' } }); fireEvent.compositionStart(input);
+    fireEvent.keyDown(input, { key: 'Escape', isComposing: true }); fireEvent.keyDown(input, { key: 'Escape', keyCode: 229 });
+    expect.soft(screen.queryByDisplayValue('New title')).toBe(input);
+    fireEvent.compositionEnd(input); fireEvent.keyDown(input, { key: 'Escape' });
+    expect(screen.queryByDisplayValue('New title')).toBeNull();
+  });
   it('lists and guards different-casing Windows session tabs, while switching same-casing tabs without prompting', async () => {
     state.sessions = [
       {

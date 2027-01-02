@@ -41,7 +41,7 @@ export interface ControlledModelCatalogDeps {
   invoke(deviceId: string, channel: string, args: unknown[], assertOwner: () => void): Promise<InvokeResultPayload>;
 }
 
-type LocationsSnapshot = { status: 'complete' | 'degraded'; locations: ControlledModelLocation[] };
+export type LocationsSnapshot = { status: 'complete' | 'degraded'; locations: ControlledModelLocation[] };
 
 export const CONTROLLED_SOURCE_ADMISSION_REUSE_MS = 30_000;
 

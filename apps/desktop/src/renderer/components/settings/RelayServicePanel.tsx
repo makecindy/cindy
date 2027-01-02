@@ -168,8 +168,8 @@ function Card({ children }: { children: React.ReactNode }) {
   return <section className="flex flex-col gap-4 rounded-xl bg-[var(--settings-input-bg)] p-4">{children}</section>;
 }
 
-function Hint({ children }: { children: React.ReactNode }) {
-  return <p className="text-12 leading-[1.5] text-[var(--text-tertiary)]">{children}</p>;
+function Hint({ children, role }: { children: React.ReactNode; role?: 'status' }) {
+  return <p role={role} className="text-12 leading-[1.5] text-[var(--text-tertiary)]">{children}</p>;
 }
 
 function ErrorText({ children }: { children: React.ReactNode }) {
@@ -1594,6 +1594,7 @@ export function RelayServicePanel({ controller }: { controller: SelfHostedRelayC
   }, [state?.join.status, form]);
 
   if (!state) return null;
+  if (state.unsupported) return <Card><Hint role="status">{t('hostClient.selfHostedRelay')}</Hint></Card>;
   if (!state.available) {
     return (
       <Card>

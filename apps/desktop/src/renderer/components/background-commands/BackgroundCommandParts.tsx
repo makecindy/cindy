@@ -6,6 +6,7 @@ import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { Tip } from '@/components/ui/tooltip';
 import { stopBackgroundTask } from '@/lib/backgroundTaskStop';
+import { backgroundTaskStopKey, trackStop, useStopPending } from '@/lib/pendingStops';
 import { reportBackgroundTaskStopFailure } from '@/lib/backgroundTaskStopFailure';
 import { openUrlInSidebarBrowser } from '@/features/right-sidebar/lib/openInSidebarBrowser';
 import type { BackgroundTaskOutputTailResult } from '../../../shared/backgroundTaskOutput';
@@ -56,17 +57,15 @@ export function BackgroundCommandStopButton({
   withText?: boolean;
 }) {
   const { t } = useTranslation();
-  const [stopping, setStopping] = useState(false);
+  const stopKey = backgroundTaskStopKey(sessionId, taskId);
+  const stopping = useStopPending(stopKey, true);
   const handleStop = useCallback(
     (event: MouseEvent) => {
       event.stopPropagation();
-      if (stopping) return;
-      setStopping(true);
-      void stopBackgroundTask(sessionId, taskId)
-        .catch((error: unknown) => reportBackgroundTaskStopFailure(error, t))
-        .finally(() => setStopping(false));
+      void trackStop(stopKey, () => stopBackgroundTask(sessionId, taskId))
+        .catch((error: unknown) => reportBackgroundTaskStopFailure(error, t));
     },
-    [sessionId, taskId, stopping, t],
+    [sessionId, stopKey, taskId, t],
   );
   if (withText) {
     return (

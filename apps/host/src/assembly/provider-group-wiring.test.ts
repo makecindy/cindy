@@ -191,7 +191,9 @@ async function fixture(t: TestContext, options: Pick<ProviderGroupWiringSources,
         snapshot: () => refused('snapshot'),
         reads: { changeSequence: () => generation, resolveWhenReady: async () => refused('resolve') },
       },
-      shareDirectory: { captureShareGuestAccess: () => refused('share'), readCatalog: async () => refused('share') },
+      shareDirectory: {
+        captureShareGuestAccess: () => refused('share'), readCatalog: async () => refused('share'), readModelSource: async () => refused('share'),
+      },
       owned: { loaded: () => [], onChanged: () => () => {} },
     };
     return runtime;

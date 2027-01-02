@@ -9,7 +9,7 @@ import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { acquireHostAdmission } from '@cindy/maker-core/handover-gate';
 import { commitVolatileAppSession, getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../../../../desktop/src/main/appSessionState.js';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
-import { configureUserDataDir } from '../../../../desktop/src/main/userDataPath.js';
+import { configureAppDataDir, configureUserDataDir } from '../../../../desktop/src/main/userDataPath.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../../desktop/src/main/localDb/client/current.js';
 import { createDbClientForHandle } from '../../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import * as schema from '../../../../desktop/src/main/localDb/schema.js';
@@ -38,6 +38,7 @@ async function fixture(t: TestContext, options: {
 } = {}) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'm8-action-')));
   configureUserDataDir(root);
+  configureAppDataDir(root);
   commitVolatileAppSession('cloud', 'A', true);
   const home = botProfileDir(ownerScopedUserDataPath(), 'bot');
   const workspace = path.join(home, 'workspace');

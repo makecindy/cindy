@@ -143,6 +143,8 @@ export function toGhostSessionContextSnapshot(
   };
 }
 
+const sharedStagingPath = /[\\/]device-share-workspaces[\\/]+(?:[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)(?:[\\/]|$)/i;
+
 export function deriveGhostSessionContext(
   sessionId: string | null,
   fallbackWorkdir: string | null,
@@ -157,7 +159,7 @@ export function deriveGhostSessionContext(
     return { session_id: sessionId, workdir: workingDir, workdir_is_local: false, workdir_is_read_only: true,
       shared_workspace: { project_root: projectRoot, platform } };
   }
-  if (/[\\/]device-share-workspaces[\\/][0-9a-f-]{36}$/i.test(snapshot?.workingDir ?? fallbackWorkdir ?? '')) {
+  if (sharedStagingPath.test(snapshot?.workingDir ?? fallbackWorkdir ?? '')) {
     return { session_id: sessionId, workdir: null, workdir_is_local: false, workdir_is_read_only: true };
   }
   if (deviceId) {

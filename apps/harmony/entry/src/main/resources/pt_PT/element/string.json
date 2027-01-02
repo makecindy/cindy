@@ -241,6 +241,10 @@
       "value": "Parar"
     },
     {
+      "name": "stopping",
+      "value": "A parar…"
+    },
+    {
       "name": "resume",
       "value": "Retomar a fila"
     },
@@ -2506,6 +2510,14 @@
     {
       "name": "feedback_send_receipt",
       "value": "A aguardar confirmação de entrega"
+    },
+    {
+      "name": "feedback_stop_not_delivered",
+      "value": "Não foi possível enviar a paragem para o computador. A tarefa ainda pode estar em execução."
+    },
+    {
+      "name": "feedback_request_closed",
+      "value": "Este pedido expirou ou foi tratado noutro dispositivo"
     },
     {
       "name": "feedback_send_not_received",

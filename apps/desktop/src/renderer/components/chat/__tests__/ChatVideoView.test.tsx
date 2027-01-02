@@ -383,3 +383,12 @@ it('appends a fresh manual retry token in VideoLightbox for remote media while k
   await vi.waitFor(() => expect(saveMediaAs).toHaveBeenCalledWith({ url: remoteSrc }));
   view.unmount();
 });
+
+it.each([
+  ['a cover for a video on another computer', buildRemoteMediaUrl({ kind: 'device', deviceId: 'studio' }, props.src), true],
+  ['no cover over SSH', buildRemoteMediaUrl({ kind: 'ssh', remoteHostId: 'host', workdir: '/' }, props.src), false],
+  ['no cover for a video on this computer', props.src, false],
+])('requests %s', (_case, src, covered) => {
+  const { container } = render(<ChatVideoView {...props} src={src} />, { wrapper: Tooltip.Provider });
+  expect(container.querySelector('video')!.getAttribute('poster')).toBe(covered ? `${src}?video-cover=1` : null);
+});

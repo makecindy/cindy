@@ -252,9 +252,9 @@ export function createDeviceFileBrowser(ports: DeviceFilePorts) {
     try {
       const { owner, ownerId, sameOwner, current } = captureOwner(ports);
       entry.sameOwner = sameOwner;
-      const wanted = () => watches.get(topicDir) === entry && sameOwner();
+      const wanted = () => !closed && watches.get(topicDir) === entry && sameOwner();
       const { exec, workdir } = await openedFolder({ op: 'watch', workdir: topicDir }, null, ports.logger);
-      if (exec.kind === 'ssh') return drop(topicDir, entry);
+      if (!wanted() || !current() || exec.kind === 'ssh') return drop(topicDir, entry);
       const visible = async () => {
         await assertReachable(ports.profileDir, ownerId, workdir, [''], false, false);
         return createFolderScanPolicy(workdir, ports.profileDir);
@@ -266,6 +266,8 @@ export function createDeviceFileBrowser(ports: DeviceFilePorts) {
       const send = async () => {
         const batch = changes;
         changes = [];
+        if (!wanted()) return drop(topicDir, entry);
+        if (batch.length === 0) return;
         const { accepts } = await visible();
         if (!wanted()) return drop(topicDir, entry);
         for (const event of batch) if (accepts(event.relPath)) ports.push(FILE_BROWSER_EVENT_CHANNEL, { ...event, workdir: topicDir }, owner);
@@ -274,7 +276,10 @@ export function createDeviceFileBrowser(ports: DeviceFilePorts) {
         if (!wanted()) return drop(topicDir, entry);
         if (changes.push(event) === 1) sent = sent.then(send).catch(error => failed(error, error?.code === 'PERMISSION_DENIED'));
       });
-      entry.stop = () => manager.stopAll();
+      entry.stop = () => {
+        changes = [];
+        manager.stopAll();
+      };
       await manager.start(workdir, { hideMetaFiles: true });
       if (!wanted()) drop(topicDir, entry);
     } catch (error) { failed(error); }

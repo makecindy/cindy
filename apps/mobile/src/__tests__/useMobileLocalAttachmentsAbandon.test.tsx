@@ -2,6 +2,9 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { getMobileAuthOwner, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { revokedDevicesStore } from '@/device-link/revokedDevicesStore';
+import { remoteSessionStore } from '@/session/remoteSessionStore';
 import type { RemoteSerializedAttachment } from '@/session/types';
 import { i18n } from '@/i18n';
 import { setMobileDebugSink } from '@/debug/mobileDebugLog';
@@ -101,8 +104,13 @@ beforeEach(() => {
 });
 afterEach(() => act(() => root.unmount()));
 
-function mount(scopeKey: string, upload?: UseMobileLocalAttachmentsOptions['upload']) {
+function mount(
+  scopeKey: string,
+  upload?: UseMobileLocalAttachmentsOptions['upload'],
+  draft?: Pick<UseMobileLocalAttachmentsOptions, 'deviceId' | 'draftOwner' | 'keepUploadsOnLeave'>,
+) {
   const options: UseMobileLocalAttachmentsOptions = {
+    ...draft,
     upload,
     attachmentScopeKey: scopeKey,
     getAccessToken: async () => 'token',
@@ -649,7 +657,7 @@ it.each([
   runtime.pickDocument.mockRejectedValueOnce(error);
   await act(async () => { await harness.first.addDocument(); });
   expect(harness.options.onError).toHaveBeenLastCalledWith(message);
-  expect(runtime.recordFailure).toHaveBeenCalledExactlyOnceWith({ error, uploadKind: 'file', stage: 'composer' });
+  expect(runtime.recordFailure).toHaveBeenCalledExactlyOnceWith({ error, uploadKind: 'file', stage: 'composer', at: { phase: 'source' } });
   expect(harness.latest().pendingUploads).toHaveLength(0);
 });
 
@@ -667,7 +675,7 @@ it.each(['library', 'camera'] as const)('keeps image picker paths out of the com
   }
   await act(async () => { await harness.first.addImages(source); });
   expect(harness.options.onError).toHaveBeenLastCalledWith('composer.upload.noFileRead');
-  expect(runtime.recordFailure).toHaveBeenCalledExactlyOnceWith({ error, uploadKind: 'image', stage: 'composer' });
+  expect(runtime.recordFailure).toHaveBeenCalledExactlyOnceWith({ error, uploadKind: 'image', stage: 'composer', at: { phase: 'source' } });
   expect(harness.latest().pendingUploads).toHaveLength(0);
 });
 
@@ -681,7 +689,7 @@ it('maps image picker copy failures without dropping localized picker errors', a
   runtime.pickLibrary.mockRejectedValueOnce(copyError);
   await act(async () => { await harness.first.addImages('library'); });
   expect(harness.options.onError).toHaveBeenLastCalledWith('composer.upload.copyFailed');
-  expect(runtime.recordFailure).toHaveBeenCalledExactlyOnceWith({ error: copyError, uploadKind: 'image', stage: 'composer' });
+  expect(runtime.recordFailure).toHaveBeenCalledExactlyOnceWith({ error: copyError, uploadKind: 'image', stage: 'composer', at: { phase: 'source' } });
   runtime.recordFailure.mockReset();
   runtime.pickLibrary.mockRejectedValueOnce(new Error(i18n.t('composer.upload.noImageRead')));
   await act(async () => { await harness.first.addImages('library'); });
@@ -902,4 +910,191 @@ it('releases deferred candidate.cleanupLocalUris when preview is dropped or on u
   expect(cleanupUnmounted).toHaveBeenCalledExactlyOnceWith(['file:///photos/original.png']);
   expect(runtime.deleteFile).not.toHaveBeenCalledWith('file:///photos/dropped.png', expect.anything());
   expect(runtime.deleteFile).not.toHaveBeenCalledWith('file:///photos/original.png', expect.anything());
+});
+
+describe('unsent uploads across conversation navigation', () => {
+  const source: MobileLocalAttachmentUploadCandidate = {
+    kind: 'file', name: 'plan.pdf', size: 1000, uri: 'file:///cache/plan.pdf',
+  };
+  const open = (
+    sessionId = 'a',
+    upload?: UseMobileLocalAttachmentsOptions['upload'],
+    keep = true,
+    deviceId = 'desktop',
+  ) => mount(sessionId, upload, {
+    draftOwner: getMobileAuthOwner(), deviceId, keepUploadsOnLeave: () => keep,
+  });
+  const leave = () => act(() => root.render(null));
+  const pick = async (harness: ReturnType<typeof mount>, candidate = source) => {
+    await act(async () => {
+      harness.latest().enqueueUploads([candidate], { token: 'token' });
+      await flush();
+    });
+  };
+  beforeEach(() => setMobileAuthOwner('test-draft'));
+  afterEach(() => {
+    leave();
+    setMobileAuthOwner(null);
+    revokedDevicesStore.clearAll();
+    vi.useRealTimers();
+  });
+
+  it('continues progress away from the original conversation and reattaches to the same transfer', async () => {
+    const transfer = Promise.withResolvers<RemoteSerializedAttachment>();
+    const upload = vi.fn<NonNullable<UseMobileLocalAttachmentsOptions['upload']>>((_candidate, _uri, opts) => {
+      opts.onProgress?.(240, 1000);
+      return transfer.promise;
+    });
+    const first = open('a', upload);
+    await pick(first);
+    const pending = first.latest().pendingUploads[0];
+    expect(pending.progress).toEqual({ loaded: 240, total: 1000 });
+    leave();
+    const other = open('b');
+    upload.mock.calls[0][2].onProgress?.(570, 1000);
+    expect(other.latest().pendingUploads).toEqual([]);
+    leave();
+    expect(open('a', undefined, true, 'another-desktop').latest().pendingUploads).toEqual([]);
+    leave();
+    const back = open('a', upload);
+    expect(back.latest().pendingUploads).toEqual([{ ...pending, progress: { loaded: 570, total: 1000 } }]);
+    expect(upload.mock.calls[0][2].signal?.aborted).toBe(false);
+    await act(async () => {
+      transfer.resolve({
+        id: 'plan', name: source.name, size: source.size, category: 'file', ext: 'pdf',
+        path: 'peer:plan', mimeType: 'application/pdf',
+      });
+      await back.latest().waitForPendingUploads();
+    });
+    expect(upload).toHaveBeenCalledOnce();
+    expect(first.options.onUploaded).not.toHaveBeenCalled();
+    expect(back.options.onUploaded).toHaveBeenCalledOnce();
+  });
+
+  it('delivers only files completed while away, exactly once', async () => {
+    const first = open();
+    await pick(first);
+    await act(async () => {
+      runtime.uploads[0].resolve();
+      await first.latest().waitForPendingUploads();
+    });
+    const abandoned = vi.fn();
+    await pick(first, { ...source, name: 'second.pdf', uri: 'file:///cache/second.pdf', onAbandoned: abandoned });
+    leave();
+    runtime.uploads[1].resolve();
+    await flush();
+    expect(first.options.onUploaded).toHaveBeenCalledOnce();
+    const back = open();
+    expect(back.options.onUploaded).toHaveBeenCalledOnce();
+    expect(back.options.onUploaded).toHaveBeenCalledWith(
+      expect.objectContaining({ name: 'second.pdf' }), expect.any(Object), expect.any(String),
+    );
+    leave();
+    expect(open().options.onUploaded).not.toHaveBeenCalled();
+    expect(abandoned).not.toHaveBeenCalled();
+  });
+
+  it('delivers to the current composer when navigation overlaps the local file copy', async () => {
+    const copy = Promise.withResolvers<string>();
+    runtime.retain.mockReturnValueOnce(copy.promise);
+    const first = open();
+    await pick(first);
+    await act(async () => { runtime.uploads[0].resolve(); await flush(); });
+    expect(runtime.retain).toHaveBeenCalledOnce();
+    leave();
+    const back = open();
+    await act(async () => {
+      copy.resolve('file:///stage/plan.pdf');
+      await back.latest().waitForPendingUploads();
+    });
+    expect(first.options.onUploaded).not.toHaveBeenCalled();
+    expect(back.options.onUploaded).toHaveBeenCalledOnce();
+    expect(back.latest().getUploadedSource('att-plan.pdf')?.uri).toBe('file:///stage/plan.pdf');
+  });
+
+  it.each(['editing', 'logout', 'revoke', 'archived', 'deleted'])('abandons the transfer on %s', async mode => {
+    const abandoned = vi.fn();
+    const first = open('a', undefined, mode !== 'editing');
+    await pick(first, { ...source, onAbandoned: abandoned });
+    leave();
+    if (mode === 'archived' || mode === 'deleted') {
+      remoteSessionStore.applySessionPatch('desktop', 'a', { status: mode });
+    }
+    if (mode === 'logout') {
+      setMobileAuthOwner(null);
+      setMobileAuthOwner('test-draft');
+    }
+    if (mode === 'revoke') {
+      revokedDevicesStore.markRevoked('desktop');
+      revokedDevicesStore.clearRevoked('desktop');
+    }
+    runtime.uploads[0].resolve();
+    await flush();
+    expect(abandoned).toHaveBeenCalledOnce();
+    const back = open();
+    expect(back.latest().pendingUploads).toEqual([]);
+    expect(back.options.onUploaded).not.toHaveBeenCalled();
+    expect(runtime.discarded).toHaveLength(1);
+  });
+
+  it('expires an undelivered file after five minutes idle, excluding time spent uploading', async () => {
+    const first = open();
+    await pick(first);
+    vi.useFakeTimers();
+    leave();
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    runtime.uploads[0].resolve();
+    await vi.advanceTimersByTimeAsync(5 * 60_000 - 1);
+    expect(runtime.discarded).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(2);
+    expect(runtime.discarded).toEqual([expect.objectContaining({ name: source.name })]);
+    expect(runtime.deleteFile).toHaveBeenCalledWith('file:///stage/att-plan.pdf', { idempotent: true });
+    expect(open().options.onUploaded).not.toHaveBeenCalled();
+  });
+
+  it.each(['expiry', 'logout'])('abandons each completed but undelivered annotation once on %s', async mode => {
+    const first = open();
+    const failedCleanup = vi.fn(() => { throw new Error('cleanup failed'); });
+    const abandoned = vi.fn();
+    await pick(first, imageCandidate('first.png', failedCleanup));
+    await pick(first, imageCandidate('second.png', abandoned));
+    vi.useFakeTimers();
+    leave();
+    for (const upload of runtime.uploads) upload.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(first.options.onUploaded).not.toHaveBeenCalled();
+    expect(abandoned).not.toHaveBeenCalled();
+    if (mode === 'logout') setMobileAuthOwner(null);
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(failedCleanup).toHaveBeenCalledOnce();
+    expect(abandoned).toHaveBeenCalledOnce();
+    expect(runtime.discarded).toHaveLength(mode === 'logout' ? 0 : 2);
+    expect(runtime.deleteFile).toHaveBeenCalledWith('file:///stage/att-second.png', { idempotent: true });
+  });
+
+  it('abandons a detached upload once if logout interrupts controller delivery', async () => {
+    const first = open();
+    const abandoned = vi.fn();
+    await pick(first, {
+      ...source,
+      cleanupLocalUris: async () => setMobileAuthOwner(null),
+      onAbandoned: abandoned,
+    });
+    leave();
+    runtime.uploads[0].resolve();
+    await flush();
+    expect(first.options.onUploaded).not.toHaveBeenCalled();
+    expect(abandoned).toHaveBeenCalledOnce();
+  });
+
+  it.each([true, false])('only drops the stay-in-conversation warning when uploads persist (%s)', async keep => {
+    const first = open('a', async () => { throw new Error('FILE_PEER_CANCELLED'); }, keep);
+    await pick(first);
+    const failed = first.latest().pendingUploads[0];
+    expect(failed.failed).toBe(true);
+    expect(first.options.onError).toHaveBeenCalledWith(
+      keep ? i18n.t('composer.attachments.uploadFailed', { name: source.name }) : i18n.t('composer.upload.interrupted'),
+      { uploadLocalId: failed.localId },
+    );
+  });
 });

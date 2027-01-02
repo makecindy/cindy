@@ -11,6 +11,7 @@ import { isSubagentParentToolUseId } from '@cindy/maker-shared/message-render';
 import { parseToolResultPayload, extractTurnFiles, isDeliveryTool } from '@cindy/maker-shared/payload-summary';
 import { extractCommandOutputPathCandidates } from '../../shared/commandOutputPaths.js';
 import { findPathMatches } from '../../shared/bareFilePathTokens.js';
+import { stripWindowsDriveUriSlash } from '../../shared/pathText.js';
 import { getDbClient } from '../localDb/client/current.js';
 import { resolveBusinessUserDataDir } from '../attachedClientDataCore.js';
 import { createBlobStore } from '../cindy-media/blobStore.js';
@@ -108,7 +109,7 @@ function references(content: unknown, role: string, includeText: boolean, filesO
   return result;
 }
 
-function referencePath(reference: string, workingDir: string): string | null {
+export function referencePath(reference: string, workingDir: string, pathApi: Pick<typeof path, 'isAbsolute' | 'resolve'> = path): string | null {
   let value = reference.trim();
   const sandbox = value.match(/^sandbox:\/*(?:([a-z]:[\\/][^\n]*)|(\/[^\n]*))$/i);
   if (sandbox) value = sandbox[1] ?? sandbox[2] ?? value;
@@ -116,7 +117,10 @@ function referencePath(reference: string, workingDir: string): string | null {
     if (value.startsWith('xdt-file://') || value.startsWith('xdt-audio://')) {
       const url = new URL(value);
       if (url.searchParams.has('remoteHostId')) return null;
-      value = url.searchParams.get('path') ?? (value.startsWith('xdt-file:///') ? decodeURIComponent(value.slice('xdt-file://'.length)) : '');
+      const queryPath = url.searchParams.get('path');
+      const raw = queryPath === null && value.startsWith('xdt-file:///') ? decodeURIComponent(value.slice('xdt-file://'.length)) : '';
+      if (/^\/[A-Za-z]:[\\/]/.test(raw) && /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(raw)) return null;
+      value = queryPath ?? (/^\/[A-Za-z]:[\\/]/.test(raw) ? stripWindowsDriveUriSlash(raw) : raw);
     } else if (value.startsWith('file://')) {
       value = fileURLToPath(value);
     } else {
@@ -124,8 +128,8 @@ function referencePath(reference: string, workingDir: string): string | null {
       value = value.replace(/(?::\d+(?::\d+)?|#L\d+(?:-L\d+)?)$/, '');
     }
     if (!value || value.includes('\0')) return null;
-    if (!path.isAbsolute(value) && !/^(?:\.\.?)[\\/]/.test(value)) return null;
-    return path.resolve(workingDir, value);
+    if (!pathApi.isAbsolute(value) && !/^(?:\.\.?)[\\/]/.test(value)) return null;
+    return pathApi.resolve(workingDir, value);
   } catch { return null; }
 }
 

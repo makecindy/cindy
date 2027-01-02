@@ -5,6 +5,8 @@ export const REQUEST_BUDGET_EXCEEDED_REASON = 'request_budget_exceeded';
 export const CLAUDE_SESSION_LOGIN_MISMATCH_REASON = 'claude-session-login-mismatch';
 export const REMOTE_COMPACT_ENCRYPTED_CONTENT_REASON = 'remote-compact-encrypted-content';
 export const PROVIDER_SAFETY_REFUSAL_REASON = 'provider-safety-refusal';
+export const TURN_OUTCOME_UNKNOWN_REASON = 'send-outcome-unknown';
+export const TURN_OUTCOME_UNKNOWN_MESSAGE = '[REMOTE_OPTIMISTIC_SESSION_STATE_UNAVAILABLE] This message may already have run. Check for changes before sending it again.';
 export const CLAUDE_REFUSAL_FALLBACK_UNAVAILABLE_MESSAGE =
   'The safety policy blocked the original response. Claude Code tried a fallback model, but the provider could not serve it (model_not_found).';
 

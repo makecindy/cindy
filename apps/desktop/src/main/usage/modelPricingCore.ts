@@ -283,10 +283,8 @@ function scheduleDiskCacheWrite(
   currencyConflict: boolean,
 ): Promise<void> {
   if (closed) return Promise.resolve();
-  const task = diskWriteChain.then(async () => {
-    if (closed) return;
-    await writeDiskCache(scope, pricing, accountCurrency, fetchedAt, currencyConflict);
-  });
+  const task = diskWriteChain.then(() =>
+    writeDiskCache(scope, pricing, accountCurrency, fetchedAt, currencyConflict));
   diskWriteChain = task.catch(() => undefined);
   return task;
 }

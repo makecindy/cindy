@@ -138,6 +138,7 @@
     "sourcePeerUnnamed": "Cindy メッセージ",
     "turnChanges": {
       "title": "{{count}} ファイルを変更",
+      "single": "{{name}} を変更",
       "partial": "正確に取得できた変更のみ表示しています"
     },
     "sourceLocalApp": "ローカルアプリ「{{name}}」から送信",
@@ -467,6 +468,8 @@
     "taskMove": {
       "moved": "{{from}} から {{to}} に移動しました",
       "modelChanged": "ここでは {{from}} を使えないため、{{to}} で続けます",
+      "modelHost": "モデルは引き続き {{host}} のものを使います。電源を入れたまま、オンラインにしておいてください。",
+      "needsModel": "ここにはこのタスクに使えるモデルがありません。モデルを選んで続けてください。",
       "anotherComputer": "別のコンピューター"
     },
     "pluginModelRoute": {

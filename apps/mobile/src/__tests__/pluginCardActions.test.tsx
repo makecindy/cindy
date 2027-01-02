@@ -695,6 +695,40 @@ describe("rich plugin card hints", () => {
     expect(Alert.alert).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['http://localhost:3777/editor', 'https://127.23.4.5:8080/', false],
+    ['https://Editor.LOCALHOST./', 'http://[::1]:3000/', true],
+    ['http://127.1/', 'http://0.0.0.0:8080/', true],
+    ['http://[::ffff:127.0.0.1]/', 'http://[::]/', false],
+  ] as const)('keeps computer-local title %s and button %s off the phone browser', async (titleUrl, buttonUrl, structured) => {
+    const { Alert, Linking } = await import('react-native');
+    const container = document.createElement('div'), root = createRoot(container);
+    unmount = () => act(() => root.unmount());
+    const publicUrl = 'https://127.example.com/localhost?next=127.0.0.1';
+    await act(async () => root.render(createElement(PluginCardActions, {
+      deviceId: 'device', sessionId: 's', callId: 'c', text: 'Editor',
+      data: { pluginId: 'design', revision: '1',
+        ...(structured ? { structured: { status: 'success' } } : {}),
+        items: [
+          { id: 'link:0', label: 'Editor', url: titleUrl, disabled: false },
+          { id: 'link:1', label: 'Preview', url: buttonUrl, disabled: false },
+          { id: 'link:2', label: 'Docs', url: publicUrl, disabled: false },
+        ] },
+    })));
+    const link = (label: string) => container.querySelector<HTMLButtonElement>(`button[role="link"][aria-label*="${label}"]`)!;
+    h.invoke.mockClear();
+    await act(async () => link('Editor:').click());
+    expect(Alert.alert).toHaveBeenCalledExactlyOnceWith('plugins.settingsComputerLink');
+    await act(async () => link('Preview').click());
+    expect(Alert.alert).toHaveBeenCalledTimes(2);
+    expect(Alert.alert).toHaveBeenLastCalledWith('plugins.settingsComputerLink');
+    expect(Linking.openURL).not.toHaveBeenCalled();
+    await act(async () => link('Docs').click());
+    expect(Linking.openURL).toHaveBeenCalledExactlyOnceWith(publicUrl);
+    expect(Alert.alert).toHaveBeenCalledTimes(2);
+    expect(h.invoke).not.toHaveBeenCalled();
+  });
+
   it('keeps external link buttons usable while the computer is offline or another action is pending', async () => {
     let finish!: (value: unknown) => void;
     h.invoke.mockImplementation((_d: string, _c: string, args: any[]) => args[0]?.actionId === 'retry_after_auth'

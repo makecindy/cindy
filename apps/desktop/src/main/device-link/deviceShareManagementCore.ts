@@ -1,5 +1,5 @@
 import { AgentNetSharingError } from '@cindy/agent-net';
-import type { DeviceShareSnapshot, DeviceShareView } from '../../shared/deviceShare.js';
+import type { DeviceShareList, DeviceShareSnapshot } from '../../shared/deviceShare.js';
 import type { DeviceLinkSettings } from './settings-store.js';
 
 export type DeviceShareSettingsReader = () => Pick<DeviceLinkSettings,
@@ -17,6 +17,11 @@ export function captureDeviceShareAccess(read: DeviceShareSettingsReader) {
   return () => initial !== null && generation() === initial;
 }
 
+const failureReasons = ['DEVICE_SHARE_UNAVAILABLE', 'DEVICE_SHARE_OWNER_CHANGED', 'AGENT_NET_OWNER_CHANGED', 'SECURE_STORAGE_UNAVAILABLE'];
+export function deviceShareFailureReason(error: unknown): string {
+  return failureReasons.find(reason => error instanceof Error && error.message === reason) ?? 'OTHER';
+}
+
 export async function readDeviceShareSource<T>(read: () => Promise<T>, check: () => void) {
   try {
     return await read();
@@ -28,14 +33,19 @@ export async function readDeviceShareSource<T>(read: () => Promise<T>, check: ()
 }
 
 export async function deviceShareSnapshot(
-  owned: () => Promise<DeviceShareView[]>,
-  received: () => Promise<DeviceShareView[]>,
+  owned: () => Promise<DeviceShareList>,
+  received: () => Promise<DeviceShareList>,
   check: () => void,
 ): Promise<DeviceShareSnapshot> {
   const [local, remote] = await Promise.all([readDeviceShareSource(owned, check), readDeviceShareSource(received, check)]);
   check();
   if (!local && !remote) throw new Error('DEVICE_SHARE_UNAVAILABLE');
-  return { platform: process.platform, owned: local ?? [], received: remote ?? [] };
+  const unread = {
+    ...(!local ? { owned: true as const } : local.unread ? { owned: local.unread } : {}),
+    ...(!remote ? { received: true as const } : remote.unread ? { received: remote.unread } : {}),
+  };
+  return { platform: process.platform, owned: local?.shares ?? [], received: remote?.shares ?? [],
+    ...(Object.keys(unread).length ? { unread } : {}) };
 }
 
 export async function confirmDeviceShareRevocation(send: () => Promise<unknown>, check: () => void, missing: () => Promise<boolean>) {

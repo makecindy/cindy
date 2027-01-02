@@ -71,7 +71,8 @@ async function fixture(t: TestContext) {
     materializeRemoteAttachment: unexpected, parseRemoteAttachmentRef: unexpected,
     maxMediaBytes: 1024, captureMediaRefCompensationScope: unexpected, exportSessionShare: unexpected,
     commitShareImport: unexpected, inspectShareFile: unexpected, cancelShareDraft: unexpected,
-    getMakerIfReady: () => null, getProviderService: unexpected, createWorktree: unexpected,
+    getMakerIfReady: () => null, getProviderService: unexpected, deviceOffersModel: unexpected,
+    createWorktree: unexpected,
     getWorktreeForSession: unexpected, removeWorktreeForSession: unexpected,
   };
   const service = createTaskMigrationService(ports);

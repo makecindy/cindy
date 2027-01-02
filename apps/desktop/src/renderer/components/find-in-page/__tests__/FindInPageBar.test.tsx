@@ -1217,4 +1217,14 @@ describe('FindInPageBar', () => {
     expect(input.selectionStart).toBe(0);
     expect(input.selectionEnd).toBe(input.value.length);
   });
+
+  it('keeps ordinary-page query on composing Escape, then closes after composition ends', async () => {
+    const page = document.createElement('main'); page.textContent = 'apple';
+    const input = await openFindBar(page);
+    fireEvent.change(input, { target: { value: 'apple' } }); fireEvent.compositionStart(input);
+    fireEvent.keyDown(input, { key: 'Escape', isComposing: true }); fireEvent.keyDown(input, { key: 'Escape', keyCode: 229 });
+    expect.soft(screen.queryByRole('searchbox')).toBe(input); expect.soft(input.value).toBe('apple');
+    fireEvent.compositionEnd(input); fireEvent.keyDown(input, { key: 'Escape' });
+    expect(screen.queryByRole('searchbox')).toBeNull();
+  });
 });

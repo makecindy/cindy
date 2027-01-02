@@ -11,8 +11,11 @@ const log = createLogger('host-handover-switch');
 
 const state = (choice: HandoverSwitch): HostSwitchState => {
   const enabled = choice.open();
-  const postponed = enabled && managedSwitchPostponed();
-  const postponedReason = postponed ? managedSwitchPostponedReason() : undefined;
+  const notInApplications = !choice.started() && choice.outsideApplications();
+  const postponed = enabled && (notInApplications || managedSwitchPostponed());
+  const postponedReason = postponed
+    ? (notInApplications ? 'not-in-applications' : managedSwitchPostponedReason())
+    : undefined;
   return { enabled, failed: choice.failed(), postponed, ...(postponedReason ? { postponedReason } : {}) };
 };
 

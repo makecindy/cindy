@@ -16,6 +16,7 @@ import {
   writePushEnabled,
   writePushPreviewEnabled,
 } from '@/notifications/pushNotifications';
+import Notifications from '@/notifications/nativeNotifications';
 import { usePaneViewport } from '@/platform/AdaptiveWindowContext';
 import { SettingsSubpage } from '@/settings/SettingsSubpage';
 import { computeContextSheetSnapHeights, type ContextSheetSnap } from '@/session/contextSheetModel';
@@ -36,6 +37,10 @@ export default function NotificationSettingsScreen() {
   const [pushPreview, setPushPreview] = useState(true);
   const [pushBusy, setPushBusy] = useState(false);
   const [pushMessage, setPushMessage] = useState<string | null>(null);
+  const [permissionStatus, setPermissionStatus] = useState<string | null>(null);
+  const [permissionRejected, setPermissionRejected] = useState(false);
+  const permissionSeq = useRef(0);
+  const refreshPermission = useRef<() => void>(() => {});
   const [chatBackground, setChatBackground] = useState<ChatBackgroundMode>('auto');
   const [backgroundPickerOpen, setBackgroundPickerOpen] = useState(false);
   const [backgroundPickerSnap, setBackgroundPickerSnap] = useState<ContextSheetSnap>('half');
@@ -70,8 +75,26 @@ export default function NotificationSettingsScreen() {
     };
   }, []);
 
+  useEffect(() => {
+    let cancelled = false;
+    const refresh = () => {
+      const seq = ++permissionSeq.current;
+      void Notifications.getPermissionsAsync().then(result => {
+        if (cancelled || seq !== permissionSeq.current) return;
+        setPermissionStatus(result.status);
+        if (result.status === 'granted') setPermissionRejected(false);
+      }).catch(() => undefined);
+    };
+    refreshPermission.current = refresh;
+    refresh();
+    const listener = AppState.addEventListener('change', state => { if (state === 'active') refresh(); });
+    return () => { cancelled = true; listener.remove(); };
+  }, []);
   const togglePushNotifications = useCallback(async () => {
     if (pushBusy) return;
+    permissionSeq.current += 1;
+    setPermissionStatus(null);
+    setPermissionRejected(false);
     setPushBusy(true);
     setPushMessage(null);
     const next = !pushEnabled;
@@ -93,13 +116,14 @@ export default function NotificationSettingsScreen() {
           setPushEnabled(true);
         } });
       if (result === 'permission-denied') {
-        setPushMessage(t('settings.notifications.permissionDenied'));
+        setPermissionRejected(true);
         return;
       }
       if (result === 'local-only') setPushMessage(t('settings.notifications.googleUnavailable'));
     } catch (error) {
       setPushMessage(formatRemoteError(error));
     } finally {
+      refreshPermission.current();
       setPushBusy(false);
     }
   }, [auth.apiFetch, pushBusy, pushEnabled, t]);
@@ -165,7 +189,7 @@ export default function NotificationSettingsScreen() {
           footer={t('settings.notifications.taskDoneHint')
             + (isChatBackgroundSupported() ? ` ${t('settings.notifications.backgroundHint')}` : '')
             + (selfHostedRelay ? ` ${t('relay.settings.pushUnavailable')}` : '')}
-          messages={[pushMessage ? { text: pushMessage, testID: 'settings.pushMessage' } : null]}
+          messages={[permissionRejected || (pushEnabled && permissionStatus === 'denied') ? { text: t('settings.notifications.permissionDenied'), testID: 'settings.pushPermission' } : null, pushMessage ? { text: pushMessage, testID: 'settings.pushMessage' } : null]}
           testID="settings.notifications.push"
         >
           <SettingsSwitchRow

@@ -1,13 +1,20 @@
 // @vitest-environment jsdom
+import { EventEmitter } from 'node:events';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { setImmediate } from 'node:timers';
 import { StrictMode, useState } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { Tooltip } from '@/components/ui/tooltip';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clearDraft, getDraft, saveDraft } from '@/lib/composerDraftStore';
-import { botGroupDraftDoc } from '../botGroupAttachments';
+import { createBotGroupOutboxStorage } from '../../../../main/maker-ipc/botGroupOutboxCore';
+import type { AttachedFile } from '@/lib/fileTypes';
+import { botGroupAttachmentSignature, botGroupDraftDoc } from '../botGroupAttachments';
 import { useAttachments } from '@/hooks/useAttachments';
-import type { BotGroupMemberView, BotGroupQuoteDisplay, BotGroupQuoteView, BotGroupSendResult } from '../../../../shared/botGroupChat';
-import type { BotGroupOutboxCommandRequest, BotGroupOutboxCommandResult } from '../../../../shared/botGroupOutboxStorage';
+import type { BotGroupMemberView, BotGroupQuoteDisplay, BotGroupQuoteView, BotGroupSendInput, BotGroupSendResult } from '../../../../shared/botGroupChat';
+import type { BotGroupOutboxCommandRequest, BotGroupOutboxCommandResult, BotGroupOutboxExecution } from '../../../../shared/botGroupOutboxStorage';
 import { BotGroupComposer } from '../BotGroupComposer';
 import {
   botGroupSendSignature,
@@ -15,6 +22,8 @@ import {
   enqueueBotGroupSend,
   getBotGroupOutbox,
   resetBotGroupOutboxForTests,
+  retryBotGroupSend,
+  startBotGroupOutbox,
 } from '../botGroupOutbox';
 import { addBotGroupSelectionQuotes } from '../botGroupSelectionQuotes';
 import { setBotGroupThreadReplyAttempt } from '../botGroupThreadReplies';
@@ -195,6 +204,164 @@ describe('BotGroupComposer restore guard with existing quote', () => {
     cleanup();
     clearDraft(DRAFT_KEY);
     resetBotGroupOutboxForTests();
+  });
+
+  it.each([
+    [false, false],
+    [true, false],
+    [true, true],
+  ])('backs off retryable preparation after unchanged edit resubmission (prior POST 429=%s, another 429=%s)', async (limited, limitedAgain) => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+    const root = mkdtempSync(join(tmpdir(), 'cindy-edit-resubmit-'));
+    const openStorage = () => createBotGroupOutboxStorage({
+      currentOwner: () => h.owner, boundaryPending: () => false, ownerRoot: () => root,
+      retain: async () => async () => {}, release: async () => {},
+    });
+    let storage = openStorage();
+    const sender = Object.assign(new EventEmitter(), { isDestroyed: () => false });
+    h.botGroupOutboxCommand = request => storage.command(sender, request);
+    const post = vi.fn<(input: BotGroupSendInput) => Promise<BotGroupSendResult>>()
+      .mockImplementation(async input => ({ ok: true, messageId: input.clientId === 'follower' ? 'delivered-follower' : 'delivered' }));
+    h.sendBotGroupMessage.mockImplementation((input: BotGroupSendInput, execution: BotGroupOutboxExecution) =>
+      storage.send(sender, input, execution, post));
+    Object.assign(window.electronAPI.maker, {
+      getBotGroup: vi.fn(async () => ({ ok: true, group: { messages: [] } })),
+    });
+    let cacheReady = true;
+    let preparations = 0;
+    window.electronAPI.cacheImageFromBuffer = vi.fn(async () => {
+      preparations += 1;
+      if (preparations > 3) return new Promise<never>(() => {});
+      if (!cacheReady) throw new Error('synthetic cache failure');
+      return { url: 'cindy-media://blobs/clip.png', filename: 'clip.png' };
+    });
+    const clip: AttachedFile = { id: 'clip', name: 'clip.png', path: 'clipboard://edit-resubmit', ext: '.png',
+      size: 4, category: 'image', mimeType: 'image/png', base64: 'iVBORw==' };
+    const fields = { groupId: GROUP_ID, clientId: 'edit-resubmit', text: 'Message with attachment',
+      mentions: { all: false, botIds: [] } };
+    const signature = botGroupSendSignature(fields, botGroupAttachmentSignature([clip]));
+    const snapshot = async () => (await storage.command(sender, { action: 'snapshot', owner: h.owner })).entries[0]!;
+    const advance = async (ms: number) => {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(ms);
+        for (let turn = 0; turn < 60; turn += 1) await new Promise<void>(resolve => setImmediate(resolve));
+      });
+    };
+    if (limited) {
+      post.mockResolvedValueOnce({ ok: false, errorCode: 'SERVICE_ERROR', message: 'limited',
+        retryAt: Date.now() + 1_000, postRateLimited: true });
+      post.mockResolvedValueOnce({ ok: false, errorCode: 'SERVICE_ERROR', message: 'limited again',
+        retryAt: Date.now() + 2_000, postRateLimited: true });
+    } else {
+      post.mockResolvedValueOnce({ ok: false, errorCode: 'SERVICE_ERROR', message: 'failed' });
+    }
+    let stop = startBotGroupOutbox();
+    try {
+      render(<ComposerHarness onQuoteObserved={() => {}} onSetQuoteRef={() => {}} />);
+      await act(async () => {
+        await enqueueBotGroupSend({ input: fields, signature, draft: fields.text, tracked: [],
+          files: [clip], attachmentScope: DRAFT_KEY, enqueueOperationId: 'original-submit' });
+      });
+      await advance(0);
+      expect(post.mock.calls.length).toBe(1);
+      const earlier = await snapshot();
+      if (limited) {
+        expect(earlier.status).toBe('sending');
+        await advance(999);
+        expect(post.mock.calls.length).toBe(1);
+        await advance(1);
+        expect(post.mock.calls.length).toBe(2);
+        stop();
+        await storage.command(sender, { action: 'release', owner: h.owner });
+        storage = openStorage();
+        stop = startBotGroupOutbox();
+        window.dispatchEvent(new Event('focus'));
+        window.dispatchEvent(new Event('online'));
+        await advance(limitedAgain ? 0 : 6_000);
+        expect(post.mock.calls.length).toBe(2);
+      }
+      const stopped = await snapshot();
+      expect(stopped.status).toBe('failed');
+      let edited = false;
+      await act(async () => { edited = await editBotGroupSend(GROUP_ID, fields.clientId); });
+      expect(edited).toBe(true);
+      const heldRevision = (await snapshot()).editHold?.revision;
+      cacheReady = false;
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'bots.send' })); });
+      await advance(0);
+      if (limitedAgain) {
+        const queued = await snapshot();
+        expect(queued.status).toBe('sending');
+        expect(queued.retryAt).toBe(stopped.retryAt);
+        const remaining = queued.retryAt! - Date.now();
+        expect(remaining).toBeGreaterThan(0);
+        window.dispatchEvent(new Event('focus'));
+        window.dispatchEvent(new Event('online'));
+        await advance(0);
+        await advance(remaining - 1);
+        expect(post.mock.calls.length).toBe(2);
+        expect(preparations).toBe(1);
+        await advance(1);
+      }
+      const failed = await snapshot();
+      expect(failed.input.clientId).toBe(fields.clientId);
+      expect(failed.signature).toBe(signature);
+      expect(failed.entryRevision).toBe(heldRevision! + 1);
+      expect(failed.enqueueOperationId === earlier.enqueueOperationId).toBe(false);
+      expect((failed.files as AttachedFile[])[0]?.path).toBe(clip.path);
+      expect(failed.prepared).toBeUndefined();
+      expect(failed.status).toBe('failed');
+      expect(failed.retryable).toBe(true);
+      expect(preparations).toBe(2);
+      const postsBeforeRetry = limited ? 2 : 1;
+      expect(post.mock.calls.length).toBe(postsBeforeRetry);
+      if (limitedAgain) {
+        post.mockImplementationOnce(async () => ({ ok: false, errorCode: 'SERVICE_ERROR', message: 'new limit',
+          retryAt: Date.now() + 1_000, postRateLimited: true }));
+        post.mockImplementationOnce(async () => ({ ok: false, errorCode: 'SERVICE_ERROR', message: 'new limit again',
+          retryAt: Date.now() + 1_000, postRateLimited: true }));
+      }
+      const follower = { ...fields, clientId: 'follower', text: 'Queued behind the replacement' };
+      await act(async () => {
+        await enqueueBotGroupSend({ input: follower, signature: botGroupSendSignature(follower, '[]'),
+          draft: follower.text, tracked: [], files: [], attachmentScope: DRAFT_KEY, enqueueOperationId: 'follower-submit' });
+      });
+      cacheReady = true;
+      window.dispatchEvent(new Event('focus'));
+      window.dispatchEvent(new Event('online'));
+      await advance(4_999);
+      expect(preparations).toBe(2);
+      expect(post.mock.calls.length).toBe(postsBeforeRetry);
+      await advance(1);
+      expect(preparations).toBe(3);
+      expect(post.mock.calls[postsBeforeRetry]?.[0].clientId).toBe(fields.clientId);
+      expect(post.mock.calls[postsBeforeRetry]?.[0].attachments?.[0]?.id).toBe(clip.id);
+      if (limitedAgain) {
+        await advance(6_000);
+        expect(post.mock.calls.length).toBe(3);
+        expect((await snapshot()).status).toBe('failed');
+        expect(preparations).toBe(3);
+        expect(getBotGroupOutbox(GROUP_ID).find(row => row.input.clientId === follower.clientId)?.status).toBe('sending');
+        await act(async () => { retryBotGroupSend(GROUP_ID, fields.clientId); });
+        await advance(0);
+        expect(post.mock.calls.length).toBe(4);
+        expect(post.mock.calls[3]?.[0].clientId).toBe(fields.clientId);
+        expect(post.mock.calls[3]?.[0].attachments?.[0]?.id).toBe(clip.id);
+        await advance(6_000);
+        expect(post.mock.calls.length).toBe(4);
+        expect((await snapshot()).status).toBe('failed');
+        expect(getBotGroupOutbox(GROUP_ID).find(row => row.input.clientId === follower.clientId)?.status).toBe('sending');
+      } else {
+        expect((await snapshot()).messageId).toBe('delivered');
+        expect(post.mock.calls.length).toBe(postsBeforeRetry + 2);
+        expect(post.mock.calls[postsBeforeRetry + 1]?.[0].clientId).toBe(follower.clientId);
+      }
+    } finally {
+      stop();
+      await storage.command(sender, { action: 'release', owner: h.owner });
+      vi.useRealTimers();
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   async function failSendWhileComposerBusy(

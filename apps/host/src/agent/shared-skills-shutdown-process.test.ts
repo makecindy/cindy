@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { on, once } from 'node:events';
 import fs, { mkdtempSync } from 'node:fs';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
@@ -10,8 +11,12 @@ import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import test, { type TestContext } from 'node:test';
+import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
+import { HOST_IPC_CALLER_DOCUMENT_HEADER, HOST_IPC_CONTRACT_HEADER, hostIpcFingerprint, hostIpcPath } from '@cindy/maker-shared/host-ipc-registry';
+import { LOCAL_AGENT_IPC } from '../../../../packages/maker-shared/src/hostIpcEntries/localAgent.js';
 import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.js';
 import { withSecurityBoundaryLock } from '../../../desktop/src/main/device-link/crossProcessLock.js';
+import { DOCUMENT_LIFETIME_CONTROL } from '../../../desktop/src/main/maker-ipc/writableDirectoryPickerGrant.js';
 import { retireDesktopTransports } from '../../../desktop/src/main/host-cutover-launch.js';
 import { readHostEndpoint, readHostProcessStatus, requestHostStop } from '../control.mjs';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
@@ -42,9 +47,9 @@ function hostLogs(profile: string): string {
 
 function readHostLogs(dir: string, names: string[]): string {
   return names
-    .filter(name => !/^\.current\.log\.\d+\.tmp$/.test(name))
+    .filter(name => !/^\.current\.log\.\d+\.tmp$/.test(name) && !name.startsWith('.main-log-reserve-'))
     .map(file => path.join(dir, file))
-    .filter(file => !fs.lstatSync(file).isSymbolicLink())
+    .filter(file => fs.lstatSync(file).isFile())
     .map(file => fs.readFileSync(file, 'utf8')).join('\n');
 }
 
@@ -145,6 +150,7 @@ async function createHostProfile(context: TestContext, label: string, stableProj
 interface SpawnedHost {
   readonly child: ChildProcess;
   readonly pid: number;
+  readonly exited: Promise<readonly [number | null, NodeJS.Signals | null]>;
   output(): string;
   stopClean(label: string, afterAck?: () => Promise<void>): Promise<{ stopAckMs: number; exitMs: number }>;
 }
@@ -190,6 +196,7 @@ async function spawnHost(context: TestContext, env: HostProfile, label: string, 
   return {
     child,
     pid: child.pid!,
+    exited,
     output,
     async stopClean(stopLabel, afterAck) {
       const requested = performance.now();
@@ -366,10 +373,16 @@ test('a Host without a built-in Skill projection shuts down cleanly and its succ
   assert.match(taskLog, /"running"/);
   assert.doesNotMatch(taskLog, /process exited/, 'the task log is final before the closing check');
   assert.match(written(logs, /^agent-/), /process exited/);
+  const reserves = () => fs.readdirSync(logs).filter(name => name.startsWith('.main-log-reserve-'));
+  assert.deepEqual(reserves(), []);
+  const leftByForceQuitWindow = '.main-log-reserve-999999999-0-left';
+  await writeFile(path.join(logs, leftByForceQuitWindow), '{"2027-01-02":4096}');
   assert.equal(builtInLinks(env.profile).size, 0);
   const h2 = await spawnHost(context, env, 'none-h2');
   await waitFor(context, h2, env.profile, 'successor companion check', () => companionSettled(env.profile));
+  assert.equal(reserves().includes(leftByForceQuitWindow), false);
   const stop2 = await h2.stopClean('none-h2');
+  assert.deepEqual(reserves(), []);
   assertIsolated(env, [h1.pid, h2.pid]);
   context.diagnostic(JSON.stringify({ h1: { pid: h1.pid, ...stop1 }, h2: { pid: h2.pid, ...stop2 } }));
 });
@@ -483,4 +496,136 @@ test('a Host killed while holding the default companion lock leaves its successo
   assert.equal(fs.existsSync(path.join(bots, '.initial-companion')), false);
   assertIsolated(env, [h1.pid, h2.pid]);
   context.diagnostic(JSON.stringify({ h1: { pid: h1.pid, signal: 'SIGKILL' }, h2 }));
+});
+
+async function openLocalAgent(context: TestContext, env: HostProfile, host: SpawnedHost) {
+  const endpoint = readHostEndpoint(env.profile)!;
+  const token = fs.readFileSync(path.join(env.profile, 'host-api-token'), 'utf8').trim();
+  const auth = { authorization: `Bearer ${token}`, 'content-type': 'application/json', 'x-cindy-host-instance': endpoint.instanceId };
+  const post = (route: string, headers: Record<string, string>, body: unknown) =>
+    fetch(endpoint.baseUrl + route, { method: 'POST', headers: { ...auth, ...headers }, body: JSON.stringify(body) });
+  const { dataOwnerId, ownerGeneration } = await (await post('/api/auth/state', {}, null)).json() as { dataOwnerId: string; ownerGeneration: number };
+  const owner = { dataOwnerId, ownerGeneration };
+  const window = { 'x-cindy-model-connection': randomUUID(), 'x-cindy-host-owner': dataOwnerId, 'x-cindy-host-owner-generation': String(ownerGeneration) };
+  const connected = Promise.withResolvers<void>();
+  const stream = startHostEventStream({
+    confirmations: true,
+    onEvent() {},
+    onError: connected.reject,
+    onState(next) { if (next.status === 'connected') connected.resolve(); },
+    open: (query, signal) => fetch(`${endpoint.baseUrl}/events${query}`, { headers: { ...auth, ...window }, signal }),
+  });
+  env.t.after(() => stream.stop());
+  await connected.promise;
+  const page = { ...window, [HOST_IPC_CALLER_DOCUMENT_HEADER]: randomUUID() };
+  const opened = await post(hostIpcPath(DOCUMENT_LIFETIME_CONTROL), page, { owner, operation: 'open', born: Date.now() });
+  const { result: documentTicket } = await opened.json() as { result: string };
+  const connections = LOCAL_AGENT_IPC.find(entry => entry.channel === 'local-agent:connections')!;
+  await post(hostIpcPath(connections.channel), { ...page, [HOST_IPC_CONTRACT_HEADER]: hostIpcFingerprint(connections) }, { args: [], owner, documentTicket });
+  await waitFor(context, host, env.profile, 'the local agent service', () => fs.existsSync(path.join(env.profile, 'local-agent', 'discovery.json')));
+}
+
+function normalExitRecorded(profile: string): boolean {
+  const store = new DatabaseSync(path.join(profile, 'handover-reboot.sqlite'), { readOnly: true });
+  try { return store.prepare('SELECT 1 FROM clean_exit WHERE id=1 AND fingerprint IS NOT NULL AND revision IS NOT NULL').get() !== undefined; }
+  finally { store.close(); }
+}
+
+test('a Host whose local agent closes slowly records its normal exit only after the service left the profile, so it reopens twice on one boot', darwinOnly, async context => {
+  const env = await createHostProfile(context, 'local-agent-slow', false);
+  const bootedAt = String(fs.lstatSync(env.profile, { bigint: true }).ctimeNs + 1n);
+  const pids: number[] = [];
+  for (const start of ['takeover', 'reopen', 'reopen-again']) {
+    const host = await spawnHost(context, env, `local-agent-slow-${start}`, { CINDY_HOST_TEST_LOCAL_AGENT_CLOSE: 'slow', CINDY_HOST_TEST_BOOTED_AT_NS: bootedAt });
+    pids.push(host.pid);
+    await waitFor(context, host, env.profile, 'initial companion setup', () => companionSettled(env.profile));
+    await openLocalAgent(context, env, host);
+    await host.stopClean(start);
+    assert.equal(hostEvents(env, host.pid, 'local_agent_closing').length, 1, start);
+    assert.deepEqual(fs.readdirSync(path.join(env.profile, 'local-agent')), [], start);
+    assert.equal(normalExitRecorded(env.profile), true, start);
+  }
+  assertIsolated(env, pids);
+});
+
+for (const [close, code] of [['fail', 'LOCAL_AGENT_CLOSE_FAILED'], ['stuck', 'HOST_EXIT_WRITES_TIMED_OUT']] as const) {
+  test(`a Host whose local agent close is ${close === 'fail' ? 'refused' : 'stuck'} still quits, and leaves no normal exit on record`, darwinOnly, async context => {
+    const env = await createHostProfile(context, `local-agent-${close}`, false);
+    const host = await spawnHost(context, env, `local-agent-${close}`, { CINDY_HOST_TEST_LOCAL_AGENT_CLOSE: close });
+    await waitFor(context, host, env.profile, 'initial companion setup', () => companionSettled(env.profile));
+    await openLocalAgent(context, env, host);
+    const asked = performance.now();
+    host.child.kill('SIGTERM');
+    assert.deepEqual(await host.exited, [1, null], host.output());
+    context.diagnostic(JSON.stringify({ exitMs: Math.round(performance.now() - asked) }));
+    assert.match(hostLogs(env.profile), new RegExp(`profile writers left open at exit.*local-agent.*${code}`));
+    assert.match(hostLogs(env.profile), /cindy-host shutdown failed/);
+    assert.equal(readHostEndpoint(env.profile), null);
+    assert.equal(normalExitRecorded(env.profile), false);
+    const next = await spawnRefusedHost(env, `local-agent-${close}-next`);
+    assertIsolated(env, [host.pid, next.pid]);
+  });
+}
+
+test('a Host stopped right after a task was deleted waits for each kind of task files to go before it records its normal exit', darwinOnly, async context => {
+  const env = await createHostProfile(context, 'task-deleted', false);
+  const bootedAt = String(fs.lstatSync(env.profile, { bigint: true }).ctimeNs + 1n);
+  const pids: number[] = [];
+  for (const [slow, folder] of [
+    ['turn-change-sets', path.join(env.profile, 'turn-change-sets')],
+    ['telegram', path.join(ownerScopedPath(env.profile, OWNER_ID), 'im-attachments', 'telegram', 'sessions')],
+    ['none', env.root],
+  ]) {
+    const host = await spawnHost(context, env, `task-deleted-${slow}`, { CINDY_HOST_TEST_BOOTED_AT_NS: bootedAt, CINDY_HOST_TEST_SLOW_REMOVAL: slow });
+    pids.push(host.pid);
+    await waitFor(context, host, env.profile, 'initial companion setup', () => companionSettled(env.profile));
+    if (slow !== 'none') {
+      const task = randomUUID();
+      const tasks = new DatabaseSync(path.join(env.profile, `cindy-${OWNER_ID}.db`), { timeout: 5_000 });
+      try { tasks.prepare("INSERT INTO sessions (id, title, created_at, updated_at) VALUES (?, 'Task', 1, 1)").run(task); }
+      finally { tasks.close(); }
+      const files = path.join(folder, task);
+      await mkdir(files, { recursive: true });
+      await writeFile(path.join(files, 'kept.json'), '{}');
+      const endpoint = readHostEndpoint(env.profile)!;
+      const token = fs.readFileSync(path.join(env.profile, 'host-api-token'), 'utf8').trim();
+      const deleted = await fetch(`${endpoint.baseUrl}/api/sessions/delete`, {
+        method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify({ sessionId: task }),
+      });
+      assert.deepEqual(await deleted.json(), { deleted: true, sessionId: task });
+      await waitFor(context, host, env.profile, `${slow} removal`, () => hostEvents(env, host.pid, 'task_removal_waiting').length === 1);
+      assert.equal(fs.existsSync(files), true, `${slow}: the removal is still running when the stop arrives`);
+      await host.stopClean(slow);
+      assert.equal(fs.existsSync(files), false, slow);
+    } else await host.stopClean(slow);
+    assert.equal(normalExitRecorded(env.profile), true, slow);
+  }
+  assertIsolated(env, pids);
+});
+
+test('a background Pi subtask that ignores the stop is ended with the Host, so reopening needs no restart', darwinOnly, async context => {
+  const env = await createHostProfile(context, 'pi-subtask', false);
+  const task = '00000000-0000-4000-8000-000000000002';
+  const runs = path.join(env.profile, 'pi-agent-home', 'runtime', 'pi-subagent-runs', task);
+  const read = (...name: string[]) => {
+    try { return fs.readFileSync(path.join(runs, fs.readdirSync(runs)[0]!, ...name), 'utf8'); } catch { return ''; }
+  };
+  const pi = () => Number(read('sessions', 'session.jsonl').split('\n')[0]);
+  const h1 = await spawnHost(context, env, 'pi-subtask-h1', { CINDY_HOST_TEST_PI_BACKGROUND_RUN: task });
+  await waitFor(context, h1, env.profile, 'background Pi subtask', () => {
+    assert.deepEqual(hostEvents(env, h1.pid, 'pi_run_failed'), []);
+    return pi() > 0 && /"state":"running"/.test(read('status.json')) && companionSettled(env.profile);
+  });
+  const subtask = pi();
+  const runner = JSON.parse(read('status.json')).runnerPid as number;
+  env.t.after(() => { for (const pid of [runner, subtask]) try { process.kill(pid, 'SIGKILL'); } catch {} });
+  process.kill(runner, 'SIGSTOP');
+  const stop1 = await h1.stopClean('pi-subtask-h1');
+  for (const pid of [runner, subtask]) assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+  assert.match(read('status.json'), /"state":"failed"/);
+
+  const h2 = await spawnHost(context, env, 'pi-subtask-h2');
+  const stop2 = await h2.stopClean('pi-subtask-h2');
+  assertIsolated(env, [h1.pid, h2.pid]);
+  context.diagnostic(JSON.stringify({ h1: { pid: h1.pid, ...stop1 }, h2: { pid: h2.pid, ...stop2 } }));
 });

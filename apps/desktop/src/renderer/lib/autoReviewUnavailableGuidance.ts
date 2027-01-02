@@ -1,4 +1,5 @@
 import { isCodexModelAccessDeniedMessage } from '@cindy/maker-shared/model-access-error';
+import { remoteAppNotRunningI18nKey } from '../../shared/remoteAppNotRunning';
 
 export function autoReviewUnavailableGuidanceCode(sessionSource: unknown): string {
   return sessionSource === 'wechat' ? 'AUTO_REVIEW_UNAVAILABLE_WECHAT' : 'AUTO_REVIEW_UNAVAILABLE';
@@ -9,6 +10,8 @@ export function chatRemoteErrorGuidanceKey(
   sessionSource: unknown,
   message?: string,
 ): string | undefined {
+  const appNotRunning = message ? remoteAppNotRunningI18nKey(message) : null;
+  if (appNotRunning) return appNotRunning;
   if (!code) return undefined;
   if (code === 'MODEL_SELECTION_UNAVAILABLE' && message && isCodexModelAccessDeniedMessage(message)) {
     return 'chat.errorBanner.modelAccessDenied';

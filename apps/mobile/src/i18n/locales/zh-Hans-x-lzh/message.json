@@ -138,6 +138,7 @@
     "sourcePeerUnnamed": "Cindy 之讯一则",
     "turnChanges": {
       "title": "已改 {{count}} 卷",
+      "single": "已改 {{name}}",
       "partial": "仅录可精确捕获之部分变更"
     },
     "sourceLocalApp": "此机应用程序「{{name}}」所遣",
@@ -467,6 +468,8 @@
     "taskMove": {
       "moved": "已自 {{from}} 移至 {{to}}",
       "modelChanged": "此处无 {{from}}，改以 {{to}} 续之",
+      "modelHost": "模型仍由 {{host}} 供之，请令其常启而连网。",
+      "needsModel": "此处无此差事可用之模型，请先择模型而后续之。",
       "anotherComputer": "他机"
     },
     "contextRebuild": {

@@ -1,3 +1,4 @@
+import { appNotRunningI18nKey } from '@/device-link/appNotRunningCopy';
 import { localizeSubscriptionSelectionError } from '@cindy/maker-shared/subscription-selection';
 import { remoteRunInterruptionKey } from '@cindy/maker-shared/synthetic-trigger';
 import { shouldExplainUnreadableAcpMedia } from '@cindy/maker-shared/message-presentation';
@@ -17,6 +18,7 @@ import {
   CLAUDE_REFUSAL_FALLBACK_UNAVAILABLE_MESSAGE,
   CLAUDE_SESSION_LOGIN_MISMATCH_REASON,
   UPSTREAM_SERVER_ERROR_REASON,
+  TURN_OUTCOME_UNKNOWN_REASON,
   isAcpAccountLicenseRequiredError,
   isAcpSourceUnavailableError,
   isAcpPluginUpdateInterruption,
@@ -96,7 +98,19 @@ export function requiresAgentErrorConfigurationChange(message: string): boolean 
     || requiresConfigurationChange(message);
 }
 
+export function hasInputAttachments(value: unknown): boolean {
+  const input = value as { images?: unknown; files?: unknown } | null | undefined;
+  return [input?.images, input?.files].some((items) => Array.isArray(items) && items.length > 0);
+}
+
+export function localizeTurnOutcomeUnknown(reason: unknown, hasAttachments = false): string | null {
+  if (reason !== TURN_OUTCOME_UNKNOWN_REASON) return null;
+  return i18n.t(hasAttachments ? 'session.tail.turnOutcomeUnknownWithAttachments' : 'session.tail.turnOutcomeUnknown');
+}
+
 export function describeNonRetryableAgentError(text: string, reason?: unknown): string | null {
+  const unknownOutcome = localizeTurnOutcomeUnknown(reason);
+  if (unknownOutcome) return unknownOutcome;
   if (reason === ACP_ACTION_REQUIRED_REASON || reason === ACP_POLICY_REFUSAL_REASON) return null;
   const companionGuidance = companionModelRequiredGuidance(text);
   if (companionGuidance) return companionGuidance;
@@ -171,6 +185,8 @@ export function localizeAgentError(
     networkRecoveryWait?: { reason?: 'network' | 'remote-device' } | null;
   },
 ): string | null {
+  const unknownOutcome = localizeTurnOutcomeUnknown(reason);
+  if (unknownOutcome) return unknownOutcome;
   if (reason === ACP_POLICY_REFUSAL_REASON) {
     return message.trim() || i18n.t('session.tail.acpPolicyRefusal');
   }
@@ -324,6 +340,8 @@ export function unclassifiedAgentErrorI18nKey(message: string, sessionSource?: u
   if (message.includes('[REMOTE_AGENT_MEMBER_BUDGET_PAUSED]')) return 'session.remoteError.REMOTE_AGENT_MEMBER_BUDGET_PAUSED';
   const attachmentKey = attachmentTransferErrorI18nKey(message);
   if (attachmentKey) return attachmentKey;
+  const appNotRunningKey = appNotRunningI18nKey(message);
+  if (appNotRunningKey) return appNotRunningKey;
   const limitReason = /\[REMOTE_AGENT_BUSY\] \[(DEVICE_LIMIT|TOTAL_LIMIT|MEMBER_RELAY_RATE)\]/.exec(message)?.[1];
   if (limitReason) return `session.remoteError.REMOTE_AGENT_${limitReason}`;
   const parsed = parseAgentErrorCode(message);
@@ -345,6 +363,8 @@ export function remoteActionErrorI18nKey(message: string): string | null {
   if (message.includes('[REMOTE_AGENT_MEMBER_BUDGET_PAUSED]')) return 'session.remoteError.REMOTE_AGENT_MEMBER_BUDGET_PAUSED';
   const attachmentKey = attachmentTransferErrorI18nKey(message);
   if (attachmentKey) return attachmentKey;
+  const appNotRunningKey = appNotRunningI18nKey(message);
+  if (appNotRunningKey) return appNotRunningKey;
   if (message.includes('[REMOTE_AGENT_BUSY] [MEMBER_RELAY_RATE]')) return 'session.remoteError.REMOTE_AGENT_MEMBER_RELAY_RATE';
   const code = parseAgentErrorCode(message)?.code;
   const key = code ? `session.remoteError.${code}` : null;
