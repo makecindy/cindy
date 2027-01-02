@@ -1513,6 +1513,14 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       const nextInputChars = nextInputText.length;
       const hasImages = messageContainsImage(message, requestedSendOpts.persistUserMessage?.content);
       const isAutoResume = requestedSendOpts.persistUserMessage?.autoResume === true;
+      const retrySource = requestedSendOpts.persistUserMessage?.automaticReplaySourceClientId;
+      const inputOrigin = requestedSendOpts[MAIN_OWNED_SEND_CONTEXT]?.origin ?? sendOrigin;
+      const localTurn = clientId && !retrySource &&
+        !isAutoResume && !requestedSendOpts.peerInbox && !requestedSendOpts.persistUserMessage?.sharedTaskAuthor &&
+        !requestedSendOpts.directSessionRecovery &&
+        !requestedSendOpts[ASYNC_QUESTION_ANSWER] && !requestedSendOpts[MCP_APP_MESSAGE_GUARD] &&
+        (!inputOrigin || (inputOrigin as { kind?: unknown }).kind === 'desktop') &&
+        requestedSendOpts.persistUserMessage?.delivery !== 'steer';
       const safetyRebuild = requestedSendOpts.cleanSafetyRebuild;
       const isContinueAfterErrorPrompt =
         !safetyRebuild
@@ -1550,6 +1558,8 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           } : undefined,
         );
       } catch (error) {
+        if (error instanceof CodexAccountReadDeferred && localTurn && !scheduled && !requestedSendOpts.signal?.aborted)
+          return codexAccountReadDeferredSendResult('REHYDRATE_FAILED', error);
         if (isWorkingDirectoryNotReadyError(error)) {
           return toCompatibleMakerSendResult(
             createHostSendFailure(
@@ -1596,14 +1606,6 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         await noteSharedChannelSession(sessionId);
       }
       let retryHandoff: { full: string; forRetry: string } | undefined;
-      const retrySource = requestedSendOpts.persistUserMessage?.automaticReplaySourceClientId;
-      const inputOrigin = requestedSendOpts[MAIN_OWNED_SEND_CONTEXT]?.origin ?? sendOrigin;
-      const localTurn = clientId && !retrySource &&
-        !isAutoResume && !requestedSendOpts.peerInbox && !requestedSendOpts.persistUserMessage?.sharedTaskAuthor &&
-        !requestedSendOpts.directSessionRecovery &&
-        !requestedSendOpts[ASYNC_QUESTION_ANSWER] && !requestedSendOpts[MCP_APP_MESSAGE_GUARD] &&
-        (!inputOrigin || (inputOrigin as { kind?: unknown }).kind === 'desktop') &&
-        requestedSendOpts.persistUserMessage?.delivery !== 'steer';
       const retryUserClientId = requestedSendOpts.retryUserClientId;
       const localInput = localTurn && !retryUserClientId;
       const freshInputClientId = localInput && !isSharedTask && !/^(?:\/|\[UI_ACTION_TRIGGER\])/.test(nextInputText.trimStart())

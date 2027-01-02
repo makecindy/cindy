@@ -4766,16 +4766,36 @@ export async function acquireSubscriptionAccount(
     changeModel: async (nextModel, apply, handle) => {
       let assertReapplication: (() => void) | undefined;
       if (provider === 'openai' && !api && !control && !readLegacyCodexProviderId(selected)) {
-        await snapshot(state, provider, selected);
+        const info = await snapshot(state, provider, selected);
+        const localCodex = agent === 'codex' && !options.remote;
+        if (localCodex) {
+          assertCurrent(nextModel, true);
+          if (info.unavailable) {
+            if (!info.unreachable || info.codexErrorReason === 'codex_config_invalid')
+              throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable');
+            const nativeKey = keys.find(key => key.startsWith('native:'));
+            const identity = nativeKey && liveCodexAccountKey && liveCodexAccountKey === info.lastConfirmed?.accountKey
+              && nextModel === currentModel
+              ? { owner: state.owner, providerId: ref.providerId, accountId: selected, nativeKey, accountKey: liveCodexAccountKey }
+              : undefined;
+            throw new CodexAccountReadDeferred(identity && info.retryDelayMs ? info.at + info.retryDelayMs : undefined, identity);
+          }
+          if (!info.auth.authenticated)
+            throw new Error('[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] The task subscription account requires login');
+          const retry = currentCodexAccountReadRetryIdentity({ agentKind: agent, providerId: ref.providerId, deviceHosted: options.remote });
+          if (retry && (retry.accountKey !== info.accountKey || retry.accountId !== selected
+            || retry.owner !== state.owner || retry.providerId !== ref.providerId || (retry.nativeKey && !keys.includes(retry.nativeKey))))
+            throw codexAccountReadRetryIdentityChanged();
+        }
         await refreshSubscriptionPoolCodexModels(false, undefined, new Set([selected]));
         if (!codexAccountSupportsModel(state, selected, nextModel)) {
           const catalog = state.codexModels.get(selected);
-          const localResume = agent === 'codex' && !options.remote && options.resuming && ref.providerId === 'openai';
-          if (!localResume || !catalog?.unreachable || catalog.confirmedAt !== undefined)
+          if (!localCodex || !catalog?.unreachable || catalog.confirmedAt !== undefined)
             throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account does not offer this model');
+          const localResume = options.resuming && ref.providerId === 'openai';
           const sameLiveModel = () => currentModel === nextModel && handle?.model === nextModel
             && keys.includes(`native:${handle.id}`);
-          if (!liveCodexAccountKey || binding?.accountId !== selected || (binding.via ?? provider) !== ref.providerId
+          if (!localResume || !liveCodexAccountKey || binding?.accountId !== selected || (binding.via ?? provider) !== ref.providerId
             || !keys.some(id => id.startsWith('task:')) || !sameLiveModel())
             throw new CodexAccountReadDeferred(undefined);
           const assertLive = await revalidateLiveCodexAccount(liveCodexAccountKey);

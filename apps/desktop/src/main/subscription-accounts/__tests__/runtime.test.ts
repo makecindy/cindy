@@ -12938,6 +12938,78 @@ describe('unreachable account service', () => {
     return keys;
   }
 
+  it.each(['recover', 'changed', 'held'])('keeps the queue head on a failed account read while reapplying the live model (%s)', async scenario => {
+    vi.useFakeTimers();
+    const id = 'pending-model';
+    const beforeSend = vi.fn<() => Promise<unknown>>(async () => {});
+    const { coordinator, sessions, sent, persisted, completeNativeTurn, setModel } = createCodexAccountRetryHarness(
+      undefined, undefined, undefined, undefined, { beforeSend });
+    h.pools.openai = { strategy: 'order', accounts: [account('second')] };
+    let identity = 'initial@example.test';
+    h.read.mockImplementation(async () => ({ authenticated: true, identity }));
+    h.tokens.mockImplementation(async () => ({ identity, chatgptAccountId: identity, canDispatch: () => true }));
+    try {
+      h.bindings.set('task:' + id, { providerId: 'openai', accountId: 'second' });
+      enqueueCodexRetryInput(coordinator, id, 'first');
+      await vi.advanceTimersByTimeAsync(1);
+      completeNativeTurn.get(id)!();
+      await vi.advanceTimersByTimeAsync(30_001);
+      const live = sessions.get(id)!;
+      beforeSend.mockImplementation(() => live.setModel('gpt-6'));
+      h.read.mockRejectedValueOnce(unreachable());
+      enqueueCodexRetryInput(coordinator, id, 'continue');
+      await vi.advanceTimersByTimeAsync(1);
+      expect(coordinator.getProjection(id)).toMatchObject({
+        turnInProgress: false,
+        recovery: { kind: 'queue-head', clientId: 'continue' },
+        pendingQueue: [{ clientId: 'continue' }],
+        error: expect.stringContaining('CODEX_ACCOUNT_READ_RETRY'),
+      });
+      expect(setModel).not.toHaveBeenCalled();
+      expect(sent).toHaveLength(1);
+      if (scenario === 'held') coordinator.hold(id, 'continue');
+      if (scenario === 'changed') identity = 'other@example.test';
+      await vi.advanceTimersByTimeAsync(3_001);
+      const recovered = scenario === 'recover';
+      const expected = recovered ? ['first', 'continue'] : ['first'];
+      expect(setModel).toHaveBeenCalledTimes(recovered ? 1 : 0);
+      expect(persisted.mock.calls.map(([, row]) => row.clientId)).toEqual(expected);
+      expect(sent).toEqual(expected.map(content => [id, { type: 'user', content }]));
+      expect(coordinator.getProjection(id).pendingQueue.map(item => item.clientId)).toEqual(recovered ? [] : ['continue']);
+      if (scenario === 'changed') expect(coordinator.getProjection(id).error).toContain('SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED');
+    } finally {
+      coordinator.clearSession(id);
+      await Promise.all([...sessions.values()].map(session => session.close()));
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ['signed out', 'SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED'],
+    ['catalog offline', 'CODEX_ACCOUNT_SERVICE_UNREACHABLE'],
+    ['invalid config', 'SUBSCRIPTION_ACCOUNT_UNAVAILABLE'],
+    ['unsupported', 'does not offer this model'],
+  ])('checks the bound account before applying a pending Codex model: %s', async (status, message) => {
+    const keys = status === 'catalog offline' ? bindCodexDuringCatalogOutage('pending-model-check', 'native-pending-model-check') : [];
+    if (status !== 'catalog offline') h.pools.openai = { strategy: 'order', accounts: [account('second')] };
+    const lease = await acquireSubscriptionAccount('openai', 'gpt-6', keys, false, status === 'catalog offline' ? { agent: 'codex', resuming: true } : undefined);
+    const apply = vi.fn(async () => {});
+    try {
+      if (status === 'signed out') {
+        h.read.mockResolvedValue({ authenticated: false });
+        await refreshSubscriptionPool('openai', true);
+      }
+      if (status === 'invalid config') {
+        h.read.mockRejectedValue(new CodexAccountReadClosedError('codex_config_invalid'));
+        await refreshSubscriptionPool('openai', true);
+      }
+      await expect(lease!.changeModel('other-model', apply)).rejects.toThrow(message);
+      expect(apply).not.toHaveBeenCalled();
+    } finally {
+      lease?.release();
+    }
+  });
+
   it.each([
     'reconnects', 'another entry evaluates routing', 'user switches', 'automatic switch after user switch',
     'computer group moves after user switch', 'companion settings change after user switch', 'plugin group moves after user switch',
