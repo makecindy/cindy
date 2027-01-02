@@ -1,6 +1,7 @@
 import {
   findBaseModel,
   findModelRegistryRoute,
+  isFreeModelOnOfficialEndpoint,
   providerCatalogId,
   providerEndpointBindings,
   providerWireProtocolForApi,
@@ -12,7 +13,7 @@ import {
   type ProviderPresetRuntime,
   type ProviderWireProtocol,
 } from '@cindy/model-providers';
-import { baseModelReferencePriceQuote, providerReferencePriceQuote } from '../../shared/modelPriceQuote.js';
+import { baseModelReferencePriceQuote, modelCostQuote, providerReferencePriceQuote } from '../../shared/modelPriceQuote.js';
 import type { ModelPriceQuote } from '../../shared/regionalMoney.js';
 import {
   resolveSubscriptionPlanPreset,
@@ -307,6 +308,21 @@ function hasRegistryTariffStartingAfter(
     }
   }
   return false;
+}
+
+export function accountModelCostQuote(provider: Provider, model: CatalogModel, agent: AgentKind) {
+  const routing = provider.routing?.[agent];
+  const discovered = model.userModelConfig?.discoveredCost;
+  const upstream = model.route?.baseUrl ?? routing?.upstream;
+  const modelList = routing?.modelsUrl;
+  const allowFreeModel = Boolean(
+    discovered?.input === 0 && discovered.output === 0 &&
+    !model.userModelConfig?.missingUpstream && upstream &&
+    isFreeModelOnOfficialEndpoint(model.id, upstream) &&
+    (!modelList || (new URL(upstream).origin === URL.parse(modelList)?.origin &&
+      isFreeModelOnOfficialEndpoint(model.id, modelList))),
+  );
+  return modelCostQuote(provider.id, model, { allowFreeModel });
 }
 
 export function blocksStaticModelCostFallback(

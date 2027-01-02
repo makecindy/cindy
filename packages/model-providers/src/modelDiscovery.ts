@@ -178,6 +178,30 @@ function openCodeModelsChannel(value: string | undefined): "zen" | "go" | undefi
   } catch { return undefined; }
 }
 
+export function isFreeModelOnOfficialEndpoint(modelId: string, endpoint: string): boolean {
+  try {
+    const url = new URL(endpoint);
+    if (url.username || url.password || url.search || url.hash) return false;
+    const path = url.pathname.replace(/\/+$/, '');
+    switch (url.origin) {
+      case 'https://openrouter.ai':
+        return /^\/api(?:\/v1)?(?:\/models)?$/.test(path) &&
+          (modelId === 'openrouter/free' || modelId.endsWith(':free'));
+      case 'https://opencode.ai':
+        return /^\/(?:zen(?:\/v1)?|inference(?:\/v1|\/openai(?:\/v1)?)?)(?:\/models)?$/.test(path) &&
+          (modelId === 'big-pickle' || modelId.endsWith('-free'));
+      case 'https://ai-gateway.vercel.sh':
+        return /^(?:\/v1(?:\/models)?)?$/.test(path) &&
+          (modelId.endsWith('-free') || modelId === 'recursive/flint-v1.1' ||
+            modelId === 'reflection/beam-contributor' || modelId === 'stealth/glyph-cluster');
+      case 'https://inference-api.nousresearch.com':
+        return /^\/v1(?:\/models)?$/.test(path) && modelId.endsWith(':free');
+      default:
+        return false;
+    }
+  } catch { return false; }
+}
+
 const MAX_OPENCODE_RAW_MODALITIES = 128;
 
 function openCodeModalities(
@@ -248,6 +272,31 @@ function declaredStringEfforts(value: unknown) {
   return [...new Set(supported)];
 }
 
+function ollamaCloudModelDetails(payload: unknown, sourceUrl: string | undefined) {
+  const details = new Map<string, { contextWindow?: number; contextWindowMax?: number; supportsChatApi?: boolean }>();
+  if (sourceUrl !== 'https://ollama.com/v1/models' || !payload || typeof payload !== 'object') return details;
+  const models = (payload as { models?: unknown }).models;
+  if (!Array.isArray(models)) return details;
+  const seen = new Set<string>();
+  for (const row of models) {
+    if (typeof row?.slug !== 'string' || !row.slug) continue;
+    if (seen.has(row.slug)) {
+      details.delete(row.slug);
+      continue;
+    }
+    seen.add(row.slug);
+    const contextWindow = contextTokens(row.context_window);
+    const contextWindowMax = contextTokens(row.max_context_window);
+    details.set(row.slug, {
+      contextWindow,
+      ...(contextWindow !== undefined && contextWindowMax !== undefined && contextWindowMax >= contextWindow
+        ? { contextWindowMax } : {}),
+      supportsChatApi: row.supported_in_api === false ? false : undefined,
+    });
+  }
+  return details;
+}
+
 export function parseModelsListResponse(
   json: unknown,
   sourceUrl?: string,
@@ -290,6 +339,7 @@ export function parseModelsListResponse(
   const quickSilver = sourceUrl !== undefined && isQuickSilverModelsUrl(sourceUrl);
   const out: DiscoveredModel[] = [];
   const seen = new Set<string>();
+  const ollamaModels = ollamaCloudModelDetails(json, sourceUrl);
   for (const item of list) {
     const generationMethods = item && typeof item === 'object'
       ? (item as { supportedGenerationMethods?: unknown }).supportedGenerationMethods
@@ -325,6 +375,8 @@ export function parseModelsListResponse(
                     : google ? google.name.slice('models/'.length) : null
           : null;
     if (!id || seen.has(id)) continue;
+    const ollamaModel = ollamaModels.get(id);
+    if (ollamaModel?.supportsChatApi === false) continue;
     if (tokenHub) {
       const row = item as { status?: unknown; max_output_tokens?: unknown };
       if ((row.status !== undefined && row.status !== 'online') || typeof row.max_output_tokens !== 'number' ||
@@ -561,8 +613,12 @@ export function parseModelsListResponse(
       const maxModelLen = contextTokens(record.max_model_len);
       if (maxModelLen !== undefined) discoveredMetadata.contextWindow = maxModelLen;
     }
+    if (ollamaModel?.contextWindow !== undefined && discoveredMetadata.contextWindow === undefined) {
+      discoveredMetadata.contextWindow = ollamaModel.contextWindow;
+      discoveredMetadata.contextWindowMax ??= ollamaModel.contextWindowMax;
+    }
     if (discoveredMetadata.contextWindowMax !== undefined &&
-      discoveredMetadata.contextWindow !== undefined &&
+        discoveredMetadata.contextWindow !== undefined &&
       discoveredMetadata.contextWindowMax < discoveredMetadata.contextWindow) {
       delete discoveredMetadata.contextWindowMax;
     }
@@ -600,6 +656,14 @@ export function parseModelsListResponse(
             return amount !== undefined ? [[target, amount]] : [];
           }),
         );
+    if (discoveredCost.input === 0 && discoveredCost.output === 0 &&
+        prices && ['request', 'image', 'audio', 'web_search', 'internal_reasoning'].some(key => {
+          const fee = parseNonNegativeCost(prices[key]);
+          return fee !== undefined && fee > 0;
+        })) {
+      delete discoveredCost.input;
+      delete discoveredCost.output;
+    }
     const discoveredSource = discoveredMagpieSource(record);
     out.push({
       id,

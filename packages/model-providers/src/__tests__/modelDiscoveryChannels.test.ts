@@ -15,6 +15,52 @@ import { projectProviderMediaModels } from '../providerMediaModels.js';
 import { BUNDLED_CATALOG } from '../catalog.js';
 
 describe('shared provider discovery', () => {
+  it('merges Ollama Cloud windows by exact slug and excludes models unavailable to chat', () => {
+    const response = {
+      data: [
+        { id: 'beam' },
+        { id: 'minimax-m3', context_length: 480_000 },
+        { id: 'ambiguous' },
+        { id: 'clef-2:35b-a3b' },
+        { id: 'clef:27b' },
+      ],
+      models: [
+        { slug: 'beam', context_window: 1_048_576, max_context_window: 1_048_576 },
+        { slug: 'minimax-m3', context_window: 512_000 },
+        { slug: 'hidden', context_window: 262_144 },
+        { slug: 'clef-2:35b-a3b', context_window: 65_536, supported_in_api: false },
+        { slug: 'clef:27b', supported_in_api: false },
+        { slug: 'ambiguous', context_window: 32_768 },
+        { slug: 'ambiguous', context_window: 65_536 },
+      ],
+    };
+    const url = 'https://ollama.com/v1/models';
+    const rows = parseModelsListResponse(response, url)!;
+    expect(rows.map(model => [model.id, model.contextWindow])).toEqual([
+      ['beam', 1_048_576],
+      ['minimax-m3', 480_000],
+      ['ambiguous', undefined],
+    ]);
+    expect(parseModelsListResponse(response, 'https://relay.example/v1/models')?.[0].contextWindow)
+      .toBeUndefined();
+    const preset = BUNDLED_CATALOG.presets!.find(item => item.id === 'ollama-cloud')!;
+    const provider = buildUserProvider({ id: 'ollama-account', name: 'Ollama', runtimes: {
+      pi: { ...preset.runtimes.pi!, catalogPresetId: preset.id, models: mergeDiscoveredRuntimeModels([], rows) },
+    } }, { modelRegistry: BUNDLED_CATALOG.modelRegistry, presets: BUNDLED_CATALOG.presets });
+    expect(provider.models.pi?.find(model => model.id === 'beam')).toMatchObject({
+      contextWindow: 1_048_576, contextWindowVerified: true,
+    });
+  });
+
+  it('does not treat a paid request with zero token rates as a free model', () => {
+    const models = parseModelsListResponse({ data: [
+      { id: 'vendor/example:free', pricing: { prompt: '0', completion: '0', request: '0.1' } },
+      { id: 'vendor/free-example:free', pricing: { prompt: '0', completion: '0', request: '0' } },
+    ] }, 'https://openrouter.ai/api/v1/models');
+    expect(models?.[0].discoveredCost).toBeUndefined();
+    expect(models?.[1].discoveredCost).toEqual({ input: 0, output: 0 });
+  });
+
   it('keeps the QuickSilver model list and classifies specialized API models outside chat', () => {
     const baseUrl = 'https://api.quicksilverpro.io/v1';
     const response = { data: [

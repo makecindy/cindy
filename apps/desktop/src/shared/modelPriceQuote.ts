@@ -282,10 +282,6 @@ interface ReferencePriceOptions {
   variant?: 'standard' | 'priority' | 'batch' | 'fast';
 }
 
-function isExplicitFreeModelId(modelId: string): boolean {
-  return /(?:^|\/)free$/i.test(modelId) || /[:\-]free$/i.test(modelId);
-}
-
 function isZeroModelCost(cost: NonNullable<CatalogModel['cost']>): boolean {
   return (
     cost.input === 0 &&
@@ -311,7 +307,7 @@ export function modelCostQuote(
   const cost = model.cost;
   if (cost?.input === undefined || cost.output === undefined) return undefined;
   if (![cost.input, cost.output].every(value => Number.isFinite(value) && value >= 0)) return undefined;
-  if (!options.allowFreeModel && isZeroModelCost(cost) && !isExplicitFreeModelId(model.id)) {
+  if (!options.allowFreeModel && isZeroModelCost(cost)) {
     return undefined;
   }
   const tiers = (cost.tiers ?? [])

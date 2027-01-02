@@ -5,6 +5,8 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   BUNDLED_CATALOG,
   buildUserProvider,
+  mergeDiscoveredRuntimeModels,
+  parseModelsListResponse,
   providerPresetOAuth,
   providerPresetOAuthRuntimes,
 } from '@cindy/model-providers';
@@ -856,10 +858,17 @@ it.each([
 
 it('omits unconfirmed zero static costs while preserving confirmed free models', () => {
   const openrouterPreset = BUNDLED_CATALOG.presets!.find(item => item.id === 'openrouter')!;
+  const discovered = parseModelsListResponse({ data: [
+    { id: 'openrouter/free', pricing: { prompt: '0', completion: '0' } },
+    { id: 'google/gemma-4-31b-it:free', pricing: { prompt: '0', completion: '0' } },
+  ] }, 'https://openrouter.ai/api/v1/models')!;
   const openrouter = buildUserProvider({
     id: 'openrouter-account',
     name: 'OpenRouter',
-    runtimes: { pi: { ...openrouterPreset.runtimes.pi!, catalogPresetId: 'openrouter' } },
+    runtimes: { pi: {
+      ...openrouterPreset.runtimes.pi!, catalogPresetId: 'openrouter',
+      models: mergeDiscoveredRuntimeModels(openrouterPreset.runtimes.pi!.models, discovered),
+    } },
   });
   const huggingfacePreset = BUNDLED_CATALOG.presets!.find(item => item.id === 'huggingface')!;
   const huggingface = buildUserProvider({
@@ -895,6 +904,7 @@ it('omits unconfirmed zero static costs while preserving confirmed free models',
   });
 
   expect(getModelPriceQuote(pricing, openrouter.id, 'auto', 'pi')).toBeUndefined();
+  expect(getModelPriceQuote(pricing, openrouter.id, 'z-ai/glm-5.2:free', 'pi')).toBeUndefined();
   expect(getModelPriceQuote(pricing, openrouter.id, 'openrouter/fusion', 'pi')).toBeUndefined();
   expect(getModelPriceQuote(pricing, openrouter.id, 'openrouter/auto-code', 'pi')).toBeUndefined();
   expect(getModelPriceQuote(pricing, huggingface.id, 'zai-org/GLM-4.7-Flash', 'pi')).toBeUndefined();

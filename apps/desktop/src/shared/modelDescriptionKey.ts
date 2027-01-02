@@ -48,7 +48,7 @@ const families: ReadonlyArray<readonly [RegExp, string]> = [
   [/^(?:xophunyuan|xoppaddleocr|xopdeepseekocr)/, 'readingAndWriting'],
   [/^xopdeepseek.*flash/, 'everydayWork'],
   [/^(?:xopdeepseek|xdeepseekr|nemotron-\d|mistral-large-\d)/, 'reasoning'],
-  [/^xminimaxm\d/, 'coding'],
+  [/^x(?:op)?minimaxm\d/, 'coding'],
   [/^(?:beam|ergo|inkling-2-small)$/, 'everydayWork'],
   [/^tongyi-(?:intent-detect|xiaomi-analysis)(?:-|$)/, 'reasoning'],
   [/^unisound-u\d/, 'everydayWork'],

@@ -2,7 +2,6 @@ import type { AgentKind, Catalog, Provider } from '@cindy/model-providers';
 
 import {
   getModelPriceQuote,
-  modelCostQuote,
   modelPricingKey,
   registryPricingCatalog,
   providerReferencePriceQuote as registryQuoteForModel,
@@ -13,6 +12,7 @@ import { resolveSubscriptionPlanPreset } from '../../shared/subscriptionPlanRout
 import { getByokPricing } from '../model-access/byokPricing.js';
 import { getActiveCatalog } from '../maker-host/active-catalog.js';
 import {
+  accountModelCostQuote,
   accountReferencePriceQuote as providerReferencePriceQuote,
   blocksStaticModelCostFallback,
   matchesTariffEndpoint,
@@ -126,7 +126,7 @@ export function getReferenceModelPricing(
           ) {
             continue;
           }
-          const localQuote = modelCostQuote(provider.id, model);
+          const localQuote = accountModelCostQuote(provider, model, agentKind);
           if (localQuote) {
             (pricing[provider.id] ??= {})[modelPricingKey(model.id, agentKind)] = localQuote;
           }
