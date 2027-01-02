@@ -86,6 +86,7 @@ export const RATCHET_RULES = [
   'mobileWholeDeviceLinkSubscription',
   'mobileInlineScreenOptions',
   'mobileCallbackOnLiveTaskState',
+  'desktopPersistentUseCallback',
 ];
 
 const LOCKED_BW_BOOLEANS = {
@@ -641,6 +642,7 @@ export function scanFileSource(relPath, code) {
 
   let fileReadsIno = false;
   const nonBigintStatLines = [];
+  const useCallbackAliases = new Set(['useCallback']);
 
   function checkImportSpecifier(spec, isTypeOnly, node) {
     if (inPackages && !isTypeOnly) {
@@ -700,6 +702,9 @@ export function scanFileSource(relPath, code) {
         for (const el of clause.namedBindings.elements) {
           if (el.isTypeOnly) continue;
           const importedName = el.propertyName ? el.propertyName.text : el.name.text;
+          if (node.moduleSpecifier.text === 'react' && importedName === 'useCallback') {
+            useCallbackAliases.add(el.name.text);
+          }
           if (
             EXECUTION_POLICY_CANONICAL_MATCHERS.has(importedName) &&
             !EXECUTION_POLICY_MATCHER_IMPORT_ALLOWLIST.has(rel)
@@ -890,6 +895,24 @@ export function scanFileSource(relPath, code) {
             'mobileCallbackOnLiveTaskState',
             lineOf(sf, node),
             'useCallback rebuilt by live task state keeps earlier renders in memory; use a plain function or useStableCallback (docs/dev-rules/mobile-development.md)',
+          );
+        }
+      }
+
+      if (DESKTOP_PERSISTENT_USE_CALLBACK_FILES.has(rel)) {
+        let callee = node.expression;
+        while (ts.isParenthesizedExpression(callee)) callee = callee.expression;
+        const isUseCallbackCall =
+          (ts.isIdentifier(callee) && useCallbackAliases.has(callee.text)) ||
+          (ts.isPropertyAccessExpression(callee) && callee.name.text === 'useCallback') ||
+          (ts.isElementAccessExpression(callee) &&
+            ts.isStringLiteralLike(callee.argumentExpression) &&
+            callee.argumentExpression.text === 'useCallback');
+        if (isUseCallbackCall) {
+          add(
+            'desktopPersistentUseCallback',
+            lineOf(sf, node),
+            'avoid useCallback in persistent desktop views (V8 closure Context linked-list leak); hoist pure render helpers to module scope or use useStableCallback for event/effect handlers',
           );
         }
       }
@@ -1242,6 +1265,16 @@ const LIVE_TASK_STATE_NAMES = new Set([
   'remoteSessionRunning',
 ]);
 
+const DESKTOP_PERSISTENT_USE_CALLBACK_FILES = new Set([
+  'apps/desktop/src/renderer/features/cc-agent/CCAgentSidebarUpper.tsx',
+  'apps/desktop/src/renderer/components/layout/MainLayout.tsx',
+  'apps/desktop/src/renderer/features/cc-agent/hooks/useSidebarFilter.ts',
+  'apps/desktop/src/renderer/features/cc-agent/CCAgentSessionView.tsx',
+  'apps/desktop/src/renderer/components/new-chat/ChatInput.tsx',
+  'apps/desktop/src/renderer/features/right-sidebar/RightSidebarShell.tsx',
+  'apps/desktop/src/renderer/features/cc-agent/sidebar/SessionItem.tsx',
+]);
+
 const FAST_PREFILTER_RE =
   /apps\/(?:desktop|mobile)|['"`](?:electron|node:)|\bimport\s*\(|\bconsole\.log\b|\bBrowserWindow\b|\bonHeadersReceived\b|\bsetWindowOpenHandler\b|\bsetPermissionRequestHandler\b|will-navigate|will-redirect|\bIpcErrorCode\b|\.message\.match\b|\banimate-(?:spinner|spin|pulse|bounce|ping)\b|\bsendSync\b|\.prepare\s*\(|\.ino\b|\b0n\b|\bisInteger\s*\(|\bmemo\s*(?:<[^>]*>)?\s*\(|\bshowMessageBox\b|\bforceConfirmToolCall\b|\bchannel(?:Guest)?ForceConfirm(?:Mutating)?ToolCall\b|\bsharedTaskGuestForceConfirmToolCall\b|\bcreateSharedTaskGuestMemoryTurnPolicy\b|\bcheck(?:Channel)?DestructiveToolCall\b|\bbuildDestructiveDenyMessage\b|\bSUBJECT_SEAL\b|\buseDeviceLink\s*\(|\b(?:connectionEpoch|controlBusy|currentSession|outboxConnectionDispatchBlocked|remoteHistoryAvailable|remoteSessionRunning)\b|<Stack\.Screen\b|['"`]gray-matter\b/;
 
@@ -1255,6 +1288,7 @@ export function scanRepository(rootDir = ROOT) {
       rel !== 'apps/desktop/forge.config.ts' &&
       !rel.startsWith('apps/desktop/src/preload/') &&
       !rel.endsWith('Core.ts') &&
+      !DESKTOP_PERSISTENT_USE_CALLBACK_FILES.has(rel) &&
       !FAST_PREFILTER_RE.test(code)
     ) {
       continue;
