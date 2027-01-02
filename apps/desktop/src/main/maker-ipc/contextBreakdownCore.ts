@@ -30,6 +30,10 @@ const CJK_REGEX = /[\u3400-\u9FFF\uF900-\uFAFF\u3040-\u30FF\uAC00-\uD7AF]/g;
 
 const DATA_IMAGE_REGEX = /data:image\/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=]+/g;
 
+const DATA_URL_PARAMETERS = /(?:;[\w!#$%&'*+.^`|~-]+=[\w!#$%&'*+.^`|~-]+)*/.source;
+const MAX_DATA_URL_HEADER_LENGTH = 1024;
+const ARRAY_DATA_IMAGE_REGEX = new RegExp(`data:image/[a-z0-9.+-]+${DATA_URL_PARAMETERS};base64,[a-z0-9+/=_-]+`, 'gi');
+
 export const TOKENS_PER_IMAGE = 1600;
 
 export const TOKENS_PER_FILE_BASELINE = 500;
@@ -37,6 +41,259 @@ export const TOKENS_PER_FILE_BASELINE = 500;
 export const MAX_FILE_ESTIMATED_TOKENS = 20_000;
 
 export const MAX_COMPACTED_TOOL_TOKENS = 100_000;
+
+const MEDIA_BLOCK_TYPES = new Set([
+  'image',
+  'image_url',
+  'input_image',
+  'input_audio',
+  'audio',
+  'video',
+  'document',
+  'file',
+]);
+
+const MEDIA_DATA_FIELDS = new Set(['data', 'base64', 'b64_json']);
+const MAX_MEDIA_STRIP_DEPTH = 64;
+
+function isWordChar(ch: number): boolean {
+  return (
+    (ch >= 65 && ch <= 90) ||
+    (ch >= 97 && ch <= 122) ||
+    (ch >= 48 && ch <= 57) ||
+    ch === 95
+  );
+}
+
+function isMediaTokenChar(ch: number): boolean {
+  return (
+    (ch >= 97 && ch <= 122) ||
+    (ch >= 65 && ch <= 90) ||
+    (ch >= 48 && ch <= 57) ||
+    ch === 33 ||
+    (ch >= 35 && ch <= 39) ||
+    ch === 42 ||
+    ch === 43 ||
+    ch === 45 ||
+    ch === 46 ||
+    (ch >= 94 && ch <= 96) ||
+    ch === 124 ||
+    ch === 126
+  );
+}
+
+function isBase64BodyChar(ch: number): boolean {
+  return (
+    (ch >= 65 && ch <= 90) ||
+    (ch >= 97 && ch <= 122) ||
+    (ch >= 48 && ch <= 57) ||
+    ch === 43 ||
+    ch === 47 ||
+    ch === 95 ||
+    ch === 45
+  );
+}
+
+function isBase64OrPadChar(ch: number): boolean {
+  return isBase64BodyChar(ch) || ch === 61;
+}
+
+function parseBase64DataUrlHeader(text: string, start: number): { end: number; isImage: boolean } | null {
+  if (start + 13 > text.length) return null;
+  if (start > 0 && isWordChar(text.charCodeAt(start - 1))) return null;
+  if (
+    (text.charCodeAt(start) | 32) !== 100 ||
+    (text.charCodeAt(start + 1) | 32) !== 97 ||
+    (text.charCodeAt(start + 2) | 32) !== 116 ||
+    (text.charCodeAt(start + 3) | 32) !== 97 ||
+    text.charCodeAt(start + 4) !== 58
+  ) {
+    return null;
+  }
+  const limit = Math.min(text.length, start + MAX_DATA_URL_HEADER_LENGTH);
+  let i = start + 5;
+  let isImage = false;
+  if (i >= limit) return null;
+  if (text.charCodeAt(i) !== 59) {
+    const typeStart = i;
+    while (i < limit && isMediaTokenChar(text.charCodeAt(i))) i += 1;
+    if (i === typeStart || i >= limit || text.charCodeAt(i) !== 47) return null;
+    isImage = i - typeStart === 5 && text.slice(typeStart, i).toLowerCase() === 'image';
+    i += 1;
+    const subStart = i;
+    while (i < limit && isMediaTokenChar(text.charCodeAt(i))) i += 1;
+    if (i === subStart || i >= limit || text.charCodeAt(i) !== 59) return null;
+  }
+  while (i < limit && text.charCodeAt(i) === 59) {
+    i += 1;
+    while (i < limit && (text.charCodeAt(i) === 32 || text.charCodeAt(i) === 9)) i += 1;
+    if (i + 7 <= limit && text.slice(i, i + 7).toLowerCase() === 'base64,') {
+      return { end: i + 7, isImage };
+    }
+    while (i < limit) {
+      const ch = text.charCodeAt(i);
+      if (ch === 59) break;
+      if (ch === 34) {
+        i += 1;
+        let closed = false;
+        while (i < limit) {
+          const q = text.charCodeAt(i);
+          if (q === 92) {
+            i += 2;
+            continue;
+          }
+          i += 1;
+          if (q === 34) {
+            closed = true;
+            break;
+          }
+        }
+        if (!closed) return null;
+        continue;
+      }
+      if (ch === 32 || ch === 9) {
+        while (i < limit && (text.charCodeAt(i) === 32 || text.charCodeAt(i) === 9)) i += 1;
+        if (i < limit && text.charCodeAt(i) === 59) break;
+        return null;
+      }
+      if (ch === 44 || ch < 32) return null;
+      i += 1;
+    }
+  }
+  return null;
+}
+
+function isPureWrappedBase64(text: string, start: number): boolean {
+  let i = start;
+  const len = text.length;
+  while (i < len) {
+    const ch = text.charCodeAt(i);
+    if (isBase64BodyChar(ch) || ch === 10 || ch === 13) {
+      i += 1;
+      continue;
+    }
+    break;
+  }
+  let pads = 0;
+  while (i < len && text.charCodeAt(i) === 61 && pads < 2) {
+    i += 1;
+    pads += 1;
+  }
+  while (i < len && (text.charCodeAt(i) === 10 || text.charCodeAt(i) === 13)) {
+    i += 1;
+  }
+  return i === len;
+}
+
+function scanBase64SegmentEnd(text: string, start: number): number {
+  let i = start;
+  const len = text.length;
+  while (i < len && isBase64BodyChar(text.charCodeAt(i))) {
+    i += 1;
+  }
+  let pads = 0;
+  while (i < len && text.charCodeAt(i) === 61 && pads < 2) {
+    i += 1;
+    pads += 1;
+  }
+  return i;
+}
+
+function normalizeDataUrl(value: string): string {
+  const len = value.length;
+  if (len < 13) return value;
+  const leading = parseBase64DataUrlHeader(value, 0);
+  if (leading && isPureWrappedBase64(value, leading.end)) {
+    return leading.isImage ? 'data:image/png;base64,A' : '';
+  }
+  let pos = 0;
+  let lastCopied = 0;
+  let parts: string[] | null = null;
+  while (pos < len) {
+    const ch = value.charCodeAt(pos);
+    if (ch !== 100 && ch !== 68) {
+      pos += 1;
+      continue;
+    }
+    const header = parseBase64DataUrlHeader(value, pos);
+    if (!header) {
+      pos += 1;
+      continue;
+    }
+    const payloadEnd = scanBase64SegmentEnd(value, header.end);
+    if (pos > 0 && payloadEnd === header.end) {
+      pos = header.end;
+      continue;
+    }
+    if (!parts) parts = [];
+    if (pos > lastCopied) parts.push(value.slice(lastCopied, pos));
+    if (header.isImage) {
+      const needsSeparator = payloadEnd < len && isBase64OrPadChar(value.charCodeAt(payloadEnd));
+      parts.push(needsSeparator ? 'data:image/png;base64,A ' : 'data:image/png;base64,A');
+    }
+    lastCopied = payloadEnd;
+    pos = payloadEnd;
+  }
+  if (!parts) return value;
+  if (lastCopied < len) parts.push(value.slice(lastCopied));
+  return parts.join('');
+}
+
+function stripMediaBlockData(value: unknown, insideMediaBlock = false, nestedFile = false, depth = 0): unknown {
+  if (depth >= MAX_MEDIA_STRIP_DEPTH && (typeof value === 'object' || (typeof value === 'string' && !insideMediaBlock))) return '[nested content omitted]';
+  if (typeof value === 'string') {
+    if (insideMediaBlock) return value.startsWith('data:') ? '' : value;
+    return normalizeDataUrl(value);
+  }
+  if (Array.isArray(value)) return value.map((entry) => stripMediaBlockData(entry, insideMediaBlock, false, depth + 1));
+  if (!value || typeof value !== 'object') return value;
+  const record = value as Record<string, unknown>;
+  const isTextRecord = record.type === 'text';
+  const inMediaBlock = isTextRecord
+    ? false
+    : insideMediaBlock || (typeof record.type === 'string' && MEDIA_BLOCK_TYPES.has(record.type));
+  const sanitized: Record<string, unknown> = {};
+  const isResourceRecord = record.type === 'resource';
+  const isFileRecord = record.type === 'file' || record.type === 'input_file';
+  for (const [key, entry] of Object.entries(record)) {
+    const isMediaDataField = inMediaBlock && !isTextRecord && MEDIA_DATA_FIELDS.has(key);
+    if (isMediaDataField && typeof entry === 'string') {
+      sanitized[key] = '';
+      continue;
+    }
+    if (
+      isResourceRecord &&
+      key === 'resource' &&
+      entry &&
+      typeof entry === 'object' &&
+      !Array.isArray(entry)
+    ) {
+      const sanitizedResource: Record<string, unknown> = {};
+      for (const [resourceKey, resourceValue] of Object.entries(entry as Record<string, unknown>)) {
+        sanitizedResource[resourceKey] =
+          resourceKey === 'blob' && typeof resourceValue === 'string'
+            ? ''
+            : stripMediaBlockData(resourceValue, inMediaBlock, false, depth + 1);
+      }
+      sanitized[key] = sanitizedResource;
+      continue;
+    }
+    if (
+      ((isFileRecord || nestedFile) && key === 'file_data') ||
+      (record.type === 'image_generation_call' && key === 'result')
+    ) {
+      sanitized[key] = typeof entry === 'string' ? '' : stripMediaBlockData(entry, inMediaBlock, false, depth + 1);
+      continue;
+    }
+    sanitized[key] = stripMediaBlockData(
+      entry,
+      isMediaDataField ? false : inMediaBlock,
+      isFileRecord && key === 'file',
+      depth + 1,
+    );
+  }
+  return sanitized;
+}
 
 export function estimateTextTokens(text: string): number {
   if (!text || typeof text !== 'string') return 0;
@@ -49,12 +306,12 @@ export function estimateTextTokens(text: string): number {
   return Number.isFinite(total) && total > 0 ? total : 0;
 }
 
-export function cleanSingleLinePreview(text: string, maxChars = 72): string {
+export function cleanSingleLinePreview(text: string, maxChars = 72, imageRegex = DATA_IMAGE_REGEX): string {
   if (!text || typeof text !== 'string') return '';
   const noSuffix = text.replace(TOOL_RESULT_PERSIST_TRUNCATION_SUFFIX, '');
   const lines = noSuffix.split('\n').filter((line) => !line.includes('<!-- cindy-composer-quote -->'));
   const stripped = lines.join(' ');
-  const noDataUris = stripped.replace(DATA_IMAGE_REGEX, '[Image]');
+  const noDataUris = stripped.replace(imageRegex, '[Image]');
   const collapsed = noDataUris.replace(/\s+/g, ' ').trim();
   return collapsed.length > maxChars ? collapsed.slice(0, maxChars) : collapsed;
 }
@@ -90,7 +347,11 @@ function safeStringify(value: unknown): string {
   try {
     return JSON.stringify(value);
   } catch {
-    return String(value);
+    try {
+      return String(value);
+    } catch {
+      return '';
+    }
   }
 }
 
@@ -254,12 +515,20 @@ function extractToolResultMeta(
     const textParts: string[] = [];
     let imageCount = 0;
     for (const b of parsed) {
-      if (b && typeof b === 'object') {
+      if (b === null || b === undefined) continue;
+      if (typeof b === 'string') {
+        const normalized = normalizeDataUrl(b);
+        if (normalized || b === '') textParts.push(normalized);
+      } else if (typeof b === 'number' || typeof b === 'boolean') {
+        textParts.push(String(b));
+      } else if (typeof b === 'object') {
         const block = b as Record<string, unknown>;
-        if (block.type === 'text' && typeof block.text === 'string') {
-          textParts.push(block.text);
+        if (block.type === 'text') {
+          if (typeof block.text === 'string') textParts.push(block.text);
         } else if (block.type === 'image') {
           imageCount += 1;
+        } else {
+          textParts.push(safeStringify(stripMediaBlockData(block)));
         }
       }
     }
@@ -514,6 +783,7 @@ export function computeContextBreakdown(input: ComputeContextBreakdownInput): Co
       }
     } else if (role === 'tool_result') {
       const meta = extractToolResultMeta(msg, parsed);
+      const dataImageRegex = Array.isArray(parsed) ? ARRAY_DATA_IMAGE_REGEX : DATA_IMAGE_REGEX;
       if (meta.isTruncated) {
         hasTruncatedToolResults = true;
       }
@@ -543,10 +813,10 @@ export function computeContextBreakdown(input: ComputeContextBreakdownInput): Co
         thisMediaCount = processImageCount;
       } else {
         const cleanedText = readToolProcessText(meta.text) ?? meta.text;
-        const inlineMatches = cleanedText.match(DATA_IMAGE_REGEX);
+        const inlineMatches = cleanedText.match(dataImageRegex);
         const inlineCount = inlineMatches ? inlineMatches.length : 0;
         const totalImages = meta.imageCount + inlineCount + processImageCount;
-        const sanitizedText = inlineCount > 0 ? cleanedText.replace(DATA_IMAGE_REGEX, ' ') : cleanedText;
+        const sanitizedText = inlineCount > 0 ? cleanedText.replace(dataImageRegex, ' ') : cleanedText;
 
         thisToolTokens = estimateTextTokens(sanitizedText);
         thisMediaTokens = totalImages * TOKENS_PER_IMAGE;
@@ -567,7 +837,7 @@ export function computeContextBreakdown(input: ComputeContextBreakdownInput): Co
           preview = '[Compacted result]';
         } else {
           const cleanedText = readToolProcessText(meta.text) ?? meta.text;
-          preview = cleanSingleLinePreview(cleanedText) || `${label} result`;
+          preview = cleanSingleLinePreview(cleanedText, undefined, dataImageRegex) || `${label} result`;
         }
 
         const isMediaPrimary = thisMediaTokens >= thisToolTokens && thisMediaTokens > 0;
