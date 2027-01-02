@@ -1962,7 +1962,7 @@ it('recovers remote group bot controls when effectiveBotId resolves from actor i
   mocks.cloudActors = [{ id: 'filo-actor', externalId: 'filo', homeDeviceId: 'mac-studio', online: true, name: 'Filo' }];
   view.rerender(
     <MemoryRouter initialEntries={['/groups/g1/settings?section=companion:filo-actor']}>
-      <ChatGroupSettings group={data} onBack={vi.fn()} />
+      <ChatGroupSettings group={data} />
     </MemoryRouter>,
   );
   await screen.findByTestId('chat-group-bot-controls');
