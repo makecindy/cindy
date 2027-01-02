@@ -14,6 +14,8 @@ export function classifyRequestSizeError(input: string): RequestSizeError {
   if (/unsupported image format|image format is not supported|invalid image format/.test(text)) return { kind: 'unsupported-image-format' };
   if (/model does not support image|does not support images|only supports text modality|image modality is not supported/.test(text)) return { kind: 'unsupported-image' };
   if (/context (?:length|window)|prompt is too long|input is too long/.test(text)) return { kind: 'context-too-long' };
+  const payload = text.match(/\brequest payload size exceeds the limit:\s{0,16}([1-9]\d{0,14})\s{1,16}bytes?(?=[."']|$)/);
+  if (payload) return { kind: 'request-too-large', limitBytes: Number(payload[1]) };
   const count = text.match(/\bimage count \d{1,16} exceeds limit (\d{1,16}) per request\b/)
     ?? text.match(/(?:maximum number of images|exceeded maximum number of images|too many images)[^\d]{0,64}(\d{1,16})/);
   const max = text.match(/(?:max(?:imum)? size is|request exceeds?[^\d]{0,64}maximum allowed size|request size)[^\d]{0,64}(\d{1,16}(?:[.,]\d{1,16})?)\s{0,16}(kb|mb|bytes?)/);
