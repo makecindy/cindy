@@ -475,6 +475,151 @@ it('clamps sharing origins issuedAt to [certificate.issuedAt, Date.now()] even i
   expect(postedIssuedAt[1]).toBe(certTime);
 });
 
+it('keeps sharing origins issuedAt monotonic across HTTP Date truncation and retries once on 409 STALE_SHARING_ORIGINS', async () => {
+  vi.useFakeTimers();
+  try {
+    const certTime = new Date('2026-12-23T04:00:00.000Z').getTime();
+    vi.setSystemTime(certTime);
+    const { identity, bootstrap } = createPrivateNetwork('Origins monotonic');
+    const origin = { server: 'https://friend.example.test', networkId: 'private:friend', rootPublicKey: bootstrap.rootPublicKey, region: 'global' as const };
+    const signer = { identity, sign: async (text: string) => signature(identity.signingPrivateKey, text), random: async () => '' };
+
+    const t0 = certTime + 300_100;
+    const serverSkewMs = -60_000;
+    vi.setSystemTime(t0);
+    let storedIssuedAt = 0;
+    const postedIssuedAt: number[] = [];
+    const fetchImpl: typeof globalThis.fetch = vi.fn(async (_url, init) => {
+      const method = init?.method ?? 'GET';
+      const serverNow = Date.now() + serverSkewMs;
+      const dateHeader = new Date(Math.floor(serverNow / 1_000) * 1_000).toUTCString();
+      if (method === 'POST') {
+        const doc = JSON.parse(String(init?.body ?? '{}')) as SharingOrigins;
+        postedIssuedAt.push(doc.issuedAt);
+        if (storedIssuedAt > doc.issuedAt) {
+          return Response.json({ error: { code: 'STALE_SHARING_ORIGINS', message: 'stale' } }, { status: 409, headers: { Date: dateHeader } });
+        }
+        storedIssuedAt = doc.issuedAt;
+        return Response.json({ ok: true }, { headers: { Date: dateHeader } });
+      }
+      return Response.json({ origins: [] }, { headers: { Date: dateHeader } });
+    });
+
+    const client = new AgentNetClient('https://mono-relay.example.test', identity, bootstrap.ownerCertificate, bootstrap.rootPublicKey, undefined, { fetch: fetchImpl });
+    client.syncClockOffsetFromDate(new Date(Math.floor((t0 + serverSkewMs) / 1_000) * 1_000).toUTCString());
+
+    vi.setSystemTime(t0 + 800);
+    await syncAgentNetSharingOrigins({ client, signer, origins: [origin], assertCurrent() {}, verifyCertificate, verifySignature });
+
+    vi.setSystemTime(t0 + 900);
+    await syncAgentNetSharingOrigins({ client, signer, origins: [origin], assertCurrent() {}, verifyCertificate, verifySignature });
+    expect(postedIssuedAt).toHaveLength(2);
+    expect(postedIssuedAt[1]).toBeGreaterThanOrEqual(postedIssuedAt[0]!);
+
+    const freshClient = new AgentNetClient('https://mono-relay.example.test', identity, bootstrap.ownerCertificate, bootstrap.rootPublicKey, undefined, { fetch: fetchImpl });
+    freshClient.syncClockOffsetFromDate(new Date(Math.floor((Date.now() + serverSkewMs) / 1_000) * 1_000).toUTCString());
+    await syncAgentNetSharingOrigins({ client: freshClient, signer, origins: [origin], assertCurrent() {}, verifyCertificate, verifySignature });
+    expect(postedIssuedAt).toHaveLength(3);
+    expect(postedIssuedAt[2]).toBeGreaterThanOrEqual(storedIssuedAt);
+    expect(postedIssuedAt[2]).toBeLessThanOrEqual(Date.now());
+
+    storedIssuedAt += 500;
+    const retryingClient = new AgentNetClient('https://mono-relay.example.test', identity, bootstrap.ownerCertificate, bootstrap.rootPublicKey, undefined, { fetch: fetchImpl });
+    retryingClient.syncClockOffsetFromDate(new Date(Math.floor((Date.now() + serverSkewMs) / 1_000) * 1_000).toUTCString());
+    await syncAgentNetSharingOrigins({ client: retryingClient, signer, origins: [origin], assertCurrent() {}, verifyCertificate, verifySignature });
+    expect(postedIssuedAt).toHaveLength(5);
+    expect(postedIssuedAt[4]).toBeGreaterThanOrEqual(storedIssuedAt);
+
+    const followUpClient = new AgentNetClient(' https://MONO-RELAY.example.test:443/ ', identity, bootstrap.ownerCertificate, bootstrap.rootPublicKey, undefined, { fetch: fetchImpl });
+    followUpClient.syncClockOffsetFromDate(new Date(Math.floor((Date.now() + serverSkewMs) / 1_000) * 1_000).toUTCString());
+    await syncAgentNetSharingOrigins({ client: followUpClient, signer, origins: [origin], assertCurrent() {}, verifyCertificate, verifySignature });
+    expect(postedIssuedAt).toHaveLength(6);
+    expect(postedIssuedAt[5]).toBeGreaterThanOrEqual(storedIssuedAt);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('caps 409 STALE_SHARING_ORIGINS retry issuedAt at min(Date.now(), initial + 1000) after clock recalibration and preserves 409 when known floor exceeds the cap', async () => {
+  vi.useFakeTimers();
+  try {
+    const start = new Date('2026-12-23T04:20:00.000Z').getTime();
+    vi.setSystemTime(start);
+    const { identity, bootstrap } = createPrivateNetwork('Stale cap fixture');
+    const signer = {
+      identity,
+      sign: async (text: string) => signature(identity.signingPrivateKey, text),
+      random: async () => toBase64Url(new Uint8Array(18).fill(9)),
+    };
+    const origin = {
+      server: 'https://cap-relay.example.test',
+      networkId: bootstrap.networkId,
+      rootPublicKey: bootstrap.rootPublicKey,
+      region: 'global' as const,
+    };
+    vi.setSystemTime(start + 2_000);
+
+    const postedIssuedAt: number[] = [];
+    let attempt = 0;
+    const recalibratedFetch: typeof fetch = async (input, init) => {
+      const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url);
+      if (url.pathname.endsWith('/sharing-origins') && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body)) as { issuedAt: number };
+        postedIssuedAt.push(body.issuedAt);
+        attempt += 1;
+        if (attempt === 1) {
+          vi.setSystemTime(start + 5_000);
+          return Response.json(
+            { error: { code: 'STALE_SHARING_ORIGINS' } },
+            { status: 409, headers: { date: new Date(start + 4_000).toUTCString() } },
+          );
+        }
+        return Response.json({ ok: true }, { headers: { date: new Date(start + 4_000).toUTCString() } });
+      }
+      return Response.json({ origins: [] });
+    };
+
+    const client = new AgentNetClient('https://cap-relay.example.test', identity, bootstrap.ownerCertificate, bootstrap.rootPublicKey, undefined, { fetch: recalibratedFetch });
+    client.syncClockOffsetFromDate(new Date(start + 1_000).toUTCString());
+    await syncAgentNetSharingOrigins({ client, signer, origins: [origin], assertCurrent() {}, verifyCertificate, verifySignature });
+    expect(postedIssuedAt).toHaveLength(2);
+    expect(postedIssuedAt[1]).toBeLessThanOrEqual(Math.min(Date.now(), postedIssuedAt[0]! + 1_000));
+    expect(postedIssuedAt[1]).toBe(postedIssuedAt[0]! + 1_000);
+
+    const concurrentPosts: number[] = [];
+    let resolveBlocked!: (response: Response) => void;
+    const blocked = new Promise<Response>(resolve => { resolveBlocked = resolve; });
+    const racingFetch: typeof fetch = async (input, init) => {
+      const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url);
+      if (url.pathname.endsWith('/sharing-origins') && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body)) as { issuedAt: number };
+        concurrentPosts.push(body.issuedAt);
+        if (concurrentPosts.length === 1) return blocked;
+        return Response.json({ ok: true });
+      }
+      return Response.json({ origins: [] });
+    };
+    const staleClient = new AgentNetClient('https://cap-floor.example.test', identity, bootstrap.ownerCertificate, bootstrap.rootPublicKey, undefined, { fetch: racingFetch });
+    const newerClient = new AgentNetClient('https://cap-floor.example.test', identity, bootstrap.ownerCertificate, bootstrap.rootPublicKey, undefined, { fetch: racingFetch });
+    vi.setSystemTime(start + 10_000);
+    const firstSync = syncAgentNetSharingOrigins({ client: staleClient, signer, origins: [origin], assertCurrent() {}, verifyCertificate, verifySignature });
+    await vi.waitFor(() => expect(concurrentPosts).toHaveLength(1));
+
+    vi.setSystemTime(start + 15_000);
+    await syncAgentNetSharingOrigins({ client: newerClient, signer, origins: [origin], assertCurrent() {}, verifyCertificate, verifySignature });
+    expect(concurrentPosts).toHaveLength(2);
+
+    resolveBlocked(Response.json(
+      { error: { code: 'STALE_SHARING_ORIGINS' } },
+      { status: 409, headers: { date: new Date(start + 15_000).toUTCString() } },
+    ));
+    await expect(firstSync).rejects.toMatchObject({ status: 409, code: 'STALE_SHARING_ORIGINS' });
+    expect(concurrentPosts).toHaveLength(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it('starts AgentNetSharingClient 15s timeout only at first fetch dispatch and shares remaining monotonic budget on retry', async () => {
   vi.useFakeTimers();
   const serverNow = new Date('2026-12-23T04:30:00.000Z').getTime();
