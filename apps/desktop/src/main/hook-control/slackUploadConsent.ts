@@ -232,7 +232,7 @@ export class SlackUploadAuthorizer {
             return;
           }
           url = next;
-          claimBindOwnership();
+          if (accepted) claimBindOwnership();
           deliverLink?.(next);
           show();
         } else if (payload.state === 'confirmed' && begun && card && payload.slackUserId === slackUserId) {
