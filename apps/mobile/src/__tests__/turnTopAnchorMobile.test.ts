@@ -1041,6 +1041,7 @@ function productionHarness(options: {
     historyPositioningRef,
     focusedItemKeyRef,
     readingOlderRef,
+    entryBookmarkRef,
     renderFocus,
     localSendTimes,
     runFocusAndSendEffects,
@@ -1236,6 +1237,7 @@ function productionHarness(options: {
         task.frames(3);
         expect(task.nativeScrollTo).toHaveBeenCalledExactlyOnceWith({ y: 600, animated: false });
         task.h.callbacks.handleScroll(task.h.scrollEvent(600, 2600));
+        task.frames(31);
         expect(task.h.reopeningAnchorRef.current).toBeNull();
         task.h.callbacks.handleScroll(task.h.scrollEvent(960, 2600));
         task.frames(10);
@@ -1799,6 +1801,20 @@ function productionHarness(options: {
       expect(lead?.questionIndex).toBe(0);
       expect(lead!.leadHeightPx).toBeGreaterThan(140);
       expect(lead!.leadHeightPx).toBeLessThan(260);
+    });
+
+    it('uses the folded Orca report height until the list has measured the row', () => {
+      const body = 'Worker report details\n'.repeat(120);
+      const items = [
+        makeMessageItem('report', 'user', body, { orcaCard: { variant: 'report', title: 'Worker report', body } }),
+        makeMessageItem('reply', 'assistant', 'Latest reply'),
+      ];
+      const folded = { getFoldedOrcaLeadHeight: () => 48 };
+      expect(findMobileTurnQuestionLead(items, 1, folded))
+        .toMatchObject({ questionIndex: 0, leadHeightPx: 48 });
+      expect(findMobileTurnQuestionLead(items, 1, { ...folded, knownSizes: new Map([['report', 64]]) }))
+        .toMatchObject({ questionIndex: 0, leadHeightPx: 64 });
+      expect(findMobileTurnQuestionLead(items, 1)?.leadHeightPx).toBeGreaterThan(800);
     });
 
     it('estimates pending_send text and thumbs/files accurately and falls back to reply top when tall', () => {
@@ -2977,11 +2993,13 @@ function productionHarness(options: {
 
     it('installs a turn-top reopening anchor and ignores stray non-user bottom scroll events until settled', () => {
       let resolvedOffset = 320;
+      let targetMeasured = false;
       const h = productionHarness({
         topOverlayHeight: 96,
         bottomOverlayHeight: 132,
         viewportHeight: 800,
         resolveAnchorOffset: () => resolvedOffset,
+        sizeAtIndex: (index) => index === 2 && !targetMeasured ? undefined : 100,
       });
       const longBody = Array.from({ length: 30 }, (_, i) => `Completed paragraph ${i + 1}`).join('\n');
       h.listDataRef.current = [
@@ -3001,6 +3019,10 @@ function productionHarness(options: {
       }));
       expect(h.nearBottomRef.current).toBe(false);
 
+      h.callbacks.handleScroll(h.scrollEvent(320, 2100));
+      h.flushFrame();
+      expect(h.reopeningAnchorRef.current?.source).toBe('turn-top');
+
       h.callbacks.clearProgrammaticScroll();
       h.callbacks.handleScroll(h.scrollEvent(1300, 2100));
       expect(h.explicitBottomOverrideKeyRef.current).toBeNull();
@@ -3008,16 +3030,31 @@ function productionHarness(options: {
       expect(h.nearBottomRef.current).toBe(false);
 
       resolvedOffset = 488;
-      h.flushFrames();
+      targetMeasured = true;
+      h.callbacks.handleItemSizeChanged({ itemKey: 'u1', previous: 0, size: 100 });
+      h.flushFrame();
       expect(h.mockListRef.current.scrollToOffset).toHaveBeenCalledWith({
         offset: 488,
         animated: false,
       });
 
       h.callbacks.handleScroll(h.scrollEvent(488, 2100));
+      h.flushFrames();
       expect(h.reopeningAnchorRef.current).toBeNull();
       expect(h.nearBottomRef.current).toBe(false);
       expect(h.explicitBottomOverrideKeyRef.current).toBeNull();
+    });
+
+    it('keeps the entry bookmark during a layout scroll and gives it up on a drag', () => {
+      const h = productionHarness({ viewportHeight: 800 });
+      const bookmark = { anchor: { key: 'old-page', viewportOffset: 20 }, atEnd: false };
+      h.entryBookmarkRef.current = bookmark;
+      h.scrollMetricsRef.current = { contentHeight: 2400, offsetY: 300, viewportHeight: 800 };
+      h.callbacks.handleScroll(h.scrollEvent(360, 2400));
+      expect(h.entryBookmarkRef.current).toBe(bookmark);
+
+      h.callbacks.handleScrollBeginDrag(h.scrollEvent(360, 2400));
+      expect(h.entryBookmarkRef.current).toBeNull();
     });
 
     it('clears turn-top reopening anchor immediately when user jumps to bottom or expands disclosure', () => {

@@ -20,6 +20,11 @@ const ROW_HEIGHT = 24;
 const ROW_HIT_SLOP = { top: 10, bottom: 10, left: 4, right: 4 } as const;
 const GLYPH_BOX = 16;
 
+export function agentMessageDisclosure(sender: MessageSender, oneLineWorkerReports: boolean, blockKey: string) {
+  const oneLine = oneLineWorkerReports && (sender.kind === 'worker' || sender.kind === 'workers');
+  return { oneLine, blockId: `agent-message-${oneLine ? 'one-line-' : ''}${blockKey}` };
+}
+
 export function AgentMessageView({
   sender,
   display,
@@ -40,8 +45,8 @@ export function AgentMessageView({
   const styles = useThemedStyles(makeStyles);
   const { selected: wallpaper } = useWallpaper();
   const useRowState = useRowStateHook();
-  const oneLine = oneLineWorkerReports && (sender.kind === 'worker' || sender.kind === 'workers');
-  const [expanded, toggle] = useFoldableExpandedState(`agent-message-${oneLine ? 'one-line-' : ''}${blockKey}`, false);
+  const { oneLine, blockId } = agentMessageDisclosure(sender, oneLineWorkerReports, blockKey);
+  const [expanded, toggle] = useFoldableExpandedState(blockId, false);
   const [measured, setMeasured] = useRowState<{ key: string; height: number }>({ key: '', height: 0 });
   const foldHeight = Math.ceil(bodyLineHeight * AGENT_MESSAGE_FOLDED_LINES);
   const contentHeight = measured.key === blockKey ? measured.height : 0;

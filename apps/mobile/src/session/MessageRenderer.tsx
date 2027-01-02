@@ -377,7 +377,7 @@ import {
 import { ChatContentMarker, ChatKeyboardContext, ChatKeyboardRise, useInlineEditingReport } from '@/session/chatKeyboardFollow';
 import { ChatFilePathContext, MarkdownLinkActivationContext, useMarkdownLinkActivation } from '@/session/chatFilePathContext';
 import { messageSenderDisplay } from '@cindy/maker-shared/message-sender';
-import { AgentMessageView } from '@/session/AgentMessageView';
+import { AGENT_MESSAGE_FOLDED_LINES, AgentMessageView, agentMessageDisclosure } from '@/session/AgentMessageView';
 import { MailLinkSpan } from '@/session/MailLinkSpan';
 import { GroupExternalLinkSpan } from '@/session/GroupExternalLinkSpan';
 import { ChatPathChipSpan } from '@/session/ChatPathChipSpan';
@@ -517,8 +517,8 @@ import {
   isNearMessageListBottom,
   measureMobileTurnReplySpanHeightPx,
   MOBILE_ANCHOR_VERIFY_TOLERANCE,
-  MOBILE_NATIVE_MISS_SETTLED_FRAMES,
   MOBILE_TURN_TOP_ANCHOR_MAX_MS,
+  MOBILE_NATIVE_MISS_SETTLED_FRAMES,
   MOBILE_MVCP_SETTLE_QUIET_MS,
   mobileLoadEarlierPrefetchThreshold,
   mobileMessageListKeysSignature,
@@ -1112,7 +1112,7 @@ export function MessageRenderer(incomingProps: {
   devRecycleItems = false,
   } = useHeldReadingWindow<typeof incomingProps>(incomingProps, isScrollActive, MOBILE_HISTORY_PREPEND_USES_APP_OWNED_ANCHOR);
   const modelDirectory = useMemo(() => ({ providers: modelProviders, deviceId: modelCatalogDeviceId }), [modelProviders, modelCatalogDeviceId]);
-  const { colors } = useTheme();
+  const { colors, oneLineWorkerReports } = useTheme();
   const { t } = useTranslation();
   const styles = useThemedStyles(makeStyles);
   const historyActive = useMessageHistoryActive();
@@ -1940,6 +1940,7 @@ export function MessageRenderer(incomingProps: {
       if (!pending || !historyPositioningRef.current) return;
       const focusing = pending.source === 'focus';
       const entering = pending.source === undefined;
+      const turnTop = pending.source === 'turn-top';
       if (Date.now() > pending.expires || (!focusing && pending.corrections >= 20)) {
         reopeningAnchorRef.current = null;
         return;
@@ -1963,7 +1964,11 @@ export function MessageRenderer(incomingProps: {
       let target = typeof state.contentLength === 'number' && Number.isFinite(state.contentLength) && state.contentLength > 0
         ? Math.min(resolvedTarget, Math.max(0, state.contentLength - state.scrollLength))
         : resolvedTarget;
-      if (pending.nativeMissedFrames !== undefined && Math.abs(state.scroll - target) <= MOBILE_ANCHOR_VERIFY_TOLERANCE) {
+      const nativeOffset = scrollMetricsRef.current.offsetY;
+      const nativeAligned = Math.abs(nativeOffset - target) <= MOBILE_ANCHOR_VERIFY_TOLERANCE;
+      if (turnTop && pending.nativeMissedFrames !== undefined && !nativeAligned
+        && Math.abs(state.scroll - target) <= MOBILE_ANCHOR_VERIFY_TOLERANCE) {
+        pending.settle = undefined;
         pending.nativeMissedFrames++;
         if (pending.nativeMissedFrames < MOBILE_NATIVE_MISS_SETTLED_FRAMES) {
           reopeningFrameRef.current = requestAnimationFrame(step);
@@ -1971,16 +1976,13 @@ export function MessageRenderer(incomingProps: {
         }
         pending.nativeMissedFrames = undefined;
         if (!historyActiveRef.current || readingOlderRef.current || isUserControllingScroll()
-          || inlineEditorCountRef.current > 0 || processViewport.inspecting.current
-          || Math.abs(scrollMetricsRef.current.offsetY - target) <= MOBILE_ANCHOR_VERIFY_TOLERANCE) {
-          releaseYieldingHome();
-          return;
-        }
+          || inlineEditorCountRef.current > 0 || processViewport.inspecting.current) return;
         pending.corrections++;
         markProgrammaticScroll(false);
         listRef.current?.getNativeScrollRef()?.scrollTo({ y: target, animated: false });
         return;
       }
+      if (turnTop && !nativeAligned) pending.settle = undefined;
       if (focusing) {
         const metrics = scrollMetricsRef.current;
         const settle = stepMobileFocusSettle(pending.settle, {
@@ -2032,7 +2034,24 @@ export function MessageRenderer(incomingProps: {
           return;
         }
       } else if (Math.abs(state.scroll - target) <= MOBILE_ANCHOR_VERIFY_TOLERANCE) {
-        if (Math.abs(scrollMetricsRef.current.offsetY - target) <= MOBILE_ANCHOR_VERIFY_TOLERANCE) releaseYieldingHome();
+        if (!nativeAligned) return;
+        if (turnTop) {
+          const settle = stepMobileFocusSettle(pending.settle, {
+            anchorOffset: target,
+            nativeOffset,
+            contentHeight: 0,
+            viewportHeight: 0,
+            targetMeasured: measured,
+            tolerance: MOBILE_ANCHOR_VERIFY_TOLERANCE,
+          });
+          pending.settle = settle.sample;
+          if (!settle.settled) {
+            reopeningFrameRef.current = requestAnimationFrame(step);
+            return;
+          }
+          reopeningAnchorRef.current = null;
+        }
+        releaseYieldingHome();
         return;
       }
       pending.corrections++;
@@ -3205,6 +3224,18 @@ export function MessageRenderer(incomingProps: {
         : undefined;
     const questionLead = findMobileTurnQuestionLead(currentItems, reply.index, {
       isBlockExpanded: readBlockExpanded,
+      getFoldedOrcaLeadHeight: (key, message) => {
+        const card = message.orcaCard;
+        if (!card) return undefined;
+        const blockKey = JSON.stringify([remoteDeviceId, key]);
+        if (message.agentSender) {
+          const { oneLine, blockId } = agentMessageDisclosure(message.agentSender, oneLineWorkerReports, blockKey);
+          if (readBlockExpanded?.(blockId)) return undefined;
+          return oneLine ? 48 : 72 + AGENT_MESSAGE_FOLDED_LINES * lineHeight.body;
+        }
+        if (readBlockExpanded?.(orcaCardBlockId(accountGeneration, blockKey, card.variant))) return undefined;
+        return message.sessionOrigin ? 72 : 48;
+      },
       knownSizes: listState?.sizes instanceof Map ? listState.sizes : undefined,
       getMeasuredPositionAtIndex:
         listState && typeof listState.positionAtIndex === 'function'
@@ -3719,8 +3750,12 @@ export function MessageRenderer(incomingProps: {
         ? Math.min(resolvedTarget, Math.max(0, state.contentLength - state.scrollLength))
         : resolvedTarget;
       if (target !== null && Math.abs(metrics.offsetY - target) <= MOBILE_ANCHOR_VERIFY_TOLERANCE) {
-        if (reopening.source !== 'focus') {
+        if (reopening.source !== 'focus' && reopening.source !== 'turn-top') {
           reopeningAnchorRef.current = null;
+        }
+        if (reopening.source === 'turn-top') {
+          reopening.nativeMissedFrames = undefined;
+          reconcileReopeningAnchor();
         }
         revealPositionedHistory();
         arrived = true;
@@ -3739,15 +3774,6 @@ export function MessageRenderer(incomingProps: {
     if (!historyActiveRef.current) return;
     if (arrived) releaseYieldingHome();
     if (!isDragSample) reconcileDisclosureViewportShrink(previous, metrics);
-    if (entryBookmarkRef.current && !readingOlderRef.current && !programmaticScrollInFlightRef.current
-      && Date.now() >= mvcpSettleAtRef.current
-      && metrics.viewportHeight > 0 && metrics.viewportHeight === previousViewportHeight
-      && metrics.contentHeight === previous.contentHeight
-      && Math.min(metrics.offsetY, previousOffsetY) >= 0
-      && Math.max(metrics.offsetY, previousOffsetY) <= metrics.contentHeight - metrics.viewportHeight
-      && Math.abs(metrics.offsetY - previousOffsetY) > MOBILE_ANCHOR_VERIFY_TOLERANCE) {
-      if (isCurrentPosition) takeOverEntryPosition();
-    }
     const debugFlags = Number(isDragSample) | (Number(isMomentumScrollingRef.current) << 1)
       | (Number(readingOlderRef.current) << 2) | (Number(nearBottomRef.current) << 3);
     if (mobileDebugEnabled() && sampleScrollDebug(debugFlags, isFinalDragSample)) mobileDebugLog('debug', 'scroll', 'list scroll', {
@@ -4643,9 +4669,11 @@ export function MessageRenderer(incomingProps: {
       if (seekResult === 'applied' && typeof anchoredTurnTopKeyRef !== 'undefined') {
         anchoredTurnTopKeyRef.current = null;
       }
-      entryBookmarkRef.current = saved ?? null;
+      entryBookmarkRef.current = saved ?? { anchor: null, atEnd: true };
     }
-    if (entryBookmarkRef.current === undefined) entryBookmarkRef.current = readingPosition?.read() ?? null;
+    if (entryBookmarkRef.current === undefined && readingPosition) {
+      entryBookmarkRef.current = readingPosition.read() ?? { anchor: null, atEnd: true };
+    }
     if (!canUseReadingTail()) return;
     const saved = entryBookmarkRef.current;
     entryBookmarkRef.current = null;
@@ -8727,12 +8755,16 @@ function MobileAutoResumeActionRow({
   );
 }
 
+function orcaCardBlockId(accountGeneration: number, blockKey: string, variant: OrcaCollabCardModel['variant']): string {
+  return `orca-expanded-${JSON.stringify([accountGeneration, blockKey, variant])}`;
+}
+
 function OrcaCollabCard({ card, screenWidth, blockKey }: {
   card: OrcaCollabCardModel; screenWidth?: number; blockKey: string;
 }) {
   const { accountGeneration } = useAuth();
   const [expanded, toggleExpanded] = useFoldableExpandedState(
-    `orca-expanded-${JSON.stringify([accountGeneration, blockKey, card.variant])}`, false,
+    orcaCardBlockId(accountGeneration, blockKey, card.variant), false,
   );
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);

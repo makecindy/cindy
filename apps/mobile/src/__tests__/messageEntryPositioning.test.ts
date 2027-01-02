@@ -317,7 +317,7 @@ it('reconciles late attachment, composer and keyboard measurements through the p
   } finally { vi.useRealTimers(); vi.unstubAllGlobals(); }
 });
 
-it('re-enables automatic ownership before checking turn-top anchor when a stale bookmark is invalidated by a completed reply', () => {
+it.each([false, true])('rechecks turn-top on a fresh tail after reentry (no saved bookmark: %s)', (noBookmark) => {
   const nearBottomRef = ref(false);
   const userScrollForOlderRef = ref(true);
   const scrollToBottom = vi.fn();
@@ -338,11 +338,11 @@ it('re-enables automatic ownership before checking turn-top anchor when a stale 
     historyPositioning: true,
     initialAnchorDoneRef: ref(true),
     focusedItemKeyRef: ref(null),
-    entryBookmarkRef: ref(saved),
+    entryBookmarkRef: ref(noBookmark ? undefined : saved),
     WAITING_FOR_ENTRY_BOOKMARK: 'waiting',
     bookmarkHydrating: false,
     readingPositionActiveRef: ref(() => true),
-    readingPosition: { read: () => saved, write: vi.fn() },
+    readingPosition: { read: () => noBookmark ? undefined : saved, write: vi.fn() },
     seekReadingBookmark: vi.fn(),
     anchoredTurnTopKeyRef: ref(null),
     canUseReadingTail: () => true,

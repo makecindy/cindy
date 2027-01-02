@@ -752,6 +752,7 @@ export interface MobileTurnQuestionLeadOptions {
   getMeasuredPositionAtIndex?: (index: number) => number | undefined;
   knownSizes?: ReadonlyMap<string, number>;
   isBlockExpanded?: (blockId: string) => boolean;
+  getFoldedOrcaLeadHeight?: (key: string, message: NormalizedRemoteMessage) => number | undefined;
 }
 
 function estimateWrappedLinesFromText(text: string): number {
@@ -790,9 +791,9 @@ function extractPendingSendText(item: Extract<MobileMessageRenderItem, { type: '
 function estimateMobileItemLead(
   item: MobileMessageRenderItem,
   isQuestion: boolean,
-  isBlockExpanded?: (blockId: string) => boolean,
+  options?: MobileTurnQuestionLeadOptions,
 ): { heightPx: number; reliable: boolean } {
-  const checkExpanded = (id: string): boolean => (isBlockExpanded ? isBlockExpanded(id) : false);
+  const checkExpanded = (id: string): boolean => options?.isBlockExpanded?.(id) ?? false;
 
   if (item.type === 'pending_send') {
     const body = extractPendingSendText(item);
@@ -823,6 +824,10 @@ function estimateMobileItemLead(
   }
 
   if (item.type === 'message') {
+    if (item.message.orcaCard) {
+      const foldedHeight = options?.getFoldedOrcaLeadHeight?.(item.key, item.message);
+      if (foldedHeight !== undefined) return { heightPx: foldedHeight, reliable: true };
+    }
     const body = extractMessageBody(item);
     const visibleText = visibleMarkdownTextForHeightEstimate(body);
     const lines = estimateWrappedLinesFromText(visibleText);
@@ -946,7 +951,7 @@ export function findMobileTurnQuestionLead(
   let estimatedLeadHeightPx = 0;
   let allReliable = true;
   for (let k = questionIndex; k < replyIndex; k += 1) {
-    const estimate = estimateMobileItemLead(items[k], k === questionIndex, options?.isBlockExpanded);
+    const estimate = estimateMobileItemLead(items[k], k === questionIndex, options);
     estimatedLeadHeightPx += estimate.heightPx;
     if (!estimate.reliable) {
       allReliable = false;
