@@ -158,6 +158,8 @@ export function useProviderShareOverview(active: boolean, onlyDeviceId?: string)
   const [foreground, setForeground] = useState(AppState.currentState === 'active');
   const epoch = useRef(0);
   const running = useRef<Promise<void> | null>(null);
+  const owed = useRef(false);
+  const readWith = useRef<(() => Promise<void>) | null>(null);
 
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (state) => setForeground(state === 'active'));
@@ -166,6 +168,7 @@ export function useProviderShareOverview(active: boolean, onlyDeviceId?: string)
 
   const load = useCallback(async () => {
     const round = ++epoch.current;
+    owed.current = true;
     const owner = getMobileAuthOwner();
     const cacheScope = captureOverviewScope();
     const relayKeyAtStart = coldStartRelayKey(getActiveSelfHostedRelay());
@@ -200,6 +203,7 @@ export function useProviderShareOverview(active: boolean, onlyDeviceId?: string)
         return next;
       });
       const queue = items.filter((item) => item.canOpen).map((item) => item.device.deviceId);
+      let unread = false;
       const settle = (deviceId: string, patch: Partial<ProviderShareComputer>) => {
         if (!current()) return;
         setComputers((value) => {
@@ -216,10 +220,12 @@ export function useProviderShareOverview(active: boolean, onlyDeviceId?: string)
           try {
             settle(deviceId, { shares: await readOwnedShares(invoke, deviceId), error: null });
           } catch (error) {
+            unread = true;
             settle(deviceId, { error: classifyShareManagementError(error) });
           }
         }
       }));
+      if (current() && !unread) owed.current = false;
     } catch {
       if (current()) {
         setFailed(true);
@@ -242,12 +248,15 @@ export function useProviderShareOverview(active: boolean, onlyDeviceId?: string)
 
   useEffect(() => {
     if (!active || !foreground) return;
-    void refresh();
+    if (owed.current || readWith.current !== refresh || getCachedOverview(onlyDeviceId) === null) {
+      readWith.current = refresh;
+      void refresh();
+    }
     return () => {
       epoch.current++;
       running.current = null;
     };
-  }, [active, foreground, refresh]);
+  }, [active, foreground, onlyDeviceId, refresh]);
 
   return { computers, loaded, loading, failed, refresh };
 }
