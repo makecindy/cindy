@@ -27,6 +27,7 @@ export function RenameTopicDialog({
   const inputId = useId();
   const inputRef = useRef<HTMLInputElement>(null);
   const [draft, setDraft] = useState(initialTitle ?? '');
+  const [openedTitle, setOpenedTitle] = useState(initialTitle ?? '');
   const [touched, setTouched] = useState(false);
   const [saving, setSaving] = useState(false);
   const mountedRef = useRef(true);
@@ -46,7 +47,9 @@ export function RenameTopicDialog({
 
   useEffect(() => {
     if (!open) return;
-    setDraft(initialTitleRef.current ?? '');
+    const seed = initialTitleRef.current ?? '';
+    setDraft(seed);
+    setOpenedTitle(seed);
     setTouched(false);
     setSaving(false);
     const frame = window.requestAnimationFrame(() => {
@@ -59,7 +62,7 @@ export function RenameTopicDialog({
   }, [open]);
 
   const normalized = normalizeBotGroupTopicTitle(draft);
-  const initialNormalized = normalizeBotGroupTopicTitle(initialTitle);
+  const initialNormalized = normalizeBotGroupTopicTitle(openedTitle);
   const displayed = titleInput.value;
   const charCount = Array.from(displayed).length;
   const emptyError = touched && !normalizeBotGroupTopicTitle(displayed);
