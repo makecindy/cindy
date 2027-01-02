@@ -4590,17 +4590,133 @@ describe('sendToSessionInternal two-phase worktree provisioning wiring', () => {
     const aborted = await runScenario('abort');
     expect(aborted.res).toMatchObject({ ok: false, errorCode: 'REQUEST_CANCELLED' });
     expect(aborted.cancelProvisioning).toHaveBeenCalledWith(aborted.id);
-    expect(aborted.removeWorktreeForSession).toHaveBeenCalledWith(aborted.id);
+    expect(aborted.removeWorktreeForSession).toHaveBeenCalledWith(
+      aborted.id,
+      expect.objectContaining({
+        preserveDirty: true,
+        assertWriteAllowed: expect.any(Function),
+        canRemove: expect.any(Function),
+      }),
+    );
     expect(deletedRows).toContain(aborted.id);
     expect(removedWorktrees).toContain(aborted.id);
 
     const threw = await runScenario('throw');
     expect(threw.res).toMatchObject({ ok: false, errorCode: 'AGENT_NOT_READY' });
     expect(threw.cancelProvisioning).toHaveBeenCalledWith(threw.id);
-    expect(threw.removeWorktreeForSession).toHaveBeenCalledWith(threw.id);
+    expect(threw.removeWorktreeForSession).toHaveBeenCalledWith(
+      threw.id,
+      expect.objectContaining({
+        preserveDirty: true,
+        assertWriteAllowed: expect.any(Function),
+        canRemove: expect.any(Function),
+      }),
+    );
     expect(deletedRows).toContain(threw.id);
     expect(removedWorktrees).toContain(threw.id);
   });
+
+  it.each(['abort', 'throw', 'during-rollback', 'during-remove'] as const)(
+    'preserves old owner worktree when owner switches on %s after async provisioning handoff',
+    async (mode) => {
+      const dbRows = new Map<string, Record<string, unknown>>();
+      const removedWorktrees: string[] = [];
+      let currentOwner: Record<string, unknown> = { owner: 'account-A' };
+      const cancelProvisioning = vi.fn();
+      const removeWorktreeForSession = vi.fn(
+        async (
+          id: string,
+          options?: { assertWriteAllowed?: () => void; canRemove?: () => Promise<boolean> },
+        ) => {
+          if (mode === 'during-remove') {
+            currentOwner = { owner: 'account-B' };
+            expect(() => options?.assertWriteAllowed?.()).toThrow('worktree cleanup owner changed');
+            expect(await options?.canRemove?.()).toBe(false);
+            return;
+          }
+          removedWorktrees.push(id);
+        },
+      );
+      const deleteUnsentSessionRow = vi.fn(async (id: string) => {
+        dbRows.delete(id);
+        if (mode === 'during-rollback') {
+          currentOwner = { owner: 'account-B' };
+        }
+        return true;
+      });
+      const caller = new AbortController();
+      const h = botTaskDispatchHarness(
+        {},
+        {},
+        {
+          randomUUID: () => `prov-owner-switch-${mode}`,
+          getCurrentDbClientSnapshot: () => currentOwner as never,
+          handoffProvisioningHolder: {
+            beginProvisioning: vi.fn(async () => ({ state: 'provisioning' as const })),
+            cancelProvisioning,
+            enforceLockIfBlocked: vi.fn(),
+            isBlocked: () => true,
+          },
+          openSession: vi.fn(async (input: { id?: string; body: Record<string, unknown> }) => {
+            const id = input.id ?? `prov-owner-switch-${mode}`;
+            const row = { ...input.body, id, status: 'active', userSendAt: null, planModeEnabled: false };
+            dbRows.set(id, row);
+            return { row, value: undefined };
+          }),
+          deleteUnsentSessionRow,
+          getSessionRowSnapshot: async (id: string) => {
+            if (mode === 'abort') {
+              currentOwner = { owner: 'account-B' };
+              caller.abort();
+              return dbRows.get(id) ?? null;
+            }
+            if (mode === 'throw') {
+              currentOwner = { owner: 'account-B' };
+              return null;
+            }
+            caller.abort();
+            return dbRows.get(id) ?? null;
+          },
+          maker: {
+            getSession: () => undefined,
+            getSessionMeta: async (id: string) => ({
+              id,
+              agentKind: 'claude-code',
+              workDir: '/repo',
+              model: 'claude-opus-fixture',
+            }),
+          },
+          broadcastSessionCreated: vi.fn(),
+          enqueueSendToSessionMessage: vi.fn(async () => undefined),
+          worktreeManager: {
+            getForSession: () => null,
+            listAll: () => [],
+            detectCwd: async () => ({ gitInstalled: true, isGitRepo: true, repoRoot: '/repo', isInsideWorktree: false }),
+            removeWorktreeForSession,
+          },
+          resolveHandoffBaseRepo: vi.fn(async () => ({ baseRepo: '/repo' })),
+        },
+      );
+
+      await h.sendToSessionInternal({
+        dispatcherSessionId: 'source',
+        message: `Owner switch ${mode}`,
+        useWorktree: true,
+        signal: caller.signal,
+      });
+
+      expect(removedWorktrees).toEqual([]);
+      if (mode === 'abort' || mode === 'throw') {
+        expect(cancelProvisioning).not.toHaveBeenCalled();
+        expect(deleteUnsentSessionRow).not.toHaveBeenCalled();
+        expect(removeWorktreeForSession).not.toHaveBeenCalled();
+      } else if (mode === 'during-rollback') {
+        expect(removeWorktreeForSession).not.toHaveBeenCalled();
+      } else {
+        expect(removeWorktreeForSession).toHaveBeenCalledTimes(1);
+      }
+    },
+  );
 
   it.each(['manual', 'route'])('queues task-to-task input for a saved %s pick', async (kind) => {
     const enqueue = vi.fn(async () => undefined);

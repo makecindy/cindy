@@ -16422,6 +16422,31 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           const deleted = await deleteUnsentSessionRow(sessionId, db).catch(() => undefined);
           if (deleted) params.onLocalSessionAllocationChanged?.(null);
         };
+        const removeOwnedWorktree = async (sessionId: string) => {
+          if (getCurrentDbClientSnapshot() !== creationOwner) return;
+          const assertCreationOwner = () => {
+            if (getCurrentDbClientSnapshot() !== creationOwner) {
+              throw new Error('worktree cleanup owner changed');
+            }
+          };
+          await worktreeManager
+            .removeWorktreeForSession(sessionId, {
+              preserveDirty: true,
+              assertWriteAllowed: assertCreationOwner,
+              canRemove: async () => {
+                if (getCurrentDbClientSnapshot() !== creationOwner) return false;
+                try {
+                  const currentDb = getDbClient();
+                  const unreferenced = Boolean(currentDb.readLocalWorktreeReferences)
+                    && !(await currentDb.readLocalWorktreeReferences!()).some((row) => row.id === sessionId);
+                  return unreferenced && getCurrentDbClientSnapshot() === creationOwner;
+                } catch {
+                  return false;
+                }
+              },
+            })
+            .catch(() => undefined);
+        };
         let inherited: SendToSessionCreateDefaults;
         if (dispatcherSessionId) {
           const meta = await maker.getSessionMeta(dispatcherSessionId).catch(() => null);
@@ -16735,11 +16760,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                 throw new Error('Created session metadata unavailable');
               }
               if (callerSignal?.aborted) {
-                if (provOutcome.state === 'provisioning') {
+                if (provOutcome.state === 'provisioning' && getCurrentDbClientSnapshot() === creationOwner) {
                   handoffProvisioningHolder.cancelProvisioning(provisionedSessionId);
                 }
                 await rollbackNewTask(provisionedSessionId);
-                await worktreeManager.removeWorktreeForSession(provisionedSessionId).catch(() => undefined);
+                await removeOwnedWorktree(provisionedSessionId);
                 return cancelledResult();
               }
               if (provOutcome.state === 'provisioning') {
@@ -16874,11 +16899,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                 ...(preparedModelGroup ? { modelGroup: preparedModelGroup.groupId } : {}),
               };
             } catch (provErr) {
-              if (provOutcome.state === 'provisioning') {
+              if (provOutcome.state === 'provisioning' && getCurrentDbClientSnapshot() === creationOwner) {
                 handoffProvisioningHolder.cancelProvisioning(provisionedSessionId);
               }
               await rollbackNewTask(provisionedSessionId);
-              await worktreeManager.removeWorktreeForSession(provisionedSessionId).catch(() => undefined);
+              await removeOwnedWorktree(provisionedSessionId);
               throw provErr;
             }
           }
