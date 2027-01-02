@@ -16,7 +16,7 @@ import {
   readRemotePluginEngineAccount,
   refreshPluginEngineAccountForSend,
 } from './runtime.js';
-import { effectivePluginEnginePool } from './store.js';
+import { effectivePluginEnginePool, type PluginEngineBinding } from './store.js';
 
 export interface PluginEngineFailoverSession {
   status: string;
@@ -47,6 +47,7 @@ interface TaskAccount {
   engineKey: string;
   accountId: string;
   model: string | undefined;
+  binding: PluginEngineBinding;
 }
 
 function taskAccount(sessionId: string, row: PluginEngineFailoverSession | null): TaskAccount | null {
@@ -65,6 +66,7 @@ function taskAccount(sessionId: string, row: PluginEngineFailoverSession | null)
     engineKey: ref.engineKey,
     accountId: binding.accountId,
     model: row.model ?? undefined,
+    binding,
   };
 }
 
@@ -188,7 +190,7 @@ export async function preparePluginEngineAccountForSend(sessionId: string, deps:
     if (pool.accounts.filter(entry => (pool.placement?.[entry.id] ?? null) === placement).length < 2) return false;
     await refreshPluginEngineAccountForSend(task.engineKey, task.accountId, task.model);
     assertOwner();
-    const reason = readPluginEngineAccountBlocked(task.engineKey, task.accountId, task.model) ? 'blocked'
+    const reason = readPluginEngineAccountBlocked(task.engineKey, task.accountId, task.model, task.binding) ? 'blocked'
       : await readPluginEngineAccountReserveHold(task.engineKey, task.accountId, task.model, reservePercent);
     assertOwner();
     if (!reason || deps.isRunning(sessionId)) return false;
@@ -223,7 +225,7 @@ export async function canSwitchPluginEngineTaskAccount(
   }
   if (!local) return false;
   const task = taskAccount(sessionId, row);
-  if (!task || !readPluginEngineAccountBlocked(task.engineKey, task.accountId, task.model)) return false;
+  if (!task || !readPluginEngineAccountBlocked(task.engineKey, task.accountId, task.model, task.binding)) return false;
   if (await readModelGroupRoutedAccount(sessionId, task.routeProviderId)) return false;
   return canSwitchPluginEngineAccount(task.providerId, sessionId, task.model, {
     nativeSessionId: row?.sdkSessionId ?? undefined,

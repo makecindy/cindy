@@ -3012,6 +3012,134 @@ describe('plugin engine account pool', () => {
     }
   });
 
+  it('preserves identity-bound verified models across close and restart for empty-catalog sessions while failing closed on revocation or downgrade', async () => {
+    const { resetPluginHarnessModelCacheForTests } = await import('../../maker-host/pluginEngineModelCache.js');
+    h.harnesses = [{ ...h.harnesses[0], models: [{ id: 'hydrogen', name: 'Hydrogen' }] }];
+    h.status.set(A, { state: 'signed-in', identity: { email: 'a@example.com' } });
+    h.status.set(B, { state: 'signed-in', identity: { email: 'b@example.com' } });
+    const seed = await acquirePluginEngineAccount(PROVIDER, 'hydrogen', [], { routedAccountId: A });
+    seed!.observeModels([{ id: 'neon', displayName: 'Neon' }]);
+    seed!.release();
+
+    let nextModel = 'neon';
+    let starts = 0;
+    let closes = 0;
+    const sent: string[] = [];
+    const agent = withPluginEngineAccounts({
+      kind: 'acp',
+      async startSession(options: StartSessionOptions): Promise<AgentSessionHandle> {
+        starts += 1;
+        const model = nextModel;
+        return {
+          id: options.resumeSessionId ?? 'native-empty-resume',
+          model,
+          negotiatedCapabilities: { availableModels: [] },
+          send: async (input: { content: string }) => { sent.push(input.content); },
+          compactSession: async (_instructions?: string, beforeDispatch?: () => Promise<void>) => {
+            await beforeDispatch?.();
+            return { compacted: true };
+          },
+          events: async function* () {},
+          close: async () => { closes += 1; },
+        } as unknown as AgentSessionHandle;
+      },
+    } as unknown as BaseAgent);
+
+    const first = await agent.startSession({
+      providerId: PROVIDER, sessionId: 'empty-resume-neon', model: 'neon', workingDir: '/w',
+    } as StartSessionOptions);
+    await first.send({ type: 'user', content: 'first' } as never);
+    await first.close();
+    expect(readPluginEnginePoolModels(PROVIDER)).toEqual([]);
+    expect(readPluginEngineBinding(ENGINE, 'native:native-empty-resume')?.verifiedModel).toBe('neon');
+
+    const rebuild = vi.fn(async () => {});
+    const failoverDeps = {
+      readSession: async () => ({
+        status: 'active', providerId: PROVIDER, agentKind: 'acp', model: 'neon', sdkSessionId: 'native-empty-resume',
+      }),
+      isRunning: () => false,
+      rebuild,
+    };
+    const seedB = await acquirePluginEngineAccount(PROVIDER, 'hydrogen', [], { routedAccountId: B });
+    seedB!.observeModels([{ id: 'neon', displayName: 'Neon' }]);
+    seedB!.release();
+    expect(await preparePluginEngineAccountForSend('empty-resume-neon', failoverDeps)).toBe(false);
+    expect(rebuild).not.toHaveBeenCalled();
+    const clearB = await acquirePluginEngineAccount(PROVIDER, 'hydrogen', [], { routedAccountId: B });
+    clearB!.observeModels([]);
+    clearB!.release();
+
+    await expect(agent.startSession({
+      providerId: PROVIDER, sessionId: 'unrelated-empty-neon', model: 'neon', workingDir: '/w',
+    } as StartSessionOptions)).rejects.toMatchObject({ code: 'PLUGIN_ENGINE_ACCOUNT_MODEL_UNAVAILABLE' });
+
+    const resumed = await agent.startSession({
+      providerId: PROVIDER, sessionId: 'empty-resume-neon', resumeSessionId: 'native-empty-resume', model: 'neon', workingDir: '/w',
+    } as StartSessionOptions);
+    await resumed.send({ type: 'user', content: 'resumed' } as never);
+    await resumed.compactSession?.();
+    await resumed.close();
+
+    resetPluginEngineAccountsRuntimeForTests();
+    resetPluginHarnessModelCacheForTests();
+    const afterRestart = await agent.startSession({
+      providerId: PROVIDER, sessionId: 'empty-resume-neon', resumeSessionId: 'native-empty-resume', model: 'neon', workingDir: '/w',
+    } as StartSessionOptions);
+    await afterRestart.send({ type: 'user', content: 'after-restart' } as never);
+    await afterRestart.close();
+    expect(sent).toEqual(['first', 'resumed', 'after-restart']);
+
+    const startsBeforeRejects = starts;
+    h.status.set(A, { state: 'signed-in', identity: { email: 'a@example.com' }, models: ['hydrogen'] });
+    await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER, retryStatus: A });
+    await expect(agent.startSession({
+      providerId: PROVIDER, sessionId: 'empty-resume-neon', resumeSessionId: 'native-empty-resume', model: 'neon', workingDir: '/w',
+    } as StartSessionOptions)).rejects.toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+    expect(starts).toBe(startsBeforeRejects);
+
+    h.status.set(A, { state: 'signed-in', identity: { email: 'other@example.com' } });
+    await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER, retryStatus: A });
+    await expect(agent.startSession({
+      providerId: PROVIDER, sessionId: 'empty-resume-neon', resumeSessionId: 'native-empty-resume', model: 'neon', workingDir: '/w',
+    } as StartSessionOptions)).rejects.toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+    expect(starts).toBe(startsBeforeRejects);
+
+    h.status.set(A, { state: 'signed-in', identity: { email: 'a@example.com' } });
+    await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER, retryStatus: A });
+    const altLease = await acquirePluginEngineAccount(PROVIDER, 'hydrogen', [], { routedAccountId: A });
+    altLease!.observeModels([{ id: 'hydrogen', displayName: 'Hydrogen' }]);
+    altLease!.release();
+    await expect(agent.startSession({
+      providerId: PROVIDER, sessionId: 'empty-resume-neon', resumeSessionId: 'native-empty-resume', model: 'neon', workingDir: '/w',
+    } as StartSessionOptions)).rejects.toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+    expect(starts).toBe(startsBeforeRejects);
+
+    const clearA = await acquirePluginEngineAccount(PROVIDER, 'hydrogen', [], { routedAccountId: A });
+    clearA!.observeModels([]);
+    clearA!.release();
+    nextModel = 'hydrogen';
+    const closesBeforeDowngrade = closes;
+    await expect(agent.startSession({
+      providerId: PROVIDER, sessionId: 'empty-resume-neon', resumeSessionId: 'native-empty-resume', model: 'neon', workingDir: '/w',
+    } as StartSessionOptions)).rejects.toMatchObject({ code: 'PLUGIN_ENGINE_ACCOUNT_MODEL_UNAVAILABLE' });
+    expect(closes).toBe(closesBeforeDowngrade + 1);
+
+    await writePluginEngineBindings(ENGINE, ['task:legacy-empty-resume', 'native:legacy-empty-native'], A, PROVIDER);
+    await expect(agent.startSession({
+      providerId: PROVIDER, sessionId: 'legacy-empty-resume', resumeSessionId: 'legacy-empty-native', model: 'neon', workingDir: '/w',
+    } as StartSessionOptions)).rejects.toMatchObject({ code: 'PLUGIN_ENGINE_ACCOUNT_MODEL_UNAVAILABLE' });
+
+    nextModel = 'neon';
+    const legacyResumed = await agent.startSession({
+      providerId: PROVIDER, sessionId: 'legacy-empty-resume', resumeSessionId: 'legacy-empty-native', model: 'neon', workingDir: '/w',
+    } as StartSessionOptions);
+    await legacyResumed.send({ type: 'user', content: 'legacy-resumed' } as never);
+    await legacyResumed.close();
+    expect(readPluginEngineBinding(ENGINE, 'native:legacy-empty-native')?.verifiedModel).toBe('neon');
+    expect(sent).toEqual(['first', 'resumed', 'after-restart', 'legacy-resumed']);
+  });
+
   it('hands a task off before sending when its account is used up or paused, and fails when no account is left', async () => {
     const rebuild = vi.fn(async (_id: string, assertCurrent: () => void) => { assertCurrent(); });
     const deps = {

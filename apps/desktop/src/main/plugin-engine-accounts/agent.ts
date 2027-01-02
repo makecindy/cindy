@@ -72,6 +72,23 @@ function startedWithoutRequestedModel(engineKey: string, options: StartSessionOp
   return offered?.length ? !offered.some(entry => entry.id === model) : !!handle.model;
 }
 
+function resumedWithoutVerifiedModel(options: StartSessionOptions, handle: AgentSessionHandle): boolean {
+  const model = options.model;
+  if (!model) return false;
+  const capabilities = handle.negotiatedCapabilities;
+  const offered = capabilities?.availableModelsOmitted === true ? undefined : capabilities?.availableModels;
+  return offered?.length ? !offered.some(entry => entry.id === model) : handle.model !== model;
+}
+
+function emptyCatalogVerifiedModel(
+  capabilities: AgentSessionHandle['negotiatedCapabilities'],
+  model: string | undefined,
+): string | undefined {
+  return capabilities && capabilities.availableModelsOmitted !== true
+    && Array.isArray(capabilities.availableModels) && capabilities.availableModels.length === 0
+    && model ? model : undefined;
+}
+
 interface LocalReserveGuard {
   check(kind: 'send' | 'compact', signal?: AbortSignal): Promise<void>;
   stop(): void;
@@ -153,17 +170,36 @@ export function syncPluginEngineLiveModel(sessionId: string, model: string, nati
 
 function wrapHandle(
   handle: AgentSessionHandle, lease: PluginEngineAccountLease, options: StartSessionOptions, ref: PluginEngineProviderRef,
-  selection: SessionSelection, owner: string,
+  selection: SessionSelection, owner: string, initialVerifiedModel: string | undefined,
 ): AgentSessionHandle {
   let closing = false;
-  let emptyCatalogModel: string | undefined;
+  let emptyCatalogModel: string | undefined = initialVerifiedModel;
+  let persistedVerifiedModel: string | undefined = initialVerifiedModel;
+  let verifiedSync = Promise.resolve();
+  const bindingIds = () => [
+    options.sessionId ? `task:${options.sessionId}` : '',
+    handle.id ? `native:${handle.id}` : '',
+  ].filter(Boolean);
+  const syncPersistedVerifiedModel = (nextModel: string | undefined) => {
+    if (nextModel === persistedVerifiedModel) return;
+    persistedVerifiedModel = nextModel;
+    const ids = bindingIds();
+    if (!ids.length) return;
+    verifiedSync = verifiedSync.then(
+      () => lease.syncVerifiedModel(ids, nextModel),
+      () => lease.syncVerifiedModel(ids, nextModel),
+    ).catch(() => {});
+  };
   const syncEmptyCatalogModel = (capabilities: AgentSessionHandle['negotiatedCapabilities']) => {
     if (!capabilities || capabilities.availableModelsOmitted === true) {
-      if (emptyCatalogModel && handle.model !== emptyCatalogModel) emptyCatalogModel = undefined;
+      if (emptyCatalogModel && handle.model !== emptyCatalogModel) {
+        emptyCatalogModel = undefined;
+        syncPersistedVerifiedModel(undefined);
+      }
       return;
     }
-    emptyCatalogModel = Array.isArray(capabilities.availableModels) && capabilities.availableModels.length === 0 && handle.model
-      ? handle.model : undefined;
+    emptyCatalogModel = emptyCatalogVerifiedModel(capabilities, handle.model);
+    syncPersistedVerifiedModel(emptyCatalogModel);
   };
   selection.verifiedModel = () => (emptyCatalogModel && handle.model === emptyCatalogModel ? emptyCatalogModel : undefined);
   const guard = createLocalReserveGuard(options, ref, lease.accountId, () => selection.model);
@@ -228,6 +264,10 @@ function wrapHandle(
         return async (...args: Parameters<NonNullable<AgentSessionHandle['setModel']>>) => {
           const result = await target.setModel!(...args);
           selection.model = args[0];
+          if (emptyCatalogModel && target.model !== emptyCatalogModel) {
+            emptyCatalogModel = undefined;
+            syncPersistedVerifiedModel(undefined);
+          }
           return result;
         };
       if (property === 'close' || property === 'detach') {
@@ -240,6 +280,7 @@ function wrapHandle(
               stopModelUpdates?.();
               lease.running(true);
               const result = await method.apply(target, args);
+              await verifiedSync;
               lease.release();
               return result;
             }
@@ -249,7 +290,7 @@ function wrapHandle(
         return async function* () {
           for await (const event of target.events()) {
             if (event.type === 'error' && isTerminalTurnEvent(event)) lease.observeFailure(event.data, selection.model, 'run');
-            if (event.type === 'session_id') await lease.bind([`native:${target.id}`]);
+            if (event.type === 'session_id') await lease.bind([`native:${target.id}`], undefined, undefined, false, selection.verifiedModel?.());
             if (!closing) {
               const models = quotaReceiptModels(event);
               if (models) lease.observeQuotaUse(models);
@@ -381,9 +422,16 @@ export function withPluginEngineAccounts<T extends BaseAgent>(agent: T): T {
             try {
               const selection: SessionSelection = { model: options.model };
               handle = await target.startSession({ ...options, [NATIVE_SUBSCRIPTION_ACCOUNT]: accountCapability(current, selection) });
-              if (startedWithoutRequestedModel(ref.engineKey, options, handle)) throw new PluginEngineAccountModelUnavailableError();
-              await current.bind([...keys, `native:${handle.id}`]);
-              return wrapHandle(handle, current, options, ref, selection, owner);
+              if (current.verifyResumedModel
+                ? resumedWithoutVerifiedModel(options, handle)
+                : startedWithoutRequestedModel(ref.engineKey, options, handle))
+                throw new PluginEngineAccountModelUnavailableError();
+              const verifiedModel = emptyCatalogVerifiedModel(handle.negotiatedCapabilities, handle.model)
+                ?? (current.verifyResumedModel && handle.model === options.model
+                  && (!handle.negotiatedCapabilities || handle.negotiatedCapabilities.availableModelsOmitted === true)
+                  ? handle.model : undefined);
+              await current.bind([...keys, `native:${handle.id}`], undefined, undefined, false, verifiedModel);
+              return wrapHandle(handle, current, options, ref, selection, owner, verifiedModel);
             } catch (error) {
               let failure: unknown = error;
               const modelMissing = error instanceof PluginEngineAccountModelUnavailableError;

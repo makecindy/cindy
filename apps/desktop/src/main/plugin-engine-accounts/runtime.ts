@@ -123,9 +123,11 @@ import {
   hasPluginEngineAccountBinding,
   readPluginEngineBinding,
   readPluginEnginePool,
+  updatePluginEngineBindingVerifiedModel,
   updatePluginEnginePool,
   writePluginEngineBindings,
   type PluginEngineAccountConfig,
+  type PluginEngineBinding,
   type PluginEnginePoolConfig,
 } from './store.js';
 
@@ -1483,6 +1485,14 @@ function sessionModels(snapshot: StatusSnapshot | undefined, context?: SessionMo
   return cached.length || !context ? cached : legacySingleDefaultModels(context.engineKey, context.pool, context.account, snapshot);
 }
 
+function bindingVerifiedModel(
+  snapshot: StatusSnapshot | undefined,
+  binding: Pick<PluginEngineBinding, 'verifiedModel' | 'verifiedCatalogKey'> | undefined,
+): string | undefined {
+  return binding?.verifiedModel && binding.verifiedCatalogKey && snapshot?.catalogKey === binding.verifiedCatalogKey
+    ? binding.verifiedModel : undefined;
+}
+
 function offersModel(
   snapshot: StatusSnapshot | undefined,
   model: string | undefined,
@@ -1492,18 +1502,25 @@ function offersModel(
   verifiedModel?: string,
 ): boolean {
   const models = snapshot?.status?.models;
-  if (requireReport) return isStatusFresh(snapshot, now ?? Date.now()) && !!model
-    && (models?.includes(model)
-      ?? ((!!verifiedModel && verifiedModel === model)
-        || sessionModels(snapshot, context).some(entry => entry.id === model)));
+  if (requireReport) {
+    if (!isStatusFresh(snapshot, now ?? Date.now()) || !model) return false;
+    if (models !== undefined) return models.includes(model);
+    const cached = sessionModels(snapshot, context);
+    return cached.length ? cached.some(entry => entry.id === model) : verifiedModel === model;
+  }
   return !model || model === PLUGIN_ENGINE_DEFAULT_MODEL || !models || models.includes(model);
 }
 
-export function readPluginEngineAccountBlocked(engineKey: string, accountId: string, model: string | undefined): boolean {
+export function readPluginEngineAccountBlocked(
+  engineKey: string,
+  accountId: string,
+  model: string | undefined,
+  binding?: Pick<PluginEngineBinding, 'verifiedModel' | 'verifiedCatalogKey'>,
+): boolean {
   const state = currentRuntime();
   const account = readPluginEnginePool(engineKey)?.accounts.find(entry => entry.id === accountId)
     ?? (accountId === 'default' ? DEFAULT_PLUGIN_ENGINE_ACCOUNT : undefined);
-  return !account || accountBlocked(state, engineKey, account, model);
+  return !account || accountBlocked(state, engineKey, account, model, binding);
 }
 
 function modelQuotaView(state: AccountViewState, engineKey: string, accountId: string, model: string | undefined): AccountViewState {
@@ -1513,14 +1530,21 @@ function modelQuotaView(state: AccountViewState, engineKey: string, accountId: s
   return !cached || !usage || usage === cached.usage ? state : { ...state, usage: new Map([[key, { ...cached, usage }]]) };
 }
 
-function accountBlocked(view: AccountViewState, engineKey: string, account: PluginEngineAccountConfig, model: string | undefined): boolean {
+function accountBlocked(
+  view: AccountViewState,
+  engineKey: string,
+  account: PluginEngineAccountConfig,
+  model: string | undefined,
+  binding?: Pick<PluginEngineBinding, 'verifiedModel' | 'verifiedCatalogKey'>,
+  skipReportedModelCheck = false,
+): boolean {
   const state = modelQuotaView(view, engineKey, account.id, model);
   if (accountCooling(state, engineKey, account.id, model)) return true;
   const key = accountKey(engineKey, account.id);
   const snapshot = state.status.get(key);
-  const requireReport = pluginAccountModelSource(engineKey, model) === 'reported';
+  const requireReport = !skipReportedModelCheck && pluginAccountModelSource(engineKey, model) === 'reported';
   const context: SessionModelContext = { engineKey, pool: effectivePluginEnginePool(engineKey), account };
-  if (!offersModel(snapshot, model, requireReport, undefined, context)) return true;
+  if (!offersModel(snapshot, model, requireReport, undefined, context, bindingVerifiedModel(snapshot, binding))) return true;
   if (snapshot && !snapshot.failed
     && ((!signedInFor(snapshot, account) && !identityUnconfirmed(snapshot, account))
       || needsVerification(snapshot))) return true;
@@ -1581,10 +1605,12 @@ export interface PluginEngineAccountLease {
   accountId: string;
   accountDir: string | undefined;
   pinned: boolean;
+  verifyResumedModel?: true;
   recheckDispatch(model: string | undefined): Promise<unknown> | undefined;
   assertDispatchable(model?: string, verifiedModel?: string): void;
   observeFailure(error: unknown, model: string | undefined, phase: 'start' | 'run'): boolean;
-  bind(keys: string[], via?: string, assertWritable?: () => void, provisional?: boolean): Promise<void>;
+  bind(keys: string[], via?: string, assertWritable?: () => void, provisional?: boolean, verifiedModel?: string): Promise<void>;
+  syncVerifiedModel(keys: string[], verifiedModel?: string): Promise<void>;
   reserveForTask(taskId: string): void;
   prepareQuotaDispatch(): void;
   running(active: boolean, model?: string): void;
@@ -1618,6 +1644,7 @@ interface SelectionMember extends SchedulableMember {
   snapshot?: StatusSnapshot;
   fingerprint?: string;
   eligibleBeforeModel: boolean;
+  catalogModelSupported: boolean;
   modelSupported: boolean;
   limited: boolean;
   reserveHold: PoolReserveHold | null;
@@ -1676,6 +1703,10 @@ export async function acquirePluginEngineAccount(
   }
   if (ref.suffix !== null && !pool.providers?.[ref.suffix] && !binding)
     throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable');
+  const verifiedAccountId = routedAccountId ?? binding?.accountId;
+  const verifiedBinding = !options.modelSwitch && verifiedAccountId
+    ? bindings.find(entry => entry!.accountId === verifiedAccountId && !entry!.provisional && entry!.verifiedModel && entry!.verifiedCatalogKey)
+    : undefined;
   const selectionSuffix = binding ? accountSuffix(pool, binding.accountId) : ref.suffix;
   const selectionProvider = pluginEngineProviderId(engineKey, selectionSuffix);
   const boundConfig = binding && pool.accounts.find(account => account.id === binding!.accountId);
@@ -1688,7 +1719,7 @@ export async function acquirePluginEngineAccount(
   const reservePercent = options.reservePercent ?? 0;
   const canReserveRebind = options.resuming === false && !!binding && !provisionalTarget && !routedAccountId && reservePercent > 0;
   const rebind = options.resuming === false && !!binding && !provisionalTarget
-    && (!boundConfig || boundConfig.paused || readPluginEngineAccountBlocked(engineKey, binding.accountId, model));
+    && (!boundConfig || boundConfig.paused || readPluginEngineAccountBlocked(engineKey, binding.accountId, model, verifiedBinding));
   const pinnedTarget = routedAccountId ?? (binding && !rebind && !provisionalTarget ? binding.accountId : undefined);
 
   const reads = (pinnedTarget && !canReserveRebind
@@ -1753,7 +1784,11 @@ export async function acquirePluginEngineAccount(
       const hold = pluginReserveHold(state, engineKey, account.id, model, reservePercent, now);
       const reserveHold = hold === 'quotaUnreadable' && !admissible ? null : hold;
       const eligibleBeforeModel = !loggingIn && admissible && !usage.limited && !reserveHold && !cooling;
-      const modelSupported = offersModel(snapshot, model, requireReportedModel, now, { engineKey, pool: latest, account })
+      const modelContext: SessionModelContext = { engineKey, pool: latest, account };
+      const catalogModelSupported = offersModel(snapshot, model, requireReportedModel, now, modelContext);
+      const verifiedModel = account.id === effectivePinnedTarget ? bindingVerifiedModel(snapshot, verifiedBinding) : undefined;
+      const modelSupported = (catalogModelSupported
+        || (verifiedModel !== undefined && offersModel(snapshot, model, requireReportedModel, now, modelContext, verifiedModel)))
         && (!options.modelSwitch || (isStatusFresh(snapshot, now) && signedInFor(snapshot, account)));
       let rejection: PluginPoolRejection | null = null;
       let retryAt: number | null = null;
@@ -1777,6 +1812,7 @@ export async function acquirePluginEngineAccount(
         key: account.id,
         snapshot,
         eligibleBeforeModel,
+        catalogModelSupported,
         modelSupported,
         rejection,
         retryAt,
@@ -1844,6 +1880,7 @@ export async function acquirePluginEngineAccount(
       }
       throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable');
     }
+    let verifyResumedModel = false;
     if (pinned) {
       const account = group.find(entry => entry.id === choice)
         ?? latest.accounts.find(entry => entry.id === choice);
@@ -1851,11 +1888,19 @@ export async function acquirePluginEngineAccount(
         const report = state.statusFlights.get(accountKey(engineKey, effectivePinnedTarget));
         if (report) return { waitFor: report };
       }
+      const canRevalidateLegacyResume = !!options.resuming && requireReportedModel && !member.modelSupported
+        && !verifiedBinding && keys.some(key => key.startsWith('native:'))
+        && !!account && !account.paused
+        && isStatusFresh(member.snapshot, now)
+        && admissibleFor(member.snapshot, account)
+        && signedInFor(member.snapshot, account)
+        && member.snapshot?.status?.models === undefined
+        && sessionModels(member.snapshot, { engineKey, pool: latest, account }).length === 0;
       if (!account
-        || (requireReportedModel && (!member.modelSupported || account.paused || !admissibleFor(member.snapshot, account)))
+        || (requireReportedModel && ((!member.modelSupported && !canRevalidateLegacyResume) || account.paused || !admissibleFor(member.snapshot, account)))
         || (options.stayOnProvider && (account.paused || accountSuffix(latest, choice) !== ref.suffix || !offersModel(member.snapshot, model)))
         || (routedAccountId && (account.paused || !offersModel(member.snapshot, model)
-          || readPluginEngineAccountBlocked(engineKey, choice, model))))
+          || accountBlocked(state, engineKey, account, model, choice === effectivePinnedTarget ? verifiedBinding : undefined, canRevalidateLegacyResume))))
         throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable');
       if ([...state.logins.values()].some(login => login.engineKey === engineKey && login.accountId === choice))
         throw new Error('[SUBSCRIPTION_ACCOUNT_SIGNING_IN] The task subscription account is signing in');
@@ -1869,10 +1914,11 @@ export async function acquirePluginEngineAccount(
         throw new Error('[SUBSCRIPTION_ACCOUNT_LIMITED] The task subscription account is waiting for its usage window to reset'
           + (usage.resetAtMs && Number.isFinite(usage.resetAtMs) && usage.resetAtMs > now ? `\nresetAtMs=${usage.resetAtMs}` : ''));
       }
+      verifyResumedModel = !!options.resuming && requireReportedModel && !member.catalogModelSupported;
     } else if (!member.usable || member.paused) {
       throw new Error('No subscription account is available');
     }
-    return { selected: choice, pinned, reserved, pendingKey };
+    return { selected: choice, pinned, verifyResumedModel, reserved, pendingKey };
   };
   let selection = select();
   while ('waitFor' in selection) {
@@ -1880,7 +1926,7 @@ export async function acquirePluginEngineAccount(
     selection = select();
   }
   if (options.dryRun) return null;
-  const { selected, pinned, reserved, pendingKey } = selection;
+  const { selected, pinned, verifyResumedModel, reserved, pendingKey } = selection;
   const token = randomUUID();
   const key = accountKey(engineKey, selected);
   const active = state.running.get(key) ?? new Map<string, QuotaDispatch | undefined>();
@@ -1924,10 +1970,20 @@ export async function acquirePluginEngineAccount(
     else if (before !== active.get(token) && runtime === state && !isAppSessionBoundaryPending())
       quotaModelsChanged();
   };
+  const verifiedBindingFor = (verifiedModel?: string): { model: string; catalogKey: string } | undefined => {
+    if (!verifiedModel || pluginAccountModelSource(engineKey, verifiedModel) !== 'reported') return undefined;
+    const snapshot = state.status.get(key);
+    const catalogKey = modelCatalog?.key;
+    if (!catalogKey || state.modelCatalogs.get(key) !== modelCatalog) return undefined;
+    if (!snapshot || snapshot.failed || snapshot.status?.state !== 'signed-in' || needsVerification(snapshot)) return undefined;
+    if (snapshot.catalogKey !== catalogKey) return undefined;
+    return { model: verifiedModel, catalogKey };
+  };
   return {
     accountId: selected,
     accountDir,
     pinned,
+    ...(verifyResumedModel ? { verifyResumedModel: true as const } : {}),
     observeModels(models) {
       if (released || runtime !== state || state.owner !== activeOwnerScopeKey() || isAppSessionBoundaryPending()) return;
       const snapshot = state.status.get(key);
@@ -2020,8 +2076,9 @@ export async function acquirePluginEngineAccount(
       changed(engineKey);
       return true;
     },
-    async bind(ids, via = providerId, assertWritable, provisional = false) {
+    async bind(ids, via = providerId, assertWritable, provisional = false, verifiedModel?: string) {
       assertCurrent();
+      const verified = provisional ? undefined : verifiedBindingFor(verifiedModel);
       await writePluginEngineBindings(
         engineKey,
         ids,
@@ -2030,9 +2087,15 @@ export async function acquirePluginEngineAccount(
         {
           assertCurrent: assertWritable,
           ...(provisional ? { provisional: true as const } : {}),
+          ...(verified ? { verified } : {}),
         },
       );
       assertCurrent();
+    },
+    async syncVerifiedModel(ids, verifiedModel?: string) {
+      if (released || runtime !== state || state.owner !== activeOwnerScopeKey() || isAppSessionBoundaryPending()) return;
+      assertCurrent();
+      await updatePluginEngineBindingVerifiedModel(engineKey, ids, selected, verifiedBindingFor(verifiedModel), assertCurrent);
     },
     reserveForTask(taskId) {
       assertCurrent();
@@ -2285,7 +2348,8 @@ export async function readPluginEngineSessionAccount(
     return { providerId, state: 'unavailable', switchAvailable };
   }
 
-  const blocked = !latestAccount.paused && readPluginEngineAccountBlocked(ref.engineKey, latestAccount.id, keys.model);
+  const latestBinding = resolveBinding();
+  const blocked = !latestAccount.paused && readPluginEngineAccountBlocked(ref.engineKey, latestAccount.id, keys.model, latestBinding);
   const switchAvailable = (blocked || latestAccount.paused) ? await canReplace(latestAccount.id) : undefined;
   const finalPool = effectivePluginEnginePool(ref.engineKey);
   const finalAccount = finalPool.accounts.find(entry => entry.id === latestAccount.id);
