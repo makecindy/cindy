@@ -1,4 +1,10 @@
 import { createInlineImagePreprocessor } from './inlineImagePreprocessor.js';
+import {
+  createCodexModelsCatalogCache,
+  createCodexModelsCatalogObserver,
+  wrapRoutingWithCodexModelsCache,
+  type CodexModelsInFlightLeader,
+} from './codex-models-cache.js';
 import { bindHttpModelRequest, captureModelResponse, takeHttpModelRequest, WebSocketModelUsage } from './model-request-usage.js';
 import { withCopilotForwardHeaders } from './copilot-account-url.js';
 
@@ -404,6 +410,8 @@ const imageGenerationLog = log.child('imagegen'); function setCodexAppliedCustom
 }
 
 const registry = createInstructionsRegistry();
+const codexModelsCatalogCache = createCodexModelsCatalogCache();
+const codexModelsInFlightLeaders = new WeakMap<Readonly<Record<string, string>>, CodexModelsInFlightLeader>();
 const sessionToThread = new Map<string, string>();
 const sessionToThreads = new Map<string, Set<string>>();
 const threadToSession = new Map<string, string>();
@@ -5542,7 +5550,11 @@ async function createCodexProxyHandle(
       );
     },
     routingTransform: withCodexUpstreamRecording(
-      routeWithUsageEncoding,
+      wrapRoutingWithCodexModelsCache(routeWithUsageEncoding, {
+        cache: codexModelsCatalogCache,
+        defaultUpstream: () => buildCodexGatewayBaseUrl(),
+        inFlightLeaders: codexModelsInFlightLeaders,
+      }),
       () => buildCodexGatewayBaseUrl(),
     ),
     revalidateBeforeDispatch: (_decision, ctx) => {
@@ -5550,6 +5562,10 @@ async function createCodexProxyHandle(
       return null;
     },
     responseObserver: composeResponseObservers(
+      createCodexModelsCatalogObserver({
+        cache: codexModelsCatalogCache,
+        inFlightLeaders: codexModelsInFlightLeaders,
+      }),
       ctx => {
         const downshift = downshiftByRequestHeaders.get(ctx.requestHeaders);
         if (downshift) downshift.transport = isDownshiftDenialStatus(ctx.status) ? 'http' : undefined;
@@ -6037,6 +6053,7 @@ function clearSessionThreads(sessionId: string): string[] {
 } async function disposeCodexProxy(): Promise<void> {
   _disposeGeneration += 1;
   desktopAnthropicImageCodec.clear();
+  codexModelsCatalogCache.clear();
   dumpSeq = 0;
   for (const threadId of threadToSession.keys()) {
     registry.delete(threadId);
