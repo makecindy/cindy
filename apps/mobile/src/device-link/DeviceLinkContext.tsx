@@ -2218,6 +2218,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       ...trackedMobilePrReadSupportDeviceIds(),
     ])].filter((deviceId) => routed.connectionFor(deviceId) === connection);
     const invalidatePeerWithoutRoute = (deviceId: string) => {
+      appNotRunningDevicesStore.clear(deviceId);
       forgetMobilePrReadSupportForDevice(deviceId);
       readInvokeDeduplicatorFor(client).invalidate(deviceId);
       sessionUpgrade?.cancelPeer(deviceId);
@@ -2237,6 +2238,9 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       for (const deviceId of connectionPeerIds(connection)) {
         if (connection.hasOfflineDirectPath(deviceId)) continue;
         invalidatePeerWithoutRoute(deviceId);
+      }
+      for (const deviceId of appNotRunningDevicesStore.getSnapshot()) {
+        if (routed.connectionFor(deviceId) === connection && !connection.hasOfflineDirectPath(deviceId)) appNotRunningDevicesStore.clear(deviceId);
       }
       pauseRecoveryWithoutRoute(connection);
     };

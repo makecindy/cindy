@@ -23,24 +23,30 @@ it('does not mark a computer for an app closed on the computer it forwards to', 
   expect(marked()).toEqual([]);
 });
 
-it.each(['CINDY_APP_UPGRADING', '[NOT_FOUND] session'])('starts over and clears the mark when the computer answers %s', (answer) => {
+it.each([
+  new Error('CINDY_APP_UPGRADING'),
+  new Error('[NOT_FOUND] session'),
+  new DeviceLinkError('VOICE_DICTIONARY_GET_FAILED', 'unreadable'),
+  new DeviceLinkError('MEDIA_FETCH_FAILED', 'missing file'),
+])('starts over and clears the mark when the app answers %s', (answer) => {
   reply(new Error(CLOSED));
   wait();
-  reply(new Error(answer));
+  reply(answer);
   reply(new Error(CLOSED));
   expect(marked()).toEqual([]);
   wait();
   reply(new Error(CLOSED));
   expect(marked()).toEqual(['mac']);
-  reply(new Error(answer));
+  reply(answer);
   expect(marked()).toEqual([]);
 });
 
-it('keeps the mark for answers the background service gives on its own', () => {
+it('keeps the mark for answers that do not come from the app', () => {
   reply(new Error(CLOSED));
   wait();
   reply(new Error(CLOSED));
   reply(new DeviceLinkError('CHANNEL_NOT_ALLOWED', 'not allowed'));
   reply(new Error('DESKTOP_BUSY'), REMOTE_DESKTOP_CHANNEL);
+  reply(new Error('GITHUB_READ_UNSUPPORTED: update the target computer to use GitHub queries'), 'git-context:github-read');
   expect(marked()).toEqual(['mac']);
 });

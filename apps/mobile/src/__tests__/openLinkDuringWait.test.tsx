@@ -72,7 +72,7 @@ vi.mock('@/debug/visualMock', () => ({ prepareVisualMockDeviceLinkContext: vi.fn
 type WireFrame = Envelope & { via: string };
 const wire = vi.hoisted(() => {
   const state = {
-    sockets: [] as Array<{ via: string; closed: boolean; push(env: object): void }>,
+    sockets: [] as Array<{ via: string; closed: boolean; push(env: object): void; drop(): void }>,
     sent: [] as WireFrame[],
     serverCapabilities: [] as string[],
     answer: (_env: WireFrame): object | null => null,
@@ -92,6 +92,7 @@ const wire = vi.hoisted(() => {
             : env.kind === 'link-open' ? state.answer(env) : env.kind === 'invoke' ? state.answerInvoke(env) : null;
           if (reply) queueMicrotask(() => socket.push(reply));
         },
+        drop: () => { socket.closed = true; emit('close', 1006, ''); },
         close: () => { socket.closed = true; },
         terminate: () => { socket.closed = true; },
       };
@@ -1211,6 +1212,20 @@ describe('a sessions subscription on a computer whose Cindy is closed', () => {
     } finally {
       uninstall();
     }
+  });
+
+  it('takes marks back when the relay drops without another route, even for a computer nothing is subscribed to', async () => {
+    const marked = () => [...appNotRunningDevicesStore.getSnapshot()].sort();
+    failure = 'CINDY_UPSTREAM_DISCONNECTED';
+    await subscribe('home', 'sessions');
+    appNotRunningDevicesStore.noteNotRunning('unwatched');
+    await waitUntil(() => marked().length > 0);
+    await act(async () => { await vi.advanceTimersByTimeAsync(4_000); });
+    appNotRunningDevicesStore.noteNotRunning('unwatched');
+    expect(marked()).toEqual(['host', 'unwatched']);
+    await act(async () => { wire.sockets.filter(socket => !socket.closed).forEach(socket => socket.drop()); });
+    expect(context.status).not.toBe('online');
+    expect(marked()).toEqual([]);
   });
 
   it('starts over after the background, even when leaving a task failed on the way out', async () => {

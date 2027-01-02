@@ -5,13 +5,18 @@ import { createAppNotRunningDevices } from '@/device-link/appNotRunningDevices';
 
 export const appNotRunningDevicesStore = createAppNotRunningDevices();
 
+function isAppReplyError(error: unknown): boolean {
+  if (error instanceof DeviceLinkError) return error.code === 'MEDIA_FETCH_FAILED' || error.code.startsWith('VOICE_');
+  return !(error instanceof Error && error.message.includes('GITHUB_READ_UNSUPPORTED'));
+}
+
 export function unwrapAppReply<T>(deviceId: string, channel: string, unwrap: () => T): T {
   let value: T;
   try {
     value = unwrap();
   } catch (error) {
     if (appNotRunningTarget(error) === 'peer') appNotRunningDevicesStore.noteNotRunning(deviceId);
-    else if (channel !== REMOTE_DESKTOP_CHANNEL && !(error instanceof DeviceLinkError)) appNotRunningDevicesStore.clear(deviceId);
+    else if (channel !== REMOTE_DESKTOP_CHANNEL && isAppReplyError(error)) appNotRunningDevicesStore.clear(deviceId);
     throw error;
   }
   if (channel !== REMOTE_DESKTOP_CHANNEL) appNotRunningDevicesStore.clear(deviceId);
