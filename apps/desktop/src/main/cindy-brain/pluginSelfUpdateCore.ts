@@ -27,13 +27,16 @@ export function createPluginSelfUpdate<Target extends { version: string }, Acces
 
   function start(id: string, target: Target, release: GithubPluginRelease, access: Access): Promise<GhostSelfUpdateResult> {
     const reply = Promise.withResolvers<GhostSelfUpdateResult>();
+    const refuseWhenBusy = () => {
+      if (!ports.isBusy(id)) return;
+      reply.resolve(refused('PLUGIN_BUSY', release.version));
+      throw new Error('A tool call started before the update could stop the plugin');
+    };
     const ready = async () => {
-      if (ports.isBusy(id)) {
-        reply.resolve(refused('PLUGIN_BUSY', release.version));
-        throw new Error('A tool call started while the update was downloading');
-      }
+      refuseWhenBusy();
       reply.resolve({ ok: true, status: 'updating', version: release.version });
       await new Promise<void>(resolve => { setImmediate(resolve); });
+      refuseWhenBusy();
     };
     ports.detach(() => {
       void ports.install(target, release, access, ready).then(

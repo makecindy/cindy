@@ -107,6 +107,18 @@ describe('plugin self-update', () => {
     expect(replaced).not.toHaveBeenCalled();
   });
 
+  it('keeps the installed version when a tool call starts while the answer is on its way', async () => {
+    const replaced = vi.fn();
+    const { ports, update } = setup({
+      install: async (_target, _release, _access, ready) => { await ready(); replaced(); return true; },
+    });
+    vi.mocked(ports.isBusy).mockReturnValueOnce(false).mockReturnValueOnce(false)
+      .mockReturnValueOnce(false).mockReturnValueOnce(true);
+    await expect(update('one', live)).resolves.toMatchObject({ status: 'updating' });
+    await vi.waitFor(() => expect(ports.failed).toHaveBeenCalledOnce());
+    expect(replaced).not.toHaveBeenCalled();
+  });
+
   it('limits lookups per plugin and reports an already current version', async () => {
     const { ports, update } = setup({ check: vi.fn<Ports['check']>(async () => ({ check: { status: 'current', release }, access: '' })) });
     await expect(update('one', live)).resolves.toEqual({ ok: true, status: 'current', version: '1.0.0' });

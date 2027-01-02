@@ -7743,6 +7743,7 @@ async function updateLocalGhostPackageLocked(
   manifestSource?: 'stored-release',
   beforeStart?: (ghost: InstalledGhost) => void,
   expectedLegacyForgePackageSha256?: string,
+  beforeStop?: () => Promise<void>,
 ): Promise<InstalledGhost> {
   if (isCurrent?.() === false) {
     throwIpcError(
@@ -7786,6 +7787,7 @@ async function updateLocalGhostPackageLocked(
     if (isCurrent?.() === false) throwIpcError('PRECONDITION_FAILED', 'Plugin install authorization changed');
     assertGhostEngineInterruptionConsent(consent, previousGhost);
     releaseAdmission = pluginRetirement.holdAdmission(instanceId);
+    await beforeStop?.();
     await stopGhostNodeRuntimeForUpdate(previousGhost, mutationOwner, 'plugin-update', updateReleased);
     runtime.stop(instanceId);
     try {
@@ -11017,7 +11019,7 @@ export function registerGhostIpc(
     lizFilePath: unknown,
     opts: unknown,
     releaseTarget?: { pluginId: string; version: string; repository: string },
-    ready?: () => Promise<void>,
+    beforeStop?: () => Promise<void>,
   ) => {
     if (typeof lizFilePath !== 'string' || lizFilePath.trim().length === 0) {
       throwIpcError('INVALID_PARAMS', 'lizFilePath must be a non-empty string');
@@ -11071,7 +11073,6 @@ export function registerGhostIpc(
       inspected.manifest,
       inspected.packageSha256,
     );
-    await ready?.();
     const releaseMutation = beginGhostMutation(mutationOwner);
     try {
       return {
@@ -11087,6 +11088,10 @@ export function registerGhostIpc(
             installOrigin,
             undefined,
             updateSource.sourceChanged,
+            undefined,
+            undefined,
+            undefined,
+            beforeStop,
           ),
         ),
       };
