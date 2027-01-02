@@ -29,6 +29,7 @@ export interface ScheduledBindingRecoveryPorts {
       agentDeviceId: string | null;
     },
   ) => Promise<boolean>;
+  assertCurrent?: () => void;
   bind: (
     sessionId: string,
     selection: ModelGroupSelection,
@@ -85,26 +86,26 @@ export async function recoverScheduledCommittedBinding(
       providerId: profile.providerId ?? '',
       model: profile.model,
       agentDeviceId: profile.agentDeviceId ?? null,
-    });
+    }, ports.assertCurrent);
   } catch (error) {
     ports.logWarn('model group recovery marker reconcile failed', {
       sessionId, error: error instanceof Error ? error.message : String(error),
     });
     throw new ScheduledModelSelectionBusyError('Scheduled model recovery is pending; retry the send');
   }
-  if (retired) {
-    if (!ports.ownerMatches(owner)) throw new Error('Account changed during scheduled model selection');
-    const alignment = binding.alignment;
-    const completes = !!alignment && (alignment.targetKey === marked
-      || (modelGroupCandidateAccountId(alignment.targetKey) === undefined
-        && modelGroupCandidateBaseKey(marked) === alignment.targetKey));
-    const bound = ports.bind(sessionId, binding.selection, marked, Date.now(), {
-      ...(completes ? { completeAlignment: alignment } : {}),
-      ...(alignment && !completes ? { preserveAlignment: alignment } : {}),
-      ...(binding.taskEffort ? { taskEffort: true, taskEffortLevel: binding.taskEffortLevel } : {}),
-    });
-    if (!bound) throw new ScheduledModelSelectionBusyError('Scheduled model recovery is pending; retry the send');
-  }
+  ports.assertCurrent?.();
+  if (!retired) throw new ScheduledModelSelectionBusyError('Scheduled model recovery is pending; retry the send');
+  if (!ports.ownerMatches(owner)) throw new Error('Account changed during scheduled model selection');
+  const alignment = binding.alignment;
+  const completes = !!alignment && (alignment.targetKey === marked
+    || (modelGroupCandidateAccountId(alignment.targetKey) === undefined
+      && modelGroupCandidateBaseKey(marked) === alignment.targetKey));
+  const bound = ports.bind(sessionId, binding.selection, marked, Date.now(), {
+    ...(completes ? { completeAlignment: alignment } : {}),
+    ...(alignment && !completes ? { preserveAlignment: alignment } : {}),
+    ...(binding.taskEffort ? { taskEffort: true, taskEffortLevel: binding.taskEffortLevel } : {}),
+  });
+  if (!bound) throw new ScheduledModelSelectionBusyError('Scheduled model recovery is pending; retry the send');
   return true;
 }
 

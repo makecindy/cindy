@@ -81,7 +81,7 @@ export function createScheduledBoundModel(ports: ScheduledBoundModelPorts) {
     recoverCommittedBinding: ports.recoverCommittedBinding
       ? (sessionId, baseline, rawBaseline, profile, sdkSessionId) => {
           check();
-          return ports.recoverCommittedBinding!(sessionId, baseline, rawBaseline, profile, sdkSessionId);
+          return ports.recoverCommittedBinding!(sessionId, baseline, rawBaseline, profile, sdkSessionId, check);
         }
       : undefined,
     recoverDisabledBaseline: (sessionId, baseline, options) =>

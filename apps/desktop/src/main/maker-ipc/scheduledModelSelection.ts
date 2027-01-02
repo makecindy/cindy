@@ -136,6 +136,7 @@ export function createScheduledModelScope(deps: {
     rawBaseline: string,
     profile: { agentKind: string; providerId: string | null; model: string; agentDeviceId?: string | null },
     sdkSessionId?: string | null,
+    assertCurrent?: () => void,
   ) => void | boolean | Promise<void | boolean>;
   isBusy: (sessionId: string) => boolean;
   apply: (sessionId: string, profile: ScheduledModelSelection) => Promise<void | ScheduledModelSelection>;

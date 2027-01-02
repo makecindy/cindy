@@ -545,7 +545,9 @@ export async function runModelGroupBeforeSend(
         ports.assertRouteCurrent?.();
         await ports.clearPreparedTaskAccount?.(sessionId, savedScheduledBaseline?.providerId ?? row.providerId ?? '');
         ports.assertRouteCurrent?.();
-        clearModelGroupRecoveryTarget(sessionId);
+        if (!clearModelGroupRecoveryTarget(sessionId)) {
+          throw new ScheduledModelSelectionBusyError('The model group recovery marker could not be cleared; retry the send');
+        }
         return execute();
       }
       if (liveKey && baselineRetargeted) {

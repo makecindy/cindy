@@ -2266,6 +2266,29 @@ describe('persisted alignment', () => {
     }
   });
 
+  it('blocks the send when clearing an unmatched recovery marker fails', async () => {
+    const sessionId = 'recover-marker-clear-fail';
+    expect(bindModelGroupSession(sessionId, selection, fromKey, now - 10)).toBe(true);
+    expect(markModelGroupRecoveryTarget(sessionId, targetKey)).toBe(true);
+    const clearSpy = vi.spyOn(sessionBindings, 'clearModelGroupRecoveryTarget').mockReturnValue(false);
+    try {
+      await expect(runModelGroupBeforeSend({
+        readSession: async () => ({
+          ...row, contextTokens: 0, contextWindow: 128_000,
+          permissionMode: 'default',
+        }),
+        evaluateTurnRouting: vi.fn(),
+        applySameEngineRoute: vi.fn(),
+        performCrossSwitch: vi.fn(),
+        commitRoutePick: vi.fn(),
+        assertRouteCurrent: vi.fn(),
+      }, sessionId, { scheduled: true })).rejects.toBeInstanceOf(ScheduledModelSelectionBusyError);
+      expect(clearSpy).toHaveBeenCalledWith(sessionId);
+    } finally {
+      clearSpy.mockRestore();
+    }
+  });
+
   it('blocks recovery when saving the recovered binding fails', async () => {
     const sessionId = 'recover-bind-fail';
     prepare(sessionId);
@@ -2452,6 +2475,71 @@ describe('persisted alignment', () => {
     })).rejects.toBeInstanceOf(ScheduledModelSelectionBusyError);
     expect(bind).not.toHaveBeenCalled();
     expect(readModelGroupSessionBinding(sessionId)).toMatchObject({ pickedKey: fromKey, recoveryTargetKey: targetKey });
+  });
+
+  it('blocks the send when committed-binding retirement reports no committed baseline', async () => {
+    const sessionId = 'recover-retire-false';
+    expect(bindModelGroupSession(sessionId, selection, fromKey, now - 10)).toBe(true);
+    expect(markModelGroupRecoveryTarget(sessionId, targetKey)).toBe(true);
+    const rawBaseline = JSON.stringify({
+      scopeId: 'schedule', agentKind: 'codex', providerId: from.providerId, model: from.model,
+      agentDeviceId: null, effort: null, fastMode: false,
+    });
+    const retire = vi.fn(async () => false);
+    const bind = vi.fn(bindModelGroupSession);
+    await expect(recoverScheduledCommittedBinding({
+      sessionId,
+      rawBaseline,
+      profile: { agentKind: 'codex', providerId: to.providerId, model: to.model, agentDeviceId: null },
+      binding: readModelGroupSessionBinding(sessionId),
+      readTaskAccount: () => undefined,
+      retire,
+      bind,
+      captureOwner: () => 'owner-a',
+      ownerMatches: () => true,
+      logWarn: vi.fn(),
+    })).rejects.toBeInstanceOf(ScheduledModelSelectionBusyError);
+    expect(bind).not.toHaveBeenCalled();
+    expect(readModelGroupSessionBinding(sessionId)).toMatchObject({ pickedKey: fromKey, recoveryTargetKey: targetKey });
+  });
+
+  it('passes the admission guard through retirement and rechecks it before binding', async () => {
+    const sessionId = 'recover-guard';
+    expect(bindModelGroupSession(sessionId, selection, fromKey, now - 10)).toBe(true);
+    expect(markModelGroupRecoveryTarget(sessionId, targetKey)).toBe(true);
+    const rawBaseline = JSON.stringify({
+      scopeId: 'schedule', agentKind: 'codex', providerId: from.providerId, model: from.model,
+      agentDeviceId: null, effort: null, fastMode: false,
+    });
+    const steps: string[] = [];
+    let guardCalls = 0;
+    const assertCurrent = vi.fn(() => {
+      guardCalls += 1;
+      steps.push(`guard:${guardCalls}`);
+      if (guardCalls >= 2) throw new Error('admission revoked');
+    });
+    const retire = vi.fn(async (_sid: string, _raw: string, _target: unknown, check?: () => void) => {
+      steps.push('retire');
+      check?.();
+      return true;
+    });
+    const bind = vi.fn(bindModelGroupSession);
+    await expect(recoverScheduledCommittedBinding({
+      sessionId,
+      rawBaseline,
+      profile: { agentKind: 'codex', providerId: to.providerId, model: to.model, agentDeviceId: null },
+      binding: readModelGroupSessionBinding(sessionId),
+      readTaskAccount: () => undefined,
+      retire,
+      bind,
+      captureOwner: () => 'owner-a',
+      ownerMatches: () => true,
+      assertCurrent,
+      logWarn: vi.fn(),
+    })).rejects.toThrow('admission revoked');
+    expect(steps).toEqual(['retire', 'guard:1', 'guard:2']);
+    expect(retire.mock.calls[0]?.[3]).toBe(assertCurrent);
+    expect(bind).not.toHaveBeenCalled();
   });
 
   it('does not treat a task pin as native switch completion evidence', async () => {

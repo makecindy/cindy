@@ -15185,7 +15185,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         ...(binding.taskEffort ? { taskEffort: true, taskEffortLevel: binding.taskEffortLevel } : {}),
       });
     },
-    recoverCommittedBinding: (sessionId, _baseline, rawBaseline, profile, sdkSessionId) =>
+    recoverCommittedBinding: (sessionId, _baseline, rawBaseline, profile, sdkSessionId, assertCurrent) =>
       recoverScheduledCommittedBinding({
         sessionId,
         rawBaseline,
@@ -15197,6 +15197,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         readNativeAccount: (providerId, nativeSessionId) =>
           readDesktopModelGroupNativeAccount(providerId, nativeSessionId),
         retire: retireScheduledBaseline,
+        assertCurrent,
         bind: bindModelGroupSession,
         captureOwner: captureSessionRuntimeControlOwnerEpoch,
         ownerMatches: sessionRuntimeControlOwnerEpochMatches,

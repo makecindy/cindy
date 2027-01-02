@@ -1553,7 +1553,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
         ...(binding.taskEffort ? { taskEffort: true, taskEffortLevel: binding.taskEffortLevel } : {}),
       });
     },
-    recoverCommittedBinding: (sessionId, _baseline, rawBaseline, profile, sdkSessionId) =>
+    recoverCommittedBinding: (sessionId, _baseline, rawBaseline, profile, sdkSessionId, assertCurrent) =>
       recoverScheduledCommittedBinding({
         sessionId,
         rawBaseline,
@@ -1563,6 +1563,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
         readTaskAccount: (providerId, nativeSessionId) => readHostModelGroupTaskAccount(sessionId, providerId, nativeSessionId),
         readNativeAccount: (providerId, nativeSessionId) => readHostModelGroupNativeAccount(providerId, nativeSessionId),
         retire: retireScheduledBaseline,
+        assertCurrent,
         bind: bindModelGroupSession,
         captureOwner: captureSessionRuntimeControlOwnerEpoch,
         ownerMatches: sessionRuntimeControlOwnerEpochMatches,
