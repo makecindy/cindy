@@ -29,6 +29,9 @@ import {
   type LegacyReviewRetirementSummary,
 } from './botMemoryTidyMigration.js';
 import { teammateWorkspaceDir } from './botProjectMemory.js';
+import { createCindyMemoryTidy, type CindyMemoryTidy } from './cindyMemoryTidyCore.js';
+import { createLocalMemoryTextRequest } from './cindyMemoryTidyTextCore.js';
+import { requestUtilityText } from '../utility-model/oneShotCandidates.js';
 import {
   resolveLocalTidyRoutes,
   type GlobalMemoryTidyCoordinator,
@@ -247,12 +250,19 @@ async function archiveSessionInDb(sessionId: string): Promise<boolean> {
   return false;
 }
 
-let activeCoordinator: { scope: string; coordinator: GlobalMemoryTidyCoordinator } | null = null;
+let activeCoordinator: {
+  scope: string;
+  coordinator: GlobalMemoryTidyCoordinator;
+  cindyMemory: CindyMemoryTidy;
+} | null = null;
 
-export function getGlobalMemoryTidyCoordinator(): GlobalMemoryTidyCoordinator {
+export const getGlobalMemoryTidyCoordinator = (): GlobalMemoryTidyCoordinator => activeTidy().coordinator;
+export const getCindyMemoryTidy = (): CindyMemoryTidy => activeTidy().cindyMemory;
+
+function activeTidy(): NonNullable<typeof activeCoordinator> {
   const scope = activeOwnerScopeKey();
   if (activeCoordinator && activeCoordinator.scope === scope) {
-    return activeCoordinator.coordinator;
+    return activeCoordinator;
   }
   activeCoordinator?.coordinator.stop();
   const assertCurrent = (expectedOwnerRoot: string) => {
@@ -260,12 +270,24 @@ export function getGlobalMemoryTidyCoordinator(): GlobalMemoryTidyCoordinator {
       throw new Error('OWNER_CHANGED');
     }
   };
+  const cindyMemory = createCindyMemoryTidy({
+    readOwnerRoot: () => ownerScopedUserDataPath(),
+    assertCurrent,
+    getManager: () => getMakerIfReady()?.makerMemory ?? null,
+    requestText: createLocalMemoryTextRequest({
+      getMaker: getMakerIfReady,
+      resolveRoutes: () => resolveTidyRoutes(scope),
+      requestUtilityText,
+    }),
+    log,
+  });
   const coordinator = createGlobalMemoryTidyRuntime({
     readOwnerRoot: () => ownerScopedUserDataPath(),
     assertCurrent,
     listLocalTeammates: () => listLocalTeammatesForTidy(ownerScopedUserDataPath(), {
       demotedBotIds: () => companionHomes.snapshot().demotedBotIds, readProfile: readBotSettingsProfile,
     }),
+    tidyCindyMemory: (cadence) => cindyMemory.run({ cadence }),
     getRunningSessionChecker() {
       const maker = getMakerIfReady();
       if (!maker || typeof maker.getSession !== 'function') return null;
@@ -284,8 +306,8 @@ export function getGlobalMemoryTidyCoordinator(): GlobalMemoryTidyCoordinator {
     globalSkillsDir: path.join(app.getPath('home'), '.agents', 'skills'),
     log,
   });
-  activeCoordinator = { scope, coordinator };
-  return coordinator;
+  activeCoordinator = { scope, coordinator, cindyMemory };
+  return activeCoordinator;
 }
 
 export function startGlobalMemoryTidy(): void {

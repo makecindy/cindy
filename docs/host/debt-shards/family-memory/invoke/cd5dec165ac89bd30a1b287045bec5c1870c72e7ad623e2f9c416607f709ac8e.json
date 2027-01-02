@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "maker:memory:cindy-tidy-undo",
+  "row": "| `maker:memory:cindy-tidy-undo` | invoke | contract | — | 0 | `maker-ipc/register.ts` 等 2 个文件 |",
+  "retiredDebt": false
+}

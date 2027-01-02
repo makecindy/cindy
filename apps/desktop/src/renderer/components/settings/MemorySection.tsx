@@ -4,7 +4,7 @@ import { useOptionalDataOwnerGeneration } from '@/contexts/AuthContext';
 import { useAppSettingsRevision } from '@/hooks/useAppSettingsRevision';
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ChevronRight, Eraser, RefreshCw, Sparkles, Undo2 } from 'lucide-react';
+import { ChevronRight, Eraser, ListChecks, RefreshCw, Sparkles, Undo2 } from 'lucide-react';
 import { localizeSubscriptionAccountError, parseAgentErrorCode, redactSensitiveText } from '@cindy/maker-shared/error-redaction';
 
 import { cn } from '@/lib/utils';
@@ -29,6 +29,9 @@ import {
   type MemoryTidyRunDetailData,
   type MemoryTidyRunUndoData,
 } from './MemoryTidyRunDiff';
+
+import { CindyMemoryTidyRecord } from './CindyMemoryTidyRecord';
+import type { CindyMemoryTidyResult, CindyMemoryTidyStatus } from '../../../shared/cindyMemoryTidy';
 
 const log = createLogger('MemorySection');
 
@@ -81,6 +84,14 @@ interface MemoryTidyControl {
   onUndoRun?: (runId: string) => Promise<MemoryTidyRunUndoData | null>;
 }
 
+interface CindyMemoryControl {
+  status: CindyMemoryTidyStatus;
+  switching: boolean;
+  undoingId: string | null;
+  onEnabledChange: (enabled: boolean) => Promise<void>;
+  onUndo: (id: string) => Promise<void>;
+}
+
 interface MemorySectionProps {
   openEntries: () => void;
 }
@@ -104,6 +115,9 @@ function MemorySectionForOwner({ openEntries }: MemorySectionProps) {
   const [tidyRunning, setTidyRunning] = useState(false);
   const [tidyUndoingRunId, setTidyUndoingRunId] = useState<string | null>(null);
   const [tidyRuns, setTidyRuns] = useState<readonly MemoryTidyRun[]>();
+  const [cindyMemory, setCindyMemory] = useState<CindyMemoryTidyStatus | null>(null);
+  const [cindyMemorySwitching, setCindyMemorySwitching] = useState(false);
+  const [cindyMemoryUndoingId, setCindyMemoryUndoingId] = useState<string | null>(null);
   const tidyRunsRequest = useRef(0);
   const tidyUndoingRef = useRef(false);
   const mountedRef = useRef(true);
@@ -152,6 +166,47 @@ function MemorySectionForOwner({ openEntries }: MemorySectionProps) {
       })
       .catch((err) => log.warn('memoryTidyStatus failed', err));
   }, []);
+
+  const reloadCindyMemory = useCallback(() => {
+    void window.electronAPI.maker.cindyMemoryTidy?.status()
+      .then((status) => { if (mountedRef.current) setCindyMemory(status); })
+      .catch((err) => log.warn('cindyMemoryTidy.status failed', err));
+  }, []);
+
+  useEffect(() => {
+    reloadCindyMemory();
+    window.addEventListener('focus', reloadCindyMemory);
+    return () => window.removeEventListener('focus', reloadCindyMemory);
+  }, [reloadCindyMemory, settingsRevision]);
+
+  const handleCindyMemoryEnabled = useCallback(async (enabled: boolean) => {
+    setCindyMemorySwitching(true);
+    try {
+      const status = await window.electronAPI.maker.cindyMemoryTidy!.setEnabled(enabled);
+      if (mountedRef.current) setCindyMemory(status);
+    } catch (err) {
+      log.warn('cindyMemoryTidy.setEnabled failed', err);
+      toast.error(t('settings.memory.cindyTidy.toast.saveFailed'));
+    } finally {
+      if (mountedRef.current) setCindyMemorySwitching(false);
+    }
+  }, [t]);
+
+  const handleCindyMemoryUndo = useCallback(async (id: string) => {
+    setCindyMemoryUndoingId(id);
+    try {
+      const { outcome, status } = await window.electronAPI.maker.cindyMemoryTidy!.undo(id);
+      if (!mountedRef.current) return;
+      setCindyMemory(status);
+      if (outcome !== 'done') toast.error(t('settings.memory.cindyTidy.toast.undoChanged'));
+    } catch (err) {
+      log.warn('cindyMemoryTidy.undo failed', err);
+      toast.error(t('settings.memory.cindyTidy.toast.saveFailed'));
+      reloadCindyMemory();
+    } finally {
+      if (mountedRef.current) setCindyMemoryUndoingId(null);
+    }
+  }, [reloadCindyMemory, t]);
 
   useEffect(() => {
     void reloadSlots();
@@ -226,9 +281,18 @@ function MemorySectionForOwner({ openEntries }: MemorySectionProps) {
   const handleTidyRunNow = useCallback(async () => {
     if (tidyUndoingRef.current) return;
     setTidyRunning(true);
+    const tidyingCindy: Promise<CindyMemoryTidyResult | null> = makerEnabled && cindyMemory?.enabled
+      ? window.electronAPI.maker.cindyMemoryTidy!.run().catch((err) => {
+          log.warn('cindyMemoryTidy.run failed', err);
+          return null;
+        })
+      : Promise.resolve(null);
     try {
-      const result = await window.electronAPI.maker.memoryTidyRun();
+      const [result, cindy] = await Promise.all([window.electronAPI.maker.memoryTidyRun(), tidyingCindy]);
       if (!mountedRef.current) return;
+      if (cindy?.outcome === 'updated') toast.success(t('settings.memory.cindyTidy.toast.tidied', { count: cindy.changed }));
+      const buddiesUntouched = result.outcome === 'idle' || result.outcome === 'skipped';
+      if (buddiesUntouched && (cindy?.outcome === 'updated' || cindy?.outcome === 'failed')) return;
       if (result.outcome === 'updated') {
         toast.success(t('settings.memory.tidy.toast.updated', { count: result.touchedBots.length }));
       } else if (result.outcome === 'idle') {
@@ -253,12 +317,14 @@ function MemorySectionForOwner({ openEntries }: MemorySectionProps) {
       log.warn('memoryTidyRun failed', err);
       toast.error(err instanceof Error ? err.message : t('settings.memory.tidy.toast.failed'));
     } finally {
+      await tidyingCindy;
       if (mountedRef.current) {
         setTidyRunning(false);
         reloadTidyRuns();
+        reloadCindyMemory();
       }
     }
-  }, [t, i18n, reloadTidyRuns]);
+  }, [t, i18n, makerEnabled, cindyMemory?.enabled, reloadTidyRuns, reloadCindyMemory]);
 
   const handleLoadTidyRunDetail = useCallback(async (runId: string): Promise<MemoryTidyRunDetailData | null> => {
     const loader = window.electronAPI.maker.memoryTidyRunDetail;
@@ -338,6 +404,7 @@ function MemorySectionForOwner({ openEntries }: MemorySectionProps) {
         setTidyCadence(tidyStatus.cadence);
         setTidyCustomized(Boolean(tidyStatus.isCustomCadence));
       }
+      if (cindyMemory?.enabled === false) setCindyMemory(await window.electronAPI.maker.cindyMemoryTidy!.setEnabled(true));
       await reloadSlots();
       const suffix = settings.codexRestartDeferred
         ? t('settings.memory.maker.toast.deferredSuffix')
@@ -349,7 +416,7 @@ function MemorySectionForOwner({ openEntries }: MemorySectionProps) {
     } finally {
       setMakerTogglePending(false);
     }
-  }, [reloadSlots, t]);
+  }, [reloadSlots, cindyMemory?.enabled, t]);
 
   const handleToggle = useCallback(
     async (kind: AgentKind, next: boolean, label: string) => {
@@ -416,6 +483,7 @@ function MemorySectionForOwner({ openEntries }: MemorySectionProps) {
     try {
       const result = await window.electronAPI.maker.makerMemoryReset();
       toast.success(t('settings.memory.maker.toast.resetSuccess', { count: result.removedCount }));
+      reloadCindyMemory();
     } catch (err) {
       log.warn('makerMemoryReset failed', err);
       toast.error(
@@ -424,7 +492,7 @@ function MemorySectionForOwner({ openEntries }: MemorySectionProps) {
     } finally {
       setMakerResetPending(false);
     }
-  }, [confirm, t]);
+  }, [confirm, reloadCindyMemory, t]);
 
   const handleReset = useCallback(
     async (kind: AgentKind, label: string) => {
@@ -479,7 +547,7 @@ function MemorySectionForOwner({ openEntries }: MemorySectionProps) {
   return (
     <MemorySectionView
       openEntries={openEntries}
-      settingsCustomized={settingsCustomized || tidyCustomized}
+      settingsCustomized={settingsCustomized || tidyCustomized || cindyMemory?.enabled === false}
       makerEnabled={makerEnabled}
       makerTogglePending={makerTogglePending}
       makerResetPending={makerResetPending}
@@ -489,6 +557,13 @@ function MemorySectionForOwner({ openEntries }: MemorySectionProps) {
       handleMakerReset={handleMakerReset}
       handleToggle={handleToggle}
       handleReset={handleReset}
+      cindyMemoryControl={cindyMemory && makerEnabled ? {
+        status: cindyMemory,
+        switching: cindyMemorySwitching,
+        undoingId: cindyMemoryUndoingId,
+        onEnabledChange: handleCindyMemoryEnabled,
+        onUndo: handleCindyMemoryUndo,
+      } : undefined}
       tidyControl={{
         cadence: tidyCadence,
         cadencePending: tidyCadencePending,
@@ -520,6 +595,7 @@ export function MemorySectionView({
   agentRows = true,
   headingStatus,
   tidyControl,
+  cindyMemoryControl,
 }: {
   settingsCustomized: boolean;
   makerEnabled: boolean;
@@ -535,6 +611,7 @@ export function MemorySectionView({
   openEntries?: () => void;
   headingStatus?: ReactNode;
   tidyControl?: MemoryTidyControl;
+  cindyMemoryControl?: CindyMemoryControl;
 }) {
   const { t } = useTranslation();
   const tidyCadenceOptions = useMemo(() => ([
@@ -710,6 +787,38 @@ export function MemorySectionView({
             onLoadRunDetail={tidyControl.onLoadRunDetail}
             onUndoRun={tidyControl.onUndoRun}
           />
+        )}
+        {cindyMemoryControl && (
+          <>
+            <SettingsRow
+              lead={
+                <span
+                  className={cn(
+                    'flex h-9 w-9 shrink-0 items-center justify-center rounded-lg',
+                    'bg-[var(--settings-input-bg)]',
+                  )}
+                >
+                  <ListChecks size={17} className="text-[var(--settings-section-title)]" aria-hidden />
+                </span>
+              }
+              title={t(personalizationDetailsSettings.cindyMemoryTidyLabel.titleKey)}
+              hint={t(personalizationDetailsSettings.cindyMemoryTidyLabel.descriptionKey)}
+              trailing={
+                <Switch data-setting-id={personalizationDetailsSettings.cindyMemoryTidyLabel.id}
+                  checked={cindyMemoryControl.status.enabled}
+                  disabled={cindyMemoryControl.switching}
+                  onCheckedChange={(next) => void cindyMemoryControl.onEnabledChange(next)}
+                  aria-label={t('settings.memory.cindyTidy.toggleAria')}
+                />
+              }
+            />
+            <CindyMemoryTidyRecord
+              status={cindyMemoryControl.status}
+              undoingId={cindyMemoryControl.undoingId}
+              disabled={Boolean(tidyControl?.running)}
+              onUndo={(id) => void cindyMemoryControl.onUndo(id)}
+            />
+          </>
         )}
       </SettingsCard>
     </SettingsSection>

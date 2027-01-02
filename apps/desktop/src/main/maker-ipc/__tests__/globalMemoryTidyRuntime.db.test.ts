@@ -55,6 +55,7 @@ vi.mock('../../appSessionState.js', () => ({
   getActiveDataOwnerPushStamp: () => ({}),
   ownerScopedUserDataPath: () => runtime.ownerRoot,
 }));
+vi.mock('../../utility-model/oneShotCandidates.js', () => ({ requestUtilityText: vi.fn() }));
 vi.mock('../../companion-cloud/homes.js', () => ({ companionHomes: { snapshot: () => ({ demotedBotIds: [] }) } }));
 vi.mock('../../git-snapshot/gitSnapshotService.js', () => ({ createSnapshotDetailed: vi.fn() }));
 vi.mock('../../localDb/ipc/bots.js', () => ({ readBotSettingsProfile: vi.fn(() => ({ memoryEnabled: true })) }));

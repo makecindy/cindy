@@ -8409,6 +8409,16 @@ contextBridge.exposeInMainWorld('electronAPI', {
       defaults: { maker: boolean; claudeCode: boolean; codex: boolean };
       codexRestartDeferred: boolean;
     }> => ipcRenderer.invoke('maker:memory:reset-settings'),
+    cindyMemoryTidy: {
+      status: (): Promise<import('../shared/cindyMemoryTidy').CindyMemoryTidyStatus> =>
+        ipcRenderer.invoke('maker:memory:cindy-tidy-status'),
+      run: (): Promise<import('../shared/cindyMemoryTidy').CindyMemoryTidyResult> =>
+        ipcRenderer.invoke('maker:memory:cindy-tidy-run'),
+      undo: (id: string): Promise<import('../shared/cindyMemoryTidy').CindyMemoryUndoResult> =>
+        ipcRenderer.invoke('maker:memory:cindy-tidy-undo', id),
+      setEnabled: (enabled: boolean): Promise<import('../shared/cindyMemoryTidy').CindyMemoryTidyStatus> =>
+        ipcRenderer.invoke('maker:memory:cindy-tidy-set-enabled', enabled),
+    },
     memoryTidyStatus: (): Promise<{
       cadence: 'weekly' | 'biweekly' | 'monthly' | 'off';
       isCustomCadence: boolean;

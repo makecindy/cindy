@@ -6861,6 +6861,27 @@
             "rollbackPreserved": "回退未竟，已留所復之卷"
           }
         }
+      },
+      "cindyTidy": {
+        "label": "理輯 Cindy 憶錄",
+        "description": "與諸伴同期理輯「關於君」與項目之憶錄：重出者合之，誤置者移之，為新議所代及事已畢者去之。未敢必者不動，三十日內可撤。理輯時，憶錄之文將傳予所用模型之供方，或耗限額、計費用。",
+        "toggleAria": "啟閉 Cindy 憶錄之理輯",
+        "record": "理輯之錄",
+        "view": "觀其改",
+        "hide": "收起",
+        "before": "改前",
+        "after": "改後",
+        "removed": "刪之，不留新文",
+        "done": "已改",
+        "interrupted": "改而中輟",
+        "failed": "此番察憶未竟，請稍後再試。",
+        "noModel": "無可察憶之模型。Claude 訂閱不供此用，請登入 Cindy，或另添模型供方。",
+        "toast": {
+          "tidied_one": "已理 Cindy 憶錄 {{count}} 處",
+          "tidied_other": "已理 Cindy 憶錄 {{count}} 處",
+          "saveFailed": "未能存錄，請再試",
+          "undoChanged": "此憶其後復有更易，不可復舊"
+        }
       }
     },
     "subagentModels": {

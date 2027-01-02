@@ -8139,6 +8139,12 @@ interface ElectronAPI {
       /** true = Codex 正忙, 存活会话的软重启在任务结束后自动补做 (设置已生效) */
       codexRestartDeferred: boolean;
     }>;
+    cindyMemoryTidy?: {
+      status: () => Promise<import('../shared/cindyMemoryTidy').CindyMemoryTidyStatus>;
+      run: () => Promise<import('../shared/cindyMemoryTidy').CindyMemoryTidyResult>;
+      undo: (id: string) => Promise<import('../shared/cindyMemoryTidy').CindyMemoryUndoResult>;
+      setEnabled: (enabled: boolean) => Promise<import('../shared/cindyMemoryTidy').CindyMemoryTidyStatus>;
+    };
     memoryTidyStatus: () => Promise<{
       cadence: 'weekly' | 'biweekly' | 'monthly' | 'off';
       isCustomCadence: boolean;

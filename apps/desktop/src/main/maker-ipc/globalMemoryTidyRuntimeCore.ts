@@ -12,6 +12,7 @@ interface TidyRuntimePorts {
   getRunningSessionChecker?(): ((sessionId: string) => boolean) | null;
   globalSkillsDir: string;
   scheduled?: GlobalMemoryTidyCoordinatorDeps['scheduled'];
+  tidyCindyMemory: NonNullable<GlobalMemoryTidyCoordinatorDeps['tidyCindyMemory']>;
   turn: Omit<TidyTurnResources, 'assertCurrent' | 'assertCleanupCurrent'>;
   log: NonNullable<GlobalMemoryTidyCoordinatorDeps['log']>;
 }
@@ -33,6 +34,7 @@ export function createGlobalMemoryTidyRuntime(ports: TidyRuntimePorts) {
     },
     globalSkillsDir: ports.globalSkillsDir,
     scheduled: ports.scheduled,
+    tidyCindyMemory: ports.tidyCindyMemory,
     log: ports.log,
     executeTidyPrompt(input) {
       const root = ports.readOwnerRoot();

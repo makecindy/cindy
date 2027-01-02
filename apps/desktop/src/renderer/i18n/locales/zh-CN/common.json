@@ -6861,6 +6861,27 @@
             "rollbackPreserved": "回滚未完成，已保留已恢复的文件"
           }
         }
+      },
+      "cindyTidy": {
+        "label": "整理 Cindy 记忆",
+        "description": "和伙伴一起按同样的频率整理「关于你」和项目记忆：合并重复的，挪走放错地方的，清掉被新决定取代和已经结束的。拿不准的不动，改动 30 天内可以撤销。整理时，记忆内容会发给所用模型的供应商，可能消耗配额或产生费用。",
+        "toggleAria": "切换 Cindy 记忆整理",
+        "record": "整理记录",
+        "view": "查看改动",
+        "hide": "收起",
+        "before": "改前",
+        "after": "改后",
+        "removed": "删除，不留新内容",
+        "done": "已修改",
+        "interrupted": "修改被中断",
+        "failed": "这次没能检查完记忆，请稍后重试。",
+        "noModel": "没有能检查记忆的模型。Claude 订阅不支持这项检查，请登录 Cindy，或添加其他模型供应商。",
+        "toast": {
+          "tidied_one": "已整理 {{count}} 处 Cindy 记忆",
+          "tidied_other": "已整理 {{count}} 处 Cindy 记忆",
+          "saveFailed": "没有保存成功，请重试",
+          "undoChanged": "这条记忆后来又改过，无法撤销"
+        }
       }
     },
     "subagentModels": {

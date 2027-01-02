@@ -128,6 +128,7 @@ async function fixture(context: TestContext, options: { inspectModel?: boolean }
     documentRole: id => id === 'main-doc' ? 'main' : null,
     idleMaintenance: () => idle,
     tidy: {
+      cindyMemory: { getMaker: () => null, getManager: () => null, requestUtilityText: async () => ({ ok: false, reason: 'no_candidate', attempts: [] }) },
       getMaker: () => null,
       demotedBotIds: () => { demoted.push('read'); duringTidy?.(); return []; },
       sessionPatched() {},
@@ -332,7 +333,8 @@ test('the runtime exposes only the restore, policy and authorized manual tidy su
   const commands = f.runtime.forCall(f.call());
   assert.deepEqual(Object.keys(f.runtime).sort(), ['forCall', 'handlers', 'retire', 'startTidy']);
   assert.deepEqual(Object.keys(f.runtime.handlers), [TURN_CHANGE_SET_APPLY]);
-  assert.deepEqual(Object.keys(commands).sort(), ['getPolicy', 'setPolicy', 'tidyCadence', 'tidyRun', 'tidyRunDetail', 'tidyRunUndo', 'tidyStatus']);
+  assert.deepEqual(Object.keys(commands).sort(), ['cindyMemoryEnabled', 'cindyMemoryRun', 'cindyMemoryStatus', 'cindyMemoryUndo',
+    'getPolicy', 'setPolicy', 'tidyCadence', 'tidyRun', 'tidyRunDetail', 'tidyRunUndo', 'tidyStatus']);
   await assert.rejects(commands.tidyRun(), /Memory tidy scheduler unavailable/);
   assert.equal(fs.existsSync(f.tidyFile), false);
   f.runtime.startTidy();

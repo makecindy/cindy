@@ -43,6 +43,24 @@ const tidyStatusWithChanges = { type: 'object', properties: {
     undoneAt: { ...number, optional: true },
   } } },
 } } as const;
+const cindyMemoryEntry = { type: 'object', properties: {
+  scopeName: maybeText, type: { ...text, enum: ['user', 'feedback', 'project', 'reference'] }, title: text, body: text,
+} } as const;
+const cindyMemoryStatus = { type: 'object', properties: {
+  enabled: flag, running: flag, lastRunAt: nullableNumber,
+  failure: { ...text, nullable: true, enum: ['no-model', 'timeout', 'failed'] },
+  changes: { type: 'array', items: { type: 'object', properties: {
+    id, kind: { ...text, enum: ['duplicate', 'conflict', 'misplaced', 'outdated'] },
+    status: { ...text, enum: ['applying', 'done', 'undone'] }, reason: text, at: number,
+    before: { type: 'array', items: cindyMemoryEntry }, after: { ...cindyMemoryEntry, nullable: true },
+  } } },
+} } as const;
+const cindyMemoryRun = { type: 'object', properties: {
+  outcome: { ...text, enum: ['updated', 'none', 'skipped', 'failed'] }, changed: count, status: cindyMemoryStatus,
+} } as const;
+const cindyMemoryUndo = { type: 'object', properties: {
+  outcome: { ...text, enum: ['done', 'changed', 'not-found'] }, status: cindyMemoryStatus,
+} } as const;
 const tidySkipReason = { ...text, enum: [
   'modified-after-tidy', 'missing-after-tidy', 'exists-after-delete', 'symlink', 'invalid-path',
   'too-large', 'unrecorded', 'concurrent-activity', 'bot-missing', 'workspace-missing', 'write-failed',
@@ -162,6 +180,10 @@ export const WAVE4_MAINTENANCE_IPC: readonly HostIpcEntry[] = [
   { ...write, channel: 'local-db:bots:workspace-migration:cancel', params: [buddyId], result: migrationStatus },
   { ...read, channel: 'local-db:bots:workspace-migration:status', params: [buddyId], result: migrationStatus },
   { ...read, channel: 'local-db:maintenance:last-result', params: [], result: lastResult },
+  { ...write, channel: 'maker:memory:cindy-tidy-run', timeoutMs: 780_000, params: [], result: cindyMemoryRun },
+  { ...write, channel: 'maker:memory:cindy-tidy-set-enabled', params: [flag], result: cindyMemoryStatus },
+  { ...read, channel: 'maker:memory:cindy-tidy-status', params: [], result: cindyMemoryStatus },
+  { ...write, channel: 'maker:memory:cindy-tidy-undo', params: [id], result: cindyMemoryUndo },
   { ...write, channel: 'maker:memory:tidy-run', timeoutMs: 780_000, params: [], result: tidyRunResult },
   { ...read, channel: 'maker:memory:tidy-run-detail', params: [id], result: tidyRunChangeDetail },
   { ...write, channel: 'maker:memory:tidy-run-undo', params: [id], result: tidyRunUndoResult },

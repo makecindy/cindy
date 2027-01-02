@@ -6908,6 +6908,27 @@
             "rollbackPreserved": "File yang dipulihkan tetap disimpan setelah rollback gagal"
           }
         }
+      },
+      "cindyTidy": {
+        "label": "Rapikan memori Cindy",
+        "description": "Merapikan “Tentangmu” dan memori proyek dengan jadwal yang sama seperti rekan: menggabungkan yang ganda, memindahkan yang salah tempat, dan menghapus yang sudah digantikan keputusan baru atau sudah selesai. Yang belum jelas dibiarkan, dan perubahan bisa diurungkan selama 30 hari. Isi memori dikirim ke penyedia model yang digunakan, sehingga dapat memakai kuota atau menimbulkan biaya.",
+        "toggleAria": "Aktifkan atau nonaktifkan perapian memori Cindy",
+        "record": "Catatan perapian",
+        "view": "Lihat perubahan",
+        "hide": "Sembunyikan",
+        "before": "Sebelum",
+        "after": "Setelahnya",
+        "removed": "Dihapus tanpa pengganti",
+        "done": "Diubah",
+        "interrupted": "Perubahan terputus",
+        "failed": "Pemeriksaan memori tidak selesai. Coba lagi nanti.",
+        "noModel": "Tidak ada model yang bisa memeriksa memorimu. Langganan Claude tidak mendukung pemeriksaan ini. Masuk ke Cindy atau tambahkan penyedia model lain.",
+        "toast": {
+          "tidied_one": "{{count}} perubahan pada memori Cindy",
+          "tidied_other": "{{count}} perubahan pada memori Cindy",
+          "saveFailed": "Gagal menyimpan. Coba lagi.",
+          "undoChanged": "Memori ini sudah diedit setelahnya, jadi tidak bisa diurungkan"
+        }
       }
     },
     "subagentModels": {

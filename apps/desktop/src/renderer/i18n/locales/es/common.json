@@ -7003,6 +7003,28 @@
             "rollbackPreserved": "Se conservó el archivo restaurado tras fallar la reversión"
           }
         }
+      },
+      "cindyTidy": {
+        "label": "Ordenar la memoria de Cindy",
+        "description": "Ordena «Sobre ti» y la memoria de los proyectos con la misma frecuencia que la de tus amigos: une lo duplicado, mueve lo mal ubicado y quita lo que una decisión más reciente sustituyó o lo que ya terminó. Lo dudoso no se toca y los cambios se pueden deshacer durante 30 días. El contenido de la memoria se envía al proveedor del modelo en uso, lo que puede consumir cuota o generar costes.",
+        "toggleAria": "Activar o desactivar el orden de la memoria de Cindy",
+        "record": "Registro de cambios",
+        "view": "Ver cambios",
+        "hide": "Ocultar",
+        "before": "Antes",
+        "after": "Después",
+        "removed": "Se elimina sin reemplazo",
+        "done": "Modificado",
+        "interrupted": "Cambio interrumpido",
+        "failed": "La revisión de la memoria no terminó. Inténtalo más tarde.",
+        "noModel": "Ningún modelo puede revisar tu memoria. Las suscripciones de Claude no admiten esta revisión. Inicia sesión en Cindy o añade otro proveedor de modelos.",
+        "toast": {
+          "tidied_one": "{{count}} cambio en la memoria de Cindy",
+          "tidied_many": "{{count}} cambios en la memoria de Cindy",
+          "tidied_other": "{{count}} cambios en la memoria de Cindy",
+          "saveFailed": "No se pudo guardar. Inténtalo de nuevo.",
+          "undoChanged": "Este recuerdo se editó después y no se puede deshacer"
+        }
       }
     },
     "subagentModels": {

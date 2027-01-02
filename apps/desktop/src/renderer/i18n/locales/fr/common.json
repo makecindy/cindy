@@ -7003,6 +7003,28 @@
             "rollbackPreserved": "Fichier restauré conservé après l’échec de l’annulation"
           }
         }
+      },
+      "cindyTidy": {
+        "label": "Ranger la mémoire de Cindy",
+        "description": "Range « À votre sujet » et la mémoire des projets à la même fréquence que celle de vos amis : fusionne les doublons, déplace ce qui est mal placé et retire ce qu’une décision plus récente a remplacé ou ce qui est terminé. En cas de doute, rien n’est modifié, et les changements sont annulables pendant 30 jours. Le contenu de la mémoire est transmis au fournisseur du modèle utilisé, ce qui peut consommer du quota ou entraîner des frais.",
+        "toggleAria": "Activer ou désactiver le rangement de la mémoire de Cindy",
+        "record": "Historique du rangement",
+        "view": "Voir les modifications",
+        "hide": "Masquer",
+        "before": "Avant",
+        "after": "Après",
+        "removed": "Supprimé, sans remplacement",
+        "done": "Modifié",
+        "interrupted": "Modification interrompue",
+        "failed": "La vérification de la mémoire n’est pas allée au bout. Réessayez plus tard.",
+        "noModel": "Aucun modèle ne peut vérifier votre mémoire. Les abonnements Claude ne prennent pas en charge cette vérification. Connectez-vous à Cindy ou ajoutez un autre fournisseur de modèles.",
+        "toast": {
+          "tidied_one": "{{count}} modification dans la mémoire de Cindy",
+          "tidied_many": "{{count}} modifications dans la mémoire de Cindy",
+          "tidied_other": "{{count}} modifications dans la mémoire de Cindy",
+          "saveFailed": "Enregistrement impossible. Réessayez.",
+          "undoChanged": "Ce souvenir a été modifié depuis, impossible d’annuler"
+        }
       }
     },
     "subagentModels": {

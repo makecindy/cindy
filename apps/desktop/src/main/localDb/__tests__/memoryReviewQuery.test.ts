@@ -11,6 +11,7 @@ import { botSessionLinks, messages } from '../schema.js';
 const ports = vi.hoisted(() => ({ query: vi.fn(), coordinator: vi.fn() }));
 vi.mock('../client/current.js', () => ({ getDbClient: () => ({ query: ports.query }) }));
 vi.mock('../../appSessionState.js', () => ({ activeOwnerScopeKey: () => 'test-owner' }));
+vi.mock('../../utility-model/oneShotCandidates.js', () => ({ requestUtilityText: vi.fn() }));
 vi.mock('../../companion-cloud/homes.js', () => ({ companionHomes: {} }));
 vi.mock('../../git-snapshot/gitSnapshotService.js', () => ({ createSnapshotDetailed: vi.fn() }));
 vi.mock('../ipc/bots.js', () => ({ readBotSettingsProfile: vi.fn() }));

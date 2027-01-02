@@ -137,6 +137,7 @@ test('composed Host maintenance runtime skips an exhausted multi-account subscri
     documentRole: id => id === 'main-doc' ? 'main' : null,
     idleMaintenance: () => null,
     tidy: {
+      cindyMemory: { getMaker: () => null, getManager: () => null, requestUtilityText: async () => ({ ok: false, reason: 'no_candidate', attempts: [] }) },
       getMaker: () => ({
         async createSession(opts, _context, admission) {
           await admission?.assertStartCurrent?.();

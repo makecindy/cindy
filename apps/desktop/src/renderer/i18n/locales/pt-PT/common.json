@@ -7003,6 +7003,28 @@
             "rollbackPreserved": "Ficheiro restaurado mantido após falha na reversão"
           }
         }
+      },
+      "cindyTidy": {
+        "label": "Organizar a memória do Cindy",
+        "description": "Organiza “Sobre si” e as memórias dos projetos com a mesma frequência dos amigos: junta o que está duplicado, move o que está no sítio errado e remove o que uma decisão mais recente substituiu ou o que já terminou. O que for incerto fica como está, e as alterações podem ser anuladas durante 30 dias. O conteúdo das memórias é enviado ao fornecedor do modelo em uso, o que pode consumir quota ou gerar custos.",
+        "toggleAria": "Ativar ou desativar a organização da memória do Cindy",
+        "record": "Registo da organização",
+        "view": "Ver alterações",
+        "hide": "Ocultar",
+        "before": "Antes",
+        "after": "Depois",
+        "removed": "Eliminada, sem substituição",
+        "done": "Alterada",
+        "interrupted": "Alteração interrompida",
+        "failed": "A verificação da memória não terminou. Tente novamente mais tarde.",
+        "noModel": "Nenhum modelo pode verificar as suas memórias. As subscrições do Claude não suportam esta verificação. Inicie sessão no Cindy ou adicione outro fornecedor de modelos.",
+        "toast": {
+          "tidied_one": "{{count}} alteração na memória do Cindy",
+          "tidied_many": "{{count}} alterações na memória do Cindy",
+          "tidied_other": "{{count}} alterações na memória do Cindy",
+          "saveFailed": "Não foi possível guardar. Tente novamente.",
+          "undoChanged": "Esta memória foi editada depois e não pode ser anulada"
+        }
       }
     },
     "subagentModels": {

@@ -151,6 +151,10 @@ export function createWave4MaintenanceRuntime(ports: MaintenanceRuntimePorts) {
         tidyStatus: () => leaf['maker:memory:tidy-status'](grant),
         tidyRunDetail: (runId: unknown) => leaf['maker:memory:tidy-run-detail'](grant, runId),
         tidyRunUndo: (runId: unknown) => leaf['maker:memory:tidy-run-undo'](grant, runId),
+        cindyMemoryStatus: () => leaf['maker:memory:cindy-tidy-status'](grant),
+        cindyMemoryRun: () => leaf['maker:memory:cindy-tidy-run'](grant),
+        cindyMemoryUndo: (id: unknown) => leaf['maker:memory:cindy-tidy-undo'](grant, id),
+        cindyMemoryEnabled: (enabled: unknown) => leaf['maker:memory:cindy-tidy-set-enabled'](grant, enabled),
         async tidyRun() {
           if (!tidyRunning) unavailable('Memory tidy scheduler unavailable');
           return leaf['maker:memory:tidy-run'](grant);

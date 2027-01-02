@@ -7,7 +7,7 @@ import {
 import { isSharedGuestTurnActive } from '../maker-host/sharedGuestTurnRegistry.js';
 import { promoteProjectQuery } from '../hook-control/promoteProjectQuery.js';
 import { onceWebContentsEvent, onWebContentsEvent } from '../webContentsEventHubCore.js';
-import { createMemoryTaskCore } from './memoryTaskCore.js';
+import { createCindyMemoryTidyCommands, createMemoryTaskCore } from './memoryTaskCore.js';
 import { createCompanionCloudCommandCore, companionBotId } from '../companion-cloud/commandCore.js';
 import { persistRemoteReadMessages } from './remoteReadMessageRecovery.js';
 import type { RemoteEventProjection } from '../remote-agent/controller/eventProjection';
@@ -31153,6 +31153,24 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   ipcMain.handle(MAKER_INVOKE.MEMORY_TIDY_RUN_UNDO, (event, runId: unknown) => {
     assertTrustedAppRendererEvent(event);
     return memoryMaintenance.undoRun(runId);
+  });
+  const cindyMemoryTidy = createCindyMemoryTidyCommands(async () =>
+    (await import('./globalMemoryTidyRuntime.js')).getCindyMemoryTidy());
+  ipcMain.handle(MAKER_INVOKE.CINDY_MEMORY_TIDY_STATUS, (event) => {
+    assertTrustedAppRendererEvent(event);
+    return cindyMemoryTidy.status();
+  });
+  ipcMain.handle(MAKER_INVOKE.CINDY_MEMORY_TIDY_RUN, (event) => {
+    assertTrustedAppRendererEvent(event);
+    return cindyMemoryTidy.run();
+  });
+  ipcMain.handle(MAKER_INVOKE.CINDY_MEMORY_TIDY_UNDO, (event, id: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    return cindyMemoryTidy.undo(id);
+  });
+  ipcMain.handle(MAKER_INVOKE.CINDY_MEMORY_TIDY_SET_ENABLED, (event, enabled: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    return cindyMemoryTidy.setEnabled(enabled);
   });
 
   const makerMemoryEntriesService = createMakerMemoryEntriesService({
