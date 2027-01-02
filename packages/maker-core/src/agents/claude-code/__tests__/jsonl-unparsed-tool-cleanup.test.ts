@@ -108,6 +108,39 @@ describe('cleanupClaudeJsonlUnparsedToolBlocksText', () => {
     expect(contentOf(kept[1]!)).toEqual([success]);
   });
 
+  it('keeps an error result from a later valid call that reuses the same tool ID', () => {
+    const laterError = parseFailureResult('a');
+    const text = [
+      assistantLine('broken', [unparsedToolUse('a')]),
+      userLine('error_broken', [parseFailureResult('a')]),
+      assistantLine('retry_valid', [validToolUse('a', 'Bash', { command: 'cat validation.log' })]),
+      userLine('error_valid', [laterError]),
+    ].join('\n');
+    const result = cleanupClaudeJsonlUnparsedToolBlocksText(text);
+    expect(result.changed).toBe(true);
+    expect(result.removedToolUseCount).toBe(1);
+    expect(result.removedToolResultCount).toBe(1);
+    const kept = parseLines(result.text);
+    expect(kept.map((line) => line.uuid)).toEqual(['retry_valid', 'error_valid']);
+    expect(contentOf(kept[1]!)).toEqual([laterError]);
+  });
+
+  it('does not delete a subagent error result when only a main-agent call with the same ID was unparsed', () => {
+    const childError = parseFailureResult('a');
+    const text = [
+      assistantLine('broken_main', [unparsedToolUse('a')]),
+      userLine('error_main', [parseFailureResult('a')]),
+      assistantLine('valid_child', [validToolUse('a')], { parent_tool_use_id: 'parent_1' }),
+      userLine('error_child', [childError], { parentUuid: 'valid_child', parent_tool_use_id: 'parent_1' }),
+    ].join('\n');
+    const result = cleanupClaudeJsonlUnparsedToolBlocksText(text);
+    expect(result.removedToolUseCount).toBe(1);
+    expect(result.removedToolResultCount).toBe(1);
+    const kept = parseLines(result.text);
+    expect(kept.map((line) => line.uuid)).toEqual(['valid_child', 'error_child']);
+    expect(contentOf(kept[1]!)).toEqual([childError]);
+  });
+
   it('removes the unparsed tool_use and its paired parse-failure result, relinks parentUuid, and stays idempotent', () => {
     const text = [
       userLine('u0', [{ type: 'text', text: 'run it' }]),
