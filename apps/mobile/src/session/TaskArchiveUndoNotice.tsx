@@ -26,10 +26,11 @@ export function showTaskArchiveUndo(title: string, undo: () => void): void {
   emit();
 }
 
-function dismiss(id: number): void {
-  if (current?.id !== id) return;
+function dismiss(id: number): boolean {
+  if (current?.id !== id) return false;
   current = null;
   emit();
+  return true;
 }
 
 export function TaskArchiveUndoHost() {
@@ -77,7 +78,7 @@ function ArchiveUndoPill({ notice }: { notice: Notice }) {
       <Pressable accessibilityRole="button" accessibilityLabel={t('plugins.taskArchive.undo')}
         hitSlop={spacing.sm}
         style={({ pressed }) => [styles.undo, pressed && styles.pressed]}
-        onPress={() => { dismiss(notice.id); notice.undo(); }}>
+        onPress={() => { if (dismiss(notice.id)) notice.undo(); }}>
         <Text style={styles.undoLabel}>{t('plugins.taskArchive.undo')}</Text>
       </Pressable>
     </View>
