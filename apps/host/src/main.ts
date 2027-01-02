@@ -565,7 +565,7 @@ import { createShutdownDrainRegistry } from './agent/shutdownDrainCore.js';
 import { bindHostProjectIconRuntime } from './project-icon.ts';
 import { createUserInputEnqueue } from './agent/user-input.ts';
 import { resolveSessionReferencesWithPorts } from '../../desktop/src/main/maker-ipc/sessionReferenceResolverCore.ts';
-import { readSwitchOptionsAgentDeviceId, readSwitchOptionsConfirmedContextWindow } from '../../desktop/src/main/maker-ipc/sessionAgentSwitchHandler.ts';
+import { readSwitchOptionsAgentDeviceId, readSwitchOptionsBatchExpected, readSwitchOptionsConfirmedContextWindow } from '../../desktop/src/main/maker-ipc/sessionAgentSwitchHandler.ts';
 import { setSessionRouteLockImplementation, withSessionRouteLock } from '../../desktop/src/main/localDb/sessionRouteLock.ts';
 import { configureBotCanonicalReplacementCoordinator } from '../../desktop/src/main/maker-ipc/botCanonicalReplacementCoordinator.js';
 import { configureBotModelSelectionCoordinator, createBotModelSelectionCoordinator } from '../../desktop/src/main/maker-ipc/botModelSelectionCoordinator.js';
@@ -5739,7 +5739,8 @@ const serverDeps = {
   setSessionEffort: (sessionId: unknown, effort: unknown, options?: unknown) => runtimeSelection.setEffort(sessionId, effort, options),
   setSessionFastMode: (sessionId: unknown, requestedSpeed: unknown) => runtimeSelection.setFastMode(sessionId, requestedSpeed),
   setSessionThinkingEnabled: (sessionId: unknown, enabled: unknown) => runtimeSelection.setThinkingEnabled(sessionId, enabled),
-  setSessionPermissionMode: (sessionId: unknown, mode: unknown) => runtimeSelection.setPermissionMode(sessionId, mode),
+  setSessionPermissionMode: (sessionId: unknown, mode: unknown) =>
+    runtimeSelection.setPermissionMode(sessionId, mode, hostSessionStop.busy.forIdleClose),
   setSessionPlanMode: (sessionId: unknown, enabled: unknown) => runtimeSelection.setPlanMode(sessionId, enabled),
   switchSessionAgent: async (
     sessionId: string,
@@ -5753,11 +5754,16 @@ const serverDeps = {
   ) => {
     const confirmedContextWindow = readSwitchOptionsConfirmedContextWindow(options);
     const agentDeviceId = readSwitchOptionsAgentDeviceId(options);
+    const batchExpected = readSwitchOptionsBatchExpected(options);
     assertCreateRemoteTargetSupported({ agentDeviceId, agentKind: targetAgentKind });
+    if (batchExpected && agentDeviceId != null) {
+      throwIpcError('UNSUPPORTED_CAPABILITY', 'Batch changes require a local target');
+    }
     return runtimeSelection.switchAgent({
       sessionId, targetAgentKind, model, providerId, effort, fastMode,
       ...(confirmedContextWindow !== undefined ? { confirmedContextWindow } : {}),
       ...(agentDeviceId !== undefined ? { agentDeviceId } : {}),
+      ...(batchExpected ? { batchExpected } : {}),
       thinking,
     });
   },

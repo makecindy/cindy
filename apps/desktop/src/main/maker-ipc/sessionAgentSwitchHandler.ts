@@ -21,6 +21,8 @@ import { deviceLinkInvokeControllerSupports, getDeviceLinkInvokeContext, isDevic
 import { isContextUsageUnknownError } from './contextUsageUnknownError.js';
 import { parseOrcaRemoteLead } from '../../shared/orcaRemoteWorker.js';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
+import type { BatchPermissionExpectation } from '../../shared/batchPermission.js';
+import { parseBatchPermissionExpectation, type BatchPermissionGuard } from './sessionBatchPermissionCore.js';
 import { createSharedTaskPendingSelectionGuard, createSharedTaskSettingGuard } from './sharedTaskSetting.js';
 
 import { MAKER_INVOKE } from './channels.js';
@@ -275,6 +277,7 @@ interface AdmittedPluginEngineTarget {
 }
 
 export interface MakerSessionAgentSwitchHandlerDeps {
+  createBatchGuard?(event: unknown, sessionId: string, expected: BatchPermissionExpectation): BatchPermissionGuard;
   enableFailedSwitchWithdrawal?: boolean;
   resolveBuiltinPermissionMode?(agent: AgentKind, mode: ScheduledBaselinePermissionMode): ScheduledBaselinePermissionMode;
   resolveProviderGroupTarget?(
@@ -1206,6 +1209,8 @@ export async function performSessionAgentSwitch(
     providerGroupRelocation?: boolean;
     providerGroupSwitchReason?: 'quota-rebalance';
     permissionMode?: string;
+    batchExpected?: BatchPermissionExpectation;
+    beforePendingSwitch?: () => Promise<void>;
     scheduledModelSwitch?: boolean;
     preferFallbackOnMissing?: boolean;
     preserveModelGroupBinding?: boolean;
@@ -1522,6 +1527,12 @@ export async function performSessionAgentSwitch(
           : sameTarget
             ? existingIntent?.thinking
             : undefined;
+      const beforePendingSwitch = params.beforePendingSwitch
+        ? async () => {
+            await params.beforeMutation?.();
+            await params.beforePendingSwitch?.();
+          }
+        : params.beforeMutation;
       const result = await deps.selectSameAgentModel(sessionId, {
         targetAgentKind,
         model,
@@ -1540,7 +1551,7 @@ export async function performSessionAgentSwitch(
         ...(params.modelGroupPickedKey ? { modelGroupPickedKey: params.modelGroupPickedKey } : {}),
         ...(params.routeChangeAttribution ? { routeChangeAttribution: params.routeChangeAttribution } : {}),
         ...(modelChoiceCommit ? { modelChoiceCommit } : {}),
-      }, params.applyNow === true, params.assertSelectionCurrent, params.beforeMutation);
+      }, params.applyNow === true, params.assertSelectionCurrent, beforePendingSwitch);
       const providerChanged =
         normalizedProviderId !== undefined && (normalizedProviderId ?? null) !== (row.providerId ?? null);
       if (!result.deferred && !result.superseded) {
@@ -1582,6 +1593,7 @@ export async function performSessionAgentSwitch(
         ...(targetAgentDeviceId !== null ? { targetAgentDeviceId } : {}),
       };
       rememberExplicitAgentSelection(deps.pendingSwitches, intent, targetAgentDeviceId);
+      await params.beforePendingSwitch?.();
       await deps.pendingSwitches.set(sessionId, intent, params);
       if (!params.configStaged && !params.providerGroupRelocation && !params.scheduledModelSwitch && !params.preserveModelGroupBinding) {
         unbindModelGroupSession(sessionId);
@@ -1673,6 +1685,7 @@ export async function performSessionAgentSwitch(
       intent.rememberLocalSelection = true;
     }
     rememberExplicitAgentSelection(deps.pendingSwitches, intent, targetAgentDeviceId);
+    await params.beforePendingSwitch?.();
     await deps.pendingSwitches.set(sessionId, intent, params);
     if (!intent.rememberRemoteSelection && !intent.rememberLocalSelection && !params.configStaged && !params.providerGroupRelocation && !params.scheduledModelSwitch && !params.preserveModelGroupBinding) {
       unbindModelGroupSession(sessionId);
@@ -2949,6 +2962,11 @@ export function readSwitchOptionsAgentDeviceId(options: unknown): unknown {
     : undefined;
 }
 
+export function readSwitchOptionsBatchExpected(options: unknown): BatchPermissionExpectation | undefined {
+  if (!options || typeof options !== 'object' || Array.isArray(options) || !('batchExpected' in options)) return undefined;
+  return parseBatchPermissionExpectation((options as { batchExpected?: unknown }).batchExpected);
+}
+
 export function registerMakerSessionAgentSwitchHandler(
   registry: IpcHandlerRegistry,
   deps: MakerSessionAgentSwitchHandlerDeps,
@@ -2973,6 +2991,7 @@ export function registerMakerSessionAgentSwitchHandler(
         throwIpcError('PRECONDITION_FAILED', 'remote model-window confirmation is unsupported');
       }
       const agentDeviceId = readSwitchOptionsAgentDeviceId(options);
+      const batchExpected = readSwitchOptionsBatchExpected(options);
       if (agentDeviceId !== undefined && context?.sharedTask) {
         throwIpcError('UNSUPPORTED_CAPABILITY', 'shared task guests cannot move the agent to another computer');
       }
@@ -2989,25 +3008,38 @@ export function registerMakerSessionAgentSwitchHandler(
         thinking,
         assertSelectionCurrent: guard.admit,
       };
-      if (onUserSwitchRequested) {
-        const valid = validateAgentSwitchRequest(request);
+      const notifySwitch = (id: string) => {
+        if (!onUserSwitchRequested) return;
         guard();
-        onUserSwitchRequested(event, valid.sessionId);
-        deps.cancelPendingRemoteStart?.(valid.sessionId,
-          new Error(PROVIDER_GROUP_SUPERSEDED_ERROR));
-      }
+        onUserSwitchRequested(event, id);
+        deps.cancelPendingRemoteStart?.(id, new Error(PROVIDER_GROUP_SUPERSEDED_ERROR));
+      };
       const localWindowRequest = !!onUserSwitchRequested && !isDeviceLinkInvoke();
-      const run = () => performSessionAgentSwitch(deps, { ...request, localWindowRequest });
-      const switched = typeof sessionId === 'string' && sessionId && deps.withSessionLock
-        ? deps.withSessionLock(sessionId, run)
-        : run();
-      return switched.catch((err: unknown) => {
+      try {
+        const { sessionId: id } = validateAgentSwitchRequest(request);
+        if (batchExpected) {
+          if (isDeviceLinkInvoke() || !deps.createBatchGuard) {
+            throwIpcError('UNSUPPORTED_CAPABILITY', 'Local batch switch guard required');
+          }
+          const batch = deps.createBatchGuard(event, id, batchExpected);
+          return await batch.run(() => {
+            notifySwitch(id);
+            return performSessionAgentSwitch(deps, {
+              ...request, localWindowRequest, beforePendingSwitch: batch.assertCurrent,
+              assertSelectionCurrent: () => { batch.assertIdle(); guard.admit(); },
+            });
+          });
+        }
+        notifySwitch(id);
+        const run = () => performSessionAgentSwitch(deps, { ...request, localWindowRequest });
+        return await (deps.withSessionLock ? deps.withSessionLock(id, run) : run());
+      } catch (err) {
         deps.log.warn('agent-switch: switch request failed', {
           sessionId: typeof sessionId === 'string' ? sessionId : undefined,
           code: isIpcError(err) ? err.code : undefined,
         });
         throw err;
-      });
+      }
     },
   );
   registry.handle(

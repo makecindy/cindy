@@ -11,6 +11,7 @@ import { parseScheduledModelBaseline } from '../../shared/scheduledModelBaseline
 import { withBotPermissionChange } from './botPermissionDispatch.js';
 import { invalidateSessionPermissionRecoveries, withSessionPermissionChange } from './sessionPermissionChange.js';
 import { isSessionPermissionMode } from './sessionPermissionModes.js';
+import type { BatchPermissionGuard } from './sessionBatchPermissionCore.js';
 
 type BroadcastSessionPatched = (sessionId: string, patch: Record<string, unknown>) => void;
 type MarkRemoteSettingPersistedInsideHandler = typeof import('../device-link/dispatch.desktop.js').markRemoteSettingPersistedInsideHandler;
@@ -31,6 +32,7 @@ export async function commitSessionPermissionModeWith(
   remote = false,
   beforeMutation?: () => Promise<void>,
   reportUnsupportedPiPermissionMode = false,
+  batch?: BatchPermissionGuard,
 ) {
   const {
     maker, assertPermissionSettingsEditable, broadcastSessionPatched, syncBotLinkedLanePermissions,
@@ -42,7 +44,7 @@ export async function commitSessionPermissionModeWith(
       throwIpcError('PRECONDITION_FAILED', 'Account changed during permission update');
     }
   };
-  return withBotPermissionChange(sessionId, () => withSessionPermissionChange(sessionId, async () => {
+  const commit = async () => {
     await beforeMutation?.();
     assertOwnerCurrent();
     await assertPermissionSettingsEditable(sessionId);
@@ -62,6 +64,15 @@ export async function commitSessionPermissionModeWith(
     assertOwnerCurrent();
     const changed = (crossPluginTemp ? savedBaseline.permissionMode : row.permissionMode) !== mode;
     const sess = maker.getSession(sessionId);
+    const assertBatchCurrent = () => {
+      batch?.assertIdle();
+      if (batch && (maker.getSession(sessionId) !== sess || row.permissionMode !== batch.expected.permissionMode ||
+          row.agentKind !== batch.expected.agentKind || row.scheduledModelBaseline ||
+          (sess && sess.permissionModeState.mode !== batch.expected.permissionMode))) {
+        throwIpcError('PRECONDITION_FAILED', 'Task configuration changed');
+      }
+    };
+    if (batch) assertBatchCurrent();
     if (reportUnsupportedPiPermissionMode && !crossPluginTemp && sess?.agentKind === 'pi'
         && sess.getStatus() === 'active' && !sess.hasStartedClosing() && isSessionPermissionMode(mode)
         && matchSupportedPermissionMode(mode, sess.capabilities.permissionModes.map(option => option.id)) === null) {
@@ -72,12 +83,16 @@ export async function commitSessionPermissionModeWith(
     let changedBotId: string | undefined;
     try {
       if (sess && !crossPluginTemp) {
-        await sess.setPermissionMode(mode as PermissionMode);
+        if (batch) await sess.setPermissionMode(mode as PermissionMode, assertBatchCurrent);
+        else await sess.setPermissionMode(mode as PermissionMode);
         runtimeChanged = true;
       }
       await beforeMutation?.();
       assertOwnerCurrent();
-      const saved = await snapshot!.client.tx('bots.persistSessionPermission', {sessionId, mode});
+      batch?.assertIdle();
+      const saved = batch
+        ? await snapshot!.client.tx('bots.persistSessionPermission', { sessionId, mode, expected: batch.expected }, undefined, batch.assertIdle)
+        : await snapshot!.client.tx('bots.persistSessionPermission', { sessionId, mode });
       if (!saved.updated) throwIpcError('NOT_FOUND', 'session not found');
       changedBotId = saved.changedBotId;
       assertOwnerCurrent();
@@ -99,7 +114,9 @@ export async function commitSessionPermissionModeWith(
       return result;
     }
     return true;
-  }));
+  };
+  return withBotPermissionChange(sessionId, () => withSessionPermissionChange(sessionId,
+    batch ? () => batch.run(commit) : commit));
 }
 
 export function createSetSessionPermissionMode(ports: {

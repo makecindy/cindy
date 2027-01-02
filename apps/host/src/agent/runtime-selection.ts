@@ -87,6 +87,7 @@ import {
   createSetSessionPlanMode,
   persistAgentPlanModeChangeWith,
 } from '../../../desktop/src/main/maker-ipc/sessionPermissionSettings.ts';
+import { batchPermissionGuard, parseBatchPermissionRequest, type BatchPermissionGuard } from '../../../desktop/src/main/maker-ipc/sessionBatchPermissionCore.ts';
 import { projectDeferredCredentialSwitchIntent } from '../../../desktop/src/main/maker-ipc/pendingCredentialSwitch.ts';
 import { createDeferredRestartQueueGate } from '../../../desktop/src/main/maker-ipc/deferredRestartQueueWiring.ts';
 import {
@@ -144,7 +145,7 @@ import { providerGroupSessionSwitch } from './wave4/providerGroup/relocateSource
 import { withSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
 import { withRehydrateCloseSuppressed } from '../../../desktop/src/main/maker-host/rehydrateCloseSuppression.ts';
 import { clearSessionProvider, getSessionProvider, hasSessionProvider, setSessionProvider } from '../../../desktop/src/main/maker-host/session-provider-store.ts';
-import { getActiveAppSession, isAppSessionBoundaryPending, setAppSessionCommitBoundaryHook } from '../../../desktop/src/main/appSessionState.ts';
+import { getActiveAppSession, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, setAppSessionCommitBoundaryHook } from '../../../desktop/src/main/appSessionState.ts';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 import { applyWithVerifiedModelWindow } from '../../../desktop/src/shared/runtimeModelSwitchGate.js';
@@ -199,7 +200,7 @@ import { isPluginEngineEffort, pluginEngineKeyFromProviderId } from '../../../de
 import type { GhostModelRoute } from '../../../desktop/src/shared/ghost.js';
 import type { ModelGroupSessionBindingView } from '../../../desktop/src/shared/modelGroups.js';
 import { getDeviceLinkInvokeContext, runOutsideDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
-import { activeOwnerScopeKey, getActiveDataOwnerPushStamp } from '../../../desktop/src/main/appSessionState.js';
+import { activeOwnerScopeKey } from '../../../desktop/src/main/appSessionState.js';
 import { makerToDbEngineKind } from '../../../desktop/src/shared/agentKindConversion.js';
 import { modelGroupCooldownTrigger, modelGroupFailureCooldown, recordModelGroupCandidateFailure } from '../../../desktop/src/main/maker-ipc/botCandidateRecovery.js';
 import {
@@ -274,6 +275,10 @@ export interface HostRuntimeSelectionDeps {
     sessionDbAgentKind(sessionId: string): 'cc' | 'codex' | 'pi' | null;
     recordRuntimeControlError(sessionId: string, data: { message: string; reason: string }): void;
     isTurnRunning(sessionId: string): boolean;
+    hasPendingQueuedWork(sessionId: string): boolean;
+    hasQueuedItems(sessionId: string): boolean;
+    isTurnSettling(sessionId: string): boolean;
+    isTurnContinuationPending(sessionId: string): boolean;
     canSettleTurnControls(): boolean;
     isHeldForDesktop(): boolean;
     profileRouteStartupSignal(): AbortSignal;
@@ -311,6 +316,7 @@ export const HOST_RUNTIME_SELECTION_QUEUE_MEMBERS = [
   'contextRecoveryRollover', 'sessionDbAgentKind', 'isTurnRunning', 'wakeSession', 'refreshQueuedRoute',
   'cancelUsageLimitWait', 'cancelDeferredQuietArchive', 'discardWorkingDirectoryRecovery', 'onSessionArchived', 'startPorts', 'recordRuntimeControlError', 'canSettleTurnControls', 'retryTurnSettlement', 'isHeldForDesktop',
   'profileRouteStartupSignal', 'accountSelectionReplay', 'scheduledQuotaOrigin',
+  'hasPendingQueuedWork', 'hasQueuedItems', 'isTurnSettling', 'isTurnContinuationPending',
 ] as const satisfies readonly (keyof HostRuntimeSelectionDeps['inputQueue'])[];
 type UnlistedQueueMembers = Exclude<keyof HostRuntimeSelectionDeps['inputQueue'], typeof HOST_RUNTIME_SELECTION_QUEUE_MEMBERS[number]>;
 const everyQueueMemberListed: [UnlistedQueueMembers] extends [never] ? true : never = true;
@@ -592,6 +598,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     if (!deps.clearProviderGroupBinding) assertNoProviderGroupBinding(deps, sessionId);
   };
   const agentSwitchDeps: MakerSessionAgentSwitchHandlerDeps = explicitPorts<MakerSessionAgentSwitchHandlerDeps>({
+    createBatchGuard: undefined,
     enableFailedSwitchWithdrawal: false,
     resolveProviderGroupTarget: undefined,
     clearProviderGroupBinding: deps.clearProviderGroupBinding,
@@ -1136,7 +1143,8 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     broadcastSessionPatched: (sessionId, patch) => broadcastSessionPatched(sessionId, patch),
   }));
   const commitSessionPermissionMode = (
-    sessionId: string, mode: string, remote = false, beforeMutation?: () => Promise<void>, reportUnsupportedPiPermissionMode?: true,
+    sessionId: string, mode: string, remote = false, beforeMutation?: () => Promise<void>,
+    reportUnsupportedPiPermissionMode?: true, batch?: BatchPermissionGuard,
   ) =>
     commitSessionPermissionModeWith(explicitPorts<Parameters<typeof commitSessionPermissionModeWith>[0]>({
       maker: permissionMaker, assertPermissionSettingsEditable: assertReviewSettingsUnlocked,
@@ -1148,7 +1156,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
       }),
       markRemoteSettingPersistedInsideHandler: () => {},
       log: deps.log,
-    }), sessionId, mode, remote, beforeMutation, reportUnsupportedPiPermissionMode);
+    }), sessionId, mode, remote, beforeMutation, reportUnsupportedPiPermissionMode, batch);
   const setSessionPermissionMode = createSetSessionPermissionMode(explicitPorts<Parameters<typeof createSetSessionPermissionMode>[0]>({ commitSessionPermissionMode }));
   const setSessionPlanMode = createSetSessionPlanMode(explicitPorts<Parameters<typeof createSetSessionPlanMode>[0]>({
     maker: permissionMaker, assertPermissionSettingsEditable: assertReviewSettingsUnlocked, persistSessionFields,
@@ -1731,7 +1739,17 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
       return setSessionFastMode(sessionId, requestedSpeed);
     },
     setThinkingEnabled: (sessionId: unknown, enabled: unknown) => setSessionThinkingEnabled(sessionId, enabled),
-    setPermissionMode: (sessionId: unknown, mode: unknown) => setSessionPermissionMode(sessionId, mode),
+    setPermissionMode: async (sessionId: unknown, mode: unknown, localBusy?: (id: string) => boolean) => {
+      if (!localBusy || typeof mode !== 'object') return setSessionPermissionMode(sessionId, mode);
+      const request = parseBatchPermissionRequest(sessionId, mode);
+      const guard = batchPermissionGuard(request.id, request.expected, {
+        operation: 'permission',
+        owner: getActiveDataOwnerPushStamp,
+        runtimeGeneration: id => getSessionRuntimeControlSnapshot(id).generation,
+        busy: id => isAppSessionBoundaryPending() || localBusy(id) || !!pendingSwitches.get(id),
+      });
+      return commitSessionPermissionMode(request.id, request.mode, false, undefined, undefined, guard);
+    },
     setPlanMode: (sessionId: unknown, enabled: unknown) => setSessionPlanMode(sessionId, enabled),
     persistAgentPlanModeChange: (
       ports: Pick<Parameters<typeof persistAgentPlanModeChangeWith>[0], 'ownerDb' | 'sessionBindings'>,
@@ -1762,7 +1780,27 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
         const agentDeviceId = params.agentDeviceId === undefined && sessionId
           ? await readSessionAgentDeviceId(sessionId) : params.agentDeviceId;
         if (agentDeviceId) assertMayLeaveGroup(sessionId);
-        return performSessionAgentSwitch(agentSwitchDeps, { ...params, assertSelectionCurrent });
+        const batchGuard = typeof params.sessionId === 'string' && params.batchExpected
+          ? batchPermissionGuard(params.sessionId, params.batchExpected, {
+              operation: 'model',
+              owner: getActiveDataOwnerPushStamp,
+              runtimeGeneration: id => getSessionRuntimeControlSnapshot(id).generation,
+              busy: id => isAppSessionBoundaryPending() || deps.inputQueue.isTurnRunning(id)
+                || deps.inputQueue.isTurnSettling(id)
+                || deps.inputQueue.isTurnContinuationPending(id)
+                || deps.inputQueue.hasPendingQueuedWork(id)
+                || deps.inputQueue.hasQueuedItems(id)
+                || maker().getSession(id)?.isTurnRunning() === true
+                || (maker().getSession(id)?.listBackgroundTasks().length ?? 0) > 0
+                || !!pendingSwitches.get(id),
+            })
+          : undefined;
+        if (batchGuard) await batchGuard.assertCurrent();
+        return performSessionAgentSwitch(agentSwitchDeps, {
+          ...params,
+          assertSelectionCurrent,
+          ...(batchGuard ? { beforePendingSwitch: batchGuard.assertCurrent } : {}),
+        });
       };
       return typeof params.sessionId === 'string' && params.sessionId ? withSendToSessionLock(params.sessionId, run) : run();
     },

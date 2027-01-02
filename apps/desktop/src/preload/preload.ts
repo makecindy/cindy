@@ -8245,7 +8245,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       providerId?: string | null,
       effort?: string,
       fastMode?: boolean | 'ultrafast',
-      options?: { agentDeviceId?: string | null; confirmedContextWindow?: number },
+      options?: { agentDeviceId?: string | null; confirmedContextWindow?: number; batchExpected?: import('../shared/batchPermission.js').BatchPermissionExpectation },
       thinking?: boolean,
     ): Promise<{
       switched: boolean;
@@ -8295,8 +8295,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('maker:session:discard-provisional', sessionId),
     commitProvisionalSession: (sessionId: string): Promise<{ committed: boolean }> =>
       ipcRenderer.invoke('maker:session:commit-provisional', sessionId),
-    setPermissionMode: (sessionId: string, mode: string): Promise<void> =>
-      ipcRenderer.invoke('maker:set-permission-mode', sessionId, mode),
+    setPermissionMode: (sessionId: string, mode: string, expected?: import('../shared/batchPermission.js').BatchPermissionExpectation): Promise<void> =>
+      expected === undefined
+        ? ipcRenderer.invoke('maker:set-permission-mode', sessionId, mode)
+        : ipcRenderer.invoke('maker:set-permission-mode', sessionId, { mode, expected }),
     getPluginWriteAccessRecovery: (sessionId: string): Promise<{available: boolean}> =>
       ipcRenderer.invoke('maker:get-plugin-write-access-recovery', sessionId),
     retryPluginWriteAccess: (sessionId: string): Promise<{granted: boolean; mode?: 'acceptEdits' | 'auto' | 'bypassPermissions'}> =>

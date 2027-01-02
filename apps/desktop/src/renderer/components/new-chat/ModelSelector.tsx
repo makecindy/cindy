@@ -747,6 +747,7 @@ export type ModelSelectorPurpose =
 
 
 export type ModelSelectorLocalOnlyReason =
+  | 'local-session-batch'
   | 'subagent-in-parent-task'
   | 'one-shot-local-request';
 

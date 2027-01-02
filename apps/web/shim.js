@@ -475,7 +475,10 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
     'maker.input.setInteractionLock': (args) => rpc('/input/set-interaction-lock', { sessionId: args?.[0], lockId: args?.[1], locked: args?.[2] }),
     'maker.input.setEditLock': (args) => rpc('/input/set-edit-lock', { sessionId: args?.[0], clientId: args?.[1], locked: args?.[2] }),
     'maker.input.clearSession': (args) => rpc('/input/clear-session', { sessionId: args?.[0] }),
-    'maker.setPermissionMode': (args) => rpc('/sessions/set-permission-mode', { sessionId: args?.[0], mode: args?.[1] }),
+    'maker.setPermissionMode': (args) => {
+      const [sessionId, mode, expected] = args ?? [];
+      return rpc('/sessions/set-permission-mode', { sessionId, mode: expected === undefined ? mode : { mode, expected } });
+    },
     'maker.setModel': (args) => {
       const [sessionId, model, providerId, revision, selection] = args ?? [];
       if (!sessionId) return Promise.resolve({ deferred: false });

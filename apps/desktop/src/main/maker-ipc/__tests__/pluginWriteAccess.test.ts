@@ -41,7 +41,7 @@ const source = putBack(registerSource, `    return commitSessionPermissionModeWi
       maker, assertPermissionSettingsEditable, broadcastSessionPatched, syncBotLinkedLanePermissions,
       onBotPermissionChanged: botId => broadcastBotProfileChanged({ botId, change: 'updated' }),
       markRemoteSettingPersistedInsideHandler, log,
-    }, sessionId, mode, remote, beforeMutation, reportUnsupportedPiPermissionMode);`, movedBody('commitSessionPermissionModeWith'))
+    }, sessionId, mode, remote, beforeMutation, reportUnsupportedPiPermissionMode, batch);`, movedBody('commitSessionPermissionModeWith'))
   .split('  const handleSetSessionPermissionMode = createSetSessionPermissionMode({ commitSessionPermissionMode });\n').join('')
   .replace('      return handleSetSessionPermissionMode(sessionId, mode);',
     () => movedHandlerBody('createSetSessionPermissionMode', 'sessionId: unknown, mode: unknown'))
