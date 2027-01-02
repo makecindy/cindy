@@ -5652,6 +5652,98 @@ describe('usage through the production event pipeline', () => {
     await h.dispose();
   });
 
+  it.each(['provider', 'fallback'] as const)(
+    'uses the retained pricing model for Auto Claude subscription quotes (%s lookup)',
+    async (lookupMode) => {
+      const h = harness();
+      pricing(true);
+      h.deps.readSessionModelForUsage.mockResolvedValue('auto');
+      effects.fn('getSessionProvider').mockReturnValue('claude-account');
+      effects.fn('getActiveCatalog').mockReturnValue({
+        providers: [{
+          id: 'claude-account',
+          auth: { method: 'oauth', native: 'claude' },
+          access: { kind: 'subscription' },
+        }],
+      });
+      const opusQuote = {
+        providerId: 'anthropic',
+        modelId: 'claude-opus-5-5',
+        currency: 'USD' as const,
+        source: 'subscription-reference' as const,
+        approximate: true,
+        inputPerMtok: 4,
+        outputPerMtok: 20,
+      };
+      effects.fn('getSubscriptionDirectValuePrice').mockReturnValue(undefined);
+      effects.fn('getCodexProviderSubscriptionValuePrice').mockImplementation((_provider: unknown, model: unknown) => (
+        lookupMode === 'provider' && model === 'claude-opus-5-5' ? opusQuote : undefined
+      ));
+      effects.fn('getClaudeSubscriptionValuePrice').mockImplementation((model: unknown) => (
+        lookupMode === 'fallback' && model === 'claude-opus-5-5' ? opusQuote : undefined
+      ));
+      const capacityTurn = vi.fn(() => true);
+      bindTurnUsagePorts({ recordSubscriptionCapacityTurn: capacityTurn });
+      try {
+        h.emit(event('status', { isRunning: true }, { source: 'claude-code' }));
+        h.emit(event('done', {
+          total_cost_usd: 0,
+          modelUsageCumulativeStartsAtZero: true,
+          modelUsage: { auto: { inputTokens: 100_000, outputTokens: 0, costUSD: 0 } },
+          usageSegmentsComplete: true,
+          usageSegments: [{
+            id: 'claude:1:__main__',
+            model: 'claude-opus-5-5',
+            inputTokens: 100_000,
+            outputTokens: 0,
+            cacheReadTokens: 0,
+            cacheCreateTokens: 0,
+            complete: true,
+          }],
+        }, { source: 'claude-code' }));
+        await microtasks();
+        expect(effects.fn('getCodexProviderSubscriptionValuePrice')).toHaveBeenCalledWith(
+          'claude-account',
+          'claude-opus-5-5',
+          expect.anything(),
+          undefined,
+          undefined,
+          'claude-code',
+        );
+        if (lookupMode === 'fallback') {
+          expect(effects.fn('getClaudeSubscriptionValuePrice')).toHaveBeenCalledWith(
+            'claude-opus-5-5',
+            expect.anything(),
+            undefined,
+            undefined,
+          );
+        }
+        expect(effects.fn('recordModelTurnUsage')).toHaveBeenCalledWith(expect.objectContaining({
+          model: 'auto#billing=subscription',
+          inputTokensDelta: 100_000,
+          money: expect.objectContaining({ kind: 'value-estimate', amount: 0.4, currency: 'USD' }),
+        }));
+        expect(effects.fn('recordSchedulerTurnCost')).toHaveBeenCalledWith(expect.objectContaining({
+          money: expect.objectContaining({ kind: 'value-estimate', amount: 0.4, currency: 'USD' }),
+          turnUsageDetails: expect.objectContaining({
+            model: 'auto',
+            perModelCost: [expect.objectContaining({
+              model: 'claude-opus-5-5',
+              money: expect.objectContaining({ kind: 'value-estimate', amount: 0.4 }),
+            })],
+          }),
+        }));
+        expect(capacityTurn).toHaveBeenCalledWith(expect.objectContaining({
+          model: 'claude-opus-5-5',
+          money: expect.objectContaining({ kind: 'value-estimate', amount: 0.4 }),
+        }));
+      } finally {
+        bindTurnUsagePorts({ recordSubscriptionCapacityTurn: () => false });
+        await h.dispose();
+      }
+    },
+  );
+
   it.each([
     'unpriced-main',
     'unpriced-main-backend-model',

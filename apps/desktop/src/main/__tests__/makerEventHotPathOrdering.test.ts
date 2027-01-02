@@ -956,8 +956,9 @@ describe('maker:event hot path ordering', () => {
       "const isSubscriptionValueRow = m.source === 'subscription'",
     );
     expect(claudeDoneSource).toContain('const estimatedAmounts = sumMoneyByCurrency(perModel.flatMap(');
+    expect(claudeDoneSource).toContain('const pricingModel = m.pricingModel ?? m.model;');
     expect(claudeDoneSource).toMatch(
-      /const subscriptionQuote\s*=\s*isSubscriptionValueRow\s*\?\s*\(\(sessionProviderForBilling\s*\? getCodexProviderSubscriptionValuePrice\(sessionProviderForBilling, m\.model, pricing, undefined, undefined, 'claude-code'\)\s*: undefined\) \?\? getSubscriptionValuePriceFor\('claude-code', m\.model, pricing\)\)\s*:\s*undefined;/,
+      /const subscriptionQuote\s*=\s*isSubscriptionValueRow\s*\? resolveClaudeSubscriptionQuote\(m, model =>\s*\(sessionProviderForBilling\s*\? getCodexProviderSubscriptionValuePrice\(sessionProviderForBilling, model, pricing, undefined, undefined, 'claude-code'\)\s*: undefined\) \?\? getSubscriptionValuePriceFor\('claude-code', model, pricing\),\s*\)\s*:\s*undefined;/,
     );
     expect(claudeDoneSource).toMatch(
       /computePriceQuoteTurnMoney\(\s*m\.deltas,\s*subscriptionQuote,\s*m\.segments,?\s*\)/,
