@@ -19408,6 +19408,7 @@
       "sourceGroupSsh": "遠端主機 (SSH)",
       "sourceGroupDevice": "吾之裝置",
       "path": "卷匣路徑",
+      "pathSuggestions": "目錄之薦",
       "parent": "歸上級",
       "refresh": "重整",
       "add": "增案",

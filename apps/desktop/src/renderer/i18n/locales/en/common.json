@@ -19533,6 +19533,7 @@
       "sourceGroupSsh": "Remote hosts (SSH)",
       "sourceGroupDevice": "My devices",
       "path": "Folder path",
+      "pathSuggestions": "Folder suggestions",
       "parent": "Go up one level",
       "refresh": "Refresh",
       "add": "Add project",

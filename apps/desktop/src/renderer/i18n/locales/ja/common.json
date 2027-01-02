@@ -19408,6 +19408,7 @@
       "sourceGroupSsh": "リモートホスト (SSH)",
       "sourceGroupDevice": "マイデバイス",
       "path": "フォルダパス",
+      "pathSuggestions": "フォルダ候補",
       "parent": "1 階層上へ",
       "refresh": "更新",
       "add": "プロジェクトを追加",

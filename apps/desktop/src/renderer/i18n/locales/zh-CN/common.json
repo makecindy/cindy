@@ -19408,6 +19408,7 @@
       "sourceGroupSsh": "远程主机 (SSH)",
       "sourceGroupDevice": "我的设备",
       "path": "文件夹路径",
+      "pathSuggestions": "目录提示",
       "parent": "返回上级",
       "refresh": "刷新",
       "add": "添加项目",

@@ -19746,6 +19746,7 @@
       "sourceGroupSsh": "Hôtes distants (SSH)",
       "sourceGroupDevice": "Mes appareils",
       "path": "Chemin du dossier",
+      "pathSuggestions": "Suggestions de dossiers",
       "parent": "Remonter d'un niveau",
       "refresh": "Actualiser",
       "add": "Ajouter le projet",

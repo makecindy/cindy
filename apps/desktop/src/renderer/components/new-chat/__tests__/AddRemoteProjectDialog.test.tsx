@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { toast } from '@/lib/toast';
 import type { BrowseListResult } from '../remoteBrowseAdapters';
@@ -9,7 +9,7 @@ const mocks = vi.hoisted(() => ({
   sessions: [] as Array<{ remoteHostId: string | null; workspaceKind: 'project' | 'dialogue'; workingDir: string | null }>,
   t: (key: string, params?: Record<string, unknown>) =>
     params?.device !== undefined ? `${key}:${String(params.device)}` : key,
-  listDir: vi.fn(async (): Promise<BrowseListResult> => ({ resolvedPath: '~', parent: null, entries: [] })),
+  listDir: vi.fn(async (_path?: string): Promise<BrowseListResult> => ({ resolvedPath: '~', parent: null, entries: [] })),
   statPath: vi.fn(),
   mkdirP: vi.fn(),
   confirm: vi.fn(),
@@ -861,5 +861,269 @@ describe('remote device projects provided by useDeviceLinkProjects', () => {
       resolveRetry([{ path: '/projects/alpha', lastUsedAt: '2026-12-24T00:00:00Z' }]);
     });
     expect(await screen.findByTitle('/projects/alpha')).toBeTruthy();
+  });
+});
+
+describe('remote path input autocomplete', () => {
+  it('debounces typing, filters hidden dirs until dot, navigates with arrows/Tab/Enter, continues to next level, and Esc collapses without closing dialog', async () => {
+    vi.useFakeTimers();
+    try {
+      stubReadySshHost();
+      mocks.listDir.mockImplementation(async (dirPath = '~'): Promise<BrowseListResult> => {
+        if (dirPath === '~') {
+          return {
+            resolvedPath: '/home/alice',
+            parent: '/home',
+            entries: [
+              { name: '.config', kind: 'dir', childPath: '/home/alice/.config' },
+              { name: 'projects', kind: 'dir', childPath: '/home/alice/projects' },
+              { name: 'playground', kind: 'dir', childPath: '/home/alice/playground' },
+            ],
+          };
+        }
+        if (dirPath === '/home/alice/projects') {
+          return {
+            resolvedPath: '/home/alice/projects',
+            parent: '/home/alice',
+            entries: [
+              { name: 'cindy', kind: 'dir', childPath: '/home/alice/projects/cindy' },
+              { name: 'docs', kind: 'dir', childPath: '/home/alice/projects/docs' },
+            ],
+          };
+        }
+        return { resolvedPath: dirPath, parent: '/', entries: [] };
+      });
+      const onOpenChange = vi.fn();
+      render(<AddRemoteProjectDialog open initialMode="browse" onOpenChange={onOpenChange} onProjectAdded={vi.fn()} />);
+
+      await act(async () => {
+        await Promise.resolve();
+      });
+      const input = screen.getByRole('textbox') as HTMLInputElement;
+      expect(input.value).toBe('/home/alice');
+      expect(screen.queryByRole('listbox')).toBeNull();
+
+      mocks.listDir.mockClear();
+      fireEvent.change(input, { target: { value: '~/p' } });
+      fireEvent.change(input, { target: { value: '~/pr' } });
+      expect(mocks.listDir).not.toHaveBeenCalled();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(180);
+      });
+      const listbox = screen.getByRole('listbox', { name: 'newChat.addRemoteProject.pathSuggestions' });
+      expect(listbox.querySelectorAll('[role="option"]')).toHaveLength(1);
+      expect(screen.getByRole('option', { name: 'projects' })).toBeTruthy();
+      expect(screen.queryByRole('option', { name: '.config' })).toBeNull();
+
+      fireEvent.change(input, { target: { value: '~/.c' } });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(180);
+      });
+      expect(screen.getByRole('option', { name: '.config' })).toBeTruthy();
+
+      fireEvent.change(input, { target: { value: '~/p' } });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(180);
+      });
+      expect(within(screen.getByRole('listbox')).getAllByRole('option').map((el) => el.textContent)).toEqual(['projects', 'playground']);
+
+      fireEvent.keyDown(input, { key: 'ArrowDown' });
+      expect(screen.getByRole('option', { name: 'projects' }).getAttribute('aria-selected')).toBe('true');
+      expect(input.getAttribute('aria-activedescendant')).toBe(
+        screen.getByRole('option', { name: 'projects' }).id,
+      );
+
+      fireEvent.keyDown(input, { key: 'ArrowDown' });
+      expect(screen.getByRole('option', { name: 'playground' }).getAttribute('aria-selected')).toBe('true');
+      fireEvent.keyDown(input, { key: 'ArrowUp' });
+      expect(screen.getByRole('option', { name: 'projects' }).getAttribute('aria-selected')).toBe('true');
+
+      await act(async () => {
+        fireEvent.keyDown(input, { key: 'Tab' });
+        await Promise.resolve();
+      });
+      expect(input.value).toBe('/home/alice/projects/');
+      expect(within(screen.getByRole('listbox')).getAllByRole('option').map((el) => el.textContent)).toEqual(['cindy', 'docs']);
+
+      fireEvent.keyDown(input, { key: 'Escape' });
+      expect(screen.queryByRole('listbox')).toBeNull();
+      expect(onOpenChange).not.toHaveBeenCalled();
+
+      fireEvent.change(input, { target: { value: '/home/alice/projects/ci' } });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(180);
+      });
+      fireEvent.keyDown(input, { key: 'ArrowDown' });
+      await act(async () => {
+        fireEvent.keyDown(input, { key: 'Enter' });
+        await Promise.resolve();
+      });
+      expect(input.value).toBe('/home/alice/projects/cindy/');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps Enter refresh behavior when no suggestion is highlighted, ignores IME composition, drops stale results, and suppresses errors', async () => {
+    vi.useFakeTimers();
+    try {
+      mocks.devices = [{ deviceId: 'win-1', name: 'Windows PC' }];
+      vi.stubGlobal('electronAPI', {
+        remoteSsh: { list: async () => ({ hosts: [] }) },
+      });
+      let resolveStale!: (res: BrowseListResult) => void;
+      mocks.listDir.mockImplementation((dirPath = '~'): Promise<BrowseListResult> => {
+        if (dirPath === '~') {
+          return Promise.resolve({
+            resolvedPath: 'C:\\Users\\alice',
+            parent: 'C:\\Users',
+            entries: [{ name: 'work', kind: 'dir', childPath: 'C:\\Users\\alice\\work' }],
+          });
+        }
+        if (dirPath === 'C:\\Slow') {
+          return new Promise<BrowseListResult>((resolve) => {
+            resolveStale = resolve;
+          });
+        }
+        if (dirPath === 'C:\\Fast') {
+          return Promise.resolve({
+            resolvedPath: 'C:\\Fast',
+            parent: 'C:\\',
+            entries: [{ name: 'repo', kind: 'dir', childPath: 'C:\\Fast\\repo' }],
+          });
+        }
+        return Promise.reject(new Error('[FS_BROWSE_FAILED] not found'));
+      });
+
+      render(<AddRemoteProjectDialog open initialMode="browse" onOpenChange={vi.fn()} onProjectAdded={vi.fn()} />);
+      await act(async () => {
+        await Promise.resolve();
+      });
+      const input = screen.getByRole('textbox') as HTMLInputElement;
+      mocks.listDir.mockClear();
+
+      fireEvent.compositionStart(input);
+      fireEvent.change(input, { target: { value: 'C:\\Fast\\r' } });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(250);
+      });
+      expect(mocks.listDir).not.toHaveBeenCalled();
+
+      fireEvent.compositionEnd(input);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(180);
+      });
+      expect(screen.getByRole('option', { name: 'repo' })).toBeTruthy();
+
+      await act(async () => {
+        fireEvent.keyDown(input, { key: 'Enter' });
+        await Promise.resolve();
+      });
+      expect(mocks.listDir).toHaveBeenLastCalledWith('C:\\Fast\\r');
+      expect(screen.queryByRole('listbox')).toBeNull();
+      (toast.error as ReturnType<typeof vi.fn>).mockClear();
+
+      fireEvent.change(input, { target: { value: 'C:\\Slow\\a' } });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(180);
+      });
+      fireEvent.change(input, { target: { value: 'C:\\Missing\\x' } });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(180);
+      });
+      expect(toast.error).not.toHaveBeenCalled();
+      expect(screen.queryByRole('listbox')).toBeNull();
+
+      await act(async () => {
+        resolveStale({
+          resolvedPath: 'C:\\Slow',
+          parent: 'C:\\',
+          entries: [{ name: 'alpha', kind: 'dir', childPath: 'C:\\Slow\\alpha' }],
+        });
+        await Promise.resolve();
+      });
+      expect(screen.queryByRole('listbox')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('never suggests or lists outside authorizedRoot or through symlinks when selectProject is active', async () => {
+    vi.useFakeTimers();
+    try {
+      const root = '/saved';
+      mocks.sessions = [{ remoteHostId: 'audit', workspaceKind: 'project', workingDir: root }];
+      const statRemotePath = vi.fn(async (_id: string, p: string) => ({ kind: 'dir', resolvedPath: p }));
+      const listRemoteDir = vi.fn(async (_id: string, p: string) => ({
+        resolvedPath: p,
+        entries: p === root
+          ? [
+              { name: 'src', kind: 'dir' as const },
+              { name: 'link', kind: 'symlink' as const },
+            ]
+          : [{ name: 'nested', kind: 'dir' as const }],
+      }));
+      vi.stubGlobal('electronAPI', {
+        hostClientMode: true,
+        remoteSsh: {
+          list: async () => ({
+            hosts: [{ status: 'ready', config: { id: 'audit', user: 'test', hostname: 'example.test' } }],
+          }),
+          statRemotePath,
+          listRemoteDir,
+          mkdirPRemote: vi.fn(),
+        },
+      });
+      const onProjectAdded = vi.fn();
+      render(<AddRemoteProjectDialog open initialMode="browse" onOpenChange={vi.fn()} onProjectAdded={onProjectAdded} />);
+      await act(async () => {
+        await Promise.resolve();
+      });
+      fireEvent.click(screen.getByTitle(root));
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'newChat.addRemoteProject.tabBrowse' }));
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      const input = screen.getByRole('textbox') as HTMLInputElement;
+      listRemoteDir.mockClear();
+      statRemotePath.mockClear();
+
+      for (const outside of ['/', '/etc/', '/saved-other/', '/saved/../etc/', '~/', '/saved/link/']) {
+        fireEvent.change(input, { target: { value: outside } });
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(200);
+        });
+        expect(screen.queryByRole('listbox')).toBeNull();
+      }
+      expect(listRemoteDir).not.toHaveBeenCalled();
+      expect(statRemotePath).not.toHaveBeenCalled();
+
+      fireEvent.change(input, { target: { value: '/saved/' } });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(180);
+      });
+      expect(within(screen.getByRole('listbox')).getAllByRole('option').map((el) => el.textContent)).toEqual(['src']);
+
+      await act(async () => {
+        fireEvent.keyDown(input, { key: 'Tab' });
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(input.value).toBe('/saved/src/');
+      expect(statRemotePath).toHaveBeenCalledWith('audit', '/saved/src');
+      expect(listRemoteDir).toHaveBeenCalledWith('audit', '/saved/src');
+      expect(within(screen.getByRole('listbox')).getAllByRole('option').map((el) => el.textContent)).toEqual(['nested']);
+
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'newChat.addRemoteProject.add' }));
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(onProjectAdded).toHaveBeenCalledWith({ kind: 'ssh', hostId: 'audit', path: '/saved/src' });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

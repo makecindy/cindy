@@ -19408,6 +19408,7 @@
       "sourceGroupSsh": "원격 호스트 (SSH)",
       "sourceGroupDevice": "내 기기",
       "path": "폴더 경로",
+      "pathSuggestions": "폴더 제안",
       "parent": "상위 폴더",
       "refresh": "새로고침",
       "add": "프로젝트 추가",
