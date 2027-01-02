@@ -1908,9 +1908,9 @@ describe('BotConfigSyncDialog', () => {
     expect(screen.getByRole('button', { name: 'bots.configSync.submitUpdate' })).toBeTruthy();
   });
 
-  it('switches to update mode for the created local buddy when canonicalSession fails after local create', async () => {
-    getCompanionProfileSnapshot.mockResolvedValueOnce({
-      ok: true,
+  it('switches to update mode for the created local buddy when canonicalSession fails after local create and resumes cleanly before localProfiles refreshes', async () => {
+    const remoteSnapshot = {
+      ok: true as const,
       snapshot: {
         name: 'Remote Writer',
         description: 'Writes docs',
@@ -1919,16 +1919,21 @@ describe('BotConfigSyncDialog', () => {
         skills: [],
         capabilities: {},
       },
+    };
+    getCompanionProfileSnapshot.mockResolvedValueOnce(remoteSnapshot);
+    const partialLocalBot = makeLocalBot({
+      id: 'bot_local_partial',
+      name: 'Remote Writer',
+      canonicalSessionId: undefined,
     });
-    mocks.addBotProfileAndWait.mockResolvedValueOnce(
-      makeLocalBot({ id: 'bot_local_partial', name: 'Remote Writer', canonicalSessionId: undefined }),
-    );
+    mocks.addBotProfileAndWait.mockResolvedValueOnce(partialLocalBot);
     localCreateCanonicalSession.mockRejectedValue(new Error('SESSION_CREATE_FAILED'));
+    const onOpenChange = vi.fn();
 
     render(
       <BotConfigSyncDialog
         open
-        onOpenChange={() => {}}
+        onOpenChange={onOpenChange}
         source={{
           kind: 'remote',
           bot: { id: 'bot_remote', name: 'Remote Writer', deviceId: 'desk-b', deviceName: 'Studio Mac', online: false },
@@ -1946,6 +1951,43 @@ describe('BotConfigSyncDialog', () => {
       expect(screen.getByRole('alert').textContent).toContain('bots.configSync.errors.partialRemoteCreate');
     });
     expect(mocks.retryRoster).not.toHaveBeenCalled();
-    expect(screen.getByRole('button', { name: 'bots.configSync.submitUpdate' })).toBeTruthy();
+    expect(mocks.addBotProfileAndWait).toHaveBeenCalledTimes(1);
+
+    getCompanionProfileSnapshot.mockResolvedValueOnce(remoteSnapshot);
+    localCreateCanonicalSession.mockReset();
+    localCreateCanonicalSession.mockResolvedValueOnce({
+      canonicalSessionId: 'session_recovered_local',
+      session: { id: 'session_recovered_local', title: 'Remote Writer' },
+    });
+    mocks.setCanonicalBotSession.mockResolvedValueOnce({
+      ...partialLocalBot,
+      canonicalSessionId: 'session_recovered_local',
+    });
+    mocks.updateBotProfile.mockResolvedValueOnce({
+      ...partialLocalBot,
+      canonicalSessionId: 'session_recovered_local',
+    });
+
+    const overwriteCheckbox = screen.getByRole('checkbox');
+    await act(async () => {
+      fireEvent.click(overwriteCheckbox);
+    });
+    const retrySubmit = screen.getByRole('button', { name: 'bots.configSync.submitUpdate' });
+    await act(async () => {
+      fireEvent.click(retrySubmit);
+    });
+
+    await waitFor(() => {
+      expect(onOpenChange).toHaveBeenCalledWith(false);
+    });
+    expect(mocks.addBotProfileAndWait).toHaveBeenCalledTimes(1);
+    expect(mocks.setCanonicalBotSession).toHaveBeenCalledWith(
+      'bot_local_partial',
+      expect.objectContaining({ id: 'session_recovered_local' }),
+    );
+    expect(mocks.updateBotProfile).toHaveBeenCalledWith(
+      'bot_local_partial',
+      expect.objectContaining({ description: 'Writes docs', identitySource: 'Keep prose clear.' }),
+    );
   });
 });

@@ -46,6 +46,7 @@ export interface CreatedRemoteSyncTarget {
   botId: string;
   deviceId: string | null;
   name: string;
+  localProfile?: BotProfile;
 }
 
 export class BotConfigSyncError extends Error {
@@ -924,7 +925,7 @@ export async function syncBotConfigAcrossDevices(input: {
         ...(config.capabilities.skills ? { skills: [...config.capabilities.skills] } : {}),
         ...(Object.keys(createCapabilities).length > 0 ? { capabilities: createCapabilities } : {}),
       });
-      createdLocalTarget = { botId: targetBot.id, deviceId: null, name: targetBot.name };
+      createdLocalTarget = { botId: targetBot.id, deviceId: null, name: targetBot.name, localProfile: targetBot };
       assertCurrent();
       targetBot = await ensureLocalCanonicalSession(targetBot, assertCurrent);
     } catch (error) {
