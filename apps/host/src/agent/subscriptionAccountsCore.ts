@@ -422,6 +422,7 @@ export function createHostSubscriptionAccountsCore(ports: HostSubscriptionAccoun
         ? poolBoundReserveHold(kind, info.usage ?? {}, model, reservePercent, Date.now()) : undefined;
     },
     readStandaloneReserveHold: ports.readStandaloneReserveHold,
+    known: (kind: SubscriptionProvider, accountId: string) => current() ? facts.known(kind, accountId) : null,
     captureCheck,
     loginChanged(providerId: string, settled = true): void {
       const kind = providerId === 'anthropic' ? 'anthropic' : 'openai';

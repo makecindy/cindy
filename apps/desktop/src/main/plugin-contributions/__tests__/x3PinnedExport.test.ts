@@ -2,9 +2,50 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
+import JSZip from 'jszip';
 import { expect, it, vi } from 'vitest';
 import { snapshotInstalledGhostPackage } from '../../cindy-brain/exportGhostPackage.js';
 import type { InstalledGhost } from '../../../shared/ghost.js';
+
+function freezeDirTimestamps(dirPath: string): { restore(): void; syncDisk(): void } {
+  const baseline = fs.lstatSync(dirPath, { bigint: true });
+  const freeze = <T>(stat: T): T => {
+    if (!stat || typeof stat !== 'object') return stat;
+    const candidate = stat as Partial<fs.BigIntStats>;
+    if (candidate.dev !== baseline.dev || candidate.ino !== baseline.ino) return stat;
+    return new Proxy(stat as object, {
+      get(target, prop, receiver) {
+        if (prop === 'ctimeNs') return baseline.ctimeNs;
+        if (prop === 'mtimeNs') return baseline.mtimeNs;
+        if (prop === 'ctimeMs') return baseline.ctimeMs;
+        if (prop === 'mtimeMs') return baseline.mtimeMs;
+        const value = Reflect.get(target, prop, receiver);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }) as T;
+  };
+  const realLstatSync = fs.lstatSync;
+  const realFstatSync = fs.fstatSync;
+  const lstatSpy = vi.spyOn(fs, 'lstatSync').mockImplementation(((...args: Parameters<typeof fs.lstatSync>) =>
+    freeze(realLstatSync(...args))) as typeof fs.lstatSync);
+  const fstatSpy = vi.spyOn(fs, 'fstatSync').mockImplementation(((...args: Parameters<typeof fs.fstatSync>) =>
+    freeze(realFstatSync(...args))) as typeof fs.fstatSync);
+  return {
+    syncDisk() {
+      try {
+        fs.utimesSync(dirPath, Number(baseline.atimeMs) / 1000, Number(baseline.mtimeMs) / 1000);
+      } catch (error) {
+        if (process.platform !== 'win32' || !['EPERM', 'EBUSY', 'EACCES'].includes((error as NodeJS.ErrnoException).code!)) {
+          throw error;
+        }
+      }
+    },
+    restore() {
+      lstatSpy.mockRestore();
+      fstatSpy.mockRestore();
+    },
+  };
+}
 
 it.each([true, false])('never opens a substituted installation or child (signed=%s)', async signed => {
   for (const when of ['root', 'child', 'beforeChildPin']) {
@@ -164,6 +205,193 @@ it('exports a Node plugin with many subdirectories without exhausting open direc
   } finally {
     openSpy.mockRestore();
     closeSpy.mockRestore();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it.each([
+  { depth: 'direct' as const, trigger: 'root' as const, signed: false },
+  { depth: 'direct' as const, trigger: 'root' as const, signed: true },
+  { depth: 'nested' as const, trigger: 'root' as const, signed: false },
+  { depth: 'nested' as const, trigger: 'root' as const, signed: true },
+  { depth: 'nested' as const, trigger: 'parent' as const, signed: false },
+  { depth: 'nested' as const, trigger: 'parent' as const, signed: true },
+])('detects substituted $depth subdirectory when parent timestamps are unchanged (trigger=$trigger, signed=$signed)', async ({ depth, trigger, signed }) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'x3-same-tick-'));
+  const root = path.join(dir, 'hello');
+  const parentDir = depth === 'direct' ? root : path.join(root, 'a');
+  const targetDir = path.join(parentDir, 'sub');
+  const relFile = depth === 'direct' ? 'sub/main.js' : 'a/sub/main.js';
+  const targetFile = path.join(targetDir, 'main.js');
+  fs.mkdirSync(targetDir, { recursive: true });
+  fs.writeFileSync(targetFile, 'original');
+  if (signed) {
+    fs.writeFileSync(path.join(root, 'cindy-signatures.json'), JSON.stringify({
+      statement: {
+        files: [{
+          path: relFile,
+          bytes: 8,
+          sha256: crypto.createHash('sha256').update('original').digest('hex'),
+        }],
+      },
+    }));
+  }
+  const ghost: InstalledGhost = {
+    dir: root,
+    enabled: true,
+    approval: { state: 'approved', revision: '00000000-0000-4000-8000-000000000001' },
+    manifest: { id: 'hello', schemaVersion: 2, kind: 'chip', name: 'Hello', version: '1.0.0', entry: relFile },
+  };
+  const triggerDir = trigger === 'root' ? root : parentDir;
+  const triggerIdentity = fs.statSync(triggerDir, { bigint: true });
+  const frozen = freezeDirTimestamps(parentDir);
+  let switched = false;
+  let foreignReads = 0;
+  const openDir = fs.promises.opendir;
+  const scan = vi.spyOn(fs.promises, 'opendir').mockImplementation(async (name) => {
+    const stat = fs.statSync(name, { bigint: true });
+    if (!switched && stat.dev === triggerIdentity.dev && stat.ino === triggerIdentity.ino) {
+      switched = true;
+      fs.renameSync(targetDir, path.join(dir, 'old'));
+      fs.mkdirSync(targetDir, { recursive: true });
+      fs.writeFileSync(targetFile, 'replaced');
+      frozen.syncDisk();
+    }
+    return openDir(name);
+  });
+  const open = fs.promises.open;
+  const fileSpy = vi.spyOn(fs.promises, 'open').mockImplementation(async (name, flags, mode) => {
+    if (switched && String(name).endsWith('main.js') &&
+        fs.statSync(name, { bigint: true }).ino === fs.statSync(targetFile, { bigint: true }).ino) {
+      foreignReads += 1;
+    }
+    return open(name, flags, mode);
+  });
+  try {
+    const result = await snapshotInstalledGhostPackage('hello', { listInstalled: () => [ghost] });
+    expect(switched).toBe(true);
+    expect(foreignReads).toBe(0);
+    expect(result).toEqual({ status: 'error', code: 'read_failed' });
+  } finally {
+    scan.mockRestore();
+    fileSpy.mockRestore();
+    frozen.restore();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it.each([
+  { depth: 'direct' as const, signed: false },
+  { depth: 'direct' as const, signed: true },
+  { depth: 'nested' as const, signed: false },
+  { depth: 'nested' as const, signed: true },
+])('detects file replacement before final verify when parent timestamps are unchanged ($depth, signed=$signed)', async ({ depth, signed }) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'x3-same-tick-verify-'));
+  const root = path.join(dir, 'hello');
+  const targetDir = depth === 'direct' ? path.join(root, 'sub') : path.join(root, 'a', 'sub');
+  const relFile = depth === 'direct' ? 'sub/main.js' : 'a/sub/main.js';
+  const targetFile = path.join(targetDir, 'main.js');
+  fs.mkdirSync(targetDir, { recursive: true });
+  fs.writeFileSync(targetFile, 'original');
+  if (signed) {
+    fs.writeFileSync(path.join(root, 'cindy-signatures.json'), JSON.stringify({
+      statement: {
+        files: [{
+          path: relFile,
+          bytes: 8,
+          sha256: crypto.createHash('sha256').update('original').digest('hex'),
+        }],
+      },
+    }));
+  }
+  const ghost: InstalledGhost = {
+    dir: root,
+    enabled: true,
+    approval: { state: 'approved', revision: '00000000-0000-4000-8000-000000000001' },
+    manifest: { id: 'hello', schemaVersion: 2, kind: 'chip', name: 'Hello', version: '1.0.0', entry: relFile },
+  };
+  const frozen = freezeDirTimestamps(targetDir);
+  let replaced = false;
+  const origGenerate = JSZip.prototype.generateAsync;
+  const zipSpy = vi.spyOn(JSZip.prototype, 'generateAsync').mockImplementation(function (this: JSZip, ...args) {
+    if (!replaced) {
+      replaced = true;
+      fs.renameSync(targetFile, path.join(dir, 'old-main.js'));
+      fs.writeFileSync(targetFile, 'replaced');
+      frozen.syncDisk();
+    }
+    return origGenerate.apply(this, args);
+  });
+  try {
+    const result = await snapshotInstalledGhostPackage('hello', { listInstalled: () => [ghost] });
+    expect(replaced).toBe(true);
+    expect(result).toEqual({ status: 'error', code: 'read_failed' });
+  } finally {
+    zipSpy.mockRestore();
+    frozen.restore();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it.each([false, true])('falls back to timestamps instead of failing when a child entry reports zero inode (signed=%s)', async signed => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'x3-zero-ino-'));
+  const root = path.join(dir, 'hello');
+  const sub = path.join(root, 'sub');
+  const zeroInoName = signed ? 'stray.txt' : '.DS_Store';
+  const zeroInoPath = path.join(root, zeroInoName);
+  fs.mkdirSync(sub, { recursive: true });
+  fs.writeFileSync(path.join(sub, 'main.js'), 'original');
+  fs.writeFileSync(zeroInoPath, 'zero-ino-v1');
+  if (signed) {
+    fs.writeFileSync(path.join(root, 'cindy-signatures.json'), JSON.stringify({
+      statement: {
+        files: [{
+          path: 'sub/main.js',
+          bytes: 8,
+          sha256: crypto.createHash('sha256').update('original').digest('hex'),
+        }],
+      },
+    }));
+  }
+  const ghost: InstalledGhost = {
+    dir: root,
+    enabled: true,
+    approval: { state: 'approved', revision: '00000000-0000-4000-8000-000000000001' },
+    manifest: { id: 'hello', schemaVersion: 2, kind: 'chip', name: 'Hello', version: '1.0.0', entry: 'sub/main.js' },
+  };
+  let bumpedTime = false;
+  const realLstatSync = fs.lstatSync;
+  const lstatSpy = vi.spyOn(fs, 'lstatSync').mockImplementation(((...args: Parameters<typeof fs.lstatSync>) => {
+    const stat = realLstatSync(...args);
+    if (!stat || typeof stat !== 'object' || path.basename(String(args[0])) !== zeroInoName) return stat;
+    return new Proxy(stat as object, {
+      get(target, prop, receiver) {
+        if (prop === 'ino') return typeof (target as fs.BigIntStats).ino === 'bigint' ? 0n : 0;
+        if (bumpedTime && (prop === 'mtimeNs' || prop === 'ctimeNs')) {
+          return ((target as fs.BigIntStats)[prop] as bigint) + 1_000_000n;
+        }
+        const value = Reflect.get(target, prop, receiver);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+  }) as typeof fs.lstatSync);
+  try {
+    const ok = await snapshotInstalledGhostPackage('hello', { listInstalled: () => [ghost] });
+    expect(ok.status).toBe('prepared');
+
+    const origGenerate = JSZip.prototype.generateAsync;
+    const zipSpy = vi.spyOn(JSZip.prototype, 'generateAsync').mockImplementation(function (this: JSZip, ...args) {
+      bumpedTime = true;
+      return origGenerate.apply(this, args);
+    });
+    try {
+      const failed = await snapshotInstalledGhostPackage('hello', { listInstalled: () => [ghost] });
+      expect(failed).toEqual({ status: 'error', code: 'read_failed' });
+    } finally {
+      zipSpy.mockRestore();
+    }
+  } finally {
+    lstatSpy.mockRestore();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

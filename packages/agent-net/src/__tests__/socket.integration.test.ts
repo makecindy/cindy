@@ -1794,6 +1794,15 @@ it('shortens long notification bodies before dropping sender.avatar when sealing
   await vi.waitFor(() => expect(f.notifications).toHaveLength(4));
   expect(openSealed(f.notifications[3]!.ciphertext).sender).toEqual({ id: input.sender.id, avatarKey,
     avatar: { kind: 'jpeg', value: 'D'.repeat(640) } });
+
+  const topic = { ...input, body: '🍎'.repeat(120), collapseId: 'a'.repeat(32), deepLink: '/sessions/' + 'x'.repeat(404),
+    sender: { ...input.sender, avatar: { kind: 'jpeg' as const, value: 'E'.repeat(820) } } };
+  expect(f.host.sendNotify(topic)).toBe(true);
+  await vi.waitFor(() => expect(f.notifications).toHaveLength(5));
+  const compact = openSealed(f.notifications[4]!.ciphertext);
+  expect(compact.sender).toEqual({ id: topic.sender.id, avatar: topic.sender.avatar });
+  expect(compact.body).toMatch(/^(?:🍎){1,79}$/u);
+  expect(compact).toMatchObject({ deepLink: topic.deepLink, collapseId: topic.collapseId });
 });
 
 it('calibrates production node-worker.mjs on cold-start WS 401, syncs offset to main thread, reuses it on renew, and clears on clock recovery', async () => {

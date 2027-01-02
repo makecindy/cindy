@@ -28,6 +28,7 @@ const SMALL_FILE_BYTES = 512 * 1024;
 const CHUNK_READ_BYTES = 512 * 1024;
 const YIELD_EVERY_FILES = 256;
 const YIELD_EVERY_BYTES = 32 * 1024 * 1024;
+const RECHECK_LIMIT_BYTES = 512n * 1024n * 1024n;
 
 function pathModuleFor(platform: string, sample: string) {
   return platform === 'win32' && /^[A-Za-z]:\\/.test(sample) ? path.win32 : path;
@@ -67,8 +68,16 @@ export function treeObserverHeaderMatches(header: Uint8Array, platform: string, 
     view[4] === 2 && view[5] === 1 && [2, 3].includes(view.readUInt16LE(16)) && view.readUInt16LE(18) === cpu.elf;
 }
 
+function identityWithoutChangeTime(s: BigIntStats): string {
+  return [s.dev, s.ino, s.size, s.mtimeNs, s.mode, s.nlink].join('/');
+}
+
 function statIdentity(s: BigIntStats): string {
-  return [s.dev, s.ino, s.size, s.mtimeNs, s.ctimeNs, s.mode, s.nlink].join('/');
+  return `${identityWithoutChangeTime(s)}/${s.ctimeNs}`;
+}
+
+function onlyChangeTimeDiffers(s: BigIntStats, id: string): boolean {
+  return s.isFile() && identityWithoutChangeTime(s) === id.slice(0, id.lastIndexOf('/'));
 }
 
 function isReparse(io: Files, targetPath: string): boolean {
@@ -88,18 +97,37 @@ export function readReleaseFile(io: Files, file: string, limit = 1024 * 1024) {
   return io.readFileSync(file);
 }
 
-function captureFiles(io: Files) {
-  const files = new Map<string, string>();
-  function identity(file: string) {
-    return statIdentity(io.lstatSync(file, { bigint: true }));
+function requireSameContent(io: Files, file: string, stat: BigIntStats, expected: string) {
+  const fd = io.openSync(file, io.constants.O_RDONLY | (io.constants.O_NOFOLLOW ?? 0) | (io.constants.O_NONBLOCK ?? 0));
+  const hash = createHash('sha256');
+  try {
+    assertSameFileStat(io.fstatSync(fd, { bigint: true }), stat, true);
+    const chunk = Buffer.allocUnsafe(CHUNK_READ_BYTES);
+    for (let size = io.readSync(fd, chunk); size > 0; size = io.readSync(fd, chunk)) hash.update(chunk.subarray(0, size));
+  } finally {
+    io.closeSync(fd);
   }
+  requireRelease(hash.digest('hex') === expected);
+  requireRelease(statIdentity(io.lstatSync(file, { bigint: true })) === statIdentity(stat));
+}
+
+function captureFiles(io: Files, recheckLimitBytes = RECHECK_LIMIT_BYTES) {
+  const files = new Map<string, { id: string; expected?: string }>();
   return {
-    remember(file: string) { files.set(file, identity(file)); },
-    rememberStat(file: string, stat: BigIntStats) { files.set(file, statIdentity(stat)); },
-    rememberId(file: string, id: string) { files.set(file, id); },
-    entries() { return Array.from(files.entries()); },
+    remember(file: string) { files.set(file, { id: statIdentity(io.lstatSync(file, { bigint: true })) }); },
+    rememberStat(file: string, stat: BigIntStats) { files.set(file, { id: statIdentity(stat) }); },
+    rememberContent(file: string, id: string, expected: string) { files.set(file, { id, expected }); },
     check() {
-      for (const [file, id] of files) requireRelease(identity(file) === id);
+      let recheckBytes = 0n;
+      for (const [file, known] of files) {
+        const stat = io.lstatSync(file, { bigint: true });
+        if (statIdentity(stat) === known.id) continue;
+        requireRelease(known.expected !== undefined && onlyChangeTimeDiffers(stat, known.id));
+        recheckBytes += stat.size;
+        requireRelease(recheckBytes <= recheckLimitBytes);
+        requireSameContent(io, file, stat, known.expected);
+        known.id = statIdentity(stat);
+      }
     },
   };
 }
@@ -310,21 +338,22 @@ type ManagedPackageCheck = 'managed-host-package' | 'managed-host-directory' | '
   'managed-package-files' | 'managed-tree-observer' | 'managed-release-metadata';
 
 export async function verifyHostRelease(io: Files, root: string, target: ReleaseTarget, pin: ReleasePin,
-  checking?: (check: ManagedPackageCheck) => void, diagnostic?: StartupDiagnostic, threads?: VerifyThreadsOption) {
+  checking?: (check: ManagedPackageCheck) => void, diagnostic?: StartupDiagnostic, threads?: VerifyThreadsOption,
+  recheckLimitBytes?: bigint) {
   if (threads && threads.workers >= 2) {
     try {
-      return await verifyHostReleaseOnce(io, root, target, pin, checking, diagnostic, threads);
+      return await verifyHostReleaseOnce(io, root, target, pin, checking, diagnostic, threads, recheckLimitBytes);
     } catch (error) {
       if (!(error instanceof VerifyThreadFailure)) throw error;
       threads.onMode?.('fallback');
     }
   }
-  return verifyHostReleaseOnce(io, root, target, pin, checking, diagnostic, undefined);
+  return verifyHostReleaseOnce(io, root, target, pin, checking, diagnostic, undefined, recheckLimitBytes);
 }
 
 async function verifyHostReleaseOnce(io: Files, root: string, target: ReleaseTarget, pin: ReleasePin,
   checking: ((check: ManagedPackageCheck) => void) | undefined, diagnostic: StartupDiagnostic | undefined,
-  threads: VerifyThreadsOption | undefined) {
+  threads: VerifyThreadsOption | undefined, recheckLimitBytes: bigint | undefined) {
   const { platform, arch, version, region } = target;
   requireRelease(['darwin', 'linux', 'win32'].includes(platform) && ['arm64', 'x64'].includes(arch) &&
     ['global', 'cn'].includes(region) && /^\d+\.\d+\.\d+$/.test(version) && version !== '0.0.0' &&
@@ -341,7 +370,7 @@ async function verifyHostReleaseOnce(io: Files, root: string, target: ReleaseTar
     throw new Error('Invalid managed Host release');
   }
   const pathApi = pathModuleFor(platform, canonicalRoot);
-  const files = captureFiles(io);
+  const files = captureFiles(io, recheckLimitBytes);
   const rootStat = io.lstatSync(canonicalRoot, { bigint: true });
   files.rememberStat(canonicalRoot, rootStat);
   checking?.('managed-checksum-manifest');
@@ -408,7 +437,7 @@ async function verifyHostReleaseOnce(io: Files, root: string, target: ReleaseTar
   }
 
   let pool: VerifyPool | undefined;
-  const dispatched: Array<{ file: string; observer: boolean }> = [];
+  const dispatched: Array<{ file: string; expected: string; observer: boolean }> = [];
 
   async function visit(dir: string, relPrefix: string) {
     const items = realFsKind
@@ -446,7 +475,7 @@ async function verifyHostReleaseOnce(io: Files, root: string, target: ReleaseTar
       const observer = observes && name === TREE_OBSERVER;
       if (pool) {
         const job: VerifyJob = { index: dispatched.length, file, name, expected, isObserver: observer };
-        dispatched.push({ file, observer });
+        dispatched.push({ file, expected, observer });
         const room = pool.add(job);
         filesSinceYield += 1;
         if (room) await room;
@@ -460,7 +489,7 @@ async function verifyHostReleaseOnce(io: Files, root: string, target: ReleaseTar
         verifyBuffers,
         noteChunkBytes,
       );
-      files.rememberId(file, id);
+      files.rememberContent(file, id, expected);
       if (observer) verifyObserverPostRead(file, header);
       filesSinceYield += 1;
       if (size <= BigInt(SMALL_FILE_BYTES)) bytesSinceYield += size;
@@ -483,8 +512,8 @@ async function verifyHostReleaseOnce(io: Files, root: string, target: ReleaseTar
       const results = await pool.finish();
       requireRelease(results.length === dispatched.length);
       for (const [index, result] of results.entries()) {
-        const { file, observer } = dispatched[index]!;
-        files.rememberId(file, result.id);
+        const { file, expected, observer } = dispatched[index]!;
+        files.rememberContent(file, result.id, expected);
         if (observer) verifyObserverPostRead(file, result.header);
       }
       threads?.onMode?.('threaded');

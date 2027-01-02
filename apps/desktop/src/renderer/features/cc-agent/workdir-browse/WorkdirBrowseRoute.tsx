@@ -286,7 +286,7 @@ function WorkdirBrowseContent({ requestedDeviceId }: { requestedDeviceId: string
     return () => { createSessionNavigationOwner.current = null; };
   }, [sessionId, browsableWorkdir, remoteHostId, deviceId, documentRouteSearch]);
 
-  const { content, autosaveReady, setLocal: setLocalContent } = useFileContent(browsableWorkdir, selectedPath, remoteHostId, deviceId);
+  const { content, autosaveReady, setLocal: setLocalContent, videoStream } = useFileContent(browsableWorkdir, selectedPath, remoteHostId, deviceId);
   const rail = useChatRailResize();
   const railCollapse = useChatRailCollapsed();
   const activeSessionIsOrcaLead = Boolean(currentSession && isOrcaLeadSession(currentSession));
@@ -580,6 +580,7 @@ function WorkdirBrowseContent({ requestedDeviceId }: { requestedDeviceId: string
               sessionId={sessionId}
               relPath={selectedPath}
               content={content}
+              videoStream={videoStream}
               onSaved={setLocalContent}
               jumpQuery={searchParams.get('search') || null}
               jumpLine={(() => {

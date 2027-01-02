@@ -1,5 +1,6 @@
 import { beforeEach, expect, it, vi } from 'vitest';
-import { disposeIdleViewerCredentials, ViewerCredentials } from '../credentials';
+import { applyAttachedClientElectronPaths, resetAttachedClientDataForTest } from '../../attachedClientDataCore';
+import { disposeIdleViewerCredentials, setViewerHostConnected, ViewerCredentials } from '../credentials';
 
 const native = vi.hoisted(() => ({ create: vi.fn(), call: vi.fn(), dispose: vi.fn() }));
 vi.mock('../../remote-desktop/credentialHost', () => ({
@@ -161,3 +162,34 @@ mac.each(['status', 'prepare', 'open', 'exchange', 'cleanup'])(
     ).resolves.toMatchObject({ available: true });
   },
 );
+
+it('leaves the saved-password folder alone while Host is away, and works again when Host is back', async () => {
+  const platform = vi.spyOn(process, 'platform', 'get').mockReturnValue('darwin');
+  const settings = () => new ViewerCredentials({ request: vi.fn() }).run('target', 'darwin', 'settings', undefined, () => {});
+  native.call.mockResolvedValue({ autoUnlock: true });
+  setViewerHostConnected(false);
+  await expect(settings()).resolves.toMatchObject({ autoUnlock: true });
+  applyAttachedClientElectronPaths({ setPath: vi.fn() }, {
+    profileDir: '/fake-profile', scope: 'fixture', root: '/fake-window',
+    sessionDataDir: '/fake-window/session', crashDumpsDir: '/fake-window/Crashpad',
+  });
+  try {
+    native.call.mockClear();
+    await expect(settings()).rejects.toThrow('CREDENTIAL_UNAVAILABLE');
+    expect(native.call).not.toHaveBeenCalled();
+    setViewerHostConnected(true);
+    await expect(settings()).resolves.toMatchObject({ autoUnlock: true });
+    const answer = Promise.withResolvers<unknown>();
+    native.call.mockReturnValue(answer.promise);
+    native.dispose.mockClear();
+    const running = expect(settings()).rejects.toThrow('CREDENTIAL_CANCELLED');
+    setViewerHostConnected(false);
+    expect(native.dispose).toHaveBeenCalledOnce();
+    answer.resolve({ autoUnlock: true });
+    await running;
+    expect(native.call).toHaveBeenCalledTimes(2);
+  } finally {
+    resetAttachedClientDataForTest();
+    platform.mockRestore();
+  }
+});
