@@ -179,6 +179,29 @@ describe('mobile tool projection', () => {
       args: largeArgs,
     });
     expect(projectMobileToolMessage(bridgedNonOrca)).toHaveProperty('mobileToolInputProjection');
+
+    const bridgedOtherServerSameTool = tool('cindy_mcp_call_tool', {
+      server: 'custom',
+      tool: 'send_to_worker',
+      args: largeArgs,
+    });
+    expect(projectMobileToolMessage(bridgedOtherServerSameTool)).toHaveProperty('mobileToolInputProjection');
+    const bridgedOtherPush = { sessionId: 's', event: { type: 'tool_use', data: bridgedOtherServerSameTool.content } };
+    expect(projectMobileToolPush('maker:event', bridgedOtherPush)).not.toBe(bridgedOtherPush);
+
+    const acpOtherServerSameTool = {
+      ...tool('Dispatch worker', largeArgs),
+      content: {
+        toolName: 'Dispatch worker',
+        mcpToolName: 'mcp:custom:send_to_worker',
+        toolUseId: 'use-1',
+        input: largeArgs,
+        turnCompleted: false,
+      },
+    };
+    expect(projectMobileToolMessage(acpOtherServerSameTool)).toHaveProperty('mobileToolInputProjection');
+    const acpOtherPush = { sessionId: 's', event: { type: 'tool_use', data: acpOtherServerSameTool.content } };
+    expect(projectMobileToolPush('maker:event', acpOtherPush)).not.toBe(acpOtherPush);
   });
 
   it('bounds plain results on UTF-8 boundaries and marks shortened rows', () => {

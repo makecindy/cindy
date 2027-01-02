@@ -51,6 +51,15 @@ function unwrapMcpBridgeCall(toolName: string, input: unknown): { toolName: stri
   return { toolName: `mcp:${server}:${tool}`, input: input.args };
 }
 
+function isStrictProtectedOrcaMcpTool(mcpToolName: string, input: unknown): boolean {
+  const parsed = parseToolName(mcpToolName);
+  if (parsed.kind !== 'mcp') return false;
+  if (parsed.server === 'cindy_orca') {
+    return PROTECTED_ORCA_CALL_TOOLS.has(parsed.tool) || isProtectedOrcaCallTool(mcpToolName, input);
+  }
+  return isOrcaCommunicationTool(mcpToolName);
+}
+
 function isProtectedOrcaTool(toolName: string, input: unknown): boolean {
   if (/(?:^|:|__)(?:create_worker|create_workers|send_to_worker)$/.test(toolName)
     || isProtectedOrcaCallTool(toolName, input)
@@ -59,9 +68,7 @@ function isProtectedOrcaTool(toolName: string, input: unknown): boolean {
   }
   const unwrapped = unwrapMcpBridgeCall(toolName, input);
   if (!unwrapped) return false;
-  return /(?:^|:|__)(?:create_worker|create_workers|send_to_worker)$/.test(unwrapped.toolName)
-    || isProtectedOrcaCallTool(unwrapped.toolName, unwrapped.input)
-    || isOrcaCommunicationTool(unwrapped.toolName);
+  return isStrictProtectedOrcaMcpTool(unwrapped.toolName, unwrapped.input);
 }
 
 function canProjectInput(toolName: unknown, input?: unknown, mcpToolName?: unknown): toolName is string {
@@ -69,7 +76,7 @@ function canProjectInput(toolName: unknown, input?: unknown, mcpToolName?: unkno
   if (['AskUserQuestion', 'ExitPlanMode', 'Edit', 'Write', 'MultiEdit', 'edit', 'write'].includes(toolName)) return false;
   if (isAgentTaskToolName(toolName) || isAgentPlanToolName(toolName)) return false;
   if (isProtectedOrcaTool(toolName, input)) return false;
-  if (typeof mcpToolName === 'string' && mcpToolName.length > 0 && isProtectedOrcaTool(mcpToolName, input)) return false;
+  if (typeof mcpToolName === 'string' && mcpToolName.length > 0 && isStrictProtectedOrcaMcpTool(mcpToolName, input)) return false;
   return true;
 }
 
