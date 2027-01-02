@@ -152,6 +152,10 @@
     "computerSettings": "コンピューターの Cindy で「プラグイン」からこのプラグインの詳細を開き、設定してください。",
     "computerSettingsTitle": "コンピューターで設定を完了してください",
     "runtimeIssue": "プラグインが予期せず停止しました。再度開くか、タスクで再試行してください。",
+    "accountReconnect": {
+      "here": "「{{device}}」の Cindy でこのプラグインを開いて再接続するか、しばらくしてからもう一度お試しください。",
+      "source": "このアカウントは別のプラグインが提供しています。「{{device}}」の Cindy でそのプラグインから再接続するか、しばらくしてからもう一度お試しください。"
+    },
     "runtimeFused": "エラーが繰り返し発生したため、プラグインを停止しました。一度無効にしてから再度有効にし、お試しください。",
     "status": {
       "offline": "コンピューターがオフラインです。接続すると使用できます。",
@@ -191,6 +195,8 @@
   "mailAttaching": "添付ファイルを追加中…",
   "mailAttachFailed": "添付ファイルを追加できませんでした。接続を確認して再試行してください。",
   "mailAttachTooLarge": "添付ファイルは1件につき16 MB以下にしてください。",
+  "mailBodyTooLong": "本文が文字数の上限を超えています。短くしてから送信してください。",
+  "mailBodyInvalidCharacter": "本文に未対応の制御文字が含まれています。削除してから送信してください。",
   "mailRemoveAttachment": "{{name}} を削除",
   "management": {
     "checkResult": "結果を確認",
@@ -369,6 +375,7 @@
       "resultUnknown": "結果を確認できません",
       "writeFailed": "設定操作を完了できません",
       "readFailed": "設定を読み込めません",
+      "accountReconnect": "アカウントの再接続が必要な可能性があります",
       "managementFailed": "操作に失敗しました",
       "confirmation": "プラグインの権限を確認"
     },

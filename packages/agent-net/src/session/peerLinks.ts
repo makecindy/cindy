@@ -10,7 +10,7 @@ export const PEER_LINK_ROUTED_METHODS = ['openLink', 'closeLink', 'invoke', 'isL
 export const PEER_LINK_MERGED_METHODS = ['onFrame', 'onPeerRouteStateChanged', 'onPeerStreamAccepted', 'onInboundPeerReleased',
   'onPeerSendProgress', 'noteRemoteControlDisabled', 'noteRemoteControlEnabled', 'getPeerLinkSnapshots', 'start', 'stop'] as const;
 
-export const PEER_LINK_CONNECTION_METHODS = ['connectNow', 'restartConnection', 'restartConnections', 'suspendConnectionsForSystemSleep', 'connectAllNow',
+export const PEER_LINK_CONNECTION_METHODS = ['connectNow', 'restartConnection', 'restartConnections', 'suspendConnectionsForSystemSleep', 'endSystemSleepHold', 'connectAllNow',
   'notifyNetworkChanged', 'waitUntilOnline', 'getStatus', 'hasOnlineConnection', 'onStatusChange', 'getConnectionEpoch',
   'getConnectionIssue', 'onConnectionIssue', 'onPresenceChanged', 'sendPresence', 'hasServerCapability', 'getSelfDeviceId',
   'sendNotify', 'onSeparateCrossAccountStatus', 'onSeparateCrossAccountIssue'] as const;
@@ -30,6 +30,7 @@ export type PeerLinks = Pick<DeviceLinkClient,
   hasPendingInvokeResult?(dst: string, requestId: string): boolean;
   hasPeerViewPackageSupport?(dst: string): boolean;
   hasActiveOutboundLink?(dst: string): boolean;
+  canReadFocusedHistory?(dst: string, sessionId: string): boolean;
   canCancelInvokeBeforeWrite?(dst: string): boolean;
   getInboundSessionToken?(dst: string): symbol | undefined;
   hasDetachedInboundSession?(dst: string, token: symbol): boolean;

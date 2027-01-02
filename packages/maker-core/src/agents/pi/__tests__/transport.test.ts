@@ -12,15 +12,15 @@ import {
   type PiTransport,
 } from '../transport.js';
 
-function makeChild(pid = 4321) {
+function makeChild(pid: number | null = 4321) {
   const child = new EventEmitter() as EventEmitter & {
-    pid: number;
+    pid: number | undefined;
     stdout: EventEmitter;
     stderr: EventEmitter;
     stdin: EventEmitter & { write: ReturnType<typeof vi.fn> };
     kill: ReturnType<typeof vi.fn>;
   };
-  child.pid = pid;
+  child.pid = pid ?? undefined;
   child.stdout = new EventEmitter();
   child.stderr = new EventEmitter();
   Object.assign(child.stdout, { destroy: vi.fn() });
@@ -30,8 +30,7 @@ function makeChild(pid = 4321) {
   return child;
 }
 
-function makeTransport(onProcessSpawned?: (pid: number) => (() => void)): { transport: PiTransport; child: ReturnType<typeof makeChild> } {
-  const child = makeChild();
+function makeTransport(onProcessSpawned?: (pid: number) => (() => void), child = makeChild()): { transport: PiTransport; child: ReturnType<typeof makeChild> } {
   mocks.spawn.mockReturnValue(child);
   const transport = createPiStdioTransport({
     onProcessSpawned,
@@ -64,6 +63,108 @@ describe('createPiStdioTransport', () => {
     makeTransport();
     const options = mocks.spawn.mock.calls[0]?.[2] as Record<string, unknown> | undefined;
     expect(options).toMatchObject({ windowsHide: true });
+  });
+
+  it('closes an unspawned process twice without signalling or arming exit timers', async () => {
+    vi.useFakeTimers();
+    const register = vi.fn();
+    const { transport, child } = makeTransport(register, makeChild(null));
+    const closed = vi.fn();
+    transport.onClose(closed);
+    const attempts = Promise.allSettled([transport.close(), transport.close()]);
+    await vi.advanceTimersByTimeAsync(8_000);
+    expect(await attempts).toEqual([{ status: 'fulfilled', value: undefined }, { status: 'fulfilled', value: undefined }]);
+    expect(child.kill).not.toHaveBeenCalled();
+    expect(register).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+    expect(child.eventNames()).toEqual(['error']);
+    expect(child.listenerCount('error')).toBe(1);
+    for (const stream of [child.stdin, child.stdout, child.stderr]) expect(stream.eventNames()).toEqual([]);
+    expect(closed).toHaveBeenCalledTimes(1);
+    await expect(transport.writeLine('{}')).rejects.toThrow(/closed/);
+    expect(child.stdin.write).not.toHaveBeenCalled();
+  });
+
+  it.each(['before', 'after'] as const)('does not signal if ENOENT arrives %s close begins', async (when) => {
+    vi.useFakeTimers();
+    const register = vi.fn();
+    const { transport, child } = makeTransport(register, makeChild(null));
+    const closed = vi.fn();
+    const error = Object.assign(new Error('spawn pi ENOENT'), { code: 'ENOENT' });
+    transport.onClose(closed);
+    if (when === 'before') child.emit('error', error);
+    const closing = transport.close();
+    if (when === 'after') child.emit('error', error);
+    child.emit('close', -2, null);
+    await closing;
+    expect(child.kill).not.toHaveBeenCalled();
+    expect(register).not.toHaveBeenCalled();
+    expect(closed).toHaveBeenCalledTimes(1);
+    expect(child.eventNames()).toEqual([]);
+    expect(vi.getTimerCount()).toBe(0);
+    if (when === 'before') expect(closed).toHaveBeenCalledWith({
+      code: null, signal: null, reason: 'pi process error: spawn pi ENOENT',
+    });
+  });
+
+  it('logs a late spawn error even when close() ran before the error event arrived', async () => {
+    const child = makeChild(null);
+    mocks.spawn.mockReturnValue(child);
+    const errorLog = vi.fn();
+    const logger = {
+      trace() {}, debug() {}, info() {}, warn() {}, error: errorLog, fatal() {},
+      child() { return this; },
+    };
+    const transport = createPiStdioTransport({
+      binaryPath: '/pi',
+      args: ['--mode', 'rpc'],
+      cwd: '/work',
+      env: {},
+      logger: logger as never,
+    });
+    const closed = vi.fn();
+    transport.onClose(closed);
+    await transport.close();
+    child.emit('error', Object.assign(new Error('spawn pi ENOENT'), { code: 'ENOENT' }));
+    expect(errorLog).toHaveBeenCalledExactlyOnceWith('pi process error', { message: 'spawn pi ENOENT' });
+    expect(child.kill).not.toHaveBeenCalled();
+    expect(closed).toHaveBeenCalledTimes(1);
+    expect(child.eventNames()).toEqual([]);
+  });
+
+  it('retries after unconfirmed termination and drains a real exit before releasing registration', async () => {
+    vi.useFakeTimers();
+    const dispose = vi.fn();
+    const register = vi.fn(() => dispose);
+    const { transport, child } = makeTransport(register);
+    const observed: string[] = [];
+    const closed = vi.fn((info) => observed.push(`exit:${info.code}`));
+    transport.onClose(closed);
+    transport.onLine((line) => observed.push(line));
+    const failure = expect(transport.close()).rejects.toThrow(/did not confirm exit after SIGKILL/);
+    expect(child.kill.mock.calls).toEqual([['SIGTERM']]);
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(child.kill.mock.calls).toEqual([['SIGTERM'], ['SIGKILL']]);
+    await vi.advanceTimersByTimeAsync(5_000);
+    await failure;
+    expect(dispose).not.toHaveBeenCalled();
+    expect(register).toHaveBeenCalledExactlyOnceWith(4321);
+
+    const retry = transport.close();
+    child.emit('exit', 23, null);
+    child.stdout.emit('data', '{"tail":true}\n');
+    await vi.advanceTimersByTimeAsync(249);
+    expect(observed).toEqual(['{"tail":true}']);
+    await vi.advanceTimersByTimeAsync(1);
+    await retry;
+    child.emit('close', 23, null);
+    expect(observed).toEqual(['{"tail":true}', 'exit:23']);
+    expect(closed).toHaveBeenCalledExactlyOnceWith({
+      code: 23, signal: null, reason: 'pi process exited (code=23, signal=null)',
+    });
+    expect(dispose).toHaveBeenCalledTimes(1);
+    expect(child.kill.mock.calls).toEqual([['SIGTERM'], ['SIGKILL'], ['SIGTERM']]);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it('close() is idempotent under concurrency (round 21 H-1 — no twin SIGTERM/SIGKILL)', async () => {

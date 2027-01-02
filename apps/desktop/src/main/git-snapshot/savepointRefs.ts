@@ -5,6 +5,14 @@ import { snapshotNoHooksArgs } from './isolatedGitExec';
 const log = createLogger('git-snapshot');
 
 export const SAVEPOINT_REF_NAMESPACE = 'refs/cindy/savepoints/';
+export const DEFAULT_SAVEPOINT_REF_TIMEOUT_MS = 5_000;
+export const SAVEPOINT_ABORT_KILL_GRACE_MS = 200;
+
+export interface SavepointRefGitOpts {
+  signal?: AbortSignal;
+  timeoutMs?: number;
+  abortKillGraceMs?: number;
+}
 
 const SAFE_SESSION_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 
@@ -41,7 +49,12 @@ export async function readSavepointTip(
   }
 }
 
-export async function deleteSavepointRef(repoRoot: string, sessionId: string): Promise<void> {
+export async function deleteSavepointRef(
+  repoRoot: string,
+  sessionId: string,
+  opts?: SavepointRefGitOpts,
+): Promise<void> {
+  if (opts?.signal?.aborted) return;
   let ref: string;
   try {
     ref = savepointRefForSession(sessionId);
@@ -50,7 +63,17 @@ export async function deleteSavepointRef(repoRoot: string, sessionId: string): P
   }
   try {
     const noHooksArgs = await snapshotNoHooksArgs();
-    await gitExec([...noHooksArgs, 'update-ref', '-d', ref], repoRoot, { avoidMacGitInstallPrompt: true });
+    if (opts?.signal?.aborted) return;
+    await gitExec([...noHooksArgs, 'update-ref', '-d', ref], repoRoot, {
+      avoidMacGitInstallPrompt: true,
+      timeoutMs: opts?.timeoutMs ?? DEFAULT_SAVEPOINT_REF_TIMEOUT_MS,
+      ...(opts?.signal
+        ? {
+            signal: opts.signal,
+            abortKillGraceMs: opts.abortKillGraceMs ?? SAVEPOINT_ABORT_KILL_GRACE_MS,
+          }
+        : {}),
+    });
   } catch (err) {
     log.debug('[savepoint-refs] delete ref failed (ignored)', {
       sessionId,
@@ -61,11 +84,21 @@ export async function deleteSavepointRef(repoRoot: string, sessionId: string): P
 
 export async function listSavepointRefs(
   repoRoot: string,
+  opts?: SavepointRefGitOpts,
 ): Promise<Array<{ sessionId: string; sha: string }>> {
   const { stdout } = await gitExec(
     ['for-each-ref', '--format=%(refname)%00%(objectname)', SAVEPOINT_REF_NAMESPACE],
     repoRoot,
-    { avoidMacGitInstallPrompt: true },
+    {
+      avoidMacGitInstallPrompt: true,
+      timeoutMs: opts?.timeoutMs ?? DEFAULT_SAVEPOINT_REF_TIMEOUT_MS,
+      ...(opts?.signal
+        ? {
+            signal: opts.signal,
+            abortKillGraceMs: opts.abortKillGraceMs ?? SAVEPOINT_ABORT_KILL_GRACE_MS,
+          }
+        : {}),
+    },
   );
   const out: Array<{ sessionId: string; sha: string }> = [];
   for (const line of stdout.split('\n')) {

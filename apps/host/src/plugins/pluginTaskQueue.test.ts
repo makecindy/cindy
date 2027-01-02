@@ -254,6 +254,7 @@ async function setup(t: TestContext) {
     taskId, create, created, submit, cancel, receipt, observe, waitFor, bind, maker, rejectedPaths, published,
     patch: (id: string, patch: Record<string, unknown>) => execution.sessionPatched!(id, patch),
     sends: () => sends, queue: () => queue,
+    hide: () => db.prepare('UPDATE sessions SET hidden_at = 1000 WHERE id = ?').run(taskId),
     message: (id: string) => message.get(taskId, id) as { role: string; content: string } | undefined,
     async reopen() {
       await queue.dispose();
@@ -408,8 +409,9 @@ test('plugin queue rebind does not infer settlement, resend or consume unrelated
   assert.equal(f.sends(), 1);
 });
 
-test('a guest whose name shows nothing is still a guest after the Host restarts with their message waiting', async t => {
+for (const hidden of [false, true]) test(`a guest whose name shows nothing is still a guest after the Host restarts with their message waiting${hidden ? ' in a hidden task' : ''}`, async t => {
   const f = await setup(t);
+  if (hidden) f.hide();
   const unprintable = '\u0001';
   const from = (id: string, isOwner: boolean) => ({
     relay: { platform: 'wechat', chatType: 'group' as const, sender: { id, name: unprintable, isOwner } },

@@ -37,6 +37,7 @@ import { PLUGIN_ENGINES_INVOKE, parseOfferedPluginEngines } from '../../shared/p
 import { currentOauthIdentityScope, trustOauthPeer } from '../plugin-oauth/desktopIdentity.js';
 import { RemotePluginOauthUnsupportedError, resolveOauthPeerIdentity } from '../plugin-oauth/identityResolver.js';
 import { deviceRejoinHints } from './rejoinHints.js';
+import { MemberPolicyPublishedError } from './memberWriteFence.js';
 import { getDeviceId } from '../authManager.js';
 import { markStartupMilestone } from '../startupTimeline.js';
 import { copyPrivateDeviceCode } from '../plugin-oauth/deviceCodeClipboard.js';
@@ -130,6 +131,7 @@ import {
   rejoinThisDevice,
   openRemoteLink,
   closeRemoteLink,
+  deviceShareCommand,
   remoteInvoke,
   providerShareHostInvoke,
   remoteSubscribe,
@@ -153,8 +155,10 @@ import {
   readDesktopWolPeerLinkIdentity,
   requestRemoteControlConsent,
 } from './index';
+import { deviceShareFailureReason } from './deviceShareManagementCore';
 import { getActiveControllers } from './dispatch.desktop';
 import { rewriteOutboundMedia, withPeerAttachmentUpload } from './outboundMedia';
+import { withoutLocalSourceMissing } from '../../shared/attachmentSafety';
 import { createDraftAttachmentUploads, readDraftAttachmentRequest, reportInterruptedAdd } from './draftAttachmentUploads.js';
 import { createSentImageRetainer } from './remoteMediaPersistentCache';
 import { withOutboundReviewConfirmation } from '../maker-ipc/reviewOutboundInput.js';
@@ -197,7 +201,7 @@ import {
   setDeviceControlEnabled,
   setPeerPathPreference,
 } from './settings-store.desktop';
-import { setAgentNetPeerPathPreference } from './agentNetRuntime.js';
+import { agentNetDialEvidence, setAgentNetPeerPathPreference } from './agentNetRuntime.js';
 import { activeOwnerScopeKey, ownerScopedUserDataPath } from '../appSessionState';
 import { setDirectoryThrottleOwnerSource } from './directoryThrottle.js';
 
@@ -219,10 +223,17 @@ import { getOfflineInboxIntentStore } from './offlineInboxIntentStore';
 import { enqueuePurge, hasPendingPurgeRecords } from './mirrorCachePurgeQueue';
 import { remotePluginIconCache } from './remotePluginIconCache';
 import {
+  claimRetiredCleanup,
+  getWindowGeneration,
+  isWindowRegistrationCurrent,
   recordSubscribe,
   recordUnsubscribe,
   recordWindowGone,
+  settleRetiredCleanup,
+  settleRetiredBatch,
   snapshotSubscriptions,
+  topicsStillUnsubscribable,
+  type WindowGoneSubscriptionBatch,
   resetDevice as resetSubscriptionRefcountForDevice,
   resetAll as resetSubscriptionRefcount,
 } from './subscriptionRefcount';
@@ -502,7 +513,16 @@ export async function handleSetEnabled(
   if (typeof enabled !== 'boolean') {
     throwIpcError('INVALID_PARAMS', 'enabled must be a boolean');
   }
-  const id = await deps.setEnabled(enabled);
+  let id: void | string;
+  try {
+    id = await deps.setEnabled(enabled);
+  } catch (error) {
+    if (error instanceof MemberPolicyPublishedError) {
+      invalidateDeviceListCoalescing();
+    }
+    throw error;
+  }
+  invalidateDeviceListCoalescing();
   return id ? { remoteControlEnabled: enabled, pending: true, confirmationId: id } : { remoteControlEnabled: enabled };
 }
 
@@ -657,7 +677,16 @@ export async function handleSetDeviceControlEnabled(
     throwIpcError('INVALID_PARAMS', 'enabled must be a boolean');
   }
   const normalizedDeviceId = deviceId.trim();
-  const disabledControlDeviceIds = await deps.setDeviceControlEnabled(normalizedDeviceId, enabled);
+  let disabledControlDeviceIds: string[];
+  try {
+    disabledControlDeviceIds = await deps.setDeviceControlEnabled(normalizedDeviceId, enabled);
+  } catch (error) {
+    if (error instanceof MemberPolicyPublishedError) {
+      invalidateDeviceListCoalescing();
+    }
+    throw error;
+  }
+  invalidateDeviceListCoalescing();
   if (!enabled) {
     resetSubscriptionRefcountForDevice(normalizedDeviceId);
     deps.clearDeviceResponsiveness?.(normalizedDeviceId);
@@ -1392,7 +1421,7 @@ export async function handleInvoke(
         && 'requireStructuredHistoryMiss' in scheduling && scheduling.requireStructuredHistoryMiss === true) {
       throwIpcError('INTERNAL', result.error.message);
     }
-    throw new Error(result.error.message);
+    throw new Error(withoutLocalSourceMissing(result.error.message));
   }
   if (channel === 'local-db:messages:around-client-id' && result.error.code === 'NOT_FOUND') {
     throwIpcError('NOT_FOUND', result.error.message.replace(/^\[NOT_FOUND\]\s*/, ''));
@@ -1529,21 +1558,44 @@ export async function handleSubscribe(
     throwIpcError('INVALID_PARAMS', 'topics is required');
   }
   const registration = Symbol();
+  const generation = getWindowGeneration(windowId);
   recordSubscribe(windowId, normalizedDeviceId, topicList, registration);
   let result: InvokeResultPayload;
   try {
     result = await deps.subscribe(normalizedDeviceId, topicList);
   } catch (err) {
     recordUnsubscribe(windowId, normalizedDeviceId, topicList, registration);
+    for (const batch of settleRetiredCleanup(windowId, normalizedDeviceId, topicList, registration, false)) {
+      void retryUnsubscribeAfterWindowGone(
+        deps.unsubscribe,
+        batch.deviceId,
+        batch.topics,
+        { batch },
+      );
+    }
     rethrowDeviceLinkError(err);
   }
   if (!result.ok) {
     recordUnsubscribe(windowId, normalizedDeviceId, topicList, registration);
+    for (const batch of settleRetiredCleanup(windowId, normalizedDeviceId, topicList, registration, false)) {
+      void retryUnsubscribeAfterWindowGone(
+        deps.unsubscribe,
+        batch.deviceId,
+        batch.topics,
+        { batch },
+      );
+    }
   } else {
-    const liveTopics = new Set(
-      snapshotSubscriptions(normalizedDeviceId).find((ref) => ref.deviceId === normalizedDeviceId)?.topics ?? [],
-    );
-    const staleTopics = topicList.filter((topic) => !liveTopics.has(topic));
+    const resumed = settleRetiredCleanup(windowId, normalizedDeviceId, topicList, registration, true);
+    const retrying = new Set<string>();
+    for (const batch of resumed) {
+      for (const topic of topicsStillUnsubscribable(batch)) retrying.add(topic);
+      void retryUnsubscribeAfterWindowGone(deps.unsubscribe, batch.deviceId, batch.topics, { batch });
+    }
+    const staleTopics = isWindowRegistrationCurrent(
+      windowId, normalizedDeviceId, topicList, generation, registration,
+    ) ? [] : topicList.filter((topic) => !retrying.has(topic) && !snapshotSubscriptions(normalizedDeviceId)
+      .find((ref) => ref.deviceId === normalizedDeviceId)?.topics.includes(topic));
     if (staleTopics.length > 0) {
       void deps.unsubscribe(normalizedDeviceId, staleTopics).catch(() => undefined);
     }
@@ -2241,19 +2293,37 @@ export async function retryUnsubscribeAfterWindowGone(
   unsubscribe: (deviceId: string, topics: string[]) => Promise<InvokeResultPayload>,
   deviceId: string,
   topics: string[],
-  opts: { attempts?: number; sleep?: (ms: number) => Promise<void> } = {},
+  opts: { attempts?: number; sleep?: (ms: number) => Promise<void>; batch?: WindowGoneSubscriptionBatch } = {},
 ): Promise<void> {
   const attempts = opts.attempts ?? 3;
   const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const eligible = opts.batch ? claimRetiredCleanup(opts.batch) : () => topics;
   for (let i = 0; i < attempts; i++) {
+    const eligibleTopics = eligible();
+    if (eligibleTopics.length === 0) return;
     try {
-      const r = await unsubscribe(deviceId, topics);
-      if (r.ok) return;
+      const r = await unsubscribe(deviceId, eligibleTopics);
+      if (r.ok) {
+        if (opts.batch) settleRetiredBatch(opts.batch, eligibleTopics);
+        return;
+      }
     } catch {
     }
     if (i < attempts - 1) await sleep(Math.min(500 * 2 ** i, 3000));
   }
+  if (opts.batch) settleRetiredBatch(opts.batch, eligible());
   log.debug(`unsubscribe after window-gone gave up: ${deviceId} topics=${topics.join(',')}`);
+}
+
+export function isCrossDocumentMainFrameNavigation(
+  detailsOrEvent: unknown,
+  inPlace?: unknown,
+  isMainFrame?: unknown,
+): boolean {
+  const details = detailsOrEvent as { isMainFrame?: unknown; isSameDocument?: unknown } | null | undefined;
+  const mainFrame = typeof details?.isMainFrame === 'boolean' ? details.isMainFrame : isMainFrame;
+  const sameDocument = typeof details?.isSameDocument === 'boolean' ? details.isSameDocument : inPlace;
+  return Boolean(mainFrame) && !sameDocument;
 }
 
 export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps(), viewerRelay?: ViewerRelay): void {
@@ -2262,7 +2332,7 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps(), v
   const diagnosticsLog = createLogger('device-link:ipc-diagnostics');
   const diagnostics = createDeviceLinkIpcDiagnostics((event, fields, level) =>
     level === 'debug' ? diagnosticsLog.debug(event, fields) : diagnosticsLog.info(event, fields),
-  );
+  undefined, agentNetDialEvidence);
   onQuit('device-link-ipc-diagnostics', diagnostics.flush, 'sync');
   const deviceCodes = new LocalDeviceCodeSessions();
   const deviceCodeScope = (event: import('electron').IpcMainInvokeEvent): string => {
@@ -2278,6 +2348,20 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps(), v
     try { return await deviceCodes.handle(scope, raw); }
     catch { throwIpcError('PRECONDITION_FAILED', 'Authorization code unavailable; retry from the current card'); }
   });
+  const manageDeviceShare = async (event: import('electron').IpcMainInvokeEvent, raw: unknown) => {
+    const scope = deviceCodeScope(event);
+    try {
+      if (scope !== deviceCodeScope(event)) throw new Error('DEVICE_SHARE_OWNER_CHANGED');
+      const result = await deviceShareCommand(raw, remoteInvoke);
+      if (scope !== deviceCodeScope(event)) throw new Error('DEVICE_SHARE_OWNER_CHANGED');
+      return result;
+    } catch (error) {
+      log.warn(`device share command failed: ${deviceShareFailureReason(error)}`);
+      throwIpcError('PRECONDITION_FAILED', 'Device sharing unavailable');
+    }
+  };
+  ipcMain.handle('device-share:manage', manageDeviceShare);
+  ipcMain.handle('device-share:prepare-project', manageDeviceShare);
   const skillConfirmations = new Set<number>();
   ipcMain.handle('device-link:confirm-skill-mutation', async (event, raw: unknown) => {
     assertTrustedAppRendererEvent(event);
@@ -2503,7 +2587,10 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps(), v
     assertTrustedAppRendererEvent(e);
     if (enabled === 'confirm-published') {
       requireDeviceLinkCapability();
-      return confirmMemberSettings(id).then(status => ({ pending: Boolean(status) }));
+      return confirmMemberSettings(id).then(status => {
+        if (!status) invalidateDeviceListCoalescing();
+        return { pending: Boolean(status) };
+      });
     }
     return gated(handleSetEnabled)(deps, enabled);
   });
@@ -2610,18 +2697,33 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps(), v
     const windowId = sender.id;
     if (destroyedAttached.has(windowId)) return;
     destroyedAttached.add(windowId);
-    onceWebContentsEvent(sender, 'destroyed', () => {
-      destroyedAttached.delete(windowId);
-      optionalReadProbeFence?.clearWindow(windowId);
-      for (const { deviceId, topics } of recordWindowGone(windowId)) {
-        if (topics.length > 0) {
+    const retireWindowSubscriptions = () => {
+      for (const batch of recordWindowGone(windowId)) {
+        if (batch.topics.length > 0) {
           void retryUnsubscribeAfterWindowGone(
             diagnostics.forWindow(deps, windowId).unsubscribe,
-            deviceId,
-            topics,
+            batch.deviceId,
+            batch.topics,
+            { batch },
           );
         }
       }
+    };
+    const offNavigation = onWebContentsEvent(sender, 'did-start-navigation', (
+      detailsOrEvent: unknown,
+      _url: string,
+      inPlace: boolean,
+      isMainFrame: boolean,
+    ) => {
+      if (isCrossDocumentMainFrameNavigation(detailsOrEvent, inPlace, isMainFrame)) retireWindowSubscriptions();
+    });
+    const offRenderProcessGone = onWebContentsEvent(sender, 'render-process-gone', retireWindowSubscriptions);
+    onceWebContentsEvent(sender, 'destroyed', () => {
+      offNavigation();
+      offRenderProcessGone();
+      destroyedAttached.delete(windowId);
+      optionalReadProbeFence?.clearWindow(windowId);
+      retireWindowSubscriptions();
     });
   };
   const invokeDepsForWindow = (sender: Electron.WebContents): DeviceLinkIpcDeps => {

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { McpAppCard } from '@/components/chat/McpAppCard';
@@ -33,6 +33,9 @@ export function PluginSessionContent({ session, ownsRoute, visible }: {
   const setReady = useCallback((ready: boolean) => setReadyState(ready ? state : undefined), [state]);
   const localActivity = useAgentIslandActivity(deviceId ? '' : session.id);
   const remoteActivity = useRemoteSessionActivity(session.id, deviceId);
+  const localAttention = Boolean(localActivity?.attention);
+  const localActivityKey = localAttention ? JSON.stringify([localActivity?.phase, localActivity?.completionToken, localActivity?.startedAtMs, localActivity?.turnGeneration, localActivity?.lastActivityAtMs]) : '';
+  const readAttempt = useRef<{ key: string; attempted: boolean; activityKey: string } | null>(null);
 
   useEffect(() => {
     if (!deviceId || !visible || !online) return;
@@ -42,8 +45,15 @@ export function PluginSessionContent({ session, ownsRoute, visible }: {
   }, [deviceId, online, session.id, visible]);
 
   useEffect(() => {
-    if (!visible || !online || readyState !== state || !(deviceId ? remoteActivity : localActivity)?.attention) return;
+    if (!visible || !online || readyState !== state || (deviceId ? !remoteActivity?.attention : !localAttention && window.electronAPI?.platform !== 'win32')) {
+      readAttempt.current = null;
+      return;
+    }
     const id = session.id;
+    const key = JSON.stringify([id, state]);
+    if (!readAttempt.current || readAttempt.current.key !== key) readAttempt.current = { key, attempted: false, activityKey: localActivityKey };
+    else if (localAttention && readAttempt.current.activityKey !== localActivityKey) readAttempt.current.attempted = false;
+    readAttempt.current.activityKey = localActivityKey;
     const owner = getDataOwnerGeneration();
     let current = true;
     let syncing = false;
@@ -51,7 +61,10 @@ export function PluginSessionContent({ session, ownsRoute, visible }: {
     const read = () => {
       if (!foreground() || !isDataOwnerGenerationCurrent(owner)) return;
       if (!deviceId) {
-        clearSystemSessionAttention(id);
+        if (!readAttempt.current?.attempted) {
+          clearSystemSessionAttention(id, 'passive', undefined, { dismissReadCompletions: true });
+          if (readAttempt.current) readAttempt.current.attempted = true;
+        }
         return;
       }
       if (syncing || getStickySessionDeviceId(id) !== deviceId) return;
@@ -66,8 +79,10 @@ export function PluginSessionContent({ session, ownsRoute, visible }: {
       }).catch(() => undefined).finally(() => { syncing = false; });
     };
     const visibilityChanged = () => {
-      if (deviceId && !foreground()) setRemoteReceiptDisplayReady(id, false);
-      else read();
+      if (!foreground()) {
+        if (readAttempt.current) readAttempt.current.attempted = false;
+        if (deviceId) setRemoteReceiptDisplayReady(id, false);
+      } else read();
     };
     read();
     window.addEventListener('focus', read);
@@ -80,7 +95,7 @@ export function PluginSessionContent({ session, ownsRoute, visible }: {
       window.removeEventListener('blur', visibilityChanged);
       document.removeEventListener('visibilitychange', visibilityChanged);
     };
-  }, [deviceId, localActivity, online, readyState, remoteActivity, session.id, state, visible]);
+  }, [deviceId, localActivityKey, localAttention, online, readyState, remoteActivity, session.id, state, visible]);
 
   return <section className="flex h-full min-h-0 flex-col" aria-label={session.title}>
     {ownsRoute && <SessionContentHeaderRegistration session={session} />}

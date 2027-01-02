@@ -642,17 +642,14 @@ function BotGlanceTabBodyInner({
     ...(activeTasks.length > 0
       ? [{ id: 'active', label: t('bots.glance.recentTasks'), hint: t('bots.glance.activeTasksHint'), items: activeTasks }]
       : []),
-    ...(data.silentTasks.length > 0
-      ? [{ id: 'silent', label: t('bots.glance.silentTasks'), items: data.silentTasks }]
-      : []),
-    ...(idleChannelTasks.length > 0
-      ? [{ id: 'channels', label: t('bots.glance.channelSessions'), items: idleChannelTasks }]
-      : []),
     ...(data.snoozed.length > 0
       ? [{ id: 'snoozed', label: t('ccAgent.sidebar.inbox.snoozed'), items: data.snoozed }]
       : []),
     ...(data.archived.length > 0
       ? [{ id: 'archived', label: t('bots.workspace.done'), items: data.archived }]
+      : []),
+    ...(idleChannelTasks.length > 0
+      ? [{ id: 'channels', label: t('bots.glance.channelSessions'), items: idleChannelTasks }]
       : []),
   ];
 

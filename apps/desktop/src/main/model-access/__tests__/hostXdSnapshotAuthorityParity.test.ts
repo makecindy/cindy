@@ -61,7 +61,7 @@ vi.mock('../credentialsStore.js', () => ({ getModelAccessCredentialsStore: () =>
 vi.mock('../../appCapabilities.js', () => ({ getAppCapabilities: () => ({ canUseCindyGateway: true }) }));
 vi.mock('../gatewayKeyRejection.js', () => ({ installCindyGatewayKeyRejectionReporter: () => {}, noteCindyGatewayKeyReplaced: () => {} }));
 vi.mock('../../cindy-brain/ghostSetupChangeBus.js', () => ({ getGhostSetupChangeBus: () => ({ emitAll: () => {} }) }));
-vi.mock('../mediaModels.js', () => ({ listExecutableMediaModels: h.listExecutableMediaModelsSpy, resetExecutableMediaModelCache: () => {} }));
+vi.mock('../mediaModels.js', () => ({ executableMediaRefreshFailures: () => 0, isExecutableMediaAnnouncementPending: () => false, noteExecutableMediaAnnounced: () => {}, listExecutableMediaModels: h.listExecutableMediaModelsSpy, resetExecutableMediaModelCache: () => {} }));
 vi.mock('../quotaCredentialState.js', () => ({ cloudQuotaOwnerKey: () => 'owner', noteQuotaCredentialStatus: () => {}, setQuotaCredentialStatusReader: () => {} }));
 vi.mock('../../maker-host/model-disable-store.js', () => ({
   migrateLegacyNamespacedModelDisableOverrides: () => {}, onProviderDisableChange: () => () => {}, readModelDisableOverrides: () => ({}),

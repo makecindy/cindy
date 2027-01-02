@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
-import type { ProviderShareOwned, ProviderShareReceived, ProviderShareRequestItem } from '@cindy/device-link';
+import type { ProviderShareInvitation, ProviderShareOwned, ProviderShareReceived, ProviderShareRequestItem } from '@cindy/device-link';
 import { PROVIDER_SHARE_IPC } from '../../../desktop/src/shared/providerShare.ts';
 import { createIpcError } from '../../../desktop/src/shared/ipc-errors.ts';
 import type { ProviderShareApprovalWindows } from '../../../desktop/src/main/device-link/providerShareApprovalWindows.ts';
@@ -27,13 +27,22 @@ const receivedShare = (shareId: string): ProviderShareReceived => ({ shareId, me
   hostDeviceId: 'device-x', deviceName: 'Studio', owner: person('Ada'), status: 'active', hostOnline: true, hostCapable: true });
 
 function runtime(key: string) {
-  const state = { current: true, owned: null as ProviderShareOwned[] | null, received: [] as ProviderShareReceived[], sequence: 0, confirmed: false };
+  const state = {
+    current: true,
+    owned: null as ProviderShareOwned[] | null,
+    received: [] as ProviderShareReceived[],
+    invitations: [] as ProviderShareInvitation[],
+    sequence: 0,
+    confirmed: false,
+  };
   const ownedListeners = new Set<() => void>(), receivedListeners = new Set<() => void>();
   const scoped = {
     current: () => state.current,
     owned: { loaded: () => state.owned, onChanged(listener: () => void) { ownedListeners.add(listener); return () => { ownedListeners.delete(listener); }; } },
     receivedShares: {
-      list: () => state.received, state: () => (state.confirmed ? 'confirmed' : 'refreshing'),
+      list: () => state.received,
+      snapshot: () => ({ invitations: state.invitations }),
+      state: () => (state.confirmed ? 'confirmed' : 'refreshing'),
       reads: { changeSequence: () => state.sequence },
       onChanged(listener: () => void) { receivedListeners.add(listener); return () => { receivedListeners.delete(listener); }; },
     },
@@ -47,8 +56,8 @@ function runtime(key: string) {
   return {
     key, state, scoped, handle,
     setOwned(next: ProviderShareOwned[]) { state.owned = next; for (const listener of [...ownedListeners]) listener(); },
-    setReceived(next: ProviderShareReceived[], confirmed = true) {
-      state.received = next; state.confirmed = confirmed; state.sequence += 1;
+    setReceived(next: ProviderShareReceived[], confirmed = true, invitations: ProviderShareInvitation[] = state.invitations) {
+      state.received = next; state.confirmed = confirmed; state.invitations = invitations; state.sequence += 1;
       for (const listener of [...receivedListeners]) listener();
     },
   };
@@ -75,11 +84,13 @@ function setup(t: TestContext) {
   });
   const sent: Record<string, unknown[][]> = { main: [], side: [] };
   const notices: { title: string; body: string; click: () => void }[] = [];
+  let openedProviders = 0;
   const desktop = createProviderShareWindowPush({
     windows: () => (['main', 'side'] as const).map(name => ({ name, webContents: { send: (...args: unknown[]) => { sent[name].push(args); } } })),
     role: window => (window.name === 'main' ? 'app' : 'sidebar'),
     currentOwner: () => world.desktopOwner,
     focusMain: () => ({ name: 'main' as const, webContents: { send: (...args: unknown[]) => { sent.main.push(args); } } }),
+    openProviders: () => { openedProviders += 1; },
     notify: (title, body, click) => { notices.push({ title, body, click }); },
     translate: (key, params) => (Object.keys(params).length ? `${key}:${Object.values(params).join('|')}` : key),
     notesChanged: () => true,
@@ -107,7 +118,7 @@ function setup(t: TestContext) {
     owner: { capture: captured },
   });
   const take = (name: 'main' | 'side') => sent[name].splice(0).map(([channel, event]) => [channel, event]);
-  return { dir, world, swap, events, desktop, detach, take, notices };
+  return { dir, world, swap, events, desktop, detach, take, notices, openedProviders: () => openedProviders };
 }
 
 test('owner requests reach the main window once per owner, quiet links stay silent and reconnects do not re-notify', t => {
@@ -204,6 +215,40 @@ test('the received list reaches the sidebar once per generation and results sett
   assert.deepEqual(f.notices.map(notice => notice.body),
     ['providerShare.notification.approvedBody:Ada|GPT', 'providerShare.notification.approvedBody:|'],
     'an approval without a preview still notifies with empty names, like the desktop');
+});
+
+test('invitation-only changes propagate from Host share events to Desktop windows, notify once and open providers on click', t => {
+  const f = setup(t);
+  const live = runtime('share-runtime:1');
+  f.swap(live);
+  const invitation: ProviderShareInvitation = {
+    shareId: 's-inv-1',
+    memberId: 'm-inv-1',
+    providerId: 'openai',
+    providerLabel: 'GPT',
+    hostDeviceId: 'device-x',
+    deviceName: 'Studio',
+    owner: person('Ada'),
+    invitedAt: '2026-12-29T00:00:00.000Z',
+    ownerPaused: false,
+  };
+  live.setReceived([], true, [invitation]);
+  assert.deepEqual(f.take('main'), [[PROVIDER_SHARE_IPC.RECEIVED_CHANGED, []]]);
+  assert.deepEqual(f.take('side'), [[PROVIDER_SHARE_IPC.RECEIVED_CHANGED, []]]);
+  assert.deepEqual(f.notices.map(notice => [notice.title, notice.body]), [
+    ['providerShare.notification.invitationTitle:Ada|GPT', 'providerShare.notification.invitationBody'],
+  ]);
+  f.notices[0]!.click();
+  assert.equal(f.openedProviders(), 1);
+
+  live.setReceived([], true, [invitation]);
+  assert.deepEqual(f.take('main'), []);
+  assert.equal(f.notices.length, 1);
+
+  live.setReceived([], true, []);
+  assert.deepEqual(f.take('main'), [[PROVIDER_SHARE_IPC.RECEIVED_CHANGED, []]]);
+  assert.deepEqual(f.take('side'), [[PROVIDER_SHARE_IPC.RECEIVED_CHANGED, []]]);
+  assert.equal(f.notices.length, 1);
 });
 
 test('the roster export writes the Host roster through the desktop save shell and refuses a roster that changed during the dialog', async t => {

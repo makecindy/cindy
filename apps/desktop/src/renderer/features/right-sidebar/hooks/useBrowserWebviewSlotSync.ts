@@ -175,6 +175,10 @@ export function useBrowserWebviewSlotSync(
       typeof IntersectionObserver === 'function' ? new IntersectionObserver(syncNow) : null;
     intersectionObserver?.observe(slot);
 
+    const layoutRoot = slot.closest('[data-layout-root]');
+    const paneObserver = layoutRoot ? new MutationObserver(syncNow) : null;
+    if (layoutRoot) paneObserver?.observe(layoutRoot, { childList: true });
+
     const onScroll = (event: Event) => {
       const target = event.target;
       if (
@@ -199,6 +203,7 @@ export function useBrowserWebviewSlotSync(
       if (rafId !== 0) cancelAnimationFrame(rafId);
       resizeObserver?.disconnect();
       intersectionObserver?.disconnect();
+      paneObserver?.disconnect();
       window.removeEventListener('resize', syncNow);
       window.removeEventListener('scroll', onScroll, true);
       document.removeEventListener('transitionrun', startTransitionTracking, true);

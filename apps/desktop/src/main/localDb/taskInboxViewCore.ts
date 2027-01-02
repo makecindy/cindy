@@ -23,6 +23,7 @@ import { parseSessionCreatedBy, type SessionCreatedBy } from '../../shared/sessi
 import { isTeammateTaskSession } from '../../shared/sessionSource.js';
 import { queryAutoRunTimings } from './autoRunTimings.js';
 import type { DbClient } from './client/DbClient.js';
+import { nonTerminalBoundaryMessage } from './sessionTerminal.js';
 import { remoteVisibleSessionSql } from './ipc/botRemoteVisibility.js';
 import {
   botDelegations,
@@ -445,6 +446,7 @@ const terminalErrorAtSql = sql<number | null>`(
   WHERE tail.session_id = sessions.id
     AND tail.rewind_at IS NULL
     AND (sessions.cleared_at IS NULL OR tail.created_at > sessions.cleared_at)
+    AND ${nonTerminalBoundaryMessage('tail')}
   ORDER BY tail.created_at DESC, tail.rowid DESC
   LIMIT 1
 )`;

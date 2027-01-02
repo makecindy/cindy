@@ -1029,13 +1029,7 @@ describe('downloadToFile — 无进展超时', () => {
 
 describe('downloadToBuffer', () => {
   it('presign-get + GET 整文件 → Buffer + contentType', async () => {
-    const ab = new Uint8Array([1, 2, 3]).buffer;
-    netFetchMock.mockResolvedValue({
-      ok: true,
-      status: 200,
-      arrayBuffer: async () => ab,
-      headers: { get: (h: string) => (h === 'content-type' ? 'image/png' : null) },
-    });
+    netFetchMock.mockResolvedValue(new Response(new Uint8Array([1, 2, 3]), { headers: { 'content-type': 'image/png' } }));
     const r = await downloadToBuffer(KEY);
     expect(apiFetch).toHaveBeenCalledWith(
       GET_PATH,
@@ -1049,6 +1043,90 @@ describe('downloadToBuffer', () => {
   it('GET 失败 → 抛错', async () => {
     netFetchMock.mockResolvedValue({ ok: false, status: 404, text: async () => '' });
     await expect(downloadToBuffer(KEY)).rejects.toThrow(/OSS GET/);
+  });
+
+  it('正文为空时返回空 Buffer', async () => {
+    netFetchMock.mockResolvedValue(new Response(null));
+    expect((await downloadToBuffer(KEY)).bytes).toHaveLength(0);
+  });
+});
+
+describe('downloadToBuffer — 无进展超时', () => {
+  const ENCRYPTED = 'agent-net-v3/encrypted-reference';
+  const never = () => new Promise<never>(() => {});
+  const halfBody = () => new Response(new ReadableStream({ start: (c) => c.enqueue(Uint8Array.of(1)) }));
+  const trickle = (bytes: Uint8Array, everyMs: number) => {
+    let next = 0;
+    return new Response(new ReadableStream({
+      pull: (c) => new Promise<void>((resolve) => setTimeout(() => {
+        if (next < bytes.length) c.enqueue(bytes.subarray(next, ++next));
+        else c.close();
+        resolve();
+      }, everyMs)),
+    }, { highWaterMark: 0 }));
+  };
+  const openEncryptedWith = (open: AgentNetMediaBackend['open']) => installAgentNetMediaBackend({
+    guard: () => () => {}, available: () => true, cacheScope: () => 'test',
+    upload: async () => null, remove: async () => {}, open,
+  });
+  const watch = (download: Promise<{ bytes: Buffer }>) => {
+    const outcome: { bytes?: number[]; code?: unknown } = {};
+    void download.then(({ bytes }) => { outcome.bytes = [...bytes]; }, (error) => { outcome.code = error.code; });
+    return outcome;
+  };
+
+  beforeEach(() => vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }));
+  afterEach(() => {
+    expect(vi.getTimerCount()).toBe(0);
+    vi.useRealTimers();
+  });
+
+  it.each([
+    ['取下载链接不返回', KEY, 8_000, () => apiFetch.mockImplementationOnce(never)],
+    ['没有响应头', KEY, 12_000, () => netFetchMock.mockImplementationOnce(never)],
+    ['正文停在一半', KEY, 15_000, () => netFetchMock.mockResolvedValueOnce(halfBody())],
+    ['加密媒体没有响应', ENCRYPTED, 12_000, () => openEncryptedWith(never)],
+    ['加密媒体正文停在一半', ENCRYPTED, 15_000, () => openEncryptedWith(async () => halfBody())],
+  ])('%s → 到时结束并报 OSS_DOWNLOAD_STALLED', async (_case, key, waitMs, stall) => {
+    stall();
+    const outcome = watch(downloadToBuffer(key));
+    await vi.advanceTimersByTimeAsync(waitMs - 1);
+    expect(outcome).toEqual({});
+    await vi.advanceTimersByTimeAsync(1);
+    expect(outcome).toEqual({ code: 'OSS_DOWNLOAD_STALLED' });
+  });
+
+  it.each([
+    ['普通对象', KEY, (response: Response) => netFetchMock.mockResolvedValueOnce(response)],
+    ['加密媒体', ENCRYPTED, (response: Response) => openEncryptedWith(async () => response)],
+  ])('%s慢但持续有数据时，总时长超过停滞时长也能下完', async (_case, key, answer) => {
+    answer(trickle(Uint8Array.of(1, 2, 3), 10_000));
+    const outcome = watch(downloadToBuffer(key));
+    await vi.advanceTimersByTimeAsync(39_999);
+    expect(outcome).toEqual({});
+    await vi.advanceTimersByTimeAsync(1);
+    expect(outcome).toEqual({ bytes: [1, 2, 3] });
+  });
+
+  it('加密媒体首块解密前，收到的密文也算进展', async () => {
+    let received: ((bytes: number) => void) | undefined;
+    openEncryptedWith((_key, _range, _signal, onByteProgress) => {
+      received = onByteProgress;
+      return new Promise((resolve) => setTimeout(() => resolve(new Response(Uint8Array.of(7))), 20_000));
+    });
+    const outcome = watch(downloadToBuffer(ENCRYPTED));
+    await vi.advanceTimersByTimeAsync(10_000);
+    received?.(65_536);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(outcome).toEqual({ bytes: [7] });
+  });
+
+  it('停滞后取消请求，不再占用连接', async () => {
+    netFetchMock.mockImplementationOnce(never);
+    const outcome = watch(downloadToBuffer(KEY));
+    await vi.advanceTimersByTimeAsync(12_000);
+    expect(outcome.code).toBe('OSS_DOWNLOAD_STALLED');
+    expect((netFetchMock.mock.calls[0]![1] as RequestInit).signal?.aborted).toBe(true);
   });
 });
 

@@ -50,6 +50,8 @@ function loadTs() {
   return cachedTs;
 }
 
+const STARTUP_ENTRY_FILE = 'apps/desktop/src/main/index.ts';
+
 export const STRICT_RULES = [
   'pkgNoAppImports',
   'rendererNoPrivilegedImports',
@@ -69,7 +71,11 @@ export const STRICT_RULES = [
   'noLocalModelVocabulary',
   'noAdHocExecutionPolicyGates',
   'noDirectFrontmatterParser',
+  'noStartupBareExit',
+  'noMainProcessFsWatch',
 ];
+
+const FS_WATCH_DETAIL = 'use watchPath from pathWatch.ts: a directory fs.watch freezes the macOS main process while fseventsd restarts';
 
 export const RATCHET_RULES = [
   'noBareConsoleLog',
@@ -82,6 +88,8 @@ export const RATCHET_RULES = [
   'memoCustomComparatorPropCoverage',
   'mobileWholeDeviceLinkSubscription',
   'mobileInlineScreenOptions',
+  'mobileCallbackOnLiveTaskState',
+  'desktopPersistentUseCallback',
 ];
 
 const LOCKED_BW_BOOLEANS = {
@@ -129,8 +137,10 @@ const STAT_FUNC_NAMES = new Set(['stat', 'lstat', 'fstat', 'statSync', 'lstatSyn
 const FRONTMATTER_PACKAGE_PREFIX = 'packages/frontmatter/';
 const FRONTMATTER_PARSER_MODULE_RE = /^gray-matter(?:\/|$)/;
 const NATIVE_MESSAGE_BOX_ALLOWLIST = new Set([
+  'apps/desktop/src/main/agent-binaries/initialEngineChoiceDialog.desktop.ts',
   'apps/desktop/src/main/agent-island/archiveConfirmation.ts',
   'apps/desktop/src/main/agent-island/service.ts',
+  'apps/desktop/src/main/attachedWindowDataCopyPrompt.ts',
   'apps/desktop/src/main/installCliCommand.ts',
   'apps/desktop/src/main/logSupport.ts',
   'apps/desktop/src/main/region-screenshot/index.ts',
@@ -169,6 +179,66 @@ const EXECUTION_POLICY_DESTRUCTIVE_HELPERS = new Set([
   'checkChannelDestructiveToolCall',
   'buildDestructiveDenyMessage',
 ]);
+const EXECUTION_POLICY_MODE_SCOPES = [
+  'apps/desktop/src/main/im/',
+  'apps/desktop/src/main/hook-control/',
+  'apps/desktop/src/main/maker-host/auto-permission-reviewer.ts',
+];
+const EXECUTION_POLICY_CONTROLLER_REL = 'packages/maker-shared/src/executionPolicy.ts';
+const PERMISSION_MODE_LITERALS = new Set(['ask', 'auto', 'bypassPermissions']);
+const REQUESTER_IDENTITY_RE = /guest|companion|owner/i;
+const PERMISSION_MODE_MEMBER_RE = /^(?:max)?(?:permission)?mode$/i;
+
+function isPermissionModeLiteral(ts, node) {
+  let expr = node;
+  while (ts.isParenthesizedExpression(expr) || ts.isAsExpression(expr)) expr = expr.expression;
+  return ts.isStringLiteralLike(expr) && PERMISSION_MODE_LITERALS.has(expr.text);
+}
+
+function isEqualityComparison(ts, node) {
+  return ts.isBinaryExpression(node) && (
+    node.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken ||
+    node.operatorToken.kind === ts.SyntaxKind.ExclamationEqualsEqualsToken
+  );
+}
+
+function isLogicalExpression(ts, node) {
+  return ts.isBinaryExpression(node) && (
+    node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken ||
+    node.operatorToken.kind === ts.SyntaxKind.BarBarToken
+  );
+}
+
+function logicalOperands(ts, node) {
+  let expr = node;
+  while (ts.isParenthesizedExpression(expr)) expr = expr.expression;
+  return isLogicalExpression(ts, expr)
+    ? [...logicalOperands(ts, expr.left), ...logicalOperands(ts, expr.right)]
+    : [expr];
+}
+
+function choosesRequesterPermissionMode(ts, sf, node) {
+  if (ts.isConditionalExpression(node)) {
+    const branches = [node.whenTrue, node.whenFalse];
+    if (!branches.some((branch) => isPermissionModeLiteral(ts, branch))) return false;
+    return REQUESTER_IDENTITY_RE.test(node.condition.getText(sf)) ||
+      branches.some((branch) => ts.isPropertyAccessExpression(branch) && PERMISSION_MODE_MEMBER_RE.test(branch.name.text));
+  }
+  if (!isLogicalExpression(ts, node) || isLogicalExpression(ts, node.parent)) return false;
+  const operands = logicalOperands(ts, node);
+  const comparesMode = (operand) => isEqualityComparison(ts, operand) &&
+    (isPermissionModeLiteral(ts, operand.left) || isPermissionModeLiteral(ts, operand.right));
+  return operands.some(comparesMode) &&
+    operands.some((operand) => !comparesMode(operand) && REQUESTER_IDENTITY_RE.test(operand.getText(sf)));
+}
+
+function comparesRequesterAuthority(ts, node) {
+  if (!isEqualityComparison(ts, node)) return false;
+  const sides = [node.left, node.right];
+  return sides.some((side) => ts.isStringLiteralLike(side) && (side.text === 'guest' || side.text === 'unknown')) &&
+    sides.some((side) => (ts.isPropertyAccessExpression(side) && side.name.text === 'requesterAuthority') ||
+      (ts.isIdentifier(side) && side.text === 'requesterAuthority'));
+}
 
 function hasOptionalChainInExpression(ts, expr) {
   let cur = expr;
@@ -571,10 +641,21 @@ export function scanFileSource(relPath, code) {
   const isLoggerFile = rel.endsWith('/logger.ts') || rel === 'apps/desktop/src/main/logger.ts';
   const inLocalDb = rel.startsWith('apps/desktop/src/main/localDb/') || rel.startsWith('apps/desktop/drizzle/');
   const isTsxOrJsx = rel.endsWith('.tsx') || rel.endsWith('.jsx');
+  const guardsFsWatch = inDesktopMain && rel !== 'apps/desktop/src/main/pathWatch.ts' &&
+    rel !== 'apps/desktop/src/main/path-watch-host/PathWatchServer.ts';
+  const fsNamespaces = new Set();
+  const accessedName = (node) => {
+    if (ts.isPropertyAccessExpression(node)) return node.name.text;
+    return ts.isElementAccessExpression(node) && ts.isStringLiteralLike(node.argumentExpression) ? node.argumentExpression.text : null;
+  };
+  const isFsObject = (node) => ts.isIdentifier(node)
+    ? fsNamespaces.has(node.text)
+    : ['promises', 'default'].includes(accessedName(node)) && isFsObject(node.expression);
   const topLevelFns = isTsxOrJsx ? collectTopLevelFunctions(ts, sf) : null;
 
   let fileReadsIno = false;
   const nonBigintStatLines = [];
+  const useCallbackAliases = new Set(['useCallback']);
 
   function checkImportSpecifier(spec, isTypeOnly, node) {
     if (inPackages && !isTypeOnly) {
@@ -595,6 +676,17 @@ export function scanFileSource(relPath, code) {
   }
 
   function visit(node) {
+    if (
+      guardsFsWatch && accessedName(node) === 'watch' && isFsObject(node.expression)
+    ) {
+      add('noMainProcessFsWatch', lineOf(sf, node), FS_WATCH_DETAIL);
+    }
+    if (
+      guardsFsWatch && ts.isNewExpression(node) && node.expression.getText(sf) === 'WorkdirWatchManager' &&
+      (node.arguments?.length ?? 0) < 2
+    ) {
+      add('noMainProcessFsWatch', lineOf(sf, node), 'pass watchPath to WorkdirWatchManager in the desktop main process');
+    }
     if (
       !rel.startsWith(FRONTMATTER_PACKAGE_PREFIX) &&
       ts.isStringLiteralLike(node) &&
@@ -630,10 +722,26 @@ export function scanFileSource(relPath, code) {
         clause.namedBindings.elements.every((el) => el.isTypeOnly)
       );
       checkImportSpecifier(node.moduleSpecifier.text, Boolean(isTypeOnly), node);
+      if (guardsFsWatch && !isTypeOnly && /^(?:node:)?fs(?:\/promises)?$/.test(node.moduleSpecifier.text)) {
+        if (clause?.name) fsNamespaces.add(clause.name.text);
+        if (clause?.namedBindings && ts.isNamespaceImport(clause.namedBindings)) fsNamespaces.add(clause.namedBindings.name.text);
+        if (clause?.namedBindings && ts.isNamedImports(clause.namedBindings)) {
+          for (const el of clause.namedBindings.elements) {
+            const importedName = el.propertyName?.text ?? el.name.text;
+            if (importedName === 'promises' || importedName === 'default') fsNamespaces.add(el.name.text);
+            if (importedName === 'watch' && !el.isTypeOnly) {
+              add('noMainProcessFsWatch', lineOf(sf, el), FS_WATCH_DETAIL);
+            }
+          }
+        }
+      }
       if (!isTypeOnly && clause?.namedBindings && ts.isNamedImports(clause.namedBindings)) {
         for (const el of clause.namedBindings.elements) {
           if (el.isTypeOnly) continue;
           const importedName = el.propertyName ? el.propertyName.text : el.name.text;
+          if (node.moduleSpecifier.text === 'react' && importedName === 'useCallback') {
+            useCallbackAliases.add(el.name.text);
+          }
           if (
             EXECUTION_POLICY_CANONICAL_MATCHERS.has(importedName) &&
             !EXECUTION_POLICY_MATCHER_IMPORT_ALLOWLIST.has(rel)
@@ -701,6 +809,16 @@ export function scanFileSource(relPath, code) {
       ts.isStringLiteral(node.moduleReference.expression)
     ) {
       checkImportSpecifier(node.moduleReference.expression.text, Boolean(node.isTypeOnly), node);
+    }
+
+    if (rel === STARTUP_ENTRY_FILE && ts.isCallExpression(node)) {
+      const callee = node.expression;
+      const bare = ts.isIdentifier(callee) && callee.text === 'exit';
+      const viaProcess = ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression)
+        && callee.expression.text === 'process' && callee.name.text === 'exit';
+      if (bare || viaProcess) {
+        add('noStartupBareExit', lineOf(sf, node), 'Electron exit returns instead of stopping; end startup with abortStartup()');
+      }
     }
 
     if (ts.isCallExpression(node)) {
@@ -803,6 +921,37 @@ export function scanFileSource(relPath, code) {
           lineOf(sf, node),
           'useDeviceLink() re-renders on every presence change; use useDeviceLinkActions() and the selectors in deviceLinkStateStore.ts',
         );
+      }
+
+      if (rel.startsWith('apps/mobile/app/sessions/') && ts.isIdentifier(node.expression) && node.expression.text === 'useCallback'
+        && ts.isVariableDeclaration(node.parent)) {
+        const deps = node.arguments[1];
+        if (deps && ts.isArrayLiteralExpression(deps)
+          && deps.elements.some((dep) => ts.isIdentifier(dep) && LIVE_TASK_STATE_NAMES.has(dep.text))) {
+          add(
+            'mobileCallbackOnLiveTaskState',
+            lineOf(sf, node),
+            'useCallback rebuilt by live task state keeps earlier renders in memory; use a plain function or useStableCallback (docs/dev-rules/mobile-development.md)',
+          );
+        }
+      }
+
+      if (DESKTOP_PERSISTENT_USE_CALLBACK_FILES.has(rel)) {
+        let callee = node.expression;
+        while (ts.isParenthesizedExpression(callee)) callee = callee.expression;
+        const isUseCallbackCall =
+          (ts.isIdentifier(callee) && useCallbackAliases.has(callee.text)) ||
+          (ts.isPropertyAccessExpression(callee) && callee.name.text === 'useCallback') ||
+          (ts.isElementAccessExpression(callee) &&
+            ts.isStringLiteralLike(callee.argumentExpression) &&
+            callee.argumentExpression.text === 'useCallback');
+        if (isUseCallbackCall) {
+          add(
+            'desktopPersistentUseCallback',
+            lineOf(sf, node),
+            'avoid useCallback in persistent desktop views (V8 closure Context linked-list leak); hoist pure render helpers to module scope or use useStableCallback for event/effect handlers',
+          );
+        }
       }
 
       if (
@@ -1023,7 +1172,26 @@ export function scanFileSource(relPath, code) {
     }
 
     if (
-      rel !== 'packages/maker-shared/src/executionPolicy.ts' &&
+      EXECUTION_POLICY_MODE_SCOPES.some((scope) => rel.startsWith(scope)) &&
+      choosesRequesterPermissionMode(ts, sf, node)
+    ) {
+      add(
+        'noAdHocExecutionPolicyGates',
+        lineOf(sf, node),
+        'do not pick a permission mode or skip confirmations by requester identity here; read evaluateImBotTurn / evaluateTurnExecutionPolicy from the unified execution policy controller',
+      );
+    }
+
+    if (rel !== EXECUTION_POLICY_CONTROLLER_REL && comparesRequesterAuthority(ts, node)) {
+      add(
+        'noAdHocExecutionPolicyGates',
+        lineOf(sf, node),
+        'do not classify requesterAuthority outside the unified execution policy controller; use isExternalAutoReviewRequester / evaluateAutoReviewPolicy',
+      );
+    }
+
+    if (
+      rel !== EXECUTION_POLICY_CONTROLLER_REL &&
       ts.isIdentifier(node) &&
       node.text === 'SUBJECT_SEAL'
     ) {
@@ -1125,8 +1293,27 @@ function walkSourceFiles(rootDir, gitFiles) {
   return files.sort();
 }
 
+const LIVE_TASK_STATE_NAMES = new Set([
+  'connectionEpoch',
+  'controlBusy',
+  'currentSession',
+  'outboxConnectionDispatchBlocked',
+  'remoteHistoryAvailable',
+  'remoteSessionRunning',
+]);
+
+const DESKTOP_PERSISTENT_USE_CALLBACK_FILES = new Set([
+  'apps/desktop/src/renderer/features/cc-agent/CCAgentSidebarUpper.tsx',
+  'apps/desktop/src/renderer/components/layout/MainLayout.tsx',
+  'apps/desktop/src/renderer/features/cc-agent/hooks/useSidebarFilter.ts',
+  'apps/desktop/src/renderer/features/cc-agent/CCAgentSessionView.tsx',
+  'apps/desktop/src/renderer/components/new-chat/ChatInput.tsx',
+  'apps/desktop/src/renderer/features/right-sidebar/RightSidebarShell.tsx',
+  'apps/desktop/src/renderer/features/cc-agent/sidebar/SessionItem.tsx',
+]);
+
 const FAST_PREFILTER_RE =
-  /apps\/(?:desktop|mobile)|['"`](?:electron|node:)|\bimport\s*\(|\bconsole\.log\b|\bBrowserWindow\b|\bonHeadersReceived\b|\bsetWindowOpenHandler\b|\bsetPermissionRequestHandler\b|will-navigate|will-redirect|\bIpcErrorCode\b|\.message\.match\b|\banimate-(?:spinner|spin|pulse|bounce|ping)\b|\bsendSync\b|\.prepare\s*\(|\.ino\b|\b0n\b|\bisInteger\s*\(|\bmemo\s*(?:<[^>]*>)?\s*\(|\bshowMessageBox\b|\bforceConfirmToolCall\b|\bchannel(?:Guest)?ForceConfirm(?:Mutating)?ToolCall\b|\bsharedTaskGuestForceConfirmToolCall\b|\bcreateSharedTaskGuestMemoryTurnPolicy\b|\bcheck(?:Channel)?DestructiveToolCall\b|\bbuildDestructiveDenyMessage\b|\bSUBJECT_SEAL\b|\buseDeviceLink\s*\(|<Stack\.Screen\b|['"`]gray-matter\b/;
+  /apps\/(?:desktop|mobile)|['"`](?:electron|node:)|\bimport\s*\(|\bconsole\.log\b|\bBrowserWindow\b|\bonHeadersReceived\b|\bsetWindowOpenHandler\b|\bsetPermissionRequestHandler\b|will-navigate|will-redirect|\bIpcErrorCode\b|\.message\.match\b|\banimate-(?:spinner|spin|pulse|bounce|ping)\b|\bsendSync\b|\.prepare\s*\(|\.ino\b|\b0n\b|\bisInteger\s*\(|\bmemo\s*(?:<[^>]*>)?\s*\(|\bshowMessageBox\b|\bforceConfirmToolCall\b|\bchannel(?:Guest)?ForceConfirm(?:Mutating)?ToolCall\b|\bsharedTaskGuestForceConfirmToolCall\b|\bcreateSharedTaskGuestMemoryTurnPolicy\b|\bcheck(?:Channel)?DestructiveToolCall\b|\bbuildDestructiveDenyMessage\b|\bSUBJECT_SEAL\b|\buseDeviceLink\s*\(|\b(?:connectionEpoch|controlBusy|currentSession|outboxConnectionDispatchBlocked|remoteHistoryAvailable|remoteSessionRunning)\b|<Stack\.Screen\b|['"`]gray-matter\b/;
 
 export function scanRepository(rootDir = ROOT) {
   const allHits = [];
@@ -1138,6 +1325,7 @@ export function scanRepository(rootDir = ROOT) {
       rel !== 'apps/desktop/forge.config.ts' &&
       !rel.startsWith('apps/desktop/src/preload/') &&
       !rel.endsWith('Core.ts') &&
+      !DESKTOP_PERSISTENT_USE_CALLBACK_FILES.has(rel) &&
       !FAST_PREFILTER_RE.test(code)
     ) {
       continue;

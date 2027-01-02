@@ -62,7 +62,7 @@ import { dataOwnerStorageKey } from '../../dataOwnerPath.js';
 import { registerFileBrowserDeviceOp } from '../../file-browser/device-op.js';
 import { configureAppDataDir, configureUserDataDir } from '../../userDataPath.js';
 import { runDeviceLinkInvokeContext } from '../invoke-context.js';
-import { resolveAuthorizedMedia } from '../mediaFetch.js';
+import { resolveAuthorizedMedia } from '../mediaFetch.desktop.js';
 import { assertSharedTaskInvoke, captureSharedTaskPush, setSharedTaskDispatchHost, type SharedTaskPeerCapture } from '../sharedTaskDispatch.js';
 import { admitSharedTaskFsWatchTopics } from '../sharedTaskFileAccess.js';
 import type { SharedTaskHost } from '../sharedTaskHost.js';

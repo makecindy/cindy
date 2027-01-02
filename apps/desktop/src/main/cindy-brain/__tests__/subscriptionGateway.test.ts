@@ -1,4 +1,3 @@
-import fs from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createModelRequestIdentity, MODEL_REQUEST_USAGE } from '@cindy/maker-core/tool-lifecycle';
 
@@ -35,6 +34,7 @@ import { createGhostProductionCallbacks } from './ghostProductionCallbacksFixtur
 import { createGhostSessionNotifier } from '../ghostTaskObserversCore.js';
 import { createSubscriptionGatewayReader } from '../runtimePluginHostCore.js';
 import { GhostNotificationIndex } from '../ghostNotificationIndex.js';
+import { setPathWatchBackend, type PathWatchBackend } from '../../pathWatch.js';
 import { GhostTaskEventIndex } from '../taskEventIndex.js';
 import { decodeCursor } from '@cindy/mcps/history-cursor';
 import { GHOST_COMPOSER_STATE_TOPIC, GHOST_COMPOSER_STATE_EVENT, type GhostComposerState } from '@cindy/plugin-protocol';
@@ -383,6 +383,31 @@ describe('indexed task content and state events', () => {
     expect(lookup).toHaveBeenCalledTimes(count);
   });
 
+  it('counts each hook delivered even when the decision is allow, without counting topic fanout', async () => {
+    const g = ghost('reader', { hooks: ['will-user-message'], topics: ['message'] });
+    const observed = vi.fn();
+    const sent = vi.fn(() => true);
+    const gateway = createSubscriptionGatewayReader({ availableGhosts: () => [g],
+      listGhostNotificationCandidates: async () => [g], findGhostNotificationTarget: () => g,
+      getGhostRuntime: () => ({ stateOf: () => 'running', spawn: async () => ({ ok: true }) }),
+      sendToGhostLogic(id, payload) {
+        if ('hookId' in payload && payload.hookId) queueMicrotask(() => gateway.handleVerdict(id, {
+          type: 'event-verdict', hookId: payload.hookId, action: observed.mock.calls.length === 10 ? 'block' : 'allow',
+        }));
+        return sent();
+      },
+      onHookDelivered: observed, broadcastGhostWindowPush: vi.fn(), log: { info: vi.fn(), warn: vi.fn() },
+    }).getGhostSubscriptionGateway();
+    gateway.publishIndexed([g], 'message', 'did-message-created', { sessionId: 'task' });
+    for (let i = 0; i < 10; i++) {
+      const verdict = await gateway.screenUserMessage({ sessionId: 'task', text: 'test' });
+      expect(verdict.action).toBe(i === 9 ? 'block' : 'allow');
+    }
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(sent).toHaveBeenCalledTimes(11);
+    expect(observed).toHaveBeenCalledTimes(10);
+  });
+
   it('delivers native recovery only to the exact running install without reading receipts', async () => {
     const g = ghost('reader', { topics: ['native-recovery'] });
     let exactInstallRunning = false;
@@ -718,7 +743,8 @@ const TURN_DATA = { sessionId: 's1', agent: 'claude-code' };
 
 describe('asynchronous notification discovery', () => {
   it.each(['created', 'archived', 'switched', 'updated'] as const)('scans once per %s event without filesystem watchers', async (kind) => {
-    const watch = vi.spyOn(fs, 'watch').mockImplementation(() => { throw new Error('watch unavailable'); });
+    const watch = vi.fn<PathWatchBackend>(() => { throw new Error('watch unavailable'); });
+    const restoreWatch = setPathWatchBackend(watch);
     const subscriber = ghost('a', { topics: ['session'] });
     const scan = vi.fn(async () => [subscriber]);
     const index = new GhostNotificationIndex({ roots: () => [process.cwd()], scan });
@@ -741,7 +767,7 @@ describe('asynchronous notification discovery', () => {
       expect(scan).toHaveBeenCalledTimes(2);
     } finally {
       index.dispose();
-      watch.mockRestore();
+      restoreWatch();
     }
   });
 
@@ -1562,6 +1588,34 @@ describe('will-assistant-message 出口钩子拦截(screenAssistantMessage)', ()
       html: '<div>卡片</div>',
       height: 180,
       text: '润色版',
+      rewriteBy: { ghostId: 'h1', ghostName: '意识h1' },
+    });
+  });
+
+  it('先渲染再改写也保留卡片和最后一次改写的来源', async () => {
+    const { gw, sent, running } = makeGateway({ listGhosts: () => OUT_GHOSTS });
+    running.add('h1').add('h2');
+    const result = gw.screenAssistantMessage({ sessionId: 's1', text: '原文' });
+    gw.handleVerdict('h1', {
+      type: 'event-verdict',
+      hookId: (sent[0].payload as { hookId: string }).hookId,
+      action: 'render',
+      html: '<div>图表</div>',
+    });
+    await vi.waitFor(() => expect(sent).toHaveLength(2));
+    gw.handleVerdict('h2', {
+      type: 'event-verdict',
+      hookId: (sent[1].payload as { hookId: string }).hookId,
+      action: 'rewrite',
+      text: '最终正文',
+    });
+    expect(await result).toEqual({
+      action: 'render',
+      ghostId: 'h1',
+      ghostName: '意识h1',
+      html: '<div>图表</div>',
+      text: '最终正文',
+      rewriteBy: { ghostId: 'h2', ghostName: '意识h2' },
     });
   });
 

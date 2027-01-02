@@ -332,4 +332,220 @@ describe('PiRpcProcess close semantics (bridge-disconnect vs explicit close)', (
       command: 'steer',
     });
   });
+
+  it('rejects pending prompt immediately during a hanging killRemoteSession, stops progress refreshes, and keeps deduplicating close without timing out', async () => {
+    vi.useFakeTimers();
+    try {
+      const { transport, emitLine } = makeFakeTransport();
+      const closeSpy = vi.fn(async () => {});
+      transport.close = closeSpy;
+      let resolveKill!: () => void;
+      const killRemoteSession = vi
+        .fn<() => Promise<void>>()
+        .mockImplementationOnce(() => new Promise<void>((resolve) => { resolveKill = resolve; }));
+      (transport as unknown as { killRemoteSession: unknown }).killRemoteSession = killRemoteSession;
+      const { proc, onExit } = makeProc({ transport });
+
+      const observed: {
+        pending: { ok: true } | { ok: false; err: unknown } | null;
+        close: { status: 'resolved' } | { status: 'rejected'; err: unknown } | null;
+      } = { pending: null, close: null };
+      const pending = proc.request(
+        { type: 'prompt' },
+        {
+          timeoutMs: 600_000,
+          refreshTimeoutOnEvent: (event) => event.type === 'compaction_start',
+        },
+      );
+      void pending.then(
+        () => { observed.pending = { ok: true }; },
+        (err: unknown) => { observed.pending = { ok: false, err }; },
+      );
+
+      const closePromise = proc.close();
+      void closePromise.then(
+        () => { observed.close = { status: 'resolved' }; },
+        (err: unknown) => { observed.close = { status: 'rejected', err }; },
+      );
+      expect(killRemoteSession).toHaveBeenCalledTimes(1);
+
+      for (let i = 0; i < 6; i += 1) await Promise.resolve();
+      expect(observed.pending).not.toBeNull();
+      expect(observed.pending).toMatchObject({ ok: false });
+      if (observed.pending && !observed.pending.ok) {
+        expect(String(observed.pending.err)).toMatch(/pi RPC transport is closed/);
+      }
+      expect(onExit).not.toHaveBeenCalled();
+
+      emitLine(JSON.stringify({ type: 'compaction_start', reason: 'threshold' }));
+      await expect(proc.request({ type: 'get_state' })).rejects.toThrow(/pi RPC transport is closed/);
+      expect(vi.getTimerCount()).toBe(0);
+
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(observed.close).toBeNull();
+      expect(closeSpy).not.toHaveBeenCalled();
+
+      const secondClose = proc.close();
+      expect(secondClose).toBe(closePromise);
+      expect(killRemoteSession).toHaveBeenCalledTimes(1);
+
+      resolveKill();
+      await expect(closePromise).resolves.toBeUndefined();
+      await expect(secondClose).resolves.toBeUndefined();
+      expect(observed.close).toEqual({ status: 'resolved' });
+      expect(closeSpy).toHaveBeenCalledTimes(1);
+      expect(killRemoteSession).toHaveBeenCalledTimes(1);
+      expect(onExit).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('converts synchronous killRemoteSession throw into killError, closes local transport, and allows retry', async () => {
+    const { transport } = makeFakeTransport();
+    const closeSpy = vi.fn(async () => {});
+    transport.close = closeSpy;
+    const killRemoteSession = vi
+      .fn<() => Promise<void>>()
+      .mockImplementationOnce(() => { throw new Error('sync bridge failure'); })
+      .mockResolvedValueOnce(undefined);
+    (transport as unknown as { killRemoteSession: unknown }).killRemoteSession = killRemoteSession;
+    const { proc } = makeProc({ transport });
+
+    const pending = proc.request({ type: 'get_state' });
+    await expect(proc.close()).rejects.toThrow(/sync bridge failure.*remote daemon session may still be running/);
+    await expect(pending).rejects.toThrow(/pi RPC transport is closed/);
+    expect(closeSpy).toHaveBeenCalledTimes(1);
+    expect(killRemoteSession).toHaveBeenCalledTimes(1);
+
+    await expect(proc.close()).resolves.toBeUndefined();
+    expect(killRemoteSession).toHaveBeenCalledTimes(2);
+    expect(closeSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('rejects pending requests when transport.close resolves without onClose and caps late onExit to once', async () => {
+    vi.useFakeTimers();
+    try {
+      const { transport } = makeFakeTransport();
+      transport.close = vi.fn(async () => {});
+      const { proc, onExit } = makeProc({ transport });
+      const closeHandler = (transport.onClose as unknown as { mock: { calls: unknown[][] } }).mock.calls[0][0] as (
+        info: { code: number | null; signal: NodeJS.Signals | null; reason: string },
+      ) => void;
+
+      let settleCount = 0;
+      const pending = proc.request({ type: 'get_state' }, { timeoutMs: 60_000 });
+      void pending.then(
+        () => { settleCount += 1; },
+        () => { settleCount += 1; },
+      );
+
+      await expect(proc.close()).resolves.toBeUndefined();
+      for (let i = 0; i < 6; i += 1) await Promise.resolve();
+      expect(settleCount).toBe(1);
+      expect(vi.getTimerCount()).toBe(0);
+      expect(onExit).not.toHaveBeenCalled();
+
+      closeHandler({ code: 0, signal: null, reason: 'late close 1' });
+      closeHandler({ code: 0, signal: null, reason: 'late close 2' });
+      expect(settleCount).toBe(1);
+      expect(onExit).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('settles pending requests before killRemoteSession rejects, deduplicates concurrent close, retries on third close, and warns on late response', async () => {
+    const { transport, emitLine } = makeFakeTransport();
+    let rejectKill!: (err: Error) => void;
+    const killRemoteSession = vi
+      .fn<() => Promise<void>>()
+      .mockImplementationOnce(() => new Promise<void>((_resolve, reject) => { rejectKill = reject; }))
+      .mockResolvedValueOnce(undefined);
+    (transport as unknown as { killRemoteSession: unknown }).killRemoteSession = killRemoteSession;
+    const { proc, logger } = makeProc({ transport });
+
+    const p1 = proc.request({ type: 'get_state' });
+    const p2 = proc.request({ type: 'prompt' });
+    const id1 = (JSON.parse(transport.writeLine.mock.calls[0][0] as string) as { id: string }).id;
+    const id2 = (JSON.parse(transport.writeLine.mock.calls[1][0] as string) as { id: string }).id;
+
+    let count1 = 0;
+    let count2 = 0;
+    void p1.then(() => { count1 += 1; }, () => { count1 += 1; });
+    void p2.then(() => { count2 += 1; }, () => { count2 += 1; });
+
+    const c1 = proc.close();
+    const c2 = proc.close();
+    expect(c1).toBe(c2);
+    expect(killRemoteSession).toHaveBeenCalledTimes(1);
+
+    for (let i = 0; i < 6; i += 1) await Promise.resolve();
+    expect(count1).toBe(1);
+    expect(count2).toBe(1);
+
+    rejectKill(new Error('relay offline'));
+    const [r1, r2] = await Promise.allSettled([c1, c2]);
+    expect(r1.status).toBe('rejected');
+    expect(r2.status).toBe('rejected');
+    if (r1.status === 'rejected') expect(String(r1.reason)).toMatch(/remote daemon session may still be running/);
+    if (r2.status === 'rejected') expect(String(r2.reason)).toMatch(/remote daemon session may still be running/);
+
+    await expect(proc.close()).resolves.toBeUndefined();
+    expect(killRemoteSession).toHaveBeenCalledTimes(2);
+
+    emitLine(JSON.stringify({ type: 'response', id: id1, command: 'get_state', success: true, data: {} }));
+    emitLine(JSON.stringify({ type: 'response', id: id2, command: 'prompt', success: true, data: {} }));
+    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('unmatched response'), expect.objectContaining({ command: 'get_state' }));
+    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('unmatched response'), expect.objectContaining({ command: 'prompt' }));
+    expect(count1).toBe(1);
+    expect(count2).toBe(1);
+  });
+
+  it('deduplicates re-entrant close triggered synchronously from local transport onExit', async () => {
+    const { transport } = makeFakeTransport();
+    let inner: Promise<void> | undefined;
+    const { proc } = makeProc({
+      transport,
+      onExit: () => {
+        inner = proc.close();
+      },
+    });
+    const outer = proc.close();
+    await outer;
+    expect(transport.close).toHaveBeenCalledTimes(1);
+    expect(inner).toBe(outer);
+  });
+
+  it('deduplicates re-entrant close triggered synchronously while killRemoteSession emits onClose', async () => {
+    const { transport } = makeFakeTransport();
+    let inner: Promise<void> | undefined;
+    let onCloseCount = 0;
+    const onExit = vi.fn(() => {
+      inner = proc.close();
+    });
+    const { proc } = makeProc({ transport, onExit });
+    const closeHandler = (
+      transport.onClose as unknown as { mock: { calls: unknown[][] } }
+    ).mock.calls[0][0] as (info: {
+      code: number | null;
+      signal: NodeJS.Signals | null;
+      reason: string;
+    }) => void;
+    const killRemoteSession = vi.fn(async () => {
+      if (onCloseCount === 0) {
+        onCloseCount += 1;
+        closeHandler({ code: 0, signal: null, reason: 'remote close during kill' });
+      }
+    });
+    (transport as unknown as { killRemoteSession: unknown }).killRemoteSession = killRemoteSession;
+
+    const outer = proc.close();
+    await outer;
+    expect(killRemoteSession).toHaveBeenCalledTimes(1);
+    expect(transport.close).toHaveBeenCalledTimes(1);
+    expect(inner).toBe(outer);
+    expect(onExit).toHaveBeenCalledTimes(1);
+  });
 });

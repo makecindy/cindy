@@ -37,6 +37,7 @@ const ACTIVE_QUEUE_STATUSES = [
   'waiting_desktop',
 ] as const;
 const CONTROL_COMMANDS = new Set(['/stop', '/stop all']);
+const CINDY_MEDIA_BLOB_URL_RE = /^cindy-media:\/\/blobs\/([a-f0-9]{64})(\.[a-z0-9]{1,15})$/;
 const RUNNING_STATUSES = [
   'dispatching',
   'accepted_running',
@@ -161,6 +162,7 @@ export function wechatCommitPollBatch(
     const duplicateTaskIds: string[] = [];
     const rejectedTaskIds: string[] = [];
     const acceptedTaskIds = new Set<string>();
+    const acceptedPayloads = new Map<string, string>();
     const insertInbox = db.prepare(
       `INSERT OR IGNORE INTO wechat_inbox (
         id, binding_epoch, platform_message_id, platform_seq, peer_id,
@@ -209,6 +211,7 @@ export function wechatCommitPollBatch(
       if (status === 'pending') {
         queuedTasks += 1;
         acceptedTaskIds.add(message.id);
+        acceptedPayloads.set(message.id, message.payloadJson);
         continue;
       }
 
@@ -231,7 +234,10 @@ export function wechatCommitPollBatch(
       );
     }
 
-    commitMediaBlobs(db, mediaBlobs, mediaRefs, acceptedTaskIds);
+    const canonicalBlobs = commitMediaBlobs(db, mediaBlobs, mediaRefs, acceptedTaskIds);
+    if (canonicalBlobs.size > 0) {
+      reconcileAcceptedPayloads(db, bindingEpoch, acceptedPayloads, canonicalBlobs);
+    }
     commitMediaRefs(db, mediaRefs, acceptedTaskIds);
     commitFileAttachments(db, fileAttachments, acceptedTaskIds, bindingEpoch);
 
@@ -1081,7 +1087,7 @@ function commitMediaBlobs(
   mediaBlobs: unknown[],
   mediaRefs: unknown[],
   acceptedTaskIds: ReadonlySet<string>,
-): void {
+): Map<string, { ext: string; mimeType: string }> {
   const referencedHashes = new Set<string>();
   for (let index = 0; index < mediaRefs.length; index += 1) {
     const item = asRecord(mediaRefs[index], `mediaRefs.${index}`);
@@ -1091,6 +1097,7 @@ function commitMediaBlobs(
     }
   }
   const suppliedHashes = new Set<string>();
+  const canonicalBlobs = new Map<string, { ext: string; mimeType: string }>();
   const findBlob = db.prepare(
     'SELECT ext, mime_type AS mimeType, bytes FROM media_blobs WHERE hash = ?',
   );
@@ -1117,20 +1124,104 @@ function commitMediaBlobs(
     const lastAccessAt = expectTimestamp(item.lastAccessAt, `mediaBlobs.${index}.lastAccessAt`);
     const existing = findBlob.get(hash) as
       { ext: string; mimeType: string; bytes: number } | undefined;
-    if (
-      existing &&
-      (existing.ext !== ext || existing.mimeType !== mimeType || existing.bytes !== bytes)
-    ) {
-      throw invariantViolation(`media metadata mismatch for hash ${hash}`);
+    if (existing) {
+      if (existing.bytes !== bytes) {
+        throw invariantViolation(`media metadata mismatch for hash ${hash}`);
+      }
+      if (existing.ext !== ext || existing.mimeType !== mimeType) {
+        canonicalBlobs.set(hash, { ext: existing.ext, mimeType: existing.mimeType });
+      }
     }
     upsertBlob.run(hash, ext, mimeType, bytes, isCache ? 1 : 0, createdAt, lastAccessAt);
     suppliedHashes.add(hash);
   }
   for (const hash of referencedHashes) {
-    if (!suppliedHashes.has(hash) && !findBlob.get(hash)) {
-      throw invalidArgs(`mediaRefs references unknown hash ${hash}`);
+    if (!suppliedHashes.has(hash)) {
+      const existing = findBlob.get(hash) as
+        { ext: string; mimeType: string; bytes: number } | undefined;
+      if (!existing) {
+        throw invalidArgs(`mediaRefs references unknown hash ${hash}`);
+      }
+      canonicalBlobs.set(hash, { ext: existing.ext, mimeType: existing.mimeType });
     }
   }
+  return canonicalBlobs;
+}
+
+function reconcileAcceptedPayloads(
+  db: Database.Database,
+  bindingEpoch: string,
+  acceptedPayloads: ReadonlyMap<string, string>,
+  canonicalBlobs: ReadonlyMap<string, { ext: string; mimeType: string }>,
+): void {
+  const updatePayload = db.prepare(
+    'UPDATE wechat_inbox SET payload_json = ? WHERE binding_epoch = ? AND id = ?',
+  );
+  for (const [taskId, payloadJson] of acceptedPayloads) {
+    const rewritten = alignPayloadMediaReferences(payloadJson, canonicalBlobs);
+    if (rewritten !== null) {
+      updatePayload.run(rewritten, bindingEpoch, taskId);
+    }
+  }
+}
+
+function alignPayloadMediaReferences(
+  payloadJson: string,
+  canonicalBlobs: ReadonlyMap<string, { ext: string; mimeType: string }>,
+): string | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(payloadJson);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+  const payload = parsed as Record<string, unknown>;
+  if (!Array.isArray(payload.attachments) || payload.attachments.length === 0) return null;
+
+  let changed = false;
+  const nextAttachments = payload.attachments.map((entry) => {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return entry;
+    const attachment = entry as Record<string, unknown>;
+    if (attachment.storage !== 'cindy-media' || typeof attachment.url !== 'string') return entry;
+    const match = CINDY_MEDIA_BLOB_URL_RE.exec(attachment.url);
+    if (!match) return entry;
+    const hash = match[1]!;
+    const currentExt = match[2]!;
+    const canonical = canonicalBlobs.get(hash);
+    if (!canonical) return entry;
+
+    const nextUrl = `cindy-media://blobs/${hash}${canonical.ext}`;
+    let nextAbsPath = attachment.absPath;
+    if (typeof attachment.absPath === 'string' && currentExt !== canonical.ext) {
+      const fileName = `${hash}${currentExt}`;
+      const boundaryIndex = attachment.absPath.length - fileName.length - 1;
+      const atBoundary =
+        boundaryIndex < 0 ||
+        attachment.absPath[boundaryIndex] === '/' ||
+        attachment.absPath[boundaryIndex] === '\\';
+      if (attachment.absPath.endsWith(fileName) && atBoundary) {
+        nextAbsPath = `${attachment.absPath.slice(0, -currentExt.length)}${canonical.ext}`;
+      }
+    }
+    if (
+      nextUrl === attachment.url &&
+      nextAbsPath === attachment.absPath &&
+      canonical.mimeType === attachment.mimeType
+    ) {
+      return entry;
+    }
+    changed = true;
+    return {
+      ...attachment,
+      url: nextUrl,
+      absPath: nextAbsPath,
+      mimeType: canonical.mimeType,
+    };
+  });
+
+  if (!changed) return null;
+  return JSON.stringify({ ...payload, attachments: nextAttachments });
 }
 
 function commitMediaRefs(

@@ -17,6 +17,7 @@ import { createTaskArchiveEngine } from './engine.js';
 import { createTaskArchiveScheduler } from './scheduler.js';
 import {
   ARCHIVE_CANDIDATE_SELECT,
+  IDLE_ARCHIVE_CANDIDATE_SELECT,
   safeArchiveSkipReason,
   type ArchiveCandidateRow,
   type ArchiveProtection,
@@ -147,6 +148,7 @@ export async function archiveSessionsSafely(
     const changed = await setSessionsStatusInDb(safeIds, 'archived', {
       isBusyForArchive: isTaskBusyForArchive,
       beforeMutation: guardUnderRouteLock(safeIds),
+      requireNoWorktree: true,
     });
     return { changed, skipped };
   } catch (err) {
@@ -169,6 +171,7 @@ export async function archiveSessionsSafely(
         const rows = await setSessionsStatusInDb([id], 'archived', {
           isBusyForArchive: isTaskBusyForArchive,
           beforeMutation: guardUnderRouteLock([id]),
+          requireNoWorktree: true,
         });
         changed.push(...rows);
       } catch (itemErr) {
@@ -186,7 +189,9 @@ export async function archiveSessionsSafely(
               ? 'not_found'
               : itemErr.message.includes('still running')
                 ? 'running'
-                : 'managed');
+                : itemErr.message.includes('has a worktree')
+                  ? 'worktree'
+                  : 'managed');
           skipped.push({ sessionId: id, reason: fallbackReason });
         } else {
           throw itemErr;
@@ -216,12 +221,12 @@ export const taskArchiveEngine = createTaskArchiveEngine({
   },
   list: (afterId) =>
     getDbClient().query<ArchiveCandidateRow>(
-      `${ARCHIVE_CANDIDATE_SELECT}
+      `${IDLE_ARCHIVE_CANDIDATE_SELECT}
     WHERE s.status = 'active' AND s.id > ? ORDER BY s.id LIMIT 128`,
       [afterId],
     ),
   read: (id) =>
-    getDbClient().queryOne<ArchiveCandidateRow>(`${ARCHIVE_CANDIDATE_SELECT} WHERE s.id = ?`, [id]),
+    getDbClient().queryOne<ArchiveCandidateRow>(`${IDLE_ARCHIVE_CANDIDATE_SELECT} WHERE s.id = ?`, [id]),
   protection: () => (runtime && platform ? platform.protection() : unavailable),
   busy: isTaskBusyForArchive,
   waiting: (id) => runtime?.waiting(id) ?? false,
@@ -289,4 +294,8 @@ export function configureTaskArchiveRuntime(next: typeof runtime): void {
   runtime = next;
   taskArchiveEngine.invalidate();
   refreshTaskArchiveReadiness();
+}
+
+export function isTaskArchiveRuntimeSessionBusy(sessionId: string): boolean | null {
+  return runtime ? runtime.busy(sessionId) : null;
 }

@@ -54,15 +54,17 @@ const endpointFields = {
 } satisfies ResultFields<LocalProviderImportItem['endpoints'][number]>;
 type Cost = NonNullable<DiscoveredModel['discoveredCost']>;
 type Metadata = NonNullable<DiscoveredModel['discoveredMetadata']>;
-function modelFields(path: string, imageCatalog: boolean) {
+type CatalogVersion = 1 | 2 | 3;
+function modelFields(path: string, version: CatalogVersion) {
   const prices = { input: opt, output: opt, cacheRead: opt, cacheWrite: opt } satisfies ResultFields<Omit<Cost, 'tiers'>>;
   const model = {
     id: req, name: req, opaqueModelId: opt, discoverySnapshotId: opt, discoveredSource: opt,
     supportsUltrafastMode: opt, contextWindow: opt, discoveredCost: opt, discoveredMetadata: opt,
-  } satisfies ResultFields<Omit<DiscoveredModel, 'openRouterTextOnly'>>;
-  const extended = { ...model, openRouterTextOnly: opt } satisfies ResultFields<DiscoveredModel>;
+  } satisfies ResultFields<Omit<DiscoveredModel, 'openRouterTextOnly' | 'nativeApiInferred'>>;
+  const extended = { ...model, openRouterTextOnly: opt } satisfies ResultFields<Omit<DiscoveredModel, 'nativeApiInferred'>>;
+  const current = { ...extended, nativeApiInferred: opt } satisfies ResultFields<DiscoveredModel>;
   return {
-    [path]: imageCatalog ? extended : model,
+    [path]: version === 3 ? current : version === 2 ? extended : model,
     [path + '.discoveredSource']: {
       kind: req, providerId: req, label: opt, discoveredName: opt, snapshotId: opt,
     } satisfies ResultFields<NonNullable<DiscoveredModel['discoveredSource']>>,
@@ -78,36 +80,50 @@ function modelFields(path: string, imageCatalog: boolean) {
   };
 }
 
-function detectFields(imageCatalog: boolean) {
+function detectFields(version: CatalogVersion) {
   return {
     result: { candidates: req, reason: req, catalog: opt } satisfies ResultFields<DeploymentDetectionResult>,
-    'result.catalog': imageCatalog ? extendedCatalogFields : catalogFields,
-    ...modelFields('result.catalog.models[]', imageCatalog),
+    'result.catalog': version >= 2 ? extendedCatalogFields : catalogFields,
+    ...modelFields('result.catalog.models[]', version),
   };
 }
-function fetchFields(imageCatalog: boolean) {
+function fetchFields(version: CatalogVersion) {
   return {
     result: { ...extendedCatalogFields, glmFlashProbe: opt, listingReceipt: opt, detail: opt } satisfies ResultFields<ProviderModelsFetchResult>,
-    ...modelFields('result.models[]', imageCatalog),
+    ...modelFields('result.models[]', version),
   };
 }
 
-function detect(ctx: HostAssemblyContext, imageCatalog: boolean): HostIpcBinding {
+function catalogForVersion<T extends DetectionCatalog>(catalog: T, version: CatalogVersion): T {
+  if (version === 3 || !catalog.models?.some(m => m.nativeApiInferred)) return catalog;
+  const models = catalog.models.map(model => {
+    if (!model.nativeApiInferred) return model;
+    const { nativeApiInferred, ...legacy } = model;
+    const { nativeApi, ...discoveredMetadata } = model.discoveredMetadata ?? {};
+    return { ...legacy, discoveredMetadata };
+  });
+  return { ...catalog, models };
+}
+
+function detect(ctx: HostAssemblyContext, version: CatalogVersion): HostIpcBinding {
   return async ([raw], caller) => {
     const input = raw as Parameters<Diagnostics['detect']>[1];
     checkId(input.requestId);
     if (!('cancel' in input)) checkEndpoint(input);
-    const result = await ctx.providerDocument(caller).diagnostics.detect(caller, input, imageCatalog);
-    if (imageCatalog || !result.catalog) return result;
-    const { complete, ...catalog } = result.catalog;
-    return { ...result, catalog };
+    const result = await ctx.providerDocument(caller).diagnostics.detect(caller, input, version >= 2);
+    if (!result.catalog || version === 3) return result;
+    const catalog = catalogForVersion(result.catalog, version);
+    if (version === 2) return { ...result, catalog };
+    const { complete, ...legacy } = catalog;
+    return { ...result, catalog: legacy };
   };
 }
-function fetchModels(ctx: HostAssemblyContext, imageCatalog: boolean): HostIpcBinding {
-  return ([raw], caller) => {
+function fetchModels(ctx: HostAssemblyContext, version: CatalogVersion): HostIpcBinding {
+  return async ([raw], caller) => {
     const input = raw as Catalog;
     checkEndpoint(input);
-    return ctx.providerDocument(caller).diagnostics.modelsFetch(caller, input, imageCatalog);
+    const result = await ctx.providerDocument(caller).diagnostics.modelsFetch(caller, input, version >= 2);
+    return catalogForVersion(result, version);
   };
 }
 
@@ -150,8 +166,9 @@ export const wave4ModelProvidersFamily = {
     'maker:provider:account-usage': quotaFields,
     'maker:provider:bailian-quota-connection': quotaFields,
     'maker:provider:qianfan-quota-connection': quotaFields,
-    'maker:provider:detect': detectFields(false),
-    'maker:provider:detect:v2': detectFields(true),
+    'maker:provider:detect': detectFields(1),
+    'maker:provider:detect:v2': detectFields(2),
+    'maker:provider:detect:v3': detectFields(3),
     'maker:provider:import:cancel': { result: okFields },
     'maker:provider:import:local-edit': { result: itemFields, 'result.endpoints[]': endpointFields },
     'maker:provider:import:local-scan': {
@@ -172,8 +189,9 @@ export const wave4ModelProvidersFamily = {
       'result.oauth': { flow: req, authorizeHost: req, tokenHost: req } satisfies ResultFields<NonNullable<ProviderImportPreview['oauth']>>,
     },
     'maker:provider:models-auto-refresh': { result: okFields },
-    'maker:provider:models-fetch': fetchFields(false),
-    'maker:provider:models-fetch:v2': fetchFields(true),
+    'maker:provider:models-fetch': fetchFields(1),
+    'maker:provider:models-fetch:v2': fetchFields(2),
+    'maker:provider:models-fetch:v3': fetchFields(3),
     'maker:provider:models-rediscover': {
       'result|0': okFields,
       'result|1': { ok: req, failure: req } satisfies ResultFields<{ ok: false; failure: ProviderModelDiscoveryFailureView }>,
@@ -190,8 +208,9 @@ export const wave4ModelProvidersFamily = {
     'maker:provider:account-usage': (args, caller) => ctx.providerDocument(caller).quota(caller, 'usage', args),
     'maker:provider:bailian-quota-connection': (args, caller) => ctx.providerDocument(caller).quota(caller, 'bailian', args),
     'maker:provider:qianfan-quota-connection': (args, caller) => ctx.providerDocument(caller).quota(caller, 'qianfan', args),
-    'maker:provider:detect': detect(ctx, false),
-    'maker:provider:detect:v2': detect(ctx, true),
+    'maker:provider:detect': detect(ctx, 1),
+    'maker:provider:detect:v2': detect(ctx, 2),
+    'maker:provider:detect:v3': detect(ctx, 3),
     'maker:provider:import:cancel': ([id], caller) => {
       ctx.providerDocument(caller).imports().cancel(caller, id as string);
       return { ok: true };
@@ -202,8 +221,9 @@ export const wave4ModelProvidersFamily = {
     'maker:provider:import:preview': ([id, target], caller) =>
       ctx.providerDocument(caller).imports().preview(caller, id as string, target ?? undefined),
     'maker:provider:models-auto-refresh': (args, caller) => ctx.modelProviderCommand(caller, 'maker:provider:models-auto-refresh', args),
-    'maker:provider:models-fetch': fetchModels(ctx, false),
-    'maker:provider:models-fetch:v2': fetchModels(ctx, true),
+    'maker:provider:models-fetch': fetchModels(ctx, 1),
+    'maker:provider:models-fetch:v2': fetchModels(ctx, 2),
+    'maker:provider:models-fetch:v3': fetchModels(ctx, 3),
     'maker:provider:models-rediscover': (args, caller) => ctx.modelProviderCommand(caller, 'maker:provider:models-rediscover', args),
     'maker:provider:models-refresh': (args, caller) => ctx.modelProviderCommand(caller, 'maker:provider:models-refresh', args),
     'maker:provider:test-connection': testConnection(ctx),

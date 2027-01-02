@@ -5,6 +5,8 @@ import {
   isDataOwnerGenerationCurrent,
 } from '@/contexts/dataOwnerGeneration';
 import { createLogger } from '@/lib/logger';
+import { extractIpcError } from '@/utils/ipcError';
+import { isModelContextLimitPressureCode } from '../../shared/ipc-errors';
 import { useModelSettingsSource } from '@/components/settings/modelSettingsSource';
 import type {
   ModelContextLimitTarget,
@@ -17,7 +19,7 @@ const EMPTY: ModelContextLimitView = { limit: null, isCustomized: false };
 export function useModelContextLimit(target: ModelContextLimitTarget | null) {
   const key = JSON.stringify(target);
   const stableTarget = useMemo<ModelContextLimitTarget | null>(() => JSON.parse(key), [key]);
-  const [state, setState] = useState({ ...EMPTY, key, loading: true, error: false });
+  const [state, setState] = useState({ ...EMPTY, key, loading: true, errorKey: null as string | null });
   const source = useModelSettingsSource();
   const remote = source !== null;
   const sourceRef = useRef(source);
@@ -37,7 +39,7 @@ export function useModelContextLimit(target: ModelContextLimitTarget | null) {
       }
       const request = ++generation.current;
       if (!stableTarget) {
-        setState({ ...EMPTY, key, loading: false, error: false });
+        setState({ ...EMPTY, key, loading: false, errorKey: null });
         return;
       }
       const owner = getDataOwnerGeneration();
@@ -52,7 +54,7 @@ export function useModelContextLimit(target: ModelContextLimitTarget | null) {
         } while (current() && pendingWrite.current?.request === request && pendingWrite.current.refresh);
         return view;
       };
-      setState((prev) => ({ ...prev, loading: true, error: false }));
+      setState((prev) => ({ ...prev, loading: true, errorKey: null }));
       try {
         let view = write
           ? 'compactionPct' in write
@@ -62,19 +64,24 @@ export function useModelContextLimit(target: ModelContextLimitTarget | null) {
         if (write && current() && (stableTarget.agent === 'codex' || pendingWrite.current?.refresh)) {
           view = await read();
         }
-        if (current()) setState({ ...view, key, loading: false, error: false });
+        if (current()) setState({ ...view, key, loading: false, errorKey: null });
       } catch (error) {
-        log.warn('model context limit request failed', error);
+        const code = write && 'limit' in write ? extractIpcError(error)?.code : undefined;
+        const pressure = isModelContextLimitPressureCode(code);
+        const errorKey = pressure
+          ? `ipcError.${code}`
+          : 'settings.providers.models.advanced.contextWriteFailed';
+        if (!pressure) log.warn('model context limit request failed', error);
         if (write && current()) {
           try {
             const view = await read();
-            if (current()) setState({ ...view, key, loading: false, error: true });
+            if (current()) setState({ ...view, key, loading: false, errorKey });
             return;
           } catch (readError) {
             log.warn('model context limit recovery read failed', readError);
           }
         }
-        if (current()) setState((prev) => ({ ...prev, loading: false, error: true }));
+        if (current()) setState((prev) => ({ ...prev, loading: false, errorKey }));
       } finally {
         if (pendingWrite.current?.request === request) pendingWrite.current = null;
       }
@@ -83,7 +90,7 @@ export function useModelContextLimit(target: ModelContextLimitTarget | null) {
   );
 
   useEffect(() => {
-    setState({ ...EMPTY, key, loading: stableTarget !== null, error: false });
+    setState({ ...EMPTY, key, loading: stableTarget !== null, errorKey: null });
     const unsubscribe = remote
       ? undefined
       : window.electronAPI?.maker?.onProvidersChanged?.(() => { void run(); });
@@ -97,5 +104,6 @@ export function useModelContextLimit(target: ModelContextLimitTarget | null) {
   const setLimit = useCallback((limit: number | null) => run({ limit }), [run]);
   const reset = useCallback(() => run({ limit: null }), [run]);
   const setCompaction = useCallback((compactionPct: number | null) => run({ compactionPct }), [run]);
-  return { ...(state.key === key ? state : { ...EMPTY, loading: true, error: false }), setLimit, reset, setCompaction };
+  const view = state.key === key ? state : { ...EMPTY, loading: true, errorKey: null };
+  return { ...view, error: view.errorKey !== null, setLimit, reset, setCompaction };
 }

@@ -91,6 +91,34 @@ describe('markdownToTelegramHtml', () => {
     expect(html).not.toContain('href="javascript');
   });
 
+  it('keeps balanced parentheses in link destinations and leaves surrounding punctuation outside', () => {
+    const url = 'https://en.wikipedia.org/wiki/Python_(programming_language)';
+    expect(markdownToTelegramHtml('([Python](' + url + ')).').html).toBe(
+      '(<a href="' + url + '">Python</a>).',
+    );
+  });
+
+  it('does not count backslash-escaped parentheses as delimiters', () => {
+    const md = '[x](https://a.b/a\\(b) [y](https://a.b/c\\)d)';
+    expect(markdownToTelegramHtml(md).html).toBe(
+      '<a href="https://a.b/a(b">x</a> <a href="https://a.b/c)d">y</a>',
+    );
+  });
+
+  it('keeps nested parentheses and escaped HTML in adjacent web links and images', () => {
+    const md = '[a](https://a.b/x(y(z))?a=1&b=2)![b](http://a.b/i(1).png)[c](https://c.d)';
+    expect(markdownToTelegramHtml(md).html).toBe(
+      '<a href="https://a.b/x(y(z))?a=1&amp;b=2">a</a><a href="http://a.b/i(1).png">b</a><a href="https://c.d">c</a>',
+    );
+  });
+
+  it('leaves incomplete and oversized destinations as text without losing the next link', () => {
+    const invalid = '[x](https://a.b/a(b) [y](https://' + 'a'.repeat(2046) + '(b))';
+    expect(markdownToTelegramHtml(invalid + ' [z](https://a.b)').html).toBe(
+      invalid + ' <a href="https://a.b">z</a>',
+    );
+  });
+
   it('标题渲染为粗体行, 引用渲染 blockquote', () => {
     const { html } = markdownToTelegramHtml('## Title\n> quoted');
     expect(html).toContain('<b>Title</b>');
@@ -122,6 +150,30 @@ describe('markdownToTelegramHtml', () => {
     expect(web.html).toBe(
       '<a href="https://a.b/i(1).png?a=1&amp;b=2">chart</a> <a href="https://a.b/2.png">https://a.b/2.png</a> <a href="https://a.b/d(1)">doc</a>',
     );
+  });
+
+  it('does not apply inline emphasis inside link URLs or across rendered anchor tags', () => {
+    expect(
+      markdownToTelegramHtml('[tests](https://github.com/org/repo/blob/main/src/__tests__/a.ts)').html,
+    ).toBe('<a href="https://github.com/org/repo/blob/main/src/__tests__/a.ts">tests</a>');
+
+    expect(
+      markdownToTelegramHtml('[a](https://example.com/foo__1) and [b](https://example.com/bar__2)').html,
+    ).toBe(
+      '<a href="https://example.com/foo__1">a</a> and <a href="https://example.com/bar__2">b</a>',
+    );
+
+    expect(markdownToTelegramHtml('![](https://example.com/__tests__/a.png)').html).toBe(
+      '<a href="https://example.com/__tests__/a.png">https://example.com/__tests__/a.png</a>',
+    );
+
+    expect(markdownToTelegramHtml('[a](https://example.com/**foo**/~~bar~~)').html).toBe(
+      '<a href="https://example.com/**foo**/~~bar~~">a</a>',
+    );
+
+    expect(
+      markdownToTelegramHtml('**see [__tests__](https://example.com/__tests__/a.ts) now**').html,
+    ).toBe('<b>see <a href="https://example.com/__tests__/a.ts"><b>tests</b></a> now</b>');
   });
 
   it('renders GFM tables as aligned monospace pre blocks in HTML fallback', () => {

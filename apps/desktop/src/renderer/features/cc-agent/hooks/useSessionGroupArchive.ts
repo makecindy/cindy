@@ -12,6 +12,11 @@ import {
   isDataOwnerGenerationCurrent,
 } from '@/contexts/dataOwnerGeneration';
 import { invalidateLocalSessionReadFlight } from '@/lib/localSessionReadFlight';
+import {
+  buildLocalRestoreIdentity,
+  showBulkArchiveUndoToast,
+  type BulkArchiveUndoEntry,
+} from '../lib/bulkArchiveUndo';
 import { isSessionRemovalRouteCurrent } from '../lib/sessionRemovalNavigation';
 import { useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -415,6 +420,7 @@ export function useSessionGroupArchive({
 
       const failed: string[] = [];
       const succeededIds = new Set<string>();
+      const undoEntries: BulkArchiveUndoEntry[] = [];
       let newlyRunning = 0;
       let newlyAttached = 0;
       let newlyPinned = 0;
@@ -434,7 +440,34 @@ export function useSessionGroupArchive({
           }
           if (project) {
             const receipt = await applyProject(s.id);
-            if (receipt === 'updated') succeededIds.add(s.id);
+            if (receipt === 'updated') {
+              succeededIds.add(s.id);
+              if (!removal) {
+                if (deviceId) {
+                  const synced = remoteProjectsStore
+                    .getDeviceSessions(deviceId)
+                    .find((row) => row.id === s.id);
+                  undoEntries.push({
+                    kind: 'remote-project',
+                    sessionId: s.id,
+                    deviceId,
+                    directory: project.workingDir,
+                    remoteHostId: project.remoteHostId ?? null,
+                    archivedAt: synced?.status === 'archived' ? (synced.archivedAt ?? null) : null,
+                  });
+                } else {
+                  const latest = await sessionService.get(s.id).catch(() => null);
+                  if (!isDataOwnerGenerationCurrent(owner)) return;
+                  undoEntries.push({
+                    kind: 'local-project',
+                    sessionId: s.id,
+                    directory: project.workingDir,
+                    remoteHostId: project.remoteHostId ?? null,
+                    archivedAt: latest?.status === 'archived' ? (latest.archivedAt ?? null) : null,
+                  });
+                }
+              }
+            }
             else if (receipt === 'attached') newlyAttached++;
             else if (receipt === 'pinned') newlyPinned++;
             else if (receipt === 'running') newlyRunning++;
@@ -457,9 +490,27 @@ export function useSessionGroupArchive({
             newlyRunning++;
             continue;
           }
-          await sessionService.setStatus(s.id, 'archived', statusWriteTarget);
+          const archived = await sessionService.setStatus(s.id, 'archived', statusWriteTarget);
+          if (!isDataOwnerGenerationCurrent(owner)) return;
           makerChatStore.closeSessionQuery(s.id, undefined, { onlyIfIdle: true });
           succeededIds.add(s.id);
+          if (statusWriteTarget?.kind === 'device-link') {
+            undoEntries.push({
+              kind: 'remote-session',
+              sessionId: s.id,
+              deviceId: statusWriteTarget.deviceId,
+              archivedAt: archived?.archivedAt ?? null,
+              pinnedAt: null,
+            });
+          } else {
+            undoEntries.push({
+              kind: 'local-session',
+              sessionId: s.id,
+              expected: buildLocalRestoreIdentity(archived) ?? buildLocalRestoreIdentity(current),
+              archivedAt: archived?.archivedAt ?? null,
+              pinnedAt: null,
+            });
+          }
           patchLocal(s.id, { status: 'archived', pinnedAt: null });
           makerChatStore.purgeSession(s.id);
           invalidateSessionScrollBookmark(s.id);
@@ -476,6 +527,7 @@ export function useSessionGroupArchive({
           log.error('[archive all] refresh sessions failed', err);
         }
       }
+      if (!isDataOwnerGenerationCurrent(owner)) return;
 
       if (
         viewedSessionId &&
@@ -486,15 +538,40 @@ export function useSessionGroupArchive({
       }
 
       const failedCount = failed.length + unverifiedRemoteMembers;
+      const isOwnerCurrent = () => isDataOwnerGenerationCurrent(owner);
       if (failedCount === 0 && succeededIds.size > 0) {
-        toast.success(t('ccAgent.sidebar.archiveAll.archived', { count: succeededIds.size }));
+        const message = t('ccAgent.sidebar.archiveAll.archived', { count: succeededIds.size });
+        if (!removal && undoEntries.length > 0) {
+          showBulkArchiveUndoToast({
+            variant: 'success',
+            message,
+            entries: undoEntries,
+            isOwnerCurrent,
+            patchLocal,
+            refreshSessions,
+            t,
+          });
+        } else {
+          toast.success(message);
+        }
       } else if (failedCount > 0) {
-        toast.error(
-          t('ccAgent.sidebar.archiveAll.partialFailure', {
-            ok: succeededIds.size,
-            fail: failedCount,
-          }),
-        );
+        const message = t('ccAgent.sidebar.archiveAll.partialFailure', {
+          ok: succeededIds.size,
+          fail: failedCount,
+        });
+        if (!removal && undoEntries.length > 0) {
+          showBulkArchiveUndoToast({
+            variant: 'error',
+            message,
+            entries: undoEntries,
+            isOwnerCurrent,
+            patchLocal,
+            refreshSessions,
+            t,
+          });
+        } else {
+          toast.error(message);
+        }
       }
       if (removal && !failed.length && isDataOwnerGenerationCurrent(owner)) await removal.finish();
       const lateSkipNotes = skipNotesFor(newlyRunning, newlyPinned, newlyAttached);

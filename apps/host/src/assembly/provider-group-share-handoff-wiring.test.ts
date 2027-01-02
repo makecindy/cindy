@@ -40,6 +40,7 @@ import {
 } from './provider-group-owner.js';
 import { createHostProviderGroupShare, type HostProviderGroupShareDeps } from './provider-group-share-handoff.js';
 import { createHostShareExecutorOutbound } from './provider-share-executor-outbound.js';
+import { quietFastPolicies } from '../test-support/quiet-fast-policies.js';
 
 const MODEL = 'claude-opus';
 const SHARE_AGENT_DEVICE_ID = `share:${SHARE}`;
@@ -294,6 +295,7 @@ async function createJointFixture(t: TestContext, options: JointOptions) {
 
   const owner = wireHostProviderGroupOwner(services, store, {
     codexRuntime: () => null,
+    fastPolicies: () => quietFastPolicies,
     nativeHistoryLink: () => null,
     deviceLink: () => deviceLink as never,
     isProfileHeld: () => state.held,
@@ -1141,6 +1143,7 @@ function createLightweightHarness(t: TestContext, options: {
 
   const baseSources = (extra: Partial<HostProviderGroupOwnerSources> = {}): HostProviderGroupOwnerSources => ({
     codexRuntime: () => null,
+    fastPolicies: () => quietFastPolicies,
     nativeHistoryLink: () => null,
     deviceLink: () => null,
     isProfileHeld: () => false,
@@ -1483,25 +1486,25 @@ test('concurrent drained failure and shareExecution dispose failure throw Aggreg
 
 test('wireHostProviderGroupOwner rolls back relocator, reshare, pool, accounts, and prior hooks on startup failure without disposing shareExecution', async t => {
   const duringWire = createLightweightHarness(t);
-  duringWire.hooks.throwOnSecondProfileHoldSubscribe = new Error('boom: wireProviderGroup subscribe failed');
+  duringWire.hooks.throwOnSecondProfileHoldSubscribe = new Error('boom: wireProviderGroupServices subscribe failed');
   const duringShare = createFakeSharePort();
   assert.throws(
     () => wireHostProviderGroupOwner(duringWire.services, duringWire.store, duringWire.baseSources({
       shareExecution: () => duringShare.port,
     })),
-    /boom: wireProviderGroup subscribe failed/,
+    /boom: wireProviderGroupServices subscribe failed/,
   );
   const duringStats = duringWire.stats();
-  assert.equal(duringStats.detachCalls, 1, 'wireProviderGroup throw must detach execution hub');
-  assert.equal(duringStats.profileHoldUnsubscribes, duringStats.profileHoldSubscribes, 'wireProviderGroup throw must unsubscribe all profileHold listeners');
-  assert.equal(duringStats.scopeListenersActive, 0, 'wireProviderGroup throw must leave zero reshare scope listeners');
+  assert.equal(duringStats.detachCalls, 1, 'wireProviderGroupServices throw must detach execution hub');
+  assert.equal(duringStats.profileHoldUnsubscribes, duringStats.profileHoldSubscribes, 'wireProviderGroupServices throw must unsubscribe all profileHold listeners');
+  assert.equal(duringStats.scopeListenersActive, 0, 'wireProviderGroupServices throw must leave zero reshare scope listeners');
   assert.deepEqual(
     duringWire.calls,
     ['wrap', 'facts close', 'base facts close', 'accounts close'],
-    'wireProviderGroup throw must close pool before closing caller-supplied accounts',
+    'wireProviderGroupServices throw must close pool before closing caller-supplied accounts',
   );
   assert.equal(duringShare.disposeCalls, 0, 'synchronous startup throw must leave shareExecution disposal to caller');
-  assert.ok(duringStats.attachedSources?.relocator, 'relocator was created and attached before wireProviderGroup threw');
+  assert.ok(duringStats.attachedSources?.relocator, 'relocator was created and attached before wireProviderGroupServices threw');
   await assert.rejects(
     duringStats.attachedSources.relocator.relocate({
       sessionId: 's-rollback-wire',
@@ -1513,7 +1516,7 @@ test('wireHostProviderGroupOwner rolls back relocator, reshare, pool, accounts, 
       assertCurrent() {},
     }),
     /Native history relocation closed/,
-    'wireProviderGroup throw must close relocator',
+    'wireProviderGroupServices throw must close relocator',
   );
 
   const afterWireRemote = createLightweightHarness(t, { throwOnCloseAccounts: new Error('secondary rollback error') });

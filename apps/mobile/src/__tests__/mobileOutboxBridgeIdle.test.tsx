@@ -134,7 +134,7 @@ import { createDurableOutboxDelivery } from '@/session/durableOutboxDelivery';
 import { buildOutboxItem } from '@/session/sessionOutbox';
 import { createDurableOutbox, type DurableOutboxRecord } from '@/session/durableOutbox';
 import { MobileOutboxBridge } from '@/session/MobileOutboxBridge';
-import { remoteSessionStore } from '@/session/remoteSessionStore';
+import { remoteSessionStore, SESSION_CONTROL_WRITES, sessionMetaWriteQueue } from '@/session/remoteSessionStore';
 
 let container: HTMLDivElement;
 let root: Root;
@@ -220,6 +220,35 @@ describe('MobileOutboxBridge idle streaming guard', () => {
     await act(async () => notifyPeerDeliveryRecovery('pc'));
     expect(h.deliveryWake.mock.calls).toEqual([['pc']]);
     expect(h.deliveryRun).toHaveBeenCalledOnce();
+  });
+
+  it('wakes only the refreshed session when remote history view succeeds for a pending send', async () => {
+    const { getRemoteHistoryView, mountRemoteHistoryView, clearRemoteHistoryViews } = await import('@/session/remoteHistoryViews');
+    const record = {
+      deviceId: 'pc',
+      state: 'confirming',
+      enqueueStarted: true,
+      item: { sessionId: 's-refreshed', clientId: 'c-refreshed' },
+    } as DurableOutboxRecord;
+    h.records = [record];
+    await act(async () => root.render(createElement(MobileOutboxBridge)));
+    h.deliveryWake.mockClear();
+    h.deliveryRun.mockClear();
+    const source = {
+      readHistoryView: vi.fn(async () => ({ version: 1 as const, items: [], hasMore: false, nextCursor: null })),
+      readWorkDetails: vi.fn(async () => ({ version: 1 as const, messages: [], hasMore: false, nextCursor: null })),
+      setHistoryExpanded: vi.fn(async () => {}),
+    };
+    const entry = getRemoteHistoryView('pc', 's-refreshed', source);
+    const release = mountRemoteHistoryView(entry, source, true);
+    try {
+      await act(async () => { await entry.view.refresh(); });
+      expect(h.deliveryWake).toHaveBeenCalledWith('pc', 's-refreshed');
+      expect(h.deliveryRun).toHaveBeenCalled();
+    } finally {
+      release();
+      clearRemoteHistoryViews();
+    }
   });
 
   it.each([false, true])('applies the restored cancellation result unless superseded (newer push: %s)', async (newerPush) => {
@@ -560,6 +589,26 @@ describe('MobileOutboxBridge idle streaming guard', () => {
     } finally {
       remoteSessionStore.leaveSessionMessageDetail('s-stream', 'detail-blur', authority);
     }
+  });
+
+  it('sends a message only after the setting changes made before it reached the computer', async () => {
+    await act(async () => root.render(createElement(MobileOutboxBridge)));
+    const { enqueue } = vi.mocked(createDurableOutboxDelivery).mock.calls[0]![0];
+    h.invoke.mockResolvedValue({ pendingQueue: [] });
+    const setting = Promise.withResolvers<void>();
+    void sessionMetaWriteQueue.enqueue('s', SESSION_CONTROL_WRITES, () => setting.promise);
+    const sent = () => h.invoke.mock.calls.filter(([, channel]) => channel === 'maker:input:enqueue').length;
+    const record = {
+      accountId: getMobileAuthOwner().accountKey, deviceId: 'pc', item: { sessionId: 's', clientId: 'c' },
+      prepared: { clientId: 'c', text: 'hi' }, sendAtMs: 1,
+    } as unknown as DurableOutboxRecord;
+    h.records = [record];
+    const sending = enqueue(record);
+    await act(async () => { await vi.advanceTimersByTimeAsync(10); });
+    expect(sent()).toBe(0);
+    setting.resolve();
+    await act(async () => { await vi.advanceTimersByTimeAsync(10); await sending; });
+    expect(sent()).toBe(1);
   });
 
   it('wakes delivery and enables canRun when appForegroundState reconciles active while raw AppState stays background', async () => {

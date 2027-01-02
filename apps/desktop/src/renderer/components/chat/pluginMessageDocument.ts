@@ -51,6 +51,10 @@ function readable(node: PhrasingContent): string {
   }
 }
 
+function tableCellCopyText(node: PhrasingContent): string {
+  return 'children' in node ? node.children.map(tableCellCopyText).join('') : readable(node);
+}
+
 function protectedKind(node: PhrasingContent): PluginMessageSpan['kind'] | undefined {
   switch (node.type) {
     case 'inlineCode': return 'code';
@@ -126,7 +130,7 @@ export const remarkMessageSlots: Plugin<[number, MessageLayout], Root> = (part, 
       if (positions.has('replace')) {
         if (node.type === 'tableCell') {
           node.data ??= {};
-          node.data.hProperties = { ...node.data.hProperties, 'data-cindy-original-cell': node.children.map(readable).join('') };
+          node.data.hProperties = { ...node.data.hProperties, 'data-cindy-original-cell': node.children.map(tableCellCopyText).join('') };
         }
         node.children = [slot(id, 'replace')];
       } else insertInline(node, id, positions);

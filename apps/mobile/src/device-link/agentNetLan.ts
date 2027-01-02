@@ -1,6 +1,6 @@
 import { Platform } from 'react-native';
 import type { DiscoveryOptions, SocketDiscovery } from '@cindy/agent-net/portable';
-import { fromBase64Url, toBase64Url, utf8, decodeUtf8 } from '@cindy/agent-net/portable';
+import { DiscoverySchedule, fromBase64Url, toBase64Url, utf8, decodeUtf8 } from '@cindy/agent-net/portable';
 import { agentNetNative } from '../../modules/cindy-agent-net/src';
 import { getEffectiveAppState, subscribeAppForegroundState } from '@/platform/appForegroundState';
 import type { MobileAgentNetEngine } from './agentNetNative';
@@ -11,7 +11,8 @@ interface LanRun {
   port: number;
   id?: string;
   delay?: ReturnType<typeof setTimeout>;
-  refresh?: ReturnType<typeof setInterval>;
+  generation: number;
+  busy?: boolean;
 }
 
 interface Beacon { v: 2; network: string; device: string; key: string; port: number; at: number; nonce: string; signature: string; }
@@ -24,13 +25,19 @@ export function mobileAgentNetDiscovery(options: DiscoveryOptions, signer: Mobil
   let appStateSubscription: { remove(): void } | undefined;
   const seen = new Map<string, number>();
   const stop = (id: string) => { void agentNetNative?.stopLan?.(id).catch(() => undefined); };
-  function pause() {
+  const schedule = new DiscoverySchedule(options.peers, () => current ? publish(current) : false, () => {
+    if (!current) return;
+    current.generation++;
+    if (current.id) void agentNetNative?.withdrawLan?.(current.id).catch(() => undefined);
+  }, () => {
     const run = current;
     if (!run) return;
     current = undefined;
     clearTimeout(run.delay);
-    clearInterval(run.refresh);
     if (run.id) stop(run.id);
+  });
+  function pause() {
+    schedule.pause();
   }
   function close() {
     if (closed) return;
@@ -60,39 +67,56 @@ export function mobileAgentNetDiscovery(options: DiscoveryOptions, signer: Mobil
     for (let i = 0; i * 200 < encoded.length; i++) result['b' + i] = encoded.slice(i * 200, (i + 1) * 200);
     return JSON.stringify(result);
   }
+  async function publish(run: LanRun): Promise<boolean> {
+    if (!ensureActive(run) || !agentNetNative?.startLan) return false;
+    const generation = ++run.generation;
+    if (run.busy) return false;
+    run.busy = true;
+    try {
+      const record = await txt(run);
+      if (!record || !ensureActive(run) || run.generation !== generation) return false;
+      if (run.id) {
+        if (!agentNetNative.updateLan) return false;
+        await agentNetNative.updateLan(run.id, record);
+        return current === run && run.generation === generation;
+      }
+      if (Platform.OS === 'android') nextStartAt = performance.now() + BACKGROUND_STOP_GRACE_MS;
+      const id = await agentNetNative.startLan(run.port, record);
+      if (!ensureActive(run)) { stop(id); return false; }
+      run.id = id;
+      guard();
+      if (!schedule.advertising) await agentNetNative.withdrawLan?.(id);
+      return current === run && run.generation === generation;
+    } catch {
+      if (current === run) pause();
+      return false;
+    } finally {
+      run.busy = false;
+      if (current === run && run.generation !== generation && schedule.advertising) void publish(run);
+    }
+  }
+  function syncPeers(refresh = false) {
+    if (!current) { resume(); return; }
+    if (current.delay !== undefined || !ensureActive(current)) return;
+    schedule.sync(refresh);
+  }
   function resume() {
     if (!subscription || closed || current || getEffectiveAppState() !== 'active') return;
-    const run: LanRun = { port };
+    const run: LanRun = { port, generation: 0 };
     current = run;
-    let busy = false;
-    async function publish() {
-      if (busy || !ensureActive(run) || !agentNetNative?.startLan) return;
-      busy = true;
-      try {
-        const record = await txt(run);
-        if (!record || !ensureActive(run)) return;
-        if (run.id) {
-          await agentNetNative.updateLan?.(run.id, record);
-          return;
-        }
-        if (Platform.OS === 'android') nextStartAt = performance.now() + BACKGROUND_STOP_GRACE_MS;
-        const id = await agentNetNative.startLan(run.port, record);
-        if (!ensureActive(run)) { stop(id); return; }
-        run.id = id;
-        guard();
-        run.refresh = setInterval(publish, 5000);
-      } catch {
-        if (current === run) pause();
-      } finally {
-        busy = false;
-      }
-    }
     const delay = nextStartAt - performance.now();
-    if (delay > 0) run.delay = setTimeout(publish, delay);
-    else void publish();
+    if (delay > 0) run.delay = setTimeout(() => {
+      run.delay = undefined;
+      if (current === run) syncPeers(true);
+    }, delay);
+    else syncPeers(true);
   }
   function updatePort(next: number) {
-    if (closed || !Number.isInteger(next) || next < 1 || next > 65535 || next === port) return;
+    if (closed || !Number.isInteger(next) || next < 1 || next > 65535) return;
+    if (next === port) {
+      if (schedule.waitingForPort) syncPeers(true);
+      return;
+    }
     port = next;
     pause();
     resume();
@@ -124,6 +148,7 @@ export function mobileAgentNetDiscovery(options: DiscoveryOptions, signer: Mobil
         for (const [key, at] of seen) if (Date.now() - at > 15_000) seen.delete(key);
         if (seen.has(replay) || seen.size >= 512) return;
         seen.set(replay, Date.now()); options.onCandidate(b.device, { address: source, port: b.port });
+        if (current && ensureActive(current)) schedule.answer(b.device);
       } catch { }
     });
     appStateSubscription = subscribeAppForegroundState(state => {
@@ -133,5 +158,9 @@ export function mobileAgentNetDiscovery(options: DiscoveryOptions, signer: Mobil
     });
     resume();
   };
-  return { start, updatePort, close };
+  function networkChanged() {
+    if (!current) { resume(); return; }
+    if (current.delay === undefined && ensureActive(current)) schedule.networkChanged();
+  }
+  return { start, syncPeers, networkChanged, updatePort, close };
 }

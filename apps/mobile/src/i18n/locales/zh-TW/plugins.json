@@ -152,6 +152,10 @@
     "computerSettings": "請在電腦端 Cindy 的「插件」中開啟此插件詳情，完成設定。",
     "computerSettingsTitle": "需在電腦上完成設定",
     "runtimeIssue": "插件上次執行異常，可重新開啟或在任務中重試。",
+    "accountReconnect": {
+      "here": "請在「{{device}}」的 Cindy 中開啟此插件重新連線，也可以稍後重試。",
+      "source": "此帳號由另一個插件提供。請在「{{device}}」的 Cindy 中到那個插件裡重新連線，也可以稍後重試。"
+    },
     "runtimeFused": "插件多次停止。關閉後重新啟用，再試一次。",
     "status": {
       "offline": "電腦未連線，連線後可使用插件。",
@@ -191,6 +195,8 @@
   "mailAttaching": "正在新增附件…",
   "mailAttachFailed": "無法新增附件，請檢查連線後重試。",
   "mailAttachTooLarge": "單個郵件附件不能超過 16 MB。",
+  "mailBodyTooLong": "內文超出長度上限，請刪減後再傳送。",
+  "mailBodyInvalidCharacter": "內文包含不支援的控制字元，請移除後再傳送。",
   "mailRemoveAttachment": "移除 {{name}}",
   "management": {
     "checkResult": "核實結果",
@@ -369,6 +375,7 @@
       "resultUnknown": "結果待確認",
       "writeFailed": "設定操作未完成",
       "readFailed": "設定讀取失敗",
+      "accountReconnect": "帳號可能需要重新連線",
       "managementFailed": "操作失敗",
       "confirmation": "確認插件權限"
     },

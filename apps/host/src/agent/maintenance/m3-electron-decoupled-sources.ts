@@ -12,6 +12,7 @@ import {
   type LocalTidyInspection,
   type TidyModelAvailabilityReader,
 } from '../../../../desktop/src/main/maker-ipc/globalMemoryTidy.js';
+import { isValidTidyRunId } from '../../../../desktop/src/main/maker-ipc/memoryTidyChangesCore.js';
 import { createGlobalMemoryTidyRuntime } from '../../../../desktop/src/main/maker-ipc/globalMemoryTidyRuntimeCore.js';
 import type { TidyTurnResources } from '../../../../desktop/src/main/maker-ipc/memoryTidyTurnCore.js';
 import { getUserDataDir } from '../../../../desktop/src/main/userDataPath.js';
@@ -27,6 +28,7 @@ interface MaintenanceGrant {
 
 interface MaintenancePorts {
   getMaker: TidyTurnResources['getMaker'];
+  getRunningSessionChecker?(): ((sessionId: string) => boolean) | null;
   inspectModel?(): Promise<LocalTidyInspection | null>;
   readSubscriptionPoolModelAvailability: TidyModelAvailabilityReader;
   demotedBotIds(): readonly string[];
@@ -78,6 +80,7 @@ export function createHostMaintenanceLeafCommands(ports: MaintenancePorts) {
     readOwnerRoot: () => { authorized(); return root; },
     assertCurrent: authorized,
     assertWritable: writable,
+    getRunningSessionChecker: ports.getRunningSessionChecker,
     log: ports.log,
     globalSkillsDir: path.join(os.homedir(), '.agents', 'skills'),
     async scheduled(run) {
@@ -158,6 +161,14 @@ export function createHostMaintenanceLeafCommands(ports: MaintenancePorts) {
     'maker:memory:tidy-run': (grant: MaintenanceGrant) => admitted(grant, () => {
       inspectModel();
       return coordinator.run({ manual: true });
+    }),
+    'maker:memory:tidy-run-detail': (grant: MaintenanceGrant, runId: unknown) => admitted(grant, () => {
+      if (!isValidTidyRunId(runId)) throwIpcError('INVALID_ARGUMENT', 'invalid memory tidy run id');
+      return coordinator.getRunChangeDetail(runId);
+    }),
+    'maker:memory:tidy-run-undo': (grant: MaintenanceGrant, runId: unknown) => admitted(grant, () => {
+      if (!isValidTidyRunId(runId)) throwIpcError('INVALID_ARGUMENT', 'invalid memory tidy run id');
+      return coordinator.undoRun(runId);
     }),
     startTidy(grant: () => MaintenanceGrant) {
       inspectModel();

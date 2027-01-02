@@ -462,3 +462,56 @@ it('preserves quotes and newlines, drops duplicates and limits the conflict prev
     .toEqual(['a"b', 'line\nbreak', 'trailing ', '4', '5', '6']);
   expect(parseMergeTreeConflictFiles('a'.repeat(64) + '\0')).toEqual([]);
 });
+
+it('ignores orphan REBASE_HEAD after a completed conflicting rebase while still blocking active rebase-merge', async () => {
+  const f = fixture();
+  git(f.repo, 'checkout', '-b', 'conflict-base');
+  commit(f.repo, 'base', 'conflict-base');
+  git(f.repo, 'checkout', f.branch);
+  commit(f.repo, 'base', 'local-branch');
+  expect(() => git(f.repo, 'rebase', 'conflict-base')).toThrow();
+
+  f.advance('remote-only');
+  git(f.repo, 'fetch', 'origin');
+  const activeGitDir = git(f.repo, 'rev-parse', '--path-format=absolute', '--git-dir');
+  expect(fs.existsSync(path.join(activeGitDir, 'rebase-merge'))).toBe(true);
+
+  fs.writeFileSync(path.join(f.repo, 'base'), 'resolved-branch');
+  git(f.repo, 'add', 'base');
+  git(f.repo, '-c', 'core.editor=true', 'rebase', '--continue');
+  expect(fs.existsSync(path.join(activeGitDir, 'rebase-merge'))).toBe(false);
+  expect(fs.existsSync(path.join(activeGitDir, 'REBASE_HEAD'))).toBe(true);
+
+  const diverged = await readBranchSyncStatus(f.req);
+  expect(diverged).toMatchObject({ blocked: 'diverged', divergedConflict: false });
+  expect(diverged.inProgressOp).toBeUndefined();
+
+  const synced = await syncBranch({ ...f.req, strategy: 'rebase' });
+  expect(synced).toMatchObject({ syncedMode: 'rebase', status: { behind: 0 } });
+  expect(synced.status.blocked).toBeUndefined();
+
+  const repo = path.join(root, `auto-ff-orphan-rebase-${++sequence}`);
+  git(root, 'clone', remote, repo);
+  git(repo, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main');
+  git(repo, 'config', 'user.name', 'Cindy Test');
+  git(repo, 'config', 'user.email', 'test@example.invalid');
+  git(seed, 'checkout', 'main');
+  const nextSha = commit(seed, `orphan-ff-${sequence}.txt`, 'remote ff commit');
+  git(seed, 'push', 'origin', 'main');
+
+  const repoGitDir = git(repo, 'rev-parse', '--path-format=absolute', '--git-dir');
+  fs.mkdirSync(path.join(repoGitDir, 'rebase-merge'));
+  expect(await tryFastForwardDefaultBranchAfterMerge(repo)).toEqual({
+    status: 'skipped',
+    reason: 'in-progress',
+  });
+  fs.rmSync(path.join(repoGitDir, 'rebase-merge'), { recursive: true, force: true });
+  fs.writeFileSync(path.join(repoGitDir, 'REBASE_HEAD'), `${git(repo, 'rev-parse', 'HEAD')}\n`);
+
+  expect(await tryFastForwardDefaultBranchAfterMerge(repo)).toEqual({
+    status: 'updated',
+    branch: 'main',
+    updated: 1,
+  });
+  expect(git(repo, 'rev-parse', 'HEAD')).toBe(nextSha);
+});

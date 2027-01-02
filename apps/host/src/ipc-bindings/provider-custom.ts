@@ -26,11 +26,12 @@ import type { HostIpcBinding, HostIpcHandlerContext } from './index.js';
 export interface ProviderCustomDeps {
   admin?: ReturnType<typeof createHostProviderAdmin>;
   providerCustom: Omit<HostProviderAdminDeps, 'enqueueDisableWrite'
-    | 'withAvailabilityPolicyMutation' | 'broadcastProviderChanged' | 'broadcastReferenceModelPricingChanged'> & {
+    | 'withAvailabilityPolicyMutation' | 'stageClearRemoteProviderAccess' | 'broadcastProviderChanged' | 'broadcastReferenceModelPricingChanged'> & {
     getConfig(): ProviderWriteAdmission['config'] | null;
     onProfileWritable?(listener: () => Promise<void> | void): void;
   };
   withAvailabilityPolicyMutation: HostProviderAdminDeps['withAvailabilityPolicyMutation'];
+  stageClearRemoteProviderAccess: HostProviderAdminDeps['stageClearRemoteProviderAccess'];
   broadcastProviderChanged(): void;
   broadcastReferenceModelPricingChanged(): void;
   isOwnerCurrent(owner: HostIpcOwnerStamp): boolean;
@@ -61,6 +62,7 @@ export function providerAdminFor(deps: Omit<ProviderCustomDeps, 'assertWritable'
     ...deps.providerCustom,
     enqueueDisableWrite: run => queues.enqueueDisableWrite(run),
     withAvailabilityPolicyMutation: (providerId, run) => deps.withAvailabilityPolicyMutation(providerId, run),
+    stageClearRemoteProviderAccess: providerId => deps.stageClearRemoteProviderAccess(providerId),
     broadcastProviderChanged: () => deps.broadcastProviderChanged(),
     broadcastReferenceModelPricingChanged: () => deps.broadcastReferenceModelPricingChanged(),
   });
@@ -111,8 +113,8 @@ export function providerCustomIpcBindings(
   });
 
   const assertServedOnHost = (providerId: string, native?: string) => {
-    if (isManagedSidecarProviderId(providerId) || native === 'claude' || native === 'xai'
-      || subscriptionAccountKind(providerId) !== null) {
+    if (isManagedSidecarProviderId(providerId) || native === 'claude'
+      || subscriptionAccountKind(providerId) === 'claude') {
       throwIpcError('UNSUPPORTED_CAPABILITY', 'This connection is not changed on the Host');
     }
   };

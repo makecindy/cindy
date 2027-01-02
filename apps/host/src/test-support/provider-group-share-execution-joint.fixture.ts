@@ -62,6 +62,7 @@ import {
   type HostProviderGroupShareOutbound,
 } from '../assembly/provider-group-share-outbound.js';
 import { createHostProviderShareCommand } from '../assembly/provider-share-command.js';
+import { quietFastPolicies } from './quiet-fast-policies.js';
 
 export const MODEL = 'claude-opus';
 export const EXECUTOR = 'exec-1';
@@ -551,6 +552,7 @@ export async function createRealShareExecutionJoint(t: TestContext, options: Joi
     const port = wrap ? wrap(outbound) : outbound;
     const wiredOwner = wireHostProviderGroupOwner(services, store, {
       codexRuntime: () => null,
+      fastPolicies: () => quietFastPolicies,
       nativeHistoryLink: () => null,
       deviceLink: () => activeDeviceLink as never,
       isProfileHeld: () => state.held,

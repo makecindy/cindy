@@ -243,8 +243,8 @@ export function authorizedIMessageRoute(record: Pick<BotImConnectionRecord, 'iMe
   return route?.authorization === authorization ? route : undefined;
 }
 
-export async function removeDelegatedIMessageGroups(botId: string): Promise<void> {
-  if (!listBotImConnections().some(row => Object.values(row.iMessageGroupRoutes ?? {}).some(route => route.botId === botId))) return;
+export async function removeDelegatedIMessageGroups(botId: string, assertWritable?: () => void): Promise<boolean> {
+  if (!listBotImConnections().some(row => Object.values(row.iMessageGroupRoutes ?? {}).some(route => route.botId === botId))) return false;
   await file.updateAtomic(({ value }) => {
     const connections = { ...value.connections };
     for (const [id, row] of Object.entries(connections)) {
@@ -252,7 +252,8 @@ export async function removeDelegatedIMessageGroups(botId: string): Promise<void
         Object.fromEntries(Object.entries(row.iMessageGroupRoutes).filter(([, route]) => route.botId !== botId)) };
     }
     return { connections };
-  }, { preserveDefaults: true });
+  }, { preserveDefaults: true, assertWritable });
+  return true;
 }
 
 export async function claimIMessageGroup(id: string, chat: string, botId: string, revision: string,

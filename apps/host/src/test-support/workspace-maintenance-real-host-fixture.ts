@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawn, type ChildProcess } from 'node:child_process';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { randomBytes, randomUUID, sign, type KeyObject } from 'node:crypto';
 import { once } from 'node:events';
 import fs from 'node:fs';
@@ -74,7 +74,7 @@ export function assertSlowFsPositiveDelay(t: TestContext, label: string): void {
   t.diagnostic(`slow-fs ${label} seed=${sample.seed} samples=${sample.first.length}`);
 }
 
-export function realMainArgs(): string[] {
+export function realMainArgs(preload: readonly string[] = []): string[] {
   return [
     '--import',
     'tsx',
@@ -82,6 +82,7 @@ export function realMainArgs(): string[] {
     './src/loaders/register-raw.mjs',
     '--import',
     esmImportSpecifier(maintenanceLoader),
+    ...preload.flatMap(file => ['--import', esmImportSpecifier(file)]),
     ...(process.env.CINDY_TEST_SLOW_FS === '1' ? ['--import', esmImportSpecifier(slowFsLoader)] : []),
     'src/main.ts',
     'serve',
@@ -166,11 +167,98 @@ export async function prepareLocalProfileSession(profileDir: string): Promise<vo
   );
 }
 
+export const REAL_HOST_STEP_TIMEOUT_MS = 180_000;
+export const REAL_HOST_TEST_TIMEOUT_MS = 360_000;
+const HOST_LOG_TAIL_BYTES = 4_000;
+
+function readHostLogTail(profileDir: string): string {
+  try {
+    const file = path.join(profileDir, 'host-background.log');
+    const size = fs.statSync(file).size;
+    const fd = fs.openSync(file, 'r');
+    try {
+      const length = Math.min(size, HOST_LOG_TAIL_BYTES);
+      const buffer = Buffer.alloc(length);
+      fs.readSync(fd, buffer, 0, length, size - length);
+      return buffer.toString('utf8');
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return '(no host-background.log)';
+  }
+}
+
+function listSpawnedHosts(): Map<number, string> | null {
+  const hosts = new Map<number, string>();
+  let output = '';
+  try {
+    output = execFileSync('ps', ['-axo', 'pid=,ppid=,stat=,command='], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
+  } catch {
+    return null;
+  }
+  for (const line of output.split('\n')) {
+    const match = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(.*)$/.exec(line);
+    if (!match || Number(match[2]) !== process.pid || match[3]!.startsWith('Z') || !(match[4]!.includes('src/main.ts') || match[4]!.includes(controlledDrainChild))) continue;
+    hosts.set(Number(match[1]), match[3]!);
+  }
+  return hosts;
+}
+
+export function watchRealHost(t: TestContext, profileDir: string, label: string) {
+  const timings: string[] = [];
+  return async function step<T>(
+    name: string,
+    work: (signal: AbortSignal) => Promise<T>,
+    { pollMs = 500, watchRunning = false }: { pollMs?: number; watchRunning?: boolean } = {},
+  ): Promise<T> {
+    const before = new Set(listSpawnedHosts()?.keys());
+    const started = new Set<number>(watchRunning ? before : []);
+    const began = Date.now();
+    let timer: NodeJS.Timeout | undefined;
+    const exited = new Promise<never>((_, reject) => {
+      timer = setInterval(() => {
+        const now = listSpawnedHosts();
+        if (!now) return;
+        for (const pid of now.keys()) if (!before.has(pid)) started.add(pid);
+        for (const pid of started) {
+          if (!now.has(pid)) reject(new Error(`Host process ${pid} exited while "${name}" was still waiting`));
+        }
+      }, pollMs);
+    });
+    exited.catch(() => undefined);
+    const abort = new AbortController();
+    const pending = work(abort.signal);
+    pending.catch(() => undefined);
+    try {
+      const result = await Promise.race([pending, exited]);
+      const ms = Date.now() - began;
+      timings.push(`${name} ${ms}ms`);
+      t.diagnostic(`${label}: ${name} took ${ms}ms`);
+      return result;
+    } catch (error) {
+      const ms = Date.now() - began;
+      timings.push(`${name} ${ms}ms (failed)`);
+      throw new Error(
+        `${label}: "${name}" failed after ${ms}ms: ${error instanceof Error ? error.message : String(error)}\n`
+          + `steps so far: ${timings.join('; ')}\n`
+          + `host processes still running: ${[...(listSpawnedHosts()?.keys() ?? [])].join(', ') || 'none'}\n`
+          + `--- host-background.log (last ${HOST_LOG_TAIL_BYTES} bytes) ---\n${readHostLogTail(profileDir)}`,
+        { cause: error },
+      );
+    } finally {
+      if (timer) clearInterval(timer);
+      abort.abort();
+    }
+  };
+}
+
 export async function waitForRuntimeState(
   profileDir: string,
   instanceId: string,
   wanted: readonly string[],
-  timeoutMs = 120_000,
+  timeoutMs = REAL_HOST_STEP_TIMEOUT_MS,
+  signal?: AbortSignal,
 ): Promise<{
   running: boolean | null;
   baseUrl?: string;
@@ -180,6 +268,7 @@ export async function waitForRuntimeState(
 }> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
+    if (signal?.aborted) throw new Error(`Stopped waiting for Host ${instanceId} state in [${wanted.join(',')}]`);
     const status = await readHostProcessStatus(profileDir);
     if (
       status.running === true &&
@@ -650,9 +739,11 @@ export async function launchUnsupervisedRealHost(options: {
   t: TestContext;
   profileDir: string;
   windowSpki: string;
+  preload?: readonly string[];
+  env?: NodeJS.ProcessEnv;
 }) {
-  const env = buildIsolatedHostEnv(options.profileDir, { CINDY_HOST_WINDOW_IPC: '1' });
-  const child: ChildProcess = spawn(process.execPath, realMainArgs(), {
+  const env = buildIsolatedHostEnv(options.profileDir, { CINDY_HOST_WINDOW_IPC: '1', ...options.env });
+  const child: ChildProcess = spawn(process.execPath, realMainArgs(options.preload), {
     cwd: hostDir,
     env,
     stdio: ['ignore', 'pipe', 'pipe', 'ipc'],

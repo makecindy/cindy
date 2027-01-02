@@ -1,3 +1,6 @@
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import type { PreviousRunReport } from '../startup-diagnostics';
 const mocks = vi.hoisted(() => ({ handle: vi.fn(), trust: vi.fn(), getPath: vi.fn(() => '/tmp/cindy-test-user-data') }));
@@ -6,6 +9,7 @@ vi.mock('../startup-diagnostics', () => ({ getPreviousRunReports: () => [] }));
 vi.mock('../log-upload/collectRuntime', () => ({ collectLogsFromDisk: vi.fn() }));
 vi.mock('../security/trustedAppRenderer', () => ({ assertTrustedAppRendererEvent: mocks.trust }));
 import { createCrashDiagnosisService, initCrashDiagnosisService } from '../crash-diagnosis';
+import { requestStartupInterruptedResumeMarker } from '../maker-host/startupInterruptedResume';
 
 const at = '2026-11-07T01:00:00.000Z';
 function report(kind: PreviousRunReport['kind'], reason?: string): PreviousRunReport {
@@ -39,6 +43,34 @@ describe('restart diagnosis', () => {
     expect(collect).toHaveBeenCalledTimes(1);
     service.dismiss();
     expect(service.summary()).toBeNull();
+  });
+
+  it('selects the closest 100 records before ordering the excerpt by time', async () => {
+    const anchor = Date.parse(at);
+    const records = Array.from({ length: 101 }, (_, index) => ({
+      ts: new Date(anchor - index * 1000).toISOString(), msg: String(index),
+    }));
+    const service = createCrashDiagnosisService({
+      collect: vi.fn().mockResolvedValue({ records }), currentRunStartedAt: anchor + 1, reports: () => [report('abnormal')],
+    });
+
+    const evidence = await service.prepare();
+    expect(evidence?.logs).toBe(records.slice(0, 100).reverse().map(record => JSON.stringify(record)).join('\n'));
+  });
+
+  it('keeps proximity priority under the character limit and preserves ties across the anchor', async () => {
+    const anchor = Date.parse(at);
+    const earlier = { ts: new Date(anchor - 2000).toISOString(), msg: 'before' };
+    const first = { ts: new Date(anchor + 1000).toISOString(), msg: 'first' };
+    const second = { ...first, msg: 'second' };
+    const large = { ts: new Date(anchor - 3000).toISOString(), msg: 'x'.repeat(15_900) };
+    const service = createCrashDiagnosisService({
+      collect: vi.fn().mockResolvedValue({ records: [large, first, earlier, second] }),
+      currentRunStartedAt: anchor + 5000, reports: () => [report('abnormal')],
+    });
+
+    const evidence = await service.prepare();
+    expect(evidence?.logs).toBe([earlier, first, second].map(record => JSON.stringify(record)).join('\n'));
   });
 
   it('classifies a previous run whose main renderer was killed externally', () => {
@@ -108,7 +140,28 @@ describe('restart diagnosis', () => {
     expect(corrupt.summary()).toBeNull();
   });
 
+  it('leaves the update marker to the Host when attached and hands it to the window once otherwise', () => {
+    const root = mkdtempSync(path.join(os.tmpdir(), 'cindy-update-marker-'));
+    mocks.getPath.mockReturnValue(root);
+    try {
+      requestStartupInterruptedResumeMarker(root);
+      const consume = (hostClientMode: boolean) => {
+        mocks.handle.mockClear();
+        initCrashDiagnosisService(hostClientMode);
+        return mocks.handle.mock.calls.find(([channel]) => channel === 'startup:consume-resume-interrupted-tasks')![1]({});
+      };
+      expect(consume(true)).toBe(false);
+      expect(existsSync(path.join(root, 'resume-interrupted-tasks-on-startup.json'))).toBe(true);
+      expect(consume(false)).toBe(true);
+      expect(consume(false)).toBe(false);
+    } finally {
+      mocks.getPath.mockReturnValue('/tmp/cindy-test-user-data');
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('all local IPC handlers reject an untrusted sender before reading or dismissing', () => {
+    mocks.handle.mockClear();
     initCrashDiagnosisService();
     const denied = new Error('untrusted');
     mocks.trust.mockImplementation(() => { throw denied; });

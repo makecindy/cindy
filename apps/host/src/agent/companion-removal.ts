@@ -21,6 +21,14 @@ import type { ProjectAutomationLoader } from '../../../desktop/src/main/schedule
 
 type Owner = { client: DbClient; userDataDir: string; assertCurrent(): void };
 
+export function publishRemovedTasks(publish: (event: {
+  type: 'session_changed'; action: 'update'; sessionId: string; patch: object;
+} & Pick<BotProfileDeletionSessionState, 'status'>) => unknown) {
+  return (states: ReadonlyArray<BotProfileDeletionSessionState>) => {
+    for (const { id, status, source } of states) publish({ type: 'session_changed', action: 'update', sessionId: id, status, patch: { status, source } });
+  };
+}
+
 export function createHostCompanionRemoval(ports: {
   captureOwner(): Owner;
   deleteProjectSchedules: ProjectAutomationLoader['deleteProjectSchedules'];
@@ -31,6 +39,7 @@ export function createHostCompanionRemoval(ports: {
   tasksChanged(states: ReadonlyArray<BotProfileDeletionSessionState>): void;
   onProjectChanged(): void;
   closeMemory(directory: string): void;
+  cleanupIm?(botId: string, assertCurrent: () => void): Promise<void>;
   imports: {
     prepare(botId: string): Promise<void>;
     finish(ownerRoot: string, botId: string, assertCurrent: () => void): Promise<void>;
@@ -46,11 +55,17 @@ export function createHostCompanionRemoval(ports: {
     const [profile] = await owner.client.drizzle.select({ status: botProfiles.status, displayName: botProfiles.displayName })
       .from(botProfiles).where(eq(botProfiles.id, botId)).limit(1);
     assertCurrent();
-    if (!profile || profile.status === 'deleting') return;
+    if (!profile) {
+      await ports.cleanupIm?.(botId, assertCurrent);
+      return;
+    }
+    if (profile.status === 'deleting') return;
 
     const keepLocalProject = disposition === 'keep_project';
     const at = Date.now();
     if (profile.status !== 'archived') await owner.client.tx('bots.retireCloudCopy', { botId, at });
+    assertCurrent();
+    await ports.cleanupIm?.(botId, assertCurrent);
     assertCurrent();
     await ports.imports.prepare(botId);
     assertCurrent();
@@ -62,7 +77,7 @@ export function createHostCompanionRemoval(ports: {
 
     const finalize = async () => {
       assertCurrent();
-      const { sessionIds, ownedSessionIds, projectSessionIds } = await readBotDeletionSessions(owner.client.drizzle, owner.userDataDir, botId);
+      const { sessionIds, ownedSessionIds, projectSessionIds, sessionWorktreePaths } = await readBotDeletionSessions(owner.client.drizzle, owner.userDataDir, botId);
       const taskIds = [...new Set([...sessionIds, ...projectSessionIds])];
       let retainedProjectDir: string | null = null;
       await ports.withTaskInputSuspended(taskIds, async () => {
@@ -80,6 +95,7 @@ export function createHostCompanionRemoval(ports: {
               botId,
               displayName: profile.displayName,
               assertCurrent,
+              sessionWorktreePaths,
             });
             retainedProjectDir = promoted.retainedProjectDir;
           } else {

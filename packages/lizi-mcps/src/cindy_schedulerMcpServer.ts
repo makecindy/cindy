@@ -46,8 +46,8 @@ const describeListTools = (crossDevice: boolean): string =>
     ? '定时任务保存在各自的电脑上：工具默认只作用于本机，查询与管理其它电脑上的定时任务须传 device。'
     : `${SCHEDULER_LOCAL_ONLY}。`) +
   '不传 category → 返回类目、用途与作用范围、工具数量。' +
-  '传 category=scheduler → 返回该类目下每个工具的名称和简介。' +
-  '获取工具名后用 call_tool({name, args}) 执行；用 list_tools({name}) 可读取完整参数 schema。';
+  '传 category=scheduler → 返回该类目下每个工具的名称、顶层参数名（带 ? 表示可选）和简介。' +
+  '获取工具名后用 call_tool({name, args}) 执行；参数类型、约束或嵌套字段不明确时先调 list_tools({name}) 读取完整参数 schema。';
 
 const describeCallTool = (crossDevice: boolean): string =>
   '调用 cindy_scheduler 中的某个具体工具。先用 list_tools 拿工具名 + 简介，再用本工具执行。' +
@@ -104,9 +104,10 @@ function registerListToolsEntry(
                 category,
                 tools: tools.map((t) => ({
                   name: t.name,
+                  params: t.params,
                   description: t.description,
                 })),
-                hint: '调用具体工具用 call_tool({name, args})。',
+                hint: '调用具体工具用 call_tool({name, args})；params 为顶层参数名（带 ? 表示可选），参数类型、约束或嵌套字段不明确时先调 list_tools({name}) 读取完整参数 schema。',
               }),
             },
           ],

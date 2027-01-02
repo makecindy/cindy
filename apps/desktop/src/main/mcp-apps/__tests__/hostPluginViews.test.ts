@@ -152,7 +152,7 @@ it('drops everything when the account or the Host connection changes', async () 
 
 it.each([
   { op: 'open', clientId: 'card', openId: 'x', context: {} },
-  { op: 'open-resource', source: { instanceId: 'plugin', viewId: 'page' }, openId: 'x', context: {} },
+  { op: 'open-session', openId: 'x', context: {} },
   { op: 'plugin-action', instanceId: 'plugin', id: 'action' },
 ])('says plainly that $op for a task on another computer is not available here', async input => {
   const f = fixture();
@@ -252,6 +252,22 @@ it('reads page assets and granted files through the Host without exposing its vi
   await expect(page.frame({ op: 'poll', after: 0 })).resolves.toMatchObject([{ message: { result: { content: [link(view.viewId)] } } }]);
   await page.frame({ op: 'message', message: { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'send', arguments: { file: link(view.viewId) } } } });
   expect(f.sent.at(-1)).toMatchObject({ action: 'message', input: { viewId: 'host-view', message: { params: { arguments: { file: link('host-view') } } } } });
+});
+
+it('forwards save admission and its deferred receipt through the local Host bridge', async () => {
+  const f = fixture();
+  const view = await f.openCard();
+  const page = state.mounts.get(view.viewId)!;
+  const oldSave = { jsonrpc: '2.0', id: 2, method: 'cindy/view-state/set', params: { state: { draft: 'old' } } };
+  const finalSave = { ...oldSave, id: 3, params: { state: { draft: 'latest' } } };
+  f.reply.mockResolvedValueOnce({ retainedSaveDeferred: true }).mockResolvedValueOnce({});
+  await expect(page.frame({ op: 'message', retainedTeardownId: null, message: oldSave }))
+    .resolves.toEqual({ retainedSaveDeferred: true });
+  await expect(page.frame({ op: 'message', retainedTeardownId: 41, message: finalSave })).resolves.toEqual({});
+  expect(f.sent.slice(-2).map(request => request.input)).toEqual([
+    { op: 'message', viewId: 'host-try-1', retainedTeardownId: null, message: oldSave },
+    { op: 'message', viewId: 'host-try-1', retainedTeardownId: 41, message: finalSave },
+  ]);
 });
 
 it('opens a page without a task and never falls back to a task card', async () => {
@@ -528,4 +544,43 @@ it('hands a file to the composer beside the card that sent it and to no other wi
   f.push(1, { kind: 'attachment', attachment: { id: 'file' }, ...asked }, { ownerStamp: { dataOwnerId: 'other', ownerGeneration: 1 } });
   expect(state.windows.get(1)!.send.mock.calls).toHaveLength(shown);
   expect(state.windows.get(2)!.send).not.toHaveBeenCalled();
+});
+
+it('forwards open-resource with a remote deviceId to Host while still rejecting other operations with deviceId', async () => {
+  const f = fixture();
+  const opened = await f.call(1, 'remote-task', {
+    op: 'open-resource',
+    openId: 'remote-pop-1',
+    source: { instanceId: 'plugin-a', viewId: 'page' },
+    deviceId: 'device-b',
+  }) as McpAppSandboxView;
+  expect(opened.transport).toBe('sandbox');
+  expect(f.sent).toHaveLength(1);
+  expect(f.sent[0]).toMatchObject({
+    action: 'open-resource',
+    sessionId: 'remote-task',
+    input: {
+      op: 'open-resource',
+      openId: 'remote-pop-1',
+      source: { instanceId: 'plugin-a', viewId: 'page' },
+      deviceId: 'device-b',
+    },
+  });
+
+  const beforeRejected = f.sent.length;
+  for (const input of [
+    { op: 'open', clientId: 'card-1', openId: 'r-open', deviceId: 'device-b' },
+    { op: 'open-session', openId: 'r-session', deviceId: 'device-b' },
+    { op: 'plugin-action', instanceId: 'plugin-a', id: 'run', deviceId: 'device-b' },
+    { op: 'plugin-settings', instanceId: 'plugin-a', operation: 'get', deviceId: 'device-b' },
+    { op: 'context', viewId: opened.viewId, context: {}, deviceId: 'device-b' },
+    { op: 'teardown', viewId: opened.viewId, deviceId: 'device-b' },
+    { op: 'open-resource', openId: 'bad-type', source: { instanceId: 'plugin-a', viewId: 'page' }, deviceId: 123 },
+  ]) {
+    await expect(f.call(1, 'remote-task', input)).rejects.toMatchObject({
+      code: 'UNSUPPORTED_CAPABILITY',
+      message: expect.stringContaining('MCP_APP_REMOTE_DEVICE_UNSUPPORTED'),
+    });
+  }
+  expect(f.sent).toHaveLength(beforeRejected);
 });

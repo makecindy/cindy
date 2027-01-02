@@ -1095,7 +1095,12 @@ export function createSkillhubIpcService(ports: SkillhubPorts) {
     const { client, canWrite, assertSnapshot, schedule } = openUsage(ctx);
     const source = params.mdPath ? await readGrant(ctx, params.mdPath) : undefined;
     const raw = source ? await readSkillRawFile({ filePath: source.source, ...source.access }) : null;
-    const input = { skillName: params.name, currentSkillContent: raw?.content ?? null, client };
+    const input = {
+      skillName: params.name,
+      currentSkillContent: raw?.content ?? null,
+      ...(source?.grant.builtIn ? { builtIn: true } : {}),
+      client,
+    };
     assertSnapshot();
     if (diagnosis && canWrite()) {
       try { await refreshUsage(client, canWrite, ctx.signal); }

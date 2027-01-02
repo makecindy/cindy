@@ -64,6 +64,7 @@ export class DocsPathError extends Error {
       | 'INVALID_EXTENSION'
       | 'NOT_A_FILE'
       | 'SHEET_NOT_FOUND'
+      | 'SHEET_READ_FAILED'
       | 'FILE_TOO_LARGE'
       | 'UNSUPPORTED_ENCODING'
       | 'READ_TIMEOUT',

@@ -37,6 +37,10 @@ export const MAKER_BOT_GROUP_OUTBOX_RESULT_FIELDS = {
     'result|0': { ok: 'required', messageId: 'required' },
     'result|1': { ok: 'required', errorCode: 'required', message: 'required', retryAt: 'optional', postRateLimited: 'optional' },
   },
+  'maker:bot-group:send:v2': {
+    'result|0': { ok: 'required', messageId: 'required' },
+    'result|1': { ok: 'required', errorCode: 'required', message: 'required', retryAt: 'optional', postRateLimited: 'optional' },
+  },
 } as const satisfies HostIpcResultFields;
 
 export type MakerBotGroupOutboxFamilyDeps = Partial<MakerBotGroupOutboxDeps>;
@@ -47,5 +51,6 @@ export function makerBotGroupOutboxIpcBindings(deps: MakerBotGroupOutboxFamilyDe
     'maker:bot-group:outbox': (args, ctx) => deps.botGroupOutbox?.access(args[0], ctx) ?? unavailable(),
     'maker:bot-group:outbox-command': (args, ctx) => deps.botGroupOutbox?.command(args[0], ctx) ?? unavailable(),
     'maker:bot-group:send': (args, ctx) => deps.botGroupOutbox?.send(args[0], args[1], ctx) ?? unavailable(),
+    'maker:bot-group:send:v2': (args, ctx) => deps.botGroupOutbox?.send(args[0], args[1], ctx) ?? unavailable(),
   };
 }

@@ -17,7 +17,7 @@ Open **Settings > Keyboard Shortcuts** (or press **Mod+/** anywhere for the live
 - **Previous / Next session (history)** — Mod+[ / Mod+]
 - **Quick switch to visible sessions 1–9** — Mod+1 … Mod+9 (expandable 3×3 grid in Settings)
 - **Keyboard shortcut cheatsheet** — Mod+/
-- **Show main window** — Ctrl+Alt+C on Windows or Command+Option+C on macOS brings the running Cindy window to the front from any app. Your current task and draft stay in place, and pressing it again keeps the window visible. On Linux X11, choose a shortcut in Settings to enable it.
+- **Show main window** — On macOS and Linux X11, choose a shortcut in **Settings > Keyboard Shortcuts** to enable this action. On Windows, the default is **Ctrl+Alt+C**. The shortcut brings Cindy to the front from any app and keeps your current task and draft in place. Pressing it again keeps the window visible.
 - **Open settings** — ⌘, (macOS)
 
 **Session Actions:**
@@ -43,6 +43,7 @@ Open **Settings > Keyboard Shortcuts** (or press **Mod+/** anywhere for the live
 - **Toggle review panel** — Mod+D (yields inside code editors)
 - **Toggle file browser** — Mod+O
 - **Previous / Next right sidebar tab** — macOS: ⌘⇧[ / ⌘⇧] or Ctrl+Shift+Tab / Ctrl+Tab; Windows / Linux: Ctrl+PageUp / Ctrl+PageDown or Ctrl+Shift+Tab / Ctrl+Tab
+- **Reopen closed tab** — Mod+Shift+T (reopens recently closed browser, file, media preview, and review tabs in the right sidebar in reverse order; in group chats, Mod+Shift+T still toggles the topic list)
 - **Screenshot (Global)** — macOS: ⌃⇧A; Windows / Linux: Alt+Shift+A
 - **Open privacy screen (Global)** — macOS 14+: ⌃⌘L (see below)
 - **Close tab or window** — Mod+W (system default, read-only; closes the active right-panel tab when focused there, otherwise closes the window on macOS)

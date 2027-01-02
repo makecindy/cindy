@@ -154,6 +154,10 @@
     "computerSettings": "Para configurar este plugin, abra seus detalhes em Cindy → Plugins no seu computador.",
     "computerSettingsTitle": "Conclua a configuração no computador",
     "runtimeIssue": "O plugin parou inesperadamente. Tente abri-lo novamente ou usá-lo em uma tarefa.",
+    "accountReconnect": {
+      "here": "Abra este plugin no Cindy em {{device}} para reconectar ou tente novamente mais tarde.",
+      "source": "Esta conta é fornecida por outro plugin. Reconecte-a nesse plugin, no Cindy em {{device}}, ou tente novamente mais tarde."
+    },
     "runtimeFused": "O plugin parou após falhas repetidas. Desative-o e ative-o para tentar novamente.",
     "status": {
       "offline": "Computador offline. Reconecte para usar este plugin.",
@@ -193,6 +197,8 @@
   "mailAttaching": "Adicionando anexo…",
   "mailAttachFailed": "Não foi possível adicionar o anexo. Verifique sua conexão e tente novamente.",
   "mailAttachTooLarge": "Cada anexo de e-mail deve ter no máximo 16 MB.",
+  "mailBodyTooLong": "A mensagem excede o limite de tamanho. Encurte o texto antes de enviar.",
+  "mailBodyInvalidCharacter": "A mensagem contém caracteres de controle não compatíveis. Remova-os antes de enviar.",
   "mailRemoveAttachment": "Remover {{name}}",
   "management": {
     "checkResult": "Verificar resultado",
@@ -371,6 +377,7 @@
       "resultUnknown": "Resultado não confirmado",
       "writeFailed": "Falha na operação de configurações",
       "readFailed": "Não foi possível carregar as configurações",
+      "accountReconnect": "Talvez seja necessário reconectar a conta",
       "managementFailed": "Falha na operação",
       "confirmation": "Revisar permissões do plugin"
     },

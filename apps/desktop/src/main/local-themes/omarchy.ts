@@ -4,6 +4,7 @@ import path from 'node:path';
 
 import type { LocalThemeWire } from '../../shared/local-themes';
 import { convertVsCodeTheme } from '../../shared/theme-import';
+import { watchPath, type PathWatcher } from '../pathWatch';
 
 export const OMARCHY_THEME_FILE = 'vscode-theme.json';
 
@@ -31,10 +32,10 @@ export function resetOmarchyThemeForTest(): void {
   lastGoodTheme = null;
 }
 
-export function watchOmarchyTheme(onSwitch: () => void): fs.FSWatcher | null {
+export function watchOmarchyTheme(onSwitch: () => void): PathWatcher | null {
   const dir = getOmarchyStateDir();
   if (!fs.statSync(dir, { throwIfNoEntry: false })) return null;
-  return fs.watch(dir, (_event, filename) => {
-    if (filename === 'theme.name') onSwitch();
+  return watchPath(dir, {}, (_event, filename) => {
+    if (filename === null || filename === 'theme.name') onSwitch();
   });
 }

@@ -1,5 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { REMOTE_AGENT_READ_MAX_BYTES, type RemoteAgentRequest } from '@cindy/device-link';
+import { readSharedImageFailure } from './sharedImageFailure.js';
 import { sniffMediaMime } from './sniffMediaMime.js';
 
 type ImageRequest = Extract<RemoteAgentRequest, { op: 'shared-image' }>;
@@ -31,6 +32,7 @@ export async function generateSharedImage(
         await delay(700, undefined, { signal });
         continue;
       }
+      if (state === 'failed' && !image) throw readSharedImageFailure(reply as Record<string, unknown>);
       if (state !== 'complete' || typeof data !== 'string' || typeof nextMime !== 'string'
         || !Number.isSafeInteger(size) || (size as number) <= 0 || (size as number) > 32 * 1024 * 1024
         || data.length > Math.ceil(REMOTE_AGENT_READ_MAX_BYTES / 3) * 4) {

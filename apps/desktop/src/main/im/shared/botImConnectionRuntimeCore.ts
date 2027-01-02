@@ -242,10 +242,14 @@ export function createBotImConnectionRuntimeCore(warn: (message: string) => void
     }
   }
 
-  async function releaseInstance(live: LiveInstance, requireClosed = false): Promise<void> {
-    if (!requireClosed) live.offStatus();
+  async function releaseInstance(live: LiveInstance, requireClosed = false, detachFirst = false): Promise<void> {
+    if (detachFirst) {
+      live.offStatus();
+      live.transport.orchestrator.unregister();
+      if (instances.get(live.record.id) === live) instances.delete(live.record.id);
+    } else if (!requireClosed) live.offStatus();
     const closed = await closeBotTransport(live);
-    if (requireClosed && !closed) return;
+    if (detachFirst || (requireClosed && !closed)) return;
     if (requireClosed) live.offStatus();
     live.transport.orchestrator.unregister();
     if (instances.get(live.record.id) === live) instances.delete(live.record.id);
@@ -385,11 +389,11 @@ export function createTeammateImRuntime(ports: BotImRuntimePorts, initial: Teamm
     return live;
   }
 
-  async function startBotImConnections(): Promise<void> {
+  async function startBotImConnections(skipIds?: ReadonlySet<string>): Promise<void> {
     assertCanConnect();
     if (!deps) return;
     const start = Promise.all(listBotImConnections().map(async (record) => {
-      if (instances.has(record.id) || publishing.has(record.id)) return;
+      if (instances.has(record.id) || publishing.has(record.id) || skipIds?.has(record.id)) return;
       try {
         const live = instantiate(record);
         await runOutsideTaskActionContext(() =>
@@ -783,11 +787,11 @@ export function createTeammateImRuntime(ports: BotImRuntimePorts, initial: Teamm
       if (instances.has(record.id)) throwIpcError('PRECONDITION_FAILED', 'CONNECTION_ALREADY_RUNNING');
       return instantiate(record, check).transport;
     },
-    releaseInstance: async (id: string, transport: BotImTransportInstance) => {
+    releaseInstance: async (id: string, transport: BotImTransportInstance, bestEffort = false) => {
       const live = instances.get(id);
       if (live?.transport !== transport) return;
-      await releaseInstance(live, true);
-      if (instances.get(id) === live) throw new Error('IM_TRANSPORT_CLOSE_UNCONFIRMED');
+      await releaseInstance(live, !bestEffort, bestEffort);
+      if (!bestEffort && instances.get(id) === live) throw new Error('IM_TRANSPORT_CLOSE_UNCONFIRMED');
     },
     __testing: { instances, purgeSecrets, toView },
   };

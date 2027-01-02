@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
@@ -456,3 +457,56 @@ for (const damage of ['escaped link', 'corrupt WAL', 'unreadable file']) {
     if (damage === 'corrupt WAL') assert.equal(await fs.readFile(file + '-wal', 'utf8'), 'damaged committed WAL');
   });
 }
+
+test('Linux import allows nested symlinks inside cindy-versions/versions/<id>/runtime while still rejecting links elsewhere in cindy-versions', {
+  skip: process.platform !== 'linux',
+}, async t => {
+  const root = await fs.mkdtemp(join(tmpdir(), 'cutover-linux-custom-versions-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const source = join(root, 'source');
+  const target = join(root, 'target');
+  await fs.mkdir(source, { recursive: true, mode: 0o700 });
+  await fs.mkdir(target, { recursive: true, mode: 0o700 });
+  await fs.writeFile(join(source, 'settings.json'), '{"ok":true}\n');
+  const versionId = randomUUID();
+  const frameworks = join(source, 'cindy-versions', 'versions', versionId, 'runtime', 'Cindy.app', 'Contents', 'Frameworks');
+  await fs.mkdir(join(frameworks, 'A'), { recursive: true, mode: 0o700 });
+  await fs.symlink('A', join(frameworks, 'Current'));
+  await fs.writeFile(join(source, 'cindy-versions', 'versions', versionId, 'version.json'), '{"id":"' + versionId + '"}\n');
+  await fs.writeFile(join(source, 'cindy-versions', 'selected.json'), '{"id":"original"}\n');
+
+  const imported = await importLinuxProfileOnce(source, target, () => {});
+  imported.finish();
+  assert.equal(await fs.readFile(join(target, 'settings.json'), 'utf8'), '{"ok":true}\n');
+  await assert.rejects(fs.lstat(join(target, 'cindy-versions')), { code: 'ENOENT' });
+  assert.equal(await fs.readlink(join(frameworks, 'Current')), 'A');
+
+  const outside = join(root, 'outside-dir');
+  await fs.mkdir(outside, { recursive: true, mode: 0o700 });
+  const tamperedCases: Array<(dir: string) => Promise<void>> = [
+    async dir => { await fs.symlink(outside, join(dir, 'cindy-versions')); },
+    async dir => {
+      await fs.mkdir(join(dir, 'cindy-versions'), { recursive: true });
+      await fs.symlink(outside, join(dir, 'cindy-versions', 'versions'));
+    },
+    async dir => {
+      await fs.mkdir(join(dir, 'cindy-versions', 'versions', randomUUID()), { recursive: true });
+      const id = (await fs.readdir(join(dir, 'cindy-versions', 'versions')))[0];
+      await fs.symlink(outside, join(dir, 'cindy-versions', 'versions', id, 'runtime'));
+    },
+    async dir => {
+      await fs.mkdir(join(dir, 'cindy-versions'), { recursive: true });
+      const decoy = join(dir, 'decoy.json');
+      await fs.writeFile(decoy, '{"id":"original"}\n');
+      await fs.link(decoy, join(dir, 'cindy-versions', 'selected.json'));
+    },
+  ];
+  for (const tamper of tamperedCases) {
+    const badSource = join(root, 'bad-src-' + randomUUID());
+    const badTarget = join(root, 'bad-dst-' + randomUUID());
+    await fs.mkdir(badSource, { recursive: true, mode: 0o700 });
+    await fs.mkdir(badTarget, { recursive: true, mode: 0o700 });
+    await tamper(badSource);
+    await assert.rejects(importLinuxProfileOnce(badSource, badTarget, () => {}), { code: 'HANDOVER_UNVERIFIED' });
+  }
+});

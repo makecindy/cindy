@@ -22,7 +22,7 @@ describe('任务消息内存治理页面接线', () => {
     expect(screen).toContain('handledMessageReloadRevisionRef.current = messageReloadRevision;');
     expect(screen).toContain('const releasePendingRouteFocusLookup = () => {');
     expect(screen).toContain('releasePendingRouteFocusLookup();');
-    expect(screen).toContain('[detachedReading, deviceId, maker, messageReloadRevision, renderItems, requestSync, routeFocusClientId, routeFocusKey, sessionId]');
+    expect(screen).toContain('[detachedReading, deviceId, finishLegacyRouteFocus, maker, messageReloadRevision, renderItems, requestSync, routeFocusClientId, routeFocusKey, routeFocusStep, sessionId]');
   });
 
   it('首次进入详情在取得 authority 后触发同步，不依赖更早的 mount load', () => {
@@ -65,7 +65,7 @@ describe('任务消息内存治理页面接线', () => {
   });
 
   it('同步失败保留页面错误并交给协调器向权威重读调用方传播', () => {
-    const syncStart = screen.indexOf('const syncSession = useCallback');
+    const syncStart = screen.indexOf('const syncSession = ');
     const syncEnd = screen.indexOf('const remoteSyncContextKey', syncStart);
     const sync = screen.slice(syncStart, syncEnd);
     expect(sync).toMatch(/latchOutboxTransportHold\(formatted\);[\s\S]*?throw err;/);

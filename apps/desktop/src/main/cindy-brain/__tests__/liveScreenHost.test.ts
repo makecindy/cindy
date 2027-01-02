@@ -605,7 +605,8 @@ describe('live screen ownership while a stream reopens', () => {
     const events: string[] = [];
     const resources = new Set<string>();
     const opened = { ok: true, url: 'http://127.0.0.1:41234/live', screen: { platform: 'ios', width: 100, height: 100 } };
-    const request = vi.fn<LiveScreenHostDeps['request']>(async (_, method, params) => {
+    const request = vi.fn<LiveScreenHostDeps['request']>(async (_, method, params, _timeout, { onDispatched }) => {
+      onDispatched?.(plugin);
       const { id } = params as { id: string };
       if (method === 'liveScreen.open') {
         events.push('opened ' + id);
@@ -616,10 +617,38 @@ describe('live screen ownership while a stream reopens', () => {
       resources.delete(id);
       return { ok: true, result: { ok: true } };
     });
-    const h = new LiveScreenHost({ plugins: () => [plugin], request, locale: () => 'en' });
+    const onDispatched = vi.fn();
+    const h = new LiveScreenHost({ plugins: () => [plugin], request, locale: () => 'en', onDispatched });
     const reopen = () => h.open('sim', 'phone', 'sim', { reconnect: true });
-    return { h, plugin, request, events, resources, opened, reopen };
+    return { h, plugin, request, events, resources, opened, reopen, onDispatched };
   }
+
+  it('records an interactive screen open once across transport reconnect', async () => {
+    const { h, plugin, onDispatched, reopen } = fixture();
+    await h.open('sim', 'phone');
+    await reopen();
+    expect(onDispatched).toHaveBeenCalledExactlyOnceWith('sim', plugin);
+  });
+
+  it('counts each interactive request once, including a dispatched failure, and skips transport maintenance', async () => {
+    const { h, plugin, request, onDispatched, reopen } = fixture();
+    await h.open('sim', 'phone');
+    for (let i = 0; i < 1000; i++) {
+      await h.input('sim', 'phone', [{ kind: 'press', button: 'home' }, { kind: 'release' }]);
+    }
+    await h.input('sim', 'phone', [{ kind: 'release' }]);
+    await h.control('sim', 'phone', { keyframe: true });
+    await reopen();
+    await h.close('sim', 'phone');
+    expect(onDispatched).toHaveBeenCalledTimes(1001);
+    request.mockImplementationOnce(async (_instance, _method, _params, _timeout, options) => {
+      options.onDispatched?.(plugin);
+      return { ok: true, result: { ok: false, errorCode: 'NOT_RUNNING' } };
+    });
+    await expect(h.open('sim', 'phone')).rejects.toThrow('DESKTOP_SCREEN_NOT_RUNNING');
+    await expect(h.open('sim', 'phone', 'stale')).rejects.toThrow('DESKTOP_SCREEN_UNAVAILABLE');
+    expect(onDispatched).toHaveBeenCalledTimes(1002);
+  });
 
   it('closes a late reopen before the next generation, without serializing unrelated screens', async () => {
     const { h, request, events, resources, opened, reopen } = fixture();

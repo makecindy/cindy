@@ -3,6 +3,7 @@ import type { createHostGeneratedImages } from '../../agent/generated-images.ts'
 import type { createInteractionBroker } from '../../agent/interactions.mjs';
 import type { createStartupResumeCore } from '../../agent/startupResumeCore.js';
 import type { createHostTaskSummary } from '../../agent/task-summary.ts';
+import { wireDeviceSessionControls } from '../device-session-controls.js';
 import type { createHostSessionStop } from '../maker-session-stop.js';
 import { getActiveCatalog } from '../../../../desktop/src/main/maker-host/active-catalog.js';
 import { resolveSessionContextWindow } from '../../../../desktop/src/shared/sessionContextWindow.js';
@@ -34,6 +35,7 @@ export function sessionControlPorts(ports: Pick<SessionsServices, 'sessionContro
 }
 
 export function wireSessions(ports: SessionsServices) {
+  wireDeviceSessionControls(ports);
   return {
     sessionMount: sessionControlPorts(ports),
     titlePrompt: ports.hostAutoTitle,

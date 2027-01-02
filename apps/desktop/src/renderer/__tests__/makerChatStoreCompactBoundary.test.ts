@@ -1,5 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { nextHistoryCacheReceipt } from '@cindy/maker-shared/message-window';
+import { describe, expect, it, vi } from 'vitest';
 
+import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { EMPTY_SESSION_STATE, handleStreamEvent, type ChatMessage } from '@/lib/makerChatStore';
 
 const SESSION_ID = 'compact-boundary-session';
@@ -352,5 +354,478 @@ describe('handleStreamEvent compact boundary identity', () => {
     expect(afterReplayedBoundary).toBe(compactingWithPriorBoundary);
     expect(afterReplayedBoundary.agentStatus.status).toBe('Compacting...');
     expect(afterReplayedBoundary.agentStatus.manualCompact).toBe(true);
+  });
+
+  it('aligns remote compact_boundary createdAt with host timestamps despite local clock skew', () => {
+    const remoteSessionId = 'remote-compact-clock-skew';
+    const hostMs = Date.parse('2026-09-08T00:00:05.000Z');
+    const viewerAheadMs = Date.parse('2026-09-08T00:02:00.000Z');
+    vi.useFakeTimers();
+    vi.setSystemTime(viewerAheadMs);
+    remoteProjectsStore.setDeviceSessions('remote-host', 'Host', [{
+      id: remoteSessionId,
+      title: 'Remote ACP',
+      workingDir: '/work',
+      agentKind: 'acp',
+      createdAt: '2026-09-08T00:00:00.000Z',
+      updatedAt: '2026-09-08T00:00:05.000Z',
+    } as never]);
+    try {
+      const state = {
+        ...EMPTY_SESSION_STATE,
+        isStreaming: true,
+        messages: [
+          {
+            id: 'srv-user-1',
+            clientId: 'user-1',
+            role: 'user' as const,
+            content: 'Continue long task',
+            createdAt: '2026-09-08T00:00:01.000Z',
+          },
+          {
+            clientId: 'think-1',
+            role: 'thinking' as const,
+            content: 'Inspecting workspace',
+            isStreaming: false,
+            thinkingStartedAt: hostMs - 1000,
+            thinkingDurationMs: 1000,
+            createdAt: '2026-09-08T00:00:04.000Z',
+          },
+        ],
+      };
+      const afterCompact = handleStreamEvent(state, {
+        ...compactEvent('remote-boundary-1'),
+        sessionId: remoteSessionId,
+      });
+      const divider = afterCompact.messages.at(-1)!;
+      expect(divider.systemCardType).toBe('compact');
+      expect(Date.parse(divider.createdAt ?? '')).toBe(hostMs + 1);
+      expect(Date.parse(divider.createdAt ?? '')).toBeLessThan(Date.parse('2026-09-08T00:00:06.000Z'));
+
+      const localAfterCompact = handleStreamEvent(state, compactEvent('local-boundary-1'));
+      expect(Date.parse(localAfterCompact.messages.at(-1)!.createdAt ?? '')).toBe(viewerAheadMs);
+    } finally {
+      vi.useRealTimers();
+      remoteProjectsStore.removeDevice('remote-host');
+    }
+  });
+
+  it('preserves compact_boundary ordering after trailing unpersisted remote tool steps', () => {
+    const remoteSessionId = 'remote-compact-after-unpersisted-tools';
+    const compactAtMs = Date.parse('2026-09-08T00:00:04.000Z');
+    vi.useFakeTimers();
+    vi.setSystemTime(compactAtMs);
+    remoteProjectsStore.setDeviceSessions('remote-host', 'Host', [{
+      id: remoteSessionId,
+      title: 'Remote ACP',
+      workingDir: '/work',
+      agentKind: 'acp',
+      createdAt: '2026-09-08T00:00:00.000Z',
+      updatedAt: '2026-09-08T00:00:01.000Z',
+    } as never]);
+    try {
+      const state = {
+        ...EMPTY_SESSION_STATE,
+        isStreaming: true,
+        messages: [
+          {
+            id: 'srv-user-1',
+            clientId: 'user-1',
+            role: 'user' as const,
+            content: 'Run tools then compact',
+            createdAt: '2026-09-08T00:00:01.000Z',
+          },
+          {
+            clientId: 'tool-use-1',
+            role: 'tool_use' as const,
+            toolUseId: 'call-1',
+            toolName: 'Read',
+            content: 'Read a.ts',
+            remoteToolReceipt: nextHistoryCacheReceipt(),
+            createdAt: '2026-09-08T00:00:02.000Z',
+          },
+          {
+            clientId: 'tool-result-1',
+            role: 'tool_result' as const,
+            toolUseId: 'call-1',
+            content: 'contents',
+            createdAt: '2026-09-08T00:00:03.000Z',
+          },
+        ],
+      };
+      const afterCompact = handleStreamEvent(state, {
+        ...compactEvent('remote-boundary-after-tools'),
+        sessionId: remoteSessionId,
+      });
+      const divider = afterCompact.messages.at(-1)!;
+      expect(divider.systemCardType).toBe('compact');
+      expect(Date.parse(divider.createdAt ?? '')).toBe(compactAtMs);
+      expect(Date.parse(divider.createdAt ?? '')).toBeGreaterThan(Date.parse('2026-09-08T00:00:03.000Z'));
+
+      const deferredOnlyState = {
+        ...state,
+        messages: state.messages.slice(0, 2),
+      };
+      const afterDeferredTool = handleStreamEvent(deferredOnlyState, {
+        ...compactEvent('remote-boundary-after-deferred-tool'),
+        sessionId: remoteSessionId,
+      });
+      expect(Date.parse(afterDeferredTool.messages.at(-1)!.createdAt ?? '')).toBe(compactAtMs);
+    } finally {
+      vi.useRealTimers();
+      remoteProjectsStore.removeDevice('remote-host');
+    }
+  });
+
+  it('keeps compact_boundary ordered after a trailing optimistic user row before host hydration', () => {
+    const remoteSessionId = 'remote-compact-after-pending-user';
+    const compactAtMs = Date.parse('2026-09-08T00:00:11.000Z');
+    vi.useFakeTimers();
+    vi.setSystemTime(compactAtMs);
+    remoteProjectsStore.setDeviceSessions('remote-host', 'Host', [{
+      id: remoteSessionId,
+      title: 'Remote ACP',
+      workingDir: '/work',
+      agentKind: 'acp',
+      createdAt: '2026-09-08T00:00:00.000Z',
+      updatedAt: '2026-09-08T00:00:05.000Z',
+    } as never]);
+    try {
+      const state = {
+        ...EMPTY_SESSION_STATE,
+        isStreaming: true,
+        messages: [
+          {
+            id: 'srv-answer-1',
+            clientId: 'answer-1',
+            role: 'assistant' as const,
+            content: 'Previous answer',
+            createdAt: '2026-09-08T00:00:05.000Z',
+          },
+          {
+            clientId: 'pending-user-1',
+            role: 'user' as const,
+            content: 'Next question',
+            isPendingPersist: true,
+            createdAt: '2026-09-08T00:00:10.000Z',
+          },
+        ],
+      };
+      const afterCompact = handleStreamEvent(state, {
+        ...compactEvent('remote-boundary-after-pending-user'),
+        sessionId: remoteSessionId,
+      });
+      const divider = afterCompact.messages.at(-1)!;
+      expect(divider.systemCardType).toBe('compact');
+      expect(Date.parse(divider.createdAt ?? '')).toBe(compactAtMs);
+      expect(Date.parse(divider.createdAt ?? '')).toBeGreaterThan(Date.parse('2026-09-08T00:00:10.000Z'));
+    } finally {
+      vi.useRealTimers();
+      remoteProjectsStore.removeDevice('remote-host');
+    }
+  });
+
+  it('keeps post-compaction live work and follow-up rows ordered after the divider when controller clock trails host', () => {
+    const remoteSessionId = 'remote-compact-controller-trails-host';
+    const hostThinkStartMs = Date.parse('2026-09-08T00:00:05.000Z');
+    const hostThinkEndMs = Date.parse('2026-09-08T00:00:15.000Z');
+    const controllerCompactMs = Date.parse('2026-09-08T00:00:10.000Z');
+    const controllerAfterCompactMs = Date.parse('2026-09-08T00:00:11.000Z');
+    vi.useFakeTimers();
+    vi.setSystemTime(controllerCompactMs);
+    remoteProjectsStore.setDeviceSessions('remote-host', 'Host', [{
+      id: remoteSessionId,
+      title: 'Remote ACP',
+      workingDir: '/work',
+      agentKind: 'acp',
+      createdAt: '2026-09-08T00:00:00.000Z',
+      updatedAt: '2026-09-08T00:00:15.000Z',
+    } as never]);
+    try {
+      const initial = {
+        ...EMPTY_SESSION_STATE,
+        isStreaming: true,
+        messages: [
+          {
+            id: 'srv-user-1',
+            clientId: 'user-1',
+            role: 'user' as const,
+            content: 'Continue after compaction',
+            createdAt: '2026-09-08T00:00:01.000Z',
+          },
+          {
+            clientId: 'think-1',
+            role: 'thinking' as const,
+            content: 'Pre-compaction thinking',
+            isStreaming: false,
+            thinkingStartedAt: hostThinkStartMs,
+            thinkingDurationMs: hostThinkEndMs - hostThinkStartMs,
+            createdAt: '2026-09-08T00:00:05.000Z',
+          },
+        ],
+      };
+
+      const afterCompact = handleStreamEvent(initial, {
+        ...compactEvent('remote-boundary-trailing-clock'),
+        sessionId: remoteSessionId,
+      });
+      const divider = afterCompact.messages.at(-1)!;
+      expect(Date.parse(divider.createdAt ?? '')).toBe(hostThinkEndMs + 1);
+
+      vi.setSystemTime(controllerAfterCompactMs);
+      const afterToolUse = handleStreamEvent(afterCompact, {
+        sessionId: remoteSessionId,
+        persistId: 'tool-after-compact',
+        type: 'tool_use',
+        data: { toolUseId: 'call-after', toolName: 'Read', input: { file_path: 'a.ts' } },
+      });
+      const toolRow = afterToolUse.messages.at(-1)!;
+      expect(toolRow.clientId).toBe('tool-after-compact');
+      expect(Date.parse(toolRow.createdAt ?? '')).toBe(hostThinkEndMs + 2);
+
+      const chronologicallySortedAfterTool = [...afterToolUse.messages].sort(
+        (a, b) => Date.parse(a.createdAt ?? '') - Date.parse(b.createdAt ?? ''),
+      );
+      expect(chronologicallySortedAfterTool.at(-1)?.clientId).toBe('tool-after-compact');
+
+      const afterToolResult = handleStreamEvent(afterToolUse, {
+        sessionId: remoteSessionId,
+        persistId: 'tool-result-after-compact',
+        type: 'tool_result',
+        resolvedContent: 'file contents',
+        data: { toolUseIds: ['call-after'] },
+      });
+      const resultRow = afterToolResult.messages.at(-1)!;
+      expect(Date.parse(resultRow.createdAt ?? '')).toBe(hostThinkEndMs + 3);
+
+      const afterUnstartedThinking = handleStreamEvent(afterToolResult, {
+        sessionId: remoteSessionId,
+        type: 'thinking',
+        data: { stage: 'final', blockId: 'think-after-compact', text: 'Post-compaction thought', durationMs: 250 },
+      });
+      const thinkRow = afterUnstartedThinking.messages.at(-1)!;
+      expect(Date.parse(thinkRow.createdAt ?? '')).toBe(hostThinkEndMs + 4);
+      expect(thinkRow.thinkingStartedAt).toBe(hostThinkEndMs + 4 - 250);
+
+      const afterText = handleStreamEvent(afterUnstartedThinking, {
+        sessionId: remoteSessionId,
+        persistId: 'assistant-after-compact',
+        type: 'text',
+        data: { text: 'Continuing work', isFinal: false },
+      });
+      const textRow = afterText.messages.at(-1)!;
+      expect(Date.parse(textRow.createdAt ?? '')).toBe(hostThinkEndMs + 5);
+
+      const afterAskUser = handleStreamEvent(afterText, {
+        sessionId: remoteSessionId,
+        persistId: 'ask-after-compact',
+        type: 'ask_user_question',
+        data: {
+          requestId: 'req-after-compact',
+          questions: [{ question: 'Proceed?', header: 'Confirm', options: [{ label: 'Yes', description: 'Continue' }] }],
+        },
+      });
+      const askRow = afterAskUser.messages.at(-1)!;
+      expect(Date.parse(askRow.createdAt ?? '')).toBe(hostThinkEndMs + 6);
+
+      const afterPlanReview = handleStreamEvent(afterAskUser, {
+        sessionId: remoteSessionId,
+        persistId: 'plan-after-compact',
+        type: 'plan_review',
+        data: {
+          requestId: 'plan-req-after-compact',
+          plan: '1. Finish verification',
+          planFilePath: '/work/plan.md',
+        },
+      });
+      const planRow = afterPlanReview.messages.at(-1)!;
+      expect(Date.parse(planRow.createdAt ?? '')).toBe(hostThinkEndMs + 7);
+
+      const localAfterTool = handleStreamEvent(afterCompact, {
+        sessionId: SESSION_ID,
+        persistId: 'local-tool-after-compact',
+        type: 'tool_use',
+        data: { toolUseId: 'call-local', toolName: 'Read', input: { file_path: 'a.ts' } },
+      });
+      expect(Date.parse(localAfterTool.messages.at(-1)!.createdAt ?? '')).toBe(controllerAfterCompactMs);
+    } finally {
+      vi.useRealTimers();
+      remoteProjectsStore.removeDevice('remote-host');
+    }
+  });
+
+  it('preserves compaction divider order across host hydration when controller clock is ahead', () => {
+    const remoteSessionId = 'remote-compact-order-across-hydration';
+    const controllerCompact1Ms = Date.parse('2026-09-08T00:05:02.000Z');
+    const controllerCompact2Ms = Date.parse('2026-09-08T00:05:05.000Z');
+    vi.useFakeTimers();
+    vi.setSystemTime(controllerCompact1Ms);
+    remoteProjectsStore.setDeviceSessions('remote-host', 'Host', [{
+      id: remoteSessionId,
+      title: 'Remote ACP',
+      workingDir: '/work',
+      agentKind: 'acp',
+      createdAt: '2026-09-08T00:00:00.000Z',
+      updatedAt: '2026-09-08T00:00:03.000Z',
+    } as never]);
+    try {
+      const initial = {
+        ...EMPTY_SESSION_STATE,
+        isStreaming: true,
+        messages: [
+          {
+            id: 'srv-user-1',
+            clientId: 'user-1',
+            role: 'user' as const,
+            content: 'First question',
+            createdAt: '2026-09-08T00:00:01.000Z',
+          },
+          {
+            clientId: 'user-2',
+            role: 'user' as const,
+            content: 'Second question',
+            isPendingPersist: true,
+            createdAt: '2026-09-08T00:05:01.000Z',
+          },
+        ],
+      };
+
+      const afterFirstCompact = handleStreamEvent(initial, {
+        ...compactEvent('remote-boundary-first'),
+        sessionId: remoteSessionId,
+      });
+      const firstDivider = afterFirstCompact.messages.at(-1)!;
+      expect(Date.parse(firstDivider.createdAt ?? '')).toBe(controllerCompact1Ms);
+
+      const hydratedState = {
+        ...afterFirstCompact,
+        messages: [
+          initial.messages[0],
+          {
+            id: 'srv-user-2',
+            clientId: 'user-2',
+            role: 'user' as const,
+            content: 'Second question',
+            createdAt: '2026-09-08T00:00:02.000Z',
+          },
+          firstDivider,
+          {
+            id: 'srv-think-2',
+            clientId: 'think-2',
+            role: 'thinking' as const,
+            content: 'Hydrated host work',
+            isStreaming: false,
+            thinkingStartedAt: Date.parse('2026-09-08T00:00:02.500Z'),
+            thinkingDurationMs: 500,
+            createdAt: '2026-09-08T00:00:03.000Z',
+          },
+        ],
+      };
+
+      vi.setSystemTime(controllerCompact2Ms);
+      const afterSecondCompact = handleStreamEvent(hydratedState, {
+        ...compactEvent('remote-boundary-second'),
+        sessionId: remoteSessionId,
+      });
+      const secondDivider = afterSecondCompact.messages.at(-1)!;
+      expect(Date.parse(secondDivider.createdAt ?? '')).toBeGreaterThan(Date.parse(firstDivider.createdAt ?? ''));
+
+      const sortedCompactIds = [...afterSecondCompact.messages]
+        .sort((a, b) => Date.parse(a.createdAt ?? '') - Date.parse(b.createdAt ?? ''))
+        .filter((message) => message.systemCardType === 'compact')
+        .map((message) => message.clientId);
+      expect(sortedCompactIds).toEqual([firstDivider.clientId, secondDivider.clientId]);
+    } finally {
+      vi.useRealTimers();
+      remoteProjectsStore.removeDevice('remote-host');
+    }
+  });
+
+  it('keeps compact_boundary ordered after earlier unpersisted local-clock rows when a later host-stamped thinking row exists', () => {
+    const remoteSessionId = 'remote-compact-earlier-unpersisted-tool';
+    const controllerToolMs = Date.parse('2026-09-08T00:05:02.000Z');
+    const controllerCompactMs = Date.parse('2026-09-08T00:05:04.000Z');
+    vi.useFakeTimers();
+    vi.setSystemTime(controllerCompactMs);
+    remoteProjectsStore.setDeviceSessions('remote-host', 'Host', [{
+      id: remoteSessionId,
+      title: 'Remote ACP',
+      workingDir: '/work',
+      agentKind: 'acp',
+      createdAt: '2026-09-08T00:00:00.000Z',
+      updatedAt: '2026-09-08T00:00:04.000Z',
+    } as never]);
+    try {
+      const state = {
+        ...EMPTY_SESSION_STATE,
+        isStreaming: true,
+        messages: [
+          {
+            id: 'srv-user-1',
+            clientId: 'user-1',
+            role: 'user' as const,
+            content: 'Inspect and compact',
+            createdAt: '2026-09-08T00:00:01.000Z',
+          },
+          {
+            clientId: 'tool-before-thinking',
+            role: 'tool_use' as const,
+            toolUseId: 'call-before-thinking',
+            toolName: 'Read',
+            content: 'Read a.ts',
+            remoteToolReceipt: nextHistoryCacheReceipt(),
+            createdAt: new Date(controllerToolMs).toISOString(),
+          },
+          {
+            clientId: 'think-host-stamped',
+            role: 'thinking' as const,
+            content: 'Analyzing file',
+            isStreaming: false,
+            thinkingStartedAt: Date.parse('2026-09-08T00:00:03.000Z'),
+            thinkingDurationMs: 1000,
+            createdAt: '2026-09-08T00:00:03.000Z',
+          },
+        ],
+      };
+
+      const afterCompact = handleStreamEvent(state, {
+        ...compactEvent('remote-boundary-after-earlier-tool'),
+        sessionId: remoteSessionId,
+      });
+      const divider = afterCompact.messages.at(-1)!;
+      expect(Date.parse(divider.createdAt ?? '')).toBe(controllerCompactMs);
+      expect(Date.parse(divider.createdAt ?? '')).toBeGreaterThan(controllerToolMs);
+
+      const sortedIds = [...afterCompact.messages]
+        .sort((a, b) => Date.parse(a.createdAt ?? '') - Date.parse(b.createdAt ?? ''))
+        .map((message) => message.clientId);
+      expect(sortedIds.indexOf('tool-before-thinking')).toBeLessThan(sortedIds.indexOf(divider.clientId));
+
+      const localCardState = {
+        ...state,
+        messages: [
+          state.messages[0],
+          {
+            clientId: 'context-card-1',
+            role: 'assistant' as const,
+            content: '',
+            isStreaming: false,
+            systemCardType: 'context' as const,
+            isLocalSystemCard: true,
+            createdAt: new Date(controllerToolMs).toISOString(),
+          },
+          state.messages[2],
+        ],
+      };
+      const afterLocalCardCompact = handleStreamEvent(localCardState, {
+        ...compactEvent('remote-boundary-after-context-card'),
+        sessionId: remoteSessionId,
+      });
+      const cardDivider = afterLocalCardCompact.messages.at(-1)!;
+      expect(Date.parse(cardDivider.createdAt ?? '')).toBe(controllerToolMs + 1);
+    } finally {
+      vi.useRealTimers();
+      remoteProjectsStore.removeDevice('remote-host');
+    }
   });
 });

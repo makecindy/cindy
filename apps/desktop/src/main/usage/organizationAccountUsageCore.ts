@@ -13,6 +13,22 @@ export interface ClaudeAccountUsageSnapshot {
   fetchedAt: number;
 }
 
+export function organizationQuotaBalance(quota: ClaudeAccountUsageSnapshot | null) {
+  if (!quota || !(quota.maxBudget > 0)) return null;
+  const resetsAtMs = quota.budgetResetAt ? Date.parse(quota.budgetResetAt) : NaN;
+  return {
+    available: Math.max(0, quota.maxBudget - quota.spend),
+    fullAmount: quota.maxBudget,
+    observedAtMs: quota.fetchedAt,
+    currency: quota.currency,
+    quota: {
+      resetsAtMs: Number.isFinite(resetsAtMs) ? resetsAtMs : null,
+      todaySpend: Number.isFinite(quota.todaySpend) ? quota.todaySpend : null,
+      dailyLimitEnabled: quota.dailyLimitEnabled,
+    },
+  };
+}
+
 export type OrganizationQuotaFetchResult = ClaudeAccountUsageSnapshot | 'unlimited' | null;
 
 const THROTTLE_MS = 10_000;
@@ -81,6 +97,7 @@ export interface OrganizationQuotaReaderPorts {
 export interface OrganizationQuotaReader {
   triggerRefresh(force?: boolean): Promise<void>;
   readSnapshot(): ClaudeAccountUsageSnapshot | null;
+  peekSnapshot(): ClaudeAccountUsageSnapshot | null;
   readQuotaClear(): ClaudeQuotaClear | null;
   invalidate(options?: { expectedOwnerKey?: string | null; refreshAfter?: boolean }): void;
   reset(): void;
@@ -272,6 +289,11 @@ export function createOrganizationQuotaReader(
     return matchesSnapshotOwner(owner) ? snapshot : null;
   }
 
+  function peekSnapshot(): ClaudeAccountUsageSnapshot | null {
+    const owner = ports.currentOwner();
+    return owner && matchesSnapshotOwner(owner) ? snapshot : null;
+  }
+
   function readQuotaClear(): ClaudeQuotaClear | null {
     const owner = ports.currentOwner();
     if (!owner) return null;
@@ -331,5 +353,5 @@ export function createOrganizationQuotaReader(
     hydrationInFlightIdentity = null;
   }
 
-  return { triggerRefresh, readSnapshot, readQuotaClear, invalidate, reset };
+  return { triggerRefresh, readSnapshot, peekSnapshot, readQuotaClear, invalidate, reset };
 }

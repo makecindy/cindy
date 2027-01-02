@@ -73,10 +73,11 @@ vi.mock('@/components/PaperPlaneIcon', () => ({ PaperPlaneIcon: () => null }));
 vi.mock('react-native', async () => {
   const window = { width: 390, height: 844, scale: 3, fontScale: 1 };
   const { createElement } = await import('react');
-  const view = (tag: string) => ({ children, onPress, disabled, testID, accessibilityState, accessibilityLabel, accessibilityElementsHidden, importantForAccessibility, style }: {
+  const view = (tag: string) => ({ children, onPress, onFocus, disabled, testID, accessibilityState, accessibilityLabel, accessibilityElementsHidden, importantForAccessibility, style }: {
     children?: ReactNode; onPress?: () => void; disabled?: boolean; testID?: string; accessibilityState?: { busy?: boolean }; accessibilityLabel?: string;
+    onFocus?: (event: { target: EventTarget }) => void;
     accessibilityElementsHidden?: boolean; importantForAccessibility?: string; style?: unknown;
-  }) => createElement(tag, { onClick: onPress, disabled, 'data-testid': testID, 'data-native-style': JSON.stringify(style), 'aria-busy': accessibilityState?.busy, 'aria-label': accessibilityLabel,
+  }) => createElement(tag, { onClick: onPress, onFocus, disabled, 'data-testid': testID, 'data-native-style': JSON.stringify(style), 'aria-busy': accessibilityState?.busy, 'aria-label': accessibilityLabel,
     'data-native-style-pressed': typeof style === 'function' ? JSON.stringify(style({ pressed: true })) : undefined,
     'data-native-style-released': typeof style === 'function' ? JSON.stringify(style({ pressed: false })) : undefined,
     'aria-hidden': accessibilityElementsHidden, 'data-important-for-accessibility': importantForAccessibility }, children);
@@ -93,7 +94,8 @@ vi.mock('react-native', async () => {
       },
     },
     Keyboard: { dismiss: evidence.keyboardDismiss },
-    ScrollView: view('div'), Image: () => null, ActivityIndicator: () => null,
+    ScrollView: view('div'), Image: ({ source, onLoad }: { source?: { uri?: string }; onLoad?: () => void }) =>
+      createElement('img', { src: source?.uri, onLoad }), ActivityIndicator: () => null,
     useWindowDimensions: () => window,
     Dimensions: { get: () => window, addEventListener: () => ({ remove() {} }) },
     StyleSheet: { create: (s: unknown) => s, hairlineWidth: 1 } };
@@ -116,7 +118,8 @@ vi.mock('lucide-react-native', async () => {
 vi.mock('react-i18next', async (importOriginal) => ({
   ...await importOriginal<typeof import('react-i18next')>(),
   useTranslation: () => ({
-    t: (key: string, options?: { label?: string }) => key === 'interaction.panel.selectAnswer' || key === 'interaction.panel.recommendedOption' || key === 'interaction.panel.recommended' || key === 'interaction.permission.sessionAllowScope'
+    t: (key: string, options?: Record<string, unknown>) => key === 'interaction.panel.selectAnswer' || key === 'interaction.panel.recommendedOption' || key === 'interaction.panel.recommended' || key === 'interaction.permission.sessionAllowScope'
+      || key === 'interaction.pluginPublish.remove' || key.startsWith('interaction.pluginPublish.roleLabels.')
       ? i18n.t(key, { ...options, lng: 'en' }) : key,
     i18n: { language: 'en' },
   }),
@@ -845,6 +848,7 @@ it('reviews and submits feedback on mobile, retaining edits after a failed recei
   await click('interaction.panel.collapseButton');
   expect(host.querySelector('[data-testid="interaction.panel.collapsedBar"]')).not.toBeNull();
   await click('interaction.panel.collapsedBar');
+  await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="interaction.issue.edit"]')!.focus());
   expect(host.querySelector('[data-testid="interaction.issue.title"]')).toBeNull();
   expect(resolveInteraction).not.toHaveBeenCalled();
   const issueStyle = (id: string, pressed: boolean) => {
@@ -1520,6 +1524,25 @@ it.each([
   expect(host.querySelector('[data-testid="interaction.permission.decisionSummary"]')!.textContent).toContain(shown);
 });
 
+it.each(['en', 'zh-CN', 'zh-TW', 'ja', 'ko', 'es', 'fr', 'de', 'pt-PT', 'pt-BR', 'id'])('titles a remote-device plugin permission in %s', async (locale) => {
+  const previousLanguage = i18n.language;
+  try {
+    await i18n.changeLanguage(locale);
+    const key = 'interaction.presentation.permission.titlePluginRemote';
+    remoteSessionStore.setPendingInteractions('s1', [{ request: {
+      kind: 'permission', requestId: 'permission-plugin-remote', toolName: 'ghost_call',
+      input: { ghost_id: 'weather-chip', tool: 'forecast', device: 'Studio-Mac' },
+    } }]);
+    await act(async () => root.render(<Harness />));
+    const expected = i18n.t(key, { plugin: 'weather-chip', device: 'Studio-Mac' });
+    expect(expected).not.toBe(key);
+    expect(host.textContent).toContain(expected);
+    if (!locale.startsWith('zh')) expect(host.textContent).not.toContain('允许在「');
+  } finally {
+    await i18n.changeLanguage(previousLanguage);
+  }
+});
+
 it.each([false, true])('serializes the permission input once per request while the card re-renders (companion: %s)', async (companion) => {
   const input = { file_path: 'a.ts', content: 'x'.repeat(200_000) + 'first-tail' };
   const replaced = { file_path: 'a.ts', content: 'y'.repeat(200_000) + 'second-tail' };
@@ -2169,6 +2192,23 @@ it('tracks the specific shared task on the host and guest while retaining collab
   expect(await renderCard('desktop', [], true)).toContain('interaction.panel.answeredByCollaboratorNamed');
 });
 
+it('shows the exact avatar preview and acknowledges only after loading it', async () => {
+  const input = { preview: 'data:image/jpeg;base64,YQ==' };
+  remoteSessionStore.setPendingInteractions('s1', [{ request: {
+    kind: 'permission', requestId: 'avatar-1', toolName: 'cindy.group.avatar', input,
+  } }]);
+  await act(async () => root.render(<Harness />));
+  const picture = host.querySelector('img');
+  expect(picture?.getAttribute('src')).toBe(input.preview);
+  await click('interaction.permission.allowOnceButton');
+  expect(resolveInteraction).not.toHaveBeenCalled();
+  await act(async () => { picture!.dispatchEvent(new Event('load')); });
+  await click('interaction.permission.allowOnceButton');
+  expect(resolveInteraction).toHaveBeenCalledWith('avatar-1', expect.objectContaining({
+    behavior: 'allow', updatedInput: { groupAvatarPreview: 'avatar-1' },
+  }));
+});
+
 it('requires two taps to trust a shared provider on mobile and hides the trust box for shared-task guests', async () => {
   const trustRequest = {
     request: {
@@ -2227,6 +2267,51 @@ it('requires two taps to trust a shared provider on mobile and hides the trust b
   expect(host.querySelector('[data-testid="interaction.permission.trustShareBox"]')).toBeNull();
 });
 
+
+it('shows known and legacy roles in a prefilled publish scope and keeps both on confirmation', async () => {
+  const current = { type: 'matchAny' as const, roles: ['admin', 'model_admin'] };
+  const initial = { ...current, emails: ['member@example.test'] };
+  publishDirectory.mockResolvedValue({ departments: [] });
+  resolveInteraction.mockResolvedValue({ accepted: true });
+  remoteSessionStore.setPendingInteractions('s1', [{ request: {
+    requestId, kind: 'plugin_publish_confirm',
+    facts: { orgSlug: 'acme', orgName: 'Acme', ghostId: 'p4pr', name: 'P4PR', version: '1.0.6', sizeBytes: 512 },
+    audience: { kind: 'editable', isNew: false, current, initial, members: [], unresolved: [],
+      write: { expectedVisibilityRevision: 'r1', explicit: true } },
+  } }]);
+  await import('@/session/PluginPublishConfirmCard');
+  await act(async () => root.render(<Harness />));
+  const labels = Array.from(host.querySelectorAll('button'), button => button.textContent);
+  expect(labels).toContain('Remove Admin');
+  expect(labels).toContain('Remove model_admin');
+  await click('interaction.publish.confirm');
+  expect(resolveInteraction).toHaveBeenCalledExactlyOnceWith(requestId, {
+    sessionId: 's1', kind: 'plugin_publish_confirm', confirmed: true, visibilityAudience: initial,
+  });
+});
+
+it('pages 5,000 emails and confirms the complete publish scope after removal', async () => {
+  const emails = Array.from({ length: 5000 }, (_, index) => 'member' + index + '@example.test');
+  publishDirectory.mockResolvedValue({ departments: [] });
+  resolveInteraction.mockResolvedValue({ accepted: true });
+  remoteSessionStore.setPendingInteractions('s1', [{ request: {
+    requestId, kind: 'plugin_publish_confirm',
+    facts: { orgSlug: 'acme', orgName: 'Acme', ghostId: 'p4pr', name: 'P4PR', version: '1.0.6', sizeBytes: 512 },
+    audience: { kind: 'editable', isNew: true, current: { type: 'all' }, initial: { type: 'matchAny', emails }, members: [], unresolved: [] },
+  } }]);
+  await import('@/session/PluginPublishConfirmCard');
+  await act(async () => root.render(<Harness />));
+  const buttons = () => Array.from(host.querySelectorAll('button'));
+  const remove = () => buttons().filter(button => /^Remove member\d+@example\.test$/.test(button.textContent ?? ''));
+  expect(remove()).toHaveLength(50);
+  await act(async () => buttons().find(button => button.textContent === 'interaction.pluginPublish.nextPage')!.click());
+  await act(async () => remove()[0]!.click());
+  await click('interaction.publish.confirm');
+  expect(resolveInteraction).toHaveBeenCalledExactlyOnceWith(requestId, {
+    sessionId: 's1', kind: 'plugin_publish_confirm', confirmed: true,
+    visibilityAudience: { type: 'matchAny', emails: emails.filter((_, index) => index !== 50) },
+  });
+});
 
 it('restores the chosen publish scope when the phone panel remounts and clears it after confirmation', async () => {
   publishDirectory.mockResolvedValue({ departments: [

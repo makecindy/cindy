@@ -1,4 +1,6 @@
 import type { Session } from '@cindy/maker-core';
+import { isPriorHeldInput } from '../../shared/agentInputQueue.js';
+import { loadAgentInputQueueSnapshotState } from '../localDb/agentInputQueueSnapshots.js';
 import { pendingTurnEndSnapshot } from '../git-snapshot/turnEndSnapshot.js';
 import { getDbClient } from '../localDb/client/current.js';
 import { withSessionRouteLock } from '../localDb/sessionRouteLock.js';
@@ -59,6 +61,7 @@ export interface QuietArchiveAttempt {
 }
 
 export async function shouldKeepSilentDispatchOpen(row: ArchiveCandidateRow): Promise<QuietArchiveVeto> {
+  if (row.automation) return true;
   const db = getDbClient();
   if (row.worktreePath && await isWorktreeDirty(row.worktreePath).catch(() => true)) return true;
   try {
@@ -69,12 +72,14 @@ export async function shouldKeepSilentDispatchOpen(row: ArchiveCandidateRow): Pr
 }
 
 export interface QuietRunArchivePorts {
+  priorHeldClientIds?: ReadonlySet<string>;
   assertOwner?(): void;
   getLiveSession(sessionId: string): Session | null | undefined;
   lastUserActionAt(sessionId: string): number | null;
   isBusy(sessionId: string): boolean;
   hasPendingInput(sessionId: string): boolean;
   hasInflightScheduledRun(sessionId: string, excludeRunId?: string): boolean;
+  pendingTurnEndWork?(sessionId: string): Promise<void> | undefined;
   waitForSettlement?(sessionId: string, isUnattended: () => boolean, excludeRunId?: string): Promise<void>;
   flushQueueSnapshots?(sessionId: string): Promise<void>;
   shouldKeepOpen?(row: ArchiveCandidateRow): Promise<QuietArchiveVeto> | QuietArchiveVeto;
@@ -99,7 +104,9 @@ export function createQuietRunArchive(ports: QuietRunArchivePorts) {
     return session ? pendingTurnEndSnapshot(session) : undefined;
   };
   const isSettled = (id: string, isUnattended: () => boolean, excludeRunId?: string) =>
-    isUnattendedAndIdle(id, isUnattended, excludeRunId) && !pendingSnapshot(id);
+    isUnattendedAndIdle(id, isUnattended, excludeRunId)
+    && !pendingSnapshot(id)
+    && !ports.pendingTurnEndWork?.(id);
   const settle = async (id: string, isUnattended: () => boolean, excludeRunId?: string): Promise<boolean> => {
     ports.assertOwner?.();
     if (ports.waitForSettlement) {
@@ -107,9 +114,12 @@ export function createQuietRunArchive(ports: QuietRunArchivePorts) {
       ports.assertOwner?.();
     }
     if (!isUnattendedAndIdle(id, isUnattended, excludeRunId)) return false;
-    const snapshot = pendingSnapshot(id);
-    if (snapshot) {
-      await snapshot;
+    for (let pass = 0; pass < 4; pass++) {
+      const snapshot = pendingSnapshot(id);
+      const turnEndWork = ports.pendingTurnEndWork?.(id);
+      if (!snapshot && !turnEndWork) break;
+      if (snapshot) await snapshot;
+      if (turnEndWork) await turnEndWork;
       ports.assertOwner?.();
       if (!isUnattendedAndIdle(id, isUnattended, excludeRunId)) return false;
     }
@@ -138,8 +148,15 @@ export function createQuietRunArchive(ports: QuietRunArchivePorts) {
         if (!canArchive()) return;
         const db = getDbClient();
         const row = await db.queryOne<ArchiveCandidateRow>(CANDIDATE_SQL, [id]);
-        if (!row || row.status !== 'active' || row.pinnedAt != null || row.queued
-          || (row.snoozedAt ?? 0) >= since) return;
+        if (!row || row.status !== 'active' || row.pinnedAt != null || (row.snoozedAt ?? 0) >= since) return;
+        if (row.queued) {
+          const held = ports.priorHeldClientIds;
+          if (!held?.size) return;
+          const snapshot = await loadAgentInputQueueSnapshotState(id, { repair: false });
+          ports.assertOwner?.();
+          if (snapshot.orcaReportsStopped || snapshot.queuePausedByUser || !snapshot.items.length
+            || snapshot.items.some(item => item.unsentGeneration || item.pendingEdit || !isPriorHeldInput(item, held))) return;
+        }
         const ownerMessageSql = attempt?.afterCollaboration
           ? OWNER_MESSAGE_SINCE_WITH_WORKER_CHECK_SQL
           : OWNER_MESSAGE_SINCE_SQL;

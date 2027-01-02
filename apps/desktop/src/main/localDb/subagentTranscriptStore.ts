@@ -44,6 +44,7 @@ export async function persistSubagentTranscript(runId: string, raw: unknown, all
       ...(typeof value.toolCallId === 'string' ? { toolCallId: value.toolCallId.slice(0, 512) } : {}),
       ...(value.toolPhase === 'start' || value.toolPhase === 'end' ? { toolPhase: value.toolPhase } : {}),
       ...(toolInputJson ? { toolInputJson } : {}),
+      ...(typeof value.mcpInvocationId === 'string' ? { mcpInvocationId: value.mcpInvocationId.slice(0, 128) } : {}),
       ...(value.isError === true ? { isError: true } : {}),
     };
     const payload = JSON.stringify(entry);

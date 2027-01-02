@@ -126,7 +126,349 @@ describe('assert-codex-proxy-e2e script', () => {
       .toContain('bodies=1');
   });
 
-  it('fails when a developer input contains the session sentinel', () => {
+  it('passes when the session sentinel is injected in a leading developer input message', () => {
+    const bodyDump = path.join(tempDir, 'bodies.ndjson');
+    writeAgentLog([
+      {
+        ts: 1,
+        seq: 1,
+        source: 'proxy',
+        scope: 'codex-proxy',
+        msg: injectionMsg({
+          event: 'codex_proxy_injection',
+          selectedHeaderName: 'thread-id',
+          selectedThreadId: 'thread-1',
+          registryHit: true,
+          instructionsBeforeBytes: 100,
+          instructionsAfterBytes: 100,
+          inputDeveloperCount: 2,
+          appended: true,
+          alreadyPresent: false,
+        }),
+      },
+    ]);
+    fs.writeFileSync(
+      bodyDump,
+      JSON.stringify({
+        threadId: 'thread-1',
+        body: {
+          instructions: 'BASE',
+          input: [
+            { type: 'message', role: 'developer', content: [{ type: 'input_text', text: 'SENTINEL' }] },
+            { role: 'developer', content: 'codex permissions scaffolding' },
+            { role: 'user', content: 'hi' },
+          ],
+        },
+      }) + '\n',
+      'utf8',
+    );
+
+    expect(runScript(['--thread', 'thread-1', '--sentinel', 'SENTINEL', '--body-dump', bodyDump]))
+      .toContain('bodies=1');
+  });
+
+  it('counts system-normalized injected prompts in the instruction surface', () => {
+    const bodyDump = path.join(tempDir, 'bodies-system.ndjson');
+    writeAgentLog([
+      {
+        ts: 1,
+        seq: 1,
+        source: 'proxy',
+        scope: 'codex-proxy',
+        msg: injectionMsg({
+          event: 'codex_proxy_injection',
+          selectedHeaderName: 'thread-id',
+          selectedThreadId: 'thread-1',
+          registryHit: true,
+          instructionsBeforeBytes: 100,
+          instructionsAfterBytes: 100,
+          inputDeveloperCount: 2,
+          appended: true,
+          alreadyPresent: false,
+        }),
+      },
+      {
+        ts: 2,
+        seq: 2,
+        source: 'proxy',
+        scope: 'codex-proxy',
+        msg: injectionMsg({
+          event: 'codex_proxy_injection',
+          selectedHeaderName: 'thread-id',
+          selectedThreadId: 'thread-2',
+          registryHit: true,
+          instructionsBeforeBytes: 100,
+          instructionsAfterBytes: 100,
+          inputDeveloperCount: 2,
+          appended: true,
+          alreadyPresent: false,
+        }),
+      },
+    ]);
+    fs.writeFileSync(
+      bodyDump,
+      [
+        JSON.stringify({
+          threadId: 'thread-1',
+          body: {
+            instructions: 'BASE',
+            input: [
+              { type: 'message', role: 'system', content: [{ type: 'input_text', text: 'SENTINEL' }] },
+              { role: 'user', content: 'hi' },
+            ],
+          },
+        }),
+        JSON.stringify({
+          threadId: 'thread-2',
+          body: {
+            instructions: 'BASE',
+            input: [
+              { type: 'message', role: 'system', content: [{ type: 'input_text', text: 'send_to_lead now' }] },
+              { role: 'user', content: 'hi' },
+            ],
+          },
+        }),
+      ].join('\n') + '\n',
+      'utf8',
+    );
+
+    expect(runScript(['--thread', 'thread-1', '--sentinel', 'SENTINEL', '--body-dump', bodyDump]))
+      .toContain('bodies=1');
+    expect(() => runScript(['--plain-thread', 'thread-2', '--body-dump', bodyDump]))
+      .toThrow(/send_to_lead/);
+  });
+
+  it('rejects linked response continuations without a local sentinel copy', () => {
+    const bodyDump = path.join(tempDir, 'bodies.ndjson');
+    writeAgentLog([
+      {
+        ts: 1,
+        seq: 1,
+        source: 'proxy',
+        scope: 'codex-proxy',
+        msg: injectionMsg({
+          event: 'codex_proxy_injection',
+          selectedHeaderName: 'thread-id',
+          selectedThreadId: 'thread-1',
+          registryHit: true,
+          instructionsBeforeBytes: 100,
+          instructionsAfterBytes: 100,
+          inputDeveloperCount: 1,
+          appended: true,
+          alreadyPresent: false,
+        }),
+      },
+      {
+        ts: 2,
+        seq: 2,
+        source: 'proxy',
+        scope: 'codex-proxy',
+        msg: injectionMsg({
+          event: 'codex_proxy_injection',
+          selectedHeaderName: 'thread-id',
+          selectedThreadId: 'thread-1',
+          registryHit: true,
+          instructionsBeforeBytes: 100,
+          instructionsAfterBytes: 100,
+          inputDeveloperCount: 0,
+          appended: false,
+          alreadyPresent: true,
+        }),
+      },
+    ]);
+    fs.writeFileSync(
+      bodyDump,
+      [
+        {
+          threadId: 'thread-1',
+          body: {
+            instructions: 'BASE',
+            input: [
+              {
+                role: 'developer',
+                content: [{ type: 'input_text', text: 'SENTINEL' }],
+              },
+              { type: 'function_call_output', call_id: 'call_0', output: 'start' },
+            ],
+          },
+        },
+        {
+          threadId: 'thread-1',
+          body: {
+            instructions: 'BASE',
+            previous_response_id: 'resp_previous',
+            input: [{ type: 'function_call_output', call_id: 'call_1', output: 'done' }],
+          },
+        },
+      ].map((record) => JSON.stringify(record)).join('\n') + '\n',
+      'utf8',
+    );
+
+    expect(() => runScript(['--thread', 'thread-1', '--sentinel', 'SENTINEL', '--body-dump', bodyDump]))
+      .toThrow(/Sentinel occurrence count for .*thread=thread-1.*: 0, expected exactly 1/);
+  });
+
+  it('rejects sentinel matches that only live in message metadata', () => {
+    const bodyDump = path.join(tempDir, 'bodies.ndjson');
+    writeAgentLog([
+      {
+        ts: 1,
+        seq: 1,
+        source: 'proxy',
+        scope: 'codex-proxy',
+        msg: injectionMsg({
+          event: 'codex_proxy_injection',
+          selectedHeaderName: 'thread-id',
+          selectedThreadId: 'thread-1',
+          registryHit: true,
+          instructionsBeforeBytes: 100,
+          instructionsAfterBytes: 200,
+          inputDeveloperCount: 1,
+          appended: true,
+          alreadyPresent: false,
+        }),
+      },
+    ]);
+    const bodyDumpContent = [
+      {
+        threadId: 'thread-1',
+        body: {
+          input: [
+            {
+              type: 'message',
+              id: 'msg_SENTINEL',
+              role: 'developer',
+              content: [{ type: 'input_text', text: 'WRONG_PROMPT' }],
+            },
+          ],
+        },
+      },
+    ].map((record) => JSON.stringify(record)).join('\n') + '\n';
+    fs.writeFileSync(bodyDump, bodyDumpContent, 'utf8');
+
+    expect(() => runScript(['--thread', 'thread-1', '--sentinel', 'SENTINEL', '--body-dump', bodyDump]))
+      .toThrow(/Sentinel occurrence count for .*thread=thread-1.*: 0, expected exactly 1/);
+  });
+
+  it('rejects zero-copy linked bodies when the expected sentinel is absent', () => {
+    const bodyDump = path.join(tempDir, 'bodies.ndjson');
+    writeAgentLog([
+      {
+        ts: 1,
+        seq: 1,
+        source: 'proxy',
+        scope: 'codex-proxy',
+        msg: injectionMsg({
+          event: 'codex_proxy_injection',
+          selectedHeaderName: 'thread-id',
+          selectedThreadId: 'thread-1',
+          registryHit: true,
+          instructionsBeforeBytes: 100,
+          instructionsAfterBytes: 200,
+          inputDeveloperCount: 1,
+          appended: true,
+          alreadyPresent: false,
+        }),
+      },
+    ]);
+    fs.writeFileSync(
+      bodyDump,
+      JSON.stringify({
+        threadId: 'thread-1',
+        body: {
+          instructions: 'WRONG_PROMPT',
+          conversation: 'conv_new',
+          input: [{ type: 'function_call_output', call_id: 'call_1', output: 'done' }],
+        },
+      }) + '\n',
+      'utf8',
+    );
+
+    expect(() => runScript([
+      '--thread', 'thread-1',
+      '--expect', 'thread-1:EXPECTED_PROMPT',
+      '--body-dump', bodyDump,
+    ])).toThrow(/Sentinel occurrence count for .*: 0, expected exactly 1/);
+    expect(() => runScript([
+      '--thread', 'thread-1',
+      '--sentinel', 'EXPECTED_PROMPT',
+      '--body-dump', bodyDump,
+    ])).toThrow(/Sentinel occurrence count for .*: 0, expected exactly 1/);
+  });
+
+  it('requires an appended injection event for every expected thread', () => {
+    const bodyDump = path.join(tempDir, 'bodies.ndjson');
+    writeAgentLog([
+      {
+        ts: 1,
+        seq: 1,
+        source: 'proxy',
+        scope: 'codex-proxy',
+        msg: injectionMsg({
+          event: 'codex_proxy_injection',
+          selectedHeaderName: 'thread-id',
+          selectedThreadId: 'worker-thread',
+          registryHit: true,
+          instructionsBeforeBytes: 100,
+          instructionsAfterBytes: 200,
+          inputDeveloperCount: 1,
+          appended: true,
+          alreadyPresent: false,
+        }),
+      },
+      {
+        ts: 2,
+        seq: 2,
+        source: 'proxy',
+        scope: 'codex-proxy',
+        msg: injectionMsg({
+          event: 'codex_proxy_injection',
+          selectedHeaderName: 'thread-id',
+          selectedThreadId: 'other-thread',
+          registryHit: true,
+          instructionsBeforeBytes: 100,
+          instructionsAfterBytes: 100,
+          inputDeveloperCount: 0,
+          appended: false,
+          alreadyPresent: true,
+        }),
+      },
+    ]);
+    fs.writeFileSync(
+      bodyDump,
+      [
+        {
+          threadId: 'worker-thread',
+          body: {
+            instructions: 'BASE',
+            input: [
+              {
+                role: 'developer',
+                content: [{ type: 'input_text', text: 'WORKER_SENTINEL' }],
+              },
+            ],
+          },
+        },
+        {
+          threadId: 'other-thread',
+          body: {
+            instructions: 'BASE',
+            previous_response_id: 'resp_previous',
+            input: [{ type: 'function_call_output', call_id: 'call_1', output: 'done' }],
+          },
+        },
+      ].map((record) => JSON.stringify(record)).join('\n') + '\n',
+      'utf8',
+    );
+
+    expect(() => runScript([
+      '--expect', 'worker-thread:WORKER_SENTINEL',
+      '--expect', 'other-thread:OTHER_SENTINEL',
+      '--body-dump', bodyDump,
+    ])).toThrow(/Thread other-thread has no appended injection event/);
+  });
+
+  it('fails when the session sentinel appears in both instructions and a developer input', () => {
     const bodyDump = path.join(tempDir, 'bodies.ndjson');
     writeAgentLog([
       {
@@ -160,7 +502,7 @@ describe('assert-codex-proxy-e2e script', () => {
     );
 
     expect(() => runScript(['--thread', 'thread-1', '--sentinel', 'SENTINEL', '--body-dump', bodyDump]))
-      .toThrow(/Developer input message contains forbidden marker/);
+      .toThrow(/Sentinel occurrence count for .*: 2, expected exactly 1/);
   });
 
   it('checks per-thread sentinels from a transformed body dump directory', () => {
@@ -207,8 +549,14 @@ describe('assert-codex-proxy-e2e script', () => {
       JSON.stringify({
         threadId: 'worker-thread',
         body: {
-          instructions: 'BASE\n\nWORKER_SENTINEL\nsend_to_lead worker_id',
-          input: [{ role: 'developer', content: 'codex scaffolding' }],
+          instructions: 'BASE',
+          input: [
+            {
+              role: 'developer',
+              content: [{ type: 'input_text', text: 'WORKER_SENTINEL\nsend_to_lead worker_id' }],
+            },
+            { role: 'developer', content: 'codex scaffolding' },
+          ],
         },
       }),
       'utf8',
@@ -218,8 +566,11 @@ describe('assert-codex-proxy-e2e script', () => {
       JSON.stringify({
         threadId: 'plain-thread',
         body: {
-          instructions: 'BASE\n\nPLAIN_SENTINEL',
-          input: [{ role: 'developer', content: 'codex scaffolding' }],
+          instructions: 'BASE',
+          input: [
+            { role: 'developer', content: [{ type: 'input_text', text: 'PLAIN_SENTINEL' }] },
+            { role: 'developer', content: 'codex scaffolding' },
+          ],
         },
       }),
       'utf8',
@@ -231,6 +582,82 @@ describe('assert-codex-proxy-e2e script', () => {
       '--plain-thread', 'plain-thread',
       '--body-dump', dumpDir,
     ])).toContain('events=2, threads=2, bodies=2');
+  });
+
+  it('fails when a developer input message contains another thread sentinel', () => {
+    const dumpDir = path.join(tempDir, 'codex-proxy-dumps');
+    fs.mkdirSync(dumpDir, { recursive: true });
+    writeAgentLog([
+      {
+        ts: 1,
+        seq: 1,
+        source: 'proxy',
+        scope: 'codex-proxy',
+        msg: injectionMsg({
+          event: 'codex_proxy_injection',
+          selectedHeaderName: 'thread-id',
+          selectedThreadId: 'worker-thread',
+          registryHit: true,
+          instructionsBeforeBytes: 100,
+          instructionsAfterBytes: 100,
+          inputDeveloperCount: 2,
+          appended: true,
+          alreadyPresent: false,
+        }),
+      },
+      {
+        ts: 2,
+        seq: 2,
+        source: 'proxy',
+        scope: 'codex-proxy',
+        msg: injectionMsg({
+          event: 'codex_proxy_injection',
+          selectedHeaderName: 'thread-id',
+          selectedThreadId: 'other-thread',
+          registryHit: true,
+          instructionsBeforeBytes: 100,
+          instructionsAfterBytes: 100,
+          inputDeveloperCount: 2,
+          appended: true,
+          alreadyPresent: false,
+        }),
+      },
+    ]);
+    fs.writeFileSync(
+      path.join(dumpDir, 'worker-thread-000001.json'),
+      JSON.stringify({
+        threadId: 'worker-thread',
+        body: {
+          instructions: 'BASE',
+          input: [
+            {
+              role: 'developer',
+              content: [{ type: 'input_text', text: 'WORKER_SENTINEL\nOTHER_SENTINEL' }],
+            },
+          ],
+        },
+      }),
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(dumpDir, 'other-thread-000002.json'),
+      JSON.stringify({
+        threadId: 'other-thread',
+        body: {
+          instructions: 'BASE',
+          input: [
+            { role: 'developer', content: [{ type: 'input_text', text: 'OTHER_SENTINEL' }] },
+          ],
+        },
+      }),
+      'utf8',
+    );
+
+    expect(() => runScript([
+      '--expect', 'worker-thread:WORKER_SENTINEL',
+      '--expect', 'other-thread:OTHER_SENTINEL',
+      '--body-dump', dumpDir,
+    ])).toThrow(/Cross-thread sentinel "OTHER_SENTINEL" appeared 1 time\(s\)/);
   });
 
   it('fails when transformed body dumps still contain forbidden gateway fields', () => {

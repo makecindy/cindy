@@ -17,6 +17,7 @@ import { withBotProfileLocks } from './botProfileLock.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import type { resolveBotCanonicalSession } from './botCanonicalSessionRegistry.js';
 import { companionHomes } from '../companion-cloud/homes.js';
+import { readSkippedImportAutomationRestoreWarnings } from '../bot-import/importDeletionWarningsCore.js';
 
 export interface BotDeletedContext {
   keepLocalProject: boolean;
@@ -330,7 +331,7 @@ export function createBotLifecycleCore(deps: BotLifecycleCorePorts, assertCurren
         preparationWarnings = prepared.warnings;
       }
 
-      const { sessionIds, ownedSessionIds, projectSessionIds, projectDir } = await readBotDeletionSessions(
+      const { sessionIds, ownedSessionIds, projectSessionIds, projectDir, sessionWorktreePaths } = await readBotDeletionSessions(
         getDbClient().drizzle, ownerRootAtEntry, request.botId,
       );
       const unlinkedProjectSessionIds = projectSessionIds.filter((id) => !sessionIds.includes(id));
@@ -348,12 +349,27 @@ export function createBotLifecycleCore(deps: BotLifecycleCorePorts, assertCurren
         try {
           await deps.onBeforeDelete?.(request.botId);
           assertOwnerUnchanged();
+          try {
+            const skippedImportAutomations = await readSkippedImportAutomationRestoreWarnings(
+              ownerRootAtEntry,
+              request.botId,
+            );
+            assertOwnerUnchanged();
+            preparationWarnings.push(...skippedImportAutomations);
+          } catch (cause) {
+            assertOwnerUnchanged();
+            log.warn('Read skipped imported automation restore warnings failed', {
+              botId: request.botId,
+              error: String(cause),
+            });
+          }
           if (deletion.keepLocalProject) {
             const promoted = await promoteBotWorkspaceToProject({
               ownerRoot: ownerRootAtEntry,
               botId: request.botId,
               displayName: profile.displayName,
               assertCurrent: assertOwnerUnchanged,
+              sessionWorktreePaths,
             });
             retainedProjectDir = promoted.retainedProjectDir;
             if (retainedProjectDir) {

@@ -8,6 +8,7 @@ import WebSocket, { WebSocketServer } from 'ws';
 import { DeviceLinkClient, PROTOCOL_VERSION, SHARED_TASK_CAPABILITY, SHARED_TASK_RELAY_CAPABILITY,
   sharedTaskGuestPeer, sharedTaskHostPeer } from '@cindy/device-link';
 import { commitVolatileAppSession, ownerScopedUserDataPath } from '../../desktop/src/main/appSessionState.ts';
+import { getDeviceLinkInvokeContext } from '../../desktop/src/main/device-link/invoke-context.ts';
 import { setSharedTaskDispatchHost } from '../../desktop/src/main/device-link/sharedTaskDispatch.ts';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../desktop/src/main/localDb/client/current.ts';
 import { createDbClientForHandle } from '../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
@@ -19,6 +20,7 @@ import { sessions } from '../../desktop/src/main/localDb/schema.js';
 import { openOwnerDatabase } from '../../desktop/src/main/localDb/startupCore.ts';
 import { clearOrcaManualInterruptTestingState, getManualInterrupt, markKnownOrcaWorkerSession }
   from '../../desktop/src/main/maker-ipc/orcaManualInterrupt.ts';
+import { throwIpcError } from '../../desktop/src/main/utils/ipcValidate.ts';
 import { configureAppDataDir } from '../../desktop/src/main/userDataPath.ts';
 import { configureHostOwner } from './agent/claude-auth.mjs';
 import { createInputQueue } from './agent/input-queue.mjs';
@@ -120,7 +122,7 @@ async function harness(input: TestContext, beforeGoalStop?: (id: string) => Prom
     categories: [], totalTokens: 7, maxTokens: 10, rawMaxTokens: 10, percentage: 70, gridRows: [],
     model: 'test', memoryFiles: [], mcpTools: [], agents: [], isAutoCompactEnabled: false, apiUsage: null,
   }) };
-  const profileState = { generation: 0, committed: 0, beforeCommit: async () => {} };
+  const profileState = { generation: 0, committed: 0, beforeCommit: async () => {}, rewinds: [] as unknown[], rewindError: null as string | null };
   const host = createHostDeviceLink({
     profileHoldGeneration: () => profileState.generation,
     profileDir: profile, worktree: createHostWorktreeLifecycle(profile), version: 'test', sessionInTurn: () => false,
@@ -133,6 +135,12 @@ async function harness(input: TestContext, beforeGoalStop?: (id: string) => Prom
       scan: (kind: unknown, request: unknown) => catalog.scan(kind, request, check),
       usage: (id: unknown, restore: boolean) => catalog.usage(id, restore, check),
     }),
+    dispatchHistoryQuery: async (request: { assertCallerAuthorized(): void }, args: unknown) => {
+      request.assertCallerAuthorized();
+      if (profileState.rewindError) throwIpcError(profileState.rewindError as Parameters<typeof throwIpcError>[0], 'fixture');
+      profileState.rewinds.push([getDeviceLinkInvokeContext()?.channel, args]);
+      return { id: 'worker' };
+    },
     deleteMessage: async (sid: string, cid: string, access: { assert(): void; recheck(): Promise<void> }) => {
       await access.recheck();
       access.assert();
@@ -397,6 +405,33 @@ test('message deletion is registered for the visible task of a same-account cont
   assert.equal((await guest.invoke(TASK_HOST, request)).ok, false);
   await h.dbClient.exec("UPDATE sessions SET hidden_at=1 WHERE id='worker'");
   assert.equal((await h.desktop.invoke('host', request)).ok, false);
+});
+
+test('rewind preview and commit are registered for a same-account controller and refused to a guest', async t => {
+  const h = await harness(t);
+  await h.dbClient.exec("INSERT INTO sessions(id,created_at,updated_at,working_dir) VALUES ('worker',1,1,'/fixture')");
+  const guest = h.client('guest');
+  await until(() => guest.getStatus() === 'online');
+  await guest.openLink(TASK_HOST, { controllerName: 'guest', protocolVersion: PROTOCOL_VERSION,
+    appVersion: 'test', capabilities: [SHARED_TASK_CAPABILITY] });
+  const requests = [{ channel: 'maker:rewind:preview', args: ['worker', 'selected'] },
+    { channel: 'maker:rewind:commit', args: ['worker', 'selected', { allowFileRestore: false }] }];
+  for (const request of requests) {
+    assert.deepEqual(await h.desktop.invoke('host', request), { ok: true, result: { id: 'worker' } });
+    assert.equal((await guest.invoke(TASK_HOST, request)).ok, false);
+  }
+  assert.deepEqual(h.profileState.rewinds, requests.map(request => [request.channel, request.args]));
+  for (const code of ['SESSION_RUNNING', 'REWIND_TARGET_NOT_LATEST', 'RESULT_UNKNOWN']) {
+    h.profileState.rewindError = code;
+    for (const request of requests) {
+      const refused = await h.desktop.invoke('host', request);
+      assert.equal(refused.ok, false);
+      assert.match(refused.error.message, new RegExp('\\[' + code + '\\] fixture'));
+    }
+  }
+  const history = await h.desktop.invoke('host', { channel: 'local-db:history:query', args: [{ tool: 'list_sessions', args: {} }] });
+  assert.equal(history.ok, false);
+  assert.match(history.error.message, /Device history unavailable/);
 });
 
 test('a hold and release during the first visibility query invalidates a linked delete', async t => {

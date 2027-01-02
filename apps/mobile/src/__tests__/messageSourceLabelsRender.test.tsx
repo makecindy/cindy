@@ -5,6 +5,8 @@ import { act, createElement, useContext, useImperativeHandle, useMemo, useRef, u
 import { createRoot } from "react-dom/client";
 import { Platform } from "react-native";
 import { MessageHistoryActive, MessageHistoryPositioning as LongReplyHistoryPositioning } from "@/session/messageHistoryActivity";
+import { PaneViewportProvider } from '@/platform/AdaptiveWindowContext';
+import { SettledPaneEdgeProvider } from '@/session/sessionPaneMotion';
 import { MessageListKeepKeyboardContext } from '@/session/messageListReveal';
 import { getMobileMessageWebViewMetrics, resetMobileMessageWebViewMetrics } from "@/session/mobileMessageWebViewMetrics";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -41,8 +43,13 @@ vi.mock('@/platform/gestureHandler', () => {
   const chain = (): any => new Proxy({}, { get: (_target, key) => key === 'then' ? undefined : () => chain() });
   return { GestureDetector: ({ children }: { children: unknown }) => children, Gesture: { LongPress: chain } };
 });
+const nativeSaveHarness = vi.hoisted(() => ({
+  saveFileAs: undefined as undefined | ((...args: unknown[]) => Promise<string>),
+}));
 vi.mock('expo-modules-core', () => ({
-  requireOptionalNativeModule: () => null,
+  requireOptionalNativeModule: (name?: string) => name === 'CindyIncomingShare' && nativeSaveHarness.saveFileAs
+    ? { saveFileAs: nativeSaveHarness.saveFileAs }
+    : null,
   requireNativeViewManager: () => () => null,
 }));
 vi.mock('@/session/NativeVideoPlayer', () => ({ NativeVideoPlayer: () => null }));
@@ -76,7 +83,8 @@ const viewportHarness = vi.hoisted(() => ({
 
 vi.mock("react-native", async () => {
   const React = await import("react");
-  const view = ({ children, testID, accessibilityLabel, accessibilityHint, onLayout, onLongPress, onPress, disabled, selectable, style, nativeRef, nativeText }: any) => {
+  const view = ({ children, testID, accessibilityLabel, accessibilityHint, onLayout, onLongPress, onPress, disabled, selectable, style, nativeRef, nativeText,
+    collapsable, importantForAccessibility }: any) => {
     if (testID === 'message.markdownBody') viewportHarness.markdownBodyLayout = onLayout;
     const layoutStyle = Object.assign({}, ...[typeof style === 'function' ? style({ pressed: false }) : style].flat(Infinity).filter(Boolean));
     return React.createElement(
@@ -84,6 +92,7 @@ vi.mock("react-native", async () => {
       {
         ref: nativeRef,
         "data-testid": testID,
+        "data-keeps-native-view": collapsable === false || (importantForAccessibility ?? 'auto') !== 'auto' ? '' : undefined,
         "data-native-text": nativeText,
         "data-font-size": layoutStyle.fontSize,
         "data-line-height": layoutStyle.lineHeight,
@@ -192,6 +201,7 @@ vi.mock("react-native", async () => {
   };
 });
 vi.mock("@legendapp/list/react-native", () => ({
+  useSyncLayout: () => () => {},
   LegendList: ({ data, renderItem, ref, ...props }: any) => {
     viewportHarness.visibility = useContext(MessageListVisibilityContext);
     viewportHarness.renders += 1;
@@ -206,6 +216,7 @@ vi.mock("@legendapp/list/react-native", () => ({
         return contentLength === undefined ? undefined : {
           data, contentLength, scrollLength: bottom,
           positionAtIndex: (index: number) => index * 300,
+          positionByKey: (key: string) => data.findIndex((item: any) => item.key === key) * 300,
           sizeAtIndex: () => 100,
         };
       },
@@ -247,7 +258,10 @@ vi.mock("lucide-react-native", () => ({
   CircleDashed: () => null,
   CircleMinus: () => null, CircleStop: () => null, CircleX: () => null,
   Copy: () => null,
+  Download: () => null,
   Ellipsis: () => null,
+  RotateCw: () => null,
+  Square: () => null,
   Pencil: () => null,
   ExternalLink: () => null,
   File: () => null,
@@ -278,6 +292,7 @@ vi.mock("react-native-uitextview", async () => {
   const { Text } = await import('react-native');
   return { UITextView: (props: any) => createElement('div', {
     'data-native-text-view': true,
+    'data-width': Object.assign({}, ...[props.style].flat(Infinity).filter(Boolean)).width,
     'data-selection-menu-label': props.menuActionLabel,
     'data-side-chat-menu-label': props.sideChatMenuActionLabel,
     ...(props.onMenuAction ? { onDoubleClick: (event: any) => {
@@ -376,10 +391,12 @@ vi.mock("@/session/MobileComposerInputRow", () => ({
   MOBILE_COMPOSER_VOICE_ANCHOR_RIGHT: 0,
   MOBILE_COMPOSER_CONTROL_SIZE: 44,
 }));
+const lightboxHarness = vi.hoisted(() => ({ props: null as null | Record<string, any> }));
 vi.mock("@/session/ImageLightbox", () => ({
-  ImageLightbox: ({ initialUrl }: { initialUrl: string }) => (
-    <div data-testid="imageLightbox" data-url={initialUrl} />
-  ),
+  ImageLightbox: (props: Record<string, any>) => {
+    lightboxHarness.props = props;
+    return <div data-testid="imageLightbox" data-url={props.initialUrl} />;
+  },
 }));
 vi.mock('@/session/McpAppCard', () => ({
   McpAppCard: ({ clientId }: { clientId: string }) => {
@@ -448,6 +465,7 @@ import { composerDocumentProjectedText, serializeComposerDocument } from "@/sess
 import { buildQueuedMessageForEngine } from "@/session/inputProjection";
 import { buildMessageEditAttachments } from "@/session/messageEdit";
 import { buildFilePayload, buildMediaPayload } from "@/session/messagePayload";
+import { downloadRemoteMediaShareTemp } from "@/session/remoteMediaDiskCacheExpo";
 import { buildMessageContentLayout } from "@/session/messageContentLayout";
 import { buildMessageHierarchyLayout } from "@/session/messageHierarchyLayout";
 import { clearAttachmentIntrinsicSizes } from "@/session/attachmentIntrinsicSizeCache";
@@ -851,6 +869,54 @@ it('shows saved voice calls as independent disclosures in the companion timeline
   } finally { h.unmount(); }
 });
 
+it('shows every handoff state for a turn with multiple handoffs in saved voice call history', () => {
+  const startedAt = Date.parse('2026-11-25T07:07:00Z');
+  const callMessage = {
+    ...msg('multi-call', '', {
+      voiceCall: {
+        version: 1,
+        callId: 'multi-call',
+        startedAt,
+        endedAt: startedAt + 15_000,
+        turns: [
+          {
+            id: 'u1',
+            role: 'user',
+            text: '查一下明天的天气，再给小王发消息说会议改到三点',
+            createdAt: startedAt,
+            complete: true,
+          },
+        ],
+        handoffs: [
+          { id: 'voice-task:multi-call:u1', inputId: 'u1', text: '查一下明天的天气', state: 'accepted' },
+          {
+            id: 'voice-task:multi-call:2:u1',
+            inputId: 'u1',
+            text: '给小王发消息说会议改到三点',
+            state: 'failed',
+          },
+          { id: 'voice-task:multi-call:orphan', inputId: 'missing', text: '补发任务一', state: 'completed' },
+          { id: 'voice-task:multi-call:2:orphan', inputId: 'missing', text: '补发任务二', state: 'failed' },
+        ],
+      },
+    }),
+    role: 'assistant' as const,
+    createdAt: new Date(startedAt).toISOString(),
+  };
+  const h = mount([callMessage], { companion: true });
+  try {
+    const button = Array.from(h.host.querySelectorAll<HTMLElement>('[aria-label]'))
+      .find(node => node.getAttribute('aria-label')?.startsWith('语音通话'));
+    expect(button).toBeTruthy();
+    act(() => button!.click());
+    expect(h.host.textContent).toContain('查一下明天的天气 · 已交给伙伴处理');
+    expect(h.host.textContent).toContain('给小王发消息说会议改到三点 · 交接失败，原话已保留');
+    expect(h.host.textContent).toContain('补发任务一');
+    expect(h.host.textContent).toContain('结果已返回');
+    expect(h.host.textContent).toContain('补发任务二');
+  } finally { h.unmount(); }
+});
+
 function mountCollapsibleQuestion(answer = 'Received', streaming = false, question = 'line\n'.repeat(20)) {
   const h = mount([msg('question', question, null),
     { ...msg('answer', answer, { turnCompleted: !streaming, isStreaming: streaming }), role: 'assistant' }],
@@ -1053,6 +1119,27 @@ it('opens an agent-created private topic before its first reply', () => {
   }
 });
 
+it('leaves the list in the same native containers when it is revealed, so a finger already on it keeps dragging', () => {
+  const h = mount([msg('drag', 'Reply under the finger', null)], { scrollResetKey: 'drag-through-reveal' });
+  const containers = () => {
+    const found: Element[] = [];
+    for (let parent = h.host.querySelector('section')!.parentElement; parent && parent !== h.host; parent = parent.parentElement) {
+      if (parent.hasAttribute('data-keeps-native-view')) found.push(parent);
+    }
+    return found;
+  };
+  try {
+    expect(h.host.querySelector('[data-testid="message.entryCover"]')).not.toBeNull();
+    const covered = containers();
+    expect(covered).not.toHaveLength(0);
+    act(() => viewportHarness.finishReveal({ finished: true }));
+    expect(h.host.querySelector('[data-testid="message.entryCover"]')).toBeNull();
+    expect(containers()).toEqual(covered);
+  } finally {
+    h.unmount();
+  }
+});
+
 it('keeps revealed messages visible after a late native opacity write and keyboard resize', () => {
   viewportHarness.captureNativeOpacity = true;
   viewportHarness.opacityTargets.clear();
@@ -1148,6 +1235,24 @@ it('diagnoses a historical execution error through the real message renderer', (
     expect(host.textContent).not.toContain('private-history-value');
     act(() => host.querySelector<HTMLElement>('[data-testid="agentError.diagnose"]')!.click());
     expect(onDiagnoseError).toHaveBeenCalledWith(expect.objectContaining({ details: raw }));
+  } finally {
+    unmount();
+  }
+});
+
+it('renders acp-policy-refusal explanation directly without retry button in MessageRenderer', () => {
+  const refusal = 'Policy declined guest turn: 401 unauthorized token rule.';
+  const onRetryError = vi.fn();
+  const { host, unmount } = mount([{
+    ...msg('policy-refusal-error', JSON.stringify({ message: refusal, reason: 'acp-policy-refusal' }), null),
+    role: 'error',
+  }], {
+    onRetryError,
+    retryErrorClientId: 'policy-refusal-error',
+  });
+  try {
+    expect(host.textContent).toContain(refusal);
+    expect(host.querySelector('[data-testid="message.errorRetry"]')).toBeNull();
   } finally {
     unmount();
   }
@@ -1290,6 +1395,74 @@ describe("message delete entry", () => {
       act(() => root.unmount());
       viewportHarness.contentLength = undefined;
       remoteSessionStore.setMessages(session, []);
+    }
+  });
+
+  it.each([
+    ["drag end", "a deletion"], ["drag end", "a task switch"],
+    ["momentum end", "a deletion"], ["momentum end", "a task switch"],
+  ])("ignores a late %s from before %s but keeps saving the current list", (late, change) => {
+    const device = "reader";
+    const list = () => viewportHarness.list;
+    const event = (y: number) => ({ nativeEvent: {
+      contentOffset: { y }, contentSize: { height: list().data.length * 300 }, layoutMeasurement: { height: 240 },
+    } });
+    const handler = () => late === "drag end" ? list().onScrollEndDrag : list().onMomentumScrollEnd;
+    const drag = (y: number) => act(() => {
+      list().onScrollBeginDrag(event(y + 90));
+      list().onScroll(event(y));
+      list().onScrollEndDrag(event(y));
+    });
+    function History({ task }: { task: string }) {
+      const messages = useRemoteSessionMessages(task);
+      return <MessageRenderer items={buildMobileMessageRenderItems(messages)} remoteDeviceId={device}
+        scrollResetKey={task} />;
+    }
+    const rows = (task: string): RemoteMessage[] => ["q1", "m1", "q2", "m2"].map((id) => ({
+      ...msg(`${task}-${id}`, id, id.startsWith("m") ? { turnCompleted: true } : null),
+      ...(id.startsWith("m") ? { role: "assistant" as const } : {}),
+    }));
+    for (const task of ["one", "two"]) remoteSessionStore.setMessages(task, rows(task));
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    const root = createRoot(document.createElement("div"));
+    const show = (task: string) => act(() => root.render(
+      <MessageHistoryActive.Provider value>
+        <MessageHistoryPositioning.Provider value><History task={task} /></MessageHistoryPositioning.Provider>
+      </MessageHistoryActive.Provider>,
+    ));
+    viewportHarness.contentLength = 1200;
+    try {
+      show("one");
+      drag(330);
+      const old = handler();
+      const task = change === "a deletion" ? "one" : "two";
+      if (task === "one") {
+        act(() => remoteSessionStore.removeMessages("one", ["one-m2"], device));
+        viewportHarness.contentLength = 900;
+      } else show("two");
+      const bookmark = () => messageReadingPosition(device, task).read();
+      drag(330);
+      const saved = bookmark();
+      expect(saved?.anchor?.key).toBe(list().data[1].key);
+      act(() => old(event(30)));
+      expect(bookmark()).toBe(saved);
+      drag(350);
+      const settled = bookmark();
+      expect(settled?.anchor).toBeTruthy();
+      act(() => {
+        list().onMomentumScrollBegin();
+        list().onMomentumScrollEnd(event(370));
+      });
+      expect(bookmark()?.anchor?.viewportOffset).toBe(settled!.anchor!.viewportOffset - 20);
+      act(() => {
+        list().onScrollBeginDrag(event(370));
+        list().onScrollEndDrag(event(390));
+      });
+      expect(bookmark()?.anchor?.viewportOffset).toBe(settled!.anchor!.viewportOffset - 40);
+    } finally {
+      act(() => root.unmount());
+      viewportHarness.contentLength = undefined;
+      for (const task of ["one", "two"]) remoteSessionStore.setMessages(task, []);
     }
   });
 
@@ -1632,6 +1805,7 @@ describe("IM source card", () => {
     ["wechat", "微信"],
     ["wecom", "企业微信"],
     ["dingtalk", "钉钉"],
+    ["taptap", "TapTap"],
   ])("labels %s as %s", (im, platform) => {
     const html = render([
       msg("h", "prompt", {
@@ -1900,6 +2074,51 @@ it.each([
   }
 });
 
+it('rewraps a mounted iPad reply in the commit that moves the pane', () => {
+  const items = buildMobileMessageRenderItems([{ ...msg('pane-reply', '正文'.repeat(80), { turnCompleted: true }), role: 'assistant' }], { isSessionStreaming: false });
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  const show = (edge: number) => act(() => root.render(<PaneViewportProvider value={{ width: 900 - edge, height: 800 }}>
+    <SettledPaneEdgeProvider value={edge}><MessageRenderer items={items} /></SettledPaneEdgeProvider>
+  </PaneViewportProvider>));
+  const text = () => host.querySelector<HTMLElement>('[data-testid="message.markdownBody"] [data-native-text-view]')!;
+  try {
+    show(400);
+    act(() => viewportHarness.markdownBodyLayout!({ nativeEvent: { layout: { width: 468, height: 200 } } }));
+    const mounted = text();
+    expect(mounted.dataset.width).toBe('468');
+    show(300);
+    expect(text()).toBe(mounted);
+    expect(mounted.dataset.width).toBe('568');
+  } finally {
+    act(() => root.unmount());
+    viewportHarness.markdownBodyLayout = undefined;
+  }
+});
+
+it('leaves fixed-width rich answer text alone when the iPad pane moves', () => {
+  const op = (value: object) => JSON.stringify(value);
+  const text = ['```cindy-ui',
+    op({ version: 1, seq: 1, op: 'create', id: 'body', kind: 'markdown', props: { text: '定宽文字' } }), '```'].join('\n');
+  const items = buildMobileMessageRenderItems([{ ...msg('pane-rich', text, { turnCompleted: true }), role: 'assistant' }], { isSessionStreaming: false });
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  const show = (edge: number) => act(() => root.render(<PaneViewportProvider value={{ width: 900 - edge, height: 800 }}>
+    <SettledPaneEdgeProvider value={edge}><MessageRenderer items={items} /></SettledPaneEdgeProvider>
+  </PaneViewportProvider>));
+  const width = () => host.querySelector<HTMLElement>('[data-testid="message.markdownBody"] [data-native-text-view]')!.dataset.width;
+  try {
+    show(400);
+    act(() => viewportHarness.markdownBodyLayout!({ nativeEvent: { layout: { width: 200, height: 60 } } }));
+    expect(width()).toBe('200');
+    show(300);
+    expect(width()).toBe('200');
+  } finally {
+    act(() => root.unmount());
+    viewportHarness.markdownBodyLayout = undefined;
+  }
+});
+
 describe("table-heavy assistant replies", () => {
   const table = (rows: number) => ["| a | b | c |", "| --- | --- | --- |",
     ...Array.from({ length: rows }, (_, i) => `| ${i === 0 ? '甲春风乙' : `r${i}`} | x | y |`)].join("\n");
@@ -1962,7 +2181,12 @@ const mockAudioViewer = vi.hoisted(() => vi.fn((_props: {
   onAudioPhaseChange?: (phase: 'idle' | 'loading' | 'ready' | 'error') => void;
   resolve(signal: AbortSignal, forceRefresh?: boolean): Promise<unknown>;
 }) => null));
-vi.mock('@/session/RemoteAttachmentPreview', () => ({ RemoteAttachmentPreview: mockAudioViewer }));
+vi.mock('@/session/RemoteAttachmentPreview', () => ({
+  RemoteAttachmentPreview: mockAudioViewer,
+  attachmentDocumentPage: (key: string, props: { name: string }) => ({
+    key, title: props.name, url: 'document:' + key, ownsHorizontalPan: true, renderDocument: () => null,
+  }),
+}));
 
 describe("queued message text while an ask card blocks the composer", () => {
   it("keeps pending-send body natively selectable without quote-to-composer", () => {
@@ -2424,6 +2648,94 @@ it.each([true, false])('aligns tool audio to the reply column when a Bot portrai
     expect(output.querySelector('[data-testid="partner-portrait"]')).toBeNull();
   } finally {
     mounted.unmount();
+  }
+});
+
+it('passes the save-to-phone handler with the original filename to the viewer opened from a delivered chart.png card', async () => {
+  const previousPlatform = Platform.OS;
+  Platform.OS = 'android';
+  const url = 'xdt-file://open?path=' + encodeURIComponent('/tmp/chart.png');
+  const saveFileAs = vi.fn().mockResolvedValue('saved');
+  nativeSaveHarness.saveFileAs = saveFileAs;
+  vi.mocked(downloadRemoteMediaShareTemp).mockReset().mockResolvedValueOnce('file:///cache/share/chart.png');
+  lightboxHarness.props = null;
+  const resolve = vi.fn(async (media: { url: string }) => ({
+    url: media.url, previewable: true, mimeType: 'image/png', ossKey: '', size: 3, expiresAt: '',
+  }));
+  const messages: RemoteMessage[] = [
+    msg('chart-ask', 'Deliver the chart', null),
+    { ...msg('chart-step', { toolName: 'mcp__cindy__deliver_files', toolUseId: 'chart-step', input: {} }, null),
+      role: 'tool_use' as const, toolUseId: 'chart-step' },
+    { ...msg('chart-result', JSON.stringify({ ok: true, xdt_delivered_files: [{ url, size: 3 }] }), null),
+      role: 'tool_result' as const, toolUseId: 'chart-step' },
+    { ...msg('chart-reply', 'Done.', { assistantPhase: 'final_answer', turnCompleted: true }), role: 'assistant' as const },
+  ];
+  const items = buildMobileMessageRenderItems(messages, { isSessionStreaming: false });
+  const mounted = mount([], { items, remoteDeviceId: 'mac', onResolveRemoteMedia: resolve });
+  try {
+    const card = mounted.host.querySelector<HTMLElement>('[data-testid="message.delivery.open"][aria-label="chart.png"]');
+    expect(card).not.toBeNull();
+    await act(async () => { card!.click(); });
+    const props = lightboxHarness.props as any;
+    expect(props).not.toBeNull();
+    expect(props!.onSaveFile).toBeTypeOf('function');
+    const image = props!.images.find((entry: any) => entry.payload?.media?.url === url);
+    expect(image).toBeDefined();
+    const signal = new AbortController().signal;
+    await act(async () => {
+      await props!.onSaveFile(image.payload.media, 'file:///cache/chart.png', 'image/png', signal);
+    });
+    expect(downloadRemoteMediaShareTemp).toHaveBeenCalledExactlyOnceWith('file:///cache/chart.png', 'image/png', 'chart.png', signal);
+    expect(saveFileAs).toHaveBeenCalledExactlyOnceWith('file:///cache/share/chart.png', 'chart.png', 'image/png');
+  } finally {
+    nativeSaveHarness.saveFileAs = undefined;
+    mounted.unmount();
+    Platform.OS = previousPlatform;
+  }
+});
+
+it('passes the same save-to-phone handler to the mixed delivery viewer when paging to its image', async () => {
+  const previousPlatform = Platform.OS;
+  Platform.OS = 'android';
+  const chartUrl = 'xdt-file://open?path=' + encodeURIComponent('/tmp/chart.png');
+  const pdfUrl = 'xdt-file://open?path=' + encodeURIComponent('/tmp/report.pdf');
+  const saveFileAs = vi.fn().mockResolvedValue('saved');
+  nativeSaveHarness.saveFileAs = saveFileAs;
+  vi.mocked(downloadRemoteMediaShareTemp).mockReset().mockResolvedValueOnce('file:///cache/share/chart.png');
+  lightboxHarness.props = null;
+  const resolve = vi.fn(async (media: { url: string }) => ({
+    url: media.url, previewable: true, mimeType: 'image/png', ossKey: '', size: 3, expiresAt: '',
+  }));
+  const messages: RemoteMessage[] = [
+    msg('mixed-ask', 'Deliver both files', null),
+    { ...msg('mixed-step', { toolName: 'mcp__cindy__deliver_files', toolUseId: 'mixed-step', input: {} }, null),
+      role: 'tool_use' as const, toolUseId: 'mixed-step' },
+    { ...msg('mixed-result', JSON.stringify({ ok: true, xdt_delivered_files: [
+      { url: chartUrl, size: 3 }, { url: pdfUrl, size: 5 },
+    ] }), null), role: 'tool_result' as const, toolUseId: 'mixed-step' },
+    { ...msg('mixed-reply', 'Done.', { assistantPhase: 'final_answer', turnCompleted: true }), role: 'assistant' as const },
+  ];
+  const items = buildMobileMessageRenderItems(messages, { isSessionStreaming: false });
+  const mounted = mount([], { items, remoteDeviceId: 'mac', onResolveRemoteMedia: resolve });
+  try {
+    const card = mounted.host.querySelector<HTMLElement>('[data-testid="message.delivery.open"][aria-label="report.pdf"]');
+    expect(card).not.toBeNull();
+    await act(async () => { card!.click(); });
+    const props = lightboxHarness.props as any;
+    expect(props).not.toBeNull();
+    expect(props!.onSaveFile).toBeTypeOf('function');
+    const image = props!.images.find((entry: any) => entry.payload?.media?.url === chartUrl);
+    expect(image?.title).toBe('chart.png');
+    const signal = new AbortController().signal;
+    await act(async () => {
+      await props!.onSaveFile(image.payload.media, 'file:///cache/chart.png', 'image/png', signal);
+    });
+    expect(downloadRemoteMediaShareTemp).toHaveBeenCalledExactlyOnceWith('file:///cache/chart.png', 'image/png', 'chart.png', signal);
+    expect(saveFileAs).toHaveBeenCalledExactlyOnceWith('file:///cache/share/chart.png', 'chart.png', 'image/png');
+  } finally {
+    nativeSaveHarness.saveFileAs = undefined;
+    mounted.unmount();
+    Platform.OS = previousPlatform;
   }
 });
 

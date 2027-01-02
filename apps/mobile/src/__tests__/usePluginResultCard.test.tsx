@@ -422,6 +422,28 @@ describe('plugin card lifecycle on Mobile', () => {
     expect(h.get).toHaveBeenCalledTimes(3);
     h.link.connectionEpoch += 1; await render(); expect(h.get).toHaveBeenCalledTimes(4);
   });
+  it('sends one read when two views of the same card refresh on foreground or reconnect', async () => {
+    const foreground = new Set<(state: string) => void>();
+    h.appState.addEventListener.mockImplementation((_event, cb) => { foreground.add(cb); return { remove: () => foreground.delete(cb) }; });
+    const seen: Array<string | undefined> = [];
+    function View({ index }: { index: number }) {
+      seen[index] = usePluginResultCard('mac', 's', 'c').blocks?.[0].fallbackMarkdown; return null;
+    }
+    const show = () => act(async () => { root!.render([0, 1].map(index => createElement(View, { key: index, index }))); });
+    const move = (state: string) => act(async () => { h.appState.currentState = state; for (const cb of [...foreground]) cb(state); });
+    root = createRoot(document.createElement('div'));
+    await show();
+    expect(h.get).toHaveBeenCalledTimes(1);
+    h.get.mockResolvedValue(result('foreground'));
+    await move('background'); await move('active');
+    expect(h.get).toHaveBeenCalledTimes(2);
+    expect(seen).toEqual(['foreground', 'foreground']);
+    h.get.mockResolvedValue(result('reconnected'));
+    h.link.status = 'offline'; await show();
+    h.link.status = 'online'; await show();
+    expect(h.get).toHaveBeenCalledTimes(3);
+    expect(seen).toEqual(['reconnected', 'reconnected']);
+  });
   it('skips the forced reload for an inactive blip without a missed push', async () => {
     await render();
     expect(current.blocks?.[0].fallbackMarkdown).toBe('done');

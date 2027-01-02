@@ -200,7 +200,11 @@ async function readRemotePluginEngineList(
   deviceId: string,
 ): Promise<{ ok: true; engines: PluginEngineView[] } | { ok: false }> {
   try {
-    const response = await deps.invoke(deviceId, PLUGIN_ENGINES_INVOKE.LIST, []);
+    const response = await deps.invoke(
+      deviceId,
+      PLUGIN_ENGINES_INVOKE.LIST,
+      deps.forceRefresh ? [{ includeIcons: false }] : [{ includeIcons: false, staleWhileRevalidate: true }],
+    );
     if (!response.ok) {
       if (response.error.code === 'CHANNEL_NOT_ALLOWED') return { ok: true, engines: [] };
       deps.onError?.(`remote:${deviceId}:plugin-engines`, new Error(response.error.message));

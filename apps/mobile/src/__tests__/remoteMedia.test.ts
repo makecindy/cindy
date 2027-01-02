@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { localAgentNetMediaReceipt } from '@/device-link/agentNetLocalMediaReceipt';
+import { createRemoteMediaResolveQueue } from '@/session/remoteMediaResolveQueue';
 import {
   cacheInlineRemoteMedia,
   canPreviewResolvedRemoteMedia,
@@ -11,6 +12,7 @@ import {
   localCopyResolvedMedia,
   REMOTE_MEDIA_NEVER_EXPIRES,
   resolveMobileRemoteMedia,
+  type MobileRemoteMediaResolverDeps,
 } from "@/session/remoteMedia";
 
 describe("mobile remote media", () => {
@@ -741,4 +743,71 @@ describe('managed local audio loopback bridging', () => {
     expect(loopbackAudio.url).toBe(loopbackUrl);
     expect(openLocalAudioStream).not.toHaveBeenCalled();
   });
+});
+
+it('forwards liveness only for native receipts so cached closed streams are re-resolved instead of reused', async () => {
+  let firstOpen = true;
+  let secondOpen = true;
+  const firstUrl = `http://127.0.0.1:41237/${'d'.repeat(43)}`;
+  const secondUrl = `http://127.0.0.1:41238/${'e'.repeat(43)}`;
+  const protectLocalFile = vi.fn(() => () => undefined);
+  const presignGet = vi.fn<MobileRemoteMediaResolverDeps['presignGet']>()
+    .mockResolvedValueOnce(localAgentNetMediaReceipt({
+      getUrl: firstUrl,
+      expiresAt: '2099-01-01T00:00:00Z',
+      isAvailable: () => firstOpen,
+      protectLocalFile,
+    }))
+    .mockResolvedValueOnce(localAgentNetMediaReceipt({
+      getUrl: secondUrl,
+      expiresAt: '2099-01-01T00:00:00Z',
+      isAvailable: () => secondOpen,
+      protectLocalFile,
+    }));
+  const fetchRemoteMedia = vi.fn(async () => ({
+    ossKey: 'agent-net-v3/stream-fixture',
+    mimeType: 'video/mp4',
+    size: 2_000_000,
+  }));
+  const queue = createRemoteMediaResolveQueue({
+    resolve: (media) => resolveMobileRemoteMedia(media, { fetchRemoteMedia, presignGet }),
+  });
+  const media = { kind: 'video' as const, url: 'xdt-file://open?path=/host/shared-clip.mp4' };
+
+  const first = await queue.request(media);
+  expect(first.url).toBe(firstUrl);
+  expect(first.isAvailable?.()).toBe(true);
+  expect(isResolvedRemoteMediaFresh(first)).toBe(true);
+
+  const cached = await queue.request(media);
+  expect(cached.url).toBe(firstUrl);
+  expect(presignGet).toHaveBeenCalledTimes(1);
+
+  firstOpen = false;
+  expect(isResolvedRemoteMediaFresh(first)).toBe(false);
+  expect(queue.peekFresh(media.url)).toBeNull();
+
+  const reopened = await queue.request(media);
+  expect(reopened.url).toBe(secondUrl);
+  expect(reopened.isAvailable?.()).toBe(true);
+  expect(presignGet).toHaveBeenCalledTimes(2);
+
+  secondOpen = false;
+  expect(isResolvedRemoteMediaFresh(reopened)).toBe(false);
+
+  const forged = await resolveMobileRemoteMedia(
+    { kind: 'video', url: 'xdt-file://open?path=/host/plain.mp4' },
+    {
+      fetchRemoteMedia,
+      presignGet: async () => ({
+        getUrl: 'https://oss.example/plain.mp4',
+        expiresAt: '2099-01-01T00:00:00Z',
+        isAvailable: () => false,
+        protectLocalFile,
+      }),
+    },
+  );
+  expect(forged.isAvailable).toBeUndefined();
+  expect(forged.protectLocalFile).toBeUndefined();
+  expect(isResolvedRemoteMediaFresh(forged)).toBe(true);
 });

@@ -818,6 +818,10 @@ it('keeps muted-project tasks out of Mobile Inbox Pending unless waiting or erro
   });
   const quietRunning = makeProjectTask('quiet-running', '/repos/quiet');
   const quietWaiting = makeProjectTask('quiet-waiting', '/repos/quiet', { pendingInteractionCount: 1 });
+  const quietQuestion = makeProjectTask('quiet-question', '/repos/quiet');
+  Object.assign(quietQuestion.session, {
+    activeTurnStartedAt: 2000, interruptedTurnStartedAt: 2000, interruptedAwaitingAnswerAt: 2000,
+  });
   const quietError = makeProjectTask('quiet-error', '/repos/quiet', {
     liveActivity: { phase: 'error', attention: true } as RemoteSessionListItem['liveActivity'],
   });
@@ -827,7 +831,7 @@ it('keeps muted-project tasks out of Mobile Inbox Pending unless waiting or erro
 
   const home = presentation({
     projects: [
-      projectGroup('quiet', '2026-12-04T08:00:00Z', [quietDone, quietRunning, quietWaiting, quietError]),
+      projectGroup('quiet', '2026-12-04T08:00:00Z', [quietDone, quietRunning, quietWaiting, quietError, quietQuestion]),
       projectGroup('normal', '2026-12-04T08:00:00Z', [normalTask]),
     ],
   });
@@ -844,7 +848,7 @@ it('keeps muted-project tasks out of Mobile Inbox Pending unless waiting or erro
   const ids = (key: string) =>
     sections.find((s) => s.key === key)!.data.flatMap((row) => (row.kind === 'session' ? [row.item.session.id] : []));
 
-  expect(ids('inbox-inbox')).toEqual(['normal-task', 'quiet-error', 'quiet-waiting']);
+  expect(ids('inbox-inbox')).toEqual(['normal-task', 'quiet-error', 'quiet-question', 'quiet-waiting']);
   expect(ids('inbox-working')).toEqual(['quiet-running']);
 });
 

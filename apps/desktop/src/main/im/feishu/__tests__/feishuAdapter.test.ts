@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { guestPolicySkipped } from '../../shared/__tests__/guestPolicyProbe';
 
 import os from 'node:os';
 import path from 'node:path';
@@ -509,14 +510,14 @@ describe('feishu group lane adapter hooks', () => {
     }
   });
 
-  it('turnPolicyOptionalForMode: 本人轮次直接走自用区不挂策略, 群成员在非伙伴 bot 下保持挂策略', () => {
+  it('本人轮次直接走自用区不挂策略, 群成员在非伙伴 bot 下保持挂策略', () => {
     const policy = adapter.turnPermissionPolicyFor?.(groupEvent({ speaker: { id: 'ou_owner', name: 'Owner', isOwner: true } }));
     expect(policy).toBeUndefined();
     const guest = adapter.turnPermissionPolicyFor?.(
       groupEvent({ messageId: 'om_guest', speaker: { id: 'ou_guest', name: 'Guest', isOwner: false } }),
     );
     expect(guest?.autoReviewContext?.requesterAuthority).toBe('guest');
-    expect(adapter.turnPolicyOptionalForMode?.('bypassPermissions', guest!)).toBe(false);
+    expect(guestPolicySkipped(adapter, 'feishu', 'bypassPermissions')).toBe(false);
   });
 
   it('伙伴自有 bot: 本人轮次不挂策略, 成员轮次只对破坏性动作强确认, 完全访问取缔策略', () => {
@@ -540,8 +541,8 @@ describe('feishu group lane adapter hooks', () => {
       groupEvent({ messageId: 'om_personal_guest', speaker: { id: 'ou_guest', name: 'Guest', isOwner: false } }),
     );
     expect(personalGuest!.forceConfirmToolCall('Write', { file_path: 'a.md', content: 'x' })).toBe(true);
-    expect(teammate.turnPolicyOptionalForMode?.('bypassPermissions', guestPolicy!)).toBe(true);
-    expect(teammate.turnPolicyOptionalForMode?.('auto', guestPolicy!)).toBe(false);
+    expect(guestPolicySkipped(teammate, 'feishu', 'bypassPermissions')).toBe(true);
+    expect(guestPolicySkipped(teammate, 'feishu', 'auto')).toBe(false);
   });
 
   it('prepareAgentTurnText: 群 lane 拉历史拼上下文前缀(带时间标注), 剔除触发消息', async () => {

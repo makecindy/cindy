@@ -181,6 +181,13 @@ describe('outbox to offline history handoff', () => {
     expect(observedOutboxHistory('d', 's', 'sent')).toEqual({ createdAt: sent.createdAt, rowid: 2 });
     expect(observedOutboxHistory('d', 's', 'missing')).toBe(false);
   });
+  it('prefers the persisted historyView anchor when remoteSessionStore only holds an unanchored live echo', async () => {
+    const sent = row('sent', 2);
+    vi.spyOn(remoteSessionStore, 'getSessionDeviceId').mockReturnValue('d');
+    state.rows = [{ ...sent, rowid: undefined }];
+    await opened([sent]);
+    expect(observedOutboxHistory('d', 's', 'sent')).toEqual({ createdAt: sent.createdAt, rowid: 2 });
+  });
   it('keeps a new send when older history was imported with larger rowids', async () => {
     await opened([{ ...row('imported', 1), rowid: 100 }]);
     expect(await save()).toBe(false);

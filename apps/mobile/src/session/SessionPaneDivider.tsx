@@ -1,11 +1,12 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { PanResponder, StyleSheet, View } from 'react-native';
-import { runOnJS } from 'react-native-reanimated';
+import { runOnJS, useSharedValue } from 'react-native-reanimated';
 import Constants, { ExecutionEnvironment } from 'expo-constants';
 import { subscribeAppForegroundState } from '@/platform/appForegroundState';
 import { Gesture } from '@/platform/gestureHandler';
 import { useTranslation } from 'react-i18next';
 import { spacing } from '@/theme/tokens';
+import type { SessionPaneMotion } from './sessionPaneMotion';
 
 export const PANE_DIVIDER_BAND = 48;
 const ACTIVE_OFFSET = 8;
@@ -18,6 +19,7 @@ export function usePaneEdgeInset() {
 
 type PaneResize = {
   enabled: boolean;
+  paused?: boolean;
   width: number;
   left: number;
   getLeft?: () => number;
@@ -31,10 +33,21 @@ type PaneResize = {
   onCollapse?: (restoreWidth: number) => void;
   collapseThreshold?: number;
   elastic?: { onStretch(overflow: number): void; onSettle(): void };
+  track?: PaneTrack;
+};
+
+export type PaneTrack = {
+  motion: SessionPaneMotion;
+  origin: number;
+  min: number;
+  max: number;
+  onRelease(width: number): void;
+  onAbort(): void;
 };
 
 export function useSessionPaneDivider({
   enabled,
+  paused = false,
   width,
   left,
   getLeft,
@@ -48,12 +61,13 @@ export function useSessionPaneDivider({
   onCollapse,
   collapseThreshold,
   elastic,
+  track,
 }: PaneResize) {
   const { t } = useTranslation();
   const [dragging, setDragging] = useState(false);
   const latest = useRef({ width, bounds, onResize, onResizeStart, onResizeEnd, onResizeCancel, onCollapse, collapseThreshold, elastic });
   latest.current = { width, bounds, onResize, onResizeStart, onResizeEnd, onResizeCancel, onCollapse, collapseThreshold, elastic };
-  const active = enabled && !!bounds;
+  const active = enabled && !paused && !!bounds;
   const anchor = useRef({ left, top, bottom });
   if (!dragging) anchor.current = { left, top, bottom };
   const band = anchor.current;
@@ -122,13 +136,17 @@ export function useSessionPaneDivider({
     if (!active) drag.cancel();
   }, [active, drag]);
   useEffect(() => {
-    if (!dragging) return;
+    if (!dragging && !track) return;
     const subscription = subscribeAppForegroundState(state => {
-      if (state === 'inactive' || state === 'background') drag.cancel();
+      if (state !== 'inactive' && state !== 'background') return;
+      drag.cancel();
+      track?.onAbort();
     });
     return () => subscription.remove();
-  }, [drag, dragging]);
-  const gesture = useMemo(() => Gesture.Pan().enabled(active)
+  }, [drag, dragging, track]);
+  const grabbed = useSharedValue(0);
+  const gesture = useMemo(() => {
+    const pan = Gesture.Pan().enabled(active)
     .hitSlop(getLeft ? { top: -band.top, bottom: -band.bottom }
       : { left: -Math.max(0, band.left - PANE_DIVIDER_BAND / 2), width: PANE_DIVIDER_BAND, top: -band.top, bottom: -band.bottom })
     .onTouchesDown((event, manager) => {
@@ -136,12 +154,27 @@ export function useSessionPaneDivider({
       const touch = event.allTouches[0];
       if (getLeft && touch && Math.abs(touch.x - getLeft()) > PANE_DIVIDER_BAND / 2) manager.fail();
     })
-    .activeOffsetX([-ACTIVE_OFFSET, ACTIVE_OFFSET]).failOffsetY([-ACTIVE_OFFSET, ACTIVE_OFFSET])
-    .onStart(() => { 'worklet'; runOnJS(drag.start)(); })
+    .activeOffsetX([-ACTIVE_OFFSET, ACTIVE_OFFSET]).failOffsetY([-ACTIVE_OFFSET, ACTIVE_OFFSET]);
+    if (track) {
+      const { motion: { edge, grab, dragTo, onGrab }, origin, min, max, onRelease, onAbort } = track;
+      return pan.onStart(event => {
+        'worklet';
+        grabbed.value = edge.value - event.translationX;
+        grab(origin + min);
+        runOnJS(onGrab)();
+      }).onUpdate(event => {
+        'worklet';
+        dragTo(Math.max(origin, Math.min(origin + max, grabbed.value + event.translationX)));
+      }).onEnd((_event, successful) => {
+        'worklet';
+        if (successful) runOnJS(onRelease)(edge.value - origin);
+      }).onFinalize((_event, successful) => { 'worklet'; if (!successful) runOnJS(onAbort)(); });
+    }
+    return pan.onStart(() => { 'worklet'; runOnJS(drag.start)(); })
     .onUpdate(event => { 'worklet'; runOnJS(drag.move)(event.translationX); })
     .onEnd((event, successful) => { 'worklet'; if (successful) runOnJS(drag.end)(event.translationX); })
-    .onFinalize((_event, successful) => { 'worklet'; if (!successful) runOnJS(drag.cancel)(); }),
-  [active, band.bottom, band.left, band.top, drag, getLeft]);
+    .onFinalize((_event, successful) => { 'worklet'; if (!successful) runOnJS(drag.cancel)(); });
+  }, [active, band.bottom, band.left, band.top, drag, getLeft, grabbed, track]);
   const fallback = Constants.executionEnvironment === ExecutionEnvironment.StoreClient;
   const responder = useMemo(() => fallback ? PanResponder.create({
     onMoveShouldSetPanResponder: (_event, move) => Math.abs(move.dx) > ACTIVE_OFFSET / 2 && Math.abs(move.dx) > Math.abs(move.dy),

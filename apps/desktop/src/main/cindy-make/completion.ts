@@ -45,9 +45,12 @@ export function createCindyMakeCompletionTracker(
     try {
       facts = await deps.collectFacts(sessionId);
     } catch (error) {
+      const details = error as { code?: unknown; exitCode?: unknown } | null;
       deps.logger.warn('cindy_make completion facts unavailable', {
         sessionId,
         error: error instanceof Error ? error.message : String(error),
+        ...(typeof details?.code === 'string' ? { code: details.code } : {}),
+        ...(typeof details?.exitCode === 'number' ? { exitCode: details.exitCode } : {}),
       });
     }
     await deps.persist(sessionId, { ...facts, reportedAt: now() });

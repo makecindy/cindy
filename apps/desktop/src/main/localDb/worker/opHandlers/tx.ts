@@ -4,12 +4,16 @@ import { createBotProfileTransactions } from './botCreateProfileTx.js';
 import { applyManualAcpRebuild } from '../../manualAcpRebuild.js';
 import { applyRestoredModelRoute } from '../../restoreModelRouteCore.js';
 import { updateOrcaIdentity, markOrcaMemberRole, promoteOrcaSideChatLead } from './orcaMemberTx.js';
+import { runOrcaPeerCollabTransaction } from './orcaPeerCollabTx.js';
 import { runReviewStartTransaction } from './reviewStartReceiptTx.js';
 import { REVIEW_SOURCE_LEASE_CLIENT_ID, reviewSourceLeaseToken } from '../../../reviewer/reviewSourceLease.js';
 import { readReviewRunOwner } from '../../../../shared/reviewRun.js';
 import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import { UI_ACTION_TRIGGER_PREFIX } from '../../../../shared/interruptedTurn.js';
 import { planMessageDelete } from './messageDeletePlan.js';
+import { DELETED_USER_HEAD_TOMBSTONE_SQL, remapDeletedUserHeadTombstone } from '../../messageTombstoneEvidence.js';
 import { PROJECT_ARCHIVE_GUARD_SQL, type ProjectArchiveGuard } from '../../projectArchiveGuard.js';
 import { ACTIVE_REMOTE_WORKER_PROXY_SQL, ATTACHED_OWNED_REMOTE_WORKER_SQL, activeRemoteWorkerArchiveError } from '../../orcaRemoteWorkerArchiveGuard.js';
 import { deleteDeletedSessionViewStates, saveMcpAppViewState } from './mcpAppViewState.js';
@@ -31,6 +35,7 @@ import { planGatewayVideoSettlementWrite } from '../../../usage/gatewayVideoSett
 import { writeVideoSettlement, updateVideoSettlementTurn, videoSettlementFromRow, type VideoSettlementWriteArgs } from './videoSettlementTx.js';
 import { writeModelUsage, type ModelUsageWrite } from './modelUsageTx.js';
 import { recordPiUsage } from './piUsageTx.js';
+import { timeMessageInsert } from '../slowWriteTiming.js';
 import { batchAutoReviewProjection, readAutoReviewProjectionTransaction } from '../../autoReviewProjection.js';
 import { CLOSE_SHARED_TASKS_FOR_SESSION_SQL } from '../../sharedTaskClosureSql.js';
 import { IDLE_ARCHIVE_GUARD_SQL } from '../../../task-management/eligibility.js';
@@ -53,6 +58,7 @@ import type {
 import { runChatCacheTransaction, type ChatCacheTransaction } from './chatCacheTx.js';
 import { runPruneCompanionHotWindow } from './companionHotWindowPruneTx.js';
 import {
+  compactStoredToolResult,
   isBotGroupIdleArchiveEligible,
   runCompactSessionToolResultsExtended,
 } from './toolResultCompactionTx.js';
@@ -172,6 +178,8 @@ function dispatchTransaction(db: Database.Database, args: unknown, assertCommit?
       return orcaArchiveWorkersByTeam(db, txArgs);
     case 'orca.reconcileInactiveTeamWorkersForLead':
       return orcaReconcileInactiveTeamWorkersForLead(db, txArgs);
+    case 'orcaPeerCollab.tx':
+      return runOrcaPeerCollabTransaction(db, txArgs);
     case 'sessions.renameTitles':
       return sessionsRenameTitles(db, txArgs);
     case 'sessions.setStatus':
@@ -2023,40 +2031,109 @@ function botsDeleteProfile(
           .run(status, at, ...projectChanged);
       }
     }
-    if (oldProjectDir && retainedProjectDir && oldProjectDir !== retainedProjectDir) {
+    const oldNormalized = normalizeWorkingDirForStorage(oldProjectDir);
+    const retainedNormalized = normalizeWorkingDirForStorage(retainedProjectDir);
+    const canonicalOldNormalized = (() => {
+      if (!oldProjectDir) return null;
+      try {
+        const home = path.dirname(oldProjectDir);
+        const botsDir = path.dirname(home);
+        const ownerRoot = path.dirname(botsDir);
+        const homeStat = fs.lstatSync(home, { bigint: true, throwIfNoEntry: false });
+        const botsStat = fs.lstatSync(botsDir, { bigint: true, throwIfNoEntry: false });
+        if (homeStat?.isSymbolicLink() || botsStat?.isSymbolicLink()) return null;
+        const realOwnerRoot = fs.realpathSync(ownerRoot);
+        return normalizeWorkingDirForStorage(
+          path.join(realOwnerRoot, path.basename(botsDir), path.basename(home), path.basename(oldProjectDir)),
+        );
+      } catch {
+        return null;
+      }
+    })();
+    const oldPrefixes = [oldNormalized, canonicalOldNormalized].filter(
+      (dir, index, arr): dir is string =>
+        Boolean(dir) &&
+        (!retainedNormalized || !workingDirEquals(dir, retainedNormalized)) &&
+        arr.findIndex((other) => other && workingDirEquals(other, dir)) === index,
+    ).sort((a, b) => b.length - a.length);
+    if (oldPrefixes.length > 0 && retainedNormalized) {
+      const sessionCols = tableColumns(db, 'sessions');
+      const hasProjectDir = sessionCols.has('project_dir');
+      const hasWorktreePath = sessionCols.has('worktree_path');
+      const hasRemoteHostId = sessionCols.has('remote_host_id');
+      const rewriteDir = (value: string | null | undefined): string | null => {
+        const normalized = normalizeWorkingDirForStorage(value);
+        if (normalized === null) return null;
+        for (const prefix of oldPrefixes) {
+          if (workingDirEquals(normalized, prefix)) return retainedNormalized;
+          if (normalized[prefix.length] === '/'
+            && workingDirEquals(normalized.slice(0, prefix.length), prefix)) {
+            return `${retainedNormalized}${normalized.slice(prefix.length)}`;
+          }
+        }
+        return null;
+      };
+      const rewriteWorktreePath = (value: string | null | undefined): string | null => {
+        const next = rewriteDir(value);
+        if (next === null || !value) return next;
+        const usesWindowsBackslash =
+          (/^[A-Za-z]:[\\/]/.test(value) || value.startsWith('\\\\')) && value.includes('\\');
+        return usesWindowsBackslash ? next.replace(/\//g, '\\') : next;
+      };
+      const remoteFilter = hasRemoteHostId ? " AND (remote_host_id IS NULL OR remote_host_id = '')" : '';
       const relocatedIds = [...allSessionIds, ...projectSessionIds];
+      const relocatedIdSet = new Set(relocatedIds);
       if (relocatedIds.length > 0) {
         const placeholders = relocatedIds.map(() => '?').join(',');
-        const hasProjectDir = tableColumns(db, 'sessions').has('project_dir');
-        const oldNormalized = normalizeWorkingDirForStorage(oldProjectDir)!;
-        const retainedNormalized = normalizeWorkingDirForStorage(retainedProjectDir)!;
-        const rewriteDir = (value: string | null | undefined): string | null => {
-          const normalized = normalizeWorkingDirForStorage(value);
-          if (normalized === null) return null;
-          if (workingDirEquals(normalized, oldNormalized)) return retainedNormalized;
-          if (normalized[oldNormalized.length] === '/'
-            && workingDirEquals(normalized.slice(0, oldNormalized.length), oldNormalized)) {
-            return `${retainedNormalized}${normalized.slice(oldNormalized.length)}`;
-          }
-          return null;
-        };
+        const selectedCols = [
+          'id',
+          'working_dir',
+          ...(hasProjectDir ? ['project_dir'] : []),
+          ...(hasWorktreePath ? ['worktree_path'] : []),
+        ].join(', ');
         const rows = db.prepare(
-          hasProjectDir
-            ? `SELECT id, working_dir, project_dir FROM sessions WHERE id IN (${placeholders})`
-            : `SELECT id, working_dir FROM sessions WHERE id IN (${placeholders})`,
-        ).all(...relocatedIds) as Array<{ id: string; working_dir: string | null; project_dir?: string | null }>;
+          `SELECT ${selectedCols} FROM sessions WHERE id IN (${placeholders})${remoteFilter}`,
+        ).all(...relocatedIds) as Array<{
+          id: string;
+          working_dir: string | null;
+          project_dir?: string | null;
+          worktree_path?: string | null;
+        }>;
         for (const row of rows) {
           const nextWorkingDir = rewriteDir(row.working_dir);
           const nextProjectDir = hasProjectDir ? rewriteDir(row.project_dir) : null;
-          if (nextWorkingDir !== null && nextProjectDir !== null) {
-            db.prepare('UPDATE sessions SET working_dir = ?, project_dir = ?, updated_at = ? WHERE id = ?')
-              .run(nextWorkingDir, nextProjectDir, at, row.id);
-          } else if (nextWorkingDir !== null) {
-            db.prepare('UPDATE sessions SET working_dir = ?, updated_at = ? WHERE id = ?')
-              .run(nextWorkingDir, at, row.id);
-          } else if (nextProjectDir !== null) {
-            db.prepare('UPDATE sessions SET project_dir = ?, updated_at = ? WHERE id = ?')
-              .run(nextProjectDir, at, row.id);
+          const nextWorktreePath = hasWorktreePath ? rewriteWorktreePath(row.worktree_path) : null;
+          const setClauses: string[] = [];
+          const params: unknown[] = [];
+          if (nextWorkingDir !== null) {
+            setClauses.push('working_dir = ?');
+            params.push(nextWorkingDir);
+          }
+          if (nextProjectDir !== null) {
+            setClauses.push('project_dir = ?');
+            params.push(nextProjectDir);
+          }
+          if (nextWorktreePath !== null) {
+            setClauses.push('worktree_path = ?');
+            params.push(nextWorktreePath);
+          }
+          if (setClauses.length > 0) {
+            setClauses.push('updated_at = ?');
+            params.push(at, row.id);
+            db.prepare(`UPDATE sessions SET ${setClauses.join(', ')} WHERE id = ?`).run(...params);
+          }
+        }
+      }
+      if (hasWorktreePath) {
+        const worktreeRows = db.prepare(
+          `SELECT id, worktree_path FROM sessions WHERE status != 'deleted' AND worktree_path IS NOT NULL${remoteFilter}`,
+        ).all() as Array<{ id: string; worktree_path: string }>;
+        for (const row of worktreeRows) {
+          if (relocatedIdSet.has(row.id)) continue;
+          const nextWorktreePath = rewriteWorktreePath(row.worktree_path);
+          if (nextWorktreePath !== null) {
+            db.prepare('UPDATE sessions SET worktree_path = ?, updated_at = ? WHERE id = ?')
+              .run(nextWorktreePath, at, row.id);
           }
         }
       }
@@ -2432,7 +2509,7 @@ function messageInsert(db: Database.Database, args: unknown): { changes: number 
     payload.expectedClearBoundaryMs === undefined || payload.expectedClearBoundaryMs === null
       ? null
       : expectNumber(payload.expectedClearBoundaryMs, 'expectedClearBoundaryMs');
-  const transaction = db.transaction(() => {
+  const writeRow = () => {
     let changes = 0;
     if (payload.requireNoUserMessage === true && (!payload.publication || payload.publication === 'publish')) {
       const userRows = db
@@ -2522,8 +2599,9 @@ function messageInsert(db: Database.Database, args: unknown): { changes: number 
       }
     }
     return { changes };
-  });
-  return transaction();
+  };
+  const startsWithWrite = !payload.publication && payload.requireNoUserMessage !== true;
+  return timeMessageInsert(db, content.length, startsWithWrite, writeRow);
 }
 
 function messageUpdateContent(db: Database.Database, args: unknown): { changes: number } {
@@ -2613,16 +2691,31 @@ function messageRewindUserAfterClear(
   const clientId = expectString(payload.clientId, 'clientId');
   const rewoundAt = expectNumber(payload.rewoundAt, 'rewoundAt');
   const discard = payload.discard === true;
+  const onlySteerUuid = payload.onlySteerUuid === undefined
+    ? undefined
+    : expectString(payload.onlySteerUuid, 'onlySteerUuid');
   const transaction = db.transaction(() => {
-    const changes = db
-      .prepare(
-        "UPDATE messages SET rewind_at = ? WHERE session_id = ? AND client_id = ? AND role = 'user' AND rewind_at IS NULL",
-      )
-      .run(rewoundAt, sessionId, clientId).changes;
+    const changes = onlySteerUuid !== undefined
+      ? db
+          .prepare(
+            "UPDATE messages SET rewind_at = ? WHERE session_id = ? AND client_id = ? AND role = 'user' AND rewind_at IS NULL AND json_valid(agent_meta) AND json_extract(agent_meta, '$.delivery') = 'steer' AND json_extract(agent_meta, '$.uuid') = ?",
+          )
+          .run(rewoundAt, sessionId, clientId, onlySteerUuid).changes
+      : db
+          .prepare(
+            "UPDATE messages SET rewind_at = ? WHERE session_id = ? AND client_id = ? AND role = 'user' AND rewind_at IS NULL",
+          )
+          .run(rewoundAt, sessionId, clientId).changes;
     if (changes > 0 && discard) {
-      db.prepare(
-        "DELETE FROM messages WHERE session_id = ? AND client_id = ? AND role = 'user' AND rewind_at = ?",
-      ).run(sessionId, clientId, rewoundAt);
+      if (onlySteerUuid !== undefined) {
+        db.prepare(
+          "DELETE FROM messages WHERE session_id = ? AND client_id = ? AND role = 'user' AND rewind_at = ? AND json_valid(agent_meta) AND json_extract(agent_meta, '$.delivery') = 'steer' AND json_extract(agent_meta, '$.uuid') = ?",
+        ).run(sessionId, clientId, rewoundAt, onlySteerUuid);
+      } else {
+        db.prepare(
+          "DELETE FROM messages WHERE session_id = ? AND client_id = ? AND role = 'user' AND rewind_at = ?",
+        ).run(sessionId, clientId, rewoundAt);
+      }
       db.prepare(
         'UPDATE sessions SET list_preview = NULL, list_preview_role = NULL, list_message_count = NULL WHERE id = ?',
       ).run(sessionId);
@@ -3216,7 +3309,7 @@ function compactSessionToolResults(
   });
 
   const selectSession = db.prepare(`
-    SELECT id
+    SELECT id, status
       FROM sessions
      WHERE id = ?
        AND status IN ('archived', 'deleted')
@@ -3257,9 +3350,64 @@ function compactSessionToolResults(
   `);
 
   return db.transaction(() => {
-    const session = selectSession.get(sessionId) as { id: string } | undefined;
+    const session = selectSession.get(sessionId) as { id: string; status: string } | undefined;
     if (!session) {
       return { compactedRows: 0, originalBytes: 0 };
+    }
+
+    if (session.status === 'archived') {
+      const hasCreatedAt = (
+        db.prepare("PRAGMA table_info('messages')").all() as Array<{ name: string }>
+      ).some((col) => col.name === 'created_at');
+      const selectArchivedBatch = hasCreatedAt
+        ? db.prepare(`
+            SELECT rowid, created_at AS createdAt, content
+              FROM messages
+             WHERE session_id = ?
+               AND created_at >= ?
+               AND (created_at > ? OR rowid > ?)
+               AND role = 'tool_result'
+               AND (${uncompactedContentPredicate}) = 1
+             ORDER BY created_at ASC, rowid ASC
+             LIMIT 100
+          `)
+        : db.prepare(`
+            SELECT rowid, content
+              FROM messages
+             WHERE session_id = ?
+               AND role = 'tool_result'
+               AND rowid > ?
+               AND (${uncompactedContentPredicate}) = 1
+             ORDER BY rowid ASC
+             LIMIT 100
+          `);
+      const updateArchivedMessage = db.prepare('UPDATE messages SET content = ? WHERE rowid = ?');
+      let compactedRows = 0;
+      let originalBytes = 0;
+      let afterCreatedAt = Number.MIN_SAFE_INTEGER;
+      let afterRowid = 0;
+      for (;;) {
+        const batch = (
+          hasCreatedAt
+            ? selectArchivedBatch.all(session.id, afterCreatedAt, afterCreatedAt, afterRowid)
+            : selectArchivedBatch.all(session.id, afterRowid)
+        ) as Array<{ rowid: number; createdAt?: number; content: string }>;
+        if (batch.length === 0) break;
+        for (const row of batch) {
+          if (hasCreatedAt && typeof row.createdAt === 'number') afterCreatedAt = row.createdAt;
+          afterRowid = row.rowid;
+          const rowBytes = Buffer.byteLength(row.content, 'utf8');
+          const nextContent = compactStoredToolResult(
+            row.content, rowBytes, now, extractToolResultDiagnostics, true, compactToolCardResult,
+          );
+          if (nextContent === null) continue;
+          updateArchivedMessage.run(nextContent, row.rowid);
+          compactedRows += 1;
+          originalBytes += rowBytes;
+        }
+        if (batch.length < 100) break;
+      }
+      return { compactedRows, originalBytes };
     }
 
     const summary = summarizeCandidates.get(session.id) as { originalBytes: number };
@@ -3913,15 +4061,16 @@ function forkSession(db: Database.Database, args: unknown, assertCommit?: () => 
       throw invalidArgs('Source history changed while preparing recovery fork');
     }
     const sourceMessages = db.prepare(
-      `SELECT rowid, client_id, role, content, tool_use_id, agent_meta, agent_kind, created_at
+      `SELECT rowid, client_id, role, content, tool_use_id, agent_meta, agent_kind, created_at, rewind_at
        FROM messages
        WHERE session_id = ?
          AND (? IS NULL OR created_at > ?)
          AND (created_at < ? OR (? IS NOT NULL AND created_at = ? AND rowid < ?))
-         AND rewind_at IS NULL
+         AND (rewind_at IS NULL OR (? = 1 AND role = 'message_tombstone' AND content = 'null'
+           AND tool_use_id IS NULL AND agent_kind IS NULL AND ${DELETED_USER_HEAD_TOMBSTONE_SQL}))
        ORDER BY created_at ASC, rowid ASC`,
     ).all(sourceSessionId, sourceClearedAt, sourceClearedAt, targetCreatedAt,
-      targetRowid, targetCreatedAt, targetRowid) as Array<ForkSourceMessage & { rowid: number }>;
+      targetRowid, targetCreatedAt, targetRowid, payload.copyDeletedUserHeads === true ? 1 : 0) as Array<ForkSourceMessage & { rowid: number; rewind_at: number | null }>;
     let sourceDigest: string | undefined;
     const getSourceDigest = (): string => {
       if (sourceDigest === undefined) {
@@ -4001,10 +4150,12 @@ function forkSession(db: Database.Database, args: unknown, assertCommit?: () => 
       db.prepare("UPDATE sessions SET source = 'side-chat', extra_dirs = (SELECT extra_dirs FROM sessions WHERE id = ?), writable_dirs = (SELECT writable_dirs FROM sessions WHERE id = ?) WHERE id = ?")
         .run(sourceSessionId, sourceSessionId, newSessionId);
     }
+    const visibleSourceMessages = sourceMessages.filter(message => message.rewind_at === null);
     let forkClientIds: Map<string, string> | undefined;
     const getForkClientIds = (): Map<string, string> => {
       if (!forkClientIds) {
-        forkClientIds = new Map(sourceMessages.map((message, i) => [message.client_id, newMessageIds[i].clientId]));
+        forkClientIds = new Map(sourceMessages.flatMap((message, i) =>
+          message.rewind_at === null ? [[message.client_id, newMessageIds[i].clientId]] : []));
       }
       return forkClientIds;
     };
@@ -4013,9 +4164,9 @@ function forkSession(db: Database.Database, args: unknown, assertCommit?: () => 
       `INSERT INTO messages
         (id, client_id, session_id, role, content, tool_use_id, agent_meta, agent_kind, created_at, rewind_at)
        VALUES `,
-      '(?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)',
+      '(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       '',
-      9,
+      10,
     );
     const unmappedRefusalSwitches: Array<{
       newClientId: string;
@@ -4025,6 +4176,12 @@ function forkSession(db: Database.Database, args: unknown, assertCommit?: () => 
     for (let i = 0; i < sourceMessages.length; i += 1) {
       const message = sourceMessages[i];
       const ids = newMessageIds[i];
+      const createdAt = message.created_at - historyTimeOffset;
+      if (message.rewind_at !== null) {
+        insertBatch.push(ids.id, ids.clientId, newSessionId, 'message_tombstone', 'null', null,
+          remapDeletedUserHeadTombstone(message.agent_meta!, ids.id), null, createdAt, childCreatedAt);
+        continue;
+      }
       insertBatch.push(
         ids.id,
         ids.clientId,
@@ -4048,7 +4205,8 @@ function forkSession(db: Database.Database, args: unknown, assertCommit?: () => 
           message,
         ),
         message.agent_kind,
-        message.created_at - historyTimeOffset,
+        createdAt,
+        null,
       );
     }
     insertBatch.flush();
@@ -4061,12 +4219,12 @@ function forkSession(db: Database.Database, args: unknown, assertCommit?: () => 
         targetCreatedAt,
         targetRowid,
         historyTimeOffset,
-        sourceMessages,
-        newMessageIds,
+        visibleSourceMessages,
+        newMessageIds.filter((_, index) => sourceMessages[index].rewind_at === null),
         unmappedRefusalSwitches,
       );
     }
-    copyForkedImageRefs(db, sourceSessionId, newSessionId, sourceMessages);
+    copyForkedImageRefs(db, sourceSessionId, newSessionId, visibleSourceMessages);
     if (payload.recoveryMarker != null) {
       const marker = asRecord(payload.recoveryMarker, 'recoveryMarker');
       const markerCreatedAt = newSession.source === 'side-chat'
@@ -4107,7 +4265,7 @@ function forkSession(db: Database.Database, args: unknown, assertCommit?: () => 
       );
     }
     assertCommit?.();
-    return { messageCount: sourceMessages.length };
+    return { messageCount: visibleSourceMessages.length };
   });
   return transaction();
 }
@@ -4315,11 +4473,12 @@ function sessionImportShare(db: Database.Database, args: unknown): { messageCoun
   const orca = payload.orca == null ? null : asRecord(payload.orca, 'orca');
   const insertSession = db.prepare(
     `INSERT INTO sessions (
-      id, title, working_dir, workspace_kind, worktree_path, model, effort, permission_mode, provider_id, status,
+      id, title, working_dir, workspace_kind, worktree_path, model, effort, permission_mode, provider_id,
+      agent_device_id, status,
       sdk_session_id, total_token_usage, total_cost_usd, context_tokens, context_window,
       fast_mode, plan_mode_enabled, agent_kind, orca_role, source, extra_dirs,
       codex_history_has_product_prompt, cleared_at, user_send_at, created_at, updated_at
-    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
   );
   const insertSessionWithMessages = (
     rawSession: Record<string, unknown>,
@@ -4342,6 +4501,7 @@ function sessionImportShare(db: Database.Database, args: unknown): { messageCoun
       expectString(rawSession.effort, 'session.effort'),
       expectString(rawSession.permissionMode, 'session.permissionMode'),
       nullableString(rawSession.providerId),
+      nullableString(rawSession.agentDeviceId),
       expectString(rawSession.status, 'session.status'),
       nullableString(rawSession.sdkSessionId),
       expectNumber(rawSession.totalTokenUsage, 'session.totalTokenUsage'),

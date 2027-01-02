@@ -114,10 +114,12 @@ export interface TaskMigrationView {
   teamMigration?: true;
   externalTranscripts?: true;
   gitMove?: true;
+  anyModel?: true;
   errorSize?: { needed: number; limit: number };
   taskMove?: true;
   moving?: true;
   waitingForTurn?: true;
+  waitingFor?: "queue" | "directory";
   confirming?: true;
   targetDeviceName?: string;
   pausedBindings?: TaskMoveBinding[];
@@ -127,6 +129,8 @@ export interface TaskMigrationView {
     running: boolean;
     bindings: TaskMoveBinding[];
     blocked?: string;
+    anyModel?: true;
+    queued?: true;
   };
 }
 

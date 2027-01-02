@@ -80,6 +80,14 @@ describe('GhostGrantConfirmCard', () => {
     expect(onRespondB).not.toHaveBeenCalled();
   });
 
+  it('says the files are on the controller only for SSH tasks', () => {
+    const pending = makeGrant('ssh');
+    const { rerender } = render(<GhostGrantConfirmCard pending={pending} onRespond={vi.fn()} sshTask />);
+    expect(screen.getByText('ghostGrant.confirm.sshLocalFiles')).toBeTruthy();
+    rerender(<GhostGrantConfirmCard pending={pending} onRespond={vi.fn()} />);
+    expect(screen.queryByText('ghostGrant.confirm.sshLocalFiles')).toBeNull();
+  });
+
   it('ignores shortcuts while submitting', () => {
     const onRespond = vi.fn();
     render(

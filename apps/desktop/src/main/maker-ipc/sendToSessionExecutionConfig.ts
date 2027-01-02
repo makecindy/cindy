@@ -1,4 +1,5 @@
 import type { AgentKind, Effort, EngineKind } from '@cindy/maker-core';
+import { convergeFastMode, offersFastMode } from '@cindy/maker-shared/agent-capabilities';
 import { isSharedTaskPeer, parseProviderSharePeer } from '@cindy/device-link';
 import { resolvePermissionModeForOptions } from '@cindy/maker-shared/permission-mode';
 
@@ -315,6 +316,7 @@ export function resolveSendToSessionPluginEngineConfig(params: {
     agentKind: EngineKind;
     model: string;
     effort?: Effort;
+    fastMode?: boolean | 'ultrafast';
     providerId?: string | null;
     permissionMode?: string | null;
   };
@@ -327,14 +329,6 @@ export function resolveSendToSessionPluginEngineConfig(params: {
   localPluginEngineSettingsOf?: (provider: { key: string }) => { disabledModels?: readonly string[] };
 }): SendToSessionCreateConfigResult {
   const { source, overrides, engines, agentDeviceId, locationChanged } = params;
-  if (overrides.fastMode) {
-    return {
-      ok: false,
-      errorCode: 'INVALID_ARGS',
-      message: 'fast mode is not supported by plugin engine (acp)',
-    };
-  }
-
   let providerId: string;
   if (overrides.providerId !== undefined) {
     const trimmed = overrides.providerId.trim();
@@ -470,6 +464,16 @@ export function resolveSendToSessionPluginEngineConfig(params: {
 
   const offered = listedModel?.efforts ?? [];
   const saved = engine.modelEfforts?.[model];
+  const speeds = pluginEngineHostProviderIdFromProviderId(providerId)
+    ? undefined : engine.models.find((item) => item.id === model)?.speeds;
+  if (overrides.fastMode !== undefined && !offersFastMode(speeds, overrides.fastMode)) {
+    return {
+      ok: false,
+      errorCode: 'INVALID_ARGS',
+      message: `fast "${overrides.fastMode}" not supported by model "${model}". valid speeds: ${speeds?.join(', ') ?? 'standard'}`,
+    };
+  }
+  const fastMode = convergeFastMode(speeds, overrides.fastMode ?? (samePluginEngine && source.fastMode));
   let effort: Effort | undefined;
   if (overrides.effort !== undefined) {
     if (!isPluginEngineEffort(overrides.effort) || !offered.includes(overrides.effort)) {
@@ -510,7 +514,7 @@ export function resolveSendToSessionPluginEngineConfig(params: {
       agentKind: 'acp',
       model,
       effort,
-      fastMode: false,
+      fastMode,
       providerId,
       ...(permissionMode ? { permissionMode } : {}),
     },
@@ -583,13 +587,13 @@ export async function resolveSendToSessionCreateRoute(
       };
     }
     if (!locationChanged && !hasOverrides && agentDeviceId !== null) {
-      return { ok: true, agentDeviceId, config: { ...params.source, fastMode: false } };
+      return { ok: true, agentDeviceId, config: params.source };
     }
     let engines: readonly PluginEngineView[];
     if (agentDeviceId === null) {
       if (!deps.readLocalPluginEngines) {
         if (!locationChanged && !hasOverrides) {
-          return { ok: true, agentDeviceId, config: { ...params.source, fastMode: false } };
+          return { ok: true, agentDeviceId, config: params.source };
         }
         return {
           ok: false,

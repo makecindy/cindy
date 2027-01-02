@@ -7,6 +7,9 @@ const dirs: HostIpcSchema = { type: 'array', items: text, optional: true };
 const record: HostIpcSchema = { type: 'record', values: { type: 'json' }, nullable: true };
 
 export const MAKER_SESSION_LIFECYCLE_IPC: readonly HostIpcEntry[] = [
+  { channel: 'local-db:sessions:create:v2', contractVersion: 1, audience: ['local'], nativeOnly: true, documentScope: 'connection',
+    sender: 'trusted-app-renderer', access: 'write', awaitsAcceptedWork: true, timeoutMs: 300_000,
+    params: [{ type: 'record', values: { type: 'json' } }], result: { type: 'json' } },
   { channel: 'maker:create-session', contractVersion: 1, audience: ['local'], sender: 'trusted-app-renderer',
     access: 'write', awaitsAcceptedWork: true, params: [{ type: 'object', properties: {
       id: text, intentStartedAt: { type: 'number', integer: true, optional: true }, agentKind: text, model: text, workspaceKind: optional, workingDir: optional, title: optional,

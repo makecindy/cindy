@@ -117,6 +117,13 @@ export function createHostPluginInvocationAssembly(deps: HostPluginInvocationAss
   });
   return {
     ...ledger,
+    recordPluginCall(id, kind, origin) {
+      try {
+        const current = target(id);
+        if (current) usage.reportFunctional(id, current, kind, origin);
+      } catch { }
+    },
+    flushOnExit: () => usage.flushOnExit(),
     reportRecorded: ({ pluginId, identity, subjectId, kind, source }) =>
       usage.reportRecorded(pluginId, identity, subjectId, kind, source),
     invalidateReporting: () => usage.invalidateReporting(),

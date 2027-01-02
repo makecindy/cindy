@@ -13,6 +13,7 @@ import { createLogger } from '../../../desktop/src/main/logger.js';
 import { parseTypedError } from '../typed-error.mjs';
 import { isDeviceAgentTask, type HostTaskExecutionFacts } from './send-preflight.js';
 import { storedSessionOptions } from './input-queue.mjs';
+import type { HostTaskCreateGuard } from './taskCreateCore.js';
 import { assertCreateRemoteTargetSupported, remoteTargetKindOf, throwRemoteTargetUnavailable } from './remoteTargetCore.js';
 
 const log = createLogger('host-session-create');
@@ -42,9 +43,7 @@ export interface StoredTaskRow {
 }
 
 export interface HostRuntimeSessionCreatePorts {
-  serverDeps: { createSession(input: Record<string, unknown>, guard?: {
-    assertCurrent(): void; beforeInsert(): void; didInsert(): void; expectedWorkspaceKind?: 'project' | 'dialogue';
-  }): Promise<{ id: string; workingDir?: string | null }> };
+  serverDeps: { createSession(input: Record<string, unknown>, guard?: HostTaskCreateGuard): Promise<{ id: string; workingDir?: string | null }> };
   getAgentGraph(): {
     maker: Pick<Maker, 'createSession'> & Partial<Pick<Maker, 'closeSessionIfCurrent'>> & { listAvailableAgents?: Maker['listAvailableAgents'] };
     hasEngine?(kind: 'claude-code' | 'codex' | 'pi' | 'acp'): boolean;

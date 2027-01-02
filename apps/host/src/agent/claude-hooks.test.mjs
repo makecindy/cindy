@@ -38,7 +38,7 @@ test('the Claude agent the Host assembles gets the desktop hooks: read-image, Ba
   t.after(() => mcp.close());
   const graph = createHostAgentGraph({
     userDataDir: profile, harnessRoot: fixtureHarnessRoot(profile), gateway: null,
-    binaryPath: path.join(profile, 'claude'), mcpRuntime: mcp, mcpProviders: [], storage: {}, providerConfig,
+    binaryPath: () => path.join(profile, 'claude'), mcpRuntime: mcp, mcpProviders: [], storage: {}, providerConfig,
   });
   const commandGate = graph.agent.deps.claudeCommandGate;
   assert.ok(commandGate, 'the Claude agent has claudeCommandGate');

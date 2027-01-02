@@ -1,3 +1,4 @@
+import { useAskRepositoryTrust } from '@/hooks/useAskRepositoryTrust';
 import { ProjectIcon } from '@/features/cc-agent/sidebar/ProjectIcon';
 import { useProjectInfo } from '@/features/cc-agent/hooks/useProjectInfo';
 import { resolveProjectIcon } from '@cindy/maker-shared/project-alias-sync';
@@ -274,6 +275,7 @@ export function FolderPickerPopover({
     updateScrollFade();
   }, [visibleProjectOptions, deviceScope?.status, updateScrollFade]);
 
+  const askTrust = useAskRepositoryTrust();
   const handleSelectPath = async (
     folderPath: string,
     source: FolderPickerSelectSource,
@@ -283,6 +285,10 @@ export function FolderPickerPopover({
     selectionPendingRef.current = true;
     setSelectionPending(true);
     try {
+      if (folderPath && source !== 'dialogue' && !deviceScope && !option?.remoteDevice) {
+        const current = askTrust(folderPath, () => onOpenChange(false));
+        if (current !== true && !(await current)) return;
+      }
       await onSelect(folderPath, source, option);
     } finally {
       selectionPendingRef.current = false;

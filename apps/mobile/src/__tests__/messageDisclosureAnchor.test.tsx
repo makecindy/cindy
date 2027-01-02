@@ -109,20 +109,22 @@ const {
   createReleaseTurnTopAnchor: (
     anchoredTurnTopKeyRef: { current: string | null },
     anchoredTurnTopTargetIndexRef: { current: number | null },
-    disclosureResizePendingRef?: { current: Map<string, boolean> },
+    disclosureResizePendingRef?: { current: Map<string, { row: string; step: 'opening' | 'open' | 'closed' }> },
   ) => (expanding?: boolean | null, disclosureKey?: string) => void;
 }>(
   [
     ['collectMobileFoldImages', 'WorkGroupCard', 'WorkLineRow', 'ExpandedWorkThinkingRow', 'FoldablePanel']
       .map((name) => rendererFunction(name).getText(rendererSource))
       .join('\n'),
-    'function createReleaseTurnTopAnchor(anchoredTurnTopKeyRef, anchoredTurnTopTargetIndexRef, disclosureResizePendingRef = { current: new Map() }, disclosureUnmeasuredRef = { current: new Set() }, disclosureViewportRef = { current: null }) {',
+    'function createReleaseTurnTopAnchor(anchoredTurnTopKeyRef, anchoredTurnTopTargetIndexRef, disclosureResizePendingRef = { current: new Map() }, disclosureViewportRef = { current: null }) {',
     releaseTurnTopAnchorCode,
     '  return releaseTurnTopAnchor;',
     '}',
     'return { WorkGroupCard, ExpandedWorkThinkingRow, FoldablePanel, createReleaseTurnTopAnchor };',
   ].join('\n'),
   {
+    listDataRef: { current: [] },
+    listRef: { current: null },
     useState: React.useState,
     useId: React.useId,
     useRef: React.useRef,
@@ -228,7 +230,7 @@ describe('mobile disclosure controls and turn-top anchor decoupling', () => {
     const nearBottomRef = { current: initialAnchor.key === null };
     const inspectSpy = vi.fn();
     const releaseSpy = vi.fn();
-    const disclosureResizePendingRef = { current: new Map<string, boolean>() };
+    const disclosureResizePendingRef = { current: new Map<string, { row: string; step: 'opening' | 'open' | 'closed' }>() };
     const state = {
       processLeadingSpace: null as number | null,
       alignItemsAtEnd: true,
@@ -424,12 +426,12 @@ describe('mobile disclosure controls and turn-top anchor decoupling', () => {
     expect(preview).not.toBeNull();
     act(() => preview.click());
     expect(h.releaseSpy).toHaveBeenCalledWith(null, `work-group:${childKey}`);
-    expect(h.disclosureResizePendingRef.current.get(`work-group:${parentKey}`)).toBe(true);
+    expect(h.disclosureResizePendingRef.current.get(`work-group:${parentKey}`)?.step).toBe('opening');
     expect(h.disclosureResizePendingRef.current.has(`work-group:${childKey}`)).toBe(false);
     expect(host.querySelector('[data-testid="message.workLine"]')).toBeNull();
     const header = host.querySelector<HTMLButtonElement>('[data-testid="message.workGroupToggle"]')!;
     act(() => header.click());
-    expect(h.disclosureResizePendingRef.current.get(`work-group:${parentKey}`)).toBe(false);
+    expect(h.disclosureResizePendingRef.current.get(`work-group:${parentKey}`)?.step).toBe('closed');
   });
 
   it('preserves ProcessDisclosureViewport invocation for TeammateProcess', () => {
@@ -445,5 +447,40 @@ describe('mobile disclosure controls and turn-top anchor decoupling', () => {
     expect(h.state.processLeadingSpace).toBe(spacing.lg);
     expect(h.state.alignItemsAtEnd).toBe(false);
     expect(h.state.isAwayFromBottom).toBe(true);
+  });
+
+  it('re-expands a folded WorkGroupCard on repeated focus after focus clears and the user collapses it', () => {
+    let setFocusKey!: React.Dispatch<React.SetStateAction<string | null>>;
+    function FocusHarness() {
+      const [focusKey, setKey] = React.useState<string | null>('jump:1:msg-a');
+      setFocusKey = setKey;
+      return React.createElement(WorkGroupCard, {
+        item: {
+          type: 'work_group',
+          key: 'wg-refocus',
+          isStreaming: false,
+          children: [{
+            type: 'thinking',
+            key: 'th-refocus',
+            message: { role: 'thinking', kind: 'thinking', body: 'Investigated issue', source: {} },
+          }],
+        },
+        actions: { screenWidth: 402 },
+        focusExpandKey: focusKey,
+      });
+    }
+
+    mountViewport(() => React.createElement(FocusHarness));
+    const toggle = () => host.querySelector<HTMLButtonElement>('[data-testid="message.workGroupToggle"]')!;
+    expect(toggle().getAttribute('aria-expanded')).toBe('true');
+
+    act(() => toggle().click());
+    expect(toggle().getAttribute('aria-expanded')).toBe('false');
+
+    act(() => setFocusKey(null));
+    expect(toggle().getAttribute('aria-expanded')).toBe('false');
+
+    act(() => setFocusKey('jump:1:msg-a'));
+    expect(toggle().getAttribute('aria-expanded')).toBe('true');
   });
 });

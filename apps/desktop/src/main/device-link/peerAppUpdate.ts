@@ -123,11 +123,23 @@ interface ActiveInstall {
   targetVersion: string;
   phase: 'downloading' | 'relaunching';
   idle: IdleInstall | null;
+  isOwnerCurrent: () => boolean;
   isAllowed: () => boolean;
 }
 
-const leadRequester = (idle: IdleInstall): IdleRequester | undefined =>
-  idle.requesters.get(SELF_REQUESTER_ID) ?? idle.requesters.values().next().value;
+function leadRequester(idle: IdleInstall): IdleRequester | undefined {
+  const self = idle.requesters.get(SELF_REQUESTER_ID);
+  if (self?.isOwnerCurrent()) return self;
+  for (const requester of idle.requesters.values()) {
+    if (requester.isOwnerCurrent()) return requester;
+  }
+}
+
+function assertOwnerCurrent(isOwnerCurrent: () => boolean): void {
+  if (!isOwnerCurrent()) {
+    throw new PeerAppUpdateError('PEER_APP_UPDATE_UNAVAILABLE', 'no active account scope');
+  }
+}
 
 const INSTALLABLE_STATUSES: ReadonlySet<string> = new Set(['available', 'downloading', 'ready']);
 const NOTHING_TO_INSTALL_STATUSES: ReadonlySet<string> = new Set([
@@ -143,7 +155,12 @@ export function createPeerAppUpdateHandler(ports: PeerAppUpdatePorts) {
   const declinedRequesters = new Map<string, IdleRequester>();
   let idleTimer: ReturnType<typeof setTimeout> | null = null;
   let lastFailure: { targetVersion: string; errorCode: string; at: number } | null = null;
-  let statusCache: { checked: PeerAppUpdateCheckResult; currentVersion: string; at: number } | null = null;
+  let statusCache: {
+    checked: PeerAppUpdateCheckResult;
+    currentVersion: string;
+    at: number;
+    isOwnerCurrent: () => boolean;
+  } | null = null;
   let pendingTimer: ReturnType<typeof setTimeout> | null = null;
   let relaunchStaleTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -226,19 +243,21 @@ export function createPeerAppUpdateHandler(ports: PeerAppUpdatePorts) {
     return lastFailure.errorCode;
   }
 
-  async function runCheck(useCache: boolean): Promise<PeerAppUpdateCheckResult> {
+  async function runCheck(useCache: boolean, isOwnerCurrent: () => boolean): Promise<PeerAppUpdateCheckResult> {
     const currentVersion = ports.appVersion();
     if (
       useCache
       && statusCache
+      && statusCache.isOwnerCurrent()
       && statusCache.currentVersion === currentVersion
       && ports.now() - statusCache.at < STATUS_CACHE_TTL_MS
     ) {
       return statusCache.checked;
     }
     const checked = await ports.check({ refreshChannel: !useCache });
+    assertOwnerCurrent(isOwnerCurrent);
     if (checked.status === 'available' || checked.status === 'no_installable_update' || checked.status === 'unsupported') {
-      statusCache = { checked, currentVersion, at: ports.now() };
+      statusCache = { checked, currentVersion, at: ports.now(), isOwnerCurrent };
     } else {
       statusCache = null;
     }
@@ -246,17 +265,18 @@ export function createPeerAppUpdateHandler(ports: PeerAppUpdatePorts) {
   }
 
   function idleFields(requesterDeviceId: string): Partial<PeerAppUpdateStatus> {
-    if (activeInstall && willRestart(activeInstall)) return { installing: true };
-    if (!idleInstall) {
+    if (activeInstall?.isOwnerCurrent() && willRestart(activeInstall)) return { installing: true };
+    const idle = idleInstall;
+    const lead = idle && leadRequester(idle);
+    if (!idle || !lead) {
       const isDeclined = declinedRequesters.get(requesterDeviceId)?.isOwnerCurrent() === true;
       return isDeclined ? { idleInstallDeclined: true } : {};
     }
-    const lead = leadRequester(idleInstall);
     return {
       idleInstall: {
-        targetVersion: idleInstall.targetVersion,
-        waitingFor: publicIdleWait(idleInstall.waitingFor),
-        ...(lead && lead.deviceId !== SELF_REQUESTER_ID ? { requestedBy: lead.name } : {}),
+        targetVersion: idle.targetVersion,
+        waitingFor: publicIdleWait(idle.waitingFor),
+        ...(lead.deviceId !== SELF_REQUESTER_ID ? { requestedBy: lead.name } : {}),
       },
     };
   }
@@ -277,7 +297,11 @@ export function createPeerAppUpdateHandler(ports: PeerAppUpdatePorts) {
     return extra;
   }
 
-  async function handleStatus(requesterDeviceId: string, forceRefresh = false): Promise<PeerAppUpdateStatus> {
+  async function handleStatus(
+    requesterDeviceId: string,
+    isOwnerCurrent: () => boolean,
+    forceRefresh = false,
+  ): Promise<PeerAppUpdateStatus> {
     if (activeInstall) {
       return {
         version: PEER_APP_UPDATE_VERSION,
@@ -289,9 +313,11 @@ export function createPeerAppUpdateHandler(ports: PeerAppUpdatePorts) {
       };
     }
 
-    const checked = await runCheck(!forceRefresh);
-    const waiting = idleInstall;
-    if (waiting && !currentActiveInstall()) {
+    const checked = await runCheck(!forceRefresh, isOwnerCurrent);
+    assertOwnerCurrent(isOwnerCurrent);
+    const lead = idleInstall && leadRequester(idleInstall);
+    const waiting = lead ? idleInstall : null;
+    if (waiting && lead && !currentActiveInstall()) {
       if (
         waiting.waitingFor === 'not-ready' && checked.channelChecked
         && checked.targetVersion && INSTALLABLE_STATUSES.has(checked.status)
@@ -299,8 +325,11 @@ export function createPeerAppUpdateHandler(ports: PeerAppUpdatePorts) {
         waiting.targetVersion = checked.targetVersion;
       }
       const target = waiting.targetVersion;
-      const waitingFor = await readIdleWaitFailClosed(leadRequester(waiting)?.deviceId, target);
-      if (waitingFor && waiting.targetVersion === target) waiting.waitingFor = waitingFor;
+      const waitingFor = await readIdleWaitFailClosed(lead.deviceId, target);
+      assertOwnerCurrent(isOwnerCurrent);
+      if (waitingFor && currentIdleInstall() === waiting && waiting.targetVersion === target) {
+        waiting.waitingFor = waitingFor;
+      }
     }
     const makeBase = () => ({
       version: PEER_APP_UPDATE_VERSION,
@@ -318,9 +347,11 @@ export function createPeerAppUpdateHandler(ports: PeerAppUpdatePorts) {
       case 'ready':
       case 'available': {
         const activity = await readActivityFailClosed();
+        assertOwnerCurrent(isOwnerCurrent);
         const idleBlockedBy = waiting
           ? waiting.waitingFor
           : await readIdleWaitFailClosed(requesterDeviceId, checked.targetVersion);
+        assertOwnerCurrent(isOwnerCurrent);
         return {
           ...makeBase(),
           state: checked.status,
@@ -354,13 +385,10 @@ export function createPeerAppUpdateHandler(ports: PeerAppUpdatePorts) {
     patch: PeerAppUpdatePolicyPatch,
     controllerDeviceId: string,
     controllerName: string,
+    isOwnerCurrent: () => boolean,
   ): Promise<PeerAppUpdateStatus> {
     if (!ports.writePolicy) {
       throw new PeerAppUpdateError('PEER_APP_UPDATE_UNSUPPORTED', 'remote auto-update policy not supported');
-    }
-    const isOwnerCurrent = ports.captureScope();
-    if (!isOwnerCurrent()) {
-      throw new PeerAppUpdateError('PEER_APP_UPDATE_UNAVAILABLE', 'no active account scope');
     }
     ports.writePolicy(patch);
     ports.log.info('peer auto-update policy updated', {
@@ -368,14 +396,20 @@ export function createPeerAppUpdateHandler(ports: PeerAppUpdatePorts) {
       controllerName,
       ...patch,
     });
-    return handleStatus(controllerDeviceId);
+    return handleStatus(controllerDeviceId, isOwnerCurrent);
   }
 
   const currentActiveInstall = () => activeInstall;
   const currentIdleInstall = () => idleInstall;
 
   const takeOverActiveInstall = (install: ActiveInstall, isOwnerCurrent: () => boolean) => {
-    if (install.idle) install.isAllowed = isOwnerCurrent;
+    if (pendingTimer === null && !install.isOwnerCurrent()) {
+      throw new PeerAppUpdateError('PEER_APP_UPDATE_BUSY', 'another update is already in progress');
+    }
+    if (pendingTimer !== null || install.idle) {
+      install.isOwnerCurrent = isOwnerCurrent;
+      install.isAllowed = isOwnerCurrent;
+    }
     install.idle = null;
     dropIdleInstall();
   };
@@ -397,14 +431,15 @@ export function createPeerAppUpdateHandler(ports: PeerAppUpdatePorts) {
     checked: PeerAppUpdateCheckResult,
     targetVersion: string,
     requester: { deviceId: string; name: string } | undefined,
-    isAllowed: () => boolean,
+    isOwnerCurrent: () => boolean,
     idle: IdleInstall | null,
   ): ActiveInstall {
     const install: ActiveInstall = {
       targetVersion,
       phase: checked.status === 'ready' ? 'relaunching' : 'downloading',
       idle,
-      isAllowed,
+      isOwnerCurrent,
+      isAllowed: idle ? () => keepAllowedRequesters(idle) : isOwnerCurrent,
     };
     statusCache = null;
     lastFailure = null;
@@ -424,8 +459,8 @@ export function createPeerAppUpdateHandler(ports: PeerAppUpdatePorts) {
     return install;
   }
 
-  const beginIdleInstall = (checked: PeerAppUpdateCheckResult, idle: IdleInstall) =>
-    beginInstall(checked, idle.targetVersion, leadRequester(idle), () => keepAllowedRequesters(idle), idle);
+  const beginIdleInstall = (checked: PeerAppUpdateCheckResult, idle: IdleInstall, isOwnerCurrent: () => boolean) =>
+    beginInstall(checked, idle.targetVersion, leadRequester(idle), isOwnerCurrent, idle);
 
   function resumeIdleInstall(install: ActiveInstall): void {
     const idle: IdleInstall = { targetVersion: install.targetVersion, waitingFor: 'unknown', requesters: new Map() };
@@ -438,13 +473,10 @@ export function createPeerAppUpdateHandler(ports: PeerAppUpdatePorts) {
     expectedVersion: string,
     controllerDeviceId: string,
     controllerName: string,
+    isOwnerCurrent: () => boolean,
   ): Promise<PeerAppUpdateStatus> {
     if (!supportsIdleInstall()) {
       throw new PeerAppUpdateError('PEER_APP_UPDATE_UNSUPPORTED', 'idle install is not supported');
-    }
-    const isOwnerCurrent = ports.captureScope();
-    if (!isOwnerCurrent()) {
-      throw new PeerAppUpdateError('PEER_APP_UPDATE_UNAVAILABLE', 'no active account scope');
     }
     const requester: IdleRequester = {
       deviceId: controllerDeviceId,
@@ -455,6 +487,9 @@ export function createPeerAppUpdateHandler(ports: PeerAppUpdatePorts) {
     const joinExisting = (): boolean => {
       const idle = currentIdleInstall();
       const install = currentActiveInstall();
+      if (install && !install.isOwnerCurrent()) {
+        throw new PeerAppUpdateError('PEER_APP_UPDATE_BUSY', 'another update is already in progress');
+      }
       if (idle && !keepAllowedRequesters(idle)) dropIdleInstall();
       if (install && !willRestart(install)) resumeIdleInstall(install);
       if (!currentIdleInstall() && !install) return false;
@@ -466,11 +501,13 @@ export function createPeerAppUpdateHandler(ports: PeerAppUpdatePorts) {
       const waiting = currentIdleInstall();
       return handleStatus(
         controllerDeviceId,
+        isOwnerCurrent,
         waiting?.waitingFor === 'not-ready' && waiting.targetVersion !== expectedVersion,
       );
     }
-    const checked = await runCheck(false);
-    if (joinExisting()) return handleStatus(controllerDeviceId);
+    const checked = await runCheck(false, isOwnerCurrent);
+    assertOwnerCurrent(isOwnerCurrent);
+    if (joinExisting()) return handleStatus(controllerDeviceId, isOwnerCurrent);
     const idle: IdleInstall = {
       targetVersion: assertInstallable(checked),
       waitingFor: 'unknown',
@@ -479,7 +516,9 @@ export function createPeerAppUpdateHandler(ports: PeerAppUpdatePorts) {
     idleInstall = idle;
     lastFailure = null;
     const waitingFor = await readIdleWaitFailClosed(controllerDeviceId, idle.targetVersion);
-    if (currentIdleInstall() !== idle || currentActiveInstall()) return handleStatus(controllerDeviceId);
+    if (!isOwnerCurrent() && currentIdleInstall() === idle && !currentActiveInstall()) dropIdleInstall();
+    assertOwnerCurrent(isOwnerCurrent);
+    if (currentIdleInstall() !== idle || currentActiveInstall()) return handleStatus(controllerDeviceId, isOwnerCurrent);
     if (waitingFor) {
       idle.waitingFor = waitingFor;
       scheduleIdleCheck(idle);
@@ -490,9 +529,9 @@ export function createPeerAppUpdateHandler(ports: PeerAppUpdatePorts) {
         waitingFor,
       });
     } else {
-      beginIdleInstall(checked, idle);
+      beginIdleInstall(checked, idle, isOwnerCurrent);
     }
-    return handleStatus(controllerDeviceId);
+    return handleStatus(controllerDeviceId, isOwnerCurrent);
   }
 
   function cancelIdleInstall(requesterDeviceId: string): void {
@@ -516,15 +555,23 @@ export function createPeerAppUpdateHandler(ports: PeerAppUpdatePorts) {
       ports.log.info('peer app update no longer waits for idle', { targetVersion: idle.targetVersion });
       return;
     }
-    const waitingFor = await readIdleWaitFailClosed(leadRequester(idle)?.deviceId, idle.targetVersion);
-    if (currentIdleInstall() !== idle || currentActiveInstall()) return;
+    const lead = leadRequester(idle);
+    if (!lead) return;
+    const canContinue = () => {
+      if (currentIdleInstall() !== idle || currentActiveInstall()) return false;
+      if (lead.isOwnerCurrent()) return true;
+      dropIdleInstall();
+      return false;
+    };
+    const waitingFor = await readIdleWaitFailClosed(lead.deviceId, idle.targetVersion);
+    if (!canContinue()) return;
     if (waitingFor && waitingFor !== 'not-ready') {
       idle.waitingFor = waitingFor;
       scheduleIdleCheck(idle);
       return;
     }
-    const checked = await runCheck(false).catch(() => null);
-    if (currentIdleInstall() !== idle || currentActiveInstall()) return;
+    const checked = await runCheck(false, lead.isOwnerCurrent).catch(() => null);
+    if (!canContinue()) return;
     if (checked && NOTHING_TO_INSTALL_STATUSES.has(checked.status)) {
       dropIdleInstall();
       return;
@@ -536,7 +583,7 @@ export function createPeerAppUpdateHandler(ports: PeerAppUpdatePorts) {
     if (waitingFor || idle.targetVersion !== checked.targetVersion) {
       idle.targetVersion = checked.targetVersion;
       const blocked = await readIdleWaitFailClosed(leadRequester(idle)?.deviceId, idle.targetVersion);
-      if (currentIdleInstall() !== idle || currentActiveInstall()) return;
+      if (!canContinue()) return;
       if (idle.targetVersion !== checked.targetVersion || blocked) {
         if (blocked && idle.targetVersion === checked.targetVersion) idle.waitingFor = blocked;
         scheduleIdleCheck(idle);
@@ -547,7 +594,7 @@ export function createPeerAppUpdateHandler(ports: PeerAppUpdatePorts) {
       dropIdleInstall();
       return;
     }
-    beginIdleInstall(checked, idle);
+    beginIdleInstall(checked, idle, lead.isOwnerCurrent);
   }
 
   async function returnToIdleWait(
@@ -566,6 +613,10 @@ export function createPeerAppUpdateHandler(ports: PeerAppUpdatePorts) {
         ? await readIdleWaitFailClosed(leadRequester(idle)?.deviceId, idle.targetVersion)
         : null);
     if (currentIdleInstall() !== idle) return true;
+    if (!keepAllowedRequesters(idle)) {
+      dropIdleInstall();
+      return true;
+    }
     if (!waitingFor && errorCode !== 'version_changed') {
       dropIdleInstall();
       return false;
@@ -580,8 +631,8 @@ export function createPeerAppUpdateHandler(ports: PeerAppUpdatePorts) {
     expectedVersion: string,
     controllerDeviceId: string,
     controllerName: string,
+    isOwnerCurrent: () => boolean,
   ): Promise<PeerAppUpdateInstallAccepted> {
-    const isOwnerCurrent = ports.captureScope();
     const existingBefore = currentActiveInstall();
     if (existingBefore) {
       if (existingBefore.targetVersion === expectedVersion) {
@@ -595,11 +646,9 @@ export function createPeerAppUpdateHandler(ports: PeerAppUpdatePorts) {
       }
       throw new PeerAppUpdateError('PEER_APP_UPDATE_BUSY', 'another update is already in progress');
     }
-    if (!isOwnerCurrent()) {
-      throw new PeerAppUpdateError('PEER_APP_UPDATE_UNAVAILABLE', 'no active account scope');
-    }
+    const checked = await runCheck(false, isOwnerCurrent);
+    assertOwnerCurrent(isOwnerCurrent);
 
-    const checked = await runCheck(false);
     const existingAfter = currentActiveInstall();
     if (existingAfter) {
       if (existingAfter.targetVersion === expectedVersion) {
@@ -642,7 +691,7 @@ export function createPeerAppUpdateHandler(ports: PeerAppUpdatePorts) {
     const unattended = install.idle !== null;
     if (!willRestart(install) || !install.isAllowed()) {
       if (activeInstall === install) activeInstall = null;
-      dropIdleInstall();
+      if (currentIdleInstall() === install.idle) dropIdleInstall();
       if (!unattended) {
         lastFailure = { targetVersion: expectedVersion, errorCode: 'relaunch_cancelled', at: ports.now() };
       }
@@ -654,13 +703,14 @@ export function createPeerAppUpdateHandler(ports: PeerAppUpdatePorts) {
         expectedVersion,
         ...(unattended ? { unattended: true, isUnattended: () => install.idle !== null } : {}),
         beforeRelaunch: async () => {
-          if (!install.isAllowed()) return false;
           for (let idle = install.idle; idle; idle = install.idle) {
+            if (!install.isAllowed()) return false;
             interruptedBy = await readIdleWaitFailClosed(leadRequester(idle)?.deviceId, install.targetVersion);
             if (install.idle !== idle) continue;
             if (interruptedBy || currentIdleInstall() !== idle) return false;
             break;
           }
+          if (!install.isAllowed() || !willRestart(install)) return false;
           if (activeInstall === install) {
             install.phase = 'relaunching';
           }
@@ -669,7 +719,7 @@ export function createPeerAppUpdateHandler(ports: PeerAppUpdatePorts) {
         beforeSpawn: () => install.isAllowed() && willRestart(install),
       });
       if (outcome.status === 'relaunching' || outcome.errorCode === 'relaunch_in_progress') {
-        dropIdleInstall();
+        if (currentIdleInstall() === install.idle) dropIdleInstall();
         install.idle = null;
         if (activeInstall === install) {
           install.phase = 'relaunching';
@@ -695,7 +745,7 @@ export function createPeerAppUpdateHandler(ports: PeerAppUpdatePorts) {
       ports.log.warn('peer app update failed', { targetVersion: expectedVersion, errorCode: lastFailure.errorCode });
     } catch (error) {
       if (activeInstall === install) activeInstall = null;
-      dropIdleInstall();
+      if (currentIdleInstall() === install.idle) dropIdleInstall();
       lastFailure = {
         targetVersion: expectedVersion,
         errorCode: 'relaunch_not_started',
@@ -710,20 +760,24 @@ export function createPeerAppUpdateHandler(ports: PeerAppUpdatePorts) {
     if (!request) {
       throw new PeerAppUpdateError('PEER_APP_UPDATE_INVALID', 'invalid peer app update request');
     }
-    if (request.action === 'status') return handleStatus(controllerDeviceId, request.forceRefresh === true);
+    const isOwnerCurrent = ports.captureScope();
+    assertOwnerCurrent(isOwnerCurrent);
+    if (request.action === 'status') return handleStatus(controllerDeviceId, isOwnerCurrent, request.forceRefresh === true);
     if (request.action === 'set-policy') {
       const patch: PeerAppUpdatePolicyPatch = {
         ...(request.autoRelaunchOnIdle !== undefined ? { autoRelaunchOnIdle: request.autoRelaunchOnIdle } : {}),
         ...(request.autoUpdateWindow !== undefined ? { autoUpdateWindow: request.autoUpdateWindow } : {}),
       };
-      return handleSetPolicy(patch, controllerDeviceId, controllerName);
+      return handleSetPolicy(patch, controllerDeviceId, controllerName, isOwnerCurrent);
     }
     if (request.action === 'cancel-idle-install') {
       cancelIdleInstall(controllerDeviceId);
-      return handleStatus(controllerDeviceId);
+      return handleStatus(controllerDeviceId, isOwnerCurrent);
     }
-    if (request.whenIdle) return handleInstallWhenIdle(request.expectedVersion, controllerDeviceId, controllerName);
-    return handleInstall(request.expectedVersion, controllerDeviceId, controllerName);
+    if (request.whenIdle) {
+      return handleInstallWhenIdle(request.expectedVersion, controllerDeviceId, controllerName, isOwnerCurrent);
+    }
+    return handleInstall(request.expectedVersion, controllerDeviceId, controllerName, isOwnerCurrent);
   }
 
   return {

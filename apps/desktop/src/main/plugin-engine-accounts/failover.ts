@@ -1,6 +1,6 @@
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
-import { readModelGroupRoutedAccount } from '../model-groups/sessionBindings.js';
+import { readModelGroupReserveForDispatch, readModelGroupRoutedAccount } from '../model-groups/sessionBindings.js';
 import type { RemoteSubscriptionInvoke } from '../subscription-accounts/runtime.js';
 import { parsePluginEngineProviderId, pluginEngineProviderId } from './ids.js';
 import {
@@ -9,6 +9,7 @@ import {
   canSwitchPluginEngineAccount,
   pluginEngineHasAccountPool,
   readPluginEngineAccountBlocked,
+  readPluginEngineAccountReserveHold,
   readPluginEngineTaskAccount,
   readRemotePluginEngineAccount,
   refreshPluginEngineAccountForSend,
@@ -65,11 +66,12 @@ async function handOff(
   row: PluginEngineFailoverSession,
   task: TaskAccount,
   deps: PluginEngineFailoverDeps,
-  reason: 'disabled' | 'blocked',
+  reason: 'disabled' | 'blocked' | 'belowReserve' | 'quotaUnreadable',
+  reservePercent: number,
 ): Promise<boolean> {
   const owner = activeOwnerScopeKey();
   const lease = await acquirePluginEngineAccount(task.providerId, task.model, [], {
-    resuming: false, exclude: new Set([task.accountId]),
+    resuming: false, exclude: new Set([task.accountId]), ...(reservePercent > 0 ? { reservePercent } : {}),
   });
   if (!lease) return false;
   try {
@@ -143,6 +145,9 @@ export async function preparePluginEngineAccountForSend(sessionId: string, deps:
   if (!row || !task) return false;
   if (await readModelGroupRoutedAccount(sessionId, task.routeProviderId)) return false;
   assertOwner();
+  const reservePercent = task.model
+    ? await readModelGroupReserveForDispatch(sessionId, task.routeProviderId, task.model) ?? 0 : 0;
+  assertOwner();
   const pool = effectivePluginEnginePool(task.engineKey);
   const account = pool.accounts.find(entry => entry.id === task.accountId);
   if (account && !account.paused) {
@@ -150,15 +155,18 @@ export async function preparePluginEngineAccountForSend(sessionId: string, deps:
     const placement = pool.placement?.[task.accountId] ?? null;
     if (pool.accounts.filter(entry => (pool.placement?.[entry.id] ?? null) === placement).length < 2) return false;
     await refreshPluginEngineAccountForSend(task.engineKey, task.accountId);
-    if (!readPluginEngineAccountBlocked(task.engineKey, task.accountId, task.model) || deps.isRunning(sessionId)) return false;
+    const reason = readPluginEngineAccountBlocked(task.engineKey, task.accountId, task.model) ? 'blocked'
+      : await readPluginEngineAccountReserveHold(task.engineKey, task.accountId, task.model, reservePercent);
+    assertOwner();
+    if (!reason || deps.isRunning(sessionId)) return false;
     try {
-      return await handOff(sessionId, row, task, deps, 'blocked');
+      return await handOff(sessionId, row, task, deps, reason, reservePercent);
     } catch {
       return false;
     }
   }
   if (deps.isRunning(sessionId)) throw new Error('Cannot switch a running task subscription account');
-  if (!(await handOff(sessionId, row, task, deps, 'disabled'))) throw new Error('No subscription account is available');
+  if (!(await handOff(sessionId, row, task, deps, 'disabled', reservePercent))) throw new Error('No subscription account is available');
   return true;
 }
 

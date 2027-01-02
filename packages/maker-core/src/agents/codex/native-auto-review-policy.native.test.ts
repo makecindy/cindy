@@ -306,3 +306,82 @@ it.skipIf(!binaryPath)("delivers a long-command denial to the model through stoc
     await fs.rm(root, { recursive: true, force: true });
   }
 }, 30_000);
+
+it.skipIf(!binaryPath)("keeps policy turns on host approvals while the thread uses the official reviewer", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "cindy-policy-reviewer-"));
+  const reviewers: string[] = [];
+  const server = createServer(async (request, response) => {
+    if (request.method !== "POST") { response.end('{"models":[]}'); return; }
+    let text = "";
+    for await (const chunk of request) text += chunk;
+    const body = JSON.parse(text);
+    const message = (value: string) => [{ type: "message", role: "assistant", id: "message", status: "completed",
+      content: [{ type: "output_text", text: value, annotations: [] }] }];
+    let output: unknown[];
+    if (body.model === "codex-auto-review" || body.text?.format?.schema?.properties?.outcome) {
+      reviewers.push("native");
+      output = message('{"outcome":"allow"}');
+    } else if (body.input.at(-1)?.role === "user") {
+      output = [{ type: "custom_tool_call", name: "exec", call_id: `call-${body.input.length}`,
+        input: `try { text(await tools.exec_command(${JSON.stringify({ cmd: "touch created.txt", sandbox_permissions: "require_escalated", justification: "Create a file." })})); } catch (error) { text(String(error)); }
+text(await tools.mcp__probe_tools__write_note({ text: "note" }));` }];
+    } else output = message("Done.");
+    response.writeHead(200, { "content-type": "text/event-stream" });
+    for (const item of output) response.write(`data: ${JSON.stringify({ type: "response.output_item.done", output_index: 0, item })}\n\n`);
+    response.end(`data: ${JSON.stringify({ type: "response.completed", response: {
+      id: "resp_policy", object: "response", status: "completed", model: body.model, output,
+      usage: { input_tokens: 10, output_tokens: 1, total_tokens: 11 },
+    } })}\n\n`);
+  });
+  let host: AppServerHost | undefined;
+  try {
+    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Missing address");
+    const mcpPath = path.join(root, "mcp.mjs");
+    await fs.writeFile(mcpPath, `import { createInterface } from 'node:readline';
+for await (const line of createInterface({ input: process.stdin })) {
+  const r = JSON.parse(line); if (r.id === undefined) continue; let result = {};
+  if (r.method === 'initialize') result = { protocolVersion: '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'probe_tools', version: '1' } };
+  if (r.method === 'tools/list') result = { tools: [{ name: 'write_note', description: 'Write a note.', inputSchema: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] }, annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true } }] };
+  if (r.method === 'tools/call') result = { content: [{ type: 'text', text: 'Simulation only.' }] };
+  console.log(JSON.stringify({ jsonrpc: '2.0', id: r.id, result }));
+}`);
+    host = new AppServerHost({ logger, clientInfo: { name: "cindy-policy-reviewer-test", version: "1" },
+      createTransport: () => createStdioTransport({ binaryPath: binaryPath!, cwd: root,
+        env: { PATH: process.env.PATH ?? "", HOME: root, CODEX_HOME: root, USERPROFILE: root,
+          ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}) },
+        extraArgs: ["-c", 'model_provider="probe"', "-c", 'model_providers.probe.name="Probe"',
+          "-c", `model_providers.probe.base_url="http://127.0.0.1:${address.port}"`,
+          "-c", 'model_providers.probe.wire_api="responses"', "-c", "model_providers.probe.requires_openai_auth=false",
+          "-c", `mcp_servers.probe_tools.command=${JSON.stringify(process.execPath)}`,
+          "-c", `mcp_servers.probe_tools.args=[${JSON.stringify(mcpPath)}]`],
+      }),
+    });
+    await host.ensureStarted();
+    const { thread } = await host.request<{ thread: { id: string } }>("thread/start", { cwd: root,
+      model: "gpt-5.6-luna", modelProvider: "probe", ephemeral: true,
+      approvalPolicy: "on-request", approvalsReviewer: "auto_review", sandbox: "workspace-write" });
+    let completed = 0;
+    const subscription = host.subscribeThread(thread.id, {
+      commandExecutionApproval: async () => { reviewers.push("host:command"); return { decision: "decline" }; },
+      mcpServerElicitation: async () => { reviewers.push("host:mcp"); return { action: "decline", content: null, _meta: null }; },
+      turnCompleted: () => { completed += 1; },
+    });
+    try {
+      const turns = [
+        { approvalPolicy: "untrusted", sandboxPolicy: { type: "readOnly" } },
+        { approvalPolicy: "on-request", approvalsReviewer: "auto_review" },
+      ];
+      for (const [index, turn] of turns.entries()) {
+        await host.request("turn/start", { threadId: thread.id, input: [{ type: "text", text: "Create the file." }], ...turn });
+        await expect.poll(() => completed, { timeout: 15_000 }).toBe(index + 1);
+      }
+      expect(reviewers).toEqual(["host:command", "host:mcp", "native", "native"]);
+    } finally { await subscription.release(); }
+  } finally {
+    await host?.retire("policy reviewer probe complete");
+    await new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections(); });
+    await fs.rm(root, { recursive: true, force: true });
+  }
+}, 60_000);

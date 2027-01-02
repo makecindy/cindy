@@ -22,6 +22,7 @@ sources:
   - "apps/mobile/app/sessions/[sessionId].tsx"
   - "apps/mobile/src/auth/**"
   - "apps/mobile/src/device-link/DeviceIconEditorSheet.tsx"
+  - "apps/mobile/src/remote-terminal/**"
   - "apps/mobile/src/remote-desktop/RemoteDesktopScreen.tsx"
   - "apps/mobile/src/remote-desktop/RemoteDesktopChrome.tsx"
   - "apps/mobile/src/remote-desktop/RemoteDesktopChrome.ios.tsx"
@@ -29,6 +30,9 @@ sources:
   - "apps/mobile/src/session/HomeSurface.tsx"
   - "apps/mobile/src/session/BotGroupMessageAttachments.tsx"
   - "apps/mobile/src/session/DeliveredFiles.tsx"
+  - "apps/mobile/src/session/ShareSelectionBar.tsx"
+  - "apps/mobile/src/session/conversationShareMarkdown.ts"
+  - "apps/mobile/src/session/conversationShareMarkdownFile.ts"
   - "apps/mobile/src/session/shareDeliveredFiles.ts"
   - "apps/mobile/src/session/RemoteAttachmentPreview.tsx"
   - "apps/mobile/src/session/ImageLightbox.tsx"
@@ -41,6 +45,9 @@ sources:
   - "apps/mobile/src/plugins/PluginWebPreview.tsx"
   - "apps/mobile/src/plugins/pluginLocalPreview.ts"
   - "apps/mobile/src/plugins/tapTapPlayPreview.ts"
+  - "apps/mobile/src/session/ComposerAttachmentTray.tsx"
+  - "apps/mobile/src/session/mobileLocalAttachmentUpload.ts"
+  - "apps/mobile/src/session/useMobileLocalAttachments.ts"
   - "apps/mobile/src/session/ComposerPrButton.tsx"
   - "apps/mobile/src/session/PromptRecommendation.tsx"
   - "apps/mobile/src/session/usePromptRecommendationVisibility.ts"
@@ -50,8 +57,8 @@ sources:
   - "apps/mobile/src/voice-call/MobileVoiceCallHost.tsx"
   - "apps/mobile/plugins/watch-voice/**"
   - "apps/mobile/src/watch-voice/**"
-verified: 2026-12-26
-verifiedRevision: ee2764b810c016c605d0d2b609db45071d8e0b80
+verified: 2026-12-28
+verifiedRevision: c869ae4ed739730f71d0091dce8d5693b8a955d4
 ---
 
 1. 在电脑上登录 Cindy。打开 **设置** → **通用**，点账号卡片右侧的二维码图标 **我的二维码**，打开 **远程控制 Cindy**。
@@ -64,6 +71,10 @@ verifiedRevision: ee2764b810c016c605d0d2b609db45071d8e0b80
 用手机控制 Windows 电脑时，轻点普通输入框，Cindy 识别到它可以编辑后会自动打开键盘面板。如果点的是密码框，或键盘没有出现，先确认光标在要输入的位置，再点远程桌面工具栏的键盘图标。
 
 在手机任务列表顶部点设备名称，可以切换查看范围。当前设备旁显示勾，其他设备显示各自的图标。要换图标，打开菜单底部的 **管理设备**，选择电脑，点 **编辑图标**。可以选预设、从相册选图，或恢复自动识别。修改保存在这部手机的当前账号下。
+
+## 在远程终端粘贴多行文字
+
+在手机远程终端的快捷键栏点「粘贴」。如果终端已开启多行粘贴保护，文字会先放进输入行。否则，手机会先显示待发送的内容。点「取消」可保留原来的输入，点「发送」后命令可能立即执行。
 
 ## Codex 反复压缩上下文后停止了怎么办
 
@@ -96,7 +107,7 @@ verifiedRevision: ee2764b810c016c605d0d2b609db45071d8e0b80
 
 ## 在手机上试玩电脑里的游戏
 
-保持电脑在线，在手机上打开对应任务，点 TapTap Play 预览卡片上的 **在手机上试玩**。如果游戏使用沉浸式预览，加载时会显示游戏名，有封面时还会显示封面。
+保持电脑在线，在手机上打开对应任务，点 TapTap Play 预览卡片上的 **在手机上试玩**。如果游戏使用沉浸式预览，加载时会显示游戏名，有封面时还会显示封面。网速慢时会一直下载，游戏名下面显示已下载的大小和速度；连接中断后恢复，会接着下载。
 
 支持演示的游戏会自动开始演示。点画面或 **开玩** 接手，游玩时点顶部 **推荐** 就能回到演示。没有演示的游戏从封面开始，点 **开玩** 进入游戏。
 
@@ -105,6 +116,12 @@ verifiedRevision: ee2764b810c016c605d0d2b609db45071d8e0b80
 随时点左上角 **×** 返回 Cindy 卡片。电脑上的代码改好后，在演示页点游戏名打开详情，再点 **重新加载网页**。
 
 预览只使用当前作品，点赞和关注不会同步到线上。无法加载 TapTap Play 界面时，手机会直接打开游戏，左上角 **×** 仍可返回卡片，右上角可刷新。
+
+## 给任务添加大视频
+
+在 Android 手机或 iPhone 上打开电脑里的任务。点输入框旁的 **＋**，选择**文件**，再选视频。准备期间可以继续输入。卡片在准备时显示的百分比表示已校验的文件比例。开始上传后，有传输进度时会另显示上传百分比。
+
+如果连续 30 秒没有进度更新，卡片会提示你继续等待。也可以在 **×** 可用时点它取消这份附件，输入的文字会保留。进度恢复后，提示会自动消失。
 
 ## 连续查看图片、视频和文稿
 
@@ -124,15 +141,17 @@ verifiedRevision: ee2764b810c016c605d0d2b609db45071d8e0b80
 
 在同一台设备上，视频卡片和文件卡片会共用已缓存的原片。原件版本没变且缓存仍在时，完整看过的视频可以直接保存，已下载的视频也可以直接重播。只看了一部分时，支持分段读取的连接可以只补齐缺少的部分。
 
-点文件右侧的分享按钮可单独保存或转发。可以连着点几个文件，手机会依次下载，每个文件各自显示进度。点进度环可取消这一个；再点一次，会接着已下载的部分继续。下载途中可以切到其他任务。
+点文件右侧的分享按钮可单独保存或转发。Android 上文件右侧还会显示**保存到手机**按钮，点它后通过系统「另存为」选择保存位置，原文件名和扩展名会保留。可以连着点几个文件，手机会依次下载，每个文件各自显示进度。点进度环可取消这一个；再点一次，会接着已下载的部分继续。下载途中可以切到其他任务。
 
 要一起保存，点**全部分享 / 保存**，等下载完成后，在系统菜单里选择保存位置或目标应用。如果按钮标有 **ZIP**，收到的是压缩包，解压后可取得每份原件。
 
 如果下载失败，确认运行任务的电脑在线且原文件还在，再点分享按钮重试。伙伴对话里已同步到云端的附件，在电脑离线时也可以打开。
 
+在任务里长按消息选择分享后，除了点**分享图片**生成长图，也可以点**分享文本**，把选中的消息生成 `.md` 文件并通过系统分享面板转发或保存。
+
 ## 在手机上保存群聊附件
 
-点群消息里的文件卡片。遇到 Excel 工作簿等手机暂不支持预览的文件，点提示下方的**导出 / 分享**，再从系统菜单选择保存位置或用其他应用打开。正文里的文件名可能只是普通文字。
+点群消息里的文件卡片。遇到 Excel 工作簿等手机暂不支持预览的文件，点提示下方的**导出 / 分享**，再从系统菜单选择保存位置或用其他应用打开；Android 上也可以点**保存到手机**直接选择保存位置。可预览的 PDF、文本、网页和图片在查看页也能**保存到手机**。正文里的文件名可能只是普通文字。
 
 如果下载失败，网络恢复后再点一次**导出 / 分享**。如果提示没有权限，请先确认当前账号仍能访问该群和附件。
 

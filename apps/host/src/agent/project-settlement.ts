@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { withSecurityBoundaryLock } from '../../../desktop/src/main/device-link/crossProcessLock.js';
+import { restartStableScope } from '../../../desktop/src/main/restartStableIdentityCore.js';
 import { stageExclusiveFileSync } from '../../../desktop/src/main/utils/atomicWriteFile.js';
 import { readBoundedFileNoFollowSync, readBoundedFileNoFollowSyncWithStat } from '../../../desktop/src/main/utils/readBoundedFile.js';
 import { PROJECT_AUTOMATION_REL_SEGMENTS } from '../../../desktop/src/shared/projectAutomationPaths.js';
@@ -88,7 +89,10 @@ function assertRoot(ports: ProjectSettlementPorts) {
   if (current.kind !== 'current') throw unavailable();
 }
 
-function withProjectLock<T>(ports: ProjectSettlementPorts, run: (journal: string, check: () => void, checkLock: () => void) => Promise<T>) {
+function withProjectLock<T>(
+  ports: ProjectSettlementPorts,
+  run: (journals: { stable: string; legacy: string }, check: () => void, checkLock: () => void) => Promise<T>,
+) {
   const check = () => {
     ports.assertWritable();
     ports.assertWritersCompatible();
@@ -101,7 +105,11 @@ function withProjectLock<T>(ports: ProjectSettlementPorts, run: (journal: string
   const locks = safeDirectory(safeDirectory(account, '.cindy', true), '.locks', true);
   const lock = path.join(locks, path.basename(domain.lockPath));
   const { dev, ino, birthtimeNs } = ports.root.identity;
-  const journal = path.join(locks, resource + '-' + digest([dev, ino, birthtimeNs].join(':')) + '.pending');
+  const legacyJournal = path.join(locks, resource + '-' + digest([dev, ino, birthtimeNs].join(':')) + '.pending');
+  const stableJournal = process.platform === 'win32'
+    ? legacyJournal
+    : path.join(locks, resource + '-' + restartStableScope(ports.root.physicalPath, ports.root.identity) + '.pending');
+  const journals = { stable: stableJournal, legacy: legacyJournal };
   const callerDeadline = Promise.withResolvers<never>();
   const settlement = withSecurityBoundaryLock(lock, { label: resource, beforeAttempt: check }, async status => {
     if (!status.held) throw createIpcError('PRECONDITION_FAILED', 'Project settlement lock is unavailable');
@@ -116,7 +124,7 @@ function withProjectLock<T>(ports: ProjectSettlementPorts, run: (journal: string
     const checkHeld = () => { check(); checkLock(); };
     checkHeld();
     const timer = setTimeout(() => { active = false; callerDeadline.reject(uncertain()); }, settlementDeadlineMs);
-    try { return await run(journal, checkHeld, checkLock); }
+    try { return await run(journals, checkHeld, checkLock); }
     finally { active = false; clearTimeout(timer); }
   });
   return Promise.race([settlement, callerDeadline.promise]);
@@ -125,8 +133,12 @@ function withProjectLock<T>(ports: ProjectSettlementPorts, run: (journal: string
 export async function settleProjectConfiguration<T>(
   ports: ProjectSettlementPorts, prepare: (current: Buffer | null) => Promise<SettlementPlan<T>>,
 ) {
-  return withProjectLock(ports, async (journal, check, checkLock) => {
-    if (fs.lstatSync(journal, { bigint: true, throwIfNoEntry: false })) throw uncertain();
+  return withProjectLock(ports, async (journals, check, checkLock) => {
+    if (
+      fs.lstatSync(journals.stable, { bigint: true, throwIfNoEntry: false })
+      || (journals.legacy !== journals.stable && fs.lstatSync(journals.legacy, { bigint: true, throwIfNoEntry: false }))
+    ) throw uncertain();
+    const journal = journals.stable;
     const root = ports.root.physicalPath;
     const original = configSnapshot(root);
     const plan = await prepare(original.bytes);
@@ -210,8 +222,13 @@ export async function reconcileProjectSettlement(
   proveTerminalOutcome: (record: Readonly<Pick<SettlementRecord, 'transactionId' | 'before' | 'after'>>,
     current: Buffer | null, check: () => void) => Promise<'committed' | 'not-committed' | 'unknown'>,
 ) {
-  return withProjectLock(ports, async (journal, check) => {
-    if (!fs.lstatSync(journal, { bigint: true, throwIfNoEntry: false })) return;
+  return withProjectLock(ports, async (journals, check) => {
+    const hasStable = Boolean(fs.lstatSync(journals.stable, { bigint: true, throwIfNoEntry: false }));
+    const hasLegacy = journals.legacy !== journals.stable
+      && Boolean(fs.lstatSync(journals.legacy, { bigint: true, throwIfNoEntry: false }));
+    if (!hasStable && !hasLegacy) return;
+    if (hasStable && hasLegacy) throw uncertain();
+    const journal = hasStable ? journals.stable : journals.legacy;
     const record = readRecord(journal);
     const root = ports.root.physicalPath;
     const current = configSnapshot(root);

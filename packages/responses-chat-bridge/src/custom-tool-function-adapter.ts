@@ -3,5 +3,6 @@ export {
   createResponsesCustomToolFunctionAdapter
 } from '@cindy/model-compat';
 export type {
-  ResponsesCustomToolFunctionAdapter
+  ResponsesCustomToolFunctionAdapter,
+  ResponseStreamDiagnostics,
 } from '@cindy/model-compat';

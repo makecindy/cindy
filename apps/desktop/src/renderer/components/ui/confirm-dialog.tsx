@@ -136,8 +136,10 @@ export function ConfirmDialog({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, checkboxResetKey]);
   const [typedConfirmation, setTypedConfirmation] = useState('');
+  const typedConfirmationComposingRef = useRef(false);
   useEffect(() => {
     if (open) setTypedConfirmation('');
+    typedConfirmationComposingRef.current = false;
   }, [open]);
   const typedConfirmationSatisfied =
     !requireTypedConfirmation || typedConfirmation === requireTypedConfirmation.expected;
@@ -183,7 +185,14 @@ export function ConfirmDialog({
                 ? { 'aria-describedby': undefined }
                 : {})}
             onEscapeKeyDown={(e) => {
-              if (loading) e.preventDefault();
+              if (
+                loading ||
+                typedConfirmationComposingRef.current ||
+                e.isComposing ||
+                e.keyCode === 229
+              ) {
+                e.preventDefault();
+              }
             }}
             onCloseAutoFocus={(event) => {
               const trigger = takeConfirmationMenuTrigger(event.target);
@@ -329,8 +338,24 @@ export function ConfirmDialog({
                   value={typedConfirmation}
                   disabled={loading}
                   onChange={(e) => setTypedConfirmation(e.target.value)}
+                  onCompositionStart={() => {
+                    typedConfirmationComposingRef.current = true;
+                  }}
+                  onCompositionEnd={() => {
+                    typedConfirmationComposingRef.current = false;
+                  }}
+                  onBlur={() => {
+                    typedConfirmationComposingRef.current = false;
+                  }}
                   onKeyDown={(e) => {
-                    if (e.key === 'Enter' && !confirmBlocked) {
+                    if (
+                      e.key === 'Enter' &&
+                      !confirmBlocked &&
+                      !e.repeat &&
+                      !typedConfirmationComposingRef.current &&
+                      !e.nativeEvent.isComposing &&
+                      e.nativeEvent.keyCode !== 229
+                    ) {
                       e.preventDefault();
                       onConfirm?.(buildConfirmOpts());
                     }

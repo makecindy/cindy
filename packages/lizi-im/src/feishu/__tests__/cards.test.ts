@@ -111,9 +111,18 @@ describe('授权卡片完整、原样显示命令', () => {
     ]);
   });
 
-  it('其他命令仍显示在代码块里', () => {
+  it('普通参数里的格式字符在待确认和拒绝后都按原文显示', () => {
     const command = 'echo `date` **/dist/** __main__';
     const body = `**Params**\n\`\`\`\n${command}\n\`\`\``;
-    expect(texts(body, command)).toEqual([['lark_md', body]]);
+    const preview = [['lark_md', '**Params**'], ['plain_text', command]];
+    expect(texts(body, command)).toEqual(preview);
+    expect(texts(`${body}\n\n**Denied**`, command)).toEqual([...preview, ['lark_md', '**Denied**']]);
+  });
+
+  it('仅将明确标记的预览作为纯文本，保留 JSON 中的空格、引号和换行', () => {
+    const text = JSON.stringify({ pattern: "  '**docs**'  ", value: '<at id=all></at>' }, null, 2);
+    const body = ['**Params**', '```json', text, '```'].join('\n');
+    expect(texts(body, text)).toEqual([['lark_md', '**Params**'], ['plain_text', text]]);
+    expect(texts(body, 'unmatched')).toEqual([['lark_md', body]]);
   });
 });

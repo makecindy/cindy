@@ -201,6 +201,7 @@ async function startRewindableSession(
     resolveModelEfforts?: AgentDeps['resolveModelEfforts'];
     needsClaudeMidConversationSystemFallback?: AgentDeps['runtimeConfig']['needsClaudeMidConversationSystemFallback'];
     resumeSessionId?: string;
+    vendorOptions?: StartSessionOptions['vendorOptions'];
     shouldHandoffAfterContextAssessment?: (tokens: number, window: number) => boolean;
     stream?: ReturnType<typeof createControlledStream>;
   } = {},
@@ -255,6 +256,7 @@ async function startRewindableSession(
     ...(options.fastMode !== undefined ? { fastMode: options.fastMode } : {}),
     ...(options.fastModePolicy ? { fastModePolicy: options.fastModePolicy } : {}),
     ...(options.resumeSessionId ? { resumeSessionId: options.resumeSessionId } : {}),
+    ...(options.vendorOptions ? { vendorOptions: options.vendorOptions } : {}),
     ...(options.remoteHostId ? { remoteHostId: options.remoteHostId } : {}),
   });
 
@@ -978,15 +980,43 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
     try {
       await expect(session.commitRewindFiles('user', 'prior', undefined, () => { throw Error('writer changed'); }))
         .rejects.toThrow('writer changed');
-      expect(firstQuery.rewindFiles).not.toHaveBeenCalled();
+      expect(firstQuery.rewindFiles).not.toHaveBeenCalledWith('user', { dryRun: false });
       expect(firstQuery.close).not.toHaveBeenCalled();
-      firstQuery.rewindFiles.mockRejectedValueOnce(Error('lost reply'));
+      firstQuery.rewindFiles.mockClear();
+      firstQuery.rewindFiles.mockResolvedValueOnce({ canRewind: true }).mockRejectedValueOnce(Error('lost reply'));
       const guard = vi.fn();
       await expect(session.commitRewindFiles('user', 'prior', undefined, guard)).rejects.toThrow('lost reply');
       expect(guard).toHaveBeenCalledTimes(1);
-      expect(firstQuery.rewindFiles).toHaveBeenCalledTimes(1);
+      expect(firstQuery.rewindFiles.mock.calls).toEqual([['user', { dryRun: true }], ['user', { dryRun: false }]]);
       expect(firstQuery.close).not.toHaveBeenCalled();
     } finally { await session.close(); }
+  });
+
+  it('refuses a guarded rewind whose files could not be checked or restored', async () => {
+    const { handle, firstQuery } = await startRewindableSession();
+    const guard = vi.fn();
+    try {
+      firstQuery.rewindFiles.mockRejectedValueOnce(Error('control request failed'));
+      await expect(handle.commitRewindFiles?.('user', 'prior', undefined, guard)).rejects.toThrow('control request failed');
+      expect(guard).not.toHaveBeenCalled();
+      firstQuery.rewindFiles.mockResolvedValueOnce({ canRewind: true })
+        .mockResolvedValueOnce({ canRewind: false, error: 'Failed to rewind: EACCES' });
+      await expect(handle.commitRewindFiles?.('user', 'prior', undefined, guard)).rejects.toThrow('EACCES');
+      expect(guard).toHaveBeenCalledTimes(1);
+      expect(firstQuery.close).not.toHaveBeenCalled();
+    } finally { await handle.close(); }
+  });
+
+  it('rewinds only the conversation when a guarded turn has no file checkpoint', async () => {
+    const { handle, firstQuery } = await startRewindableSession();
+    const guard = vi.fn();
+    try {
+      firstQuery.rewindFiles.mockResolvedValueOnce({ canRewind: false, error: 'No file checkpoint found for this message.' });
+      await handle.commitRewindFiles?.('user', 'prior', undefined, guard);
+      expect(guard).toHaveBeenCalledTimes(1);
+      expect(firstQuery.rewindFiles.mock.calls).toEqual([['user', { dryRun: true }]]);
+      expect(firstQuery.close).toHaveBeenCalledTimes(1);
+    } finally { await handle.close(); }
   });
 
   it('rolls back files only when the host restarts the native session', async () => {
@@ -1446,6 +1476,31 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
 
     await handle.close();
   });
+
+  it.each([
+    ['00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000001'],
+    ['00000000-0000-4000-8000-000000000002', '00000000-0000-4000-8000-000000000001'],
+    [undefined, '00000000-0000-4000-8000-000000000001'],
+  ])(
+    'continues a restarted task from the rewind point saved for that conversation (resume %s)', async (resumeSessionId, sdkSessionId) => {
+      const { handle, firstQuery } = await startRewindableSession({
+        resumeSessionId, vendorOptions: { _cindyNativeRewindPoint: { sdkSessionId, uuid: 'assistant-uuid-1' } },
+      });
+      try {
+        expect(firstQuery.rewindFiles).not.toHaveBeenCalled();
+        const secondQuery = createFakeQuery();
+        sdkMock.query.mockReturnValue(secondQuery);
+        await handle.send({ type: 'user', content: 'continue' });
+        const calls = sdkMock.query.mock.calls.map(([args]) => args.options);
+        const continued = resumeSessionId === sdkSessionId;
+        expect(calls).toHaveLength(continued ? 2 : 1);
+        if (continued) expect(calls[1]).toMatchObject({
+          resume: resumeSessionId, resumeSessionAt: 'assistant-uuid-1', forkSession: true,
+        });
+        else expect(calls[0].resumeSessionAt).toBeUndefined();
+      } finally { await handle.close(); }
+    },
+  );
 
   it('setModel / setEffort / setFastMode / setPermissionMode skip the closed query and apply on rebuild', async () => {
     const { handle, firstQuery } = await startRewindableSession();
@@ -2901,7 +2956,7 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
 
     expect(secondQuery.close).toHaveBeenCalled();
     await vi.waitFor(() => {
-      expect(events.some((e) => e.type === 'done' && (e.data as { reason?: string }).reason === 'bridge_aborted')).toBe(true);
+      expect(events.find((e) => e.type === 'done')?.data).toMatchObject({ reason: 'bridge_aborted', replyInterrupted: true });
     });
     await new Promise((r) => setTimeout(r, 20));
     expect(

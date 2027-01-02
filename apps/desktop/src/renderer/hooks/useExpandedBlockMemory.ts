@@ -36,6 +36,22 @@ export function useExpandedBlockMemory(blockId: string | undefined): UseExpanded
   return { expanded, setExpanded };
 }
 
+export function isBlockExpanded(blockId: string): boolean {
+  return store.isExpanded(blockId);
+}
+
+export const subscribeExpandedBlocks = store.subscribe;
+
+export function useExpandedBlockGroup(blockIds: readonly string[]): UseExpandedBlockMemoryReturn {
+  const read = () => blockIds.some(blockId => store.isExpanded(blockId));
+  const expanded = useSyncExternalStore(store.subscribe, read, read);
+  const setExpanded: UseExpandedBlockMemoryReturn['setExpanded'] = (next) => {
+    const resolved = typeof next === 'function' ? next(read()) : next;
+    for (const blockId of blockIds) store.setExpanded(blockId, resolved);
+  };
+  return { expanded, setExpanded };
+}
+
 export const __test_internals = {
   reset(): void {
     store.reset();

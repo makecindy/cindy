@@ -164,7 +164,7 @@ function useRemote(): RemoteProvidersData {
 }
 
 type Hooks = ProvidersPageHooks;
-type Result<K extends keyof Hooks> = ReturnType<Hooks[K]>;
+type Result<K extends keyof Hooks> = ReturnType<NonNullable<Hooks[K]>>;
 
 const IDLE_ACCESS: ModelAccessStatus = {
   state: 'idle',

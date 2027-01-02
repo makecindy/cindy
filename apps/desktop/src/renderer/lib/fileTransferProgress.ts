@@ -1,5 +1,6 @@
 import { i18n } from '@/i18n';
 import { formatBytes } from '@/features/cc-agent/workdir-browse/lib/fileMeta';
+import { initialDownloadProgress, type DownloadProgress } from '../../shared/downloadProgress';
 import { addFileTransferToast, removeFileTransferToast, updateFileTransferToast } from './fileTransferToasts';
 
 export type FileTransferProgress = {
@@ -32,6 +33,50 @@ export function createFileTransferProgressValues() {
   };
 }
 
+export function createTransferPercent() {
+  let uploaded = false;
+  return ({ received, total, phase }: FileTransferProgress) => {
+    if (!(total > 0)) return undefined;
+    const percent = Math.min(100, (100 * Math.max(0, received)) / total);
+    if (phase === 'upload') uploaded = true;
+    return phase === 'upload' ? percent / 2 : uploaded ? 50 + percent / 2 : percent;
+  };
+}
+
+const SPEED_SAMPLE_MS = 800;
+const SPEED_SMOOTHING = 0.4;
+
+export function createDownloadProgressTracker() {
+  const percentOf = createTransferPercent();
+  let sample: { time: number; bytes: number; phase: string } | undefined;
+  let speedBps = 0;
+  return (event: FileTransferProgress): DownloadProgress => {
+    const now = performance.now();
+    const phase = event.phase ?? 'download';
+    const received = Math.max(0, event.received);
+    const total = event.total > 0 ? event.total : null;
+    const resumed = sample?.bytes === 0 && received > 0;
+    if (!sample || resumed || sample.phase !== phase || received < sample.bytes) {
+      sample = { time: now, bytes: received, phase };
+    } else if (now - sample.time >= SPEED_SAMPLE_MS) {
+      const measured = ((received - sample.bytes) * 1000) / (now - sample.time);
+      speedBps = speedBps > 0 ? speedBps + SPEED_SMOOTHING * (measured - speedBps) : measured;
+      sample = { time: now, bytes: received, phase };
+    }
+    const percent = percentOf(event);
+    if (received === 0 && !percent) return initialDownloadProgress('preparing', total);
+    const remaining = total === null ? null : total - received + (phase === 'upload' ? total : 0);
+    return {
+      phase: 'downloading',
+      loaded: total === null || percent === undefined ? received : Math.round((total * percent) / 100),
+      total,
+      percent: percent ?? null,
+      speedBps,
+      etaSeconds: remaining === null || remaining <= 0 || speedBps < 1 ? null : remaining / speedBps,
+    };
+  };
+}
+
 export function createFileTransferProgressText(): (e: FileTransferProgress) => string {
   const sample = createFileTransferProgressValues();
   return (e) => {
@@ -59,11 +104,6 @@ export function observeFileTransferProgress(onProgress: (event: FileTransferProg
       unsubscribe();
     },
   };
-}
-
-export function observeFileTransferProgressText(onProgress: (text: string) => void) {
-  const format = createFileTransferProgressText();
-  return observeFileTransferProgress((e) => onProgress(format(e)));
 }
 
 export interface FileTransferObserver {

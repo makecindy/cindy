@@ -2,7 +2,7 @@ import { useCallback, useSyncExternalStore } from 'react';
 import { subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { i18n } from '@/i18n';
 import { saveChatAttachmentWithToasts, type ChatAttachmentFile } from './chatAttachmentSave';
-import type { FileTransferProgress } from './fileTransferProgress';
+import { createTransferPercent } from './fileTransferProgress';
 import type { SessionFileOrigin } from './sessionFileOrigin';
 import { toast } from './toast';
 
@@ -25,21 +25,11 @@ function publish(key: string, save: DeliverySave | null) {
   for (const listener of [...listeners]) listener();
 }
 
-function createPercent() {
-  let uploaded = false;
-  return ({ received, total, phase }: FileTransferProgress) => {
-    if (!(total > 0)) return undefined;
-    const percent = Math.min(100, (100 * Math.max(0, received)) / total);
-    if (phase === 'upload') uploaded = true;
-    return Math.floor(phase === 'upload' ? percent / 2 : uploaded ? 50 + percent / 2 : percent);
-  };
-}
-
 export async function saveDelivery(ctx: SaveContext, file: ChatAttachmentFile): Promise<void> {
   const key = keyOf(ctx, file.path);
   const active = saves.get(key);
   if (active && active.phase !== 'failed') return;
-  const percentOf = createPercent();
+  const percentOf = createTransferPercent();
   let current = { phase: 'saving' } as DeliverySave;
   const update = (next: DeliverySave | null) => {
     if (saves.get(key) !== current) return;
@@ -56,8 +46,10 @@ export async function saveDelivery(ctx: SaveContext, file: ChatAttachmentFile): 
       } }),
       onProgress: event => {
         if (current.phase !== 'saving') return;
-        const percent = percentOf(event);
-        if (percent === undefined || percent === current.percent) return;
+        const exact = percentOf(event);
+        if (exact === undefined) return;
+        const percent = Math.floor(exact);
+        if (percent === current.percent) return;
         reached.set(key, percent);
         update({ ...current, percent });
       },

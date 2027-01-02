@@ -1,3 +1,4 @@
+import type { IsAwaitingCodexAccount } from '../subscription-accounts/accountServiceError.js';
 import { formatUnavailableModelGroup, isAcpSourceUnavailableError } from '@cindy/maker-shared/error-redaction';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { readModelGroupReserveForDispatch, readModelGroupReservePolicyForDispatch } from '../model-groups/sessionBindings.js';
@@ -181,6 +182,7 @@ export interface ProviderGroupServiceDeps {
   readAutoRebalance?(sessionId: string): boolean;
   writeAutoRebalance?(sessionId: string): Promise<void>;
   readRebalanceDisabled?(sessionId: string): boolean;
+  isAwaitingCodexAccount?: IsAwaitingCodexAccount;
   writeRebalanceEnabled?(sessionId: string, enabled: boolean): Promise<void>;
   guestSwitch?: Pick<ProviderGroupGuestSwitch, 'offer' | 'hasOffer' | 'claim' | 'release' | 'drop'>;
   directGuestSession?(sessionId: string): {
@@ -698,7 +700,7 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
     cool(providerId, memberKey, cause, resetAt, model) {
       if (!isAccountCause(cause)) return;
       router.markCooling(providerId, memberKey, coolUntil(cause, resetAt),
-        cause === 'usage-limit' || cause === 'overload' ? model : undefined);
+        cause === 'usage-limit' || cause === 'overload' ? model : undefined, cause);
     },
     async isKnownDown(providerId, memberKey, model) {
       return router.coolingUntil(providerId, memberKey, model) !== null;
@@ -711,7 +713,7 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
       if (reservePercent > 0 && (usage?.limited || (usage?.minWindowLeft != null && usage.minWindowLeft <= reservePercent))) {
         return { reason: 'below-reserve' };
       }
-      const cooling = router.coolingUntil(providerId, memberKey, model) !== null || usage?.limited === true;
+      const cooling = router.coolingUntil(providerId, memberKey, model, state) !== null || usage?.limited === true;
       if (state.state === 'ok' && !cooling) return false;
       return { reason: cooling ? 'cooling' : state.state };
     },
@@ -1732,6 +1734,7 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
     row: ProviderGroupSessionRow,
     agentKind: AgentKind,
     model: string,
+    unpersistedStart?: ProviderGroupSessionRow,
   ): Promise<ProviderGroupStartContext | null> {
     const ownerDeviceId = row.agentDeviceId;
     if (!deps.remote || !ownerDeviceId || isProviderShareAgentDeviceId(ownerDeviceId)) return null;
@@ -1790,8 +1793,9 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
         config,
       };
     }
-    const pick = await source.pick({ sessionId, providerId: groupProviderId, config, agentKind, model, exclude: new Set(),
-      allowOffline: true })
+    const choose = (allowOffline: boolean) => source.pick({ sessionId, providerId: groupProviderId, config, agentKind, model,
+      exclude: new Set(), allowOffline });
+    let pick = await choose(true)
       .catch(async (error): Promise<SourcePick> => {
         if (isProviderGroupLocalCapacityError(error)) {
           deps.log.warn('provider group: local routing capacity is exhausted', { sessionId });
@@ -1803,6 +1807,16 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
         }
         return { kind: 'none' };
       });
+    if (pick.kind === 'unavailable' && pick.cooling?.model === model && agentKind === 'claude-code'
+      && config.members.some(member => member.kind === 'share' && !member.paused)) {
+      await sleep(2_000);
+      const current = (await deps.readSessionRow(sessionId)) ?? unpersistedStart;
+      if (!current || current.remoteHostId || current.agentDeviceId !== ownerDeviceId || current.model !== row.model
+        || current.agentKind !== row.agentKind || current.sdkSessionId || await deps.hasAssistantHistory(sessionId)
+        || await remoteProviderId({ ...current, agentKind, model }) !== groupProviderId) throw providerGroupUnavailableError(pick);
+      const retry = await choose(false).catch(() => null);
+      if (retry && retry.kind !== 'none') pick = retry;
+    }
     if (pick.kind === 'none') return null;
     if (pick.kind === 'unavailable') {
       deps.log.warn('provider group: no computer available for a new task', { sessionId, groupProviderId, remote: true });
@@ -1829,7 +1843,8 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
 
   return {
     async assignBeforeStart({ sessionId, agentKind, model, startRow }) {
-      const row = (await deps.readSessionRow(sessionId)) ?? startRow ?? null;
+      const persistedRow = await deps.readSessionRow(sessionId);
+      const row = persistedRow ?? startRow;
       if (!row || row.remoteHostId) return null;
       const existingBinding = deps.readBinding(sessionId);
       if (existingBinding) {
@@ -1897,7 +1912,7 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
           ...(hasRun ? {} : { offlineRouting: true }),
         };
       }
-      if (row.agentDeviceId) return assignFromRemoteGroup(sessionId, row, agentKind, model);
+      if (row.agentDeviceId) return assignFromRemoteGroup(sessionId, row, agentKind, model, persistedRow ? undefined : startRow);
       const groupProviderId = row.providerId ?? (await deps.resolveImplicitProvider(agentKind, model));
       const config = groupProviderId ? await localSource.readGroup(groupProviderId) : null;
       if (!groupProviderId || !config) return null;
@@ -1947,6 +1962,7 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
 
     async nextAfterStartFailure(context, error, options) {
       if (context.member.kind === 'share') deps.guestSwitch?.release(context.sessionId);
+      if (deps.isAwaitingCodexAccount?.(context.sessionId, { agentKind: context.agentKind, ...context.route })) return null;
       const signals = providerGroupFailureSignals(error);
       const decision = decide(context.sessionId, signals, 'start', context.member.key);
       const source = sourceFor(context.groupDeviceId);
@@ -2242,10 +2258,11 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
         await releaseDeletedGroup(sessionId, groupOf(source, binding.providerId));
         return;
       }
-      const canSwitch = (config.autoSwitch || accepted !== undefined)
+      const eligible = (config.autoSwitch || accepted !== undefined)
         && await deps.isFailoverEligible(sessionId, { kind: 'before-send', clientId: options?.clientId, scheduled: options?.scheduled });
       const rawRow = await deps.readSessionRow(sessionId);
       if (!rawRow?.model || rawRow.remoteHostId) return;
+      const canSwitch = eligible && !deps.isAwaitingCodexAccount?.(sessionId, rawRow);
       let row: ProviderGroupSessionRow & { model: string } = { ...rawRow, model: rawRow.model };
       if (row.agentDeviceId && row.agentDeviceId === source.ownerDeviceId && !row.providerId) {
         const providerId = await remoteProviderId(row);

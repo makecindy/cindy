@@ -173,13 +173,13 @@ export function Toast({ item, message }: ToastProps) {
         <span className={item.title ? 'text-[var(--text-secondary)] font-normal' : undefined}>{message ?? item.message}</span>
       </span>
 
-      {item.dismissLabel && (
+      {item.title && item.dismissLabel && (
         <button type="button" aria-label={item.dismissLabel} title={item.dismissLabel}
           className="absolute right-1 top-1 flex size-8 items-center justify-center rounded-full text-[var(--text-secondary)] hover:bg-[var(--button-secondary-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
           onClick={() => toast.dismiss(item.id)}><X size={14} aria-hidden /></button>
       )}
       <div className={item.title ? 'flex w-full flex-wrap justify-end items-center gap-2' : 'contents'}>
-      {item.dismissLabel && <Button variant="secondary" tone="quiet" size="sm" onClick={() => toast.dismiss(item.id)}>{item.dismissLabel}</Button>}
+      {item.title && item.dismissLabel && <Button variant="secondary" tone="quiet" size="sm" onClick={() => toast.dismiss(item.id)}>{item.dismissLabel}</Button>}
       {item.action && (
         <Button
           variant={item.action.emphasis ?? (item.title ? "primary" : "secondary")}
@@ -204,6 +204,17 @@ export function Toast({ item, message }: ToastProps) {
         >
           {item.action.label}
         </Button>
+      )}
+      {!item.title && item.dismissLabel && (
+        <button
+          type="button"
+          aria-label={item.dismissLabel}
+          title={item.dismissLabel}
+          className="flex size-6 shrink-0 items-center justify-center rounded-full text-[var(--text-secondary)] hover:bg-[var(--button-secondary-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+          onClick={() => toast.dismiss(item.id)}
+        >
+          <X size={14} aria-hidden />
+        </button>
       )}
       </div>
     </div>

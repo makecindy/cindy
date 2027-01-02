@@ -1,6 +1,11 @@
 import { isOrcaWorkerVendorOptions, ORCA_WORKER_USER_QUESTION_DENIAL } from '@cindy/maker-shared/session-identity';
 import { ACP_ACTION_REQUIRED_REASON, readAcpActionRequiredDetails, type AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
-import { REMOTE_RUN_ENDED_REASON, REMOTE_RUN_MANUAL_RECOVERY_REASON } from '@cindy/maker-shared/synthetic-trigger';
+import {
+  REMOTE_RUN_ENDED_REASON,
+  REMOTE_RUN_MANUAL_RECOVERY_REASON,
+  buildToolLoopRecoveryNote,
+  type ToolLoopRecoverySummary,
+} from '@cindy/maker-shared/synthetic-trigger';
 import {
   matchSupportedPermissionMode,
   parseOutputLimitDetails,
@@ -26,6 +31,7 @@ import {
   redactSensitiveText,
 } from '@cindy/maker-shared/error-redaction';
 import type { SessionGracefulStopState } from '@cindy/maker-shared/session-activity';
+import { extractToolResultDiagnostics } from '@cindy/maker-shared/tool-result-compaction';
 import type { CodexAccountReadRetryIdentity } from './interfaces/auth-adapter.js';
 export type { SessionGracefulStopState } from '@cindy/maker-shared/session-activity';
 import type {
@@ -41,6 +47,7 @@ import type {
   ManualCompactResult,
   NavigateSessionTreeOptions,
   NavigateSessionTreeResult,
+  ActiveNativeTurn,
   SessionTreeSnapshot,
 } from './types/capabilities.js';
 import { NotSupportedError } from './types/capabilities.js';
@@ -171,6 +178,18 @@ export interface SessionOptions {
   toolLoopReviewer?: ToolLoopReviewer;
 }
 
+function redactFailedToolResult(text: string): string {
+  const redacted = redactSensitiveText(text);
+  if (redacted === text || text.length > 1024 * 1024) return redacted;
+  const diagnostics = (value: string) => extractToolResultDiagnostics(
+    value.trimStart().startsWith('<tool_use_error>') ? value : `<tool_use_error>${value}</tool_use_error>`,
+  );
+  if (diagnostics(redacted)?.errorCode) return redacted;
+  const original = diagnostics(text);
+  if (original?.ok !== false || !original.errorCode) return redacted;
+  return JSON.stringify({ type: 'tool_result_redacted', ...original, isError: true, message: redacted });
+}
+
 function redactEventForListeners(event: AgentEvent): AgentEvent {
   if (!event.data || typeof event.data !== 'object') return event;
 
@@ -189,10 +208,10 @@ function redactEventForListeners(event: AgentEvent): AgentEvent {
       ensureSafeData().usageLimit = true;
     }
   }
-  const redactField = (key: string): void => {
+  const redactField = (key: string, redact = redactSensitiveText): void => {
     const value = data[key];
     if (typeof value !== 'string') return;
-    const redacted = redactSensitiveText(value);
+    const redacted = redact(value);
     if (redacted !== value) {
       ensureSafeData()[key] = redacted;
     }
@@ -201,7 +220,7 @@ function redactEventForListeners(event: AgentEvent): AgentEvent {
   redactField('sdkError');
   redactField('summary');
   if (event.type === 'tool_result_full' && data.isError === true) {
-    redactField('fullText');
+    redactField('fullText', redactFailedToolResult);
   }
 
   if (
@@ -448,6 +467,7 @@ export class Session {
   private readonly logger: Logger;
   private readonly toolLoopReviewer: ToolLoopReviewer | undefined;
   private toolLoopUserIntent: AutoReviewUserIntent | undefined;
+  private pendingToolLoopRecovery: ToolLoopRecoverySummary | null = null;
   private permissionModeStateValue: PermissionModeState;
   private permissionModeChangeChain: Promise<void> = Promise.resolve();
   private permissionModeChangesInFlight = 0;
@@ -1114,8 +1134,11 @@ export class Session {
               && this.unsolicitedTurnGeneration !== reservedTurnGeneration ? 'settled' : 'unsettled';
           });
           onProviderDispatch?.();
+          const runtimeSlashInput = isRuntimeSlashInput(msg.content, this.handle);
           const releaseNotice = this.orcaQuestionReleaseNoticePending
-            && !handleOpts.toolsDisabled && !isRuntimeSlashInput(msg.content, this.handle);
+            && !handleOpts.toolsDisabled && !runtimeSlashInput;
+          const recoverySummary = !runtimeSlashInput ? this.pendingToolLoopRecovery : null;
+          const recoveryNote = recoverySummary ? buildToolLoopRecoveryNote(recoverySummary) : null;
           const outbound: UserMessage = releaseNotice ? {
             ...msg,
             content: [
@@ -1123,7 +1146,11 @@ export class Session {
               { type: 'text', text: '[Cindy host policy] Your Orca Worker assignment has ended. The earlier restriction on user questions has ended. This notice carries no user instruction or permission.' },
             ],
           } : msg;
-          await this.handle.send(outbound, providerOptions);
+          await this.handle.send(
+            recoveryNote ? withToolLoopRecoveryNote(outbound, recoveryNote) : outbound,
+            providerOptions,
+          );
+          if (recoverySummary && this.pendingToolLoopRecovery === recoverySummary) this.pendingToolLoopRecovery = null;
           if (releaseNotice) this.orcaQuestionReleaseNoticePending = false;
         } catch (error) {
           if (this.toolLoopUserIntent === loopIntent) this.toolLoopUserIntent = previousLoopIntent;
@@ -1349,6 +1376,10 @@ export class Session {
     }
   }
 
+  wasStopRejected(): boolean {
+    return this.handle.wasStopRejected?.() ?? false;
+  }
+
   getTurnControlSnapshot(): SessionTurnControlSnapshot {
     const control = this.turnControlState;
     if (!control) {
@@ -1522,6 +1553,14 @@ export class Session {
 
   canResumeAfterClose(): boolean {
     return this.handle.canResumeAfterClose?.() ?? this.agentKind !== 'acp';
+  }
+
+  isRuntimeRefreshRequested(): boolean {
+    return this.handle.isRuntimeRefreshRequested?.() ?? false;
+  }
+
+  onRuntimeRefreshRequest(listener: () => void): () => void {
+    return this.handle.onRuntimeRefreshRequest?.(listener) ?? (() => {});
   }
 
   async hasLiveBackgroundWork(): Promise<boolean> {
@@ -1824,7 +1863,11 @@ export class Session {
   private emitUnfinishedTurn(message: string, reason: string, interruptedCompaction = false): void {
     const usage = this.handle.getPendingTurnUsage?.();
     if (interruptedCompaction || this.abortRecoveryScheduledFor === this.turnGeneration) {
-      this.fanOutEvent({ type: 'done', data: { status: 'cancelled', ...(usage ? { usage } : {}) }, source: this.eventSource });
+      this.fanOutEvent({ type: 'done', data: {
+        status: 'cancelled',
+        ...(interruptedCompaction ? { replyDelivered: true } : {}),
+        ...(usage ? { usage } : {}),
+      }, source: this.eventSource });
     } else {
       this.fanOutEvent({ type: 'error', data: {
         message, isTerminal: true, reason,
@@ -1971,6 +2014,16 @@ export class Session {
     return this.handle.model;
   }
 
+  getProviderId(): string | null | undefined {
+    return this.handle.getProviderId?.();
+  }
+
+  onModelRouteReconciled(
+    listener: (route: { model: string; providerId: string | null }) => void,
+  ): () => void {
+    return this.handle.onModelRouteReconciled?.(listener) ?? (() => {});
+  }
+
   get codexHostKey(): string | undefined {
     return this.handle.codexHostKey;
   }
@@ -2001,6 +2054,10 @@ export class Session {
 
   get stablePermissionModeState(): PermissionModeState | null {
     if (this.status !== 'active' || this.terminationStarted) return null;
+    return this.settledPermissionModeState;
+  }
+
+  private get settledPermissionModeState(): PermissionModeState | null {
     if (
       this.permissionModeChangesInFlight > 0 ||
       this.externalPermissionModeChangesInFlight > 0
@@ -2011,7 +2068,19 @@ export class Session {
   }
 
   get stablePlanModeState(): { enabled: boolean; generation: number } | null {
-    if (this.status !== 'active' || this.terminationStarted || this.planModeChangesInFlight > 0) return null;
+    if (this.status !== 'active' || this.terminationStarted) return null;
+    return this.settledPlanModeState;
+  }
+
+  get stoppingDeliveryState() {
+    if (!this.terminationStarted && this.status !== 'aborting') return null;
+    const permission = this.settledPermissionModeState;
+    const plan = this.settledPlanModeState;
+    return permission && plan ? { permission, plan } : null;
+  }
+
+  private get settledPlanModeState(): { enabled: boolean; generation: number } | null {
+    if (this.planModeChangesInFlight > 0) return null;
     const enabled = this.capabilities.planMode?.supported
       ? (this.handle.getExecutionPlanMode ? this.handle.getExecutionPlanMode() : this.getPlanMode())
       : false;
@@ -2293,6 +2362,22 @@ export class Session {
     return this.handle.compactSession(instructions, beforeDispatch, reading);
   }
 
+  async getActiveBranchUserEntryIds(): Promise<string[]> {
+    this.ensureActive();
+    if (!this.handle.getActiveBranchUserEntryIds) {
+      throw new NotSupportedError('activeBranchUserEntryIds', { supported: false, reason: 'not-implemented' });
+    }
+    return this.handle.getActiveBranchUserEntryIds();
+  }
+
+  async getActiveNativeTurns(): Promise<ActiveNativeTurn[]> {
+    this.ensureActive();
+    if (!this.handle.getActiveNativeTurns) {
+      throw new NotSupportedError('activeNativeTurns', { supported: false, reason: 'not-implemented' });
+    }
+    return this.handle.getActiveNativeTurns();
+  }
+
   async getSessionTree(): Promise<SessionTreeSnapshot> {
     this.ensureActive();
     const status = this.capabilities.sessionTree ?? { supported: false as const, reason: 'not-implemented' as const };
@@ -2420,14 +2505,23 @@ export class Session {
     return this.getStatus() === 'active' && this.handle.hasReclaimedSharedRun?.() === true;
   }
 
-  isTurnRunning(options?: { excludePreparingSend?: boolean }): boolean {
+  isTurnRunning(options?: {
+    excludePreparingSend?: boolean;
+    excludeSendReservation?: boolean;
+  }): boolean {
     return (
-      (this.sendReservation !== null && !(options?.excludePreparingSend && this.isPreDispatchReservation())) ||
+      (this.sendReservation !== null &&
+        !options?.excludeSendReservation &&
+        !(options?.excludePreparingSend && this.isPreDispatchReservation())) ||
       this.eventStreamHoldFence ||
       this.hostTurnLeases.size > 0 ||
       this.permissionModeChangesInFlight > 0 ||
       this.isHandleTurnRunning()
     );
+  }
+
+  isCompacting(): boolean {
+    return this.handle.isCompacting?.() === true;
   }
 
   hasRecyclableProjectResourceDrift(): boolean {
@@ -3292,6 +3386,11 @@ export class Session {
       source: this.eventSource,
     });
     if (generation !== this.turnGeneration) return;
+    this.pendingToolLoopRecovery = {
+      kind: verdict.reason,
+      count: verdict.count,
+      ...(verdict.toolName ? { toolName: verdict.toolName } : {}),
+    };
     void this.abort().catch((error) => {
       this.logger.warn('tool loop interrupt failed', { error: String(error) });
     });
@@ -3889,6 +3988,16 @@ function isRuntimeSlashInput(content: UserMessage['content'], handle: AgentSessi
     || handle.getRuntimeCapabilities?.()?.authorizedSlashCommandNames?.includes(slashName)
     || (handle.getPluginEngineCommandNames?.().some((name) => name === slashName || name === `/${slashName}`) ?? false)
   );
+}
+
+function withToolLoopRecoveryNote(message: UserMessage, note: string): UserMessage {
+  const { content } = message;
+  return {
+    ...message,
+    content: typeof content === 'string'
+      ? `${content}\n\n---\n${note}`
+      : [...content, { type: 'text', text: note }],
+  };
 }
 
 function withSteerContextNote(message: UserMessage, handle: AgentSessionHandle): UserMessage {

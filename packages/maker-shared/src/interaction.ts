@@ -4,6 +4,7 @@ import { permissionPreviewText, type PermissionFileChange } from './permissionPr
 import { describeSessionPermissionScope } from './permissionSuggestionScope.js';
 import { presentationText, type PresentationLocalizer } from './presentationLocalization.js';
 import { unwrapCindyCallTool, unwrapCindyCallToolEnvelope, unwrapOrcaCallTool, unwrapOrcaCallToolEnvelope } from './cindyCallTool.js';
+import { isSyntheticTriggerText } from './syntheticTrigger.js';
 export * from './permissionPreview.js';
 export { splitQuestionReferences } from './questionReferences.js';
 
@@ -139,11 +140,13 @@ export interface AskQuestionContextMessage {
   askUserRequestId?: string;
   hasImage?: boolean;
   imageRefs?: readonly string[];
+  isSyntheticTrigger?: boolean;
 }
 
 export interface AskQuestionContextTarget {
   clientId: string;
   kind: 'image' | 'context';
+  resolveAroundAnchor?: boolean;
 }
 
 export interface AskUserFollowUpEntry {
@@ -233,7 +236,7 @@ export function placeAnsweredAsyncQuestionsAtReplies<T>(
     const inserted = afterReply.get(index);
     if (inserted) result.push(...inserted);
   }
-  if (tail.length > 0) result.push(...tail);
+  for (const row of tail) result.push(row);
   return result;
 }
 
@@ -284,11 +287,26 @@ export function formatAsyncQuestionReplyDisplay(
   return readableQuestionReplies(resolvedReplies);
 }
 
+const CLARIFIED_LATE_ANSWER_CONTEXT = LATE_ANSWER_CONTEXT.replace(
+  'This is a delayed answer to an earlier question.',
+  'The user has now responded to an earlier question.',
+);
+
+export function clarifyAsyncQuestionReplyForModel(text: string): string {
+  if (!text.endsWith(LATE_ANSWER_CONTEXT)) return text;
+  return text.slice(0, -LATE_ANSWER_CONTEXT.length) + CLARIFIED_LATE_ANSWER_CONTEXT;
+}
+
+function stripLateAnswerContext(text: string): string {
+  if (text.endsWith(LATE_ANSWER_CONTEXT)) return text.slice(0, -LATE_ANSWER_CONTEXT.length);
+  if (text.endsWith(CLARIFIED_LATE_ANSWER_CONTEXT)) return text.slice(0, -CLARIFIED_LATE_ANSWER_CONTEXT.length);
+  return text;
+}
+
 export function parseAsyncQuestionReplyWireText(
   text: string,
 ): { displayText: string; hasAuthoredAnswer: boolean; isNativeFormat: boolean } | null {
-  const hasLateContext = text.endsWith(LATE_ANSWER_CONTEXT);
-  const body = hasLateContext ? text.slice(0, -LATE_ANSWER_CONTEXT.length) : text;
+  const body = stripLateAnswerContext(text);
   if (body.startsWith(NATIVE_REPLY_OPEN) && body.endsWith(NATIVE_REPLY_CLOSE)) {
     try {
       const replies: unknown = JSON.parse(body.slice(NATIVE_REPLY_OPEN.length, -NATIVE_REPLY_CLOSE.length));
@@ -311,15 +329,14 @@ export function parseAsyncQuestionReplyWireText(
     }
     return null;
   }
-  if (!hasLateContext || !body) return null;
+  if (body === text || !body) return null;
   const hasAuthoredAnswer = body.split('\n').some((line) => line.length > 0 && !line.startsWith('> '));
   return { displayText: body, hasAuthoredAnswer, isNativeFormat: false };
 }
 
 export function asyncQuestionReplyDisplayText(text: string): string {
   const parsed = parseAsyncQuestionReplyWireText(text);
-  if (parsed) return parsed.displayText;
-  return text.endsWith(LATE_ANSWER_CONTEXT) ? text.slice(0, -LATE_ANSWER_CONTEXT.length) : text;
+  return parsed?.displayText ?? stripLateAnswerContext(text);
 }
 
 export function codexImportUserContentForDisplay(clientId: string, content: unknown): unknown {
@@ -1899,6 +1916,16 @@ export function normalizeAndStampAskUserDecision<
   } as T & { dismissed?: boolean; answeredBy?: AskQuestionResponder };
 }
 
+export const RESTORED_QUESTION_ALREADY_ANSWERED = 'RESTORED_QUESTION_ALREADY_ANSWERED';
+
+export function isRestoredQuestionAlreadyAnswered(error: unknown): boolean {
+  const message = error instanceof Error ? error.message
+    : typeof error === 'string' ? error
+      : error && typeof error === 'object' && typeof (error as { message?: unknown }).message === 'string'
+        ? (error as { message: string }).message : '';
+  return /\[PRECONDITION_FAILED\]/.test(message) && new RegExp(`\\b${RESTORED_QUESTION_ALREADY_ANSWERED}\\b`).test(message);
+}
+
 export function parseAskUserFollowUpClientId(clientId: unknown): string | null {
   if (typeof clientId !== 'string' || !clientId.startsWith(ASYNC_QUESTION_FOLLOWUP_CLIENT_ID_PREFIX)) {
     return null;
@@ -2028,6 +2055,9 @@ export function findAskQuestionContextTarget(
     requestId?: string | null;
     questions?: readonly AskQuestion[];
     isPending?: boolean;
+    hasUnloadedOlderHistory?: boolean;
+    assumeNewerMessages?: boolean;
+    allowPendingAnchorTarget?: boolean;
   },
 ): AskQuestionContextTarget | null {
   if (!messages.length) return null;
@@ -2049,6 +2079,24 @@ export function findAskQuestionContextTarget(
     }
     return msg.clientId || null;
   };
+
+  const hasContextImage = (msg: AskQuestionContextMessage): boolean =>
+    msg.hasImage === true
+    || (msg.imageRefs !== undefined && msg.imageRefs.length > 0)
+    || (msg.role === 'assistant' && messageHasInlineImage(msg.text));
+
+  const isRenderableAssistant = (msg: AskQuestionContextMessage): boolean =>
+    msg.role === 'assistant' && (
+      msg.text === undefined
+      || msg.text.trim().length > 0
+      || hasContextImage(msg)
+    );
+
+  const isConversationUser = (msg: AskQuestionContextMessage): boolean =>
+    msg.role === 'user'
+    && msg.isSyntheticTrigger !== true
+    && !isAnsweredAsyncQuestionClientId(msg.clientId)
+    && (msg.text === undefined || !isSyntheticTriggerText(msg.text));
 
   let anchorIndex = -1;
   for (let i = messages.length - 1; i >= 0; i -= 1) {
@@ -2078,6 +2126,7 @@ export function findAskQuestionContextTarget(
     for (let i = scanStart; i >= 0; i -= 1) {
       const msg = messages[i]!;
       if (msg.role !== 'assistant' && msg.role !== 'tool_result') continue;
+      if (msg.role === 'assistant' && !isRenderableAssistant(msg)) continue;
       const targetId = jumpClientIdFor(msg);
       if (!targetId) continue;
       const candidates = new Set<string>();
@@ -2098,36 +2147,84 @@ export function findAskQuestionContextTarget(
   }
 
   let nearestAssistantInTurn: string | null = null;
+  let nearestToolUseInTurn: string | null = null;
+  let turnUserClientId: string | null = null;
   for (let i = scanStart; i >= 0; i -= 1) {
     const msg = messages[i]!;
-    if (msg.role === 'user') break;
+    if (msg.role === 'user') {
+      if (isConversationUser(msg) && msg.clientId) {
+        turnUserClientId = msg.clientId;
+      }
+      break;
+    }
+    if (msg.role === 'tool_use') {
+      if (msg.clientId && !nearestToolUseInTurn) {
+        nearestToolUseInTurn = msg.clientId;
+      }
+      continue;
+    }
     if (msg.role !== 'assistant' && msg.role !== 'tool_result') continue;
     const targetId = jumpClientIdFor(msg);
     if (!targetId) continue;
-    if (msg.role === 'assistant' && !nearestAssistantInTurn) {
+    const hasImg = hasContextImage(msg);
+    if (msg.role === 'assistant' && isRenderableAssistant(msg) && !nearestAssistantInTurn) {
       nearestAssistantInTurn = targetId;
     }
-    const hasImg = msg.hasImage === true || (msg.imageRefs && msg.imageRefs.length > 0) || (msg.role === 'assistant' && messageHasInlineImage(msg.text));
     if (hasImg) {
       return { clientId: targetId, kind: 'image' };
     }
   }
 
   if (anchor.isPending && anchorIndex >= 0) {
-    let hasNewerConversationMessage = false;
+    let hasNewerConversationMessage = anchor.assumeNewerMessages === true;
+    let nearestAssistantAfterInTurn: string | null = null;
+    let hitNextUserBoundary = false;
     for (let i = anchorIndex + 1; i < messages.length; i += 1) {
-      const role = messages[i]!.role;
-      if (role === 'user' || role === 'assistant') {
+      const msg = messages[i]!;
+      if (msg.role === 'user') {
+        hitNextUserBoundary = true;
+        if (isConversationUser(msg)) {
+          hasNewerConversationMessage = true;
+        }
+      } else if (isRenderableAssistant(msg)) {
+        if (!hitNextUserBoundary && !nearestAssistantAfterInTurn && msg.clientId) {
+          nearestAssistantAfterInTurn = msg.clientId;
+        }
         hasNewerConversationMessage = true;
+      }
+      if (hasNewerConversationMessage && (hitNextUserBoundary || nearestAssistantAfterInTurn)) {
         break;
       }
     }
     if (hasNewerConversationMessage) {
-      const fallbackId = nearestAssistantInTurn || messages[anchorIndex]!.clientId || null;
+      const anchorClientId = messages[anchorIndex]!.clientId || anchor.persistId || null;
+      const allowPendingAnchor = anchor.allowPendingAnchorTarget !== false;
+      const fallbackId = allowPendingAnchor
+        ? (nearestAssistantInTurn || anchorClientId)
+        : (
+            nearestAssistantInTurn
+            || nearestAssistantAfterInTurn
+            || turnUserClientId
+            || nearestToolUseInTurn
+            || null
+          );
       if (fallbackId) {
         return { clientId: fallbackId, kind: 'context' };
       }
+      if (anchor.hasUnloadedOlderHistory && anchorClientId) {
+        return { clientId: anchorClientId, kind: 'context', resolveAroundAnchor: true };
+      }
     }
+  }
+
+  if (
+    anchor.isPending
+    && anchorIndex < 0
+    && anchor.hasUnloadedOlderHistory
+    && anchor.persistId
+    && messages.some((msg) => isConversationUser(msg) || isRenderableAssistant(msg))
+  ) {
+    return { clientId: anchor.persistId, kind: 'context', resolveAroundAnchor: true };
   }
 
   return null;

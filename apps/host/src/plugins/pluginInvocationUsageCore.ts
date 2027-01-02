@@ -1,4 +1,4 @@
-import type { PluginUsageSource } from '@cindy/plugin-protocol';
+import type { PluginCallKind, PluginUsageSource } from '@cindy/plugin-protocol';
 import type { DbClient } from '../../../desktop/src/main/localDb/client/DbClient.js';
 import type { InvocationSource, PluginInvocationObserver } from '../../../desktop/src/main/plugin-usage/invocations.js';
 import type { PluginUsageReporting } from '../../../desktop/src/main/plugin-usage/reportingCore.js';
@@ -35,7 +35,10 @@ export interface HostPluginInvocationUsagePorts {
 }
 
 export interface HostPluginInvocationUsage {
-  observe(pluginId: string, target: HostPluginInvocationTarget, source: InvocationSource): PluginInvocationObserver | null;
+  observe(pluginId: string, target: HostPluginInvocationTarget, source: InvocationSource,
+    resolvedAtAcceptance?: boolean): PluginInvocationObserver | null;
+  reportFunctional(pluginId: string, target: HostPluginInvocationTarget, kind: PluginCallKind, origin?: PluginUsageSource): void;
+  flushOnExit(): Promise<void>;
   reportRecorded(pluginId: string, identity: PluginUsageIdentity, subjectId: string, kind: PluginUsageEntryKind, source: PluginUsageSource): void;
   invalidateReporting(): void;
   close(): Promise<void>;
@@ -78,13 +81,21 @@ export function createHostPluginInvocationUsage(ports: HostPluginInvocationUsage
     !closed && active?.service === service && ports.binding()?.key === active.key && ports.writable();
   const record = (
     service: PluginUsageService, handle: PluginUsageHandle, source: InvocationSource, check: () => void, event: Queued,
+    resolvedAtAcceptance = false,
   ) => {
+    const marketOnly = source.marketOnly === true || source.parentId !== undefined;
     if (event.kind === 'accepted') {
+      if (marketOnly) {
+        if (event.admission === null) return;
+        if (!resolvedAtAcceptance || source.parentId === undefined) check();
+        return service.reportFunctionalCall(handle, event.admission, event.at, event.eventKind,
+          source.origin ?? 'unspecified', source.purpose, event.callId);
+      }
       service.accept(handle, event.callId, source.operation ?? event.eventKind, source.sessionId ?? null, event.at,
-        event.eventKind, event.admission, source.origin, event.eventKind === 'tool', check);
+        event.eventKind, event.admission, source.origin, event.eventKind === 'tool', check, source.purpose);
     } else {
       check();
-      service.settle(handle, event.callId, event.outcome);
+      service.settle(handle, event.callId, event.outcome, marketOnly);
     }
   };
   const sameHandle = (service: PluginUsageService, pluginId: string, revision: string, handle: PluginUsageHandle) => {
@@ -92,7 +103,7 @@ export function createHostPluginInvocationUsage(ports: HostPluginInvocationUsage
     return current?.subjectId === handle.subjectId && current.historyGeneration === handle.historyGeneration;
   };
   return {
-    observe(pluginId, target, source) {
+    observe(pluginId, target, source, resolvedAtAcceptance) {
       const service = serviceFor();
       if (!service) return null;
       const { revision } = target;
@@ -106,7 +117,7 @@ export function createHostPluginInvocationUsage(ports: HostPluginInvocationUsage
           accepted: (callId, eventKind, at) => {
             try {
               record(service, existing, source, check,
-                { kind: 'accepted', callId, eventKind, at, admission: service.captureReporting() });
+                { kind: 'accepted', callId, eventKind, at, admission: service.captureReporting() }, resolvedAtAcceptance);
             } catch { }
           },
           settled: (callId, outcome) => {
@@ -149,6 +160,27 @@ export function createHostPluginInvocationUsage(ports: HostPluginInvocationUsage
           flush();
         },
       };
+    },
+    reportFunctional(pluginId, target, kind, origin = 'unspecified') {
+      const service = serviceFor();
+      const admission = service?.captureReporting();
+      if (!service || admission == null) return;
+      const { revision } = target;
+      const at = Date.now();
+      const send = (handle: PluginUsageHandle | null) => {
+        if (handle && isActive(service) && ports.stillTarget(pluginId, revision))
+          service.reportFunctionalCall(handle, admission, at, kind, origin);
+      };
+      const handle = service.captureBound(pluginId, revision);
+      if (handle) return send(handle);
+      const identity = ports.identity(target.ghost);
+      if (!identity?.releaseId || identity.revision !== revision) return;
+      void service.ensure(identity, () => {
+        if (!ports.stillTarget(pluginId, revision)) throw new Error('[HOST_NOT_READY] Plugin usage target changed');
+      }).then(send).catch(() => undefined);
+    },
+    async flushOnExit() {
+      if (active && isActive(active.service)) await active.service.close(2_000, true);
     },
     reportRecorded(pluginId, identity, subjectId, kind, source) {
       try {

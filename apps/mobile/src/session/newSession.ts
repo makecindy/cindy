@@ -880,10 +880,23 @@ export function isHostDraftDefaultsReady(defaults: unknown): boolean {
 
 const CUSTOM_MODEL_GROUP_ID_MAX_LEN = 64;
 
+export function isExpandedModelGroupId(id: string): boolean {
+  return id.startsWith('src:');
+}
+
 export function sanitizeCustomModelGroupId(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
   const id = raw.trim();
   if (!id || id.length > CUSTOM_MODEL_GROUP_ID_MAX_LEN || id.startsWith('src:') || id.startsWith('auto:')) {
+    return null;
+  }
+  return id;
+}
+
+export function sanitizeDraftModelGroupId(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const id = raw.trim();
+  if (!id || id.length > CUSTOM_MODEL_GROUP_ID_MAX_LEN || id.startsWith('auto:')) {
     return null;
   }
   return id;
@@ -899,7 +912,7 @@ export function hostDraftModelGroupFromDefaults(
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
   const item = raw as { type?: unknown; id?: unknown; deviceId?: unknown };
   if (item.type !== 'route' || (item.deviceId !== undefined && item.deviceId !== null)) return undefined;
-  const id = sanitizeCustomModelGroupId(item.id);
+  const id = sanitizeDraftModelGroupId(item.id);
   return id ? { type: 'route', id } : undefined;
 }
 

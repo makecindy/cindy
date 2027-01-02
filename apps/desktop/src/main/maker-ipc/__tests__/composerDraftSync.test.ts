@@ -219,3 +219,107 @@ it('enforces trusted renderer auth on remote outbox and rejects scoped Device Li
     ),
   ).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
 });
+
+it('strips browserComments from remote get, list, and mutate responses while preserving them for local callers and broadcasts', async () => {
+  const comment = {
+    id: 'bc-ipc-1',
+    markerNumber: 1,
+    pageUrl: 'https://private.internal/secret',
+    target: {
+      kind: 'element' as const,
+      point: { x: 10, y: 20 },
+      viewport: { width: 1280, height: 720 },
+      region: null,
+      selectedText: 'confidential text',
+      immediate: false,
+      targetTag: 'button',
+      targetLabel: 'Save',
+      targetRole: 'button',
+      targetSelector: '#save',
+      targetPath: 'html > body > button',
+      nearbyText: null,
+      themeVariant: 'light' as const,
+      designBaseline: null,
+      markerNumber: 1,
+    },
+    comment: 'local-only annotation',
+    screenshot: {
+      id: 'shot-ipc-1',
+      name: 'browser-comment-1.png',
+      mimeType: 'image/png',
+      size: 1024,
+      ext: '.png',
+      category: 'image' as const,
+      addedAt: 1000,
+    },
+  };
+
+  await expect(
+    invoke({ op: 'setBrowserComments', sessionKey: 'task', browserComments: [comment] }, fixture.owner),
+  ).resolves.toMatchObject({ applied: true, draft: { browserComments: [comment] } });
+  await expect(
+    invoke({ op: 'setBrowserComments', sessionKey: 'comments-only', browserComments: [comment] }, fixture.owner),
+  ).resolves.toMatchObject({ applied: true, draft: { browserComments: [comment] } });
+
+  expect(broadcastToAllWindows).toHaveBeenCalledWith(
+    expect.any(String),
+    expect.objectContaining({
+      sessionKey: 'task',
+      draft: expect.objectContaining({ browserComments: [comment] }),
+    }),
+    expect.anything(),
+  );
+
+  await expect(invokeChannel(COMPOSER_DRAFT_GET_CHANNEL, 'task')).resolves.toMatchObject({
+    draft: { text: 'saved draft', browserComments: [comment] },
+  });
+  await expect(invokeChannel(COMPOSER_DRAFT_GET_CHANNEL, 'comments-only')).resolves.toMatchObject({
+    draft: { text: '', browserComments: [comment] },
+  });
+
+  const remoteGetTask = await runDeviceLinkInvokeContext(
+    { controllerDeviceId: 'phone-1', channel: COMPOSER_DRAFT_GET_CHANNEL },
+    () => invokeChannel(COMPOSER_DRAFT_GET_CHANNEL, 'task'),
+  );
+  expect(remoteGetTask).toMatchObject({ draft: { sessionKey: 'task', text: 'saved draft' } });
+  expect(JSON.stringify(remoteGetTask)).not.toContain('browserComments');
+  expect(JSON.stringify(remoteGetTask)).not.toContain('local-only annotation');
+
+  const remoteGetOnly = await runDeviceLinkInvokeContext(
+    { controllerDeviceId: 'phone-1', channel: COMPOSER_DRAFT_GET_CHANNEL },
+    () => invokeChannel(COMPOSER_DRAFT_GET_CHANNEL, 'comments-only'),
+  );
+  expect(remoteGetOnly).toMatchObject({ sessionKey: 'comments-only', draft: null });
+  expect(JSON.stringify(remoteGetOnly)).not.toContain('browserComments');
+
+  const remoteList = await runDeviceLinkInvokeContext(
+    { controllerDeviceId: 'phone-1', channel: COMPOSER_DRAFT_LIST_CHANNEL },
+    () => invokeChannel(COMPOSER_DRAFT_LIST_CHANNEL),
+  );
+  expect((remoteList as { drafts: Array<{ sessionKey: string }> }).drafts.map((d) => d.sessionKey)).toEqual(['task']);
+  expect(JSON.stringify(remoteList)).not.toContain('browserComments');
+
+  const remoteMutate = await runDeviceLinkInvokeContext(
+    { controllerDeviceId: 'phone-1', channel: COMPOSER_DRAFT_MUTATE_CHANNEL },
+    () => invoke({ op: 'setText', sessionKey: 'task', text: 'edited from phone', updatedAt: Date.now() + 10 }),
+  );
+  expect(remoteMutate).toMatchObject({ applied: true, draft: { text: 'edited from phone' } });
+  expect(JSON.stringify(remoteMutate)).not.toContain('browserComments');
+
+  const remoteRejected = await runDeviceLinkInvokeContext(
+    { controllerDeviceId: 'phone-2', channel: COMPOSER_DRAFT_MUTATE_CHANNEL },
+    () => invoke({ op: 'setText', sessionKey: 'task', text: 'stale', baseRevision: 0, updatedAt: 1 }),
+  );
+  expect(remoteRejected).toMatchObject({ applied: false, draft: { text: 'edited from phone' } });
+  expect(JSON.stringify(remoteRejected)).not.toContain('browserComments');
+
+  const remoteClear = await runDeviceLinkInvokeContext(
+    { controllerDeviceId: 'phone-1', channel: COMPOSER_DRAFT_MUTATE_CHANNEL },
+    () => invoke({ op: 'clear', sessionKey: 'task', reason: 'sent', updatedAt: Date.now() + 20 }),
+  );
+  expect(remoteClear).toMatchObject({ applied: true, draft: null });
+  expect(JSON.stringify(remoteClear)).not.toContain('browserComments');
+  await expect(invokeChannel(COMPOSER_DRAFT_GET_CHANNEL, 'task')).resolves.toMatchObject({
+    draft: { text: '', browserComments: [comment] },
+  });
+});

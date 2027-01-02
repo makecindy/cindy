@@ -16,10 +16,10 @@ export interface PetTarget {
 export function ComposerPetSlot({ scope, ...target }: PetTarget & { scope: string | null }) {
   const entry = useComposerPet();
   const revision = entry?.ghost.approval.state === 'approved' ? entry.ghost.approval.revision : null;
-  const key = entry && scope && revision ? JSON.stringify([scope, entry.instanceId, revision]) : null;
-  if (!entry || !key) return null;
+  const key = entry && scope && revision ? JSON.stringify([entry.instanceId, revision]) : null;
+  if (!entry || !scope || !key) return null;
   return <Suspense fallback={null}>
-    <ComposerPet key={key} {...entry} {...target} />
+    <ComposerPet key={key} scope={scope} {...entry} {...target} />
   </Suspense>;
 }
 

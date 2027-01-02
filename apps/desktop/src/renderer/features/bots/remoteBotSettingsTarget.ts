@@ -321,7 +321,11 @@ export function createRemoteBotSettingsTarget(input: RemoteBotSettingsInput) {
       },
     },
     lifecycle: {
+      supportsKeepLocalProject: input.ops.has('lifecycle.deleteKeepLocalProject'),
       async run(request) {
+        if (request.action === 'delete' && request.keepLocalProject && !input.ops.has('lifecycle.deleteKeepLocalProject')) {
+          throw createIpcError('UNSUPPORTED_CAPABILITY', 'Update the buddy computer to keep local project files when deleting');
+        }
         const cleanWallpaper = request.action === 'delete'
           ? prepareRemoteCompanionWallpaperCleanup(deviceId, botId)
           : undefined;

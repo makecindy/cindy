@@ -82,6 +82,20 @@ function harness(files: Record<string, string>): {
 
 const SENTINEL = mainLine(NOW - 60_000, 'INFO ', 'logger', RECORD_FORMAT_SENTINEL_MSG);
 
+it('collects only the exact contribution upload diagnostic scope', async () => {
+  const scope = 'plugin-contributions:upload';
+  const msg = 'Plugin contribution upload did not complete {"reason":"ECONNREFUSED","status":0,"operationHash":"abc123def456"}';
+  const { deps } = harness({ [path.join('/tmp/cindy-logs', `main-${dayKey(NOW)}.log`)]: [
+    SENTINEL,
+    mainLine(NOW - 1000, 'WARN ', scope, msg),
+    ...['plugin-contributions', 'plugin-contributions:query', `${scope}/debug`, `${scope}:extra`, `r:${scope}`]
+      .map(other => mainLine(NOW - 1000, 'WARN ', other, 'PRIVATE_PAYLOAD')),
+  ].join('\n') });
+  const collected = await collectLogs(deps, { reason: 'manual', anchors: [] });
+  expect(collected.records).toEqual([expect.objectContaining({ scope, msg })]);
+  expect(JSON.stringify(collected)).not.toContain('PRIVATE_PAYLOAD');
+});
+
 it('preserves correlated bounded queue evidence through actual collection and redaction', async () => {
   const lines: string[] = [];
   const diagnostics = new StallDiagnostics(message => lines.push(message));

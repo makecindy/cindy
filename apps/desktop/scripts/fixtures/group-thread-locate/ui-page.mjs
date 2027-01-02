@@ -86,8 +86,10 @@ const checks = {
   async 'missing-target'(page) {
     await call(page, 'open', null);
     await page.waitForTimeout(1500);
+    const opened = await measure(page, 'missing');
     await scrollUp(page, 4000);
     const before = await measure(page, 'missing');
+    assert.ok(before.scrollTop < opened.scrollTop, `the topic must scroll up before searching, ${Math.round(opened.scrollTop)} -> ${Math.round(before.scrollTop)}`);
     await call(page, 'open', 'missing');
     await page.waitForTimeout(3000);
     const after = await measure(page, 'missing');

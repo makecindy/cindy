@@ -1,6 +1,7 @@
 import { INLINE_TEXT_PREVIEW_BYTES, localTextPages, openTextPages, isBinaryPreviewText } from './textPreviewPages';
 import type { FilePeerVideoCompat } from '@cindy/device-link';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
+import { withDeviceRequestFailure } from '@/device-link/remoteAccessTargets';
 import { withTransientRemoteRetry } from '@/device-link/remoteRetry';
 import { isLocalAgentNetMediaReceipt } from '@/device-link/agentNetLocalMediaReceipt';
 import { inferAudioMimeType } from '@/device-link/localAudioMime';
@@ -246,7 +247,7 @@ export async function fetchRemoteAbsFileToMedia(
     };
     const resolved = await withTransientRemoteRetry(async () => {
       assertActive();
-      return resolveMobileRemoteMedia(
+      return withDeviceRequestFailure(deps.deviceId, () => resolveMobileRemoteMedia(
         { kind, url: remoteFileMediaUrl(absPath, undefined, ssh) },
         {
           fetchRemoteMedia,
@@ -254,7 +255,7 @@ export async function fetchRemoteAbsFileToMedia(
           ...(deps.openLocalAudioStream ? { openLocalAudioStream: deps.openLocalAudioStream } : {}),
         },
         fetchOpts,
-      ).catch((error: unknown) => {
+      )).catch((error: unknown) => {
         if (!exporting) throw error;
         return { error };
       });
@@ -305,7 +306,7 @@ export async function fetchRemoteAbsFileOnce(
     assertActive();
     await deps.openLink(deps.deviceId);
     assertActive();
-    return resolveMobileRemoteMedia(
+    return withDeviceRequestFailure(deps.deviceId, () => resolveMobileRemoteMedia(
       { kind: 'file', url: remoteFileMediaUrl(absPath, undefined, ssh, constraints) },
       { fetchRemoteMedia: deps.maker.fetchRemoteMedia, presignGet: deps.presignGet },
       {
@@ -313,7 +314,7 @@ export async function fetchRemoteAbsFileOnce(
         ...(deps.skipCache === false ? { revalidate: true } : { skipCache: true }),
         ...(onProgress ? { onProgress } : {}),
       },
-    );
+    ));
   });
 }
 

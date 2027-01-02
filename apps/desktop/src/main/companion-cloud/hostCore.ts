@@ -33,7 +33,7 @@ import { MIRROR_ATTACHMENT_MAX_BYTES, type CompanionMirrorCursor, type Companion
 import { replyArtifactAttachments, replyTextWithFiles } from './replyArtifacts.js';
 import { mirrorColumns, readTurnReplyArtifacts, visibleRows } from './turnImages.js';
 import type { CompanionCloudHost } from './runtime.js';
-import { companionInstallationId, companionShadowStore, createCompanionCloudState } from './state.js';
+import { companionInstallationId, companionShadowStore, createCompanionCloudState, deferCompanionRetirement } from './state.js';
 import { CompanionProfileRepairError } from './profileRepair.js';
 import type { CompanionLog } from './types.js';
 import type { CompanionWriteFence } from './materialize.js';
@@ -317,6 +317,7 @@ function createMaterializer(input: CompanionCloudHostPorts): MaterializeLocal {
         throw error;
       }
       await fs.cp(source, target, { recursive: true, filter: from => path.relative(source, from).split(path.sep)[0] !== 'workspace' });
+      fence.assertCurrent();
       await backupTeammateProject(ownerScopedUserDataPath(), botId, target);
       fence.assertCurrent();
       return target;
@@ -439,6 +440,7 @@ export function createCompanionCloudHostCore(input: CompanionCloudHostPorts): Co
       const { changed } = await client.tx<{ changed: boolean }>('bots.retireCloudCopy', { botId, at: Date.now() });
       if (current() && changed) input.onProfileChanged(botId);
     },
+    deferRetirement: (botId, options) => deferCompanionRetirement(botId, { ...options, repairOnRead: input.repairStateOnRead }),
     openState: (endpoint, humanActorId, current) => createCompanionCloudState({
       filePath: ownerScopedUserDataPath('companion-cloud',
         `${createHash('sha256').update(`${endpoint}\n${humanActorId}`).digest('hex')}.json`),

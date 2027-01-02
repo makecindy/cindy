@@ -845,6 +845,7 @@
         "automations": "Tarefas automatizadas",
         "taskCreated": "Tarefas criadas por outras tarefas",
         "teammates": "Tarefas de amigos",
+        "groupChat": "Tarefas de conversas de grupo",
         "im": "Tarefas de IM",
         "taskSuggestions": "Sugestões de tarefas",
         "inboxClearedHint": "Aviso de caixa de entrada vazia"

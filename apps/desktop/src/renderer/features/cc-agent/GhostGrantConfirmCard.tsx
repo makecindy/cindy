@@ -21,6 +21,7 @@ interface GhostGrantConfirmCardProps {
   ) => void;
   shortcutsEnabled?: boolean;
   readOnly?: boolean;
+  sshTask?: boolean;
 }
 
 export function GhostGrantConfirmCard({
@@ -28,6 +29,7 @@ export function GhostGrantConfirmCard({
   onRespond,
   shortcutsEnabled = true,
   readOnly = false,
+  sshTask = false,
 }: GhostGrantConfirmCardProps) {
   const { t } = useTranslation();
   const isPaneFocused = useSplitPaneFocus();
@@ -118,6 +120,11 @@ export function GhostGrantConfirmCard({
           <p className="mt-1 text-12 leading-relaxed text-[var(--status-bar-meta)]">
             {t(descriptionKey)}
           </p>
+          {sshTask ? (
+            <p className="mt-1 text-12 font-medium leading-relaxed text-[var(--chat-input-text)]">
+              {t('ghostGrant.confirm.sshLocalFiles')}
+            </p>
+          ) : null}
         </div>
         <Badge tone="outline" size="md">
           {t('ghostGrant.confirm.count', { count: pending.items.length })}

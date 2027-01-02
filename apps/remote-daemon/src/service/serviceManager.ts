@@ -37,11 +37,15 @@ export type ServiceCommandRunner = (
   args: string[],
 ) => Promise<{ stdout: string; stderr: string }>;
 
+const serviceCommands = new AbortController();
+export const stopServiceCommands = (): void => serviceCommands.abort();
+
 export const runServiceCommand: ServiceCommandRunner = async (file, args) => {
   const { stdout, stderr } = await execFileAsync(file, args, {
     windowsHide: true,
     timeout: 15_000,
     maxBuffer: 256 * 1024,
+    signal: serviceCommands.signal,
   });
   return { stdout: String(stdout ?? ''), stderr: String(stderr ?? '') };
 };

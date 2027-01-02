@@ -99,6 +99,20 @@ export { app, wire };`,
   assert.equal(bad.filter((h) => h.rule === 'sharedCoreNoElectron').length, 4);
 });
 
+test('noMainProcessFsWatch keeps directory watches out of the desktop main process', () => {
+  const count = (rel, code) => scanFileSource(rel, code).filter((h) => h.rule === 'noMainProcessFsWatch').length;
+  const direct = `import { watch as observe, promises as io } from 'node:fs';
+import fs from 'fs';
+import * as all from 'node:fs/promises';
+fs.watch('a'); all.watch('b'); io.watch('c'); fs['watch']('d'); fs.promises.watch('e');
+new WorkdirWatchManager(() => {});`;
+  assert.equal(count('apps/desktop/src/main/foo.ts', direct), 7);
+  assert.equal(count('apps/desktop/src/main/pathWatch.ts', direct), 0);
+  assert.equal(count('apps/host/src/foo.ts', direct), 0);
+  assert.equal(count('apps/desktop/src/main/foo.ts', `import fs, { watchFile, type FSWatcher } from 'node:fs';
+fs.watchFile('a', () => {}); relay.watch(1); new WorkdirWatchManager(() => {}, watchPath);`), 0);
+});
+
 test('browserWindowSecurity accepts createSecureWebPreferences and rejects missing, weakened, or trailing-spread overrides', () => {
   const goodFactory = scanFileSource(
     'apps/desktop/src/main/w.ts',
@@ -345,6 +359,21 @@ test('mobile render guards catch whole device-link subscriptions and inline scre
   assert.deepEqual(rulesOf('apps/mobile/app/_layout.tsx', `export default () => <Stack.Screen name="settings" options={{ headerShown: false }} />;`), []);
 });
 
+test('mobile task callbacks rebuilt by live task state are caught', () => {
+  const rulesOf = (file, code) => scanFileSource(file, code).map((h) => h.rule).filter((rule) => rule === 'mobileCallbackOnLiveTaskState');
+  const page = `export function Page({ currentSession, sessionId }) {
+    const rename = useCallback(() => save(currentSession), [currentSession, sessionId]);
+    return <Row onRename={rename} />;
+  }`;
+  assert.deepEqual(rulesOf('apps/mobile/app/sessions/page.tsx', page), ['mobileCallbackOnLiveTaskState']);
+  assert.deepEqual(rulesOf('apps/desktop/src/renderer/Page.tsx', page), []);
+  assert.deepEqual(rulesOf('apps/mobile/app/sessions/page.tsx', `export function Page({ currentSession, sessionId }) {
+    const rename = useStableCallback(() => save(currentSession));
+    const open = useCallback(() => show(sessionId), [sessionId]);
+    return <Row onRename={rename} onOpen={open} />;
+  }`), []);
+});
+
 test('noUnapprovedNativeMessageBox blocks dialog.showMessageBox outside allowlisted B-class files', () => {
   const bad = scanFileSource(
     'apps/desktop/src/main/someFeature.ts',
@@ -473,6 +502,38 @@ test('noAdHocExecutionPolicyGates blocks scattered forceConfirmToolCall, destruc
   assert.equal(goodAdapter.filter((h) => h.rule === 'noAdHocExecutionPolicyGates').length, 0);
 });
 
+test('noAdHocExecutionPolicyGates blocks permission modes chosen by requester identity outside the controller', () => {
+  const lines = (file, code) => scanFileSource(file, code)
+    .filter((h) => h.rule === 'noAdHocExecutionPolicyGates').map((h) => h.line);
+  const im = 'apps/desktop/src/main/im/custom/runner.ts';
+  for (const source of [
+    `const mode = item.guestCapped ? 'auto' : undefined;`,
+    `const mode = isOwner ? configured : ('ask' as const);`,
+    `const mode = limit ? limit.mode : 'auto';`,
+    `const optional = (mode: string) => mode === 'bypassPermissions' && isCompanion();`,
+    `const denied = !isOwnerLane && mode !== undefined && mode !== 'ask';`,
+  ]) {
+    assert.deepEqual(lines(im, source), [1], source);
+    assert.deepEqual(lines('apps/desktop/src/main/hook-control/custom.ts', source), [1], source);
+  }
+  for (const source of [
+    `const guest = context.requesterAuthority === 'guest';`,
+    `const guest = requesterAuthority !== 'unknown';`,
+  ]) {
+    assert.deepEqual(lines('packages/maker-core/src/agents/custom.ts', source), [1], source);
+    assert.deepEqual(lines('packages/maker-shared/src/executionPolicy.ts', source), [], source);
+  }
+  for (const source of [
+    `const cap = evaluateImBotTurn(input).permissionModeCap;`,
+    `const mode = requested === null ? 'bypassPermissions' : requested;`,
+    `const mode = isSupported(requested) ? requested : 'ask';`,
+    `const configured = mode === 'ask' || mode === 'auto' ? mode : undefined;`,
+    `const owner = context.requesterAuthority === 'owner';`,
+  ]) {
+    assert.deepEqual(lines(im, source), [], source);
+  }
+});
+
 test('noDirectFrontmatterParser keeps frontmatter parsing in the shared package', (t) => {
   const violations = (file, code) => scanFileSource(file, code).filter((hit) => hit.rule === 'noDirectFrontmatterParser').length;
   const forms = [
@@ -499,4 +560,52 @@ test('noDirectFrontmatterParser keeps frontmatter parsing in the shared package'
     writeFileSync(path.join(root, `packages/demo${index}/index.ts`), `${source}\n`);
   }
   assert.equal(scanRepository(root).filter((hit) => hit.rule === 'noDirectFrontmatterParser').length, forms.length);
+});
+
+test('noStartupBareExit keeps the Desktop startup entry from calling an exit that returns', () => {
+  const violations = (file, code) => scanFileSource(file, code).filter((hit) => hit.rule === 'noStartupBareExit').length;
+  const entry = 'apps/desktop/src/main/index.ts';
+  assert.equal(violations(entry, `import { exit } from 'node:process';\nif (stop) exit(1);`), 1);
+  assert.equal(violations(entry, `if (stop) process.exit(0);`), 1);
+  assert.equal(violations(entry, `if (stop) app.exit(0);\nprocess.once('exit', done);\nabortStartup(code => app.exit(code), 1);`), 0);
+  assert.equal(violations('apps/desktop/src/main/other.ts', `exit(1);`), 0);
+});
+
+test('desktopPersistentUseCallback catches direct, aliased, and member useCallback calls in persistent desktop views', (t) => {
+  const rulesOf = (file, code) =>
+    scanFileSource(file, code)
+      .filter((hit) => hit.rule === 'desktopPersistentUseCallback')
+      .map((hit) => hit.rule);
+  const bad = `import React, { useCallback as uc } from 'react';
+  export function View({ items }) {
+    const a = useCallback(() => items.length, [items]);
+    const b = React.useCallback(() => items[0], [items]);
+    const c = uc(() => items[1], [items]);
+    const d = React['useCallback'](() => items[2], [items]);
+    const e = (useCallback)(() => items[3], [items]);
+    return [a, b, c, d, e];
+  }`;
+  const guarded = 'apps/desktop/src/renderer/features/cc-agent/CCAgentSidebarUpper.tsx';
+  assert.equal(rulesOf(guarded, bad).length, 5);
+  assert.deepEqual(rulesOf('apps/desktop/src/renderer/features/cc-agent/OtherView.tsx', bad), []);
+  assert.deepEqual(
+    rulesOf(
+      guarded,
+      `export function View({ items }) {
+        const a = useStableCallback(() => items.length);
+        return a;
+      }`,
+    ),
+    [],
+  );
+
+  const root = mkdtempSync(path.join(tmpdir(), 'cindy-engineering-guards-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const target = path.join(root, guarded);
+  mkdirSync(path.dirname(target), { recursive: true });
+  writeFileSync(target, `${bad}\n`);
+  assert.equal(
+    scanRepository(root).filter((hit) => hit.rule === 'desktopPersistentUseCallback').length,
+    5,
+  );
 });

@@ -1,14 +1,21 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { useEffect } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES } from '@/cindy-brain/PluginUiContributions';
 import { readAcpToolPresentation } from '@cindy/maker-shared/message-normalize';
 import { AgentActionRow } from '@/components/chat/AgentActionRow';
-import { ChatSessionFileProvider } from '@/components/chat/ChatSessionFileContext';
+import {
+  ChatSessionFileProvider,
+  useChatSessionFile,
+} from '@/components/chat/ChatSessionFileContext';
 import { TextLightbox } from '@/components/chat/TextLightbox';
-import { FilePreviewLightboxProvider } from '@/components/chat/FilePreviewLightboxHost';
+import {
+  FilePreviewLightboxProvider,
+  useFilePreviewLightbox,
+} from '@/components/chat/FilePreviewLightboxHost';
 import { i18n } from '@/i18n';
 import { makerChatStore, type ChatMessage } from '@/lib/makerChatStore';
 import { LOCAL_FILE_ORIGIN } from '@/lib/sessionFileOrigin';
@@ -40,6 +47,38 @@ vi.mock('@/components/chat/useFileChipContextMenu', () => ({
 const SESSION_ID = 'preview-session';
 const WORKDIR = '/repo';
 const FILE_PATH = '/repo/notes.txt';
+const DOCX_FILE = '/repo/brief.docx';
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+function docxData(text: string) {
+  return {
+    blocks: [{ kind: 'heading' as const, level: 1, text }],
+    truncated: false,
+  };
+}
+
+function docxEdit(id: string): [ChatMessage, ChatMessage] {
+  const toolUse = mkTool(id, 'Edit', { file_path: DOCX_FILE });
+  return [
+    toolUse,
+    {
+      clientId: `${id}-result`,
+      role: 'tool_result',
+      content: '',
+      toolUseId: toolUse.toolUseId,
+      toolName: 'Edit',
+    },
+  ];
+}
 
 const mkTool = (id: string, toolName: string, toolInput: unknown): ChatMessage => ({
   clientId: id,
@@ -84,9 +123,19 @@ const editResult2: ChatMessage = {
 
 let sessionMessages: ChatMessage[] = [];
 let notifyStore: (() => void) | null = null;
+async function flushHostPromises() {
+  await act(async () => {
+    for (let index = 0; index < 12; index += 1) await Promise.resolve();
+  });
+}
+
 const readTextFilePreview = vi.fn();
 const chatFetch = vi.fn();
 const readCached = vi.fn();
+const readDocxPreview = vi.fn();
+const readFile = vi.fn();
+const stat = vi.fn();
+let docxMeta = { size: 1234, mtimeMs: 1000 };
 
 function Harness({ message, result }: { message?: ChatMessage; result?: string }) {
   return (
@@ -120,6 +169,33 @@ function RemoteHarness({ message, result }: { message?: ChatMessage; result?: st
   );
 }
 
+function OpenDocxPreview() {
+  const previewHost = useFilePreviewLightbox();
+  const file = useChatSessionFile();
+  useEffect(() => {
+    const request = {
+      kind: 'document' as const,
+      sessionId: file.sessionId,
+      filePath: DOCX_FILE,
+      file,
+    };
+    previewHost?.open(request);
+  }, [previewHost, file]);
+  return null;
+}
+
+function DocxHarness() {
+  return (
+    <ChatSessionFileProvider
+      value={{ sessionId: SESSION_ID, workingDir: WORKDIR, origin: LOCAL_FILE_ORIGIN }}
+    >
+      <FilePreviewLightboxProvider>
+        <OpenDocxPreview />
+      </FilePreviewLightboxProvider>
+    </ChatSessionFileProvider>
+  );
+}
+
 beforeEach(() => {
   sessionMessages = [];
   notifyStore = null;
@@ -135,11 +211,31 @@ beforeEach(() => {
   });
   readCached.mockReset();
   readCached.mockResolvedValue({ ok: true, kind: 'text', content: 'v1' });
+  readDocxPreview.mockReset();
+  readDocxPreview.mockResolvedValue(docxData('初版标题'));
+  docxMeta = { size: 1234, mtimeMs: 1000 };
+  readFile.mockReset();
+  readFile.mockResolvedValue({ ok: false, code: 'BINARY_FILE' });
+  stat.mockReset();
+  stat.mockImplementation(async ({ relPath }: { relPath: string }) => ({
+    relPath,
+    type: 'file' as const,
+    ...docxMeta,
+  }));
   Object.defineProperty(window, 'electronAPI', {
     configurable: true,
     value: {
       readTextFilePreview,
-      fileBrowser: { chatFetch, readCached, onTransferProgress: () => () => {} },
+      readDocxPreview,
+      fileBrowser: {
+        chatFetch,
+        chatCancel: vi.fn(async () => undefined),
+        readCached,
+        readFile,
+        stat,
+        onTransferProgress: () => () => {},
+        onEvent: () => () => {},
+      },
     },
   });
   const original = makerChatStore.getSnapshot(SESSION_ID);
@@ -363,6 +459,94 @@ it('keeps the changed prompt when a new edit lands while the refresh is in fligh
   fireEvent.click(screen.getByText(i18n.t('chat.filePreview.changed')));
   await waitFor(() => expect(screen.getByText('v3')).toBeTruthy());
   expect(screen.queryByText(i18n.t('chat.filePreview.changed'))).toBeNull();
+});
+
+it('keeps the changed DOCX prompt while parsing and retries in the open preview', async () => {
+  const refreshParse = deferred<ReturnType<typeof docxData>>();
+  const retryParse = deferred<ReturnType<typeof docxData>>();
+  readDocxPreview
+    .mockReset()
+    .mockResolvedValueOnce(docxData('初版标题'))
+    .mockImplementationOnce(() => refreshParse.promise)
+    .mockImplementationOnce(() => retryParse.promise);
+
+  render(<DocxHarness />);
+  expect(await screen.findByRole('heading', { name: '初版标题' })).toBeTruthy();
+  expect(readDocxPreview).toHaveBeenCalledTimes(1);
+  expect(readFile).toHaveBeenCalledTimes(1);
+  expect(stat).toHaveBeenCalledTimes(1);
+
+  docxMeta = { size: 2345, mtimeMs: 2000 };
+  sessionMessages = [...docxEdit('docx-edit-1')];
+  act(() => notifyStore?.());
+  await waitFor(() => expect(screen.getByText(i18n.t('chat.filePreview.changed'))).toBeTruthy());
+
+  fireEvent.click(screen.getByText(i18n.t('chat.filePreview.changed')));
+  await waitFor(() => expect(readDocxPreview).toHaveBeenCalledTimes(2));
+  await flushHostPromises();
+  expect(screen.getByText(i18n.t('chat.filePreview.changed'))).toBeTruthy();
+
+  await act(async () => {
+    refreshParse.reject(new Error('[INTERNAL] document preview timed out'));
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  expect(
+    await screen.findByText(i18n.t('ccAgent.workdirBrowse.unrenderable.notSupported')),
+  ).toBeTruthy();
+  expect(screen.getByText(i18n.t('chat.filePreview.changed'))).toBeTruthy();
+  expect(readDocxPreview).toHaveBeenCalledTimes(2);
+
+  fireEvent.click(screen.getByText(i18n.t('chat.filePreview.changed')));
+  await waitFor(() => expect(readDocxPreview).toHaveBeenCalledTimes(3));
+  await flushHostPromises();
+  expect(screen.getByText(i18n.t('chat.filePreview.changed'))).toBeTruthy();
+  expect(readDocxPreview).toHaveBeenCalledTimes(3);
+
+  await act(async () => {
+    retryParse.resolve(docxData('新版标题'));
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  expect(await screen.findByRole('heading', { name: '新版标题' })).toBeTruthy();
+  await waitFor(() => expect(screen.queryByText(i18n.t('chat.filePreview.changed'))).toBeNull());
+  expect(readDocxPreview).toHaveBeenCalledTimes(3);
+});
+
+it('completes same-version DOCX refresh without reparsing and keeps the prompt for a newer edit', async () => {
+  render(<DocxHarness />);
+  expect(await screen.findByRole('heading', { name: '初版标题' })).toBeTruthy();
+  expect(readDocxPreview).toHaveBeenCalledTimes(1);
+
+  sessionMessages = [...docxEdit('docx-edit-1')];
+  act(() => notifyStore?.());
+  await waitFor(() => expect(screen.getByText(i18n.t('chat.filePreview.changed'))).toBeTruthy());
+  fireEvent.click(screen.getByText(i18n.t('chat.filePreview.changed')));
+  await waitFor(() => expect(screen.queryByText(i18n.t('chat.filePreview.changed'))).toBeNull());
+  expect(readDocxPreview).toHaveBeenCalledTimes(1);
+  expect(readFile).toHaveBeenCalledTimes(2);
+  expect(stat).toHaveBeenCalledTimes(2);
+
+  const lateParse = deferred<ReturnType<typeof docxData>>();
+  readDocxPreview.mockImplementationOnce(() => lateParse.promise);
+  docxMeta = { size: 3456, mtimeMs: 3000 };
+  sessionMessages = [...docxEdit('docx-edit-1'), ...docxEdit('docx-edit-2')];
+  act(() => notifyStore?.());
+  await waitFor(() => expect(screen.getByText(i18n.t('chat.filePreview.changed'))).toBeTruthy());
+  fireEvent.click(screen.getByText(i18n.t('chat.filePreview.changed')));
+  await waitFor(() => expect(readDocxPreview).toHaveBeenCalledTimes(2));
+
+  sessionMessages = [...sessionMessages, ...docxEdit('docx-edit-3')];
+  act(() => notifyStore?.());
+  await flushHostPromises();
+  await act(async () => {
+    lateParse.resolve(docxData('新版标题'));
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  expect(await screen.findByRole('heading', { name: '新版标题' })).toBeTruthy();
+  expect(screen.getByText(i18n.t('chat.filePreview.changed'))).toBeTruthy();
+  expect(readDocxPreview).toHaveBeenCalledTimes(2);
 });
 
 it('opens a CSV citation at the requested source line', async () => {

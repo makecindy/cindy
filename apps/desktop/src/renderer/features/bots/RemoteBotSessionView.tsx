@@ -43,6 +43,19 @@ function isHomeUnreachableError(error: unknown): boolean {
   return (code !== undefined && HOME_UNREACHABLE_CODES.has(code)) || isPeerUpstreamDisconnectedError(error);
 }
 
+interface PendingMigration {
+  botId: string;
+  sessionId: string;
+  origin: string;
+}
+
+function canConfirmMigration(bots: readonly RemoteBot[], pending: PendingMigration, deviceId: string): boolean {
+  const copies = bots.filter(row => row.id === pending.botId && row.sessionId === pending.sessionId);
+  const online = copies.filter(row => row.online);
+  return online.length === 1 && online[0]?.deviceId === deviceId
+    && copies.some(row => row.deviceId === pending.origin && !row.online && row.connectionKnown !== false);
+}
+
 function RemoteHomeRedirect(props: NavigateProps) {
   useBotPluginFocusedSession(null);
   return <Navigate {...props} />;
@@ -114,7 +127,7 @@ function RemoteBotSessionGate() {
       ? deviceId
       : null
   ));
-  const [readInFlight, setReadInFlight] = useState(false);
+  const [readInFlight, setReadInFlight] = useState<boolean | null>(null);
   const readInFlightRef = useRef(false);
   const homeUnreachable = !!cloudActor && !!bot?.online && !!deviceId && unreachableDeviceId === deviceId;
   const homeUnavailable = !!cloudActor && (homeUnresponsive || homeUnreachable);
@@ -146,11 +159,18 @@ function RemoteBotSessionGate() {
   const taskGraceSessionRef = useRef<string | null>(null);
   const [failed, setFailed] = useState(false);
   const [retry, setRetry] = useState(0);
+  const [pendingMigration, setPendingMigration] = useState<PendingMigration | null>(null);
+  useEffect(() => {
+    if (failed && pendingMigration && !cloud.enabled && deviceId && canConfirmMigration(bots, pendingMigration, deviceId)) {
+      setRetry(value => value + 1);
+    }
+  }, [bots, cloud.enabled, deviceId, failed, pendingMigration]);
   const sessionId = bot?.sessionId;
   const readOwner = useRef(getDataOwnerGeneration());
   useEffect(() => {
     let disposed = false;
     const owner = getDataOwnerGeneration();
+    setPendingMigration(null);
     setFailed(false);
     setOriginalTask(false);
     if (recoveringLocalLoad || (homeUnresponsive && cloudActor) || !deviceId || !bot?.online || (!requestedSessionId && recoveringHere.current && homeActor?.homeDeviceId === cloud.selfDeviceId)) {
@@ -208,11 +228,10 @@ function RemoteBotSessionGate() {
         throw new Error('Conflicting remote session owner');
       const confirmHome = async () => {
         if (requestedSessionId && !canonicalEntry) throw new Error('Conflicting remote session owner');
-        if (!cloud.enabled && !localOrigin) {
-          const copies = readRemoteBots().filter(row => row.id === resolved.id && row.sessionId === canonicalId);
-          const online = copies.filter(row => row.online);
-          if (online.length === 1 && online[0]?.deviceId === deviceId
-            && copies.some(row => row.deviceId === existingOrigin && !row.online && row.connectionKnown !== false)) return;
+        if (!cloud.enabled && !localOrigin && existingOrigin) {
+          const migration = { botId: resolved.id, sessionId: canonicalId, origin: existingOrigin };
+          if (canConfirmMigration(readRemoteBots(), migration, deviceId)) return;
+          setPendingMigration(migration);
         }
         if (!cloud.enabled || !cloud.humanActorId || !homeActor?.id
           || homeActor.homeDeviceId !== deviceId) throw new Error('Conflicting remote session owner');
@@ -389,8 +408,10 @@ function RemoteBotSessionGate() {
     || (homeAway && !connecting && (homeOffline || controlOff) && (!liveChat || homeAwayLong)));
   const readOnly = !bot?.online || validatedSessionId !== bot.sessionId || failed
     || (!!cloudActor && homeUnavailable);
-  useBotPluginFocusedSession(liveChat && !readOnly && !redirectToTask && !redirectToLocal && !showOffline
-    ? ready.sessionId : null);
+  const stayingOnChat = !redirectToTask && !redirectToLocal && !showOffline;
+  const verifying = stayingOnChat && !!bot?.online && !failed && !homeUnavailable && !recoveringLocalLoad
+    && readInFlight !== false && validatedSessionId !== bot.sessionId;
+  useBotPluginFocusedSession(liveChat && !readOnly && stayingOnChat ? ready.sessionId : null, verifying);
 
   if (redirectToTask) {
     const query = new URLSearchParams(location.search);

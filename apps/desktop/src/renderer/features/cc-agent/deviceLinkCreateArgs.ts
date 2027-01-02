@@ -78,6 +78,7 @@ export interface DeviceLinkSubmissionParams {
     providerId: string;
     model: string;
     effort: PluginEngineEffort | '';
+    fastMode?: boolean | 'ultrafast';
     permissionMode: PermissionMode;
     agentDeviceId?: string;
   };
@@ -92,7 +93,7 @@ export function resolveDeviceLinkSubmission(p: DeviceLinkSubmissionParams): Devi
       model: p.pluginEngine.model || PLUGIN_ENGINE_DEFAULT_MODEL,
       effort: p.pluginEngine.effort || null,
       permissionMode: p.pluginEngine.permissionMode,
-      fastMode: false,
+      fastMode: p.pluginEngine.fastMode ?? false,
       providerId: p.pluginEngine.providerId,
       agentDeviceId: p.pluginEngine.agentDeviceId,
     });

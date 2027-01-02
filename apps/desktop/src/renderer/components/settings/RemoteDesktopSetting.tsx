@@ -21,6 +21,7 @@ export function RemoteDesktopSetting() {
     daemonSession,
     disconnectFailed,
     windowsSupport,
+    persistentApproval,
     serviceFailure,
     serviceErrorDetail,
     removeService,
@@ -91,7 +92,7 @@ export function RemoteDesktopSetting() {
           {t('remoteDesktop.permissionChecking')}
         </p>
       )}
-      {enabled && windowsSupport && (
+      {(enabled || removeService || serviceFailure === 'verifyRemoval') && windowsSupport && (
         <div className="flex items-center justify-between gap-4 border-t border-[var(--border-default)] pt-3">
           <div className="flex flex-col gap-1">
             <p className="text-13 font-medium text-[var(--text-primary)]">
@@ -99,12 +100,16 @@ export function RemoteDesktopSetting() {
             </p>
             {!retryRemovalOnly && (
               <p role="status" className="text-12 text-[var(--text-tertiary)]">
-                {t(`remoteDesktop.windows${windowsSupport}`)}
+                {t(!enabled && windowsSupport === 'ready'
+                  ? 'remoteDesktop.windowsRegistered'
+                  : persistentApproval && windowsSupport === 'ready'
+                    ? 'remoteDesktop.windowsPersistentReady'
+                    : `remoteDesktop.windows${windowsSupport}`)}
               </p>
             )}
             {canAuthorize && (
               <p className="text-12 text-[var(--text-tertiary)]">
-                {t('remoteDesktop.windowsSessionHint')}
+                {t(persistentApproval ? 'remoteDesktop.windowsPersistentHint' : 'remoteDesktop.windowsSessionHint')}
               </p>
             )}
             {serviceFailure && (

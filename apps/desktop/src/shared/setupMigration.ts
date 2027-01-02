@@ -293,6 +293,7 @@ export interface SetupMigrationPreviewSummary {
 }
 
 export interface SetupMigrationFirstRunGuideOptions {
+  dataOwnerGeneration?: number;
   recheck?: boolean;
   pendingOnly?: boolean;
 }

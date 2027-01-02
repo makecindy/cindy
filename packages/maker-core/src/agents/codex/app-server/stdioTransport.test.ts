@@ -62,6 +62,31 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+it('marks a request as awaiting a reply only between the write and its answer', async () => {
+  const child = makeChild();
+  mocks.spawn.mockReturnValue(child);
+  const transport = createStdioTransport({ binaryPath: 'codex' });
+  const logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return logger; } } as Logger;
+  const client = new AppServerClient({ createTransport: () => transport, logger });
+  client.start();
+  const answered = { awaitingReply: false };
+  const first = client.request('turn/start', {}, { delivery: answered });
+  expect(answered.awaitingReply).toBe(true);
+  const id = JSON.parse(child.stdin.write.mock.calls[0]![0] as string).id;
+  child.stdout.write(JSON.stringify({ id, error: { code: -32600, message: 'rejected' } }) + '\n');
+  await expect(first).rejects.toThrow('rejected');
+  expect(answered.awaitingReply).toBe(false);
+
+  const unencodable = { awaitingReply: false };
+  await expect(client.request('turn/start', { value: 1n }, { delivery: unencodable })).rejects.toThrow();
+  expect(unencodable.awaitingReply).toBe(false);
+
+  child.emit('exit', 0, null);
+  const unsent = { awaitingReply: false };
+  await expect(transport.writeLine('{}', unsent)).rejects.toThrow('after close');
+  expect(unsent.awaitingReply).toBe(false);
+});
+
 describe('Codex app-server stdout framing', () => {
   function setup() {
     const child = makeChild();
@@ -771,5 +796,47 @@ describe('close() 强杀兜底 (#3699)', () => {
     child.emit('exit', 0, null);
     await closing;
     expect(child.stdin.end).toHaveBeenCalledOnce();
+  });
+
+  it('SIGKILL 确认超时后的延迟退出触发 onExitConfirmed，再次 close 立即完成且不重复发信号', async () => {
+    const child = makeChild();
+    mocks.spawn.mockReturnValue(child);
+    const dispose = vi.fn();
+    const transport = createStdioTransport({ binaryPath: '/codex', onProcessSpawned: () => dispose });
+    const activeHandler = vi.fn();
+    const unsubscribedHandler = vi.fn();
+    transport.onExitConfirmed?.(activeHandler);
+    const unsubscribe = transport.onExitConfirmed?.(unsubscribedHandler);
+    unsubscribe?.();
+
+    const closing = transport.close();
+    const failure = expect(closing).rejects.toThrow('Codex runtime cleanup failed: app-server exit was not confirmed after SIGKILL');
+    await vi.advanceTimersByTimeAsync(3_000);
+    await failure;
+
+    expect(activeHandler).not.toHaveBeenCalled();
+    expect(unsubscribedHandler).not.toHaveBeenCalled();
+    expect(dispose).not.toHaveBeenCalled();
+    expect(child.kill.mock.calls).toEqual([['SIGTERM'], ['SIGKILL']]);
+
+    child.emit('exit', null, 'SIGKILL');
+    child.emit('exit', null, 'SIGKILL');
+
+    expect(activeHandler).toHaveBeenCalledOnce();
+    expect(unsubscribedHandler).not.toHaveBeenCalled();
+    expect(dispose).toHaveBeenCalledOnce();
+
+    await expect(transport.close()).resolves.toBeUndefined();
+    expect(child.kill.mock.calls).toEqual([['SIGTERM'], ['SIGKILL']]);
+    expect(vi.getTimerCount()).toBe(0);
+
+    const lateSubscriber = vi.fn();
+    const cancelledLateSubscriber = vi.fn();
+    transport.onExitConfirmed?.(lateSubscriber);
+    const cancelLate = transport.onExitConfirmed?.(cancelledLateSubscriber);
+    cancelLate?.();
+    await Promise.resolve();
+    expect(lateSubscriber).toHaveBeenCalledOnce();
+    expect(cancelledLateSubscriber).not.toHaveBeenCalled();
   });
 });

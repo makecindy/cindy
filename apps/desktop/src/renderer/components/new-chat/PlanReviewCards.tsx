@@ -1,8 +1,8 @@
-import { useCallback } from 'react';
+import { useCallback, useRef, useState } from 'react';
 
 import type { PendingPlanReview, PlanViewerState } from '@/lib/makerChatStore';
 import type { PlanAnnotation } from './planAnnotations';
-import { PlanViewerCard } from './PlanViewerCard';
+import { PlanViewerCard, type PlanViewerHandle } from './PlanViewerCard';
 import { PlanActionCard } from './PlanActionCard';
 
 interface PlanReviewCardsProps {
@@ -26,7 +26,11 @@ interface PlanReviewCardsProps {
 
 const EMPTY_PLAN_ANNOTATIONS: PlanAnnotation[] = [];
 
-export function PlanReviewCards({
+export function PlanReviewCards(props: PlanReviewCardsProps) {
+  return <PlanReviewRequest key={props.pending.requestId} {...props} />;
+}
+
+function PlanReviewRequest({
   pending,
   onAnnotationsChange,
   viewerState,
@@ -39,6 +43,9 @@ export function PlanReviewCards({
   inputDeviceActionsEnabled,
   onPlanContentChange,
 }: PlanReviewCardsProps) {
+  const viewerRef = useRef<PlanViewerHandle>(null);
+  const [hasNewComment, setHasNewComment] = useState(false);
+  const commitAnnotations = useCallback(() => viewerRef.current?.commitForFeedback() ?? null, []);
   const annotations = pending.annotations ?? EMPTY_PLAN_ANNOTATIONS;
 
   const handleAnnotationsChange = useCallback(
@@ -55,6 +62,8 @@ export function PlanReviewCards({
   return (
     <>
       <PlanViewerCard
+        ref={viewerRef}
+        onHasNewCommentChange={setHasNewComment}
         pending={pending}
         viewerState={viewerState}
         workingDir={workingDir}
@@ -66,6 +75,8 @@ export function PlanReviewCards({
         onAnnotationsChange={handleAnnotationsChange}
       />
       <PlanActionCard
+        hasNewComment={hasNewComment}
+        commitAnnotations={commitAnnotations}
         keyboardShortcutsEnabled={keyboardShortcutsEnabled}
         inputDeviceActionsEnabled={inputDeviceActionsEnabled}
         requestId={pending.requestId}

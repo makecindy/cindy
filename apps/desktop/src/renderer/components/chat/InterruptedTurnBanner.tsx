@@ -1,4 +1,5 @@
 import type { AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
+import type { ModelGroupRecoveryStop } from '../../../shared/modelGroupRecoveryStop';
 import type { ReconnectHandoff } from '../../../shared/agentInputQueue';
 
 import type { OutputLimitDetails } from '@cindy/maker-shared';
@@ -80,6 +81,7 @@ export function ErrorTailErrorBanner({
   providerGroupSwitch,
   errorText,
   savedInterruptedReply,
+  failedInputHasAttachments,
   onContinue,
   onCompactAndRecover,
   onDismiss,
@@ -91,6 +93,8 @@ export function ErrorTailErrorBanner({
   modelId,
   pendingModelId,
   providerId,
+  contextTokens,
+  contextWindow,
   onSwitchToClaudeSubscription,
   onViewBalance,
   errorSourceProviderId,
@@ -104,6 +108,7 @@ export function ErrorTailErrorBanner({
   errorCreatedAt,
   usageResetAt,
   reconnectHandoff,
+  modelGroupRecoveryStop,
   toolLoop,
   outputLimit,
   actionRequired,
@@ -119,6 +124,7 @@ export function ErrorTailErrorBanner({
   onSwitchModelAndRetry?: () => void;
   modelSwitchedSinceRefusal?: boolean;
   savedInterruptedReply?: boolean;
+  failedInputHasAttachments?: boolean;
   onChooseComputer?: () => void;
   modelGroupSwitch?: ErrorRecoverySwitchOffer | null;
   providerGroupSwitch?: ErrorRecoverySwitchOffer | null;
@@ -133,6 +139,8 @@ export function ErrorTailErrorBanner({
   modelId?: string;
   pendingModelId?: string;
   providerId?: string | null;
+  contextTokens?: number;
+  contextWindow?: number;
   onSwitchToClaudeSubscription?: () => Promise<void>;
   onViewBalance?: () => void;
   errorSourceProviderId?: string | null;
@@ -146,6 +154,7 @@ export function ErrorTailErrorBanner({
   errorCreatedAt?: string | number | null;
   usageResetAt?: number;
   reconnectHandoff?: ReconnectHandoff;
+  modelGroupRecoveryStop?: ModelGroupRecoveryStop;
   toolLoop?: ToolLoopErrorDetails;
   outputLimit?: OutputLimitDetails;
   actionRequired?: AcpActionRequiredDetails;
@@ -185,9 +194,11 @@ export function ErrorTailErrorBanner({
       failureId={failureId}
       pendingModelSwitch={pendingModelSwitch}
       savedInterruptedReply={savedInterruptedReply}
+      failedInputHasAttachments={failedInputHasAttachments}
       retryAsContinuation
       errorReason={errorReason}
       reconnectHandoff={reconnectHandoff}
+      modelGroupRecoveryStop={modelGroupRecoveryStop}
       toolLoop={toolLoop}
       outputLimit={outputLimit}
       actionRequired={actionRequired}
@@ -207,6 +218,8 @@ export function ErrorTailErrorBanner({
       modelId={modelId}
       pendingModelId={pendingModelId}
       providerId={providerId}
+      contextTokens={contextTokens}
+      contextWindow={contextWindow}
       onSwitchToClaudeSubscription={onSwitchToClaudeSubscription}
       onViewBalance={onViewBalance}
       errorSourceProviderId={errorSourceProviderId}

@@ -108,7 +108,7 @@ export async function ensureBotGroupLane(
   let loadedForExisting = false;
   const loadProfileRoute = async (forExisting = false): Promise<
     | { ok: true; config: Record<string, unknown>; primaryRoute: BotModelRoute }
-    | { ok: false; errorCode: 'MEMBER_UNAVAILABLE' | 'NO_MODEL'; message: string }
+    | { ok: false; errorCode: 'MEMBER_UNAVAILABLE' | 'NO_MODEL' | 'READ_ONLY_ENGINE_UNSUPPORTED'; message: string }
   > => {
     if (loadedConfig && loadedPrimaryRoute && (forExisting || !loadedForExisting)) {
       return { ok: true, config: loadedConfig, primaryRoute: loadedPrimaryRoute };
@@ -127,15 +127,14 @@ export async function ensureBotGroupLane(
       .limit(1);
     if (!profileVersion) return { ok: false, errorCode: 'MEMBER_UNAVAILABLE', message: '伙伴资料版本不存在' };
     const config = parseJson(profileVersion.capabilitiesJson);
-    const primaryRoute = overrideRoute
-      ? (overrideRoute.modelGroup
-          ? (await ports.readPrimaryRoute({ ...config, modelChainOverride: [overrideRoute] }, undefined, {
-              localOnly: isReadOnlyProjectGroupLane(routeKey), ignoreSavedEffort: forExisting && !overrideEffortChosen,
-            })) ?? overrideRoute
-          : overrideRoute)
+    const primaryRoute = overrideRoute && !overrideRoute.modelGroup
+      ? overrideRoute
       : await ports.readPrimaryRoute(config, undefined, {
-          localOnly: isReadOnlyProjectGroupLane(routeKey), ignoreSavedEffort: forExisting,
+          localOnly: isReadOnlyProjectGroupLane(routeKey),
+          ignoreSavedEffort: forExisting && !overrideEffortChosen,
+          ...(overrideRoute ? { override: overrideRoute } : {}),
         });
+    if (!primaryRoute && isReadOnlyProjectGroupLane(routeKey)) return READ_ONLY_ENGINE_UNSUPPORTED;
     if (!primaryRoute) return { ok: false, errorCode: 'NO_MODEL', message: '伙伴还没有可用模型' };
     loadedConfig = config;
     loadedPrimaryRoute = primaryRoute;
@@ -145,38 +144,38 @@ export async function ensureBotGroupLane(
 
   let modelChanged = false;
   if (existing && overrideRoute) {
-    const resolvedOverride = overrideRoute.modelGroup
-      ? ((await loadProfileRoute(true)).ok ? loadedPrimaryRoute ?? overrideRoute : overrideRoute)
-      : overrideRoute;
+    const loaded = overrideRoute.modelGroup ? await loadProfileRoute(true) : null;
     owner.assertCurrent();
+    if (loaded && !loaded.ok) return loaded;
+    const resolvedOverride = loaded ? loaded.primaryRoute : overrideRoute;
     modelChanged = (
       existing.model !== resolvedOverride.model
       || existing.agentKind !== botSessionAgentKind(resolvedOverride)
       || (existing.agentDeviceId ?? null) !== (resolvedOverride.agentDeviceId ?? null)
       || (resolvedOverride.providerId !== null && existing.providerId !== resolvedOverride.providerId)
       || (overrideEffortChosen && (!resolvedOverride.modelGroup || !!resolvedOverride.effort) && existing.effort !== resolvedOverride.effort)
-      || fastModeToStorage(existing.fastMode) !== fastModeToStorage(resolvedOverride.fastMode)
+      || (existing.agentKind !== 'acp' && fastModeToStorage(existing.fastMode) !== fastModeToStorage(resolvedOverride.fastMode))
     );
   } else if (existing && input.modelRoute === null) {
     const loaded = await loadProfileRoute(true);
     owner.assertCurrent();
-    if (loaded.ok) {
-      const expected = botSessionRouteFields(loaded.config, loaded.primaryRoute);
-      modelChanged = (
-        existing.model !== expected.model
-        || existing.agentKind !== expected.agentKind
-        || (existing.agentDeviceId ?? null) !== (expected.agentDeviceId ?? null)
-        || (expected.providerId !== undefined && existing.providerId !== expected.providerId)
-        || (expected.effort !== undefined && existing.effort !== expected.effort)
-        || fastModeToStorage(existing.fastMode) !== fastModeToStorage(expected.fastMode)
-      );
-    }
+    if (!loaded.ok) return loaded;
+    const expected = botSessionRouteFields(loaded.config, loaded.primaryRoute);
+    modelChanged = (
+      existing.model !== expected.model
+      || existing.agentKind !== expected.agentKind
+      || (existing.agentDeviceId ?? null) !== (expected.agentDeviceId ?? null)
+      || (expected.providerId !== undefined && existing.providerId !== expected.providerId)
+      || (expected.effort !== undefined && existing.effort !== expected.effort)
+      || (existing.agentKind !== 'acp' && fastModeToStorage(existing.fastMode) !== fastModeToStorage(expected.fastMode))
+    );
   }
   const readOnlyLane = isReadOnlyProjectGroupLane(routeKey);
   if (existing && !overrideRoute && !modelChanged && isReadOnlyLaneEngineUnsupported(routeKey, existing)) {
     const loaded = await loadProfileRoute(true);
     owner.assertCurrent();
-    if (loaded.ok && loaded.primaryRoute.modelGroup) {
+    if (!loaded.ok) return loaded;
+    if (loaded.primaryRoute.modelGroup) {
       const expected = botSessionRouteFields(loaded.config, loaded.primaryRoute);
       modelChanged = !isReadOnlyLaneEngineUnsupported(routeKey, expected);
     }

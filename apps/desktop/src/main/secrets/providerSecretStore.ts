@@ -651,7 +651,7 @@ const ghostSecretStore = createGhostSecretStore({
     }
   },
 }, log);
-export const { migrateInstalledGhostSecretAliases, readGhostSecret, readGhostSecretStrict, ghostSecretSaved, storeGhostSecret, readGhostSecretTailFromIo, readGhostSecretTail, removeGhostSecret, removeGhostSecrets, listGhostAccountReferenceKeys, assertGhostSecretsCanRelocate, migrateGhostSecrets } = ghostSecretStore;
+export const { legacyPluginAccountRecord, migrateInstalledGhostSecretAliases, readGhostSecret, readGhostSecretStrict, ghostSecretSaved, storeGhostSecret, readGhostSecretTailFromIo, readGhostSecretTail, removeGhostSecret, removeGhostSecrets, listGhostAccountReferenceKeys, assertGhostSecretsCanRelocate, migrateGhostSecrets } = ghostSecretStore;
 
 export function readGhostOauthManifestForUninstall(instanceKey: string, storageKey: string): string | null {
   if (!storageKey.endsWith('-accounts')) throw new Error('Expected an OAuth account manifest');

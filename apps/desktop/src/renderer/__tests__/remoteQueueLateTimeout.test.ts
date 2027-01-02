@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { sharedTaskHostPeer } from '@cindy/device-link';
+import { PEER_OFFLINE_UNCONFIRMED_MESSAGE, sharedTaskHostPeer } from '@cindy/device-link';
 
 import type { AgentInputProjection, AgentInputQueuedMessage } from '../../shared/agentInputQueue';
 import type { Session } from '@/lib/ccAgent.types';
@@ -68,6 +68,7 @@ let persisting: ReturnType<typeof Promise.withResolvers<void>> | undefined;
 let stopReply: ReturnType<typeof Promise.withResolvers<AgentInputProjection>> | undefined;
 let nextEnqueue: { gate: Promise<void>; error?: Error } | undefined;
 let held = false;
+let savingNew: ReturnType<typeof Promise.withResolvers<void>> | undefined;
 let releaseOnEnqueue = false;
 let sessionId: string;
 let serial = 0;
@@ -112,11 +113,11 @@ async function invoke(target: string, channel: string, args: unknown[]) {
     if (channel === 'maker:input:get-projection') {
       if (++reads === 1) return first.promise;
       if (reads === 2 && second) return second.promise;
-      if (!reachable()) throw new Error('[DEVICE_LINK_DEVICE_OFFLINE] offline');
+      if (!reachable()) throw new Error(offlineError);
       return projection();
     }
     requests.push([target, args[0], channel, (args[1] as AgentInputQueuedMessage)?.text].join('/'));
-    if (!reachable()) throw new Error('[DEVICE_LINK_DEVICE_OFFLINE] offline');
+    if (!reachable()) throw new Error(offlineError);
     if (channel === 'maker:input:stop' && stopReply) return stopReply.promise;
     if (channel === 'maker:input:enqueue') {
       enqueueForeignPathLogCounts.push(foreignPathLogs().length);
@@ -138,14 +139,17 @@ async function invoke(target: string, channel: string, args: unknown[]) {
   return null;
 }
 
+let offlineError = '';
+
 beforeEach(async () => {
   vi.useFakeTimers();
+  offlineError = '[DEVICE_LINK_DEVICE_OFFLINE] offline';
   dataOwnerTesting.reset();
   setDataOwnerGeneration(owner.dataOwnerId, owner.ownerGeneration);
   sessionId = 'late-query-' + ++serial;
   first = Promise.withResolvers<unknown>();
   reads = sequence = 0;
-  second = persisting = stopReply = undefined;
+  second = persisting = stopReply = savingNew = undefined;
   nextEnqueue = undefined;
   held = releaseOnEnqueue = false;
   host.length = requests.length = 0;
@@ -159,7 +163,8 @@ beforeEach(async () => {
     logToMain: (_level: string, _scope: string, message: string) => { logged.push(message); },
     remoteOutbox: {
       list: async () => [],
-      upsert: async (entry: { state: string }) => {
+      upsert: async (entry: { state: string; queued?: { content: string } }) => {
+        if (entry.queued?.content === 'three') await savingNew?.promise;
         if (persisting && entry.state === 'confirming' && !held) {
           held = true;
           await persisting.promise;
@@ -725,6 +730,119 @@ it('keeps a stopped recovered message held when leaving the task view', async ()
   expect(host).toEqual([]);
 });
 
+const sentAfterStop = () => requests.filter((entry) => !entry.includes('maker:input:stop'));
+const stopCount = () => requests.filter((entry) => entry.includes('maker:input:stop')).length;
+
+function stopRunningTurn() {
+  act(() => {
+    makerChatStore.__applyStatusUpdateForTest(sessionId, {
+      sessionId, status: 'Generating...', isRunning: true, tokenUsage: 0, contextTokens: 0, contextWindow: 0,
+    });
+    makerChatStore.stopSession(sessionId, { keepQueue: true, pauseQueue: true });
+  });
+}
+
+async function prepareStoppedUnconfirmedHead() {
+  await link(false);
+  await queueTwo();
+  await link(true);
+  const gate = Promise.withResolvers<void>();
+  nextEnqueue = { gate: gate.promise, error: new Error('unexpected failure') };
+  first.reject(timeout());
+  await advance(5000);
+  stopRunningTurn();
+  gate.resolve();
+  await advance(60_000);
+  const [head] = makerChatStore.getSnapshot(sessionId).pendingQueue;
+  expect(head?.remoteDelivery?.state).toBe('unconfirmed');
+  expect(host).toEqual([]);
+  return head!;
+}
+
+it.each([
+  ['after reconnect', 'timeout'],
+  ['after reconnect', 'answer'],
+  ['while offline', 'timeout'],
+] as const)('holds queued messages when stopped %s before a late %s', async (when, reply) => {
+  await link(false);
+  await queueTwo();
+  if (when === 'after reconnect') await link(true);
+  stopRunningTurn();
+  await advance(20);
+  if (when === 'while offline') await link(true);
+  if (reply === 'answer') first.resolve(projection());
+  else first.reject(timeout());
+  await advance(60_000);
+  await link(false);
+  await link(true);
+  await advance(60_000);
+  expect(sentAfterStop()).toEqual([]);
+  expect(makerChatStore.getLightSnapshot(sessionId).queuePaused).toBe(true);
+  if (when === 'after reconnect' && reply === 'timeout') {
+    await send('three');
+    expect(host.map((row) => row.text)).toEqual(['one', 'two', 'three']);
+  } else {
+    act(() => makerChatStore.resumeQueue(sessionId));
+    await advance(60_000);
+    expect(host.map((row) => row.text)).toEqual(['one', 'two']);
+  }
+});
+
+it('releases only the clicked stopped message on manual retry', async () => {
+  const head = await prepareStoppedUnconfirmedHead();
+  const stopsBeforeRetry = stopCount();
+  expect(stopsBeforeRetry).toBe(1);
+  await act(async () => {
+    await makerChatStore.retryRemotePendingMessage(sessionId, head.clientId);
+  });
+  await advance(60_000);
+  expect(host.map((row) => row.text)).toEqual(['one']);
+  expect(stopCount()).toBe(stopsBeforeRetry);
+  expect(makerChatStore.getLightSnapshot(sessionId).queuePaused).toBe(true);
+  act(() => makerChatStore.resumeQueue(sessionId));
+  await advance(60_000);
+  expect(host.map((row) => row.text)).toEqual(['one', 'two']);
+});
+
+it('still stops a manually retried message when stopped again before arrival', async () => {
+  const head = await prepareStoppedUnconfirmedHead();
+  const stopsBeforeRetry = stopCount();
+  const retryGate = Promise.withResolvers<void>();
+  nextEnqueue = { gate: retryGate.promise };
+  let retrying: Promise<void> | undefined;
+  act(() => {
+    retrying = makerChatStore.retryRemotePendingMessage(sessionId, head.clientId);
+  });
+  await advance(50);
+  expect(nextEnqueue).toBeUndefined();
+  stopRunningTurn();
+  expect(stopCount()).toBe(stopsBeforeRetry + 1);
+  retryGate.resolve();
+  await act(async () => { await retrying; });
+  await advance(60_000);
+  expect(host.map((row) => row.text)).toEqual(['one']);
+  expect(stopCount()).toBe(stopsBeforeRetry + 2);
+  expect(makerChatStore.getLightSnapshot(sessionId).queuePaused).toBe(true);
+});
+
+it('does not trap a new message that is still saving when stop precedes the late timeout', async () => {
+  await link(false);
+  await link(true);
+  savingNew = Promise.withResolvers<void>();
+  let sending: Promise<unknown> | undefined;
+  act(() => {
+    sending = Promise.resolve(makerChatStore.sendMessage(sessionId, 'three', 'claude', '', 'default', '/synthetic'));
+  });
+  await advance(20);
+  stopRunningTurn();
+  savingNew.resolve();
+  await act(async () => { await sending; });
+  first.reject(timeout());
+  await advance(60_000);
+  expect(host.map((row) => row.text)).toEqual(['three']);
+  expect(makerChatStore.getLightSnapshot(sessionId).queuePaused).toBe(false);
+});
+
 describe('shared-task peer', () => {
   beforeAll(() => {
     device = sharedTaskHostPeer('shared-task', 'host-device');
@@ -740,5 +858,35 @@ describe('shared-task peer', () => {
     await peer(true);
     first.reject(timeout());
     await expectDelivered();
+  });
+
+  const notReached = '[DEVICE_LINK_NOT_CONNECTED] peer is listed online but could not be reached yet';
+  const throughWindow = (message: string) => `Error invoking remote method 'device-link:invoke': Error: ${message}`;
+
+  it.each([
+    ['sends once after reconnecting when the input never left this computer', `${notReached} (request not sent)`, ['one', 'two']],
+    ['sends once when that error crossed the window boundary', throughWindow(`${notReached} (request not sent)`), ['one', 'two']],
+    ['does not resend on its own when the input may have left this computer', notReached, []],
+    ['does not resend on its own when the host went offline before confirming', `[DEVICE_LINK_NOT_CONNECTED] ${PEER_OFFLINE_UNCONFIRMED_MESSAGE}`, []],
+    ['does not resend when that error crossed the window boundary', throughWindow(`[DEVICE_LINK_NOT_CONNECTED] ${PEER_OFFLINE_UNCONFIRMED_MESSAGE}`), []],
+    ['is not misled by an attachment name', throughWindow('[DEVICE_LINK_MEDIA_TRANSFER_FAILED] upload failed: notes (request not sent).pdf'), []],
+    ['is not misled by an attachment name in a connection error', throughWindow('[DEVICE_LINK_NOT_CONNECTED] upload failed: notes (request not sent)'), []],
+    ['is not misled by text the host returned', throughWindow('Plugin stopped (request not sent)'), []],
+    ['is not misled by the host quoting the sentence', throughWindow(`Plugin stopped: ${notReached} (request not sent)`), []],
+  ] as const)('%s', async (_name, error, delivered) => {
+    offlineError = error;
+    first.resolve(projection());
+    await advance(200);
+    available = false;
+    for (const text of ['one', 'two']) {
+      await act(async () => { await makerChatStore.sendMessage(sessionId, text, 'claude', '', 'default', '/synthetic'); });
+    }
+    await advance(10 * 60_000);
+    expect(host).toEqual([]);
+    expect(requests.length).toBeLessThanOrEqual(delivered.length ? 30 : 4);
+    available = true;
+    await advance(60_000);
+    expect(host.map((row) => row.text)).toEqual(delivered);
+    if (!delivered.length) expect(makerChatStore.getSnapshot(sessionId).pendingQueue.map((row) => row.text)).toEqual(['one', 'two']);
   });
 });

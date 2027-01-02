@@ -11,7 +11,7 @@ type PointerDecision =
   | 'non-primary-release'
   | 'cross-item-release';
 
-function isPrimaryClick(event: MouseEvent) {
+export function isPrimaryClick(event: MouseEvent) {
   return event.button === 0 && !event.ctrlKey;
 }
 

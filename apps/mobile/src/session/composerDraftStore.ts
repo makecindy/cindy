@@ -298,11 +298,12 @@ export function composerDraftEditedAt(document: ComposerDocument): number | unde
 }
 
 export function saveComposerDocumentDraft(
-  sessionId: string, document: ComposerDocument, options?: { preserveEditedAt?: boolean },
+  sessionId: string, document: ComposerDocument, options?: { preserveEditedAt?: boolean; editedAt?: number },
 ): void {
   const normalizedSessionId = normalizeSessionId(sessionId);
   if (!normalizedSessionId) return;
-  if (!options?.preserveEditedAt) documentEditTimes.set(document, Date.now());
+  if (options?.editedAt !== undefined) documentEditTimes.set(document, options.editedAt);
+  else if (!options?.preserveEditedAt) documentEditTimes.set(document, Date.now());
   const epochKey = documentEpochKey(normalizedSessionId);
   bumpMutationEpoch(epochKey);
   const detaching = draftDetachCheckpoints.has(normalizedSessionId);
@@ -321,6 +322,14 @@ export function saveComposerDocumentDraft(
   trimMapCache(documentDrafts, pendingDocumentPersistTimers);
   clearedDocumentDrafts.delete(normalizedSessionId);
   scheduleDocumentPersist(normalizedSessionId, document);
+}
+
+export function isComposerDraftResidentSync(sessionId: string): boolean {
+  const normalizedSessionId = normalizeSessionId(sessionId);
+  if (!normalizedSessionId) return false;
+  const textResident = drafts.has(normalizedSessionId) || clearedDrafts.has(normalizedSessionId);
+  const documentResident = documentDrafts.has(normalizedSessionId) || clearedDocumentDrafts.has(normalizedSessionId);
+  return textResident && documentResident;
 }
 
 export function readComposerDocumentDraftSync(sessionId: string): ComposerDocument | null {

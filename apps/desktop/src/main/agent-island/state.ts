@@ -66,6 +66,7 @@ import {
 export type AgentIslandInteractionRequest =
   | InteractionRequest
   | { kind: 'plugin_setup'; requestId: string; detail: string }
+  | { kind: 'issue_confirm'; requestId: string; detail: string }
   | { kind: 'input_handoff'; requestId: string; detail: string };
 
 export const AGENT_ISLAND_COMPLETION_DWELL_MS = 5_000;
@@ -151,7 +152,7 @@ const DEFAULT_RETRY_STRINGS: AgentIslandRetryStrings = {
 
 type AgentIslandIdleSnapshot = Pick<
   AgentIslandSessionState,
-  | 'phase' | 'unread' | 'completedAt' | 'errorOccurredAt' | 'lastActivityAt' | 'detail' | 'detailSource'
+  | 'phase' | 'unread' | 'startedAt' | 'completedAt' | 'errorOccurredAt' | 'lastActivityAt' | 'detail' | 'detailSource'
   | 'completionNotification' | 'manualCompletionToken' | 'activityGeneration'
 >;
 
@@ -848,7 +849,7 @@ export function applyAgentIslandEvent(
     session.currentToolUseId = null;
     session.toolDetailUntil = null;
     for (const [requestId, kind] of [...session.pendingInteractionKinds.entries()]) {
-      if (kind === 'ask_user_question' || kind === 'plan_review' || kind === 'input_handoff') continue;
+      if (kind === 'ask_user_question' || kind === 'plan_review' || kind === 'input_handoff' || kind === 'issue_confirm') continue;
       dismissPendingInteraction(state, session, requestId, now, {
         requirePending: true,
         pruneIfIdle: false,
@@ -925,6 +926,10 @@ export function applyAgentIslandEvent(
   return true;
 }
 
+export function canResolveOnAgentIsland(request: Extract<InteractionRequest, { kind: 'permission' }>): boolean {
+  return request.toolName !== 'cindy.group.avatar';
+}
+
 export function applyAgentIslandInteractionRequest(
   state: AgentIslandState,
   meta: AgentIslandSessionMeta,
@@ -932,23 +937,28 @@ export function applyAgentIslandInteractionRequest(
   now: number,
 ): void {
   const opensOutsideTurn = state.sessions.has(meta.sessionId)
-    || request.kind === 'plugin_setup' || request.kind === 'input_handoff';
+    || request.kind === 'plugin_setup' || request.kind === 'input_handoff' || request.kind === 'issue_confirm';
   const session = getOrCreateSession(state, meta, now);
   applyMeta(session, meta);
   session.reconnectStatus = null;
+  const hadPendingInteraction = session.pendingInteractionIds.size > 0;
+  const alreadyWaitingOutsideTurn = !session.running && (hadPendingInteraction || session.phase === 'needs-interaction');
   session.pendingInteractionIds.add(request.requestId);
   session.pendingInteractionKinds.set(request.requestId, request.kind);
   session.pendingInteractionDetails.set(request.requestId, detailForInteraction(request, state.toolWording));
-  const idleBeforeInteraction = session.running
-    ? session.idleBeforeInteraction
-    : opensOutsideTurn ? captureIdleSnapshot(session) : undefined;
-  markSessionRunning(state, session, now);
-  session.idleBeforeInteraction = idleBeforeInteraction;
+  if (!alreadyWaitingOutsideTurn) {
+    const idleBeforeInteraction = session.running
+      ? session.idleBeforeInteraction
+      : opensOutsideTurn ? captureIdleSnapshot(session) : undefined;
+    markSessionRunning(state, session, now);
+    session.idleBeforeInteraction = idleBeforeInteraction;
+  }
   session.completionAllowedAfterTerminalError = false;
   const activateRequest = request.kind !== 'permission' || session.permissionRequestId === null;
   if (request.kind === 'permission') {
     const canAllowForSession = hasSessionScopedPermissionSuggestion(request.suggestions);
-    session.pendingPermissionCanAllowForSession.set(request.requestId, canAllowForSession);
+    if (canResolveOnAgentIsland(request)) session.pendingPermissionCanAllowForSession.set(request.requestId, canAllowForSession);
+    else session.pendingPermissionCanAllowForSession.delete(request.requestId);
     const sessionScope = canAllowForSession
       ? state.describeSessionScope(request.suggestions?.filter(isSessionScopedPermissionSuggestion) ?? []) : null;
     if (sessionScope) session.pendingPermissionSessionScopes.set(request.requestId, sessionScope);
@@ -1059,7 +1069,13 @@ function dismissPendingInteraction(
   }
   if (preserveErrorUnread) return;
   if (options.pruneIfIdle === false) return;
-  if (session.backgroundWorkSignal) return;
+  if (session.backgroundWorkSignal) {
+    if (session.phase === 'needs-interaction') {
+      session.phase = 'completed';
+      session.completedAt = session.completedAt ?? now;
+    }
+    return;
+  }
   state.sessions.delete(session.sessionId);
 }
 
@@ -2198,6 +2214,7 @@ function captureIdleSnapshot(session: AgentIslandSessionState): AgentIslandIdleS
   return {
     phase: session.phase,
     unread: session.unread,
+    startedAt: session.startedAt,
     completedAt: session.completedAt,
     errorOccurredAt: session.errorOccurredAt,
     lastActivityAt: session.lastActivityAt,
@@ -3149,7 +3166,7 @@ function toSnapshot(session: AgentIslandSessionState): AgentIslandSessionSnapsho
     workingPhase: session.running && session.phase === 'running' ? session.workingPhase : undefined,
     agentKind: session.agentKind,
     interactionKind: session.interactionKind,
-    permissionAction: session.permissionRequestId
+    permissionAction: session.permissionRequestId && isPermissionApprovalSession(session)
       ? {
           requestId: session.permissionRequestId,
           canAllowForSession: session.permissionCanAllowForSession,
@@ -3387,7 +3404,8 @@ function isVisibleInteractionSuppressed(
 }
 
 function isPermissionApprovalSession(session: AgentIslandSessionState): boolean {
-  return session.interactionKind === 'permission' && session.permissionRequestId !== null;
+  return session.interactionKind === 'permission' && session.permissionRequestId !== null
+    && session.pendingPermissionCanAllowForSession.has(session.permissionRequestId);
 }
 
 function compareSessionsForDisplay(
@@ -3449,7 +3467,7 @@ function detailForInteraction(
   request: AgentIslandInteractionRequest,
   wording: ToolRowWording,
 ): string {
-  if (request.kind === 'plugin_setup' || request.kind === 'input_handoff') return request.detail;
+  if (request.kind === 'plugin_setup' || request.kind === 'input_handoff' || request.kind === 'issue_confirm') return request.detail;
   if (request.kind === 'permission') {
     return formatIslandToolDetail(request.toolName, request.input, { wording, requireCommandVisible: true }, {
       description: request.description,

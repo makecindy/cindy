@@ -46,13 +46,14 @@ export interface LiveScreenOpened {
 }
 
 export interface LiveScreenHostDeps {
+  onDispatched?(plugin: string, ghost: InstalledGhost): void;
   plugins(): InstalledGhost[];
   request(
     instanceId: string,
     method: string,
     params: unknown,
     timeoutMs: number,
-    options: { recordActivity: boolean },
+    options: { recordActivity: boolean; onDispatched?: (ghost: InstalledGhost) => void },
   ): Promise<GhostPipeNodeResult>;
   locale(): 'zh-CN' | 'en';
   now?: () => number;
@@ -376,7 +377,9 @@ export class LiveScreenHost {
       method,
       { ...params, _locale: this.deps.locale() },
       timeoutMs,
-      { recordActivity },
+      recordActivity && this.deps.onDispatched
+        ? { recordActivity, onDispatched: current => this.deps.onDispatched?.(plugin, current) }
+        : { recordActivity },
     );
     if (pluginStoragePart(installedGhostLogicalIdentity(this.provider(plugin))) !== logical)
       throw new LiveScreenError('DESKTOP_SCREEN_UNAVAILABLE');

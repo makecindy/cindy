@@ -15,7 +15,7 @@ const videoResolve = vi.hoisted(() => vi.fn());
 const blobResolve = vi.hoisted(() => vi.fn());
 vi.mock('../../imageCacheStore.desktop.js', () => ({ resolveSafe: imageResolve }));
 vi.mock('../../videoCacheStore.js', () => ({ resolveSafe: videoResolve }));
-vi.mock('../../cindy-media/blobStore.desktop.js', () => ({ resolveSafe: blobResolve }));
+vi.mock('../../cindy-media/blobStore.desktop.js', () => ({ resolveSafe: blobResolve, parseBlobUrl: vi.fn() }));
 
 const removeRemote = vi.hoisted(() => vi.fn());
 const access = vi.hoisted(() => ({ revoked: false, revoke: (_scope: 'all' | { deviceId: string }) => {} }));
@@ -39,7 +39,7 @@ const materializeSshRemoteMedia = vi.hoisted(() => vi.fn());
 vi.mock('../../file-browser/ssh-media.js', () => ({ materializeSshRemoteMedia }));
 
 const getSessionFsSnapshot = vi.hoisted(() => vi.fn());
-vi.mock('../../localDb/ipc/sessions.js', () => ({ getSessionFsSnapshot }));
+vi.mock('../../localDb/sessionFsSnapshot.js', () => ({ getSessionFsSnapshot }));
 
 const logDebug = vi.hoisted(() => vi.fn());
 vi.mock('../../logger.js', () => ({
@@ -55,7 +55,7 @@ const assertSharedTaskMedia = vi.hoisted(() => vi.fn());
 vi.mock('../sharedTaskMediaAccess.js', () => ({ assertSharedTaskMedia }));
 
 import { createMediaTransfer } from '../mediaTransfer.js';
-import { fetchLocalMediaToOss, resolveAuthorizedMedia, __testing } from '../mediaFetch.js';
+import { fetchLocalMediaToOss, resolveAuthorizedMedia, __testing } from '../mediaFetch.desktop.js';
 import { runDeviceLinkInvokeContext } from '../invoke-context.js';
 import { sharedTaskMediaId } from '../sharedTaskMediaContext.js';
 import type { SharedTaskPeerCapture } from '../sharedTaskDispatch.js';
@@ -831,8 +831,8 @@ describe('fetchLocalMediaToOss — 图片上传去重', () => {
       await fetchLocalMediaToOss({ url: `xdt-image://sess/${i}.png` });
     }
     expect(__testing.uploadCache.size).toBe(__testing.UPLOAD_CACHE_MAX);
-    expect(__testing.uploadCache.has('xdt-image://sess/0.png')).toBe(false);
-    expect(__testing.uploadCache.has(`xdt-image://sess/${__testing.UPLOAD_CACHE_MAX}.png`)).toBe(
+    expect(__testing.uploadCache.has('owner-a\0xdt-image://sess/0.png')).toBe(false);
+    expect(__testing.uploadCache.has(`owner-a\0xdt-image://sess/${__testing.UPLOAD_CACHE_MAX}.png`)).toBe(
       true,
     );
   });

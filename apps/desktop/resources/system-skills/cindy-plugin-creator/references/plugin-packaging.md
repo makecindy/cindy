@@ -143,13 +143,21 @@
 不要代用户改投。用户未指定且仅有 `public` 时，按 §7.3 走公开市场。
 有多个目标且还未选定时再询问。返回 `null` 表示身份尚未核实，先核实后再选择对应入口。
 
+用户只想改组织插件可见范围时，直接用 `ghost_forge_audience`，无需重新打包、安装或发布。用插件的 `ghost_id` 操作当前组织的插件。用户在聊天中发送了文件时，把对应附件的绝对路径传给 `email_file`。也可以使用工作目录内的文件。不要让用户在弹窗中重新上传。
+
+1. 调用 `ghost_forge_audience({ action: 'preview', ghost_id: 'demo', mode: 'append', email_file: '名单.xlsx' })`。支持不超过 1 MiB 的 CSV 和 XLSX，单列邮箱或唯一的邮箱表头。直接交给工具读表和合并，不把文件内容贴进对话，也不逐个查询同事。
+2. 核对原有、新增、移除、重复和最终邮箱数。追加保留已选部门、成员和角色。只替换邮箱用 `replace_emails`，移除指定条件用 `remove`。用户明确要重设整个范围时用 `replace`，全员用 `all`。部门和成员名分别放入 `departments` 和 `members`，少量邮箱放入 `emails`。有歧义先在对话里澄清。移除某个邮箱后，此人仍可能通过部门、角色或成员条件获得权限。
+3. 用户明确要求修改后，调用 `ghost_forge_audience({ action: 'apply', ghost_id: 'demo', preview_token: '<previewToken>' })` 打开预填好的可见范围弹窗。用户可调整名单，点击保存后才写入。核对返回的 `verified` 和 `after`，按用户实际保存的结果反馈。取消后停止。单独查数量用 `action: 'inspect'`。预览票据绑定当前任务、账号、组织和插件，十分钟内有效且只能使用一次。发生冲突就重新预览并核对变化。超时先查询现状，不盲目重试。
+
 用户明确要求发布到当前组织时，调用 `ghost_forge_pack({ dir: '<绝对路径>', intent: 'publish' })`。
 该意图不会弹装入确认，也不会返回可供自行拼接的 Host 路径；它只返回绑定本次包 id 与
 完整字节的一次性 `publishToken`。随后把该票据传给
 `ghost_forge_publish({ token: '<publishToken>' })`，工具会立即返回 `transferId`，发布在
-后台继续；用 `ghost_forge_publish_status` 查询传输与审核状态。发布确认屏仍由用户明确
-确认，可见范围（全部成员，或指定部门、成员、邮箱）也由用户在确认屏选择，不要额外询问。
-用户主动说了范围（如“只给技术部和王一鸣”）时，把原话里的名字放进
+后台继续。用 `ghost_forge_publish_status` 查询传输与审核状态。用户未要求调整可见范围时省略
+`audience_hint`。已有可见范围时直接沿用，包括全员可见。首次发布或无法读取范围时由主机提示确认。
+随发布导入名单时先用 `ghost_forge_audience` 预览，直接把 `previewToken` 传给 `ghost_forge_publish` 的 `audience_token`。不要先调用 `apply`，不要同时传 `audience_hint`。用户在预填弹窗确认后才上传，取消后停止。
+用户要求手动调整范围时传 `audience_hint`。改为全员用 `{ mode: 'all' }`，
+只说要重选或再次确认用 `{ mode: 'edit' }`。指定范围（如“只给技术部和王一鸣”）时，把原话里的名字放进
 `audience_hint: { departments: ['技术部'], members: ['王一鸣'] }`（完整邮箱放 `emails`），
 确认屏会预先选好；对不上或同名的名字会在确认屏标出，由用户在选择器里补选。成员发布仅企业组织成员可用，个人账号不可用；票据过期、换账号或重复使用后须重新
 以 publish intent 打包，不能改传文件路径绕过。

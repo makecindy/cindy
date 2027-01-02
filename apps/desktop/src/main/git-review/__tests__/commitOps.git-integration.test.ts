@@ -22,6 +22,7 @@ const repoTemplate = new TestDirectoryTemplate('xdt-git-review-commit-op-', asyn
   await runGit(['config', 'user.email', 'test@xdt.local'], { cwd: dir });
   await runGit(['config', 'user.name', 'XDT Test'], { cwd: dir });
   await runGit(['config', 'commit.gpgsign', 'false'], { cwd: dir });
+  await runGit(['config', 'core.hooksPath', '.git/hooks'], { cwd: dir });
   await fs.writeFile(path.join(dir, 'file.txt'), 'one\n');
   await runGit(['add', 'file.txt'], { cwd: dir });
   await runGit(['commit', '--no-gpg-sign', '-m', 'seed'], { cwd: dir });
@@ -58,12 +59,13 @@ afterAll(async () => {
   await repoTemplate.dispose();
 });
 
-async function installBackgroundHook(name: 'post-commit' | 'pre-push') {
+async function installBackgroundHook(name: 'post-commit' | 'pre-push' | 'clean-filter') {
+  const filter = name === 'clean-filter';
   const release = path.join(repoPath, '.git', `${name}-release`);
   const finished = path.join(repoPath, '.git', `${name}-finished`);
   await fs.writeFile(path.join(repoPath, '.git', 'hooks', name), `#!/bin/sh
 (i=0; while [ ! -f .git/${name}-release ] && [ $i -lt 40 ]; do sleep 0.1; i=$((i+1)); done
-echo background; touch .git/${name}-finished) &
+echo background; touch .git/${name}-finished) ${filter ? '>/dev/null &\ncat' : '&'}
 `, { mode: 0o755 });
   return {
     async expectStillRunning() {
@@ -163,6 +165,22 @@ describe('git-review commitOps', () => {
     await expect(fs.readFile(marker, 'utf8')).resolves.toContain('ran');
   });
 
+  it('reports a hook rejection separately from a commit that never ran', async () => {
+    const hookPath = path.join(repoPath, '.git', 'hooks', 'pre-commit');
+    await fs.writeFile(hookPath, '#!/bin/sh\necho "checking files"\necho "lint error in file.txt" >&2\nexit 1\n');
+    await fs.chmod(hookPath, 0o755);
+    const commands = createReviewWriteCommands({ resolveScope: async () => scope(), readStatus, readDiffs });
+
+    await expect(commands.runReviewCommit('s1', 'nothing staged')).rejects.toThrow('[PRECONDITION_FAILED]');
+
+    await fs.writeFile(path.join(repoPath, 'file.txt'), 'rejected\n');
+    await runGit(['add', 'file.txt'], { cwd: repoPath });
+    const rejected = commands.runReviewCommit('s1', 'rejected by hook');
+
+    await expect(rejected).rejects.toThrow(/\[COMMIT_FAILED\] checking files\r?\nlint error in file\.txt/);
+    expect((await runGit(['log', '-1', '--format=%s'], { cwd: repoPath })).stdout.trim()).toBe('seed');
+  });
+
   it('returns once git exits while a post-commit background process keeps running', async () => {
     const hook = await installBackgroundHook('post-commit');
     await fs.writeFile(path.join(repoPath, 'file.txt'), 'background\n');
@@ -172,6 +190,19 @@ describe('git-review commitOps', () => {
 
     await hook.expectStillRunning();
     expect((await runGit(['rev-parse', 'HEAD'], { cwd: repoPath })).stdout.trim()).toBe(result.commitOid);
+  });
+
+  it('stages and commits while a clean filter background process keeps running', async () => {
+    await fs.writeFile(path.join(repoPath, 'file.txt'), 'filtered\n');
+    const status = await readStatus(scope());
+    const filter = await installBackgroundHook('clean-filter');
+    await fs.writeFile(path.join(repoPath, '.git', 'info', 'attributes'), 'file.txt filter=background\n');
+    await runGit(['config', 'filter.background.clean', 'sh .git/hooks/clean-filter'], { cwd: repoPath });
+
+    const result = await commitStagedChanges(scope(), status, 'filtered', { includeUnstaged: true });
+
+    await filter.expectStillRunning();
+    expect((await runGit(['show', `${result.commitOid}:file.txt`], { cwd: repoPath })).stdout).toBe('filtered\n');
   });
 
   it('commits then pushes while hook background processes keep running', async () => {

@@ -98,7 +98,7 @@ class CindyChatNotificationsModule : Module() {
       startConnectionService(context)
     }.runOnQueue(Queues.MAIN)
     AsyncFunction("stop") {
-      appContext.reactContext?.let { ChatConnectionService.clear(); it.stopService(Intent(it, ChatConnectionService::class.java)) }
+      ChatConnectionService.stop()
     }.runOnQueue(Queues.MAIN)
   }
 }

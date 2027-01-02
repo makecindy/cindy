@@ -57,7 +57,9 @@ export function parsePluginUsageAck(
 
 export const PLUGIN_USAGE_BUCKET_FORMAT = "usage-buckets-v1";
 export const PLUGIN_USAGE_BUCKET_FORMAT_V2 = "usage-buckets-v2";
+export const PLUGIN_USAGE_BUCKET_FORMAT_V3 = "usage-buckets-v3";
 export type PluginUsageBucketFormat =
+  | typeof PLUGIN_USAGE_BUCKET_FORMAT_V3
   | typeof PLUGIN_USAGE_BUCKET_FORMAT
   | typeof PLUGIN_USAGE_BUCKET_FORMAT_V2;
 export const PLUGIN_USAGE_BUCKET_MS = 600_000;
@@ -85,7 +87,19 @@ export interface PluginUsageBucketV2 extends PluginUsageBucket {
   failedCount?: number;
 }
 
+export type PluginCallPurpose = "functional" | "unclassified";
+export type PluginCallKind = PluginUsageKind | "interaction";
+
+export interface PluginUsageBucketV3 extends PluginUsageBucket {
+  kind: PluginCallKind;
+  source: PluginUsageSource;
+  purpose: PluginCallPurpose;
+  projection?: "market" | "legacy";
+  failedCount?: number;
+}
+
 export interface PluginUsageCapabilities {
+  callBucketFormat?: typeof PLUGIN_USAGE_BUCKET_FORMAT_V3;
   schemaVersion: 1;
   bucketFormat?: typeof PLUGIN_USAGE_BUCKET_FORMAT_V2;
   authorUsageSchemaVersion?: 2;
@@ -97,12 +111,13 @@ export interface PluginUsageCapabilities {
 
 export function parsePluginUsageCapabilities(value: unknown): PluginUsageCapabilities | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
-  const { schemaVersion, bucketFormat, authorUsageSchemaVersion, operationsSchemaVersion,
+  const { schemaVersion, callBucketFormat, bucketFormat, authorUsageSchemaVersion, operationsSchemaVersion,
     installAttributionSchemaVersion, failedCountSchemaVersion, batchUsageVersion } = value as Record<string, unknown>;
-  if (schemaVersion !== 1 || (bucketFormat !== PLUGIN_USAGE_BUCKET_FORMAT_V2 &&
+  if (schemaVersion !== 1 || (callBucketFormat !== PLUGIN_USAGE_BUCKET_FORMAT_V3 && bucketFormat !== PLUGIN_USAGE_BUCKET_FORMAT_V2 &&
       authorUsageSchemaVersion !== 2 && operationsSchemaVersion !== 1 && failedCountSchemaVersion !== 1)) return undefined;
   return {
     schemaVersion,
+    ...(callBucketFormat === PLUGIN_USAGE_BUCKET_FORMAT_V3 ? { callBucketFormat } : {}),
     ...(bucketFormat === PLUGIN_USAGE_BUCKET_FORMAT_V2 ? { bucketFormat } : {}),
     ...(authorUsageSchemaVersion === 2 ? { authorUsageSchemaVersion } : {}),
     ...(operationsSchemaVersion === 1 ? { operationsSchemaVersion } : {}),

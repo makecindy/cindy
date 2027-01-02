@@ -1,4 +1,4 @@
-import type { OrcaWorkerFormValue } from './orcaTeam';
+import { resolveCreationOrcaEnable, type OrcaWorkerFormValue } from './orcaEnableOptions';
 import { parseAttachmentOssRef } from '@cindy/device-link';
 import { managedWorktreeBaseRepo } from '@cindy/maker-shared/worktree-paths';
 import type { AnnotationRegion } from "@cindy/maker-shared/image-annotation";
@@ -290,6 +290,7 @@ export interface DurableOutboxRecord {
     roomId: string;
     input: import('../chat/chatServerClient').ChatSendInput;
     attachmentRejected?: true;
+    operationConflict?: true;
     body?: import('../chat/chatServerClient').ChatSendBody;
     messageId?: string;
     shareToMain?: {
@@ -456,13 +457,11 @@ export function needsHostCreation(record: DurableOutboxRecord): boolean {
 export function needsPostHostCreation(record: DurableOutboxRecord): boolean {
   const creation = record.creation;
   if (!creation?.hostCreated || record.chat || record.resourceRef) return false;
-  if (record.state !== 'queued' || record.suspended || creation.cancelled || creation.editReady) return false;
-  if (record.cancelRequested || record.template || record.prepared) return false;
-  if (isDurableOutboxSettled(record) || !isDurableOutboxUnsent(record)) return false;
-  return Boolean(
-    (creation.modelRoute?.resolvedResult && !creation.modelRoute.applied)
-    || (creation.orcaEnable && !creation.collabApplied),
-  );
+  if ((record.state !== 'queued' && record.state !== 'host-owned') || record.suspended || creation.cancelled || creation.editReady) return false;
+  if (record.cancelRequested || isDurableOutboxSettled(record)) return false;
+  if (resolveCreationOrcaEnable(creation)) return true;
+  if (record.state !== 'queued' || record.template || record.prepared || !isDurableOutboxUnsent(record)) return false;
+  return Boolean(creation.modelRoute?.resolvedResult && !creation.modelRoute.applied);
 }
 
 function compareOutboxRecords(a: DurableOutboxRecord, b: DurableOutboxRecord): number {
@@ -741,6 +740,46 @@ export function createDurableOutbox(storage: OutboxStorage, reconcileDraft?: (
       return cancelled;
     },
     ready: (): Promise<void> => store.activate(accountId),
+    clearAll(beforeRemove?: (records: readonly DurableOutboxRecord[]) => Promise<void> | void): Promise<void> {
+      const inMemory = records;
+      accountId = "";
+      const clearEpoch = ++generation;
+      activationFailed = false;
+      records = EMPTY;
+      localSaves = EMPTY_LOCAL_OUTBOX_SAVES;
+      lastSequence = 0;
+      emit();
+      ready = serialize(async () => {
+        if (generation !== clearEpoch) return;
+        const keys = (await storage.getAllKeys()).filter((key) =>
+          key.startsWith(PREFIX),
+        );
+        if (generation !== clearEpoch) return;
+        if (beforeRemove) {
+          const seen = new Set(inMemory.map(keyFor));
+          const recordsToClear: DurableOutboxRecord[] = [...inMemory];
+          const raws = await Promise.all(keys.map((key) => storage.getItem(key)));
+          if (generation !== clearEpoch) return;
+          for (const [index, key] of keys.entries()) {
+            if (seen.has(key)) continue;
+            const raw = raws[index];
+            if (!raw) continue;
+            try {
+              const parsed = JSON.parse(raw) as DurableOutboxRecord;
+              if (parsed && typeof parsed === 'object') recordsToClear.push(parsed);
+            } catch {
+            }
+          }
+          await beforeRemove(recordsToClear);
+          if (generation !== clearEpoch) return;
+        }
+        await Promise.all(keys.map((key) => storage.removeItem(key)));
+      }).catch((error: unknown) => {
+        if (generation === clearEpoch) activationFailed = true;
+        throw error;
+      });
+      return ready;
+    },
   };
   return store;
 }

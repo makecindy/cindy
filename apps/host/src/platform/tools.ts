@@ -7,7 +7,7 @@ import { EventEmitter } from 'node:events';
 import { createLiziMcpProviders } from '@cindy/mcps';
 import { refreshBrowserRuntimeConfigDir } from '@cindy/browser-control-runtime';
 import { createBrowserRuntime, type BrowserRuntimePorts } from '../../../desktop/src/main/mcp-integrations/browser.js';
-import { createComputerRuntime } from '../../../desktop/src/main/mcp-integrations/computer.js';
+import { createComputerRuntime, desktopSecureInputGuard } from '../../../desktop/src/main/mcp-integrations/computer.js';
 import { decodeComputerRpcError } from '../../../desktop/src/main/mcp-integrations/computer-contract.js';
 import { createBrowserBackendSettingsStore } from '../../../desktop/src/main/browser-backend-settings-store.js';
 import { createUserRecipeLoader } from '../../../desktop/src/main/browser-recipes/loader.js';
@@ -56,6 +56,14 @@ export function createHostPlatformTools(options: {
       return { kind: 'rsb-webview',
         call: async request => options.client!.call({ method: 'browser.call', request }, { sessionId: executorKey, signal: lifetime.signal }) as Promise<any>,
         probeControl: async probe => { await options.client!.call({ method: 'browser.probe', probe }, { sessionId: executorKey, signal: lifetime.signal }); },
+        clearSessionMarks: async sessionId => {
+          const state = options.client!.status?.();
+          if (state && (!state.attached || state.paused)) return;
+          await options.client!.call(
+            { method: 'browser.clearSessionMarks', sessionId },
+            { sessionId: executorKey, signal: lifetime.signal },
+          );
+        },
         dispose: async () => {
           lifetime.abort(new Error('HOST_BROWSER_BACKEND_DISPOSED'));
           await options.client!.cleanupSession(executorKey, { method: 'browser.dispose' });
@@ -96,7 +104,7 @@ export function createHostPlatformTools(options: {
       on: (event, listener) => events.on(event, listener), removeListener: (event, listener) => events.removeListener(event, listener),
     },
     outboundFetch: hostOutbound.outboundFetch, resolveOutboundProxy: resolveHostOutboundProxy,
-    isSecureTarget: async () => { throw new Error('HOST_SECURE_INPUT_PROBE_UNAVAILABLE'); },
+    isSecureTarget: 'unavailable',
   });
   const registry = createPluginRegistry();
   const rawBrowserDeps = browser.getBrowserMcpDeps();
@@ -124,7 +132,7 @@ export function createHostPlatformTools(options: {
         if (typeof managedPng === 'string') onManagedScreenshot(managedPng);
         return data;
       },
-      isSecureTarget: async (target: any) => options.client!.call({ method: 'computer.secureTarget', target }) as Promise<boolean>,
+      ...desktopSecureInputGuard(async target => options.client!.call({ method: 'computer.secureTarget', target }) as Promise<boolean>),
       describeDesktop: async () => options.client!.call({ method: 'computer.describe' }) as Promise<any>,
       logger: computer.getComputerMcpDeps().logger,
     } : computer.getComputerMcpDeps({ isComputerUseEnabled: context =>

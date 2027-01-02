@@ -785,3 +785,19 @@ for (const outcome of ['success', 'failure'] as const) {
     });
   }
 }
+
+test('preserves the original save failure when rollback path verification fails after root revocation', async t => {
+  const { scheduler, repo, upsert, count, file } = await fixture(t);
+  const realCreate = scheduler.create.bind(scheduler);
+  const createMock = t.mock.method(scheduler, 'create', async (input: Parameters<typeof realCreate>[0]) => {
+    assert.equal(fs.existsSync(file), true);
+    await forgetProjectRootIdentity(repo, () => {});
+    throw new Error('scheduler create failed');
+  });
+  try {
+    await assert.rejects(upsert(), /scheduler create failed/);
+    assert.equal(count(), 0);
+  } finally {
+    createMock.mock.restore();
+  }
+});

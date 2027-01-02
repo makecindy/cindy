@@ -75,6 +75,15 @@ export function runSessionImportTransaction(db: Database.Database, raw: unknown)
       } else if (existing.status === 'deleted' && existing.hiddenAt === null) {
         throw Object.assign(new Error('import target was deleted by the user'), { code: 'PRECONDITION_FAILED' });
       }
+      if (r.replaceInterrupted === true) {
+        const identity = [required(r.source, 'record.source'), required(r.sourceSessionId, 'record.sourceSessionId'), sessionId];
+        db.prepare(`
+          DELETE FROM sessions WHERE hidden_at IS NOT NULL AND id IN (
+            SELECT session_id FROM session_imports
+            WHERE source = ? AND source_session_id = ? AND session_id != ? AND status = 'importing')
+        `).run(...identity);
+        db.prepare('DELETE FROM session_imports WHERE source = ? AND source_session_id = ? AND session_id != ?').run(...identity);
+      }
       db.prepare(`
         DELETE FROM session_imports
         WHERE source = ? AND source_session_id = ? AND session_id != ?
@@ -212,6 +221,14 @@ export function runSessionImportTransaction(db: Database.Database, raw: unknown)
           "INSERT OR IGNORE INTO messages (id, client_id, session_id, role, content, created_at, rewind_at) VALUES (?, ?, ?, 'context_rebuild', ?, ?, ?)",
         ).run(required(marker.id, 'marker.id'), required(marker.clientId, 'marker.clientId'), sessionId,
           required(marker.content, 'marker.content'), createdAt, createdAt);
+      }
+      const source = text(body.source);
+      if (source) {
+        db.prepare(`
+          DELETE FROM session_imports WHERE session_id != ? AND source = ?
+            AND source_session_id = (SELECT source_session_id FROM session_imports WHERE session_id = ?)
+        `).run(sessionId, source, sessionId);
+        db.prepare('UPDATE session_imports SET source = ? WHERE session_id = ?').run(source, sessionId);
       }
       db.prepare('UPDATE session_imports SET mode = COALESCE(?, mode), status = ?, issue = ?, updated_at = ? WHERE session_id = ?')
         .run(body.mode === 'native' || body.mode === 'handoff' ? body.mode : null, status, text(body.issue), now, sessionId);

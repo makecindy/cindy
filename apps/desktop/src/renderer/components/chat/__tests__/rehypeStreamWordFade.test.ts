@@ -545,10 +545,13 @@ describe('globals.css 的 stream-word 动画本体', () => {
     expect(css).not.toContain('--motion-ease-stream-word');
   });
 
-  it('关键帧只动 opacity(compositor-only,一次性非 infinite)', () => {
-    const kf = /@keyframes stream-word-in\s*\{[\s\S]*?\n\}/.exec(css)?.[0] ?? '';
-    expect(kf).toContain('opacity');
-    expect(kf).not.toMatch(/transform|width|height|margin|top|left/);
+  it('文字只动 color，避免每个词各占一个合成层；行内代码带底色，仍动 opacity', () => {
+    const word = /@keyframes stream-word-in\s*\{[\s\S]*?\n\}/.exec(css)?.[0] ?? '';
+    expect(word).toContain('color: transparent');
+    expect(word).not.toMatch(/opacity|transform|width|height|margin|top|left/);
+    const code = /@keyframes stream-code-in\s*\{[\s\S]*?\n\}/.exec(css)?.[0] ?? '';
+    expect(code).toContain('opacity');
+    expect(code).not.toMatch(/transform|width|height|margin|top|left/);
     expect(/\.stream-word\s*\{[\s\S]*?\}/.exec(css)?.[0]).not.toContain('infinite');
   });
 

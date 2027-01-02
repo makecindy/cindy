@@ -20,6 +20,7 @@ import { invokeWebviewAsync } from '@/lib/webviewCall';
 import { GHOST_SCHEME, ghostInstallApprovalToken, type InstalledGhost } from '../../shared/ghost';
 import { getGhostGithubReleaseRepository } from '@cindy/plugin-protocol';
 import { GithubPluginReleaseSettings } from './GithubPluginReleaseSettings';
+import { trackIndependentPluginView } from './pluginViewUsage';
 import {
   installedGhostLogicalIdentity,
   installedGhostStoragePart,
@@ -304,6 +305,7 @@ function SettingsWebviewBody({
           if (!disposed) setFailure('unavailable');
         });
     } else host.appendChild(webview);
+    const release = remoteDeviceId ? undefined : trackIndependentPluginView(instanceId);
     return () => {
       disposed = true;
       remoteView.current = null;
@@ -321,6 +323,7 @@ function SettingsWebviewBody({
       webview.removeEventListener('render-process-gone', onGone);
       if (remoteDeviceId) webview.removeEventListener('did-fail-load', onFailLoad);
       webview.remove();
+      release?.();
       if (remoteViewId)
         void window.electronAPI.ghosts.closeRemoteSettings(remoteViewId).catch(() => {});
     };

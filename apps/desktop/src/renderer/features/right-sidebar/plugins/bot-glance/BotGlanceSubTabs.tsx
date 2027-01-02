@@ -179,6 +179,7 @@ function channelNameByKey(channel: string, t: (key: string) => string): string {
   }
   if (normalized === 'slack') return t('settings.imBot.apps.slack');
   if (normalized === 'wechat') return t('settings.imBot.apps.wechat');
+  if (normalized === 'taptap') return t('settings.imBot.apps.taptap');
   if (normalized === 'x') return t('settings.imBot.apps.x');
   return channel.trim() || t('bots.channels.title');
 }
@@ -284,7 +285,7 @@ export function BotPanelChannelsTab({
       const channelKey = (item.session.companion?.channel ?? '').trim().toLowerCase() || 'other';
       if (pendingPlatforms.has(channelKey)) continue;
       if (hasPendingPluginConnections && !KNOWN_CHANNEL_PLATFORM_KEYS.has(channelKey)
-        && channelKey !== 'slack' && channelKey !== 'wechat' && channelKey !== 'x') {
+        && channelKey !== 'slack' && channelKey !== 'wechat' && channelKey !== 'taptap' && channelKey !== 'x') {
         continue;
       }
       const list = grouped.get(channelKey);

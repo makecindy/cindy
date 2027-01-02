@@ -20,6 +20,7 @@ function fixture(userScreenOpener = true) {
   const manager = {
     providerBindStart: vi.fn(() => true),
     providerBindCancel: vi.fn((provider: string) => { f.cancelled.push(provider); return true; }),
+    providerBindConfirm: vi.fn(() => true),
     providerBindSelect: vi.fn(() => f.selectReply),
     openProviderAction: vi.fn(async (provider: string) => { f.duringAction(provider); return true; }),
     cancelPendingBind: vi.fn(),
@@ -70,6 +71,18 @@ describe('official binding control (T5)', () => {
     core.bindStart({ provider: 'telegram' });
     core.deliverUrl('telegram', 'https://t.me/x', open);
     expect(f.opened).toEqual(['https://t.me/x']);
+  });
+
+  it('confirms a link only for a named attempt and account and reports one that is no longer active', () => {
+    const { core, manager } = fixture();
+    const request = { provider: 'taptap', attemptId: 'attempt-1', principalId: '10001' };
+    expect(core.bindConfirm(request)).toEqual({ hook: manager.snapshot() });
+    expect(manager.providerBindConfirm).toHaveBeenCalledWith('taptap', 'attempt-1', '10001');
+    expect(() => core.bindConfirm({ ...request, attemptId: undefined })).toThrow('INVALID_PARAMS');
+    expect(() => core.bindConfirm({ ...request, principalId: undefined })).toThrow('INVALID_PARAMS');
+    expect(manager.providerBindConfirm).toHaveBeenCalledOnce();
+    vi.mocked(manager.providerBindConfirm).mockReturnValueOnce(false);
+    expect(() => core.bindConfirm(request)).toThrow('HOOK_NOT_CONNECTED');
   });
 
   it('does not hand the select result to B when the reply lands after the switch', async () => {

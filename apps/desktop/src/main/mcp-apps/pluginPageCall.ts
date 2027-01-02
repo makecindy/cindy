@@ -7,6 +7,7 @@ export interface PluginPageProgress {
 }
 
 export interface PluginPageCall {
+  usageSource?: 'user' | 'automatic';
   onProgress?: (progress: PluginPageProgress) => void;
   instance: string;
   revision: string;

@@ -121,7 +121,7 @@ function rowAt(id, role, createdAt, text) {
 function startRuntime(t, closeDatabase, rows, cloudActor = {},
   { refuseSwitchOff = false, roomGate, latestGate, sessionGate, valuesGate, uploadMedia, cloudEntry = false, core,
     directRoomClaim = false, executions = [], syncProfile: customSyncProfile, deliverClaimed: customDeliverClaimed,
-    coordination = false } = {}) {
+    coordination = false, savedState, offline = false } = {}) {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
   const actor = { id: ACTOR, kind: 'bot', externalId: BOT, name: 'Local companion', homeDeviceId: SELF, disabled: false, ...cloudActor };
   const writes = [];
@@ -132,6 +132,7 @@ function startRuntime(t, closeDatabase, rows, cloudActor = {},
   let sessionReads = 0;
   let valueReads = 0;
   let profileReads = 0;
+  let localProfiles = [{ id: BOT, status: 'active', canonicalSessionId: SESSION }];
   let profilesGate;
   let refuseRooms = false;
   let refuseActorLookups = 0;
@@ -206,6 +207,7 @@ function startRuntime(t, closeDatabase, rows, cloudActor = {},
   runtime = startHostCompanionRuntime({
     entry: entry ?? {
       async readRegistry() {
+        if (offline) throw Object.assign(new Error('SERVICE_UNAVAILABLE'), { status: 503 });
         const startedAt = Date.now();
         const live = actor.disabled ? [] : [[BOT, actor], [ACTOR, actor]];
         return { enabled: true, humanActorId: 'human', directRoomClaim, companionStore: false,
@@ -222,7 +224,7 @@ function startRuntime(t, closeDatabase, rows, cloudActor = {},
       const gate = profilesGate;
       profilesGate = undefined;
       if (gate) await gate.gate;
-      return [{ id: BOT, status: 'active', canonicalSessionId: SESSION }];
+      return localProfiles;
     },
     changed() {}, accountPreferenceChanged() {}, peerInboxChanged() {}, accountChangesResumed() {},
     deliverClaimed: customDeliverClaimed ?? (async (_home, botId, message) => {
@@ -234,6 +236,7 @@ function startRuntime(t, closeDatabase, rows, cloudActor = {},
     host: {
       homes: createCompanionHomeRegistry(),
       openState: () => createCompanionCloudState({ filePath: '<fixture>', io: { read: () => null, write() {} } }),
+      ...savedState,
       readCloudSync: core?.readCloudSync ?? readRealCloudSync(),
       writeCloudSync: async (botId, enabled) => { syncSwitches.push({ botId, enabled }); },
       readValues: async () => {
@@ -308,7 +311,7 @@ function startRuntime(t, closeDatabase, rows, cloudActor = {},
     refuseNextActorLookup: () => { refuseActorLookups += 1; },
     holdNextActorLookup: gate => { actorLookupGate = gate; }, actorLookups: () => actorLookups,
     outliveCloudDirectory: () => { clock += 61_000; },
-    advanceClock: ms => { clock += ms; },
+    advanceClock: ms => { clock += ms; }, reconnect: () => { offline = false; }, removeProfile: () => { localProfiles = []; },
     connectWorkChannel, notifyWorkAvailable };
 }
 
@@ -369,6 +372,32 @@ test('a local-only companion stays out of cloud work while its cloud copy cannot
   assert.deepEqual(uploadedValues(writes), []);
   assert.deepEqual(importedSources(writes), []);
   assert.deepEqual(profileSyncs, []);
+});
+
+async function deleteWhileOffline(t, entry) {
+  const { closeDatabase } = await openProfileDatabase({});
+  const { openState, deferRetirement } = createCompanionCloudHostCore({ repairStateOnRead: false });
+  openState('https://chat.invalid', 'human').update(BOT, ACTOR, saved => { Object.assign(saved, entry); });
+  const f = startRuntime(t, closeDatabase, [], {}, { savedState: { openState, deferRetirement }, offline: true });
+  await f.runtime.refresh().catch(() => undefined);
+  await f.runtime.retire(BOT, { keepLocalProject: true });
+  f.removeProfile();
+  assert.deepEqual(f.writes, [], 'nothing reaches the cloud while it is unreachable');
+  f.reconnect();
+  await f.runtime.refresh();
+  await f.settle();
+  return f;
+}
+
+test('a companion deleted while the cloud is unreachable leaves the cloud after reconnecting', async t => {
+  const { actor, writes } = await deleteWhileOffline(t, { prefsSeeded: true });
+  assert.equal(actor.disabled, true);
+  assert.equal(writes.some(write => JSON.stringify(write.body).includes('keep_project')), true, 'the kept project is recorded');
+});
+
+test('deleting an offline copy of a companion that runs elsewhere leaves its cloud copy alone', async t => {
+  const { actor } = await deleteWhileOffline(t, { demoted: true });
+  assert.equal(actor.disabled, false);
 });
 
 async function switchOffWhileMirroring(t, gates, rows = []) {

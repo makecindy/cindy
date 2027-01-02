@@ -319,7 +319,7 @@ export function useProviderUsageSnapshots(
     : [];
   const source = existingSource ?? (commandCodeAgents.length ? 'command-code' : null);
   const pickerAccount = useModelPickerAccount(provider.id, scope.deviceId);
-  const { snapshot: localCodex } = useCodexRateLimits(local && reader === 'codex' && !pickerAccount, provider.id);
+  const { snapshot: localCodex } = useCodexRateLimits(local && reader === 'codex' && !pickerAccount, provider.id, { live: true });
   const localWeb = useAccountUsage(
     undefined,
     local && web && reader === 'codex' && !pickerAccount ? 'codex' : undefined,
@@ -368,8 +368,8 @@ export function useProviderUsageSnapshots(
     && accountUsage.result.error === 'no-credentials' ? commandCodeAgents[1] : undefined;
   const fallbackUsage = useProviderAccountUsage(fallbackAgent ? provider : undefined, fallbackAgent);
   const commandCodeResult = fallbackAgent ? fallbackUsage.result : accountUsage.result;
-  const localClaude = useClaudeSubscriptionUsage(local && reader === 'claude' && !pickerAccount, provider.id);
-  const localXai = useXaiSubscriptionUsage(local && source === 'xai', provider.id);
+  const localClaude = useClaudeSubscriptionUsage(local && reader === 'claude' && !pickerAccount, provider.id, { live: true });
+  const localXai = useXaiSubscriptionUsage(local && source === 'xai', provider.id, { live: true });
   const remoteCodex = useRemoteCodexAccountUsage(
     reader === 'codex' && !pickerAccount ? remoteDeviceId : null,
     provider.id,

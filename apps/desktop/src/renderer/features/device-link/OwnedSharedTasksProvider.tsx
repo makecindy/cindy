@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { startSharedTaskListPoller, type SharedTaskOwnedItem } from '@cindy/device-link';
+import { isScopedPeer, startSharedTaskListPoller, type SharedTaskOwnedItem } from '@cindy/device-link';
 import { useAuth } from '@/contexts/AuthContext';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { useIsSecondaryWindowWaitingForAssignment } from '@/lib/secondaryWindow';
@@ -121,7 +121,7 @@ export function OwnedSharedTasksProvider({ children }: { children: ReactNode }) 
       }
     });
     const offPeerReopened = window.electronAPI.deviceLink.onPeerLinkReopened?.(({ deviceId }) => {
-      if (current()) clearSharedTaskHostRemoteDisabled(deviceId);
+      if (current() && !isScopedPeer(deviceId)) clearSharedTaskHostRemoteDisabled(deviceId);
     });
     const offControlTarget = window.electronAPI.deviceLink.onControlTargetChanged?.(() => {
       if (!current()) return;

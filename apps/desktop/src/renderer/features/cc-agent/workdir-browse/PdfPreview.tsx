@@ -328,6 +328,10 @@ export function PdfPreview({
   const [query, setQuery] = useState('');
   const [matches, setMatches] = useState<number[] | null>(null);
   const searchGeneration = useRef(0);
+  const clearFindResults = useCallback(() => {
+    searchGeneration.current++;
+    setMatches(null);
+  }, []);
   const go = (page: number) => {
     if (!Number.isFinite(page)) {
       setPageInput(null);
@@ -457,8 +461,7 @@ export function PdfPreview({
       scrollContainerRef.current.scrollTop = 0;
       scrollContainerRef.current.scrollLeft = 0;
     }
-    setMatches(null);
-    searchGeneration.current++;
+    clearFindResults();
 
     const absPath = joinPath(workdir, relPath);
 
@@ -468,9 +471,9 @@ export function PdfPreview({
         if (cancelled) return;
         loadingTask = pdfjs.getDocument({
           data: bytes,
-          cMapUrl: '/pdfjs/cmaps/',
+          cMapUrl: new URL('./pdfjs/cmaps/', document.baseURI).href,
           cMapPacked: true,
-          standardFontDataUrl: '/pdfjs/standard_fonts/',
+          standardFontDataUrl: new URL('./pdfjs/standard_fonts/', document.baseURI).href,
         });
         loadingTask.onPassword = (update: (password: string) => void) => {
           if (!cancelled) {
@@ -504,7 +507,7 @@ export function PdfPreview({
       passwordReply.current = null;
       void loadingTask?.destroy();
     };
-  }, [workdir, relPath, localVersion, retry]);
+  }, [workdir, relPath, localVersion, retry, clearFindResults]);
 
   useEffect(() => {
     const host = pagesHostRef.current;
@@ -663,7 +666,10 @@ export function PdfPreview({
             aria-label={t('attachmentPreview.find')}
             placeholder={t('attachmentPreview.find')}
             value={query}
-            onChange={(event) => setQuery(event.target.value)}
+            onChange={(event) => {
+              clearFindResults();
+              setQuery(event.target.value);
+            }}
             className="min-w-0 flex-1 bg-transparent"
           />
           <button type="submit">
@@ -748,7 +754,10 @@ export function PdfPreview({
             </PreviewButton>
             <PreviewButton
               label={t('attachmentPreview.find')}
-              onClick={() => setFind((value) => !value)}
+              onClick={() => {
+                if (find) clearFindResults();
+                setFind(!find);
+              }}
             >
               <Search size={16} />
             </PreviewButton>

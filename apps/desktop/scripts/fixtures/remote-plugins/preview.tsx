@@ -365,7 +365,8 @@ const defaultApi: any = new Proxy(async () => null, {
                 version: 1,
                 communityPublication: true,
                 installFile: !uiPage?.ctx.case.startsWith('file-unavailable'),
-                ghosts,
+                ghosts: uiPage?.ctx.case.startsWith('account-reconnect')
+                  ? ghosts.map((ghost, index) => ({ ...ghost, accountReconnect: index ? 'source' : 'here' })) : ghosts,
                 ...(!query.has('old-projects') ? { projects: projectInventories.get(_device) } : {}),
                 market: {
                   items: [

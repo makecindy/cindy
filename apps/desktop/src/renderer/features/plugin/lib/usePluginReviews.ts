@@ -9,14 +9,16 @@ interface ReviewState {
   review?: MyPluginReview | null;
   authorPreview?: PluginReview['author'];
   summary?: PluginRatingSummary;
-  page?: Omit<PluginReviewsPage, 'textCount'>;
+  page?: Omit<PluginReviewsPage, 'textCount' | 'unrepliedCount'>;
   textCount?: number;
+  unrepliedCount?: number;
   textOnly: boolean;
+  unreplied: boolean;
   filterRevision: number;
   revision: number;
   busy: boolean;
 }
-const EMPTY: ReviewState = { revision: 0, busy: false, textOnly: true, filterRevision: 0 };
+const EMPTY: ReviewState = { revision: 0, busy: false, textOnly: true, unreplied: false, filterRevision: 0 };
 const states = new Map<string, ReviewState>();
 const listeners = new Map<string, Set<() => void>>();
 const flights = new Map<string, Promise<unknown>>();
@@ -85,8 +87,8 @@ export function usePluginRatingStatistics(item: PluginMarketItem | null | undefi
 
 export function usePluginReviews(
   request: PluginReviewTargetRequest | PluginReviewTarget,
-  { includePublic = false, includeMine = true, initialTextOnly = true, onChanged, installedVersion, refreshKey }: {
-    includePublic?: boolean; includeMine?: boolean; initialTextOnly?: boolean; onChanged?: () => void; installedVersion?: string; refreshKey?: string;
+  { includePublic = false, includeMine = true, initialTextOnly = true, initialUnreplied = false, onChanged, installedVersion, refreshKey }: {
+    includePublic?: boolean; includeMine?: boolean; initialTextOnly?: boolean; initialUnreplied?: boolean; onChanged?: () => void; installedVersion?: string; refreshKey?: string;
   } = {},
 ) {
   const ownerGeneration = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
@@ -109,17 +111,17 @@ export function usePluginReviews(
   const canWrite = includeMine && Boolean(target?.installedVersion && target.canReadOwnReview !== false);
   const key = target ? pluginReviewKey(target) : null;
   const state = useSyncExternalStore(useCallback(cb => subscribe(key, cb), [key]), useCallback(() => snapshot(key), [key]));
-  const { busy, textOnly, textCount } = state;
+  const { busy, textOnly, textCount, unreplied, unrepliedCount } = state;
   const memory = useContext(PluginDetailMemoryContext);
   useLayoutEffect(() => {
-    if (!memory || !includePublic || !key || !state.page || busy) return;
+    if (!memory || !includePublic || !key || !state.page || busy || unreplied) return;
     memory.reviews = { key, owner: ownerGeneration, page: state.page, textOnly, textCount };
     return () => { delete memory.reviews; };
-  }, [memory, includePublic, key, ownerGeneration, state.page, textOnly, textCount, busy]);
+  }, [memory, includePublic, key, ownerGeneration, state.page, textOnly, textCount, busy, unreplied]);
 
   useEffect(() => {
     const owner = getDataOwnerGeneration();
-    const scope = JSON.stringify([selectionKey, owner.dataOwnerId, owner.generation, reload, includePublic, includeMine, initialTextOnly, refreshKey]);
+    const scope = JSON.stringify([selectionKey, owner.dataOwnerId, owner.generation, reload, includePublic, includeMine, initialTextOnly, initialUnreplied, refreshKey]);
     const previous = loadedReview.current?.scope === scope ? loadedReview.current : null;
     let active = true;
     if (!previous) setLoading(true);
@@ -137,10 +139,16 @@ export function usePluginReviews(
         const sameReview = previous?.key === key && previous.canReadMine === canReadMine;
         if (includePublic && !sameReview) {
           const saved = memory?.reviews;
-          if (!reload && saved?.key === key && isDataOwnerGenerationCurrent(saved.owner)) {
-            publish(next, { page: saved.page, summary: saved.page.summary, textOnly: saved.textOnly, textCount: saved.textCount }, owner);
+          if (!reload && !initialUnreplied && saved?.key === key && isDataOwnerGenerationCurrent(saved.owner)) {
+            publish(next, { page: saved.page, summary: saved.page.summary, textOnly: saved.textOnly, textCount: saved.textCount, unreplied: false }, owner);
           } else {
-            publish(next, { page: undefined, textCount: undefined, textOnly: reload ? snapshot(key).textOnly : initialTextOnly }, owner);
+            publish(next, {
+              page: undefined,
+              textCount: undefined,
+              unrepliedCount: undefined,
+              textOnly: reload ? snapshot(key).textOnly : initialTextOnly,
+              unreplied: reload ? snapshot(key).unreplied : initialUnreplied,
+            }, owner);
           }
         }
         setResolved({ requestKey, target: next, owner, installedVersion });
@@ -160,13 +168,13 @@ export function usePluginReviews(
       finally { if (current()) setLoading(false); }
     })();
     return () => { active = false; };
-  }, [requestKey, selectionKey, ownerGeneration, reload, includePublic, includeMine, initialTextOnly, installedVersion, refreshKey, memory]);
+  }, [requestKey, selectionKey, ownerGeneration, reload, includePublic, includeMine, initialTextOnly, initialUnreplied, installedVersion, refreshKey, memory]);
 
   useEffect(() => {
     setLoadingMore(false);
     setPageError(null);
     return () => { pageFlight.current = null; };
-  }, [key, ownerGeneration, state.revision, textOnly]);
+  }, [key, ownerGeneration, state.revision, textOnly, unreplied]);
 
   function setTextOnly(checked: boolean) {
     if (!target || !resolved || busy || checked === textOnly) return;
@@ -174,15 +182,23 @@ export function usePluginReviews(
     publish(target, { textOnly: checked, page: undefined, filterRevision: snapshot(key).filterRevision + 1 }, resolved.owner);
   }
 
+  function setUnreplied(checked: boolean) {
+    if (!target || !resolved || busy || checked === unreplied) return;
+    setPublicError(null);
+    publish(target, { unreplied: checked, page: undefined, filterRevision: snapshot(key).filterRevision + 1 }, resolved.owner);
+  }
+
   const loadPublic = useCallback(async (next: PluginReviewTarget, cursor: string | null = null) => {
     const owner = getDataOwnerGeneration();
     const key = pluginReviewKey(next);
     const { revision, filterRevision } = snapshot(key);
-    const { textCount, ...page } = await readOnce(`page:${key}:${revision}:${filterRevision}:${textOnly}:${cursor ?? ''}`,
-      () => window.electronAPI.pluginMarket.reviews(next, cursor, textOnly));
+    const { textCount, unrepliedCount, ...page } = await readOnce(`page:${key}:${revision}:${filterRevision}:${textOnly}:${unreplied}:${cursor ?? ''}`,
+      () => unreplied
+        ? window.electronAPI.pluginMarket.reviews(next, cursor, textOnly, { unreplied: true })
+        : window.electronAPI.pluginMarket.reviews(next, cursor, textOnly));
     const latest = snapshot(key);
     if (!isDataOwnerGenerationCurrent(owner) || latest.revision !== revision ||
-        latest.filterRevision !== filterRevision || latest.textOnly !== textOnly) return;
+        latest.filterRevision !== filterRevision || latest.textOnly !== textOnly || latest.unreplied !== unreplied) return;
     const previous = latest.page;
     if (cursor ? previous?.nextCursor !== cursor : previous) return;
     const items = cursor && previous ? [...previous.items] : [];
@@ -193,8 +209,10 @@ export function usePluginReviews(
       items.push(item);
     }
     publish(next, { page: { ...page, items, nextCursor: page.nextCursor === cursor ? null : page.nextCursor },
-      summary: page.summary, textCount }, owner);
-  }, [textOnly]);
+      summary: page.summary,
+      ...(textCount === undefined ? {} : { textCount }),
+      ...(unrepliedCount === undefined ? {} : { unrepliedCount }) }, owner);
+  }, [textOnly, unreplied]);
 
   useEffect(() => {
     if (!includePublic || !target || !resolved || state.page) return;
@@ -240,6 +258,6 @@ export function usePluginReviews(
     }
   }, [target, nextCursor, busy, loadPublic]);
 
-  return { target, ...state, textOnly, setTextOnly, loading, ready, canWrite, error: error ?? publicError, loadingMore, pageError, save, loadMore,
+  return { target, ...state, textOnly, setTextOnly, unreplied, unrepliedCount, setUnreplied, loading, ready, canWrite, error: error ?? publicError, loadingMore, pageError, save, loadMore,
     retry: () => setReload(value => value + 1) };
 }

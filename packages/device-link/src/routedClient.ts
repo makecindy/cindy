@@ -14,6 +14,7 @@ import type { DeviceLinkPeerLinkSnapshot } from './directPath.js';
 import {
   isScopedPeer,
   parseSharedTaskPeer,
+  parseDeviceSharePeer,
   parseProviderSharePeer,
   type InvokePayload,
   type InvokeResultPayload,
@@ -25,11 +26,13 @@ import {
   type Envelope,
 } from './protocol.js';
 
-export interface ScopedConnectionScope { kind: 'shared-task' | 'provider-share'; resourceId: string; }
+export interface ScopedConnectionScope { kind: 'shared-task' | 'provider-share' | 'device-share'; resourceId: string; }
 interface ScopedConnection { connection: DeviceLinkClient; live: boolean; }
 function scopedKey(peer: string): string | null {
   const task = parseSharedTaskPeer(peer);
   if (task) return 'shared-task:' + task.sharedTaskId;
+  const device = parseDeviceSharePeer(peer);
+  if (device) return 'device-share:' + device.shareId;
   const provider = parseProviderSharePeer(peer);
   return provider ? 'provider-share:' + provider.shareId : null;
 }
@@ -47,7 +50,7 @@ export interface LegacyPeerConnectionOptions {
   primaryCapability?: string;
   prefersPrimary?(payload: unknown): boolean;
   openOnPrimary?(peer: string, payload: unknown, timeoutMs: number | undefined,
-    primary: () => Promise<LinkAcceptPayload>, options?: { preSend?: () => void }): Promise<LinkAcceptPayload>;
+    primary: () => Promise<LinkAcceptPayload>, options?: { preSend?: () => void; beforeDispatch?: () => void }): Promise<LinkAcceptPayload>;
   options: DeviceLinkClientOptions;
 }
 
@@ -97,7 +100,7 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
   }
 
   registerScopedConnection(scope: ScopedConnectionScope, options: DeviceLinkClientOptions | DeviceLinkClient | 'primary' | 'blocked'): () => void {
-    if (!['shared-task', 'provider-share'].includes(scope.kind) || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(scope.resourceId))
+    if (!['shared-task', 'provider-share', 'device-share'].includes(scope.kind) || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(scope.resourceId))
       throw new Error('INVALID_SCOPED_CONNECTION');
     const key = scope.kind + ':' + scope.resourceId;
     if (!this.scopedConnections.has(key) && this.scopedConnections.size >= 10_000) throw new Error('SCOPED_CONNECTION_LIMIT');
@@ -119,7 +122,7 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
   }
 
   releaseScopedConnectionPin(scope: ScopedConnectionScope): void {
-    if (!['shared-task', 'provider-share'].includes(scope.kind) || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(scope.resourceId)) return;
+    if (!['shared-task', 'provider-share', 'device-share'].includes(scope.kind) || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(scope.resourceId)) return;
     const key = scope.kind + ':' + scope.resourceId;
     const previous = this.scopedConnections.get(key);
     if (!previous) return;
@@ -152,6 +155,7 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
   private acceptsScopedEvent(connection: DeviceLinkClient, peer: string): boolean {
     const key = scopedKey(peer), owner = key && this.scopedConnections.get(key);
     if (owner) return owner.live && owner.connection === connection;
+    if (key?.startsWith('device-share:')) return false;
     return !this.extraScopedConnections().includes(connection);
   }
 
@@ -183,6 +187,7 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
   private routed(peer: string): DeviceLinkClient | null {
     const key = scopedKey(peer), scoped = key && this.scopedConnections.get(key);
     if (scoped) return !scoped.live ? this.retiredScopedConnection : scoped.connection === this ? null : scoped.connection;
+    if (key?.startsWith('device-share:')) return this.retiredScopedConnection;
     if (this.legacyRunning && this.crossAccountUsesLegacy() && isScopedPeer(peer)) return this.legacy;
     if (this.crossAccountRunning && isScopedPeer(peer)) return this.crossAccount;
     if (this.legacyRunning && !isScopedPeer(peer) && !this.legacyPrefersPrimary.has(peer)
@@ -292,11 +297,20 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
     for (const connection of this.extraScopedConnections()) connection.restartConnection(reason);
   }
 
-  override suspendConnectionsForSystemSleep(reason?: string, onHoldExpired?: () => void): void {
-    this.suspendForSystemSleep(reason, onHoldExpired);
-    if (this.crossAccountRunning) this.crossAccount?.suspendForSystemSleep(reason, onHoldExpired);
-    if (this.legacyRunning) this.legacy?.suspendForSystemSleep(reason, onHoldExpired);
-    for (const connection of this.extraScopedConnections()) connection.suspendForSystemSleep(reason, onHoldExpired);
+  override suspendConnectionsForSystemSleep(
+    ...args: Parameters<DeviceLinkClient['suspendForSystemSleep']>
+  ): void {
+    this.suspendForSystemSleep(...args);
+    if (this.crossAccountRunning) this.crossAccount?.suspendForSystemSleep(...args);
+    if (this.legacyRunning) this.legacy?.suspendForSystemSleep(...args);
+    for (const connection of this.extraScopedConnections()) connection.suspendForSystemSleep(...args);
+  }
+
+  override endSystemSleepHold(reason?: string): void {
+    super.endSystemSleepHold(reason);
+    if (this.crossAccountRunning) this.crossAccount?.endSystemSleepHold(reason);
+    if (this.legacyRunning) this.legacy?.endSystemSleepHold(reason);
+    for (const connection of this.extraScopedConnections()) connection.endSystemSleepHold(reason);
   }
 
   override connectAllNow(reason?: string, opts?: Parameters<DeviceLinkClient['connectNow']>[1]): void {
@@ -517,6 +531,10 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
     return this.routed(dst)?.isLinkReady(dst) ?? super.isLinkReady(dst);
   }
 
+  override hasOfflineDirectPath(dst: string): boolean {
+    return this.routed(dst)?.hasOfflineDirectPath(dst) ?? super.hasOfflineDirectPath(dst);
+  }
+
   override needsLinkRecovery(dst: string): boolean {
     return this.routed(dst)?.needsLinkRecovery(dst) ?? super.needsLinkRecovery(dst);
   }
@@ -558,6 +576,10 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
     return this.routed(dst)?.hasOnlyUnwrittenInvokeSkips(dst) ?? super.hasOnlyUnwrittenInvokeSkips(dst);
   }
 
+  override getReliableAckWaitMs(dst: string): number {
+    return this.routed(dst)?.getReliableAckWaitMs(dst) ?? super.getReliableAckWaitMs(dst);
+  }
+
   override getReliableSendQueueDepth(dst: string): number {
     return this.routed(dst)?.getReliableSendQueueDepth(dst) ?? super.getReliableSendQueueDepth(dst);
   }
@@ -589,7 +611,7 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
     dst: string,
     payload: unknown,
     timeoutMs?: number,
-    options?: { preSend?: () => void },
+    options?: { preSend?: () => void; beforeDispatch?: () => void },
   ): Promise<LinkAcceptPayload> {
     options?.preSend?.();
     const route = this.routed(dst);

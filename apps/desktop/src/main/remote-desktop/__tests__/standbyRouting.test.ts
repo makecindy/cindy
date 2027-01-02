@@ -301,8 +301,8 @@ function createStandbyHarness(options: {
 }
 
 describe('standby remote desktop routing', () => {
-  it('routes a locked Windows desktop to the embedded controller instead of standby', async () => {
-    const h = createStandbyHarness({ platform: 'win32', lockState: 'locked' });
+  it.each(['locked', 'unavailable'] as const)('keeps %s Windows input with the embedded controller', async (lockState) => {
+    const h = createStandbyHarness({ platform: 'win32', lockState });
     await h.route('phone', { op: 'capabilities' }, 'relay');
     expect(h.requestDesktop).not.toHaveBeenCalled();
     const lease = (await h.route('phone', { op: 'start', displayId: '1' }, 'relay')) as {
@@ -310,7 +310,9 @@ describe('standby remote desktop routing', () => {
     };
     expect(h.embedded.controller.hasLease(lease.lease)).toBe(true);
     expect(h.requestDesktop).not.toHaveBeenCalled();
+  });
 
+  it('keeps using standby on an unlocked Windows desktop', async () => {
     const unlocked = createStandbyHarness({ platform: 'win32', lockState: 'unlocked' });
     await expect(
       unlocked.route('phone', { op: 'start', displayId: '1' }, 'relay'),

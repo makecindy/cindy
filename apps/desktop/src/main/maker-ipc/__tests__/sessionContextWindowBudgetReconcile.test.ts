@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
   applyRuntimeSetModelChange: vi.fn(),
+  accessCatalog: { providers: [{ id: 'openai', models: { codex: [{ id: 'gpt-6.3-astra' }] } }] },
   sessionRow: { agentKind: 'cc' as string, model: 'grok-4.6', providerId: 'xd' } as {
     agentKind: string; model: string; providerId: string; agentDeviceId?: string | null; remoteHostId?: string | null;
   },
@@ -16,7 +17,6 @@ vi.mock('../../localDb/client/current.js', () => ({
   }),
 }));
 vi.mock('../../maker-host/session-provider-store.js', () => ({ getSessionProvider: () => 'xd' }));
-vi.mock('../../maker-host/active-catalog.js', () => ({ getActiveCatalog: () => ({}) }));
 vi.mock('../runtimeSetModel.js', () => ({ applyRuntimeSetModelChange: h.applyRuntimeSetModelChange }));
 
 import { createSessionContextWindowBudgetReconcile, type SessionContextWindowBudgetReconcilePorts } from '../sessionContextWindowBudgetReconcile.js';
@@ -31,6 +31,7 @@ afterEach(() => {
 
 const reconcileWith = (overrides: Partial<SessionContextWindowBudgetReconcilePorts>) => createSessionContextWindowBudgetReconcile({
   getMakerIfReady: () => ({ getSession: () => ({ model: 'grok-4.6' }) }) as never,
+  getCatalog: () => h.accessCatalog as never,
   readStoredSessionContextWindowBudget: async () => 300_000,
   contextWindowBudgetChangesEffectiveWindow: () => true,
   getPendingCredentialSwitchTarget: () => undefined,
@@ -126,5 +127,21 @@ describe('session context window budget reconciler', () => {
     await sessionContextWindowBudgetApplier('task-acp', { previous: null, next: 300_000 });
     expect(checkEffectiveWindow).not.toHaveBeenCalled();
     expect(h.applyRuntimeSetModelChange).not.toHaveBeenCalled();
+  });
+
+  it('passes the subscription-pool-projected access catalog to the effective-window check', async () => {
+    h.sessionRow = { agentKind: 'codex', model: 'gpt-6.3-astra', providerId: 'openai' };
+    h.applyRuntimeSetModelChange.mockImplementation(async () => ({ status: 'applied' as const }));
+    const checkEffectiveWindow = vi.fn(() => true);
+    const { sessionContextWindowBudgetApplier } = reconcileWith({
+      contextWindowBudgetChangesEffectiveWindow: checkEffectiveWindow,
+    });
+
+    await sessionContextWindowBudgetApplier('task-pool', { previous: 436_000, next: 218_000 });
+    expect(checkEffectiveWindow).toHaveBeenCalledWith(expect.objectContaining({
+      catalog: h.accessCatalog,
+      agent: 'codex',
+      modelId: 'gpt-6.3-astra',
+    }));
   });
 });

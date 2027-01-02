@@ -1,5 +1,6 @@
 import type { Maker, Session } from '@cindy/maker-core';
 import type { HostIpcHandlerContext, HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
+import { runOutsideDeviceLinkInvokeContext } from '../../../../desktop/src/main/device-link/invoke-context.js';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
 import type { DomainAdmissionLease } from '../../assembly/domain-admission.js';
 import { storedSessionOptions } from '../input-queue.mjs';
@@ -31,10 +32,16 @@ export interface HistoryReadRuntimePorts {
 
 export type HistoryNavigationPublisher = NonNullable<Parameters<typeof bindSessionHistoryTreeSource>[0]['navigation']>;
 
+type HandoffWindowResolver = Parameters<typeof bindSessionHistoryTreeSource>[0]['resolveHandoffWindow'];
 type HandoffRoute = { agentKind: string; model: string; providerId: string | null; agentDeviceId?: string | null };
 
 function unsupported(): never {
   throwIpcError('UNSUPPORTED_CAPABILITY', 'Guarded local task history unavailable');
+}
+
+export function createHandoffWindowResolver(recovery: HistoryReadRuntimePorts['contextRecovery']): HandoffWindowResolver {
+  return async (id, { model, remoteHostId, ...route }) =>
+    model && !remoteHostId ? await recovery()?.resolveHandoffWindow(id, { ...route, model }) ?? null : null;
 }
 
 type HistoryRuntimeBase = Omit<HistoryReadRuntimePorts, 'isDocumentCurrent' | 'isReplyTransportCurrent'>;
@@ -82,21 +89,19 @@ function historyRuntime(ports: HistoryRuntimeBase) {
       if (!row || current() !== pair || starting.has(id)) unsupported();
       starting.set(id, null);
       try {
-        const session = await pair.executor.restoreSession(id, storedSessionOptions(row), beforeStart, {
+        const session = await runOutsideDeviceLinkInvokeContext(() => pair.executor.restoreSession(id, storedSessionOptions(row), beforeStart, {
           assertStartCurrent: beforeStart,
           onCreated(created) { if (starting.get(id) === null) starting.set(id, created); },
           beforeListen(created) { if (starting.get(id) !== created) unsupported(); },
           afterListen() {},
-        });
+        }));
         if (starting.get(id) !== session) unsupported();
         return session;
       } finally {
         starting.delete(id);
       }
     },
-    async resolveHandoffWindow(id, { model, remoteHostId, ...route }) {
-      return model && !remoteHostId ? await ports.contextRecovery()?.resolveHandoffWindow(id, { ...route, model }) ?? null : null;
-    },
+    resolveHandoffWindow: createHandoffWindowResolver(() => ports.contextRecovery()),
     setLastAssistantTranscriptUuid(id, uuid) {
       (current() ?? unsupported()).executor.autoResumeHistory(id).setLastAssistantTranscriptUuid(id, uuid);
     },

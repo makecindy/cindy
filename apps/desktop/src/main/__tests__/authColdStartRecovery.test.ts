@@ -26,6 +26,7 @@ import {
 import { loggedOutAccountKeySet } from '../authAccountLogoutPolicy';
 import { reconcileSavedAccountMetadata } from '../authAccountMetadata';
 import { isDefinitiveRefreshError } from '../authRefreshError';
+import { scheduleUnrefTimeout } from '../utils/scheduleDeadline';
 import {
   awaitWithStartupTimeout,
   resolveColdStartTimeoutRecovery,
@@ -95,6 +96,7 @@ const names = new Set([
   'handleResume',
   'runLoginAction',
   'getLoginState',
+  'acceptsLoginDocument',
   'dispatchLoginAction',
   'enterLocalMode',
   'refreshSavedResourceSession',
@@ -108,6 +110,7 @@ const names = new Set([
 ]);
 const compiled = ts.transpileModule(
   `
+let loginLeave, loginPreviewRevision = 0, loginActionPromise = null, loginActionPromiseEpoch = null;
 let authStateEpoch = 0, loginFlowEpoch = 0, accessToken = null, currentUser = null;
 let activeAuthRealm = 'global', pendingAuthRealm = null, loginFlowState = null, providerConfig = null;
 let pendingAccountToken = null, pendingAccountRefreshToken = null, pendingAccountMemberships = [];
@@ -115,7 +118,7 @@ let accountDeletionRestoredNoticePending = false, confirmedAccountDeletionCreden
 let coldStartAuthInFlight = null, coldStartRetryWait = null, refreshTimer = null;
 let enterpriseGuestSignIn = null, cloudGuestReconnectStarted = false;
 let coldStartRecoveryStopped = false, coldStartRetryState = null;
-let localSessionBlock, coldStartRecoveryActive = false, coldStartGateTimedOut = false, stopColdStartNetworkWatch = null;
+let localSessionBlock, coldStartRecoveryActive = false, coldStartGateTimedOut = false, coldStartRefreshAccepted = false, stopColdStartNetworkWatch = null;
 const COLD_START_CREDENTIAL_RECOVERY_KEY = '__reconcile__';
 let credentialEncryptionUnavailable = false;
 let lastAcceptedRefreshToken = null, persistedRefreshTokenNeedsIdentityCheck = false;
@@ -174,7 +177,7 @@ ${source.statements
   .join('\n')}
 return {
   productionAccountFreeOwnerCommit,
-  fetch: apiFetch, start: initialize, getLoginState, dispatchLoginAction, enterLocalMode, runtimeRefresh: refresh, reset: () => runLoginAction({ type: 'reset' }),
+  fetch: apiFetch, start: initialize, getLoginState, dispatchLoginAction, runLoginAction, enterLocalMode, runtimeRefresh: refresh, reset: () => runLoginAction({ type: 'reset' }),
   manualLogin: () => runLoginAction({ type: 'discover', identifier: 'test@example.invalid' }),
   state: snapshotAuthState,
   useProductionCandidates: () => { readStoredRefreshTokenCandidates = productionReadStoredRefreshTokenCandidates; },
@@ -263,6 +266,7 @@ function setup(random = 0, useRealSnapshots = false) {
   });
   const authClient = {
     discover: vi.fn(),
+    verifyCode: vi.fn(async () => ({ status: 'ok', accessToken: 'test-access', refreshToken: 'test-refresh', membership })),
     refreshAccount: vi.fn(async () => ({ accountToken: 'test-passport-access', accountRefreshToken: 'test-passport-rotated' })),
     exchangeAccountMembership: vi.fn(async () => ok.data),
   };
@@ -297,6 +301,8 @@ function setup(random = 0, useRealSnapshots = false) {
     watchCloudGuestReconnect: vi.fn<(...args: any[]) => Promise<void>>(async () => {}),
     markCloudGuestSaved: vi.fn(async () => {}),
     completeLogin: vi.fn(async () => ({ step: 'completed' })),
+    acceptLoginOutcome: vi.fn(async () => ({ step: 'completed' })),
+    probeCredentialEncryptionBackend: vi.fn(() => ({ ok: true })),
     isAuthFlowBusy: () => false,
     AUTH_SESSION_KEY,
     isPersistedSecretAbsent: (key: string) => key !== AUTH_SESSION_KEY || !saved.session,
@@ -352,6 +358,7 @@ function setup(random = 0, useRealSnapshots = false) {
       saved.session = { version: 1, realm, refreshToken };
     },
     accessTokenRefreshDelayMs,
+    scheduleUnrefTimeout,
     AuthRefreshBackoff: class extends AuthRefreshBackoff {
       constructor() {
         super(
@@ -702,6 +709,193 @@ describe('saved login recovery after startup network failure', () => {
     expect(h.deps.onStartupFallback).toHaveBeenCalledTimes(3);
     expect(h.state().localSessionBlock).toBeUndefined();
     expect(h.state().recoveringSession).toBe(false);
+  });
+
+  it('preserves reset recovery result through dispatchLoginAction when localSessionBlock clears and rejects aborted document', async () => {
+    const h = setup();
+    h.saved.session = null;
+    const busy = Object.assign(new Error('boundary busy'), { localSessionBlock: 'other-instance' as const });
+    h.deps.onStartupFallback.mockRejectedValueOnce(busy);
+    const startup = h.start();
+    await vi.advanceTimersByTimeAsync(1000);
+    await expect(startup).resolves.toMatchObject({ localSessionBlock: 'other-instance', recoveringSession: true });
+    const live = new AbortController();
+    await expect(h.dispatchLoginAction({ type: 'reset' }, live.signal)).resolves.toMatchObject({
+      success: true,
+      state: { step: 'identifier' },
+    });
+    expect(h.state().localSessionBlock).toBeUndefined();
+    expect(h.state().recoveringSession).toBe(false);
+    const aborted = new AbortController();
+    aborted.abort();
+    await expect(h.dispatchLoginAction({ type: 'reset' }, aborted.signal)).resolves.toEqual({
+      success: false,
+      code: 'AUTH_FLOW_SUPERSEDED',
+      state: null,
+    });
+  });
+
+  it.each(['other-instance', 'unavailable'] as const)(
+    'surfaces localSessionBlock=%s from manual login commit failure and clears it on reset',
+    async (block) => {
+      const h = setup(0, true);
+      h.saved.session = null;
+      await h.start();
+      const lockError = Object.assign(
+        new Error('Ghost skill projection boundary lock is busy or unavailable'),
+        { localSessionBlock: block },
+      );
+      h.deps.acceptLoginOutcome.mockRejectedValueOnce(lockError);
+      const pushed: ReturnType<typeof h.state>[] = [];
+      h.deps.notifyRenderer.mockClear();
+      h.deps.notifyRenderer.mockImplementation(() => {
+        pushed.push(h.state());
+      });
+
+      const result = await h.runLoginAction({
+        type: 'verify-code',
+        kind: 'email',
+        identifier: 'user@example.invalid',
+        code: '123456',
+      });
+
+      expect(result).toEqual({
+        success: false,
+        code: 'AUTH_SERVICE_UNAVAILABLE',
+        state: { step: 'error', code: 'AUTH_SERVICE_UNAVAILABLE', recoverTo: 'identifier' },
+      });
+      expect(h.state()).toMatchObject({
+        mode: 'signed-out',
+        canEnterApp: false,
+        recoveringSession: true,
+        localSessionBlock: block,
+      });
+      expect(pushed.at(-1)).toMatchObject({
+        mode: 'signed-out',
+        recoveringSession: true,
+        localSessionBlock: block,
+      });
+      expect(h.deps.log.warn).toHaveBeenCalledWith(
+        `login action failed action=verify-code status=0 code=AUTH_SERVICE_UNAVAILABLE serverCode=none retryKnown=no requestId=none localSessionBlock=${block}`,
+      );
+
+      h.deps.isGhostSkillProjectionBoundaryStableForOwner.mockReturnValue(true);
+      await expect(h.reset()).resolves.toMatchObject({ success: true, state: { step: 'identifier' } });
+      expect(h.state().localSessionBlock).toBeUndefined();
+      expect(h.state().recoveringSession).toBe(false);
+    },
+  );
+
+  it('logs a controlled errorName without raw error text for unexpected non-AuthApiError login failures', async () => {
+    const h = setup(0, true);
+    h.saved.session = null;
+    await h.start();
+    const secretMarker = 'sensitive-path-or-token';
+    h.deps.acceptLoginOutcome.mockRejectedValueOnce(new TypeError(secretMarker));
+
+    const result = await h.runLoginAction({
+      type: 'verify-code',
+      kind: 'email',
+      identifier: 'user@example.invalid',
+      code: '123456',
+    });
+
+    expect(result.success).toBe(false);
+    expect(result.code).toBe('AUTH_REQUEST_FAILED');
+    const warnLine = h.deps.log.warn.mock.calls.at(-1)?.[0] as string;
+    expect(warnLine).toBe(
+      'login action failed action=verify-code status=0 code=AUTH_REQUEST_FAILED serverCode=none retryKnown=no requestId=none errorName=TypeError',
+    );
+    expect(warnLine).not.toContain(secretMarker);
+
+    const unsafeNameError = new Error('boom');
+    unsafeNameError.name = 'Custom Error /Users/secret\nnewline';
+    h.deps.acceptLoginOutcome.mockRejectedValueOnce(unsafeNameError);
+    await h.runLoginAction({
+      type: 'verify-code',
+      kind: 'email',
+      identifier: 'user@example.invalid',
+      code: '123456',
+    });
+    const sanitizedWarnLine = h.deps.log.warn.mock.calls.at(-1)?.[0] as string;
+    expect(sanitizedWarnLine).toBe(
+      'login action failed action=verify-code status=0 code=AUTH_REQUEST_FAILED serverCode=none retryKnown=no requestId=none errorName=unknown',
+    );
+    expect(sanitizedWarnLine).not.toContain('/Users/secret');
+  });
+
+  it('keeps active local mode intact when add-account login hits localSessionBlock', async () => {
+    const h = setup(0, true);
+    h.saved.session = null;
+    h.deps.getActiveAppSession.mockReturnValue({ mode: 'local', dataOwnerId: 'test-local' });
+    h.deps.isGhostSkillProjectionBoundaryStableForOwner.mockReturnValue(true);
+    await h.start();
+    expect(h.state()).toMatchObject({ mode: 'local', dataOwnerId: 'test-local', canEnterApp: true });
+
+    const lockError = Object.assign(
+      new Error('Ghost skill projection boundary lock is busy or unavailable'),
+      { localSessionBlock: 'other-instance' },
+    );
+    h.deps.acceptLoginOutcome.mockRejectedValueOnce(lockError);
+    h.deps.notifyRenderer.mockClear();
+
+    const result = await h.runLoginAction({
+      type: 'verify-code',
+      kind: 'email',
+      identifier: 'user@example.invalid',
+      code: '123456',
+    });
+
+    expect(result.success).toBe(false);
+    expect(result.code).toBe('AUTH_SERVICE_UNAVAILABLE');
+    expect(h.deps.notifyRenderer).not.toHaveBeenCalled();
+    expect(h.state()).toMatchObject({
+      mode: 'local',
+      dataOwnerId: 'test-local',
+      canEnterApp: true,
+      recoveringSession: false,
+    });
+    expect(h.state().localSessionBlock).toBeUndefined();
+  });
+
+  it('does not leave orphaned localSessionBlock when coldStartAuthInFlight is still settling', async () => {
+    const h = setup(0, true);
+    let resolvePendingRefresh!: (value: { ok: false; status: 0; data: null }) => void;
+    h.request.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolvePendingRefresh = resolve;
+        }),
+    );
+    const startup = h.start();
+    await vi.advanceTimersByTimeAsync(20_000);
+    await startup;
+
+    const lockError = Object.assign(
+      new Error('Ghost skill projection boundary lock is busy or unavailable'),
+      { localSessionBlock: 'unavailable' },
+    );
+    h.deps.acceptLoginOutcome.mockRejectedValueOnce(lockError);
+    h.deps.notifyRenderer.mockClear();
+
+    const result = await h.runLoginAction({
+      type: 'verify-code',
+      kind: 'email',
+      identifier: 'user@example.invalid',
+      code: '123456',
+    });
+
+    expect(result.success).toBe(false);
+    expect(result.code).toBe('AUTH_SERVICE_UNAVAILABLE');
+    expect(h.state().localSessionBlock).toBeUndefined();
+    expect(h.state().recoveringSession).toBe(false);
+    expect(h.deps.log.warn).toHaveBeenCalledWith(
+      'login action failed action=verify-code status=0 code=AUTH_SERVICE_UNAVAILABLE serverCode=none retryKnown=no requestId=none localSessionBlock=unavailable',
+    );
+
+    resolvePendingRefresh({ ok: false, status: 0, data: null });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.state().localSessionBlock).toBeUndefined();
   });
 
   it.each([false, true])('drops only the resolved lock warning during offline retries (stable=%s)', async (stable) => {

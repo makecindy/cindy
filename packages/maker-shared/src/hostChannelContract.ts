@@ -37,6 +37,14 @@ export const HOST_BROWSER_SETTINGS_ACTIONS = {
   'probe-source-read': 'probeSourceRead', 'open-extension-store': 'openExtensionStore',
 } as const;
 
+function sharedExecutionOptions(input: unknown) {
+  const options = (input ?? {}) as Record<string, unknown>;
+  return {
+    ...(Object.hasOwn(options, 'sharedExecutionConfirmed') && { sharedExecutionConfirmed: options.sharedExecutionConfirmed }),
+    ...(Object.hasOwn(options, 'sharedExecutionReceipt') && { sharedExecutionReceipt: options.sharedExecutionReceipt }),
+  };
+}
+
 export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
   ...Object.entries(HOST_BROWSER_SETTINGS_ACTIONS).map(([action, handler]) => ({
     desktopChannel: `browser-backend:${action}`,
@@ -603,7 +611,7 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     desktopChannel: 'auth:logout',
     webPath: 'auth.logout',
     hostPath: '/api/auth/logout',
-    body: () => ({}),
+    body: ([options]) => sharedExecutionOptions(options),
   },
   {
     desktopChannel: 'auth:refresh',
@@ -625,7 +633,10 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     desktopChannel: 'auth:accounts:list',
     webPath: 'auth.accounts.list',
     hostPath: '/api/auth/accounts/list',
-    body: () => ({}),
+    body: ([input]) => {
+      const { leaveAction, accountKey } = (input ?? {}) as Record<string, unknown>;
+      return leaveAction === undefined ? {} : { leaveAction, ...(accountKey !== undefined && { accountKey }) };
+    },
     trustedRenderer: true,
   },
   {
@@ -641,6 +652,7 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     hostPath: '/api/auth/accounts/switch',
     body: ([accountKey, options]) => ({
       accountKey,
+      ...sharedExecutionOptions(options),
       ...((options as { interruptConfirmed?: unknown } | null | undefined)?.interruptConfirmed === true
         ? { interruptConfirmed: true }
         : {}),
@@ -652,7 +664,7 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     desktopChannel: 'auth:accounts:begin-add',
     webPath: 'auth.accounts.beginAdd',
     hostPath: '/api/auth/accounts/add/begin',
-    body: () => ({}),
+    body: ([options]) => sharedExecutionOptions(options),
     trustedRenderer: true,
   },
   {

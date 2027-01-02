@@ -14,6 +14,7 @@ export function isTaskEditor(value: unknown): value is TaskEditor {
 export interface OpenPathResult {
   success: boolean;
   error?: string;
+  revealed?: true;
   failureKind?: 'ipc_lifecycle';
 }
 

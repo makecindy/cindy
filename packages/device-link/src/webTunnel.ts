@@ -2,8 +2,9 @@ import { isSshTunnelId, sshTunnelChunkBytes } from './sshTunnel.js';
 
 export const WEB_TUNNEL_CHANNEL = 'device-link:web-tunnel:v1';
 export const WEB_TUNNEL_MAX_CHUNK_BYTES = 32 * 1024;
-export const WEB_TUNNEL_MAX_PORTS_PER_CONTROLLER = 4;
-export const WEB_TUNNEL_MAX_CONNECTIONS_PER_CONTROLLER = 16;
+export const WEB_TUNNEL_MAX_PORTS_PER_CONTROLLER = 12;
+export const WEB_TUNNEL_MAX_CONNECTIONS_PER_CONTROLLER = 32;
+export const WEB_TUNNEL_MAX_LINKED_ORIGINS = 3;
 export const WEB_TUNNEL_READ_WAIT_MS = 10_000;
 export const WEB_TUNNEL_IDLE_MS = 30 * 60_000;
 
@@ -12,14 +13,14 @@ export type WebTunnelHost = 'localhost' | '127.0.0.1';
 export interface WebTunnelAddress { host: WebTunnelHost; port: number }
 
 export type WebTunnelRequest =
-  | { action: 'authorize'; sessionId: string; host: WebTunnelHost; port: number }
+  | { action: 'authorize'; sessionId: string; host: WebTunnelHost; port: number; pluginPreview?: true }
   | { action: 'open'; grantId: string; tunnelId: string }
   | { action: 'write'; tunnelId: string; seq: number; data: string }
   | { action: 'read'; tunnelId: string; offset: number }
   | { action: 'close'; tunnelId: string }
   | { action: 'release'; grantId: string };
 
-export interface WebTunnelAuthorizeReply { grantId: string }
+export interface WebTunnelAuthorizeReply { grantId: string; linkedOrigins?: string[] }
 export interface WebTunnelReleaseReply { released: true }
 
 const ERROR_CODES = [
@@ -62,6 +63,21 @@ export function webTunnelAddress(value: unknown): WebTunnelAddress | null {
   return isPort(port) ? { host: url.hostname, port } : null;
 }
 
+export function webTunnelOrigin({ host, port }: WebTunnelAddress): string {
+  return `http://${host}${port === 80 ? '' : `:${port}`}`;
+}
+
+export function parseWebTunnelLinkedOrigins(value: unknown): string[] | null {
+  if (!Array.isArray(value) || value.length > WEB_TUNNEL_MAX_LINKED_ORIGINS) return null;
+  const origins = new Set<string>();
+  for (const entry of value) {
+    const address = webTunnelAddress(entry);
+    if (!address || webTunnelOrigin(address) !== entry) return null;
+    origins.add(entry);
+  }
+  return origins.size === value.length ? [...origins] : null;
+}
+
 export function textMentionsWebAddress(text: string, address: WebTunnelAddress): boolean {
   const host = address.host.replace(/\./g, '\\.');
   const port = address.port === 80 ? '(?::80)?' : `:${address.port}`;
@@ -74,7 +90,9 @@ export function parseWebTunnelRequest(value: unknown): WebTunnelRequest | null {
   switch (root.action) {
     case 'authorize':
       return typeof root.sessionId === 'string' && SESSION_ID.test(root.sessionId) && isHost(root.host) && isPort(root.port)
-        ? { action: 'authorize', sessionId: root.sessionId, host: root.host, port: root.port } : null;
+        && (root.pluginPreview === undefined || root.pluginPreview === true)
+        ? { action: 'authorize', sessionId: root.sessionId, host: root.host, port: root.port,
+            ...(root.pluginPreview === true ? { pluginPreview: true as const } : {}) } : null;
     case 'release': return isSshTunnelId(root.grantId) ? { action: 'release', grantId: root.grantId } : null;
     case 'open':
       return isSshTunnelId(root.grantId) && isSshTunnelId(root.tunnelId)
@@ -94,7 +112,9 @@ export function parseWebTunnelRequest(value: unknown): WebTunnelRequest | null {
 
 export function parseWebTunnelAuthorizeReply(value: unknown): WebTunnelAuthorizeReply | null {
   const root = record(value);
-  return root && isSshTunnelId(root.grantId) ? { grantId: root.grantId } : null;
+  if (!root || !isSshTunnelId(root.grantId)) return null;
+  const linkedOrigins = parseWebTunnelLinkedOrigins(root.linkedOrigins);
+  return { grantId: root.grantId, ...(linkedOrigins ? { linkedOrigins } : {}) };
 }
 
 export function webTunnelErrorCode(message: unknown): WebTunnelErrorCode | null {

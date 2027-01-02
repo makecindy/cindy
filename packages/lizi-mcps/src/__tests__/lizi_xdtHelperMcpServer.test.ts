@@ -1488,7 +1488,7 @@ describe("cindy_helper MCP server", () => {
         queued_count: 0,
         queue: [],
       });
-      expect(listSessionQueue).toHaveBeenCalledWith("session-1");
+      expect(listSessionQueue).toHaveBeenCalledWith("session-1", "dispatcher-session");
     } finally {
       await client.close();
       await server.close();
@@ -2383,7 +2383,13 @@ it('keeps the control directory compact and reports gaps and invalid continuatio
     expect((root.domains as unknown[]).length).toBe(13);
     expect(JSON.stringify(root).length).toBeLessThan(2500);
     expect(await read({ key: 'mobile.preferences' })).toMatchObject({ control: { availability: 'not_exposed', operations: [] } });
-    expect(await read({ key: 'teammates.profile' })).toMatchObject({ control: { availability: 'unavailable_in_context', operations: [] } });
+    const buddySettings = await read({ toolQuery: '伙伴性格与工作规则' });
+    expect((buddySettings.items as Array<{ key: string }>)[0]?.key).toBe('teammates.profile');
+    expect(await read({ key: 'teammates.profile' })).toMatchObject({ control: {
+      availability: 'unavailable_in_context', operations: [], notes: expect.stringMatching(
+        /桌面端：.*右上角「设置」→「性格与说话习惯」。iOS \/ Android：.*「伙伴设置」→「资料与性格」.*鸿蒙端.*没有直接编辑 AGENTS\.md.*勿提供应用级「个性化」链接/,
+      ),
+    } });
     expect(await read({ key: 'native.set_current_session_title' })).toMatchObject({ control: { operations: [expect.objectContaining({ name: 'set_current_session_title' })] } });
     const entries = await client.listTools();
     expect(entries.tools.find(tool => tool.name === 'list_tools')?.description).not.toContain('send_to_session');
@@ -2690,11 +2696,12 @@ describe('cindy_helper groups progressive tools', () => {
       listThreads: vi.fn(async input => ({ ok: true as const, echoed: input })),
       sendMessage: vi.fn(async input => ({ ok: true as const, echoed: input })),
       replyThread: vi.fn(async input => ({ ok: true as const, echoed: input })),
+      setAvatar: vi.fn(async input => ({ ok: true as const, echoed: input })),
       setReaction: vi.fn(async input => ({ ok: true as const, echoed: input })),
     };
   }
 
-  it('discovers groups tools lazily without inline schemas, preserves remote companion access, and routes all 8 operations', async () => {
+  it('discovers groups tools lazily without inline schemas, preserves remote companion access, and routes all 9 operations', async () => {
     const groupChat = makeGroupCallbacks();
     const ctx: LiziMcpSessionContext = {
       agentKind: 'codex',
@@ -2727,6 +2734,7 @@ describe('cindy_helper groups progressive tools', () => {
         'send_group_message',
         'reply_group_thread',
         'set_group_reaction',
+        'set_group_avatar',
       ]);
       for (const tool of listed.tools) {
         expect(tool.inputSchema).toBeUndefined();
@@ -2738,8 +2746,30 @@ describe('cindy_helper groups progressive tools', () => {
       expect(described.tool?.name).toBe('search_group_messages');
       expect(described.tool?.inputSchema).toMatchObject({ type: 'object' });
 
+      for (const toolName of ['send_group_message', 'reply_group_thread']) {
+        const attachmentTool = parsePayload(
+          await client.callTool({ name: 'list_tools', arguments: { name: toolName } }),
+        ) as {
+          ok: boolean;
+          tool?: {
+            name: string;
+            description?: string;
+            inputSchema?: { properties?: { attachments?: { description?: string } } };
+          };
+        };
+        expect(attachmentTool.ok).toBe(true);
+        expect(attachmentTool.tool?.description).toContain('用户在私聊里发的文件可直接传它的本机路径');
+        expect(attachmentTool.tool?.inputSchema?.properties?.attachments?.description).toContain(
+          '用户在私聊里发的文件本机路径',
+        );
+      }
+
       const call = async (name: string, args: Record<string, unknown>) =>
         parsePayload(await client.callTool({ name: 'call_tool', arguments: { name, args } }));
+      const image = 'cindy-media://blobs/' + 'a'.repeat(64) + '.png';
+      expect(await call('set_group_avatar', { image })).toMatchObject({
+        ok: true, echoed: { callerSessionId: 'session-alpha', image },
+      });
 
       expect(await call('list_groups', { query: '产品', include_archived: true })).toMatchObject({
         ok: true,
@@ -2810,6 +2840,51 @@ describe('cindy_helper groups progressive tools', () => {
       expect(followed).toMatchObject({ ok: true, echoed: { groupId: SAMPLE_GROUP_ID, text: '选 A 还是 B？', followReplies: true } });
       const plain = await call('send_group_message', { group_id: SAMPLE_GROUP_ID, text: '普通消息', follow_replies: false });
       expect((plain as { echoed: Record<string, unknown> }).echoed).not.toHaveProperty('followReplies');
+      const pluginId = 'c' + 'a'.repeat(24);
+      expect(await call('send_group_message', { group_id: SAMPLE_GROUP_ID, plugin_id: pluginId, as_teammate: true }))
+        .toMatchObject({ ok: true, echoed: { groupId: SAMPLE_GROUP_ID, pluginId, text: '', asTeammate: true } });
+      expect(
+        await call('send_group_message', {
+          group_id: SAMPLE_GROUP_ID,
+          attachments: ['charts/report.png', 'cindy-media://blobs/' + 'a'.repeat(64) + '.png'],
+          as_teammate: true,
+        }),
+      ).toMatchObject({
+        ok: true,
+        echoed: {
+          callerSessionId: 'session-alpha',
+          groupId: SAMPLE_GROUP_ID,
+          text: '',
+          attachments: ['charts/report.png', 'cindy-media://blobs/' + 'a'.repeat(64) + '.png'],
+          asTeammate: true,
+        },
+      });
+      expect(
+        await call('reply_group_thread', {
+          target_message_id: SAMPLE_MSG_ID,
+          attachments: ['summary.pdf'],
+          as_teammate: true,
+        }),
+      ).toMatchObject({
+        ok: true,
+        echoed: {
+          callerSessionId: 'session-alpha',
+          targetMessageId: SAMPLE_MSG_ID,
+          text: '',
+          attachments: ['summary.pdf'],
+          asTeammate: true,
+        },
+      });
+      expect(await call('send_group_message', { group_id: SAMPLE_GROUP_ID })).toMatchObject({
+        ok: false,
+        errorCode: 'INVALID_PARAMS',
+      });
+      expect(await call('reply_group_thread', { target_message_id: SAMPLE_MSG_ID })).toMatchObject({
+        ok: false,
+        errorCode: 'INVALID_PARAMS',
+      });
+      expect(await call('reply_group_thread', { target_message_id: SAMPLE_MSG_ID, plugin_id: pluginId, text: '试试这个', as_teammate: true }))
+        .toMatchObject({ ok: true, echoed: { targetMessageId: SAMPLE_MSG_ID, pluginId, text: '试试这个', asTeammate: true } });
       expect(
         await call('reply_group_thread', {
           target_message_id: SAMPLE_MSG_ID,
@@ -2953,12 +3028,89 @@ describe('cindy_helper groups progressive tools', () => {
         };
         expect(res.items[0]?.key, `query=${query}`).toBe('native.get_task_digest');
       }
-
       for (const query of ['查询群历史对话', '群历史', '引用回复', '回复话题', '生成话题', 'thread', '群聊消息搜索', '搜群', '群消息']) {
         const res = parsePayload(await client.callTool({ name: 'list_tools', arguments: { query } })) as {
           items: Array<{ key: string }>;
         };
         expect(res.items[0]?.key, `query=${query}`).toBe('groups.messages');
+      }
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
+  it('ranks get_task_digest and list_session_queue aliases without stealing cross-domain queries', async () => {
+    const server = createXdtHelperMcpServer(
+      {
+        groupChat: makeGroupCallbacks(),
+        history: {
+          listWorkdirs: vi.fn(),
+          listSessions: vi.fn(),
+          getMessages: vi.fn(),
+          searchChatHistory: vi.fn(),
+          taskDigest: vi.fn(),
+        },
+        sessionQueue: {
+          listSessionQueue: vi.fn(),
+          listSessionQueuedCounts: vi.fn(),
+        },
+        sessionControl: {
+          updateQueuedMessage: vi.fn(),
+          cancelQueuedMessage: vi.fn(),
+          steerQueuedMessage: vi.fn(),
+          moveQueuedMessage: vi.fn(),
+          holdQueuedMessage: vi.fn(),
+          releaseQueueHold: vi.fn(),
+          steerSession: vi.fn(),
+          stopSessionTurn: vi.fn(),
+          getSessionRuntime: vi.fn(),
+          setSessionRuntime: vi.fn(),
+        },
+        hostDiagnostics: {
+          getPluginRuntimeStatus: vi.fn(),
+          readHostLogs: vi.fn(),
+        },
+        setSessionsStatus: vi.fn(),
+        completeSessions: vi.fn(),
+        openSession: vi.fn(),
+        sendToSession: vi.fn(),
+        resolveSurface: async () => 'default',
+      },
+      { agentKind: 'claude-code', workingDir: '/workspace', sessionId: 'combined-discovery' },
+    );
+    const client = new Client({ name: 'combined-discovery-test', version: '1' });
+    const [ct, st] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(st), client.connect(ct)]);
+    try {
+      const expectedTopKey: Array<[string, string]> = [
+        ['最新助手回复', 'native.get_task_digest'],
+        ['待回答的问题', 'native.get_task_digest'],
+        ['任务摘要', 'native.get_task_digest'],
+        ['已知本机任务编号，怎样一次取得当前动作和排队数？', 'native.get_task_digest'],
+        ['按任务 id 看当前动作和排队数', 'native.get_task_digest'],
+        ['查这件任务现在在做什么、有几条排队', 'native.get_task_digest'],
+        ['有几条排队', 'native.get_task_digest'],
+        ['还有几条排队', 'native.get_task_digest'],
+        ['还有多少条排队', 'native.get_task_digest'],
+        ['排队多少', 'native.get_task_digest'],
+        ['查看排队消息明细', 'native.list_session_queue'],
+        ['有哪些排队消息', 'native.list_session_queue'],
+        ['列出这几条排队消息的内容', 'native.list_session_queue'],
+        ['查看队列明细', 'native.list_session_queue'],
+        ['插件现在在做什么', 'tools.plugins'],
+        ['插件当前状态', 'tools.plugins'],
+        ['收件箱有哪些待答问题', 'tasks.inbox'],
+        ['待处理收件箱', 'tasks.inbox'],
+        ['查聊天记录中的最新回复', 'tasks.history'],
+        ['查历史聊天记录', 'tasks.history'],
+        ['current model', 'tasks.runtime'],
+      ];
+      for (const [query, expectedKey] of expectedTopKey) {
+        const res = parsePayload(await client.callTool({ name: 'list_tools', arguments: { query } })) as {
+          items: Array<{ key: string }>;
+        };
+        expect(res.items[0]?.key, `query=${query}`).toBe(expectedKey);
       }
     } finally {
       await client.close();
@@ -3048,6 +3200,12 @@ describe('cindy_helper groups progressive tools', () => {
     const client = new Client({ name: "queue-context-test", version: "0.0.0" });
     await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
     try {
+      for (const query of ["查看排队消息明细", "有哪些排队消息"]) {
+        const queueDiscovery = parsePayload(await client.callTool({
+          name: "list_tools", arguments: { query },
+        })) as { items: Array<{ key: string }> };
+        expect(queueDiscovery.items[0]?.key, `query=${query}`).toBe("native.list_session_queue");
+      }
       const queueRes = parsePayload(await client.callTool({
         name: "call_tool",
         arguments: { name: "list_session_queue", args: { session_id: "allowed-target" } },

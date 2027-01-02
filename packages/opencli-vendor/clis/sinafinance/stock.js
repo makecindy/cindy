@@ -112,10 +112,10 @@ cli({
             return [{ Symbol: sym.toUpperCase(), Name: f[0], Price: f[3], Change: chg, ChangePercent: chgPct, Open: f[1], High: f[4], Low: f[5], Volume: f[8], MarketCap: '' }];
         }
         if (best.market === MARKET_HK) {
-            // [2]=price [4]=high [5]=low [6]=open [7]=change [8]=change% [11]=volume
-            return [{ Symbol: best.symbol, Name: f[1], Price: f[2], Change: f[7], ChangePercent: f[8] + '%', Open: f[6], High: f[4], Low: f[5], Volume: f[11], MarketCap: '' }];
+            // [2]=open [4]=high [5]=low [6]=price [7]=change [8]=change% [11]=turnover [12]=volume
+            return [{ Symbol: best.symbol, Name: f[1], Price: f[6], Change: f[7], ChangePercent: f[8] + '%', Open: f[2], High: f[4], Low: f[5], Volume: f[12], MarketCap: '' }];
         }
-        // MARKET_US: [1]=price [2]=change% [4]=change [6]=open [7]=today_low [8]=52wH [9]=52wL [10]=volume [12]=mktcap
-        return [{ Symbol: best.symbol.toUpperCase(), Name: f[0], Price: f[1], Change: f[4], ChangePercent: f[2] + '%', Open: f[6], High: f[8], Low: f[9], Volume: f[10], MarketCap: fmtMktCap(f[12]) }];
+        // MARKET_US: [1]=price [2]=change% [4]=change [5]=open [6]=high [7]=low [8]=52wH [9]=52wL [10]=volume [12]=mktcap
+        return [{ Symbol: best.symbol.toUpperCase(), Name: f[0], Price: f[1], Change: f[4], ChangePercent: f[2] + '%', Open: f[5], High: f[6], Low: f[7], Volume: f[10], MarketCap: fmtMktCap(f[12]) }];
     },
 });

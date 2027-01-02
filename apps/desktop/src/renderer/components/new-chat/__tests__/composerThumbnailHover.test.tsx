@@ -41,7 +41,7 @@ it('lays out edge text in source pixels on both small preview surfaces', () => {
   const images = screen.getAllByAltText(FILE.name);
   expect(images).toHaveLength(2);
   for (const img of images) {
-    expect(img.getAttribute('src')).toBe(url + '?composer-preview=1');
+    expect(img.getAttribute('src')).toBe(url + '?composer-preview=thumb');
     Object.defineProperties(img, { naturalWidth: { value: 448 }, naturalHeight: { value: 434 } });
     fireEvent.load(img);
     const overlay = img.parentElement!.querySelector('svg');
@@ -58,7 +58,28 @@ it('uses original geometry for legacy marked drafts until annotations are remove
   const view = render(<ThumbnailStrip {...props} attachments={[marked]} />);
   expect(screen.getByAltText(FILE.name).getAttribute('src')).toBe(url);
   view.rerender(<ThumbnailStrip {...props} attachments={[file]} />);
-  expect(screen.getByAltText(FILE.name).getAttribute('src')).toBe(url + '?composer-preview=1');
+  expect(screen.getByAltText(FILE.name).getAttribute('src')).toBe(url + '?composer-preview=thumb');
+});
+
+it('uses the larger hover tier after a large thumbnail loads and retains original geometry on legacy drafts', async () => {
+  const url = 'cindy-media://blobs/' + 'e'.repeat(64) + '.jpg';
+  const file = { ...FILE, url, annotationStrokes: [{ points: [{ x: 0.5, y: 0.5 }] }] };
+  const readImagePreviewSize = vi.fn(async () => ({ width: 12884, height: 23635 }));
+  vi.stubGlobal('electronAPI', { ...window.electronAPI, readImagePreviewSize });
+  try {
+    render(<ThumbnailStrip attachments={[file]} onRemove={vi.fn()} onUpdate={vi.fn()} />);
+    const img = await screen.findByAltText(FILE.name);
+    expect(img.getAttribute('src')).toBe(url + '?composer-preview=thumb');
+    Object.defineProperties(img, { naturalWidth: { value: 140 }, naturalHeight: { value: 256 } });
+    fireEvent.load(img);
+    expect(img.parentElement?.querySelector('svg')?.getAttribute('viewBox')).toBe('0 0 12884 23635');
+    fireEvent.pointerOver(screen.getByRole('button', { name: 'Preview hover.png' }));
+    expect(screen.getAllByAltText(FILE.name).map(node => node.getAttribute('src'))).toEqual([
+      url + '?composer-preview=thumb', url + '?composer-preview=1',
+    ]);
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });
 
 it('does not leave the hover preview floating after the opened image is closed', async () => {

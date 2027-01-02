@@ -29,7 +29,7 @@ const mocks = vi.hoisted(() => ({
   wakeSessionInputAfterCredentialSwitch: vi.fn(),
   getPendingCredentialSwitchTarget: vi.fn(() => undefined),
   readModelRouteSnapshot: vi.fn(
-    async (): Promise<{ model: string; effort: string; providerId: string | null } | null> => null,
+    async (): Promise<{ model: string; effort: string; providerId: string | null; fastMode?: boolean } | null> => null,
   ),
   readPermissionMode: vi.fn(async () => 'auto'),
   updatePermissionMode: vi.fn(async () => {}),
@@ -1407,6 +1407,35 @@ describe('ACP 插件引擎 IM 卡片模型准入与权限模式 (PR #12927 P2 �
       'model-card',
       expect.objectContaining({ body: expect.stringContaining('关闭') }),
     );
+  });
+
+  it.each([
+    { speeds: ['standard', 'fast'], expected: true },
+    { speeds: undefined, expected: false },
+  ])('keeps the task speed only where the picked ACP model offers it ($expected)', async ({ speeds, expected }) => {
+    mocks.readModelRouteSnapshot.mockResolvedValue({ model: 'a', effort: 'medium', providerId: PLUGIN_PROVIDER, fastMode: true });
+    let speed: boolean = false;
+    const live = {
+      agentKind: 'acp', setModel: vi.fn(async () => {}), setEffort: vi.fn(async () => {}),
+      getFastMode: () => speed, setFastMode: vi.fn(async (next: boolean) => { speed = next; }),
+    };
+    (turnRunner.getMakerSessionById as ReturnType<typeof vi.fn>).mockReturnValue(live);
+    mocks.listPluginEngineViewsForAdmission.mockResolvedValue([{
+      key: '_ns__local__agy-acp:agy', providerId: PLUGIN_PROVIDER, name: 'Engine', availability: { state: 'available' },
+      models: [{ id: 'b', displayName: 'B', ...(speeds ? { speeds } : {}) }],
+      permissionModes: [{ id: 'default', displayName: 'Default', description: '' }], defaultPermissionMode: 'default',
+    }]);
+    const im = makeIm();
+    let handler: ((e: IMCardActionEvent) => Promise<void>) | null = null;
+    (im.onCardAction as ReturnType<typeof vi.fn>).mockImplementation((cb) => { handler = cb; return () => {}; });
+    createCardActionHandler(adapter, cards, turnRunner)(im)();
+    await registeredHandler(handler)({
+      messageId: 'model-card', senderId: 'U_NEW', buttonId: 'model:pick',
+      payload: { sessionId: 'sess-acp', modelId: 'b', modelLabel: 'B', providerId: PLUGIN_PROVIDER },
+    } as unknown as IMCardActionEvent);
+    expect(live.setModel).toHaveBeenCalledWith('b', undefined);
+    expect(speed).toBe(expected);
+    expect(mocks.updateModelEffort).toHaveBeenLastCalledWith('sess-acp', 'b', '', undefined, expected);
   });
 
   it('keeps the ACP model with a localized notice when the local catalog cannot be confirmed', async () => {

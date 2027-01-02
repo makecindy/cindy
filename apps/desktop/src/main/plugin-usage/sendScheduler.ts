@@ -74,7 +74,7 @@ export class PluginUsageSendScheduler {
   private readonly installStreak = new Map<string, number>();
   private timer: ReturnType<typeof setTimeout> | undefined;
   private timerAt = Infinity;
-  private running = false;
+  private running?: { mode?: ReceiptMode; done: Promise<void> };
   private items = 0;
   private bytes = 0;
 
@@ -153,6 +153,31 @@ export class PluginUsageSendScheduler {
     this.arm(at);
   }
 
+  get activeUsage(): Promise<void> | undefined {
+    return this.running?.mode === 'usage' ? this.running.done : undefined;
+  }
+
+  async flushUsage(key: object, onlyReady: boolean): Promise<boolean> {
+    const job = this.jobs.get(key);
+    if (this.running || !job?.root || job.mode !== 'usage') return false;
+    const delay = (this.serviceReady.get(job.root) ?? 0) - performance.now();
+    if (delay > 0) {
+      if (onlyReady || delay > SERVICE_INTERVAL_MS) return false;
+      await new Promise<void>(resolve => setTimeout(resolve, Math.ceil(delay)).unref?.());
+    } else await this.run(key, job);
+    return true;
+  }
+
+  private run(key: object, job: UsageJob): Promise<void> {
+    this.jobs.delete(key);
+    const done = Promise.resolve().then(job.run).catch(() => {}).finally(() => {
+      this.running = undefined;
+      this.scheduleNearest();
+    });
+    this.running = { mode: job.mode, done };
+    return done;
+  }
+
   private drain(): void {
     const now = performance.now();
     for (const [root, at] of this.serviceReady) {
@@ -175,15 +200,7 @@ export class PluginUsageSendScheduler {
       if (!prior || priority(job) > priority(prior) || priority(job) === priority(prior) &&
           (job.at < prior.at || job.at === prior.at && prior.retry && !job.retry)) send = [key, job];
     }
-    if (send && !this.running) {
-      const [key, job] = send;
-      this.jobs.delete(key);
-      this.running = true;
-      void Promise.resolve().then(job.run).catch(() => {}).finally(() => {
-        this.running = false;
-        this.scheduleNearest();
-      });
-    }
+    if (send && !this.running) void this.run(...send);
     this.scheduleNearest();
   }
 }
@@ -204,6 +221,7 @@ export class FrozenUsagePacket<T extends { eventId: string }> {
     private readonly send: (items: T[], signal: AbortSignal, guard: UsageGuard) => Promise<ReadonlySet<string>>,
     private readonly done: () => void,
     private readonly jitter = Math.random,
+    private readonly retryReady?: (signal: AbortSignal, guard: UsageGuard) => Promise<boolean>,
   ) {}
 
   start(inSendSlot = false): void | Promise<void> {
@@ -257,6 +275,14 @@ export class FrozenUsagePacket<T extends { eventId: string }> {
     try {
       if (remainingReceiptMs(oldest) < 0) return;
       guard();
+      if (this.failures && this.retryReady) {
+        const ready = await this.retryReady(controller.signal, guard);
+        guard();
+        if (!ready) {
+          this.at = performance.now() + receiptBackoff(this.failures++, this.jitter);
+          return;
+        }
+      }
       this.scheduler.startPost(this.root, this.mode);
       const terminal = await this.send(attempted.map(row => row.item), controller.signal, guard);
       guard();

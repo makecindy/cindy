@@ -300,7 +300,7 @@ export function createHostSessionHandoff(ports: {
       ports.assertProviderExecutionSupported('', execution.providerId);
       return execution;
     },
-    prepareWorktree: async (id, directory, baseRef, signal) => {
+    prepareWorktree: async (id, directory, baseRef, signal, sparseProfile) => {
       const assertOwner = captureOwner(true);
       const prepared = await prepareHandoffWorktree({
         getForSession, listAll, detectCwd: ports.worktree.detect, listBranches: ports.worktree.listBranches,
@@ -310,11 +310,11 @@ export function createHostSessionHandoff(ports: {
           assertWriteAllowed: assertOwner,
           ...(opts?.signal ? { signal: opts.signal } : {}),
         }),
-      }, undefined, directory, baseRef || signal
-        ? { ...(baseRef ? { sourceRef: baseRef } : {}), ...(signal ? { signal } : {}) }
+      }, undefined, directory, baseRef || signal || sparseProfile
+        ? { ...(baseRef ? { sourceRef: baseRef } : {}), ...(sparseProfile ? { sparseProfile } : {}), ...(signal ? { signal } : {}) }
         : undefined);
       return prepared.ok
-        ? { ok: true, path: prepared.meta.path, baseRef: prepared.meta.sourceBranch,
+        ? { ok: true, path: prepared.meta.path, baseRef: prepared.meta.sourceBranch, sparseProfile: prepared.meta.sparseProfile,
           ...(prepared.staleBaseReason ? { staleBaseReason: prepared.staleBaseReason } : {}) }
         : { ok: false, errorCode: 'WORKTREE_UNAVAILABLE', message: prepared.message };
     },
@@ -322,21 +322,23 @@ export function createHostSessionHandoff(ports: {
       canRemove: async () => { assertOwner(); return true; },
     }),
     ...(ports.provisioning ? {
-      preflightWorktree: async (directory: string) => {
+      preflightWorktree: async (directory: string, sparseProfile?: string) => {
         const res = await resolveHandoffBaseRepo(
           { getForSession, listAll, detectCwd: ports.worktree.detect },
           undefined,
           directory,
+          sparseProfile,
         );
         return res.baseRepo !== null
           ? { ok: true as const, baseRepo: res.baseRepo }
           : { ok: false as const, errorCode: 'WORKTREE_UNAVAILABLE', message: res.message };
       },
-      beginAsyncWorktree: async ({ sessionId, baseRepo, workingDir, sourceRef, signal }: {
+      beginAsyncWorktree: async ({ sessionId, baseRepo, workingDir, sourceRef, sparseProfile, signal }: {
         sessionId: string;
         baseRepo: string;
         workingDir: string;
         sourceRef?: string;
+        sparseProfile?: string;
         signal?: AbortSignal;
       }) => {
         const outcome = await ports.provisioning!.beginProvisioning({
@@ -344,9 +346,10 @@ export function createHostSessionHandoff(ports: {
           baseRepo,
           workingDir,
           ...(sourceRef ? { sourceRef } : {}),
+          ...(sparseProfile ? { sparseProfile } : {}),
           ...(signal ? { callerSignal: signal } : {}),
         });
-        if (outcome.state === 'ready') return { state: 'ready' as const, path: outcome.meta.path, baseRef: outcome.meta.sourceBranch, staleBaseReason: outcome.staleBaseReason };
+        if (outcome.state === 'ready') return { state: 'ready' as const, path: outcome.meta.path, baseRef: outcome.meta.sourceBranch, sparseProfile: outcome.meta.sparseProfile, staleBaseReason: outcome.staleBaseReason };
         if (outcome.state === 'failed') return { state: 'failed' as const, message: outcome.message, ...(outcome.cancelled ? { cancelled: true as const } : {}) };
         return { state: 'provisioning' as const };
       },

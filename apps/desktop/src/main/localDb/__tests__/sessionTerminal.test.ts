@@ -9,7 +9,7 @@ vi.mock('../client/current.js', () => ({ getDbClient: () => ({ drizzle: state.db
 function setup() {
   const db = new Database(':memory:');
   onTestFinished(() => { db.close(); });
-  db.exec('CREATE TABLE messages (session_id TEXT, role TEXT, content TEXT, created_at INTEGER, rewind_at INTEGER)');
+  db.exec('CREATE TABLE messages (session_id TEXT, role TEXT, content TEXT, agent_meta TEXT, created_at INTEGER, rewind_at INTEGER)');
   const responseBytes: number[] = [];
   state.db = createDrizzleProxy({
     async send<R>(op: string, args: unknown): Promise<R> {
@@ -20,7 +20,7 @@ function setup() {
       return rows as R;
     },
   });
-  const insert = db.prepare('INSERT INTO messages VALUES (?, ?, ?, ?, ?)');
+  const insert = db.prepare('INSERT INTO messages (session_id, role, content, created_at, rewind_at) VALUES (?, ?, ?, ?, ?)');
   return { insert, responseBytes };
 }
 
