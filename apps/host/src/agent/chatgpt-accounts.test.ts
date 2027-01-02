@@ -512,6 +512,30 @@ test('an expired token is renewed from the task account\'s own login and saved t
   assert.equal(fs.readFileSync(path.join(f.directoryOf('default'), 'auth.json'), 'utf8'), mainLogin);
 });
 
+test('a task goes on with the newer login when another task renews its freshly renewed login again', unix, async t => {
+  const f = await fixture(t);
+  await LOGIN_PLACES['an account linked to another Codex folder'](f);
+  await writeAccountBindings(['task:task', 'task:other'], 'openai', SECOND);
+  const chat = await f.chat('task', 'openai');
+  assert.equal(await chat.say('first'), null);
+  const signedIn = f.calls('reply').at(-1)!.token;
+  const mine = f.tokenOf(SECOND, {}, 2), theirs = f.tokenOf(SECOND, {}, 3);
+  const answers = [{ access_token: mine, refresh_token: 'refresh-mine' }, { access_token: theirs, refresh_token: 'refresh-theirs' }];
+  f.respondWith(url => url.includes('/oauth/token') ? Response.json(answers.shift()) : f.answer());
+  f.revoke(SECOND);
+  assert.equal(await chat.say('second'), null);
+
+  const other = (await f.config.subscriptionAccounts.acquire('openai', MODEL, ['task:other']))!;
+  t.after(() => other.release());
+  assert.equal(other.accountId, SECOND);
+  assert.equal((await other.account!.readCodexTokens!(true)).accessToken, theirs);
+  fs.writeFileSync(path.join(f.home, 'revoked-token'), mine);
+  assert.equal(await chat.say('third'), null);
+
+  assert.deepEqual(f.calls('reply').map(call => call.token), [signedIn, mine, theirs]);
+  assert.deepEqual(f.renewals(), [`refresh-${SECOND}`, 'refresh-mine']);
+});
+
 for (const released of [false, true]) {
   test(`a renewal answered ${released ? 'once the desktop app has closed again' : 'while the desktop app is open'} is saved, but the task that asked for it cannot use it`, unix, async t => {
     const f = await fixture(t);
