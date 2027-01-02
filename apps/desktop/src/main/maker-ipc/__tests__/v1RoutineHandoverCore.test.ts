@@ -37,12 +37,13 @@ function gate(buddies = [ada, ben], handingOver = true) {
   const watchers = new Set<() => void>();
   const state = { root, busy: false, window: true, notifications: true, handingOver };
   const unsent = vi.fn(async (): Promise<readonly string[]> => []);
+  const notInApplications = vi.fn(() => false);
   const sharing = vi.fn(async (): Promise<ProviderShareActivity> => 'none');
   const stayNow = vi.fn((): RoutineHandoverPostponeReason | null => null);
   const selfHostedRelay = vi.fn((): SelfHostedRelayActivity => 'none');
   const waiting = vi.fn(async () => buddiesWithUnconvertedRoutines(root, buddies));
-  return { retire, tell, notify, watchers, state, waiting, check, unsent, sharing, selfHostedRelay, stayNow, postpone, hinted, ...createRoutineHandoverGate({
-    unsent, sharing, selfHostedRelay, stayNow, handingOver: () => state.handingOver, working: async () => state.busy ? ['session-in-turn'] : [], ownerRoot: () => state.root, waiting, retire, check, postpone,
+  return { retire, tell, notify, watchers, state, waiting, check, unsent, notInApplications, sharing, selfHostedRelay, stayNow, postpone, hinted, ...createRoutineHandoverGate({
+    unsent, notInApplications, sharing, selfHostedRelay, stayNow, handingOver: () => state.handingOver, working: async () => state.busy ? ['session-in-turn'] : [], ownerRoot: () => state.root, waiting, retire, check, postpone,
     hint(reason) { if (state.window) hinted(reason); return state.window; },
     show(names) { if (state.window) tell(names); return state.window; },
     notify(names) { if (state.notifications) notify(names); return state.notifications; },
@@ -619,4 +620,46 @@ it('still names self-hosted relay when asking to switch did not go through', asy
   run.selfHostedRelay.mockReturnValue('active');
   await run.signedIn();
   expect(run.postpone).toHaveBeenCalledExactlyOnceWith('self-hosted-relay');
+});
+
+it.each(['signedIn', 'upgraded'] as const)('prioritizes not-in-applications ahead of sharing, self-hosted relay, busy and unsent (%s)', async event => {
+  const run = gate();
+  run.notInApplications.mockReturnValue(true);
+  run.sharing.mockResolvedValue('sharing');
+  run.selfHostedRelay.mockReturnValue('active');
+  run.state.busy = true;
+  run.unsent.mockResolvedValue(['draft']);
+  await run[event]();
+  expect(run.postpone).toHaveBeenCalledExactlyOnceWith('not-in-applications');
+  expect(run.hinted).toHaveBeenCalledExactlyOnceWith('not-in-applications');
+  expect(run.sharing).not.toHaveBeenCalled();
+  expect(run.selfHostedRelay).not.toHaveBeenCalled();
+  expect(run.check).not.toHaveBeenCalled();
+  expect(run.unsent).not.toHaveBeenCalled();
+  expect(run.retire).not.toHaveBeenCalled();
+});
+
+it('shows not-in-applications on signedIn even when unconverted V1 routines exist, without later showing ROUTINES_WAITING', async () => {
+  await save([{ id: 'r1', botId: 'ada' }]);
+  const run = gate();
+  run.notInApplications.mockReturnValue(true);
+  await run.signedIn();
+  await run.upgraded();
+  expect(run.postpone).toHaveBeenCalledExactlyOnceWith('not-in-applications');
+  expect(run.hinted).toHaveBeenCalledExactlyOnceWith('not-in-applications');
+  expect(run.tell).not.toHaveBeenCalled();
+  expect(run.notify).not.toHaveBeenCalled();
+});
+
+it('shows not-in-applications on upgraded even before signedIn when unconverted V1 routines exist', async () => {
+  await save([{ id: 'r1', botId: 'ada' }]);
+  const run = gate();
+  run.notInApplications.mockReturnValue(true);
+  await run.upgraded();
+  await run.signedIn();
+  expect(run.postpone).toHaveBeenCalledExactlyOnceWith('not-in-applications');
+  expect(run.hinted).toHaveBeenCalledExactlyOnceWith('not-in-applications');
+  expect(run.tell).not.toHaveBeenCalled();
+  expect(run.notify).not.toHaveBeenCalled();
+  expect(run.waiting).not.toHaveBeenCalled();
 });

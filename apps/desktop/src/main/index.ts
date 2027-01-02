@@ -46,8 +46,8 @@ import { isUnattendedCloudGuest } from './unattendedCloudGuest.js';
 import { readPackagedDesktopExpectedRelease, type CutoverReleaseIdentity } from './hostAttachConsistencyCore.js';
 import originalFs from 'original-fs';
 import { coldStartVerifier } from './releaseHandoverCore.js';
-import { enterManagedDesktop, managedHandoverStarted } from './profileHandoverLauncher.js';
-import { installHandoverSwitch } from './hostHandoverSwitchCore.js';
+import { enterManagedDesktop, managedHandoverStarted, postponeManagedSwitch } from './profileHandoverLauncher.js';
+import { installHandoverSwitch, isMacOutsideApplicationsFolder } from './hostHandoverSwitchCore.js';
 import { inspectUpdateChannelSettings } from './updateChannelStore.js';
 import {
   createProfileStartupDiagnostics, keepStartupRecord, startupRecordFile, type StartupDiagnostic,
@@ -306,6 +306,14 @@ async function startDesktop(): Promise<void> {
       packaged: typeof __CINDY_PACKAGED_HANDOVER__ === 'undefined' ? null : __CINDY_PACKAGED_HANDOVER__,
       appData, region: CURRENT_CINDY_REGION, argv: process.argv,
       started: () => managedHandoverStarted({ source, appData, region: CURRENT_CINDY_REGION, platform: process.platform }),
+      outsideApplications: () => isMacOutsideApplicationsFolder({
+        platform: process.platform,
+        packaged: app.isPackaged,
+        isolated: !!instanceConfig,
+        inApplicationsFolder: typeof app.isInApplicationsFolder === 'function'
+          ? () => app.isInApplicationsFolder()
+          : undefined,
+      }),
       beta: () => {
         try {
           const inspected = inspectUpdateChannelSettings();
@@ -329,7 +337,9 @@ async function startDesktop(): Promise<void> {
       const switching = result !== undefined || managedHandoverStarted({
         source, appData, region: CURRENT_CINDY_REGION, platform: process.platform,
       }, handover.record);
-      if (switching || handoverSwitch.open()) {
+      if (!switching && handoverSwitch.open() && handoverSwitch.outsideApplications()) {
+        postponeManagedSwitch('not-in-applications');
+      } else if (switching || handoverSwitch.open()) {
         const earlyLinuxTarget = linuxPaths && resetId === undefined
           ? (() => {
             try {
