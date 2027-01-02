@@ -80,6 +80,7 @@ export interface DeviceAgentServiceDeps {
   attachmentStorageRoots?(sessionId: string): Record<string, string>;
   readImageDeliveryEpoch?(sessionId: string): Promise<number>;
   remoteInvoke(deviceId: string, channel: string, args: unknown[], options?: Parameters<RemoteAgentInvoke>[1]): Promise<{ ok: boolean; result?: unknown; error?: { code?: string; message?: string } }>;
+  canCheckBeforeSend?(): boolean;
   renewSharedProviderLink?(peer: string): Promise<unknown>;
   rgPath(): string;
   codexPath?(): string | undefined;
@@ -1334,7 +1335,7 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
         authorizationTurn = result.then(() => undefined, () => undefined);
         return result;
       };
-      const applyAuthorization = async (model: string, isCurrent: () => boolean = () => true): Promise<void> => {
+      const applyAuthorization = async (model: string, isCurrent: () => boolean = () => true, beforeWrite?: () => void): Promise<void> => {
         assertLeaseAlive();
         if (stopped || !isCurrent() || performance.now() >= leaseDeadline || !targetDeviceId || !deps.renewSharedProviderLink) {
           throw new Error('[REMOTE_AGENT_UNAVAILABLE] shared executor authorization cannot be renewed');
@@ -1343,13 +1344,20 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
         const allocationStartedMonotonic = performance.now();
         const allocationAccessEpoch = providerShareAccessEpoch(shareId);
         const requestedLinkedExecutor = !selectedDirectRoute?.availability && hasLinkedProviderShareGuest(shareId);
+        let written = false;
+        const writeCheck = beforeWrite && deps.canCheckBeforeSend?.() === true ? {
+          preSend: () => { if (!written) beforeWrite(); },
+          onRequestWritten: () => { written = true; },
+        } : undefined;
         const value = selectedDirectRoute?.availability
-          ? await allocateShareAvailability(shareId, sessionId, agentKind, model)
+          ? await (beforeWrite
+            ? allocateShareAvailability(shareId, sessionId, agentKind, model, { beforeWrite })
+            : allocateShareAvailability(shareId, sessionId, agentKind, model))
           : await remoteAgentInvoker(input.deviceId, deps.remoteInvoke)([{
             op: 'allocate', agentKind: agentKind, model, sessionId,
             preferredExecutorDeviceId: targetDeviceId,
             ...(requestedLinkedExecutor ? { linkedShareExecutor: true as const } : {}),
-          }]);
+          }], writeCheck);
         const row = value && typeof value === 'object'
           ? value as { deviceId?: unknown; generation?: unknown; standby?: unknown; directStatusBatch?: unknown; linkedShareExecutor?: unknown } : null;
         if (row?.deviceId !== targetDeviceId) {
@@ -1530,6 +1538,7 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
         if (stopped || !grantRenewable || changingModel || renewing || Date.now() < nextRenewAt || !canRenew()) return;
         renewing = true;
         let attempted = false;
+        let withdrawn = false;
         await serializeGrant(async () => {
           if (stopped || changingModel || !grantRenewable || !canRenew() || Date.now() < nextRenewAt) return;
           if (reusedHistory && !openingDirectRoute?.standby) {
@@ -1537,12 +1546,16 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
             if (!authorized) return;
             attempted = true;
             await applyAuthorization(authorizedModel, () => authorized() && permissionCurrent() && grantRenewable
-              && liveDirectGuestSessions.get(sessionId)?.identity === directIdentity && Date.now() < wallDeadline);
+              && liveDirectGuestSessions.get(sessionId)?.identity === directIdentity && Date.now() < wallDeadline, () => {
+              withdrawn = hasActiveTurn?.() !== true;
+              if (withdrawn) throw new DOMException('The turn ended before the renewal was sent.', 'AbortError');
+            });
           } else {
             attempted = true;
             await applyAuthorization(authorizedModel);
           }
         }).catch((error: unknown) => {
+          if (withdrawn) { attempted = false; return; }
           log.warn('shared provider direct authorization renewal failed', { error: String(error) });
         }).finally(() => {
           renewing = false;

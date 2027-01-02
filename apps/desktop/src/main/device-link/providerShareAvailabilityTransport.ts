@@ -12,7 +12,7 @@ export async function shareAvailabilityRequest<T>(
   action: string,
   body: unknown = {},
   alternate?: () => Promise<unknown>,
-  options?: Pick<ApiFetchOptions, 'expectedErrors'> & { preSend?: () => void },
+  options?: Pick<ApiFetchOptions, 'expectedErrors'> & { preSend?: () => void; beforeWrite?: () => void },
 ): Promise<T> {
   const assertCurrent = captureProviderManagementScope();
   const owner = providerShareOwnerKey();
@@ -22,11 +22,15 @@ export async function shareAvailabilityRequest<T>(
     assertCurrent();
     if (providerShareOwnerKey() !== owner || getClientEndpoint('deviceLinkApiBaseUrl') !== endpoint) throw new ProviderShareScopeChangedError();
   };
-  verify();
+  const verifyBeforeWrite = () => {
+    verify();
+    options?.beforeWrite?.();
+  };
+  verifyBeforeWrite();
   const result = await (alternate
     ? alternate()
     : serverApiFetch<unknown>(`/api/device-link/provider-shares/availability/${encodeURIComponent(shareId)}/${action}`, {
-      method: 'POST', body, baseUrl: () => { verify(); return endpoint; }, timeoutMs: 15_000,
+      method: 'POST', body, baseUrl: () => { verifyBeforeWrite(); return endpoint; }, timeoutMs: 15_000,
       ...(READ_ONLY_AVAILABILITY_ACTIONS.has(action) ? { transientGatewayRetries: 1 as const } : {}),
       allowedRedactedErrorCodes: ['NOT_FOUND'],
       ...(options?.expectedErrors ? { expectedErrors: options.expectedErrors } : {}),

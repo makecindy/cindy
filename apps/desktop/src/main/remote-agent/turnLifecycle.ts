@@ -22,13 +22,18 @@ interface TerminalOwnershipState {
   dispatchId: string | undefined;
   active: boolean;
   aborted: boolean;
+  running: boolean;
+  priorDone: boolean;
 }
 
 function observeOwnership(state: TerminalOwnershipState, event: AgentEvent): boolean {
   if (event.turnScope === 'background') return false;
   if ((event.type === 'done' || event.type === 'status') && isTurnContinuationBoundaryEvent(event)) return false;
   if (startsRemoteProductTurn(event)) {
-    if (!state.aborted) state.active = true;
+    if (!state.aborted) {
+      state.active = true;
+      state.running = true;
+    }
     state.priorGeneration = null;
     state.terminalKind = null;
   }
@@ -44,12 +49,14 @@ function observeOwnership(state: TerminalOwnershipState, event: AgentEvent): boo
   }
   if (event.type !== 'done' && !isTerminalAgentErrorEvent(event)) return false;
   if (event.type === 'done' && data?.silentStop !== true && state.priorGeneration !== null) {
+    if (state.priorDone) state.running = false;
     state.priorGeneration = null;
     return false;
   }
   if (event.type === 'error' && state.priorGeneration !== null
     && ((state.dispatchId !== undefined && state.priorError === null && state.terminalKind === 'idle')
       || (state.dispatchId === undefined && state.terminalKind === null))) {
+    if (state.priorDone) state.running = false;
     if (state.dispatchId !== undefined && state.runningGeneration === state.priorGeneration) {
       state.priorGeneration = null;
     }
@@ -60,6 +67,7 @@ function observeOwnership(state: TerminalOwnershipState, event: AgentEvent): boo
   state.priorGeneration = null;
   state.active = false;
   state.aborted = false;
+  state.running = false;
   return true;
 }
 
@@ -67,12 +75,28 @@ export class RemoteTurnTerminalOwnership {
   private state: TerminalOwnershipState = {
     generation: 0, runningGeneration: 0, priorGeneration: null,
     terminalKind: null, priorError: null, dispatchId: undefined,
-    active: false, aborted: false,
+    active: false, aborted: false, running: false, priorDone: false,
   };
-  private pending: { callId: string; previous: TerminalOwnershipState } | undefined;
+  private pending: { callId: string; previous: TerminalOwnershipState; failed?: true } | undefined;
+
+  constructor(running = false) {
+    this.state.running = running;
+  }
+
+  private get effective(): TerminalOwnershipState {
+    return this.pending?.failed ? this.pending.previous : this.state;
+  }
+
+  get running(): boolean {
+    return this.effective.running;
+  }
+
+  markRunning(): void {
+    this.effective.running = true;
+  }
 
   beginSend(unsettled: boolean, dispatchId: string, previousActive = unsettled, previousAborted = false): void {
-    const previous = { ...this.state, active: previousActive, aborted: previousAborted };
+    const previous = { ...this.state, active: previousActive, aborted: previousAborted, running: this.running };
     this.pending = { callId: dispatchId, previous };
     this.state = { ...previous };
     this.state.priorError = this.state.terminalKind === 'error' ? (unsettled ? 'unsettled' : 'settled') : null;
@@ -83,6 +107,8 @@ export class RemoteTurnTerminalOwnership {
     this.state.terminalKind = null;
     this.state.active = true;
     this.state.aborted = false;
+    this.state.running = true;
+    this.state.priorDone = previous.terminalKind === 'done';
   }
 
   acceptSend(dispatchId: string): void {
@@ -97,6 +123,10 @@ export class RemoteTurnTerminalOwnership {
     return this.state.dispatchId === dispatchId;
   }
 
+  failSend(dispatchId: string): void {
+    if (this.pending?.callId === dispatchId && this.isDispatchCurrent(dispatchId)) this.pending.failed = true;
+  }
+
   rejectSend(dispatchId: string): { active: boolean; aborted: boolean; terminal: boolean } | undefined {
     if (!this.pending || this.pending.callId !== dispatchId || !this.isDispatchCurrent(dispatchId)) return undefined;
     this.state = this.pending.previous;
@@ -105,7 +135,13 @@ export class RemoteTurnTerminalOwnership {
       terminal: !this.state.aborted && (this.state.terminalKind === 'done' || this.state.terminalKind === 'error') };
   }
 
+  interrupt(): void {
+    this.state.running = false;
+    if (this.pending) this.pending.previous.running = false;
+  }
+
   abort(): void {
+    this.interrupt();
     this.state.active = false;
     this.state.aborted = true;
     if (this.pending) {
