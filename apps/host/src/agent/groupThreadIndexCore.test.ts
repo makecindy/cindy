@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { BotGroupMessageView } from '@cindy/maker-shared/botGroupChat';
 import type { Message, Snapshot } from '../../../desktop/src/main/maker-ipc/chatServerGroupCore.ts';
-import type { CachedRoomThreadIndex } from '../../../desktop/src/main/maker-ipc/chatThreadIndexCache.ts';
+import { THREAD_INDEX_CACHE_VERSION, type CachedRoomThreadIndex } from '../../../desktop/src/main/maker-ipc/chatThreadIndexCache.ts';
 import { createHostThreadIndex, threadBackfillPlan, type HostThreadSummaryInput } from './groupThreadIndexCore.ts';
 
 const room = 'room-1';
@@ -209,7 +209,7 @@ test('a new history revision forgets the saved index and the scanned memory, but
   assert.deepEqual([moved.threads, moved.threadsSyncing], [[], true], 'the new revision scans again from nothing');
 
   const restarted = rig();
-  restarted.disk.set(room, { version: 2, roomId: room, historyRevision: 'g0', cursor: '400', backfillComplete: true, entries: {} });
+  restarted.disk.set(room, { version: THREAD_INDEX_CACHE_VERSION, roomId: room, historyRevision: 'g0', cursor: '400', backfillComplete: true, entries: {} });
   const mismatch = await restarted.read();
   assert.deepEqual([restarted.forgets, mismatch.threadsSyncing], [[room], true], 'an index saved for another revision is dropped on load');
 });
