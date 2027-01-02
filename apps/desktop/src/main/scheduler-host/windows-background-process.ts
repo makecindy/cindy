@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { EventEmitter } from 'node:events';
 import { createServer, type Server } from 'node:net';
 import { PassThrough } from 'node:stream';
@@ -16,6 +17,10 @@ interface ProcessJob {
 
 export function quoteWindowsArgument(value: string): string {
   return '"' + value.replace(/(\\*)"/g, '$1$1\\"').replace(/\\+$/, '$&$&') + '"';
+}
+
+export function hasWindowsJobAddon(addon?: string): boolean {
+  return existsSync(addon ?? resolve('native/windows-process-job/dist', process.arch, 'cindy-windows-process-job.node'));
 }
 
 export function spawnWindowsBackgroundProcess(

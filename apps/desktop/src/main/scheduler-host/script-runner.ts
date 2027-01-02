@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { spawn } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
 
 import { eq } from 'drizzle-orm';
@@ -23,7 +24,7 @@ import { remapMissingPluginSkillProjection, type PluginSkillProjectionRemapTarge
 import { withPreRunHookDiagnosis, type DiagnosePreRunHookFailure } from './pre-run-hook-diagnosis';
 import { runPreRunHookWithReport, type OnPreRunHookReport } from './pre-run-hook-report.js';
 import { capAppend, ownProcess, assertSchedulerProcessScopeOpen, type ProcessCompletion } from './proc-util';
-import { spawnWindowsJobProcess } from './windows-background-process.js';
+import { hasWindowsJobAddon, spawnWindowsJobProcess } from './windows-background-process.js';
 import { spawnPosixScopedProcess } from './posix-scoped-process.js';
 import type { ObservedProcess } from '../utils/process-observation.js';
 import {
@@ -329,18 +330,44 @@ export class ScriptScheduleRunner {
       assertSchedulerProcessScopeOpen();
       const env = buildScriptEnv();
       if (process.platform === 'win32') {
-        const shell = env.ComSpec || env.COMSPEC || path.join(env.SystemRoot || env.SYSTEMROOT || 'C:\\Windows', 'System32', 'cmd.exe');
-        const handle = spawnWindowsJobProcess({ file: shell, shellCommand: config.command,
-          cwd: schedule.workingDir, env, addon: this.deps.windowsProcessJobAddon });
-        child = handle.child;
-        owner = ownProcess(handle);
+        const scopedAddon = this.deps.windowsProcessJobAddon;
+        if (scopedAddon || hasWindowsJobAddon()) {
+          const shell = env.ComSpec || env.COMSPEC || path.join(env.SystemRoot || env.SYSTEMROOT || 'C:\\Windows', 'System32', 'cmd.exe');
+          const handle = spawnWindowsJobProcess({ file: shell, shellCommand: config.command,
+            cwd: schedule.workingDir, env, addon: scopedAddon });
+          child = handle.child;
+          owner = ownProcess(handle);
+        } else {
+          const raw = spawn(config.command, {
+            shell: true,
+            cwd: schedule.workingDir,
+            windowsHide: true,
+            stdio: ['pipe', 'pipe', 'pipe'],
+            env,
+            detached: false,
+          });
+          owner = ownProcess(raw);
+          child = raw;
+        }
       } else {
         const launcher = this.deps.posixScopeLauncher;
-        if (!launcher || !path.isAbsolute(launcher)) throw new Error('POSIX script process launcher is not configured');
-        const handle = spawnPosixScopedProcess({ file: '/bin/sh', args: ['-c', config.command],
-          cwd: schedule.workingDir, env, launcher });
-        child = handle.child;
-        owner = ownProcess(handle);
+        if (launcher && path.isAbsolute(launcher)) {
+          const handle = spawnPosixScopedProcess({ file: '/bin/sh', args: ['-c', config.command],
+            cwd: schedule.workingDir, env, launcher });
+          child = handle.child;
+          owner = ownProcess(handle);
+        } else {
+          const raw = spawn(config.command, {
+            shell: true,
+            cwd: schedule.workingDir,
+            windowsHide: true,
+            stdio: ['pipe', 'pipe', 'pipe'],
+            env,
+            detached: true,
+          });
+          owner = ownProcess(raw);
+          child = raw;
+        }
       }
     } catch (error) {
       throw new Error(`script spawn failed: ${await formatSpawnCwdError(error, schedule.workingDir, { signal: ctx.signal })}`);

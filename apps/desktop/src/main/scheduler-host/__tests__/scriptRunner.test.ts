@@ -62,6 +62,7 @@ vi.mock('../posix-scoped-process.js', () => ({
 }));
 
 vi.mock('../windows-background-process.js', () => ({
+  hasWindowsJobAddon: () => true,
   spawnWindowsJobProcess: (options: { shellCommand: string; cwd: string; env: NodeJS.ProcessEnv }) => {
     const child = spawnMock(options.shellCommand, { shell: true, cwd: options.cwd, windowsHide: true,
       stdio: ['pipe', 'pipe', 'pipe'], env: options.env, detached: false });

@@ -12,6 +12,9 @@ export function requirePosixLauncher(): string {
 
 let windowsJobAddon: string | undefined;
 export function configurePreRunWindowsJobAddon(addon: string | undefined): void { windowsJobAddon = addon; }
+export function getWindowsJobAddon(): string | undefined {
+  return windowsJobAddon && path.isAbsolute(windowsJobAddon) ? windowsJobAddon : undefined;
+}
 export function requireWindowsJobAddon(): string {
   if (!windowsJobAddon || !path.isAbsolute(windowsJobAddon)) throw new Error('Windows process Job is not configured');
   return windowsJobAddon;
