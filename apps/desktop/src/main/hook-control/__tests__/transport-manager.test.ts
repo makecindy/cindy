@@ -5808,6 +5808,28 @@ describe('Slack 本机通讯与 Bot 设备分离', () => {
     expect(manager.getSlackToolAvailability().bound).toBe(true);
   });
 
+  it('过期的设置页通讯重绑不会把 rebind 意图泄漏给后续服务端推送的 pending 绑定', async () => {
+    const { manager, frames, receive } = communicationsHarness();
+    receive(makeBindState({ bindings: [row], communications: [] }));
+    const enable = manager.setSlackCommunications('T1', true);
+    const request = frames.at(-1)!;
+    if (request.type !== 'tool.request') throw new Error('unreachable');
+    receive(makeToolResponse({ replyTo: request.payload.requestId, ok: false, error: { code: 'NOT_BOUND', message: 'no grant' } }));
+    expect((await enable).ok).toBe(true);
+    expect(manager.snapshot().pendingBind?.intent).toBe('rebind');
+
+    receive(makeBindUpdate({ state: 'expired', purpose: 'communications', teamId: 'T1', slackUserId: null, slackUserName: null, message: null }));
+    expect(manager.snapshot().pendingBind?.state).toBe('expired');
+
+    receive(makeBindUpdate({ state: 'pending', purpose: 'communications', teamId: 'T1', authorizeUrl: 'https://example.test/upload-oauth', slackUserId: null, slackUserName: null, message: null }));
+    expect(manager.snapshot().pendingBind).toMatchObject({
+      state: 'pending',
+      purpose: 'communications',
+      teamId: 'T1',
+      intent: 'add',
+    });
+  });
+
   it('迟到的删除回包不能移除已经恢复的 Bot 接收行', async () => {
     const { manager, frames, receive } = communicationsHarness();
     receive(makeBindState({ bindings: [], communications: [{ ...row, enabled: true }] }));

@@ -2491,7 +2491,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       reason: payload.reason ?? null,
       installUrl: payload.installUrl ?? null,
       teamId: payload.teamId ?? pendingBind?.teamId ?? null,
-      intent: pendingBind?.intent ?? 'add',
+      intent: state === 'pending' && pendingBind?.state !== 'pending' ? 'add' : (pendingBind?.intent ?? 'add'),
     };
     if (state !== 'pending') clearBindWatchdog();
     else if (bindWatchdog === null) armBindWatchdog();

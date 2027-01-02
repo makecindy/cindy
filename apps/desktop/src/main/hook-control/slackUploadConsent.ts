@@ -33,6 +33,7 @@ export type SlackUploadConsentEvent =
 
 export class SlackUploadAuthorizer {
   private active?: { update(payload: BindUpdatePayload): void; cancel(): void };
+  private bindOwnerSeq = 0;
   constructor(private readonly trace: (event: SlackUploadConsentEvent) => void = () => {}) {}
   onUpdate(payload: BindUpdatePayload) {
     this.active?.update(payload);
@@ -82,6 +83,10 @@ export class SlackUploadAuthorizer {
     const lifetime = new AbortController();
     let deliverLink: ((address: string | null) => void) | undefined;
     let accepted = false;
+    let myBindSeq = 0;
+    const claimBindOwnership = () => {
+      if (myBindSeq === 0) myBindSeq = ++this.bindOwnerSeq;
+    };
     let confirmed = false;
     let opening = false;
     let begun = false;
@@ -93,12 +98,22 @@ export class SlackUploadAuthorizer {
       if (accepted && url && manager.snapshot().pendingBind?.authorizeUrl === url)
         manager.cancelPendingBind();
       if (accepted && refreshing) {
+        const pendingRefresh = refreshing;
         deliverLink?.(null);
-        void refreshing
+        void pendingRefresh
           .catch(() => {})
           .then(() => {
+            if (this.bindOwnerSeq !== myBindSeq || confirmed) return;
             const bind = manager.snapshot().pendingBind;
-            if (bind && authorizeAddress(bind.authorizeUrl, teamId)) manager.cancelPendingBind();
+            if (
+              bind?.state === 'pending' &&
+              bind.purpose === 'communications' &&
+              bind.teamId === teamId &&
+              bind.intent !== 'rebind' &&
+              authorizeAddress(bind.authorizeUrl, teamId)
+            ) {
+              manager.cancelPendingBind();
+            }
           });
       }
       resolve(false);
@@ -217,6 +232,7 @@ export class SlackUploadAuthorizer {
             return;
           }
           url = next;
+          if (accepted) claimBindOwnership();
           deliverLink?.(next);
           show();
         } else if (payload.state === 'confirmed' && begun && card && payload.slackUserId === slackUserId) {
@@ -249,6 +265,7 @@ export class SlackUploadAuthorizer {
       if (!status) return 'unavailable';
       if (status === 'already_authorized') return 'authorized';
       accepted = true;
+      claimBindOwnership();
       show();
       if (!(await completed)) return reason;
       const check = await manager.callSlackTool('status', undefined, teamId);
