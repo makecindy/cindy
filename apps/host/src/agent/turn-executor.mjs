@@ -522,8 +522,15 @@ export function createTurnExecutor(deps) {
         const failure = event?.data ?? error;
         const groupClientId = groupClientIdFor(turn);
         const groupHeld = turn.groupInputId && (recoveryOwnsError || turn.groupResumeHeld);
+        const groupInputClientIds = Array.from(new Set([
+          ...(turn.acceptedInputClientIds ?? []),
+          ...(deps.activeInputClientIds?.(sessionId) ?? []),
+          ...(groupClientId ? [groupClientId] : []),
+        ]));
         const groupTerminal = groupClientId && !groupHeld && !turn.interruptedByShutdown && deps.isCurrent() ? {
-          sessionId, activeInputClientId: groupClientId, outcome: error ? 'error' : 'done',
+          sessionId, activeInputClientId: groupClientId,
+          ...(groupInputClientIds.length > 0 ? { activeInputClientIds: groupInputClientIds } : {}),
+          outcome: error ? 'error' : 'done',
           ...(!error && (event ? isInterruptedTurnDone(event) : turn.abortRequested) ? { resultText: '', interrupted: true } : {
             resultText: typeof event?.data?.result === 'string' ? event.data.result : '',
             resultMessageClientId: consumed,
@@ -856,6 +863,7 @@ export function createTurnExecutor(deps) {
       }
       const turn = turns.get(sessionId);
       if (!turn || turn.session !== session || !deps.isCurrent()) return;
+      if (turnInputClientIds.length > 0) turn.acceptedInputClientIds = turnInputClientIds;
       const contextSnapshot = contextSnapshotForEvent(session, event);
       const recordContextSnapshot = () => {
         if (!contextSnapshot) return;

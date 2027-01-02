@@ -764,6 +764,15 @@ describe('sessionActiveTurn', () => {
     } finally {
       vi.restoreAllMocks();
     }
+
+    const { ackSessionTurnEndedDurable } = await import('../sessionActiveTurn.js');
+    const ackedAt = await ackSessionTurnEndedDurable('s-steer-and-samems');
+    const afterAck = await recordSessionTurnDeliveredElsewhere('s-steer-and-samems', ackedAt + 10, {
+      clientIds: ['cid-u1', 'cid-steer'],
+      resultMessageClientId: 'cid-main',
+      settledAt: ackedAt,
+    });
+    expect(afterAck).toBe(true);
   });
 
   it('freezes the notify context before an async barrier settles', async () => {
