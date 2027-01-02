@@ -9550,19 +9550,27 @@ export class AgentInputCoordinator {
     this.backgroundWaitSteerAttempts.add(item);
     const expectedTurnSession = this.deps.getTurnSessionIdentity?.(sessionId) ?? undefined;
     const expectedTurnGeneration = this.deps.getTurnGeneration?.(sessionId) ?? undefined;
-    const observed = await this.steerObserved(sessionId, item, {
-      removeFromQueue: true,
-      fallbackToTurn: false,
-      expectedTurnSession,
-      expectedTurnGeneration,
-      controlInput: { fromQueue: true },
-    }).catch((error: unknown) => {
+    const observed = await this.resumeDrainAfterSteer(sessionId, () =>
+      this.steerObserved(sessionId, item, {
+        removeFromQueue: true,
+        fallbackToTurn: false,
+        expectedTurnSession,
+        expectedTurnGeneration,
+        controlInput: { fromQueue: true },
+      }),
+    ).catch((error: unknown): SteerObservation & { accepted: boolean } => {
       log.warn('background-wait steer failed', {
         sessionId,
         clientId: item.clientId,
         error: errorMessage(error),
       });
-      return { accepted: false, attempted: true, policyBlocked: false, providerAccepted: null };
+      return {
+        accepted: false,
+        attempted: true,
+        policyBlocked: false,
+        providerAccepted: null,
+        controlBlockedBeforeDispatch: false,
+      };
     });
     if (!observed.accepted && observed.controlBlockedBeforeDispatch) {
       this.backgroundWaitSteerAttempts.delete(item);
