@@ -677,8 +677,9 @@ export function SessionMenuSheet({
 
   const tagsSheet = useTaskTagsSheet(visible, handleClosed);
   const ownQuestions = useMemo(() => myQuestions?.questions.filter(question => question.isOwn) ?? [], [myQuestions?.questions]);
-  const questionsVisible = ownQuestions.length > 0 && session.orcaRole !== 'worker';
-  const mixedQuestions = questionsVisible && ownQuestions.length !== myQuestions?.questions.length;
+  const questionsVisible = (ownQuestions.length > 0 || !!myQuestions?.hasOlder || !!myQuestions?.loadError)
+    && session.orcaRole !== 'worker';
+  const mixedQuestions = ownQuestions.length > 0 && questionsVisible && ownQuestions.length !== myQuestions?.questions.length;
   const filteredQuestions = mixedQuestions && preferMine;
   const visibleQuestions = filteredQuestions ? ownQuestions : myQuestions?.questions ?? [];
   const showingQuestions = bodyMounted && view === 'questions' && !!myQuestions;
