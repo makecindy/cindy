@@ -45,6 +45,7 @@ type PersistRemoteReadPage = (
 
 export interface RemoteRunResumePin extends RemoteRunReadCheckpoint {
   sessionId: string;
+  released?: true;
 }
 
 export const remoteRunResume = new AsyncLocalStorage<RemoteRunResumePin | undefined>();

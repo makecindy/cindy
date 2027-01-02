@@ -1016,6 +1016,7 @@ interface PendingAutoResumeRecovery {
   stickyError: string | null;
   autoResumeInfo: AutoResumeInfo | null;
   attemptToken: number | null;
+  remoteRun?: RemoteRunResumePin;
 }
 
 type InputBoundary = Pick<SessionInputState, 'generation' | 'clearBoundaryMs' | 'fencedStaleTerminal'>;
@@ -6508,6 +6509,7 @@ export class AgentInputCoordinator {
           stickyError: previousStickyError,
           autoResumeInfo: previousAutoResumeInfo,
           attemptToken,
+          ...(remoteRunEnded && networkWait?.remoteRun ? { remoteRun: networkWait.remoteRun } : {}),
         });
       }
       if (quotaOrigin) this.quotaScheduleOrigins.set(item, quotaOrigin);
@@ -12638,7 +12640,7 @@ export class AgentInputCoordinator {
       return 'superseded';
     }
     state.error = pending.error;
-    state.errorReason = pending.errorReason;
+    state.errorReason = pending.remoteRun?.released ? 'remote_agent_restarted' : pending.errorReason;
     state.errorInstanceId = pending.errorInstanceId;
     state.errorPersistBinding = pending.errorPersistBinding;
     state.toolLoop = pending.toolLoop;

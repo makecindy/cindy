@@ -378,7 +378,7 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
     requireCurrent();
     const sessionId = opts.sessionId;
     const pin = remoteRunResume.getStore();
-    const pinned = pin && pin.sessionId === sessionId ? pin : undefined;
+    const pinned = pin && !pin.released && pin.sessionId === sessionId ? pin : undefined;
     if (pinned && (pinned.deviceId !== input.deviceId || pinned.nativeId !== opts.resumeSessionId
       || pinned.shareIdentity !== shareIdentity)) {
       throw new Error('[REMOTE_AGENT_HISTORY_UNAVAILABLE] The original remote conversation is no longer available on this device.');
