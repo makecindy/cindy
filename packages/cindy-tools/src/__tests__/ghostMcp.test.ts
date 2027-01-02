@@ -1410,6 +1410,18 @@ describe("cindy · media MCP 边界", () => {
     expect(parsePayload(await handleMedia(deps, { action: 'import_image', path: 'screenshots/actual.png' }))).toMatchObject({ ok: true });
     expect(callMedia).toHaveBeenCalledWith({ action: 'import_image', path: 'screenshots/actual.png' });
   });
+  it("only forwards the transfer controls for a remote plugin receipt", async () => {
+    const callMedia = vi.fn(async () => ({ ok: true }));
+    const transfer = { signal: new AbortController().signal, progress: vi.fn() };
+    const deps = fakeDeps({ callMedia });
+    const remote = { action: "resolve_local_path" as const, url: "cindy-plugin-media://receipt" };
+    await handleMedia(deps, remote, transfer);
+    expect(callMedia).toHaveBeenCalledWith(remote, transfer);
+    const local = { ...remote, url: "cindy-media://blobs/local.glb" };
+    await handleMedia(deps, local, transfer);
+    expect(callMedia).toHaveBeenLastCalledWith(local);
+  });
+
   it("把 snake_case 输入转换为 Host 稳定类型", async () => {
     const callMedia = vi.fn(async () => ({ ok: true, status: "prepared" }));
     const result = await handleMedia(fakeDeps({ callMedia }), {

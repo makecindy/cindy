@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import {
+  DL_MEDIA_FETCH_CHANNEL,
   REMOTE_PLUGIN_CALL_INVOKE_CHANNEL,
   REMOTE_PLUGIN_CALL_PROTOCOL_VERSION,
   REMOTE_PLUGIN_CATALOG_CHANNEL,
@@ -1212,6 +1213,27 @@ export function createRemotePluginCallService(deps: RemotePluginCallServiceDeps)
     getRemotePluginInfo,
     readRemotePluginManual,
     callRemotePluginTool,
+    captureMediaSource(deviceId: string, url: string) {
+      const gen = accountGen;
+      const peer = peerGen(deviceId);
+      const assertCurrent = () => {
+        if (!/^cindy-media:\/\/blobs\/[a-f0-9]{64}\.[a-z0-9]{2,5}$/.test(url) ||
+            gen !== accountGen || peer !== peerGen(deviceId) || !deps.isPeerEligible(deviceId) ||
+            !handshake.isSupported(deviceId)) throw new Error('REMOTE_MEDIA_UNAVAILABLE');
+      };
+      return {
+        assertCurrent,
+        async fetch(metadataOnly: boolean, check: () => void) {
+          const preSend = () => { assertCurrent(); check(); };
+          preSend();
+          const response = await deps.invokePeer(deviceId, DL_MEDIA_FETCH_CHANNEL, [
+            { url, prepareOnly: metadataOnly, metadataOnly, skipCache: !metadataOnly },
+          ], { preSend });
+          preSend();
+          return response;
+        },
+      };
+    },
     resolveRemoteToolApproval,
     onPeerOnline,
     onPeerControlDisabled,

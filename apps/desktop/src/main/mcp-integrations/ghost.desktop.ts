@@ -13,6 +13,9 @@ import { recordPluginFunction, getGhostCardService, connectGhostGithubAccount, g
 import { writeForgeScaffoldWithStableParent } from '../cindy-brain/forgeScaffoldCapability.js';
 import { createPluginAuthorApi, pluginAuthorOrganizationScope } from '../plugin-author/host.js';
 import { confirmVisibilityChange, currentPublisherIdentity, currentPublishTargets, getPluginPublisherOrchestrator, startPluginPublish } from '../plugin-publisher/host.js';
+import { ingestMedia } from '../cindy-media/ingest.js';
+import { captureMediaRefCompensationScope } from '../cindy-media/refCompensationJournal.desktop.js';
+import { downloadToFile } from '../device-link/mediaTransfer.desktop.js';
 import * as blobStore from '../cindy-media/blobStore.desktop.js';
 import { commitMessageMediaRefs } from '../cindy-media/chatAttachments.js';
 import { callCindyMedia } from '../cindy-media/invocationService.js';
@@ -82,6 +85,10 @@ const gateway = createGhostGateway({
   getPluginPublisherOrchestrator: (...args) => getPluginPublisherOrchestrator(...args),
   startPluginPublish: (...args) => startPluginPublish(...args),
   blobStore,
+  pluginMedia: {
+    ingestMedia, captureMediaRefCompensationScope,
+    captureTransfer: () => ({ downloadToFile, isCurrent: () => true }),
+  },
   commitMessageMediaRefs: (...args) => commitMessageMediaRefs(...args),
   callCindyMedia: (request, context, sessionId, observeResponse, _settlementObserver, resolveOptions) =>
     callCindyMedia(request, context, sessionId, observeResponse, getVideoSettlementObserver(), resolveOptions),

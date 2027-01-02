@@ -751,6 +751,7 @@ export async function handleMedia(
     source_invocation_id?: string;
     body?: Record<string, unknown>;
   },
+  transfer?: Parameters<NonNullable<CindyGhostsMcpDeps["callMedia"]>>[1],
 ): Promise<McpTextResult> {
   if (!deps.callMedia) {
     return textResult(
@@ -789,10 +790,10 @@ export async function handleMedia(
           true,
         );
       }
-      result = await deps.callMedia({
-        action: "resolve_local_path",
-        url: input.url,
-      });
+      const request = { action: "resolve_local_path" as const, url: input.url };
+      result = transfer && input.url.startsWith("cindy-plugin-media://")
+        ? await deps.callMedia(request, transfer)
+        : await deps.callMedia(request);
     } else if (input.action === "prepare") {
       if (!input.model_id || !input.capability) {
         return textResult(
@@ -1648,7 +1649,7 @@ const MEDIA_INPUT_SCHEMA = z.object({
     .string()
     .max(4096)
     .optional()
-    .describe("resolve_local_path 时传 cindy-media://、xdt-image:// 或 xdt-video://；查看、抽帧、分析媒体或查询存储位置时使用，按当前权限返回 Host 本机路径，具体查看方式由 Agent 决定。"),
+    .describe("resolve_local_path 原样传入受管地址；跨设备插件返回的 cindy-plugin-media:// 仅当前任务有效，按权限从来源电脑取回原件；本机使用 cindy-media://、xdt-image:// 或 xdt-video://；查看、抽帧、分析媒体或查询存储位置时使用，按当前权限返回 Host 本机路径，具体查看方式由 Agent 决定。"),
   invocation_id: z
     .string()
     .max(128)
@@ -2025,7 +2026,21 @@ export function createCindyGhostsMcpServer(
   registerGhostTool(
     "media",
     { description: D_MEDIA, inputSchema: MEDIA_INPUT_SCHEMA },
-    async (input) => handleMedia(deps, input),
+    async (input, extra) => {
+      const progressToken = extra?._meta?.progressToken;
+      let lastStep = -1;
+      return handleMedia(deps, input, {
+        signal: extra?.signal,
+        progress(bytes, total) {
+          const step = Math.floor(bytes * 10 / total);
+          if (progressToken === undefined || step <= lastStep || extra.signal?.aborted) return;
+          lastStep = step;
+          void extra.sendNotification({
+            method: "notifications/progress", params: { progressToken, progress: bytes, total },
+          }).catch(() => undefined);
+        },
+      });
+    },
   );
 
   registerGhostTool(

@@ -474,7 +474,10 @@ export interface CindyGhostsMcpDeps {
   connectAccount?(target: { kind: 'plugin'; id: string; namespace?: string | null; reauthorize?: boolean; organization?: string } | { kind: 'host'; id: CindyHostConnectionId; reauthorize?: boolean }, signal?: AbortSignal): Promise<Record<string, unknown>>;
   callEvaluate?(request: CindyEvaluateToolRequest, signal?: AbortSignal): Promise<Record<string, unknown>>;
   deliverFiles?(files: { path: string; title?: string }[]): Promise<Record<string, unknown>>;
-  callMedia?(request: CindyMediaToolRequest): Promise<Record<string, unknown>>;
+  callMedia?(request: CindyMediaToolRequest, transfer?: {
+    signal?: AbortSignal;
+    progress?(bytes: number, total: number): void;
+  }): Promise<Record<string, unknown>>;
   onGhostToolResult?(receipt: {
     ghostId: string;
     namespace?: string | null;
