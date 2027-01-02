@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { AppState, StyleSheet, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import type { SubagentChildRun, SubagentRunDetail, SubagentTranscriptEntry, SubagentTranscriptPageResponse } from '@cindy/maker-shared/subagent-workspace';
@@ -307,6 +307,26 @@ export function PiSubagentControlSheet({ target, visible, parentIsPi, onClose, o
     });
     return promise;
   }, [accountGeneration, invoke, target]);
+
+  useLayoutEffect(() => {
+    const children = run?.children;
+    if (busy || run?.provider !== 'pi' || !children?.some(child => child.identityAliases?.length)) return;
+    setDrafts(previous => {
+      let next = previous;
+      for (const child of children) {
+        if (child.id === 'all' || Object.hasOwn(previous, child.id)) continue;
+        const matches = child.identityAliases?.filter(id => id !== 'all' && Object.hasOwn(previous, id));
+        if (matches?.length !== 1) continue;
+        const source = matches[0]!;
+        const draft = previous[source];
+        if (!draft || children.some(other => other !== child && (other.id === source || other.identityAliases?.includes(source)))) continue;
+        if (next === previous) next = { ...previous };
+        next[child.id] = draft;
+        delete next[source];
+      }
+      return next;
+    });
+  }, [busy, run]);
 
   useEffect(() => {
     const cached = getCachedSubagentEntry(accountGeneration, target);
