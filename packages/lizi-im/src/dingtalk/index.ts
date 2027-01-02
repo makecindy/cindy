@@ -185,6 +185,10 @@ export class DingTalkIM extends BaseIM implements RichChannelIM {
   private readonly cardRecords = new Map<string, CardRecord>();
   private readonly textChoices = new Map<string, string>();
   private readonly streams = new Map<string, StreamState>();
+  private cardGeneration = 0;
+  private outputGeneration = 0;
+  private activeCredentials: Credentials | null = null;
+  private preserveOutputForReconnect = false;
   private readonly templates: DingTalkCardTemplates;
   private cardsUnavailable = false;
 
@@ -574,6 +578,8 @@ export class DingTalkIM extends BaseIM implements RichChannelIM {
     const target = this.resolveTarget(userId);
     let state: StreamState | null = null;
     if (this.templates.ai && !this.cardsUnavailable) {
+      const cardGeneration = this.cardGeneration;
+      const outputGeneration = this.outputGeneration;
       const outTrackId = newOutTrackId("ai");
       const preview = cardContent(stripXdtForStreaming(initial ?? "").trim()
         || tt("imBot.text.transport.dingtalk.thinking", "思考中…"));
@@ -585,14 +591,18 @@ export class DingTalkIM extends BaseIM implements RichChannelIM {
           callback: false,
         });
         state = {
-          userId, api, outTrackId, buffer: initial ?? "", sent: "", inputing: false,
+          userId, api: this.api ?? api, outTrackId, buffer: initial ?? "", sent: "", inputing: false,
           extraImageAbsPaths: [], timer: null, closeTimer: null, finalized: false, closed: false,
           tail: Promise.resolve(),
         };
-        this.streams.set(outTrackId, state);
       } catch (error) {
-        this.noteCardFailure(error);
+        if (cardGeneration === this.cardGeneration) this.noteCardFailure(error);
       }
+      if (outputGeneration !== this.outputGeneration) {
+        throw Object.assign(new Error("DINGTALK_CONNECTION_REPLACED"), { code: "IM_OUTPUT_INVALIDATED" });
+      }
+      if (cardGeneration !== this.cardGeneration) state = null;
+      if (state) this.streams.set(outTrackId, state);
     }
     if (!state) return this.bufferedStreamingHandle(userId, initial);
     const stream = state;
@@ -799,12 +809,13 @@ export class DingTalkIM extends BaseIM implements RichChannelIM {
     stream.sent = content;
     stream.tail = stream.tail.catch(() => undefined).then(async () => {
       if (this.api !== stream.api) return;
+      const api = stream.api;
       try {
         if (!stream.inputing) {
-          await stream.api.updateCard(stream.outTrackId, aiCardParams(content, "inputing"));
+          await api.updateCard(stream.outTrackId, aiCardParams(content, "inputing"));
           stream.inputing = true;
         }
-        await stream.api.streamCard(stream.outTrackId, AI_CARD_CONTENT_KEY, content, false);
+        await api.streamCard(stream.outTrackId, AI_CARD_CONTENT_KEY, content, false);
       } catch (error) {
         this.log.warn(`dingtalk card stream update failed: ${error instanceof Error ? error.message : String(error)}`);
       }
@@ -961,6 +972,11 @@ export class DingTalkIM extends BaseIM implements RichChannelIM {
   }
 
   private clearCardState(): void {
+    this.cardGeneration += 1;
+    if (!this.preserveOutputForReconnect) {
+      this.outputGeneration += 1;
+      this.activeCredentials = null;
+    }
     for (const stream of this.streams.values()) {
       stream.finalized = true;
       if (stream.timer) clearTimeout(stream.timer);
@@ -1114,7 +1130,14 @@ export class DingTalkIM extends BaseIM implements RichChannelIM {
       rejectRevocation?.(lease?.signal.reason);
     };
     try {
-      await this.stopConnection(retrying ? "retry" : "replace");
+      this.preserveOutputForReconnect = !retrying && this.activeCredentials !== null
+        && this.activeCredentials.appKey === credentials.appKey
+        && this.activeCredentials.appSecret === credentials.appSecret;
+      try {
+        await this.stopConnection(retrying ? "retry" : "replace");
+      } finally {
+        this.preserveOutputForReconnect = false;
+      }
       assertAttemptCurrent();
       lease?.signal.addEventListener("abort", revoke, { once: true });
       this.releaseLeaseListener = () => lease?.signal.removeEventListener("abort", revoke);
@@ -1178,6 +1201,8 @@ export class DingTalkIM extends BaseIM implements RichChannelIM {
     );
     this.client = client;
     this.api = api;
+    this.activeCredentials = credentials;
+    for (const stream of this.streams.values()) stream.api = api;
     this.connectionOwnership = lease ? { appKey: credentials.appKey, lease } : undefined;
     const closeAttempt = () => {
       if (this.client === client) {
