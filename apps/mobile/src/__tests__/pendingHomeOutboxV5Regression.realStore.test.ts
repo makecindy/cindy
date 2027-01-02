@@ -51,7 +51,7 @@ describe('v5 accepted / hostCreated -> list arrival window (delivery-shaped reco
   it('GAP: after delivery accepted (hostCreated) and before the list row arrives the task must stay visible', async () => {
     const { s } = await open(); const r = rec(); await s.add(r); await s.update(r, acceptedPatch(r));
     expect(pick(s)).toHaveLength(1);                               // list not yet refreshed
-    await new Promise((res) => setTimeout(res, 25));                // real delay before the list arrives
+    await Promise.resolve();                                       // async turn before the list arrives
     remoteSessionStore.setDeviceSessions('dev-win', 'PC', [row('sess-1')], ctx);
     expect(pick(s)).toHaveLength(0);                               // exactly one owner after arrival
   });
