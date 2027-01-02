@@ -587,6 +587,72 @@ describe('collectGeneratedFiles', () => {
     expect(files).toHaveLength(1);
     expect(files[0].source).toBe('tool');
   });
+
+  it('dedupes delivered Windows drive files across C:/, c:/, and C:\\ URL forms without merging other drives or changing POSIX', () => {
+    const delivered = collectGeneratedFiles(
+      [
+        { role: 'tool_use', toolName: 'Write', toolUseId: 'w1', toolInput: { file_path: 'C:\\work\\report.pdf', content: 'ok' } },
+        { role: 'tool_result', toolUseId: 'w1', content: 'ok' },
+        { role: 'tool_use', toolName: 'mcp__cindy__deliver_files', toolUseId: 'd1', toolInput: {} },
+        {
+          role: 'tool_result',
+          toolUseId: 'd1',
+          content: JSON.stringify({
+            ok: true,
+            xdt_delivered_files: [
+              { url: 'xdt-file:///C:/work/report.pdf', title: 'Report' },
+              { url: 'xdt-file:///c:/work/report.pdf', title: 'Report' },
+              { url: 'xdt-file://open?path=C%3A%5Cwork%5Creport.pdf', title: 'Report' },
+              { url: 'xdt-file:///D:/work/report.pdf', title: 'Other Drive' },
+            ],
+          }),
+        },
+      ],
+      'C:\\work',
+    );
+    expect(delivered).toHaveLength(2);
+    expect(delivered.map((file) => file.displayTitle)).toEqual(['Report', 'Other Drive']);
+    expect(delivered.every((file) => file.delivered === true)).toBe(true);
+
+    const saved = collectGeneratedFiles(
+      [
+        { role: 'tool_use', toolName: 'Write', toolUseId: 'w2', toolInput: { file_path: 'C:\\work\\saved.pdf', content: 'ok' } },
+        { role: 'tool_result', toolUseId: 'w2', content: 'ok' },
+        { role: 'tool_use', toolName: 'mcp__cindy__ghost_call', toolUseId: 'g1', toolInput: {} },
+        {
+          role: 'tool_result',
+          toolUseId: 'g1',
+          content: JSON.stringify({
+            ok: true,
+            xdt_saved_files: [{ url: 'xdt-file:///C:/work/saved.pdf' }],
+          }),
+        },
+      ],
+      'C:\\work',
+    );
+    expect(saved).toHaveLength(1);
+    expect(saved[0].path).toBe('C:/work/saved.pdf');
+
+    const posix = collectGeneratedFiles(
+      [
+        { role: 'tool_use', toolName: 'Write', toolUseId: 'w3', toolInput: { file_path: '/Users/me/report.pdf', content: 'ok' } },
+        { role: 'tool_result', toolUseId: 'w3', content: 'ok' },
+        { role: 'tool_use', toolName: 'mcp__cindy__deliver_files', toolUseId: 'd2', toolInput: {} },
+        {
+          role: 'tool_result',
+          toolUseId: 'd2',
+          content: JSON.stringify({
+            ok: true,
+            xdt_delivered_files: [{ url: 'xdt-file:///Users/me/report.pdf', title: 'POSIX Report' }],
+          }),
+        },
+      ],
+      '/Users/me',
+    );
+    expect(posix).toHaveLength(1);
+    expect(posix[0].path).toBe('/Users/me/report.pdf');
+    expect(posix[0].delivered).toBe(true);
+  });
 });
 
 describe('extractCommandOutputPathCandidates', () => {
