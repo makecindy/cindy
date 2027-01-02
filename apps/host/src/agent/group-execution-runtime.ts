@@ -128,19 +128,18 @@ export function bindHostGroupExecutionRuntime(scope: HostGroupExecutionScope, po
     },
     isGroupInputLive: ports.input.isGroupInputLive,
     hasPendingInteraction: ports.pendingInteraction,
-    onGroupAssistantReplyDelivered: async (sessionId) => {
+    onGroupAssistantReplyDelivered: async (sessionId, turn) => {
       assertCurrent();
-      if (
-        ports.maker()?.getSession(sessionId)?.isTurnRunning() ||
+      const isBusyOrWaiting = () =>
+        Boolean(ports.maker()?.getSession(sessionId)?.isTurnRunning()) ||
         ports.pendingInteraction(sessionId) ||
-        ports.input.hasQueuedItems?.(sessionId)
-      ) {
-        return;
-      }
+        Boolean(ports.input.hasQueuedItems?.(sessionId));
+      if (isBusyOrWaiting()) return;
       const handledAt = Date.now();
-      await ports.acknowledgeAttention?.(sessionId).catch(() => undefined);
+      const recorded = await recordSessionTurnDeliveredElsewhere(sessionId, handledAt, turn);
       assertCurrent();
-      await recordSessionTurnDeliveredElsewhere(sessionId, handledAt);
+      if (!recorded || isBusyOrWaiting()) return;
+      await ports.acknowledgeAttention?.(sessionId).catch(() => undefined);
     },
     projectOfWorkDir: async dir => (await projectForNewTask(dir)).projectDir,
     async ensureGroupAssistantSession({ sessionId, title, projectDir }) {

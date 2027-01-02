@@ -128,6 +128,14 @@ function retireContinuationMarker(sessionId: string): void {
 
 const _notificationTurns = new Map<string, NotificationTurn>();
 let _notificationTurnSequence = 0;
+const _inProcessActiveTurns = new Map<string, { startedAt: number; sequence: number }>();
+
+function clearInProcessActiveTurnIfEnded(sessionId: string, endedAt: number): void {
+  const active = _inProcessActiveTurns.get(sessionId);
+  if (active && endedAt >= active.startedAt) {
+    _inProcessActiveTurns.delete(sessionId);
+  }
+}
 
 export function getSessionNotificationTurnSignal(sessionId: string) {
   const turn = _notificationTurns.get(sessionId);
@@ -186,10 +194,27 @@ function queueSessionTurnStarted(sessionId: string, durable: boolean, assertAdmi
   const startedAt = Date.now();
   const db = captureMarkerDb();
   retireContinuationMarker(sessionId);
-  _notificationTurns.set(sessionId, { startedAt, sequence: ++_notificationTurnSequence });
+  const sequence = ++_notificationTurnSequence;
+  const previousInProcess = _inProcessActiveTurns.get(sessionId);
+  _notificationTurns.set(sessionId, { startedAt, sequence });
+  if (!deferUntilDispatch) {
+    _inProcessActiveTurns.set(sessionId, { startedAt, sequence });
+  } else {
+    _inProcessActiveTurns.delete(sessionId);
+  }
+  const rollbackInProcessTurn = () => {
+    if (deferUntilDispatch) return;
+    if (_inProcessActiveTurns.get(sessionId)?.sequence !== sequence) return;
+    if (previousInProcess) {
+      _inProcessActiveTurns.set(sessionId, previousInProcess);
+    } else {
+      _inProcessActiveTurns.delete(sessionId);
+    }
+  };
   return chainWrite(sessionId, async () => {
     try {
       if (!db) {
+        rollbackInProcessTurn();
         if (durable) throw new Error('DbClient not ready');
         return;
       }
@@ -212,6 +237,7 @@ function queueSessionTurnStarted(sessionId: string, durable: boolean, assertAdmi
         await update;
       }
     } catch (err) {
+      rollbackInProcessTurn();
       log.warn('markSessionTurnStarted failed', {
         sessionId,
         error: err instanceof Error ? err.message : String(err),
@@ -221,44 +247,134 @@ function queueSessionTurnStarted(sessionId: string, durable: boolean, assertAdmi
   }, durable);
 }
 
+export interface DeliveredElsewhereTurnExpectation {
+  clientIds?: readonly string[];
+  resultMessageClientId?: string | null;
+  settledAt?: number;
+}
+
 export function recordSessionTurnInboxPolicy(sessionId: string, policy: TurnInboxPolicy | null): Promise<void> {
-  return queueTurnInboxPolicy(sessionId, policy);
+  return queueTurnInboxPolicy(sessionId, policy).then(() => undefined);
 }
 
-export function recordSessionTurnDeliveredElsewhere(sessionId: string, handledAt = Date.now()): Promise<void> {
-  return queueTurnInboxPolicy(sessionId, 'silent', handledAt);
+export function recordSessionTurnDeliveredElsewhere(
+  sessionId: string,
+  handledAt = Date.now(),
+  expectedTurn?: DeliveredElsewhereTurnExpectation,
+): Promise<boolean> {
+  return queueTurnInboxPolicy(sessionId, 'silent', handledAt, expectedTurn);
 }
 
-function queueTurnInboxPolicy(sessionId: string, policy: TurnInboxPolicy | null, handledAt?: number): Promise<void> {
-  if (_quitFrozen) return Promise.resolve();
+function queueTurnInboxPolicy(
+  sessionId: string,
+  policy: TurnInboxPolicy | null,
+  handledAt?: number,
+  expectedTurn?: DeliveredElsewhereTurnExpectation,
+): Promise<boolean> {
+  if (_quitFrozen) return Promise.resolve(false);
   const db = captureMarkerDb();
   const notifyContext = captureTurnEndedPersistedContext();
-  return chainWrite(sessionId, () => writeTurnInboxPolicy(sessionId, policy, db, notifyContext, handledAt));
+  let recorded = false;
+  return chainWrite(sessionId, async () => {
+    recorded = await writeTurnInboxPolicy(sessionId, policy, db, notifyContext, handledAt, expectedTurn);
+  }).then(() => recorded);
 }
 
 async function writeTurnInboxPolicy(
   sessionId: string, policy: TurnInboxPolicy | null, db: ReturnType<typeof captureMarkerDb>, notifyContext: unknown,
   handledAt?: number,
-): Promise<void> {
-  if (!db) return;
+  expectedTurn?: DeliveredElsewhereTurnExpectation,
+): Promise<boolean> {
+  if (!db) return false;
   try {
+    if (expectedTurn) {
+      if (_inProcessActiveTurns.has(sessionId)) return false;
+      const liveContinuation = continuationMarkers.get(sessionId);
+      if (liveContinuation && liveContinuation.endedAt === undefined && !liveContinuation.hideProjection) {
+        return false;
+      }
+      const [latestUser] = await db
+        .select({
+          clientId: messages.clientId,
+          createdAt: messages.createdAt,
+          rowid: sql<number>`"messages"."rowid"`,
+        })
+        .from(messages)
+        .where(and(eq(messages.sessionId, sessionId), eq(messages.role, 'user'), isNull(messages.rewindAt)))
+        .orderBy(desc(messages.createdAt), desc(sql.raw('"messages"."rowid"')))
+        .limit(1);
+      const hasExpectedClientIds = Boolean(expectedTurn.clientIds && expectedTurn.clientIds.length > 0);
+      if (hasExpectedClientIds) {
+        if (latestUser && !expectedTurn.clientIds!.includes(latestUser.clientId)) return false;
+      }
+      if (expectedTurn.resultMessageClientId) {
+        const [resultMsg] = await db
+          .select({
+            createdAt: messages.createdAt,
+            rowid: sql<number>`"messages"."rowid"`,
+          })
+          .from(messages)
+          .where(and(
+            eq(messages.sessionId, sessionId),
+            eq(messages.role, 'assistant'),
+            eq(messages.clientId, expectedTurn.resultMessageClientId),
+            isNull(messages.rewindAt),
+          ))
+          .limit(1);
+        if (!resultMsg) return false;
+        if (!hasExpectedClientIds && latestUser && (
+          latestUser.createdAt > resultMsg.createdAt ||
+          (latestUser.createdAt === resultMsg.createdAt && latestUser.rowid > resultMsg.rowid)
+        )) {
+          return false;
+        }
+      } else if (expectedTurn.settledAt !== undefined) {
+        const [latestAssistant] = await db
+          .select({ createdAt: messages.createdAt })
+          .from(messages)
+          .where(and(eq(messages.sessionId, sessionId), eq(messages.role, 'assistant'), isNull(messages.rewindAt)))
+          .orderBy(desc(messages.createdAt), desc(sql.raw('"messages"."rowid"')))
+          .limit(1);
+        if (latestAssistant && latestAssistant.createdAt > expectedTurn.settledAt) {
+          return false;
+        }
+      }
+    }
     const result = await db.update(sessions)
       .set({ lastTurnInboxPolicy: policy, ...(handledAt === undefined ? {} : { inboxHandledAt: handledAt }) })
       .where(and(
         eq(sessions.id, sessionId),
+        expectedTurn
+          ? and(
+              or(
+                isNull(sessions.activeTurnStartedAt),
+                and(isNotNull(sessions.lastTurnEndedAt), sql`${sessions.lastTurnEndedAt} >= ${sessions.activeTurnStartedAt}`),
+              ),
+              expectedTurn.settledAt !== undefined
+                ? or(
+                    isNull(sessions.activeTurnStartedAt),
+                    sql`${sessions.activeTurnStartedAt} <= ${expectedTurn.settledAt}`,
+                  )
+                : undefined,
+            )
+          : undefined,
         handledAt === undefined ? sql`${sessions.lastTurnInboxPolicy} IS NOT ${policy}` : undefined,
       ))
       .run();
-    if (result.changes === 0 || !_onTurnEndedPersisted) return;
-    _onTurnEndedPersisted(sessionId, {
-      lastTurnInboxPolicy: policy,
-      ...(handledAt === undefined ? {} : { inboxHandledAt: new Date(handledAt).toISOString() }),
-    }, notifyContext);
+    if (result.changes === 0) return false;
+    if (_onTurnEndedPersisted) {
+      _onTurnEndedPersisted(sessionId, {
+        lastTurnInboxPolicy: policy,
+        ...(handledAt === undefined ? {} : { inboxHandledAt: new Date(handledAt).toISOString() }),
+      }, notifyContext);
+    }
+    return true;
   } catch (err) {
     log.warn('record turn inbox policy failed', {
       sessionId,
       error: err instanceof Error ? err.message : String(err),
     });
+    return false;
   }
 }
 
@@ -423,6 +539,7 @@ export function markSessionTurnEnded(sessionId: string, endedAtOverride?: number
   const notifyContext = captureTurnEndedPersistedContext();
   const observedAt = Math.min(endedAtOverride ?? Date.now(), Date.now());
   const endedAt = captureSessionTurnEnd(sessionId, observedAt);
+  clearInProcessActiveTurnIfEnded(sessionId, endedAt);
   if (event && endSilentContinuation(sessionId, event, observedAt, Promise.resolve(), notifyContext)) return;
   enqueueEndedWrite(
     sessionId,
@@ -438,6 +555,7 @@ export function markSessionTurnEndedIfStarted(sessionId: string, event?: MarkerT
   const notifyContext = captureTurnEndedPersistedContext();
   const observedAt = Date.now();
   const endedAt = captureSessionTurnEnd(sessionId, observedAt);
+  clearInProcessActiveTurnIfEnded(sessionId, endedAt);
   if (event && endSilentContinuation(sessionId, event, observedAt, Promise.resolve(), notifyContext)) return;
   enqueueEndedWrite(
     sessionId,
@@ -462,6 +580,7 @@ export async function markSessionTurnEndedDurable(sessionId: string, endedAt: nu
   };
   assertCurrent();
   const observedAt = captureSessionTurnEnd(sessionId, Math.min(endedAt, Date.now()));
+  clearInProcessActiveTurnIfEnded(sessionId, observedAt);
   await enqueueEndedWrite(sessionId, observedAt, captureTurnEndedPersistedContext(), owner.client.drizzle, true, assertCurrent);
   return true;
 }
@@ -471,8 +590,10 @@ export function markGoalTurnEndedDurable(
 ): Promise<void> {
   assertAdmission();
   if (isEndedWriteSuppressed()) throw new Error('Turn markers are frozen');
+  const captured = captureSessionTurnEnd(sessionId, endedAt);
+  clearInProcessActiveTurnIfEnded(sessionId, captured);
   return enqueueEndedWrite(
-    sessionId, captureSessionTurnEnd(sessionId, endedAt), captureTurnEndedPersistedContext(),
+    sessionId, captured, captureTurnEndedPersistedContext(),
     captureMarkerDb(), true, assertAdmission,
   );
 }
@@ -483,6 +604,7 @@ export function markSessionTurnEndedAfterBarrier(
   if (isEndedWriteSuppressed()) return;
   const observedAt = Date.now();
   const endedAt = captureSessionTurnEnd(sessionId, observedAt);
+  clearInProcessActiveTurnIfEnded(sessionId, endedAt);
   const turn = _notificationTurns.get(sessionId);
   const notifyContext = captureTurnEndedPersistedContext();
   if (endSilentContinuation(sessionId, event, observedAt, barrier, notifyContext)) return;
@@ -500,6 +622,7 @@ export async function ackSessionTurnEndedDurable(
 ): Promise<number> {
   const endedAt = Math.min(endedAtOverride ?? Date.now(), Date.now());
   const notifyContext = captureTurnEndedPersistedContext();
+  clearInProcessActiveTurnIfEnded(sessionId, endedAt);
   if (!_quitFrozen) await enqueueEndedWrite(sessionId, endedAt, notifyContext);
   return endedAt;
 }
@@ -511,6 +634,11 @@ export async function ackSessionTurnEndedIfUnchanged(
 ): Promise<boolean> {
   if (_quitFrozen) return false;
   const endedAt = Date.now();
+  const capturedInProcess = _inProcessActiveTurns.get(sessionId);
+  const expectedSequence =
+    capturedInProcess && capturedInProcess.startedAt === expectedStartedAt
+      ? capturedInProcess.sequence
+      : undefined;
   const notifyContext = captureTurnEndedPersistedContext();
   const db = scope ? drizzleForWrite(scope.client, scope.assertCommit) : captureMarkerDb();
   let landed = false;
@@ -528,6 +656,14 @@ export async function ackSessionTurnEndedIfUnchanged(
         row?.activeTurnStartedAt === expectedStartedAt &&
         row.lastTurnEndedAt != null &&
         row.lastTurnEndedAt >= expectedStartedAt;
+      if (
+        landed &&
+        row?.lastTurnEndedAt != null &&
+        expectedSequence !== undefined &&
+        _inProcessActiveTurns.get(sessionId)?.sequence === expectedSequence
+      ) {
+        clearInProcessActiveTurnIfEnded(sessionId, row.lastTurnEndedAt);
+      }
       if (landed && scope) scope.publish(sessionId, row);
       else if (landed) notifyTurnEndedPersisted(sessionId, row, notifyContext);
     } catch (err) {
@@ -863,6 +999,7 @@ function summarizeRecoveryContent(raw: string): string {
 export function _resetSessionActiveTurnStateForTests(): void {
   _writeChains.clear();
   _notificationTurns.clear();
+  _inProcessActiveTurns.clear();
   clearSilentContinuationMarkers();
   _notificationTurnSequence = 0;
   _quitFrozen = false;

@@ -609,6 +609,248 @@ describe('sessionActiveTurn', () => {
     expect(await section()).toBe('inbox');
   });
 
+  it('does not silence a newer completed turn when an older group reply finishes settling late', async () => {
+    const { recordSessionTurnDeliveredElsewhere, setOnSessionTurnEndedPersisted } =
+      await import('../sessionActiveTurn.js');
+    const client = createTestDbClient();
+    await seedSession(client, 's-stale-group-reply');
+    const t1 = Date.now() - 2_000;
+    const t2 = t1 + 500;
+    await client.exec(
+      `INSERT INTO messages (id, client_id, session_id, role, content, created_at)
+       VALUES (?, ?, ?, 'user', 'turn 1', ?),
+              (?, ?, ?, 'assistant', 'reply 1', ?),
+              (?, ?, ?, 'user', 'turn 2', ?),
+              (?, ?, ?, 'assistant', 'reply 2', ?)`,
+      [
+        'm-u1', 'cid-u1', 's-stale-group-reply', t1,
+        'm-a1', 'cid-a1', 's-stale-group-reply', t1 + 10,
+        'm-u2', 'cid-u2', 's-stale-group-reply', t2,
+        'm-a2', 'cid-a2', 's-stale-group-reply', t2 + 10,
+      ],
+    );
+    await client.exec(
+      'UPDATE sessions SET last_turn_inbox_policy = NULL, inbox_handled_at = NULL, last_activity_at = ? WHERE id = ?',
+      [t2 + 10, 's-stale-group-reply'],
+    );
+    const patches: unknown[] = [];
+    setOnSessionTurnEndedPersisted((_sid, patch) => patches.push(patch));
+
+    const staleRecorded = await recordSessionTurnDeliveredElsewhere('s-stale-group-reply', t2 + 100, {
+      clientIds: ['cid-u1'],
+      resultMessageClientId: 'cid-a1',
+      settledAt: t1 + 20,
+    });
+    expect(staleRecorded).toBe(false);
+    expect(patches).toHaveLength(0);
+    const afterStale = await client.queryOne<{ p: string | null; h: number | null }>(
+      'SELECT last_turn_inbox_policy AS p, inbox_handled_at AS h FROM sessions WHERE id = ?',
+      ['s-stale-group-reply'],
+    );
+    expect(afterStale).toEqual({ p: null, h: null });
+
+    const latestRecorded = await recordSessionTurnDeliveredElsewhere('s-stale-group-reply', t2 + 200, {
+      clientIds: ['cid-u2'],
+      resultMessageClientId: 'cid-a2',
+      settledAt: t2 + 20,
+    });
+    expect(latestRecorded).toBe(true);
+    expect(patches).toHaveLength(1);
+    const afterLatest = await client.queryOne<{ p: string | null; h: number | null }>(
+      'SELECT last_turn_inbox_policy AS p, inbox_handled_at AS h FROM sessions WHERE id = ?',
+      ['s-stale-group-reply'],
+    );
+    expect(afterLatest).toEqual({ p: 'silent', h: t2 + 200 });
+  });
+
+  it('records delivery for a finished turn with retained activeTurnStartedAt and interleaved subagent messages, while rejecting active turns', async () => {
+    const { recordSessionTurnDeliveredElsewhere } = await import('../sessionActiveTurn.js');
+    const client = createTestDbClient();
+    await seedSession(client, 's-interleaved-group');
+    const t1 = Date.now() - 2_000;
+    await client.exec(
+      `INSERT INTO messages (id, client_id, session_id, role, content, created_at)
+       VALUES (?, ?, ?, 'user', 'turn 1', ?),
+              (?, ?, ?, 'assistant', 'main stream', ?),
+              (?, ?, ?, 'assistant', 'subagent stream', ?)`,
+      [
+        'm-u1', 'cid-u1', 's-interleaved-group', t1,
+        'm-main', 'cid-main', 's-interleaved-group', t1 + 10,
+        'm-sub', 'cid-sub', 's-interleaved-group', t1 + 15,
+      ],
+    );
+    await client.exec(
+      'UPDATE sessions SET active_turn_started_at = ?, last_turn_ended_at = ?, last_turn_inbox_policy = NULL, inbox_handled_at = NULL WHERE id = ?',
+      [t1 + 50, t1 + 20, 's-interleaved-group'],
+    );
+
+    const whileRunning = await recordSessionTurnDeliveredElsewhere('s-interleaved-group', t1 + 60, {
+      clientIds: ['cid-u1'],
+      resultMessageClientId: 'cid-main',
+      settledAt: t1 + 20,
+    });
+    expect(whileRunning).toBe(false);
+
+    await client.exec(
+      'UPDATE sessions SET active_turn_started_at = ?, last_turn_ended_at = ? WHERE id = ?',
+      [t1, t1 + 20, 's-interleaved-group'],
+    );
+    const afterFinished = await recordSessionTurnDeliveredElsewhere('s-interleaved-group', t1 + 100, {
+      clientIds: ['cid-u1'],
+      resultMessageClientId: 'cid-main',
+      settledAt: t1 + 20,
+    });
+    expect(afterFinished).toBe(true);
+    const row = await client.queryOne<{ p: string | null; h: number | null }>(
+      'SELECT last_turn_inbox_policy AS p, inbox_handled_at AS h FROM sessions WHERE id = ?',
+      ['s-interleaved-group'],
+    );
+    expect(row).toEqual({ p: 'silent', h: t1 + 100 });
+  });
+
+  it('accepts same-turn steering inputs and late subagent rows, while rejecting a just-started same-millisecond turn', async () => {
+    const {
+      markSessionTurnStarted,
+      markSessionTurnEnded,
+      drainSessionActiveTurnWrites,
+      recordSessionTurnDeliveredElsewhere,
+    } = await import('../sessionActiveTurn.js');
+    const client = createTestDbClient();
+    await seedSession(client, 's-steer-and-samems');
+    const t1 = Date.now() - 2_000;
+    await client.exec(
+      `INSERT INTO messages (id, client_id, session_id, role, content, created_at)
+       VALUES (?, ?, ?, 'user', 'initial', ?),
+              (?, ?, ?, 'assistant', 'streamed reply', ?),
+              (?, ?, ?, 'user', 'steer mid-stream', ?),
+              (?, ?, ?, 'assistant', 'late background subagent', ?)`,
+      [
+        'm-u1', 'cid-u1', 's-steer-and-samems', t1,
+        'm-main', 'cid-main', 's-steer-and-samems', t1 + 5,
+        'm-steer', 'cid-steer', 's-steer-and-samems', t1 + 10,
+        'm-bg', 'cid-bg', 's-steer-and-samems', t1 + 30,
+      ],
+    );
+    await client.exec(
+      'UPDATE sessions SET active_turn_started_at = ?, last_turn_ended_at = ?, last_turn_inbox_policy = NULL, inbox_handled_at = NULL WHERE id = ?',
+      [t1, t1 + 20, 's-steer-and-samems'],
+    );
+
+    const accepted = await recordSessionTurnDeliveredElsewhere('s-steer-and-samems', t1 + 40, {
+      clientIds: ['cid-u1', 'cid-steer'],
+      resultMessageClientId: 'cid-main',
+      settledAt: t1 + 20,
+    });
+    expect(accepted).toBe(true);
+
+    await client.exec(
+      'UPDATE sessions SET last_turn_inbox_policy = NULL, inbox_handled_at = NULL WHERE id = ?',
+      ['s-steer-and-samems'],
+    );
+    const sameMs = Date.now();
+    vi.spyOn(Date, 'now').mockReturnValue(sameMs);
+    try {
+      markSessionTurnStarted('s-steer-and-samems');
+      markSessionTurnEnded('s-steer-and-samems');
+      await drainSessionActiveTurnWrites('s-steer-and-samems');
+      markSessionTurnStarted('s-steer-and-samems');
+      await drainSessionActiveTurnWrites('s-steer-and-samems');
+      const rejected = await recordSessionTurnDeliveredElsewhere('s-steer-and-samems', sameMs + 10, {
+        clientIds: ['cid-u1', 'cid-steer'],
+        resultMessageClientId: 'cid-main',
+        settledAt: sameMs,
+      });
+      expect(rejected).toBe(false);
+    } finally {
+      vi.restoreAllMocks();
+    }
+
+    const { ackSessionTurnEndedDurable } = await import('../sessionActiveTurn.js');
+    const ackedAt = await ackSessionTurnEndedDurable('s-steer-and-samems');
+    const afterAck = await recordSessionTurnDeliveredElsewhere('s-steer-and-samems', ackedAt + 10, {
+      clientIds: ['cid-u1', 'cid-steer'],
+      resultMessageClientId: 'cid-main',
+      settledAt: ackedAt,
+    });
+    expect(afterAck).toBe(true);
+  });
+
+  it('rolls back the in-process active turn mark when start admission throws so the previous turn delivery still persists', async () => {
+    const {
+      markSessionTurnStartedDurable,
+      recordSessionTurnDeliveredElsewhere,
+    } = await import('../sessionActiveTurn.js');
+    const client = createTestDbClient();
+    await seedSession(client, 's-admission-rollback');
+    const t1 = Date.now() - 2_000;
+    await client.exec(
+      `INSERT INTO messages (id, client_id, session_id, role, content, created_at)
+       VALUES (?, ?, ?, 'user', 'initial', ?),
+              (?, ?, ?, 'assistant', 'reply', ?)`,
+      [
+        'm-u1', 'cid-u1', 's-admission-rollback', t1,
+        'm-main', 'cid-main', 's-admission-rollback', t1 + 5,
+      ],
+    );
+    await client.exec(
+      'UPDATE sessions SET active_turn_started_at = ?, last_turn_ended_at = ?, last_turn_inbox_policy = NULL, inbox_handled_at = NULL WHERE id = ?',
+      [t1, t1 + 20, 's-admission-rollback'],
+    );
+
+    await expect(
+      markSessionTurnStartedDurable('s-admission-rollback', () => {
+        throw new Error('ADMISSION_REJECTED');
+      }),
+    ).rejects.toThrow('ADMISSION_REJECTED');
+
+    const persisted = await recordSessionTurnDeliveredElsewhere('s-admission-rollback', t1 + 40, {
+      clientIds: ['cid-u1'],
+      resultMessageClientId: 'cid-main',
+      settledAt: t1 + 20,
+    });
+    expect(persisted).toBe(true);
+  });
+
+  it('keeps a newer same-millisecond turn active when an older in-flight ackSessionTurnEndedIfUnchanged lands', async () => {
+    const {
+      markSessionTurnStarted,
+      ackSessionTurnEndedIfUnchanged,
+      drainSessionActiveTurnWrites,
+      recordSessionTurnDeliveredElsewhere,
+    } = await import('../sessionActiveTurn.js');
+    const client = createTestDbClient();
+    await seedSession(client, 's-ack-interleave');
+    const sameMs = Date.now();
+    await client.exec(
+      `INSERT INTO messages (id, client_id, session_id, role, content, created_at)
+       VALUES (?, ?, ?, 'user', 'turn-1', ?),
+              (?, ?, ?, 'assistant', 'reply-1', ?)`,
+      [
+        'm-u1', 'cid-u1', 's-ack-interleave', sameMs - 10,
+        'm-main', 'cid-main', 's-ack-interleave', sameMs - 5,
+      ],
+    );
+    vi.spyOn(Date, 'now').mockReturnValue(sameMs);
+    try {
+      markSessionTurnStarted('s-ack-interleave');
+      await drainSessionActiveTurnWrites('s-ack-interleave');
+
+      const oldAck = ackSessionTurnEndedIfUnchanged('s-ack-interleave', sameMs);
+      markSessionTurnStarted('s-ack-interleave');
+      expect(await oldAck).toBe(true);
+      await drainSessionActiveTurnWrites('s-ack-interleave');
+
+      const miswritten = await recordSessionTurnDeliveredElsewhere('s-ack-interleave', sameMs, {
+        clientIds: ['cid-u1'],
+        resultMessageClientId: 'cid-main',
+        settledAt: sameMs,
+      });
+      expect(miswritten).toBe(false);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
   it('freezes the notify context before an async barrier settles', async () => {
     const { markSessionTurnEndedAfterBarrier, setOnSessionTurnEndedPersisted } =
       await import('../sessionActiveTurn.js');

@@ -201,6 +201,7 @@ export interface ChatExecutionRun {
     reply?: { sourceText: string; text: string; attachments: ChatUploadAttachment[]; unavailableImages?: number };
     fileReply?: Awaited<ReturnType<typeof prepareChatReplyFiles>>;
     retryAt: number;
+    settledAt?: number;
     keepLease?: boolean;
     refused?: boolean;
   };
