@@ -4,6 +4,7 @@ import {
   HOOK_MAX_FRAME_CHARS,
   HOOK_FEATURE_TURN_DELIVERY,
   HOOK_PROTOCOL_VERSION,
+  MAX_ATTACHMENT_UPLOADS,
   isHookMessageType,
   makeHello,
   makeLifecyclePreference,
@@ -653,5 +654,44 @@ describe('辅助函数', () => {
     expect(isHookMessageType('task.cancel')).toBe(true);
     expect(isHookMessageType('turn.delivery')).toBe(true);
     expect(isHookMessageType('task.pause')).toBe(false);
+  });
+
+  it('rejects turn.end with more than MAX_ATTACHMENT_UPLOADS upload references even without inline attachments', () => {
+    const uploadRef = (i: number) => ({
+      name: `f-${i}.bin`,
+      mimeType: 'application/octet-stream',
+      dataBase64: '',
+      attachmentUploadId: `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`,
+    });
+    const tooMany = makeTurnEnd({
+      requestId: 'req-cap',
+      externalKey: 'team:C1:1.1',
+      sessionId: 'sess-cap',
+      status: 'ok',
+      finalText: 'done',
+      errorMessage: null,
+      usage: { durationMs: 10 },
+      attachments: Array.from({ length: MAX_ATTACHMENT_UPLOADS + 1 }, (_, i) => uploadRef(i)),
+    });
+    expectReject(tooMany, 'too many outstanding attachment references');
+
+    const exactLimit = makeTurnEnd({
+      requestId: 'req-ok',
+      externalKey: 'team:C1:1.1',
+      sessionId: 'sess-ok',
+      status: 'ok',
+      finalText: 'done',
+      errorMessage: null,
+      usage: { durationMs: 10 },
+      attachments: [
+        ...Array.from({ length: MAX_ATTACHMENT_UPLOADS }, (_, i) => uploadRef(i)),
+        ...Array.from({ length: 16 }, (_, i) => ({
+          name: `inline-${i}.png`,
+          mimeType: 'image/png',
+          dataBase64: 'AQID',
+        })),
+      ],
+    });
+    expect(parseHookMessage(exactLimit).ok).toBe(true);
   });
 });

@@ -337,18 +337,19 @@ export async function collectOutboundAttachments(
   const sentFileAbsPaths = new Set<string>();
   const sentMediaPaths = new Set<string>();
   const mediaKey = (p: string): string => process.platform === 'win32' ? path.resolve(p).toLowerCase() : p;
+  const resolveUpload = (): AttachmentUpload | undefined =>
+    deps.uploadAttachment && deps.uploadAttachment.isAvailable?.() !== false ? deps.uploadAttachment : undefined;
+  const initialUpload = resolveUpload();
   const provider = deps.provider;
   const telegram = provider === 'telegram';
   const channel = telegram || provider === 'discord' || provider === 'feishu' || provider === 'slack' ||
-    (deps.uploadAttachment && (provider === 'wecom' || provider === 'dingtalk')) ? provider : null;
-  const limit = channel ? deps.uploadAttachment?.maxBytes ?? ATTACHMENT_LIMITS[channel] : 0;
+    (initialUpload && (provider === 'wecom' || provider === 'dingtalk')) ? provider : null;
   const isMedia = (p: string) => /^(?:image|audio|video|model)\//.test(guessMime(p));
   const shouldAttachLink = (url: string) => deps.provider === 'x' || (channel && isMedia(url));
   const mediaLimit = (p: string): number => deps.provider === 'x'
     ? guessMime(p) === 'image/gif' ? 15 * 1024 * 1024
       : guessMime(p).startsWith('video/') ? MAX_OUT_FILE_BYTES : MAX_OUT_IMAGE_BYTES
     : channel && !guessMime(p).startsWith('image/') ? MAX_OUT_FILE_BYTES : MAX_OUT_IMAGE_BYTES;
-  const upload = channel ? deps.uploadAttachment : undefined;
   const attempted = new Set<string>();
   const order = new Map<string, number>();
   const rememberPosition = (file: string, start: number | undefined) => {
@@ -409,7 +410,9 @@ export async function collectOutboundAttachments(
       skip(name);
       return false;
     }
-    if (upload) {
+    const currentUpload = channel ? resolveUpload() : undefined;
+    let fallbackToInline = !currentUpload;
+    if (currentUpload && channel) {
       const key = mediaKey(absPath);
       if (attempted.has(key)) return sentMediaPaths.has(key);
       attempted.add(key);
@@ -418,46 +421,52 @@ export async function collectOutboundAttachments(
       try {
         const info = await fsp.stat(absPath);
         if (!info.isFile() || !info.size) throw new Error('UPLOAD_NOT_FILE');
-        const album = telegram && mimeType.startsWith('image/') && info.size <= MAX_OUT_IMAGE_BYTES &&
-          inlineCount < MAX_OUT_ATTACHMENTS && totalBytes + info.size <= MAX_OUT_TOTAL_BYTES;
-        if (!album) {
-          if (uploadCount >= MAX_ATTACHMENT_UPLOADS) {
-            skip(name);
-            return false;
+        const liveUploadNow = resolveUpload();
+        if (!liveUploadNow) {
+          fallbackToInline = true;
+        } else {
+          const limit = liveUploadNow.maxBytes ?? ATTACHMENT_LIMITS[channel];
+          const album = telegram && mimeType.startsWith('image/') && info.size <= MAX_OUT_IMAGE_BYTES &&
+            inlineCount < MAX_OUT_ATTACHMENTS && totalBytes + info.size <= MAX_OUT_TOTAL_BYTES;
+          if (!album) {
+            if (uploadCount >= MAX_ATTACHMENT_UPLOADS) {
+              skip(name);
+              return false;
+            }
+            const report = (percent: number) => deps.uploadProgress?.(`⬆️ ${attempted.size} · ${name} · ${percent}%`);
+            const send = (file: string) => liveUploadNow(file, report, undefined, deps.signal);
+            const large = info.size > limit;
+            const copyName = path.parse(fileName).name + '.compressed.mp4';
+            deps.signal?.throwIfAborted();
+            let id: string | null = null;
+            if (!large) id = await send(absPath);
+            else if (video) {
+              deps.uploadProgress?.(`🎞️ ${name} → ${copyName}`);
+              id = await withVideoCopy(absPath, limit, send, deps.signal);
+            }
+            if (!id) {
+              skip(channel === 'slack' ? name + ' (> 1 GB)' : overLimitName(name, limit === TELEGRAM_LOCAL_LIMIT ? 2000 : Math.ceil(limit / 1024 ** 2)));
+              return false;
+            }
+            uploadCount++;
+            if (large) copies.push(copyName);
+            const type = large ? 'video/mp4' : mimeType;
+            items.push({ name, absPath, mimeType: type, attachment: {
+              name: large ? copyName : fileName, mimeType: type, dataBase64: '',
+              ...(telegram ? { telegramUploadId: id } : { attachmentUploadId: id }),
+            } });
+            sentMediaPaths.add(key);
+            return true;
           }
-          const report = (percent: number) => deps.uploadProgress?.(`⬆️ ${attempted.size} · ${name} · ${percent}%`);
-          const send = (file: string) => upload(file, report, undefined, deps.signal);
-          const large = info.size > limit;
-          const copyName = path.parse(fileName).name + '.compressed.mp4';
-          deps.signal?.throwIfAborted();
-          let id: string | null = null;
-          if (!large) id = await send(absPath);
-          else if (video) {
-            deps.uploadProgress?.(`🎞️ ${name} → ${copyName}`);
-            id = await withVideoCopy(absPath, limit, send, deps.signal);
-          }
-          if (!id) {
-            skip(channel === 'slack' ? name + ' (> 1 GB)' : overLimitName(name, limit === TELEGRAM_LOCAL_LIMIT ? 2000 : Math.ceil(limit / 1024 ** 2)));
-            return false;
-          }
-          uploadCount++;
-          if (large) copies.push(copyName);
-          const type = large ? 'video/mp4' : mimeType;
-          items.push({ name, absPath, mimeType: type, attachment: {
-            name: large ? copyName : fileName, mimeType: type, dataBase64: '',
-            ...(telegram ? { telegramUploadId: id } : { attachmentUploadId: id }),
-          } });
-          sentMediaPaths.add(key);
-          return true;
+          inlineCount++;
         }
-        inlineCount++;
       } catch {
         skip(name);
         deps.log.warn('IM attachment upload failed');
         return false;
       }
     }
-    if (!upload && items.length >= MAX_OUT_ATTACHMENTS) {
+    if (fallbackToInline && items.length >= MAX_OUT_ATTACHMENTS) {
       skip(name);
       return false;
     }
@@ -540,7 +549,7 @@ export async function collectOutboundAttachments(
       const localPath = localTaskImagePath(ref.url);
       const name = attachmentDisplayName(ref.alt, localPath ?? ref.url);
       const limitMiB = localPath ? deps.localImageOverLimitMiB?.(localPath) : undefined;
-      if (upload && localPath && limitMiB !== undefined) {
+      if (channel && resolveUpload() && localPath && limitMiB !== undefined) {
         rememberPosition(localPath, position);
         pending.push({ absPath: localPath, limit: MAX_OUT_IMAGE_BYTES, name, checkRoot: true });
         continue;

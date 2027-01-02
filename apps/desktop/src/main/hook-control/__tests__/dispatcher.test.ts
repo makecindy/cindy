@@ -5596,6 +5596,71 @@ describe('turn.reopen: 失败任务在桌面端被续跑后接回原消息', () 
     expect(c.ofType('turn.end').filter((m) => m.payload.requestId === 'req-1')).toHaveLength(1);
   });
 
+  it('续跑透传 cancelSignal 并在收到取消时中止', async () => {
+    const { cr, sig, c, d, sessionId } = await failOneTask();
+    sig.retry(sessionId);
+    await tick();
+    const watch = cr.latest();
+    const reopenId = c.last('turn.reopen')!.payload.requestId;
+    expect(watch.cancelSignal).toBeDefined();
+    expect(watch.cancelSignal?.aborted).toBe(false);
+
+    d.cancel('conn-1', reopenId);
+    expect(watch.cancelSignal?.aborted).toBe(true);
+  });
+
+  it('降级重连后关闭 liveUpload 且续跑 turn.end 经 compatibleEnd 改写上传引用', async () => {
+    const cr = continuationRunner();
+    const sig = signalSource();
+    const c = collector();
+    const upload = Object.assign(vi.fn(async () => '00000000-0000-4000-8000-000000000001'), { maxBytes: 1024 * 1024 });
+    const { d } = makeDispatcher({
+      runner: cr.runner,
+      subscribeUiContinuation: sig.subscribe,
+      subscribeUiSessionIntervention: sig.subscribeIntervention,
+      subscribeUiTurnDispatching: sig.subscribeDispatching,
+      subscribeUiTurnUndispatched: sig.subscribeUndispatched,
+    });
+    d.onConnected('conn-1', c.send, REOPEN_FEATURES, upload);
+    d.handleDispatch('conn-1', dispatch(), c.send);
+    await tick();
+    const firstUpload = cr.calls[0].uploadAttachment;
+    expect(firstUpload?.isAvailable?.()).toBe(true);
+    const sessionId = c.last('task.ack')!.payload.sessionId!;
+    cr.finish({ status: 'error', finalText: '', errorMessage: 'boom' });
+    await tick();
+
+    sig.retry(sessionId);
+    await tick();
+    const watch = cr.latest();
+    const reopenId = c.last('turn.reopen')!.payload.requestId;
+    expect(watch.uploadAttachment?.isAvailable?.()).toBe(true);
+
+    d.onConnected('conn-1', c.send, REOPEN_FEATURES);
+    expect(firstUpload?.isAvailable?.()).toBe(false);
+    expect(watch.uploadAttachment?.isAvailable?.()).toBe(false);
+
+    watch.onEnd({
+      status: 'ok',
+      finalText: '附件已生成',
+      errorMessage: null,
+      durationMs: 15,
+      attachments: [
+        {
+          name: 'report.pdf',
+          mimeType: 'application/pdf',
+          dataBase64: '',
+          attachmentUploadId: '00000000-0000-4000-8000-000000000001',
+        },
+      ],
+    });
+    await tick();
+    const end = c.ofType('turn.end').at(-1)!.payload;
+    expect(end.requestId).toBe(reopenId);
+    expect(end.attachments).toBeUndefined();
+    expect(end.finalText).toContain('report.pdf');
+  });
+
   it.each([true, false])('官方飞书续跑保留 Markdown 兼容帧并按协商显示计划面板 (%s)', async (negotiated) => {
     vi.useFakeTimers();
     try {

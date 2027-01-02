@@ -127,6 +127,7 @@ export interface HookSessionRunner {
 
 export interface HookContinuationWatchRequest {
   uploadAttachment?: AttachmentUpload;
+  cancelSignal?: AbortSignal;
   sessionId: string;
   workingDir: string;
   source?: TaskSource;
@@ -883,11 +884,14 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
   }
   const uploads = new Map<string, AttachmentUpload>();
   const liveUpload = (connectionId: string): AttachmentUpload | undefined => uploads.has(connectionId)
-    ? Object.defineProperty(async (...args: Parameters<AttachmentUpload>) => {
+    ? Object.defineProperties(async (...args: Parameters<AttachmentUpload>) => {
       const current = uploads.get(connectionId);
       if (!current) throw new Error('UPLOAD_FAILED');
       return current(...args);
-    }, 'maxBytes', { get: () => uploads.get(connectionId)?.maxBytes }) as AttachmentUpload
+    }, {
+      maxBytes: { get: () => uploads.get(connectionId)?.maxBytes },
+      isAvailable: { value: () => uploads.has(connectionId) },
+    }) as AttachmentUpload
     : undefined;
   const sendFns = new Map<string, (m: HookMessage) => boolean>();
   const xMediaRelay = createXMediaRelay();
@@ -1619,10 +1623,12 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       turnCarrier?.close();
       detach();
     };
+    const cancelAbort = new AbortController();
     const cancelWatch = watch({
       sessionId,
       workingDir: entry.workingDir,
       uploadAttachment: liveUpload(entry.connectionId),
+      cancelSignal: cancelAbort.signal,
       ...(entry.source ? { source: entry.source } : {}),
       laneKind: deriveLaneKind(entry.externalKey),
       isDirAuthorized: (dir) => dirStillAllowed(entry.connectionId, dir, sessionId),
@@ -1646,7 +1652,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
           return;
         }
         pendingReopens.delete(sessionId);
-        runningByRequest.set(requestKey, { sessionId, connectionId: entry.connectionId });
+        runningByRequest.set(requestKey, { sessionId, connectionId: entry.connectionId, cancelAbort });
       },
       onProgress: (text, meta) => {
         if (revoked || !claimed || settledEarly || !isCurrentGeneration(entry.accountGeneration)) return;
@@ -1687,19 +1693,22 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
         const send = sendFns.get(entry.connectionId);
         const delivered =
           send?.(
-            makeTurnEnd({
-              requestId,
-              externalKey: entry.externalKey,
-              sessionId,
-              status,
-              finalText: outcome.finalText,
-              errorMessage: isError ? outcome.errorMessage || 'unknown error' : null,
-              usage: { durationMs: outcome.durationMs },
-              ...(outcome.attachments !== undefined && outcome.attachments.length > 0
-                ? { attachments: outcome.attachments }
-                : {}),
-              ...(clientFinal ? { clientFinal } : {}),
-            }),
+            compatibleEnd(
+              entry.connectionId,
+              makeTurnEnd({
+                requestId,
+                externalKey: entry.externalKey,
+                sessionId,
+                status,
+                finalText: outcome.finalText,
+                errorMessage: isError ? outcome.errorMessage || 'unknown error' : null,
+                usage: { durationMs: outcome.durationMs },
+                ...(outcome.attachments !== undefined && outcome.attachments.length > 0
+                  ? { attachments: outcome.attachments }
+                  : {}),
+                ...(clientFinal ? { clientFinal } : {}),
+              }),
+            ),
           ) === true;
         if (!delivered) {
           if (messageLifecycle && finalIntent) messageLifecycle.markFinalFailed(finalIntent);
@@ -1735,6 +1744,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       },
     });
     if (revoked) {
+      cancelAbort.abort();
       cancelWatch();
       return;
     }
@@ -1744,6 +1754,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
         clientId,
         isClaimed: () => claimed,
         cancel: (silent: boolean, noRemember: boolean) => {
+          cancelAbort.abort();
           if (silent) {
             revoked = true;
             turnCarrier?.close();

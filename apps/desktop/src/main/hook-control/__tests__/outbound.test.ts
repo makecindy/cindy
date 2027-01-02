@@ -829,4 +829,27 @@ describe('Telegram video attachments', () => {
     expect(result.attachments).toHaveLength(1);
     expect(result.text).toBe(`${prefix}\nclip`);
   });
+
+  it('falls back to inline attachment delivery when live upload becomes unavailable after turn start', async () => {
+    const upload = Object.assign(
+      vi.fn(async () => {
+        throw new Error('UPLOAD_FAILED');
+      }),
+      { isAvailable: () => false },
+    );
+    const result = await collectOutboundAttachments(
+      '[clip](cindy-media://blobs/clip.mp4)',
+      [],
+      {
+        ...deps({ '/blobs/blobs/clip.mp4': Buffer.from('video') }),
+        provider: 'telegram',
+        uploadAttachment: upload,
+      },
+    );
+    expect(upload).not.toHaveBeenCalled();
+    expect(result.skipped).toBe(0);
+    expect(result.attachments).toEqual([
+      { name: 'clip.mp4', mimeType: 'video/mp4', dataBase64: Buffer.from('video').toString('base64') },
+    ]);
+  });
 });

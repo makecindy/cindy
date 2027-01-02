@@ -18,7 +18,7 @@ export function isAttachmentStream(source: unknown): source is AttachmentStream 
 
 export type AttachmentUpload<T = string | Buffer> = ((
   source: T, progress?: (percent: number) => void, check?: () => void, signal?: AbortSignal,
-) => Promise<string>) & { readonly maxBytes?: number; download?: TelegramDownload };
+) => Promise<string>) & { readonly maxBytes?: number; readonly isAvailable?: () => boolean; download?: TelegramDownload };
 
 export function createAttachmentUpload(
   transmit: (requestId: string, frame: Buffer, signal?: AbortSignal) => Promise<'ok' | 'retry' | 'failed' | { sha256: string }>,
