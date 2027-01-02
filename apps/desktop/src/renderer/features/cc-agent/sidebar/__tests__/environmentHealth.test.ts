@@ -605,8 +605,20 @@ describe('buildEnvironmentHealthAlerts', () => {
     });
     expect(shouldDismissEnvironmentHealthAlertOnAction(singleConflict[0])).toBe(false);
 
+    const unverifiable = buildEnvironmentHealthAlerts({
+      worktreeRecycles: [
+        { id: 'a5', generation: 'g1', name: 'epic-turing', path: '/wt/a5', state: 'paused', failures: 1, reason: 'submodule' },
+      ],
+    });
+    expect(unverifiable[0]).toMatchObject({
+      descriptionKey: 'ccAgent.sidebar.inbox.health.worktreeRecycleSubmoduleDesc',
+      actionLabelKey: 'settings.worktreeRecycle.retry',
+      action: { type: 'control-worktree-recycle', control: 'retry' },
+      secondaryActionLabelKey: 'settings.worktreeRecycle.keep',
+      secondaryAction: { type: 'control-worktree-recycle', control: 'keep' },
+    });
+
     for (const [reason, description] of [
-      ['submodule', 'worktreeRecycleSubmoduleDesc'],
       ['submodule-dirty', 'worktreeRecycleSubmoduleDirtyDesc'],
       ['submodule-unpushed', 'worktreeRecycleSubmoduleUnpushedDesc'],
     ] as const) {

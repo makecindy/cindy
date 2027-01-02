@@ -1431,9 +1431,8 @@ export function createManagedRecycler({ fs, withLegacyWorktreeRuntimeGuard, veri
             record.removalIgnored = [...ignored, ...submodules];
             record.removalDiscardable = [];
           } else {
-            delete record.removalIgnored;
-            const discardable = await discardableWorktreePaths(meta.path);
-            record.removalDiscardable = discardable ? [...discardable, ...submodules] : undefined;
+            record.removalIgnored = submodules.length > 0 ? submodules : undefined;
+            record.removalDiscardable = (await discardableWorktreePaths(meta.path)) ?? undefined;
           }
           record.removingSince = since;
           record.phase = 'removing';

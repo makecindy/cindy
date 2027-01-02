@@ -1172,6 +1172,54 @@ process.stdin.on('end', () => process.exit(0));
     expect(paused.attempts).toBe(1);
   }, 30_000);
 
+  it('keeps a submodule checkout that is still on disk after its gitlink was staged for removal', async () => {
+    const { meta, child, modules } = await createSubmoduleFixture('submodule-ungitlinked');
+    await fs.writeFile(path.join(child, 'child.txt'), 'unsaved edit\n');
+    await git(meta.path, 'rm', '--cached', '-f', 'vendor/child');
+    expect(await recycle(meta)).toBe(false);
+    expect(await exists(modules)).toBe(true);
+    expect(await fs.readFile(path.join(child, 'child.txt'), 'utf8')).toBe('unsaved edit\n');
+    expect((await readRecycleRecord(meta.path))!).toMatchObject({ reason: 'submodule-dirty', retryPolicy: { state: 'paused' } });
+  }, 30_000);
+
+  it('does not offer to delete a submodule pause that could not be verified', async () => {
+    const { meta, child } = await createSubmoduleFixture('submodule-unverifiable');
+    await git(child, 'worktree', 'add', '--detach', path.join(state.root, 'submodule-unverifiable-linked'), 'origin/main');
+    expect(await recycle(meta)).toBe(false);
+    const paused = (await readRecycleRecord(meta.path))!;
+    expect(paused.reason).toBe('submodule-unsupported');
+    await expect(controlWorktreeRecycle({ id: paused.id, generation: paused.generation, action: 'discard' })).rejects.toThrow();
+    expect((await readRecycleRecord(meta.path))!.discardSubmodules).toBeUndefined();
+    await fs.writeFile(path.join(child, 'child.txt'), 'edit after the attempt\n');
+    expect(await recycle(meta)).toBe(false);
+    expect(await fs.readFile(path.join(child, 'child.txt'), 'utf8')).toBe('edit after the attempt\n');
+  }, 30_000);
+
+  it.each([
+    ['a file written', async (child: string) => {
+      const late = path.join(child, 'late.txt');
+      await fs.writeFile(late, 'written after removal began\n');
+      const later = new Date(Date.now() + 60_000);
+      await fs.utimes(late, later, later);
+    }, 'residual-files-changed'],
+    ['a commit made', async (child: string) => {
+      await git(child, 'commit', '--allow-empty', '-m', 'late commit');
+    }, 'submodule-unpushed'],
+  ] as const)('stops a resumed removal when %s in a submodule since it began', async (_name, change, reason) => {
+    const { meta, child } = await createSubmoduleFixture(`submodule-resumed-${reason}`);
+    const record = await newRecycleRecord(meta);
+    record.snapshot = await captureWorktreeContent(meta.path, `refs/cindy/worktree-recovery/${record.id}/resumed-submodule`, { includeUntracked: true });
+    record.phase = 'removing';
+    record.removingSince = Date.now();
+    record.removalDiscardable = [];
+    record.removalIgnored = ['vendor/child/'];
+    await writeRecycleRecord(record);
+    await change(child);
+    expect(await recycle(meta)).toBe(false);
+    expect((await readRecycleRecord(meta.path))!.reason).toBe(reason);
+    expect(await exists(child)).toBe(true);
+  }, 30_000);
+
   it('deletes unpushed submodule work only after the user confirms that exact content', async () => {
     const { meta, child } = await createSubmoduleFixture('submodule-discard');
     await fs.writeFile(path.join(child, 'child.txt'), 'first edit\n');

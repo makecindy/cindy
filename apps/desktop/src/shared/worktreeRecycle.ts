@@ -13,6 +13,10 @@ export interface WorktreeRecycleAction {
   action: 'retry' | 'keep' | 'discard';
 }
 
+export function isSubmoduleDiscardReason(reason: WorktreeRecycleStatus['reason']): boolean {
+  return reason === 'submodule-dirty' || reason === 'submodule-unpushed';
+}
+
 export function isSubmoduleRecycleReason(reason: WorktreeRecycleStatus['reason']): boolean {
   return reason === 'submodule' || reason === 'submodule-dirty' || reason === 'submodule-unpushed';
 }

@@ -16,6 +16,7 @@ import {
   type AuxiliaryModelHealth,
 } from '../../../../shared/auxiliaryModelHealth';
 import {
+  isSubmoduleDiscardReason,
   isSubmoduleRecycleReason,
   type WorktreeRecycleAction,
   type WorktreeRecycleStatus,
@@ -134,7 +135,7 @@ function singleWorktreeRecycleActions(
   const keep = { labelKey: 'settings.worktreeRecycle.keep', action: worktreeRecycleControl('keep', [target]) };
   const retry = { labelKey: 'settings.worktreeRecycle.retry', action: worktreeRecycleControl('retry', [target]) };
   const discard = { labelKey: 'settings.worktreeRecycle.delete', action: worktreeRecycleControl('discard', [target]) };
-  const [primary, secondary] = isSubmoduleRecycleReason(target.reason)
+  const [primary, secondary] = isSubmoduleDiscardReason(target.reason)
     ? [keep, discard]
     : target.reason === 'missing' ? [keep, retry] : [retry, keep];
   return {

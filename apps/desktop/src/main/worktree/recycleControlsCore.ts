@@ -4,7 +4,7 @@ import { formatDirectoryIdentity, isSameDirectoryIdentity } from './resourceSafe
 import { inspectWorktreeSubmodules } from './submoduleRelease';
 import { isIpcError } from '../../shared/ipc-errors';
 import { createLogger } from '../logger';
-import { isSubmoduleRecycleReason, type WorktreeRecycleAction, type WorktreeRecycleStatus } from '../../shared/worktreeRecycle';
+import { isSubmoduleDiscardReason, type WorktreeRecycleAction, type WorktreeRecycleStatus } from '../../shared/worktreeRecycle';
 import { listRecycleRecords, readRecycleRecord, recycleJournalRoot, writeRecycleRecord, worktreeGeneration } from './recycleJournal';
 import type { WorktreeRecycleRecord } from './recycleJournal';
 import { loadWorktreeReferenceDiagnostics } from './liveSessionRefs';
@@ -114,7 +114,7 @@ async function controlWorktreeRecycleInner(value: unknown, assertCurrent?: () =>
       || (current && worktreeGeneration(current) !== record.generation)
       || ['removed', 'restoring', 'restored'].includes(record.phase)) throwIpcError('INVALID_PARAMS', 'Invalid or stale worktree recycle request');
     const discard = input.action === 'discard';
-    if (discard && (recyclePolicy(record).state !== 'paused' || !isSubmoduleRecycleReason(visibleReason(record.reason))))
+    if (discard && (recyclePolicy(record).state !== 'paused' || !isSubmoduleDiscardReason(visibleReason(record.reason))))
       throwIpcError('INVALID_PARAMS', 'Invalid or stale worktree recycle request');
     if (scope && registry && input.action !== 'keep') {
       await scope.prepareRetry(record, registry);
@@ -122,8 +122,10 @@ async function controlWorktreeRecycleInner(value: unknown, assertCurrent?: () =>
     }
     delete record.discardSubmodules;
     if (discard) {
-      record.discardSubmodules = (await inspectWorktreeSubmodules(record.meta.path)).evidence;
+      const inspected = await inspectWorktreeSubmodules(record.meta.path);
       check();
+      if (inspected.blocker === 'WORKTREE_SUBMODULE_UNSUPPORTED') throwIpcError('INVALID_PARAMS', 'Invalid or stale worktree recycle request');
+      record.discardSubmodules = inspected.evidence;
     }
     if (expectedDirectoryIdentity && record.directoryIdentity !== expectedDirectoryIdentity) {
       record.directoryIdentity = expectedDirectoryIdentity;

@@ -141,40 +141,69 @@ export async function inspectWorktreeSubmodules(worktreePath: string): Promise<W
   };
 
   const paths: string[] = [];
+  const visited = new Set<string>();
+  const examine = async (label: string, checkout: string, evidenceRoot: string, evidenceFile: string, unsafe: boolean): Promise<void> => {
+    if (unsafe || !(await lstatOrNull(path.join(checkout, '.git')))?.isFile()) {
+      block('WORKTREE_SUBMODULE_UNSUPPORTED', label, await fileEvidence(evidenceRoot, [evidenceFile]));
+      return;
+    }
+    await verify(label, async () => {
+      const { stdout: location } = await gitExec(
+        ['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-dir'], checkout, READ_OPTS,
+      );
+      const [topLevel, repository] = location.split(/\r?\n/);
+      const repositoryKey = repository ? await physicalWorktreeKey(repository) : '';
+      if (!topLevel || !repository
+        || await physicalWorktreeKey(topLevel) !== await physicalWorktreeKey(checkout)
+        || !known.has(repositoryKey)) {
+        block('WORKTREE_SUBMODULE_UNSUPPORTED', label);
+        return;
+      }
+      visited.add(repositoryKey);
+      const { stdout: status } = await gitExec(
+        ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignore-submodules=none'], checkout, READ_OPTS,
+      );
+      const masked = await listTrackedPathsMaskedByIndex(checkout, READ_OPTS);
+      if (status || masked.length > 0) {
+        block('WORKTREE_SUBMODULE_DIRTY', label, status, await fileEvidence(checkout, [...changedFiles(status), ...masked]));
+      }
+      await visit(checkout, `${label}/`);
+    });
+  };
   const visit = async (root: string, prefix: string): Promise<void> => {
     for (const relative of await listGitlinks(root)) {
-      const label = `${prefix}${relative}`;
-      const checkout = path.join(root, ...relative.split('/'));
       const state = await populatedCheckout(root, relative);
       if (state === 'empty') continue;
       if (prefix === '') paths.push(relative);
-      if (state === 'unsafe' || !(await lstatOrNull(path.join(checkout, '.git')))?.isFile()) {
-        block('WORKTREE_SUBMODULE_UNSUPPORTED', label, await fileEvidence(root, [relative]));
-        continue;
-      }
-      await verify(label, async () => {
-        const { stdout: location } = await gitExec(
-          ['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-dir'], checkout, READ_OPTS,
-        );
-        const [topLevel, repository] = location.split(/\r?\n/);
-        if (!topLevel || !repository
-          || await physicalWorktreeKey(topLevel) !== await physicalWorktreeKey(checkout)
-          || !known.has(await physicalWorktreeKey(repository))) {
-          block('WORKTREE_SUBMODULE_UNSUPPORTED', label);
-          return;
-        }
-        const { stdout: status } = await gitExec(
-          ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignore-submodules=none'], checkout, READ_OPTS,
-        );
-        const masked = await listTrackedPathsMaskedByIndex(checkout, READ_OPTS);
-        if (status || masked.length > 0) {
-          block('WORKTREE_SUBMODULE_DIRTY', label, status, await fileEvidence(checkout, [...changedFiles(status), ...masked]));
-        }
-        await visit(checkout, `${label}/`);
-      });
+      await examine(`${prefix}${relative}`, path.join(root, ...relative.split('/')), root, relative, state === 'unsafe');
     }
   };
   await visit(worktreePath, '');
+
+  const retainedCheckout = async (repository: string): Promise<string | null> => {
+    const { stdout } = await gitExec(
+      ['config', '--file', path.join(repository, 'config'), '--default', '', '--get', 'core.worktree'], repository, READ_OPTS,
+    );
+    return stdout.trim() ? path.resolve(repository, stdout.trim()) : null;
+  };
+  for (const repository of repositories.directories) {
+    if (visited.has(await physicalWorktreeKey(repository))) continue;
+    const label = path.relative(modulesDir, repository);
+    await verify(label, async () => {
+      const checkout = await retainedCheckout(repository);
+      if (!checkout) return;
+      const relative = path.relative(worktreePath, checkout);
+      const stat = await lstatOrNull(checkout);
+      if (!stat || (stat.isDirectory() && (await fs.readdir(checkout)).length === 0)) return;
+      if (!relative || relative.startsWith('..') || path.isAbsolute(relative) || !stat.isDirectory()) {
+        block('WORKTREE_SUBMODULE_UNSUPPORTED', label, 'retained-checkout');
+        return;
+      }
+      const posix = relative.split(path.sep).join('/');
+      if (!paths.includes(posix)) paths.push(posix);
+      await examine(label, checkout, worktreePath, posix, false);
+    });
+  }
 
   if (!repositories.complete) block('WORKTREE_SUBMODULE_UNSUPPORTED', 'modules');
   for (const repository of repositories.directories) {
@@ -195,7 +224,7 @@ export async function inspectWorktreeSubmodules(worktreePath: string): Promise<W
 
 export async function assertSubmodulesReleasable(worktreePath: string, discardEvidence?: string): Promise<string[]> {
   const submodules = await inspectWorktreeSubmodules(worktreePath);
-  if (submodules.blocker && submodules.evidence !== discardEvidence) {
+  if (submodules.blocker && (submodules.blocker === 'WORKTREE_SUBMODULE_UNSUPPORTED' || submodules.evidence !== discardEvidence)) {
     throw new WorktreeSubmoduleError('submodule content is only stored in this worktree', submodules.blocker);
   }
   return submodules.paths;

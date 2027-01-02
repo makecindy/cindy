@@ -68,7 +68,7 @@ describe('local worktree recycle controls', () => {
     state.record!.reason = 'git-locked';
     expect(await listWorktreeRecycleStatus()).toMatchObject([{ state: 'paused', reason: 'locked' }]);
   });
-  it.each(['submodule-unsupported', 'submodule-dirty', 'submodule-unpushed'])(
+  it.each(['submodule-dirty', 'submodule-unpushed'])(
     'records the confirmed submodule content and resumes a %s pause', async (reason) => {
       state.record!.reason = reason;
       await controlWorktreeRecycle({ id, generation: 'g1', action: 'discard' });
@@ -80,12 +80,20 @@ describe('local worktree recycle controls', () => {
     });
   it.each([
     ['another pause reason', 'archive-integrity', 'paused'],
+    ['content that could not be verified', 'submodule-unsupported', 'paused'],
     ['a kept directory', 'submodule-dirty', 'kept'],
   ] as const)('refuses to delete submodule content for %s', async (_case, reason, policy) => {
     state.record!.reason = reason;
     state.record!.retryPolicy!.state = policy;
     await expect(controlWorktreeRecycle({ id, generation: 'g1', action: 'discard' })).rejects.toThrow();
     expect(inspect).not.toHaveBeenCalled();
+    expect(state.record!.discardSubmodules).toBeUndefined();
+    expect(wake).not.toHaveBeenCalled();
+  });
+  it('refuses to record a confirmation when the inspection can no longer verify the content', async () => {
+    inspect.mockResolvedValue({ paths: ['child'], blocker: 'WORKTREE_SUBMODULE_UNSUPPORTED', evidence: 'f'.repeat(64) });
+    state.record!.reason = 'submodule-dirty';
+    await expect(controlWorktreeRecycle({ id, generation: 'g1', action: 'discard' })).rejects.toThrow();
     expect(state.record!.discardSubmodules).toBeUndefined();
     expect(wake).not.toHaveBeenCalled();
   });

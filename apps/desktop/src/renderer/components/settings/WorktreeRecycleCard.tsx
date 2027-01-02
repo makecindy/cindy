@@ -44,7 +44,7 @@ import {
 import { shouldShowOpenPathError } from '../../../shared/openPathResult';
 import { addReclaimedWorktreeBytes } from '../../../shared/worktreeWorkspaceClutter';
 import {
-  isSubmoduleRecycleReason,
+  isSubmoduleDiscardReason,
   type WorktreeRecycleAction,
   type WorktreeRecycleStatus,
 } from '../../../shared/worktreeRecycle';
@@ -489,7 +489,7 @@ export function WorktreeRecycleCard() {
   };
 
   const needsSubmoduleDecision = (row: WorktreeRecycleStatus) =>
-    row.state === 'paused' && isSubmoduleRecycleReason(row.reason);
+    row.state === 'paused' && isSubmoduleDiscardReason(row.reason);
   const isPassiveReferenceWait = (row: WorktreeRecycleStatus) =>
     row.state === 'waiting' &&
     (row.reason === 'in-use' || row.reason === 'pi-subagent-reference');
