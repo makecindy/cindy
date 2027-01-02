@@ -252,3 +252,34 @@ it('preserves an existing cached compact rendition and version when a later mobi
     await mediumFile.close();
   }
 });
+
+it('returns undefined when cached compact rendition expires during fallback source version verification', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+  const encoder = vi.fn(async (_input: string, output: string, quality: 'mobile' | 'compact') => {
+    if (quality === 'mobile') throw new Error('mobile encode failed');
+    await writeFile(output, movie(200_000, 15));
+  });
+  const preview = createVideoPreviewCache(encoder);
+  const src = await source();
+  const compactStart = await preview({ mediaStart: 'video', playbackPreview: 'compact' }, src);
+  expect(compactStart?.quality).toBe('compact');
+
+  let onStatStarted!: () => void;
+  let releaseStat!: () => void;
+  const statStarted = new Promise<void>((resolve) => { onStatStarted = resolve; });
+  const statGate = new Promise<void>((resolve) => { releaseStat = resolve; });
+  const origStat = file.stat.bind(file);
+  vi.spyOn(file, 'stat').mockImplementationOnce(async (...args) => {
+    onStatStarted();
+    await statGate;
+    return origStat(...args);
+  });
+
+  const fallbackPromise = preview({ mediaStart: 'video', playbackPreview: 'mobile' }, src);
+  await statStarted;
+  vi.advanceTimersByTime(600_001);
+  releaseStat();
+
+  expect(await fallbackPromise).toBeUndefined();
+  expect(await preview({ playbackRange: {}, playbackPreview: 'compact' }, src)).toBeUndefined();
+});

@@ -223,11 +223,11 @@ export function createVideoPreviewCache(encoder: Encoder | undefined) {
         .catch((): TranscodeResult => ({ status: 'failed' }));
       if (result.status === 'ineligible') return;
       if (result.status === 'failed') {
-        if (quality === 'mobile') {
+        if (quality === 'mobile' && cache.has(compactKey)) {
+          if ((await readFileVersion(file, path, await file.stat(), sourceVersion)).version !== version)
+            throw new Error('FILE_PEER_CHANGED');
           const cachedCompact = cache.get(compactKey);
           if (cachedCompact) {
-            if ((await readFileVersion(file, path, await file.stat(), sourceVersion)).version !== version)
-              throw new Error('FILE_PEER_CHANGED');
             cachedCompact.usedAt = performance.now();
             cachedCompact.timer.refresh();
             return cachedCompact.preview;
