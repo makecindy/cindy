@@ -8,6 +8,7 @@ export function MessageContentOpenButton({
   busy = false,
   disabled = false,
   presentationOnly = false,
+  expanded,
   onPress,
   style,
   testID,
@@ -17,6 +18,7 @@ export function MessageContentOpenButton({
   busy?: boolean;
   disabled?: boolean;
   presentationOnly?: boolean;
+  expanded?: boolean;
   onPress?: () => void;
   style?: StyleProp<ViewStyle>;
   testID?: string;
@@ -30,7 +32,7 @@ export function MessageContentOpenButton({
     <Pressable
       accessibilityLabel={accessibilityLabel}
       accessibilityRole="button"
-      accessibilityState={{ disabled: interactionDisabled, busy }}
+      accessibilityState={{ disabled: interactionDisabled, busy, expanded }}
       disabled={interactionDisabled}
       onPress={interactionDisabled ? undefined : onPress}
       onLongPress={interactionDisabled ? undefined : onLongPress}

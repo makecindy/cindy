@@ -109,6 +109,8 @@
     "taskBusyArchiveBlocked": "Diese Aufgabe läuft noch oder hat aktive Hintergrundarbeit. Beende sie vor dem Archivieren.",
     "preconditionFailed": "Die Bedingungen für den Vorgang haben sich geändert. Aktualisiere und bestätige erneut.",
     "transient": "Das Netzwerk oder der entfernte Computer ist vorübergehend nicht verfügbar. Synchronisiere später erneut.",
+    "appNotRunning": "{{appName}} läuft auf dem anderen Computer nicht. Öffne die App dort.",
+    "agentAppNotRunning": "{{appName}} läuft auf dem Computer, auf dem der Agent ausgeführt wird, nicht. Öffne die App dort.",
     "callFailed": "Der Remote-Aufruf wurde nicht abgeschlossen. Versuche es gleich erneut.",
     "unclassified": "Diese Aktion wurde nicht abgeschlossen. Versuche es gleich erneut.",
     "notFound": "Dieses Element existiert nicht mehr. Kehre zur Liste zurück und aktualisiere sie, bevor du es erneut versuchst."

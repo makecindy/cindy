@@ -12483,12 +12483,16 @@ assertRouteCurrent();
 
       if (turn.status === 'failed' || turn.status === 'interrupted') {
         settlePlanCycleForTerminalTurn(turn.id, wasCurrentTurn);
+        let rawTurn = turn;
         if (turn.error?.message) {
           const classified = classifyCodexError(turn.error, downshiftRejection,
             turn.status === 'failed' && observedUpstreamServerError(params.threadId, turn.id),
             turn.status === 'failed' && observedRequestBudgetExceeded(params.threadId, turn.id, turn.error),
             turn.status === 'failed', wasCompacting,
             turn.status === 'failed' ? observedLocalRequestBodyLimit(params.threadId, turn.id, turn.error) : undefined);
+          if (turn.status === 'failed' && classified.reason === CONTEXT_OVERFLOW_REASON && turn.error.additionalDetails) {
+            rawTurn = { ...turn, error: { ...turn.error, additionalDetails: null } };
+          }
           eventQueue.push({
             type: 'error',
             data: {
@@ -12522,7 +12526,7 @@ assertRouteCurrent();
             ...(assistantAttemptFailure ? { assistantAttemptFailure } : {}),
             usage: codexDoneUsage,
             requestUsage: usageTracker.getRequestMetering(),
-            raw: turn,
+            raw: rawTurn,
           },
           source: 'codex',
         });
@@ -16957,6 +16961,11 @@ assertRouteCurrent();
     const keys = new Set([...this.hosts.keys(), ...this.hostPromises.keys()]);
     await Promise.all([...keys].filter((key) => key.startsWith(prefix)).map((key) =>
       this.retireHostKey(key, 'Codex account credentials changed', { failIfActive: false, logPrefix: 'codex account', throwOnShutdownFailure: true })));
+  }
+
+  async disposeAccountUsageHost(providerId: string): Promise<void> {
+    await this.retireHostKey(`local-account:${providerId}:control-plane`, 'Codex account credentials changed',
+      { failIfActive: false, logPrefix: 'codex account usage' });
   }
 
   async disposeRemoteHostAfterRestart(remoteHostId: string): Promise<void> {

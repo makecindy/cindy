@@ -25,9 +25,13 @@ import {
   MarketGitError,
   cloneMarketplace,
   currentRevision,
+  defaultExecutor,
+  describeGitFailure,
   isCleanMarketCheckout,
   fetchMarketplace,
+  fullGitVersion,
   hasBranchConditionalConfig,
+  locateGit,
   resolveFetchUrl,
   type GitExecutor,
 } from './git.js';
@@ -407,6 +411,16 @@ export class MarketSourceManager {
     return { ok: true };
   }
 
+  private async gitDiagnostics(versionOutput: string) {
+    const gitDir = this.deps.gitExecutor ? undefined : process.env.GIT_DIR;
+    return {
+      gitVersion: fullGitVersion(versionOutput),
+      ...(await locateGit().catch(() => ({ gitLocation: 'unknown', gitPathBytes: null }))),
+      gitDirSet: this.deps.gitExecutor ? null : gitDir !== undefined,
+      gitDirBytes: gitDir === undefined ? null : Buffer.byteLength(gitDir),
+    };
+  }
+
   async refreshSource(name: string): Promise<MarketSourceSummary> {
     const config = this.deps.store.get(name);
     if (!config) {
@@ -427,8 +441,26 @@ export class MarketSourceManager {
       return this.toSummary({ ...config, lastSyncedAt: syncedAt }, discovered.marketplace);
     }
 
-    const preflight = await checkGitPreflightImpl(this.deps.gitExecutor);
+    let versionOutput = '';
+    let versionFailure: ReturnType<typeof describeGitFailure> | undefined;
+    const preflight = await checkGitPreflightImpl(async (args, options) => {
+      try {
+        const result = await (this.deps.gitExecutor ?? defaultExecutor)(args, options);
+        versionOutput = result.stdout;
+        return result;
+      } catch (error) {
+        versionFailure = describeGitFailure(error, args, options.cwd);
+        throw error;
+      }
+    });
     if (!preflight.ok) {
+      if (process.platform === 'win32') {
+        this.log.warn('marketplace refresh git preflight failed', {
+          code: 'MARKET_GIT_UNAVAILABLE',
+          ...(await this.gitDiagnostics(versionOutput)),
+          ...versionFailure,
+        });
+      }
       throwIpcError('MARKET_GIT_UNAVAILABLE', preflight.version ?? 'git not found');
     }
     const slot = this.cacheSlot(config);
@@ -489,12 +521,11 @@ export class MarketSourceManager {
           } catch (error) {
             if (error instanceof MarketGitError) {
               if (process.platform === 'win32') {
-                const gitDir = this.deps.gitExecutor ? undefined : process.env.GIT_DIR;
                 this.log.warn('marketplace refresh clone failed', {
                   fallbackReason,
                   code: error.code,
-                  gitVersion: preflight.version,
-                  gitDirBytes: gitDir === undefined ? null : Buffer.byteLength(gitDir),
+                  ...(await this.gitDiagnostics(versionOutput)),
+                  ...error.diagnostics,
                 });
               }
               throwIpcError(error.code, error.message);

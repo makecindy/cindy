@@ -179,6 +179,7 @@ function parseNativeWindowKey(value) {
 
 function windowOpenProof(key, instance, streamId, challenge, windowSignal) {
   const approved = new WeakMap();
+  const windowKey = challenge && key ? key.export({ type: 'spki', format: 'der' }).toString('base64url') : undefined;
   let generation;
   return {
     windowSignal, windowKey: key,
@@ -200,6 +201,7 @@ function windowOpenProof(key, instance, streamId, challenge, windowSignal) {
         return refuse('WINDOW_BINDING_GENERATION_MISMATCH');
       if (typeof proof !== 'string' || !/^[A-Za-z0-9_-]{86}$/.test(proof)) return refuse('WINDOW_BINDING_PROOF_MALFORMED');
       if (kind === 'capture-traffic') {
+        if (!windowKey) return refuse('CAPTURE_WINDOW_KEY_UNAVAILABLE');
         if (!isCaptureTrafficWindowRole(windowRole)) return refuse('CAPTURE_WINDOW_ROLE_INVALID');
         const streams = validateCaptureTrafficStreams(windowRole, windowBinding.streams);
         if (!streams) return refuse('CAPTURE_WINDOW_STREAMS_INVALID');
@@ -217,7 +219,7 @@ function windowOpenProof(key, instance, streamId, challenge, windowSignal) {
         const signature = Buffer.from(proof, 'base64url');
         if (signature.toString('base64url') !== proof || !verify(null, Buffer.from(message), key, signature))
           return refuse('CAPTURE_WINDOW_SIGNATURE_INVALID');
-        approved.set(owner, Object.freeze({ kind: 'capture-traffic', windowRole, connectionGeneration, streams }));
+        approved.set(owner, Object.freeze({ kind: 'capture-traffic', windowRole, connectionGeneration, streams, windowKey }));
         return true;
       }
       if (kind !== undefined) return refuse('WINDOW_BINDING_KIND_INVALID');
@@ -427,6 +429,22 @@ export function createHostServer(input) {
   const logPreAdmissionRefusal = (stage, reason) => {
     log.warn('request rejected before admission', { stage, reason });
   };
+  let replyFinalizerWarnAt = 0;
+  let replyFinalizerSuppressed = 0;
+  const warnReplyFinalizerFailure = (stage, delivered, error) => {
+    const now = Date.now();
+    if (now - replyFinalizerWarnAt < 30_000) {
+      replyFinalizerSuppressed += 1;
+      return;
+    }
+    const suppressed = replyFinalizerSuppressed;
+    replyFinalizerWarnAt = now;
+    replyFinalizerSuppressed = 0;
+    const code = typeof error?.code === 'string' && /^[A-Z0-9_.-]{1,64}$/i.test(error.code)
+      ? error.code
+      : (error instanceof Error ? error.name : typeof error);
+    log.warn('ipc reply finalizer failed', { stage, delivered, code, ...(suppressed > 0 ? { suppressed } : {}) });
+  };
   const ownerRuntimeReason = (unavailable, fallback) => {
     if (ownerPaused) return 'OWNER_PAUSED';
     if (logoutFlight) return 'LOGOUT_IN_PROGRESS';
@@ -441,12 +459,22 @@ export function createHostServer(input) {
     try { return Promise.resolve(run()).catch(warn); }
     catch (error) { warn(error); return Promise.resolve(); }
   };
-  const logout = () => {
+  const logout = (body, source, response) => {
+    try {
+      const hasSharedField = Boolean(body && typeof body === 'object'
+        && (Object.hasOwn(body, 'sharedExecutionConfirmed') || Object.hasOwn(body, 'sharedExecutionReceipt')));
+      if (logoutFlight && !hasSharedField) return logoutFlight;
+      deps.authorizeLogout?.(body, source);
+    } catch (error) {
+      const code = error?.code === 'RUNNING_TURNS_CONFIRMATION_REQUIRED' ? error.code : 'AUTH_FLOW_SUPERSEDED';
+      send(response, 409, { error: code });
+      return;
+    }
     if (logoutFlight) return logoutFlight;
+    const releaseStop = deps.beginOwnerBoundaryStop?.() ?? (() => {});
     ownerDrainGeneration++;
     retireStreams();
     logoutGeneration++;
-    const releaseStop = deps.beginOwnerBoundaryStop?.() ?? (() => {});
     const revoked = signOutStep('revoke web sessions', () => deps.webAuth.clear());
     const closed = signOutStep('close platform client', () => deps.platformClient?.()?.close());
     logoutFlight = Promise.all([revoked, closed])
@@ -461,6 +489,8 @@ export function createHostServer(input) {
     let finishOwnerRequest;
     try {
       const url = new URL(request.url ?? '/', 'http://127.0.0.1');
+      const loginRequest = url.pathname.startsWith('/api/auth/accounts/add/') && !url.pathname.endsWith('/captcha-url');
+      const loginEpoch = loginRequest ? deps.authAccounts?.loginEpoch?.() : undefined;
       const isTrustedNativeClient = () => isLoopbackRequest(request) && !request.headers.origin
         && isAuthorized(request.headers.authorization, deps.token)
         && Boolean(deps.instanceId && request.headers['x-cindy-host-instance'] === deps.instanceId);
@@ -468,6 +498,16 @@ export function createHostServer(input) {
         && request.headers.cookie === undefined && ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(request.socket.remoteAddress);
       const streamId = request.headers[MODEL_CONNECTION_HEADER];
       const documentStream = documentStreams.get(streamId);
+      const accountWindow = () => {
+        const document = request.headers[HOST_IPC_CALLER_DOCUMENT_HEADER];
+        if (!document || !nativeDocument() || !documentStream || ingressOwnerDrain !== ownerDrainGeneration) return;
+        const owner = deps.readSessionOwnerStamp?.();
+        if (!owner?.dataOwnerId || owner.dataOwnerId !== request.headers['x-cindy-host-owner']
+          || String(owner.ownerGeneration) !== request.headers['x-cindy-host-owner-generation']
+          || !documentStream.current(owner)) return;
+        const life = deps.ipcRoute?.authenticatedDocument?.(streamId, document, owner);
+        if (life?.windowBinding?.windowRole === 'main' && life.windowBinding.kind !== 'capture-traffic') return life.signal;
+      };
       const windowKeyHeader = request.headers[HOST_WINDOW_KEY_HEADER];
       if (windowKeyHeader !== undefined) {
         const windowKey = parseNativeWindowKey(windowKeyHeader);
@@ -926,7 +966,9 @@ export function createHostServer(input) {
           send(response, 409, { error: 'owner_runtime_unavailable' }); return;
         }
         if (url.pathname === '/api/auth/logout') {
-          const result = await logout();
+          const flight = logout(body, accountWindow(), response);
+          if (!flight) return;
+          const result = await flight;
           send(response, 200, result, { 'set-cookie': 'cindy_host_web=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0' });
           return;
         }
@@ -1002,22 +1044,91 @@ export function createHostServer(input) {
             return;
           }
           const controller = new AbortController();
-          const onAborted = () => controller.abort();
-          const onClose = () => { if (!response.writableEnded) controller.abort(); };
-          request.once('aborted', onAborted);
-          response.once('close', onClose);
-          if (request.aborted || response.destroyed || response.closed) controller.abort();
           const replyCleanup = [];
           const replyOutcome = { delivered: false };
           const confirming = deps.ipcRoute.deletionReplies && nativeDocument() && documentStream &&
             channel === 'auth:account-deletion:confirm';
           const excludeSelf = () => { finishOwnerRequest?.(); finishOwnerRequest = undefined; };
           const cleanup = () => {
-            for (const release of replyCleanup.splice(0)) release(replyOutcome);
+            for (const release of replyCleanup.splice(0)) {
+              try {
+                release(replyOutcome);
+              } catch (error) {
+                warnReplyFinalizerFailure('reply-cleanup', replyOutcome.delivered, error);
+              }
+            }
           };
+          let replySettled = false;
+          let replySent = false;
+          let expectDelivered = false;
+          let threw = false;
+          let flushTimeout;
+          let resolveReply;
+          const replySocket = response.socket;
+          const replyFlushTimeoutMs =
+            Number.isFinite(deps.replyFlushTimeoutMs) && deps.replyFlushTimeoutMs > 0
+              ? deps.replyFlushTimeoutMs
+              : 10_000;
+          const replyFinished = new Promise(resolve => { resolveReply = resolve; });
+          const settleReply = (delivered) => {
+            if (replySettled) return;
+            replySettled = true;
+            replyOutcome.delivered = delivered;
+            clearTimeout(flushTimeout);
+            if (confirming) {
+              clearTimeout(timeout);
+              documentStream.signal.removeEventListener('abort', onAborted);
+            }
+            request.off('aborted', onAborted);
+            response.off('close', onClose);
+            response.off('finish', onFinish);
+            response.off('error', onError);
+            replySocket?.off('error', onError);
+            replySocket?.off('close', onClose);
+            try {
+              cleanup();
+            } finally {
+              resolveReply();
+            }
+          };
+          const onFinish = () => {
+            settleReply(
+              expectDelivered &&
+              !controller.signal.aborted &&
+              !request.aborted &&
+              !response.destroyed &&
+              !response.errored &&
+              !replySocket?.destroyed &&
+              !replySocket?.errored &&
+              response.writableFinished === true,
+            );
+          };
+          const onError = () => {
+            controller.abort();
+            settleReply(false);
+          };
+          const onAborted = () => {
+            controller.abort();
+            if (replySent) settleReply(false);
+          };
+          const onClose = () => {
+            if (!response.writableFinished || replySocket?.errored || response.errored) {
+              controller.abort();
+              if (replySent) settleReply(false);
+            }
+          };
+          request.once('aborted', onAborted);
+          response.once('close', onClose);
+          response.once('error', onError);
+          replySocket?.once('error', onError);
+          replySocket?.once('close', onClose);
+          if (request.aborted || response.destroyed || response.closed) controller.abort();
           const timeout = confirming && setTimeout(() => { controller.abort(); response.destroy(); }, 120_000);
           if (confirming) {
-            controller.signal.addEventListener('abort', () => { excludeSelf(); cleanup(); }, { once: true });
+            controller.signal.addEventListener('abort', () => {
+              excludeSelf();
+              settleReply(false);
+            }, { once: true });
             documentStream.signal.addEventListener('abort', onAborted, { once: true });
           }
           try {
@@ -1052,37 +1163,69 @@ export function createHostServer(input) {
               }),
               ...(trustedNativeClient && { platformClient: deps.platformClient?.() }),
               onReplyFinished: release => {
-                if (confirming && controller.signal.aborted) release();
-                else replyCleanup.push(release);
+                if (replySettled || (confirming && controller.signal.aborted)) {
+                  try {
+                    release(replyOutcome);
+                  } catch (error) {
+                    warnReplyFinalizerFailure('reply-register', replyOutcome.delivered, error);
+                  }
+                } else replyCleanup.push(release);
               },
               ...(imBindingCall && trustedNativeClient && {
                 ownerRuntimeIsCurrent: () => ingressOwnerDrain === ownerDrainGeneration && !ownerRequestUnavailable(),
               }),
             });
             const finalizeReply = routed.prepareReply && !response.destroyed && await routed.prepareReply();
-            if (!response.writableEnded && !response.destroyed) {
+            if (!response.writableEnded && !response.destroyed && response.socket?.destroyed !== true) {
               const result = finalizeReply ? finalizeReply() : routed;
               if (routed.consumeReply && result.body.ok) {
                 const bytes = JSON.stringify(result.body);
-                if (!routed.consumeReply()) send(response, 409, { error: 'owner_runtime_unavailable' });
-                else {
+                if (!routed.consumeReply()) {
+                  expectDelivered = false;
+                  send(response, 409, { error: 'owner_runtime_unavailable' });
+                  replySent = true;
+                } else {
+                  expectDelivered = true;
+                  if (replyCleanup.length > 0) response.once('finish', onFinish);
                   response.writeHead(result.status, JSON_HEADERS);
                   response.end(bytes);
-                  replyOutcome.delivered = true;
+                  replySent = true;
                 }
               } else {
+                expectDelivered = result.status >= 200 && result.status < 300 && result.body?.ok === true;
+                if (expectDelivered && replyCleanup.length > 0) response.once('finish', onFinish);
                 send(response, result.status, result.body);
-                replyOutcome.delivered = result.status >= 200 && result.status < 300 && result.body?.ok === true;
+                replySent = true;
               }
             }
+          } catch (error) {
+            threw = true;
+            throw error;
           } finally {
-            if (confirming) {
-              clearTimeout(timeout);
-              documentStream.signal.removeEventListener('abort', onAborted);
+            if (!threw && replySent && expectDelivered && replyCleanup.length > 0 && !replySettled) {
+              if (
+                replySocket?.errored ||
+                replySocket?.destroyed ||
+                response.errored ||
+                response.destroyed ||
+                response.closed ||
+                request.aborted ||
+                controller.signal.aborted
+              ) {
+                settleReply(false);
+              } else if (response.writableFinished) {
+                onFinish();
+              } else {
+                flushTimeout = setTimeout(() => {
+                  controller.abort();
+                  settleReply(false);
+                  response.destroy();
+                }, replyFlushTimeoutMs);
+                flushTimeout.unref?.();
+                await replyFinished;
+              }
             }
-            request.off('aborted', onAborted);
-            response.off('close', onClose);
-            cleanup();
+            if (!replySettled) settleReply(false);
           }
           return;
         }
@@ -1096,7 +1239,12 @@ export function createHostServer(input) {
               return documentStream.resolveConfirmation(doc, kind, requestId, confirmed, cancel, defer);
             }
           : undefined;
-        const routed = await service(url.pathname, body, { caller, trustedNativeClient, runSshTask, resolveDocumentConfirmation });
+        if (loginRequest && isTrustedNativeClient() && loginEpoch !== deps.authAccounts?.loginEpoch?.()) {
+          send(response, 409, { error: 'AUTH_FLOW_SUPERSEDED' });
+          return;
+        }
+        const routed = await service(url.pathname, body, { caller, trustedNativeClient, runSshTask, resolveDocumentConfirmation,
+          accountWindow: url.pathname.startsWith('/api/auth/accounts/') ? accountWindow() : undefined });
         if (!response.writableEnded && !response.destroyed) {
           const result = routed.finalizeReply?.() ?? routed;
           send(response, result.status, result.body);
@@ -1352,13 +1500,18 @@ export function createHostServer(input) {
                 if (isCaptureTraffic) {
                   deliver.bindCaptureTrafficWindow = (registration, active) => {
                     life.assertCurrent();
-                    if (registration.document !== document || !stream.current(registration.owner)) {
+                    if (
+                      registration.document !== document
+                      || !stream.current(registration.owner)
+                      || !life.windowBinding.windowKey
+                    ) {
                       throw new Error('Window changed');
                     }
                     return Object.freeze({
                       windowRole: life.windowBinding.windowRole,
                       connectionGeneration: life.windowBinding.connectionGeneration,
                       streams: life.windowBinding.streams,
+                      windowKey: life.windowBinding.windowKey,
                       isRetiring: () => active() && life.isCaptureRetiring?.() === true,
                       wasStreamDisconnectOnly: () => life.wasStreamDisconnectOnly?.() === true,
                       assertActive() {
@@ -1473,8 +1626,9 @@ export function createHostServer(input) {
       }
 
       if (request.method === 'GET' && url.pathname === '/health') {
+        const relay = deps.ownsRelayConnection?.() ? { relay: true } : {};
         if (!isWebAuthorized(request, deps)) {
-          send(response, 200, { status: 'ok', service: 'cindy-host' });
+          send(response, 200, { status: 'ok', service: 'cindy-host', ...relay });
           return;
         }
         const health = await deps.probe();
@@ -1485,7 +1639,7 @@ export function createHostServer(input) {
           : undefined;
         const legacyPluginApprovals = localClient ? deps.legacyPluginApprovals?.() : undefined;
         const pluginChromium = localClient ? deps.pluginChromium?.() : undefined;
-        send(response, 200, { ...health,
+        send(response, 200, { ...health, ...relay,
           ...(release && typeof release.version === 'string' && release.version ? { version: release.version } : {}),
           ...(release && typeof release.commit === 'string' && release.commit ? { commit: release.commit } : {}),
           ...(release && typeof release.region === 'string' && release.region && health.region === undefined ? { region: release.region } : {}),
@@ -1531,7 +1685,10 @@ export function createHostServer(input) {
           return;
         }
         if (url.pathname === '/logout') {
-          const result = await logout();
+          const body = await readJson(request);
+          const flight = logout(body, accountWindow(), response);
+          if (!flight) return;
+          const result = await flight;
           send(response, 200, result);
           return;
         }

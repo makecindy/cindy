@@ -115,6 +115,7 @@ import { botGroupInputElement, registerBotGroupMemberMention, type BotGroupIniti
 import { isLongPasteText } from '@/components/new-chat/longPasteText';
 import { BotGroupTextEditor } from './BotGroupTextEditor';
 import { botGroupListDoc } from './botGroupEditorText';
+import { useUnsentWork } from '@/lib/unsentWork';
 
 const THREAD_ALL_ALIASES = ['所有人', 'all', 'everyone'] as const;
 
@@ -196,6 +197,7 @@ export function BotGroupComposer({
   members,
   running,
   canStop = true,
+  stopping: stopAccepted = false,
   disabled = false,
   topicMode = false,
   canPostTopic = true,
@@ -234,6 +236,7 @@ export function BotGroupComposer({
   members: readonly BotGroupMemberView[];
   running: boolean;
   canStop?: boolean;
+  stopping?: boolean;
   disabled?: boolean;
   topicMode?: boolean;
   canPostTopic?: boolean;
@@ -297,7 +300,8 @@ export function BotGroupComposer({
   const registerPetField = useCallback((field: HTMLDivElement | null) => {
     if (!thread) onPetChange?.({ scope: groupId, field, activity });
   }, [thread, onPetChange, groupId, activity]);
-  const [stopping, setStopping] = useState(false);
+  const [stopSending, setStopSending] = useState(false);
+  const stopping = stopSending || stopAccepted;
   const [groupSending, setSending] = useState(false);
   const sending = groupSending || (thread && threadAttempt?.sending === true);
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -537,6 +541,7 @@ export function BotGroupComposer({
     return () => window.clearTimeout(timer);
   }, [persistDraft, text, mention.tracked, topicTitle, plugin]);
   useEffect(() => () => persistDraft(textRef.current), [persistDraft]);
+  useUnsentWork('draft', Boolean(text.trim() || topicTitle.trim() || plugin));
 
   useLayoutEffect(() => {
     if (textareaRef.current instanceof HTMLTextAreaElement) fitBotGroupComposerInput(textareaRef.current);
@@ -897,7 +902,7 @@ export function BotGroupComposer({
     const api = botGroupApi();
     if (!api) return;
     stoppingRef.current = true;
-    setStopping(true);
+    setStopSending(true);
     try {
       const result = await api.stopBotGroupRound(groupId);
       if (!result.ok) toast.error(t(botGroupErrorKey(result.errorCode, 'bots.groupChat.composer.stopFailed')));
@@ -905,7 +910,7 @@ export function BotGroupComposer({
       toast.error(t('bots.groupChat.composer.stopFailed'));
     } finally {
       stoppingRef.current = false;
-      setStopping(false);
+      setStopSending(false);
     }
   };
 

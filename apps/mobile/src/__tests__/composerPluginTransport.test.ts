@@ -18,6 +18,7 @@ import {
 import type { QueuedRemoteMessage } from '@/session/types';
 import type { DurableOutboxRecord } from '@/session/durableOutbox';
 import { endOutboxBackgroundSend } from '@/session/outboxBackgroundSend';
+import { whenSessionControlsWritten } from '@/session/remoteSessionStore';
 
 const disk = vi.hoisted(() => ({ contents: undefined as string | undefined }));
 vi.mock('expo-file-system', () => ({
@@ -51,9 +52,9 @@ function outboxSender(invokeOwned: (record: DurableOutboxRecord) => RemoteInvoke
   const maker = (record: DurableOutboxRecord) => createMobileMakerTransport({
     deviceId: record.deviceId, invoke: invokeOwned(record),
   });
-  const compiled = ts.transpileModule(`function create(maker, invokeOwned, unarchiveSessionAfterSend, ownerInvoke, endOutboxBackgroundSend) { return ${enqueueSource}; }`,
+  const compiled = ts.transpileModule(`function create(maker, invokeOwned, unarchiveSessionAfterSend, ownerInvoke, endOutboxBackgroundSend, whenSessionControlsWritten) { return ${enqueueSource}; }`,
     { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-  return new Function(`${compiled}; return create;`)()(maker, invokeOwned, async () => {}, invokeOwned, endOutboxBackgroundSend) as
+  return new Function(`${compiled}; return create;`)()(maker, invokeOwned, async () => {}, invokeOwned, endOutboxBackgroundSend, whenSessionControlsWritten) as
     (record: DurableOutboxRecord) => Promise<unknown>;
 }
 
@@ -198,6 +199,7 @@ describe('actual durable outbox plugin delivery', () => {
       return invoke(...args);
     }) as RemoteInvoke;
     await expect(outboxSender(invokeOwned)(record())).rejects.toThrow();
+    expect(invoke.mock.calls.some((call) => call[1] === 'ghosts:composer-list')).toBe(true);
     expect(invoke.mock.calls.filter((call) => call[1] === 'maker:input:enqueue')).toHaveLength(0);
   });
 });

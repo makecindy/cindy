@@ -1803,7 +1803,7 @@ function sessionImportShare(readyDb, args) {
       });
   const orca = payload.orca == null ? null : asRecord(payload.orca, 'orca');
   const insertSession = readyDb.prepare(
-    'INSERT INTO sessions (id, title, working_dir, workspace_kind, worktree_path, model, effort, permission_mode, provider_id, status, sdk_session_id, total_token_usage, total_cost_usd, context_tokens, context_window, fast_mode, plan_mode_enabled, agent_kind, orca_role, source, extra_dirs, codex_history_has_product_prompt, cleared_at, user_send_at, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+    'INSERT INTO sessions (id, title, working_dir, workspace_kind, worktree_path, model, effort, permission_mode, provider_id, agent_device_id, status, sdk_session_id, total_token_usage, total_cost_usd, context_tokens, context_window, fast_mode, plan_mode_enabled, agent_kind, orca_role, source, extra_dirs, codex_history_has_product_prompt, cleared_at, user_send_at, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
   );
   const insertSessionWithMessages = (rawSession, rawMessages) => {
     const sessionId = expectString(rawSession.id, 'session.id');
@@ -1821,6 +1821,7 @@ function sessionImportShare(readyDb, args) {
       expectString(rawSession.effort, 'session.effort'),
       expectString(rawSession.permissionMode, 'session.permissionMode'),
       nullableString(rawSession.providerId),
+      nullableString(rawSession.agentDeviceId),
       expectString(rawSession.status, 'session.status'),
       nullableString(rawSession.sdkSessionId),
       expectNumber(rawSession.totalTokenUsage, 'session.totalTokenUsage'),

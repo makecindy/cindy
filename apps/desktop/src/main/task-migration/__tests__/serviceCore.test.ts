@@ -66,7 +66,7 @@ async function setup() {
     tryUploadPeerAttachment: unexpected, uploadLocalFile: unexpected, removeRemote: unexpected,
     maxMediaBytes: 1024, captureMediaRefCompensationScope: unexpected, exportSessionShare: unexpected,
     commitShareImport: unexpected, inspectShareFile: unexpected, cancelShareDraft: unexpected,
-    getMakerIfReady: unexpected, getProviderService: unexpected, createWorktree: unexpected,
+    getMakerIfReady: unexpected, getProviderService: unexpected, deviceOffersModel: unexpected, createWorktree: unexpected,
     getWorktreeForSession: unexpected, removeWorktreeForSession: unexpected,
   });
   service.configure(async (sessionId, workingDir, preSend) => {
