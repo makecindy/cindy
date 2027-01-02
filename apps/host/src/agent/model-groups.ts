@@ -79,8 +79,8 @@ import { createAuxiliaryRouteRefs } from '../../../desktop/src/main/utility-mode
 
 import { quotaWindowsScheduleState } from '../../../desktop/src/main/provider-group/usage.js';
 import { resolveSubscriptionPoolProvider } from '../../../desktop/src/main/subscription-accounts/placement.js';
-import { bindSessionSubscriptionAccount, readSessionBoundSubscriptionAccount } from '../../../desktop/src/main/subscription-accounts/taskAccount.js';
-import { bindSessionPluginEngineAccount, readSessionBoundPluginEngineAccount } from '../../../desktop/src/main/plugin-engine-accounts/runtime.js';
+import { bindSessionSubscriptionAccount, readNativeSessionSubscriptionAccount, readSessionBoundSubscriptionAccount } from '../../../desktop/src/main/subscription-accounts/taskAccount.js';
+import { bindSessionPluginEngineAccount, readNativeSessionPluginEngineAccount, readSessionBoundPluginEngineAccount } from '../../../desktop/src/main/plugin-engine-accounts/runtime.js';
 import { pluginEngineKeyFromProviderId } from '../../../desktop/src/shared/pluginEngines.js';
 import { readClaudeSubscriptionUsageSnapshot } from '../../../desktop/src/main/usageBroadcasterCore.js';
 import { readDefaultSubscriptionPoolView } from '../device-link-usage-plugins.js';
@@ -159,6 +159,15 @@ export function readHostModelGroupTaskAccount(
   return pluginEngineKeyFromProviderId(providerId)
     ? readSessionBoundPluginEngineAccount(sessionId, providerId, nativeSessionId)
     : readSessionBoundSubscriptionAccount(sessionId, providerId, nativeSessionId);
+}
+
+export function readHostModelGroupNativeAccount(
+  providerId: string,
+  nativeSessionId: string,
+): string | undefined {
+  return pluginEngineKeyFromProviderId(providerId)
+    ? readNativeSessionPluginEngineAccount(providerId, nativeSessionId)
+    : readNativeSessionSubscriptionAccount(providerId, nativeSessionId);
 }
 
 export interface HostModelGroupsPorts extends ModelGroupAccountRecovery {

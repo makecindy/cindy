@@ -718,6 +718,17 @@ export function readSessionBoundPluginEngineAccount(
   return readPluginEngineBinding(ref.engineKey, `task:${sessionId}`)?.accountId;
 }
 
+export function readNativeSessionPluginEngineAccount(
+  providerId: string,
+  nativeSessionId: string,
+): string | undefined {
+  const ref = resolvePluginEngineProvider(providerId);
+  if (!ref) return undefined;
+  const nativeBound = readPluginEngineBinding(ref.engineKey, `native:${nativeSessionId}`)?.accountId;
+  if (nativeBound) return nativeBound;
+  return pluginEngineHasAccountPool(ref.engineKey) ? 'default' : undefined;
+}
+
 export async function clearSessionPluginEngineAccount(
   sessionId: string,
   providerId: string,

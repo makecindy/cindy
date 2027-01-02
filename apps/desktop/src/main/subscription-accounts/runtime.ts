@@ -92,7 +92,6 @@ import {
   readBoundSubscriptionAccountIds,
   updatePool as updateStoredPool,
   writeAccountBindings,
-  replaceTaskAccountBinding,
 } from './store.js';
 import { legacyCodexAccountCanRun, subscriptionRouteAllowsModel } from './legacyAccountAccess.js';
 import { apiKeyEngineModel } from './apiKeyModel.js';
@@ -165,6 +164,7 @@ import {
 import { getSystemPresence } from '../sleepAware.js';
 import { subscriptionUsageAccountFilter } from './usageAccountFilter.js';
 import { subscriptionUsageView, SUBSCRIPTION_USAGE_TTL_MS } from './usageView.js';
+import { resetTaskSubscriptionBinding } from './taskAccount.js';
 import {
   apiKeyMemberForConnection, apiKeyPoolAllowsAutoSwitch, apiKeyPoolMember, apiKeyPoolMembers, poolSessionAccountNumber,
   clearLegacyApiKeyPoolBinding, detachApiKeyMembersOfRemovedProviders, poolDispatchOrder, restoreStandaloneApiKeyMember, saveApiKeyPoolMembers,
@@ -2065,7 +2065,7 @@ export function readCachedSubscriptionPoolUsage(
   return accountUsage(cached.usage).usage ?? null;
 }
 
-export { bindSessionSubscriptionAccount, readSessionBoundSubscriptionAccount } from './taskAccount.js';
+export { bindSessionSubscriptionAccount, clearSessionSubscriptionAccount, readNativeSessionSubscriptionAccount, readSessionBoundSubscriptionAccount } from './taskAccount.js';
 
 export function validateRoutedSubscriptionAccount(providerId: string, accountId: string): boolean {
   const ref = resolveSubscriptionPoolProvider(providerId);
@@ -2096,20 +2096,9 @@ export async function resetRoutedTaskSubscriptionAccount(
     throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable');
   }
   const assertCurrent = () => assertOwner(state);
-  const restoreTask = await replaceTaskAccountBinding(sessionId, target && ref && readPool(ref.kind) ? {
+  return resetTaskSubscriptionBinding(sessionId, target && ref && readPool(ref.kind) ? {
     providerId: ref.kind, accountId: target, ...(ref.providerId !== ref.kind ? { via: ref.providerId } : {}),
-  } : undefined, assertCurrent);
-  try {
-    const restoreLegacy = await clearLegacyApiKeyPoolBinding(sessionId, assertCurrent);
-    if (!restoreLegacy) return restoreTask;
-    return async () => {
-      await restoreTask();
-      await restoreLegacy();
-    };
-  } catch (error) {
-    await restoreTask().catch(() => log.warn('subscription task binding rollback failed', { sessionId }));
-    throw error;
-  }
+  } : undefined, assertCurrent, () => log.warn('subscription task binding rollback failed', { sessionId }));
 }
 
 export function subscriptionProviderAccountKeys(providerId: string): string[] | undefined {

@@ -30,7 +30,7 @@ export function createScheduledModelBaselineStore({ broadcastSessionRuntimeProje
         effort: sessions.effort, fastMode: sessions.fastMode, permissionMode: sessions.permissionMode,
         baseline: sessions.scheduledModelBaseline,
         pendingModelChoice: sessions.pendingModelChoice,
-        agentDeviceId: sessions.agentDeviceId, source: sessions.source,
+        agentDeviceId: sessions.agentDeviceId, source: sessions.source, sdkSessionId: sessions.sdkSessionId,
         status: sessions.status, botId: botProfiles.id, profileVersion: botProfiles.currentVersion,
       }).from(sessions)
         .leftJoin(botSessionLinks, and(eq(botSessionLinks.sessionId, sessions.id),
@@ -43,7 +43,7 @@ export function createScheduledModelBaselineStore({ broadcastSessionRuntimeProje
         : row?.agentKind;
       return row?.status === 'active' && !(isPluginEngineKind(permanentAgentKind) && row.source === 'bot') ? { baseline: row.baseline,
         pendingModelChoice: row.pendingModelChoice,
-        profileRevision: row.botId ? JSON.stringify([row.botId, row.profileVersion]) : null, profile: {
+        profileRevision: row.botId ? JSON.stringify([row.botId, row.profileVersion]) : null, sdkSessionId: row.sdkSessionId, profile: {
         agentKind: dbToMakerEngineKind(row.agentKind), model: row.model, providerId: row.providerId,
         agentDeviceId: row.agentDeviceId,
         effort: row.effort, fastMode: row.fastMode,
