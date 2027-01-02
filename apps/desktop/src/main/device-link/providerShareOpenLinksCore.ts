@@ -3,7 +3,8 @@ import type { ProviderShareOwned } from '@cindy/device-link';
 import { createOverrideSettingsFile } from '../maker-host/override-settings-file.js';
 
 interface OpenLinks { openUntil: number }
-export type ProviderShareOpenLinksOptions = Pick<Parameters<typeof createOverrideSettingsFile<OpenLinks>>[0], 'filePath' | 'scopeKey' | 'log'>;
+export type ProviderShareOpenLinksOptions = Pick<Parameters<typeof createOverrideSettingsFile<OpenLinks>>[0], 'filePath' | 'scopeKey' | 'log'>
+  & { ownerKey(): string };
 
 export function providerShareLinksOpenUntil(shares: readonly ProviderShareOwned[]): number {
   return Math.max(0, ...shares.flatMap(share => [...share.links ?? [], ...share.requests])
@@ -30,27 +31,42 @@ export function createProviderShareOpenLinks(options: ProviderShareOpenLinksOpti
       options.log.warn('open share links could not be recorded', { error: String(error) });
     }
   };
-  let opening = 0, openings = 0, checkedOpenings = 0, openedAt = 0;
+  const owners = new Map<string, { opening: number; openings: number; checkedOpenings: number; openedAt: number }>();
+  const openingsOf = (owner = options.ownerKey()) => {
+    const known = owners.get(owner) ?? { opening: 0, openings: 0, checkedOpenings: 0, openedAt: 0 };
+    owners.set(owner, known);
+    return known;
+  };
   return {
     record(shares: readonly ProviderShareOwned[]): void {
-      openedAt = 0;
+      openingsOf().openedAt = 0;
       save(() => providerShareLinksOpenUntil(shares));
     },
     async open<T extends object>(work: () => Promise<T>): Promise<T> {
-      opening++;
-      openings++;
+      const owner = options.ownerKey(), own = openingsOf(owner);
+      own.opening++;
+      own.openings++;
       try {
         const opened = await work();
-        if ('expiresAt' in opened) save(saved => Math.max(saved, Date.parse(String(opened.expiresAt)) || 0));
+        if ('expiresAt' in opened && options.ownerKey() === owner) save(saved => Math.max(saved, Date.parse(String(opened.expiresAt)) || 0));
         return opened;
       } finally {
-        opening--;
-        openedAt = performance.now();
+        own.opening--;
+        own.openedAt = performance.now();
       }
     },
-    unconfirmedSince: (): number => opening ? Infinity : openedAt,
-    checked(): void { checkedOpenings = openings; },
-    openedSinceCheck: (): boolean => openings !== checkedOpenings,
+    unconfirmedSince(): number {
+      const own = openingsOf();
+      return own.opening ? Infinity : own.openedAt;
+    },
+    checked(): void {
+      const own = openingsOf();
+      own.checkedOpenings = own.openings;
+    },
+    openedSinceCheck(): boolean {
+      const own = openingsOf();
+      return own.openings !== own.checkedOpenings;
+    },
     mayBeOpen: (now = Date.now()): boolean => file.read().openUntil > now || file.isUnreadable(),
   };
 }

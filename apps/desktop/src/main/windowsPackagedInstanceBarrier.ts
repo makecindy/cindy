@@ -124,9 +124,12 @@ function powershellPath(): string {
   return `${process.env.SystemRoot ?? 'C:\\Windows'}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`;
 }
 
+class HelperStartTimeout extends Error {}
+
 function waitForBarrierStatus(
   child: ChildProcessWithoutNullStreams,
   timeoutMs: number,
+  startLimitMs: number,
 ): Promise<{ line: string; stderr: string }> {
   return new Promise((resolve, reject) => {
     let stdout = '';
@@ -143,11 +146,11 @@ function waitForBarrierStatus(
       child.off('exit', onExit);
       settle();
     };
-    const armTimeout = (durationMs: number, stage: string): void => {
+    const armTimeout = (durationMs: number, stage: string, Timeout: new (message: string) => Error = Error): void => {
       clearTimeout(timer);
       timer = setTimeout(() => {
         finish(() =>
-          reject(new Error(`timed out ${stage} Windows packaged-instance barrier`)),
+          reject(new Timeout(`timed out ${stage} Windows packaged-instance barrier`)),
         );
         child.kill();
       }, durationMs);
@@ -203,7 +206,7 @@ function waitForBarrierStatus(
     child.stderr.on('data', onStderr);
     child.once('error', onError);
     child.once('exit', onExit);
-    armTimeout(HELPER_START_TIMEOUT_MS, 'starting');
+    armTimeout(startLimitMs, 'starting', HelperStartTimeout);
   });
 }
 
@@ -274,13 +277,26 @@ function closeBarrierStdin(child: ChildProcessWithoutNullStreams, payload?: stri
   }
 }
 
-export async function acquireWindowsPackagedInstanceBarrier(options: {
+interface BarrierOptions {
   userDataDir: string;
   programName: string;
   selfPid?: number;
   timeoutMs?: number;
+  startBy?: number;
   verifyClientOwner?: (pid: number) => Promise<boolean>;
-}): Promise<WindowsPackagedInstanceBarrierLease> {
+}
+
+export async function acquireWindowsPackagedInstanceBarrier(options: BarrierOptions): Promise<WindowsPackagedInstanceBarrierLease> {
+  try {
+    return await acquireWithin(options, HELPER_START_TIMEOUT_MS);
+  } catch (error) {
+    const left = Math.min(2 * HELPER_START_TIMEOUT_MS, (options.startBy ?? Infinity) - performance.now());
+    if (!(error instanceof HelperStartTimeout) || left <= HELPER_START_TIMEOUT_MS) throw error;
+    return acquireWithin(options, left);
+  }
+}
+
+async function acquireWithin(options: BarrierOptions, startLimitMs: number): Promise<WindowsPackagedInstanceBarrierLease> {
   const timeoutMs = options.timeoutMs ?? DEFAULT_ACQUIRE_TIMEOUT_MS;
   const singletonNames = processSingletonNames(options.programName);
   const child = spawn(
@@ -307,7 +323,7 @@ export async function acquireWindowsPackagedInstanceBarrier(options: {
   });
   let status: BarrierStatus;
   try {
-    const { line } = await waitForBarrierStatus(child, timeoutMs);
+    const { line } = await waitForBarrierStatus(child, timeoutMs, startLimitMs);
     status = parseBarrierStatus(line);
     if (status.status === 'occupied') {
       if (!await options.verifyClientOwner?.(status.pid)) {

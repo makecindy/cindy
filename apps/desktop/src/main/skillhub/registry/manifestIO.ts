@@ -122,7 +122,7 @@ export async function writeFileAtomic(skillName: string, manifest: StoredManifes
   const tmp = `${dest}.tmp.${crypto.randomBytes(4).toString('hex')}`;
   try {
     await fs.promises.writeFile(tmp, JSON.stringify(manifest, null, 2), 'utf-8');
-    await fs.promises.rename(tmp, dest);
+    renameSyncWithRetry(tmp, dest, true);
   } catch (err) {
     await fs.promises.unlink(tmp).catch(() => {});
     throw new RegistryError('REGISTRY_IO_FAILED', `写入 ${dest} 失败: ${String(err)}`, err);

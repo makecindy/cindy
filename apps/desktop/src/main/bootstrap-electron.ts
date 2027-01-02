@@ -2136,6 +2136,10 @@ function installHostClientMode(): boolean {
       const result = await hostClient.request('/api/sessions/get', { sessionId }, AbortSignal.timeout(2_000));
       return result && typeof result === 'object' ? result as HostNotificationSessionSnapshot : null;
     },
+    async readBot(botId) {
+      const result = await hostClient.request('/api/bots/get', { botId }, AbortSignal.timeout(2_000));
+      return result && typeof result === 'object' ? result as HostNotificationBotSnapshot : null;
+    },
     async listBots() {
       const result = await hostClient.request('/api/bots/list', {}, AbortSignal.timeout(2_000));
       return Array.isArray(result) ? result as HostNotificationBotSnapshot[] : [];

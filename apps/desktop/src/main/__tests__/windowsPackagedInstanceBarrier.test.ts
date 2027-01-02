@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events';
 import os from 'node:os';
 import path from 'node:path';
 import { PassThrough, Writable } from 'node:stream';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const helperFault = vi.hoisted(() => ({
   scriptPrefix: '',
@@ -104,6 +104,107 @@ describe('windowsPackagedInstanceBarrier', () => {
     child.emit('exit', 1, null);
     await waiting;
     expect(finished).toBe(true);
+  });
+
+  describe('when the helper is slow to start', () => {
+    type Helper = EventEmitter & {
+      stdin: PassThrough; stdout: PassThrough; stderr: PassThrough;
+      exitCode: number | null; signalCode: NodeJS.Signals | null; kill: () => boolean;
+    };
+    const started = '{"status":"started"}\n{"status":"locked"}\n';
+    const options = { userDataDir: 'C:\\Users\\Test\\CindySlow', programName: 'CindySlow' };
+    let spawned: number[];
+    let running: Helper[];
+    let begun: number;
+
+    function helpers(...answers: Array<string | null>) {
+      helperFault.spawnOverride = () => {
+        const answer = answers[spawned.length];
+        spawned.push(performance.now() - begun);
+        expect(running.filter(helper => helper.exitCode === null)).toEqual([]);
+        const helper: Helper = Object.assign(new EventEmitter(), {
+          stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
+          exitCode: null, signalCode: null,
+          kill() { stop(1); return true; },
+        });
+        const stop = (code: number) => {
+          if (helper.exitCode !== null) return;
+          helper.exitCode = code;
+          queueMicrotask(() => helper.emit('exit', code, null));
+        };
+        running.push(helper);
+        helper.stdin.resume().once('end', () => stop(0));
+        if (answer === 'exit') queueMicrotask(() => stop(1));
+        else if (answer) helper.stdout.write(answer);
+        return helper as unknown as ChildProcess;
+      };
+    }
+
+    async function outcome(extra: { startBy?: number } = {}) {
+      const result = acquireWindowsPackagedInstanceBarrier({ ...options, ...extra })
+        .then(lease => ({ lease, error: '' }), (error: Error) => ({ lease: null, error: error.message }));
+      await vi.advanceTimersByTimeAsync(60_000);
+      return result;
+    }
+
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+      spawned = [];
+      running = [];
+      begun = performance.now();
+    });
+    afterEach(() => {
+      helperFault.spawnOverride = null;
+      vi.useRealTimers();
+    });
+
+    it('starts it once more after stopping the first one', async () => {
+      helpers(null, started + '{"status":"acquired"}\n');
+      const { lease } = await outcome();
+      expect(spawned).toEqual([0, 15_000]);
+      expect(lease?.isHeld()).toBe(true);
+      await lease?.release();
+      expect(running.map(helper => helper.exitCode)).toEqual([1, 0]);
+    });
+
+    it('fails after the second one', async () => {
+      helpers(null, null, started + '{"status":"acquired"}\n');
+      expect(await outcome()).toEqual({ lease: null, error: 'timed out starting Windows packaged-instance barrier' });
+      expect(spawned).toEqual([0, 15_000]);
+    });
+
+    it.each([
+      [started + '{"status":"occupied","pid":4242}\n', 'legacy packaged instance 4242 is using shared userData'],
+      ['{"status":"started"}\n{"status":"busy"}\n', 'startup barrier is busy'],
+    ])('still refuses when the second one finds another Cindy (%s)', async (answer, error) => {
+      helpers(null, answer);
+      expect((await outcome()).error).toContain(error);
+      expect(spawned).toEqual([0, 15_000]);
+    });
+
+    it('gives the second one only the time that is left', async () => {
+      helpers(null, null);
+      let ended = 0;
+      const refused = acquireWindowsPackagedInstanceBarrier({ ...options, startBy: begun + 35_000 })
+        .catch(() => { ended = performance.now() - begun; });
+      await vi.advanceTimersByTimeAsync(60_000);
+      await refused;
+      expect(spawned).toEqual([0, 15_000]);
+      expect(ended).toBe(35_000);
+    });
+
+    it('does not start it again without enough time', async () => {
+      helpers(null, started + '{"status":"acquired"}\n');
+      expect((await outcome({ startBy: begun + 30_000 })).error).toContain('timed out starting');
+      expect(spawned).toEqual([0]);
+    });
+
+    it.each([['exit', 'exited before readiness'], ['{"status":"started"}\n', 'timed out waiting for'], [started, 'timed out probing']])(
+      'does not start it again after another failure (%s)', async (answer, error) => {
+        helpers(answer, started + '{"status":"acquired"}\n');
+        expect((await outcome()).error).toContain(error);
+        expect(spawned).toEqual([0]);
+      });
   });
 
   it.runIf(process.platform === 'win32')(

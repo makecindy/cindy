@@ -5,11 +5,15 @@ import { getSilentContinuationTiming } from './sessionActiveTurn.js';
 import { botProfiles, botSessionLinks, messages, sessions } from './schema.js';
 import { botDmThreadAuthoritySql } from './botDmThreadAuthorityCore.js';
 import { parseBotDmThreadRouteKey } from '../../shared/botDmThread.js';
+import { isIpcError } from '../../shared/ipc-errors.js';
+import { createLogger } from '../logger.js';
 import { isTopLevelTitleAssistant } from './latestMessageText.logic.js';
 import { extractText } from '../sessionTaskSummary.logic.js';
 import { selectNotificationReply } from './sessionNotificationPreview.logic.js';
 import { notificationAvatar } from '../notificationAvatar.js';
 import type { NotificationAvatar } from '../notificationAvatar.js';
+
+const log = createLogger('sessionNotificationPreview');
 
 export interface NotificationTeammateIdentity {
   teammateBotId: string;
@@ -30,6 +34,7 @@ export interface SessionNotificationPreview {
 export interface HostNotificationSessionSnapshot {
   id: string;
   source?: string | null;
+  companion?: { id: string } | null;
   workingDir?: string | null;
   activeTurnStartedAt?: number | null;
   lastTurnEndedAt?: number | null;
@@ -63,6 +68,7 @@ export interface HostNotificationMessageSnapshot {
 
 export interface HostNotificationPreviewReader {
   readSession(sessionId: string): Promise<HostNotificationSessionSnapshot | null>;
+  readBot?(botId: string): Promise<HostNotificationBotSnapshot | null>;
   listBots(): Promise<readonly HostNotificationBotSnapshot[]>;
   listMessages(sessionId: string, limit: number): Promise<readonly HostNotificationMessageSnapshot[]>;
 }
@@ -124,6 +130,30 @@ function matchHostBotForSession(
   return fallback;
 }
 
+function hostBotReadFailureCode(error: unknown): string | undefined {
+  if (isIpcError(error)) {
+    return error.code === 'UNSUPPORTED_CAPABILITY' || error.code === 'NOT_FOUND' ? undefined : error.code;
+  }
+  if (error instanceof Error && error.name === 'AbortError') return undefined;
+  if (error instanceof Error && error.name === 'TimeoutError') return 'TIMEOUT';
+  if (error instanceof SyntaxError) return 'INVALID_JSON';
+  return error instanceof TypeError ? 'FETCH_FAILED' : 'REQUEST_FAILED';
+}
+
+async function hostNotificationBots(reader: HostNotificationPreviewReader, botId?: string): Promise<readonly HostNotificationBotSnapshot[]> {
+  if (botId && reader.readBot) {
+    try {
+      const bot = await reader.readBot(botId);
+      if (bot) return bot.id === botId ? [bot] : [];
+    } catch (error) {
+      const code = hostBotReadFailureCode(error);
+      if (code) log.warn(`Host notification preview fallback stage=readBot code=${code}`);
+    }
+  }
+  const bots = await reader.listBots();
+  return botId ? bots.filter(bot => bot.id === botId) : bots;
+}
+
 async function encodeTeammateIdentity(profile: { id: string; avatar: string }): Promise<NotificationTeammateIdentity> {
   const avatar = await notificationAvatar(profile.avatar);
   return {
@@ -137,7 +167,7 @@ export async function readBotNotificationIdentity(botId: string): Promise<Notifi
   if (!trimmed) return undefined;
   const dbClient = tryGetDbClient();
   if (!dbClient && hostPreviewReader) {
-    const bots = await hostPreviewReader.listBots();
+    const bots = await hostNotificationBots(hostPreviewReader, trimmed);
     const matched = bots.find(bot => bot.id === trimmed && bot.status !== 'deleting');
     return matched ? encodeTeammateIdentity({ id: matched.id, avatar: matched.avatar ?? '' }) : undefined;
   }
@@ -215,17 +245,27 @@ export async function readScheduleNotificationTeammate(input: {
   return undefined;
 }
 
+async function readPreviewAvatar(
+  profile: { id: string; avatar: string },
+  previous?: SessionNotificationPreview,
+): Promise<NotificationAvatar | undefined> {
+  const avatar = previous?.teammateAvatar;
+  if (avatar?.mediaVersion && previous?.teammateBotId === profile.id && avatar.mediaVersion === profile.avatar) return avatar;
+  return notificationAvatar(profile.avatar);
+}
+
 async function readSessionNotificationPreviewFromHost(
   reader: HostNotificationPreviewReader,
   sessionId: string,
   includeReply: boolean,
   includeAvatar: boolean,
+  previous?: SessionNotificationPreview,
 ): Promise<SessionNotificationPreview> {
   const current = await reader.readSession(sessionId);
   if (!current) return {};
   let profile: { id: string; name: string; avatar: string; canonical: boolean; threadRoot?: SessionNotificationPreview['threadRoot'] } | undefined;
   if (current.source === 'bot') {
-    const matched = matchHostBotForSession(await reader.listBots(), sessionId);
+    const matched = matchHostBotForSession(await hostNotificationBots(reader, current.companion?.id), sessionId);
     if (matched) {
       profile = {
         id: matched.bot.id,
@@ -236,7 +276,7 @@ async function readSessionNotificationPreviewFromHost(
       };
     }
   }
-  const avatar = profile && includeAvatar ? await notificationAvatar(profile.avatar) : undefined;
+  const avatar = profile && includeAvatar ? await readPreviewAvatar(profile, previous) : undefined;
   const teammate = profile ? {
     ...(profile.name ? { teammateName: profile.name } : {}),
     teammateBotId: profile.id,
@@ -271,10 +311,12 @@ async function readSessionNotificationPreviewFromHost(
   return { ...teammate, reply, eventId };
 }
 
-export async function readSessionNotificationPreview(sessionId: string, includeReply = true, includeAvatar = includeReply): Promise<SessionNotificationPreview> {
+export async function readSessionNotificationPreview(
+  sessionId: string, includeReply = true, includeAvatar = includeReply, previous?: SessionNotificationPreview,
+): Promise<SessionNotificationPreview> {
   const existingClient = tryGetDbClient();
   if (!existingClient && hostPreviewReader) {
-    return readSessionNotificationPreviewFromHost(hostPreviewReader, sessionId, includeReply, includeAvatar);
+    return readSessionNotificationPreviewFromHost(hostPreviewReader, sessionId, includeReply, includeAvatar, previous);
   }
   const client = existingClient ?? getDbClient();
   const db = client.drizzle;
@@ -292,7 +334,7 @@ export async function readSessionNotificationPreview(sessionId: string, includeR
     ))
     .all() : [];
   const profile = links.find(row => row.role === 'canonical') ?? links[0];
-  const avatar = profile && includeAvatar ? await notificationAvatar(profile.avatar) : undefined;
+  const avatar = profile && includeAvatar ? await readPreviewAvatar(profile, previous) : undefined;
   const topicRoot = profile?.role === 'thread' ? parseBotDmThreadRouteKey(profile.routeKey) : null;
   const threadRoot = topicRoot && (await client.query(botDmThreadAuthoritySql, [sessionId])).length ? topicRoot : null;
   const teammate = profile ? {

@@ -5303,6 +5303,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   fetchReleaseNotesIndex: (): Promise<string[] | null> =>
     ipcRenderer.invoke('release-notes:fetch-index'),
 
+  prepareRemoteDesktop: (): Promise<void> => ipcRenderer.invoke(REMOTE_VIEWER.PREPARE),
   openRemoteDesktop: (target: { deviceId: string; name: string; handoff?: string }): Promise<void> =>
     ipcRenderer.invoke(REMOTE_VIEWER.OPEN, target),
   getActiveRemoteDesktopTargets: (): Promise<string[]> =>
