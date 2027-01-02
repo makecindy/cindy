@@ -718,4 +718,51 @@ describe('RsbWebviewArtifacts', () => {
       await artifacts.dispose();
     }
   });
+
+  it('blocks capture and background handoff when clearSession runs while mkdtemp is paused', async () => {
+    const harness = artifactHarness();
+    const artifacts = createArtifacts(1_500);
+    const origMkdtemp = fs.promises.mkdtemp.bind(fs.promises);
+    let markMkdtempEntered!: () => void;
+    const mkdtempEntered = new Promise<void>((resolve) => {
+      markMkdtempEntered = resolve;
+    });
+    let releaseMkdtemp!: () => void;
+    const mkdtempGate = new Promise<void>((resolve) => {
+      releaseMkdtemp = resolve;
+    });
+    const mkdtempSpy = vi.spyOn(fs.promises, 'mkdtemp').mockImplementationOnce(async (prefix, options) => {
+      markMkdtempEntered();
+      await mkdtempGate;
+      return origMkdtemp(prefix, options as never);
+    });
+
+    try {
+      const pendingCapture = artifacts.capture(
+        harness.wc,
+        { sessionId: 'session-mkdtemp-clear', timeoutMs: 1_000, settleMs: 10, backgroundGrace: true },
+        async () => {
+          const duringActionEvent = { preventDefault: vi.fn() };
+          harness.emitDownload(downloadItem('completed'), duringActionEvent);
+          expect(duringActionEvent.preventDefault).toHaveBeenCalledTimes(1);
+          return 'ok';
+        },
+      );
+
+      await mkdtempEntered;
+      await artifacts.clearSession('session-mkdtemp-clear');
+      releaseMkdtemp();
+
+      const res = await pendingCapture;
+      expect(res).toEqual({ value: 'ok', downloads: [] });
+
+      const afterActionEvent = { preventDefault: vi.fn() };
+      harness.emitDownload(downloadItem('completed'), afterActionEvent);
+      expect(afterActionEvent.preventDefault).toHaveBeenCalledTimes(1);
+      expect(artifacts.takeLateDownloads(harness.wc, 'session-mkdtemp-clear')).toEqual([]);
+    } finally {
+      mkdtempSpy.mockRestore();
+      await artifacts.dispose();
+    }
+  });
 });

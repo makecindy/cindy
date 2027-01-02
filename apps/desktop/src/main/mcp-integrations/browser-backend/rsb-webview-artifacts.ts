@@ -52,6 +52,7 @@ interface ArtifactCapture {
   directory: string;
   accepting: boolean;
   backgroundBlocked?: boolean;
+  opToken?: symbol;
   pending: PendingDownload[];
   usedNames: Set<string>;
   reservedBytes: number;
@@ -176,8 +177,13 @@ export class RsbWebviewArtifacts {
   }>();
   private readonly sessions = new Set<SessionLike>();
   private readonly captures = new Map<WebContents, ArtifactCapture>();
+  private readonly preparingCaptures = new Set<{
+    webContents: WebContents;
+    sessionId: string;
+    cancelled: boolean;
+  }>();
   private readonly backgroundCaptures = new Set<BackgroundCapture>();
-  private readonly lateDownloads: Array<{ wc: WebContents; sessionId: string; artifact: BrowserArtifact }> = [];
+  private readonly lateDownloads: Array<{ wc: WebContents; sessionId: string; artifact: BrowserArtifact; opToken?: symbol }> = [];
   private readonly destroyedListeners = new Map<WebContents, () => void>();
   private readonly recent: BrowserArtifact[] = [];
   private readonly artifactSessions = new Map<string, string>();
@@ -194,31 +200,44 @@ export class RsbWebviewArtifacts {
 
   async capture<T>(
     wc: WebContents,
-    context: { sessionId: string; timeoutMs?: number; settleMs?: number; backgroundGrace?: boolean },
+    context: { sessionId: string; timeoutMs?: number; settleMs?: number; backgroundGrace?: boolean; opToken?: symbol },
     action: () => Promise<T>,
   ): Promise<{ value: T; downloads: BrowserArtifact[] }> {
     this.assertActive();
-    if (this.captures.has(wc)) {
+    if (this.captures.has(wc) || [...this.preparingCaptures].some((entry) => entry.webContents === wc)) {
       throw new Error('another download-aware action is already running for this tab');
     }
     this.observeDownloads(wc);
-    const rootDir = this.rootDir();
-    if (!this.preparedRoots.has(rootDir)) {
-      await fs.promises.mkdir(rootDir, { recursive: true });
-      await reclaimStaleProcessRoots(rootDir);
+    const prep = { webContents: wc, sessionId: context.sessionId, cancelled: false };
+    this.preparingCaptures.add(prep);
+    let directory: string;
+    try {
+      const rootDir = this.rootDir();
+      if (!this.preparedRoots.has(rootDir)) {
+        await fs.promises.mkdir(rootDir, { recursive: true });
+        await reclaimStaleProcessRoots(rootDir);
+        this.assertActive();
+        this.preparedRoots.add(rootDir);
+      }
+      const parent = artifactSessionRoot(rootDir, context.sessionId);
+      await fs.promises.mkdir(parent, { recursive: true });
       this.assertActive();
-      this.preparedRoots.add(rootDir);
+      captureSequence += 1;
+      directory = await fs.promises.mkdtemp(
+        path.join(parent, `${Date.now().toString(36)}-${captureSequence.toString(36)}-`),
+      );
+    } finally {
+      this.preparingCaptures.delete(prep);
     }
-    const parent = artifactSessionRoot(rootDir, context.sessionId);
-    await fs.promises.mkdir(parent, { recursive: true });
-    this.assertActive();
-    captureSequence += 1;
-    const directory = await fs.promises.mkdtemp(
-      path.join(parent, `${Date.now().toString(36)}-${captureSequence.toString(36)}-`),
-    );
     if (this.disposed) {
       await this.removeDirectory(directory);
       this.assertActive();
+    }
+    if (prep.cancelled) {
+      await this.removeDirectory(directory);
+      const value = await action();
+      this.assertActive();
+      return { value, downloads: [] };
     }
     const capture: ArtifactCapture = {
       id: `${Date.now().toString(36)}-${captureSequence.toString(36)}`,
@@ -226,6 +245,7 @@ export class RsbWebviewArtifacts {
       webContents: wc,
       directory,
       accepting: true,
+      opToken: context.opToken,
       pending: [],
       usedNames: new Set(),
       reservedBytes: 0,
@@ -320,11 +340,15 @@ export class RsbWebviewArtifacts {
     return { value, downloads };
   }
 
-  takeLateDownloads(wc: WebContents, sessionId: string): BrowserArtifact[] {
+  takeLateDownloads(wc: WebContents, sessionId: string, excludeOpToken?: symbol): BrowserArtifact[] {
     const taken: BrowserArtifact[] = [];
     for (let i = 0; i < this.lateDownloads.length; ) {
       const entry = this.lateDownloads[i]!;
-      if (entry.wc === wc && entry.sessionId === sessionId) {
+      if (
+        entry.wc === wc
+        && entry.sessionId === sessionId
+        && (!excludeOpToken || entry.opToken !== excludeOpToken)
+      ) {
         taken.push({ ...entry.artifact });
         this.lateDownloads.splice(i, 1);
       } else i += 1;
@@ -624,6 +648,11 @@ export class RsbWebviewArtifacts {
   }
 
   private async cancelBackground(predicate: (capture: ArtifactCapture) => boolean): Promise<void> {
+    for (const prep of this.preparingCaptures) {
+      if (predicate({ webContents: prep.webContents, sessionId: prep.sessionId } as ArtifactCapture)) {
+        prep.cancelled = true;
+      }
+    }
     for (const capture of this.captures.values()) {
       if (predicate(capture)) capture.backgroundBlocked = true;
     }
@@ -734,7 +763,7 @@ export class RsbWebviewArtifacts {
       if (cancelled || this.disposed) return;
       recordJobs.push(this.recordArtifact(capture.sessionId, artifact, () => cancelled, () => {
         if (artifact.state === 'completed') completedAny = true;
-        this.lateDownloads.push({ wc, sessionId: capture.sessionId, artifact });
+        this.lateDownloads.push({ wc, sessionId: capture.sessionId, artifact, opToken: capture.opToken });
       }).then(() => undefined));
     };
     this.backgroundCaptures.add(bg);
