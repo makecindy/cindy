@@ -23,6 +23,16 @@ function createTestSchema(): Schema {
         atom: true,
         attrs: { text: { default: '' }, display: { default: '' } },
       },
+      composerQuote: {
+        inline: true,
+        group: 'inline',
+        atom: true,
+        attrs: {
+          quoteId: { default: 'q1' },
+          text: { default: 'quoted' },
+          sourceType: { default: 'message' },
+        },
+      },
     },
   });
 }
@@ -108,5 +118,18 @@ describe('PR #29222 r5107103746: list-contained code fence before top-level fenc
         serializeComposerDocumentPrefix(fenceView.state.doc, fenceView.state.selection.from),
       ),
     ).toBe(true);
+  });
+
+  it('keeps paste inside an unclosed fence immediately after an inline composerQuote', () => {
+    const view = createViewAtEnd(schema, [
+      schema.nodes.paragraph!.create(null, [
+        schema.text('intro'),
+        schema.nodes.composerQuote!.create({ quoteId: 'q1', text: 'quoted' }),
+        schema.text('~~~'),
+        schema.nodes.hardBreak!.create(),
+      ]),
+    ]);
+    const prefix = serializeComposerDocumentPrefix(view.state.doc, view.state.selection.from);
+    expect(isSelectionInListOrCodeBlock(view, prefix)).toBe(true);
   });
 });

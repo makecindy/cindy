@@ -66,6 +66,7 @@ function paragraphFenceText(paragraph: PMNode, to = paragraph.content.size): str
   return paragraph.textBetween(0, to, '\n', (node) => {
     if (node.type.name === 'hardBreak') return '\n';
     if (node.type.name === 'pastedTextChip') return String(node.attrs.text ?? '');
+    if (node.type.name === 'composerQuote') return '\n\n';
     return ' ';
   });
 }
