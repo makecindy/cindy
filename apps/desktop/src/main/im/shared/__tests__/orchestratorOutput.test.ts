@@ -19,10 +19,11 @@ const mocks = vi.hoisted(() => ({
   hasFeishuAssociation: vi.fn(),
   resolveReplyInput: vi.fn(),
   deliveryFailure: vi.fn(),
+  logWarn: vi.fn(),
 }));
 vi.mock('../replyInput', () => ({ readChannelReplyInput: mocks.replyInput }));
 vi.mock('../../feishu/notificationOrigin', () => ({ hasFeishuOutputAssociation: mocks.hasFeishuAssociation }));
-vi.mock('../../../logger', () => ({ createLogger: () => ({ info: vi.fn(), warn: vi.fn() }) }));
+vi.mock('../../../logger', () => ({ createLogger: () => ({ info: vi.fn(), warn: mocks.logWarn }) }));
 vi.mock('../../../localDb/client/current', () => {
   const db = { drizzle: { select: () => ({ from: () => ({ where: () => ({ limit: mocks.limit }), innerJoin: () => ({ where: () => ({ limit: mocks.limit }) }) }) }) } };
   return { getDbClient: () => db };
@@ -826,6 +827,7 @@ describe('background output route recovery', () => {
     expect(channelTurnSourceFor(other, true)).toBeUndefined();
     expect(channelTurnSourceFor({ ...other, senderSessionId: '' }, false)).toBeUndefined();
     expect(channelTurnSourceFor({ kind: 'scheduler', scheduleId: 's' }, false)).toBe('scheduled-followup');
+    expect(channelTurnSourceFor({ kind: 'goal', goalSessionId: 's' }, false)).toBe('local-only');
   });
 
   it.each([true, false])('marks a harness wake-up synchronously without a cold lookup (relay: %s)', (relay) => {
@@ -1055,6 +1057,54 @@ describe('personal WeChat desktop reply mirroring', () => {
       await publishChannelTurn(session, 'starting');
       expect(mocks.attach).not.toHaveBeenCalled();
       expect(mocks.note).toHaveBeenCalledWith(session, undefined);
+    } finally {
+      output.unregister();
+    }
+  });
+
+  it('does not mirror goal continuation turns while still mirroring subsequent local user turns', async () => {
+    const output = createMirrorOrchestrator();
+    try {
+      mocks.mirrorLocalTurns.mockReturnValue(true);
+      mocks.limit.mockResolvedValue([wechatRow]);
+      const observer = createChannelTurnObserver(session);
+      observer.onTurnReserved();
+      channelTurnReservation(session, channelTurnSourceFor({ kind: 'goal', goalSessionId: session.id }, false))?.(1);
+      await observer.beforeProviderStart();
+      expect(mocks.attach).not.toHaveBeenCalled();
+      expect(mocks.limit).not.toHaveBeenCalled();
+      expect(mocks.note).toHaveBeenCalledWith(session, 'local-only');
+
+      mocks.note.mockClear();
+      observer.onTurnReserved();
+      await observer.beforeProviderStart();
+      expect(mocks.attach).toHaveBeenCalledExactlyOnceWith(session, 'wx-peer', expect.objectContaining({
+        attached: false, nativeChannel: true, mirrorLocal: true,
+      }), undefined);
+    } finally {
+      output.unregister();
+    }
+  });
+
+  it('logs warnings when personal WeChat local mirror checks or attach fail', async () => {
+    const output = createMirrorOrchestrator();
+    try {
+      mocks.logWarn.mockClear();
+      mocks.mirrorLocalTurns.mockImplementationOnce(() => { throw new Error('settings boom'); });
+      await publishChannelTurn(session, 'starting');
+      expect(mocks.attach).not.toHaveBeenCalled();
+      expect(mocks.logWarn).toHaveBeenCalledTimes(1);
+
+      mocks.mirrorLocalTurns.mockReturnValue(true);
+      mocks.limit.mockRejectedValueOnce(new Error('db boom'));
+      await publishChannelTurn(session, 'starting');
+      expect(mocks.attach).not.toHaveBeenCalled();
+      expect(mocks.logWarn).toHaveBeenCalledTimes(2);
+
+      mocks.limit.mockResolvedValue([wechatRow]);
+      mocks.attach.mockImplementationOnce(() => { throw new Error('attach boom'); });
+      await publishChannelTurn(session, 'starting');
+      expect(mocks.logWarn).toHaveBeenCalledTimes(3);
     } finally {
       output.unregister();
     }

@@ -155,6 +155,7 @@ export function channelTurnSourceFor(
   internalCoordination: boolean,
 ): ChannelTurnSource | undefined {
   const typed = origin as { kind?: unknown; senderSessionId?: unknown } | null | undefined;
+  if (typed?.kind === 'goal') return 'local-only';
   if (!internalCoordination && typed?.kind === 'scheduler') return 'scheduled-followup';
   return !internalCoordination &&
     typed?.kind === 'session' &&

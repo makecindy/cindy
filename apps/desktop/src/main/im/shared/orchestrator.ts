@@ -70,7 +70,11 @@ async function mirrorWechatLocalTurn(session: ChannelTurnSession): Promise<ImOrc
   if (generation === null) return null;
   const mirrorEnabled = (o: ImOrchestrator): boolean => {
     if (o.adapter.channel !== 'wechat') return false;
-    try { return o.mirrorLocalTurns?.() === true; } catch { return false; }
+    try { return o.mirrorLocalTurns?.() === true; }
+    catch {
+      log.warn('wechat local mirror setting check failed');
+      return false;
+    }
   };
   const candidates = [...registry.values()].filter(mirrorEnabled);
   if (candidates.length !== 1) return null;
@@ -84,6 +88,7 @@ async function mirrorWechatLocalTurn(session: ChannelTurnSession): Promise<ImOrc
     [row] = await getDbClient().drizzle.select().from(sessionsTable)
       .where(eq(sessionsTable.id, session.id)).limit(1);
   } catch {
+    log.warn('wechat local mirror session lookup failed');
     return null;
   }
   if (!row || row.status === 'deleted' || row.status === 'archived' || row.source !== 'wechat' ||
@@ -110,16 +115,17 @@ async function mirrorWechatLocalTurn(session: ChannelTurnSession): Promise<ImOrc
       attached: false, nativeChannel: true, mirrorLocal: true, finalRouteCurrent,
     }, undefined);
   } catch {
+    log.warn('wechat local mirror output attach failed');
     return null;
   }
   return orchestrator;
 }
 
 const restoreChannelTurnOutput: Parameters<typeof onChannelTurn>[0] = async (session, phase, source, request) => {
-  if (phase !== 'starting' || source === undefined) {
-    const mirrored = phase === 'starting' ? await mirrorWechatLocalTurn(session) : null;
+  if (phase !== 'starting' || source === undefined || source === 'local-only') {
+    const mirrored = phase === 'starting' && source === undefined ? await mirrorWechatLocalTurn(session) : null;
     for (const orchestrator of registry.values()) {
-      if (orchestrator !== mirrored) orchestrator.turnRunner.noteChannelTurnSource(session, undefined);
+      if (orchestrator !== mirrored) orchestrator.turnRunner.noteChannelTurnSource(session, source);
     }
     return;
   }
