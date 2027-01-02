@@ -904,6 +904,11 @@ describe('Cindy message inbox', () => {
     await vi.waitFor(() => expect(h.posted(`/${immediate.id}/claim`)).toHaveLength(1));
     await vi.waitFor(() => expect(h.posted(`/${scheduled.id}/claim`)).toHaveLength(1));
 
+    await h.inbox.act({ kind: 'refresh' });
+    await h.inbox.act({ kind: 'refresh' });
+    expect(h.posted(`/${immediate.id}/claim`)).toHaveLength(1);
+    expect(h.posted(`/${scheduled.id}/claim`)).toHaveLength(1);
+
     for (let step = 0; step < 4; step += 1) {
       const delay = [60_000, 120_000, 240_000, 480_000][step]!;
       h.advance(delay);
