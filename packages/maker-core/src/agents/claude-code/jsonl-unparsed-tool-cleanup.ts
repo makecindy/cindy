@@ -23,6 +23,7 @@ interface ToolUseCall {
   assistantUuid?: string;
   parentToolUseId?: string;
   unparsed: boolean;
+  resultSignatures?: Set<string>;
 }
 
 interface PassOneIndex {
@@ -184,19 +185,28 @@ function collectToolUseCalls(
   }
 }
 
+function toolResultSignature(block: JsonObject): string {
+  const content = block.content;
+  const encoded = typeof content === 'string' ? content : JSON.stringify(content ?? null);
+  return `${block.is_error === true ? '1' : '0'}\0${encoded}`;
+}
+
 function pickFromCallGroup(
   group: readonly ToolUseCall[],
   consumedCalls: ReadonlySet<ToolUseCall>,
   ordinal: number,
   countInLine: number,
   isValidationError: boolean,
+  resultSig: string,
 ): ToolUseCall | undefined {
   if (group.length === 0) return undefined;
   if (group.length === countInLine && ordinal < group.length) {
     return group[ordinal];
   }
   const unconsumed = group.filter((call) => !consumedCalls.has(call));
-  if (unconsumed.length === 0) return group[group.length - 1];
+  if (unconsumed.length === 0) {
+    return group.find((call) => call.resultSignatures?.has(resultSig)) ?? group[group.length - 1];
+  }
   if (!isValidationError) {
     const valid = unconsumed.find((call) => !call.unparsed);
     if (valid) return valid;
@@ -215,24 +225,27 @@ function resolveToolUseCall(
   ordinal: number,
   countInLine: number,
   isValidationError: boolean,
+  resultSig: string,
 ): ToolUseCall | undefined {
   if (!calls || calls.length === 0) return undefined;
   if (sourceAssistantUuid !== undefined) {
     const matched = calls.filter((call) => call.assistantUuid === sourceAssistantUuid);
-    return pickFromCallGroup(matched, consumedCalls, ordinal, countInLine, isValidationError);
+    return pickFromCallGroup(matched, consumedCalls, ordinal, countInLine, isValidationError, resultSig);
   }
   const preceding = calls.filter((call) => call.lineIndex < lineIndex);
   if (preceding.length === 0) return undefined;
   if (parentUuid !== undefined) {
     const directParent = preceding.filter((call) => call.assistantUuid === parentUuid);
     if (directParent.length > 0) {
-      return pickFromCallGroup(directParent, consumedCalls, ordinal, countInLine, isValidationError);
+      return pickFromCallGroup(directParent, consumedCalls, ordinal, countInLine, isValidationError, resultSig);
     }
   }
   const scoped = preceding.filter((call) => call.parentToolUseId === parentToolUseId);
   if (scoped.length === 0) return undefined;
   const unconsumed = scoped.filter((call) => !consumedCalls.has(call));
-  if (unconsumed.length === 0) return scoped[scoped.length - 1];
+  if (unconsumed.length === 0) {
+    return scoped.find((call) => call.resultSignatures?.has(resultSig)) ?? scoped[scoped.length - 1];
+  }
   const orphanCount = Math.max(0, unconsumed.length - Math.max(1, remainingResultsBeforeNextCall));
   const window = unconsumed.slice(orphanCount);
   if (!isValidationError) {
@@ -341,6 +354,7 @@ function planEntryCleanup(
       if (!isToolResultBlock(block)) return;
       const toolUseId = block.tool_use_id;
       const isValidationError = isUnparsedValidationResultBlock(block, unparsedIds);
+      const resultSig = toolResultSignature(block);
       const ordinal = ordinalById.get(toolUseId) ?? 0;
       ordinalById.set(toolUseId, ordinal + 1);
       const countInLine = countById.get(toolUseId) ?? 1;
@@ -372,8 +386,13 @@ function planEntryCleanup(
           ordinal,
           countInLine,
           isValidationError,
+          resultSig,
         );
-        if (matched) plan.consumedCalls.add(matched);
+        if (matched) {
+          plan.consumedCalls.add(matched);
+          if (!matched.resultSignatures) matched.resultSignatures = new Set();
+          matched.resultSignatures.add(resultSig);
+        }
         if (replayKey !== undefined) {
           const recorded = lineRecorded.get(replayKey) ?? [];
           recorded.push(matched);

@@ -470,6 +470,33 @@ describe('cleanupClaudeJsonlUnparsedToolBlocksText', () => {
     expect(contentOf(entries[0]!)).toEqual([validToolUse('toolu_src_ooo')]);
     expect(contentOf(entries[1]!)).toEqual([success]);
   });
+
+  it('matches a new-UUID copy of an unparsed parse-failure result by signature after all calls are consumed', () => {
+    const success = { type: 'tool_result', tool_use_id: 'toolu_sig', is_error: false, content: 'ok' };
+    const text = [
+      assistantLine('a_sig', [unparsedToolUse('toolu_sig'), validToolUse('toolu_sig')], { parentUuid: 'u0' }),
+      userLine('u_sig_fail', [parseFailureResult('toolu_sig')], {
+        parentUuid: 'a_sig',
+        sourceToolAssistantUUID: 'a_sig',
+      }),
+      userLine('u_sig_ok', [success], {
+        parentUuid: 'a_sig',
+        sourceToolAssistantUUID: 'a_sig',
+      }),
+      userLine('u_sig_fail_copy_new_uuid', [parseFailureResult('toolu_sig')], {
+        parentUuid: 'a_sig',
+        sourceToolAssistantUUID: 'a_sig',
+      }),
+    ].join('\n') + '\n';
+
+    const result = cleanupClaudeJsonlUnparsedToolBlocksText(text);
+    expect(result.changed).toBe(true);
+    expect(result.removedToolUseCount).toBe(1);
+    expect(result.removedToolResultCount).toBe(2);
+    const entries = parseLines(result.text);
+    expect(entries.map((entry) => entry.uuid)).toEqual(['a_sig', 'u_sig_ok']);
+    expect(contentOf(entries[1]!)).toEqual([success]);
+  });
 });
 
 describe('cleanupClaudeSessionJsonlUnparsedToolBlocks', () => {
