@@ -1336,7 +1336,6 @@ describe('side chat summary count', () => {
         readPending: async () => [],
       });
 
-      // A newer non-empty confirmation arrives after entry starts, conflicting with entry's empty list and triggering serial recheck.
       putCachedSideChats(captureSideChatsCacheScope('device'), 'device', 'main', {
         confirmedHostIds: ['existing-during-recheck'],
         count: 1,
@@ -1346,7 +1345,6 @@ describe('side chat summary count', () => {
       await Promise.resolve();
       expect(entryMaker.listSideChats).toHaveBeenCalledTimes(2);
 
-      // The older count RPC (started before entry and recheck) resolves empty while the serial recheck is in flight.
       await act(async () => { resolveCountList([]); });
       resolveRecheckList([{ id: 'existing-during-recheck' }]);
       await expect(entryPromise).resolves.toMatchObject({ kind: 'open', row: { id: 'existing-during-recheck' } });
