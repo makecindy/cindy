@@ -890,7 +890,6 @@
     "label": "音声キーボード",
     "screenTitle": "音声キーボード",
     "openAccessibility": "音声キーボードの設定を開く",
-    "statusReady": "準備完了",
     "statusAdded": "追加済み",
     "statusNotAdded": "未追加",
     "statusSetup": "未設定",

@@ -13,16 +13,13 @@ export function formatVoiceKeyboardEntryStatus(
   status: VoiceKeyboardStatusSnapshot,
   t: TFunction,
 ): string {
-  if (status.systemEnabled === true && status.armed) {
-    return t('settings.voiceKeyboard.statusReady');
-  }
   if (status.systemEnabled === true) {
     return t('settings.voiceKeyboard.statusAdded');
   }
   if (status.systemEnabled === false) {
     return t('settings.voiceKeyboard.statusSetup');
   }
-  return status.armed ? t('settings.voiceKeyboard.statusReady') : '';
+  return '';
 }
 
 export function useVoiceKeyboardStatus(active = true): {

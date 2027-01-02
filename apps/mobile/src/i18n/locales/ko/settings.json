@@ -890,7 +890,6 @@
     "label": "음성 키보드",
     "screenTitle": "음성 키보드",
     "openAccessibility": "음성 키보드 설정 열기",
-    "statusReady": "준비됨",
     "statusAdded": "추가됨",
     "statusNotAdded": "추가 안 됨",
     "statusSetup": "설정 필요",

@@ -18,6 +18,7 @@ export function VoiceKeyboardSettingsScreen() {
   const styles = useThemedStyles(makeStyles);
   const { status, refresh } = useVoiceKeyboardStatus();
   const [arming, setArming] = useState(false);
+  const [disarming, setDisarming] = useState(false);
   const [armFailed, setArmFailed] = useState(false);
   const [testDraft, setTestDraft] = useState('');
 
@@ -26,7 +27,7 @@ export function VoiceKeyboardSettingsScreen() {
   }, []);
 
   const handleArm = useCallback(async () => {
-    if (arming) return;
+    if (arming || disarming) return;
     setArming(true);
     setArmFailed(false);
     try {
@@ -40,13 +41,19 @@ export function VoiceKeyboardSettingsScreen() {
     } finally {
       setArming(false);
     }
-  }, [arming, refresh]);
+  }, [arming, disarming, refresh]);
 
-  const handleDisarm = useCallback(() => {
+  const handleDisarm = useCallback(async () => {
+    if (arming || disarming) return;
+    setDisarming(true);
     setArmFailed(false);
-    disarmVoiceKeyboard();
-    refresh();
-  }, [refresh]);
+    try {
+      await disarmVoiceKeyboard();
+      refresh();
+    } finally {
+      setDisarming(false);
+    }
+  }, [arming, disarming, refresh]);
 
   if (!status.available) {
     return (
@@ -154,6 +161,7 @@ export function VoiceKeyboardSettingsScreen() {
                   : 'settings.voiceKeyboard.enableChannel',
               ),
               busy: arming,
+              disabled: disarming,
               label: t(
                 status.armed
                   ? 'settings.voiceKeyboard.extendChannel'
@@ -172,8 +180,11 @@ export function VoiceKeyboardSettingsScreen() {
           <ActionInfoRow
             accessibilityLabel={t('settings.voiceKeyboard.disableChannel')}
             chevron={false}
+            disabled={arming || disarming}
             label={t('settings.voiceKeyboard.disableChannel')}
-            onPress={handleDisarm}
+            onPress={() => {
+              void handleDisarm();
+            }}
             testID="settings.voiceKeyboard.disarmRow"
           />
         ) : null}

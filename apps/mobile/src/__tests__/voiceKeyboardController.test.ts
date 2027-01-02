@@ -13,6 +13,7 @@ vi.mock('react-native', () => ({
   },
 }));
 
+import type { TFunction } from 'i18next';
 import {
   isVoiceKeyboardAddedInSystemSettings,
   isVoiceKeyboardNativeAvailable,
@@ -20,6 +21,7 @@ import {
   setNativeVoiceKeyboardModuleForTests,
   type NativeVoiceKeyboardModule,
 } from '@/voice-keyboard/native';
+import { formatVoiceKeyboardEntryStatus } from '@/voice-keyboard/useVoiceKeyboardStatus';
 import {
   armVoiceKeyboard,
   disarmVoiceKeyboard,
@@ -104,7 +106,7 @@ describe('voice keyboard native status and controller bridge', () => {
 
   it('delegates arm and disarm to the registered bridge and notifies subscribers', async () => {
     const arm = vi.fn(async () => 1_700_000_900_000);
-    const disarm = vi.fn();
+    const disarm = vi.fn(async () => undefined);
     const listener = vi.fn();
 
     const unsubscribe = subscribeVoiceKeyboardState(listener);
@@ -116,7 +118,7 @@ describe('voice keyboard native status and controller bridge', () => {
     expect(arm).toHaveBeenCalledTimes(1);
     expect(listener).toHaveBeenCalledTimes(2);
 
-    disarmVoiceKeyboard();
+    await disarmVoiceKeyboard();
     expect(disarm).toHaveBeenCalledTimes(1);
     expect(listener).toHaveBeenCalledTimes(3);
 
@@ -125,5 +127,33 @@ describe('voice keyboard native status and controller bridge', () => {
     expect(await armVoiceKeyboard()).toBe(0);
 
     unsubscribe();
+  });
+
+  it('reports Added without claiming Ready when Full Access cannot be verified by the host app', () => {
+    const t = ((key: string) => key) as unknown as TFunction;
+
+    expect(formatVoiceKeyboardEntryStatus({
+      available: true,
+      systemEnabled: false,
+      armedUntilMs: 0,
+      armed: false,
+      remainingMinutes: 0,
+    }, t)).toBe('settings.voiceKeyboard.statusSetup');
+
+    expect(formatVoiceKeyboardEntryStatus({
+      available: true,
+      systemEnabled: true,
+      armedUntilMs: 1_700_000_900_000,
+      armed: true,
+      remainingMinutes: 15,
+    }, t)).toBe('settings.voiceKeyboard.statusAdded');
+
+    expect(formatVoiceKeyboardEntryStatus({
+      available: true,
+      systemEnabled: null,
+      armedUntilMs: 1_700_000_900_000,
+      armed: true,
+      remainingMinutes: 15,
+    }, t)).toBe('');
   });
 });

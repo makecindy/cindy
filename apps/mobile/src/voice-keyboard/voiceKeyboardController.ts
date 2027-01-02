@@ -6,7 +6,7 @@ import {
 
 export interface VoiceKeyboardBridgeHandlers {
   arm: () => Promise<number>;
-  disarm: () => void;
+  disarm: () => Promise<void>;
 }
 
 export interface VoiceKeyboardStatusSnapshot {
@@ -57,10 +57,10 @@ export async function armVoiceKeyboard(): Promise<number> {
   }
 }
 
-export function disarmVoiceKeyboard(): void {
+export async function disarmVoiceKeyboard(): Promise<void> {
   if (!activeBridge) return;
   try {
-    activeBridge.disarm();
+    await activeBridge.disarm();
   } finally {
     notifyVoiceKeyboardStateChanged();
   }

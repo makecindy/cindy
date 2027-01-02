@@ -17,7 +17,7 @@ const harness = vi.hoisted(() => ({
     remainingMinutes: 0,
   },
   arm: vi.fn(async () => 0),
-  disarm: vi.fn(),
+  disarm: vi.fn(async () => undefined),
   stateListeners: new Set<() => void>(),
 }));
 

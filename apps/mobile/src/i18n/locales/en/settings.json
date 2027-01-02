@@ -890,7 +890,6 @@
     "label": "Voice keyboard",
     "screenTitle": "Voice keyboard",
     "openAccessibility": "Open voice keyboard settings",
-    "statusReady": "Ready",
     "statusAdded": "Added",
     "statusNotAdded": "Not added",
     "statusSetup": "Set up",

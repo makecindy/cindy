@@ -890,7 +890,6 @@
     "label": "语音输入法",
     "screenTitle": "语音输入法",
     "openAccessibility": "打开语音输入法设置",
-    "statusReady": "已就绪",
     "statusAdded": "已添加",
     "statusNotAdded": "未添加",
     "statusSetup": "待开启",

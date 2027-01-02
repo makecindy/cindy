@@ -890,7 +890,6 @@
     "label": "語音輸入法",
     "screenTitle": "語音輸入法",
     "openAccessibility": "開啟語音輸入法設定",
-    "statusReady": "已就緒",
     "statusAdded": "已新增",
     "statusNotAdded": "未新增",
     "statusSetup": "待開啟",
