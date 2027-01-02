@@ -255,6 +255,25 @@ import {
 } from './sessionQueueInspection.js';
 
 const log = createLogger('maker-input-coordinator');
+
+function logTurnNoEventTimeoutSkipped(
+  sessionId: string,
+  signals: { reason?: string } | undefined,
+  gate:
+    | 'dropped-scheduler'
+    | 'no-item'
+    | 'stopped-by-user'
+    | 'sleep-held'
+    | 'provider-group-only'
+    | 'no-hook',
+): void {
+  if (signals?.reason !== 'turn_no_event_timeout') return;
+  log.info('interrupted-turn auto-resume skipped', {
+    sessionId,
+    reason: 'turn_no_event_timeout',
+    gate,
+  });
+}
 export const SESSION_REWIND_INPUT_LOCK_ID = 'session-rewind';
 const SESSION_RUNNING_RETRY_DELAY_MS = 250;
 const UNOBSERVED_TERMINAL_GRACE_MS = 3_000;
@@ -8120,6 +8139,7 @@ export class AgentInputCoordinator {
           this.safetyRefusalRecoveries.add(state.recovery);
         }
         if (outcome === 'dropped-scheduler') {
+          logTurnNoEventTimeoutSkipped(sessionId, signals, 'dropped-scheduler');
           state.error = message ?? state.error;
           this.markPendingExternalTerminalDone(sessionId, state);
           this.emit(sessionId);
@@ -8127,7 +8147,15 @@ export class AgentInputCoordinator {
           return;
         }
         if (!stoppedByUser && outcome === 'kept' && item && this.tryWaitForEndedRemoteRun(sessionId, state, item, message, signals)) return;
-        if (!stoppedByUser && outcome === 'kept' && item && this.tryHoldTurnForSleep(sessionId, state, item, message, signals)) return;
+        if (!stoppedByUser && outcome === 'kept' && item && this.tryHoldTurnForSleep(sessionId, state, item, message, signals)) {
+          logTurnNoEventTimeoutSkipped(sessionId, signals, 'sleep-held');
+          return;
+        }
+        if (stoppedByUser) {
+          logTurnNoEventTimeoutSkipped(sessionId, signals, 'stopped-by-user');
+        } else if (outcome === 'no-item' || !item) {
+          logTurnNoEventTimeoutSkipped(sessionId, signals, 'no-item');
+        }
         const previousError = state.error;
         const preferProviderGroup =
           !stoppedByUser && outcome === 'kept' && item
@@ -13532,15 +13560,24 @@ export class AgentInputCoordinator {
     signals?: Omit<InterruptedTurnErrorSignals, 'message'>,
     preferProviderGroup = true,
   ): AutoResumeInfo | null {
-    if (this.deps.shouldHoldTurnForSleep?.(sessionId, item, { ...signals, message })) return null;
-    if (this.providerGroupOnlyDirectInputs.has(item)) return null;
+    if (this.deps.shouldHoldTurnForSleep?.(sessionId, item, { ...signals, message })) {
+      logTurnNoEventTimeoutSkipped(sessionId, signals, 'sleep-held');
+      return null;
+    }
+    if (this.providerGroupOnlyDirectInputs.has(item)) {
+      logTurnNoEventTimeoutSkipped(sessionId, signals, 'provider-group-only');
+      return null;
+    }
     if (signals?.reason === 'codex_reconnect_stalled') {
       const recovery = this.states.get(sessionId)?.recovery;
       if (recovery?.kind === 'active-turn' && recovery.item === item) {
         this.reconnectRecoveryNotes.set(recovery, codexReconnectRecoveryNote(signals));
       }
     }
-    if (!this.deps.onResumableTurnError) return null;
+    if (!this.deps.onResumableTurnError) {
+      logTurnNoEventTimeoutSkipped(sessionId, signals, 'no-hook');
+      return null;
+    }
     if (preferProviderGroup && this.isProviderGroupPreferredError(sessionId, item, message, signals)) {
       return null;
     }
@@ -15155,6 +15192,7 @@ export class AgentInputCoordinator {
         this.safetyRefusalRecoveries.add(state.recovery);
       }
       if (outcome === 'dropped-scheduler') {
+        logTurnNoEventTimeoutSkipped(sessionId, terminalEvent.signals, 'dropped-scheduler');
         state.error = terminalEvent.message ?? state.error;
         if (deferredPersistSuppressed) {
           this.notifyResumableTurnErrorDiscarded(sessionId, {
@@ -15171,6 +15209,7 @@ export class AgentInputCoordinator {
       if (outcome === 'kept' && active.item && !suppressedByUser &&
           this.tryHoldTurnForSleep(sessionId, state, active.item, terminalEvent.message, terminalEvent.signals, false,
             terminalEvent.sleepHeld || this.deps.shouldHoldTurnForSleep?.(sessionId, active.item, { ...terminalEvent.signals, message: terminalEvent.message }) === true)) {
+        logTurnNoEventTimeoutSkipped(sessionId, terminalEvent.signals, 'sleep-held');
         if (deferredPersistSuppressed) {
           this.notifyResumableTurnErrorDiscarded(sessionId, {
             surfaceError: false,
@@ -15178,6 +15217,11 @@ export class AgentInputCoordinator {
           });
         }
         return;
+      }
+      if (suppressedByUser) {
+        logTurnNoEventTimeoutSkipped(sessionId, terminalEvent.signals, 'stopped-by-user');
+      } else if (outcome === 'no-item' || !active.item) {
+        logTurnNoEventTimeoutSkipped(sessionId, terminalEvent.signals, 'no-item');
       }
       if (outcome === 'kept' && active.item && !suppressedByUser &&
           this.tryWaitForEndedRemoteRun(sessionId, state, active.item, terminalEvent.message, terminalEvent.signals)) {

@@ -107,6 +107,19 @@ export interface InterruptedTurnAutoResumeHookPorts<RuntimeSession extends objec
   };
 }
 
+type TurnNoEventTimeoutSkipGate =
+  | 'not-recoverable'
+  | 'execution-paused'
+  | 'disabled'
+  | 'pending'
+  | 'superseded'
+  | 'fallback-unavailable'
+  | 'completion-superseded'
+  | 'not-dispatched-no-progress'
+  | 'not-dispatched-superseded';
+
+const TURN_NO_EVENT_TIMEOUT_REASON = 'turn_no_event_timeout';
+
 export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends object>({
   inputCoordinator, interruptedTurnAutoResumeGuard, autoResumeBookkeeping, resumeQuotaWait, resumeNetworkWait, botFallbackInputs, modelGroupInputs, scheduledQuotaInputs, workerInputs,
   canSwitchAccountNow, observeSleepDecision, sleepGate, isLocalSleepExecution,
@@ -162,6 +175,18 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
           botFallbackInputs.has(item.createOpts) &&
           isBotCandidateUnavailable(signals));
   };
+  const logTurnNoEventTimeoutSkipped = (
+    sessionId: string,
+    signals: InterruptedTurnErrorSignals,
+    gate: TurnNoEventTimeoutSkipGate,
+  ) => {
+    if (signals.reason !== TURN_NO_EVENT_TIMEOUT_REASON) return;
+    log.info('interrupted-turn auto-resume skipped', {
+      sessionId,
+      reason: TURN_NO_EVENT_TIMEOUT_REASON,
+      gate,
+    });
+  };
   const modelGroupEpisodeLimit = MODEL_GROUP_LIMITS.candidates * (MODEL_GROUP_SAME_SOURCE_RETRIES + 1);
   const hooks: {
     onResumableTurnErrorDiscarded: Hook<'onResumableTurnErrorDiscarded'>;
@@ -194,7 +219,14 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
       item: AgentInputQueuedMessage,
     ) => {
       const signals = enrichTurnErrorSignals(rawSignals, item);
-      if (!canRecoverTurn(signals, item) || inputCoordinator.isExecutionPaused(sessionId)) return null;
+      if (!canRecoverTurn(signals, item)) {
+        logTurnNoEventTimeoutSkipped(sessionId, signals, 'not-recoverable');
+        return null;
+      }
+      if (inputCoordinator.isExecutionPaused(sessionId)) {
+        logTurnNoEventTimeoutSkipped(sessionId, signals, 'execution-paused');
+        return null;
+      }
       const modelGroupPolicy = modelGroupInputs?.get(item.createOpts);
       const groupScope = modelGroupPolicy === 'enabled' ? modelGroupFailureScope(signals) : null;
       const groupSwitchesNow = groupScope === 'model' || groupScope === 'connection' || groupScope === 'safety-refusal';
@@ -236,6 +268,9 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
             ? { stop: 'recovery-budget-exhausted', budget: decision.reason }
             : {}),
         });
+        if (decision.action === 'skip') {
+          logTurnNoEventTimeoutSkipped(sessionId, signals, decision.why);
+        }
         if (groupRecovery && decision.action === 'exhausted') {
           recordRecoveryStop(rawSignals, { stop: 'recovery-budget-exhausted', budget: decision.reason });
         }
@@ -349,6 +384,7 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
               fallbackSwitched = fallback.outcome === 'switched';
               if (!mayContinue()) return;
               if (!canResumeAfterRuntimeFallback(requireRouteChange, fallback, sameRouteRetryable && !groupSwitch)) {
+                logTurnNoEventTimeoutSkipped(sessionId, signals, 'fallback-unavailable');
                 interruptedTurnAutoResumeGuard.noteResumeSendFailed(sessionId, decision.attemptToken);
                 const released = autoResumeBookkeeping.finalizeSuppressedError(sessionId, decision.attemptToken, {
                   surfaceBanner: true,
@@ -400,6 +436,7 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
                   sessionId,
                   outcome,
                 });
+                logTurnNoEventTimeoutSkipped(sessionId, signals, 'completion-superseded');
                 return;
               }
               if (outcome !== 'resumed') {
@@ -412,6 +449,11 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
                   ...(outcome === 'no-progress' && fallbackSwitched ? { restoredRecovery: true } : {}),
                 });
                 log.debug('interrupted-turn auto-resume not dispatched', { sessionId, outcome });
+                logTurnNoEventTimeoutSkipped(
+                  sessionId,
+                  signals,
+                  outcome === 'no-progress' ? 'not-dispatched-no-progress' : 'not-dispatched-superseded',
+                );
                 return;
               }
               log.info('interrupted-turn auto-resume queued', { sessionId });
