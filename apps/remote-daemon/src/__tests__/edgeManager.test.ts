@@ -866,6 +866,21 @@ describe('RemoteDaemonEdgeManager (Scheme B-精简) & production CLI edge startu
     await edgeManager.applyConfig({ ...renewedWithFailedTurnStrip, desktopTurn: undefined } as never);
     credStore.store.write = baseWrite;
     expect((credStore.stored as { desktopTurn?: unknown })?.desktopTurn).toBeUndefined();
+
+    edgeManager.handleSettingsChanged({ remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] });
+    const pendingSyncCert = createSignedAgentNetConfig({ relayUrl, rootKey, now: now + 25_000, identity: initial });
+    socket.replaceClient.mockRejectedValueOnce(new Error('socket busy'));
+    await edgeManager.applyConfig(pendingSyncCert as never);
+    let releaseReplace!: () => void;
+    const replaceGate = new Promise<void>((resolve) => { releaseReplace = resolve; });
+    socket.replaceClient.mockImplementationOnce(() => replaceGate);
+    const updatedTurn = { baseUrl: 'https://turn.example.test', grantId: 'C'.repeat(43), expiresAt: now + 90_000 };
+    const turnUpdate = edgeManager.applyConfig({ ...pendingSyncCert, desktopTurn: updatedTurn } as never);
+    await Promise.resolve();
+    const followUp = edgeManager.applyConfig({ ...pendingSyncCert, desktopTurn: updatedTurn } as never);
+    releaseReplace();
+    await Promise.all([turnUpdate, followUp]);
+    expect((credStore.stored as { desktopTurn?: { grantId?: string } })?.desktopTurn?.grantId).toBe(updatedTurn.grantId);
   });
 
   it('requires complete authorization after daemon startup and keeps authorized remote desktop alive after bridge disconnects', async () => {

@@ -555,16 +555,6 @@ export class RemoteDaemonEdgeManager {
       } else {
         this.activeConfig = next;
         if (
-          !this.disposed &&
-          this.activeEdge === activeEdge &&
-          this.pendingLiveCertSignature === next.certificate.signature
-        ) {
-          await this.syncLiveAgentNetClient(activeEdge, next);
-          if (this.disposed || generation !== this.configGeneration || this.activeConfig !== next) {
-            return;
-          }
-        }
-        if (
           this.credentialStore &&
           (this.retryPersistence || !isDeepStrictEqual(previous.desktopTurn, next.desktopTurn))
         ) {
@@ -573,6 +563,25 @@ export class RemoteDaemonEdgeManager {
             this.retryPersistence = false;
           } else {
             await this.persist(sanitizeAgentNetForPersistence(next)).catch(() => {});
+          }
+          if (
+            this.disposed ||
+            this.activeEdge !== activeEdge ||
+            this.activeConfig?.mode !== 'agent-net' ||
+            this.activeConfig.certificate.signature !== next.certificate.signature
+          ) {
+            return;
+          }
+        }
+        if (
+          !this.disposed &&
+          this.activeEdge === activeEdge &&
+          this.activeConfig?.mode === 'agent-net' &&
+          this.pendingLiveCertSignature === next.certificate.signature
+        ) {
+          await this.syncLiveAgentNetClient(activeEdge, this.activeConfig);
+          if (this.disposed || generation !== this.configGeneration || this.activeEdge !== activeEdge) {
+            return;
           }
         }
       }
