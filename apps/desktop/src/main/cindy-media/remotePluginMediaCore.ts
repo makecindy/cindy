@@ -72,19 +72,40 @@ export type PluginMediaPorts = Pick<PublishImagePorts, 'ingestMedia' | 'captureM
 };
 export type PluginMediaSource = {
   assertCurrent(): void;
-  fetch(metadataOnly: boolean, check: () => void): Promise<unknown>;
+  fetch(metadataOnly: boolean, check: () => void, signal?: AbortSignal): Promise<unknown>;
 };
 type Confirmation = { ok: true; isCurrent?: () => boolean } | { ok: false; errorCode: string; message: string };
 type MediaResult = Record<string, unknown>;
 const failure = (errorCode: string, message: string) => ({ ok: false, errorCode, message });
 
+const DIAGNOSTIC_CODES = new Set(`
+  ENOSPC EDQUOT EACCES EPERM EROFS EIO EMFILE ENFILE ENOENT EEXIST ENOTDIR
+  ECONNRESET ECONNREFUSED ECONNABORTED ETIMEDOUT ENOTFOUND EPIPE EAI_AGAIN ENETUNREACH EHOSTUNREACH
+  UND_ERR_CONNECT_TIMEOUT UND_ERR_SOCKET UND_ERR_HEADERS_TIMEOUT UND_ERR_BODY_TIMEOUT
+  SQLITE_BUSY SQLITE_FULL SQLITE_IOERR SQLITE_READONLY SQLITE_CORRUPT
+  DEVICE_OFFLINE REMOTE_DISABLED VERSION_MISMATCH PAYLOAD_TOO_LARGE RATE_LIMITED BAD_REQUEST INTERNAL
+  CHANNEL_NOT_ALLOWED NOT_FOUND ACCESS_REVOKED INVOKE_TIMEOUT PEER_RESET LINK_NOT_OPEN NOT_CONNECTED
+  BACKPRESSURE MEDIA_FETCH_FAILED OSS_DOWNLOAD_FAILED OSS_DOWNLOAD_EMPTY
+  MEDIA_FILE_NOT_FOUND MEDIA_REFERENCE_INVALID PERMISSION_DENIED CONNECTION_CHANGED
+`.trim().split(/\s+/));
+
 function diagnosticCode(error: unknown) {
   for (let current = error, depth = 0; current && typeof current === 'object' && depth < 4; depth += 1) {
     const { code, cause } = current as { code?: unknown; cause?: unknown };
-    if (typeof code === 'string' && /^[A-Z][A-Z0-9_]{1,39}$/.test(code)) return code;
+    if (typeof code === 'string' && DIAGNOSTIC_CODES.has(code)) return code;
     current = cause;
   }
   return 'UNKNOWN';
+}
+
+function untilAborted<T>(signal: AbortSignal | undefined, work: Promise<T>): Promise<T> {
+  if (!signal) return work;
+  return new Promise<T>((resolve, reject) => {
+    const abort = () => reject(signal.reason);
+    if (signal.aborted) abort();
+    else signal.addEventListener('abort', abort, { once: true });
+    void work.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
+  });
 }
 
 export async function receivePluginMedia(input: {
@@ -133,11 +154,14 @@ export async function receivePluginMedia(input: {
     const target = input.store.resolveSafe(receipt.original);
     if (local.ok === true) {
       stage = 'approval';
-      const confirmation = await input.confirm(target.absPath, mime);
+      const confirmation = await untilAborted(signal, input.confirm(target.absPath, mime));
       if (!confirmation.ok) return confirmation;
       approved = confirmation.isCurrent;
       check();
-      return { ...local, sourceDeviceId: receipt.device, transfer: 'local' };
+      stage = 'open';
+      const current = await input.resolve(receipt.original);
+      check();
+      return current.ok === true ? { ...current, sourceDeviceId: receipt.device, transfer: 'local' } : current;
     }
     if (local.errorCode !== 'MEDIA_FILE_NOT_FOUND') return local;
     stage = 'source';
@@ -153,19 +177,20 @@ export async function receivePluginMedia(input: {
     };
     guard();
     stage = 'metadata';
-    const metadata = await source.fetch(true, guard) as { size?: number; mimeType?: string };
+    const metadata = await untilAborted(signal, source.fetch(true, guard, signal)) as { size?: number; mimeType?: string };
     guard();
     const size = metadata?.size;
     if (!size || !Number.isSafeInteger(size) || size < 1 || size > GHOST_CINDY_DEPOSIT_MAX_BYTES || metadata.mimeType !== mime) {
       return failure('REMOTE_MEDIA_INVALID', '远端文件类型或长度无效，或超过单份 50 MiB 的限制。');
     }
     stage = 'approval';
-    const confirmation = await input.confirm(target.absPath, mime, size);
+    const confirmation = await untilAborted(signal, input.confirm(target.absPath, mime, size));
     if (!confirmation.ok) return confirmation;
     approved = confirmation.isCurrent;
     guard();
     stage = 'fetch';
-    const fetched = await source.fetch(false, guard) as { ossKey?: string; size?: number; mimeType?: string };
+    const fetched = await untilAborted(signal, source.fetch(false, guard, signal)) as
+      { ossKey?: string; size?: number; mimeType?: string };
     guard();
     const key = fetched?.ossKey;
     if (fetched?.size !== size || fetched.mimeType !== mime || !key || typeof key !== 'string' ||
@@ -176,7 +201,6 @@ export async function receivePluginMedia(input: {
     }
     stage = 'staging';
     const directory = await mkdtemp(path.join(tmpdir(), 'cindy-plugin-media-'));
-    let received: MediaResult;
     try {
       const file = path.join(directory, 'original');
       guard();
@@ -206,15 +230,6 @@ export async function receivePluginMedia(input: {
           assertStillValid: guard, refCompensationScope: ports.captureMediaRefCompensationScope(),
         }, db);
       });
-      guard();
-      stage = 'open';
-      const resolved = await input.resolve(receipt.original);
-      guard();
-      if (resolved.ok !== true || resolved.local_path !== target.absPath) {
-        report('local-storage', diagnosticCode({ code: resolved.errorCode }));
-        return failure('REMOTE_MEDIA_UNAVAILABLE', '原件未能在当前任务中打开，请重试。');
-      }
-      received = { ...resolved, sourceDeviceId: receipt.device, transfer: 'received', bytes: size, sha256: hash };
     } finally {
       await rm(directory, { recursive: true, force: true }).catch((error: unknown) => {
         stage = 'cleanup';
@@ -222,7 +237,14 @@ export async function receivePluginMedia(input: {
       });
     }
     guard();
-    return received;
+    stage = 'open';
+    const resolved = await input.resolve(receipt.original);
+    guard();
+    if (resolved.ok !== true || resolved.local_path !== target.absPath) {
+      report('local-storage', diagnosticCode({ code: resolved.errorCode }));
+      return failure('REMOTE_MEDIA_UNAVAILABLE', '原件未能在当前任务中打开，请重试。');
+    }
+    return { ...resolved, sourceDeviceId: receipt.device, transfer: 'received', bytes: size, sha256: hash };
   } catch (error) {
     if (signal?.aborted) return failure('REMOTE_MEDIA_CANCELLED', '已取消取回远端原件。');
     const code = diagnosticCode(error);

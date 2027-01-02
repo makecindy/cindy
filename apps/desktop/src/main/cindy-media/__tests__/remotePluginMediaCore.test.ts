@@ -232,4 +232,58 @@ describe('on-demand remote plugin originals', () => {
       ]);
     }
   });
+
+  it('re-resolves after approval, so a reference or file removed while waiting returns no path', async () => {
+    for (const stored of [true, false]) {
+      const f = setup();
+      let present = true;
+      let saved = stored;
+      f.input.resolve = async () => saved && present ? local : { ok: false, errorCode: 'MEDIA_FILE_NOT_FOUND' };
+      f.ingest.mockImplementation(async () => { saved = true; return {} as never; });
+      if (stored) f.input.confirm = async () => { present = false; return { ok: true as const }; };
+      else fsHooks.beforeRemove = () => { present = false; };
+      const result = await receivePluginMedia(f.input);
+      fsHooks.beforeRemove = undefined;
+      expect(result).toMatchObject({ ok: false });
+      expect(result).not.toHaveProperty('local_path');
+    }
+  });
+
+  it('ends as soon as it is cancelled while waiting for the source or for approval', async () => {
+    for (const waiting of ['metadata', 'fetch', 'approval', 'local-approval']) {
+      const f = setup();
+      let entered!: () => void;
+      const blocked = new Promise<void>(resolve => { entered = resolve; });
+      let reject!: (error: Error) => void;
+      const hang = () => new Promise<never>((_, fail) => { reject = fail; entered(); });
+      const signals: Array<AbortSignal | undefined> = [];
+      f.input.source = () => ({
+        assertCurrent() {},
+        fetch: async (metadata: boolean, _check: () => void, signal?: AbortSignal) => {
+          signals.push(signal);
+          return waiting === (metadata ? 'metadata' : 'fetch') ? hang() : f.fetch(metadata);
+        },
+      });
+      if (waiting.endsWith('approval')) f.input.confirm = hang;
+      if (waiting === 'local-approval') f.input.resolve = async () => local;
+      const pending = receivePluginMedia(f.input);
+      await blocked;
+      f.abort.abort();
+      expect(await pending).toMatchObject({ errorCode: 'REMOTE_MEDIA_CANCELLED' });
+      expect(signals.every(signal => signal === f.abort.signal)).toBe(true);
+      expect(f.download).not.toHaveBeenCalled();
+      reject(new Error('late reply'));
+    }
+  });
+
+  it('logs only known error codes, not whatever the other computer sends', async () => {
+    for (const [code, logged] of [['SOMEONES_PRIVATE_LAPTOP', 'UNKNOWN'], ['ACCESS_REVOKED', 'ACCESS_REVOKED']]) {
+      for (const error of [Object.assign(new Error('x'), { code }), new Error('x', { cause: { code } })]) {
+        const f = setup();
+        f.fetch.mockRejectedValueOnce(error);
+        await receivePluginMedia(f.input);
+        expect(f.input.warn).toHaveBeenCalledWith(expect.any(String), { stage: 'metadata', category: 'remote', code: logged });
+      }
+    }
+  });
 });

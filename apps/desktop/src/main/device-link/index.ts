@@ -1202,6 +1202,7 @@ const remotePluginCallService = createRemotePluginCallService({
       noResultCache: true,
       ...(invokeOptions?.preSend ? { preSend: invokeOptions.preSend } : {}),
       ...(invokeOptions?.onRequestWritten ? { onRequestWritten: invokeOptions.onRequestWritten } : {}),
+      ...(invokeOptions?.cancelWait ? { cancelWait: invokeOptions.cancelWait } : {}),
     });
     if (!reply.ok) {
       const code = reply.error?.code;

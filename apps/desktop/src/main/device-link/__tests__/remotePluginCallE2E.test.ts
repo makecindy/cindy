@@ -241,6 +241,7 @@ describe('Cross-device plugin call E2E (Computer A <-> Computer B)', () => {
         return target.handleInvoke(from, args[0]);
       };
 
+      const peerOptions: unknown[] = [];
       serviceA = createRemotePluginCallService({
         getSelfDeviceName: () => '家里 Mac',
         isPeerEligible: (peer) => peer === 'dev-b',
@@ -248,7 +249,10 @@ describe('Cross-device plugin call E2E (Computer A <-> Computer B)', () => {
         listOnlinePeerIds: () => ['dev-b'],
         getPeerDisplayName: (peer) => (peer === 'dev-b' ? '公司电脑' : undefined),
         sendPush: (to, ch, payload) => deliverPush('dev-a', to, ch, payload),
-        invokePeer: (to, ch, args) => deliverInvoke('dev-a', to, ch, args),
+        invokePeer: (to, ch, args, options) => {
+          peerOptions.push(options);
+          return deliverInvoke('dev-a', to, ch, args);
+        },
         listLocalReadyPlugins: () => nodeA.gateway.listLocalReadyPluginSnapshots(),
         readRemoteGhostManual: (req) => nodeA.gateway.readRemoteGhostManual(req),
         executeRemoteGhostCall: (req) => nodeA.gateway.executeRemoteGhostCall(req),
@@ -382,8 +386,11 @@ describe('Cross-device plugin call E2E (Computer A <-> Computer B)', () => {
       const source = serviceA.captureMediaSource('dev-b', mediaUrl);
       await source.fetch(true, () => {});
       expect(mediaFetch).toHaveBeenCalledWith([{ url: mediaUrl, prepareOnly: true, metadataOnly: true, skipCache: false }]);
+      const cancel = new AbortController();
+      await source.fetch(true, () => {}, cancel.signal);
+      expect(peerOptions.at(-1)).toMatchObject({ cancelWait: cancel.signal });
       expect(() => serviceA.captureMediaSource('dev-b', 'xdt-file://open?path=/private').assertCurrent()).toThrow();
-      expect(mediaFetch).toHaveBeenCalledTimes(1);
+      expect(mediaFetch).toHaveBeenCalledTimes(2);
       expect(nodeB.registerCall).not.toHaveBeenCalled();
       expect(nodeB.publishPluginAppResult).not.toHaveBeenCalled();
 

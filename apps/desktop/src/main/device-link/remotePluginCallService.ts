@@ -1229,12 +1229,12 @@ export function createRemotePluginCallService(deps: RemotePluginCallServiceDeps)
       };
       return {
         assertCurrent,
-        async fetch(metadataOnly: boolean, check: () => void) {
+        async fetch(metadataOnly: boolean, check: () => void, signal?: AbortSignal) {
           const preSend = () => { assertCurrent(); check(); };
           preSend();
           const response = await deps.invokePeer(deviceId, DL_MEDIA_FETCH_CHANNEL, [
             { url, prepareOnly: metadataOnly, metadataOnly, skipCache: !metadataOnly },
-          ], { preSend });
+          ], { preSend, ...(signal ? { cancelWait: signal } : {}) });
           preSend();
           return response;
         },
