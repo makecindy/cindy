@@ -214,15 +214,82 @@ function historyPrefixBoundary<T extends HistoryMessageSource>(
   return -1;
 }
 
+export const HISTORY_VIEW_MAX_RETAINED_ITEMS = 400;
+
+export interface RetainHistoryViewPrefixOptions {
+  maxRetainedItems?: number;
+  dropPrefixBeforeIndex?: number | null;
+  pageCursors?: ReadonlyMap<string, string>;
+}
+
+function prefixCursorAt<T extends HistoryMessageSource>(
+  index: number,
+  boundary: number,
+  page: HistoryViewPage<T>,
+  previousItems: readonly HistoryViewItem<T>[],
+  pageCursors?: ReadonlyMap<string, string>,
+): string | null {
+  if (index === boundary) return page.nextCursor;
+  const item = previousItems[index];
+  return item ? (pageCursors?.get(item.key) ?? null) : null;
+}
+
 export function retainHistoryViewPrefix<T extends HistoryMessageSource>(
   page: HistoryViewPage<T>,
   previous: { items: readonly HistoryViewItem<T>[]; hasMore: boolean; nextCursor: string | null } | null | undefined,
+  options?: RetainHistoryViewPrefixOptions,
 ): HistoryViewPage<T> {
   if (!page.hasMore || !previous?.items.length) return page;
   const boundary = historyPrefixBoundary(page, previous.items);
   if (boundary <= 0) return page;
-  return { ...page, items: [...previous.items.slice(0, boundary), ...page.items],
-    hasMore: previous.hasMore, nextCursor: previous.nextCursor };
+
+  const keepAll = (): HistoryViewPage<T> => ({
+    ...page,
+    items: [...previous.items.slice(0, boundary), ...page.items],
+    hasMore: previous.hasMore,
+    nextCursor: previous.nextCursor,
+  });
+
+  const dropBefore = options?.dropPrefixBeforeIndex;
+  if (dropBefore === null) return keepAll();
+
+  let cut = 0;
+  if (dropBefore !== undefined) {
+    if (dropBefore > 0) {
+      const floorLimit = Math.min(boundary, dropBefore);
+      for (let index = floorLimit; index >= 1; index -= 1) {
+        if (prefixCursorAt(index, boundary, page, previous.items, options?.pageCursors)) {
+          cut = index;
+          break;
+        }
+      }
+    }
+  } else {
+    const maxItems = options?.maxRetainedItems;
+    const total = boundary + page.items.length;
+    if (maxItems !== undefined && maxItems > 0 && total > maxItems) {
+      const minDrop = Math.min(boundary, total - maxItems);
+      const minRetainedAfterCut = total >= maxItems * 2 ? 0 : Math.floor(maxItems / 2);
+      for (let index = minDrop; index <= boundary; index += 1) {
+        if (total - index < minRetainedAfterCut) break;
+        if (prefixCursorAt(index, boundary, page, previous.items, options?.pageCursors)) {
+          cut = index;
+          break;
+        }
+      }
+    }
+  }
+
+  if (cut <= 0) return keepAll();
+  if (cut >= boundary) return page;
+  const cursor = prefixCursorAt(cut, boundary, page, previous.items, options?.pageCursors);
+  if (!cursor) return keepAll();
+  return {
+    ...page,
+    items: [...previous.items.slice(cut, boundary), ...page.items],
+    hasMore: true,
+    nextCursor: cursor,
+  };
 }
 
 export const HISTORY_VIEW_GAP_MAX_PAGES = 4;

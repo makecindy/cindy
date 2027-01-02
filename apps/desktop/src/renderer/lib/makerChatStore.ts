@@ -59,6 +59,8 @@ import { TOOL_RESULT_PERSIST_CONTENT_LIMIT } from '../../shared/toolResultPersis
 import { parsePluginConnectionInput, type InputHandoffSnapshot } from '@cindy/device-link';
 
 import {
+  HISTORY_VIEW_MAX_RETAINED_ITEMS,
+  HISTORY_VIEW_PAGE_ITEMS,
   HISTORY_VIEW_VERSION,
   HISTORY_WORK_PATCH_CHANNEL,
   HistoryViewController,
@@ -78,9 +80,12 @@ import {
   historySnapshotCovers,
   historySnapshotForCache,
   selectHistoryPrefetchSessions,
+  type HistoryViewItem,
   type HistoryViewPage,
   type HistoryDetailPage,
+  type HistoryWorkDetailState,
   type HistoryWorkPatch,
+  type HistoryWorkSummary,
 } from '@cindy/maker-shared/message-window';
 import type { CindyRegion } from '@cindy/maker-shared/brand-identity';
 import { nextHistoryCacheReceipt, isHistoryCacheReceipt, historyCacheReceiptFollows, mergeHistoryPrefetchRequest, readContinuousHistoryPage, type HistoryCacheReceipt, type HistoryPrefetchRequest } from '@cindy/maker-shared/message-window';
@@ -4700,16 +4705,21 @@ function canCompactToolResultContent(content: string): boolean {
   return true;
 }
 
-function _compactLongTurnToolPayloads(sessionId: string, maxCompactEnd?: number): void {
+function _compactLongTurnToolPayloads(
+  sessionId: string,
+  maxCompactEnd?: number,
+  minCompactStart = 0,
+): void {
   const state = sessions.get(sessionId);
   if (!state) return;
   const recentLimit = state.messages.length - LONG_TURN_RECENT_WINDOW;
+  const startIdx = Math.max(0, minCompactStart);
   const compactableEnd =
     maxCompactEnd === undefined ? recentLimit : Math.min(recentLimit, maxCompactEnd);
-  if (compactableEnd <= 0) return;
+  if (compactableEnd <= startIdx) return;
   if (state.messages.length <= TRIM_THRESHOLD) {
     let prefixCharacters = 0;
-    for (let i = 0; i < compactableEnd; i += 1) {
+    for (let i = startIdx; i < compactableEnd; i += 1) {
       prefixCharacters += _messageCharacters(state.messages[i]);
       if (prefixCharacters >= LONG_TURN_COMPACT_SESSION_CHARACTERS) break;
     }
@@ -4726,7 +4736,7 @@ function _compactLongTurnToolPayloads(sessionId: string, maxCompactEnd?: number)
 
   let changed = false;
   const nextMessages = state.messages.slice();
-  for (let i = 0; i < compactableEnd; i += 1) {
+  for (let i = startIdx; i < compactableEnd; i += 1) {
     const row = state.messages[i];
     if (!row || row.payloadCompacted === true) continue;
     if (
@@ -4900,6 +4910,7 @@ function _trimSessionMessages(sessionId: string): void {
   }
   const floors: number[] = [];
   if (_activeViewSessions.has(sessionId)) {
+    const activeViewCount = _activeViewSessions.get(sessionId) ?? 0;
     const scroll = readSessionScroll(sessionScrollKey(sessionId, getStickySessionDeviceId(sessionId)));
     const floorIds = scroll?.renderFloorsByView
       ? Object.values(scroll.renderFloorsByView)
@@ -4914,36 +4925,89 @@ function _trimSessionMessages(sessionId: string): void {
       return;
     }
     const deepestFloorIdx = Math.min(...floorIdxs);
+    const allViewsReported = floorIds.length >= activeViewCount && floorIdxs.length === floorIds.length;
+    let deepReadingProtected: { deepestFloorIdx: number } | null = null;
     if (
       scroll?.isNearBottom === false &&
       state.messages.length - deepestFloorIdx > WARM_READING_MAX_MESSAGES
     ) {
+      if (allViewsReported) {
+        deepReadingProtected = { deepestFloorIdx };
+      }
+      if (
+        !allViewsReported ||
+        deepestFloorIdx <= WARM_READING_MAX_MESSAGES ||
+        !_rowsAreReloadable(sessionId, { allowUnopenedRemote: true })
+      ) {
+        if (allViewsReported && deepestFloorIdx > 0) {
+          _compactLongTurnToolPayloads(sessionId, deepestFloorIdx, 0);
+        }
+        return;
+      }
+      floors.push(deepestFloorIdx - WARM_READING_MAX_MESSAGES);
+    } else {
+      floors.push(...floorIdxs);
+    }
+    if (_isSessionBusy(sessionId, state)) {
+      let turnStart = -1;
+      for (let i = state.messages.length - 1; i >= 0; i -= 1) {
+        const m = state.messages[i];
+        if (m.role === 'user' && m.delivery !== 'steer') {
+          turnStart = i;
+          break;
+        }
+      }
+      if (turnStart < 0) {
+        if (deepReadingProtected) {
+          if (deepReadingProtected.deepestFloorIdx > 0) {
+            _compactLongTurnToolPayloads(sessionId, deepReadingProtected.deepestFloorIdx, 0);
+          }
+        } else {
+          _compactLongTurnToolPayloads(sessionId);
+        }
+        return;
+      }
+      floors.push(turnStart);
+    }
+    const start = Math.min(
+      state.messages.length - TRIM_TARGET,
+      ...floors,
+    );
+    if (deepReadingProtected && deepReadingProtected.deepestFloorIdx > Math.max(0, start)) {
+      _compactLongTurnToolPayloads(
+        sessionId,
+        deepReadingProtected.deepestFloorIdx,
+        Math.max(0, start),
+      );
+    }
+    if (start <= 0) {
+      if (!deepReadingProtected) _compactLongTurnToolPayloads(sessionId);
       return;
     }
-    floors.push(...floorIdxs);
-  }
-  if (_isSessionBusy(sessionId, state)) {
-    let turnStart = -1;
-    for (let i = state.messages.length - 1; i >= 0; i -= 1) {
-      const m = state.messages[i];
-      if (m.role === 'user' && m.delivery !== 'steer') {
-        turnStart = i;
-        break;
+  } else {
+    if (_isSessionBusy(sessionId, state)) {
+      let turnStart = -1;
+      for (let i = state.messages.length - 1; i >= 0; i -= 1) {
+        const m = state.messages[i];
+        if (m.role === 'user' && m.delivery !== 'steer') {
+          turnStart = i;
+          break;
+        }
       }
+      if (turnStart < 0) {
+        _compactLongTurnToolPayloads(sessionId);
+        return;
+      }
+      floors.push(turnStart);
     }
-    if (turnStart < 0) {
+    const start = Math.min(
+      state.messages.length - TRIM_TARGET,
+      ...floors,
+    );
+    if (start <= 0) {
       _compactLongTurnToolPayloads(sessionId);
       return;
     }
-    floors.push(turnStart);
-  }
-  const start = Math.min(
-    state.messages.length - TRIM_TARGET,
-    ...floors,
-  );
-  if (start <= 0) {
-    _compactLongTurnToolPayloads(sessionId);
-    return;
   }
 
   bumpMessagesEpoch(sessionId);
@@ -14954,6 +15018,74 @@ function reserveEchoedLocalUser(
   next[index] = reserveRemoteUser(row, messages.slice(0, index));
   return next;
 }
+function historyWorkSummaryContainsFloor(
+  summary: HistoryWorkSummary,
+  details: ReadonlyMap<string, HistoryWorkDetailState<HistoryChatMessage>>,
+  floorSet: ReadonlySet<string>,
+  matched: Set<string>,
+): void {
+  if (summary.anchorClientId && floorSet.has(summary.anchorClientId)) {
+    matched.add(summary.anchorClientId);
+  }
+  const keyFallback = summary.key.startsWith('work-') ? summary.key.slice('work-'.length) : undefined;
+  if (keyFallback && floorSet.has(keyFallback)) matched.add(keyFallback);
+  if (summary.pluginCalls) {
+    for (const call of summary.pluginCalls) {
+      if (floorSet.has(call.clientId)) matched.add(call.clientId);
+    }
+  }
+  const detail = details.get(summary.key);
+  if (detail) {
+    for (const message of detail.messages) {
+      if (floorSet.has(message.clientId)) matched.add(message.clientId);
+    }
+  }
+  if (summary.preview) {
+    historyWorkSummaryContainsFloor(summary.preview, details, floorSet, matched);
+  }
+}
+
+function collectHistoryItemFloors(
+  item: HistoryViewItem<HistoryChatMessage>,
+  details: ReadonlyMap<string, HistoryWorkDetailState<HistoryChatMessage>>,
+  floorSet: ReadonlySet<string>,
+  matched: Set<string>,
+): void {
+  if (item.type === 'messages') {
+    for (const message of item.messages) {
+      if (floorSet.has(message.clientId)) matched.add(message.clientId);
+    }
+    if (item.deferred) {
+      historyWorkSummaryContainsFloor(item.deferred, details, floorSet, matched);
+    }
+    return;
+  }
+  historyWorkSummaryContainsFloor(item.summary, details, floorSet, matched);
+  if (item.children) {
+    for (const child of item.children) {
+      collectHistoryItemFloors(child, details, floorSet, matched);
+    }
+  }
+}
+
+function findEarliestHistoryViewItemIndex(
+  items: readonly HistoryViewItem<HistoryChatMessage>[],
+  details: ReadonlyMap<string, HistoryWorkDetailState<HistoryChatMessage>>,
+  floorIds: readonly string[],
+): number {
+  const floorSet = new Set(floorIds);
+  if (floorSet.size === 0) return -1;
+  const matched = new Set<string>();
+  let earliest = -1;
+  for (let index = 0; index < items.length; index += 1) {
+    const before = matched.size;
+    collectHistoryItemFloors(items[index], details, floorSet, matched);
+    if (matched.size > before && earliest < 0) earliest = index;
+    if (matched.size === floorSet.size) return earliest;
+  }
+  return -1;
+}
+
 function createRemoteHistoryView(sessionId: string) {
   const existing = getRemoteHistoryView(sessionId);
   const deviceId = remoteProjectsStore.getSessionDeviceId(sessionId);
@@ -14989,6 +15121,28 @@ function createRemoteHistoryView(sessionId: string) {
     return value as T;
   };
   const view: HistoryViewController<HistoryChatMessage> = new HistoryViewController({
+    maxRetainedItems: HISTORY_VIEW_MAX_RETAINED_ITEMS,
+    retainPrefixFloor: (items, details) => {
+      const activeCount = _activeViewSessions.get(sessionId) ?? 0;
+      const scroll = readSessionScroll(
+        sessionScrollKey(sessionId, deviceId ?? getStickySessionDeviceId(sessionId)),
+      );
+      if (activeCount === 0) {
+        return scroll?.isNearBottom === false ? undefined : items.length;
+      }
+      const floorIds = scroll?.renderFloorsByView
+        ? Object.values(scroll.renderFloorsByView)
+        : activeCount === 1 && scroll?.windowFloorClientId
+          ? [scroll.windowFloorClientId]
+          : [];
+      if (floorIds.length < activeCount || floorIds.length === 0) return null;
+      const floorIdx = findEarliestHistoryViewItemIndex(items, details, floorIds);
+      if (floorIdx < 0) return null;
+      const cushion = scroll?.isNearBottom === false
+        ? HISTORY_VIEW_PAGE_ITEMS * 2
+        : HISTORY_VIEW_PAGE_ITEMS;
+      return Math.max(0, floorIdx - cushion);
+    },
     diagnostic: (event) => log.debug('history view changed', {
       hostRef: deviceId?.slice(0, 8) ?? 'local', sessionRef: sessionId.slice(0, 8), ...event,
     }),
