@@ -223,7 +223,7 @@ export function usageWidgetStoreForAccount(store: UsageWidgetStore | null, userI
 
 export function automaticUsageState(store: UsageWidgetStore | null, userId?: string) {
   const scoped = usageWidgetStoreForAccount(store, userId);
-  if (!scoped?.autoDeviceId) return null;
+  if (!scoped?.autoDeviceId || scoped.remoteControlOff?.includes(scoped.autoDeviceId)) return null;
   return scoped.states[scoped.autoDeviceId] ?? null;
 }
 
@@ -365,10 +365,23 @@ function commitUsageWidgetDelta(delta: UsageWidgetDelta, partialDeviceIds: Reado
     }
   }
 
-  let autoDeviceId = live?.autoDeviceId && activeAccountDevices.has(live.autoDeviceId)
+  const knownOff = live?.remoteControlOff ?? [];
+  const remoteControlOff = Object.keys(states).filter((id) => {
+    const enabled = rosterIsFresh ? delta.remoteControl.get(id) : undefined;
+    return enabled === undefined ? knownOff.includes(id) : !enabled;
+  });
+  const remoteControlOffSet = new Set(remoteControlOff);
+
+  let autoDeviceId = live?.autoDeviceId
+    && activeAccountDevices.has(live.autoDeviceId)
+    && !remoteControlOffSet.has(live.autoDeviceId)
     ? live.autoDeviceId
     : null;
-  const candidateAuto = delta.autoDeviceId && (delta.autoDeviceId in states) ? delta.autoDeviceId : null;
+  const candidateAuto = delta.autoDeviceId
+    && (delta.autoDeviceId in states)
+    && !remoteControlOffSet.has(delta.autoDeviceId)
+    ? delta.autoDeviceId
+    : null;
   if (candidateAuto && delta.autoMode !== 'preserve') {
     const liveHasSnapshot = autoDeviceId != null && states[autoDeviceId]?.kind === 'snapshot';
     const candidateHasSnapshot = states[candidateAuto]?.kind === 'snapshot';
@@ -382,8 +395,12 @@ function commitUsageWidgetDelta(delta: UsageWidgetDelta, partialDeviceIds: Reado
   }
 
   if (delta.autoMode !== 'preserve' && (!autoDeviceId || states[autoDeviceId]?.kind !== 'snapshot')) {
-    const fallbackSnapshotId = computers.find(computer => states[computer.id]?.kind === 'snapshot')?.id
-      ?? Object.entries(states).find(([, state]) => state.kind === 'snapshot')?.[0]
+    const fallbackSnapshotId = computers.find(
+      computer => !remoteControlOffSet.has(computer.id) && states[computer.id]?.kind === 'snapshot',
+    )?.id
+      ?? Object.entries(states).find(
+        ([id, state]) => !remoteControlOffSet.has(id) && state.kind === 'snapshot',
+      )?.[0]
       ?? null;
     if (fallbackSnapshotId) {
       autoDeviceId = fallbackSnapshotId;
@@ -391,12 +408,11 @@ function commitUsageWidgetDelta(delta: UsageWidgetDelta, partialDeviceIds: Reado
   }
 
   const choice = delta.automatic ?? live?.automatic;
-  const automatic = choice && activeAccountDevices.has(choice.deviceId) ? choice : undefined;
-  const knownOff = live?.remoteControlOff ?? [];
-  const remoteControlOff = Object.keys(states).filter((id) => {
-    const enabled = rosterIsFresh ? delta.remoteControl.get(id) : undefined;
-    return enabled === undefined ? knownOff.includes(id) : !enabled;
-  });
+  const automatic = choice
+    && activeAccountDevices.has(choice.deviceId)
+    && !remoteControlOffSet.has(choice.deviceId)
+    ? choice
+    : undefined;
   const next: UsageWidgetStore = {
     version: 2,
     accountId: delta.accountId,
@@ -438,7 +454,17 @@ export async function refreshUsageWidgetStore(
   for (const [id, state] of Object.entries(previous?.states ?? {})) {
     if (onAccount.has(id)) states[id] = state;
   }
-  let autoDeviceId = previous?.autoDeviceId && onAccount.has(previous.autoDeviceId) ? previous.autoDeviceId : null;
+  const remoteControlOff = new Set(previous?.remoteControlOff ?? []);
+  for (const device of devices) {
+    if (!device.online) continue;
+    if (device.remoteControlEnabled) remoteControlOff.delete(device.deviceId);
+    else remoteControlOff.add(device.deviceId);
+  }
+  let autoDeviceId = previous?.autoDeviceId
+    && onAccount.has(previous.autoDeviceId)
+    && !remoteControlOff.has(previous.autoDeviceId)
+    ? previous.autoDeviceId
+    : null;
   const outcomes = new Map<string, 'answered' | 'too-old' | 'failed'>();
   const deviceSeq = new Map<string, number>();
   const reasons: string[] = [];
@@ -472,7 +498,11 @@ export async function refreshUsageWidgetStore(
     return outcome;
   };
 
-  const automatic = previous?.automatic && onAccount.has(previous.automatic.deviceId) ? previous.automatic : undefined;
+  const automatic = previous?.automatic
+    && onAccount.has(previous.automatic.deviceId)
+    && !remoteControlOff.has(previous.automatic.deviceId)
+    ? previous.automatic
+    : undefined;
   const candidates = automaticCandidates(devices, { autoDeviceId, automatic, states }, nowMs());
   let answered = false;
   for (const device of candidates) {
@@ -608,8 +638,11 @@ export async function refreshUsageWidgets(
   );
   const automatic = chooseAutomaticComputer(current.automatic, readings, usageWidgetDay(nowMs()));
   if (!automatic) return committed.persisted;
+  const fallbackAuto = current.autoDeviceId && !current.remoteControlOff?.includes(current.autoDeviceId)
+    ? current.autoDeviceId
+    : automatic.deviceId;
   const shown = answered.has(automatic.deviceId) ? automatic.deviceId
-    : rankUsageWidgetComputers(readings.filter(reading => answered.has(reading.id)))[0] ?? current.autoDeviceId;
+    : rankUsageWidgetComputers(readings.filter(reading => answered.has(reading.id)))[0] ?? fallbackAuto;
   return commitUsageWidgetDelta({ ...base, automatic, autoDeviceId: shown }, partialDeviceIds).persisted;
 }
 
@@ -663,8 +696,9 @@ export async function refreshSelectedUsageWidgetStore(
     for (const [id, state] of localStates) {
       if (onAccount.has(id)) states[id] = state;
     }
-    let autoDeviceId = (base?.autoDeviceId && onAccount.has(base.autoDeviceId) ? base.autoDeviceId : null)
-      ?? (localAutoDeviceId && onAccount.has(localAutoDeviceId) ? localAutoDeviceId : null);
+    const off = base?.remoteControlOff;
+    let autoDeviceId = (base?.autoDeviceId && onAccount.has(base.autoDeviceId) && !off?.includes(base.autoDeviceId) ? base.autoDeviceId : null)
+      ?? (localAutoDeviceId && onAccount.has(localAutoDeviceId) && !off?.includes(localAutoDeviceId) ? localAutoDeviceId : null);
     if (patch && 'state' in patch) {
       localStates.set(patch.deviceId, patch.state);
       states[patch.deviceId] = patch.state;
@@ -677,8 +711,12 @@ export async function refreshSelectedUsageWidgetStore(
       localAutoDeviceId = patch.fallbackAutoDeviceId;
     }
     if (!autoDeviceId || states[autoDeviceId]?.kind !== 'snapshot') {
-      const fallbackSnapshotId = computers.find(computer => states[computer.id]?.kind === 'snapshot')?.id
-        ?? Object.entries(states).find(([, state]) => state.kind === 'snapshot')?.[0]
+      const fallbackSnapshotId = computers.find(
+        computer => !off?.includes(computer.id) && states[computer.id]?.kind === 'snapshot',
+      )?.id
+        ?? Object.entries(states).find(
+          ([id, state]) => !off?.includes(id) && state.kind === 'snapshot',
+        )?.[0]
         ?? null;
       if (fallbackSnapshotId) {
         autoDeviceId = fallbackSnapshotId;
