@@ -16,7 +16,7 @@ const initialPolicy: DeviceSharePolicy = { directories: [], worktree: 'optional'
 export function DeviceSharePanel() {
   const { t } = useTranslation();
   const api = window.electronAPI.deviceShare;
-  const { snapshot, failed, refresh } = useDeviceShares(0, true, true);
+  const { snapshot, failed, refresh, refreshAfterFailedRevoke } = useDeviceShares(0, true, true);
   const [editor, setEditor] = useState<Editor>();
   const [join, setJoin] = useState<string>();
   const [link, setLink] = useState('');
@@ -83,6 +83,20 @@ export function DeviceSharePanel() {
     if (editor.shareId) await api.update(editor.shareId, next);
     else setLink((await api.create(next)).invitation);
     setEditor(undefined);
+  });
+  const revokeShare = (shareId: string) => run(async () => {
+    try {
+      await api.revoke(shareId);
+    } catch (error) {
+      if (editor?.shareId === shareId) {
+        setEditor(undefined);
+        setDirectoryError(undefined);
+      }
+      void refreshAfterFailedRevoke(shareId);
+      throw error;
+    }
+    reset();
+    setRevoke(undefined);
   });
   const reset = () => {
     setEditor(undefined);
@@ -193,7 +207,7 @@ export function DeviceSharePanel() {
       <ConfirmDialog open={!!revoke} onOpenChange={open => { if (!open) setRevoke(undefined); }}
         title={t('deviceShare.revoke')} subject={revoke?.guestSubject ?? revoke?.memberId ?? t('deviceShare.pending')}
         description={t('deviceShare.revokeHint')} confirmText={t('deviceShare.revoke')} confirmVariant="destructive"
-        onConfirm={() => { if (revoke) void run(async () => { await api.revoke(revoke.shareId); reset(); setRevoke(undefined); }); }} />
+        onConfirm={() => { if (revoke) void revokeShare(revoke.shareId); }} />
     </section>
   );
 }

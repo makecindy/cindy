@@ -5180,6 +5180,368 @@ test('queue move refreshes a stale neighbour and still surfaces unrelated precon
   await assert.rejects(ws.taskActions().moveQueue('a','down'),{code:'PRECONDITION_FAILED'});
 });
 
+async function respondingWorkspace(t) {
+  globalThis.harmonyPorts = {}; t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#queue-move');
+  const ws = new Workspace(() => {});
+  const host = { queue: [], paused: false, cards: [], accepted: new Set(), running: false, calls: [], held: new Map() };
+  const count = channel => host.calls.filter(call => call.channel === channel).length;
+  const hold = channel => {
+    const gate = {};
+    gate.entered = new Promise(resolve => { gate.enter = resolve; });
+    gate.reply = new Promise((resolve, reject) => { gate.release = resolve; gate.fail = code => reject(Object.assign(new Error(code), { code })); });
+    host.held.set(channel, gate);
+    return gate;
+  };
+  const replies = {
+    'local-db:sessions:get': ([id]) => ({ id, status: 'active', agentKind: 'codex', workingDir: '/project' }),
+    'local-db:messages:list': () => [],
+    'maker:list-active': ([, ...rest]) => ({ sessions: host.running && !rest.length ? [{ sessionId: 't', isTurnRunning: true }] : [] }),
+    'maker:get-pending-interactions': () => host.cards,
+    'maker:resolve-interaction': ([id]) => {
+      const accepted = host.cards.some(card => card.request.requestId === id);
+      host.cards = host.cards.filter(card => card.request.requestId !== id);
+      return { accepted };
+    },
+    'maker:input:get-projection': ([, options]) => ({ inputDeliveryVersion: 1, pendingQueue: host.queue, queuePaused: host.paused,
+      deliveryReceipts: (options?.deliveryClientIds || []).map(clientId => ({ clientId, state: host.accepted.has(clientId) ? 'accepted' : 'unknown' })) }),
+    'maker:input:enqueue': ([, item]) => { host.accepted.add(item.clientId); host.last = item; return {}; },
+    'maker:input:stop': () => { host.paused = !!host.last; host.queue = host.last ? [host.last] : []; return {}; },
+    'maker:input:resume': () => { host.paused = false; host.queue = []; return {}; },
+    'maker:input:remove': ([, id]) => { host.queue = host.queue.filter(item => item.clientId !== id); return {}; },
+  };
+  ws.session = { id: 'account' };
+  const saved = new Map();
+  ws.cache = { read: async key => saved.get(JSON.stringify(key)) ?? null, write: async (key, value) => { saved.set(JSON.stringify(key), value); } };
+  ws.client = { invoke: async (_peer, { channel, args }) => {
+    host.calls.push({ channel, args });
+    const gate = host.held.get(channel);
+    if (gate) { host.held.delete(channel); gate.enter(); await gate.reply; }
+    return { ok: true, result: replies[channel]?.(args) ?? {} };
+  } };
+  ws.resetTask();
+  ws.taskRow = { id: 't', workingDir: '/project' };
+  ws.ready = true;
+  ws.show({ account: 'account', device: 'h', devices: [{ id: 'h' }], task: 't', taskTools: true, linked: true, agent: 'codex' });
+  t.after(() => { ws.version++; ws.resetTask(); clearTimeout(ws.timer); });
+  return { ws, host, hold, count };
+}
+const runningEvent = (ws, isRunning) => ws.push('maker:event', { sessionId: 't', event: { type: 'status', data: { isRunning } } });
+
+for (const stage of ['local-db:sessions:get', 'maker:input:enqueue']) {
+  test('Stop is offered while a message is still at ' + stage + ' and only halts that message once it arrives', async t => {
+    const { ws, host, hold, count } = await respondingWorkspace(t);
+    const gate = hold(stage);
+    const sending = ws.send('first');
+    assert.equal(ws.state.stoppable, true);
+    await gate.entered;
+    const stopped = ws.control(false);
+    assert.deepEqual([ws.state.stopping, ws.state.stoppable, count('maker:input:stop')], [true, false, 0]);
+    gate.release();
+    await Promise.all([sending, stopped]);
+    assert.deepEqual(host.calls.filter(call => call.channel === 'maker:input:stop').map(call => call.args),
+      [['t', { keepQueue: true, pauseQueue: true }]]);
+    assert.ok(host.calls.findIndex(call => call.channel === 'maker:input:stop') > host.calls.findIndex(call => call.channel === 'maker:input:enqueue'));
+    assert.deepEqual([ws.state.stopping, ws.state.stoppable, ws.state.paused], [false, false, true]);
+    assert.equal(ws.state.queue[0].title, 'first');
+    await ws.control(true);
+    await ws.send('second');
+    assert.equal(count('maker:input:stop'), 1);
+    assert.equal(ws.state.stoppable, true);
+    runningEvent(ws, true);
+    runningEvent(ws, false);
+    assert.equal(ws.state.stoppable, false);
+  });
+}
+
+test('a message sent after Stop was pressed is not halted by it', async t => {
+  const { ws, hold, count } = await respondingWorkspace(t);
+  runningEvent(ws, true);
+  const stop = hold('maker:input:stop');
+  const stopped = ws.control(false);
+  await stop.entered;
+  const enqueue = hold('maker:input:enqueue');
+  const sending = ws.send('newer');
+  assert.deepEqual([ws.state.stopping, ws.state.stoppable], [false, true]);
+  await enqueue.entered;
+  stop.release();
+  await stopped;
+  enqueue.release();
+  await sending;
+  assert.equal(count('maker:input:stop'), 1);
+});
+
+test('a Stop pressed while Resume is still travelling is sent again once the computer accepts the resume', async t => {
+  const { ws, host, hold, count } = await respondingWorkspace(t);
+  host.paused = true;
+  const resume = hold('maker:input:resume');
+  const resuming = ws.control(true);
+  await resume.entered;
+  const stopped = ws.control(false);
+  await Promise.resolve();
+  assert.equal(count('maker:input:stop'), 1);
+  resume.release();
+  await Promise.all([resuming, stopped]);
+  assert.equal(count('maker:input:stop'), 2);
+  assert.ok(host.calls.findLastIndex(call => call.channel === 'maker:input:stop') > host.calls.findIndex(call => call.channel === 'maker:input:resume'));
+});
+
+test('a late answer to an older Resume does not clear a newer pending Resume', async t => {
+  const { ws } = await respondingWorkspace(t);
+  const older = ws.taskStop.resume();
+  const newer = ws.taskStop.resume();
+  ws.taskStop.resumed(older, false);
+  assert.equal(ws.taskStop.resuming, newer.message);
+  ws.taskStop.resumed(newer, true);
+  assert.equal(ws.taskStop.resuming, undefined);
+});
+
+test('an older paused queue projection does not undo a Resume that is still travelling', async t => {
+  const { ws, hold } = await respondingWorkspace(t);
+  const resume = hold('maker:input:resume');
+  const resuming = ws.control(true);
+  await resume.entered;
+  ws.push('maker:input:projection', { sessionId: 't', pendingQueue: [{ clientId: 'q1', text: 'waiting' }], queuePaused: true });
+  assert.deepEqual([ws.state.paused, ws.state.stoppable], [false, true]);
+  resume.release();
+  await resuming;
+});
+
+test('a Resume the computer accepted is not reported as failed when the follow-up read fails', async t => {
+  const { ws, hold } = await respondingWorkspace(t);
+  const read = hold('maker:input:get-projection');
+  const resuming = ws.control(true);
+  await read.entered;
+  read.fail('INVOKE_TIMEOUT');
+  await resuming;
+});
+
+test('a follow-up that is not sent leaves the waiting Stop visible', async t => {
+  const { ws, hold } = await respondingWorkspace(t);
+  const gate = hold('maker:input:enqueue');
+  const sending = ws.send('first');
+  await gate.entered;
+  const stopped = ws.control(false);
+  assert.equal(ws.state.stopping, true);
+  const second = ws.taskStop.begin();
+  assert.equal(ws.state.stopping, false);
+  ws.taskStop.finish(second);
+  assert.equal(ws.state.stopping, true);
+  gate.release();
+  await Promise.all([sending, stopped]);
+});
+
+test('Stop stays offered while a Resume is still travelling after the earlier turn ends', async t => {
+  const { ws, hold } = await respondingWorkspace(t);
+  runningEvent(ws, true);
+  const resume = hold('maker:input:resume');
+  const resuming = ws.control(true);
+  await resume.entered;
+  runningEvent(ws, false);
+  assert.equal(ws.state.stoppable, true);
+  resume.release();
+  await resuming;
+});
+
+test('a Resume that is not accepted does not send Stop again', async t => {
+  const { ws, hold, count } = await respondingWorkspace(t);
+  const resume = hold('maker:input:resume');
+  const resuming = ws.control(true);
+  await resume.entered;
+  const stopped = ws.control(false);
+  await Promise.resolve();
+  resume.fail('INVOKE_TIMEOUT');
+  await assert.rejects(resuming);
+  await stopped;
+  assert.equal(count('maker:input:stop'), 1);
+});
+
+test('Retry hides the error and offers Stop at once, and an undelivered Retry brings the error back', async t => {
+  const { ws, hold, count } = await respondingWorkspace(t);
+  const failure = { pendingQueue: [], queuePaused: false, error: 'Upstream timeout', errorReason: 'stream_interrupted', errorRetryText: 'again' };
+  ws.push('maker:input:projection', { sessionId: 't', ...failure });
+  const shown = () => [ws.state.taskError?.rawError, ws.state.stoppable];
+  assert.deepEqual(shown(), ['Upstream timeout', false]);
+  const lost = hold('maker:input:retry-last-error');
+  const failed = ws.retryTaskError();
+  assert.deepEqual(shown(), [undefined, true]);
+  await lost.entered;
+  ws.push('maker:input:projection', { sessionId: 't', ...failure });
+  assert.deepEqual(shown(), [undefined, true]);
+  lost.fail('INVOKE_TIMEOUT');
+  await assert.rejects(failed);
+  assert.deepEqual(shown(), ['Upstream timeout', false]);
+  await ws.retryTaskError();
+  assert.deepEqual(shown(), [undefined, true]);
+  assert.equal(count('maker:input:retry-last-error'), 2);
+});
+
+test('plan mode, permission and goal change before the computer answers and return when it refuses', async t => {
+  const { ws, hold } = await respondingWorkspace(t);
+  const shown = () => [ws.state.planEnabled, ws.state.choosingPermission, ws.state.goalStatus];
+  ws.show({ goalTitle: 'Ship it', goalStatus: 'active', permission: 'ask' });
+  ws.preferenceList = { v: ws.version, kind: 'permission', options: [{ id: 'auto', title: 'auto' }], draft: ws.newDraft, task: 't', agent: 'codex' };
+  const attempts = [
+    ['maker:get-capabilities', () => ws.taskActions().plan(true), [true, undefined, 'active']],
+    ['maker:set-permission-mode', () => ws.applyPreference('permission', 'auto'), [false, 'auto', 'active']],
+    ['maker:goal:pause', () => ws.taskActions().goal('pause', ''), [false, undefined, 'paused']],
+  ];
+  for (const [channel, change, expected] of attempts) {
+    const gate = hold(channel);
+    const changing = change();
+    await gate.entered;
+    assert.deepEqual(shown(), expected);
+    gate.fail('INVOKE_TIMEOUT');
+    await assert.rejects(changing);
+    assert.deepEqual(shown(), [false, undefined, 'active']);
+  }
+});
+
+test('an undelivered Stop brings the button back with a reason and a delivered one ends with the turn', async t => {
+  const { ws, hold } = await respondingWorkspace(t);
+  runningEvent(ws, true);
+  const lost = hold('maker:input:stop');
+  const failed = ws.control(false);
+  assert.deepEqual([ws.state.stopping, ws.state.stoppable], [true, false]);
+  lost.fail('INVOKE_TIMEOUT');
+  await assert.rejects(failed, /停止没有送到/);
+  assert.deepEqual([ws.state.stopping, ws.state.stoppable], [false, true]);
+  await ws.control(false);
+  assert.equal(ws.state.stopping, true);
+  runningEvent(ws, false);
+  assert.deepEqual([ws.state.stopping, ws.state.stoppable], [false, false]);
+});
+
+test('Stop pressed before a dropped connection still reaches the message it was meant for', async t => {
+  const { ws, host, hold, count } = await respondingWorkspace(t);
+  const gate = hold('maker:input:enqueue');
+  const sending = ws.send('first');
+  await gate.entered;
+  const stopped = ws.control(false);
+  ws.peerClosed('h', 'transport-timeout');
+  assert.deepEqual([ws.state.stopping, ws.state.stoppable], [false, false]);
+  gate.release();
+  await assert.rejects(sending);
+  assert.equal(count('maker:input:stop'), 0);
+  ws.show({ linked: true });
+  await ws.attachTask(ws.version);
+  await stopped;
+  assert.equal(count('maker:input:stop'), 1);
+  assert.equal(host.paused, true);
+});
+
+test('resume, queue removal and approvals answer at once, then follow the computer', async t => {
+  const { ws, host, hold, count } = await respondingWorkspace(t);
+  const project = () => ws.push('maker:input:projection', { pendingQueue: host.queue, queuePaused: host.paused });
+  host.queue = ['a', 'b'].map(clientId => ({ clientId, text: clientId })); host.paused = true;
+  project();
+  const resume = hold('maker:input:resume');
+  const resumed = ws.control(true);
+  assert.deepEqual([ws.state.paused, ws.state.stoppable], [false, true]);
+  resume.fail('INVOKE_TIMEOUT');
+  await assert.rejects(resumed, /INVOKE_TIMEOUT/);
+  assert.deepEqual([ws.state.paused, ws.state.stoppable], [true, false]);
+
+  const ids = () => ws.state.queue.map(row => row.id);
+  let removal = hold('maker:input:remove');
+  let removed = ws.taskActions().moveQueue('a', 'remove');
+  assert.deepEqual(ids(), ['b']);
+  removal.fail('INVOKE_TIMEOUT');
+  await assert.rejects(removed, /INVOKE_TIMEOUT/);
+  assert.deepEqual(ids(), ['a', 'b']);
+  removal = hold('maker:input:remove');
+  removed = ws.taskActions().moveQueue('a', 'remove');
+  host.queue = [host.queue[0]];
+  project();
+  assert.deepEqual(ids(), ['a']);
+  removal.release();
+  await removed;
+  assert.deepEqual(ids(), []);
+
+  const risky = { request: { requestId: 'risk', kind: 'permission', toolName: 'Bash', input: { command: 'git push --dry-run' } } };
+  host.cards = [risky];
+  await ws.refreshCards(ws.version);
+  const key = ws.state.cards[0].approvalKey;
+  await assert.rejects(ws.decide('risk', 'allow'), /重新确认/);
+  assert.deepEqual([count('maker:resolve-interaction'), ws.state.cards.length], [0, 1]);
+  let answer = hold('maker:resolve-interaction');
+  let decided = ws.decide('risk', 'allow', key);
+  assert.deepEqual(ws.state.cards, []);
+  await answer.entered;
+  answer.fail('INVOKE_TIMEOUT');
+  await assert.rejects(decided, /INVOKE_TIMEOUT/);
+  assert.equal(ws.state.cards[0].approvalKey, key);
+  answer = hold('maker:resolve-interaction');
+  decided = ws.decide('risk', 'allow', key);
+  await answer.entered;
+  host.cards = [];
+  answer.release();
+  await assert.rejects(decided, /已过期/);
+  assert.deepEqual(ws.state.cards, []);
+});
+
+test('late replies for the previous task change nothing in the next one', async t => {
+  const { ws, host, hold, count } = await respondingWorkspace(t);
+  host.queue = [{ clientId: 'a', text: 'a' }];
+  host.cards = [{ request: { requestId: 'p', kind: 'permission', toolName: 'Read', input: {} } }];
+  ws.push('maker:input:projection', { pendingQueue: host.queue });
+  await ws.refreshCards(ws.version);
+  const gates = ['maker:input:enqueue', 'maker:input:remove', 'maker:resolve-interaction'].map(hold);
+  const late = [ws.send('first'), ws.taskActions().moveQueue('a', 'remove'), ws.decide('p', 'allow')];
+  const outcomes = Promise.allSettled(late);
+  await Promise.all(gates.map(gate => gate.entered));
+  const stopped = ws.control(false);
+  ws.state.tasks = [{ id: 'next' }];
+  host.queue = [{ clientId: 'z', text: 'z' }]; host.cards = [];
+  await ws.openTask('next');
+  const shown = () => [ws.state.task, ws.state.stopping, ws.state.stoppable, ws.state.paused, ws.state.cards.length, ws.state.queue.map(row => row.id)];
+  assert.deepEqual(shown(), ['next', false, false, false, 0, ['z']]);
+  gates[0].release(); gates[1].fail('INVOKE_TIMEOUT'); gates[2].fail('INVOKE_TIMEOUT');
+  assert.deepEqual((await outcomes).map(result => result.status), ['rejected', 'rejected', 'rejected']);
+  await stopped;
+  assert.deepEqual(shown(), ['next', false, false, false, 0, ['z']]);
+  assert.equal(count('maker:input:stop'), 0);
+});
+
+test('a shared task guest can stop while sending and never sees a refused approval as accepted', async t => {
+  const { ws: app, host, hold, count } = await respondingWorkspace(t);
+  const guest = app.guestTasks;
+  guest.active = { id: 'st', peer: 'shared-task:st:h', guest: true, client: app.client, task: 't', owner: 'account', epoch: app.authEpoch,
+    agentKind: 'codex', questions: new Map() };
+  const enqueue = hold('maker:input:enqueue');
+  const sending = guest.send('first');
+  await enqueue.entered;
+  const stopped = guest.stop();
+  assert.equal(app.state.guestStopping, true);
+  enqueue.release();
+  await Promise.all([sending, stopped]);
+  assert.deepEqual(host.calls.map(call => call.channel).filter(channel => channel.startsWith('maker:input:')),
+    ['maker:input:enqueue', 'maker:input:stop', 'maker:input:stop']);
+  guest.changed(guest.active.peer, 'maker:done', { sessionId: 't' });
+  assert.equal(app.state.guestStopping, false);
+  clearTimeout(guest.refreshTimer);
+  const lost = hold('maker:input:stop');
+  const failed = guest.stop();
+  lost.fail('INVOKE_TIMEOUT');
+  await assert.rejects(failed, /停止没有送到/);
+  assert.equal(app.state.guestStopping, false);
+
+  host.cards = [{ request: { requestId: 'p', kind: 'permission', toolName: 'Read', input: {} } }];
+  await guest.pendingApprovals();
+  let answer = hold('maker:resolve-interaction');
+  let decided = guest.resolveApproval('p', true);
+  assert.deepEqual([guest.approvals(), await guest.pendingApprovals()], [[], []]);
+  answer.fail('INVOKE_TIMEOUT');
+  await assert.rejects(decided, /INVOKE_TIMEOUT/);
+  assert.deepEqual(guest.approvals().map(card => card.id), ['p']);
+  answer = hold('maker:resolve-interaction');
+  decided = guest.resolveApproval('p', true);
+  host.cards = [];
+  answer.release();
+  await assert.rejects(decided, /已过期/);
+  assert.equal(count('maker:resolve-interaction'), 2);
+});
+
 test('quota wait keeps host resume time, only cancels on request and cannot overwrite a later error',async t=>{
   globalThis.harmonyPorts={};t.after(()=>{delete globalThis.harmonyPorts;});
   const {Workspace}=await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64')+'#quota-wait');
@@ -11747,6 +12109,81 @@ test('Harmony direct cloud companion room respects companion.session-clear.v1 an
   assert.equal(room.messages.has(roomUuid(99)), false);
   assert.equal(room.messages.has(roomUuid(98)), false);
   assert.equal(room.before, null);
+});
+
+test('Harmony direct cloud companion refresh purges retained pre-clear cached rows using createdAt and keeps cursor when >100 post-clear messages do not overlap', async t => {
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const id = roomUuid(960), actor = roomUuid(961), self = roomUuid(962);
+  let clearAt = null;
+  let stage = 0;
+  const initialFirstPage = Array.from({ length: 100 }, (_, i) => roomMessage(200 - i, i % 2 === 0 ? actor : self, 200 - i));
+  const initialOlderPage = [
+    roomMessage(100, actor, 100),
+    roomMessage(99, self, 99),
+  ];
+  const overlappingRefreshPage = Array.from({ length: 100 }, (_, i) => roomMessage(220 - i, i % 2 === 0 ? actor : self, 220 - i));
+  const nonOverlappingRefreshPage = Array.from({ length: 100 }, (_, i) => roomMessage(500 - i, i % 2 === 0 ? actor : self, 500 - i));
+  const app = await roomFixture('direct-clear-cached-refresh', async url => {
+    const path = url.split('/v1')[1];
+    if (path === '/preferences?key=companion.session-clear.v1') {
+      return clearAt === null ? [] : [{ key: 'companion.session-clear.v1', value: { clearedAtMs: clearAt }, revision: 2 }];
+    }
+    if (path === '/conversations/' + id + '/messages?limit=100') {
+      if (stage === 0) return initialFirstPage;
+      if (stage === 1) return overlappingRefreshPage;
+      return nonOverlappingRefreshPage;
+    }
+    if (path === '/conversations/' + id + '/messages?limit=100&before=101') return initialOlderPage;
+    throw new Error('unexpected ' + url);
+  });
+  const room = {
+    key: 'direct:' + actor,
+    id,
+    actor,
+    name: 'Writer',
+    group: false,
+    thread: '',
+    messages: new Map(),
+    before: null,
+    loadedOlder: false,
+    loading: false,
+  };
+  app.companions.open = room;
+  await app.companions.readRoom(false);
+  await app.companions.readRoom(true);
+  assert.equal(room.messages.has(roomUuid(99)), true);
+  assert.equal(room.messages.has(roomUuid(100)), true);
+
+  clearAt = Date.UTC(2026, 0, 1, 0, 100);
+  stage = 1;
+  await app.companions.readRoom(false);
+  assert.equal(room.messages.has(roomUuid(99)), false);
+  assert.equal(room.messages.has(roomUuid(100)), false);
+  assert.equal(room.messages.has(roomUuid(101)), true);
+  assert.equal(room.messages.has(roomUuid(220)), true);
+  assert.equal(room.before, null);
+  assert.equal(room.gap, undefined);
+
+  const interiorBackfill = roomMessage(115, actor, 50);
+  room.messages.set(interiorBackfill.id, {
+    ...room.messages.get(roomUuid(115)),
+    createdAt: interiorBackfill.createdAt,
+  });
+  room.before = '101';
+  room.loadedOlder = true;
+  await app.companions.readRoom(false);
+  assert.equal(room.messages.has(roomUuid(115)), false);
+  assert.equal(room.before, '101');
+
+  clearAt = Date.UTC(2026, 0, 1, 0, 250);
+  stage = 2;
+  await app.companions.readRoom(false);
+  assert.equal(room.messages.has(roomUuid(101)), false);
+  assert.equal(room.messages.has(roomUuid(220)), false);
+  assert.equal(room.messages.has(roomUuid(500)), true);
+  assert.equal(room.messages.size, 100);
+  assert.equal(room.before, '401');
+  assert.equal(room.gap, undefined);
 });
 
 test('Harmony schedule create sets notify.desktop from supportsScheduleDesktopNotification capability', async t => {

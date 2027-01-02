@@ -19,7 +19,8 @@ import type { DispatchWorkerTaskResult, OrcaWorkerEffort, OrcaWorkerStatus } fro
 import type { MakerSessionCreateOpts } from './sessionRequest.js';
 import { createLogger } from '../logger.js';
 import { isModelGroupTaskEffort } from '../../shared/modelGroups.js';
-import type { ModelGroupSessionStart } from '../model-groups/sessionStart.js';
+import { isRemoteCapacityRejection } from '../remote-agent/controller/connectionPool.js';
+import type { ModelGroupSessionStart, ModelGroupStartRoute } from '../model-groups/sessionStart.js';
 import type { OrcaRemoteWorkerProxySessionSeed } from '../localDb/client/tx/types.js';
 import {
   resolveDefaultOrcaWorkerPermissionMode,
@@ -412,6 +413,15 @@ export interface OrcaWorkerCreateInTeamParams extends OrcaWorkerCreateParams {
   workerPermissionMode?: OrcaWorkerPermissionMode;
 }
 
+interface WorkerRoute {
+  workingDir: string;
+  worktreeSource?: string;
+  worktreeSourceSelection?: WorkerWorktreeSourceSelection;
+  workerAgentDeviceId: string | null | undefined;
+  resolved: { model: string; providerId: string | null; effort: string | null; fastMode: boolean | 'ultrafast' };
+  permissionMode?: OrcaWorkerPermissionMode;
+}
+
 type WorkerLimits = Pick<OrcaCollaborationSettings, 'workerSoftLimit' | 'workerHardLimit' | 'remoteWorkerModel'>;
 
 export interface OrcaWorkerCreationDeps {
@@ -422,7 +432,8 @@ export interface OrcaWorkerCreationDeps {
   readCollaborationSettings(): WorkerLimits | Promise<WorkerLimits>;
   getLeadSessionRow(leadSessionId: string): Promise<OrcaLeadSessionSnapshot | null>;
   getWorkerDefaults(agent: AgentKind): OrcaWorkerDefaultsSnapshot;
-  modelGroupStart?: Pick<ModelGroupSessionStart, 'prepare'>;
+  modelGroupStart?: Pick<ModelGroupSessionStart, 'prepare'>
+    & Partial<Pick<ModelGroupSessionStart, 'retryNext' | 'discardRejectedStart'>>;
   getCreationSelection?(): WorkerCreationSelection | null;
   getWorkerPermissionMode(): OrcaWorkerPermissionMode;
   resolveWorkerWorkingDir(dir: string, lead: OrcaLeadSessionSnapshot): Promise<string>;
@@ -1388,20 +1399,24 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
         message: `Model group "${workingParams.modelGroup}" has no available route right now.`,
       };
     }
-    if (groupRoute) {
-      workingParams = {
-        ...workingParams,
+    const initialParams = workingParams;
+    function applyGroupRoute(groupRoute: ModelGroupStartRoute): OrcaWorkerCreateInTeamParams {
+      return {
+        ...initialParams,
         agent: groupRoute.agentKind === 'cc' ? 'claude-code' : groupRoute.agentKind,
         providerId: groupRoute.providerId,
         model: groupRoute.model,
         effort: groupRoute.effort as OrcaWorkerEffort | undefined,
         ...(groupRoute.agentKind === 'acp'
-          ? { fast: undefined, carriedFast: workingParams.fast ?? workingParams.carriedFast ?? groupRoute.fastMode }
-          : { fast: !hasExplicitFallbackAgent && workingParams.fast !== undefined
-              ? workingParams.fast
+          ? { fast: undefined, carriedFast: initialParams.fast ?? initialParams.carriedFast ?? groupRoute.fastMode }
+          : { fast: !hasExplicitFallbackAgent && initialParams.fast !== undefined
+              ? initialParams.fast
               : (groupRoute.fastMode ?? false) }),
         agentDeviceId: groupRoute.agentDeviceId,
       };
+    }
+    if (groupRoute) {
+      workingParams = applyGroupRoute(groupRoute);
       rememberedRouting = undefined;
     }
     let resolvedAgent = workingParams.agent;
@@ -1515,6 +1530,273 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
         permissionMode: admitted.permissionMode as OrcaWorkerPermissionMode,
       });
     }
+    const selected = await resolveBuiltinRoute({ ...params, agent: params.agent }, workerLead, workerLocation, !!groupRoute, rememberedRouting);
+    if (!selected.ok) return selected;
+    return finishWorkerCreation(selected.route);
+
+    async function finishWorkerCreation(route: WorkerRoute): Promise<OrcaWorkerCreationResult> {
+      let workingDir = route.workingDir;
+      const { worktreeSource, worktreeSourceSelection } = route;
+      let { workerAgentDeviceId, resolved } = route;
+      let agent = params.agent;
+      const rejectedDevices = new Set<string>();
+      const workerId = deps.createId();
+      let reservation:
+        | { ok: true; occupiedSlotsBefore: number }
+        | { ok: false; errorCode: 'DUPLICATE_LABEL' | 'WORKER_CREATION_IN_PROGRESS' | 'WORKER_LIMIT_HARD_EXCEEDED' };
+      try {
+        const admit = async () => {
+          const limits = await deps.readCollaborationSettings();
+          await assertCurrent?.();
+          settings.workerHardLimit = limits.workerHardLimit;
+          settings.workerSoftLimit = limits.workerSoftLimit;
+          return deps.reserveWorkerCreation({
+            reservationId: workerId,
+            teamId: params.teamId,
+            label: labelValue,
+            hardLimit: settings.workerHardLimit,
+            leaseMs: ORCA_WORKER_CREATION_RESERVATION_LEASE_MS,
+          });
+        };
+        reservation = deps.withLeadSendLock
+          ? await deps.withLeadSendLock(params.leadSessionId, admit)
+          : await admit();
+      } catch (err) {
+        return toInternalFailure(err);
+      }
+      if (!reservation.ok) {
+        if (reservation.errorCode === 'DUPLICATE_LABEL') {
+          return { ok: false, errorCode: 'DUPLICATE_LABEL', message: `label "${labelValue}" already used in this team` };
+        }
+        if (reservation.errorCode === 'WORKER_CREATION_IN_PROGRESS') {
+          return { ok: false, errorCode: 'WORKER_CREATION_IN_PROGRESS', message: `label "${labelValue}" is currently being created` };
+        }
+        return {
+          ok: false,
+          errorCode: 'WORKER_LIMIT_HARD_EXCEEDED',
+          message: `hard limit ${settings.workerHardLimit} reached`,
+          limit: limitSnapshot(settings.workerHardLimit, settings.workerHardLimit),
+        };
+      }
+      const softLimitExceeded = reservation.occupiedSlotsBefore >= settings.workerSoftLimit;
+      let reservationValid = true;
+      const renewalTimer = setInterval(() => {
+        void deps.renewWorkerCreationReservation(workerId, ORCA_WORKER_CREATION_RESERVATION_LEASE_MS)
+          .then((renewed) => { if (!renewed) reservationValid = false; })
+          .catch(() => { reservationValid = false; });
+      }, Math.floor(ORCA_WORKER_CREATION_RESERVATION_LEASE_MS / 3));
+      renewalTimer.unref?.();
+
+      let createdWorktreeSessionId: string | undefined;
+      let ownedWorktree: WorkerOwnedWorktree | undefined;
+      let creationSucceeded = false;
+      let rejectedSessionId: string | undefined;
+      try {
+        await assertCurrent?.();
+        const workerSessionId = deps.createSessionId();
+        if (params.workerDialogue === true) {
+          workingDir = deps.allocateDialogueWorkspace!(workerSessionId, Date.now());
+        }
+        if (params.worktree) {
+          createdWorktreeSessionId = workerSessionId;
+          workingDir = await deps.createWorkerWorktree!(workerSessionId, workingDir, worktreeSource!);
+          try {
+            workingDir = await deps.resolveWorkerWorkingDir(workingDir, workerLead);
+          } catch {
+            return { ok: false, errorCode: 'INVALID_PARAMS', message: ORCA_WORKER_PROJECT_REJECTION_MESSAGES.workingDirUnavailable };
+          }
+          ownedWorktree = deps.getWorkerWorktree!(workerSessionId);
+          if (!ownedWorktree) throw new Error('Worker worktree ownership metadata is unavailable');
+          await assertCurrent?.();
+        }
+        const workerVendorOptions = {
+          orcaRole: 'worker' as const,
+          orcaWorkflowId: params.teamId,
+          orcaLeadSessionId: params.leadSessionId,
+          orcaWorkerId: workerId,
+          orcaWorkerSessionId: workerSessionId,
+          ...(params.botId ? { collabBotId: params.botId } : {}),
+        };
+
+        const workspacePlacement = await resolveWorkerWorkspacePlacement(
+          params,
+          workerLead,
+          route.workingDir,
+          deps.canonicalizeDirectory,
+        );
+        const leaseArgs: [check?: () => void] = params.assertLease ? [params.assertLease] : [];
+        let workerSession: { id: string; agentKind: EngineKind };
+        let releaseCreatedSession: (() => Promise<void>) | undefined;
+        try {
+          for (;;) {
+            const workerOpts = deps.buildCreateOptsWithStderr({
+              id: workerSessionId,
+              ...(modelGroup ? { modelGroupStart: modelGroup.token } : {}),
+              agentKind: agent,
+              ...workspacePlacement,
+              workingDir,
+              ...(workerLead.hiddenAt != null ? { hiddenAt: Date.now() } : {}),
+              ...(workerLead.remoteHostId ? { remoteHostId: workerLead.remoteHostId } : {}),
+              ...(workerAgentDeviceId ? { agentDeviceId: workerAgentDeviceId } : {}),
+              model: resolved.model,
+              providerId: resolved.providerId,
+              effort: resolved.effort as MakerSessionCreateOpts['effort'],
+              fastMode: resolved.fastMode,
+              permissionMode: route.permissionMode ?? resolveOrcaWorkerPermissionMode(params.workerPermissionMode),
+              title: orcaWorkerTitle(roleValue, labelValue),
+              orcaRole: 'worker',
+              vendorOptions: workerVendorOptions,
+            });
+
+            if (workerLead.remoteHostId && deps.ensureRemoteReadyForSessionStart) {
+              await deps.ensureRemoteReadyForSessionStart({ createOpts: workerOpts });
+            }
+            await assertCurrent?.();
+            if (rejectedSessionId) {
+              params.assertLease?.();
+              if (!reservationValid) throw new Error('worker creation reservation expired before retry');
+            }
+            try {
+              rejectedSessionId = undefined;
+              const bootstrapped = await deps.bootstrapSession(workerOpts, ...leaseArgs);
+              workerSession = bootstrapped.session;
+              releaseCreatedSession = bootstrapped.releaseIfCurrent;
+              break;
+            } catch (error) {
+              if (!isRemoteCapacityRejection(error) || !workerAgentDeviceId || agent === 'acp'
+                  || !modelGroup?.route || !deps.modelGroupStart?.retryNext) throw error;
+              rejectedSessionId = workerSessionId;
+              rejectedDevices.add(workerAgentDeviceId);
+              await assertCurrent?.();
+              params.assertLease?.();
+              const next = await deps.modelGroupStart.retryNext(modelGroup.token, new Set(), {
+                capacityRejectedDevices: rejectedDevices,
+              });
+              await assertCurrent?.();
+              params.assertLease?.();
+              if (!next || (next.route.agentDeviceId && rejectedDevices.has(next.route.agentDeviceId))) {
+                return { ok: false, errorCode: 'PROVIDER_ROUTE_UNAVAILABLE',
+                  message: 'Remote Worker capacity is full. No other eligible model source is available.' };
+              }
+              const retry = applyGroupRoute(next.route);
+              if (retry.agent === 'acp') throw error;
+              const location = resolveWorkerAgentDeviceId(retry, workerLead, deps.isSelfDeviceId);
+              if (!location.ok) return { ok: false, errorCode: 'INVALID_PARAMS', message: location.message };
+              const selected = await resolveBuiltinRoute({ ...retry, agent: retry.agent }, workerLead, location, true);
+              if (!selected.ok) return selected;
+              agent = retry.agent;
+              ({ workerAgentDeviceId, resolved } = selected.route);
+            }
+          }
+        } catch (err) {
+          const lost = createdWorktreeSessionId
+            ? await cleanupBootstrappedWorkerSession({ sessionId: createdWorktreeSessionId, assertLease: params.assertLease })
+            : workerCreationLeaseRejection(params.assertLease);
+          return toInternalFailure(lost ? lost.leaseError : err);
+        }
+
+        const renewed = reservationValid
+          ? await deps.renewWorkerCreationReservation(workerId, ORCA_WORKER_CREATION_RESERVATION_LEASE_MS).catch(() => false)
+          : false;
+        const abandonCreatedSession = (recordedWorkerId?: string) => cleanupBootstrappedWorkerSession({
+          sessionId: workerSession.id,
+          releaseCreatedSession,
+          recordedWorkerId,
+          assertLease: params.assertLease,
+        });
+        if (!renewed) {
+          const lost = await abandonCreatedSession();
+          if (lost) return toInternalFailure(lost.leaseError);
+          return { ok: false, errorCode: 'INTERNAL', message: 'worker creation reservation expired before persistence' };
+        }
+
+        try {
+          await assertCurrent?.();
+          params.assertLease?.();
+          await deps.addOrUpdateWorker({
+            id: workerId,
+            teamId: params.teamId,
+            sessionId: workerSession.id,
+            status: 'idle',
+            label: labelValue,
+            role: roleValue,
+            focused: false,
+          }, ...leaseArgs);
+        } catch (err) {
+          const lost = await abandonCreatedSession();
+          if (lost) return toInternalFailure(lost.leaseError);
+          if (isWorkerLabelConstraintError(err)) {
+            return { ok: false, errorCode: 'DUPLICATE_LABEL', message: `label "${labelValue}" already used in this team` };
+          }
+          return toInternalFailure(err);
+        }
+
+        try {
+          await assertCurrent?.();
+          params.assertLease?.();
+          await deps.markOrcaRoleIfNeeded(workerSession.id, 'worker', ...leaseArgs);
+          if (params.botId && deps.linkBotToCollabSession) {
+            params.assertLease?.();
+            const linked = await deps.linkBotToCollabSession(params.botId, workerSession.id, ...leaseArgs);
+            if (!linked) {
+              throw new Error(`companion ${params.botId} is no longer active`);
+            }
+          }
+          await assertCurrent?.();
+        } catch (err) {
+          const lost = await abandonCreatedSession(workerId);
+          return toInternalFailure(lost ? lost.leaseError : err);
+        }
+
+        onCreated?.(async () => { await assertCurrent?.(); }, releaseCreatedSession);
+        creationSucceeded = true;
+        return {
+          ok: true,
+          teamId: params.teamId,
+          workerId,
+          workerSessionId: workerSession.id,
+          workingDir,
+          ...(workerLead.hiddenAt != null ? { hidden: true } : {}),
+          ...(ownedWorktree ? { worktree: ownedWorktree, worktreeSource: worktreeSourceSelection } : {}),
+          softLimitExceeded,
+          limit: limitSnapshot(settings.workerHardLimit, reservation.occupiedSlotsBefore + 1),
+          resolved: {
+            agent,
+            model: resolved.model,
+            effort: resolved.effort,
+            fastMode: resolved.fastMode,
+            providerId: resolved.providerId,
+            ...(params.modelGroup && groupRoute ? { modelGroup: params.modelGroup } : {}),
+            role: roleValue,
+            label: labelValue,
+            agentDeviceId: workerAgentDeviceId,
+            remoteHostId: workerLead.remoteHostId,
+          },
+        };
+      } catch (err) {
+        if (!params.worktree) throw err;
+        return toInternalFailure(err);
+      } finally {
+        try {
+          if (rejectedSessionId && modelGroup) deps.modelGroupStart?.discardRejectedStart?.(modelGroup.token, rejectedSessionId);
+          if (createdWorktreeSessionId && !creationSucceeded && !workerCreationLeaseRejection(params.assertLease)) {
+            await deps.discardWorkerWorktree!(createdWorktreeSessionId, ...(params.assertLease ? [params.assertLease] : []));
+          }
+        } finally {
+          clearInterval(renewalTimer);
+          await deps.releaseWorkerCreationReservation(workerId).catch(() => undefined);
+        }
+      }
+    }
+  }
+
+  async function resolveBuiltinRoute(
+    params: OrcaWorkerCreateInTeamParams & { agent: AgentKind },
+    lead: OrcaLeadSessionSnapshot,
+    workerLocation: { agentDeviceId: string | null },
+    groupRoute: boolean,
+    rememberedRouting?: OrcaWorkerProviderRoutingContext,
+  ): Promise<{ ok: true; route: WorkerRoute } | Extract<OrcaWorkerCreationResult, { ok: false }>> {
     const requestedSourceId =
       typeof params.providerId === 'string' && params.providerId.trim().length > 0
         ? params.providerId.trim()
@@ -1896,230 +2178,7 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
         ),
       };
     }
-    return finishWorkerCreation({ workingDir, worktreeSource, worktreeSourceSelection, workerAgentDeviceId, resolved });
-
-    async function finishWorkerCreation(route: {
-      workingDir: string;
-      worktreeSource?: string;
-      worktreeSourceSelection?: WorkerWorktreeSourceSelection;
-      workerAgentDeviceId: string | null | undefined;
-      resolved: { model: string; providerId: string | null; effort: string | null; fastMode: boolean | 'ultrafast' };
-      permissionMode?: OrcaWorkerPermissionMode;
-    }): Promise<OrcaWorkerCreationResult> {
-      let workingDir = route.workingDir;
-      const { worktreeSource, worktreeSourceSelection, workerAgentDeviceId, resolved } = route;
-      const workerId = deps.createId();
-      let reservation:
-        | { ok: true; occupiedSlotsBefore: number }
-        | { ok: false; errorCode: 'DUPLICATE_LABEL' | 'WORKER_CREATION_IN_PROGRESS' | 'WORKER_LIMIT_HARD_EXCEEDED' };
-      try {
-        const admit = async () => {
-          const limits = await deps.readCollaborationSettings();
-          await assertCurrent?.();
-          settings.workerHardLimit = limits.workerHardLimit;
-          settings.workerSoftLimit = limits.workerSoftLimit;
-          return deps.reserveWorkerCreation({
-            reservationId: workerId,
-            teamId: params.teamId,
-            label: labelValue,
-            hardLimit: settings.workerHardLimit,
-            leaseMs: ORCA_WORKER_CREATION_RESERVATION_LEASE_MS,
-          });
-        };
-        reservation = deps.withLeadSendLock
-          ? await deps.withLeadSendLock(params.leadSessionId, admit)
-          : await admit();
-      } catch (err) {
-        return toInternalFailure(err);
-      }
-      if (!reservation.ok) {
-        if (reservation.errorCode === 'DUPLICATE_LABEL') {
-          return { ok: false, errorCode: 'DUPLICATE_LABEL', message: `label "${labelValue}" already used in this team` };
-        }
-        if (reservation.errorCode === 'WORKER_CREATION_IN_PROGRESS') {
-          return { ok: false, errorCode: 'WORKER_CREATION_IN_PROGRESS', message: `label "${labelValue}" is currently being created` };
-        }
-        return {
-          ok: false,
-          errorCode: 'WORKER_LIMIT_HARD_EXCEEDED',
-          message: `hard limit ${settings.workerHardLimit} reached`,
-          limit: limitSnapshot(settings.workerHardLimit, settings.workerHardLimit),
-        };
-      }
-      const softLimitExceeded = reservation.occupiedSlotsBefore >= settings.workerSoftLimit;
-      let reservationValid = true;
-      const renewalTimer = setInterval(() => {
-        void deps.renewWorkerCreationReservation(workerId, ORCA_WORKER_CREATION_RESERVATION_LEASE_MS)
-          .then((renewed) => { if (!renewed) reservationValid = false; })
-          .catch(() => { reservationValid = false; });
-      }, Math.floor(ORCA_WORKER_CREATION_RESERVATION_LEASE_MS / 3));
-      renewalTimer.unref?.();
-
-      let createdWorktreeSessionId: string | undefined;
-      let ownedWorktree: WorkerOwnedWorktree | undefined;
-      let creationSucceeded = false;
-      try {
-        await assertCurrent?.();
-        const workerSessionId = deps.createSessionId();
-        if (params.workerDialogue === true) {
-          workingDir = deps.allocateDialogueWorkspace!(workerSessionId, Date.now());
-        }
-        if (params.worktree) {
-          createdWorktreeSessionId = workerSessionId;
-          workingDir = await deps.createWorkerWorktree!(workerSessionId, workingDir, worktreeSource!);
-          try {
-            workingDir = await deps.resolveWorkerWorkingDir(workingDir, workerLead);
-          } catch {
-            return { ok: false, errorCode: 'INVALID_PARAMS', message: ORCA_WORKER_PROJECT_REJECTION_MESSAGES.workingDirUnavailable };
-          }
-          ownedWorktree = deps.getWorkerWorktree!(workerSessionId);
-          if (!ownedWorktree) throw new Error('Worker worktree ownership metadata is unavailable');
-          await assertCurrent?.();
-        }
-        const workerVendorOptions = {
-          orcaRole: 'worker' as const,
-          orcaWorkflowId: params.teamId,
-          orcaLeadSessionId: params.leadSessionId,
-          orcaWorkerId: workerId,
-          orcaWorkerSessionId: workerSessionId,
-          ...(params.botId ? { collabBotId: params.botId } : {}),
-        };
-
-        const workspacePlacement = await resolveWorkerWorkspacePlacement(
-          params,
-          workerLead,
-          route.workingDir,
-          deps.canonicalizeDirectory,
-        );
-        const workerOpts = deps.buildCreateOptsWithStderr({
-          id: workerSessionId,
-          ...(modelGroup ? { modelGroupStart: modelGroup.token } : {}),
-          agentKind: params.agent,
-          ...workspacePlacement,
-          workingDir,
-          ...(workerLead.hiddenAt != null ? { hiddenAt: Date.now() } : {}),
-          ...(workerLead.remoteHostId ? { remoteHostId: workerLead.remoteHostId } : {}),
-          ...(workerAgentDeviceId ? { agentDeviceId: workerAgentDeviceId } : {}),
-          model: resolved.model,
-          providerId: resolved.providerId,
-          effort: resolved.effort as MakerSessionCreateOpts['effort'],
-          fastMode: resolved.fastMode,
-          permissionMode: route.permissionMode ?? resolveOrcaWorkerPermissionMode(params.workerPermissionMode),
-          title: orcaWorkerTitle(roleValue, labelValue),
-          orcaRole: 'worker',
-          vendorOptions: workerVendorOptions,
-        });
-
-        const leaseArgs: [check?: () => void] = params.assertLease ? [params.assertLease] : [];
-        let workerSession: { id: string; agentKind: EngineKind };
-        let releaseCreatedSession: (() => Promise<void>) | undefined;
-        try {
-          if (workerLead.remoteHostId && deps.ensureRemoteReadyForSessionStart) {
-            await deps.ensureRemoteReadyForSessionStart({ createOpts: workerOpts });
-          }
-          await assertCurrent?.();
-          const bootstrapped = await deps.bootstrapSession(workerOpts, ...leaseArgs);
-          workerSession = bootstrapped.session;
-          releaseCreatedSession = bootstrapped.releaseIfCurrent;
-        } catch (err) {
-          const lost = createdWorktreeSessionId
-            ? await cleanupBootstrappedWorkerSession({ sessionId: createdWorktreeSessionId, assertLease: params.assertLease })
-            : workerCreationLeaseRejection(params.assertLease);
-          return toInternalFailure(lost ? lost.leaseError : err);
-        }
-
-        const renewed = reservationValid
-          ? await deps.renewWorkerCreationReservation(workerId, ORCA_WORKER_CREATION_RESERVATION_LEASE_MS).catch(() => false)
-          : false;
-        const abandonCreatedSession = (recordedWorkerId?: string) => cleanupBootstrappedWorkerSession({
-          sessionId: workerSession.id,
-          releaseCreatedSession,
-          recordedWorkerId,
-          assertLease: params.assertLease,
-        });
-        if (!renewed) {
-          const lost = await abandonCreatedSession();
-          if (lost) return toInternalFailure(lost.leaseError);
-          return { ok: false, errorCode: 'INTERNAL', message: 'worker creation reservation expired before persistence' };
-        }
-
-        try {
-          await assertCurrent?.();
-          params.assertLease?.();
-          await deps.addOrUpdateWorker({
-            id: workerId,
-            teamId: params.teamId,
-            sessionId: workerSession.id,
-            status: 'idle',
-            label: labelValue,
-            role: roleValue,
-            focused: false,
-          }, ...leaseArgs);
-        } catch (err) {
-          const lost = await abandonCreatedSession();
-          if (lost) return toInternalFailure(lost.leaseError);
-          if (isWorkerLabelConstraintError(err)) {
-            return { ok: false, errorCode: 'DUPLICATE_LABEL', message: `label "${labelValue}" already used in this team` };
-          }
-          return toInternalFailure(err);
-        }
-
-        try {
-          await assertCurrent?.();
-          params.assertLease?.();
-          await deps.markOrcaRoleIfNeeded(workerSession.id, 'worker', ...leaseArgs);
-          if (params.botId && deps.linkBotToCollabSession) {
-            params.assertLease?.();
-            const linked = await deps.linkBotToCollabSession(params.botId, workerSession.id, ...leaseArgs);
-            if (!linked) {
-              throw new Error(`companion ${params.botId} is no longer active`);
-            }
-          }
-          await assertCurrent?.();
-        } catch (err) {
-          const lost = await abandonCreatedSession(workerId);
-          return toInternalFailure(lost ? lost.leaseError : err);
-        }
-
-        onCreated?.(async () => { await assertCurrent?.(); }, releaseCreatedSession);
-        creationSucceeded = true;
-        return {
-          ok: true,
-          teamId: params.teamId,
-          workerId,
-          workerSessionId: workerSession.id,
-          workingDir,
-          ...(workerLead.hiddenAt != null ? { hidden: true } : {}),
-          ...(ownedWorktree ? { worktree: ownedWorktree, worktreeSource: worktreeSourceSelection } : {}),
-          softLimitExceeded,
-          limit: limitSnapshot(settings.workerHardLimit, reservation.occupiedSlotsBefore + 1),
-          resolved: {
-            agent: params.agent,
-            model: resolved.model,
-            effort: resolved.effort,
-            fastMode: resolved.fastMode,
-            providerId: resolved.providerId,
-            ...(params.modelGroup && groupRoute ? { modelGroup: params.modelGroup } : {}),
-            role: roleValue,
-            label: labelValue,
-            agentDeviceId: workerAgentDeviceId,
-            remoteHostId: workerLead.remoteHostId,
-          },
-        };
-      } catch (err) {
-        if (!params.worktree) throw err;
-        return toInternalFailure(err);
-      } finally {
-        try {
-          if (createdWorktreeSessionId && !creationSucceeded && !workerCreationLeaseRejection(params.assertLease)) {
-            await deps.discardWorkerWorktree!(createdWorktreeSessionId, ...(params.assertLease ? [params.assertLease] : []));
-          }
-        } finally {
-          clearInterval(renewalTimer);
-          await deps.releaseWorkerCreationReservation(workerId).catch(() => undefined);
-        }
-      }
-    }
+    return { ok: true, route: { workingDir, worktreeSource, worktreeSourceSelection, workerAgentDeviceId, resolved } };
   }
 
   return {
