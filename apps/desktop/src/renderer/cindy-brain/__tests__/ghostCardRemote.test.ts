@@ -1576,4 +1576,123 @@ describe('remote plugin cards', () => {
     await flush();
     expect(deferredLists).toHaveLength(0);
   });
+
+  it('recovers a first-push spawn pushed while an evicted root card is still loading without another push', async () => {
+    const { api, push } = stubApi();
+    const release = retainRemoteCardSession('host', 'loading-root-task');
+    ensureRemoteCard('host', 'loading-root-task', 'loading-root');
+    await flush();
+    expect(getGhostCardEntry('loading-root')?.status).toBe('ready');
+    release();
+
+    for (let i = 0; i < MAX_REMOTE_CACHE_CARDS + 10; i += 1) {
+      ensureRemoteCard('host', `evict-root-${i}`, `evict-root-card-${i}`);
+    }
+    await flush();
+    expect(getGhostCardEntry('loading-root')).toBeUndefined();
+
+    let resolveRoot!: () => void;
+    api.ghosts.getRemoteCard.mockImplementation((_device: string, _session: string, callId: string) => {
+      if (callId === 'loading-root') {
+        return new Promise((resolve) => {
+          resolveRoot = () => resolve({
+            card: { ghostId: 'cindy-github', html: '<p>loading-root</p>', height: 120, revision: 'rev-root', externalLinks: false },
+          });
+        });
+      }
+      return Promise.resolve({
+        card: { ghostId: 'cindy-github', html: `<p>${callId}</p>`, height: 120, revision: `rev-${callId}`, externalLinks: false },
+      });
+    });
+
+    const reopen = retainRemoteCardSession('host', 'loading-root-task');
+    ensureRemoteCard('host', 'loading-root-task', 'loading-root');
+    expect(getGhostCardEntry('loading-root')?.status).toBe('loading');
+
+    push({
+      deviceId: 'host',
+      channel: REMOTE_RESOURCE_CHANGED_CHANNEL,
+      payload: {
+        collectionId: 'plugin-results',
+        resourceRefs: [{
+          collectionId: 'plugin-results',
+          kind: 'card',
+          id: JSON.stringify(['loading-root-task', 'loading-root::sp-while-loading']),
+        }],
+      },
+    });
+    expect(getGhostCardEntry('loading-root::sp-while-loading')).toBeUndefined();
+
+    resolveRoot();
+    await vi.waitFor(() => {
+      expect(getGhostCardEntry('loading-root')?.status).toBe('ready');
+      expect(listSpawnCards('loading-root').map((item) => item.callId)).toEqual(['loading-root::sp-while-loading']);
+    });
+    expect(api.deviceLink.invoke).not.toHaveBeenCalled();
+    reopen();
+  });
+
+  it('preserves per-device in-flight concurrency accounting across data owner switches while isolating stale writebacks', async () => {
+    setDataOwnerGeneration('owner-a', 1);
+    const { api } = stubApi();
+    let active = 0;
+    let maxActive = 0;
+    const oldDeferred: Array<{ callId: string; finish: () => void }> = [];
+    const newDeferred: Array<{ callId: string; finish: () => void }> = [];
+
+    api.ghosts.getRemoteCard.mockImplementation((_device: string, _session: string, callId: string) => new Promise((resolve) => {
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      const bucket = callId.startsWith('old-') ? oldDeferred : newDeferred;
+      bucket.push({
+        callId,
+        finish: () => {
+          active -= 1;
+          resolve({
+            card: { ghostId: 'cindy-github', html: `<p>${callId}</p>`, height: 120, revision: `rev-${callId}`, externalLinks: false },
+          });
+        },
+      });
+    }));
+
+    for (let i = 0; i < MAX_REMOTE_RESTORE_CONCURRENCY + 2; i += 1) {
+      ensureRemoteCard('host', 'owner-a-session', `old-card-${i}`);
+    }
+    expect(oldDeferred).toHaveLength(MAX_REMOTE_RESTORE_CONCURRENCY);
+    expect(active).toBe(MAX_REMOTE_RESTORE_CONCURRENCY);
+
+    setDataOwnerGeneration('owner-b', 2);
+
+    for (let i = 0; i < MAX_REMOTE_RESTORE_CONCURRENCY; i += 1) {
+      ensureRemoteCard('host', 'owner-b-session', `new-card-${i}`);
+    }
+    expect(newDeferred).toHaveLength(0);
+    expect(active).toBe(MAX_REMOTE_RESTORE_CONCURRENCY);
+    expect(maxActive).toBe(MAX_REMOTE_RESTORE_CONCURRENCY);
+
+    while (oldDeferred.length > 0) {
+      oldDeferred.shift()!.finish();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(maxActive).toBeLessThanOrEqual(MAX_REMOTE_RESTORE_CONCURRENCY);
+    }
+
+    await vi.waitFor(() => {
+      expect(newDeferred).toHaveLength(MAX_REMOTE_RESTORE_CONCURRENCY);
+    });
+    expect(maxActive).toBeLessThanOrEqual(MAX_REMOTE_RESTORE_CONCURRENCY);
+
+    for (let i = 0; i < MAX_REMOTE_RESTORE_CONCURRENCY + 2; i += 1) {
+      expect(getGhostCardEntry(`old-card-${i}`)?.status).not.toBe('ready');
+    }
+
+    for (const item of newDeferred.splice(0)) item.finish();
+    await flush();
+
+    for (let i = 0; i < MAX_REMOTE_RESTORE_CONCURRENCY; i += 1) {
+      expect(getGhostCardEntry(`new-card-${i}`)?.status).toBe('ready');
+    }
+    expect(active).toBe(0);
+    expect(maxActive).toBeLessThanOrEqual(MAX_REMOTE_RESTORE_CONCURRENCY);
+  });
 });
