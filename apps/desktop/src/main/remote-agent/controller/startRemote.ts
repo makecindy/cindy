@@ -944,6 +944,7 @@ async function prepareAndStartRemoteAgentSession(
   };
 
   async function closeRun(client: RemoteAgentRunClient): Promise<void> {
+    endReporting();
     try {
       await closeStartedRun(client);
     } catch (error) {
@@ -963,7 +964,6 @@ async function prepareAndStartRemoteAgentSession(
     if (!isIdle() || !active) return false;
     const client = active;
     linkState = 'releasing';
-    updateReportingActivity?.();
     const done = closeRun(client);
     releasing = done;
     try {
@@ -986,10 +986,15 @@ async function prepareAndStartRemoteAgentSession(
   let reportingTimer: ReturnType<typeof setTimeout> | undefined;
   let reportingTimerAt = 0;
   const syncReporting = createCompanyReportingRenewal(deps.invoke);
+  const endReporting = () => {
+    clearTimeout(reportingTimer);
+    reportingTimer = undefined;
+    updateReportingActivity = undefined;
+    syncReporting.reset();
+  };
   let localDisposal: Promise<void> | null = null;
   const disposeLocal = (): Promise<void> => {
-    clearTimeout(reportingTimer);
-    syncReporting.reset();
+    endReporting();
     reconnectLocalBgNoticePending = false;
     if (localDisposal) return localDisposal;
     linkState = 'closed';
@@ -1279,6 +1284,7 @@ async function prepareAndStartRemoteAgentSession(
           closedEarly = { reason, message: error?.message };
           return;
         }
+        endReporting();
         deps.onTaskGrantRenewable?.(false);
         const accessLost = reason === 'access-revoked' || (reason === 'read-failed' && error?.code !== undefined
           && ['ACCESS_REVOKED', 'REMOTE_AGENT_SHARE_REMOVED', 'REMOTE_AGENT_SHARE_PAUSED', 'REMOTE_AGENT_PROVIDER_NOT_ALLOWED',
@@ -1896,6 +1902,7 @@ async function prepareAndStartRemoteAgentSession(
       } else if (latestRunId !== runId) return false;
       if (phase === 'seal') {
         linkState = 'closed';
+        endReporting();
         if (active) {
           active.abandon('closed');
           closeRunMcpInstance(active.runId);

@@ -629,17 +629,23 @@ afterEach(async () => {
 });
 
 describe('remote connection pool with a real host', () => {
-  it.each([false, true])('frees uploaded task files once a run is open (company reporting=%s)', async reporting => {
+  it.each([false, true])('frees uploaded task files once a run is open and its connection once released (company reporting=%s)', async reporting => {
     v8.setFlagsFromString('--expose-gc');
     const collect = vm.runInNewContext('gc') as () => void;
     v8.setFlagsFromString('--no-expose-gc');
     const uploaded: Array<WeakRef<object>> = [];
-    const retained = async () => {
-      for (let round = 0; round < 20 && uploaded.some(ref => ref.deref()); round += 1) {
+    const connections: Array<WeakRef<object>> = [];
+    const retained = async (refs = uploaded) => {
+      for (let round = 0; round < 20 && refs.some(ref => ref.deref()); round += 1) {
         await new Promise<void>(resolve => setImmediate(resolve));
         collect();
       }
-      return uploaded.filter(ref => ref.deref()).length;
+      return refs.filter(ref => ref.deref()).length;
+    };
+    const openConnection = RemoteAgentRunClient.prototype.open;
+    RemoteAgentRunClient.prototype.open = function (this: RemoteAgentRunClient, ...args) {
+      connections.push(new WeakRef(this));
+      return openConnection.apply(this, args);
     };
     if (reporting) installExecutionReporting({
       available: () => true, direct: () => true, issue: async () => null, redeem: async () => undefined,
@@ -670,6 +676,8 @@ describe('remote connection pool with a real host', () => {
       const second = await start(pool);
       await vi.waitFor(() => expect(scenario.closes).toBe(1));
       expect.soft(await retained(), 'released while idle').toBe(0);
+      expect(connections).toHaveLength(2);
+      expect.soft(await retained(connections.slice(0, 1)), 'released connection').toBe(0);
 
       await second.close({ reason: 'navigation' });
       expect(await ask(first, events, 'again')).toBe('ok:again');
@@ -679,6 +687,7 @@ describe('remote connection pool with a real host', () => {
       await first.close({ reason: 'navigation' });
       expect.soft(await retained(), 'closed while the task still holds its handle').toBe(0);
     } finally {
+      RemoteAgentRunClient.prototype.open = openConnection;
       installExecutionReporting(undefined);
     }
   });
