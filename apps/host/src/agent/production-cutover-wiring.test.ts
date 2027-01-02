@@ -438,23 +438,28 @@ test('a slow SQLite program still writes the Desktop close receipt, but only wit
   Reflect.set(childProcess, 'execFile', Object.assign(() => assert.fail('unexpected program'), { [promisify.custom]: replaced }));
   syncBuiltinESMExports();
   t.after(() => { childProcess.execFile = execFile; syncBuiltinESMExports(); });
-  const retire = (name: string, slow: string, closing = 0) => {
+  let clock = 0;
+  t.mock.method(performance, 'now', () => clock);
+  const retire = (name: string, slow: string, closing = 0, checking = 0) => {
     const profile = join(root, name);
     mkdirSync(profile);
     writeFileSync(program, '#!/bin/sh\n' + slow, { mode: 0o700 });
-    return retireDesktopTransports(profile, () => ({ dataOwnerId: 'local-v1', generation: 1 }), () => true, async () => {
-      const now = performance.now;
-      if (closing) t.mock.method(performance, 'now', () => now.call(performance) + closing);
-    }).finally(() => t.mock.restoreAll());
+    clock = 0;
+    let closed = false;
+    return retireDesktopTransports(profile, () => {
+      if (closed) clock = closing + checking;
+      return { dataOwnerId: 'local-v1', generation: 1 };
+    }, () => true, async () => { clock = closing; closed = true; });
   };
 
   await retire('slow', 'sleep 4; exec /usr/bin/sqlite3 "$@"');
-  assert.ok(limits[0] > 7_000 && limits[0] <= 10_000, String(limits));
   assert.deepEqual(readdirSync(join(root, 'slow')), ['handover-reboot.sqlite']);
 
-  await assert.rejects(retire('late', 'exec sleep 20', 8_000), { killed: true });
-  assert.ok(limits[1] > 3_000 && limits[1] <= 5_000, String(limits));
-  assert.deepEqual(readdirSync(join(root, 'late')), []);
+  for (const [name, closing, checking] of [['late', 8_000, 0], ['spent', 9_000, 4_000], ['overdue', 9_000, 5_000]] as const) {
+    await assert.rejects(retire(name, 'exec sleep 20', closing, checking), { killed: true });
+    assert.deepEqual(readdirSync(join(root, name)), []);
+  }
+  assert.deepEqual(limits, [10_000, 5_000, 1, 1]);
 });
 
 test('first admission consumes a scoped Desktop close receipt and a clean shutdown permits a new lease', {
