@@ -4522,11 +4522,15 @@ describe('sendToSessionInternal two-phase worktree provisioning wiring', () => {
   it('removes worktree even when async provisioning aborts or fails after handoff', async () => {
     const dbRows = new Map<string, Record<string, unknown>>();
     const deletedRows: string[] = [];
+    const removedWorktrees: string[] = [];
     let uuidSeq = 0;
 
     const runScenario = async (mode: 'abort' | 'throw') => {
       const cancelProvisioning = vi.fn();
-      const removeWorktreeForSession = vi.fn(async () => undefined);
+      const removeWorktreeForSession = vi.fn(async (id: string) => {
+        if (dbRows.has(id)) return;
+        removedWorktrees.push(id);
+      });
       const caller = new AbortController();
       const h = botTaskDispatchHarness(
         {},
@@ -4588,11 +4592,14 @@ describe('sendToSessionInternal two-phase worktree provisioning wiring', () => {
     expect(aborted.cancelProvisioning).toHaveBeenCalledWith(aborted.id);
     expect(aborted.removeWorktreeForSession).toHaveBeenCalledWith(aborted.id);
     expect(deletedRows).toContain(aborted.id);
+    expect(removedWorktrees).toContain(aborted.id);
 
     const threw = await runScenario('throw');
     expect(threw.res).toMatchObject({ ok: false, errorCode: 'AGENT_NOT_READY' });
     expect(threw.cancelProvisioning).toHaveBeenCalledWith(threw.id);
     expect(threw.removeWorktreeForSession).toHaveBeenCalledWith(threw.id);
+    expect(deletedRows).toContain(threw.id);
+    expect(removedWorktrees).toContain(threw.id);
   });
 
   it.each(['manual', 'route'])('queues task-to-task input for a saved %s pick', async (kind) => {

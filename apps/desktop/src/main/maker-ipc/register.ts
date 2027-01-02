@@ -9647,8 +9647,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           onNameSelected,
         },
       ),
-    discardOrphanWorktree: async (sessionId) => {
-      await worktreeManager.removeWorktreeForSession(sessionId);
+    discardOrphanWorktree: async (sessionId, worktreePath) => {
+      await worktreeManager.discardPrecreatedWorktree(sessionId, worktreePath, {
+        canRemove: async () => !isAppSessionBoundaryPending(),
+      });
     },
     isQueueBusy: async (baseRepo) =>
       isWorktreeCreationQueueBusy(baseRepo, await shouldUseMultibox(baseRepo, { purpose: 'create' })),
@@ -16716,8 +16718,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                 if (provOutcome.state === 'provisioning') {
                   handoffProvisioningHolder.cancelProvisioning(provisionedSessionId);
                 }
-                await worktreeManager.removeWorktreeForSession(provisionedSessionId).catch(() => undefined);
                 await rollbackNewTask(provisionedSessionId);
+                await worktreeManager.removeWorktreeForSession(provisionedSessionId).catch(() => undefined);
                 return cancelledResult();
               }
               if (provOutcome.state === 'provisioning') {
@@ -16855,6 +16857,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               if (provOutcome.state === 'provisioning') {
                 handoffProvisioningHolder.cancelProvisioning(provisionedSessionId);
               }
+              await rollbackNewTask(provisionedSessionId);
               await worktreeManager.removeWorktreeForSession(provisionedSessionId).catch(() => undefined);
               throw provErr;
             }
