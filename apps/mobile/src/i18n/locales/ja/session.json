@@ -416,6 +416,8 @@
     "taskMoved": "このタスクは {{name}} で続いています。ここは読み取り専用です。",
     "taskMoving": "{{name}} に移動中…移動が終わるまで新しいメッセージは受け付けません。",
     "backgroundTasksRunning": "バックグラウンドで実行中（{{taskCount}} 件）…",
+    "backgroundTasksStalled": "停止している可能性あり（{{taskCount}} 件）",
+    "backgroundTasksStopAccessibility": "応答のないバックグラウンドコマンドを停止",
     "thinking": "考えています…",
     "replyStreaming": "生成中…",
     "tokenCount": "{{tokens}} tok",

@@ -414,6 +414,8 @@
   },
   "screen": {
     "backgroundTasksRunning": "Running in the background ({{taskCount}})…",
+    "backgroundTasksStalled": "Possibly stuck ({{taskCount}})",
+    "backgroundTasksStopAccessibility": "Stop the background commands that may be stuck",
     "thinking": "Thinking…",
     "replyStreaming": "Generating…",
     "tokenCount": "{{tokens}} tok",

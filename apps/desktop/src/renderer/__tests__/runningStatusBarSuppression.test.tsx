@@ -2,11 +2,12 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import ts from 'typescript';
 import type { TokenSpeedSnapshot } from '@cindy/maker-shared/usage-format';
 import { afterEach, expect, it, vi } from 'vitest';
 import { formatSessionDuration } from '@/lib/sessionDurationFormat';
+import { useAllBackgroundWorkStalled } from '@/hooks/useAllBackgroundWorkStalled';
 import { useInViewport } from '@/hooks/useInViewport';
 import { Tip } from '@/components/ui/tooltip';
 import { RunningTokenCount } from '@/features/cc-agent/RunningTokenCount';
@@ -56,6 +57,8 @@ const deps = {
   useTranslation: () => ({ t: (key: string) => key }),
   useReducedMotion: vi.fn(() => true),
   useInViewport,
+  useAllBackgroundWorkStalled,
+  BackgroundCommandsPopover: ({ children }: { children: React.ReactNode }) => children,
   useRunningIndicatorPreference: () => ({ style: 'sparkle', setStyle: () => {} }),
   RunningIndicator: ({ reducedMotion }: { reducedMotion: boolean }) => <i data-indicator-still={String(reducedMotion)} />,
   useIndicatorAccent: () => undefined,
@@ -407,6 +410,30 @@ it.each([
   />);
   expect(screen.getByText(statusKey)).toBeTruthy();
   expect(container.querySelector('.status-bar-shimmer') !== null).toBe(shimmers);
+});
+
+it.each([
+  ['all work commands are silent', { a: 300_000, b: 300_000 }, true],
+  ['one command still prints', { a: 300_000, b: 1_000 }, false],
+])('possibly stuck status: %s', async (_label, ages: Record<string, number>, stalled) => {
+  const readTail = vi.fn(async (_sessionId: string, taskId: string) => (
+    { ok: true as const, text: '', size: 0, ageMs: ages[taskId], truncated: false }
+  ));
+  const previousApi = window.electronAPI;
+  window.electronAPI = { ...previousApi, maker: { ...previousApi?.maker, readBackgroundTaskOutputTail: readTail } } as never;
+  try {
+    const Bar = RunningStatusBar as React.ComponentType<Record<string, unknown>>;
+    const { container } = render(<Bar
+      visible status="Done" startedAt={1} tokenUsage={0} outputTokens={0} generationDurationMs={0}
+      backgroundTasksRunning backgroundBashOnlyCount={3} backgroundBashWorkCount={2}
+      backgroundCommands={{ sessionId: 's', tasks: [{ taskId: 'a' }, { taskId: 'b' }, { taskId: 'dev', service: true }] }}
+    />);
+    await waitFor(() => expect(readTail).toHaveBeenCalledTimes(2));
+    expect(await screen.findByText(stalled ? 'chat.backgroundActivity.bashStalledStatus' : 'chat.backgroundActivity.bashWorkStatus')).toBeTruthy();
+    expect(container.querySelector('.status-bar-shimmer') !== null).toBe(!stalled);
+  } finally {
+    window.electronAPI = previousApi;
+  }
 });
 
 it('shows streamed token count while tokenSpeed is warming up with rate 0', () => {

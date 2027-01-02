@@ -21228,6 +21228,8 @@
       "bashWorkStatus_one": "正在背景工作（{{count}} 個命令）…",
       "bashServiceStatus_one": "背景服務執行中（{{count}} 個）",
       "bashWorkStatus_other": "正在背景工作（{{count}} 個命令）…",
+      "bashStalledStatus_one": "可能卡住了（{{count}} 個背景命令）",
+      "bashStalledStatus_other": "可能卡住了（{{count}} 個背景命令）",
       "bashServiceStatus_other": "背景服務執行中（{{count}} 個）",
       "stopAll": "全部停止",
       "stopAllTitle": "關閉該任務的背景處理程序，停止全部背景作業（任務可繼續使用）",

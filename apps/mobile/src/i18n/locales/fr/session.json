@@ -417,6 +417,8 @@
   },
   "screen": {
     "backgroundTasksRunning": "En cours en arrière-plan ({{taskCount}})…",
+    "backgroundTasksStalled": "Blocage possible ({{taskCount}})",
+    "backgroundTasksStopAccessibility": "Arrêter les commandes en arrière-plan peut-être bloquées",
     "thinking": "Réflexion…",
     "replyStreaming": "Génération…",
     "tokenCount": "{{tokens}} tok",

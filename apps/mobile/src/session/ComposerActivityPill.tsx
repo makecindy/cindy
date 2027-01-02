@@ -6,16 +6,17 @@ import { BlurBackdrop, FLOATING_CHROME_BLUR_INTENSITY } from '@/session/BlurBack
 import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { fontWeight, iconSize, iconStroke, lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
 
-export function ComposerActivityPill({ label, live = false, tabularNums = false, children }: {
+export function ComposerActivityPill({ label, live = false, tabularNums = false, interactive = false, children }: {
   label: string;
   live?: boolean;
   tabularNums?: boolean;
+  interactive?: boolean;
   children?: ReactNode;
 }) {
   const styles = useThemedStyles(makeComposerActivityPillStyles);
   const { colors } = useTheme();
   return (
-    <View pointerEvents="none" style={[styles.composerActivityPill, styles.composerActivityPrimary]}>
+    <View pointerEvents={interactive ? 'box-none' : 'none'} style={[styles.composerActivityPill, styles.composerActivityPrimary]}>
       <BlurBackdrop intensity={FLOATING_CHROME_BLUR_INTENSITY} overlayColor={composerActivityPillOverlayColor(colors)} style={styles.composerActivityPillBackdrop} />
       <Sparkles color={colors.statusAccent} size={iconSize.sm} strokeWidth={iconStroke.regular} />
       <Text

@@ -21220,6 +21220,8 @@
       "bashWorkStatus_one": "后台犹作（令 {{count}} 道）…",
       "bashServiceStatus_one": "后台常役方行（{{count}} 件）",
       "bashWorkStatus_other": "后台犹作（令 {{count}} 道）…",
+      "bashStalledStatus_one": "恐已滞（后台令 {{count}} 道）",
+      "bashStalledStatus_other": "恐已滞（后台令 {{count}} 道）",
       "bashServiceStatus_other": "后台常役方行（{{count}} 件）",
       "stopAll": "尽止",
       "stopAllTitle": "阖此差事之后台进程，尽止后台作业（差事仍可续用）",

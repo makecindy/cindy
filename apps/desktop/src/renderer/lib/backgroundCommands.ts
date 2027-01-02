@@ -2,7 +2,7 @@ import { backgroundBashResultIndicatesRunning } from '@cindy/maker-shared/agent-
 
 import type { AgentTaskUpdate, ChatMessage } from './makerChatStore';
 
-export const BACKGROUND_COMMAND_STALL_MS = 5 * 60_000;
+export { BACKGROUND_COMMAND_STALL_MS, isBackgroundCommandStalled } from '@cindy/maker-shared/agent-task';
 
 const TITLE_MAX = 96;
 
@@ -127,19 +127,6 @@ export function parseBackgroundCommandExitCode(summary: string | undefined): num
   if (!match) return undefined;
   const code = Number(match[1]);
   return Number.isInteger(code) ? code : undefined;
-}
-
-export function isBackgroundCommandStalled(input: {
-  running: boolean;
-  service: boolean;
-  ageMs: number | undefined;
-}): boolean {
-  return (
-    input.running &&
-    !input.service &&
-    typeof input.ageMs === 'number' &&
-    input.ageMs >= BACKGROUND_COMMAND_STALL_MS
-  );
 }
 
 const SERVICE_URL_PATTERN =

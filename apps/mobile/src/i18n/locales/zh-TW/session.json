@@ -416,6 +416,8 @@
     "taskMoved": "此任務已移到 {{name}} 繼續，這裡唯讀。",
     "taskMoving": "正在移到 {{name}}…移動結束前不接收新訊息。",
     "backgroundTasksRunning": "背景任務執行中（{{taskCount}} 項）…",
+    "backgroundTasksStalled": "可能卡住了（{{taskCount}} 項）",
+    "backgroundTasksStopAccessibility": "停止可能卡住的背景命令",
     "thinking": "思考中…",
     "replyStreaming": "正在生成…",
     "tokenCount": "{{tokens}} tok",

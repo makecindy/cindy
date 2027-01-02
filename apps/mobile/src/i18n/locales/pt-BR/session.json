@@ -419,6 +419,8 @@
     "taskMoved": "Esta tarefa agora continua em {{name}}. Esta cópia é somente leitura.",
     "taskMoving": "Movendo para {{name}}… Ela não aceita novas mensagens até a mudança terminar.",
     "backgroundTasksRunning": "Executando em segundo plano ({{taskCount}})…",
+    "backgroundTasksStalled": "Possível travamento ({{taskCount}})",
+    "backgroundTasksStopAccessibility": "Parar os comandos em segundo plano que podem estar travados",
     "thinking": "Raciocinando…",
     "replyStreaming": "Gerando…",
     "tokenCount": "{{tokens}} tok",
