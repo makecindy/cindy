@@ -70,6 +70,13 @@ afterEach(() => {
 });
 
 describe('设置 › 伙伴', () => {
+  it('anchors the permission guide without a control', () => {
+    const { container } = render(<BotsGlobalSettingsSection />);
+    const guide = container.querySelector('#settings-bot-permissions');
+    expect(guide?.textContent).toContain('bots.globalSettings.permissionsHint');
+    expect(guide?.querySelector('button, input, select, [role="switch"]')).toBeNull();
+  });
+
   it('不再摆没人消费的通知开关', () => {
     const { container } = render(<BotsGlobalSettingsSection />);
 

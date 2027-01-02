@@ -43,6 +43,23 @@ const searchContext = { platform: 'win32', region: 'cn', mode: 'cloud', membersh
 } as const;
 
 describe('settings discoverability regressions', () => {
+  it('routes companion searches to the model panel and read-only permission guide on macOS', () => {
+    for (const mode of ['cloud', 'local'] as const) {
+      const documents = buildSettingsSearchDocuments(searchI18n.t, SETTINGS_SEARCH_ENTRIES.map(entry => entry.tab), {
+        ...searchContext, platform: 'darwin', mode,
+      });
+      for (const query of ['模型链', '伙伴模型链']) {
+        const result = searchSettings(documents, query)[0];
+        expect(result?.entry.id).toBe('modelGroups.buddies');
+        expect(resolveSettingsSearchTarget('model-groups', query)).toBe('settings-model-groups-buddies');
+      }
+      const permissions = searchSettings(documents, '伙伴权限');
+      expect(permissions[0]?.entry.id).toBe('general.botPermissions');
+      expect(resolveSettingsSearchTarget('general', 'general.botPermissions')).toBe('settings-bot-permissions');
+      expect(searchSettings(documents, '新任务默认权限')[0]?.entry.id).toBe('general.newChatPermission');
+    }
+  });
+
   it('only indexes the official WeCom card for a cloud account with a visible card', () => {
     for (const mode of ['cloud', 'local', 'signed-out'] as const) {
       for (const officialWecomVisible of [undefined, false, true]) {

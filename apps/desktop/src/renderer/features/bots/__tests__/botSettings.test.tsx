@@ -524,6 +524,19 @@ describe('Bot settings profile consolidation', () => {
     expect(mocks.updateBotProfile).toHaveBeenCalledTimes(2);
   });
 
+  it('shows the permission guide and the selected companion’s model without saving on navigation', async () => {
+    for (const name of ['Aster', 'Clover']) {
+      const own = { ...capabilities().modelChain[0]!, model: name + '-model' };
+      const view = renderSettings({ id: name, name, capabilities: capabilities({ modelChain: [own], modelChainOverride: [own] }) });
+      expect(screen.getByRole('heading', { name })).toBeTruthy();
+      expect(screen.getByText('bots.globalSettings.permissionsHint')).toBeTruthy();
+      await act(async () => { fireEvent.click(screen.getByText('bots.settingsTabs.model')); });
+      expect(screen.getByTestId('current-model').textContent).toBe(own.model);
+      view.unmount();
+    }
+    expect(mocks.updateBotProfile).not.toHaveBeenCalled();
+  });
+
   it('shows the current model read-only, says it follows the default, and opens the buddy model settings', async () => {
     mocks.defaultModelChain = capabilities().modelChain;
     renderSettings();
