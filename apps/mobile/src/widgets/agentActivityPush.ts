@@ -42,10 +42,12 @@ export interface ActivityRecoveryState {
   failure?: { enabled: boolean; until: number; delay: number };
   pendingRefreshActivity?: string | null;
   identity?: string;
+  acceptedIdentity?: string | null;
   lastRefreshAt?: number;
   wasStale?: boolean;
   contentKey?: string;
   expiryDeadline?: number;
+  terminalRejectedIdentity?: string;
 }
 export interface AgentActivityNative extends AgentActivitySink {
   isSupported?(): boolean;
@@ -212,13 +214,17 @@ export function startActivityPushSync(options: {
   let unsupported = false;
   let rejectedToken: string | undefined;
   let expiry: { activityId: string | null; timer: ReturnType<typeof setTimeout> } | undefined;
+  let lastExpiryActivityId: string | null | undefined;
   const recovery = options.recovery ?? {};
   const watchExpiry = (activityId: string | null, expired: boolean) => {
     if (expiry && (!expired || expiry.activityId !== activityId)) {
       clearTimeout(expiry.timer);
       expiry = undefined;
     }
-    if (!expired) recovery.expiryDeadline = undefined;
+    if (!expired || (lastExpiryActivityId !== undefined && lastExpiryActivityId !== activityId)) {
+      recovery.expiryDeadline = undefined;
+    }
+    lastExpiryActivityId = activityId;
     if (!expired || expiry) return;
     const deadline = recovery.expiryDeadline ??= Date.now() + EXPIRED_GRACE_MS;
     const timer = setTimeout(() => {
@@ -271,7 +277,10 @@ export function startActivityPushSync(options: {
       const effectiveEnabled = registration.enabled && !paused;
       const hasLiveActivity = isAndroid ? registration.active === true : !!registration.updateToken;
       if (accepted && !isAndroid && effectiveEnabled && !registration.dismissed && !hasLiveActivity) options.onRegistered(false);
-      if (unsupported) return;
+      if (unsupported) {
+        watchExpiry(registration.activityId, effectiveEnabled && registration.isStale === true && hasLiveActivity);
+        return;
+      }
       const environment = !isAndroid && effectiveEnabled
         ? await readIosPushEnvironment()
         : null;
@@ -301,8 +310,11 @@ export function startActivityPushSync(options: {
         mobileDebugLog("info", "lifecycle", "activity-recovered");
       recovery.wasStale = isStale === true;
       const expired = effectiveEnabled && isStale === true && hasLiveActivity;
-      const deferExpiryUntilRegistered = !isAndroid && expired && !accepted;
+      const acceptedForIdentity = recovery.acceptedIdentity === identity
+        || (options.initiallyRegistered === true && recovery.acceptedIdentity === undefined);
+      const deferExpiryUntilRegistered = !isAndroid && expired && !acceptedForIdentity;
       if (!deferExpiryUntilRegistered) watchExpiry(registration.activityId, expired);
+      else if (recovery.terminalRejectedIdentity === identity) watchExpiry(registration.activityId, true);
       const times = {
         confirmedAt: typeof confirmedAt === "number" && Number.isFinite(confirmedAt) ? confirmedAt : null,
         staleAt: typeof staleAt === "number" && Number.isFinite(staleAt) ? staleAt : null,
@@ -376,6 +388,10 @@ export function startActivityPushSync(options: {
       const token = await options.getAccessToken();
       assertCurrent();
       if (!token || token === rejectedToken) {
+        if (token) {
+          recovery.terminalRejectedIdentity = identity;
+          if (deferExpiryUntilRegistered) watchExpiry(registration.activityId, true);
+        }
         if (!accepted) options.onRegistered(false);
         return;
       }
@@ -428,11 +444,15 @@ export function startActivityPushSync(options: {
         if (refreshStale) recovery.pendingRefreshActivity = registration.activityId;
         const status = error && typeof error === "object" && "status" in error ? Number(error.status) : undefined;
         const needsUpdateToken = !isAndroid && sendPut && hasLiveActivity;
+        const isRetryableStatus = status === undefined || status === 408 || status === 429 || status >= 500;
+        if (!isRetryableStatus) recovery.terminalRejectedIdentity = identity;
         if ((accepted || deferredRegistration || paused || needsUpdateToken) && key !== last &&
             (trigger === "event" || AppState.currentState === "active") &&
-            (status === undefined || status === 408 || status === 429 || status >= 500)) {
+            isRetryableStatus) {
           backgroundDemand ||= trigger === "event";
           retryAfter(until - Date.now());
+        } else if (deferExpiryUntilRegistered && !isRetryableStatus) {
+          watchExpiry(registration.activityId, true);
         }
         throw error;
       }
@@ -442,6 +462,7 @@ export function startActivityPushSync(options: {
         recovery.pendingRefreshActivity = undefined;
       }
       recovery.failure = undefined;
+      recovery.terminalRejectedIdentity = undefined;
       deferredRegistration = false;
       backgroundDemand = false;
       clearTimeout(retry);
@@ -449,7 +470,11 @@ export function startActivityPushSync(options: {
       if (wantsRefresh && recovery.pendingRefreshActivity !== undefined) retryAfter(Math.max(0, refreshAt - Date.now()));
       last = key;
       accepted = sendPut;
-      if (deferExpiryUntilRegistered && accepted) watchExpiry(registration.activityId, true);
+      recovery.acceptedIdentity = sendPut ? identity : null;
+      if (deferExpiryUntilRegistered && sendPut) {
+        watchExpiry(registration.activityId, false);
+        watchExpiry(registration.activityId, true);
+      }
       if (sendPut) registeredOnceForGeneration = captured;
       const registeredWithBackground = sendPut && (isAndroid ? Boolean(normalizedFcmToken || directStream) : !!registration.updateToken);
       mobileDebugLog("info", "lifecycle", "activity-registration", {
