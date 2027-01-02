@@ -465,3 +465,43 @@ it('reports fixed standby service state codes without paths or launch details', 
     expect(Object.keys(diagnostic as object).sort()).toEqual(['code', 'stage']);
   }
 });
+
+it.runIf(process.platform !== 'win32')('replaces damaged macOS supervisor bundle when executable is missing or not executable', async () => {
+  const { installMacSupervisor, macSupervisorExecutable } = await import('../service/macStandby.js');
+  const bundleRelative = path.join('CindyRemoteDaemon.app', 'Contents', 'MacOS', 'CindyRemoteDaemon');
+  const sourceEntry = path.join(options.daemonRoot, 'versions', '0.1.0', bundleRelative);
+  await fs.mkdir(path.dirname(sourceEntry), { recursive: true });
+  await fs.writeFile(sourceEntry, 'signed supervisor', { mode: 0o755 });
+
+  const store = new VersionedDaemonStore(options.daemonRoot);
+  const installedExec = macSupervisorExecutable(store.paths);
+  await fs.mkdir(path.dirname(installedExec), { recursive: true });
+  await fs.writeFile(installedExec, 'non-exec', { mode: 0o644 });
+
+  runCommand.mockImplementation(async (file) =>
+    file.endsWith('/codesign') ? { ...ok, stdout: 'designated => identifier "test"' } : ok,
+  );
+
+  await installMacSupervisor(store.paths, () => true, runCommand);
+  expect(await fs.readFile(installedExec, 'utf8')).toBe('signed supervisor');
+
+  await fs.unlink(installedExec);
+  await installMacSupervisor(store.paths, () => true, runCommand);
+  expect(await fs.readFile(installedExec, 'utf8')).toBe('signed supervisor');
+});
+
+it('re-stages and activates missing installedVersion when macOS launchd job is already loaded', async () => {
+  const store = new VersionedDaemonStore(options.daemonRoot);
+  await fs.rm(store.paths.currentLink, { force: true });
+  await fs.rm(store.paths.currentPointerFile, { force: true });
+  expect(await store.readActiveVersion()).toBeNull();
+
+  runCommand.mockResolvedValueOnce({
+    ...ok,
+    stdout: [`\tpath = ${unitPath}`, `\tprogram = ${options.nodeExecutable}`, '\tstate = running', '\tpid = 234'].join('\n'),
+  });
+
+  const result = await installPlatformService(options);
+  expect(result).toMatchObject({ installedVersion: '0.1.0', registered: true });
+  expect(await store.readActiveVersion()).toBe('0.1.0');
+});

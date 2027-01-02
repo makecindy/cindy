@@ -47,11 +47,22 @@ export async function installMacSupervisor(
     if (error.code !== 'ENOENT') throw error;
     return null;
   });
+  let damaged = false;
   if (installed) {
     if (!installed.isDirectory()) throw new Error('REMOTE_DAEMON_SUPERVISOR_INVALID');
-    await fs.access(macSupervisorExecutable(paths), constants.X_OK);
-    await verify(app);
-    if (!refresh || await hasPermissionIcon(app) || !await hasPermissionIcon(source)) return;
+    const executableReady = await fs.access(macSupervisorExecutable(paths), constants.X_OK).then(
+      () => true,
+      (error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT' || error.code === 'EACCES' || error.code === 'ENOTDIR') return false;
+        throw error;
+      },
+    );
+    if (executableReady) {
+      await verify(app);
+      if (!refresh || await hasPermissionIcon(app) || !await hasPermissionIcon(source)) return;
+    } else {
+      damaged = true;
+    }
   }
   const staging = await fs.mkdtemp(path.join(paths.stateDir, '.supervisor-'));
   const copy = path.join(staging, BUNDLE);
@@ -63,7 +74,16 @@ export async function installMacSupervisor(
     await verify(copy);
     if (current !== await fs.realpath(paths.currentLink) || !authorized()) return;
     if (installed && refresh) await refresh(copy, app, current);
-    else await fs.rename(copy, app);
+    else if (damaged) {
+      const backup = path.join(staging, 'damaged-' + BUNDLE);
+      await fs.rename(app, backup);
+      try {
+        await fs.rename(copy, app);
+      } catch (error) {
+        await fs.rename(backup, app).catch(() => {});
+        throw error;
+      }
+    } else await fs.rename(copy, app);
   } finally {
     await fs.rm(staging, { recursive: true, force: true });
   }

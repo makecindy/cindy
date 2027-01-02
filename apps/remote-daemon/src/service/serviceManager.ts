@@ -333,9 +333,25 @@ export async function installPlatformService(
     const { authorized, recovery } = standby;
     if (!authorized() || plan === 'cooldown') return { spec: job.spec, installedVersion, registered: false, deferred: true };
     if (plan === 'observe' || plan === 'wait' || plan === 'scheduled') {
-      if (plan !== 'observe' && installedVersion && recovery.shouldCheckFiles(installedVersion)) {
-        if (macApp && !recovery.needsNodeRuntime) await installMacSupervisor(store.paths, authorized, runCommand);
-        else await repairStandbyFiles(store, options.nodeExecutable ? undefined : macNode, authorized);
+      if (plan !== 'observe') {
+        if (!installedVersion && options.release && authorized()) {
+          const sha256 =
+            options.release.sha256 ?? (await computeDirectorySha256(options.release.sourceDir));
+          if (authorized()) {
+            await store.stageVersion({
+              version: options.release.version,
+              sourceDir: options.release.sourceDir,
+              expectedSha256: sha256,
+              runningVersion: '0.0.0',
+            });
+            await store.activateStagedVersion('0.0.0');
+            installedVersion = options.release.version;
+          }
+        }
+        if (installedVersion && recovery.shouldCheckFiles(installedVersion)) {
+          if (macApp && !recovery.needsNodeRuntime) await installMacSupervisor(store.paths, authorized, runCommand);
+          else await repairStandbyFiles(store, options.nodeExecutable ? undefined : macNode, authorized);
+        }
       }
       return { spec: job.spec, installedVersion, registered: true, deferred: plan === 'scheduled' || !authorized() };
     }
