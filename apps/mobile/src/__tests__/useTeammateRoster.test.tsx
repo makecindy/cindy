@@ -917,3 +917,82 @@ it('probes newly appeared hosts when retrying a provisional directory alongside 
   expect(result.targets.map(target => target.deviceId)).toEqual(['main-mac']);
   expect(result.isHostPending(mainMac)).toBe(false);
 });
+
+it('starts a failed host recovery deadline immediately and expires it independently while a slow sibling manifest stays pending past 5s', async () => {
+  vi.useFakeTimers();
+  const hostA = { deviceId: 'host-a', deviceName: 'Host A' };
+  const hostB = { deviceId: 'host-b', deviceName: 'Host B' };
+  let resolveHostB!: (value: unknown) => void;
+  h.list.isOnline.mockReturnValue(false);
+  h.list.isHostPending.mockReturnValue(false);
+  h.link.readDeviceList.mockResolvedValue({
+    devices: [
+      { device: { deviceId: 'host-a', name: 'Host A' }, canOpen: true, state: 'online' },
+      { device: { deviceId: 'host-b', name: 'Host B' }, canOpen: true, state: 'online' },
+    ],
+  });
+  h.link.invoke.mockImplementation((device) => {
+    if (device === 'host-a') return Promise.reject(new Error('[DEVICE_UNRESPONSIVE] fast fail'));
+    return new Promise((resolve) => { resolveHostB = resolve; });
+  });
+
+  await render();
+  expect(result.isHostPending(hostA)).toBe(true);
+  expect(result.isHostPending(hostB)).toBe(true);
+
+  await act(async () => vi.advanceTimersByTimeAsync(REMOTE_RESOURCE_RECOVERY_PENDING_MS - 1));
+  expect(result.isHostPending(hostA)).toBe(true);
+  expect(result.isHostPending(hostB)).toBe(true);
+
+  await act(async () => vi.advanceTimersByTimeAsync(1));
+  expect(result.isHostPending(hostA)).toBe(false);
+  expect(result.isHostPending(hostB)).toBe(true);
+
+  await act(async () => vi.advanceTimersByTimeAsync(2_000));
+  expect(result.isHostPending(hostA)).toBe(false);
+  expect(result.isHostPending(hostB)).toBe(true);
+
+  await act(async () => resolveHostB({
+    protocolVersion: 1,
+    collections: [{ id: 'teammates', title: 'Buddies', resourceKind: 'bot', placement: 'home-scope' }],
+  }));
+  expect(result.targets.map(target => target.deviceId)).toEqual(['host-b']);
+  expect(result.isHostPending(hostA)).toBe(false);
+  expect(result.isHostPending(hostB)).toBe(false);
+});
+
+it('settles a non-retryable manifest failure immediately and expires provisional directory recovery independently while a slow sibling stays pending', async () => {
+  vi.useFakeTimers();
+  const hostA = { deviceId: 'host-a', deviceName: 'Host A' };
+  const hostB = { deviceId: 'host-b', deviceName: 'Host B' };
+  const absentC = { deviceId: 'host-c', deviceName: 'Host C' };
+  let resolveHostB!: (value: unknown) => void;
+  h.list.isOnline.mockReturnValue(false);
+  h.list.isHostPending.mockReturnValue(false);
+  h.link.readDeviceList.mockResolvedValue({
+    devices: [
+      { device: { deviceId: 'host-a', name: 'Host A' }, canOpen: true, state: 'online' },
+      { device: { deviceId: 'host-b', name: 'Host B' }, canOpen: true, state: 'online' },
+    ],
+    partial: true,
+  });
+  h.link.invoke.mockImplementation((device) => {
+    if (device === 'host-a') return Promise.reject(new Error('manifest read failed'));
+    return new Promise((resolve) => { resolveHostB = resolve; });
+  });
+
+  await render();
+  expect(result.isHostPending(hostA)).toBe(false);
+  expect(result.isHostPending(hostB)).toBe(true);
+  expect(result.isHostPending(absentC)).toBe(true);
+
+  await act(async () => vi.advanceTimersByTimeAsync(REMOTE_RESOURCE_RECOVERY_PENDING_MS));
+  expect(result.isHostPending(hostA)).toBe(false);
+  expect(result.isHostPending(absentC)).toBe(false);
+  expect(result.isHostPending(hostB)).toBe(true);
+
+  await act(async () => resolveHostB({ protocolVersion: 1, collections: [] }));
+  expect(result.isHostPending(hostA)).toBe(false);
+  expect(result.isHostPending(absentC)).toBe(false);
+  expect(result.isHostPending(hostB)).toBe(false);
+});
