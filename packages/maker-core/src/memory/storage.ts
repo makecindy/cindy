@@ -952,21 +952,100 @@ function freeformStemTitle(filename: string): string {
   return filename.replace(/\.md$/i, '').replace(/[_-]+/g, ' ').trim() || filename;
 }
 
-export function findCoreHeading(body: string): { start: number; end: number; indent: string; title: string } | null {
+function coreFrontmatterEnd(body: string): number {
+  if (!/^---[ \t]*\r?\n/.test(body)) return -1;
+  const end = body.search(/\n---[ \t]*(?=\r?\n|$)/);
+  if (end < 0) return -1;
+  try {
+    const data = load(body.slice(body.indexOf('\n') + 1, end));
+    return data && typeof data === 'object' && !Array.isArray(data) ? end : -1;
+  } catch {
+    return -1;
+  }
+}
+
+function coreCodeSpans(body: string) {
+  const blockStart = /^ {0,3}(?:<!--|~{3,}|`{3,}|#{1,6}(?:[ \t]|$)|>|(?:[-*+]|1[.)])[ \t]+)/;
+  const divider = /^ {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,}|=+[ \t]*)$/;
+  const nextLine = /\r?\n([^\r\n]*)/g;
+  const lastRun = new Map<number, number>();
+  let paragraphEnd = -1;
+  return {
+    width: 0,
+    runs(line: string, offset: number) {
+      if (offset < paragraphEnd) return lastRun;
+      paragraphEnd = offset + line.length;
+      if (!/^ {0,3}#{1,6}(?:[ \t]|$)/.test(line)) {
+        nextLine.lastIndex = paragraphEnd;
+        for (let next = nextLine.exec(body); next; next = nextLine.exec(body)) {
+          if (!next[1].trim() || blockStart.test(next[1]) || divider.test(next[1])) break;
+          paragraphEnd = nextLine.lastIndex;
+        }
+      }
+      lastRun.clear();
+      for (const run of body.slice(offset, paragraphEnd).matchAll(/`+/g)) lastRun.set(run[0].length, offset + run.index);
+      return lastRun;
+    },
+  };
+}
+
+export function coreCommentState(line: string, inComment = false, code = coreCodeSpans(line), offset = 0): 'none' | 'open' | 'closed' {
+  if (!inComment && !line.includes('<!--') && !line.includes('`')) return 'none';
+  const lastRun = code.runs(line, offset);
+  let state: 'none' | 'open' | 'closed' = inComment ? 'open' : 'none';
+  for (const match of line.matchAll(/`+|<!--|-->/g)) {
+    const token = match[0];
+    if (state === 'open') {
+      if (token === '-->') state = 'closed';
+      continue;
+    }
+    if (code.width) {
+      if (token[0] === '`' && token.length === code.width) code.width = 0;
+      continue;
+    }
+    let start = match.index;
+    while (line[start - 1] === '\\') start--;
+    const escaped = (match.index - start) % 2 === 1;
+    if (token === '<!--' && !escaped) state = 'open';
+    if (token[0] === '`') {
+      const width = token.length - Number(escaped);
+      if ((lastRun.get(width) ?? -1) > offset + match.index) code.width = width;
+    }
+  }
+  return state;
+}
+
+export function* coreLinesOutsideFences(body: string, { skipMetadata = false } = {}) {
+  const frontmatterEnd = skipMetadata ? coreFrontmatterEnd(body) : -1;
+  const code = skipMetadata && body.includes('<!--') ? coreCodeSpans(body) : null;
+  let inComment = false;
   let fence: string | null = null;
   for (const match of body.matchAll(/[^\r\n]+/g)) {
+    if (match.index < frontmatterEnd) continue;
     const line = match[0];
     const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
     if (fence) {
       if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length && /^[ \t]*$/.test(marker[2])) {
         fence = null;
+        yield match;
       }
       continue;
     }
-    if (marker && (marker[1][0] !== '`' || !marker[2].includes('`'))) {
+    if (!inComment && marker && (marker[1][0] !== '`' || !marker[2].includes('`'))) {
       fence = marker[1];
       continue;
     }
+    if (code) {
+      inComment = coreCommentState(line, inComment, code, match.index) === 'open';
+      if (inComment) continue;
+    }
+    yield match;
+  }
+}
+
+export function findCoreHeading(body: string): { start: number; end: number; indent: string; title: string } | null {
+  for (const match of coreLinesOutsideFences(body)) {
+    const line = match[0];
     const heading = /^( {0,3})#[ \t](.+)$/.exec(line);
     const title = heading?.[2]?.trim();
     if (heading && title) {
