@@ -345,24 +345,22 @@ export function buildClaudeSystemPromptAppend(parts: {
     .join('\n\n');
 }
 
-export function toSdkModelString(model: string, contextWindow?: number | null): string {
+export function toSdkModelString(
+  model: string,
+  contextWindow?: number | null,
+  supportsOneMillionSuffix?: boolean,
+): string {
+  if (model.endsWith('[1m]')) return model;
+  const nativeModel = /^claude-(?:opus|sonnet|haiku|fable)-\d+(?:-\d+)*$/.test(model);
   if (typeof contextWindow === 'number' && Number.isFinite(contextWindow) && contextWindow > 0) {
-    const bare = model.endsWith('[1m]') ? model.slice(0, -'[1m]'.length) : model;
-    return contextWindow >= 1_000_000 ? `${bare}[1m]` : bare;
+    return contextWindow >= 1_000_000 && (supportsOneMillionSuffix || nativeModel)
+      ? `${model}[1m]`
+      : model;
   }
-  return legacyToSdkModelString(model);
+  return nativeModel ? nativeClaudeSdkModelString(model) : model;
 }
 
-function legacyToSdkModelString(model: string): string {
-  if (model.includes('/')) {
-    if (model === 'codex/gpt-5.5' || model === 'codex/gpt-5.4') return model;
-    if (model === 'codex/gpt-5.6-sol' || model === 'codex/gpt-5.6-terra') return model;
-    if (model === 'deepseek/deepseek-v4-pro' || model === 'deepseek/deepseek-v4-flash') {
-      return `${model}[1m]`;
-    }
-    if (model === 'z-ai/glm-5.2') return `${model}[1m]`;
-    return model;
-  }
+function nativeClaudeSdkModelString(model: string): string {
   if (model === 'claude-opus-5') return 'claude-opus-5[1m]';
   if (model.includes('opus-4-8')) return 'claude-opus-4-8[1m]';
   if (model.includes('opus-4-7')) return 'claude-opus-4-7[1m]';
@@ -371,8 +369,6 @@ function legacyToSdkModelString(model: string): string {
   if (model === 'claude-sonnet-5') return 'claude-sonnet-5[1m]';
   if (model === 'claude-sonnet-4-6') return 'claude-sonnet-4-6[1m]';
   if (model.includes('sonnet')) return `${model}[1m]`;
-  if (model === 'gpt-5.5' || model === 'gpt-5.4') return `${model}[1m]`;
-  if (model === 'deepseek-v4-flash') return `${model}[1m]`;
   return model;
 }
 
@@ -971,9 +967,14 @@ export class ClaudeCodeAgent extends BaseAgent {
     return 'high';
   }
 
-  private sdkModelFor(model: string): string {
+  private sdkModelFor(model: string, providerId?: string | null): string {
+    const metadata = this.deps.resolveClaudeSdkModelMetadata?.(providerId, model);
     const descriptor = this.capabilities.availableModels.find((m) => m.id === model);
-    return toSdkModelString(model, this.catalogModelCapacity(descriptor));
+    return toSdkModelString(
+      model,
+      metadata?.contextWindow ?? this.catalogModelCapacity(descriptor),
+      metadata?.supportsOneMillionSuffix,
+    );
   }
 
   private catalogModelCapacity(descriptor: ModelDescriptor | undefined): number | undefined {
@@ -1387,7 +1388,8 @@ export class ClaudeCodeAgent extends BaseAgent {
       if (override) throw new Error(workspaceSettingsOverrideMessage(override));
     }
 
-    const sdkModelFor = (model: string): string => this.sdkModelFor(model);
+    let mutableProviderId = opts.providerId ?? null;
+    const sdkModelFor = (model: string, providerId = mutableProviderId): string => this.sdkModelFor(model, providerId);
     const resolveRemoteClaudeRoute = this.deps.resolveRemoteClaudeRoute?.bind(this.deps);
     const getAuthEnv = this.deps.auth.getAuthEnv.bind(this.deps.auth);
     const sdkModel = sdkModelFor(opts.model);
@@ -1735,7 +1737,6 @@ export class ClaudeCodeAgent extends BaseAgent {
     });
 
     let mutableModel = opts.model;
-    let mutableProviderId = opts.providerId ?? null;
     let midConversationSystemProviderId = opts.providerId;
     const modelCapabilitiesKey = 'CLAUDE_CODE_MODEL_CAPABILITIES';
     let appliedMidConversationSystemFallback: string | undefined;
@@ -2996,12 +2997,12 @@ export class ClaudeCodeAgent extends BaseAgent {
       : {};
     const showThinkingSummaries = opts.displayReasoning === 'summarized';
 
-    const currentAvailableSdkModels = (selectedModel: string): string[] => [
+    const currentAvailableSdkModels = (selectedModel: string, providerId = mutableProviderId): string[] => [
       ...new Set([
         ...(guestProvider
-          ? guestProvider.modelIds.map((id) => sdkModelFor(id))
-          : this.capabilities.availableModels.map(({ id }) => sdkModelFor(id))),
-        sdkModelFor(selectedModel),
+          ? guestProvider.modelIds.map((id) => sdkModelFor(id, providerId))
+          : this.capabilities.availableModels.map(({ id }) => sdkModelFor(id, providerId))),
+        sdkModelFor(selectedModel, providerId),
       ]),
     ];
     const resolveModelContextWindow = (model: string, providerId = mutableProviderId): number | undefined => {
@@ -3033,10 +3034,10 @@ export class ClaudeCodeAgent extends BaseAgent {
     let appliedMaxOutputTokens: number | null = null;
 
     const managedSkillGrants = snapshotManagedSkillGrants(isolatedBotProfile(opts.botRuntimeProfile)?.skillPolicy);
-    const buildSettings = (): Settings => {
+    const buildSettings = (availableModels: string[]): Settings => {
       const settings = buildClaudeFlagSettings({
         showThinkingSummaries,
-        availableModels: currentAvailableSdkModels(mutableModel),
+        availableModels,
         memoryOverride: reviewMode || opts.botRuntimeProfile || opts.makerMemorySwitchOwned ? false : opts.remoteHostId ? undefined : this.memoryOverride,
         fastMode: opts.fastModePolicy?.isAllowed() === false ? false : mutableFastMode,
         fastModeAllowed: opts.fastModePolicy?.isRequestAllowed?.() ?? opts.fastModePolicy?.isAllowed(),
@@ -3707,12 +3708,24 @@ export class ClaudeCodeAgent extends BaseAgent {
       permissionMode?: SdkPermissionMode;
       fresh?: boolean;
     };
-    const createQuery = async (mcpEntries: ClaudeMcpEntries, extra?: QueryBuildOptions): Promise<Query> => {
+    const createQuery = async (
+      mcpEntries: ClaudeMcpEntries,
+      extra?: QueryBuildOptions,
+      runtimeSnapshot?: QueryRuntimeSnapshot,
+    ): Promise<Query> => {
       if (nativeCliAuth) {
         const override = await findWorkspaceSettingsOverride(opts.workingDir);
         if (override) throw new Error(workspaceSettingsOverrideMessage(override));
       }
-      const currentSdkModel = sdkModelFor(mutableModel);
+      const currentModel = mutableModel;
+      const currentProviderId = mutableProviderId;
+      const currentSdkModel = sdkModelFor(currentModel, currentProviderId);
+      const currentAvailableModels = currentAvailableSdkModels(currentModel, currentProviderId);
+      if (runtimeSnapshot) {
+        runtimeSnapshot.model = currentModel;
+        runtimeSnapshot.providerId = currentProviderId;
+        runtimeSnapshot.sdkModel = currentSdkModel;
+      }
       const spawnMidConversationSystemProviderId = midConversationSystemProviderId;
       const workingWindow = resolveModelContextWindow(mutableModel);
       appliedContextWindow = workingWindow;
@@ -3926,7 +3939,7 @@ export class ClaudeCodeAgent extends BaseAgent {
             ...(isolatedBotProfile(opts.botRuntimeProfile) ? { strictMcpConfig: true } : {}),
             ...thinkingOpts,
             ...(currentSdkEffort ? { effort: currentSdkEffort } : {}),
-            settings: buildSettings(),
+            settings: buildSettings(currentAvailableModels),
             settingSources: reviewMode || !!isolatedBotProfile(opts.botRuntimeProfile)
               ? []
               : ['user', 'project', 'local'],
@@ -4406,10 +4419,10 @@ export class ClaudeCodeAgent extends BaseAgent {
       }
       const managedPlugins = managedPluginsResult.value;
       appliedMidConversationSystemFallback = midConversationFallbackResult.value;
-      let localClaudeSettingsOption: () => string | Settings = () => buildSettings();
+      let localClaudeSettingsOption: () => string | Settings = () => buildSettings(currentAvailableModels);
       const prepareFlagSettings = async (): Promise<void> => {
         const flagSettingsDelivery = await materializeClaudeFlagSettings(
-          buildSettings(),
+          buildSettings(currentAvailableModels),
           flagSettingsFile ?? undefined,
         ).catch(async (error: unknown) => {
           if (managedPlugins) {
@@ -4797,11 +4810,11 @@ export class ClaudeCodeAgent extends BaseAgent {
       return query;
     };
 
-    const buildQuery = async (extra?: QueryBuildOptions): Promise<Query> => {
+    const buildQuery = async (extra?: QueryBuildOptions, runtimeSnapshot?: QueryRuntimeSnapshot): Promise<Query> => {
       if (!opts.remoteHostId || !this.deps.remoteCcQueryFactory) closeAllAppliedHostMcpServers();
       const entries: ClaudeMcpEntries = new Map();
       try {
-        const query = await createQuery(entries, extra);
+        const query = await createQuery(entries, extra, runtimeSnapshot);
         if (!closed) appliedHostMcp = { query, entries };
         return query;
       } finally {
@@ -6440,6 +6453,7 @@ export class ClaudeCodeAgent extends BaseAgent {
       const runtimeSnapshot: QueryRuntimeSnapshot = {
         model: mutableModel,
         providerId: mutableProviderId,
+        sdkModel: sdkModelFor(mutableModel, mutableProviderId),
         effort: mutableEffort,
         fastMode: mutableFastMode,
       };
@@ -6449,7 +6463,7 @@ export class ClaudeCodeAgent extends BaseAgent {
         turnInFlight = true;
       }
       try {
-        q = await buildQuery({ permissionMode: currentTurnSdkPermissionMode(), fresh: true });
+        q = await buildQuery({ permissionMode: currentTurnSdkPermissionMode(), fresh: true }, runtimeSnapshot);
         if (closed) {
           releaseGate();
           try { inputQueue.end(); } catch (endError) {
@@ -6524,6 +6538,7 @@ export class ClaudeCodeAgent extends BaseAgent {
     type QueryRuntimeSnapshot = {
       model: string;
       providerId: string | null;
+      sdkModel: string;
       effort: Effort;
       fastMode: boolean;
     };
@@ -6598,37 +6613,37 @@ export class ClaudeCodeAgent extends BaseAgent {
     async function replayRuntimeDrift(snapshot: QueryRuntimeSnapshot, label: string): Promise<void> {
       for (let pass = 0; pass < 5; pass += 1) {
         let replayed = false;
-        if (mutableModel !== snapshot.model) {
+        const targetModel = mutableModel;
+        const targetProviderId = mutableProviderId;
+        const targetSdkModel = sdkModelFor(targetModel, targetProviderId);
+        if (targetModel !== snapshot.model || targetProviderId !== snapshot.providerId || targetSdkModel !== snapshot.sdkModel) {
           replayed = true;
-          const targetModel = mutableModel;
           try {
             await q.applyFlagSettings({
-              availableModels: currentAvailableSdkModels(targetModel),
+              availableModels: currentAvailableSdkModels(targetModel, targetProviderId),
             });
-            await q.setModel(sdkModelFor(targetModel));
+            await q.setModel(targetSdkModel);
             snapshot.model = targetModel;
+            snapshot.providerId = targetProviderId;
+            snapshot.sdkModel = targetSdkModel;
             log.debug(`${label}: replayed setModel`, { model: targetModel });
             const targetEffort = mutableEffort;
-            const targetProviderId = mutableProviderId;
             await applyRouteEffort(targetModel, targetEffort, targetProviderId);
             snapshot.effort = targetEffort;
-            snapshot.providerId = targetProviderId;
           } catch (e) {
             log.warn(`${label}: replay setModel failed`, { error: String(e) });
           }
         }
-        if (mutableEffort !== snapshot.effort || mutableProviderId !== snapshot.providerId) {
+        if (mutableEffort !== snapshot.effort) {
           replayed = true;
           const targetEffort = mutableEffort;
-          const targetProviderId = mutableProviderId;
           try {
-            await applyRouteEffort(mutableModel, targetEffort, targetProviderId);
+            await applyRouteEffort(snapshot.model, targetEffort, snapshot.providerId);
             log.debug(`${label}: replayed setEffort`, { effort: targetEffort });
           } catch (e) {
             log.warn(`${label}: replay setEffort failed`, { error: String(e) });
           }
           snapshot.effort = targetEffort;
-          snapshot.providerId = targetProviderId;
         }
         if (mutableFastMode !== snapshot.fastMode) {
           replayed = true;
@@ -6674,6 +6689,7 @@ export class ClaudeCodeAgent extends BaseAgent {
         const runtimeSnapshot: QueryRuntimeSnapshot = {
           model: mutableModel,
           providerId: mutableProviderId,
+          sdkModel: sdkModelFor(mutableModel, mutableProviderId),
           effort: mutableEffort,
           fastMode: mutableFastMode,
         };
@@ -6702,7 +6718,7 @@ export class ClaudeCodeAgent extends BaseAgent {
           q = await buildQuery({
             permissionMode: currentTurnSdkPermissionMode(),
             fresh: true,
-          });
+          }, runtimeSnapshot);
           if (signal?.aborted) {
             inputQueue.end();
             const cancelledQuery = q;
@@ -7034,6 +7050,13 @@ export class ClaudeCodeAgent extends BaseAgent {
           }
           const forkSourceId = durableSdkSessionId;
           const sourceSdkSessionId = sdkSessionId;
+          runtimeReplaySnapshot = {
+            model: snapModel,
+            providerId: snapProviderId,
+            sdkModel: sdkModelFor(snapModel, snapProviderId),
+            effort: snapEffort,
+            fastMode: snapFastMode,
+          };
           for (;;) {
             q = await buildQuery({
               ...(directoryGrantRebuild ? {} : { resumeSessionAt: resumeAt }),
@@ -7041,7 +7064,7 @@ export class ClaudeCodeAgent extends BaseAgent {
                 ? { forkSession: true }
                 : {}),
               permissionMode: snapSdkPermissionMode,
-            });
+            }, runtimeReplaySnapshot);
             if (sendOpts?.signal?.aborted || closed) break;
             if (resolveMaxOutputTokens(mutableModel) === appliedMaxOutputTokens
               && await midConversationSystemFallbackFor(sdkModelFor(mutableModel), midConversationSystemProviderId)
@@ -7079,12 +7102,6 @@ export class ClaudeCodeAgent extends BaseAgent {
           acceptingRebuiltSend = true;
           pendingRewindTo = undefined;
           clearBridgeState();
-          runtimeReplaySnapshot = {
-            model: snapModel,
-            providerId: snapProviderId,
-            effort: snapEffort,
-            fastMode: snapFastMode,
-          };
           await replayRuntimeDrift(runtimeReplaySnapshot, 'rewind rebuild');
           if (sendOpts?.signal?.aborted) {
             rollbackUnacceptedFork();
@@ -7991,7 +8008,7 @@ export class ClaudeCodeAgent extends BaseAgent {
             );
           }
         }
-        const sdkModel = sdkModelFor(newModel);
+        const sdkModel = sdkModelFor(newModel, targetProviderId);
         const outputLimitNeedsRebuild = resolveMaxOutputTokens(newModel, targetProviderId) !== appliedMaxOutputTokens;
         if (outputLimitNeedsRebuild && opts.remoteHostId) {
           throw new Error(
@@ -8019,7 +8036,7 @@ export class ClaudeCodeAgent extends BaseAgent {
         });
         if (!isControlBlocked) {
           await q.applyFlagSettings({
-            availableModels: currentAvailableSdkModels(newModel),
+            availableModels: currentAvailableSdkModels(newModel, targetProviderId),
           });
           await q.setModel(sdkModel);
           if (!strict) {
