@@ -565,8 +565,12 @@ it('reveals only configured header slots and rejects stale actions across cleari
     await showQuick(true);
     const quick = screen.getByRole('button', { name: 'Saved prompt' });
     expect(page.mounted).not.toHaveBeenCalled();
+    expect(quick.querySelector('svg')).toBeNull();
     fireEvent.click(quick);
     await waitFor(() => expect(page.bindings).toHaveLength(1));
+    expect(quick.getAttribute('aria-busy')).toBe('true');
+    expect(quick.querySelector('svg')).not.toBeNull();
+    expect(screen.getByRole('button', { name: 'Saved prompt' })).toBe(quick);
     fireEvent.click(quick);
     expect(page.bindings).toHaveLength(1);
     const cleared = page.bindings[0];
@@ -596,6 +600,9 @@ it('reveals only configured header slots and rejects stale actions across cleari
     await talk(polish, { kind: 'composer-action-finish', status: 'success' });
     expect(screen.getByRole('status').textContent).toContain('Saved prompt');
     await talk(next, { kind: 'composer-action-finish', status: 'success' }, 'reconnected');
+    const finishedQuick = screen.getByRole('button', { name: 'Saved prompt' });
+    expect(finishedQuick.getAttribute('aria-busy')).toBe('false');
+    expect(finishedQuick.querySelector('svg')).toBeNull();
     expect(screen.getByRole('status').textContent).toContain('Saved prompt');
     expect(screen.getByRole('status').classList.contains('sr-only')).toBe(true);
     expect(screen.queryByRole('button', { name: 'commonUi.confirmDialog.cancel' })).toBeNull();
