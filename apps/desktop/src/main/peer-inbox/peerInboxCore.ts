@@ -450,7 +450,7 @@ export function createPeerInbox(ports: PeerInboxPorts) {
       ) {
         continue;
       }
-      const inScheduledRetry = !freshScheduleDue && claimRetryScheduleIds.has(message.id);
+      const inScheduledRetry = isScheduledCandidate && !freshScheduleDue && claimRetryScheduleIds.has(message.id);
       if (
         inScheduledRetry &&
         scheduledClaimRetry.at !== null &&
@@ -742,6 +742,7 @@ export function createPeerInbox(ports: PeerInboxPorts) {
         await post(`/inbox/messages/${action.messageId}/request`, action.here ? { here: true } : {});
         claimRetryGeneration += 1;
         immediateClaimAttempts.delete(action.messageId);
+        claimRetryScheduleIds.delete(action.messageId);
         immediateClaimRetryAt = null;
         break;
       case 'mark':
