@@ -291,6 +291,12 @@
     },
     "mobileCallbackOnLiveTaskState": {
       "apps/mobile/app/sessions/[sessionId].tsx": 1
+    },
+    "desktopPersistentUseCallback": {
+      "apps/desktop/src/renderer/components/new-chat/ChatInput.tsx": 87,
+      "apps/desktop/src/renderer/features/cc-agent/CCAgentSessionView.tsx": 96,
+      "apps/desktop/src/renderer/features/cc-agent/sidebar/SessionItem.tsx": 4,
+      "apps/desktop/src/renderer/features/right-sidebar/RightSidebarShell.tsx": 13
     }
   }
 }

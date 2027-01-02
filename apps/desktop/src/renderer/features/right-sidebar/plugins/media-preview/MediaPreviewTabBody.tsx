@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { RemoteFileWaiting } from '@/components/chat/RemoteFileWaiting';
 import { useImageThumbnail } from '@/components/chat/useImageThumbnail';
 import { useModelViewer } from '@/components/chat/useModelViewer';
 import { useTranslation } from 'react-i18next';
@@ -8,10 +9,12 @@ import { Tip } from '@/components/ui/tooltip';
 import { withOpenedShareKey } from '@/lib/localPathResolver';
 import { registerMedia } from '@/lib/mediaPlaybackBus';
 import { imageThumbnailUrl, remoteVideoCoverUrl } from '@/lib/mediaThumbnail';
+import { FIRST_FRAME_TIMEOUT_MS, releaseMediaElement } from '@/lib/remoteVideoPlayback';
 import { freshMediaUrl } from '../../../../../shared/mediaReload';
 import { isRemoteMediaUrl, toRequestedRemoteMediaUrl } from '../../../../../shared/remoteMediaUrl';
 import type { SidebarMediaPreview } from '../../../../../shared/sidebarMediaPreview';
 import type { TabKindBodyProps } from '../../types';
+import { useRemotePlaybackCopy } from './useRemotePlaybackCopy';
 
 const unavailable = {
   image: 'chat.media.imageMissing',
@@ -55,7 +58,7 @@ function ModelPreview({
 }
 
 export function MediaPreviewTabBody({
-  state, active = true, shellVisible = true,
+  state, ctx, active = true, shellVisible = true,
 }: TabKindBodyProps<SidebarMediaPreview | null>) {
   const { t } = useTranslation();
   const [actualSize, setActualSize] = useState(false);
@@ -66,7 +69,9 @@ export function MediaPreviewTabBody({
   const imageRef = useRef<HTMLImageElement>(null);
   const visible = active && shellVisible;
   const shared = state && withOpenedShareKey(state.src);
-  const src = state && reloaded?.src === state.src ? reloaded.url : shared;
+  const copy = useRemotePlaybackCopy(state, ctx.workdir, useCallback(() => setFailed(true), []));
+  const src = copy.url ?? (state && reloaded?.src === state.src ? reloaded.url : shared);
+  const [readySrc, setReadySrc] = useState<string | null>(null);
   const poster = state?.kind === 'model' && !posterFailed && state.poster ? withOpenedShareKey(state.poster) : undefined;
 
   const thumbnail = useImageThumbnail(
@@ -89,12 +94,28 @@ export function MediaPreviewTabBody({
     if (!visible) videoRef.current?.pause();
   }, [visible]);
 
+  const ready = readySrc === src;
+  const downloadInstead = !ready && copy.request ? () => {
+    releaseMediaElement(videoRef.current);
+    copy.request?.();
+  } : undefined;
+  const downloadInsteadRef = useRef(downloadInstead);
+  downloadInsteadRef.current = downloadInstead;
+  const waiting = Boolean(downloadInstead) && visible && !failed;
+  useEffect(() => {
+    if (!waiting) return;
+    const timer = setTimeout(() => downloadInsteadRef.current?.(), FIRST_FRAME_TIMEOUT_MS);
+    return () => clearTimeout(timer);
+  }, [waiting, src]);
+
   if (!state || !src || failed) {
     const retryControl = state && (
       <Button variant="secondary" size="sm" onClick={() => {
         if (isRemoteMediaUrl(state.src) || state.kind === 'audio' || state.kind === 'video') {
           setReloaded({ src: state.src, url: freshMediaUrl(withOpenedShareKey(state.src)) });
         }
+        copy.reset();
+        setReadySrc(null);
         setFailed(false);
       }}>
         {t('attachmentPreview.retry')}
@@ -128,6 +149,14 @@ export function MediaPreviewTabBody({
     );
   }
 
+  if (copy.progress) {
+    return (
+      <div className="min-h-0 min-w-0 flex-1">
+        <RemoteFileWaiting name={state.name} coverUrl={remoteVideoCoverUrl(state.src)} progress={copy.progress} />
+      </div>
+    );
+  }
+
   const Player = state.kind === 'audio' ? 'audio' : 'video';
   const zoomLabel = t(actualSize ? 'attachmentPreview.fit' : 'attachmentPreview.actualSize');
   return (
@@ -147,8 +176,13 @@ export function MediaPreviewTabBody({
           preload="metadata"
           onLoadedMetadata={(event) => {
             if (state.time) event.currentTarget.currentTime = state.time;
+            if (state.kind === 'audio') setReadySrc(src);
           }}
-          onError={() => setFailed(true)}
+          onLoadedData={() => setReadySrc(src)}
+          onError={() => {
+            if (downloadInstead) downloadInstead();
+            else setFailed(true);
+          }}
         />
       ) : (
         <Tip text={zoomLabel}>

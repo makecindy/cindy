@@ -885,5 +885,34 @@
       "unknownOutcome": "確認前に接続が中断されました。最新状態を確認するため一覧を更新しました。",
       "actionFailed": "MCP サーバーを更新できませんでした。再試行してください。"
     }
+  },
+  "voiceKeyboard": {
+    "label": "音声キーボード",
+    "screenTitle": "音声キーボード",
+    "openAccessibility": "音声キーボードの設定を開く",
+    "statusAdded": "追加済み",
+    "statusNotAdded": "未追加",
+    "statusSetup": "未設定",
+    "unavailable": "内部 TestFlight 版のみ利用可能",
+    "step1Title": "ステップ 1 · キーボードを追加",
+    "systemStatusLabel": "システムキーボード",
+    "step1Line1": "下の「iOS 設定を開く」をタップし、「キーボード」を開く",
+    "step1Line2": "「Cindy」と「フルアクセスを許可」をオンにする",
+    "openSettings": "iOS 設定を開く",
+    "step1Footer": "「フルアクセスを許可」は Cindy アプリとの音声・推敲結果の同期にのみ使われ、他の入力は記録されません。",
+    "step2Title": "ステップ 2 · 音声チャネルを有効化",
+    "channelStatusLabel": "音声チャネル",
+    "channelArmed": "有効 · 残り {{minutes}} 分",
+    "channelIdle": "無効",
+    "enableChannel": "音声チャネルを有効化",
+    "extendChannel": "15 分延長",
+    "disableChannel": "音声チャネルをオフにする",
+    "armFailed": "音声チャネルを有効にできませんでした。iOS 設定で Cindy のマイク権限を許可して再試行してください。",
+    "openSettingsForMic": "iOS 設定でマイクを許可",
+    "step2Footer": "iOS の仕様により、バックグラウンド音声チャネルは Cindy から有効化する必要があります。1 回につき 15 分間有効です。",
+    "tryTitle": "ステップ 3 · ここで試す",
+    "tryPlaceholder": "ここをタップし、地球儀キーを長押しして「Cindy」に切り替えて話してみてください…",
+    "tryFooter": "長押しで話して自動推敲、タップでハンズフリー、右スワイプで翻訳に切り替えられます。",
+    "clearDraft": "消去"
   }
 }

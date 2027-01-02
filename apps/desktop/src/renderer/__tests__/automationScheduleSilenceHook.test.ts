@@ -1,16 +1,19 @@
 // @vitest-environment jsdom
 import { act, renderHook, waitFor } from '@testing-library/react';
-import { createElement, type PropsWithChildren } from 'react';
+import { createElement, useEffect, type PropsWithChildren } from 'react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SchedulerEvent } from '@cindy/maker-scheduler';
 
 import {
+  reconcileAutomationScheduleSessionIndex,
   resetAutomationScheduleOptimisticUnreadForTests,
+  resetAutomationSchedulePublishedIndexForTests,
   useAutomationScheduleSessionIndex,
   usePublishedAutomationScheduleSessionIndex,
 } from '@/features/cc-agent/hooks/useAutomationScheduleSessionIndex';
 import { ScheduleSessionIndexOwner } from '@/features/scheduler/components/ScheduleSessionIndexOwner';
+import { markScheduleRunsReadAndSync } from '@/features/scheduler/lib/scheduleRunReadSync';
 import {
   addSessionAttention,
   clearSessionAttentionMany,
@@ -837,5 +840,240 @@ describe('useAutomationScheduleSessionIndex marker reconciliation', () => {
         },
       });
     });
+  });
+
+  it('reuses unchanged entry and Map references across identical or partial refreshes', async () => {
+    resetAutomationSchedulePublishedIndexForTests();
+    const runA = indexRun({
+      runId: 'run-a',
+      scheduleId: 'schedule-a',
+      sessionId: 'session-a',
+      status: 'success',
+      readAt: 100,
+      firedAt: 100,
+      nextFireAt: 1_000,
+    });
+    const runB = indexRun({
+      runId: 'run-b',
+      scheduleId: 'schedule-b',
+      sessionId: 'session-b',
+      status: 'failed',
+      readAt: undefined,
+      firedAt: 200,
+      nextFireAt: 2_000,
+      failureKind: 'rate-limit',
+      prCheckDiagnosis: { kind: 'rate-limit', device: 'Studio', failures: 1, retryAt: 300 },
+    });
+
+    let currentRuns = [runA, runB];
+    let currentInflightRunIds: string[] = [];
+    const listSidebarIndexRuns = vi.fn(async () => ({
+      runs: currentRuns.map((item) => structuredClone(item)),
+      inflightRunIds: currentInflightRunIds,
+      inflightPolicies: [],
+    }));
+    vi.stubGlobal('electronAPI', {
+      maker: {
+        schedule: {
+          listSidebarIndexRuns,
+          onEvent: vi.fn((listener: (event: SchedulerEvent) => void) => {
+            scheduleEventListener = listener;
+            return () => {
+              scheduleEventListener = null;
+            };
+          }),
+        },
+      },
+      notificationMarkSessionAttention: vi.fn().mockResolvedValue(undefined),
+      notificationClearSessionAttention: vi.fn().mockResolvedValue(undefined),
+    });
+
+    let publishedRenderCount = 0;
+    const ownerHook = renderHook(() => useAutomationScheduleSessionIndex());
+    const publishedHook = renderHook(() => {
+      publishedRenderCount += 1;
+      return usePublishedAutomationScheduleSessionIndex();
+    });
+
+    await waitFor(() => expect(ownerHook.result.current.size).toBe(2));
+    const initialMap = ownerHook.result.current;
+    const initialA = initialMap.get('session-a');
+    const initialB = initialMap.get('session-b');
+    expect(publishedHook.result.current).toBe(initialMap);
+    const rendersAfterLoad = publishedRenderCount;
+
+    await act(async () => {
+      scheduleEventListener?.({ type: 'changed', scheduleId: 'schedule-a' });
+    });
+    await waitFor(() => expect(listSidebarIndexRuns).toHaveBeenCalledTimes(2));
+    expect(ownerHook.result.current).toBe(initialMap);
+    expect(ownerHook.result.current.get('session-a')).toBe(initialA);
+    expect(ownerHook.result.current.get('session-b')).toBe(initialB);
+    expect(publishedRenderCount).toBe(rendersAfterLoad);
+
+    currentRuns = [
+      runA,
+      {
+        ...runB,
+        prCheckDiagnosis: { kind: 'rate-limit', device: 'Studio', failures: 2, retryAt: 500 },
+      },
+    ];
+    await act(async () => {
+      scheduleEventListener?.({ type: 'changed', scheduleId: 'schedule-b' });
+    });
+    await waitFor(() =>
+      expect(ownerHook.result.current.get('session-b')?.latestFailedRun?.prCheckDiagnosis?.retryAt).toBe(500),
+    );
+    expect(ownerHook.result.current).not.toBe(initialMap);
+    expect(ownerHook.result.current.get('session-a')).toBe(initialA);
+    expect(ownerHook.result.current.get('session-b')).not.toBe(initialB);
+    expect(publishedHook.result.current).toBe(ownerHook.result.current);
+
+    const prevMap = ownerHook.result.current;
+    const reordered = new Map([
+      ['session-b', structuredClone(prevMap.get('session-b')!)],
+      ['session-a', structuredClone(prevMap.get('session-a')!)],
+    ]);
+    const reconciledReordered = reconcileAutomationScheduleSessionIndex(prevMap, reordered);
+    expect(reconciledReordered).not.toBe(prevMap);
+    expect(reconciledReordered.get('session-a')).toBe(initialA);
+    expect(reconciledReordered.get('session-b')).toBe(prevMap.get('session-b'));
+
+    const deletedOne = new Map([['session-a', structuredClone(prevMap.get('session-a')!)]]);
+    const reconciledDeleted = reconcileAutomationScheduleSessionIndex(prevMap, deletedOne);
+    expect(reconciledDeleted).not.toBe(prevMap);
+    expect(reconciledDeleted.size).toBe(1);
+    expect(reconciledDeleted.get('session-a')).toBe(initialA);
+
+    const emptyPrev = new Map();
+    expect(reconcileAutomationScheduleSessionIndex(emptyPrev, new Map())).toBe(emptyPrev);
+
+    currentRuns = [runA];
+    currentInflightRunIds = ['run-optimistic'];
+    await act(async () => {
+      scheduleEventListener?.({
+        type: 'completed',
+        scheduleId: 'schedule-a',
+        runId: 'run-optimistic',
+        sessionId: 'session-a',
+      });
+    });
+    await waitFor(() =>
+      expect(ownerHook.result.current.get('session-a')?.unreadRunIds).toContain('run-optimistic'),
+    );
+    const overlaidMap = ownerHook.result.current;
+    const overlaidEntry = overlaidMap.get('session-a');
+    await act(async () => {
+      scheduleEventListener?.({ type: 'changed', scheduleId: 'schedule-a' });
+    });
+    await waitFor(() => expect(listSidebarIndexRuns).toHaveBeenCalledTimes(5));
+    expect(ownerHook.result.current).toBe(overlaidMap);
+    expect(ownerHook.result.current.get('session-a')).toBe(overlaidEntry);
+  });
+
+  it('does not spin a mark-read retry loop when markRunRead keeps failing', async () => {
+    resetAutomationSchedulePublishedIndexForTests();
+    const unreadRun = indexRun({
+      runId: 'run-unread',
+      scheduleId: 'schedule-1',
+      sessionId: 'session-1',
+      status: 'success',
+      readAt: undefined,
+      firedAt: 100,
+    });
+    const listSidebarIndexRuns = vi.fn(async () => ({
+      runs: [structuredClone(unreadRun)],
+      inflightRunIds: [],
+      inflightPolicies: [],
+    }));
+    const markRunRead = vi.fn().mockRejectedValue(new Error('db busy'));
+    vi.stubGlobal('electronAPI', {
+      maker: {
+        schedule: {
+          listSidebarIndexRuns,
+          markRunRead,
+          onEvent: vi.fn((listener: (event: SchedulerEvent) => void) => {
+            scheduleEventListener = listener;
+            return () => {
+              scheduleEventListener = null;
+            };
+          }),
+        },
+      },
+      notificationMarkSessionAttention: vi.fn().mockResolvedValue(undefined),
+      notificationClearSessionAttention: vi.fn().mockResolvedValue(undefined),
+    });
+
+    renderHook(() => {
+      const index = useAutomationScheduleSessionIndex('session-1');
+      useEffect(() => {
+        const ids = index.get('session-1')?.unreadRunIds ?? [];
+        if (ids.length > 0) {
+          void markScheduleRunsReadAndSync(ids);
+        }
+      }, [index]);
+      return index;
+    });
+
+    await waitFor(() => expect(markRunRead).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(listSidebarIndexRuns).toHaveBeenCalledTimes(2));
+    await act(async () => {
+      for (let tick = 0; tick < 6; tick += 1) {
+        await Promise.resolve();
+      }
+    });
+    expect(markRunRead).toHaveBeenCalledTimes(1);
+    expect(listSidebarIndexRuns).toHaveBeenCalledTimes(2);
+  });
+
+  it('skips setIndex dispatch completely on repeated unchanged refreshes', async () => {
+    resetAutomationSchedulePublishedIndexForTests();
+    const run = indexRun({
+      runId: 'run-stable',
+      scheduleId: 'schedule-stable',
+      sessionId: 'session-1',
+      status: 'success',
+      readAt: 100,
+      firedAt: 100,
+    });
+    const listSidebarIndexRuns = vi.fn(async () => ({
+      runs: [structuredClone(run)],
+      inflightRunIds: [],
+      inflightPolicies: [],
+    }));
+    vi.stubGlobal('electronAPI', {
+      maker: {
+        schedule: {
+          listSidebarIndexRuns,
+          onEvent: vi.fn((listener: (event: SchedulerEvent) => void) => {
+            scheduleEventListener = listener;
+            return () => {
+              scheduleEventListener = null;
+            };
+          }),
+        },
+      },
+      notificationMarkSessionAttention: vi.fn().mockResolvedValue(undefined),
+      notificationClearSessionAttention: vi.fn().mockResolvedValue(undefined),
+    });
+
+    let ownerRenders = 0;
+    const { result } = renderHook(() => {
+      ownerRenders += 1;
+      return useAutomationScheduleSessionIndex();
+    });
+    await waitFor(() => expect(result.current.size).toBe(1));
+    const rendersAfterInitial = ownerRenders;
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      for (let i = 0; i < 10; i += 1) {
+        scheduleEventListener?.({ type: 'changed', scheduleId: 'schedule-stable' });
+        await waitFor(() => expect(listSidebarIndexRuns).toHaveBeenCalledTimes(i + 2));
+      }
+      expect(ownerRenders).toBe(rendersAfterInitial);
+      expect(errorSpy).not.toHaveBeenCalled();
+    } finally {
+      errorSpy.mockRestore();
+    }
   });
 });

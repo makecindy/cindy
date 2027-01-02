@@ -34,6 +34,7 @@ function setup(t: TestContext, options: { serviceRunning?: boolean; enabled?: bo
   let edge: HostRemoteDesktopLink['edgeConfig'] = async () => null;
   let closing!: AbortSignal;
   let turnOff = async () => { settings.remoteDesktopEnabled = false; };
+  let unlockWindow: ReturnType<HostRemoteDesktopPorts['unlockWindow']> = null;
   const ports: HostRemoteDesktopPorts = {
     profile: '/profile', installDir: '/app', serviceName: 'cindy',
     account: () => account,
@@ -50,6 +51,7 @@ function setup(t: TestContext, options: { serviceRunning?: boolean; enabled?: bo
       return { provision: async config => config, revoke: async () => { calls.turnRevoked++; }, settled: async () => { await granting; } };
     },
     loadIce: async () => ({ kind: 'stun' }),
+    unlockPlatform: 'darwin', unlockWindow: () => unlockWindow,
     stopCommands: () => { calls.commandsStopped++; },
     activityChanged: () => { calls.notices++; },
     permissionsNeeded: () => { calls.permissions++; },
@@ -83,6 +85,7 @@ function setup(t: TestContext, options: { serviceRunning?: boolean; enabled?: bo
     get closing() { return closing; },
     set turnOff(value: () => Promise<void>) { turnOff = value; },
     onChange(value: () => void) { notify = value; },
+    set unlockWindow(value: ReturnType<HostRemoteDesktopPorts['unlockWindow']>) { unlockWindow = value; },
   };
 }
 
@@ -185,7 +188,7 @@ test('a sign-out does not wait more than five seconds for the service', async t 
     service: () => null, serviceOwnsConnection: async () => false,
     startStandby: () => Object.assign(() => {}, { settled: () => hang.promise }),
     turn: () => ({ provision: async config => config, revoke: async () => {}, settled: async () => {} }),
-    loadIce: async () => ({ kind: 'stun' }), stopCommands() {}, activityChanged() {}, permissionsNeeded() {},
+    loadIce: async () => ({ kind: 'stun' }), unlockWindow: () => null, stopCommands() {}, activityChanged() {}, permissionsNeeded() {},
   });
   let done = false;
   const revoked = stuck.revoke().then(() => { done = true; });
@@ -280,12 +283,69 @@ test('features that need the desktop window answer with their own reason', async
   await flush();
   f.attach();
   const screen = { plugin: 'plugin', id: 'screen' };
-  const status = f.desktop.request(PHONE, { op: 'credential', version: 1, kind: 'status' });
-  if (process.platform === 'darwin') await assert.rejects(status, /CREDENTIAL_UNLOCK_UNAVAILABLE/);
-  else assert.deepEqual(await status, { version: 1, state: 'unavailable' });
+  await assert.rejects(f.desktop.request(PHONE, { op: 'credential', version: 1, kind: 'status' }), /CREDENTIAL_UNLOCK_UNAVAILABLE/);
   await assert.rejects(f.desktop.request(PHONE, { op: 'credential', version: 1, kind: 'prepare' }), /CREDENTIAL_UNLOCK_UNAVAILABLE/);
   await assert.rejects(f.desktop.request(PHONE, { op: 'start', displayId: 'screen', screen }), /DESKTOP_SCREEN_UNAVAILABLE/);
   await assert.rejects(f.desktop.request(PHONE, { op: 'start', displayId: 'window', handoff: 'request-1' }), /DESKTOP_HANDOFF_UNAVAILABLE/);
+});
+
+for (const [ending, end] of Object.entries({
+  'the account signs out': f => f.desktop.revoke(),
+  'remote desktop is switched off': f => { f.settings.remoteDesktopEnabled = false; f.desktop.settingsChanged(); },
+  'the device is removed': f => { f.settings.revokedControllers = [PHONE]; f.desktop.settingsChanged(); },
+  'the device leaves': f => f.desktop.stop(PHONE, undefined, 'peer-closed'),
+  'the device drops off the network': f => f.desktop.signalingLost(PHONE),
+  'this computer is removed from the account': f => { f.refused = true; f.desktop.settingsChanged(); },
+  'somebody stops remote desktop here': f => f.desktop.stopByUser(),
+  'Host closes': f => f.desktop.close(5_000),
+} satisfies Record<string, (f: ReturnType<typeof setup>) => unknown>)) {
+  test(`a password unlock ends as soon as ${ending}`, async t => {
+    const f = setup(t);
+    const asked: unknown[] = [];
+    f.unlockWindow = { async call(payload, signal) {
+      asked.push(payload);
+      if (payload.action !== 'close') await new Promise((_resolve, reject) => { signal.addEventListener('abort', () => reject(signal.reason), { once: true }); });
+      return true;
+    } };
+    f.desktop.bind(f.link);
+    await flush();
+    const unlocking = assert.rejects(f.desktop.request(PHONE, { op: 'credential', version: 1, kind: 'prepare' }), /CREDENTIAL_CANCELLED/);
+    void end(f);
+    await unlocking;
+    assert.deepEqual(asked, [
+      { action: 'request', peer: PHONE, identity: { realm: 'global', membership: 'owner', authDevice: 'computer' }, message: { op: 'credential', version: 1, kind: 'prepare' } },
+      { action: 'close', ...(['the account signs out', 'Host closes', 'somebody stops remote desktop here'].includes(ending) ? {} : { peer: PHONE }) },
+    ]);
+  });
+}
+
+test('a computer that was removed from the account refuses an unlock, and keeps back an answer that was already on its way', async t => {
+  const f = setup(t);
+  const answer = Promise.withResolvers<unknown>();
+  const asked: unknown[] = [];
+  f.unlockWindow = { call: async payload => { asked.push(payload.action); return answer.promise; } };
+  f.desktop.bind(f.link);
+  await flush();
+  const unlock = () => f.desktop.request(PHONE, { op: 'credential', version: 1, kind: 'prepare' });
+  const late = assert.rejects(unlock(), { message: 'CREDENTIAL_CANCELLED' });
+  f.refused = true;
+  answer.resolve({ version: 1, ready: true, descriptor: 'descriptor' });
+  await late;
+  await assert.rejects(unlock(), { message: 'DESKTOP_UNAVAILABLE' });
+  assert.deepEqual(asked, ['request', 'close']);
+});
+
+test('losing the relay leaves the unlock of a device that is still connected directly', async t => {
+  const f = setup(t);
+  const answer = Promise.withResolvers<unknown>();
+  f.unlockWindow = { call: async () => answer.promise };
+  f.desktop.bind(f.link);
+  await flush();
+  const unlocking = f.desktop.request(PHONE, { op: 'credential', version: 1, kind: 'prepare' });
+  await flush();
+  f.desktop.signalingLost();
+  answer.resolve({ version: 1, ready: true, descriptor: 'descriptor' });
+  assert.deepEqual(await unlocking, { version: 1, ready: true, descriptor: 'descriptor' });
 });
 
 test('a stop chosen in the service menu is saved, or handed to the window that owns the settings', async t => {
@@ -311,7 +371,7 @@ test('closing Host waits until a stop request and a relay permission are written
   f.granting = permissionWritten.promise;
   let closed = false;
   const closing = f.desktop.close(5_000).then(() => { closed = true; });
-  await flush();
+  await f.desktop.unlockEnded();
   assert.equal(closed, false);
   settingsWritten.resolve();
   await flush();
@@ -319,6 +379,32 @@ test('closing Host waits until a stop request and a relay permission are written
   permissionWritten.resolve();
   await closing;
   assert.equal(closed, true);
+});
+
+test('closing Host keeps the window connected until a running unlock has ended, but not after the limit', async t => {
+  for (const answers of [true, false]) {
+    const f = setup(t);
+    const answer = Promise.withResolvers<unknown>();
+    f.unlockWindow = { call: payload => payload.action === 'close' ? Promise.resolve(true) : answer.promise };
+    f.desktop.bind(f.link);
+    await flush();
+    const unlocking = assert.rejects(f.desktop.request(PHONE, { op: 'credential', version: 1, kind: 'prepare' }), { message: 'CREDENTIAL_CANCELLED' });
+    await flush();
+    const steps: string[] = [];
+    const closed = f.desktop.close(800).then(() => { steps.push('closed'); }, () => { steps.push('unfinished'); });
+    const disconnected = f.desktop.unlockEnded().then(() => { steps.push('window disconnected'); });
+    await unlocking;
+    t.mock.timers.tick(799);
+    await flush();
+    assert.deepEqual(steps, []);
+    if (answers) answer.reject(new Error('CREDENTIAL_CANCELLED'));
+    else t.mock.timers.tick(1);
+    await Promise.all([closed, disconnected]);
+    assert.deepEqual(steps.sort(), [answers ? 'closed' : 'unfinished', 'window disconnected']);
+    assert.equal(f.calls.commandsStopped, answers ? 0 : 1);
+    answer.resolve(null);
+    t.mock.timers.reset();
+  }
 });
 
 for (const [source, platform, limitMs] of [

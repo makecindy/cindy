@@ -56,7 +56,8 @@ import { applySessionExecutionPause, runSessionExecutionAction } from '../sessio
 import { createSharedPermission } from '../sharedPermission.js';
 import { beginInteractionRoute, installDesktopInteractionHandler, requestHostInteraction } from '../interactionRouter.js';
 import type { AgentSessionHandle, InteractionDecision, InteractionRequest, SessionSendOptions } from '@cindy/maker-core';
-import { ACP_IMAGE_PROMPT_TOO_LARGE, TurnDispatchRejectedError } from '@cindy/maker-core';
+import { ACP_IMAGE_PROMPT_TOO_LARGE, REPORT_UNKNOWN_TURN_OUTCOME, TurnDispatchRejectedError, TurnOutcomeUnknownError } from '@cindy/maker-core';
+import { TURN_OUTCOME_UNKNOWN_MESSAGE, TURN_OUTCOME_UNKNOWN_REASON } from '@cindy/maker-shared/error-redaction';
 import { IpcHarness } from './helpers/ipcHarness';
 import { MAKER_INVOKE } from '../channels';
 import { registerMakerSessionSendHandler } from '../sessionSendHandler';
@@ -8067,10 +8068,12 @@ describe('AgentInputCoordinator send transaction', () => {
     expect(mocks.createMessage).not.toHaveBeenCalled();
     expect(latestProjection(h.projections).error).toBeNull();
 
+    expect(latestProjection(h.projections)).toMatchObject({ pendingQueue: [], compactQueued: true });
     h.setRunning(false);
     h.coordinator.onTurnEvent(sid, 'done');
     await flush();
 
+    expect(h.coordinator.getProjection(sid).compactQueued).toBeUndefined();
     expect(h.sendToAgent).toHaveBeenCalledTimes(1);
     expect(h.sendToAgent).toHaveBeenCalledWith(
       sid,
@@ -25308,6 +25311,175 @@ describe('AgentInputCoordinator 中断自动续跑', () => {
     await flush();
     return h;
   }
+
+  describe('unknown Codex turn outcome', () => {
+    const outcomeSignals = { reason: TURN_OUTCOME_UNKNOWN_REASON };
+    const sid = 'unknown-turn-outcome';
+    const lostTurn = { sessionInstanceId: 'harness-session', sessionTurnGeneration: 4 };
+    type Order = 'rejection-first' | 'terminal-first';
+
+    function loseNextOutcome(h: ReturnType<typeof createHarness>, order: Order) {
+      h.sendToAgent.mockImplementationOnce(async (sessionId, _message, _create, sendOpts) => {
+        sendOpts.onVendorTurnReserved?.(4);
+        await persistQueuedUserMessage(sessionId, sendOpts);
+        if (order === 'terminal-first') {
+          h.coordinator.onTurnEvent(sid, 'error', TURN_OUTCOME_UNKNOWN_MESSAGE, outcomeSignals, lostTurn);
+        }
+        throw new TurnOutcomeUnknownError();
+      });
+    }
+
+    async function settleOutcome(h: ReturnType<typeof createHarness>, order: Order) {
+      await flush();
+      if (order === 'rejection-first') {
+        h.coordinator.onTurnEvent(sid, 'error', TURN_OUTCOME_UNKNOWN_MESSAGE, outcomeSignals, lostTurn);
+      }
+      await flush();
+    }
+
+    function expectHeldOnce(h: ReturnType<typeof createHarness>, sends: number) {
+      expect(h.sendToAgent).toHaveBeenCalledTimes(sends);
+      expect(h.coordinator.getProjection(sid)).toMatchObject({
+        error: TURN_OUTCOME_UNKNOWN_MESSAGE,
+        errorReason: TURN_OUTCOME_UNKNOWN_REASON,
+        errorRetryText: null,
+        tailRecovery: { action: 'dismiss' },
+        pendingQueue: [],
+      });
+    }
+
+    it.each(['rejection-first', 'terminal-first'] as const)('refuses retry and continue, then runs only a new message: %s', async order => {
+      const onNetworkRecoverableError = vi.fn();
+      const h = createHarness({ onNetworkRecoverableError });
+      h.setResumableTurnErrorCandidate(() => true);
+      h.setResumableTurnErrorTakeover(TAKEOVER_INFO);
+      loseNextOutcome(h, order);
+      h.coordinator.enqueue(sid, makeItem('first', 'original request'));
+      await settleOutcome(h, order);
+      expectHeldOnce(h, 1);
+      expect(h.onResumableTurnError).not.toHaveBeenCalled();
+      expect(onNetworkRecoverableError).not.toHaveBeenCalled();
+      expect(h.onUsageLimitedTurnError).not.toHaveBeenCalled();
+
+      await h.coordinator.retryLastError(sid);
+      const onDuplicate = vi.fn();
+      h.coordinator.enqueue(sid, makeItem('continue', CONTINUE_AFTER_ERROR_PROMPT), { onDuplicate });
+      await flush();
+      expect(onDuplicate).toHaveBeenCalledOnce();
+      expectHeldOnce(h, 1);
+
+      h.coordinator.enqueue(sid, makeItem('copy', 'copied request'));
+      await flush();
+      expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+      expect(JSON.stringify(h.sendToAgent.mock.calls[1]![1])).toContain('copied request');
+      expect(JSON.stringify(h.sendToAgent.mock.calls[1]![1])).not.toContain('original request');
+      expect(h.coordinator.getProjection(sid).error).toBeNull();
+    });
+
+    it.each(['rejection-first', 'terminal-first'] as const)('holds an automatic replay without discarding it: %s', async order => {
+      const h = createHarness();
+      h.setResumableTurnErrorTakeover(TAKEOVER_INFO);
+      await failAfterDispatch(h, sid);
+      loseNextOutcome(h, order);
+      await expect(h.coordinator.autoRetryLastError(sid, TAKEOVER_INFO.sessionTotal)).resolves.toBe('resumed');
+      await settleOutcome(h, order);
+      expect(h.sendToAgent.mock.calls[1]![3][REPORT_UNKNOWN_TURN_OUTCOME]).toBe(true);
+      expectHeldOnce(h, 2);
+      expect(h.coordinator.getAutoResumeAttemptToken(sid)).toBeNull();
+      expect(h.onUnconfirmedAutoResumeTurn).toHaveBeenCalledOnce();
+      expect(h.onDiscardedQueuedMessage).not.toHaveBeenCalled();
+      await h.coordinator.retryLastError(sid);
+      expectHeldOnce(h, 2);
+    });
+
+    it.each(['rejection-first', 'terminal-first'] as const)('supersedes the retried row once when a manual retry is lost: %s', async order => {
+      const h = createHarness();
+      await failAfterDispatch(h, sid);
+      loseNextOutcome(h, order);
+      await h.coordinator.retryLastError(sid);
+      await settleOutcome(h, order);
+      expectHeldOnce(h, 2);
+      expect(h.supersedeRetriedUserTurn).toHaveBeenCalledOnce();
+    });
+
+    describe.each(['rejection-first', 'terminal-first'] as const)('a later error: %s', order => {
+      async function loseFirst(h: ReturnType<typeof createHarness>) {
+        loseNextOutcome(h, order);
+        h.coordinator.enqueue(sid, makeItem('first', 'original request'));
+        await flush();
+        h.setTurnGeneration(lostTurn.sessionTurnGeneration - 1);
+      }
+
+      it.each([3, 4])('from the lost turn is ignored whatever generation the idle session stamps: %s', async sessionTurnGeneration => {
+        const h = createHarness();
+        await loseFirst(h);
+        h.coordinator.onTurnEvent(sid, 'error', 'transport closed', undefined, { ...lostTurn, sessionTurnGeneration });
+        await flush();
+        expectHeldOnce(h, 1);
+      });
+
+      it.each([
+        ['process retirement', 'app-server force-retired: exited', { reason: 'app-server-force-retired' }],
+        ['transport loss', 'transport closed', { reason: 'session_event_loop_crashed' }],
+        ['no signals', 'Agent error', undefined],
+      ] as const)('from the lost turn keeps the explanation: %s', async (_name, message, signals) => {
+        const h = createHarness();
+        await loseFirst(h);
+        h.coordinator.onTurnEvent(sid, 'error', message, signals, lostTurn);
+        await flush();
+        expectHeldOnce(h, 1);
+        expect(h.persistTerminalSendError.mock.calls).toEqual(order === 'terminal-first' ? []
+          : [[sid, TURN_OUTCOME_UNKNOWN_MESSAGE, undefined, undefined, TURN_OUTCOME_UNKNOWN_REASON]]);
+        await h.coordinator.retryLastError(sid);
+        h.coordinator.enqueue(sid, makeItem('continue', CONTINUE_AFTER_ERROR_PROMPT));
+        await flush();
+        expectHeldOnce(h, 1);
+      });
+
+      it.each([
+        ['a newer turn', { ...lostTurn, sessionTurnGeneration: 5 }],
+        ['a newer turn that reuses the released generation', lostTurn],
+        ['a replacement session', { sessionInstanceId: 'replacement', sessionTurnGeneration: 1 }],
+      ] as const)('from %s is shown and can be continued', async (_name, meta) => {
+        const h = createHarness();
+        await loseFirst(h);
+        const runtime = { instanceId: meta.sessionInstanceId };
+        const assignment = makeItem('direct', 'direct request');
+        assignment.createOpts.orcaRole = 'worker';
+        h.setTurnSessionIdentity(runtime);
+        h.setTurnGeneration(meta.sessionTurnGeneration);
+        h.coordinator.rememberDirectWorkerInput(runtime, meta.sessionTurnGeneration, assignment, h.coordinator.getInputAbortSignal(sid));
+        h.coordinator.onTurnEvent(sid, 'error', 'Connection closed mid-response.', { reason: 'other-turn-failed' }, meta);
+        h.coordinator.onTurnEvent(sid, 'done', undefined, undefined, meta);
+        await flush();
+        expect(h.coordinator.getProjection(sid)).toMatchObject({
+          error: 'Connection closed mid-response.', errorReason: 'other-turn-failed', recovery: null,
+          tailRecovery: { action: 'continue' },
+        });
+        h.coordinator.enqueue(sid, makeItem('continue', CONTINUE_AFTER_ERROR_PROMPT));
+        await flush();
+        expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+      });
+    });
+
+    it('asks for the outcome only for a single user message', async () => {
+      const h = createHarness();
+      const cases: [AgentInputQueuedMessage, boolean][] = [
+        [makeItem('user', 'user'), true],
+        [makeItem('continue', CONTINUE_AFTER_ERROR_PROMPT), false],
+        [makeSessionBatchItem('other-task'), false],
+        [makeOrcaBatchItem('orca', 'orca'), false],
+      ];
+      for (const [item, expected] of cases) {
+        const id = `unknown-outcome-scope-${item.clientId}`;
+        h.setRunning(false);
+        h.coordinator.enqueue(id, item);
+        await flush();
+        const call = h.sendToAgent.mock.calls.find(([sessionId]) => sessionId === id);
+        expect(call?.[3][REPORT_UNKNOWN_TURN_OUTCOME]).toBe(expected || undefined);
+      }
+    });
+  });
 
   it('preserves interrupted recovery with group-like activity metadata', async () => {
     const h = createHarness();

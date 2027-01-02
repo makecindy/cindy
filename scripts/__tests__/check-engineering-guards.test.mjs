@@ -99,6 +99,20 @@ export { app, wire };`,
   assert.equal(bad.filter((h) => h.rule === 'sharedCoreNoElectron').length, 4);
 });
 
+test('noMainProcessFsWatch keeps directory watches out of the desktop main process', () => {
+  const count = (rel, code) => scanFileSource(rel, code).filter((h) => h.rule === 'noMainProcessFsWatch').length;
+  const direct = `import { watch as observe, promises as io } from 'node:fs';
+import fs from 'fs';
+import * as all from 'node:fs/promises';
+fs.watch('a'); all.watch('b'); io.watch('c'); fs['watch']('d'); fs.promises.watch('e');
+new WorkdirWatchManager(() => {});`;
+  assert.equal(count('apps/desktop/src/main/foo.ts', direct), 7);
+  assert.equal(count('apps/desktop/src/main/pathWatch.ts', direct), 0);
+  assert.equal(count('apps/host/src/foo.ts', direct), 0);
+  assert.equal(count('apps/desktop/src/main/foo.ts', `import fs, { watchFile, type FSWatcher } from 'node:fs';
+fs.watchFile('a', () => {}); relay.watch(1); new WorkdirWatchManager(() => {}, watchPath);`), 0);
+});
+
 test('browserWindowSecurity accepts createSecureWebPreferences and rejects missing, weakened, or trailing-spread overrides', () => {
   const goodFactory = scanFileSource(
     'apps/desktop/src/main/w.ts',
@@ -555,4 +569,43 @@ test('noStartupBareExit keeps the Desktop startup entry from calling an exit tha
   assert.equal(violations(entry, `if (stop) process.exit(0);`), 1);
   assert.equal(violations(entry, `if (stop) app.exit(0);\nprocess.once('exit', done);\nabortStartup(code => app.exit(code), 1);`), 0);
   assert.equal(violations('apps/desktop/src/main/other.ts', `exit(1);`), 0);
+});
+
+test('desktopPersistentUseCallback catches direct, aliased, and member useCallback calls in persistent desktop views', (t) => {
+  const rulesOf = (file, code) =>
+    scanFileSource(file, code)
+      .filter((hit) => hit.rule === 'desktopPersistentUseCallback')
+      .map((hit) => hit.rule);
+  const bad = `import React, { useCallback as uc } from 'react';
+  export function View({ items }) {
+    const a = useCallback(() => items.length, [items]);
+    const b = React.useCallback(() => items[0], [items]);
+    const c = uc(() => items[1], [items]);
+    const d = React['useCallback'](() => items[2], [items]);
+    const e = (useCallback)(() => items[3], [items]);
+    return [a, b, c, d, e];
+  }`;
+  const guarded = 'apps/desktop/src/renderer/features/cc-agent/CCAgentSidebarUpper.tsx';
+  assert.equal(rulesOf(guarded, bad).length, 5);
+  assert.deepEqual(rulesOf('apps/desktop/src/renderer/features/cc-agent/OtherView.tsx', bad), []);
+  assert.deepEqual(
+    rulesOf(
+      guarded,
+      `export function View({ items }) {
+        const a = useStableCallback(() => items.length);
+        return a;
+      }`,
+    ),
+    [],
+  );
+
+  const root = mkdtempSync(path.join(tmpdir(), 'cindy-engineering-guards-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const target = path.join(root, guarded);
+  mkdirSync(path.dirname(target), { recursive: true });
+  writeFileSync(target, `${bad}\n`);
+  assert.equal(
+    scanRepository(root).filter((hit) => hit.rule === 'desktopPersistentUseCallback').length,
+    5,
+  );
 });

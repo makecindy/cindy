@@ -329,11 +329,35 @@ it("retains video on transient disconnection and cancels the grace timeout after
   await vi.advanceTimersByTimeAsync(net.disconnectedMs - 1);
   expect(h.peers[0].close).not.toHaveBeenCalled();
   expect(h.video.style.display).toBe("block");
+  const shown = () => h.messages.filter(m => m.type === "streaming").length;
+  const before = shown();
   h.change("connected");
-  await vi.advanceTimersByTimeAsync(2);
+  await vi.advanceTimersByTimeAsync(400);
+  expect(shown()).toBe(before);
+  h.frame();
+  h.paint();
+  h.paint();
+  expect(shown()).toBe(before + 1);
   expect(h.latest("streaming")).toBeDefined();
   expect(h.peers).toHaveLength(1);
   h.api.stop();
+});
+
+it("retries a recovered connection that is still displaying only the pre-disconnect frame", async () => {
+  const h = viewer();
+  await h.api.start();
+  await h.answer();
+  h.change("connected");
+  h.video.onplaying!();
+  h.frame();
+  h.paint();
+  h.paint();
+  h.change("disconnected");
+  h.change("connected");
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(h.latest("fallback")).toMatchObject({ reason: "first-frame-timeout" });
+  h.api.stop();
+  expect(vi.getTimerCount()).toBe(0);
 });
 
 it("retries only three times, keeps a frame, and cancels every timer on exit", async () => {

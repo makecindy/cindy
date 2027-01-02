@@ -21,7 +21,7 @@ import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { createHostWorktreeLifecycle } from '../agent/worktree-lifecycle.js';
 import { createHostDeviceLink } from '../device-link.js';
 import { startClassicDeviceLinkRelay } from '../test-support/classic-device-link-relay.mjs';
-import { createHostRemoteDesktop, type HostRemoteDesktop, type HostRemoteDesktopLink } from './remoteDesktopCore.js';
+import { createHostRemoteDesktop, type HostRemoteDesktop, type HostRemoteDesktopLink, type HostRemoteDesktopPorts } from './remoteDesktopCore.js';
 
 const OWNER = 'synthetic-remote-desktop-owner';
 const display = { id: '1', name: 'Main', width: 1920, height: 1080, primary: true };
@@ -75,6 +75,7 @@ async function computer(t: TestContext, initial: { remoteDesktopEnabled?: boolea
   };
   const relay = await startClassicDeviceLinkRelay(relayOptions as unknown as Parameters<typeof startClassicDeviceLinkRelay>[0]);
   const connections: string[] = [];
+  let withdrawn = 0;
   let kicked = 0;
   let current: WebSocket | undefined;
   relay.wss.on('connection', (socket, request) => {
@@ -92,7 +93,7 @@ async function computer(t: TestContext, initial: { remoteDesktopEnabled?: boolea
         baseUrl: relay.url.replace('ws:', 'http:'), wsUrl: relay.url, credential: 'synthetic-host' };
     },
     async write() {},
-    async clear() {},
+    async clear() { withdrawn++; },
   };
   let server: RemoteDaemonServer | null = null;
   let edge: RemoteDaemonEdgeManager | null = null;
@@ -127,6 +128,7 @@ async function computer(t: TestContext, initial: { remoteDesktopEnabled?: boolea
   let desktop: HostRemoteDesktop | null = null;
   let link: ReturnType<typeof createHostDeviceLink> | null = null;
   let joinService: () => Promise<void> = async () => {};
+  let unlockWindow: ReturnType<HostRemoteDesktopPorts['unlockWindow']> = null;
   async function openHost(): Promise<void> {
     health = http.createServer((_request, response) =>
       response.end(JSON.stringify({ service: 'cindy-host', ...(link?.ownsRelayConnection() ? { relay: true } : {}) })));
@@ -145,6 +147,10 @@ async function computer(t: TestContext, initial: { remoteDesktopEnabled?: boolea
       service: () => bridge?.isConnected ? bridge : null,
       serviceOwnsConnection: async () => server !== null,
       startStandby(options) {
+        options.onChange(() => {
+          const service = bridge;
+          if (service && options.scope() === null) void service.revokeEdgeAndWait('disabled').finally(() => service.disconnect());
+        });
         joinService = async () => {
           bridge = new RemoteDaemonBridgeClient({
             rootDir, kind: 'desktop', desktopStandby: true, appVersion: 'test',
@@ -157,7 +163,7 @@ async function computer(t: TestContext, initial: { remoteDesktopEnabled?: boolea
         return Object.assign(() => { bridge?.disconnect(); bridge = null; }, { settled: async () => {} });
       },
       turn: () => ({ provision: async config => config, revoke: async () => {}, settled: async () => {} }),
-      loadIce: async () => ({ kind: 'stun' }), stopCommands() {}, activityChanged() {}, permissionsNeeded() {},
+      loadIce: async () => ({ kind: 'stun' }), unlockPlatform: 'darwin', unlockWindow: () => unlockWindow, stopCommands() {}, activityChanged() {}, permissionsNeeded() {},
     });
     link = createHostDeviceLink({
       ...idlePorts,
@@ -208,10 +214,20 @@ async function computer(t: TestContext, initial: { remoteDesktopEnabled?: boolea
       await until('the service has looked for Host', () => checks > before);
     },
     get kicked() { return kicked; },
+    removeFromAccount() { current!.close(4410, 'device removed'); },
+    unlock(window: NonNullable<typeof unlockWindow>) {
+      unlockWindow = window;
+      return desktop!.request('phone', { op: 'credential', version: 1, kind: 'prepare' });
+    },
     set held(reason: string | null) { held = reason; },
     set busy(value: boolean) { busy = value; },
     set accepted(value: boolean) { accepted = value; },
     get hostStatus() { return link?.state().status; },
+    get removedOnSpareConnection() {
+      const state = link?.state() as { agentNet?: { compatibilityIssue?: string } } | undefined;
+      return state?.agentNet?.compatibilityIssue === 'device-removed';
+    },
+    get withdrawn() { return withdrawn; },
     get serviceOnline() { return edge?.edge != null; },
     save(patch: Partial<typeof settings>) {
       Object.assign(settings, patch);
@@ -442,4 +458,100 @@ test('the service gets a renewed identity without the account token, and nothing
   signedIn = false;
   assert.equal(await bound.edgeConfig(), null);
   assert.equal(host.ownsRelayConnection(), false);
+});
+
+test('a password unlock ends the moment this computer is removed from the account', { timeout: 30_000 }, async t => {
+  const f = await computer(t);
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  await f.startHost();
+  await until('Host is online', () => f.hostStatus === 'online');
+  const asked: unknown[] = [];
+  let ended = '';
+  f.unlock(silentWindow(asked))
+    .catch((error: Error) => { ended = error.message; });
+  f.removeFromAccount();
+  await until('the unlock has ended', () => ended !== '');
+  assert.equal(ended, 'CREDENTIAL_CANCELLED');
+  assert.deepEqual(asked, ['request', 'close']);
+});
+
+function silentWindow(asked: unknown[]): NonNullable<ReturnType<HostRemoteDesktopPorts['unlockWindow']>> {
+  return {
+    async call({ action }, signal) {
+      asked.push(action);
+      if (action !== 'close') await new Promise((_resolve, reject) => { signal.addEventListener('abort', () => reject(signal.reason), { once: true }); });
+      return true;
+    },
+  };
+}
+
+function noAgentNet(): AgentNet {
+  return agentNetPorts(async () => { throw new Error('NO_NETWORK'); });
+}
+
+test('a password unlock ends when only the spare connection hears of the removal, and works again once it is back', { timeout: 30_000 }, async t => {
+  const c = await computer(t, { agentNetEnabled: true }, noAgentNet());
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  await c.startHost();
+  await until('the spare connection is up', () => c.connections.length === 1);
+  const asked: unknown[] = [];
+  let ended = '';
+  const unlock = () => {
+    ended = '';
+    c.unlock(silentWindow(asked))
+      .catch((error: Error) => { ended = error.message; });
+  };
+  unlock();
+  c.removeFromAccount();
+  await until('the unlock has ended', () => ended !== '');
+  assert.equal(ended, 'CREDENTIAL_CANCELLED');
+  unlock();
+  await until('a new unlock is refused', () => ended !== '');
+  assert.equal(ended, 'DESKTOP_UNAVAILABLE');
+  await c.save({ remoteControlEnabled: false });
+  await c.save({ remoteControlEnabled: true });
+  await until('the spare connection is back', () => c.connections.length === 2 && !c.removedOnSpareConnection);
+  unlock();
+  await until('the window is asked again', () => asked.length === 3);
+  assert.deepEqual(asked, ['request', 'close', 'request']);
+  assert.equal(ended, '');
+});
+
+test('a removal that only the spare connection heard of no longer counts once Agent-Net is turned off and the computer is online', { timeout: 30_000 }, async t => {
+  const c = await computer(t, { agentNetEnabled: true }, noAgentNet());
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  await c.startHost();
+  await until('the spare connection is up', () => c.connections.length === 1);
+  c.removeFromAccount();
+  await until('the spare connection hears of the removal', () => c.removedOnSpareConnection);
+  await c.save({ agentNetEnabled: false });
+  await until('Host is online without Agent-Net', () => c.hostStatus === 'online');
+  const asked: unknown[] = [];
+  c.unlock(silentWindow(asked)).catch(() => {});
+  await until('the window is asked', () => asked.length === 1);
+  assert.equal(c.announced.at(-1), true);
+});
+
+test('remote desktop is withdrawn when only the spare connection hears of the removal, and works again once it is back', { timeout: 30_000 }, async t => {
+  const c = await computer(t, { agentNetEnabled: true }, noAgentNet());
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  await c.startService();
+  await until('the service is online on its own', () => c.connections.length === 1);
+  await c.startHost();
+  await c.settle();
+  await c.joinService();
+  await until('the spare connection is up', () => c.connections.length === 2);
+  await c.settle();
+  assert.equal((await c.see()).enabled, true);
+  assert.equal(c.withdrawn, 0);
+  c.removeFromAccount();
+  await until('the service has lost its permission', () => c.withdrawn > 0);
+  await c.settle();
+  assert.equal(c.serviceOnline, false);
+  await c.save({ remoteControlEnabled: false });
+  await c.save({ remoteControlEnabled: true });
+  await until('the spare connection is back', () => c.connections.length === 3 && !c.removedOnSpareConnection);
+  await c.joinService();
+  assert.equal((await c.see()).enabled, true);
+  assert.deepEqual(c.connections, ['service', 'host', 'host']);
 });

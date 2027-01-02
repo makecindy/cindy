@@ -386,7 +386,7 @@ for (const [name, start, skip] of [
       writeAt(stopRequestPath(join(profile, 'remote-desktop-service')), 'stopped');
       const desktop = assembleHostRemoteDesktop({
         instanceId: randomUUID(), profileDir: profile, appDataDir: dirname(profile), region: 'global', adopted: true, unattended: false,
-        held: false, settled: true, signedIn: null, leaving: null,
+        held: false, settled: true, signedIn: null, leaving: null, platformClient: null,
         release: { packaged: true, version: '1.0.0', root: join(dirname(profile), 'app', 'resources', 'host') },
         request: async () => assert.fail(), fetch: async () => assert.fail(), activityChanged() {}, permissionsNeeded() {},
       })!;
