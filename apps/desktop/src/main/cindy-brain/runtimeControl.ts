@@ -294,8 +294,8 @@ export function createRuntimePluginControl(deps: {
             if (target.onFailure !== 'allow') {
               throw new RuntimePluginControlError(target.onFailure, target.pluginId, true, '', diagnostic);
             }
+            scope?.onPluginFailure?.();
             if (diagnostic) {
-              scope?.onPluginFailure?.();
               noteSilentDiagnostic(diagnostic);
             }
           }

@@ -124,12 +124,20 @@ export function createTaskRuntimePlugins(deps: {
           diagnose: deps.diagnose,
         });
         let continuationFailed = false;
+        let observedRequestModel: string | undefined;
+        let observedRequestProviderId: string | undefined;
+        let lastSelectRouted = false;
         let requestBudget: ReturnType<typeof deps.control.requestBudget> | undefined;
         const control: ModelRequestControl = async input => {
           if (input.phase === 'select' || !requestBudget) requestBudget = deps.control.requestBudget();
           const sharedRequestBudget = requestBudget;
           if (input.phase === 'payload') requestBudget = undefined;
           if (input.phase === 'payload') {
+            if (!lastSelectRouted && observedRequestModel === undefined) {
+              observedRequestModel = input.model;
+              observedRequestProviderId = input.providerId;
+            }
+            lastSelectRouted = false;
             const outcome = await payloadRunner.runPayload({
               sessionId,
               requestIdentity: input.requestIdentity,
@@ -151,6 +159,11 @@ export function createTaskRuntimePlugins(deps: {
             }
             return { request: outcome.kind === 'transformed' ? outcome.request : input.request };
           }
+          if (observedRequestModel === undefined) {
+            observedRequestModel = input.model;
+            observedRequestProviderId = input.providerId;
+          }
+          lastSelectRouted = false;
           if (!ordinaryTargets?.length) return {};
           let changedRoute = false;
           const result = deps.control.run<GhostRuntimePointData>('will-model-request', sessionId, async () => ({ sessionId,
@@ -166,7 +179,10 @@ export function createTaskRuntimePlugins(deps: {
               deps.changed(sessionId, verdict.ghostId, 'select');
               return { ...data, route: verdict.route };
             }
-          }, signal, undefined, sharedRequestBudget, { taskSelectionOnly: true });
+          }, signal, undefined, sharedRequestBudget, {
+            taskSelectionOnly: true,
+            onPluginFailure: () => { continuationFailed = true; },
+          });
           if (!result) return {};
           let data;
           try { data = await result; }
@@ -176,6 +192,7 @@ export function createTaskRuntimePlugins(deps: {
             if (error instanceof RuntimePluginControlError && error.action === 'skip-optimization') return { degraded: true as const };
             throw error;
           }
+          lastSelectRouted = changedRoute;
           return changedRoute ? { route: data.route } : {};
         };
         const explicitTargets = !companionTargets?.length ? deps.readTaskSettings?.(sessionId)?.['will-model-request'] : undefined;
@@ -195,10 +212,8 @@ export function createTaskRuntimePlugins(deps: {
           if (approvalsValid) {
             const initialModel = selected.model;
             const initialProviderId = selected.providerId;
-            const canContinue = (model: string, providerId?: string | null) => {
+            const canContinueSelection = () => {
               if (continuationFailed || !ownerCurrent()) return false;
-              if (model !== initialModel) return false;
-              if (providerId !== undefined && (providerId ?? 'xd') !== initialProviderId) return false;
               if (JSON.stringify(deps.readTaskSettings?.(sessionId)?.['will-model-request']) !== explicitSnapshot) return false;
               if (deps.control.readApprovalToken) {
                 for (const [pluginId, token] of capturedTokens) {
@@ -207,9 +222,17 @@ export function createTaskRuntimePlugins(deps: {
               }
               return true;
             };
+            const canContinue = (model: string, providerId?: string | null) => {
+              if (!canContinueSelection()) return false;
+              if (model !== initialModel) return false;
+              if (providerId !== undefined && (providerId ?? 'xd') !== initialProviderId) return false;
+              return true;
+            };
             const continuationControl: ModelRequestControl = async (input) => {
               if (input.phase !== 'payload') return {};
-              if (!canContinue(input.model, input.providerId)) return {};
+              if (!canContinueSelection()) return {};
+              if (input.model !== (observedRequestModel ?? initialModel)) return {};
+              if (input.providerId !== (observedRequestProviderId ?? initialProviderId)) return {};
               let outcome;
               try {
                 outcome = await payloadRunner.runPayload({

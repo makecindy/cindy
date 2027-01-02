@@ -44,6 +44,7 @@ function createContinuationHarness(opts: {
   isOrdinary?: boolean;
   includeStartTurn?: boolean;
   sendMode?: 'accepted' | 'rejected' | 'throw';
+  failOnSelectCall?: 'allow-logged' | 'throw';
   failOnPayloadCall?: { call: number; kind: 'skip-optimization' | 'allow-logged' | 'transform-rejected' };
 } = {}) {
   const sessionId = opts.sessionId ?? 'pi-cont-s1';
@@ -92,6 +93,10 @@ function createContinuationHarness(opts: {
       now += 5;
       const phaseKey = 'phase' in data ? `${point}:${data.phase}` : point;
       phaseCalls.set(phaseKey, (phaseCalls.get(phaseKey) ?? 0) + 1);
+      if (point === 'will-model-request' && 'phase' in data && data.phase === 'select' && opts.failOnSelectCall) {
+        if (opts.failOnSelectCall === 'allow-logged') return markRuntimePluginResultLogged({ action: 'allow' });
+        throw new Error('synthetic select failure');
+      }
       if (point === 'will-model-request' && 'phase' in data && data.phase === 'payload' && data.request) {
         payloadSeq += 1;
         pluginCalls.set(target.pluginId, (pluginCalls.get(target.pluginId) ?? 0) + 1);
@@ -226,6 +231,15 @@ function createContinuationHarness(opts: {
     return continuationControls.at(-1);
   }
 
+  async function invokeSelect(ctrl: ModelRequestControl | undefined, override?: { model?: string; providerId?: string }) {
+    if (!ctrl) return {};
+    return ctrl({
+      phase: 'select',
+      providerId: override?.providerId ?? providerId ?? 'xd',
+      model: override?.model ?? model,
+    });
+  }
+
   async function invokePayload(ctrl: ModelRequestControl | undefined, override?: { model?: string; providerId?: string }) {
     const raw = makeSyntheticRequest(override?.model ?? model);
     const rawBytes = Buffer.byteLength(JSON.stringify(raw), 'utf8');
@@ -250,6 +264,7 @@ function createContinuationHarness(opts: {
     coordinator,
     startAppTurn,
     triggerSilentStopContinuation,
+    invokeSelect,
     invokePayload,
     getBeginTurnCount: () => beginTurnCount,
     getPluginCalls: (id: string) => pluginCalls.get(id) ?? 0,
@@ -459,5 +474,48 @@ describe('Pi silent-stop continuation model request control', () => {
     await hComp.startAppTurn();
     expect(await hComp.triggerSilentStopContinuation()).toBeUndefined();
     expect(hComp.getPluginCalls('fold-companion')).toBe(0);
+  });
+
+  it('keeps folding when Pi canonicalizes a native model alias and still stops when the model actually switches', async () => {
+    const h = createContinuationHarness({
+      sessionId: 'native-model-alias',
+      explicit: [{ pluginId: 'fold-explicit', onFailure: 'skip-optimization' }],
+    });
+    h.setModel('grok-4.6');
+    h.setProviderId('xai');
+    const turn1 = await h.startAppTurn();
+    await h.invokeSelect(turn1.control, { model: 'xai/grok-4.6', providerId: 'xai' });
+    const t1 = await h.invokePayload(turn1.control, { model: 'xai/grok-4.6', providerId: 'xai' });
+    expect(t1.folded).toBe(true);
+    expect(h.getPluginCalls('fold-explicit')).toBe(1);
+
+    const cont1 = await h.triggerSilentStopContinuation();
+    expect(cont1).toBeTypeOf('function');
+    const c1 = await h.invokePayload(cont1, { model: 'xai/grok-4.6', providerId: 'xai' });
+    expect(c1.folded).toBe(true);
+    expect(h.getPluginCalls('fold-explicit')).toBe(2);
+
+    const switchedPayload = await h.invokePayload(cont1, { model: 'xai/grok-4.7', providerId: 'xai' });
+    expect(switchedPayload.folded).toBe(false);
+    expect(h.getPluginCalls('fold-explicit')).toBe(2);
+
+    h.setModel('grok-4.7');
+    expect(await h.triggerSilentStopContinuation()).toBeUndefined();
+  });
+
+  it('stops carryover after fail-open select errors under onFailure allow even when payload succeeds', async () => {
+    for (const mode of ['allow-logged', 'throw'] as const) {
+      const h = createContinuationHarness({
+        sessionId: `fail-select-${mode}`,
+        explicit: [{ pluginId: 'fold-explicit', onFailure: 'allow' }],
+        failOnSelectCall: mode,
+      });
+      const turn1 = await h.startAppTurn();
+      expect(await h.invokeSelect(turn1.control)).toEqual({});
+      const t1 = await h.invokePayload(turn1.control);
+      expect(t1.folded).toBe(true);
+      expect(h.getPluginCalls('fold-explicit')).toBe(1);
+      expect(await h.triggerSilentStopContinuation()).toBeUndefined();
+    }
   });
 });
