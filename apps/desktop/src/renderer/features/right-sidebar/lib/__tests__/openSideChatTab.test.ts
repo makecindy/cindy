@@ -585,6 +585,24 @@ describe('side chat task entry', () => {
     }
   });
 
+  it('clears the parent session remembered global selection when returning from a child on a session tab', async () => {
+    mocks.tabs = [{ id: 'linked-tab', kind: 'side-chat', state: { sessionId: 'child', deviceId: null } }];
+    mocks.readBatch.mockResolvedValue([
+      { sessionId: 'parent', value: { id: 'parent', status: 'active' } },
+      { sessionId: 'child', value: { id: 'child', status: 'active', sideChatPromoted: true, parentSessionId: 'parent' } },
+    ]);
+    const globalTab = addGlobalPluginTab('plugin-right', { groupId: 'right' })!;
+    setActiveSidebarSessionId('parent');
+    setActiveGlobalTabId(globalTab.id);
+    setActiveSidebarSessionId('child');
+    setActiveGlobalTabId(null);
+    await reopenLinkedSideChat('parent', 'child', null, vi.fn());
+    expect(getActiveGlobalTabId()).toBeNull();
+    setActiveSidebarSessionId('parent');
+    expect(getActiveGlobalTabId()).toBeNull();
+    expect(getGroupActiveTabId('right', 'parent')).toBe('linked-tab');
+  });
+
   it('keeps a global plugin tab in another group active when reopening a linked side chat', async () => {
     mocks.readBatch.mockResolvedValue([
       { sessionId: 'parent', value: { id: 'parent', status: 'active' } },

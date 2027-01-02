@@ -390,9 +390,18 @@ export async function reopenLinkedSideChat(
   if (!isTabPoppedOut(tabId)) {
     const groupId = getTabGroup(tabId);
     setGroupActiveTabId(groupId, parentId, tabId);
-    const globalTabId = getActiveGlobalTabId();
-    if (globalTabId && getTabGroup(globalTabId) === groupId && !isTabPoppedOut(globalTabId)) {
-      setActiveGlobalTabId(null);
+    const rememberedGlobalTabId = readGlobalSelectionForSession(parentId);
+    if (
+      rememberedGlobalTabId &&
+      getTabGroup(rememberedGlobalTabId) === groupId &&
+      !isTabPoppedOut(rememberedGlobalTabId)
+    ) {
+      clearGlobalSelectionForSession(parentId);
+    } else if (isGlobalSelectionUnscoped()) {
+      const globalTabId = getActiveGlobalTabId();
+      if (globalTabId && getTabGroup(globalTabId) === groupId && !isTabPoppedOut(globalTabId)) {
+        setActiveGlobalTabId(null);
+      }
     }
     requestRevealSessionTab(parentId, tabId);
   }

@@ -165,7 +165,10 @@ describe('executeSidebarCommand', () => {
   it('passes plugin preview reuse through the detached command executor', async () => {
     const pluginPreview = { instanceId: 'sim', ownerStamp: { dataOwnerId: 'owner', ownerGeneration: 1 }, reuseExisting: true as const };
     await executeSidebarCommand({ type: 'open-web-browser', sessionId: 's1', url: 'https://example.com/', pluginPreview });
-    expect(openPluginPreviewInSidebar).toHaveBeenCalledWith('s1', 'https://example.com/', pluginPreview, { forwarded: true });
+    expect(openPluginPreviewInSidebar).toHaveBeenCalledWith('s1', 'https://example.com/', pluginPreview, {
+      forwarded: true,
+      isRevealCurrent: expect.any(Function),
+    });
   });
 
   it('keeps the detached receiver context live through remote preview delivery', async () => {
@@ -177,8 +180,10 @@ describe('executeSidebarCommand', () => {
     const delivery = deliver.mock.calls[0][3];
     expect(delivery?.forwarded).toBe(true);
     expect(delivery?.isCurrent?.()).toBe(true);
+    expect(delivery?.isRevealCurrent?.()).toBe(true);
     activeSession = 's2';
     expect(delivery?.isCurrent?.()).toBe(false);
+    expect(delivery?.isRevealCurrent?.()).toBe(false);
   });
 
   it('dispatches every command kind to the current renderer host implementation', async () => {
@@ -232,7 +237,9 @@ describe('executeSidebarCommand', () => {
     expect(ensureHydrated).toHaveBeenCalledWith('s1');
     expect(addOrFocusSingletonTab).toHaveBeenCalledWith('s1', 'terminal');
     expect(requestRevealSessionTab).toHaveBeenCalledWith('s1', 'terminal-1');
-    expect(openUrlInSidebarBrowser).toHaveBeenCalledWith('s1', 'https://example.com/');
+    expect(openUrlInSidebarBrowser).toHaveBeenCalledWith('s1', 'https://example.com/', {
+      isRevealCurrent: expect.any(Function),
+    });
     expect(openDirInSidebarFileBrowser).toHaveBeenCalledWith('s1', 'src');
     expect(openFileInSidebarFileBrowser).toHaveBeenCalledWith('s1', 'src/App.tsx');
     expect(openExternalFileInSidebarFileBrowser).toHaveBeenCalledWith('s1', 'C:\\tmp\\note.md');

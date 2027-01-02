@@ -154,6 +154,7 @@ import {
   sessionIdForDetachedSidebarClose,
 } from '@/lib/rsbWindowTransitions';
 import { routeSidebarCommand } from '@/features/right-sidebar/lib/detachedSidebarRouting';
+import { isGlobalTabCoveringSessionTab } from '@/features/right-sidebar/lib/executeSidebarCommand';
 import { openTerminalFromShortcut } from '@/features/right-sidebar/lib/openTerminalShortcut';
 import { executeSidebarCommand } from '@/features/right-sidebar/lib/executeSidebarCommand';
 import { settleSidebarCommand } from '@/features/right-sidebar/lib/sidebarTabLimit';
@@ -2152,24 +2153,36 @@ function MainLayoutContent() {
           ) {
             return false;
           }
+          const selectionCurrent = captureSidebarSelection();
+          const canReveal = () => rightSidebarSessionIdRef.current === sessionId && selectionCurrent();
           void (async () => {
             const routed = await routeSidebarCommand({ type: 'toggle-review-tab', sessionId });
             if (routed !== 'attached') return;
-            if (rightSidebarSessionIdRef.current !== sessionId) return;
+            if (!canReveal()) return;
             await ensureHydrated(sessionId);
-            if (rightSidebarSessionIdRef.current !== sessionId) return;
+            if (!canReveal()) return;
+            const workdirInfo = rightSidebarWorkdirInfoRef.current;
+            if (workdirInfo.deviceLinkDeviceId === undefined) return;
             const bucket = getBucket(sessionId);
             const reviewTab = bucket.tabs.find((tab) => tab.kind === 'review');
+            const globalCoversReview = Boolean(
+              reviewTab && isGlobalTabCoveringSessionTab(reviewTab.id, {
+                deviceLinkDeviceId: workdirInfo.deviceLinkDeviceId,
+                remoteHostId: workdirInfo.remoteHostId,
+              }),
+            );
             const reviewIsActive =
               !isRightSidebarCollapsedRef.current &&
               reviewTab != null &&
-              bucket.activeTabId === reviewTab.id;
+              bucket.activeTabId === reviewTab.id &&
+              !globalCoversReview;
             if (reviewIsActive && reviewTab) {
               await closeTab(sessionId, reviewTab.id);
               return;
             }
             requestRightSidebarVisibility('open', { sessionId });
-            await addOrFocusSingletonTab(sessionId, 'review', null);
+            const tab = await addOrFocusSingletonTab(sessionId, 'review', null);
+            if (canReveal()) requestRevealSessionTab(sessionId, tab.id);
           })().catch((error) => applicationMenuLog.warn('Codex Micro review action failed', error));
           return true;
         }

@@ -4,6 +4,7 @@ import { ensureSidebarTabWindowsStateReady, getSidebarTabWindowsState } from '@/
 import { toast } from '@/lib/toast';
 import { extractIpcError } from '@/utils/ipcError';
 import type { RsbPluginPreview, RsbWindowCommandRouteResult } from '../../../../shared/rightSidebarWindow';
+import { captureSidebarSelection, requestRevealSessionTab } from '../globalTabs';
 import { addTab, closeTab, ensureHydrated, getBucket, patchTabState, setActiveTab, settleTabStateWrites } from '../store';
 import type { SidebarTabPluginPreviewNavigation } from '../../../../shared/sidebarTabWindow';
 import { peekBrowserTabNavigation, queueBrowserTabNavigation, settleBrowserTabNavigation } from './browserTabNavigation';
@@ -57,6 +58,7 @@ export function isLocalHtmlFileUrl(url: string): boolean {
 
 interface PreviewDelivery {
   isCurrent?: () => boolean;
+  isRevealCurrent?: () => boolean;
   forwarded?: true;
 }
 
@@ -158,6 +160,8 @@ export async function openUrlInSidebarBrowser(
   const { pluginPreview } = options;
   const isCurrent = () => canOpenBrowserTab(options);
   if (!isCurrent()) return 'stale-context';
+  const selectionCurrent = captureSidebarSelection();
+  const canReveal = () => selectionCurrent() && (options.isRevealCurrent?.() ?? true);
   const hostSessionId = options.forwarded ? sessionId : resolveEmbeddedSidebarHost(sessionId);
   const userInitiated = !pluginPreview && options.userInitiated !== false;
   const routeResult = options.forwarded ? 'attached' : await routeSidebarCommand(
@@ -237,6 +241,7 @@ export async function openUrlInSidebarBrowser(
       if (!isCurrent()) return 'stale-context';
       await setActiveTab(hostSessionId, match.id, { userInitiated: false });
       if (!isCurrent()) return 'stale-context';
+      if (canReveal()) requestRevealSessionTab(hostSessionId, match.id);
       requestRightSidebarVisibility('open', { sessionId: hostSessionId, userInitiated });
       return 'opened';
     }
@@ -253,6 +258,7 @@ export async function openUrlInSidebarBrowser(
       await closeTab(hostSessionId, tab.id, { skipBeforeClose: true });
     return 'stale-context';
   }
+  if (canReveal()) requestRevealSessionTab(hostSessionId, tab.id);
   requestRightSidebarVisibility('open', { sessionId: hostSessionId, userInitiated });
   return 'opened';
 }

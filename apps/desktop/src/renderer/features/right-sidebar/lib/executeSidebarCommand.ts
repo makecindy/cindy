@@ -24,6 +24,25 @@ import { openSubagentsTab } from './openSubagentsTab';
 import { openTurnReview } from './openTurnReview';
 import { openPluginPreviewInSidebar, openUrlInSidebarBrowser } from './openInSidebarBrowser';
 
+export function isGlobalTabCoveringSessionTab(
+  sessionTabId: string,
+  opts: { deviceLinkDeviceId: string | null; remoteHostId?: string | null },
+): boolean {
+  const globalId = getActiveGlobalTabId();
+  if (!globalId || getTabGroup(globalId) !== getTabGroup(sessionTabId) || isTabPoppedOut(globalId)) {
+    return false;
+  }
+  return projectAvailableTabs(
+    getGlobalTabs(),
+    null,
+    buildTabAvailabilities({
+      installedGhosts: readInstalledGhostsSnapshot(),
+      remoteHostId: opts.remoteHostId ?? null,
+      deviceLinkDeviceId: opts.deviceLinkDeviceId,
+    }).global,
+  ).tabs.some((tab) => tab.id === globalId);
+}
+
 export async function executeSidebarCommand(
   command: RsbWindowCommand,
   attachedContext?: Pick<RsbWindowContext, 'sessionId' | 'deviceLinkDeviceId'>,
@@ -36,15 +55,14 @@ export async function executeSidebarCommand(
   const host = command.type === 'open-turn-review' ? command.hostSessionId ?? command.sessionId : command.sessionId;
   const selectionCurrent = captureSidebarSelection();
   const canReveal = () => selectionCurrent() && (isTargetCurrent?.(host) ?? true);
-  const revealActive = (kind: 'review' | 'mail-preview' | 'file-browser' | 'web-browser') => {
+  const revealActive = (kind: 'review' | 'file-browser') => {
     if (!canReveal()) return;
     const bucket = getBucket(host);
     const tab = bucket.tabs.find(item => item.id === bucket.activeTabId && item.kind === kind);
     if (tab) requestRevealSessionTab(host, tab.id);
   };
   if (command.type === 'open-mail-card') {
-    await openMailCard(command.sessionId, command.callId);
-    revealActive('mail-preview');
+    await openMailCard(command.sessionId, command.callId, { isTargetCurrent: () => canReveal() });
     return;
   }
   if (command.type === 'open-media-preview') {
@@ -52,8 +70,7 @@ export async function executeSidebarCommand(
     return;
   }
   if (command.type === 'open-mail-preview') {
-    await openMailPreview(command.sessionId, command.url);
-    revealActive('mail-preview');
+    await openMailPreview(command.sessionId, command.url, { isTargetCurrent: () => canReveal() });
     return;
   }
   if (command.type === 'open-plugin-task') {
@@ -70,13 +87,15 @@ export async function executeSidebarCommand(
   }
   if (command.type === 'open-web-browser') {
     if (command.pluginPreview) {
-      const result = await openPluginPreviewInSidebar(command.sessionId, command.url, command.pluginPreview, {
+      await openPluginPreviewInSidebar(command.sessionId, command.url, command.pluginPreview, {
         forwarded: true,
+        isRevealCurrent: () => canReveal(),
         ...(command.pluginPreview.remoteCard ? { isCurrent: () => isTargetCurrent?.(command.sessionId) === true } : {}),
       });
-      if (result === 'opened') revealActive('web-browser');
     } else {
-      if (await openUrlInSidebarBrowser(command.sessionId, command.url) === 'opened') revealActive('web-browser');
+      await openUrlInSidebarBrowser(command.sessionId, command.url, {
+        isRevealCurrent: () => canReveal(),
+      });
     }
     return;
   }
@@ -142,21 +161,8 @@ export async function executeSidebarCommand(
     const bucket = getBucket(command.sessionId);
     const reviewTab = bucket.tabs.find((tab) => tab.kind === 'review');
     const hostAlreadyVisible = typeof document === 'undefined' || document.visibilityState === 'visible';
-    const globalId = getActiveGlobalTabId();
     const globalCoversReview = Boolean(
-      globalId &&
-      reviewTab &&
-      getTabGroup(globalId) === getTabGroup(reviewTab.id) &&
-      !isTabPoppedOut(globalId) &&
-      projectAvailableTabs(
-        getGlobalTabs(),
-        null,
-        buildTabAvailabilities({
-          installedGhosts: readInstalledGhostsSnapshot(),
-          remoteHostId: null,
-          deviceLinkDeviceId: context.deviceLinkDeviceId,
-        }).global,
-      ).tabs.some((tab) => tab.id === globalId),
+      reviewTab && isGlobalTabCoveringSessionTab(reviewTab.id, { deviceLinkDeviceId: context.deviceLinkDeviceId }),
     );
     if (reviewTab && bucket.activeTabId === reviewTab.id && hostAlreadyVisible && !globalCoversReview) {
       await closeTab(command.sessionId, reviewTab.id);
