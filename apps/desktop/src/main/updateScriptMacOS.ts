@@ -21,6 +21,7 @@ export interface MacUpdateScriptParams {
   appPath: string;
   appName: string;
   extractDir: string;
+  preparedApp?: string;
   zipPath: string;
   lockFilePath: string;
   scriptPath: string;
@@ -34,7 +35,7 @@ export function escapeEre(s: string): string {
 
 export function buildMacOSUpdateScript(params: MacUpdateScriptParams): string {
   const {
-    pid, appPath, appName, extractDir, zipPath, lockFilePath, scriptPath, logPath,
+    pid, appPath, appName, extractDir, preparedApp, zipPath, lockFilePath, scriptPath, logPath,
   } = params;
   const t = { ...DEFAULT_MAC_UPDATE_SCRIPT_TIMINGS, ...params.timings };
   const appBinEre = escapeEre(`${appPath}/Contents/MacOS/`);
@@ -42,6 +43,7 @@ export function buildMacOSUpdateScript(params: MacUpdateScriptParams): string {
   const swapPrefix = path.posix.join(path.posix.dirname(appPath), `.${path.posix.basename(appPath)}.cindy-update-`);
   const incomingPath = `${swapPrefix}$$-incoming`;
   const previousPath = `${swapPrefix}$$-previous`;
+  const newAppDir = preparedApp ? path.posix.dirname(preparedApp) : extractDir;
 
   return [
     '#!/bin/bash',
@@ -76,25 +78,29 @@ export function buildMacOSUpdateScript(params: MacUpdateScriptParams): string {
     '',
     `echo updating > "${lockFilePath}"`,
     '',
-    `mkdir -p "${extractDir}"`,
-    `echo "[$(date)] Extracting: ditto -x -k \\"${zipPath}\\" \\"${extractDir}\\"" >> "${logPath}"`,
-    `/usr/bin/ditto -x -k "${zipPath}" "${extractDir}" >> "${logPath}" 2>&1`,
-    'DITTO_EXIT=$?',
-    `echo "[$(date)] ditto exit code: $DITTO_EXIT" >> "${logPath}"`,
-    'if [ $DITTO_EXIT -ne 0 ]; then',
-    `    echo "[$(date)] DITTO FAILED — aborting, app left intact" >> "${logPath}"`,
-    '    keep_old_app',
-    'fi',
+    ...(preparedApp ? [`echo "[$(date)] Using the prepared app ${preparedApp}" >> "${logPath}"`] : [
+      `mkdir -p "${extractDir}"`,
+      `echo "[$(date)] Extracting: ditto -x -k \\"${zipPath}\\" \\"${extractDir}\\"" >> "${logPath}"`,
+      `/usr/bin/ditto -x -k "${zipPath}" "${extractDir}" >> "${logPath}" 2>&1`,
+      'DITTO_EXIT=$?',
+      `echo "[$(date)] ditto exit code: $DITTO_EXIT" >> "${logPath}"`,
+      'if [ $DITTO_EXIT -ne 0 ]; then',
+      `    echo "[$(date)] DITTO FAILED — aborting, app left intact" >> "${logPath}"`,
+      '    keep_old_app',
+      'fi',
+    ]),
     '',
     'NEW_APP=""',
-    `for candidate in "${extractDir}"/*.app; do`,
-    '    if [ -d "$candidate" ]; then',
-    '        NEW_APP="$candidate"',
-    '        break',
-    '    fi',
-    'done',
+    ...(preparedApp ? [`[ -d "${preparedApp}" ] && [ ! -L "${preparedApp}" ] && NEW_APP="${preparedApp}"`] : [
+      `for candidate in "${extractDir}"/*.app; do`,
+      '    if [ -d "$candidate" ]; then',
+      '        NEW_APP="$candidate"',
+      '        break',
+      '    fi',
+      'done',
+    ]),
     'if [ -z "$NEW_APP" ]; then',
-    `    echo "[$(date)] FATAL: no .app found in ${extractDir} — zip layout unexpected" >> "${logPath}"`,
+    `    echo "[$(date)] FATAL: no .app found in ${newAppDir} — zip layout unexpected" >> "${logPath}"`,
     '    keep_old_app',
     'fi',
     `echo "[$(date)] new app found: $NEW_APP" >> "${logPath}"`,
@@ -105,6 +111,7 @@ export function buildMacOSUpdateScript(params: MacUpdateScriptParams): string {
     `    if ! codesign --verify --deep --strict -R "$SIGNED_BY" "$NEW_APP" >> "${logPath}" 2>&1; then`,
     `        echo "[$(date)] SIGNATURE REJECTED — update is not signed by the installed app's developer, app left intact" >> "${logPath}"`,
     `        rm -f "${zipPath}"`,
+    ...(preparedApp ? [`        rm -rf "${newAppDir}"`] : []),
     '        keep_old_app',
     '    fi',
     `    echo "[$(date)] signature verified for team $TEAM_ID" >> "${logPath}"`,
@@ -182,7 +189,7 @@ export function buildMacOSUpdateScript(params: MacUpdateScriptParams): string {
     `    echo "[$(date)] PROCESS START FAILED: ${appName} NOT running ${t.verifyTimeoutSeconds}s after open — likely Gatekeeper-blocked or new bundle is corrupt" >> "${logPath}"`,
     'fi',
     '',
-    `rm -rf "${extractDir}"`,
+    `rm -rf "${newAppDir}"`,
     `rm -f "${zipPath}"`,
     `echo "[$(date)] Cleanup done" >> "${logPath}"`,
     `rm -f "${scriptPath}"`,

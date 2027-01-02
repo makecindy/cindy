@@ -27,6 +27,10 @@ import {
 import { isRunningUnderArm64Translation } from './arm64Translation';
 import type { Manifest, PlatformAsset } from './manifestService';
 import { packageHasManagedHost } from './updateHostPackage';
+import {
+  preparedUpdateApp, rejectUpdateParts, removeOldUpdateParts, removeUpdatePackage, resolveUpdateParts,
+  stageUpdateParts, updatePackageExists, verifyPreparedApp,
+} from './updateParts';
 import { download, DownloadError } from './downloader/index';
 import { stageBetaRelease, verifyBetaRelease, type PreparedBetaRelease } from './betaRelease';
 import { sameBetaBuild } from './betaBuildState';
@@ -605,7 +609,7 @@ async function requestAutoRelaunch(
       return { accepted: false, blockReason: 'not-ready' };
     }
 
-    if (!readyFilePath || !fs.existsSync(readyFilePath)) {
+    if (!readyFilePath || !updatePackageExists(readyFilePath)) {
       log.info('auto relaunch aborted — staged patch disappeared during eligibility check');
       return { accepted: false, blockReason: 'not-ready' };
     }
@@ -891,7 +895,7 @@ function checkExistingPatch(): {
   if (!patchInfo) return { action: 'check' };
 
   const patchFilePath = path.join(updatesDir, patchInfo.fileName);
-  if (!fs.existsSync(patchFilePath)) {
+  if (!updatePackageExists(patchFilePath)) {
     if (!isInterruptedMacArchiveSetAside(patchFilePath)) removePatchInfo();
     return { action: 'check' };
   }
@@ -934,7 +938,7 @@ function checkExistingPatch(): {
       'Patch v%s failed to apply %d times — giving up, clearing patch',
       patchInfo.version, attempts,
     );
-    try { fs.unlinkSync(patchFilePath); } catch { }
+    removeUpdatePackage(patchFilePath);
     removePatchInfo();
     return { action: 'check' };
   }
@@ -966,7 +970,7 @@ function discardExistingPatch(
   patchFilePath: string,
   clearMatchingReloginFlag: boolean,
 ): void {
-  try { fs.unlinkSync(patchFilePath); } catch { }
+  removeUpdatePackage(patchFilePath);
   removePatchInfo();
   if (!clearMatchingReloginFlag) return;
   const flag = readReloginFlag();
@@ -1077,9 +1081,7 @@ function discardStagedPatchFiles(): void {
     return;
   }
   const discardedVersion = readyVersion;
-  if (readyFilePath) {
-    try { fs.unlinkSync(readyFilePath); } catch { }
-  }
+  if (readyFilePath) removeUpdatePackage(readyFilePath);
   readyVersion = undefined;
   readyFilePath = undefined;
   readyChannelEpoch = undefined;
@@ -1117,9 +1119,7 @@ function flushDeferredStagedPatchClear(): void {
   clearChannelChangeInvalidation();
   if (isCurrentPatchNewerThanDeferred(stale)) {
     log.info('keeping newer staged patch after deferred channel-change clear');
-    if (stale.path && stale.path !== readyFilePath) {
-      try { fs.unlinkSync(stale.path); } catch { }
-    }
+    if (stale.path && stale.path !== readyFilePath) removeUpdatePackage(stale.path);
     return;
   }
   discardStagedPatchFiles();
@@ -1208,6 +1208,7 @@ function sweepStaleUpdateTempDirs(): void {
 function cleanOldFiles(keepFileName: string): void {
   try {
     cleanOldUpdateFiles(getUpdatesDir(), keepFileName, [PATCH_INFO_FILE, UPDATE_LOCK_FILE]);
+    if (process.platform === 'darwin') removeOldUpdateParts(getUpdatesDir(), keepFileName);
   } catch { }
 }
 
@@ -1373,9 +1374,11 @@ async function doCheckForUpdate(manifestOverride?: Manifest | null): Promise<Che
 
   log.info('Update available: %s → %s (wasReady=%s)', currentVersion, latestVersion, wasReady);
 
-  const downloadUrl = `${getBaseUrl()}/${asset.file}`;
-  const fileName = path.basename(asset.file);
-  const destPath = path.join(getUpdatesDir(), fileName);
+  const updateParts = process.platform === 'darwin' && !targetArch
+    && getInterruptedMacApplyAttempts(latestVersion, channelEpochAtStart) === undefined
+    ? resolveUpdateParts(asset) : undefined;
+  const fullFileName = path.basename(asset.file);
+  let fileName = updateParts?.packageName ?? fullFileName;
 
   downloadingVersion = latestVersion;
   lastDownloadProgress = undefined;
@@ -1387,7 +1390,7 @@ async function doCheckForUpdate(manifestOverride?: Manifest | null): Promise<Che
   }
 
   let lastReceived = 0;
-  let lastTotal = typeof asset.size === 'number' ? asset.size : 0;
+  let lastTotal = !updateParts && typeof asset.size === 'number' ? asset.size : 0;
   let lastSpeed: string | undefined;
   let lastBar = 0;
   const broadcastUpdateProgress = createUpdateProgressBroadcaster();
@@ -1437,14 +1440,20 @@ async function doCheckForUpdate(manifestOverride?: Manifest | null): Promise<Che
     },
   });
 
-  try {
-    await reclaimMacArchive(destPath, asset.sha256.toLowerCase());
-    const result = await download({
-      url: downloadUrl,
-      targetPath: destPath,
-      sha256: asset.sha256.toLowerCase(),
-      expectedSize: typeof asset.size === 'number' ? asset.size : undefined,
-      onProgress: (e) => {
+  let finishedBytes = 0;
+  let wantedBytes = updateParts ? 0 : undefined;
+  const downloadFile = (file: { file: string; sha256: string; size?: number }, targetPath: string) =>
+    download({
+      url: `${getBaseUrl()}/${file.file}`,
+      targetPath,
+      sha256: file.sha256.toLowerCase(),
+      expectedSize: typeof file.size === 'number' ? file.size : undefined,
+      onProgress: (event) => {
+        if (wantedBytes === 0) return;
+        const loaded = finishedBytes + event.loaded;
+        const e = wantedBytes === undefined
+          ? event
+          : { ...event, loaded, total: wantedBytes, percent: loaded / wantedBytes * 100 };
         lastReceived = e.loaded;
         if (e.total !== null) lastTotal = e.total;
         lastSpeed = e.speedBps > 0 ? `${formatBytes(e.speedBps)}/s` : undefined;
@@ -1460,7 +1469,7 @@ async function doCheckForUpdate(manifestOverride?: Manifest | null): Promise<Che
         );
         reporter.callbacks.onRetry(e);
       },
-      onVerifying: reporter.callbacks.onVerifying,
+      onVerifying: wantedBytes === undefined ? reporter.callbacks.onVerifying : undefined,
       onResume: (e) => {
         log.info(
           'downloader resume from %d / %s bytes',
@@ -1474,6 +1483,35 @@ async function doCheckForUpdate(manifestOverride?: Manifest | null): Promise<Che
         error: (m, meta) => log.error(m, meta ?? ''),
       },
     });
+
+  try {
+    const small = updateParts && await stageUpdateParts({
+      parts: updateParts,
+      fullSize: asset.size,
+      updatesDirectory: getUpdatesDir(),
+      installedApp: installedMacAppPath(),
+      version: latestVersion,
+      needsManagedHost: requiresManagedHost,
+      download: async (part, targetPath) => {
+        await downloadFile({ ...part, file: `${updateParts.directory}/${part.file}` }, targetPath);
+        finishedBytes += part.size;
+      },
+      onTotal: (bytes) => { wantedBytes = bytes; },
+      onVerifying: reporter.callbacks.onVerifying,
+    });
+    if (updateParts && !small) {
+      fileName = fullFileName;
+      finishedBytes = 0;
+      wantedBytes = undefined;
+      lastReceived = 0;
+      lastTotal = asset.size;
+      lastBar = 0;
+      normalizer.reset();
+      reporter.reset('downloading', asset.size);
+    }
+    const destPath = path.join(getUpdatesDir(), fileName);
+    if (!small) await reclaimMacArchive(destPath, asset.sha256.toLowerCase());
+    const result = small ?? await downloadFile(asset, destPath);
 
     normalizer.flush();
     reporter.setPhase('completed');
@@ -1490,7 +1528,7 @@ async function doCheckForUpdate(manifestOverride?: Manifest | null): Promise<Che
 
     if (channelEpochAtStart !== updateChannelEpoch) {
       log.info('update channel changed during download — discarding patch v%s', latestVersion);
-      try { fs.unlinkSync(destPath); } catch { }
+      removeUpdatePackage(destPath);
       setStatus('idle');
       return 'idle';
     }
@@ -1501,7 +1539,7 @@ async function doCheckForUpdate(manifestOverride?: Manifest | null): Promise<Che
     writePatchInfo({
       version: latestVersion,
       fileName,
-      sha256: asset.sha256.toLowerCase(),
+      sha256: small?.sha256 ?? asset.sha256.toLowerCase(),
       requireRelogin,
       enableBeta: channelEnableBetaAtStart,
       ...(applyAttempts === undefined ? {} : { applyAttempts }),
@@ -1534,9 +1572,7 @@ async function doCheckForUpdate(manifestOverride?: Manifest | null): Promise<Che
         (previousReadyChannelEpoch != null && previousReadyChannelEpoch !== updateChannelEpoch);
       if (staleChannelPatch) {
         log.info('update channel changed during superseding download — not restoring stale patch');
-        if (previousReadyFilePath) {
-          try { fs.unlinkSync(previousReadyFilePath); } catch { }
-        }
+        if (previousReadyFilePath) removeUpdatePackage(previousReadyFilePath);
         readyVersion = undefined;
         readyFilePath = undefined;
         readyChannelEpoch = undefined;
@@ -1737,8 +1773,12 @@ function forceQuit(): void {
   process.exit(0);
 }
 
+function installedMacAppPath(): string {
+  return path.dirname(path.dirname(path.dirname(app.getAppPath())));
+}
+
 function prepareMacOSUpdate(zipPath: string): () => Promise<void> {
-  const appPath = path.dirname(path.dirname(path.dirname(app.getAppPath())));
+  const appPath = installedMacAppPath();
   const appName = path.basename(appPath, '.app');
   const lockFilePath = getUpdateLockPath();
   const logDir = path.join(app.getPath('userData'), 'logs');
@@ -1758,7 +1798,8 @@ function prepareMacOSUpdate(zipPath: string): () => Promise<void> {
     log.error('pre-update stat failed:', err);
   }
 
-  return () => handoffMacOSUpdate({ pid, appPath, appName, zipPath, lockFilePath, logPath });
+  const preparedApp = preparedUpdateApp(zipPath);
+  return () => handoffMacOSUpdate({ pid, appPath, appName, zipPath, lockFilePath, logPath, ...(preparedApp ? { preparedApp } : {}) });
 }
 
 async function executeUpdateMacOS(zipPath: string, applyAttempts: number | undefined): Promise<void> {
@@ -2068,7 +2109,7 @@ async function executeRelaunchUnguarded(
   }
 
   log.info('executeRelaunch() called, theme=%s, readyFilePath=%s', theme, maskPath(readyFilePath));
-  if (!readyFilePath || !fs.existsSync(readyFilePath)) {
+  if (!readyFilePath || !updatePackageExists(readyFilePath)) {
     log.error('No ready update file to apply');
     handleApplyFailure('no_ready_file');
     return;
@@ -2100,12 +2141,17 @@ async function executeRelaunchUnguarded(
     const current = stagedPackage();
     return current.file === other.file && current.sha256 === other.sha256;
   };
-  const checkedPackage = requiresManagedHost ? stagedPackage() : undefined;
-  if (checkedPackage?.file && !(await packageHasManagedHost(
-    checkedPackage.file, process.platform, brandExecutableName(CURRENT_CINDY_REGION),
+  const preparedApp = preparedUpdateApp(readyFilePath);
+  const checkedPackage = requiresManagedHost || preparedApp ? stagedPackage() : undefined;
+  if (checkedPackage?.file && !(await (preparedApp
+    ? verifyPreparedApp(preparedApp, {
+      installedApp: installedMacAppPath(), version: readyVersion!, needsManagedHost: requiresManagedHost,
+    }).then(() => true, () => false)
+    : packageHasManagedHost(checkedPackage.file, process.platform, brandExecutableName(CURRENT_CINDY_REGION))
   ))) {
-    log.error('executeRelaunch() refused staged package without the managed Host: %s', maskPath(checkedPackage.file));
+    log.error('executeRelaunch() refused staged package that does not match this computer: %s', maskPath(checkedPackage.file));
     if (checkedPackage.sha256 && fs.existsSync(checkedPackage.file)) hostlessPackageHashes.add(checkedPackage.sha256);
+    rejectUpdateParts(checkedPackage.file);
     isRelaunching = false;
     autoRelaunchInProgress = false;
     if (sameStagedPackage(checkedPackage)) discardStagedPatchFiles();

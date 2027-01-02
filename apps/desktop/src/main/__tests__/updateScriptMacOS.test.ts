@@ -282,6 +282,27 @@ describe.runIf(isDarwin)('generated script behavior (darwin)', () => {
     });
   }, 60_000);
 
+  it('installs an app that was already put together, without unpacking anything', async () => {
+    await withSandbox('launch', async (sb) => {
+      sb.params.pid = requirePid(startFakeProcess(sb, '/bin/sleep', ['1']));
+      const updateRoot = path.dirname(sb.params.zipPath);
+      const preparedDir = path.join(updateRoot, 'cindy-parts');
+      fs.renameSync(path.join(updateRoot, 'stage'), preparedDir);
+      const [name] = fs.readdirSync(preparedDir);
+      sb.params.preparedApp = path.join(preparedDir, name!);
+      fs.mkdirSync(path.join(preparedDir, 'A.app'));
+      fs.writeFileSync(sb.params.zipPath, 'not an archive');
+
+      await runScript(sb);
+
+      expect(fs.readFileSync(sb.logPath, 'utf8')).toContain('PROCESS VERIFIED');
+      expect(fs.readFileSync(path.join(sb.appPath, 'Contents', 'version.txt'), 'utf8')).toBe('new');
+      for (const leftover of [preparedDir, sb.params.zipPath, sb.params.extractDir]) {
+        expect(fs.existsSync(leftover)).toBe(false);
+      }
+    });
+  }, 60_000);
+
   it('logs PROCESS START FAILED when the relaunched app never comes up', async () => {
     await withSandbox('noop', async (sb) => {
       sb.params.pid = requirePid(startFakeProcess(sb, '/bin/sleep', ['1']));
@@ -309,14 +330,37 @@ describe.runIf(isDarwin)('generated script behavior (darwin)', () => {
     }, false);
   }, 60_000);
 
+  it('keeps the old bundle when the prepared app is a link', async () => {
+    await withSandbox('noop', async (sb) => {
+      sb.params.pid = requirePid(startFakeProcess(sb, '/bin/sleep', ['1']));
+      const updateRoot = path.dirname(sb.params.zipPath);
+      const stage = path.join(updateRoot, 'stage');
+      const preparedDir = path.join(updateRoot, 'cindy-parts');
+      sb.params.preparedApp = path.join(preparedDir, 'Cindy.app');
+      fs.mkdirSync(preparedDir);
+      fs.symlinkSync(path.join(stage, fs.readdirSync(stage)[0]!), sb.params.preparedApp);
+
+      await runScript(sb);
+
+      expect(fs.readFileSync(sb.logPath, 'utf8')).toContain(`FATAL: no .app found in ${preparedDir}`);
+      expect(fs.readFileSync(path.join(sb.appPath, 'Contents', 'version.txt'), 'utf8')).toBe('old');
+    });
+  }, 60_000);
+
   it.each([
     ['installs an update signed by the same developer', 'TEAMAAAAAA', 'TEAMAAAAAA', 'new', 'signature verified for team TEAMAAAAAA'],
     ['rejects an update signed by another developer', 'TEAMAAAAAA', 'TEAMBBBBBB', 'old', 'SIGNATURE REJECTED'],
+    ['rejects a prepared app signed by another developer', 'TEAMAAAAAA', 'TEAMBBBBBB', 'old', 'SIGNATURE REJECTED', true],
     ['rejects an unsigned update', 'TEAMAAAAAA', '', 'old', 'SIGNATURE REJECTED'],
     ['still updates an installed app without a developer team', 'not set', '', 'new', 'signature check skipped'],
-  ] as const)('%s', async (_name, installedTeam, updateTeam, version, message) => {
+  ] as [string, string, string, string, string, boolean?][])('%s', async (_name, installedTeam, updateTeam, version, message, prepared) => {
     await withSandbox('launch', async (sb) => {
       sb.params.pid = requirePid(startFakeProcess(sb, 'sleep', ['1']));
+      const preparedDir = path.join(path.dirname(sb.params.zipPath), 'cindy-parts');
+      if (prepared) {
+        fs.renameSync(path.join(path.dirname(sb.params.zipPath), 'stage'), preparedDir);
+        sb.params.preparedApp = path.join(preparedDir, fs.readdirSync(preparedDir)[0]!);
+      }
       fs.writeFileSync(path.join(sb.binDir, 'codesign'), shellScript([
         `if [ "$1" = -dv ]; then echo 'TeamIdentifier=${installedTeam}' >&2; exit 0; fi`,
         `case "$*" in *'leaf[subject.OU] = "${updateTeam}"'*) exit 0 ;; esac`,
@@ -331,6 +375,7 @@ describe.runIf(isDarwin)('generated script behavior (darwin)', () => {
       expect(fs.readFileSync(sb.launchRequest, 'utf8')).toBe(`${sb.appPath}\n`);
       expect(fs.existsSync(sb.params.lockFilePath)).toBe(false);
       expect(fs.existsSync(sb.params.zipPath)).toBe(false);
+      expect(fs.existsSync(preparedDir)).toBe(false);
       if (version === 'old') expect(log).not.toContain('Staging new app');
     });
   }, 60_000);
