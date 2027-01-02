@@ -416,4 +416,61 @@ describe('WatcherManager 事件映射与过滤', () => {
     ]);
     expect(onEvent).not.toHaveBeenCalled();
   });
+
+  it('asks no reloaded, crashed or destroyed page to reread, and asks the replacement once', async () => {
+    const resyncs: Array<() => void> = [];
+    const unsubscribe = vi.fn(async () => undefined);
+    const manager = new WatcherManager(async (_dir, _ignore, _onEvents, _onError, onResync) => {
+      resyncs.push(onResync!);
+      return { unsubscribe };
+    });
+    for (const [index, leave] of ['did-navigate', 'render-process-gone', 'destroyed'].entries()) {
+      const win = makeWindow(index + 1, { withWebContents: true });
+      const wc = win.webContents as unknown as EventEmitter;
+      const before = vi.fn();
+      const after = vi.fn();
+      await manager.start(win, 'D:/repo', {}, before);
+      const stale = resyncs.at(-1)!;
+      wc.emit(leave);
+      stale();
+      await manager.start(win, 'D:/repo', {}, after);
+      stale();
+      expect(before).not.toHaveBeenCalled();
+      expect(after).not.toHaveBeenCalled();
+      resyncs.at(-1)!();
+      expect(after).toHaveBeenCalledExactlyOnceWith({ workdir: 'D:/repo', type: 'rescan', relPath: '' });
+    }
+    expect(resyncs).toHaveLength(6);
+    expect(unsubscribe).toHaveBeenCalledTimes(3);
+  });
+
+  it('asks nothing of a page whose contents are destroyed before the window is', async () => {
+    let resync!: () => void;
+    const manager = new WatcherManager(async (_dir, _ignore, _onEvents, _onError, onResync) => {
+      resync = onResync!;
+      return { unsubscribe: async () => undefined };
+    });
+    const win = makeWindow(1, { withWebContents: true });
+    const onEvent = vi.fn();
+    await manager.start(win, 'D:/repo', {}, onEvent);
+    (win.webContents as unknown as { isDestroyed(): boolean }).isDestroyed = () => true;
+    resync();
+    expect(onEvent).not.toHaveBeenCalled();
+  });
+
+  it('turns a resync into one rescan event and keeps other watcher errors as log only', async () => {
+    let fail!: (message: string) => void;
+    let resync!: () => void;
+    const manager = new WatcherManager(async (_dir, _ignore, _onEvents, onError, onResync) => {
+      fail = onError;
+      resync = onResync!;
+      return { unsubscribe: async () => undefined };
+    });
+    const onEvent = vi.fn();
+    await manager.start(makeWindow(), 'D:/repo', {}, onEvent);
+    fail('watcher host degraded');
+    expect(onEvent).not.toHaveBeenCalled();
+    resync();
+    expect(onEvent).toHaveBeenCalledExactlyOnceWith({ workdir: 'D:/repo', type: 'rescan', relPath: '' });
+  });
 });

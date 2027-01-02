@@ -1009,6 +1009,43 @@ describe('GhostFsSlot', () => {
     expect(await slot.handleFsRequest(GHOST_ID, pull)).toMatchObject({ ok: false });
   });
 
+  it('workdir:共享监听按游标分别提示重读,监听失败则一直要求', async () => {
+    const { slot, deps } = makeHarness(dataRoot, {
+      session: { workingDir: workdir, permissionMode: 'ask', planModeEnabled: false, remoteHostId: null },
+    });
+    const lifetime = new AbortController(), close = vi.fn(async () => {});
+    deps.getCallSignal = () => lifetime.signal;
+    let changed!: (event: { path: string; type: 'create' }) => void;
+    let fail!: () => void, lose!: () => void;
+    deps.watchDirectory = async (_root, emit, failed, lost) => { changed = emit; fail = failed; lose = lost; return close; };
+    const request = { type: 'fs-request', root: 'workdir', callId: 'call-1' };
+    const started = await slot.handleFsRequest(GHOST_ID, { ...request, op: 'watch' });
+    if (!started.ok || started.op !== 'watch') throw new Error('watch failed');
+    const second = await slot.handleFsRequest(GHOST_ID, { ...request, op: 'watch' });
+    expect(second).toMatchObject({ ok: true, watchId: started.watchId, cursor: started.cursor });
+    const pull = async (cursor: number) => {
+      const result = await slot.handleFsRequest(GHOST_ID, { ...request, op: 'changes', watchId: started.watchId, cursor });
+      if (!result.ok || result.op !== 'changes') throw new Error('changes failed');
+      return result;
+    };
+    changed({ path: 'before.md', type: 'create' });
+    lose();
+    lose();
+    const first = await pull(started.cursor);
+    expect(first.resetRequired).toBe(true);
+    expect((await pull(first.cursor)).resetRequired).toBe(false);
+    expect((await pull(started.cursor)).resetRequired).toBe(true);
+    changed({ path: 'after.md', type: 'create' });
+    expect(await pull(first.cursor)).toMatchObject({ resetRequired: false, events: [{ path: 'after.md' }] });
+    lose();
+    expect((await pull(first.cursor)).resetRequired).toBe(true);
+    fail();
+    const failed = await pull(first.cursor);
+    expect(failed.resetRequired).toBe(true);
+    expect((await pull(failed.cursor)).resetRequired).toBe(true);
+    lifetime.abort();
+  });
+
   it('workdir:监听缓冲缺口明确要求重读，且取消建订阅不会留下 watcher', async () => {
     const { slot, deps } = makeHarness(dataRoot, {
       session: { workingDir: workdir, permissionMode: 'ask', planModeEnabled: false, remoteHostId: null },

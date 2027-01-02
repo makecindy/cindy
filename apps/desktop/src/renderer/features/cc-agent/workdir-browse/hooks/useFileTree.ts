@@ -106,6 +106,8 @@ interface FileTreeStore {
   tokens: Map<string, number>;
   inFlight: Map<string, DirectoryRefresh>;
   pendingEventPaths: Set<string>;
+  rescanRequested: boolean;
+  rescanning: boolean;
   eventFlushTimer: ReturnType<typeof setTimeout> | null;
   watcherOff: (() => void) | null;
   watchReady: boolean;
@@ -357,6 +359,8 @@ function getOrCreateStore(opts: FileTreeStoreOptions): FileTreeStore {
     tokens: new Map(),
     inFlight: new Map(),
     pendingEventPaths: new Set(),
+    rescanRequested: false,
+    rescanning: false,
     eventFlushTimer: null,
     watcherOff: null,
     watchReady: false,
@@ -761,6 +765,24 @@ function addDocModeAncestors(
   }
 }
 
+async function rescan(store: FileTreeStore): Promise<void> {
+  store.rescanRequested = true;
+  if (store.rescanning) return;
+  store.rescanning = true;
+  const open = () => store.refCount > 0 && stores.get(store.key) === store;
+  try {
+    while (store.rescanRequested && open()) {
+      if (store.restoreQueue) await store.restoreQueue.promise;
+      store.rescanRequested = false;
+      await Promise.all([...store.inFlight.values()].map(request => request.promise));
+      if (!open()) break;
+      await refresh(store);
+    }
+  } finally {
+    store.rescanning = false;
+  }
+}
+
 function queueEventRefresh(store: FileTreeStore, eventRelPath: string): void {
   store.pendingEventPaths.add(eventRelPath);
   if (store.eventFlushTimer) return;
@@ -847,7 +869,8 @@ async function initStore(store: FileTreeStore): Promise<void> {
   ensureWatch(store);
   const offEvent = onFileTreeEventFor(store.deviceId, (event) => {
     if (event.workdir !== store.workdir || isRevoked(store.deviceId)) return;
-    queueEventRefresh(store, event.relPath);
+    if (event.type === 'rescan') void rescan(store);
+    else queueEventRefresh(store, event.relPath);
   });
   let revoked = isRevoked(store.deviceId);
   const offRevoked = store.deviceId && !isScopedPeer(store.deviceId) && revokedDevicesStore.subscribe(() => {

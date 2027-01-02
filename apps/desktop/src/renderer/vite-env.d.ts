@@ -3483,7 +3483,7 @@ interface ElectronAPI {
     onEvent: (
       cb: (event: {
         workdir: string;
-        type: 'add' | 'change' | 'unlink' | 'addDir' | 'unlinkDir';
+        type: 'add' | 'change' | 'unlink' | 'addDir' | 'unlinkDir' | 'rescan';
         relPath: string;
       }) => void,
     ) => () => void;

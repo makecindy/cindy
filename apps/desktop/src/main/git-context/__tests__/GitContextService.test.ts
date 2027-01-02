@@ -18,6 +18,7 @@ vi.mock('../headReader', () => ({
 }));
 
 import { GitContextService } from '../GitContextService';
+import { readGitHead } from '../headReader';
 import { createGitWatchHandlers } from '../watchIpc';
 
 function setup() {
@@ -56,6 +57,17 @@ describe('GitContextService unwatch 宽限期', () => {
     await vi.advanceTimersByTimeAsync(60_000);
     expect(subscribeFn).toHaveBeenCalledTimes(1);
     expect(unsubscribe).not.toHaveBeenCalled();
+  });
+
+  it('rereads HEAD when the watcher reports that events were lost', async () => {
+    const { service, subscribeFn } = setup();
+    await service.watch('/repo', 'consumer');
+    await vi.advanceTimersByTimeAsync(5_000);
+    vi.mocked(readGitHead).mockClear();
+    const call = (subscribeFn as ReturnType<typeof vi.fn>).mock.calls[0] as unknown[];
+    (call[4] as () => void)();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(readGitHead).toHaveBeenCalledTimes(1);
   });
 
   it('unwatch 宽限过后真正 unsubscribe', async () => {

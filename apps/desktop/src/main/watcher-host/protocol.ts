@@ -20,6 +20,7 @@ export type WatcherHostResponse =
 export type WatcherHostPush =
   | { kind: 'push'; event: 'fs-events'; subId: number; events: WatchedFsEvent[] }
   | { kind: 'push'; event: 'watch-error'; subId: number; message: string }
+  | { kind: 'push'; event: 'resync'; subId: number; message: string }
   | { kind: 'push'; event: 'log'; level: 'info' | 'warn' | 'error'; message: string };
 
 export type WatcherHostMessage = WatcherHostResponse | WatcherHostPush;

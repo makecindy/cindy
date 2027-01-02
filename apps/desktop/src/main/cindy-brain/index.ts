@@ -6840,7 +6840,7 @@ export function getGhostFsSlot(): GhostFsSlot {
       ownerKey: () => JSON.stringify(getActiveDataOwnerPushStamp()),
       resolvePickedDirectory: getGhostPickedDirectory,
       getCallSignal: (id, callId) => getGhostPipeDispatcher().getPendingCallSignal(id, callId),
-      watchDirectory: async (root, changed, failed) => {
+      watchDirectory: async (root, changed, failed, lost) => {
         const { watcherHostClient } = await import('../watcher-host/index.js');
         if (watcherHostClient.isDegraded) throw new Error('FILE_WATCH_UNAVAILABLE');
         const subscription = await watcherHostClient.subscribe(root, [...GHOST_FS_WATCH_IGNORE_PATTERNS], events => {
@@ -6848,7 +6848,7 @@ export function getGhostFsSlot(): GhostFsSlot {
             const relative = path.relative(root, event.path).split(path.sep).join('/');
             changed({ type: event.type, path: relative });
           }
-        }, failed);
+        }, failed, lost);
         if (watcherHostClient.isDegraded) { await subscription.unsubscribe(); throw new Error('FILE_WATCH_UNAVAILABLE'); }
         return () => subscription.unsubscribe();
       },

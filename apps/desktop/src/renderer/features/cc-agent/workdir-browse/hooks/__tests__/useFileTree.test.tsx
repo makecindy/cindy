@@ -2297,3 +2297,125 @@ describe('useFileTree restore batching', () => {
     }
   });
 });
+
+describe('useFileTree rereads after the watcher lost events', () => {
+  const dir = (name: string): DirEntry => ({ name, relPath: name, type: 'directory' }) as DirEntry;
+  const file = (relPath: string): DirEntry =>
+    ({ name: relPath.split('/').pop()!, relPath, type: 'file' }) as DirEntry;
+
+  async function openTree(workdir: string, holdRestore = false) {
+    vi.clearAllMocks();
+    mocks.eventCallbacks.length = 0;
+    mocks.fileBrowserApiFor.mockReturnValue({ listDir: mocks.listDir, readFile: mocks.readFile });
+    mocks.loadExpandedSet.mockImplementation(() => new Set<string>(['src']));
+    const disk = new Map<string, DirEntry[]>([['', [dir('src')]], ['src', [file('src/a.ts')]]]);
+    const listed: string[] = [];
+    const held: Array<() => void> = [];
+    const gate = { hold: holdRestore };
+    mocks.listDir.mockImplementation(async (...args: unknown[]) => {
+      const relPath = (args.find((a) => typeof a === 'object' && a !== null) as { relPath?: string } | undefined)?.relPath
+        ?? (args[1] as string);
+      listed.push(relPath);
+      const result = disk.get(relPath) ?? [];
+      if (gate.hold) await new Promise<void>((release) => held.push(release));
+      return result;
+    });
+    const view = renderHook(() => useFileTree({ workdir }));
+    onTestFinished(() => view.unmount());
+    if (!holdRestore) {
+      await waitFor(() => expect(view.result.current.entries.get('src')).toEqual([file('src/a.ts')]));
+      listed.length = 0;
+    }
+    const emit = (type: string, relPath: string) =>
+      act(() => { for (const cb of [...mocks.eventCallbacks]) cb({ workdir, type, relPath }); });
+    return { view, disk, listed, held, gate, emit };
+  }
+
+  // real-wait: the hook coalesces file events on a real timer
+  const settle = () => act(async () => { await new Promise((r) => setTimeout(r, 150)); });
+
+  it('shows files that never produced an event and keeps folders expanded', async () => {
+    const tree = await openTree('/rescan-basic');
+    tree.disk.set('src', [file('src/a.ts'), file('src/missed.ts')]);
+    tree.emit('rescan', '');
+    await waitFor(() => expect(tree.view.result.current.entries.get('src')).toEqual([file('src/a.ts'), file('src/missed.ts')]));
+    expect([...tree.view.result.current.expanded]).toContain('src');
+  });
+
+  it('merges a burst of signals and never runs rereads side by side', async () => {
+    const tree = await openTree('/rescan-burst');
+    tree.gate.hold = true;
+    tree.emit('rescan', '');
+    await settle();
+    for (let i = 1; i < 20; i += 1) tree.emit('rescan', '');
+    await settle();
+    expect([...tree.listed].sort()).toEqual(['', 'src']);
+    tree.gate.hold = false;
+    await act(async () => { for (const release of tree.held.splice(0)) release(); });
+    await settle();
+    expect(tree.listed.filter((p) => p === 'src')).toHaveLength(2);
+  });
+
+  it('rereads a directory whose trailing read started while waiting for another directory', async () => {
+    const tree = await openTree('/rescan-trailing');
+    tree.gate.hold = true;
+    tree.emit('add', 'root.ts');
+    await settle();
+    tree.emit('rescan', '');
+    tree.emit('add', 'src/b.ts');
+    await settle();
+    tree.emit('add', 'src/c.ts');
+    await settle();
+    expect(tree.listed).toEqual(['', 'src']);
+    await act(async () => { tree.held.splice(1, 1)[0](); });
+    expect(tree.listed).toEqual(['', 'src', 'src']);
+    tree.disk.set('src', [file('src/missed.ts')]);
+    tree.emit('rescan', '');
+    tree.gate.hold = false;
+    await act(async () => { tree.held.shift()!(); });
+    await act(async () => { tree.held.shift()!(); });
+    expect(tree.view.result.current.entries.get('src')).toEqual([file('src/missed.ts')]);
+  });
+
+  it('does not lose a signal that arrives during a reread', async () => {
+    const tree = await openTree('/rescan-during');
+    tree.gate.hold = true;
+    tree.emit('rescan', '');
+    await settle();
+    tree.disk.set('src', [file('src/a.ts'), file('src/late.ts')]);
+    tree.emit('rescan', '');
+    await settle();
+    tree.gate.hold = false;
+    await act(async () => { for (const release of tree.held.splice(0)) release(); });
+    await waitFor(() => expect(tree.view.result.current.entries.get('src')).toEqual([file('src/a.ts'), file('src/late.ts')]));
+  });
+
+  it.each([1, 3])('rereads once after the initial restore when %i signals arrive during it', async (signals) => {
+    const tree = await openTree(`/rescan-restoring-${signals}`, true);
+    await waitFor(() => expect([...tree.listed].sort()).toEqual(['', 'src']));
+    tree.disk.set('src', [file('src/a.ts'), file('src/during-restore.ts')]);
+    for (let i = 0; i < signals; i += 1) tree.emit('rescan', '');
+    tree.gate.hold = false;
+    await act(async () => { for (const release of tree.held.splice(0)) release(); });
+    await waitFor(() => expect(tree.view.result.current.entries.get('src'))
+      .toEqual([file('src/a.ts'), file('src/during-restore.ts')]));
+    await settle();
+    expect(tree.view.result.current.loadingPaths.size).toBe(0);
+    expect(tree.listed.filter((p) => p === 'src')).toHaveLength(2);
+  });
+
+  it('reads nothing when the tree is closed while a reread waits for an earlier read', async () => {
+    const tree = await openTree('/rescan-unmount');
+    tree.gate.hold = true;
+    tree.emit('add', 'src/b.ts');
+    await settle();
+    expect(tree.listed).toEqual(['src']);
+    tree.emit('rescan', '');
+    tree.view.unmount();
+    tree.listed.length = 0;
+    tree.gate.hold = false;
+    await act(async () => { for (const release of tree.held.splice(0)) release(); });
+    await settle();
+    expect(tree.listed).toEqual([]);
+  });
+});
