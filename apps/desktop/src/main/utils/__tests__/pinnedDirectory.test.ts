@@ -11,6 +11,7 @@ import {
   configureWindowsDirectoryPin,
   pinDirectory,
   publishPinnedSibling,
+  publishPinnedSiblingSync,
   readPinnedFile,
   replacePinnedSibling,
   toUint64StatId,
@@ -60,6 +61,24 @@ it('rejects an ancestor link retargeted after resolution but before pinning', ()
   } finally {
     open.mockRestore();
   }
+});
+
+it('publishes synchronously to a free name in the same folder only', () => {
+  const source = path.join(scratch, 'staged');
+  const taken = path.join(scratch, 'taken');
+  const free = path.join(scratch, 'free');
+  fs.writeFileSync(source, 'new');
+  fs.writeFileSync(taken, 'kept');
+  const { ino } = fs.lstatSync(source, { bigint: true });
+  expect(() => publishPinnedSiblingSync(source, taken, ino)).toThrow(expect.objectContaining({ code: 'EEXIST' }));
+  expect(fs.readFileSync(taken, 'utf8')).toBe('kept');
+  expect(fs.readFileSync(source, 'utf8')).toBe('new');
+  fs.mkdirSync(path.join(scratch, 'other'));
+  expect(() => publishPinnedSiblingSync(source, path.join(scratch, 'other', 'free'), ino)).toThrow(pinFailure);
+  expect(fs.readdirSync(path.join(scratch, 'other'))).toEqual([]);
+  publishPinnedSiblingSync(source, free, ino);
+  expect(fs.lstatSync(free, { bigint: true }).ino).toBe(ino);
+  expect(fs.readFileSync(free, 'utf8')).toBe('new');
 });
 
 it('verifies the pinned root before opening a missing child and releases it on rejection', () => {

@@ -84,6 +84,7 @@ export interface ImColdSettingsLaneRuntime {
 }
 
 export interface ImColdSettingsScope {
+  readCompanionRoute?(config: Record<string, unknown>): Promise<import('../../../desktop/src/shared/botModelChain.js').BotModelRoute | null>;
   readonly profileDir: string;
   readonly owner: HostIpcOwnerStamp;
   readonly signal: AbortSignal;

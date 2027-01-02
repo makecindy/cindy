@@ -7,7 +7,7 @@ import {
   withImPermissionAttempt,
 } from '../temporaryTurnPermission';
 import {
-  currentCompanionImDmRouteOverride,
+  readCompanionImChatModel,
   withCompanionImDmRouteOverride,
 } from '../chatOverrides';
 import {
@@ -146,12 +146,16 @@ describe('unified IM per-chat permissions and DM overrides', () => {
       agentDeviceId: null,
       effort: 'medium' as const,
     };
-    expect(currentCompanionImDmRouteOverride()).toBeNull();
-    const seen = await withCompanionImDmRouteOverride(route, async () => {
+    const read = () => readCompanionImChatModel('c', 'canonical', null);
+    expect(read().route).toBeNull();
+    const seen = await withCompanionImDmRouteOverride({ route }, async () => {
       await Promise.resolve();
-      return currentCompanionImDmRouteOverride();
+      const nested = await withCompanionImDmRouteOverride({ route: null, inheritedEffort: 'high' }, async () => read());
+      expect(nested).toEqual({ route: null, inheritedEffort: 'high' });
+      return read().route;
     });
-    expect(seen).toEqual(route);
-    expect(currentCompanionImDmRouteOverride()).toBeNull();
+    const { agentKind, ...rest } = route;
+    expect(seen).toEqual({ ...rest, harness: agentKind, fastMode: false });
+    expect(read().route).toBeNull();
   });
 });

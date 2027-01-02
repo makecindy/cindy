@@ -10,7 +10,14 @@ const f = vi.hoisted(() => ({
   inputPauseResult: null as { release: ReturnType<typeof vi.fn> } | null,
   inputPauseError: null as Error | null,
   inputPauseCalls: 0,
+  unlock: {
+    currentIdentity: () => ({ realm: 'global', membership: 'owner', authDevice: 'computer' }),
+    configure: vi.fn(async () => 'descriptor'),
+    request: vi.fn(async () => ({ ciphertext: 'answer' })),
+    close: vi.fn(async () => {}), closeAll: vi.fn(async () => {}), dispose: vi.fn(),
+  },
 }));
+vi.mock('../remote-desktop/credentialHost.js', () => ({ remoteCredentialHost: f.unlock }));
 vi.mock('electron', () => ({ app: { on() {}, once() {}, removeListener() {} }, webContents: { getAllWebContents: () => [] } }));
 vi.mock('ws', () => ({ WebSocket: class extends EventEmitter {
   constructor() { super(); f.sockets.push(this); }
@@ -142,5 +149,37 @@ describe('client embedded browser lifecycle', () => {
       await client.close();
       resetComputerDriverMaintenanceLeaseForTests();
     }
+  });
+});
+
+describe('remote unlock through the window', () => {
+  it('hands the encrypted message to the signed helper, and ends every unlock when Host is gone', async () => {
+    f.unlock.closeAll.mockClear();
+    const client = connectHostPlatformClient({ baseUrl: 'http://127.0.0.1:1', token: 'fixture', instanceId: 'host' });
+    const socket = f.sockets.at(-1);
+    try {
+      const signal = new AbortController().signal;
+      const message = { op: 'credential', version: 1, kind: 'exchange', handle: '0'.repeat(36), ciphertext: 'secret' };
+      const operation = { method: 'remoteDesktop.unlock', action: 'request', peer: 'phone', identity: f.unlock.currentIdentity(), message };
+      await expect(f.execute(operation, signal)).rejects.toThrow('PLATFORM_IDENTITY_REQUIRED');
+      await expect(f.execute({ method: 'identity', ownerId: 'owner' }, signal)).resolves.toMatchObject({ remoteUnlock: true });
+      await expect(f.execute(operation, signal)).resolves.toEqual({ ciphertext: 'answer' });
+      expect(f.unlock.request).toHaveBeenCalledExactlyOnceWith('phone', message, expect.any(Function));
+      expect(f.unlock.closeAll).not.toHaveBeenCalled();
+      socket.emit('close');
+      await vi.waitFor(() => expect(f.unlock.closeAll).toHaveBeenCalledOnce());
+    } finally { await client.close(); }
+  });
+
+  it('ends every unlock as soon as the window closes its connection, before the socket reports it', async () => {
+    f.unlock.closeAll.mockClear();
+    const client = connectHostPlatformClient({ baseUrl: 'http://127.0.0.1:1', token: 'fixture', instanceId: 'host' });
+    const socket = f.sockets.at(-1);
+    const report = vi.spyOn(socket, 'terminate').mockImplementation(() => {});
+    const closing = client.close();
+    await vi.waitFor(() => expect(f.unlock.closeAll).toHaveBeenCalledOnce());
+    expect(report).toHaveBeenCalledOnce();
+    socket.emit('close');
+    await closing;
   });
 });

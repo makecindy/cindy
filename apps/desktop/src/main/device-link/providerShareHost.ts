@@ -29,7 +29,7 @@ import {
 import { readDeviceLinkSettings } from './settings-store.desktop.js';
 import { ProviderShareListContinuity, ProviderShareListUnavailableError, onProviderShareAuthorityObservation } from './providerShareListContinuity.js';
 import { ownedSharePollDelay, revokeChangedShareMembers, checkOwnedShareGuestAccess, observeOwnedShareAuthority, readOwnedShares, withdrawOwnedShares, type OwnedProviderShareGuestDenial,
-  type OwnedShareGuestAccessCheck, type OwnedShareSnapshotPorts, type ProviderShareGuestAccess,
+  type OwnedShareGuestAccessCheck, type OwnedShareSnapshotPorts, type OwnedShareSnapshotState, type ProviderShareGuestAccess,
   applyOwnedShareLinkRevocation, applyOwnedShareMemberChange, applyOwnedShareRequestDecision, OWNED_SHARE_HOT_AFTER_LINK_MS,
 } from './providerShareOwnedSnapshotCore.js';
 
@@ -83,6 +83,7 @@ interface Runtime {
   fetchedAt: number;
   complete: boolean;
   completeFrom?: number;
+  unprepared?: OwnedShareSnapshotState['unprepared'];
   hotUntil: number;
   timer: ReturnType<typeof setTimeout> | null;
   timerDueAt: number | null;
@@ -288,6 +289,12 @@ export function getProviderShareHostCompleteSnapshot(requestedSince = 0): readon
     ? getProviderShareHostLoadedSnapshot() : null;
 }
 
+export function getProviderShareHostUnpreparedShares(requestedSince = 0): readonly ProviderShareOwned[] | null {
+  const rt = runtime;
+  return rt?.unprepared && rt.unprepared.from >= requestedSince && current(rt) && rt.unavailable.size === 0
+    && rt.continuity.unavailable().size === 0 ? rt.unprepared.shares : null;
+}
+
 function applyWatched(rt: Runtime, hostDeviceId: string, shares: readonly ProviderShareWatchedSnapshot[]): void {
   const now = Date.now();
   const present = new Set<string>();
@@ -410,6 +417,7 @@ export function refreshProviderShareHost(reason: string): Promise<void> {
   const local = rt.refreshing ?? readLocal().finally(() => {
     rt.refreshing = null;
     schedule(rt, true);
+    if (rt.unprepared) for (const listener of [...refreshListeners]) listener();
   });
   rt.refreshing = local;
   schedule(rt);

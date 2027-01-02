@@ -12,9 +12,11 @@
 
 `NotifySender.avatarKey` 是可选的缓存标识。对受管头像，桌面端取 `SHA-256(JSON.stringify([accountKey, deviceId, mediaUrl]))` 的前 32 个小写十六进制字符。输入按 UTF-8 编码，`accountKey` 为 `JSON.stringify([realm, membershipId])`，设备为伙伴所属电脑，图片地址包含内容哈希。发送者 ID 不随头像更新而变化。通知不携带本地路径或受管图片地址。
 
-桌面端仅在直接通过 Agent-Net 加密发送时附带缓存标识。Device Link 主连接、混合连接的中转补发和可能改走中转的后台程序转发均沿用原有 `sender.avatar`，不发送缓存标识。Agent-Net 在图片超限时可单独保留缓存标识，仍超限时保留发送者 ID。
+桌面端仅在直接通过 Agent-Net 加密发送时附带缓存标识。Device Link 主连接、混合连接的中转补发和可能改走中转的后台程序转发均沿用原有 `sender.avatar`，不发送缓存标识。
 
-iOS 主应用保留应用内头像缓存，不向通知扩展共享头像。通知扩展通过钥匙串访问组读取 Agent-Net 通知密钥，无需 App Groups 权限。扩展忽略 `avatarKey`，按 `sender.avatar` 展示随包头像。只有缓存标识或头像不可用时，使用姓名首字。关闭通知预览时不得用发送者 ID 推断头像。
+Agent-Net 的签名与明文合计上限为 1889 字节。普通通知按实际路由、头像、JSON 转义和 UTF-8 字节数截取能随图发送的正文。缓存标识挤占前 80 个字符时优先去掉标识。权限和提问通知沿用手机可核验的预览长度。图片仍超限时可单独保留缓存标识，再超限时保留发送者 ID。不得为图片截断路由或改写操作选项。
+
+iOS 主应用保留应用内头像缓存，不向通知扩展共享头像。通知扩展通过钥匙串访问组读取 Agent-Net 通知密钥，无需 App Groups 权限。扩展忽略 `avatarKey`，按 `sender.avatar` 展示随包头像。只有缓存标识或头像不可用时，使用姓名首字。伙伴会话通知优先使用系统的 `threadIdentifier`，缺失时可用通知自带的 `collapseId` 作为通讯会话标识。缺少发送者时保留普通通知。关闭通知预览时不得用发送者 ID 推断头像。
 
 ## 伙伴会话活动通知
 

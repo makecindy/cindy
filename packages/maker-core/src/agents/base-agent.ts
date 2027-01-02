@@ -1,5 +1,6 @@
 import type { ChildProcess } from 'node:child_process';
 import type { ExecutionActor } from '@cindy/maker-shared/execution-policy';
+import { TURN_OUTCOME_UNKNOWN_MESSAGE } from '@cindy/maker-shared/error-redaction';
 import type { NativeToolMedia } from '@cindy/maker-shared/tool-process-media';
 import type { AutoReviewUserIntent, AutoReviewUserReferences } from './shared/auto-review-decision.js';
 import { LIBRARY_READ_ROOT } from './shared/library-native-read.js';
@@ -1269,6 +1270,15 @@ export class TurnDispatchUnconfirmedError extends Error {
   }
 }
 
+export class TurnOutcomeUnknownError extends Error {
+  readonly code = 'TURN_OUTCOME_UNKNOWN';
+
+  constructor() {
+    super(TURN_OUTCOME_UNKNOWN_MESSAGE);
+    this.name = 'TurnOutcomeUnknownError';
+  }
+}
+
 export const PI_REQUEST_BODY_RECOVERY_EXHAUSTED = 'PI_REQUEST_BODY_RECOVERY_EXHAUSTED';
 
 export class TurnDispatchRejectedError extends Error {
@@ -1473,6 +1483,7 @@ export const SUPERSEDE_ASYNC_QUESTIONS = Symbol('cindy.supersede-async-questions
 export const AUTO_REVIEW_SOURCE_CONTENT = Symbol('cindy.auto-review-source-content');
 
 export const AUTO_REVIEW_USER_INTENT = Symbol('cindy.auto-review-user-intent');
+export const REPORT_UNKNOWN_TURN_OUTCOME = Symbol.for('cindy.report-unknown-turn-outcome');
 
 export const AUTO_REVIEW_DELEGATED_CONTINUATION = Symbol('autoReviewDelegatedContinuation');
 
@@ -1529,6 +1540,7 @@ export interface SendOptions {
   readonly [SUPERSEDE_ASYNC_QUESTIONS]?: true;
   readonly [AUTO_REVIEW_SOURCE_CONTENT]?: UserMessage['content'];
   readonly [AUTO_REVIEW_USER_INTENT]?: AutoReviewUserIntent;
+  readonly [REPORT_UNKNOWN_TURN_OUTCOME]?: true;
   readonly [AUTO_REVIEW_DELEGATED_CONTINUATION]?: true;
   readonly [INHERITED_CAPABILITY_SELECTION]?: string;
   readonly [PINNED_SKILL_INVOCATION]?: PinnedSkillInvocation;
@@ -1771,6 +1783,8 @@ export interface AgentSessionHandle {
   getUsageSnapshot(): UsageSnapshot;
   getPendingTurnUsage?(): Record<string, unknown> | undefined;
   isCompactingDeliveredReply?(): boolean;
+
+  isCompacting?(): boolean;
 
   getContextUsage?(): Promise<ContextUsageData>;
 

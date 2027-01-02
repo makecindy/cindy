@@ -36,7 +36,7 @@ import { describeAgentAuthError } from '@/device-link/remoteStatus';
 import type { InputProjection } from '@/session/types';
 import type { ErrorDiagnosisSource } from '@/session/errorDiagnosisPrompt';
 import { inputProjectionErrorNotice } from '@/session/inputProjectionError';
-import { describeNonRetryableAgentError, localizeAgentError, requiresAgentErrorConfigurationChange, thirdPartyLimitKind, unclassifiedAgentErrorI18nKey } from '@/session/agentErrorI18n';
+import { describeNonRetryableAgentError, hasInputAttachments, localizeAgentError, localizeTurnOutcomeUnknown, requiresAgentErrorConfigurationChange, thirdPartyLimitKind, unclassifiedAgentErrorI18nKey } from '@/session/agentErrorI18n';
 import {
   fontWeight,
   iconSize,
@@ -161,7 +161,10 @@ export function InlineQueueSection({
   const versions = windowRefusal && (modelPair || !windowRefusal.to) && hostDeviceId && agentDeviceId
     && !isProviderShareAgentDeviceId(agentDeviceId)
     ? remoteModelVersionMismatch(getPresenceSnapshots?.(), hostDeviceId, agentDeviceId) : null;
-  const localizedAgentError = localizeAgentError(
+  const failedInput = (projection.recovery as { item?: { chatMessage?: unknown } } | null | undefined)?.item;
+  const localizedAgentError = localizeTurnOutcomeUnknown(
+    projection.errorReason, hasInputAttachments(failedInput) || hasInputAttachments(failedInput?.chatMessage),
+  ) ?? localizeAgentError(
     projection.errorReason,
     projection.toolLoop ?? null,
     projection.error ?? '',
