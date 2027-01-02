@@ -78,11 +78,28 @@ function paragraphOffsetIsInsideFence(paragraph: PMNode, offset: number): boolea
   return scanFenceState(paragraphFenceText(paragraph, offset), null) !== null;
 }
 
+function expandedPrefixWidth(prefix: string): number {
+  let width = 0;
+  for (const ch of prefix) {
+    width += ch === '\t' ? 4 - (width % 4) : 1;
+  }
+  return width;
+}
+
 function appendListFenceLines(node: PMNode, baseIndent: string, lines: string[]): void {
   const start = node.type.name === 'orderedList' ? Number(node.attrs.start) || 1 : 1;
   node.forEach((item, _offset, index) => {
-    const marker = node.type.name === 'orderedList' ? `${start + index}. ` : '- ';
-    const itemIndent = `${baseIndent}${' '.repeat(marker.length)}`;
+    const rawMarker =
+      (typeof item.attrs.marker === 'string' && item.attrs.marker ? item.attrs.marker : null) ??
+      (typeof node.attrs.marker === 'string' && node.attrs.marker ? node.attrs.marker : null);
+    const rawSep =
+      (typeof item.attrs.separator === 'string' && item.attrs.separator ? item.attrs.separator : null) ??
+      (typeof node.attrs.separator === 'string' && node.attrs.separator ? node.attrs.separator : ' ');
+    const marker =
+      node.type.name === 'orderedList'
+        ? `${start + index}${rawMarker ?? '.'}${rawSep}`
+        : `${rawMarker ?? '-'}${rawSep}`;
+    const itemIndent = `${baseIndent}${' '.repeat(expandedPrefixWidth(marker))}`;
     let firstChild = true;
     item.forEach((child) => {
       if (child.type.name === 'bulletList' || child.type.name === 'orderedList') {
@@ -99,14 +116,19 @@ function appendListFenceLines(node: PMNode, baseIndent: string, lines: string[])
   });
 }
 
-function documentFenceStateBefore(doc: PMNode, position: number): FenceState | null {
+function documentFenceStateInfoBefore(
+  doc: PMNode,
+  position: number,
+): { fence: FenceState | null; seenNonWhitespace: boolean } {
   let fence: FenceState | null = null;
-  let isFirst = true;
+  let seenNonWhitespace = false;
   doc.forEach((node, nodeOffset) => {
     if (nodeOffset >= position) return;
     if (node.type.name === 'paragraph') {
-      const text = paragraphFenceText(node);
-      fence = scanFenceState(isFirst ? text.trimStart() : text, fence);
+      const rawText = paragraphFenceText(node);
+      const text = seenNonWhitespace ? rawText : rawText.trimStart();
+      if (text.length > 0) seenNonWhitespace = true;
+      fence = scanFenceState(text, fence);
     } else if (fence) {
       if (node.type.name === 'bulletList' || node.type.name === 'orderedList') {
         const lines: string[] = [];
@@ -116,10 +138,15 @@ function documentFenceStateBefore(doc: PMNode, position: number): FenceState | n
         const text = node.textBetween(0, node.content.size, '\n', paragraphFenceLeafText);
         fence = scanFenceState(text, fence);
       }
+    } else if (node.textContent.trim().length > 0) {
+      seenNonWhitespace = true;
     }
-    isFirst = false;
   });
-  return fence;
+  return { fence, seenNonWhitespace };
+}
+
+function documentFenceStateBefore(doc: PMNode, position: number): FenceState | null {
+  return documentFenceStateInfoBefore(doc, position).fence;
 }
 
 function plainListParagraphMarker(text: string): PlainListParagraphMarker | null {
@@ -708,9 +735,10 @@ export function isSelectionInListOrCodeBlock(
   if (hasListItemAncestor($from) || hasListItemAncestor($to)) return true;
   if ($from.parent.type.spec.code || $to.parent.type.spec.code) return true;
   if ($from.depth === 1 && $from.parent.type.name === 'paragraph') {
+    const before = documentFenceStateInfoBefore(state.doc, $from.before(1));
     const rawPrefix = paragraphFenceText($from.parent, $from.parentOffset);
-    const prefix = $from.before(1) === 0 ? rawPrefix.trimStart() : rawPrefix;
-    return scanFenceState(prefix, documentFenceStateBefore(state.doc, $from.before(1))) !== null;
+    const prefix = before.seenNonWhitespace ? rawPrefix : rawPrefix.trimStart();
+    return scanFenceState(prefix, before.fence) !== null;
   }
   if (serializedPrefix !== undefined) {
     return scanFenceState(serializedPrefix, null) !== null;
