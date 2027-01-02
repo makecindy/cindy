@@ -2511,7 +2511,6 @@ describe('Remote plugin call Astra P0/P1 hardening regressions', () => {
         tool: 'read',
         args: {},
         expectedApprovalToken: 'approved:rev-1',
-        catalogVersion: 'cat-1',
       });
       expect(submit.ok).toBe(true);
       await new Promise((r) => setImmediate(r));
