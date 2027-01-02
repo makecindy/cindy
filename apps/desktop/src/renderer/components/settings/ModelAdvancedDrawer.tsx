@@ -73,6 +73,7 @@ import {
   clampEffortToSupported,
   EFFORT_VALUES,
   isAgentSelectableModel,
+  isLoopbackProviderUrl,
   isOrganizationManagedProvider,
   modelProtocolComparison,
   openAiSpecializedModelDefaults,
@@ -108,6 +109,10 @@ const AGENT_MARK: Record<AgentKind, (size: number) => ReactNode> = {
 };
 
 const EFFORT_ORDER = EFFORT_VALUES;
+
+function isDefaultOllamaEndpoint(url: string | undefined): boolean {
+  return isLoopbackProviderUrl(url) && new URL(url).port === '11434';
+}
 
 function formatExactTokens(tokens: number, locale: string): string {
   return tokens.toLocaleString(locale);
@@ -789,6 +794,10 @@ export function ModelAdvancedDrawer({
   };
 
   const isLocalOllama = provider.id === MANAGED_OLLAMA_PROVIDER_ID;
+  const usesLocalOllama = !source && (isLocalOllama || (provider.source === 'user' && chatAgents.length > 0 &&
+    chatAgents.every((agent) => isDefaultOllamaEndpoint(
+      row?.byAgent[agent]?.route?.baseUrl ?? provider.routing?.[agent]?.upstream,
+    ))));
 
   return (
     <>
@@ -1202,6 +1211,11 @@ export function ModelAdvancedDrawer({
                               })}
                             </span>
                           </div>
+                          {usesLocalOllama && (ctx.isCustomized || ctxDirtyRef.current) && (
+                            <p className="mt-1.5 text-11 leading-[1.5] text-[var(--text-secondary)]">
+                              {t('settings.providers.models.advanced.contextLimitOllamaNote')}
+                            </p>
+                          )}
                           {(ctxInvalid || ctx.error || ctx.mixed) && (
                             <p role="status" className="mt-1.5 text-12 text-[var(--warning-fg)]">
                               {t(

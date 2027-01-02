@@ -41,7 +41,7 @@ vi.mock('../device-link/providerShareAvailabilityPolicy.js', () => ({
   withAvailabilityPolicyMutation: async (_providerId: string | undefined, work: () => Promise<unknown>) => work(),
 }));
 
-vi.mock('../remote-daemon-bridge/index.desktop.js', () => ({
+vi.mock('../remote-daemon-bridge/bridgeCore.js', () => ({
   getActiveRemoteDaemonBridge: () => null,
   syncSettingsToRemoteDaemon: vi.fn(),
   revokeRemoteDaemonEdge: vi.fn(),

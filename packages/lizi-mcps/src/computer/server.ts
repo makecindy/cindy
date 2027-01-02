@@ -30,12 +30,14 @@ import {
 } from "./tools.js";
 import {
   normalizeRunStep,
+  splitComputerHotkey,
   RUN_STEPS_ALLOWED_TOOLS,
   RUN_STEPS_ELEMENT_LOCATOR_TOOLS,
   RUN_STEPS_POST_ACTION_WAIT_TOOLS,
 } from "./steps.js";
 import { logToolResultErrorCode } from "../tool-error-telemetry.js";
 import type { HostToolMcpServer } from '../host-tool-runtime.js';
+import { WindowReadTiming } from './read-timing.js';
 import { WindowSnapshotTracker } from "./snapshot-tracker.js";
 import { computerResultOutcome, isUnavailableDesktopObservation, isUnavailableWindowObservation, normalizeBatchAdvice, normalizeInputFailureAdvice, normalizePointerAdvice, refusalAdvice } from "./result.js";
 import {
@@ -83,10 +85,11 @@ export const SECURE_FIELD_MESSAGES = {
 } as const;
 
 export function isTextEntryStep(name: ComputerMcpToolName, parsedData: Record<string, unknown>): boolean {
-  return name === 'type_text'
-    || name === 'set_value'
-    || (name === 'press_key' && isPrintableKeyPress(parsedData))
-    || isPasteShortcut(name, parsedData);
+  if (name === 'type_text' || name === 'set_value') return true;
+  if (name === 'press_key') return isPrintableKeyPress(parsedData) || isPasteShortcut(name, parsedData);
+  if (name !== 'hotkey') return false;
+  const { pressed, modifiers } = splitComputerHotkey(parsedData.keys);
+  return isPasteShortcut(name, parsedData) || pressed.some(key => isPrintableKeyPress({ key, modifiers }));
 }
 
 function isPasteShortcut(name: ComputerMcpToolName, parsedData: Record<string, unknown>): boolean {
@@ -318,6 +321,7 @@ interface ReplayTrajectoryAction {
 }
 
 interface ComputerDispatchOptions {
+  windowReadTiming?: WindowReadTiming;
   pathWorkingDirOverride?: string;
   preAuthorizedOutsidePaths?: Map<string, AuthorizedOutsidePath>;
   batchStep?: 'text_only_so_far' | 'after_window_step';
@@ -711,7 +715,7 @@ export function createComputerMcpServer(
       inputSchema: COMPUTER_CALL_TOOL_SCHEMA,
     },
     async ({ name, args }, extra) => {
-      const result = toMcpResult(await handleCallTool(name, args, extra.signal));
+      const result = await runTool(name, args, extra.signal);
       logToolResultErrorCode({
         logger: deps.logger,
         server: 'cindy_computer',
@@ -722,6 +726,19 @@ export function createComputerMcpServer(
       return result;
     },
   );
+
+  async function runTool(name: string, args?: Record<string, unknown>, signal?: AbortSignal) {
+    if (name !== 'get_window_state' || !deps.logger) return toMcpResult(await handleCallTool(name, args, signal));
+    const timing = new WindowReadTiming('prepare');
+    let ok = false;
+    try {
+      const result = toMcpResult(await handleCallTool(name, args, signal, { windowReadTiming: timing }));
+      ok = !result.isError;
+      return result;
+    } finally {
+      timing.finish(deps.logger, 'server', signal?.aborted ? 'cancelled' : ok ? 'ok' : 'failed');
+    }
+  }
 
   async function handleCallTool(
     name: string,
@@ -744,7 +761,10 @@ export function createComputerMcpServer(
     if (!parsed.success) {
       return textResult({
         ok: false, errorCode: 'INVALID_ARGS',
-        data: invalidArgs.describe(name, args, parsed.error.issues, schema),
+        data: invalidArgs.describe(name, args, parsed.error.issues, schema,
+          name === 'run_steps' && parsed.error.issues.some(issue => issue.path[0] === 'delay_ms')
+            ? { fields: ['delay_ms'], hint: 'Set delay_ms once on run_steps, alongside steps. Use an integer from 0 to 2000 milliseconds.' }
+            : undefined),
       }, true);
     }
     if (signal?.aborted) return replayCancelledResult();
@@ -902,14 +922,17 @@ export function createComputerMcpServer(
           (parsedData.include_screenshot === true || parsedData.capture_mode === 'vision' || parsedData.capture_mode === 'som'))
       );
 
+      const timing = dispatchOptions?.windowReadTiming;
+      timing?.enter('host');
       const driverResult = await callComputerTool(
         deps,
         name as ComputerMcpToolName,
         parsedArgs,
-        { ...callContext, signal, ...(requestImage ? {
+        { ...callContext, signal, ...(timing ? { windowReadId: timing.id } : {}), ...(requestImage ? {
           onManagedScreenshot: (data: string) => { png = data; },
         } : {}) },
       );
+      timing?.enter('result');
       if (currentRead && !currentRead()) {
         return textResult({ ok: false, errorCode: 'STALE_SNAPSHOT', data: { message: 'A newer window read superseded this result.' } }, true);
       }
@@ -1030,6 +1053,7 @@ export function createComputerMcpServer(
         outcome.ok ? png : undefined,
       );
     } catch (err) {
+      dispatchOptions?.windowReadTiming?.enter('result');
       const errorCode = signal?.aborted
         ? "REQUEST_CANCELLED"
         : typeof (err as { code?: unknown })?.code === "string"
@@ -2921,22 +2945,25 @@ export function createComputerMcpServer(
       }
     }
     const windowId = typeof parsedData.window_id === 'number' ? parsedData.window_id : undefined;
-    const secureRefusal = () => textResult(
+    const secureRefusal = (unknownFocus = false) => textResult(
       {
         ok: false,
         errorCode: 'SECURE_FIELD',
         data: {
           tool: name,
-          message: SECURE_FIELD_MESSAGES.SECURE_FIELD,
-          hint: 'Call request_input_handoff with this pid and window as target so the user fills it from their phone or another computer; leave the window as it is until it ends.',
+          message: unknownFocus ? 'This window contains a password field and the focused control is unknown. No text was sent.'
+            : SECURE_FIELD_MESSAGES.SECURE_FIELD,
+          hint: deps.isSecureTarget
+            ? 'If request_input_handoff is available, use it for this window and wait for the user to finish. Otherwise ask the user to enter the text manually.'
+            : 'Leave this window as it is and ask the user to enter the text manually.',
         },
       },
       true,
     );
-    if (snapshotTracker.isSecureElement(sessionId, pid, windowId, index, snapshotId)
-      || (!deps.isSecureTarget && index === undefined
-        && snapshotTracker.isSecureFocusUnknown(sessionId, pid, windowId, snapshotId))) {
-      return secureRefusal();
+    if (snapshotTracker.isSecureElement(sessionId, pid, windowId, index, snapshotId)) return secureRefusal();
+    if (!deps.isSecureTarget && !deps.checksSecureFocusOnDispatch && index === undefined
+      && snapshotTracker.isSecureFocusUnknown(sessionId, pid, windowId, snapshotId)) {
+      return secureRefusal(true);
     }
     if (index !== undefined && (batchStep === 'after_window_step' || (windowId === undefined && snapshotId === undefined)
       || cachedSnapshotTracker?.requiresFreshIndex(sessionId, pid, windowId, index)
@@ -3008,8 +3035,7 @@ export function createComputerMcpServer(
   return Object.assign(server, { hostTools: {
     list: () => COMPUTER_TOOLS.map(({ name }) => ({ name, category: 'computer' })),
     describe: (name: string) => getComputerTool(name) ? { name, category: 'computer' } : undefined,
-    call: async (name: string, args?: Record<string, unknown>, signal?: AbortSignal) =>
-      toMcpResult(await handleCallTool(name, args, signal)),
+    call: runTool,
     close: async () => { await deps.closeContext?.(readCallContext(options)); await server.close(); },
   } });
 }

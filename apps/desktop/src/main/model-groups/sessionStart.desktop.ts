@@ -22,7 +22,7 @@ import { readProviderGroup } from '../provider-group/store.js';
 import { bindSessionSubscriptionAccount, readSubscriptionSessionAccount } from '../subscription-accounts/runtime.js';
 import { localProviderView, refreshAutoModelGroupRoutes, resolveDesktopBoundScheduleModelGroup, resolver } from './desktopResolver.js';
 import { resolveModelGroupWithRemoteRecheck } from './remoteRecheckCore.js';
-import { bindModelGroupSession, isModelGroupSessionBound, readModelGroupSessionBindingRevision } from './sessionBindings.js';
+import { bindModelGroupSession, clearModelGroupSessionState, isModelGroupSessionBound, readModelGroupSessionBindingRevision } from './sessionBindings.js';
 import { createModelGroupSessionStart } from './sessionStart.js';
 import { registerModelGroupStartBridge } from './startBridge.js';
 import { recordModelGroupStartFailure } from './startRetry.js';
@@ -94,6 +94,7 @@ export const modelGroupSessionStart = createModelGroupSessionStart({
   },
   bind: (sessionId, selection, pickedKey, options) => bindModelGroupSession(sessionId, selection, pickedKey, Date.now(), options),
   isBound: (...args) => isModelGroupSessionBound(...args),
+  clearBinding: clearModelGroupSessionState,
   bindingRevision: sessionId => readModelGroupSessionBindingRevision(sessionId),
   recordFailure: (target, options) => recordModelGroupStartFailure(activeOwnerScopeKey(), target, options),
   pinLocalSource: async (sessionId, { providerId, accountId }) => {

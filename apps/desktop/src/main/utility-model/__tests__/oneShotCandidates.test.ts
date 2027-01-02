@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPromptRecommendationCore } from '../../maker-ipc/promptRecommendationCore.js';
 import { generatePromptPredictionCore } from '../../maker-ipc/promptPredictionCore.js';
+import { AccountServiceUnreachableError, CodexAccountReadDeferred } from '../../subscription-accounts/accountServiceError.js';
 
 let predictionRow: Record<string, unknown>;
 vi.mock('../../localDb/client/current.js', () => ({
@@ -56,7 +57,7 @@ vi.mock('../../subscription-accounts/runtime.js', () => ({
 }));
 vi.mock('../../maker-host/createDesktopProviderService.js', async () => {
   const { getActiveCatalog } = await import('../../maker-host/active-catalog.js');
-  return { getDesktopSelectableCatalog: () => projectedCatalog() ?? getActiveCatalog() };
+  return { getDesktopAuxiliaryRoutingCatalog: () => projectedCatalog() ?? getActiveCatalog() };
 });
 vi.mock('../../local-model-runtime/preflight.js', () => ({ ensureManagedOllamaReadyForSession: localReady }));
 
@@ -278,6 +279,93 @@ describe('utility one-shot candidates', () => {
       },
     ]);
   });
+
+  const url = 'data:image/png;base64,AA==';
+  const parts = [{ type: 'text' as const, text: 'p' }, { type: 'image' as const, url }];
+
+  it('Cindy AI 内置视觉通道按聊天协议发送图文', async () => {
+    readKey.mockReturnValue('test-key');
+    chainState.refs = ['litellm-gpt-5.4-mini'];
+    fetchMock.mockResolvedValueOnce({ ok: true, json: async () => ({
+      choices: [{ message: { content: 'answer' } }],
+    }) } as never);
+    expect(await requestUtilityText(makerMock(false), 'p', { parts })).toMatchObject({ ok: true });
+    const body = JSON.parse(String(fetchMock.mock.calls[0][1]?.body));
+    expect(body.messages[0].content).toEqual([parts[0], { type: 'image_url', image_url: { url } }]);
+  });
+
+  it.each(['codex-gpt-5.4-mini', 'cat:openai-test:codex:small'])(
+    '图文请求跳过 %s 后，紧接着的文字请求仍能使用它', async ref => {
+      const catalog = ref.startsWith('cat:');
+      chainState.refs = [ref];
+      activeCatalog.mockReturnValue({ providers: [{
+        id: catalog ? 'openai-test' : 'openai', name: 'Text', source: 'user', agents: ['codex'], auth: { method: 'apiKey' },
+        routing: { codex: { upstream: 'https://model.example', authStrategy: 'api-key-header', wireProtocol: 'openai-chat' } },
+        models: { codex: [{ id: catalog ? 'small' : 'gpt-5.4-mini', name: 'Text', mode: 'chat', supportsImageInput: false }] },
+      }] } as never);
+      readCustomKey.mockReturnValue('test-key');
+      const maker = makerMock(true);
+      expect(await requestUtilityText(maker, 'p', { parts, source: 'plugin-text' })).toMatchObject({ ok: false, reason: 'no_candidate' });
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(maker.oneShot).not.toHaveBeenCalled();
+      if (catalog) fetchMock.mockResolvedValueOnce({ ok: true, text: async () => JSON.stringify({
+        choices: [{ message: { content: 'answer' } }],
+      }) } as never);
+      expect(await requestUtilityText(maker, 'p', { source: 'plugin-text' })).toMatchObject({ ok: true });
+      expect(catalog ? fetchMock : maker.oneShot).toHaveBeenCalledOnce();
+    });
+
+  it('默认链跳过纯文字模型，Codex 接收图文输入', async () => {
+    chainState.refs.reverse();
+    readKey.mockReturnValue('test-key');
+    activeCatalog.mockReturnValue({ providers: ['openai', 'xd'].map(id => ({
+      id, routing: {}, models: { codex: [{ id: 'gpt-5.4-mini', supportsImageInput: id === 'openai' }] },
+    })) } as never);
+    const maker = makerMock(true);
+    expect(await requestUtilityText(maker, 'p', { parts })).toMatchObject({ ok: true });
+    expect(maker.oneShot).toHaveBeenCalledWith('codex', 'p', expect.objectContaining({ parts }));
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])('网关模型只登记在 claude-code 路由时按其图片能力 %s 决定是否发送', async supportsImageInput => {
+    readKey.mockReturnValue('test-key');
+    chainState.refs = ['litellm-kimi-k2.6'];
+    activeCatalog.mockReturnValue({ providers: [{
+      id: 'xd', routing: {}, models: { codex: [], 'claude-code': [{ id: 'moonshotai/kimi-k2.6', supportsImageInput }] },
+    }] } as never);
+    if (supportsImageInput) fetchMock.mockResolvedValueOnce({ ok: true, json: async () => ({
+      choices: [{ message: { content: 'answer' } }],
+    }) } as never);
+    expect(await requestUtilityText(makerMock(false), 'p', { parts })).toMatchObject({ ok: supportsImageInput });
+    expect(fetchMock).toHaveBeenCalledTimes(supportsImageInput ? 1 : 0);
+  });
+
+  it.each(['openai-chat', 'openai-responses', 'anthropic-messages'] as const)(
+    '图文按 %s 协议编码，固定模型禁用视觉时不转发', async wireProtocol => {
+      const model = { id: 'model', name: 'Model', mode: 'chat', supportsImageInput: false };
+      activeCatalog.mockReturnValue({ providers: [{
+        id: 'mixed', name: 'Mixed', source: 'user', agents: ['codex'], auth: { method: 'apiKey' },
+        routing: { codex: { upstream: 'https://model.example', authStrategy: 'api-key-header', wireProtocol } },
+        models: { codex: [model] },
+      }] } as never);
+      readCustomKey.mockReturnValue('test-key');
+      const ask = () => requestUtilityText(makerMock(true), 'p', { parts, providerId: 'mixed', agentKind: 'codex', model: 'model' });
+      expect(await ask()).toMatchObject({ ok: false, reason: 'no_candidate' });
+      expect(fetchMock).not.toHaveBeenCalled();
+      model.supportsImageInput = true;
+      fetchMock.mockResolvedValueOnce({ ok: true, text: async () => JSON.stringify({
+        choices: [{ message: { content: 'answer' } }], content: [{ type: 'text', text: 'answer' }], output_text: 'answer',
+      }) } as never);
+      expect(await ask()).toMatchObject({ ok: true, text: 'answer' });
+      const body = JSON.parse(String(fetchMock.mock.calls[0][1]?.body));
+      if (wireProtocol === 'openai-responses') {
+        expect(body.input[0].content).toEqual([{ type: 'input_text', text: 'p' }, { type: 'input_image', image_url: url }]);
+      } else {
+        expect(body.messages[0].content).toEqual([parts[0], wireProtocol === 'anthropic-messages'
+          ? { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AA==' } }
+          : { type: 'image_url', image_url: { url } }]);
+      }
+    });
 
   describe('custom Auto-review fallback', () => {
     const prompt = 'Review policy\n<review_input>\nuser request and action\n</review_input>';
@@ -544,6 +632,77 @@ describe('utility one-shot candidates', () => {
       auth.mockResolvedValue({ authenticated: true });
       expect((await run()).ok).toBe(true);
       expect(getAuxiliaryModelHealthSnapshot('chat')[0].status).toBe('recovered');
+    });
+
+    describe('OpenAI subscription account preparation', () => {
+      const run = () => requestUtilityText(makerMock(true), 'Title', { source: 'title', sessionId: 'chat' });
+
+      beforeEach(() => {
+        vi.useFakeTimers();
+        chainState.refs = ['cat:pool-a:codex:gpt-5.5'];
+        projectedCatalog.mockReturnValue({ providers: [{
+          id: 'pool-a', name: 'Subscription', source: 'builtin', subscriptionPool: 'openai',
+          agents: ['codex'], auth: { method: 'oauth' },
+          routing: { codex: { upstream: 'https://chatgpt.example/api/v1', authStrategy: 'oauth-passthrough' } },
+          models: { codex: [{ id: 'gpt-5.5', name: 'GPT-5.5', contextWindow: 272_000 }] },
+        }] } as never);
+      });
+
+      afterEach(() => { acquireAccount.mockReset().mockResolvedValue(null); });
+
+      it.each([
+        ['deferred read', () => new CodexAccountReadDeferred(undefined)],
+        ['unreachable service', () => new AccountServiceUnreachableError('fixture')],
+      ] as const)('debounces a temporary %s and recovers', async (_name, failure) => {
+        acquireAccount.mockImplementation(async () => { throw failure(); });
+        for (let n = 1; n <= 5; n++) {
+          expect(await run()).toMatchObject({ ok: false, attempts: [{ status: 'skipped', reason: 'auth_probe_failed' }] });
+          expect(getAuxiliaryModelHealthSnapshot()[0]).toMatchObject({ reason: 'auth_probe_failed', failureCount: n });
+          expect(getAuxiliaryModelHealthSnapshot('chat').map(row => row.status)).toEqual(n < 3 ? [] : [n === 5 ? 'isolated' : 'warning']);
+        }
+        await run();
+        expect(acquireAccount).toHaveBeenCalledTimes(5);
+        expect(fetchMock).not.toHaveBeenCalled();
+        vi.advanceTimersByTime(60_001);
+        acquireAccount.mockReset().mockResolvedValue(null);
+        readCodexDispatchAuth.mockResolvedValue({ accessToken: 'test-token', accountId: 'pool-account', canDispatch: () => true });
+        fetchMock.mockResolvedValueOnce({ ok: true, text: async () => 'data: {"type":"response.output_text.delta","delta":"Title"}\ndata: [DONE]\n' } as never);
+        expect((await run()).ok).toBe(true);
+        expect(getAuxiliaryModelHealthSnapshot('chat')[0].status).toBe('recovered');
+      });
+
+      it.each([
+        ['temporary', () => new CodexAccountReadDeferred(undefined), 'failed'],
+        ['login required', () => new Error('[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] The task subscription account requires login'), 'no_candidate'],
+      ] as const)('classifies a %s account failure for the chain health', async (_name, failure, outcome) => {
+        acquireAccount.mockImplementation(async () => { throw failure(); });
+        const tracker = createAuxiliaryModelHealthTracker({
+          evaluate: () => [{ ref: chainState.refs[0], label: 'GPT-5.5', issue: 'no_credential' }],
+          notify: vi.fn(), now: Date.now, ownerKey: () => ownerState.key,
+        });
+        const report = vi.fn(tracker.reportChainOutcome);
+        setAuxiliaryChainOutcomeListener(report);
+        try {
+          await run();
+          expect(report.mock.calls).toEqual([[outcome]]);
+          expect(tracker.get()).toMatchObject(outcome === 'failed' ? { status: 'ok' } : { status: 'unavailable', kind: 'config' });
+          if (outcome !== 'failed') return;
+          await run();
+          expect(tracker.get()).toEqual({ status: 'ok' });
+          await run();
+          expect(tracker.get()).toMatchObject({ status: 'unavailable', kind: 'runtime' });
+        } finally {
+          setAuxiliaryChainOutcomeListener(null);
+        }
+      });
+
+      it('still pauses immediately when the account requires login', async () => {
+        acquireAccount.mockRejectedValue(new Error('[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] The task subscription account requires login'));
+        expect(await run()).toMatchObject({ ok: false, attempts: [{ status: 'skipped', reason: 'not_authenticated' }] });
+        expect(getAuxiliaryModelHealthSnapshot()[0]).toMatchObject({ reason: 'not_authenticated', status: 'isolated', failureCount: 0 });
+        await run();
+        expect(acquireAccount).toHaveBeenCalledOnce();
+      });
     });
 
     it.each(['auto', 'custom'] as const)('keeps %s fallback success silent when the preferred auth probe fails', async source => {
@@ -2169,6 +2328,32 @@ describe('utility one-shot candidates', () => {
       if (refs.length) chainState.refs = [...refs];
       await requestUtilityText(makeMaker(), 'hello');
       expect(outcomes).toEqual([expected]);
+    });
+
+    it('连续三次仅因不支持图片而跳过时，不上报整条链故障', async () => {
+      chainState.refs = ['codex-gpt-5.4-nano', 'cat:text-only:codex:small'];
+      activeCatalog.mockReturnValue({ providers: [{
+        id: 'text-only', agents: ['codex'], auth: { method: 'apiKey' }, routing: {},
+        models: { codex: [{ id: 'small', supportsImageInput: false }] },
+      }] } as never);
+      const maker = makerMock(true);
+      for (let i = 0; i < 3; i++) {
+        const result = await requestUtilityText(maker, 'p', { parts, source: 'plugin-text' });
+        expect(result).toMatchObject({ ok: false, reason: 'no_candidate', attempts: [
+          { incompatibleInput: true }, { incompatibleInput: true },
+        ] });
+      }
+      expect(outcomes).toEqual([]);
+      expect(maker.oneShot).not.toHaveBeenCalled();
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it('跳过纯文字模型后，视觉模型的真实故障仍上报', async () => {
+      chainState.refs = ['codex-gpt-5.4-nano', 'codex-gpt-5.4-mini'];
+      const maker = makerMock(true);
+      vi.mocked(maker.oneShot).mockRejectedValueOnce(new Error('codex down'));
+      await requestUtilityText(maker, 'p', { parts, source: 'plugin-text' });
+      expect(outcomes).toEqual(['failed']);
     });
 
     it('stays silent when the caller rejects the final LiteLLM dispatch', async () => {
@@ -5015,6 +5200,31 @@ describe('utility one-shot candidates', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it('uses the connected ChatGPT account when the built-in OpenAI entry is signed out', async () => {
+    const routing = { codex: { upstream: 'https://chatgpt.example/backend-api/codex', authStrategy: 'oauth-passthrough' } };
+    const account = { agents: ['codex'], routing, models: { codex: [{ id: 'gpt-6-luna', name: 'Luna', contextWindow: 272_000 }] } };
+    activeCatalog.mockReturnValue({ providers: [
+      { ...account, id: 'openai-work', name: 'Work', source: 'user', auth: { method: 'oauth', native: 'codex' } },
+      { ...account, id: 'openai', name: 'OpenAI', source: 'builtin', auth: { method: 'oauth' }, models: { codex: [] } },
+    ] } as never);
+    readCodexCreds.mockImplementation(async (providerId?: string) => {
+      if (providerId !== 'openai-work') throw new Error('signed out');
+      return { accessToken: 'work-token', accountId: 'work-account' };
+    });
+    const reply = () => ({ ok: true, text: async () =>
+      'data: {"type":"response.output_text.delta","delta":"{\\"verdict\\":\\"allow\\"}"}\ndata: [DONE]\n' }) as never;
+    fetchMock.mockResolvedValueOnce(reply()).mockResolvedValueOnce(reply());
+
+    for (const [index, skippedReason] of [[1, 'not_authenticated'], [2, 'model_unavailable']] as const) {
+      const result = await requestDedicatedAutoReviewCandidateText('classify', DEDICATED_AUTO_REVIEW_CANDIDATES[index], { timeoutMs: 8_000 });
+      expect(result).toMatchObject({
+        ok: true, providerId: 'openai-work',
+        attempts: [expect.objectContaining({ providerId: 'openai', reason: skippedReason })],
+      });
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
   it('does not start OpenAI HTTP after credential refresh outlives the candidate', async () => {
     activeCatalog.mockReturnValue({
       providers: [{
@@ -5785,7 +5995,7 @@ describe('utility one-shot candidates', () => {
       });
     });
 
-    const AUTO_CHAT_MODELS = ['deepseek/deepseek-v4-flash', 'tencent/hy3', 'qwen/qwen3.8-flash'];
+    const AUTO_CHAT_MODELS = ['deepseek/deepseek-v4-flash', 'tencent/hy4-flash', 'qwen/qwen3.8-flash'];
     function predictionCore(source: string) {
       predictionRow = {
         source, agentKind: 'codex', status: 'active', workingDir: source === 'bot' ? null : 'C:\\work',
@@ -6891,6 +7101,185 @@ describe('utility one-shot candidates', () => {
           route: expect.objectContaining({ providerId: 'custom-chat', model: 'metered-model', source: 'decisions' }),
         },
       ]);
+    });
+  });
+
+  describe('SSE keepalive comment streams', () => {
+    const sseResponse = (raw: string) =>
+      new Response(raw, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+
+    const setupWireProvider = (
+      agentKind: 'codex' | 'claude-code',
+      wireProtocol: 'openai-chat' | 'openai-responses' | 'anthropic-messages',
+    ) => {
+      const provider = buildUserProvider({
+        id: `sse-${wireProtocol}`,
+        name: `SSE ${wireProtocol}`,
+        runtimes: {
+          [agentKind]: {
+            baseUrl: 'https://openrouter.example/v1',
+            wireProtocol,
+            models: [{ id: 'stream-model', name: 'Stream Model', contextWindow: 100_000, reasoning: false }],
+          },
+        },
+      });
+      activeCatalog.mockReturnValue({ providers: [provider] } as never);
+      readCustomKey.mockReturnValue('test-provider-key');
+      return provider.id;
+    };
+
+    it.each([
+      {
+        label: 'chat-completions',
+        agentKind: 'codex' as const,
+        wireProtocol: 'openai-chat' as const,
+        raw: [
+          ': OPENROUTER PROCESSING',
+          '',
+          'data: {"choices":[{"delta":{"content":"Hello"}}]}',
+          '',
+          'data: {"choices":[{"delta":{"content":" world"}}]}',
+          '',
+          'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}',
+          '',
+          'data: [DONE]',
+          '',
+          '',
+        ].join('\n'),
+      },
+      {
+        label: 'responses',
+        agentKind: 'codex' as const,
+        wireProtocol: 'openai-responses' as const,
+        raw: [
+          ': OPENROUTER PROCESSING',
+          '',
+          'data: {"type":"response.output_text.delta","delta":"Hello"}',
+          '',
+          'data: {"type":"response.output_text.delta","delta":" world"}',
+          '',
+          'data: {"type":"response.completed","response":{"id":"resp-1"}}',
+          '',
+          '',
+        ].join('\n'),
+      },
+      {
+        label: 'anthropic-messages',
+        agentKind: 'claude-code' as const,
+        wireProtocol: 'anthropic-messages' as const,
+        raw: [
+          ': OPENROUTER PROCESSING',
+          '',
+          'data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"Hello"}}',
+          '',
+          'data: {"type":"content_block_delta","delta":{"type":"text_delta","text":" world"}}',
+          '',
+          'data: {"type":"message_stop"}',
+          '',
+          '',
+        ].join('\n'),
+      },
+    ])('parses $label SSE streams that begin with a keepalive comment line', async ({
+      agentKind,
+      wireProtocol,
+      raw,
+    }) => {
+      const providerId = setupWireProvider(agentKind, wireProtocol);
+      fetchMock.mockResolvedValueOnce(sseResponse(raw) as never);
+      const onText = vi.fn();
+
+      const result = await requestUtilityText(makerMock(false), 'hello', {
+        providerId,
+        agentKind,
+        model: 'stream-model',
+        onText,
+      });
+
+      expect(result).toMatchObject({ ok: true, text: 'Hello world' });
+      expect(onText).toHaveBeenLastCalledWith('Hello world');
+    });
+
+    it('continues to parse data-prefixed SSE streams, event-prefixed SSE streams, and non-streaming JSON responses', async () => {
+      const chatProviderId = setupWireProvider('codex', 'openai-chat');
+      const onChatText = vi.fn();
+      fetchMock.mockResolvedValueOnce(sseResponse(
+        'data: {"choices":[{"delta":{"content":"Streamed"}}]}\n\ndata: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+      ) as never);
+
+      const streamed = await requestUtilityText(makerMock(false), 'hello', {
+        providerId: chatProviderId,
+        agentKind: 'codex',
+        model: 'stream-model',
+        onText: onChatText,
+      });
+      expect(streamed).toMatchObject({ ok: true, text: 'Streamed' });
+      expect(onChatText).toHaveBeenLastCalledWith('Streamed');
+
+      fetchMock.mockResolvedValueOnce(new Response(
+        JSON.stringify({ choices: [{ message: { content: 'Plain JSON' } }] }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      ) as never);
+
+      const plain = await requestUtilityText(makerMock(false), 'hello', {
+        providerId: chatProviderId,
+        agentKind: 'codex',
+        model: 'stream-model',
+      });
+      expect(plain).toMatchObject({ ok: true, text: 'Plain JSON' });
+
+      const anthropicProviderId = setupWireProvider('claude-code', 'anthropic-messages');
+      const onAnthropicText = vi.fn();
+      fetchMock.mockResolvedValueOnce(sseResponse(
+        'event: content_block_delta\ndata: {"type":"content_block_delta","delta":{"type":"text_delta","text":"Event stream"}}\n\nevent: message_stop\ndata: {"type":"message_stop"}\n\n',
+      ) as never);
+
+      const eventStreamed = await requestUtilityText(makerMock(false), 'hello', {
+        providerId: anthropicProviderId,
+        agentKind: 'claude-code',
+        model: 'stream-model',
+        onText: onAnthropicText,
+      });
+      expect(eventStreamed).toMatchObject({ ok: true, text: 'Event stream' });
+      expect(onAnthropicText).toHaveBeenLastCalledWith('Event stream');
+    });
+
+    it.each([
+      {
+        label: 'chat-completions',
+        agentKind: 'codex' as const,
+        wireProtocol: 'openai-chat' as const,
+      },
+      {
+        label: 'responses',
+        agentKind: 'codex' as const,
+        wireProtocol: 'openai-responses' as const,
+      },
+      {
+        label: 'anthropic-messages',
+        agentKind: 'claude-code' as const,
+        wireProtocol: 'anthropic-messages' as const,
+      },
+    ])('still returns empty_response for comment-only $label streams with no text', async ({
+      agentKind,
+      wireProtocol,
+    }) => {
+      const providerId = setupWireProvider(agentKind, wireProtocol);
+      fetchMock.mockResolvedValueOnce(sseResponse(': OPENROUTER PROCESSING\n\n') as never);
+      const onText = vi.fn();
+
+      const result = await requestUtilityText(makerMock(false), 'hello', {
+        providerId,
+        agentKind,
+        model: 'stream-model',
+        onText,
+      });
+
+      expect(result).toMatchObject({
+        ok: false,
+        reason: 'empty_response',
+        attempts: [expect.objectContaining({ status: 'failed', reason: 'empty_response' })],
+      });
+      expect(onText).not.toHaveBeenCalled();
     });
   });
 });

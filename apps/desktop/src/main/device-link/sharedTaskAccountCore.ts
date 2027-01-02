@@ -51,6 +51,7 @@ export async function dispatchSharedTaskAccountCommand(raw: unknown, ports: {
   }
   return ports.run(async () => {
     if (isSharedTaskSettingsCommand(raw)) return executeSharedTaskSettingsCommand(raw, ports.settings);
+    if ((raw as { action?: unknown } | null | undefined)?.action === 'retry') return ports.execute();
     await ports.waitForRelay();
     if (ports.isStandby()) rejectSharedTaskStandby();
     if (!ports.available()) throwIpcError('UNSUPPORTED_CAPABILITY', 'SharedTask mode requires updated clients and server');
@@ -63,8 +64,13 @@ export async function executeSharedTaskAccountCommand(raw: unknown, api: SharedT
   hostedIds?(): string[];
   currentDeviceId?(): string | undefined;
   closeHosted?(sharedTaskId: string): Promise<void>;
+  retryGuest?(sharedTaskId?: string): Promise<boolean>;
 }): Promise<unknown> {
   const input = parseSharedTaskCommand(raw);
+  if (input.action === 'retry') {
+    const requested = input.sharedTaskId === undefined ? undefined : sharedTaskIdentifier(input.sharedTaskId);
+    return { retried: await deps?.retryGuest?.(requested) ?? false };
+  }
   if (input.action === 'list') {
     const listing = await api.list();
     const sharedTasks = listing.filter((item) => item.ownerAccountId !== accountId);

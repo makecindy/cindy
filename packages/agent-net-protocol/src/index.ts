@@ -51,6 +51,8 @@ export const PRIVATE_MEMBERSHIP_EXPIRES_AT = Number.MAX_SAFE_INTEGER;
 export const MAX_GRANT_LIFETIME_MS = 30 * 60 * 1000;
 export const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,127}$/;
 export const KEY_PATTERN = /^[A-Za-z0-9_-]{43}$/;
+export const INSTANCE_HEADER = 'x-agent-net-instance';
+export const RECONNECT_NOTICE = 'reconnect';
 export type Role = 'owner' | 'member';
 export type GrantKind = 'provider-share' | 'shared-task' | 'device-share';
 export const DEVICE_SHARE_FEATURE = 'device-share-v1';
@@ -220,6 +222,8 @@ export interface PushRegistration {
   apnsEnv: 'prod' | 'sandbox' | null;
   notificationKey?: NotificationKeyBinding;
 }
+export const MAX_SIGNED_NOTIFICATION_BYTES = 1_889;
+
 export interface NotificationKeyBinding {
   v: 2;
   networkId: string;

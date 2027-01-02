@@ -1,5 +1,5 @@
 import type { ComputerMcpCallContext, ComputerMcpDeps } from "../types.js";
-import { computerResultOutcome } from "./result.js";
+import { computerResultOutcome, normalizeScreenshotFailure, withoutCliSessionAdvice } from "./result.js";
 
 export type RecoveryTool =
   "list_apps" | "list_windows" | "get_window_state" | "verify_state";
@@ -85,9 +85,10 @@ export async function readForRecovery(
     return {
       tool,
       ok: Boolean(shapeValid) && computerResultOutcome(tool, data).ok,
-      data,
+      data: object?.code === "screenshot_context_missing" ? normalizeScreenshotFailure(data) : data,
     };
   } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
     return {
       tool,
       ok: false,
@@ -97,7 +98,8 @@ export async function readForRecovery(
             ? "REQUEST_CANCELLED"
             : "RECOVERY_TIMEOUT"
           : "RECOVERY_FAILED",
-        message: error instanceof Error ? error.message : String(error),
+        message: (error as { code?: unknown } | null)?.code === "screenshot_context_missing"
+          ? withoutCliSessionAdvice(message) : message,
       },
     };
   } finally {

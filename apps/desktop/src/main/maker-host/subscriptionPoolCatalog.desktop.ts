@@ -7,12 +7,13 @@ import { codexAccountState } from './codex-account-auth.desktop.js';
 import { projectSubscriptionPoolCatalog as projectWithPorts } from './subscriptionPoolCatalog.js';
 
 export function projectDesktopSubscriptionPoolCatalog(catalog: Catalog, routingCatalog = false,
-  include?: (provider: Catalog['providers'][number]) => boolean, includeLastConfirmed = false,
+  include?: (provider: Catalog['providers'][number]) => boolean, includeLastConfirmed = false, retainUnreachable = false,
 ): Catalog {
   return projectWithPorts(catalog, {
     readPool: (...args) => readPool(...args),
     codexAccountState: (...args) => codexAccountState(...args),
-    readSubscriptionPoolCodexModels: (...args) => readSubscriptionPoolCodexModels(...args),
+    readSubscriptionPoolCodexModels: (providerId, options) =>
+      readSubscriptionPoolCodexModels(providerId, retainUnreachable ? { ...options, retainUnreachable } : options),
     getActiveCatalogWithCodexModels: (...args) => getActiveCatalogWithCodexModels(...args),
     readSubscriptionPoolClaudeModels: (...args) => readSubscriptionPoolClaudeModels(...args),
     getActiveCatalogWithClaudeModels: (...args) => getActiveCatalogWithClaudeModels(...args),

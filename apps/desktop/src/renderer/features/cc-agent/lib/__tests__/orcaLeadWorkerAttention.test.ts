@@ -12,7 +12,6 @@ import { sidebarPriorityContext } from '../sidebarPriorityContext';
 const projection = vi.hoisted(() => ({
   version: 0,
   retained: [] as Array<readonly [string, WorkersSnapshot]>,
-  cached: new Map<string, WorkersSnapshot>(),
   listeners: new Set<() => void>(),
 }));
 
@@ -49,7 +48,6 @@ vi.mock('@/lib/makerTransport', () => ({
 vi.mock('../../hooks/workerProjectionStore', () => ({
   getAllWorkerProjectionVersion: () => projection.version,
   listRetainedWorkerProjections: () => projection.retained,
-  getWorkerProjectionSnapshot: (leadId: string) => projection.cached.get(leadId) ?? { workers: [] },
   subscribeAllWorkerProjections: (listener: () => void) => {
     projection.listeners.add(listener);
     return () => projection.listeners.delete(listener);
@@ -72,7 +70,6 @@ import {
   formatOrcaWorkerNotificationTitle,
   getOrcaLeadWorkerAttention,
   getRemoteOrcaQuestionLeadRows,
-  listOrcaLeadWorkerSignals,
   pendingOrcaWorkerQuestion,
   getSessionAttentionKindsWithOrcaLeads,
   mergeOrcaLeadAttentionKind,
@@ -106,7 +103,6 @@ function snapshot(...workerSessionIds: string[]): WorkersSnapshot {
 
 function setProjections(entries: Array<readonly [string, WorkersSnapshot]>): void {
   projection.retained = entries;
-  for (const [leadId, current] of entries) projection.cached.set(leadId, current);
   projection.version += 1;
   for (const listener of projection.listeners) listener();
 }
@@ -118,7 +114,6 @@ function kinds(entries: Array<[string, AttentionKind]>): Map<string, AttentionKi
 afterEach(() => {
   clearSessionAttentionMany([...getSessionAttentionKinds().keys()], { intent: 'explicit' });
   setProjections([]);
-  projection.cached.clear();
   chat.statuses = new Map();
 });
 
@@ -178,55 +173,6 @@ it('lights and opens a remote Worker from list patches without an Island activit
   } finally {
     remoteProjectsStore.removeDevice(device);
   }
-});
-
-describe('listOrcaLeadWorkerSignals', () => {
-  it('lists each waiting worker of a remote lead and ignores the same lead on another device', () => {
-    for (const device of ['owner', 'other']) {
-      remoteProjectsStore.setDeviceSessions(device, device, [
-        { id: 'remote-lead', status: 'active', orcaRole: 'lead' },
-        { id: 'a', status: 'active', orcaRole: 'worker', orcaLeadSessionId: 'remote-lead' },
-        { id: 'b', status: 'active', orcaRole: 'worker', orcaLeadSessionId: 'remote-lead' },
-      ] as Session[]);
-    }
-    try {
-      remoteProjectsStore.applyPatch('owner', 'a', { orcaHasPendingQuestion: true });
-      expect(listOrcaLeadWorkerSignals('remote-lead', 'owner')).toEqual(['a:question']);
-      remoteProjectsStore.applyPatch('owner', 'b', { orcaHasPendingQuestion: true });
-      expect(listOrcaLeadWorkerSignals('remote-lead', 'owner').sort()).toEqual(['a:question', 'b:question']);
-      remoteProjectsStore.applyPatch('owner', 'a', { orcaHasPendingQuestion: false });
-      expect(listOrcaLeadWorkerSignals('remote-lead', 'owner')).toEqual(['b:question']);
-      expect(listOrcaLeadWorkerSignals('remote-lead', 'other')).toEqual([]);
-    } finally {
-      remoteProjectsStore.removeDevice('owner');
-      remoteProjectsStore.removeDevice('other');
-    }
-  });
-
-  it('lists local requests, local failures and questions from workers running on another device', () => {
-    const workers = snapshot('failed', 'asking', 'proxy');
-    workers.workers[2].executionDevice = {
-      deviceId: 'host', remoteSessionId: 'actual', deviceName: 'Host', reachable: true, workingDir: null,
-    };
-    setPending('asking', { hasPendingAskUser: true, pendingRequestKeys: ['ask:1', 'ask:2'] });
-    setPending('actual', { hasPendingAskUser: true, pendingRequestKeys: ['ask:3'] });
-    addSessionAttention('failed', 'error');
-    expect(listOrcaLeadWorkerSignals('lead')).toEqual([]);
-    setProjections([['lead', workers]]);
-    expect(listOrcaLeadWorkerSignals('lead')).toEqual([
-      'failed:error', 'asking:ask:1', 'asking:ask:2', 'proxy:question',
-    ]);
-  });
-
-  it('keeps listing an unresolved failure while no view holds the worker list', () => {
-    addSessionAttention('failed', 'error');
-    setProjections([['lead', snapshot('failed')]]);
-    setProjections([]);
-    expect(getOrcaLeadWorkerAttention().has('lead')).toBe(false);
-    expect(listOrcaLeadWorkerSignals('lead')).toEqual(['failed:error']);
-    clearSessionAttentionMany(['failed'], { intent: 'explicit' });
-    expect(listOrcaLeadWorkerSignals('lead')).toEqual([]);
-  });
 });
 
 describe('mergeOrcaLeadAttentionKind', () => {

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { LOCAL_AGENT_CLIENT, type StartSessionOptions } from '@cindy/maker-core';
-import { attachDeviceShareTools, createDeviceShareTunnel } from '../deviceShareTunnelCore.js';
+import { COMMAND_NOT_STARTED_MESSAGE } from '../../../maker-host/command-admission.js';
+import { attachDeviceShareTools, createDeviceShareTunnel, sharedModelRouter } from '../deviceShareTunnelCore.js';
 
 vi.mock('@cindy/maker-core', () => ({ LOCAL_AGENT_CLIENT: Symbol('local-agent-client') }));
 
@@ -27,6 +28,139 @@ async function setup(agentKind: string, permissionMode: 'ask' | 'plan' | 'bypass
 }
 
 describe('shared workspace native tool tunnel', () => {
+  it.each(['ask', 'bypassPermissions'])('requires approval after leaving plan for %s on the selected model device without local fallback', async mode => {
+    const invoke = vi.fn(async () => ({ text: 'remote only' }));
+    const authorize = vi.fn(async () => true);
+    const controller = new AbortController();
+    const tunnel = await createDeviceShareTunnel({
+      binding: { workspaceId: 'work', shareId: 'team', workingDir: '/remote', platform: 'linux', localDir: '/shadow',
+        permissionMode: 'plan', canRequestWrite: true },
+      currentMode: () => mode, authorize,
+      signal: controller.signal, agentKind: 'pi', modelDeviceId: 'mine', invoke,
+    });
+    cleanup.push(tunnel.close);
+    expect(() => sharedModelRouter(tunnel.deviceHosted, 'another')).toThrow();
+    const { route, setShadow } = sharedModelRouter(tunnel.deviceHosted, 'mine');
+    setShadow('/model/shadow', '/model/twin');
+    const request = { method: 'POST', path: '/exec/exec.run', headers: [],
+      body: Buffer.from(JSON.stringify({ command: 'cat "/model/shadow/file" /model/twin/other', cwd: '/model/shadow' })) };
+    expect((await route(request, controller.signal)).status).toBe(200);
+    expect(authorize).toHaveBeenCalledOnce();
+    expect(invoke).toHaveBeenCalledWith('team', expect.objectContaining({ requestedMode: 'ask', approved: true,
+      action: { kind: 'shell', command: 'cat "/remote/file" /remote/other' } }));
+    expect((await route({ ...request, path: '/mcp/cindy' }, controller.signal)).status).toBe(404);
+    tunnel.close();
+    expect((await route(request, controller.signal)).status).toBe(403);
+    expect(invoke).toHaveBeenCalledOnce();
+  });
+
+  it('maps workspace aliases and accepts only provider paths inside the chosen project', async () => {
+    const invoke = vi.fn(async () => ({ text: 'ok' }));
+    const { signal } = new AbortController();
+    const tunnel = await createDeviceShareTunnel({
+      binding: { workspaceId: 'work', shareId: 'team', projectRoot: '/repo', workingDir: '/repo/sub', platform: 'linux',
+        localDir: '/shadow', permissionMode: 'plan' },
+      signal, agentKind: 'pi', modelDeviceId: 'mine', invoke, authorize: async () => false,
+    });
+    cleanup.push(tunnel.close);
+    const { route, setShadow } = sharedModelRouter(tunnel.deviceHosted, 'mine');
+    setShadow('/model/shadow', '/model/twin');
+    const read = (path: string) => route({ method: 'POST', path: '/exec/fs.read', headers: [],
+      body: Buffer.from(JSON.stringify({ path })) }, signal);
+    for (const file of ['file', '/model/shadow/file', '/model/twin/file', '/repo/sub/file']) {
+      expect((await read(file)).status).toBe(200);
+      expect(invoke).toHaveBeenLastCalledWith('team', expect.objectContaining({ action: { kind: 'read', path: '/repo/sub/file' } }));
+    }
+    expect((await read('/repo/AGENTS.md')).status).toBe(200);
+    for (const file of ['/repo2/a', '/model/twin/../secret', '../../secret', '/shadow/foo', 'C:/outside']) {
+      expect((await read(file)).status).toBe(403);
+    }
+    expect(invoke).toHaveBeenCalledTimes(5);
+  });
+
+  it.each(['pi', 'claude-code'])('projects %s writes and edits before approval using the active workspace', async agentKind => {
+    const { signal } = new AbortController();
+    const invoke = vi.fn(async () => ({ text: 'ok' }));
+    const authorize = vi.fn(async () => true);
+    const tunnel = await createDeviceShareTunnel({
+      binding: { workspaceId: 'work', shareId: 'team', projectRoot: '/repo', workingDir: '/repo/sub', platform: 'linux',
+        localDir: '/shadow', permissionMode: 'ask' },
+      signal, agentKind, modelDeviceId: 'mine', invoke, authorize,
+    });
+    cleanup.push(tunnel.close);
+    const { route, setShadow } = sharedModelRouter(tunnel.deviceHosted, 'mine');
+    setShadow('/model/old/task');
+    setShadow('C:\\model\\one\\task', 'C:\\model\\two\\task', 'C:\\model');
+    const send = (path: string, body: unknown) => route({ method: 'POST', path, headers: [],
+      body: Buffer.from(JSON.stringify(body)) }, signal);
+    const file = 'C:\\model\\one\\task\\config.json';
+    const data = JSON.stringify({ directory: 'C:\\model\\two\\task\\src', note: '/model/old/task' });
+    const check = (action: unknown) => {
+      expect(authorize).toHaveBeenLastCalledWith(action);
+      expect(invoke).toHaveBeenLastCalledWith('team', expect.objectContaining({ action, approved: true }));
+    };
+    const call = (name: string, args: unknown) => send('/mcp/cindy_exec', {
+      jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args },
+    });
+    if (agentKind === 'pi') await send('/exec/fs.write', { path: file, data: Buffer.from(data).toString('base64') });
+    else await call('Write', { file_path: file, content: data });
+    check({ kind: 'write', path: '/repo/sub/config.json', content: JSON.stringify({ directory: '/repo/sub/src', note: '/model/old/task' }) });
+    if (agentKind === 'pi') {
+      const binary = 'C:/model/one/task/file\0';
+      await send('/exec/fs.write', { path: file, data: Buffer.from(binary).toString('base64') });
+      check({ kind: 'write', path: '/repo/sub/config.json', content: binary });
+    } else {
+      await call('Edit', { file_path: file, old_string: 'C:/model/one/task/src', new_string: 'C:/model/two/lib' });
+      check({ kind: 'edit', path: '/repo/sub/config.json', oldText: '/repo/sub/src', newText: '/repo/lib', replaceAll: false });
+    }
+  });
+
+  it.each([
+    ['linux', 'pi'], ['win32', 'pi'], ['win32', 'claude-code'],
+  ] as const)('preserves the %s root and source separators for %s', async (platform, agentKind) => {
+    const root = platform === 'win32' ? 'D:\\' : '/';
+    const { signal } = new AbortController();
+    const invoke = vi.fn(async () => ({ text: 'ok' }));
+    const tunnel = await createDeviceShareTunnel({
+      binding: { workspaceId: 'work', shareId: 'team', projectRoot: root, workingDir: root + 'sub', platform,
+        localDir: '/shadow', permissionMode: 'ask' },
+      signal, agentKind, modelDeviceId: 'mine', invoke, authorize: async () => true,
+    });
+    cleanup.push(tunnel.close);
+    const { route, setShadow } = sharedModelRouter(tunnel.deviceHosted, 'mine');
+    setShadow('/model/root/task', null, '/model');
+    const send = (path: string, body: unknown) => route({ method: 'POST', path, headers: [],
+      body: Buffer.from(JSON.stringify(body)) }, signal);
+    const file = '/model/root/config';
+    const sourceRoot = root.replace('\\', '/');
+    const script = 'const dir = "/model/root/task/repo";';
+    const projected = 'const dir = "' + sourceRoot + 'sub/repo";';
+    const call = (name: string, args: unknown) => send('/mcp/cindy_exec', {
+      jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args },
+    });
+    for (const [data, expected] of [
+      [script, projected],
+      [JSON.stringify({ root: '/model/root', file }), JSON.stringify({ root: sourceRoot, file: sourceRoot + 'config' })],
+    ]) {
+      if (agentKind === 'pi') await send('/exec/fs.write', { path: file, data: Buffer.from(data).toString('base64') });
+      else await call('Write', { file_path: file, content: data });
+      expect(invoke).toHaveBeenLastCalledWith('team', expect.objectContaining({
+        action: { kind: 'write', path: root + 'config', content: expected },
+      }));
+    }
+    if (agentKind === 'claude-code') {
+      await call('Edit', { file_path: file, old_string: script, new_string: '/model/root/new' });
+      expect(invoke).toHaveBeenLastCalledWith('team', expect.objectContaining({
+        action: { kind: 'edit', path: root + 'config', oldText: projected, newText: sourceRoot + 'new', replaceAll: false },
+      }));
+      return;
+    }
+    await send('/exec/exec.run', { cwd: '/model/root/task', command: 'echo "/model/root" "/model/root/file"' });
+    expect(invoke).toHaveBeenLastCalledWith('team', expect.objectContaining({
+      action: { kind: 'shell', command: 'echo "' + sourceRoot + '" "' + sourceRoot + 'file"' },
+    }));
+  });
+
   it('binds Codex only to the isolated tool catalog and refuses a competing execution route', async () => {
     const { tunnel, call, invoke } = await setup('codex');
     const options = { workingDir: '/shadow' } as StartSessionOptions;
@@ -79,6 +213,19 @@ describe('shared workspace native tool tunnel', () => {
     expect(authorize).not.toHaveBeenCalled();
     expect((await post('/exec/exec.run', { command: 'echo', cwd: '/other' })).status).toBe(403);
   });
+  it.each(['codex', 'claude-code', 'pi'])('tells %s that a command held back by the resource limit was not started', async engine => {
+    const { invoke, call, post } = await setup(engine);
+    invoke.mockResolvedValue({ text: COMMAND_NOT_STARTED_MESSAGE, exitCode: 75 });
+    if (engine === 'pi') {
+      const response = await post('/exec/exec.run', { command: 'pnpm test', cwd: '/remote' });
+      expect(await response.json()).toEqual({ output: Buffer.from(COMMAND_NOT_STARTED_MESSAGE).toString('base64'), exitCode: 75 });
+    } else {
+      const { result } = await call('Bash', { command: 'pnpm test' });
+      expect(result.content[0].text).toBe(COMMAND_NOT_STARTED_MESSAGE + '\nExit code 75');
+    }
+    expect(invoke).toHaveBeenCalledOnce();
+  });
+
   it('forwards Pi line ranges only for reads and leaves full reads intact', async () => {
     const { post, invoke, tunnel } = await setup('pi');
     expect(tunnel.deviceHosted.piReadRanges).toBe(true);

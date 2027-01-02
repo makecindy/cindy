@@ -24,6 +24,7 @@ import { makerChatStore, type AskUserQuestionItem, type ChatMessage } from '@/li
 import { ChatImageView } from './ChatImageView';
 import { AskOptionRecommendationBadge } from './AskOptionRecommendation';
 import { repeatIndexes, structuredImageOccurrence } from './ImageGalleryContext';
+import { useUnsentWork } from '@/lib/unsentWork';
 
 export function toAskQuestionContextMessages(messages: readonly ChatMessage[]): AskQuestionContextMessage[] {
   const result: AskQuestionContextMessage[] = [];
@@ -150,36 +151,11 @@ export function AskUserQuestionBubble({
     ],
   );
 
-  if (status !== 'answered' && status !== 'expired') return null;
-  if (classification.items.length === 0) return null;
-
-  const answerImages = status === 'answered' ? (message.askUserImages ?? []) : [];
+  const canRender = (status === 'answered' || status === 'expired') && classification.items.length > 0;
   const allowFollowUp =
     !readOnly &&
     classification.canFollowUp &&
     (Boolean(onFollowUp) || Boolean(sessionId));
-
-  const shared = isSharedTaskPeer(ownerDeviceId) || owned.some(task =>
-    task.sessionId === sessionId && (task.local ? ownerDeviceId === null : task.hostDeviceId === ownerDeviceId),
-  );
-  const collaboratorLabel =
-    classification.answeredCount > 0 && classification.answeredBy?.kind === 'shared_member'
-      ? classification.answeredBy.displayName
-        ? t('chat.askUserQuestion.answeredByCollaboratorNamed', {
-            name: classification.answeredBy.displayName,
-          })
-        : t('chat.askUserQuestion.answeredByCollaborator')
-      : shared && classification.answeredCount > 0 && classification.answeredBy?.kind === 'owner'
-        ? t('chat.askUserQuestion.answeredByOwner')
-        : null;
-
-  const partialLabel =
-    classification.kind === 'partial'
-      ? t('chat.askUserQuestion.partiallyAnswered', {
-          answered: classification.answeredCount,
-          total: classification.items.length,
-        })
-      : null;
 
   const buildFollowUpAnswers = (): Record<string, string> => {
     const result: Record<string, string> = {};
@@ -202,7 +178,35 @@ export function AskUserQuestionBubble({
     return result;
   };
 
-  const hasAnyFollowUpDraft = Object.keys(buildFollowUpAnswers()).length > 0;
+  const hasAnyFollowUpDraft =
+    canRender && followUpOpen && Object.keys(buildFollowUpAnswers()).length > 0;
+  useUnsentWork('question', allowFollowUp && hasAnyFollowUpDraft);
+
+  if (!canRender) return null;
+
+  const answerImages = status === 'answered' ? (message.askUserImages ?? []) : [];
+
+  const shared = isSharedTaskPeer(ownerDeviceId) || owned.some(task =>
+    task.sessionId === sessionId && (task.local ? ownerDeviceId === null : task.hostDeviceId === ownerDeviceId),
+  );
+  const collaboratorLabel =
+    classification.answeredCount > 0 && classification.answeredBy?.kind === 'shared_member'
+      ? classification.answeredBy.displayName
+        ? t('chat.askUserQuestion.answeredByCollaboratorNamed', {
+            name: classification.answeredBy.displayName,
+          })
+        : t('chat.askUserQuestion.answeredByCollaborator')
+      : shared && classification.answeredCount > 0 && classification.answeredBy?.kind === 'owner'
+        ? t('chat.askUserQuestion.answeredByOwner')
+        : null;
+
+  const partialLabel =
+    classification.kind === 'partial'
+      ? t('chat.askUserQuestion.partiallyAnswered', {
+          answered: classification.answeredCount,
+          total: classification.items.length,
+        })
+      : null;
 
   const handleSubmitFollowUp = async () => {
     if (submitting) return;

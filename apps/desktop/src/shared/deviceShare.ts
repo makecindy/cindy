@@ -14,15 +14,16 @@ export const deviceSharePolicySchema = z.object({
 export type DeviceSharePolicy = z.infer<typeof deviceSharePolicySchema>;
 export const deviceSharePrepareSchema = z.object({
   op: z.literal('prepare'), shareId: id, clientId: z.string().uuid(), workingDir: directory,
-  useWorktree: z.boolean(), permissionMode: mode,
+  projectRoot: directory.optional(), useWorktree: z.boolean(), permissionMode: mode,
 }).strict();
 export type DeviceSharePrepare = z.infer<typeof deviceSharePrepareSchema>;
 export const deviceSharePreparedSchema = z.object({
   workspaceId: z.string().regex(/^[a-f0-9]{64}$/), workingDir: directory,
-  platform: z.enum(['win32', 'linux', 'darwin']),
+  platform: z.enum(['win32', 'linux', 'darwin']), projectRoot: directory.optional(),
 }).strict();
 export type DeviceSharePrepared = z.infer<typeof deviceSharePreparedSchema> & { localDir: string };
 export interface DeviceShareView {
+  projectContext?: true;
   platform?: 'win32' | 'linux' | 'darwin';
   shareId: string;
   deviceName: string;
@@ -35,10 +36,16 @@ export interface DeviceShareView {
   online: boolean;
   running?: number;
 }
+export type DeviceShareUnread = true | string[];
+export interface DeviceShareList<T = DeviceShareView> {
+  shares: T[];
+  unread?: string[];
+}
 export interface DeviceShareSnapshot {
   owned: DeviceShareView[];
   received: DeviceShareView[];
   platform: string;
+  unread?: { owned?: DeviceShareUnread; received?: DeviceShareUnread };
 }
 export const deviceShareCommandSchema = z.discriminatedUnion('op', [
   z.object({ op: z.literal('list') }).strict(),
@@ -52,7 +59,7 @@ export const deviceShareCommandSchema = z.discriminatedUnion('op', [
 export type DeviceShareCommand = z.infer<typeof deviceShareCommandSchema>;
 export interface DeviceShareApi {
   list(): Promise<DeviceShareSnapshot>;
-  received(): Promise<DeviceShareView[]>;
+  received(): Promise<DeviceShareList>;
   create(policy: DeviceSharePolicy): Promise<{ invitation: string }>;
   join(invitation: string): Promise<void>;
   update(shareId: string, policy: DeviceSharePolicy): Promise<void>;

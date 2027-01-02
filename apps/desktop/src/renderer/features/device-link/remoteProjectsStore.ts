@@ -362,6 +362,8 @@ export interface RemoteDeviceSummary {
 }
 
 let deviceListSnapshot: RemoteDeviceSummary[] = [];
+let nextDeviceConnectionGeneration = 0;
+let deviceConnectionGenerations = new Map<string, number>();
 const EMPTY_DEVICES: RemoteDeviceSummary[] = [];
 let archivedLoadedDeviceIds: ReadonlySet<string> = new Set();
 
@@ -378,6 +380,16 @@ function sameDeviceList(a: RemoteDeviceSummary[], b: RemoteDeviceSummary[]): boo
     }
   }
   return true;
+}
+
+function updateDeviceList(next: RemoteDeviceSummary[]): void {
+  if (sameDeviceList(deviceListSnapshot, next)) return;
+  const previous = new Map(deviceListSnapshot.map(({ deviceId, connected }) => [deviceId, connected]));
+  deviceConnectionGenerations = new Map(next.map(({ deviceId, connected }) => {
+    const generation = previous.get(deviceId) === connected ? deviceConnectionGenerations.get(deviceId) : undefined;
+    return [deviceId, generation ?? ++nextDeviceConnectionGeneration];
+  }));
+  deviceListSnapshot = next;
 }
 
 function recomputeArchivedLoadedDeviceIds(): void {
@@ -642,7 +654,7 @@ function recompute(): void {
     visibleMergedSnapshot = sharedVisible;
   }
   if (shards.size === 0) {
-    if (deviceListSnapshot.length !== 0) deviceListSnapshot = EMPTY_DEVICES;
+    updateDeviceList(EMPTY_DEVICES);
   } else {
     const nextDevices: RemoteDeviceSummary[] = [...shards.values()]
       .map((shard) => ({
@@ -654,7 +666,7 @@ function recompute(): void {
       .sort(
         (a, b) => a.deviceName.localeCompare(b.deviceName) || a.deviceId.localeCompare(b.deviceId),
       );
-    if (!sameDeviceList(deviceListSnapshot, nextDevices)) deviceListSnapshot = nextDevices;
+    updateDeviceList(nextDevices);
   }
   recomputeArchivedLoadedDeviceIds();
   subs.forEach((fn) => fn());
@@ -1925,6 +1937,10 @@ const actions = {
 
   getDeviceList(): RemoteDeviceSummary[] {
     return deviceListSnapshot;
+  },
+
+  getDeviceConnectionGeneration(deviceId: string): number {
+    return deviceConnectionGenerations.get(deviceId) ?? 0;
   },
 
   beginInitialRecentWorkdirsLoad(deviceId: string): () => void {

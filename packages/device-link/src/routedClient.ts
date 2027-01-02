@@ -297,11 +297,20 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
     for (const connection of this.extraScopedConnections()) connection.restartConnection(reason);
   }
 
-  override suspendConnectionsForSystemSleep(reason?: string, onHoldExpired?: () => void): void {
-    this.suspendForSystemSleep(reason, onHoldExpired);
-    if (this.crossAccountRunning) this.crossAccount?.suspendForSystemSleep(reason, onHoldExpired);
-    if (this.legacyRunning) this.legacy?.suspendForSystemSleep(reason, onHoldExpired);
-    for (const connection of this.extraScopedConnections()) connection.suspendForSystemSleep(reason, onHoldExpired);
+  override suspendConnectionsForSystemSleep(
+    ...args: Parameters<DeviceLinkClient['suspendForSystemSleep']>
+  ): void {
+    this.suspendForSystemSleep(...args);
+    if (this.crossAccountRunning) this.crossAccount?.suspendForSystemSleep(...args);
+    if (this.legacyRunning) this.legacy?.suspendForSystemSleep(...args);
+    for (const connection of this.extraScopedConnections()) connection.suspendForSystemSleep(...args);
+  }
+
+  override endSystemSleepHold(reason?: string): void {
+    super.endSystemSleepHold(reason);
+    if (this.crossAccountRunning) this.crossAccount?.endSystemSleepHold(reason);
+    if (this.legacyRunning) this.legacy?.endSystemSleepHold(reason);
+    for (const connection of this.extraScopedConnections()) connection.endSystemSleepHold(reason);
   }
 
   override connectAllNow(reason?: string, opts?: Parameters<DeviceLinkClient['connectNow']>[1]): void {
@@ -565,6 +574,10 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
 
   override hasOnlyUnwrittenInvokeSkips(dst: string): boolean {
     return this.routed(dst)?.hasOnlyUnwrittenInvokeSkips(dst) ?? super.hasOnlyUnwrittenInvokeSkips(dst);
+  }
+
+  override getReliableAckWaitMs(dst: string): number {
+    return this.routed(dst)?.getReliableAckWaitMs(dst) ?? super.getReliableAckWaitMs(dst);
   }
 
   override getReliableSendQueueDepth(dst: string): number {

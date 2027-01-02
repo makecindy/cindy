@@ -154,6 +154,40 @@ it('updates and ends the local activity when its update token cannot be register
   expect(mock.native.setState).toHaveBeenLastCalledWith(null);
 });
 
+it.each(['inbox', 'tasks'] as const)('publishes a running companion main chat locally in %s mode', async (taskListMode) => {
+  await saveHomeViewPreferences({ taskListMode });
+  const mainChat: RemoteSession = {
+    id: 'main-chat', userId: '', title: 'Companion', source: 'bot',
+    companion: { id: 'companion', role: 'canonical' }, workingDir: null, workspaceKind: 'dialogue',
+    model: 'claude', effort: 'medium', permissionMode: 'default', fastMode: false,
+    status: 'active', agentKind: 'cc', userSendAt: null,
+    createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
+  };
+  const history: RemoteSession = { ...mainChat, id: 'chat-history', companion: { id: 'companion', role: 'history' } };
+  remoteSessionStore.upsertDeviceSession('desktop', 'Windows', mainChat);
+  remoteSessionStore.upsertDeviceSession('desktop', 'Windows', history);
+  expect(remoteSessionStore.getHomeSessions()).toEqual([]);
+  await act(() => root.render(createElement(AgentActivityBridge)));
+
+  await act(async () => {
+    for (const sessionId of [history.id, mainChat.id]) {
+      remoteSessionStore.applyRemotePush('desktop', SESSION_ACTIVITY_CHANNEL, { sessionId, phase: 'running', attention: false });
+    }
+    await vi.advanceTimersByTimeAsync(1000);
+  });
+  expect(JSON.parse(mock.native.setState.mock.calls.at(-1)![0]).state).toMatchObject({
+    status: 'running', runningCount: 1, url: 'cindy:///sessions/main-chat?deviceId=desktop',
+  });
+
+  await act(async () => {
+    remoteSessionStore.applyRemotePush('desktop', SESSION_ACTIVITY_CHANNEL, {
+      sessionId: mainChat.id, phase: 'completed', attention: true,
+    });
+    await vi.advanceTimersByTimeAsync(1000);
+  });
+  expect(mock.native.setState).toHaveBeenLastCalledWith(null);
+});
+
 it('displays an account-scoped host row with empty userId and clears it across account transitions', async () => {
   const row: RemoteSession = {
     id: 'host-task', userId: '', title: 'Host task', workingDir: '/example', workspaceKind: 'project',

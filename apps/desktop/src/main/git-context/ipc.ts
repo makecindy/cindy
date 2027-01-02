@@ -1,6 +1,11 @@
 import { captureLocalSshDocument, readDocumentSshDraft } from '../remote-ssh/sshConnectedPathCore.js';
-import { blockingArchiveStatus, optedInArchiveStatus, MAX_TASK_ARCHIVE_PRS, PR_STATUS_BATCH } from './taskArchivePrStatusCore.js';
-import type { TaskArchiveSnapshot } from '@cindy/maker-shared/ghost-card-task-archive';
+import {
+  blockingArchiveStatus,
+  optedInArchiveStatus,
+  MAX_TASK_ARCHIVE_PRS,
+  PR_STATUS_BATCH,
+  type TaskArchivePrStatusResult,
+} from './taskArchivePrStatusCore.js';
 import { getSharedGhCliTokenSource } from './ghCliTokenSource.js';
 import { readGithubTokenDetailed } from './githubToken.desktop.js';
 import { glabCliTokenSource } from './glabCliTokenSource';
@@ -698,7 +703,7 @@ export async function readSessionPrStatus(
   }
 }
 
-export async function readOptedInTaskArchiveStatus(sessionId: string, cardKeys: ReadonlySet<string>): Promise<TaskArchiveSnapshot> {
+export async function readOptedInTaskArchiveStatus(sessionId: string, cardKeys: ReadonlySet<string>): Promise<TaskArchivePrStatusResult> {
   const refs = await listPrRefs(sessionId);
   return optedInArchiveStatus(refs, cardKeys, archiveLookup());
 }

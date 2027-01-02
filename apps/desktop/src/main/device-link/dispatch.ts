@@ -6,9 +6,12 @@ import { viewPackageReplyGuard, viewPackagesEnabled } from '../mcp-apps/viewPack
 import { createHash } from 'node:crypto';
 import { isOrcaWorkerActivityPayload } from '../agent-island/sessionActivityRelay.js';
 import {
+  COMPOSER_DRAFT_CHANGED_CHANNEL,
   orcaWorkerModelSessionIds, readOrcaWorkerModelIdentity,
-  parseSessionDeletionStatusRequest, SESSION_DELETE_STATUS_CHANNEL,
-  TASK_ACTIVITY_CAPABILITY, TASK_ACTIVITY_SNAPSHOT, type ForegroundHostTaskActivity,
+  parseSessionDeletionStatusRequest, projectComposerDraftChangedEventForRemote,
+  SESSION_DELETE_STATUS_CHANNEL,
+  TASK_ACTIVITY_CAPABILITY, TASK_ACTIVITY_SNAPSHOT,
+  type ComposerDraftChangedEvent, type ForegroundHostTaskActivity,
 } from '@cindy/device-link';
 import type { readUsageWidgetSnapshot } from '../quota-overview/service.js';
 import type { configureStandbyGuestCleanup } from './providerShareAvailabilityGuests.js';
@@ -3345,6 +3348,16 @@ function forwardPush(channel: string, payload: unknown, ownerStamp?: PushOwnerSt
   if (channel === MAKER_PUSH.INTERACTION_DISMISSED) {
     remotePayload = projectInteractionDismissedForRemote(remotePayload);
   }
+  if (
+    channel === COMPOSER_DRAFT_CHANGED_CHANNEL &&
+    remotePayload &&
+    typeof remotePayload === 'object' &&
+    'draft' in remotePayload
+  ) {
+    remotePayload = projectComposerDraftChangedEventForRemote(
+      remotePayload as ComposerDraftChangedEvent,
+    );
+  }
   const sharedTaskTopic = sharedTaskMetadataTopic(channel, remotePayload);
   const listMessage = isListMessagePush(channel, remotePayload);
   const targetsFor = (known: boolean): string[] => {
@@ -5629,7 +5642,7 @@ function sanitizeMessageInvokeResult(
     const redacted = redactSessionRowForSharedGuest(result.result);
     return redacted === result.result ? result : { ok: true, result: redacted };
   }
-  if (sharedTaskGuest && result.ok && channel === 'maker:input:get-projection') {
+  if (sharedTaskGuest && result.ok && channel?.startsWith('maker:input:')) {
     const projection = redactInputProjectionForSharedGuest(result.result);
     return projection === result.result ? result : { ok: true, result: projection };
   }
@@ -8062,6 +8075,9 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
     }
   }
   if (payload.channel === REMOTE_DESKTOP_CHANNEL) {
+    if (!isSameAccountController(src)) {
+      return { ok: false, error: { code: 'CHANNEL_NOT_ALLOWED', message: `channel '${payload.channel}' not allowed` } };
+    }
     if (remoteDesktopDelegatedCheck?.() === true) {
       return { ok: false, error: { code: 'IPC_ERROR', message: 'DESKTOP_DELEGATED_TO_DAEMON' } };
     }

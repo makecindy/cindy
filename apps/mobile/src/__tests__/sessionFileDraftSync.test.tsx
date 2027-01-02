@@ -1,13 +1,14 @@
 // @vitest-environment jsdom
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
-import { act, createElement, useCallback, useEffect, useRef, useState } from 'react';
+import { act, createElement, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import ts from 'typescript';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   COMPOSER_DRAFT_GET_CHANNEL,
   COMPOSER_DRAFT_MUTATE_CHANNEL,
+  buildAttachmentOssRef,
   type ComposerDraftAttachment,
   type ComposerDraftChangedEvent,
   type ComposerDraftMutation,
@@ -43,10 +44,11 @@ import {
   saveComposerDocumentDraft,
   saveComposerDraft,
 } from '@/session/composerDraftStore';
-import {
+import * as fileBrowserActions from '@/session/fileBrowserActions';
+const {
   mergePathIntoComposerDraft,
   mergePathIntoComposerDraftAfterSyncLoad,
-} from '@/session/fileBrowserActions';
+} = fileBrowserActions;
 import {
   hasSyncedComposerDraft,
   isSyncedComposerDraftObserved,
@@ -134,15 +136,17 @@ ${sliceSource(sessionPage, 'function readImmediateComposerDraftScope(', 'const M
   const routeFocusComposerRequestKey = params.focusComposerRequestKey ?? null;
   const preserveLocalDraftOnRebind = false;
   const auth = { deviceId: 'mobile-phone' };
-  const queueEditing = false;
-  const messageEditing = false;
+  const [queueEditing, setQueueEditing] = useState(false);
+  const [messageEditing, setMessageEditing] = useState(false);
   const isCompanionSubpage = false;
   const deviceName = 'Mac';
-  const [attachments, setAttachments] = useState([]);
-  const attachmentsRef = useRef(attachments);
-  const syncedComposerDraftRef = useRef(null);
-  const setAttachmentPreviews = () => undefined;
-  const setMediaAssetAttachments = () => undefined;
+  ${sliceSource(sessionPage, 'const [attachments, setAttachments] = useState', 'const [goalBusy, setGoalBusy]')}
+  const composerAnnotationsRef = useRef(null);
+  const insertUploadedAttachment = (current, item) => [...current, item];
+  const { onUploaded } = { ${sliceSource(sessionPage, 'onUploaded: (rawAttachment, candidate) => {', 'onError: setAttachmentError,')} };
+  useLayoutEffect(() => {
+    if (restoredUpload) onUploaded(restoredUpload, { kind: 'image', uri: 'file:///preview.png', sourceId: 'photo' });
+  }, []);
   const setChipMenuTarget = () => undefined;
   const openChatPathTarget = () => undefined;
   const shareChipFile = async () => undefined;
@@ -150,15 +154,19 @@ ${sliceSource(sessionPage, 'function readImmediateComposerDraftScope(', 'const M
   ${sliceSource(sessionPage, 'const activeComposerDraftScopeKey = ', 'const conversationShareSvgRef')}
   ${sliceSource(sessionPage, 'const applyComposerDocument = useCallback(', 'const applyRichComposerChange = useCallback(')}
   ${sliceSource(sessionPage, 'useEffect(() => {\n    const key = activeComposerDraftScopeKey;', 'useEffect(() => {\n    if (!composerDraftHydrated')}
-  ${sliceSource(sessionPage, 'const syncedComposerDraft = useSyncedComposerDraft({', 'useRemoteDraftImagePreviews({')}
+  ${sliceSource(sessionPage, 'const syncedComposerDraft = useSyncedComposerDraft({', 'const shareLightboxImage =')}
   ${sliceSource(sessionPage, 'const handleChipMenuAction = useCallback(', 'handleChipMenuActionRef.current = handleChipMenuAction;')}
   return {
     applyComposerDocument,
     composerDraftHydrated,
     composerDraftSource,
     handleChipMenuAction,
+    setQueueEditing,
+    setMessageEditing,
     syncedComposerDraft,
     attachments,
+    attachmentPreviews,
+    mediaAssetAttachments,
   };
 });
 `, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
@@ -200,8 +208,12 @@ interface SessionHarnessState {
   composerDraftHydrated: boolean;
   composerDraftSource: ComposerDraftSource;
   handleChipMenuAction: (key: ChatFileChipMenuActionKey, target: ChatFilePathTarget) => void;
+  setQueueEditing: (active: boolean) => void;
+  setMessageEditing: (active: boolean) => void;
   syncedComposerDraft: UseSyncedComposerDraftResult;
   attachments: RemoteSerializedAttachment[];
+  attachmentPreviews: Record<string, string>;
+  mediaAssetAttachments: Record<string, string>;
 }
 
 function createHostDraftBackend() {
@@ -268,6 +280,19 @@ function createHostDraftBackend() {
           draft: { ...next, attachments: [...next.attachments] },
         };
       }
+      if (mutation.op === 'addAttachment') {
+        const revision = nextRevision++;
+        const next: ComposerDraftRecord = {
+          sessionKey: mutation.sessionKey,
+          text: drafts.get(mutation.sessionKey)?.text ?? '',
+          attachments: [{ ...mutation.attachment, addedAt: Date.now() }],
+          revision,
+          updatedAt: Date.now(),
+          sourceDeviceId: 'mobile-phone',
+        };
+        drafts.set(mutation.sessionKey, next);
+        return { applied: true, revision, draft: next };
+      }
       if (mutation.op === 'clear') {
         const revision = nextRevision++;
         drafts.delete(mutation.sessionKey);
@@ -315,7 +340,7 @@ async function mountSyncedSession(
   host: ReturnType<typeof createHostDraftBackend>,
   initialParams: RouteParams = {},
   initialRemoteHistoryAvailable = true,
-  mountOptions?: { invoke?: RemoteInvoke; keepExistingRoot?: boolean },
+  mountOptions?: { invoke?: RemoteInvoke; keepExistingRoot?: boolean; restoredUpload?: RemoteSerializedAttachment },
 ) {
   const deviceId = 'mac-host';
   const applyToInput = vi.fn();
@@ -323,6 +348,9 @@ async function mountSyncedSession(
   const messageEditingRef: { current: object | null } = { current: null };
   const sendInFlightRef = { current: false };
   const useSessionFileDraftSync = runInNewContext(compiledSessionHarness, {
+    restoredUpload: mountOptions?.restoredUpload,
+    useLayoutEffect,
+    useRemoteDraftImagePreviews: () => undefined,
     useCallback,
     useEffect,
     useRef,
@@ -355,6 +383,7 @@ async function mountSyncedSession(
     preserveRecoveredLocalDraft,
     readSyncedComposerDraft,
     useSyncedComposerDraft,
+    appendPathToComposerDocument: (fileBrowserActions as Record<string, unknown>).appendPathToComposerDocument,
     mergePathIntoComposerDraft,
     isSharedTaskPeer: () => false,
     parentRelPath: () => '',
@@ -488,7 +517,7 @@ async function mountSyncedSession(
       await render({ params: navigatedParams! });
       await settleAsync(500);
     },
-    longPressChatFile: async (relPath: string, kind: 'file' | 'directory' = 'file') => {
+    longPressChatFile: async (relPath: string, kind: 'file' | 'directory' = 'file', waitMs = 0) => {
       act(() => {
         current().handleChipMenuAction('sendToSession', {
           absPath: `/repo/${relPath}`,
@@ -496,7 +525,52 @@ async function mountSyncedSession(
           kind,
         });
       });
+      await settleAsync(waitMs);
+    },
+    beginEdit: async (mode: 'queue' | 'message', editingText: string) => {
+      const stashedDocument = current().composerDraftSource.getSnapshot().document;
+      const ref = mode === 'queue' ? queueEditingRef : messageEditingRef;
+      ref.current = { clientId: `${mode}-1`, stashedDocument };
+      act(() => {
+        if (mode === 'queue') current().setQueueEditing(true);
+        else current().setMessageEditing(true);
+        current().applyComposerDocument(textComposerDocument(editingText), { persist: false });
+      });
       await settleAsync();
+      return stashedDocument;
+    },
+    cancelEdit: async (mode: 'queue' | 'message', stashedDocument: ComposerDocument) => {
+      const ref = mode === 'queue' ? queueEditingRef : messageEditingRef;
+      ref.current = null;
+      act(() => {
+        if (mode === 'queue') current().setQueueEditing(false);
+        else current().setMessageEditing(false);
+        current().applyComposerDocument(stashedDocument);
+      });
+      await settleAsync(500);
+    },
+    saveEdit: async (mode: 'queue' | 'message', stashedDocument: ComposerDocument) => {
+      const submittedDocument = current().composerDraftSource.getSnapshot().document;
+      const submittedText = composerDocumentProjectedText(submittedDocument);
+      const ref = mode === 'queue' ? queueEditingRef : messageEditingRef;
+      ref.current = null;
+      act(() => {
+        if (mode === 'queue') current().setQueueEditing(false);
+        else current().setMessageEditing(false);
+        current().applyComposerDocument(stashedDocument);
+      });
+      await settleAsync(500);
+      return { submittedText, submittedDocument };
+    },
+    switchSession: async (nextSessionId: string) => {
+      queueEditingRef.current = null;
+      messageEditingRef.current = null;
+      act(() => {
+        current().setQueueEditing(false);
+        current().setMessageEditing(false);
+      });
+      await render({ sessionId: nextSessionId, params: {} });
+      await settleAsync(500);
     },
     disconnect: async () => {
       await render({ remoteHistoryAvailable: false });
@@ -693,6 +767,54 @@ describe('session file send draft sync', () => {
     await settleAsync(500);
     expect(session.inputText()).toBe('帮我看看 @src/a.ts ');
     expect(host.calls.filter((call) => call.channel === COMPOSER_DRAFT_MUTATE_CHANNEL)).toHaveLength(mutateCount);
+  });
+
+  it.each([true, false])('keeps a restored upload across a cached clear and respects a later desktop clear (online=%s)', async (online) => {
+    const sessionId = 'restored-after-send';
+    const host = createHostDraftBackend();
+    host.seedDesktopDraft(sessionId, 'previous draft');
+    const first = await mountSyncedSession(sessionId, host);
+    await first.disconnect();
+    await first.clearAsSent();
+    first.unmount();
+    expect(readSyncedComposerDraftSync(first.deviceId, sessionId)?.pendingClear?.reason).toBe('sent');
+
+    const path = buildAttachmentOssRef({
+      ossKey: 'uploads/photo.png', mimeType: 'image/png', originalName: 'photo.png', size: 2048, sha256: 'f'.repeat(64),
+    });
+    let releaseGet!: () => void;
+    const delayedGet = new Promise<void>(resolve => { releaseGet = resolve; });
+    const session = await mountSyncedSession(sessionId, host, {}, online, {
+      invoke: async <T,>(deviceId: string, channel: string, args?: unknown[]) => {
+        const result = await host.invoke<T>(deviceId, channel, args);
+        if (online && channel === COMPOSER_DRAFT_GET_CHANNEL) await delayedGet;
+        return result;
+      },
+      restoredUpload: { id: 'new', name: 'photo.png', path, url: path, ext: '.png', size: 2048, category: 'image', mimeType: 'image/png' },
+    });
+    expect(session.current().attachments.map(item => item.id)).toEqual(['new']);
+    if (!online) await session.reconnect();
+    expect(host.calls.map(call => call.op).filter(Boolean)).toEqual(['clear', 'addAttachment']);
+    await act(async () => { releaseGet(); });
+    expect(session.current().attachments.map(item => item.id)).toEqual(['new']);
+    expect(session.inputText()).toBe('');
+    expect(session.current().attachmentPreviews).toEqual({ new: 'file:///preview.png' });
+    expect(session.current().mediaAssetAttachments).toEqual({ photo: 'new' });
+    expect(host.calls.map(call => call.op).filter(Boolean)).toEqual(['clear', 'addAttachment']);
+    const draft = host.drafts.get(sessionId)!;
+    expect(draft.attachments.map(item => item.id)).toEqual(['new']);
+
+    act(() => {
+      for (const listener of draftPushListeners) {
+        listener(session.deviceId, {
+          sessionKey: sessionId, op: 'clear', draft: null, revision: draft.revision + 1,
+          updatedAt: Date.now(), clearedAt: Date.now(), sourceDeviceId: 'desktop-host',
+        });
+      }
+    });
+    expect(session.current().attachments).toEqual([]);
+    expect(session.current().attachmentPreviews).toEqual({});
+    expect(session.current().mediaAssetAttachments).toEqual({});
   });
 
   it('preserves pending clear metadata when adding a file path offline before reconnecting', async () => {
@@ -2205,5 +2327,115 @@ describe('session file send draft sync', () => {
 
     expect(reopened.inputText()).toBe('rewritten body @src/a.ts ');
     expect(host.drafts.get(sessionId)?.text).toBe('rewritten body @src/a.ts ');
+  });
+
+  describe('sendToSession file chip while editing queued or sent messages', () => {
+    it.each(['queue', 'message'] as const)(
+      'appends file reference to active %s edit without overwriting or mutating non-empty stashed draft, and restores original draft on cancel',
+      async (mode) => {
+        const sessionId = `edit-${mode}-non-empty-stash`;
+        const host = createHostDraftBackend();
+        const session = await mountSyncedSession(sessionId, host);
+
+        await session.typeDocument(textComposerDocument('stashed normal draft'));
+        expect(readComposerDraftSync(sessionId)).toBe('stashed normal draft');
+        expect(host.drafts.get(sessionId)?.text).toBe('stashed normal draft');
+
+        const stashed = await session.beginEdit(mode, 'fix login bug');
+        expect(session.inputText()).toBe('fix login bug');
+
+        await session.longPressChatFile('src/auth.ts');
+        expect(session.inputText()).toBe('fix login bug @src/auth.ts ');
+        expect(session.mentions()).toMatchObject([{ kind: 'file', raw: '@src/auth.ts' }]);
+        expect(readComposerDraftSync(sessionId)).toBe('stashed normal draft');
+        expect(host.drafts.get(sessionId)?.text).toBe('stashed normal draft');
+
+        await session.cancelEdit(mode, stashed);
+        expect(session.inputText()).toBe('stashed normal draft');
+        expect(readComposerDraftSync(sessionId)).toBe('stashed normal draft');
+        expect(host.drafts.get(sessionId)?.text).toBe('stashed normal draft');
+      },
+    );
+
+    it.each(['queue', 'message'] as const)(
+      'appends file reference to active %s edit when stashed draft is empty and submits edited body plus mention on save',
+      async (mode) => {
+        const sessionId = `edit-${mode}-empty-stash-save`;
+        const host = createHostDraftBackend();
+        const session = await mountSyncedSession(sessionId, host);
+
+        expect(readComposerDraftSync(sessionId) ?? '').toBe('');
+        const stashed = await session.beginEdit(mode, 'update readme');
+
+        await session.longPressChatFile('README.md');
+        expect(session.inputText()).toBe('update readme @README.md ');
+        expect(readComposerDraftSync(sessionId) ?? '').toBe('');
+        expect(host.drafts.get(sessionId)).toBeUndefined();
+
+        const { submittedText, submittedDocument } = await session.saveEdit(mode, stashed);
+        expect(submittedText).toBe('update readme @README.md ');
+        expect(submittedDocument.nodes.filter((node) => node.type === 'mention')).toMatchObject([
+          { kind: 'file', raw: '@README.md' },
+        ]);
+        expect(session.inputText()).toBe('');
+        expect(readComposerDraftSync(sessionId) ?? '').toBe('');
+      },
+    );
+
+    it('appends two files consecutively without duplicating an already-present path, and handles directories, spaces, and Chinese paths', async () => {
+      const sessionId = 'edit-queue-multi-special-paths';
+      const host = createHostDraftBackend();
+      const session = await mountSyncedSession(sessionId, host);
+
+      await session.typeDocument(textComposerDocument('原草稿'));
+      const stashed = await session.beginEdit('queue', '核对修改');
+
+      await session.longPressChatFile('src/a.ts');
+      await session.longPressChatFile('src/b.ts');
+      await session.longPressChatFile('src/a.ts');
+      await session.longPressChatFile('src/utils', 'directory');
+      await session.longPressChatFile('docs/my notes.md');
+      await session.longPressChatFile('文档/设计 方案.md');
+
+      const expected = '核对修改 @src/a.ts @src/b.ts @src/utils/ @"docs/my notes.md" @"文档/设计 方案.md" ';
+      expect(session.inputText()).toBe(expected);
+      expect(session.mentions()).toMatchObject([
+        { kind: 'file', raw: '@src/a.ts' },
+        { kind: 'file', raw: '@src/b.ts' },
+        { kind: 'dir', raw: '@src/utils/' },
+        { kind: 'file', raw: '@"docs/my notes.md"' },
+        { kind: 'file', raw: '@"文档/设计 方案.md"' },
+      ]);
+      expect(readComposerDraftSync(sessionId)).toBe('原草稿');
+      expect(host.drafts.get(sessionId)?.text).toBe('原草稿');
+
+      const { submittedText } = await session.saveEdit('queue', stashed);
+      expect(submittedText).toBe(expected);
+      expect(session.inputText()).toBe('原草稿');
+      expect(readComposerDraftSync(sessionId)).toBe('原草稿');
+    });
+
+    it('resumes normal sendToSession behavior after switching sessions mid-edit without polluting the previous session draft', async () => {
+      const sessionA = 'edit-switch-session-a';
+      const sessionB = 'edit-switch-session-b';
+      const host = createHostDraftBackend();
+      const session = await mountSyncedSession(sessionA, host);
+
+      await session.typeDocument(textComposerDocument('A normal draft'));
+      await session.beginEdit('queue', 'A queued edit');
+      await session.longPressChatFile('src/a.ts');
+      expect(session.inputText()).toBe('A queued edit @src/a.ts ');
+      expect(readComposerDraftSync(sessionA)).toBe('A normal draft');
+
+      await session.switchSession(sessionB);
+      await session.typeDocument(textComposerDocument('B normal draft'));
+      await session.longPressChatFile('src/b.ts', 'file', 500);
+
+      expect(session.inputText()).toBe('B normal draft @src/b.ts ');
+      expect(readComposerDraftSync(sessionB)).toBe('B normal draft @src/b.ts ');
+      expect(host.drafts.get(sessionB)?.text).toBe('B normal draft @src/b.ts ');
+      expect(readComposerDraftSync(sessionA)).toBe('A normal draft');
+      expect(host.drafts.get(sessionA)?.text).toBe('A normal draft');
+    });
   });
 });

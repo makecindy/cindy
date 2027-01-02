@@ -140,6 +140,32 @@ it('keeps a queued remote read attached to its own handler across an unrelated w
   await closing;
 });
 
+it('adds where a slow message write spent its time to the existing slow record', async () => {
+  let now = 0;
+  vi.spyOn(performance, 'now').mockImplementation(() => now);
+  const transport = new WorkerThreadTransport({ useInlineWorker: true });
+  const logs: LogEvent[] = [];
+  transport.on('log', (event) => logs.push(event));
+  const slowWrite = {
+    cpuMs: 4, lockMs: 0, statementsMs: 3, commitMs: 1_497, contentChars: 13, walPages: 4_010, walCheckpointedPages: 4_010,
+  };
+  const write = transport.send('tx', { name: 'message.insert', args: { content: 'SECRET_PROMPT' } });
+  const epoch = performance.timeOrigin;
+  now = 1_500;
+  h.worker!.emit('message', {
+    id: h.worker!.sent[0]!.id, ok: true, result: { changes: 1 }, timing: { startedAt: epoch, finishedAt: epoch + 1_500, slowWrite },
+  });
+  await write;
+  expect(logs).toEqual([expect.objectContaining({
+    level: 'warn',
+    payload: expect.objectContaining({ event: 'rpc.slow', target: 'message.insert', workerExecutionMs: 1_500, ...slowWrite }),
+  })]);
+  expect(JSON.stringify(logs)).not.toContain('SECRET');
+  const closing = transport.close();
+  replyToLatest();
+  await closing;
+});
+
 it('separates transport queue, worker wait, execution and main delivery without logging private arguments', async () => {
   let now = 0;
   vi.spyOn(performance, 'now').mockImplementation(() => now);

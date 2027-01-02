@@ -6,6 +6,7 @@ import { retainInvalidatedProviderPresentation, retainProviderPresentationAfterA
 import { subscriptionAccountKind, subscriptionAccountState } from './subscription-account-auth.js';
 import { attachDefaultSubscriptionPool, disconnectSubscriptionPool } from '../subscription-accounts/runtime.js';
 import { readPool as readSubscriptionPoolConfig } from '../subscription-accounts/store.js';
+import { codexLoginProxyEnv } from './codex-cli-proxy-env.js';
 import { getCodexHome } from './codex-home-path.js';
 export { getCodexHome } from './codex-home-path.js';
 
@@ -1537,6 +1538,7 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
     if (!cached.binaryReady || !cached.binaryPath) {
       return { authenticated: false, errorReason: 'codex_binary_missing' };
     }
+    const proxyEnv = await codexLoginProxyEnv(this.codexHome);
     if (this.loginAborted) {
       return { authenticated: false, errorReason: 'login_cancelled' };
     }
@@ -1573,7 +1575,7 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
       const mode = opts?.mode === 'device-code' ? 'device-code' : 'browser';
       const proc = spawn(binaryPath, codexLoginArgs(mode), {
         shell: false,
-        env: { ...process.env, CODEX_HOME: this.codexHome },
+        env: { ...process.env, ...proxyEnv, CODEX_HOME: this.codexHome },
         stdio: ['ignore', 'pipe', 'pipe'],
         detached: process.platform !== 'win32',
         windowsHide: true,

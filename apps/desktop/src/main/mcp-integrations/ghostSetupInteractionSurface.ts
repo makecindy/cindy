@@ -13,6 +13,7 @@ const NON_DESKTOP_SETUP_SOURCES = new Set([
   'wecom-hook',
   'dingtalk',
   'dingtalk-hook',
+  'taptap-hook',
   'imessage',
 ]);
 

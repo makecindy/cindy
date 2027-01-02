@@ -433,4 +433,139 @@ describe('Claude extraDirs mid-session rebuild', () => {
 
     await handle.close();
   });
+
+  it.each(['initial-directory-grant', 'directory-grant', 'rewind', 'rewind-open-transport'] as const)(
+    'creates fresh SDK MCP instances on %s query rebuild and still reuses unchanged instances during live syncMcpServers',
+    async (trigger) => {
+      const configDir = await makeTempDir();
+      const workingDir = await makeTempDir();
+      const extraDir = await makeTempDir();
+      process.env.CLAUDE_CONFIG_DIR = configDir;
+      process.env.XDT_CC_SSE_IDLE_TIMEOUT_MS = '0';
+      const sdkSessionId = `sdk-mcp-rebuild-${trigger}`;
+      if (trigger !== 'initial-directory-grant') {
+        const projectDir = path.join(configDir, 'projects', sanitizeClaudeProjectKey(await fs.realpath(workingDir)));
+        await fs.mkdir(projectDir, { recursive: true });
+        await fs.writeFile(path.join(projectDir, `${sdkSessionId}.jsonl`), '{"type":"summary"}\n', 'utf8');
+      }
+
+      type FakeSdkInstance = { tag: string; closed: boolean; close: ReturnType<typeof vi.fn> };
+      const makeInstance = (tag: string): FakeSdkInstance => {
+        const inst: FakeSdkInstance = {
+          tag,
+          closed: false,
+          close: vi.fn(() => {
+            inst.closed = true;
+          }),
+        };
+        return inst;
+      };
+      const customInstances: FakeSdkInstance[] = [];
+      const builtinInstances: FakeSdkInstance[] = [];
+
+      const createQueryWithMcpTeardown = (sdkClosesMcp: boolean) => {
+        let attachedMcp: Record<string, { type?: string; instance?: FakeSdkInstance }> | undefined;
+        const base = createFakeQuery();
+        const setMcpServers = vi.fn(async () => ({ added: [], removed: [], errors: {} }));
+        const mcpServerStatus = vi.fn(async () => []);
+        const query = {
+          ...base,
+          setMcpServers,
+          mcpServerStatus,
+          close: vi.fn(() => {
+            base.close();
+            if (sdkClosesMcp && attachedMcp) {
+              for (const server of Object.values(attachedMcp)) {
+                if (server?.type === 'sdk') server.instance?.close();
+              }
+            }
+          }),
+        };
+        return {
+          query,
+          setMcpServers,
+          bindMcp(servers: Record<string, { type?: string; instance?: FakeSdkInstance }> | undefined) {
+            attachedMcp = servers;
+          },
+        };
+      };
+
+      const first = createQueryWithMcpTeardown(trigger !== 'rewind-open-transport');
+      const second = createQueryWithMcpTeardown(true);
+      sdkMock.query
+        .mockImplementationOnce((args: { options?: { mcpServers?: Record<string, { type?: string; instance?: FakeSdkInstance }> } }) => {
+          first.bindMcp(args.options?.mcpServers);
+          return first.query;
+        })
+        .mockImplementationOnce((args: { options?: { mcpServers?: Record<string, { type?: string; instance?: FakeSdkInstance }> } }) => {
+          second.bindMcp(args.options?.mcpServers);
+          return second.query;
+        });
+
+      const deps = createDeps();
+      deps.mcpProviders = [
+        {
+          name: 'custom_http_app',
+          getConfigFingerprint: () => 'custom-http-v1',
+          toClaudeSdkConfig: () => {
+            const instance = makeInstance(`custom-${customInstances.length + 1}`);
+            customInstances.push(instance);
+            return { type: 'sdk', name: 'custom_http_app', instance };
+          },
+        },
+        {
+          name: 'cindy_helper',
+          toClaudeSdkConfig: () => {
+            const instance = makeInstance(`helper-${builtinInstances.length + 1}`);
+            builtinInstances.push(instance);
+            return { type: 'sdk', name: 'cindy_helper', instance };
+          },
+        },
+      ];
+
+      const handle = await new ClaudeCodeAgent(deps).startSession({
+        sessionId: `session-mcp-rebuild-${trigger}`,
+        model: 'claude-opus-4-6',
+        workingDir,
+        ...(trigger === 'initial-directory-grant' ? {} : { resumeSessionId: sdkSessionId }),
+      });
+      try {
+        expect(customInstances).toHaveLength(1);
+        expect(builtinInstances).toHaveLength(1);
+        const firstMcp = sdkMock.query.mock.calls[0][0].options.mcpServers as Record<string, { instance?: FakeSdkInstance }>;
+        expect(firstMcp.custom_http_app?.instance).toBe(customInstances[0]);
+        expect(firstMcp.cindy_helper?.instance).toBe(builtinInstances[0]);
+
+        if (trigger === 'rewind' || trigger === 'rewind-open-transport') {
+          await handle.commitRewindFiles?.('user-uuid-1', 'assistant-uuid-0');
+        } else {
+          await handle.setExtraDirs?.([extraDir]);
+        }
+        await handle.send({ type: 'user', content: 'list custom mcp tools' });
+
+        expect(sdkMock.query).toHaveBeenCalledTimes(2);
+        expect(customInstances[0]!.closed).toBe(true);
+        expect(builtinInstances[0]!.closed).toBe(true);
+        expect(customInstances).toHaveLength(2);
+        expect(builtinInstances).toHaveLength(2);
+        const secondMcp = sdkMock.query.mock.calls[1][0].options.mcpServers as Record<string, { instance?: FakeSdkInstance }>;
+        expect(secondMcp.custom_http_app?.instance).toBe(customInstances[1]);
+        expect(secondMcp.custom_http_app?.instance).not.toBe(customInstances[0]);
+        expect(customInstances[1]!.closed).toBe(false);
+        expect(secondMcp.cindy_helper?.instance).toBe(builtinInstances[1]);
+        expect(secondMcp.cindy_helper?.instance).not.toBe(builtinInstances[0]);
+        expect(builtinInstances[1]!.closed).toBe(false);
+
+        await expect(handle.syncMcpServers!()).resolves.toEqual({ status: 'unchanged' });
+        expect(second.setMcpServers).not.toHaveBeenCalled();
+        expect(customInstances).toHaveLength(2);
+        expect(builtinInstances).toHaveLength(2);
+        expect(customInstances[1]!.closed).toBe(false);
+      } finally {
+        await handle.close();
+      }
+      expect(customInstances[1]!.closed).toBe(true);
+      expect(builtinInstances[1]!.closed).toBe(true);
+    },
+  );
 });

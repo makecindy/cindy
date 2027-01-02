@@ -202,7 +202,7 @@ async function resolveBinary(): Promise<string> {
 export { resolveBinary as resolveDesktopInputBinary };
 
 export type DesktopLockState = 'locked' | 'unlocked' | 'unavailable';
-async function probeDesktopLockState(): Promise<DesktopLockState> {
+export async function probeDesktopLockState(): Promise<DesktopLockState> {
   try {
     const { stdout } = await exec(await resolveBinary(), ['--lock-state'], {
       timeout: 5000,

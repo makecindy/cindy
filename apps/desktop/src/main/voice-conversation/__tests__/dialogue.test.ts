@@ -1,3 +1,4 @@
+import { REMOTE_TEXT_INPUT_CHARS } from '@cindy/device-link';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
@@ -31,6 +32,8 @@ const h = vi.hoisted(() => ({
   windowSend: vi.fn(),
   warn: vi.fn(),
   generate: vi.fn(),
+  probe: vi.fn(async () => undefined),
+  remote: vi.fn(),
   dispatch: vi.fn(),
   dispatchWithReceipt: null as ((input: VoiceTaskDispatchInput) => Promise<VoiceTaskDispatchResult>) | null,
   liveState: null as VoiceCallLiveSessionState | null,
@@ -113,12 +116,16 @@ vi.mock('../../device-link/broadcast-tap.js', () => ({
   getSafeDataOwnerPushStamp: () => undefined,
   tapWindowBroadcast: h.broadcast,
 }));
+vi.mock('../../utility-model/remoteText.js', () => ({
+  probeRemoteText: h.probe,
+  requestRemoteText: h.remote,
+}));
 vi.mock('../../utility-model/oneShotCandidates.js', () => ({
   requestExplicitUtilityText: h.generate,
 }));
 vi.mock('../semanticExit.js', async (importOriginal) => ({
   ...await importOriginal<typeof import('../semanticExit.js')>(),
-  readVoiceCompanionRoute: async () => h.route,
+  readVoiceCompanionRoute: vi.fn((await importOriginal<typeof import('../semanticExit.js')>()).readVoiceCompanionRoute),
   readVoiceSessionRoute: async () => h.route,
   isVoiceSessionBindingValid: async () => h.bindingValid,
   isVoiceCompanionBindingValid: async () => h.bindingValid,
@@ -151,6 +158,7 @@ vi.mock('../taskBridge.js', () => ({
   readVoiceCallUserName: () => 'Dash',
 }));
 import { CompanionCallDialogue, CompanionSpeechUnsupportedError, classifyVoiceTaskErrorRow } from '../dialogue.js';
+import { readVoiceCompanionRoute } from '../semanticExit.js';
 import * as messageStore from '../../localDb/ipc/messages.js';
 import { verifiedOwnerRequestText } from '../../../shared/forwardedRequest.js';
 
@@ -160,6 +168,7 @@ const calls: CompanionCallDialogue[] = [];
 beforeEach(() => {
   vi.useFakeTimers();
   vi.clearAllMocks();
+  vi.mocked(readVoiceCompanionRoute).mockReset();
   h.owner = 'owner-a';
   h.boundaryPending = false;
   h.beforeInsert = undefined;
@@ -859,16 +868,139 @@ it('follows interrupted-turn autoResume chains to deliver final taskResult and i
   expect(delivered).toEqual([[taskId, '日志查完了，发现静音重连循环。']]);
 });
 
-it('refuses speech before dialing and hands realtime work to the remote companion without local generation', async () => {
-  h.sqlite!.prepare("UPDATE sessions SET agent_device_id = 'other-device' WHERE id = 'main'").run();
-  await expect(start()).rejects.toThrow('The model is on another computer. Speech synthesis is not supported yet.');
+it.each([
+  ['cc', 'anthropic'],
+  ['claude-code', 'anthropic-sub-0a1b2c3d'],
+])('rejects remote Claude subscription %s/%s before dialing only in speech mode', async (kind, provider) => {
+  h.sqlite!.prepare("UPDATE sessions SET agent_device_id = 'other-device', agent_kind = ?, provider_id = ? WHERE id = 'main'")
+    .run(kind, provider);
+  await expect(start()).rejects.toThrow('This subscription model is on another computer. Speech synthesis is not supported. Try realtime voice instead.');
   expect(storedRecord()).toBeUndefined();
-  expect(h.emit).not.toHaveBeenCalled();
+  const call = new CompanionCallDialogue({
+    callId: 'realtime', botId: 'bot', sessionId: 'main', mode: 'realtime', emit: h.emit,
+  });
+  calls.push(call);
+  await call.start();
+  expect(h.probe).not.toHaveBeenCalled();
+  expect(h.remote).not.toHaveBeenCalled();
+  expect(h.generate).not.toHaveBeenCalled();
+});
+
+it('probes a Claude route with an unknown provider and rejects a device change before dispatch', async () => {
+  h.sqlite!.prepare("UPDATE sessions SET agent_device_id = 'other-device', agent_kind = 'cc', provider_id = 'anthropic-custom' WHERE id = 'main'").run();
+  const call = await start();
+  expect(h.probe).toHaveBeenCalledWith('other-device');
+  const guard = vi.fn();
+  h.remote.mockImplementationOnce(async (_prompt, options) => {
+    guard(await options.beforeDispatch());
+    h.sqlite!.prepare("UPDATE sessions SET agent_device_id = 'different-device' WHERE id = 'main'").run();
+    guard(await options.beforeDispatch());
+    throw new Error('REMOTE_TEXT_UNAVAILABLE');
+  });
+  await call.submit('input', 'Hi', false);
+  await vi.waitFor(() => expect(storedRecord()?.record.turns.at(-1)).toMatchObject({ failed: true }));
+  expect(guard.mock.calls).toEqual([[true], [false]]);
+  expect(h.remote).toHaveBeenCalledOnce();
+  expect(h.generate).not.toHaveBeenCalled();
+});
+
+it.each(['REMOTE_TEXT_UNSUPPORTED', 'REMOTE_TEXT_UNAVAILABLE', 'REMOTE_TEXT_TIMEOUT'])(
+  'refuses speech before dialing when the model computer reports %s', async reason => {
+    h.sqlite!.prepare("UPDATE sessions SET agent_device_id = 'other-device' WHERE id = 'main'").run();
+    h.probe.mockRejectedValueOnce(new Error(reason));
+    await expect(start()).rejects.toThrow('call_model_unavailable');
+    expect(h.probe).toHaveBeenCalledOnce();
+    expect(h.warn).toHaveBeenCalledWith('remote speech probe failed', { code: reason });
+    expect(storedRecord()).toBeUndefined();
+    expect(h.emit).not.toHaveBeenCalled();
+    expect(h.remote).not.toHaveBeenCalled();
+    expect(h.generate).not.toHaveBeenCalled();
+  },
+);
+
+it('redacts unexpected probe failures and throttles repeated attempts across calls', async () => {
+  h.sqlite!.prepare("UPDATE sessions SET agent_device_id = 'other-device' WHERE id = 'main'").run();
+  for (const error of [new Error('REMOTE_TEXT_TIMEOUT: private details'), 'private details']) {
+    h.probe.mockRejectedValueOnce(error);
+    await expect(start()).rejects.toThrow('call_model_unavailable');
+  }
+  expect(h.warn).toHaveBeenCalledExactlyOnceWith('remote speech probe failed', { code: 'REMOTE_TEXT_UNKNOWN' });
+  await vi.advanceTimersByTimeAsync(60_000);
+  h.probe.mockRejectedValueOnce(new Error('private details'));
+  await expect(start()).rejects.toThrow('call_model_unavailable');
+  expect(h.warn.mock.calls).toEqual([
+    ['remote speech probe failed', { code: 'REMOTE_TEXT_UNKNOWN' }],
+    ['remote speech probe failed', { code: 'REMOTE_TEXT_UNKNOWN' }],
+  ]);
+  expect(storedRecord()).toBeUndefined();
+});
+
+it('generates a speech reply once on the model computer without local generation', async () => {
+  h.sqlite!.prepare("UPDATE sessions SET agent_device_id = 'other-device' WHERE id = 'main'").run();
+  h.remote.mockResolvedValueOnce('{"say":"Hello."}');
+  const call = await start();
+  expect(h.probe).toHaveBeenCalledExactlyOnceWith('other-device');
+  await call.submit('input', 'Hi', false);
+  await vi.waitFor(() => expect(storedRecord()?.record.turns).toHaveLength(2));
+  expect(h.remote).toHaveBeenCalledOnce();
+  const [prompt, options] = h.remote.mock.calls[0];
+  expect(prompt).toContain('Hi');
+  expect(options).toMatchObject({
+    agentDeviceId: 'other-device', providerId: 'selected', model: 'chosen', agentKind: 'codex',
+    systemPrompt: expect.any(String), signal: expect.any(AbortSignal), onText: expect.any(Function),
+  });
+  expect(h.generate).not.toHaveBeenCalled();
+});
+
+it('keeps remote result and follow-up prompts valid without shrinking the call record', async () => {
+  h.sqlite!.prepare("UPDATE sessions SET agent_device_id = 'other-device' WHERE id = 'main'").run();
+  h.remote.mockResolvedValue('{"say":"Done."}');
+  const call = await start();
+  for (let i = 0; i < 5; i++) {
+    const content = 'Result ' + i + 'x'.repeat(31_992);
+    await call.submit('input-' + i, 'Check task ' + i, true);
+    const clientId = h.dispatch.mock.calls[i][0].clientId;
+    await messageStore.createMessage('main', { clientId, role: 'user', content: 'Check task ' + i });
+    await messageStore.createMessage('main', {
+      clientId: 'final-' + i, role: 'assistant', content,
+      agentMeta: { replyToClientId: clientId, assistantPhase: 'final_answer', turnCompleted: true },
+    });
+    await vi.advanceTimersByTimeAsync(650);
+    expect(h.remote).toHaveBeenCalledTimes(i + 1);
+    const prompt = h.remote.mock.calls[i][0];
+    expect(JSON.parse(prompt).taskResult).toBe(content);
+    expect(prompt.length).toBeLessThanOrEqual(REMOTE_TEXT_INPUT_CHARS);
+  }
+  await call.submit('follow-up', 'What changed?', false);
+  await vi.waitFor(() => expect(h.remote).toHaveBeenCalledTimes(6));
+  const prompt = h.remote.mock.calls[5][0];
+  expect(prompt.length).toBeLessThanOrEqual(REMOTE_TEXT_INPUT_CHARS);
+  expect(JSON.parse(prompt).conversation.at(-1).text).toBe('What changed?');
+  expect(JSON.parse(prompt).handoffs.at(-1).result).toMatch(/^Result 4/);
+  expect(storedRecord()?.record.handoffs[0].result).toHaveLength(32_000);
+  expect(h.generate).not.toHaveBeenCalled();
+});
+
+it('budgets JSON escaping in a remote voice turn', async () => {
+  h.sqlite!.prepare("UPDATE sessions SET agent_device_id = 'other-device' WHERE id = 'main'").run();
+  h.remote.mockResolvedValueOnce('{"say":"Done."}');
+  const call = await start();
+  await call.submit('escaped', 'Start' + '\u0001'.repeat(31_990) + 'End', false);
+  await vi.waitFor(() => expect(h.remote).toHaveBeenCalledOnce());
+  const prompt = h.remote.mock.calls[0][0];
+  expect(prompt.length).toBeLessThanOrEqual(REMOTE_TEXT_INPUT_CHARS);
+  expect(JSON.parse(prompt).conversation.at(-1).text).toMatch(/End$/);
+  expect(h.generate).not.toHaveBeenCalled();
+});
+
+it('hands realtime work to the remote companion without probing or generating text', async () => {
+  h.sqlite!.prepare("UPDATE sessions SET agent_device_id = 'other-device' WHERE id = 'main'").run();
   const call = new CompanionCallDialogue({
     callId: 'remote-realtime', botId: 'bot', sessionId: 'main', mode: 'realtime', emit: h.emit,
   });
   calls.push(call);
   await call.start();
+  expect(h.probe).not.toHaveBeenCalled();
   call.nativeTurn('u1', 'user', '核对测试结果', true);
   expect(await call.nativeHandoff('u1', '核对测试结果')).toBe(true);
   expect(h.dispatch).toHaveBeenCalledOnce();
@@ -957,6 +1089,7 @@ it('tells only an asking caller that the companion became realtime-only during a
 
 it('keeps a speech turn flowing when the engine check itself cannot be read', async () => {
   const call = await start();
+  vi.mocked(readVoiceCompanionRoute).mockImplementation(async () => h.route);
   const read = h.queryOne.getMockImplementation()!;
   h.queryOne.mockImplementation(async (sql: string, params: unknown[] = []) => {
     if (sql.includes('bot_session_links')) throw new Error('synthetic read failure');

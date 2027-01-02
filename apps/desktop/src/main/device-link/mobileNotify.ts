@@ -1,3 +1,4 @@
+import type { NotificationAvatar } from '../notificationAvatar.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { notificationPreview, truncateNotificationText } from '../notificationPreview.js';
 import {
@@ -103,7 +104,31 @@ export function buildQuestionAlert(request: InteractionRequestLike): QuestionAle
   };
 }
 
-export function buildSessionNotifyPayload(opts: {
+interface TeammateSenderOptions {
+  teammateBotId?: string;
+  teammateAvatar?: NotificationAvatar;
+  avatarOwner?: string;
+  avatarTransport?: 'agent-net' | 'device-link' | 'daemon';
+}
+
+function teammateSender(deviceId: string, opts: TeammateSenderOptions): NotifySender | undefined {
+  if (!opts.teammateBotId) return undefined;
+  const id = createHash('sha256').update(`${deviceId}:bot:${opts.teammateBotId}`).digest('hex');
+  const source = opts.teammateAvatar;
+  if (!source) return { id };
+  const { kind, value, compactValue, mediaVersion } = source;
+  const avatarKey = opts.avatarTransport === 'agent-net' && kind === 'jpeg' && mediaVersion && opts.avatarOwner
+    ? createHash('sha256').update(JSON.stringify([opts.avatarOwner, deviceId, mediaVersion])).digest('hex').slice(0, 32)
+    : undefined;
+  const compact = opts.avatarTransport === 'agent-net' || opts.avatarTransport === 'daemon';
+  return {
+    id,
+    ...(avatarKey ? { avatarKey } : {}),
+    avatar: { kind, value: compact && compactValue ? compactValue : value },
+  };
+}
+
+export function buildSessionNotifyPayload(opts: TeammateSenderOptions & {
   sessionId: string;
   title: string;
   kind: MobileSessionEventKind;
@@ -112,8 +137,6 @@ export function buildSessionNotifyPayload(opts: {
   fallbackBody: string;
   imageFallback?: string;
   detail?: string;
-  teammateBotId?: string;
-  teammateAvatar?: NotifySender['avatar'];
   linkToTeammate?: boolean;
   threadRoot?: { rootSessionId: string; rootClientId: string };
   permission?: PermissionAlert;
@@ -125,6 +148,7 @@ export function buildSessionNotifyPayload(opts: {
   const targetDeviceId = opts.targetDeviceId ?? opts.selfDeviceId;
   const permission = opts.kind === 'needs-reply' ? opts.permission : undefined;
   const question = opts.kind === 'needs-reply' && !permission ? opts.question : undefined;
+  const sender = teammateSender(targetDeviceId, opts);
   return {
     category: CATEGORY_BY_KIND[opts.kind],
     title: safeTitle,
@@ -140,12 +164,7 @@ export function buildSessionNotifyPayload(opts: {
         ...(question.question ? { question: question.question } : {}),
       } }
       : opts.reply ? { action: { kind: 'reply' as const } } : {}),
-    ...(opts.teammateBotId ? {
-      sender: {
-        id: createHash('sha256').update(`${targetDeviceId}:bot:${opts.teammateBotId}`).digest('hex'),
-        ...(opts.teammateAvatar ? { avatar: opts.teammateAvatar } : {}),
-      },
-    } : {}),
+    ...(sender ? { sender } : {}),
     collapseId: createHash('sha256')
       .update(`${targetDeviceId}:${opts.sessionId}`)
       .digest('hex')
@@ -153,16 +172,15 @@ export function buildSessionNotifyPayload(opts: {
   };
 }
 
-export function buildBotGroupNotifyPayload(opts: {
+export function buildBotGroupNotifyPayload(opts: TeammateSenderOptions & {
   groupId: string;
   title: string;
   body: string;
   selfDeviceId: string;
   eventId: string;
-  teammateBotId?: string;
-  teammateAvatar?: NotifySender['avatar'];
 }): NotifyPayload {
   const title = truncateNotificationText(opts.title.trim() || opts.groupId.slice(0, 8), NOTIFY_TITLE_MAX_LENGTH);
+  const sender = teammateSender(opts.selfDeviceId, opts);
   return {
     category: 'session-needs-reply',
     notificationId: mobileNotificationIdentity(opts.selfDeviceId, `bot-group:${opts.groupId}`, 'needs-reply', opts.eventId),
@@ -170,12 +188,7 @@ export function buildBotGroupNotifyPayload(opts: {
     body: notificationPreview(opts.body, NOTIFY_BODY_MAX_LENGTH),
     deepLink: `/companions/groups/${encodeURIComponent(opts.groupId)}?deviceId=${encodeURIComponent(opts.selfDeviceId)}`
       .slice(0, NOTIFY_DEEP_LINK_MAX_LENGTH),
-    ...(opts.teammateBotId ? {
-      sender: {
-        id: createHash('sha256').update(`${opts.selfDeviceId}:bot:${opts.teammateBotId}`).digest('hex'),
-        ...(opts.teammateAvatar ? { avatar: opts.teammateAvatar } : {}),
-      },
-    } : {}),
+    ...(sender ? { sender } : {}),
     collapseId: createHash('sha256')
       .update(`${opts.selfDeviceId}:bot-group:${opts.groupId}`)
       .digest('hex')

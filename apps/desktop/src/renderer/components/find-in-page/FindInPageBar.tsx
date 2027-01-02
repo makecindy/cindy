@@ -886,7 +886,10 @@ export function FindInPageBar() {
             applySearch(committed, 0, true);
           }}
           onKeyDown={(e) => {
-            if (e.key === 'Escape' && !e.defaultPrevented) {
+            if (
+              e.key === 'Escape' && !e.defaultPrevented &&
+              !e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229
+            ) {
               e.preventDefault();
               close();
             } else if (

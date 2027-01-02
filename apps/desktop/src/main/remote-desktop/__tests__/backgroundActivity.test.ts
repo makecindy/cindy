@@ -43,7 +43,7 @@ describe('remote desktop state polling', () => {
             'syncControlledOverlay();',
           {
             remoteDesktop: { state: active, displayId: '1' },
-            getActiveRemoteDaemonBridge: () => null,
+            standbyService: () => null,
             standbyPrivacyOwner,
             setLocalPrivacyScreenActive,
             x11LocalCapture: false,
@@ -76,7 +76,7 @@ describe('remote desktop state polling', () => {
       DESKTOP_LOCAL: { STATE: 'state' },
       assertTrustedAppRendererEvent,
       readDeviceLinkSettings: () => ({ remoteDesktopEnabled: enabled }),
-      getActiveRemoteDaemonBridge: () => null,
+      standbyService: () => null,
       remoteDesktop: { state: null },
       liveSession: null,
       controlledOverlay: { visible: false },

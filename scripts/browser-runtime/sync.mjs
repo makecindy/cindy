@@ -2226,6 +2226,49 @@ type AvailabilityDeps = {`,
       if (remainingMs <= 0) break;`,
     },
     {
+      desc: 'wait briefly for managed Chrome process exit after SIGKILL',
+      find: `    try {
+      proc.kill("SIGKILL");
+    } catch {
+      // ignore
+    }`,
+      replace: `    let killed = false;
+    try {
+      killed = proc.kill("SIGKILL") !== false;
+    } catch {
+      killed = false;
+    }
+    if (killed && proc.exitCode == null && proc.signalCode == null) {
+      const killWaitCapMs = 1_000;
+      const killStart = Date.now();
+      await new Promise<void>((resolve) => {
+        let done = false;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const finish = () => {
+          if (done) return;
+          done = true;
+          if (timer !== undefined) clearTimeout(timer);
+          proc.off?.("exit", finish);
+          resolve();
+        };
+        const poll = () => {
+          if (proc.exitCode != null || proc.signalCode != null) {
+            finish();
+            return;
+          }
+          const remaining = killWaitCapMs - (Date.now() - killStart);
+          if (remaining <= 0) {
+            finish();
+            return;
+          }
+          timer = setTimeout(poll, Math.max(1, Math.min(50, remaining)));
+        };
+        proc.once?.("exit", finish);
+        poll();
+      });
+    }`,
+    },
+    {
       desc: 'start headed automation Chrome without a foreground window while preserving macOS Quit',
       find: `  if (headlessMode.headless) {\n    args.push("--headless=new");\n    args.push("--disable-gpu");\n  }`,
       replace: `  if (headlessMode.headless) {
@@ -3124,6 +3167,7 @@ import {
 
   const localStatePath`,
             `  const startedAt = Date.now();
+  const WINDOWS_HANDOFF_VERIFY_TIMEOUT_MS = 5_000;
   const windowsProcessControl = getWindowsChromeProcessControl();
   const verifyWindowsHandoff = async (
     startup: Awaited<ReturnType<typeof spawnOnce>>,
@@ -3151,7 +3195,7 @@ import {
     return {
       listener,
       verify: async () => sameListener(await findChromeListenerBefore(
-        windowsProcessControl, launch, Date.now() + 5_000,
+        windowsProcessControl, launch, Date.now() + WINDOWS_HANDOFF_VERIFY_TIMEOUT_MS,
       )),
       close: () => windowsProcessControl.close(launch, listener),
     };
@@ -3175,7 +3219,10 @@ import {
             ))) break;
             await startup.delay(Math.max(0, Math.min(CHROME_BOOTSTRAP_PREFS_POLL_MS, deadline - Date.now())));
           }
-          const handoff = await verifyWindowsHandoff(startup, deadline);
+          const handoff = await verifyWindowsHandoff(
+            startup,
+            Math.max(deadline, Date.now() + WINDOWS_HANDOFF_VERIFY_TIMEOUT_MS),
+          );
           if (!(await handoff.close())) {
             throw new Error("Windows Chrome profile bootstrap could not be torn down safely.");
           }
@@ -3215,8 +3262,15 @@ import {
 
       return {
         pid,`,
-            `      const windowsHandoff = isWindowsChromeLauncherExit(proc.exitCode, proc.signalCode)
-        ? await verifyWindowsHandoff(startup, readyDeadline)
+            `      const launchVerifyTimeoutMs = Math.min(
+        WINDOWS_HANDOFF_VERIFY_TIMEOUT_MS,
+        resolved.localLaunchTimeoutMs ?? CHROME_LAUNCH_READY_WINDOW_MS,
+      );
+      const windowsHandoff = isWindowsChromeLauncherExit(proc.exitCode, proc.signalCode)
+        ? await verifyWindowsHandoff(
+            startup,
+            Math.max(readyDeadline, Date.now() + launchVerifyTimeoutMs),
+          )
         : undefined;
       const running: RunningChrome = {
         pid: windowsHandoff?.listener.pid ?? proc.pid ?? -1,`,
@@ -3237,7 +3291,11 @@ import {
       if (windowsProcessControl) {
         running.confirmWindowsLaunch = async () => {
           if (isWindowsChromeLauncherExit(proc.exitCode, proc.signalCode)) {
-            const handoff = await verifyWindowsHandoff(startup, readyDeadline, running.windowsHandoff?.listener);
+            const handoff = await verifyWindowsHandoff(
+              startup,
+              Date.now() + WINDOWS_HANDOFF_VERIFY_TIMEOUT_MS,
+              running.windowsHandoff?.listener,
+            );
             running.pid = handoff.listener.pid;
             running.windowsHandoff = handoff;
           } else if (proc.exitCode !== null || proc.signalCode !== null) {

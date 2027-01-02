@@ -48,15 +48,20 @@ async function readBoundedSharingText(response: Response, kind: SharingResponseK
   if (utf8(text).length > MAX_CONTROL_BYTES) throw new Error('SHARING_RESPONSE_TOO_LARGE');
   return text;
 }
+function withResponseContext(error: unknown, response: Response): unknown {
+  if (!(error instanceof Error) || response.ok) return error;
+  const responseRetryAt = response.status >= 500 ? sharingRetryDeadline(response.headers) : undefined;
+  return Object.assign(error, { responseStatus: response.status, ...(responseRetryAt !== undefined ? { responseRetryAt } : {}) });
+}
 export async function readSharingJson(response: Response, kind: SharingResponseKind, afterChunk?: () => void): Promise<unknown> {
   let text: string;
   try { text = await readBoundedSharingText(response, kind, afterChunk); }
   catch (error) {
     if (kind === 'directory' && (response.status === 401 || response.status === 403)) return undefined;
-    throw error;
+    throw withResponseContext(error, response);
   }
   try { return JSON.parse(text); } catch {
-    if (response.ok || (kind === 'request' && response.status !== 429)) throw new Error('INVALID_SHARING_RESPONSE');
+    if (response.ok || (kind === 'request' && response.status !== 429)) throw withResponseContext(new Error('INVALID_SHARING_RESPONSE'), response);
     return undefined;
   }
 }
@@ -186,8 +191,8 @@ export class AgentNetSharingClient {
           shouldRetryClockSkew = true;
         } else {
           if (response.status === 401) this.cached = null;
-          throw new AgentNetSharingError(response.status, errorCode,
-            response.status === 429 ? sharingRetryDeadline(response.headers) : undefined);
+          throw withResponseContext(new AgentNetSharingError(response.status, errorCode,
+            response.status === 429 ? sharingRetryDeadline(response.headers) : undefined), response);
         }
       } else {
         options.observeResponse?.(value);

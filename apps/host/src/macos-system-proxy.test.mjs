@@ -247,6 +247,19 @@ test('proxy environment variables come first: the system settings are not read',
   assert.equal(reads, 0);
 });
 
+test('a failed proxy reader cannot supply a diagnostic with an error name or arbitrary fields', async () => {
+  const detail = 'private-reader-error-fixture';
+  const error = Object.assign(new Error(detail), { name: 'SystemProxySettingsError', detail });
+  useHostSystemProxySettings(async () => { throw error; });
+  const target = 'https://untrusted-reader.example.test/';
+  await assert.rejects(resolveHostOutboundProxy.resolveCliProxyRoute(target), /route resolution failed/);
+  assert.equal(await resolveHostOutboundProxy('https://untrusted-reader-default.example.test/'), null);
+  const text = await logsContaining('untrusted-reader-default.example.test');
+  assert.ok(text.includes('untrusted-reader.example.test'));
+  assert.ok(!text.includes(detail));
+  assert.equal(snapshotOf(target).reason, 'resolve_failed');
+});
+
 test('a proxy that names a user is unresolved, and the user is in no log or judgement', async () => {
   const USER = 'proxy-user-fixture-28b';
   const output = scutil({ ...HTTP, HTTPUser: USER, ...HTTPS, HTTPSUser: USER, SOCKSEnable: 0, SOCKSUser: USER });

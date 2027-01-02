@@ -193,6 +193,7 @@
       "limitedUntil": "Cuota agotada hasta el {{reset}}",
       "belowReserve": "Se alcanzó la reserva mínima de cuota",
       "belowReservePercent": "Se alcanzó la reserva mínima de cuota del {{percent}}%",
+      "quotaUnreadable": "No se puede leer la cuota de este modelo ahora; no se ha enviado para proteger la reserva mínima de cuota. Inténtalo más tarde",
       "tight": "Su cuota de 5 horas está casi llena, así que se omite por ahora",
       "noVision": "El mensaje tiene imágenes y esta fuente no puede verlas",
       "expiringQuota": "Le queda un {{left}}% de cuota y se restablece el {{reset}}, así que va primero",

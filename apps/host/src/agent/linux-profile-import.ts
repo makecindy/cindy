@@ -9,6 +9,7 @@ import type { MigrationRuntimeManifest } from '../../../desktop/src/main/localDb
 import {
   AdmissionError, isHostProfileAdopted, WRITER_ADMISSION_LEDGER_FILE, WRITER_ADMISSION_MARKER_FILE,
 } from '@cindy/maker-core/handover-gate';
+import { restartStableIdentity } from '../../../desktop/src/main/restartStableIdentityCore.js';
 import { readManagedSkillLinks, type ManagedSkillLinks } from './managedSkillLinksCore.js';
 
 const run = promisify(execFile);
@@ -24,7 +25,7 @@ function inside(parent: string, child: string) {
 }
 async function identity(path: string) {
   const s = await lstat(path, { bigint: true });
-  return { key: physicalKey(s), revision: [s.size, s.mtimeNs, s.ctimeNs].join('/'), stat: s };
+  return { key: physicalKey(s), revision: [s.dev, s.size, s.mtimeNs, s.ctimeNs].join('/'), stat: s };
 }
 async function syncDirectory(path: string) {
   const fd = await open(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
@@ -43,7 +44,11 @@ const fenceRecord = '.host-import-fence-record';
 
 function physicalKey(stat: import('node:fs').BigIntStats) {
   if (!stat.ino) return refuse();
-  return [stat.dev, stat.ino, stat.birthtimeNs].join('/');
+  return restartStableIdentity(stat);
+}
+
+function sameDirectory(stat: import('node:fs').BigIntStats, opened: Awaited<ReturnType<typeof identity>>) {
+  return stat.dev === opened.stat.dev && physicalKey(stat) === opened.key;
 }
 
 function syncDir(path: string) {
@@ -325,7 +330,7 @@ export async function importLinuxProfileOnce(sourcePath: string, targetPath: str
   const recordPath = join(target, marker);
   const assertRoots = async () => {
     check();
-    if ((await identity(sourcePath)).key !== original.key || (await identity(targetPath)).key !== destination.key)
+    if (!sameDirectory((await identity(sourcePath)).stat, original) || !sameDirectory((await identity(targetPath)).stat, destination))
       return refuse();
     if (isHostProfileAdopted(source)) return refuse();
   };
@@ -407,12 +412,12 @@ export async function importLinuxProfileOnce(sourcePath: string, targetPath: str
     } catch {
       return refuse();
     }
-    if (canonical !== source || physicalKey(stat) !== original.key || isHostProfileAdopted(source)) return refuse();
+    if (canonical !== source || !sameDirectory(stat, original) || isHostProfileAdopted(source)) return refuse();
   }
   function persist(next: Publication) {
     check();
     assertSourceUnadopted();
-    if (!checkedStage() || physicalKey(lstatSync(targetPath, { bigint: true })) !== destination.key) return refuse();
+    if (!checkedStage() || !sameDirectory(lstatSync(targetPath, { bigint: true }), destination)) return refuse();
     const text = JSON.stringify(next);
     if (Buffer.byteLength(text) > 1024 * 1024) return refuse();
     const temp = join(stage, fenceRecord);
@@ -474,7 +479,7 @@ export async function importLinuxProfileOnce(sourcePath: string, targetPath: str
     if ((await identity(prepared)).key !== entry.key) return refuse();
     check();
     assertSourceUnadopted();
-    if (physicalKey(lstatSync(targetPath, { bigint: true })) !== destination.key) return refuse();
+    if (!sameDirectory(lstatSync(targetPath, { bigint: true }), destination)) return refuse();
     await run('/usr/bin/mv', ['-nT', '--', prepared, final], { timeout: 15_000 });
     if ((await identity(final)).key !== entry.key) return refuse();
     await syncDirectory(target);

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { providerGroupCodexUsageSnapshot, type providerGroupMemberUsageState } from '../../../../../desktop/src/main/provider-group/usage.js';
-import { claudeUsageNearReserve, NEAR_RESERVE_USAGE_TTL_MS } from '../../../../../desktop/src/main/subscription-accounts/poolSchedulingCore.js';
+import { claudeUsageNearReserve, NEAR_RESERVE_USAGE_TTL_MS, poolQuotaCurrent } from '../../../../../desktop/src/main/subscription-accounts/poolSchedulingCore.js';
 import { SUBSCRIPTION_USAGE_TTL_MS } from '../../../../../desktop/src/main/subscription-accounts/usageView.js';
 import { subscriptionUsageFingerprint } from '../../../../../desktop/src/main/subscription-accounts/usageFingerprint.js';
 import { throwIpcError } from '../../../../../desktop/src/main/utils/ipcValidate.js';
@@ -164,6 +164,7 @@ export function createHostSubscriptionAccountFacts(
   const rejected = new Map<string, Set<string>>();
   const rejectedUntil = new Map<string, number>();
   const confirmed = new Map<string, string>();
+  const usageRetried = new Map<string, number>();
   const listeners = new Set<(change: SubscriptionAccountChange) => void>();
   const now = () => scope.now?.() ?? Date.now();
   let closed = false;
@@ -171,7 +172,7 @@ export function createHostSubscriptionAccountFacts(
   let seen = { owner: scope.owner(), hold: scope.holdGeneration() };
   const keyOf = (provider: SubscriptionProvider, accountId: string) => `${provider}:${accountId}`;
 
-  const reset = () => { epoch++; cache.clear(); flights.clear(); };
+  const reset = () => { epoch++; cache.clear(); flights.clear(); usageRetried.clear(); };
   const sync = () => {
     const owner = scope.owner();
     const hold = scope.holdGeneration();
@@ -326,8 +327,8 @@ export function createHostSubscriptionAccountFacts(
   const withSigningIn = (provider: SubscriptionProvider, accountId: string, facts: Omit<HostSubscriptionAccountFacts, 'signingIn'>) =>
     readers.signingIn(provider, accountId) ? { ...facts, signingIn: true } : { ...facts };
 
-  return {
-    async facts(provider, accountId, check, { cacheOnly = false, fresh = false, reservePercent = 0 } = {}) {
+  const readFacts: HostSubscriptionAccountFactsSource['facts'] =
+    async (provider, accountId, check, { cacheOnly = false, fresh = false, reservePercent = 0 } = {}) => {
       check();
       live();
       const key = keyOf(provider, accountId);
@@ -352,13 +353,26 @@ export function createHostSubscriptionAccountFacts(
         if (current(key, stamp)) return entry ? answer(entry) : null;
       }
       return { authenticated: false, unavailable: true };
+    };
+
+  return {
+    async facts(provider, accountId, check, options = {}) {
+      const info = await readFacts(provider, accountId, check, options);
+      if (provider !== 'openai' || !options.reservePercent || options.cacheOnly || options.fresh
+        || !info?.authenticated || info.signingIn || poolQuotaCurrent(provider, info.usage, now())) return info;
+      const key = keyOf(provider, accountId);
+      if (now() - (usageRetried.get(key) ?? -Infinity) < SUBSCRIPTION_ACCOUNT_FACTS_FAILURE_TTL_MS) return info;
+      const retried = await readFacts(provider, accountId, check, { ...options, fresh: true });
+      usageRetried.set(key, now());
+      return retried;
     },
     known(provider, accountId) {
       if (closed || scope.held() || scope.owner() !== seen.owner || scope.holdGeneration() !== seen.hold) return null;
       if (accountId === 'default' && !readers.defaultBound(provider)) return withSigningIn(provider, accountId, { authenticated: false });
       const key = keyOf(provider, accountId);
       const cached = cache.get(key);
-      return cached && current(key, cached.stamp) ? withSigningIn(provider, accountId, cached.facts) : null;
+      if (cached && current(key, cached.stamp)) return withSigningIn(provider, accountId, cached.facts);
+      return readers.signingIn(provider, accountId) ? { authenticated: false, signingIn: true } : null;
     },
     credentialOf(provider, accountId) {
       const key = keyOf(provider, accountId);

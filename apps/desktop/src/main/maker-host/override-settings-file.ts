@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import { renameSyncWithRetry } from '../utils/atomicWriteFile.js';
 import { readBoundedFileNoFollowSync } from '../utils/readBoundedFile.js';
+import { isTransientFileReadError } from '../utils/transientFileReadError.js';
 import { createHmac, randomBytes } from 'node:crypto';
 
 const revisionKey = randomBytes(32);
@@ -55,6 +56,20 @@ interface Logger {
   warn(message: string, meta?: Record<string, unknown>): void;
 }
 
+export interface SavedTogether<T> {
+  keys: ReadonlyArray<keyof T>;
+  whenMissing: Partial<T>;
+}
+
+export function completeSavedTogether<T>(
+  overrides: Record<string, unknown>,
+  keys: ReadonlyArray<keyof T>,
+  missing: Partial<T>,
+): Record<string, unknown> {
+  if (!keys.some((key) => Object.hasOwn(overrides, key))) return overrides;
+  return { ...Object.fromEntries(keys.map((key) => [key, missing[key]])), ...overrides };
+}
+
 export interface OverrideSettingsState<T> {
   value: T;
   isCustomized: boolean;
@@ -93,6 +108,7 @@ export interface OverrideSettingsFile<T> {
   ): Promise<OverrideSettingsSnapshot<T> & { status: 'ready' }>;
   onChanged(listener: () => void): () => void;
   writePatch(patch: Partial<T>, options?: OverrideSettingsPatchOptions, beforePublish?: () => void): void;
+  refuseEditBuiltOnDefaults(edit: object): void;
   writePatchAtomic(patch: Partial<T>, options?: { preserveDefaults?: boolean; assertWritable?: () => void }): Promise<void>;
   updateAtomic(
     updater: (current: OverrideSettingsState<T>) => Partial<T> | null,
@@ -108,6 +124,7 @@ interface CachedState<T> extends OverrideSettingsState<T> {
   overrides: Record<string, unknown>;
   readStatus: 'missing' | 'readable' | 'unreadable';
   malformed?: boolean;
+  transientFailure?: boolean;
   unreadableFailure?: { stage: StrictReadFailureStage; reason: string };
 }
 
@@ -131,6 +148,7 @@ export function createOverrideSettingsFile<T>(options: {
     defaults: T;
     overrides: Record<string, unknown>;
   }) => Record<string, unknown>;
+  savedTogether?: SavedTogether<T>;
   log: Logger;
   label: string;
   scopeKey?: () => string;
@@ -148,9 +166,30 @@ export function createOverrideSettingsFile<T>(options: {
   let lastIdentityCheckAt: number | null = null;
   let cachedFileIdentity: string | null = null;
   let lastStrictFailureKey: string | null = null;
+  let diskReads = 0;
+  let servedDefaultsFor: { file: string; scopeKey: string | undefined } | null = null;
+  let updating = false;
 
   const defaults = (): T =>
     clone(typeof options.defaults === 'function' ? (options.defaults as () => T)() : options.defaults);
+
+  function readSavedTogether(overrides: Record<string, unknown>): Record<string, unknown> {
+    const group = options.savedTogether;
+    return group ? completeSavedTogether(overrides, group.keys, group.whenMissing) : overrides;
+  }
+
+  function writeSavedTogether(
+    overrides: Record<string, unknown>,
+    currentDefaults: T,
+    keepDefaults: boolean,
+  ): Record<string, unknown> {
+    const group = options.savedTogether;
+    if (!group) return overrides;
+    const completed = completeSavedTogether(overrides, group.keys, currentDefaults);
+    if (keepDefaults || !group.keys.every((key) => isEqual(completed[String(key)], currentDefaults[key]))) return completed;
+    const grouped = new Set(group.keys.map(String));
+    return Object.fromEntries(Object.entries(completed).filter(([key]) => !grouped.has(key)));
+  }
 
   function statFileIdentity(): string | null {
     try {
@@ -186,20 +225,21 @@ export function createOverrideSettingsFile<T>(options: {
     cachedResolvedPath = file;
     cachedScopeKey = options.scopeKey?.();
     lastIdentityCheckAt = Date.now();
+    diskReads += 1;
     let readStatus: CachedState<T>['readStatus'] = 'missing';
     let malformed = false;
+    let transientFailure = false;
     let unreadableFailure: { stage: StrictReadFailureStage; reason: string } | undefined;
     let stage: StrictReadFailureStage = 'stat';
     const preserveUnreadableFile = options.preserveUnreadableFile ?? preserveUnreadableFilesByDefault;
     try {
       let stat: fs.BigIntStats | null;
-      if (strict) {
-        try { stat = fs.statSync(file, { bigint: true }); }
-        catch (err) {
-          if ((err as { code?: string })?.code !== 'ENOENT') throw err;
-          stat = null;
-        }
-      } else stat = fs.existsSync(file) ? fs.statSync(file, { bigint: true }) : null;
+      try { stat = fs.statSync(file, { bigint: true }); }
+      catch (err) {
+        if ((err as { code?: string })?.code === 'ENOENT') stat = null;
+        else if (strict || isTransientFileReadError(err)) throw err;
+        else stat = null;
+      }
       if (stat) {
         stage = 'size';
         if (options.maxBytes !== undefined && Number(stat.size) > options.maxBytes) {
@@ -216,7 +256,7 @@ export function createOverrideSettingsFile<T>(options: {
           malformed = true;
           throw new Error('settings file root must be an object');
         }
-        const overrides = isLoggableObject(parsed) ? parsed : {};
+        const overrides = readSavedTogether(isLoggableObject(parsed) ? parsed : {});
         stage = 'normalize';
         const value = options.normalize({ ...defaults(), ...overrides });
         cachedFileIdentity = fileIdentity(stat);
@@ -246,7 +286,8 @@ export function createOverrideSettingsFile<T>(options: {
         if (logStrictFailure) logPortableReadFailure(file, cachedScopeKey, stage, reason);
         throw new Error(`${options.label} settings file is unavailable`);
       }
-      if (preserveUnreadableFile) {
+      transientFailure = (stage === 'stat' || stage === 'read') && isTransientFileReadError(err);
+      if (preserveUnreadableFile || transientFailure) {
         readStatus = 'unreadable';
         unreadableFailure = { stage, reason };
       }
@@ -255,8 +296,9 @@ export function createOverrideSettingsFile<T>(options: {
           ? {}
           : { error: err instanceof Error ? err.message : String(err) }),
         path: file,
+        ...(transientFailure ? { transient: true } : {}),
       });
-      if (!preserveUnreadableFile) {
+      if (!preserveUnreadableFile && !transientFailure) {
         try {
           fs.unlinkSync(file);
         } catch {
@@ -265,6 +307,7 @@ export function createOverrideSettingsFile<T>(options: {
     }
 
     if (readStatus === 'missing') lastStrictFailureKey = null;
+    if (transientFailure) servedDefaultsFor = { file, scopeKey: cachedScopeKey };
     cachedFileIdentity = readStatus === 'unreadable' ? statFileIdentity() : null;
     cached = {
       value: defaults(),
@@ -274,9 +317,16 @@ export function createOverrideSettingsFile<T>(options: {
       overrides: {},
       readStatus,
       malformed,
+      ...(transientFailure ? { transientFailure } : {}),
       ...(unreadableFailure ? { unreadableFailure } : {}),
     };
     return toPublicState(cached);
+  }
+
+  function readPublicState(): OverrideSettingsState<T> {
+    const state = readState();
+    if (!cached?.transientFailure) servedDefaultsFor = null;
+    return state;
   }
 
   function inspect(maxBytes = options.maxBytes ?? 64 * 1024): OverrideSettingsSnapshot<T> {
@@ -296,8 +346,8 @@ export function createOverrideSettingsFile<T>(options: {
       if (text !== undefined) {
         const parsed: unknown = JSON.parse(text);
         if (!isLoggableObject(parsed)) throw new Error('invalid settings');
-        overrides = parsed;
-        options.validateOverrides?.(overrides);
+        options.validateOverrides?.(parsed);
+        overrides = readSavedTogether(parsed);
         readStatus = 'readable';
       }
       const state: CachedState<T> = {
@@ -392,9 +442,10 @@ export function createOverrideSettingsFile<T>(options: {
           }
           return before;
         }
-        const overrides = { ...cached!.overrides };
-        for (const key of change.clear ?? []) delete overrides[String(key)];
-        Object.assign(overrides, change.set ?? {});
+        const changed = { ...cached!.overrides };
+        for (const key of change.clear ?? []) delete changed[String(key)];
+        Object.assign(changed, change.set ?? {});
+        const overrides = writeSavedTogether(changed, before.defaults, false);
         options.validateOverrides?.(overrides);
         const prepared = prepareState(overrides, before.defaults);
         const receipt = { ...clone(toPublicState(prepared)), status: 'ready' as const,
@@ -464,7 +515,7 @@ export function createOverrideSettingsFile<T>(options: {
               overrides[String(key)] = normalizedValue;
             }
           }
-          return overrides;
+          return writeSavedTogether(overrides, currentDefaults, writeOptions?.preserveDefaults === true);
         })();
     if (repairOnWrite) {
       for (const key in currentDefaults) {
@@ -514,6 +565,7 @@ export function createOverrideSettingsFile<T>(options: {
           );
         }
         checkWritable();
+        refusePatchBuiltOnDefaults(patch);
         refreshLockedState();
         writePatch(patch, writeOptions, checkWritable);
       },
@@ -547,7 +599,9 @@ export function createOverrideSettingsFile<T>(options: {
           writeOptions?.prepareLockedWrite?.();
           refreshLockedState();
           const current = readWritableState();
-          const patch = updater(current);
+          updating = true;
+          let patch: Partial<T> | null;
+          try { patch = updater(current); } finally { updating = false; }
           if (patch === null) return current.value;
           checkWritable();
           const prepare = writeOptions?.prepareWrite;
@@ -650,31 +704,28 @@ export function createOverrideSettingsFile<T>(options: {
 
   function reset(beforePublish?: () => void): T {
     const file = options.filePath();
-    const checkPublish = () => {
-      options.assertWritable?.();
-      beforePublish?.();
-      if (options.filePath() !== file) {
-        throw new Error(`${options.label} settings target path changed before publish`);
+    options.assertWritable?.();
+    beforePublish?.();
+    if (options.filePath() !== file) {
+      throw new Error(`${options.label} settings target path changed before publish`);
+    }
+    try {
+      fs.unlinkSync(file);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+        options.log.warn(`${options.label} settings reset failed`, {
+          error: err instanceof Error ? err.message : String(err),
+          path: file,
+        });
+        throw err;
       }
-    };
-    checkPublish();
+    }
     cachedResolvedPath = file;
     cachedScopeKey = options.scopeKey?.();
     lastIdentityCheckAt = Date.now();
-    try {
-      if (fs.existsSync(file)) {
-        checkPublish();
-        fs.unlinkSync(file);
-      }
-    } catch (err) {
-      options.log.warn(`${options.label} settings reset failed`, {
-        error: err instanceof Error ? err.message : String(err),
-        path: file,
-      });
-      throw err;
-    }
     cachedFileIdentity = null;
     lastStrictFailureKey = null;
+    servedDefaultsFor = null;
     cached = {
       value: defaults(),
       isCustomized: false,
@@ -710,16 +761,15 @@ export function createOverrideSettingsFile<T>(options: {
           );
         }
         checkWritable();
-        invalidate();
         return reset(checkWritable);
       },
     );
   }
 
   const handle: OverrideSettingsFile<T> = {
-    read: () => readState().value,
+    read: () => readPublicState().value,
     readStrict: () => readState(true).value,
-    readState,
+    readState: readPublicState,
     readCachedOverrides: () => {
       if (cached?.readStatus !== 'readable' || cachedResolvedPath !== options.filePath() ||
           cachedScopeKey !== options.scopeKey?.()) return null;
@@ -728,7 +778,15 @@ export function createOverrideSettingsFile<T>(options: {
     inspect,
     commitAtomic,
     onChanged: (listener) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
-    writePatch,
+    writePatch: (patch, writeOptions, beforePublish) => {
+      invalidateIfPathChanged();
+      refusePatchBuiltOnDefaults(patch);
+      writePatch(patch, writeOptions, beforePublish);
+    },
+    refuseEditBuiltOnDefaults: (edit) => {
+      invalidateIfPathChanged();
+      refusePatchBuiltOnDefaults(edit);
+    },
     writePatchAtomic,
     updateAtomic,
     reset,
@@ -796,13 +854,33 @@ export function createOverrideSettingsFile<T>(options: {
     cachedScopeKey = options.scopeKey?.();
     lastIdentityCheckAt = null;
     lastStrictFailureKey = null;
+    servedDefaultsFor = null;
+  }
+
+  function refusePatchBuiltOnDefaults(patch: object): void {
+    if (updating || servedDefaultsFor?.file !== options.filePath() || servedDefaultsFor.scopeKey !== options.scopeKey?.()) return;
+    const values = Object.values(patch);
+    if (values.length <= 1 && values.every(value => typeof value !== 'object' || value === null)) return;
+    invalidate();
+    const current = readWritableState();
+    servedDefaultsFor = null;
+    if (!current.isCustomized) return;
+    notifyChanged();
+    throw new Error(`${options.label} settings were unreadable when this change was prepared; refusing to replace them`);
   }
 
   function readWritableState(repairMalformedFile = false): OverrideSettingsState<T> {
-    const state = readState();
+    const readsBefore = diskReads;
+    let state = readState();
+    if (cached?.transientFailure && diskReads === readsBefore) {
+      cached = null;
+      cachedFileIdentity = null;
+      state = readState();
+    }
     if (cached?.readStatus === 'unreadable' &&
-        !(repairMalformedFile && cached.malformed) &&
-        (options.preserveUnreadableFile !== 'until-write' || preserveUnreadableFilesByDefault)) {
+        (cached.transientFailure ||
+          (!(repairMalformedFile && cached.malformed) &&
+            (options.preserveUnreadableFile !== 'until-write' || preserveUnreadableFilesByDefault)))) {
       throw new Error(`${options.label} settings file is unreadable; refusing to overwrite it`);
     }
     return state;

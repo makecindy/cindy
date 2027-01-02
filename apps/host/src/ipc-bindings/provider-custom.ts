@@ -113,8 +113,8 @@ export function providerCustomIpcBindings(
   });
 
   const assertServedOnHost = (providerId: string, native?: string) => {
-    if (isManagedSidecarProviderId(providerId) || native === 'claude' || native === 'xai'
-      || subscriptionAccountKind(providerId) !== null) {
+    if (isManagedSidecarProviderId(providerId) || native === 'claude'
+      || subscriptionAccountKind(providerId) === 'claude') {
       throwIpcError('UNSUPPORTED_CAPABILITY', 'This connection is not changed on the Host');
     }
   };

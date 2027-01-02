@@ -77,6 +77,7 @@ import { withProviderAppAttribution } from './provider-app-attribution.js';
 import { createLogger } from '../logger.js';
 import { registerPiProxySession } from './pi-proxy-session-auth.js';
 import { derivePiProxySessionToken } from './pi-proxy-session-token.js';
+import { derivePersistedSessionRetentionTokenSecretHex } from '../maker-ipc/retentionTokenSecretCore.js';
 import {
   getDesktopMcpToolApprovalEvidence,
   getDesktopMcpToolApprovalPolicy,
@@ -262,6 +263,7 @@ export function buildPiAgent(opts: BuildPiAgentOpts): PiAgent | null {
     registerLocalAgentProcess: opts.registerLocalAgentProcess,
     spawnPiSubagentRunner,
     derivePiProxySessionToken,
+    derivePiModelRequestRetentionSecret: (sessionId) => derivePersistedSessionRetentionTokenSecretHex(sessionId),
     capabilityAdditions: opts.capabilityAdditions,
     reviewAutoPermissionAction: opts.reviewAutoPermissionAction,
     mcpProviders: opts.mcpProviders,

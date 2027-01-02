@@ -1143,3 +1143,51 @@ it('sends a client configuration import to the Host with the selected installati
   expect(send).toHaveBeenCalledExactlyOnceWith(ghost, true);
   expect(h.blocked).not.toHaveBeenCalled();
 });
+
+it('projects pluginId from publishingSource or session installation key for custom-market and org plugins', async () => {
+  const { projectSetupGhostRef } = await import('../register.js');
+  const base = {
+    manifest: { id: 'tool', name: 'Tool', version: '2.1.0' },
+    namespace: 'team',
+    enabled: true,
+    approval: undefined,
+  };
+  expect(
+    projectSetupGhostRef(
+      { ...base, publishingSource: { kind: 'public-market', pluginId: 'plg_tool' } } as never,
+      JSON.stringify(['market', 'src-1', 'custom:team/ignored']),
+    ),
+  ).toMatchObject({
+    instanceKey: '_ns__team__tool',
+    version: '2.1.0',
+    pluginId: 'plg_tool',
+  });
+  expect(
+    projectSetupGhostRef(
+      { ...base, installationSource: { kind: 'third-party' } } as never,
+      JSON.stringify(['market', 'src-1', 'custom:team/tool']),
+    ),
+  ).toMatchObject({
+    pluginId: 'custom:team/tool',
+  });
+  expect(
+    projectSetupGhostRef(
+      { ...base, installationSource: { kind: 'organization' } } as never,
+      JSON.stringify(['market-installation', 'org-1', 'org:team/tool']),
+    ),
+  ).toMatchObject({
+    pluginId: 'org:team/tool',
+  });
+  expect(
+    projectSetupGhostRef(
+      { ...base, installationSource: { kind: 'market' } } as never,
+      'not-json',
+    ).pluginId,
+  ).toBeUndefined();
+  expect(
+    projectSetupGhostRef(
+      { ...base, installationSource: { kind: 'local' } } as never,
+      JSON.stringify(['market', 'src-1', 'custom:team/tool']),
+    ).pluginId,
+  ).toBeUndefined();
+});

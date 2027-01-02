@@ -103,6 +103,35 @@ export interface GeneratedImageDeliveryRun {
 
 export function createGeneratedImageDelivery(deps: GeneratedImageDeliveryDeps) {
   const inFlight = new Map<string, GeneratedImageDeliveryRun>();
+  let networkAbort = new AbortController();
+  const isAborted = (signal?: AbortSignal) => networkAbort.signal.aborted || signal?.aborted === true;
+  const isAbortError = (error: unknown) =>
+    error instanceof Error && error.message === 'IMAGE_DELIVERY_ABORTED';
+  function withNetworkAbort<T>(fn: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+    const active = signal ? AbortSignal.any([networkAbort.signal, signal]) : networkAbort.signal;
+    if (active.aborted) return Promise.reject(new Error('IMAGE_DELIVERY_ABORTED'));
+    let operation: Promise<T>;
+    try {
+      operation = fn();
+    } catch (error) {
+      return Promise.reject(error);
+    }
+    void operation.catch(() => undefined);
+    return new Promise<T>((resolve, reject) => {
+      const onAbort = () => reject(new Error('IMAGE_DELIVERY_ABORTED'));
+      active.addEventListener('abort', onAbort, { once: true });
+      operation.then(
+        (value) => {
+          active.removeEventListener('abort', onAbort);
+          resolve(value);
+        },
+        (error) => {
+          active.removeEventListener('abort', onAbort);
+          reject(error);
+        },
+      );
+    });
+  }
   const captureGeneratedImageStorage = () => deps.captureGeneratedImageStorage();
   const releaseGeneratedImageUpstream: GeneratedImageDeliveryPlatform['releaseGeneratedImageUpstream'] =
     (storage, record, invoke) => deps.releaseGeneratedImageUpstream(storage, record, invoke);
@@ -118,13 +147,21 @@ export function createGeneratedImageDelivery(deps: GeneratedImageDeliveryDeps) {
   const t = (key: string) => deps.t(key);
   const logicalShare = (shareId: string) => deps.logicalShareId?.(shareId) ?? shareId;
 
-  async function authorizeSource(sessionId: string, source: string, assertCurrent: () => void) {
+  async function authorizeSource(
+    sessionId: string,
+    source: string,
+    assertCurrent: () => void,
+    signal?: AbortSignal,
+  ) {
     assertCurrent();
     const peer = parseProviderSharePeer(source);
     const ownerRoute = peer ? `share:${logicalShare(peer.shareId)}` : source.startsWith('share:') ? source : null;
     if (!ownerRoute) return source;
     if (!deps.authorizeSharedTaskHistory) throw new Error('REMOTE_SOURCE_REQUIRED');
-    const target = await deps.authorizeSharedTaskHistory(sessionId, ownerRoute);
+    const target = await withNetworkAbort(
+      () => deps.authorizeSharedTaskHistory!(sessionId, ownerRoute),
+      signal,
+    );
     assertCurrent();
     const authorizedPeer = parseProviderSharePeer(target);
     if (
@@ -137,10 +174,15 @@ export function createGeneratedImageDelivery(deps: GeneratedImageDeliveryDeps) {
     return target;
   }
 
-  async function currentSource(sessionId: string, source: string, assertCurrent: () => void) {
+  async function currentSource(
+    sessionId: string,
+    source: string,
+    assertCurrent: () => void,
+    signal?: AbortSignal,
+  ) {
     if (!source.startsWith('share:')) return source;
     const live = deps.liveSharedTaskTarget?.(sessionId, source);
-    if (!live) return authorizeSource(sessionId, source, assertCurrent);
+    if (!live) return authorizeSource(sessionId, source, assertCurrent, signal);
     const peer = parseProviderSharePeer(live);
     if (!peer || peer.role !== 'host' || `share:${logicalShare(peer.shareId)}` !== source)
       throw new Error('REMOTE_SOURCE_REQUIRED');
@@ -151,16 +193,20 @@ export function createGeneratedImageDelivery(deps: GeneratedImageDeliveryDeps) {
     sessionId: string,
     value: { agentDeviceId?: string } & LegacyImageOrigin,
     assertCurrent: () => void,
+    signal?: AbortSignal,
   ): Promise<{ agentDeviceId: string } & LegacyImageOrigin> {
     const source = value.agentDeviceId;
     if (!source) throw new Error('REMOTE_SOURCE_REQUIRED');
     const legacyOwnerRoute =
       value.legacyOwnerRoute ?? (source.startsWith('share:') ? source : undefined);
     if (!legacyOwnerRoute)
-      return { agentDeviceId: await authorizeSource(sessionId, source, assertCurrent) };
+      return { agentDeviceId: await authorizeSource(sessionId, source, assertCurrent, signal) };
     assertCurrent();
     if (!deps.resolveSharedOwnerTarget) throw new Error('REMOTE_SOURCE_REQUIRED');
-    const target = await deps.resolveSharedOwnerTarget(legacyOwnerRoute);
+    const target = await withNetworkAbort(
+      () => deps.resolveSharedOwnerTarget!(legacyOwnerRoute),
+      signal,
+    );
     assertCurrent();
     const peer = parseProviderSharePeer(target);
     if (
@@ -177,8 +223,10 @@ export function createGeneratedImageDelivery(deps: GeneratedImageDeliveryDeps) {
     storage: ReturnType<typeof captureGeneratedImageStorage>,
     sessionId: string,
     record: GeneratedImageRecord & LegacyImageOrigin,
+    signal?: AbortSignal,
   ) {
-    const origin = await historicalSource(sessionId, record, storage.assertCurrent);
+    const origin = await historicalSource(sessionId, record, storage.assertCurrent, signal);
+    if (isAborted(signal)) throw new Error('IMAGE_DELIVERY_ABORTED');
     if (
       origin.agentDeviceId !== record.agentDeviceId ||
       origin.legacyOwnerRoute !== record.legacyOwnerRoute
@@ -192,11 +240,17 @@ export function createGeneratedImageDelivery(deps: GeneratedImageDeliveryDeps) {
     return origin.agentDeviceId;
   }
 
-  async function remote(deviceId: string, request: object, assertCurrent: () => void) {
+  async function remote(
+    deviceId: string,
+    request: object,
+    assertCurrent: () => void,
+    signal?: AbortSignal,
+  ) {
     assertCurrent();
-    const response = await deps.invoke(deviceId, REMOTE_AGENT_CHANNEL, [request], {
-      preSend: assertCurrent,
-    });
+    const response = await withNetworkAbort(
+      () => deps.invoke(deviceId, REMOTE_AGENT_CHANNEL, [request], { preSend: assertCurrent }),
+      signal,
+    );
     assertCurrent();
     if (!response.ok || !response.result || typeof response.result !== 'object')
       throw new Error('REMOTE_SOURCE_REQUIRED');
@@ -208,8 +262,9 @@ export function createGeneratedImageDelivery(deps: GeneratedImageDeliveryDeps) {
     sessionId: string,
     id: string,
     assertCurrent: () => void,
+    signal?: AbortSignal,
   ) {
-    const caps = await remote(deviceId, { op: 'caps' }, assertCurrent);
+    const caps = await remote(deviceId, { op: 'caps' }, assertCurrent, signal);
     assertCurrent();
     if (caps.imageRecovery !== true) throw new Error('REMOTE_SOURCE_REQUIRED');
     const chunks: Buffer[] = [];
@@ -227,6 +282,7 @@ export function createGeneratedImageDelivery(deps: GeneratedImageDeliveryDeps) {
           offset,
         },
         assertCurrent,
+        signal,
       );
       assertCurrent();
       if (
@@ -508,6 +564,7 @@ export function createGeneratedImageDelivery(deps: GeneratedImageDeliveryDeps) {
     }
 
     try {
+      if (isAborted()) return;
       if (record.state !== 'stored') {
         let source = image;
         if (!image.data && !image.url?.startsWith('data:') && record.agentDeviceId) {
@@ -528,6 +585,7 @@ export function createGeneratedImageDelivery(deps: GeneratedImageDeliveryDeps) {
             };
           }
         }
+        if (isAborted()) return;
         const staged = await storage.stage(
           scope,
           source,
@@ -540,6 +598,7 @@ export function createGeneratedImageDelivery(deps: GeneratedImageDeliveryDeps) {
             : undefined,
         );
         record = staged.record;
+        if (isAborted()) return;
         await assertTask();
         await publish('stored');
         record = await storage.journal.update(scope, id, (current) => {
@@ -547,9 +606,11 @@ export function createGeneratedImageDelivery(deps: GeneratedImageDeliveryDeps) {
           return { ...current, state: 'stored', errorCode: undefined };
         });
       }
+      if (isAborted()) return;
       await storage.unpin(scope, id).catch(() => undefined);
       await releaseSource(record);
     } catch (error) {
+      if (isAbortError(error) || isAborted()) return;
       storage.assertCurrent();
       if (error instanceof Error && error.message === 'IMAGE_DELIVERY_RELEASED') {
         await storage.release(scope, id);
@@ -564,27 +625,35 @@ export function createGeneratedImageDelivery(deps: GeneratedImageDeliveryDeps) {
     }
   }
 
-  async function cleanupUnknown(receipt: GeneratedImageCleanup & LegacyImageOrigin) {
+  async function cleanupUnknown(
+    receipt: GeneratedImageCleanup & LegacyImageOrigin,
+    signal?: AbortSignal,
+  ) {
+    if (isAborted(signal)) return;
     const storage = captureGeneratedImageStorage();
-    const origin = await historicalSource(receipt.sessionId, receipt, storage.assertCurrent);
+    const origin = await historicalSource(receipt.sessionId, receipt, storage.assertCurrent, signal);
+    if (isAborted(signal)) return;
     const target = origin.agentDeviceId;
     if (target !== receipt.agentDeviceId || origin.legacyOwnerRoute !== receipt.legacyOwnerRoute)
       await storage.journal.updateCleanup(receipt.scope, (current) => ({
         ...current!,
         ...origin,
       }));
-    const caps = await remote(target, { op: 'caps' }, storage.assertCurrent);
+    const caps = await remote(target, { op: 'caps' }, storage.assertCurrent, signal);
     if (caps.imageRecovery !== true) return;
     let offset = 0;
     for (;;) {
+      if (isAborted(signal)) return;
       const page = await remote(
         target,
         { op: 'images', sessionId: receipt.sessionId, action: 'list', offset },
         storage.assertCurrent,
+        signal,
       );
       if (!Array.isArray(page.images) || page.images.length > 64)
         throw new Error('INVALID_IMAGE_DELIVERY');
       for (const value of page.images as Array<{ id?: unknown; image?: GeneratedImageEventData }>) {
+        if (isAborted(signal)) return;
         if (
           !value.image ||
           value.image.kind !== 'generation' ||
@@ -608,6 +677,7 @@ export function createGeneratedImageDelivery(deps: GeneratedImageDeliveryDeps) {
           target,
           { op: 'images', sessionId: receipt.sessionId, action: 'release', imageId: value.id },
           storage.assertCurrent,
+          signal,
         );
       }
       if (page.next === null) return;
@@ -617,21 +687,26 @@ export function createGeneratedImageDelivery(deps: GeneratedImageDeliveryDeps) {
     }
   }
 
-  async function cleanup(sessionId: string) {
+  async function cleanup(sessionId: string, signal?: AbortSignal) {
+    if (isAborted(signal)) return;
     const storage = captureGeneratedImageStorage();
     const [session] = await storage.db
       .select(taskFields)
       .from(sessions)
       .where(eq(sessions.id, sessionId))
       .limit(1);
+    if (isAborted(signal)) return;
     storage.assertCurrent();
     if (session?.agentDeviceId && (session.status === 'deleted' || session.clearedAt !== null)) {
       const legacy = await storage.journal.readCleanup(
         `cleanup:${sessionId}:${session.agentDeviceId}`,
       );
-      if (legacy) await cleanupUnknown(legacy).catch(() => undefined);
+      if (isAborted(signal)) return;
+      if (legacy) await cleanupUnknown(legacy, signal).catch(() => undefined);
+      if (isAborted(signal)) return;
       try {
-        const source = await currentSource(sessionId, session.agentDeviceId, storage.assertCurrent);
+        const source = await currentSource(sessionId, session.agentDeviceId, storage.assertCurrent, signal);
+        if (isAborted(signal)) return;
         const scope = `cleanup:${sessionId}:${source}`;
         const receipt = await storage.journal.updateCleanup(scope, (previous) => ({
           ...previous,
@@ -642,18 +717,23 @@ export function createGeneratedImageDelivery(deps: GeneratedImageDeliveryDeps) {
           clearedAt: Math.max(previous?.clearedAt ?? 0, session.clearedAt ?? 0),
           deleted: previous?.deleted === true || session.status === 'deleted',
         }));
-        await cleanupUnknown(receipt);
+        if (isAborted(signal)) return;
+        await cleanupUnknown(receipt, signal);
       } catch {
       }
+      if (isAborted(signal)) return;
       storage.assertCurrent();
     }
     for (const record of await storage.journal.list(`task:${sessionId}`)) {
+      if (isAborted(signal)) return;
       if (session && session.status !== 'deleted' && record.clearedAt === session.clearedAt)
         continue;
       await storage.release(record.scope, record.id);
+      if (isAborted(signal)) return;
       if (record.agentDeviceId && !record.sourceReleased) {
         try {
-          const target = await authorizeRecordSource(storage, sessionId, record);
+          const target = await authorizeRecordSource(storage, sessionId, record, signal);
+          if (isAborted(signal)) return;
           await remote(
             target,
             {
@@ -663,7 +743,9 @@ export function createGeneratedImageDelivery(deps: GeneratedImageDeliveryDeps) {
               imageId: record.id,
             },
             storage.assertCurrent,
+            signal,
           );
+          if (isAborted(signal)) return;
           storage.assertCurrent();
           await storage.journal.update(record.scope, record.id, (current) => ({
             ...current!,
@@ -676,89 +758,102 @@ export function createGeneratedImageDelivery(deps: GeneratedImageDeliveryDeps) {
   }
 
   async function recoverOnce(sessionId: string, imageId: string | undefined, storage: ReturnType<typeof captureGeneratedImageStorage>) {
-    await cleanup(sessionId);
-    storage.assertCurrent();
-    const scope = `task:${sessionId}`;
-    const records = await storage.journal.list(scope);
-    if (imageId && !records.some((record) => record.id === imageId))
-      throw new Error('MEDIA_SOURCE_MISSING');
-    for (const record of records) {
-      if (imageId && record.id !== imageId) continue;
+    try {
+      await cleanup(sessionId);
+      if (isAborted()) return;
       storage.assertCurrent();
-      if (record.state === 'stored' && (!record.agentDeviceId || record.sourceReleased)) {
-        await storage.unpin(scope, record.id).catch(() => undefined);
-        continue;
+      const scope = `task:${sessionId}`;
+      const records = await storage.journal.list(scope);
+      if (imageId && !records.some((record) => record.id === imageId))
+        throw new Error('MEDIA_SOURCE_MISSING');
+      for (const record of records) {
+        if (isAborted()) return;
+        if (imageId && record.id !== imageId) continue;
+        storage.assertCurrent();
+        if (record.state === 'stored' && (!record.agentDeviceId || record.sourceReleased)) {
+          await storage.unpin(scope, record.id).catch(() => undefined);
+          continue;
+        }
+        await deliver(sessionId, {
+          type: 'image',
+          source: 'codex',
+          data: { ...record.image, ...(record.sourceUrl ? { url: record.sourceUrl } : {}) },
+        });
       }
-      await deliver(sessionId, {
-        type: 'image',
-        source: 'codex',
-        data: { ...record.image, ...(record.sourceUrl ? { url: record.sourceUrl } : {}) },
-      });
-    }
-    if (imageId) return;
-    const [session] = await storage.db
-      .select(taskFields)
-      .from(sessions)
-      .where(eq(sessions.id, sessionId))
-      .limit(1);
-    if (!session?.agentDeviceId || session.status === 'deleted') return;
-    const target = await authorizeSource(sessionId, session.agentDeviceId, storage.assertCurrent);
-    for (const record of (await storage.journal.list(scope)) as Array<
-      GeneratedImageRecord & LegacyImageOrigin
-    >) {
-      if (
-        record.clearedAt === session.clearedAt &&
-        !record.legacyOwnerRoute &&
-        record.agentDeviceId &&
-        parseProviderSharePeer(record.agentDeviceId) &&
-        record.agentDeviceId !== target
-      )
-        throw new Error('REMOTE_SOURCE_REQUIRED');
-    }
-    const caps = await remote(target, { op: 'caps' }, storage.assertCurrent);
-    if (caps.imageRecovery !== true) return;
-    let offset = 0;
-    for (;;) {
-      const page = await remote(
-        target,
-        {
-          op: 'images',
-          sessionId,
-          action: 'list',
-          offset,
-        },
-        storage.assertCurrent,
-      );
-      storage.assertCurrent();
-      if (!Array.isArray(page.images) || page.images.length > 64)
-        throw new Error('INVALID_IMAGE_DELIVERY');
-      for (const value of page.images as Array<{ id?: unknown; image?: GeneratedImageEventData }>) {
+      if (imageId || isAborted()) return;
+      const [session] = await storage.db
+        .select(taskFields)
+        .from(sessions)
+        .where(eq(sessions.id, sessionId))
+        .limit(1);
+      if (isAborted() || !session?.agentDeviceId || session.status === 'deleted') return;
+      const target = await authorizeSource(sessionId, session.agentDeviceId, storage.assertCurrent);
+      if (isAborted()) return;
+      for (const record of (await storage.journal.list(scope)) as Array<
+        GeneratedImageRecord & LegacyImageOrigin
+      >) {
         if (
-          !value.image ||
-          value.image.kind !== 'generation' ||
-          typeof value.image.blockId !== 'string' ||
-          generatedImageId(value.image) !== value.id
+          record.clearedAt === session.clearedAt &&
+          !record.legacyOwnerRoute &&
+          record.agentDeviceId &&
+          parseProviderSharePeer(record.agentDeviceId) &&
+          record.agentDeviceId !== target
         )
-          throw new Error('INVALID_IMAGE_DELIVERY');
-        if (session.clearedAt !== null && value.image.deliveryEpoch !== session.clearedAt) continue;
-        await deliver(
-          sessionId,
-          {
-            type: 'image',
-            source: 'codex',
-            data: { ...value.image, pathOrigin: 'remote-agent' },
-          },
-          target,
-        );
+          throw new Error('REMOTE_SOURCE_REQUIRED');
       }
-      if (page.next === null) break;
-      if (typeof page.next !== 'number' || page.next <= offset)
-        throw new Error('INVALID_IMAGE_DELIVERY');
-      offset = page.next;
+      const caps = await remote(target, { op: 'caps' }, storage.assertCurrent);
+      if (caps.imageRecovery !== true) return;
+      let offset = 0;
+      for (;;) {
+        if (isAborted()) return;
+        const page = await remote(
+          target,
+          {
+            op: 'images',
+            sessionId,
+            action: 'list',
+            offset,
+          },
+          storage.assertCurrent,
+        );
+        if (isAborted()) return;
+        storage.assertCurrent();
+        if (!Array.isArray(page.images) || page.images.length > 64)
+          throw new Error('INVALID_IMAGE_DELIVERY');
+        for (const value of page.images as Array<{ id?: unknown; image?: GeneratedImageEventData }>) {
+          if (isAborted()) return;
+          if (
+            !value.image ||
+            value.image.kind !== 'generation' ||
+            typeof value.image.blockId !== 'string' ||
+            generatedImageId(value.image) !== value.id
+          )
+            throw new Error('INVALID_IMAGE_DELIVERY');
+          if (session.clearedAt !== null && value.image.deliveryEpoch !== session.clearedAt) continue;
+          await deliver(
+            sessionId,
+            {
+              type: 'image',
+              source: 'codex',
+              data: { ...value.image, pathOrigin: 'remote-agent' },
+            },
+            target,
+          );
+        }
+        if (page.next === null) break;
+        if (typeof page.next !== 'number' || page.next <= offset)
+          throw new Error('INVALID_IMAGE_DELIVERY');
+        offset = page.next;
+      }
+    } catch (error) {
+      if (isAbortError(error) || isAborted()) return;
+      throw error;
     }
   }
   const recoveries = new Map<string, Promise<void>>();
+  const activeReconciles = new Set<Promise<void>>();
   async function recover(sessionId: string, imageId?: string) {
+    if (isAborted()) return;
     const storage = captureGeneratedImageStorage();
     const key = `${storage.snapshot.clientEpoch}:${sessionId}:${imageId ?? ''}`;
     const existing = recoveries.get(key);
@@ -771,38 +866,80 @@ export function createGeneratedImageDelivery(deps: GeneratedImageDeliveryDeps) {
       if (recoveries.get(key) === operation) recoveries.delete(key);
     }
   }
-  async function drainRecoveries() {
-    await Promise.allSettled([...recoveries.values()]);
-  }
-  async function reconcile() {
-    const storage = captureGeneratedImageStorage();
-    const tasks = new Set<string>();
-    for (const session of await storage.db
-      .select({ id: sessions.id })
-      .from(sessions)
-      .where(
-        and(
-          isNotNull(sessions.agentDeviceId),
-          or(isNotNull(sessions.clearedAt), eq(sessions.status, 'deleted')),
-        ),
-      ))
-      tasks.add(session.id);
-    for (const receipt of await storage.journal.listCleanups()) {
-      await cleanupUnknown(receipt).catch(() => undefined);
-      storage.assertCurrent();
+  function open() {
+    if (networkAbort.signal.aborted) {
+      networkAbort = new AbortController();
     }
-    for (const record of await storage.journal.listAll()) {
-      storage.assertCurrent();
-      if (record.scope.startsWith('task:')) tasks.add(record.scope.slice(5));
-      else {
-        if (record.state === 'released') await storage.release(record.scope, record.id);
-        await releaseGeneratedImageUpstream(storage, record, deps.invoke).catch(() => undefined);
+  }
+  function abortNetwork() {
+    if (!networkAbort.signal.aborted) {
+      networkAbort.abort();
+    }
+  }
+  async function drainRecoveries(options?: { abortNetwork?: boolean }) {
+    if (options?.abortNetwork) {
+      abortNetwork();
+    }
+    while (recoveries.size > 0 || activeReconciles.size > 0 || inFlight.size > 0) {
+      await Promise.allSettled([
+        ...recoveries.values(),
+        ...activeReconciles,
+        ...[...inFlight.values()].map((run) => run.completion),
+      ]);
+    }
+  }
+  async function reconcile(signal?: AbortSignal) {
+    if (isAborted(signal)) return;
+    const run = (async () => {
+      const storage = captureGeneratedImageStorage();
+      const tasks = new Set<string>();
+      for (const session of await storage.db
+        .select({ id: sessions.id })
+        .from(sessions)
+        .where(
+          and(
+            isNotNull(sessions.agentDeviceId),
+            or(isNotNull(sessions.clearedAt), eq(sessions.status, 'deleted')),
+          ),
+        ))
+        tasks.add(session.id);
+      if (isAborted(signal)) return;
+      for (const receipt of await storage.journal.listCleanups()) {
+        if (isAborted(signal)) return;
+        await cleanupUnknown(receipt, signal).catch(() => undefined);
+        if (isAborted(signal)) return;
+        storage.assertCurrent();
       }
-    }
-    for (const sessionId of tasks) {
-      storage.assertCurrent();
-      await cleanup(sessionId);
+      for (const record of await storage.journal.listAll()) {
+        if (isAborted(signal)) return;
+        storage.assertCurrent();
+        if (record.scope.startsWith('task:')) tasks.add(record.scope.slice(5));
+        else {
+          if (record.state === 'released') await storage.release(record.scope, record.id);
+          if (isAborted(signal)) return;
+          const abortableInvoke: GeneratedImageInvoke = (
+            deviceId,
+            channel,
+            args,
+            invokeOptions,
+          ) => withNetworkAbort(() => deps.invoke(deviceId, channel, args, invokeOptions), signal);
+          await releaseGeneratedImageUpstream(storage, record, abortableInvoke).catch(
+            () => undefined,
+          );
+        }
+      }
+      for (const sessionId of tasks) {
+        if (isAborted(signal)) return;
+        storage.assertCurrent();
+        await cleanup(sessionId, signal);
+      }
+    })();
+    activeReconciles.add(run);
+    try {
+      await run;
+    } finally {
+      activeReconciles.delete(run);
     }
   }
-  return { start, deliver, recover, cleanup, reconcile, drainRecoveries };
+  return { start, deliver, recover, cleanup, reconcile, open, abortNetwork, drainRecoveries };
 }

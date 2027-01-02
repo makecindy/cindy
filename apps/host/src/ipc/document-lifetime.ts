@@ -17,7 +17,7 @@ import {
   type CaptureTrafficWindowRole,
   type HostIpcOwnerStamp,
 } from '@cindy/maker-shared/host-ipc-registry';
-import { DOCUMENT_LIFETIME_MS, PICKER_GRANT_TTL_MS, type ClientDirectorySelection } from '../../../desktop/src/main/maker-ipc/writableDirectoryPickerGrant.js';
+import { CROSS_PROCESS_CLOCK_SKEW_MS, DOCUMENT_LIFETIME_MS, PICKER_GRANT_TTL_MS, type ClientDirectorySelection } from '../../../desktop/src/main/maker-ipc/writableDirectoryPickerGrant.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 
 type WindowBinding = Readonly<{ windowRole: 'main' | 'secondary'; connectionGeneration: number }>;
@@ -26,6 +26,7 @@ export type CaptureTrafficWindowBinding = Readonly<{
   windowRole: CaptureTrafficWindowRole;
   connectionGeneration: number;
   streams: readonly CaptureTrafficStreamSpec[];
+  windowKey?: string;
 }>;
 type AnyWindowBinding = WindowBinding | CaptureTrafficWindowBinding;
 export function isCaptureTrafficWindowBinding(value: unknown): value is CaptureTrafficWindowBinding {
@@ -490,14 +491,14 @@ export function createHostDocumentRegistry(now = Date.now) {
       const time = now();
       if (operation === 'renew') {
         if (!life || life.stream !== stream || ticket !== life.ticket || typeof sent !== 'number' || !Number.isSafeInteger(sent)
-          || sent > time || sent + DOCUMENT_LIFETIME_MS <= time) return deny();
-        arm(id, life, Math.max(life.expires, sent + DOCUMENT_LIFETIME_MS));
+          || sent > time + CROSS_PROCESS_CLOCK_SKEW_MS || sent + DOCUMENT_LIFETIME_MS <= time) return deny();
+        arm(id, life, Math.max(life.expires, Math.min(sent, time) + DOCUMENT_LIFETIME_MS));
         return true;
       }
       const reopen = stream ? reopenable.get(id) : undefined;
       const canReopen = Boolean(reopen && reopen.stream !== stream && reopen.instance === scope.instance);
       if (operation !== 'open' || typeof born !== 'number' || !Number.isSafeInteger(born)
-        || born > time || born + DOCUMENT_LIFETIME_MS <= time || (retired.has(id) && !canReopen)
+        || born > time + CROSS_PROCESS_CLOCK_SKEW_MS || born + DOCUMENT_LIFETIME_MS <= time || (retired.has(id) && !canReopen)
         || (!stream && retired.has(scope.document)) || (!life && !canReopen && created <= refuseBefore)) return deny();
       const windowBinding = stream?.takeWindowBinding?.(scope.owner);
       if (life) return !windowBinding && !life.windowBinding && life.stream === stream && life.born === born ? life.ticket : deny();
@@ -536,7 +537,7 @@ export function createHostDocumentRegistry(now = Date.now) {
           }
         }
       }, { once: true, signal: next.abort.signal });
-      arm(id, next, born + DOCUMENT_LIFETIME_MS);
+      arm(id, next, Math.min(born, time) + DOCUMENT_LIFETIME_MS);
       if (windowBinding?.windowRole === 'main' && !isCaptureTrafficWindowBinding(windowBinding)) mainWindowConnected(scope.instance);
       return next.ticket;
     },
@@ -553,16 +554,23 @@ export function createHostDocumentRegistry(now = Date.now) {
         ? session as { sessionId: string; workingDir: string } : null;
       const selectionDirs = relocateRequest ? [relocateRequest.workingDir] : dirs;
       const selectionSession = relocateRequest ? relocateRequest.sessionId : session;
-      const picks: ClientDirectorySelection[] = [];
+      const picks: Array<{ readonly id: string; readonly root: ClientDirectorySelection['root']; readonly expiresAt: number; readonly retainedUntil: number }> = [];
       if (packet !== undefined) {
         if ((!writable && !relocateRequest) || !Array.isArray(packet) || packet.length > 256 || !Array.isArray(selectionDirs)) return deny();
+        const bindTime = now();
         for (const p of packet) {
           if (!p || typeof p !== 'object' || !isRoot(p.root) || !selectionDirs.includes(p.root.path)
             || p.instance !== scope.instance || p.document !== scope.document || typeof selectionSession !== 'string' || p.sessionId !== selectionSession
             || !matchesHostIpcOwnerStamp(p.owner, scope.owner) || typeof p.id !== 'string' || !/^[0-9a-f-]{36}$/.test(p.id)
-            || !Number.isSafeInteger(p.expiresAt) || p.expiresAt <= now() || p.expiresAt > now() + PICKER_GRANT_TTL_MS
+            || !Number.isSafeInteger(p.expiresAt) || p.expiresAt <= bindTime
+            || p.expiresAt > bindTime + PICKER_GRANT_TTL_MS + CROSS_PROCESS_CLOCK_SKEW_MS
             || picks.some(prior => prior.id === p.id || prior.root.path === p.root.path)) return deny();
-          picks.push(p);
+          picks.push({
+            id: p.id,
+            root: p.root,
+            get expiresAt() { return Math.min(p.expiresAt, bindTime + PICKER_GRANT_TTL_MS); },
+            get retainedUntil() { return p.expiresAt; },
+          });
         }
       }
       let captured = false;
@@ -596,7 +604,7 @@ export function createHostDocumentRegistry(now = Date.now) {
           }
         };
         assertDirectories(dirs);
-        for (const pick of picks) life.used.set(pick.id, pick.expiresAt);
+        for (const pick of picks) life.used.set(pick.id, pick.retainedUntil);
         captured = true;
         return { assertCurrent() {
           check();
@@ -613,7 +621,7 @@ export function createHostDocumentRegistry(now = Date.now) {
           const pick = picks.find(item => item.root.path === directory);
           if (!pick || pick.expiresAt <= time || life.used.has(pick.id)) return deny();
           verifyRoot(pick.root);
-          life.used.set(pick.id, pick.expiresAt);
+          life.used.set(pick.id, pick.retainedUntil);
           captured = true;
           return { assertCurrent() {
             check();
@@ -692,10 +700,12 @@ function reserve(signal: AbortSignal, request: RegionalRequest) {
   const now = Date.now();
   const used = claimed.get(signal) ?? new Map<string, number>();
   for (const [key, until] of used) if (until <= now) used.delete(key);
-  if (request.expiresAt <= now || request.expiresAt > now + 30_000 || used.has(request.requestId) || used.size >= 2048)
+  if (request.expiresAt <= now || request.expiresAt > now + 30_000 + CROSS_PROCESS_CLOCK_SKEW_MS
+    || used.has(request.requestId) || used.size >= 2048)
     throwIpcError('PRECONDITION_FAILED', 'Regional request unavailable');
   used.set(request.requestId, request.expiresAt);
   claimed.set(signal, used);
+  return Math.min(request.expiresAt, now + 30_000);
 }
 
 export async function runSignedRegionalControl(
@@ -713,7 +723,7 @@ export async function runSignedRegionalControl(
     connectionGeneration: binding.connectionGeneration, connectionId };
   const signature = Buffer.from(proof, 'base64url');
   if (signature.toString('base64url') !== proof || !verify(null, regionalSigningBytes(frame, request), publicKey, signature)) return deny();
-  reserve(document.signal, request);
+  const effectiveExpiresAt = reserve(document.signal, request);
   Object.freeze(request.owner);
   if (request.operation === 'wx.commit') Object.freeze(request.payload[3]);
   Object.freeze(request.payload);
@@ -733,7 +743,8 @@ export async function runSignedRegionalControl(
   const reply = await control(request, scope, active, check => checks.push(check));
   assertCurrent();
   active.throwIfAborted();
-  if (!checks.length || !checks.every(check => check() === true) || !validRegionalReply(frame, request, reply))
+  if (!checks.length || !checks.every(check => check() === true) || Date.now() >= effectiveExpiresAt
+    || !validRegionalReply(frame, request, reply))
     throwIpcError('PRECONDITION_FAILED', 'Regional response unavailable');
   if (request.preflight && reply.result === null && endpoint.assertReady() !== undefined) return deny();
   assertCurrent();

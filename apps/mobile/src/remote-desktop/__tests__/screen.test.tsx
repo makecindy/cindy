@@ -3237,6 +3237,22 @@ describe("remote desktop controls", () => {
     }
   });
 
+  it("uses relay on the next attempt after two silent samples and an automatic first-frame timeout", async () => {
+    fixture.linkReading = { path: "direct", transport: "udp", rttMs: 6 };
+    await connectWithRoute("auto");
+    const offer = async (attemptId: string) => {
+      await viewerMessage({ type: "iceConfig", attemptId });
+      await viewerMessage({ type: "offer", attemptId, sdp: "offer" });
+      return requests().findLast(r => r.op === "offer")?.iceRoute;
+    };
+    expect(await offer("silent")).toBe("direct");
+    for (let i = 0; i < 2; i++)
+      await viewerMessage({ type: "network", attemptId: "silent", transport: "direct", bytesPerSecond: 0, decodedFps: 0 });
+    await viewerMessage({ type: "fallback", attemptId: "silent", reason: "first-frame-timeout" });
+    expect(await offer("relay")).toBe("relay");
+    expect(requests().filter(r => r.op === "start")).toHaveLength(1);
+  });
+
   it("stays direct when a picture was shown between two missing first frames", async () => {
     fixture.linkReading = { path: "direct", transport: "udp", rttMs: 6 };
     await connectWithRoute("auto");
@@ -7500,7 +7516,8 @@ describe("remote desktop controls", () => {
         .filter((m) => m.type === "networkStatus")
         .at(-1)?.text;
     expect(badge()).toContain("remoteDesktop.screenshotRelay");
-    expect(badge()).toContain("6 KB/s");
+    expect(requests().filter(r => r.op === "frame")).toHaveLength(3);
+    expect(badge()).toContain("9 KB/s");
     expect(badge()).toMatch(/ · \d+ ms/);
     expect(badge()).not.toContain("roundTrip");
     fixture.invoke.mockImplementation((...args) =>
@@ -7798,7 +7815,7 @@ describe("remote desktop controls", () => {
     ]);
     expect(button("connect")).not.toBeNull();
   });
-  const connectDisplays = async (videoKept: boolean) => {
+  const connectDisplays = async (videoKept: boolean, multiDisplayOnly = false) => {
     const second = { id: "second", name: "Built-in", width: 1736, height: 1133 };
     const original = fixture.invoke.getMockImplementation()!;
     fixture.invoke.mockImplementation(async (...args) => {
@@ -7807,7 +7824,7 @@ describe("remote desktop controls", () => {
         return {
           ...(await original(...args)),
           platform: "darwin",
-          windowDisplay: true,
+          ...(multiDisplayOnly ? { multiDisplay: true } : { windowDisplay: true }),
           displays: [{ ...display, name: "External" }, second],
         };
       if (request.op === "switchDisplay")
@@ -7822,6 +7839,26 @@ describe("remote desktop controls", () => {
     });
     await connect();
   };
+  it("reuses control on a multi-display daemon and requests a fresh preview without waiting for a timer", async () => {
+    fixture.nativeMenus = false;
+    await connectDisplays(false, true);
+    expect(sent().filter(m => m.type === "frame")).toHaveLength(1);
+    act(() => button("operations").click());
+    const select = (id: string) => host.querySelector<HTMLButtonElement>(`[data-testid="remoteDesktop.${id}"]`)!.click();
+    await act(async () => select("quickDisplay"));
+    await act(async () => select("quickDisplay.second"));
+    expect(requests().filter(r => r.op === "start")).toHaveLength(1);
+    expect(requests().filter(r => r.op === "stop")).toHaveLength(0);
+    expect(requests()).toContainEqual({ op: "switchDisplay", lease: "lease", displayId: "second" });
+    expect(sent().filter(m => m.type === "frame").at(-1)).toMatchObject({ displayRevision: 1, jpeg: "bmV3" });
+    const control = () => sent().filter(m => m.type === "control").at(-1)?.enabled;
+    expect(control()).toBe(false);
+    await viewerMessage({ type: "framePresented", displayRevision: 0 });
+    expect(control()).toBe(false);
+    await viewerMessage({ type: "framePresented", displayRevision: 1 });
+    expect(control()).toBe(true);
+  });
+
   it.each(["video", "screenshot"])("waits for the new display's first %s before restoring mobile input", async (transport) => {
     fixture.nativeMedia = transport === "video";
     await connectDisplays(false);

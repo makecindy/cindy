@@ -1,4 +1,9 @@
 import { useSyncExternalStore } from 'react';
+import {
+  recordHostDefaultsImportAction,
+  runAsStorageEventSync,
+  runWithHostDefaultsImportRecord,
+} from './hostDefaultsImportReplay';
 
 import type { AgentKind } from '@/hooks/useAgentCapabilities';
 import type { Effort } from '@/lib/userPreferences.types';
@@ -590,7 +595,7 @@ const removeStorageListener = (() => {
     const next = applyPendingOps(storageKey(), loadFromStorage());
     if (cache !== null && sameMap(cache, next)) return;
     cache = next;
-    emit();
+    runAsStorageEventSync(emit);
   };
   window.addEventListener('storage', onStorage);
   return () => window.removeEventListener('storage', onStorage);
@@ -623,13 +628,20 @@ function persist(
   const key = storageKey();
   cache = map;
   emit();
-  if (typeof window === 'undefined') return;
-  try {
-    window.localStorage.setItem(key, JSON.stringify(map));
-    pendingOpsByStorageKey.delete(key);
-  } catch {
-    for (const op of ops) recordPendingOp(key, op, base);
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.setItem(key, JSON.stringify(map));
+      pendingOpsByStorageKey.delete(key);
+    } catch {
+      for (const op of ops) recordPendingOp(key, op, base);
+    }
   }
+  const clonedOps = ops.map(op => ({ ...op }));
+  recordHostDefaultsImportAction(() => {
+    const current = freshMap();
+    const replayed = clonedOps.reduce(applyProviderMemoryOp, current);
+    if (replayed !== current) persist(replayed, clonedOps, current);
+  });
 }
 
 export function getProviderModelChoice(
@@ -811,14 +823,23 @@ export function clearProviderModelFast(agent: AgentKind, providerId: string, mod
 }
 
 export function editProviderModelMemoryBatch(ops: readonly ProviderModelMemoryEdit[]): boolean {
-  if (ops.some((op) => !op.providerId || op.providerId === MODEL_PRESET_SLOT_ID || !op.model)) return false;
-  const next = ops.reduce(applyProviderMemoryOp, freshMap());
-  const key = storageKey();
-  try { window.localStorage.setItem(key, JSON.stringify(next)); } catch { return false; }
-  pendingOpsByStorageKey.delete(key);
-  cache = next;
-  emit();
-  return true;
+  const clonedOps = ops.map(op => ({ ...op }));
+  return runWithHostDefaultsImportRecord(
+    () => {
+      editProviderModelMemoryBatch(clonedOps);
+    },
+    () => {
+      if (ops.some((op) => !op.providerId || op.providerId === MODEL_PRESET_SLOT_ID || !op.model)) return false;
+      const next = ops.reduce(applyProviderMemoryOp, freshMap());
+      const key = storageKey();
+      try { window.localStorage.setItem(key, JSON.stringify(next)); } catch { return false; }
+      pendingOpsByStorageKey.delete(key);
+      cache = next;
+      emit();
+      return true;
+    },
+    applied => applied,
+  );
 }
 
 export type ProviderModelMemoryEdit = Extract<ProviderMemoryOp,
@@ -846,6 +867,34 @@ export function setProviderModelMemoryOwner(ownerId: string | null): void {
   if (normalized) migrateLegacyToOwner(normalized);
   activeDataOwnerId = normalized;
   cache = null;
+  emit();
+}
+
+export function applyHostProviderModelMemory(ownerId: string | null, raw: unknown): void {
+  const normalized = typeof ownerId === 'string' && ownerId.trim().length > 0 ? ownerId : null;
+  if (activeDataOwnerId !== normalized) return;
+  if (raw === undefined) return;
+  if (raw !== null && (typeof raw !== 'object' || Array.isArray(raw))) return;
+  const current = load();
+  const parsed = raw === null ? {} : readMap(raw);
+  const next: Record<string, ProviderMemory> = {};
+  for (const [key, slot] of Object.entries(parsed)) {
+    next[key] = {
+      ...slot,
+      lastModel: slot.lastModel || current[key]?.lastModel || '',
+    };
+  }
+  if (sameMap(current, next)) return;
+  const key = storageKey();
+  if (typeof window !== 'undefined') {
+    try {
+      if (Object.keys(next).length === 0) window.localStorage.removeItem(key);
+      else window.localStorage.setItem(key, JSON.stringify(next));
+    } catch {
+    }
+  }
+  pendingOpsByStorageKey.delete(key);
+  cache = next;
   emit();
 }
 

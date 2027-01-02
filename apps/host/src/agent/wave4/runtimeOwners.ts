@@ -263,6 +263,7 @@ interface CaptureTrafficWindowRecord {
   readonly role: CaptureTrafficWindowRole;
   readonly connectionGeneration: number;
   readonly streams: readonly CaptureTrafficStreamSpec[];
+  readonly windowKey: string;
   readonly isRetiring: () => boolean;
   readonly wasStreamDisconnectOnly?: () => boolean;
   readonly assertActive?: () => void;
@@ -1548,6 +1549,7 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
     if (area === 'taskSharing' && !remote) {
       switch (name) {
         case 'device-share:manage':
+        case 'device-share:prepare-project':
           return value => taskSharing().deviceShareCommand(req, grant, args(value)[0]);
         case 'shared-task:account':
         case 'maker:shared-task':
@@ -1655,9 +1657,19 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
     team?.retire();
     writable?.retire();
     const drain = drafts?.retire();
-    if (bound) { await Promise.all([drain, drainRegional()]); return; }
+    const copyJobs = [...copies].map(job => job.catch(() => {}));
+    if (bound) {
+      await settleCloseSteps([
+        () => queue,
+        () => drain,
+        () => sharing?.close(),
+        ...copyJobs.map(job => () => job),
+        () => drainRegional(),
+      ]);
+      return;
+    }
     try {
-      await Promise.all([queue, drain, sharing?.close(), ...[...copies].map(job => job.catch(() => {})), teammate?.beginBotImRetirement()]);
+      await Promise.all([queue, drain, sharing?.close(), ...copyJobs, teammate?.beginBotImRetirement()]);
     } finally { await teammate?.stopBotImConnections(); }
   } };
 }
@@ -1810,6 +1822,7 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
         !binding
         || binding.binding.windowRole !== record.role
         || binding.binding.connectionGeneration !== record.connectionGeneration
+        || binding.binding.windowKey !== record.windowKey
       ) {
         return null;
       }
@@ -1823,6 +1836,7 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
         generation: spec.generation,
         stream: spec.stream,
         windowMode: transport === 'file-peer' ? 'files' : 'direct',
+        windowKey: record.windowKey,
         connectionGeneration: record.connectionGeneration,
         wasStreamDisconnectOnly: record.wasStreamDisconnectOnly,
         get retiring() {
@@ -1836,6 +1850,7 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
             !live
             || live.binding.windowRole !== record.role
             || live.binding.connectionGeneration !== record.connectionGeneration
+            || live.binding.windowKey !== record.windowKey
             || readCaptureTrafficWindow(scope.registration) !== record
           ) {
             retired();
@@ -2297,6 +2312,7 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
         const service = access();
         const {
           getMaker, queueBusy, taskWriteAdmission, captureHome,
+          canScheduleWorkspaceMaintenance,
           recycleCredentials, recycleMaintenance, publishWorktreeChanged,
         } = input.dbMaintenance ?? retired();
         const home = bot && captureHome(bot.id, ctx);
@@ -2308,6 +2324,7 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
         return createDbWorkspaceMaintenancePorts({
           profileDir: profile, lease: () => writer, documentRole, taskWriteAdmission, getMaker, queueBusy,
           homes: () => home?.homes ?? null,
+          ...(canScheduleWorkspaceMaintenance ? { canSchedule: canScheduleWorkspaceMaintenance } : {}),
           recycleCredentials, recycleMaintenance, publishWorktreeChanged,
         });
       }
@@ -2322,6 +2339,8 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
         case 'worktree:set-auto-cleanup-policy': return raw => call().setPolicy(raw);
         case 'maker:memory:tidy-status': return () => call().tidyStatus();
         case 'maker:memory:tidy-run': return () => call().tidyRun();
+        case 'maker:memory:tidy-run-detail': return raw => call().tidyRunDetail(raw);
+        case 'maker:memory:tidy-run-undo': return raw => call().tidyRunUndo(raw);
         case 'maker:memory:tidy-set-cadence': return raw => call().tidyCadence(raw);
         case 'maker:turn-change-set:apply': return raw => {
           call();
@@ -2762,6 +2781,7 @@ export function createWave4RuntimeOwners(ports: OwnerPorts) {
     if (!isCaptureTrafficWindowRole(endorsement.windowRole)) retired();
     const streams = validateCaptureTrafficStreams(endorsement.windowRole, endorsement.streams);
     if (!streams || !Number.isSafeInteger(endorsement.connectionGeneration) || endorsement.connectionGeneration < 1 ||
+        typeof endorsement.windowKey !== 'string' || !endorsement.windowKey ||
         typeof endorsement.isRetiring !== 'function') retired();
     const generation = captureDocuments;
     generation.set(registration.document, registration);
@@ -2772,6 +2792,7 @@ export function createWave4RuntimeOwners(ports: OwnerPorts) {
       role: endorsement.windowRole,
       connectionGeneration: endorsement.connectionGeneration,
       streams,
+      windowKey: endorsement.windowKey,
       isRetiring: endorsement.isRetiring,
       wasStreamDisconnectOnly: endorsement.wasStreamDisconnectOnly,
       assertActive: endorsement.assertActive,

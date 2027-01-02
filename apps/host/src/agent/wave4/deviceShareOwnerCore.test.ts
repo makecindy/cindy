@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import type { DeviceSharePolicy } from '../../../../desktop/src/shared/deviceShare.js';
 import { createDeviceShareOwner } from './deviceShareOwnerCore.js';
 
 const service = { kind: 'shared-task', hostDeviceId: 'device', networkId: 'network', rootPublicKey: 'key', server: 'https://relay.test' };
@@ -40,7 +41,7 @@ it('checks active membership before signing and revokes locally when the relay i
   const direct = { deviceId: () => 'device', credentials: () => ({}),
     network: { selection: () => ({ service, realm: 'global', subject: 'owner' }) } };
   const manage = (value: unknown) => owner.manage(value, direct as never, 'owner', () => {}, () => {});
-  const policy = { directories: [folder], worktree: 'optional', maxPermissionMode: 'ask' };
+  const policy: DeviceSharePolicy = { directories: [folder], worktree: 'optional', maxPermissionMode: 'ask' };
   const base = { shareId: 'share', hostDeviceId: 'device', deviceName: 'Build' };
   const scope = { memberId: 'member', memberVersion: 1, guestSubject: 'guest' };
   const grant = { kind: 'device-share', networkId: 'network', hostDeviceId: 'device', resourceId: 'share', scope };
@@ -58,6 +59,14 @@ it('checks active membership before signing and revokes locally when the relay i
     () => {}, readSettings, () => recovery, ports);
   assert.deepEqual(await restarted.authorize(grant as never), true);
   assert.deepEqual(restarted.host().policy('share'), policy);
+  const previousAuthorization = restarted.authorize(grant as never);
+  restarted.close();
+  assert.equal(await restarted.authorize(grant as never), true);
+  assert.equal(await previousAuthorization, false);
+  const beforeRevocation = restarted.authorize(grant as never);
+  restarted.host().update('share', null);
+  assert.equal(await beforeRevocation, false);
+  restarted.host().update('share', policy);
   restarted.close();
   const other = createDeviceShareOwner(folder, node,
     () => {}, readSettings, () => ({ ...recovery, owner: 'other' }), ports);

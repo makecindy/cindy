@@ -11,6 +11,7 @@ import { toOsAbsolutePath } from '@/features/cc-agent/workdir-browse/lib/fileMet
 import { useLocalHtmlAutoReload } from '../web-browser/useLocalHtmlAutoReload';
 import { useHiddenPageAudioMute } from '../web-browser/useHiddenPageAudioMute';
 import { closeTab } from '../../store';
+import { isSidebarTabWindow } from '@/lib/sidebarTabWindow';
 import { createLogger } from '@/lib/logger';
 import { callWebviewSafely } from '@/lib/webviewCall';
 
@@ -70,7 +71,7 @@ export function InlineHtmlPreview({ workdir, relPath, deviceId, remoteHostId, se
     return window.electronAPI.onRsbBrowserCommand(({ command }) => {
       if (document.activeElement !== webview) return;
       if (command === 'close-tab') {
-        void closeTab(sessionId, tabId).catch(error => log.warn('Could not close file preview tab', error));
+        void closeTab(sessionId, tabId, { recordClosed: !isSidebarTabWindow() }).catch(error => log.warn('Could not close file preview tab', error));
       } else if (command === 'reload') {
         reloadGuest.current?.();
       } else {

@@ -32,6 +32,7 @@ import {
   type performSessionAgentSwitch as switchImplementation,
 } from '../sessionAgentSwitchHandler.js';
 import { recoveryCandidateFailure } from '../botCandidateRecovery.js';
+import { modelGroupRecoveryCooldownDiagnostic } from '../../model-groups/sourceCooldown.js';
 import { createSessionRuntimeFallback, type FallbackRouteProfile } from '../sessionRuntimeFallback.js';
 import { throwContextUsageUnknownError } from '../contextUsageUnknownError.js';
 import {
@@ -145,6 +146,37 @@ describe('createSessionRuntimeFallback with plugin engine model groups', () => {
     }));
   });
 
+  it('hands the first failure classification to the model group recovery', async () => {
+    const id = 'cooldown-trigger';
+    sqlite.prepare('INSERT INTO sessions (id, source) VALUES (?, ?)').run(id, 'desktop');
+    const current: FallbackRouteProfile = {
+      agentKind: 'codex', agentDeviceId: null, model: 'gpt-a', providerId: 'acct-a', effort: null, fastMode: false,
+    };
+    const readGroup = vi.fn(async () => ({ candidate: null }));
+    const fallback = createSessionRuntimeFallback({
+      maker: { getSession: () => undefined, closeSession: vi.fn() },
+      readSessionRuntimeProfiles: async () => ({ effective: current, control: getSessionRuntimeControlSnapshot(id) }),
+      canApplyAutomaticRuntimeSelection: () => true,
+      readBotFallbackCandidate: async () => ({ isBot: false, candidate: null }),
+      readModelGroupFallbackCandidate: readGroup,
+      readSessionAgentDeviceId: async () => null,
+      readSessionRuntimeFallbackSettings: () => ({ enabled: false }),
+      getDesktopProviderService: vi.fn() as never,
+      pendingSessionRuntimeFallbackRebuilds: new Map(),
+      applySessionRuntimeSelection: vi.fn(),
+      getPendingCredentialSwitchTarget: () => null,
+      clearPendingCredentialSwitchForSession: vi.fn(),
+      broadcastSessionRuntimeProjection: vi.fn(),
+      agentSwitchDeps: {} as never,
+      performSessionAgentSwitch: vi.fn() as never,
+      runtimeSelectionRequiresModelWindowConfirmation: () => false,
+      log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() },
+    });
+    await fallback(id, 1, 1, true, () => true, { accountUnavailable: true, hasImages: false }, 'auth');
+    expect(readGroup).toHaveBeenCalledWith(id, current, expect.any(Array),
+      expect.objectContaining({ cooldownTrigger: 'auth' }), expect.any(Number));
+  });
+
   it.each([true, false])('reaches the third companion source after the second hits its limit (bound=%s)', async bound => {
     const id = `companion-quota-${bound}`;
     sqlite.prepare('INSERT INTO sessions (id, source) VALUES (?, ?)').run(id, 'bot');
@@ -241,6 +273,90 @@ describe('createSessionRuntimeFallback with plugin engine model groups', () => {
     expect(readGroup).toHaveBeenLastCalledWith(id, second, expect.any(Array),
       expect.objectContaining({ accountUnavailable: false, providerGroupExhausted: undefined }), 1);
     expect(control().effectiveOverride).toMatchObject({ model: 'gpt', providerId: 'openai' });
+  });
+
+  it.each([
+    ['an authorization failure', 'auth', 'auth'],
+    ['an unclassified start', undefined, 'unspecified'],
+  ] as const)('attributes each recovery cooldown to the failure that caused it after %s', async (_name, firstReason, firstTrigger) => {
+    const sessionId = `cooldown-attribution-${firstTrigger}`;
+    sqlite.prepare('INSERT INTO sessions (id) VALUES (?)').run(sessionId);
+    const first: ModelGroupCandidate = { agentKind: 'codex', providerId: 'source-a', model: 'gpt', agentDeviceId: 'device-a' };
+    const candidates = ['a', 'b', 'c', 'd', 'e'].map(name => ({ ...first, providerId: `source-${name}`, agentDeviceId: `device-${name}` }));
+    const selection = { type: 'route', id: 'r1' } as const;
+    let pickedKey = modelGroupCandidateKey(first);
+    const control = () => getSessionRuntimeControlSnapshot(sessionId);
+    const written: Array<[string, string | undefined]> = [];
+    const errors: Record<string, string> = {
+      'source-b': '[SUBSCRIPTION_ACCOUNT_LIMITED] exhausted',
+      'source-c': '401 unauthorized',
+      'source-d': '[SUBSCRIPTION_ACCOUNT_LIMITED] exhausted',
+    };
+    const offerDeps = {
+      readBinding: () => ({ selection, pickedKey, at: 1 }),
+      readSession: async () => ({ ...first, source: 'desktop' as const, remoteHostId: null, orcaRole: null }),
+      isShared: () => false,
+      hasGoal: async () => false,
+      config: () => ({ routes: [{ id: 'r1', name: 'route', strategy: 'order' as const, candidates }] }),
+      candidateFacts: async () => candidates.map(({ providerId }) => ({
+        available: true, modelName: 'GPT', sourceName: providerId, windows: null,
+      })),
+      now: () => 1,
+    };
+    const fallback = createSessionRuntimeFallback({
+      maker: { getSession: () => undefined, closeSession: vi.fn() },
+      readSessionRuntimeProfiles: async () => ({
+        effective: { ...first, agentKind: 'codex', agentDeviceId: 'device-a', effort: null, fastMode: false }, control: control(),
+      }),
+      canApplyAutomaticRuntimeSelection: (_id, generation) => control().generation === generation,
+      readBotFallbackCandidate: async () => ({ isBot: false, candidate: null }),
+      readModelGroupFallbackCandidate: async (_id, current, visited, recovery) => {
+        const picked = await computeModelGroupSwitchOffer(offerDeps, sessionId, {
+          ...recovery,
+          current: { ...current, agentKind: 'codex', providerId: current.providerId! },
+          visited: new Set(visited),
+          recordUnavailable: (candidate) => {
+            written.push([candidate.providerId, modelGroupRecoveryCooldownDiagnostic(recovery).trigger]);
+            recordFailedSessionRuntimeFallbackCandidate(sessionId, control().generation, {
+              ...candidate, agentKind: dbToMakerEngineKind(candidate.agentKind), agentDeviceId: candidate.agentDeviceId ?? null,
+            });
+          },
+        });
+        if (!picked) return { candidate: null };
+        return {
+          candidate: {
+            ...picked, agentKind: 'codex', agentDeviceId: picked.agentDeviceId ?? null, effort: null, fastMode: false,
+          },
+          bindCommittedRoute: () => { pickedKey = modelGroupCandidateKey(picked); },
+        };
+      },
+      readSessionAgentDeviceId: async () => null,
+      readSessionRuntimeFallbackSettings: () => ({ enabled: false }),
+      getDesktopProviderService: vi.fn() as never,
+      pendingSessionRuntimeFallbackRebuilds: new Map(),
+      applySessionRuntimeSelection: vi.fn(),
+      getPendingCredentialSwitchTarget: () => null,
+      clearPendingCredentialSwitchForSession: vi.fn(),
+      broadcastSessionRuntimeProjection: vi.fn(),
+      agentSwitchDeps: {} as never,
+      performSessionAgentSwitch: vi.fn<typeof switchImplementation>(async (_deps, target) => ({
+        switched: true,
+        agentKind: 'codex',
+        model: 'gpt',
+        engineReady: !errors[String(target.providerId)],
+        ...(errors[String(target.providerId)] ? { bootstrapError: errors[String(target.providerId)] } : {}),
+      })),
+      runtimeSelectionRequiresModelWindowConfirmation: () => false,
+      log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() },
+    });
+    const result = await fallback(
+      sessionId, 1, 1, true, () => true,
+      { accountUnavailable: true, hasImages: false }, firstReason,
+    );
+    expect(result.outcome).toBe('switched');
+    expect(written.map(([providerId, trigger]) => [providerId, trigger ?? 'unspecified'])).toEqual([
+      ['source-a', firstTrigger], ['source-b', 'usage-limit'], ['source-c', 'auth'], ['source-d', 'usage-limit'],
+    ]);
   });
 
   it('keeps the original offline device excluded after a different device refuses bootstrap for quota', async () => {

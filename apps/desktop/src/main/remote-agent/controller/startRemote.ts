@@ -11,6 +11,9 @@ import { createCompanyReportingRenewal } from './companyReportingRenewal.js';
 import { companyExecutionReporting } from '../../usage/companyTokenFacts.js';
 import { createAttachmentPreservationReceiver } from '../attachmentPreservation.js';
 import type { PreserveAttachmentBatch } from '../../maker-host/attachmentPreservation.js';
+import { localCommandThreadCapEnv } from '../../maker-host/toolchain-thread-cap.js';
+import type { AdmitCommand } from '../../maker-host/command-admission.js';
+import { admitThroughSharedGate } from '../../maker-host/shared-command-gate.js';
 import { currentSessionCreationSignal } from '../../localDb/sessionRuntimeCleanup.js';
 import { readRemoteProviderGroupUsageLimit, REMOTE_AGENT_CLOSED_REASON } from '../../provider-group/failurePolicy.js';
 import { trackTaskExecutionProcess } from '../../process-monitor/codex-process-registry.js';
@@ -104,6 +107,7 @@ import type { ConfiguredHttpServer } from './execServerDiscovery';
 import { httpServersForTask } from './execServerHttpServers';
 import { ExecServerRelay } from './execServerRelay';
 import type { ManagedSkillOverlay } from './managedSkillOverlay';
+import { sharedModelRouter } from '../host/deviceShareTunnelCore.js';
 import { createReverseHttpRouter, type LocalMcpTarget } from './router';
 import { RemoteAgentPoller, RemoteAgentRemoteError, RemoteAgentRunClient, type RemoteAgentInvoke } from './runClient';
 import type { RemoteSendHop } from '../sendDiagnostics';
@@ -204,6 +208,8 @@ export interface StartRemoteAgentDeps {
   poller?: RemoteAgentPoller;
   pool?: RemoteConnectionPool;
   rgPath: string;
+  commandLimits?(localEnv: NodeJS.ProcessEnv): Record<string, string>;
+  admitCommand?: AdmitCommand;
   prepareMcp(input: { kind: RemoteAgentKind; opts: StartSessionOptions; vendorOptions: Record<string, unknown> }): Promise<PreparedRemoteMcp>;
   fetchMcp?: typeof fetch;
   capture?(input: { kind: RemoteAgentEngineKind; opts: StartSessionOptions }): ExecutorCaptureHooks | undefined;
@@ -623,7 +629,12 @@ async function prepareAndStartRemoteAgentSession(
   const applicationClient = opts[LOCAL_AGENT_CLIENT];
   const startupHandoff = reconnectHandoff.getStore();
   const assertQuotaReopenOffer = startupHandoff?.sessionId === opts.sessionId ? startupHandoff?.assertQuotaReopenOffer : undefined;
-  const hostToolsOnly = applicationClient?.hostToolsOnly === true;
+  const shared = opts.deviceHosted;
+  if (shared && (applicationClient || deps.groupAssigned || deps.commandShareId || kind !== 'pi' && kind !== 'claude-code')) {
+    throw Error('DEVICE_SHARE_CONFLICTING_EXECUTOR');
+  }
+  const forward = shared ? sharedModelRouter(shared, deps.runtimeSelectionDeviceId) : undefined;
+  const hostToolsOnly = !!shared || applicationClient?.hostToolsOnly === true;
   const pluginEngine = kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND;
   const builtinKind: RemoteAgentKind = pluginEngine ? 'pi' : kind;
   if (pluginEngine && applicationClient && (!hostToolsOnly || applicationClient.groupAssigned || deps.groupAssigned)) {
@@ -663,6 +674,8 @@ async function prepareAndStartRemoteAgentSession(
     : undefined;
   const onLocalProcess = (child: ChildProcess) =>
     trackTaskExecutionProcess(child, kind === 'claude-code' ? 'claude' : kind, opts.sessionId!);
+  const commandLimits = deps.commandLimits ?? localCommandThreadCapEnv;
+  const admitCommand = deps.admitCommand ?? admitThroughSharedGate(`remote-${deps.newId()}`);
   const executor = new RemoteExecutor({
     onLocalProcess,
     get compactToolCatalog() { return pluginEngine && isAntigravityProviderId(providerId); },
@@ -670,6 +683,8 @@ async function prepareAndStartRemoteAgentSession(
     workspace,
     gate,
     rgPath: deps.rgPath,
+    commandLimits,
+    admitCommand,
     ...(readOnlyQuery ? { imProjectQuery: opts.imProjectQuery } : {}),
     capture: deps.capture?.({ kind, opts }),
     ...(opts.sessionId && deps.ensureWorktreeReady
@@ -785,16 +800,22 @@ async function prepareAndStartRemoteAgentSession(
     const probe = sharedReconnectQuotaProbe.getStore();
     if (probe && probe.sessionId === opts.sessionId) probe.assertCurrent?.();
   };
-  const codexPath = kind === 'codex' && !hostToolsOnly ? deps.codexPath?.() : undefined;
-  const readingHttpServers = codexPath
-    ? httpServersForTask(opts, { codexPath, cwd: workspace.workingDir, onLocalProcess, log: deps.log }) : undefined;
+  const resolveCodexPath = kind === 'codex' && !hostToolsOnly && deps.codexPath
+    ? () => {
+        try { return deps.codexPath?.(); }
+        catch { return undefined; }
+      }
+    : undefined;
+  const initialCodexPath = resolveCodexPath?.();
+  const readingHttpServers = resolveCodexPath && initialCodexPath
+    ? httpServersForTask(opts, { codexPath: resolveCodexPath, cwd: workspace.workingDir, onLocalProcess, log: deps.log }) : undefined;
   let mcp: PreparedRemoteMcp;
   let httpServers: ConfiguredHttpServer[] | undefined;
   try {
     assertQuotaProbeCurrent();
     if (signal.aborted) throw signal.reason;
     deps.assertStartupCurrent?.();
-    mcp = await startupTiming.measure('mcp-prepare', () => deps.prepareMcp({ kind: builtinKind, opts, vendorOptions }));
+    mcp = shared ? { servers: new Map(), dispose() {} } : await startupTiming.measure('mcp-prepare', () => deps.prepareMcp({ kind: builtinKind, opts, vendorOptions }));
     preparedMcp = mcp;
     httpServers = await readingHttpServers;
     assertQuotaProbeCurrent();
@@ -807,7 +828,11 @@ async function prepareAndStartRemoteAgentSession(
   } finally {
     signal.removeEventListener('abort', cancelPreparation);
   }
-  const router = createReverseHttpRouter({
+  const router: ReturnType<typeof createReverseHttpRouter> = forward ? async (request, stop) => {
+    const response = await forward.route({ ...request, body: request.body ? Buffer.from(request.body, 'base64') : undefined },
+      stop ?? signal);
+    return { type: 'http', status: response.status, headers: response.headers, body: response.body?.toString('base64') };
+  } : createReverseHttpRouter({
     executor,
     mcpTarget: (name) => mcp.servers.get(name),
     ...(mcp.customMcpServerNames ? { customMcpServerNames: mcp.customMcpServerNames } : {}),
@@ -862,14 +887,17 @@ async function prepareAndStartRemoteAgentSession(
     if (stateNow() === 'closed') throw new Error('[REMOTE_AGENT_EXPIRED] The task has ended on this computer.');
   };
   const activeNow = (): RemoteAgentRunClient | null => active;
-  const relay = codexPath
+  const relay = resolveCodexPath && initialCodexPath
     ? new ExecServerRelay({
-        codexPath,
+        codexPath: resolveCodexPath,
         onLocalProcess,
         cwd: workspace.workingDir,
         workspace,
+        commandLimits,
+        admitCommand,
         httpServers,
         authorize: (action) => executor.check(action),
+        permissionVersion: () => executor.permissionVersion(),
         confirm: (...args) => executor.confirm(...args),
         push: async (frames, timing) => {
           await active?.push(frames, timing);
@@ -916,6 +944,7 @@ async function prepareAndStartRemoteAgentSession(
   };
 
   async function closeRun(client: RemoteAgentRunClient): Promise<void> {
+    if (active === client) controller?.onConnectionLost();
     try {
       await closeStartedRun(client);
     } catch (error) {
@@ -1037,7 +1066,8 @@ async function prepareAndStartRemoteAgentSession(
     let startupSwitchToken: string | undefined;
     let reopenOfferReceivedAt: number | undefined;
     let offeredTrace: RelaySwitchTrace | undefined;
-    const offerTrace = payload.groupSwitchToken ? deps.groupSwitch?.trace : undefined;
+    const { groupSwitchToken } = payload;
+    const offerTrace = groupSwitchToken ? deps.groupSwitch?.trace : undefined;
     const replacementTrace = offerTrace?.forOpen(runId);
     let resumeLost = false;
     const isCurrent = () => active === client && linkState !== 'releasing' && linkState !== 'closed';
@@ -1098,6 +1128,7 @@ async function prepareAndStartRemoteAgentSession(
     const applyProjection = (projection: Parameters<typeof shadowAliases>[0], virtualRoot: string | undefined) => {
       const aliases = shadowAliases(projection, workspace.workingDir, personalRoots, openedDirs);
       const twin = projection.mirrorRoot ? twinWorkspaceDir(projection.shadowDir, projection.mirrorRoot) : null;
+      forward?.setShadow(projection.shadowDir, twin, virtualRoot ? virtualRoot + '/workspace' : projection.mirrorRoot);
       const managed = new Set([projection.shadowDir, ...(twin ? [twin] : [])]
         .flatMap((workspace) => [...managedAliasSources(workspace, personalRoots)]));
       if (reconnect) {
@@ -1250,6 +1281,7 @@ async function prepareAndStartRemoteAgentSession(
           return;
         }
         deps.onTaskGrantRenewable?.(false);
+        controller?.onConnectionLost();
         const accessLost = reason === 'access-revoked' || (reason === 'read-failed' && error?.code !== undefined
           && ['ACCESS_REVOKED', 'REMOTE_AGENT_SHARE_REMOVED', 'REMOTE_AGENT_SHARE_PAUSED', 'REMOTE_AGENT_PROVIDER_NOT_ALLOWED',
             'REMOTE_AGENT_SHARE_LEGACY_DISABLED', 'REMOTE_AGENT_ACCOUNT_CHANGED'].includes(error.code));
@@ -1333,7 +1365,7 @@ async function prepareAndStartRemoteAgentSession(
           deps.onStartupOpenRequest?.();
           offerTrace.handoffTo(replacementTrace);
         } : deps.onStartupOpenRequest, !!assertOffer,
-        assertOffer ? { signal, assertCurrent: () => assertOffer(payload.groupSwitchToken) } : undefined);
+        assertOffer ? { signal, assertCurrent: () => assertOffer(groupSwitchToken) } : undefined);
       remoteStarted = true;
       if (!reconnect) requireOpen();
       if (quotaProbe) throw new Error('Shared quota probe opened without a switch offer');
@@ -1585,7 +1617,7 @@ async function prepareAndStartRemoteAgentSession(
       : { personal, hitCount: 0 };
     const finalPersonal = cachedPersonal.personal;
     const acceptsCacheMiss = cachedPersonal.hitCount > 0;
-    const gitRepo = await timing.measure('git-probe', () => deps.isGitRepo(opts.workingDir)).catch(() => false);
+    const gitRepo = shared?.isGitRepo ?? await timing.measure('git-probe', () => deps.isGitRepo(opts.workingDir)).catch(() => false);
     requireOpen();
     const homeDir = os.homedir();
     const homePath = process.platform === 'win32' ? path.win32 : path.posix;
@@ -1602,7 +1634,14 @@ async function prepareAndStartRemoteAgentSession(
       ...(acceptsCacheMiss ? { acceptsCacheMiss: true as const } : {}),
       ...(!reconnect && opts.requireRemoteRuntimeSelection ? { requireRuntimeSelection: true } : {}),
       options: encodeStartOptions(startOptions, kind),
-      workspace: {
+      workspace: shared ? {
+        workingDir: shared.workingDir, extraDirs: [], writableDirs: [], platform: shared.platform,
+        shell: shared.shell, isGitRepo: shared.isGitRepo,
+        ...(caps.deviceShareWorkspace === true ? {
+          ...(shared.projectContext ? { projectContext: shared.projectContext } : {}),
+          ...(kind === 'pi' && shared.piReadRanges ? { piReadRanges: true as const } : {}),
+        } : {}),
+      } : {
         workingDir: opts.workingDir,
         ...openedDirs,
         platform: process.platform,
@@ -1704,15 +1743,16 @@ async function prepareAndStartRemoteAgentSession(
       let retriedCacheMiss = false;
       let runId = firstRun;
       for (;;) {
+        const attemptPayload = payload;
         try {
           openDispatched = true;
           const client = await timing.measure('remote-open', () =>
-            openRun(payload, reconnect, onOpened, reporting, runId),
+            openRun(attemptPayload, reconnect, onOpened, reporting, runId),
           );
           status = 'ok';
           return client;
         } catch (error) {
-          if (payload.acceptsCacheMiss && !retriedCacheMiss && linkState !== 'closed' && isRemoteCacheMissError(error)) {
+          if (attemptPayload.acceptsCacheMiss && !retriedCacheMiss && linkState !== 'closed' && isRemoteCacheMissError(error)) {
             retriedCacheMiss = true;
             requireOpen();
             deps.log?.warn('remote agent: retrying open with full personal and managed skills after cache miss', {
@@ -1928,6 +1968,8 @@ async function prepareAndStartRemoteAgentSession(
         recordApproval: (action) => executor.recordApproval(action),
         cancelPendingConfirmations: () => executor.cancelPendingConfirmations(),
         onAbort: () => {
+          executor.cancelQueuedCommands();
+          relay?.cancelQueuedStarts();
           reconnectLocalBgNoticePending = false;
           backgroundNotifier?.onAbort();
           executor.syncBackgroundWork();
@@ -2032,7 +2074,7 @@ async function prepareAndStartRemoteAgentSession(
         dispose: disposeLocal,
         log: deps.log,
       });
-      deps.registerActiveTurnCheck?.(controller.hasActiveTurn);
+      deps.registerActiveTurnCheck?.(controller.hasRunningTurn);
       const commands = kind === 'claude-code' && deps.recoverSharedReconnect && opts.sessionId
         ? startupHandoff?.sessionId === opts.sessionId ? startupHandoff.commands
           : !sharedReconnectQuotaProbe.getStore() ? retryHeldCommands(opts.sessionId, opts.workingDir, deps.commandShareId) : undefined

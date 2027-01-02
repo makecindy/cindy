@@ -114,8 +114,6 @@ import { useWorktreeCreation } from '@/lib/worktreeCreationStore';
 import { useSidebarIssueConfirm } from './useSidebarIssueConfirm';
 import { AutomationSessionButton } from './AutomationSessionButton';
 import { SidebarRightStatusIndicator } from './SidebarRightStatusIndicator';
-import { useReminderViewed } from '@/lib/sessionReminderSeen';
-import { useSessionRowHighlight } from './useSessionRowHighlight';
 import {
   finishSessionDrag,
   isSplitGroupDragSource,
@@ -545,13 +543,6 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
   );
   const showRightStatus = rightStatusKind !== 'time';
   const emphasizeTitle = isSidebarRightStatusUnreadOrBusy(rightStatusKind);
-  useReminderViewed(session, rightStatusKind, isActive);
-  const highlightProps = useSessionRowHighlight(
-    sessionRowKey(session),
-    rightStatusKind,
-    isActive || isSelected,
-    [session],
-  );
   const [tagEditorOpen, setTagEditorOpen] = useState(false);
   const renderTagMenu = (shortcut: string | undefined) => (
     <TaskTagMenuSection
@@ -1107,7 +1098,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
         openMenuAt({ x: e.clientX, y: e.clientY });
       }}
       className={cn(
-        'session-row-tint group relative flex h-8 w-full items-center rounded-full',
+        'group relative flex h-8 w-full items-center rounded-full',
         !isEditing && hasAutomationMeta ? 'gap-1.5' : 'gap-2.5',
         'select-none',
         showInlineProjectIcon && infoPrRef
@@ -1129,7 +1120,6 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
       aria-current={isActive ? 'page' : undefined}
       aria-pressed={isSelected || undefined}
       {...themeDecorRowProps(isActive)}
-      {...highlightProps}
     >
       <span className="flex w-4 shrink-0 items-center justify-center empty:hidden">
         <SessionStatusIcon
@@ -1292,7 +1282,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
                   {t('cindyMake.code.phases.' + cindyMakePreparing)}
                 </span>
               ) : showRightStatus ? (
-                <SidebarRightStatusIndicator kind={rightStatusKind} isActive={isActive} showLabel />
+                <SidebarRightStatusIndicator kind={rightStatusKind} isActive={isActive} />
               ) : (
                 <SessionInfoMeta
                   pieces={infoPieces}

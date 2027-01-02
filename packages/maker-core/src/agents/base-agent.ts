@@ -1,5 +1,6 @@
 import type { ChildProcess } from 'node:child_process';
 import type { ExecutionActor } from '@cindy/maker-shared/execution-policy';
+import { TURN_OUTCOME_UNKNOWN_MESSAGE } from '@cindy/maker-shared/error-redaction';
 import type { NativeToolMedia } from '@cindy/maker-shared/tool-process-media';
 import type { AutoReviewUserIntent, AutoReviewUserReferences } from './shared/auto-review-decision.js';
 import { LIBRARY_READ_ROOT } from './shared/library-native-read.js';
@@ -139,8 +140,10 @@ export interface McpToolResultReceipt {
 export interface McpToolResultQuery {
   serverName: string;
   toolName: string;
+  invocationId?: string;
   input?: unknown;
   requireExactInput?: boolean;
+  discard?: boolean;
 }
 
 export type TakeMcpToolResult = (query: McpToolResultQuery) => McpToolResultReceipt | null;
@@ -295,6 +298,7 @@ export class PiNativeProviderProxyNotReadyError extends Error {
 
 export interface PiExtraSpawnConfigContext {
   agentKind?: AgentKind;
+  providerId?: string;
   sessionId?: string;
   sessionInstanceId?: string;
   workingDir: string;
@@ -720,6 +724,8 @@ export interface AgentDeps {
 
   derivePiProxySessionToken?: (sessionId: string) => string;
 
+  derivePiModelRequestRetentionSecret?: (sessionId: string) => string | undefined;
+
   resolvePiNativeProviders?: (
     ctx: {
       workingDir: string;
@@ -889,6 +895,8 @@ export interface AgentDeps {
     info: LocalAgentProcessRegistration,
   ) => void | (() => void);
 
+  trackClaudeRequestSession?: (sdkSessionId: string) => () => void;
+
   prepareCodexLocalCredentialModeSwitch?: (
     ctx: CodexLocalCredentialModeSwitchContext,
   ) => Promise<void>;
@@ -998,7 +1006,10 @@ export interface AgentDeps {
     reasoningEffort?: Effort | '';
   }) => void;
 
-  getCodexBudgetResponse?: (sessionId: string, threadId: string, turnId: string) => { requestId?: string | null; normalized?: true } | undefined;
+  getCodexBudgetResponse?: (sessionId: string, threadId: string, turnId: string) => { requestId?: string | null; normalized?: true; usageResetAt?: number } | undefined;
+  getCodexLocalRequestBodyLimit?: (
+    sessionId: string, threadId: string, turnId: string, receipt: string,
+  ) => import('@cindy/maker-shared/context-overflow-error').LocalRequestBodyLimit | undefined;
   hasCodexUpstreamServerError?: (sessionId: string, threadId: string, turnId: string) => boolean;
   getRejectedCodexDownshiftModel?: (sessionId: string, threadId: string, turnId: string) => CodexDownshiftModelRejection | undefined;
 
@@ -1038,6 +1049,8 @@ export interface AgentDeps {
 
   claudeCommandGate?: ClaudeCommandGateAdapter;
 
+  codexCommandGate?: CodexCommandGateAdapter;
+
   toolLifecycleControl?: import('./shared/tool-lifecycle.js').ToolLifecycleControl;
   nativeRecoveryObserver?: import('./shared/native-recovery-observer.js').NativeRecoveryObserver;
 
@@ -1068,9 +1081,11 @@ export interface AgentDeps {
 export interface ClaudeQueryCommandGateBinding {
   readonly hooks: Partial<Record<HookEvent, HookCallbackMatcher[]>>;
   releaseTool(toolUseId: string, reason: string): void;
+  releaseLaunchedTool(toolUseId: string, reason: string): void;
+  moveToolToBackground(toolUseId: string, reason: string): void;
   releaseScope(
     reason: string,
-    options?: { mainThreadOnly?: boolean; subagentId?: string },
+    options?: { mainThreadOnly?: boolean; subagentId?: string; foregroundOnly?: boolean },
   ): void;
 }
 
@@ -1079,6 +1094,19 @@ export interface ClaudeCommandGateAdapter {
     readonly scopeId: string;
     readonly signal: AbortSignal;
   }): ClaudeQueryCommandGateBinding;
+}
+
+export interface CodexCommandGateBinding {
+  readonly extraArgs: readonly string[];
+  readonly env: Readonly<Record<string, string>>;
+  commandStarted(itemId: string): void;
+  commandEnded(itemId: string): void;
+  releaseAll(reason: string): void;
+  dispose(): void;
+}
+
+export interface CodexCommandGateAdapter {
+  bindAppServer(): Promise<CodexCommandGateBinding | undefined>;
 }
 
 export interface RemoteClaudeRoute {
@@ -1094,7 +1122,10 @@ export interface OneShotUsage {
   cacheCreateTokens?: number;
 }
 
+export type OneShotPart = { type: 'text'; text: string } | { type: 'image'; url: string };
+
 export interface OneShotOptions {
+  parts?: OneShotPart[];
   source?: string;
   sessionId?: string;
   providerId?: string;
@@ -1239,6 +1270,15 @@ export class TurnDispatchUnconfirmedError extends Error {
   }
 }
 
+export class TurnOutcomeUnknownError extends Error {
+  readonly code = 'TURN_OUTCOME_UNKNOWN';
+
+  constructor() {
+    super(TURN_OUTCOME_UNKNOWN_MESSAGE);
+    this.name = 'TurnOutcomeUnknownError';
+  }
+}
+
 export const PI_REQUEST_BODY_RECOVERY_EXHAUSTED = 'PI_REQUEST_BODY_RECOVERY_EXHAUSTED';
 
 export class TurnDispatchRejectedError extends Error {
@@ -1290,6 +1330,7 @@ export interface DeviceHostedSession {
   mcpServers: string[];
   mirrorRoot?: string;
   personalInstructions?: string;
+  projectContext?: string;
   guest?: boolean;
   guestHome?: string;
   guestProvider?: DeviceHostedGuestProvider;
@@ -1327,7 +1368,7 @@ export interface LocalAgentClient {
   url: string;
   token: string;
   hostToolsOnly: boolean;
-  sharedWorkspace?: Pick<DeviceHostedSession, 'workingDir' | 'platform' | 'shell'>;
+  sharedWorkspace?: Pick<DeviceHostedSession, 'workingDir' | 'platform' | 'shell' | 'projectContext'> & { isGitRepo?: boolean };
   mcpName?: string;
   storageDirectory?: string;
 }
@@ -1442,6 +1483,7 @@ export const SUPERSEDE_ASYNC_QUESTIONS = Symbol('cindy.supersede-async-questions
 export const AUTO_REVIEW_SOURCE_CONTENT = Symbol('cindy.auto-review-source-content');
 
 export const AUTO_REVIEW_USER_INTENT = Symbol('cindy.auto-review-user-intent');
+export const REPORT_UNKNOWN_TURN_OUTCOME = Symbol.for('cindy.report-unknown-turn-outcome');
 
 export const AUTO_REVIEW_DELEGATED_CONTINUATION = Symbol('autoReviewDelegatedContinuation');
 
@@ -1498,6 +1540,7 @@ export interface SendOptions {
   readonly [SUPERSEDE_ASYNC_QUESTIONS]?: true;
   readonly [AUTO_REVIEW_SOURCE_CONTENT]?: UserMessage['content'];
   readonly [AUTO_REVIEW_USER_INTENT]?: AutoReviewUserIntent;
+  readonly [REPORT_UNKNOWN_TURN_OUTCOME]?: true;
   readonly [AUTO_REVIEW_DELEGATED_CONTINUATION]?: true;
   readonly [INHERITED_CAPABILITY_SELECTION]?: string;
   readonly [PINNED_SKILL_INVOCATION]?: PinnedSkillInvocation;
@@ -1656,6 +1699,10 @@ export interface AgentSessionHandle {
   readonly negotiatedCapabilities?: Capabilities;
   onCapabilitiesChange?(listener: (capabilities: Capabilities) => void): () => void;
   readonly model: string;
+  getProviderId?(): string | null;
+  onModelRouteReconciled?(
+    listener: (route: { model: string; providerId: string | null }) => void,
+  ): () => void;
   getRuntimeCapabilities?(): PiRuntimeCapabilityManifest | undefined;
   getPluginEngineCommandNames?(): readonly string[];
   hasAcceptedMcpServer?(name: string): boolean;
@@ -1709,6 +1756,10 @@ export interface AgentSessionHandle {
 
   canResumeAfterClose?(): boolean;
 
+  isRuntimeRefreshRequested?(): boolean;
+
+  onRuntimeRefreshRequest?(listener: () => void): () => void;
+
   beginTurnContinuationWait?(continuationId?: number): TurnContinuationState | null;
 
   onTurnContinuationChange?(
@@ -1732,6 +1783,8 @@ export interface AgentSessionHandle {
   getUsageSnapshot(): UsageSnapshot;
   getPendingTurnUsage?(): Record<string, unknown> | undefined;
   isCompactingDeliveredReply?(): boolean;
+
+  isCompacting?(): boolean;
 
   getContextUsage?(): Promise<ContextUsageData>;
 

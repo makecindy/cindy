@@ -744,12 +744,13 @@ function makeFadeNode(
   nowMs: number,
   segmentIndex: number,
   settled = false,
+  code = false,
 ): ElementContent {
   return {
     type: 'element',
     tagName: 'span',
     properties: {
-      ...(settled ? {} : { className: ['stream-word'] }),
+      ...(settled ? {} : { className: code ? ['stream-word', 'stream-word-code'] : ['stream-word'] }),
       ...(settled ? {} : { style: `--wf-delay:${renderDelay(key, state, nowMs, segmentIndex)}ms` }),
       dataWfKey: key,
     },
@@ -777,6 +778,7 @@ function makeSlotNodes(
         nowMs,
         slot.segmentStart,
         hasSettled(state.timeline, key),
+        true,
       ),
     ];
   }

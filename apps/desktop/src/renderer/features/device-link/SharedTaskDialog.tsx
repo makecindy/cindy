@@ -31,6 +31,7 @@ import { closeOwnedSharedTask } from './closeOwnedSharedTask';
 import { excludeClosedOwnedShares, filterVisibleSharedTasks, recordOwnedShareClosures, subscribeOwnedShareClosure } from './sharedTaskVisibility';
 import { useDeviceLinkDeviceList } from './useDeviceLinkDeviceList';
 import { notifySharedTaskMembershipChanged } from './useSharedTaskTasks';
+import { retrySharedTaskHost } from './retrySharedTaskHost';
 
 type Tab = 'join' | 'joined' | 'owned';
 type Target = { sessionId: string; title: string; deviceId?: string; owned?: SharedTaskOwnedItem; guestId?: string; connect?: boolean };
@@ -275,6 +276,7 @@ export function SharedTaskDialog({ open, onOpenChange, session, returnFocus, ini
     if (embedded && next === 'join') { setManualOpen(true); setInvitation(''); setErrors({}); return; }
     setManualOpen(false);
     setTarget(null); setSuccess(null); setTab(next);
+    if (!standby && next === 'joined') void retrySharedTaskHost();
     if (!standby && next !== 'join') void loadList(next, true);
   };
   const ask = (next: Confirmation) => {
@@ -366,7 +368,7 @@ export function SharedTaskDialog({ open, onOpenChange, session, returnFocus, ini
       } catch (error) { if (current()) toast.error(t(sharedTaskErrorKey(error, 'join'))); }
     });
   };
-  const enterTask = async (sharedTaskId: string, current: Current) => {
+  const enterTask = async (sharedTaskId: string, current: Current, retry?: Promise<void>) => {
     const item = await window.electronAPI.sharedTask.account({ action: 'get', sharedTaskId }) as SharedTaskDetail;
     if (!current()) return;
     const peer = sharedTaskHostPeer(item.sharedTaskId, item.hostDeviceId);
@@ -376,6 +378,8 @@ export function SharedTaskDialog({ open, onOpenChange, session, returnFocus, ini
       if (current()) { navigate(route); onOpenChange(false); }
       return;
     }
+    await retry;
+    if (!current()) return;
     bindSharedTaskPushOwner(peer, item.ownerAccountId);
     await window.electronAPI.deviceLink.openLink(peer);
     if (!current()) return;
@@ -385,7 +389,7 @@ export function SharedTaskDialog({ open, onOpenChange, session, returnFocus, ini
     const route = await resolveSessionRoute(item.sessionId, remoteSession);
     if (current()) { navigate(route); onOpenChange(false); }
   };
-  const openTask = (sharedTaskId: string) => void run(current => enterTask(sharedTaskId, current));
+  const openTask = (sharedTaskId: string) => void run(current => enterTask(sharedTaskId, current, retrySharedTaskHost(sharedTaskId)));
   const openOwnedTask = (item: SharedTaskOwnedItem) => void run(async current => {
     let targetSession: Session | null = null;
     if (!item.local) {
@@ -488,7 +492,7 @@ export function SharedTaskDialog({ open, onOpenChange, session, returnFocus, ini
     return <>
       {!embedded && <p className="mb-5 text-13 text-[var(--text-secondary)]">{t(kind === 'owned' ? 'sharedTask.ownedManageIntro' : 'sharedTask.joinedManageIntro')}</p>}
       {listErrors[kind] === 'standby' && <div className="mb-4" role="status">{notice(t('settings.devices.standbyHint'), true)}</div>}
-      {listErrors[kind] === 'failed' && <div className="mb-4 flex items-center justify-between gap-3 text-13" role="status"><p>{t(kind === 'owned' ? 'sharedTask.ownedLoadFailed' : 'sharedTask.joinedLoadFailed')}</p><Button variant="secondary" onClick={() => { lists.current[kind].retryAt = 0; void loadList(kind); }}>{t('sharedTask.retryAction')}</Button></div>}
+      {listErrors[kind] === 'failed' && <div className="mb-4 flex items-center justify-between gap-3 text-13" role="status"><p>{t(kind === 'owned' ? 'sharedTask.ownedLoadFailed' : 'sharedTask.joinedLoadFailed')}</p><Button variant="secondary" onClick={() => { lists.current[kind].retryAt = 0; if (kind === 'joined') void retrySharedTaskHost(); void loadList(kind); }}>{t('sharedTask.retryAction')}</Button></div>}
       {items === null ? !listErrors[kind] && <p role="status" className="text-13 text-[var(--text-secondary)]">{t('sharedTask.loadingOwned')}</p>
         : !items.length ? <>{empty(kind === 'owned' ? 'sharedTask.ownedEmptyTitle' : 'sharedTask.joinedEmptyTitle', kind === 'owned' ? 'sharedTask.ownedEmptyHint' : 'sharedTask.joinedEmptyHint')}
           {kind === 'joined' && !embedded && <div className="text-center"><Button variant="secondary" onClick={() => switchTab('join')}>{t('sharedTask.joinTab')}</Button></div>}</>

@@ -17,6 +17,7 @@ import { apiKeyEngineModel } from '../../../../../desktop/src/main/subscription-
 import type { LegacyCodexAccountRunOptions } from '../../../../../desktop/src/main/subscription-accounts/legacyAccountAccessCore.js';
 import { accountProviderId, pinnedOwnAccount, providerAccounts, readProviderStrategy, resolveSubscriptionPoolProvider,
   type SubscriptionPoolProviderRef } from '../../../../../desktop/src/main/subscription-accounts/placement.js';
+import { poolReserveHold, poolReserveHoldError, type PoolReserveHold } from '../../../../../desktop/src/main/subscription-accounts/poolSchedulingCore.js';
 import { readAccountBinding, readLegacyCodexProviderId, readPool, writeAccountBindings } from '../../../../../desktop/src/main/subscription-accounts/store.js';
 import { effectiveConcurrencyLimit } from '../../../../../desktop/src/shared/providerGroup.js';
 import { DEFAULT_ROUTE_STRATEGY } from '../../../../../desktop/src/shared/routeStrategy.js';
@@ -92,6 +93,7 @@ interface Member extends SchedulableMember {
   unavailable: boolean;
   signingIn: boolean;
   belowReserve: boolean;
+  reserveHold?: PoolReserveHold;
   planQuotaCooling: boolean;
   retryAt?: number | null;
 }
@@ -103,10 +105,10 @@ const FULL = '[SUBSCRIPTION_ACCOUNTS_FULL] every available subscription account 
 const CHANGED = 'The task subscription account changed';
 const API_UNAVAILABLE = '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task API key account is unavailable';
 const DISCONNECTED = '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] Subscription account was disconnected';
-const LOGIN_REQUIRED = '[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] The task subscription account requires login';
+export const LOGIN_REQUIRED = '[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] The task subscription account requires login';
 const LIMITED = '[SUBSCRIPTION_ACCOUNT_LIMITED] The task subscription account is waiting for its usage window to reset';
 const POOL_LIMITED = '[SUBSCRIPTION_POOL_MODEL_LIMITED] Subscription usage limit for this model';
-const SIGNING_IN = '[SUBSCRIPTION_ACCOUNT_SIGNING_IN] The task subscription account is signing in';
+export const SIGNING_IN = '[SUBSCRIPTION_ACCOUNT_SIGNING_IN] The task subscription account is signing in';
 
 function refused(): never {
   throw new Error('[UNSUPPORTED_CAPABILITY] Mixed pool account cannot be proved');
@@ -569,8 +571,9 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
         && (!request.needsModels || supportsModel(account.id, info, request.model))
         && legacyCanRun(request, account.id, { newRoute: (!binding || rebind) && !request.resuming });
       const authHeld = cooled !== undefined && authCooled(account.id, at);
-      const belowReserve = request.reservePercent > 0 && (usage.limited
-        || (usage.minWindowLeft != null && usage.minWindowLeft <= request.reservePercent));
+      const hold = poolReserveHold(kind, info?.usage, request.model, request.reservePercent, at);
+      const reserveHold = hold === 'quotaUnreadable' && !admissible ? null : hold;
+      const belowReserve = reserveHold !== null;
       return {
         ...base,
         ...(identity?.authenticated && !identity.unavailable && identity.accountKey ? { accountKey: identity.accountKey } : {}),
@@ -579,6 +582,7 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
         unavailable: !info || info.unavailable === true,
         signingIn: info?.signingIn === true,
         belowReserve,
+        ...(reserveHold ? { reserveHold } : {}),
         ...(kind === 'anthropic' && info?.authenticated && !info.unavailable && !info.signingIn && (usage.limited || cooled?.modelLimited)
           ? { retryAt: usage.limited && !usage.resetAtMs ? null : Math.max(usage.limited ? usage.resetAtMs ?? 0 : 0, cooled?.until ?? 0) } : {}),
         planQuotaCooling: !account.paused && admissible && !usage.limited && cooled !== undefined && !cooled.modelLimited && !authHeld,
@@ -648,8 +652,8 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
         if (!choice && pinned === undefined && routeMembersFull(grouped.candidates, grouped)) throw new Error(FULL);
         if (!choice || !member || !member.usable || member.paused) {
           const reserve = member ? [member] : members.filter(entry => !entry.paused && !grouped.exclude.has(entry.id));
-          if (reserve.some(entry => entry.belowReserve))
-            throw new Error('[MODEL_SELECTION_UNAVAILABLE] Route unavailable: {"name":"","reasons":["belowReserve"]}');
+          const holds = reserve.flatMap(entry => entry.reserveHold ? [entry.reserveHold] : []);
+          if (holds.length) throw poolReserveHoldError(holds);
           if (pinned === undefined) {
             const active = members.filter(entry => !entry.paused && !grouped.exclude.has(entry.id));
             const full = active.filter(entry => entry.retryAt !== undefined);
@@ -721,9 +725,10 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
           throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is disabled; retry to switch accounts');
         if (api && ports.apiKeys.unavailable(api.connectionId, request.agent)) throw new Error(API_UNAVAILABLE);
         if (api) return;
-        const info = kind === 'anthropic' ? ports.knownSubscription?.(selected) ?? known.get(selected) : known.get(selected);
-        if (info?.signingIn) throw new Error(SIGNING_IN);
-        assertIdentity(info);
+        const latest = ports.knownSubscription?.(selected);
+        const info = kind === 'anthropic' ? latest ?? known.get(selected) : known.get(selected);
+        if ((ports.knownSubscription ? latest : info)?.signingIn) throw new Error(SIGNING_IN);
+        assertIdentity(kind === 'anthropic' && config()?.reloginIdentity && ports.knownSubscription ? latest ?? undefined : info);
         if (kind !== 'anthropic' || !info || info.unavailable) return;
         const usage = usageOf(info, model ?? request.model, now());
         if (usage.limited) throw limited(LIMITED, usage.resetAtMs, now());
@@ -813,30 +818,31 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
     return lease(request, selected, pinned, check);
   };
 
-  const canSwitchAccount = async (providerId: string, hostSessionId: string, model: string, check: Check): Promise<boolean> => {
+  const canSwitchAccount = async (providerId: string, hostSessionId: string, model: string, check: Check, reservePercent?: number): Promise<boolean> => {
     try {
       live();
       check();
       const ref = resolveSubscriptionPoolProvider(providerId);
-      if (!ref || ref.kind !== 'openai') return false;
-      const pool = readPool('openai');
-      if (!pool || (pool.disconnected === true && ref.providerId === 'openai')) return false;
+      if (!ref || ref.kind !== kind) return false;
+      const pool = readPool(kind);
+      if (!pool || (pool.disconnected === true && ref.providerId === kind)) return false;
       const key = `task:${hostSessionId}`;
-      const readBound = () => readAccountBinding(key, 'openai')?.accountId ?? pinnedOwnAccount(ref);
+      const readBound = () => readAccountBinding(key, kind)?.accountId ?? pinnedOwnAccount(ref);
       const boundId = readBound();
       if (!boundId) return false;
-      const destination = accountProviderId('openai', boundId);
+      const destination = accountProviderId(kind, boundId);
       if (destination !== ref.providerId) return false;
       const request = prepare(providerId, model, [key], {
         includeApiKeys: true,
-        agent: model.startsWith('chatgpt/') ? 'pi' : 'codex',
+        agent: kind === 'anthropic' ? 'claude-code' : model.startsWith('chatgpt/') ? 'pi' : 'codex',
         remote: true,
         ownComputer: false,
         resuming: false,
         exclude: new Set([boundId]),
+        ...(reservePercent ? { reservePercent } : {}),
       });
-      const admits = () => accountProviderId('openai', boundId) === destination
-        && (!apiKeyPoolMembers(destination).length || apiKeyPoolAllowsAutoSwitch(destination))
+      const admits = () => accountProviderId(kind, boundId) === destination
+        && (kind !== 'openai' || !apiKeyPoolMembers(destination).length || apiKeyPoolAllowsAutoSwitch(destination))
         && routeAdmits(request, destination, model) && routeAdmits(request, request.ref.providerId, model);
       if (!admits()) return false;
       const facts = await readFacts(request, () => { live(); check(); });

@@ -10,13 +10,11 @@ export function SidebarRightStatusIndicator({
   isActive,
   className,
   decorative = false,
-  showLabel = false,
 }: {
   kind: Exclude<SidebarRightStatusKind, 'time'>;
   isActive: boolean;
   className?: string;
   decorative?: boolean;
-  showLabel?: boolean;
 }) {
   const { t } = useTranslation();
   const stateProps = (label: string) =>
@@ -32,7 +30,11 @@ export function SidebarRightStatusIndicator({
         {...stateProps(runningLabel)}
         size={12}
         strokeWidth={2}
-        className={cn('size-4 text-[var(--status-bar-accent)]', className)}
+        className={cn(
+          'size-4',
+          isActive ? 'text-sidebar-item-active-foreground' : 'text-sidebar-action-icon',
+          className,
+        )}
       />
     );
   }
@@ -71,21 +73,6 @@ export function SidebarRightStatusIndicator({
       : kind === 'awaiting'
         ? 'var(--card-status-awaiting)'
         : 'var(--card-status-done)';
-
-  if (showLabel && (kind === 'awaiting' || kind === 'error')) {
-    return (
-      <span
-        data-sidebar-right-status={kind}
-        data-session-tint={kind}
-        {...stateProps(label)}
-        className={cn('session-status-label whitespace-nowrap text-xs font-medium', className)}
-      >
-        {kind === 'error'
-          ? t('ccAgent.sidebar.status.errorShort')
-          : t('ccAgent.sidebar.status.needsAttentionShort')}
-      </span>
-    );
-  }
 
   return (
     <span

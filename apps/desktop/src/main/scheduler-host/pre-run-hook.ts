@@ -213,6 +213,21 @@ function localAccountHome(envHome: string | undefined): string | undefined {
   return undefined;
 }
 
+async function appendSemverNodeDirs(dirs: string[], root: string): Promise<void> {
+  try {
+    const entries = await readdir(root);
+    entries.sort((a, b) => {
+      const ta = parseSemverTuple(a);
+      const tb = parseSemverTuple(b);
+      return (tb[0] - ta[0]) || (tb[1] - ta[1]) || (tb[2] - ta[2]);
+    });
+    for (const ver of entries.slice(0, 6)) {
+      dirs.push(path.join(root, ver, 'bin'));
+    }
+  } catch {
+  }
+}
+
 async function defaultFallbackNodeDirs(homeDir: string | undefined): Promise<string[]> {
   if (process.platform === 'win32') return [];
   const dirs = ['/opt/homebrew/bin', '/usr/local/bin'];
@@ -220,23 +235,18 @@ async function defaultFallbackNodeDirs(homeDir: string | undefined): Promise<str
   dirs.push(
     path.join(homeDir, '.volta', 'bin'),
     path.join(homeDir, '.fnm', 'current', 'bin'),
+    path.join(homeDir, '.fnm', 'aliases', 'default', 'bin'),
+    path.join(homeDir, '.local', 'share', 'fnm', 'aliases', 'default', 'bin'),
+    ...(process.platform === 'darwin'
+      ? [path.join(homeDir, 'Library', 'Application Support', 'fnm', 'aliases', 'default', 'bin')]
+      : []),
     path.join(homeDir, '.asdf', 'shims'),
     path.join(homeDir, '.local', 'share', 'mise', 'shims'),
     path.join(homeDir, '.mise', 'shims'),
+    path.join(homeDir, '.nvm', 'current', 'bin'),
   );
-  const nvmRoot = path.join(homeDir, '.nvm', 'versions', 'node');
-  try {
-    const entries = await readdir(nvmRoot);
-    entries.sort((a, b) => {
-      const ta = parseSemverTuple(a);
-      const tb = parseSemverTuple(b);
-      return (tb[0] - ta[0]) || (tb[1] - ta[1]) || (tb[2] - ta[2]);
-    });
-    for (const ver of entries.slice(0, 6)) {
-      dirs.push(path.join(nvmRoot, ver, 'bin'));
-    }
-  } catch {
-  }
+  await appendSemverNodeDirs(dirs, path.join(homeDir, '.local', 'share', 'mise', 'installs', 'node'));
+  await appendSemverNodeDirs(dirs, path.join(homeDir, '.nvm', 'versions', 'node'));
   return dirs;
 }
 
@@ -274,9 +284,13 @@ export async function resolveHookNodeEnv(
   }
   if (!cachedHit) {
     fromPath = await findExecutableInDirs(pathVal.split(path.delimiter), binaries);
-    if (useCache && fromPath) {
-      if (nodePathLookupCache.size > 32) nodePathLookupCache.clear();
-      nodePathLookupCache.set(cacheKey, { executable: fromPath, checkedAt: now });
+    if (!options?.fallbackDirs) {
+      if (fromPath) {
+        if (nodePathLookupCache.size > 32) nodePathLookupCache.clear();
+        nodePathLookupCache.set(cacheKey, { executable: fromPath, checkedAt: now });
+      } else if (options?.skipCache) {
+        nodePathLookupCache.delete(cacheKey);
+      }
     }
   }
   const prGate = options?.prGate && process.platform !== 'win32';

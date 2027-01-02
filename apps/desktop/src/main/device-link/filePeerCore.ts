@@ -1205,7 +1205,7 @@ function queuePeerRead<T>(peer: string, read: () => Promise<T>, signal?: AbortSi
   result.then(settle, settle);
   return result;
 }
-function tryPeerFile(
+async function tryPeerFile(
   peer: string,
   url: string,
   invoke: Invoke,
@@ -1220,29 +1220,39 @@ function tryPeerFile(
   const isCurrent = captureFilePeerScope(peer);
   refreshCooldownOwner();
   const resume: PendingFileResume = { blocks: [], ...(normalizedPreview ? {} : { partial }) };
+  const openCache = () => {
+    if (access || !metadata || !validFileVersion(metadata.version)) return null;
+    try { return remoteFileVersionCache?.(peer, url, metadata) ?? null; }
+    catch { return null; }
+  };
+  const readCached = async (cache: ReturnType<typeof openCache>) => {
+    if (!cache || !metadata || metadata.skipCache) return null;
+    const cached = await cache.get().catch(() => null);
+    if (!cached || signal?.aborted || !isCurrent()) return null;
+    const copy = await copyReceivedFile({ ...metadata, path: cached, dispose: async () => {} }).catch(() => null);
+    if (!copy) return null;
+    try {
+      if (signal?.aborted || !isCurrent()) throw new Error('FILE_PEER_CANCELLED');
+      metadata.assertCacheCurrent?.();
+    } catch (error) { await copy.dispose(); throw error; }
+    try { onProgress?.(copy.size, copy.size); } catch { }
+    log.debug(`cache hit peer=${short(peer)} size=${copy.size}`);
+    return copy;
+  };
+  if (outgoing.get(peer)?.busy && !access && !isScopedPeer(peer) && !metadata?.skipCache &&
+      validFileVersion(metadata?.version) && isCurrent() && !signal?.aborted) {
+    const hit = await readCached(openCache());
+    if (hit) return hit;
+  }
   const received = queuePeerRead(
     peer,
     async () => {
       if (!isCurrent()) throw new Error('FILE_PEER_CANCELLED');
-      let cache = null;
-      try {
-        cache = !access && remoteFileVersionCache && metadata && validFileVersion(metadata.version)
-          ? remoteFileVersionCache(peer, url, metadata) : null;
-      } catch { }
+      const cache = openCache();
       if (metadata?.skipCache) await cache?.invalidate().catch(() => undefined);
-      const cached = metadata?.skipCache ? null : await cache?.get().catch(() => null);
-      if (cached && metadata) {
-        const copy = await copyReceivedFile({ ...metadata, path: cached, dispose: async () => {} }).catch(() => null);
-        if (copy) {
-          if (signal?.aborted || !isCurrent()) {
-            await copy.dispose(); throw new Error('FILE_PEER_CANCELLED');
-          }
-          try { onProgress?.(copy.size, copy.size); } catch { }
-          log.debug(`cache hit peer=${short(peer)} size=${copy.size}`);
-          return copy;
-        }
-      }
-      if (!isCurrent()) throw new Error('FILE_PEER_CANCELLED');
+      const hit = await readCached(cache);
+      if (hit) return hit;
+      if (signal?.aborted || !isCurrent()) throw new Error('FILE_PEER_CANCELLED');
       let result = await receivePeerFile(
         peer,
         url,

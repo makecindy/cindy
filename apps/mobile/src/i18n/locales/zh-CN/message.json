@@ -138,6 +138,7 @@
     "sourcePeerUnnamed": "一条 Cindy 消息",
     "turnChanges": {
       "title": "已更改 {{count}} 个文件",
+      "single": "已更改 {{name}}",
       "partial": "仅显示已精确记录的变更"
     },
     "sourceLocalApp": "由本机应用「{{name}}」发送",
@@ -198,6 +199,7 @@
       "wechat": "微信",
       "wecom": "企业微信",
       "dingtalk": "钉钉",
+      "taptap": "TapTap",
       "imessage": "iMessage"
     },
     "copyStateCopying": "复制中",
@@ -466,6 +468,8 @@
     "taskMove": {
       "moved": "已从 {{from}} 移到 {{to}}",
       "modelChanged": "这里没有 {{from}}，改用 {{to}} 继续",
+      "modelHost": "模型仍由 {{host}} 提供，请让它保持开机并联网。",
+      "needsModel": "这里没有可用于此任务的模型，请先选择模型再继续。",
       "anotherComputer": "另一台电脑"
     },
     "pluginModelRoute": {
@@ -746,6 +750,7 @@
     "lineNumbers": "行号",
     "copyCurrentPage": "复制当前页",
     "copyCurrentPageDone": "已复制当前页（第 {{page}} / {{count}} 页）",
+    "findFailed": "查找失败",
     "rendered": "查看文稿"
   },
   "modelMismatch": {

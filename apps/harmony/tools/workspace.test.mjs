@@ -5180,6 +5180,368 @@ test('queue move refreshes a stale neighbour and still surfaces unrelated precon
   await assert.rejects(ws.taskActions().moveQueue('a','down'),{code:'PRECONDITION_FAILED'});
 });
 
+async function respondingWorkspace(t) {
+  globalThis.harmonyPorts = {}; t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#queue-move');
+  const ws = new Workspace(() => {});
+  const host = { queue: [], paused: false, cards: [], accepted: new Set(), running: false, calls: [], held: new Map() };
+  const count = channel => host.calls.filter(call => call.channel === channel).length;
+  const hold = channel => {
+    const gate = {};
+    gate.entered = new Promise(resolve => { gate.enter = resolve; });
+    gate.reply = new Promise((resolve, reject) => { gate.release = resolve; gate.fail = code => reject(Object.assign(new Error(code), { code })); });
+    host.held.set(channel, gate);
+    return gate;
+  };
+  const replies = {
+    'local-db:sessions:get': ([id]) => ({ id, status: 'active', agentKind: 'codex', workingDir: '/project' }),
+    'local-db:messages:list': () => [],
+    'maker:list-active': ([, ...rest]) => ({ sessions: host.running && !rest.length ? [{ sessionId: 't', isTurnRunning: true }] : [] }),
+    'maker:get-pending-interactions': () => host.cards,
+    'maker:resolve-interaction': ([id]) => {
+      const accepted = host.cards.some(card => card.request.requestId === id);
+      host.cards = host.cards.filter(card => card.request.requestId !== id);
+      return { accepted };
+    },
+    'maker:input:get-projection': ([, options]) => ({ inputDeliveryVersion: 1, pendingQueue: host.queue, queuePaused: host.paused,
+      deliveryReceipts: (options?.deliveryClientIds || []).map(clientId => ({ clientId, state: host.accepted.has(clientId) ? 'accepted' : 'unknown' })) }),
+    'maker:input:enqueue': ([, item]) => { host.accepted.add(item.clientId); host.last = item; return {}; },
+    'maker:input:stop': () => { host.paused = !!host.last; host.queue = host.last ? [host.last] : []; return {}; },
+    'maker:input:resume': () => { host.paused = false; host.queue = []; return {}; },
+    'maker:input:remove': ([, id]) => { host.queue = host.queue.filter(item => item.clientId !== id); return {}; },
+  };
+  ws.session = { id: 'account' };
+  const saved = new Map();
+  ws.cache = { read: async key => saved.get(JSON.stringify(key)) ?? null, write: async (key, value) => { saved.set(JSON.stringify(key), value); } };
+  ws.client = { invoke: async (_peer, { channel, args }) => {
+    host.calls.push({ channel, args });
+    const gate = host.held.get(channel);
+    if (gate) { host.held.delete(channel); gate.enter(); await gate.reply; }
+    return { ok: true, result: replies[channel]?.(args) ?? {} };
+  } };
+  ws.resetTask();
+  ws.taskRow = { id: 't', workingDir: '/project' };
+  ws.ready = true;
+  ws.show({ account: 'account', device: 'h', devices: [{ id: 'h' }], task: 't', taskTools: true, linked: true, agent: 'codex' });
+  t.after(() => { ws.version++; ws.resetTask(); clearTimeout(ws.timer); });
+  return { ws, host, hold, count };
+}
+const runningEvent = (ws, isRunning) => ws.push('maker:event', { sessionId: 't', event: { type: 'status', data: { isRunning } } });
+
+for (const stage of ['local-db:sessions:get', 'maker:input:enqueue']) {
+  test('Stop is offered while a message is still at ' + stage + ' and only halts that message once it arrives', async t => {
+    const { ws, host, hold, count } = await respondingWorkspace(t);
+    const gate = hold(stage);
+    const sending = ws.send('first');
+    assert.equal(ws.state.stoppable, true);
+    await gate.entered;
+    const stopped = ws.control(false);
+    assert.deepEqual([ws.state.stopping, ws.state.stoppable, count('maker:input:stop')], [true, false, 0]);
+    gate.release();
+    await Promise.all([sending, stopped]);
+    assert.deepEqual(host.calls.filter(call => call.channel === 'maker:input:stop').map(call => call.args),
+      [['t', { keepQueue: true, pauseQueue: true }]]);
+    assert.ok(host.calls.findIndex(call => call.channel === 'maker:input:stop') > host.calls.findIndex(call => call.channel === 'maker:input:enqueue'));
+    assert.deepEqual([ws.state.stopping, ws.state.stoppable, ws.state.paused], [false, false, true]);
+    assert.equal(ws.state.queue[0].title, 'first');
+    await ws.control(true);
+    await ws.send('second');
+    assert.equal(count('maker:input:stop'), 1);
+    assert.equal(ws.state.stoppable, true);
+    runningEvent(ws, true);
+    runningEvent(ws, false);
+    assert.equal(ws.state.stoppable, false);
+  });
+}
+
+test('a message sent after Stop was pressed is not halted by it', async t => {
+  const { ws, hold, count } = await respondingWorkspace(t);
+  runningEvent(ws, true);
+  const stop = hold('maker:input:stop');
+  const stopped = ws.control(false);
+  await stop.entered;
+  const enqueue = hold('maker:input:enqueue');
+  const sending = ws.send('newer');
+  assert.deepEqual([ws.state.stopping, ws.state.stoppable], [false, true]);
+  await enqueue.entered;
+  stop.release();
+  await stopped;
+  enqueue.release();
+  await sending;
+  assert.equal(count('maker:input:stop'), 1);
+});
+
+test('a Stop pressed while Resume is still travelling is sent again once the computer accepts the resume', async t => {
+  const { ws, host, hold, count } = await respondingWorkspace(t);
+  host.paused = true;
+  const resume = hold('maker:input:resume');
+  const resuming = ws.control(true);
+  await resume.entered;
+  const stopped = ws.control(false);
+  await Promise.resolve();
+  assert.equal(count('maker:input:stop'), 1);
+  resume.release();
+  await Promise.all([resuming, stopped]);
+  assert.equal(count('maker:input:stop'), 2);
+  assert.ok(host.calls.findLastIndex(call => call.channel === 'maker:input:stop') > host.calls.findIndex(call => call.channel === 'maker:input:resume'));
+});
+
+test('a late answer to an older Resume does not clear a newer pending Resume', async t => {
+  const { ws } = await respondingWorkspace(t);
+  const older = ws.taskStop.resume();
+  const newer = ws.taskStop.resume();
+  ws.taskStop.resumed(older, false);
+  assert.equal(ws.taskStop.resuming, newer.message);
+  ws.taskStop.resumed(newer, true);
+  assert.equal(ws.taskStop.resuming, undefined);
+});
+
+test('an older paused queue projection does not undo a Resume that is still travelling', async t => {
+  const { ws, hold } = await respondingWorkspace(t);
+  const resume = hold('maker:input:resume');
+  const resuming = ws.control(true);
+  await resume.entered;
+  ws.push('maker:input:projection', { sessionId: 't', pendingQueue: [{ clientId: 'q1', text: 'waiting' }], queuePaused: true });
+  assert.deepEqual([ws.state.paused, ws.state.stoppable], [false, true]);
+  resume.release();
+  await resuming;
+});
+
+test('a Resume the computer accepted is not reported as failed when the follow-up read fails', async t => {
+  const { ws, hold } = await respondingWorkspace(t);
+  const read = hold('maker:input:get-projection');
+  const resuming = ws.control(true);
+  await read.entered;
+  read.fail('INVOKE_TIMEOUT');
+  await resuming;
+});
+
+test('a follow-up that is not sent leaves the waiting Stop visible', async t => {
+  const { ws, hold } = await respondingWorkspace(t);
+  const gate = hold('maker:input:enqueue');
+  const sending = ws.send('first');
+  await gate.entered;
+  const stopped = ws.control(false);
+  assert.equal(ws.state.stopping, true);
+  const second = ws.taskStop.begin();
+  assert.equal(ws.state.stopping, false);
+  ws.taskStop.finish(second);
+  assert.equal(ws.state.stopping, true);
+  gate.release();
+  await Promise.all([sending, stopped]);
+});
+
+test('Stop stays offered while a Resume is still travelling after the earlier turn ends', async t => {
+  const { ws, hold } = await respondingWorkspace(t);
+  runningEvent(ws, true);
+  const resume = hold('maker:input:resume');
+  const resuming = ws.control(true);
+  await resume.entered;
+  runningEvent(ws, false);
+  assert.equal(ws.state.stoppable, true);
+  resume.release();
+  await resuming;
+});
+
+test('a Resume that is not accepted does not send Stop again', async t => {
+  const { ws, hold, count } = await respondingWorkspace(t);
+  const resume = hold('maker:input:resume');
+  const resuming = ws.control(true);
+  await resume.entered;
+  const stopped = ws.control(false);
+  await Promise.resolve();
+  resume.fail('INVOKE_TIMEOUT');
+  await assert.rejects(resuming);
+  await stopped;
+  assert.equal(count('maker:input:stop'), 1);
+});
+
+test('Retry hides the error and offers Stop at once, and an undelivered Retry brings the error back', async t => {
+  const { ws, hold, count } = await respondingWorkspace(t);
+  const failure = { pendingQueue: [], queuePaused: false, error: 'Upstream timeout', errorReason: 'stream_interrupted', errorRetryText: 'again' };
+  ws.push('maker:input:projection', { sessionId: 't', ...failure });
+  const shown = () => [ws.state.taskError?.rawError, ws.state.stoppable];
+  assert.deepEqual(shown(), ['Upstream timeout', false]);
+  const lost = hold('maker:input:retry-last-error');
+  const failed = ws.retryTaskError();
+  assert.deepEqual(shown(), [undefined, true]);
+  await lost.entered;
+  ws.push('maker:input:projection', { sessionId: 't', ...failure });
+  assert.deepEqual(shown(), [undefined, true]);
+  lost.fail('INVOKE_TIMEOUT');
+  await assert.rejects(failed);
+  assert.deepEqual(shown(), ['Upstream timeout', false]);
+  await ws.retryTaskError();
+  assert.deepEqual(shown(), [undefined, true]);
+  assert.equal(count('maker:input:retry-last-error'), 2);
+});
+
+test('plan mode, permission and goal change before the computer answers and return when it refuses', async t => {
+  const { ws, hold } = await respondingWorkspace(t);
+  const shown = () => [ws.state.planEnabled, ws.state.choosingPermission, ws.state.goalStatus];
+  ws.show({ goalTitle: 'Ship it', goalStatus: 'active', permission: 'ask' });
+  ws.preferenceList = { v: ws.version, kind: 'permission', options: [{ id: 'auto', title: 'auto' }], draft: ws.newDraft, task: 't', agent: 'codex' };
+  const attempts = [
+    ['maker:get-capabilities', () => ws.taskActions().plan(true), [true, undefined, 'active']],
+    ['maker:set-permission-mode', () => ws.applyPreference('permission', 'auto'), [false, 'auto', 'active']],
+    ['maker:goal:pause', () => ws.taskActions().goal('pause', ''), [false, undefined, 'paused']],
+  ];
+  for (const [channel, change, expected] of attempts) {
+    const gate = hold(channel);
+    const changing = change();
+    await gate.entered;
+    assert.deepEqual(shown(), expected);
+    gate.fail('INVOKE_TIMEOUT');
+    await assert.rejects(changing);
+    assert.deepEqual(shown(), [false, undefined, 'active']);
+  }
+});
+
+test('an undelivered Stop brings the button back with a reason and a delivered one ends with the turn', async t => {
+  const { ws, hold } = await respondingWorkspace(t);
+  runningEvent(ws, true);
+  const lost = hold('maker:input:stop');
+  const failed = ws.control(false);
+  assert.deepEqual([ws.state.stopping, ws.state.stoppable], [true, false]);
+  lost.fail('INVOKE_TIMEOUT');
+  await assert.rejects(failed, /停止没有送到/);
+  assert.deepEqual([ws.state.stopping, ws.state.stoppable], [false, true]);
+  await ws.control(false);
+  assert.equal(ws.state.stopping, true);
+  runningEvent(ws, false);
+  assert.deepEqual([ws.state.stopping, ws.state.stoppable], [false, false]);
+});
+
+test('Stop pressed before a dropped connection still reaches the message it was meant for', async t => {
+  const { ws, host, hold, count } = await respondingWorkspace(t);
+  const gate = hold('maker:input:enqueue');
+  const sending = ws.send('first');
+  await gate.entered;
+  const stopped = ws.control(false);
+  ws.peerClosed('h', 'transport-timeout');
+  assert.deepEqual([ws.state.stopping, ws.state.stoppable], [false, false]);
+  gate.release();
+  await assert.rejects(sending);
+  assert.equal(count('maker:input:stop'), 0);
+  ws.show({ linked: true });
+  await ws.attachTask(ws.version);
+  await stopped;
+  assert.equal(count('maker:input:stop'), 1);
+  assert.equal(host.paused, true);
+});
+
+test('resume, queue removal and approvals answer at once, then follow the computer', async t => {
+  const { ws, host, hold, count } = await respondingWorkspace(t);
+  const project = () => ws.push('maker:input:projection', { pendingQueue: host.queue, queuePaused: host.paused });
+  host.queue = ['a', 'b'].map(clientId => ({ clientId, text: clientId })); host.paused = true;
+  project();
+  const resume = hold('maker:input:resume');
+  const resumed = ws.control(true);
+  assert.deepEqual([ws.state.paused, ws.state.stoppable], [false, true]);
+  resume.fail('INVOKE_TIMEOUT');
+  await assert.rejects(resumed, /INVOKE_TIMEOUT/);
+  assert.deepEqual([ws.state.paused, ws.state.stoppable], [true, false]);
+
+  const ids = () => ws.state.queue.map(row => row.id);
+  let removal = hold('maker:input:remove');
+  let removed = ws.taskActions().moveQueue('a', 'remove');
+  assert.deepEqual(ids(), ['b']);
+  removal.fail('INVOKE_TIMEOUT');
+  await assert.rejects(removed, /INVOKE_TIMEOUT/);
+  assert.deepEqual(ids(), ['a', 'b']);
+  removal = hold('maker:input:remove');
+  removed = ws.taskActions().moveQueue('a', 'remove');
+  host.queue = [host.queue[0]];
+  project();
+  assert.deepEqual(ids(), ['a']);
+  removal.release();
+  await removed;
+  assert.deepEqual(ids(), []);
+
+  const risky = { request: { requestId: 'risk', kind: 'permission', toolName: 'Bash', input: { command: 'git push --dry-run' } } };
+  host.cards = [risky];
+  await ws.refreshCards(ws.version);
+  const key = ws.state.cards[0].approvalKey;
+  await assert.rejects(ws.decide('risk', 'allow'), /重新确认/);
+  assert.deepEqual([count('maker:resolve-interaction'), ws.state.cards.length], [0, 1]);
+  let answer = hold('maker:resolve-interaction');
+  let decided = ws.decide('risk', 'allow', key);
+  assert.deepEqual(ws.state.cards, []);
+  await answer.entered;
+  answer.fail('INVOKE_TIMEOUT');
+  await assert.rejects(decided, /INVOKE_TIMEOUT/);
+  assert.equal(ws.state.cards[0].approvalKey, key);
+  answer = hold('maker:resolve-interaction');
+  decided = ws.decide('risk', 'allow', key);
+  await answer.entered;
+  host.cards = [];
+  answer.release();
+  await assert.rejects(decided, /已过期/);
+  assert.deepEqual(ws.state.cards, []);
+});
+
+test('late replies for the previous task change nothing in the next one', async t => {
+  const { ws, host, hold, count } = await respondingWorkspace(t);
+  host.queue = [{ clientId: 'a', text: 'a' }];
+  host.cards = [{ request: { requestId: 'p', kind: 'permission', toolName: 'Read', input: {} } }];
+  ws.push('maker:input:projection', { pendingQueue: host.queue });
+  await ws.refreshCards(ws.version);
+  const gates = ['maker:input:enqueue', 'maker:input:remove', 'maker:resolve-interaction'].map(hold);
+  const late = [ws.send('first'), ws.taskActions().moveQueue('a', 'remove'), ws.decide('p', 'allow')];
+  const outcomes = Promise.allSettled(late);
+  await Promise.all(gates.map(gate => gate.entered));
+  const stopped = ws.control(false);
+  ws.state.tasks = [{ id: 'next' }];
+  host.queue = [{ clientId: 'z', text: 'z' }]; host.cards = [];
+  await ws.openTask('next');
+  const shown = () => [ws.state.task, ws.state.stopping, ws.state.stoppable, ws.state.paused, ws.state.cards.length, ws.state.queue.map(row => row.id)];
+  assert.deepEqual(shown(), ['next', false, false, false, 0, ['z']]);
+  gates[0].release(); gates[1].fail('INVOKE_TIMEOUT'); gates[2].fail('INVOKE_TIMEOUT');
+  assert.deepEqual((await outcomes).map(result => result.status), ['rejected', 'rejected', 'rejected']);
+  await stopped;
+  assert.deepEqual(shown(), ['next', false, false, false, 0, ['z']]);
+  assert.equal(count('maker:input:stop'), 0);
+});
+
+test('a shared task guest can stop while sending and never sees a refused approval as accepted', async t => {
+  const { ws: app, host, hold, count } = await respondingWorkspace(t);
+  const guest = app.guestTasks;
+  guest.active = { id: 'st', peer: 'shared-task:st:h', guest: true, client: app.client, task: 't', owner: 'account', epoch: app.authEpoch,
+    agentKind: 'codex', questions: new Map() };
+  const enqueue = hold('maker:input:enqueue');
+  const sending = guest.send('first');
+  await enqueue.entered;
+  const stopped = guest.stop();
+  assert.equal(app.state.guestStopping, true);
+  enqueue.release();
+  await Promise.all([sending, stopped]);
+  assert.deepEqual(host.calls.map(call => call.channel).filter(channel => channel.startsWith('maker:input:')),
+    ['maker:input:enqueue', 'maker:input:stop', 'maker:input:stop']);
+  guest.changed(guest.active.peer, 'maker:done', { sessionId: 't' });
+  assert.equal(app.state.guestStopping, false);
+  clearTimeout(guest.refreshTimer);
+  const lost = hold('maker:input:stop');
+  const failed = guest.stop();
+  lost.fail('INVOKE_TIMEOUT');
+  await assert.rejects(failed, /停止没有送到/);
+  assert.equal(app.state.guestStopping, false);
+
+  host.cards = [{ request: { requestId: 'p', kind: 'permission', toolName: 'Read', input: {} } }];
+  await guest.pendingApprovals();
+  let answer = hold('maker:resolve-interaction');
+  let decided = guest.resolveApproval('p', true);
+  assert.deepEqual([guest.approvals(), await guest.pendingApprovals()], [[], []]);
+  answer.fail('INVOKE_TIMEOUT');
+  await assert.rejects(decided, /INVOKE_TIMEOUT/);
+  assert.deepEqual(guest.approvals().map(card => card.id), ['p']);
+  answer = hold('maker:resolve-interaction');
+  decided = guest.resolveApproval('p', true);
+  host.cards = [];
+  answer.release();
+  await assert.rejects(decided, /已过期/);
+  assert.equal(count('maker:resolve-interaction'), 2);
+});
+
 test('quota wait keeps host resume time, only cancels on request and cannot overwrite a later error',async t=>{
   globalThis.harmonyPorts={};t.after(()=>{delete globalThis.harmonyPorts;});
   const {Workspace}=await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64')+'#quota-wait');
@@ -11749,6 +12111,81 @@ test('Harmony direct cloud companion room respects companion.session-clear.v1 an
   assert.equal(room.before, null);
 });
 
+test('Harmony direct cloud companion refresh purges retained pre-clear cached rows using createdAt and keeps cursor when >100 post-clear messages do not overlap', async t => {
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const id = roomUuid(960), actor = roomUuid(961), self = roomUuid(962);
+  let clearAt = null;
+  let stage = 0;
+  const initialFirstPage = Array.from({ length: 100 }, (_, i) => roomMessage(200 - i, i % 2 === 0 ? actor : self, 200 - i));
+  const initialOlderPage = [
+    roomMessage(100, actor, 100),
+    roomMessage(99, self, 99),
+  ];
+  const overlappingRefreshPage = Array.from({ length: 100 }, (_, i) => roomMessage(220 - i, i % 2 === 0 ? actor : self, 220 - i));
+  const nonOverlappingRefreshPage = Array.from({ length: 100 }, (_, i) => roomMessage(500 - i, i % 2 === 0 ? actor : self, 500 - i));
+  const app = await roomFixture('direct-clear-cached-refresh', async url => {
+    const path = url.split('/v1')[1];
+    if (path === '/preferences?key=companion.session-clear.v1') {
+      return clearAt === null ? [] : [{ key: 'companion.session-clear.v1', value: { clearedAtMs: clearAt }, revision: 2 }];
+    }
+    if (path === '/conversations/' + id + '/messages?limit=100') {
+      if (stage === 0) return initialFirstPage;
+      if (stage === 1) return overlappingRefreshPage;
+      return nonOverlappingRefreshPage;
+    }
+    if (path === '/conversations/' + id + '/messages?limit=100&before=101') return initialOlderPage;
+    throw new Error('unexpected ' + url);
+  });
+  const room = {
+    key: 'direct:' + actor,
+    id,
+    actor,
+    name: 'Writer',
+    group: false,
+    thread: '',
+    messages: new Map(),
+    before: null,
+    loadedOlder: false,
+    loading: false,
+  };
+  app.companions.open = room;
+  await app.companions.readRoom(false);
+  await app.companions.readRoom(true);
+  assert.equal(room.messages.has(roomUuid(99)), true);
+  assert.equal(room.messages.has(roomUuid(100)), true);
+
+  clearAt = Date.UTC(2026, 0, 1, 0, 100);
+  stage = 1;
+  await app.companions.readRoom(false);
+  assert.equal(room.messages.has(roomUuid(99)), false);
+  assert.equal(room.messages.has(roomUuid(100)), false);
+  assert.equal(room.messages.has(roomUuid(101)), true);
+  assert.equal(room.messages.has(roomUuid(220)), true);
+  assert.equal(room.before, null);
+  assert.equal(room.gap, undefined);
+
+  const interiorBackfill = roomMessage(115, actor, 50);
+  room.messages.set(interiorBackfill.id, {
+    ...room.messages.get(roomUuid(115)),
+    createdAt: interiorBackfill.createdAt,
+  });
+  room.before = '101';
+  room.loadedOlder = true;
+  await app.companions.readRoom(false);
+  assert.equal(room.messages.has(roomUuid(115)), false);
+  assert.equal(room.before, '101');
+
+  clearAt = Date.UTC(2026, 0, 1, 0, 250);
+  stage = 2;
+  await app.companions.readRoom(false);
+  assert.equal(room.messages.has(roomUuid(101)), false);
+  assert.equal(room.messages.has(roomUuid(220)), false);
+  assert.equal(room.messages.has(roomUuid(500)), true);
+  assert.equal(room.messages.size, 100);
+  assert.equal(room.before, '401');
+  assert.equal(room.gap, undefined);
+});
+
 test('Harmony schedule create sets notify.desktop from supportsScheduleDesktopNotification capability', async t => {
   globalThis.harmonyPorts = { saveSession: async () => {} };
   t.after(() => { delete globalThis.harmonyPorts; });
@@ -12713,4 +13150,522 @@ test('Harmony callTranscript preserves multiple handoffs per turn and merges upd
       ['user', '补发任务二', 'failed'],
     ],
   );
+});
+
+let relayRecoveryModule;
+let relayRecoveryPorts;
+
+async function relayRecoveryFixture(
+  t,
+  { customRelay = false, startOnline = true, startCrossAccountOnline = startOnline, sharedTasks = [], linkTargetError } = {},
+) {
+  const directory = [
+    { deviceId: 'a', name: 'A', platform: 'darwin', online: true, remoteControlEnabled: true },
+  ];
+  const sessionsA = [
+    { id: 'task-a', title: 'Task A', status: 'active', updatedAt: '2026-12-21T10:04:00.000Z' },
+    { id: 'local-worker', title: 'Local Active Worker', status: 'active', updatedAt: '2026-12-21T10:02:00.000Z', orcaRole: 'worker', orcaLeadSessionId: 'task-a' },
+  ];
+  const messagesA = [
+    { id: 'msg-1', clientId: 'example-message', sessionId: 'local-worker', role: 'assistant', content: 'Worker output', createdAt: '2026-12-21T10:02:30.000Z' },
+  ];
+  let directoryCalls = 0;
+  let sharedTaskListCalls = 0;
+  const openDeviceCalls = [];
+  const enterTaskCalls = [];
+  const subscribedTopics = [];
+  const reported = [];
+  const pendingPrimarySockets = [];
+  const pendingCrossAccountSockets = [];
+  let primaryReleased = startOnline;
+  let crossAccountReleased = startCrossAccountOnline;
+  let crossAccountOnline = Promise.withResolvers();
+  const flushList = list => {
+    while (list.length) {
+      const sock = list.shift();
+      sock.emit('open');
+    }
+  };
+  relayRecoveryPorts = {
+    request: async url => {
+      if (url === '/devices') {
+        directoryCalls++;
+        return { devices: directory.map(row => ({ ...row })) };
+      }
+      if (url.endsWith('/api/device-link/shared-tasks')) {
+        sharedTaskListCalls++;
+        if (linkTargetError) throw linkTargetError;
+        return { sharedTasks: sharedTasks.map(row => ({ title: 'Shared Task', revision: 1, ...row })) };
+      }
+      return [];
+    },
+    homeDisplayPreferences: () => ({ getSync: (_, fallback) => fallback }),
+    createSocket(url) {
+      const isCrossAccount = customRelay && url === 'ws://fixture.invalid';
+      const socket = new EventEmitter();
+      const receive = (kind, payload, src, id) => {
+        socket.emit('message', JSON.stringify({ v: 1, kind, payload, src, id, dst: 'phone' }));
+      };
+      socket.close = () => socket.emit('close', 1000);
+      socket.send = raw => {
+        const frame = JSON.parse(raw);
+        queueMicrotask(() => {
+          const reply = (kind, payload) => receive(kind, payload, frame.dst, frame.id);
+          if (frame.kind === 'hello') return reply('hello-ack', { serverProtocolVersion: 1, deviceId: 'phone', userId: 'owner', capabilities: ['shared-task-v2'] });
+          if (frame.kind === 'link-open') return reply('link-accept', { appVersion: 'fixture', allowlistHash: 'fixture' });
+          if (frame.kind !== 'invoke') return;
+          const { channel, args } = frame.payload;
+          let result = [];
+          if (channel === 'local-db:sessions:list') result = sessionsA;
+          else if (channel === 'local-db:sessions:get') result = sessionsA.find(row => row.id === args[0]) || null;
+          else if (channel === 'local-db:messages:list-paginated') result = { messages: args[0] === 'local-worker' ? messagesA : [], hasMore: false };
+          else if (channel === 'local-db:messages:list') result = args[0] === 'local-worker' ? messagesA : [];
+          else if (channel === 'maker:get-pending-interactions') result = [];
+          else if (channel === 'maker:list-active') result = [];
+          else if (channel === 'maker:subscribe') result = { ok: true };
+          else if (channel === 'device-link:subscribe') {
+            if (Array.isArray(args[0]?.topics)) subscribedTopics.push(...args[0].topics);
+            result = { ok: true };
+          }
+          reply('invoke-result', { ok: true, result });
+        });
+      };
+      if (isCrossAccount) {
+        if (crossAccountReleased) setImmediate(() => socket.emit('open'));
+        else pendingCrossAccountSockets.push(socket);
+      } else {
+        if (primaryReleased) setImmediate(() => socket.emit('open'));
+        else pendingPrimarySockets.push(socket);
+      }
+      return socket;
+    },
+  };
+  if (!relayRecoveryModule) {
+    globalThis.harmonyPorts = {
+      directoryUrl: '/devices',
+      relayUrl: 'ws://fixture.invalid',
+      request: (...args) => relayRecoveryPorts.request(...args),
+      homeDisplayPreferences: (...args) => relayRecoveryPorts.homeDisplayPreferences(...args),
+      createSocket: (...args) => relayRecoveryPorts.createSocket(...args),
+      saveSession: async () => {},
+    };
+    relayRecoveryModule = await import(
+      'data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#relay-recovery'
+    );
+  }
+  const { Workspace } = relayRecoveryModule;
+  const app = new Workspace(() => {}, true);
+  const saved = new Map();
+  app.cache = {
+    read: async key => saved.get(JSON.stringify(key)),
+    write: async (key, value) => saved.set(JSON.stringify(key), value),
+    draftTasks: async () => new Set(),
+    forget: async () => {},
+  };
+  app.session = { id: 'owner' };
+  app.token = async () => 'test-access-token';
+  app.id = 'phone';
+  if (customRelay) {
+    app.settings.relays.route = {
+      name: 'Studio',
+      owner: 'owner',
+      deviceId: 'phone',
+      relayId: 'relay-1',
+      ownerPublicKey: 'owner-pub',
+      baseUrl: 'http://relay.invalid',
+      credential: 'test-relay-credential',
+    };
+    app.settings.relays.directory = async () => {
+      directoryCalls++;
+      return { devices: directory.map(row => ({ ...row })) };
+    };
+    app.settings.relays.connection = () => ({
+      getWsUrl: () => 'ws://relay.invalid/api/device-link/ws',
+      getToken: async () => 'test-relay-credential',
+    });
+  }
+  const originalReport = app.report.bind(app);
+  app.report = error => {
+    reported.push(error);
+    return originalReport(error);
+  };
+  const originalOpenDevice = app.openDevice.bind(app);
+  app.openDevice = (...args) => {
+    openDeviceCalls.push(args);
+    return originalOpenDevice(...args);
+  };
+  const originalEnterTask = app.enterTask.bind(app);
+  app.enterTask = (...args) => {
+    enterTaskCalls.push(args);
+    return originalEnterTask(...args);
+  };
+  let recoverSettled = Promise.withResolvers();
+  const originalRecover = app.recover.bind(app);
+  app.recover = () => originalRecover().finally(() => recoverSettled.resolve());
+  const shared = { sharedTaskId: 'share-b', sessionId: 'task-b', ownerAccountId: 'other', hostDeviceId: 'foreign' };
+  const sharedPeer = JSON.stringify([shared.sharedTaskId, 'host', null, shared.hostDeviceId]).padEnd(129, '~');
+  app.start();
+  if (customRelay) {
+    app.client.onSeparateCrossAccountStatus?.(status => {
+      if (status === 'online') crossAccountOnline.resolve();
+    });
+  }
+  t.after(() => {
+    app.client?.stop();
+    delete globalThis.harmonyPorts;
+  });
+  const goCrossAccountOnline = async () => {
+    crossAccountReleased = true;
+    flushList(pendingCrossAccountSockets);
+    if (customRelay) await crossAccountOnline.promise;
+    await new Promise(resolve => setImmediate(resolve));
+  };
+  const goPrimaryOnline = async () => {
+    primaryReleased = true;
+    flushList(pendingPrimarySockets);
+    await recoverSettled.promise;
+    await new Promise(resolve => setImmediate(resolve));
+  };
+  const goOnline = async () => {
+    if (customRelay) await goCrossAccountOnline();
+    await goPrimaryOnline();
+  };
+  const disconnect = () => {
+    primaryReleased = false;
+    crossAccountReleased = false;
+    recoverSettled = Promise.withResolvers();
+    crossAccountOnline = Promise.withResolvers();
+    app.client.stop();
+  };
+  const reconnect = async () => {
+    primaryReleased = true;
+    crossAccountReleased = true;
+    app.client.start();
+    if (customRelay) {
+      flushList(pendingCrossAccountSockets);
+      await crossAccountOnline.promise;
+    }
+    flushList(pendingPrimarySockets);
+    await recoverSettled.promise;
+    await new Promise(resolve => setImmediate(resolve));
+  };
+  if (startCrossAccountOnline && customRelay) {
+    await crossAccountOnline.promise;
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  if (startOnline) {
+    await recoverSettled.promise;
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  return {
+    app,
+    shared,
+    sharedPeer,
+    goOnline,
+    goPrimaryOnline,
+    goCrossAccountOnline,
+    disconnect,
+    reconnect,
+    getDirectoryCalls: () => directoryCalls,
+    getSharedTaskListCalls: () => sharedTaskListCalls,
+    openDeviceCalls,
+    enterTaskCalls,
+    subscribedTopics,
+    reported,
+  };
+}
+
+test('Harmony custom relay online opens own task link with message focus and shared task link', async t => {
+  const shared = { sharedTaskId: 'share-b', sessionId: 'task-b', ownerAccountId: 'other', hostDeviceId: 'foreign' };
+  const { app, sharedPeer } = await relayRecoveryFixture(t, { customRelay: true, startOnline: true, sharedTasks: [shared] });
+  const beforeRevision = app.state.invitationRevision || 0;
+
+  app.external({ taskLink: { host: 'a', task: 'local-worker', message: 'example-message' } });
+  await app.openNotification();
+  assert.equal(app.state.device, 'a');
+  assert.equal(app.state.task, 'local-worker');
+  assert.equal(app.state.focusClientId, 'example-message');
+
+  await app.back();
+  app.external({ taskLink: { host: sharedPeer, task: 'task-b', message: 'target' } });
+  await app.openNotification();
+  assert.deepEqual(app.guestTarget, { id: 'share-b', task: 'task-b', host: 'foreign', message: 'target' });
+  assert.equal(app.state.invitationRevision, beforeRevision + 1);
+});
+
+test('Harmony custom relay pending task link and shared link before online open target without stalling directoryStatus', async t => {
+  const own = await relayRecoveryFixture(t, { customRelay: true, startOnline: false });
+  own.app.external({ taskLink: { host: 'a', task: 'local-worker', message: 'example-message' } });
+  await own.goOnline();
+  assert.equal(own.app.state.device, 'a');
+  assert.equal(own.app.state.task, 'local-worker');
+  assert.equal(own.app.state.focusClientId, 'example-message');
+  assert.equal(own.app.state.directoryStatus, 'ready');
+  assert.equal(own.getDirectoryCalls(), 1);
+  assert.equal(own.openDeviceCalls.length, 1);
+  assert.equal(own.enterTaskCalls.length, 1);
+
+  const shared = { sharedTaskId: 'share-b', sessionId: 'task-b', ownerAccountId: 'other', hostDeviceId: 'foreign' };
+  const guest = await relayRecoveryFixture(t, { customRelay: true, startOnline: false, sharedTasks: [shared] });
+  guest.app.external({ taskLink: { host: guest.sharedPeer, task: 'task-b', message: 'target' } });
+  await guest.goOnline();
+  assert.deepEqual(guest.app.guestTarget, { id: 'share-b', task: 'task-b', host: 'foreign', message: 'target' });
+  assert.equal(guest.app.state.invitationRevision, 1);
+  assert.equal(guest.app.state.directoryStatus, 'ready');
+  assert.equal(guest.getDirectoryCalls(), 1);
+  assert.equal(guest.app.state.device, '');
+  assert.equal(guest.openDeviceCalls.length, 0);
+  assert.equal((guest.app.state.homeIndex || []).some(row => row.host === 'a' && row.id === 'task-a'), true);
+});
+
+test('Harmony custom relay ignores pending legacy task push before online and still syncs directory and home', async t => {
+  const { app, goOnline, getDirectoryCalls } = await relayRecoveryFixture(t, { customRelay: true, startOnline: false });
+  app.external({ target: { owner: 'owner', host: 'a', task: 'local-worker' } });
+  await goOnline();
+  assert.equal(app.state.task, '');
+  assert.equal(app.state.directoryStatus, 'ready');
+  assert.equal(getDirectoryCalls(), 1);
+  assert.equal(app.state.device, 'a');
+  assert.equal((app.state.homeIndex || []).some(row => row.host === 'a' && row.id === 'task-a'), true);
+
+  app.external({ target: { owner: 'owner', host: 'a', task: 'local-worker' } });
+  await app.openNotification();
+  assert.equal(app.state.task, '');
+  assert.equal(getDirectoryCalls(), 1);
+});
+
+test('Harmony official relay pending shared task link before online finishes directory recovery on success and linkTarget error', async t => {
+  const shared = { sharedTaskId: 'share-b', sessionId: 'task-b', ownerAccountId: 'other', hostDeviceId: 'foreign' };
+  const ok = await relayRecoveryFixture(t, { customRelay: false, startOnline: false, sharedTasks: [shared] });
+  ok.app.external({ taskLink: { host: ok.sharedPeer, task: 'task-b', message: 'target' } });
+  await ok.goOnline();
+  assert.deepEqual(ok.app.guestTarget, { id: 'share-b', task: 'task-b', host: 'foreign', message: 'target' });
+  assert.equal(ok.app.state.invitationRevision, 1);
+  assert.equal(ok.app.state.directoryStatus, 'ready');
+  assert.equal(ok.getDirectoryCalls(), 1);
+  assert.equal(ok.app.state.device, '');
+  assert.equal(ok.openDeviceCalls.length, 0);
+  assert.equal(ok.reported.length, 0);
+  assert.equal((ok.app.state.homeIndex || []).some(row => row.host === 'a' && row.id === 'task-a'), true);
+
+  const failed = await relayRecoveryFixture(t, { customRelay: false, startOnline: false, sharedTasks: [] });
+  failed.app.external({ taskLink: { host: failed.sharedPeer, task: 'missing-task', message: 'target' } });
+  await failed.goOnline();
+  assert.equal(failed.app.guestTarget, undefined);
+  assert.equal(failed.app.state.directoryStatus, 'ready');
+  assert.equal(failed.getDirectoryCalls(), 1);
+  assert.equal(failed.app.state.device, 'a');
+  assert.equal((failed.app.state.homeIndex || []).some(row => row.host === 'a' && row.id === 'task-a'), true);
+  assert.equal(failed.reported.length, 1);
+  assert.equal(failed.reported[0]?.feedbackKey, 'guest_closed');
+  assert.ok(failed.app.state.error);
+});
+
+test('Harmony official relay task push and chat notification keep single directory read and existing routing', async t => {
+  const push = await relayRecoveryFixture(t, { customRelay: false, startOnline: false });
+  push.app.external({ target: { owner: 'owner', host: 'a', task: 'local-worker' } });
+  await push.goOnline();
+  assert.equal(push.app.state.device, 'a');
+  assert.equal(push.app.state.task, 'local-worker');
+  assert.equal(push.app.state.directoryStatus, 'ready');
+  assert.equal(push.getDirectoryCalls(), 1);
+  assert.equal(push.openDeviceCalls.length, 1);
+  assert.equal(push.enterTaskCalls.length, 1);
+
+  const chat = await relayRecoveryFixture(t, { customRelay: false, startOnline: false });
+  const chatTargets = [];
+  chat.app.routeChatNotification = async target => {
+    chatTargets.push(target);
+  };
+  chat.app.notification = { owner: 'owner', chatActorId: 'actor-1', conversationId: 'conv-1' };
+  await chat.goOnline();
+  assert.deepEqual(chat.app.notification, { owner: 'owner', chatActorId: 'actor-1', conversationId: 'conv-1' });
+  assert.equal(chat.app.state.directoryStatus, 'ready');
+  assert.equal(chat.getDirectoryCalls(), 1);
+  assert.equal(chat.app.state.device, 'a');
+  await chat.app.openNotification();
+  assert.deepEqual(chatTargets, [{ owner: 'owner', chatActorId: 'actor-1', conversationId: 'conv-1' }]);
+  assert.equal(chat.getDirectoryCalls(), 1);
+});
+
+for (const customRelay of [true, false]) {
+  test('Harmony ' + (customRelay ? 'custom' : 'official') + ' relay reconnect with shared link keeps guest target and reattaches open task', async t => {
+    const shared = { sharedTaskId: 'share-b', sessionId: 'task-b', ownerAccountId: 'other', hostDeviceId: 'foreign' };
+    const {
+      app,
+      sharedPeer,
+      disconnect,
+      reconnect,
+      getDirectoryCalls,
+      openDeviceCalls,
+      subscribedTopics,
+    } = await relayRecoveryFixture(t, { customRelay, startOnline: true, sharedTasks: [shared] });
+
+    await app.openTask('task-a');
+    assert.equal(app.state.device, 'a');
+    assert.equal(app.state.task, 'task-a');
+    assert.equal(app.state.linked, true);
+    assert.equal(subscribedTopics.includes('session:task-a'), true);
+
+    subscribedTopics.length = 0;
+    const beforeDirectoryCalls = getDirectoryCalls();
+    const beforeOpenDeviceCalls = openDeviceCalls.length;
+    disconnect();
+    assert.equal(app.state.linked, false);
+
+    app.external({ taskLink: { host: sharedPeer, task: 'task-b', message: 'target' } });
+    await reconnect();
+
+    assert.deepEqual(app.guestTarget, { id: 'share-b', task: 'task-b', host: 'foreign', message: 'target' });
+    assert.equal(app.state.invitationRevision, 1);
+    assert.equal(app.state.device, 'a');
+    assert.equal(app.state.task, 'task-a');
+    assert.equal(app.state.linked, true);
+    assert.equal(app.taskWatch?.subscribed, true);
+    assert.equal(subscribedTopics.includes('session:task-a'), true);
+    assert.equal(app.state.directoryStatus, 'ready');
+    assert.equal(getDirectoryCalls() - beforeDirectoryCalls, 1);
+    assert.equal(openDeviceCalls.length, beforeOpenDeviceCalls);
+  });
+}
+
+test('Harmony custom relay defers shared task link until separate official connection is online without repeating directory read', async t => {
+  const shared = { sharedTaskId: 'share-b', sessionId: 'task-b', ownerAccountId: 'other', hostDeviceId: 'foreign' };
+  const {
+    app,
+    sharedPeer,
+    goPrimaryOnline,
+    goCrossAccountOnline,
+    getDirectoryCalls,
+    getSharedTaskListCalls,
+    reported,
+  } = await relayRecoveryFixture(t, { customRelay: true, startOnline: false, startCrossAccountOnline: false, sharedTasks: [shared] });
+
+  app.external({ taskLink: { host: sharedPeer, task: 'task-b', message: 'target' } });
+  await goPrimaryOnline();
+  assert.equal(app.state.directoryStatus, 'ready');
+  assert.equal(getDirectoryCalls(), 1);
+  assert.equal(app.guestTarget, undefined);
+  assert.equal(app.state.invitationRevision || 0, 0);
+  assert.equal(getSharedTaskListCalls(), 0);
+  assert.equal(reported.length, 0);
+
+  await goCrossAccountOnline();
+  assert.deepEqual(app.guestTarget, { id: 'share-b', task: 'task-b', host: 'foreign', message: 'target' });
+  assert.equal(app.state.invitationRevision, 1);
+  assert.equal(getDirectoryCalls(), 1);
+  assert.equal(getSharedTaskListCalls(), 1);
+  assert.equal(reported.length, 0);
+});
+
+test('Harmony custom relay opens shared task link immediately when official connection comes online first', async t => {
+  const shared = { sharedTaskId: 'share-b', sessionId: 'task-b', ownerAccountId: 'other', hostDeviceId: 'foreign' };
+  const {
+    app,
+    sharedPeer,
+    goPrimaryOnline,
+    goCrossAccountOnline,
+    getDirectoryCalls,
+    reported,
+  } = await relayRecoveryFixture(t, { customRelay: true, startOnline: false, startCrossAccountOnline: false, sharedTasks: [shared] });
+
+  app.external({ taskLink: { host: sharedPeer, task: 'task-b', message: 'target' } });
+  await goCrossAccountOnline();
+  await goPrimaryOnline();
+  assert.deepEqual(app.guestTarget, { id: 'share-b', task: 'task-b', host: 'foreign', message: 'target' });
+  assert.equal(app.state.invitationRevision, 1);
+  assert.equal(app.state.directoryStatus, 'ready');
+  assert.equal(getDirectoryCalls(), 1);
+  assert.equal(reported.length, 0);
+});
+
+test('Harmony custom relay discards deferred shared link on newer link, user navigation, or account switch', async t => {
+  const shared = { sharedTaskId: 'share-b', sessionId: 'task-b', ownerAccountId: 'other', hostDeviceId: 'foreign' };
+
+  const replaced = await relayRecoveryFixture(t, { customRelay: true, startOnline: false, startCrossAccountOnline: false, sharedTasks: [shared] });
+  replaced.app.external({ taskLink: { host: replaced.sharedPeer, task: 'task-b', message: 'old' } });
+  await replaced.goPrimaryOnline();
+  replaced.app.external({ taskLink: { host: 'a', task: 'local-worker', message: 'example-message' } });
+  await replaced.app.openNotification();
+  await replaced.goCrossAccountOnline();
+  assert.equal(replaced.app.state.task, 'local-worker');
+  assert.equal(replaced.app.guestTarget, undefined);
+  assert.equal(replaced.app.state.invitationRevision || 0, 0);
+
+  const navigated = await relayRecoveryFixture(t, { customRelay: true, startOnline: false, startCrossAccountOnline: false, sharedTasks: [shared] });
+  navigated.app.external({ taskLink: { host: navigated.sharedPeer, task: 'task-b', message: 'old' } });
+  await navigated.goPrimaryOnline();
+  await navigated.app.openTask('task-a');
+  await navigated.goCrossAccountOnline();
+  assert.equal(navigated.app.state.task, 'task-a');
+  assert.equal(navigated.app.guestTarget, undefined);
+  assert.equal(navigated.app.state.invitationRevision || 0, 0);
+
+  const switched = await relayRecoveryFixture(t, { customRelay: true, startOnline: false, startCrossAccountOnline: false, sharedTasks: [shared] });
+  switched.app.external({ taskLink: { host: switched.sharedPeer, task: 'task-b', message: 'old' } });
+  await switched.goPrimaryOnline();
+  await switched.app.clearAccount(false, true);
+  assert.equal(switched.app.deferredSharedLink, undefined);
+  assert.equal(switched.app.guestTarget, undefined);
+  assert.equal(switched.reported.length, 0);
+});
+
+test('Harmony custom relay times out deferred shared link once after 15s and ignores later official online', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const shared = { sharedTaskId: 'share-b', sessionId: 'task-b', ownerAccountId: 'other', hostDeviceId: 'foreign' };
+  const {
+    app,
+    sharedPeer,
+    goPrimaryOnline,
+    goCrossAccountOnline,
+    reported,
+  } = await relayRecoveryFixture(t, { customRelay: true, startOnline: false, startCrossAccountOnline: false, sharedTasks: [shared] });
+
+  app.external({ taskLink: { host: sharedPeer, task: 'task-b', message: 'target' } });
+  await goPrimaryOnline();
+  assert.equal(reported.length, 0);
+  assert.equal(app.guestTarget, undefined);
+
+  t.mock.timers.tick(15_000);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(reported.length, 1);
+  assert.ok(app.state.error);
+  assert.equal(app.guestTarget, undefined);
+
+  t.mock.timers.reset();
+  app.client.crossAccountConnection().connectNow('test');
+  await goCrossAccountOnline();
+  assert.equal(app.guestTarget, undefined);
+  assert.equal(app.state.invitationRevision || 0, 0);
+  assert.equal(reported.length, 1);
+});
+
+test('Harmony custom relay hostless links open own tasks immediately and defer missing tasks until official online', async t => {
+  const shared = { sharedTaskId: 'share-b', sessionId: 'task-b', ownerAccountId: 'other', hostDeviceId: 'foreign' };
+
+  const local = await relayRecoveryFixture(t, { customRelay: true, startOnline: false, startCrossAccountOnline: false, sharedTasks: [shared] });
+  local.app.external({ taskLink: { task: 'local-worker', message: 'example-message' } });
+  await local.goPrimaryOnline();
+  assert.equal(local.app.state.device, 'a');
+  assert.equal(local.app.state.task, 'local-worker');
+  assert.equal(local.app.state.focusClientId, 'example-message');
+  assert.equal(local.app.guestTarget, undefined);
+  assert.equal(local.getDirectoryCalls(), 1);
+  assert.equal(local.reported.length, 0);
+
+  for (const message of ['target', '']) {
+    const remote = await relayRecoveryFixture(t, { customRelay: true, startOnline: false, startCrossAccountOnline: false, sharedTasks: [shared] });
+    remote.app.external({ taskLink: { task: 'task-b', message } });
+    await remote.goPrimaryOnline();
+    assert.equal(remote.app.state.directoryStatus, 'ready');
+    assert.equal(remote.getDirectoryCalls(), 1);
+    assert.equal(remote.app.guestTarget, undefined);
+    assert.equal(remote.reported.length, 0);
+
+    await remote.goCrossAccountOnline();
+    assert.deepEqual(remote.app.guestTarget, { id: 'share-b', task: 'task-b', host: 'foreign', message });
+    assert.equal(remote.app.state.invitationRevision, 1);
+    assert.equal(remote.getDirectoryCalls(), 1);
+    assert.equal(remote.reported.length, 0);
+  }
 });

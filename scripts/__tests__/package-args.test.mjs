@@ -164,6 +164,9 @@ test('有版本打包缺省用已评审的 pin,并写进 build-info', () => {
   const vendors = { mode: 'latest', changes: [], gate: [], components: { claude: { version: '2.1.321' } } };
   assert.deepEqual(buildBuildInfo({ ...base, vendors }).vendors, vendors);
   assert.equal(buildBuildInfo(base).vendors, null);
+  assert.equal(buildBuildInfo({ ...base, managedHost: true }).managedHostSwitch, 'off');
+  assert.equal(buildBuildInfo({ ...base, managedHost: true, managedHostSwitch: 'stop' }).managedHostSwitch, 'stop');
+  assert.equal(buildBuildInfo(base).managedHostSwitch, null);
 });
 
 test('--stage build 只用于 macOS 有版本打包,签名机按 pending build-info 改写', () => {
@@ -631,7 +634,7 @@ test('带 Host 启动检查仅对 macOS 放行，普通包与 Windows/Linux 带 
 test('build-info 的 managedHost:按打包时是否传 --managed-host 写入,旧包按 false,非布尔报错', () => {
   const base = { version: '1.2.3', versionless: false, region: 'global', platform: 'darwin', arch: 'arm64', files: [], signing: { mode: 'pending', webAuthnAppleTeamId: null } };
   const withHost = parsePackageArgs(['--version', '1.2.3', '--arch', 'arm64', '--region', 'global', '--stage', 'build',
-    '--managed-host', '/tmp/host', '--managed-host-key', '/tmp/key'], { platform: 'darwin', arch: 'arm64' });
+    '--managed-host', '/tmp/host', '--managed-host-key', '/tmp/key', '--managed-host-sha256', 'd'.repeat(64)], { platform: 'darwin', arch: 'arm64' });
   assert.equal(buildBuildInfo({ ...base, managedHost: Boolean(withHost.managedHost) }).managedHost, true);
   assert.equal(buildBuildInfo(base).managedHost, false);
   assert.equal(buildBuildInfo({ ...base, managedHost: 'true' }).managedHost, false);

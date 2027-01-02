@@ -204,6 +204,7 @@ export interface SelfHostedRelayState {
   agentNetIdentityRefusedReason?: 'reenrollment-approval' | 'identity-unreadable' | 'enrollment-untrusted' | 'refused';
   agentNetLocalCredentialsUnreadable?: { identity: boolean; sharingVault: boolean } | null;
   available: boolean;
+  unsupported?: true;
   mode: 'official' | 'self-hosted';
   relay: {
     name: string;

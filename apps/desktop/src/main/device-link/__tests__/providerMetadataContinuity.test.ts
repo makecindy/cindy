@@ -45,6 +45,7 @@ import { invokeProviderMetadataContinuity as read, invalidateProviderMetadataCon
   invalidateProviderDirectoryContinuity, isTemporaryProviderMetadataFailure,
   readProviderDirectoryContinuity, captureProviderMetadataContinuityScope, onProviderDirectoryDenied, onProviderMetadataDenied,
   providerDirectoryGeneration, handleProviderMetadataSourcePush, expireProviderMetadataFreshness } from '../providerMetadataContinuity.js';
+import { replacePoolTargets, type PoolTarget } from '../agentNetPoolTarget.js';
 import { metadataScopeChangeOf } from '../metadataScopeChange.js';
 
 beforeEach(() => {
@@ -1682,5 +1683,59 @@ describe('controlled routed catalog continuity', () => {
       .resolves.toBe(livePrecondition);
     resolveLiveSibling({ ok: true, result: { availableModels: [{ id: 'live-ok' }] } });
     await expect(liveSibling).resolves.toMatchObject({ ok: true, result: { availableModels: [{ id: 'live-ok' }] } });
+  });
+
+  it('invalidates and expires routed share entries on pushes and reconnects from mapped pool peers without affecting siblings', async () => {
+    const poolTarget: PoolTarget = {
+      pin: { certificate: {} as PoolTarget['pin']['certificate'], signature: 'test-sig' },
+      resourceId: 'pool-44444444-4444-4444-8444-444444444444',
+      networkId: 'account:pool',
+      rootPublicKey: 'A'.repeat(43),
+      hostDeviceId: 'pool-host',
+      memberId: 'member-1',
+      providerId: 'openai',
+      hostDeviceOnline: true,
+    };
+    const poolPeer = providerShareHostPeer(poolTarget.resourceId, poolTarget.hostDeviceId);
+    replacePoolTargets(new Map([['a', poolTarget]]));
+    try {
+      const shareARequest = vi.fn(catalog);
+      const shareBRequest = vi.fn(catalog);
+      await read('B', CONTROLLED_MODEL_CATALOG_CHANNEL, routedRead('share:a'), shareARequest);
+      await read('B', CONTROLLED_MODEL_CATALOG_CHANNEL, routedRead('share:b'), shareBRequest);
+      expect(shareARequest).toHaveBeenCalledTimes(1);
+      expect(shareBRequest).toHaveBeenCalledTimes(1);
+
+      expect(handleProviderMetadataSourcePush({
+        v: 1,
+        kind: 'push',
+        src: poolPeer,
+        payload: { channel: 'maker:provider:changed' },
+      })).toBe(true);
+      await read('B', CONTROLLED_MODEL_CATALOG_CHANNEL, routedRead('share:a'), shareARequest);
+      await read('B', CONTROLLED_MODEL_CATALOG_CHANNEL, routedRead('share:b'), shareBRequest);
+      expect(shareARequest).toHaveBeenCalledTimes(2);
+      expect(shareBRequest).toHaveBeenCalledTimes(1);
+
+      expireProviderMetadataFreshness(poolPeer);
+      await read('B', CONTROLLED_MODEL_CATALOG_CHANNEL, routedRead('share:a'), shareARequest);
+      await read('B', CONTROLLED_MODEL_CATALOG_CHANNEL, routedRead('share:b'), shareBRequest);
+      expect(shareARequest).toHaveBeenCalledTimes(3);
+      expect(shareBRequest).toHaveBeenCalledTimes(1);
+
+      expect(handleProviderMetadataSourcePush({
+        v: 1,
+        kind: 'push',
+        src: poolPeer,
+        payload: { channel: 'maker:provider:changed', payload: { providerContinuity: { stale: true, remainingMs: 0 } } },
+      })).toBe(true);
+      await pastFreshWindow();
+      await expect(read('B', CONTROLLED_MODEL_CATALOG_CHANNEL, routedRead('share:a'), async () => { throw failure(); }))
+        .rejects.toThrow('NOT_CONNECTED');
+      await expect(read('B', CONTROLLED_MODEL_CATALOG_CHANNEL, routedRead('share:b'), async () => { throw failure(); }))
+        .resolves.toMatchObject({ ok: true, result: { providerContinuity: { stale: true } } });
+    } finally {
+      replacePoolTargets(new Map());
+    }
   });
 });

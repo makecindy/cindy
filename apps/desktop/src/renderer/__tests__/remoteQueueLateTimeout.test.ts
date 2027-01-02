@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { sharedTaskHostPeer } from '@cindy/device-link';
+import { PEER_OFFLINE_UNCONFIRMED_MESSAGE, sharedTaskHostPeer } from '@cindy/device-link';
 
 import type { AgentInputProjection, AgentInputQueuedMessage } from '../../shared/agentInputQueue';
 import type { Session } from '@/lib/ccAgent.types';
@@ -752,6 +752,8 @@ describe('shared-task peer', () => {
     ['sends once after reconnecting when the input never left this computer', `${notReached} (request not sent)`, ['one', 'two']],
     ['sends once when that error crossed the window boundary', throughWindow(`${notReached} (request not sent)`), ['one', 'two']],
     ['does not resend on its own when the input may have left this computer', notReached, []],
+    ['does not resend on its own when the host went offline before confirming', `[DEVICE_LINK_NOT_CONNECTED] ${PEER_OFFLINE_UNCONFIRMED_MESSAGE}`, []],
+    ['does not resend when that error crossed the window boundary', throughWindow(`[DEVICE_LINK_NOT_CONNECTED] ${PEER_OFFLINE_UNCONFIRMED_MESSAGE}`), []],
     ['is not misled by an attachment name', throughWindow('[DEVICE_LINK_MEDIA_TRANSFER_FAILED] upload failed: notes (request not sent).pdf'), []],
     ['is not misled by an attachment name in a connection error', throughWindow('[DEVICE_LINK_NOT_CONNECTED] upload failed: notes (request not sent)'), []],
     ['is not misled by text the host returned', throughWindow('Plugin stopped (request not sent)'), []],
@@ -770,5 +772,6 @@ describe('shared-task peer', () => {
     available = true;
     await advance(60_000);
     expect(host.map((row) => row.text)).toEqual(delivered);
+    if (!delivered.length) expect(makerChatStore.getSnapshot(sessionId).pendingQueue.map((row) => row.text)).toEqual(['one', 'two']);
   });
 });

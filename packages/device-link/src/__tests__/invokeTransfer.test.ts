@@ -456,6 +456,86 @@ describe('invoke result delta', () => {
     expect(nonCompactSecond.sent).toMatchObject({ ok: true, result: null, transfer: { notModified: true } });
   });
 
+  describe('with a schedule index of several thousand rows', () => {
+    const indexRead = { channel: 'maker:schedule:list-sidebar-index-runs', args: [] };
+    const sessionsRead = { channel: 'local-db:sessions:list', args: [200, 'active', { includePinned: true }] };
+    const runs = Array.from({ length: 4_400 }, (_, i) => ({
+      runId: createHash('sha256').update(`run-${i}`).digest('hex').slice(0, 36),
+      scheduleId: createHash('sha256').update(`schedule-${i % 250}`).digest('hex').slice(0, 36),
+      scheduleName: `Follow-up automation ${i % 250}`,
+      scheduleStatus: 'expired',
+      scheduleSource: 'user',
+      workingDir: '/Users/user/code/project-a',
+      sessionId: createHash('sha256').update(`session-${i}`).digest('hex').slice(0, 36),
+      status: 'success',
+      costAttribution: 'exact',
+      readAt: 1_790_000_000_000 + i * 977,
+      firedAt: 1_790_000_000_000 + i * 971,
+    }));
+    const indexAt = (revision: number) => ({
+      runs: runs.map((run, i) => (i === revision ? { ...run, readAt: run.readAt + revision } : run)),
+      inflightRunIds: [],
+      inflightPolicies: [],
+    });
+    const otherLists = [
+      sessionsRead,
+      { channel: 'maker:schedule:list', args: [null, { summaryOnly: true }] },
+      { channel: 'maker:remote-resources:list', args: [{ collection: 'bots' }] },
+    ];
+    const rowsAt = (revision: number) => Array.from({ length: 560 }, (_, i) => ({
+      id: `row-${i}`,
+      title: i === revision ? `Renamed ${revision}` : `Task ${i}`,
+      preview: 'preview text '.repeat(55),
+    }));
+    const connect = (bases = new InvokeDeltaBases(), cache = new InvokeResultCache(codec), src = 'controller') => {
+      const inbound = new InboundInvokeTransferOptions();
+      let seq = 0;
+      const read = (request: { channel: string; args: unknown[] }, result: unknown) => {
+        const prepared = cache.prepare('desktop', request);
+        const id = `read-${++seq}`;
+        inbound.record(src, id, prepared.payload);
+        const sent = encodeInvokeResultTransfer(inbound.get(src, id)!, { ok: true, result }, codec, { src, bases });
+        expect(prepared.decode(sent)).toEqual({ ok: true, result });
+        return { transfer: sent.ok ? sent.transfer : undefined, tagged: prepared.payload.transfer?.ifNoneMatch !== undefined };
+      };
+      return { bases, cache, read };
+    };
+
+    it('keeps sending changes as patches while the other lists refresh in between', () => {
+      const { read } = connect();
+      read(indexRead, indexAt(0));
+      for (const request of otherLists) read(request, rowsAt(0));
+      for (let revision = 1; revision <= 4; revision += 1) {
+        expect(read(indexRead, indexAt(revision)).transfer?.delta, `index ${revision}`).toBeDefined();
+        for (const request of otherLists) {
+          expect(read(request, rowsAt(revision)).transfer?.delta, `${request.channel} ${revision}`).toBeDefined();
+        }
+      }
+    });
+
+    it('keeps the newest index base of each controller when several are connected', () => {
+      const bases = new InvokeDeltaBases();
+      const controllers = ['laptop', 'tablet', 'phone'].map((src) => connect(bases, new InvokeResultCache(codec), src));
+      for (const { read } of controllers) read(indexRead, indexAt(0));
+      for (let revision = 1; revision <= 2; revision += 1) {
+        for (const { read } of controllers) expect(read(indexRead, indexAt(revision)).transfer?.delta).toBeDefined();
+      }
+    });
+
+    it('keeps list bases on the controller while many message pages are opened', () => {
+      const { cache, read } = connect();
+      read(indexRead, indexAt(0));
+      const page = { rows: 'message text '.repeat(4_000) };
+      for (let i = 0; i < 100; i += 1) {
+        const prepared = cache.prepare('desktop', { channel: 'local-db:messages:view', args: [`session-${i}`] });
+        prepared.decode(encodeInvokeResultTransfer({ gzip: 1 }, { ok: true, result: page }, codec));
+      }
+      const reread = read(indexRead, indexAt(1));
+      expect(reread.tagged).toBe(true);
+      expect(reread.transfer?.delta).toBeDefined();
+    });
+  });
+
   it('applies row-level delta, fallbacks, legacy compat and multi-collection bases for maker:remote-resources:list', () => {
     const bases = new InvokeDeltaBases();
     const inbound = new InboundInvokeTransferOptions();

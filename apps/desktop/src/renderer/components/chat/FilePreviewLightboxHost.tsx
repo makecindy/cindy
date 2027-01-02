@@ -44,6 +44,7 @@ export type FilePreviewRequest =
       filePath: string;
       fileName?: string;
       initialLine?: number;
+      initialFragment?: string;
       triggerRef?: RefObject<HTMLElement | null>;
       file: ChatSessionFileContextValue;
     }
@@ -196,6 +197,7 @@ export function FilePreviewLightboxProvider({ children }: { children?: ReactNode
             filePath={preview.filePath}
             fileName={preview.fileName}
             initialLine={preview.initialLine}
+            initialFragment={preview.initialFragment}
             triggerRef={preview.triggerRef}
             onClose={close}
             refreshToken={refreshToken}

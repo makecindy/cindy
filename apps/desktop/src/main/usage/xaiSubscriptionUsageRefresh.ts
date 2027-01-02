@@ -1,4 +1,5 @@
 import type { XaiSubscriptionUsageSnapshot } from '../../shared/xaiSubscriptionUsage.js';
+import type { createGrokOAuthService } from '../maker-host/grok-oauth-login.js';
 import {
   ADAPTIVE_QUOTA_TIERS,
   MANUAL_QUOTA_REFRESH_COOLDOWN_MS,
@@ -11,11 +12,33 @@ import {
 
 export interface XaiSubscriptionCredentialInfo {
   accessToken: string;
+  loginGeneration: number;
+  renewalPending: boolean;
+}
+
+export type XaiUsageLogin = Pick<
+  ReturnType<typeof createGrokOAuthService>,
+  'getGrokAccessToken' | 'getGrokOAuthCredentialGeneration' | 'isGrokRenewalPending'
+>;
+
+export async function readXaiUsageCredentials(
+  login: XaiUsageLogin,
+  providerId: string,
+  options: { trigger: 'user' | 'background' },
+): Promise<XaiSubscriptionCredentialInfo | null> {
+  const accessToken = await login.getGrokAccessToken(providerId, options);
+  if (!accessToken) return null;
+  return {
+    accessToken,
+    loginGeneration: login.getGrokOAuthCredentialGeneration(providerId),
+    renewalPending: login.isGrokRenewalPending(providerId, accessToken),
+  };
 }
 
 interface XaiSubscriptionUsageRefreshDeps {
-  readCredentials(): Promise<XaiSubscriptionCredentialInfo | null>;
+  readCredentials(options: { trigger: 'user' | 'background' }): Promise<XaiSubscriptionCredentialInfo | null>;
   hasCredentials?(): boolean;
+  loginGeneration(): number | null;
   fetchSnapshot(
     args: XaiSubscriptionCredentialInfo,
   ): Promise<XaiSubscriptionUsageSnapshot | 'empty' | null>;
@@ -89,10 +112,12 @@ export function createXaiSubscriptionUsageReader(
   let hadCredentials = false;
   let noCredentialsUntil = 0;
   let refreshGeneration = 0;
+  let snapshotLogin: number | null = null;
+  let keptLogin: number | null = null;
 
-  async function readCredentialsSafe(): Promise<XaiSubscriptionCredentialInfo | null> {
+  async function readCredentialsSafe(userInitiated = false): Promise<XaiSubscriptionCredentialInfo | null> {
     try {
-      return await deps.readCredentials();
+      return await deps.readCredentials({ trigger: userInitiated ? 'user' : 'background' });
     } catch (err) {
       deps.onRefreshError(err);
       return null;
@@ -102,6 +127,8 @@ export function createXaiSubscriptionUsageReader(
   async function clearCachedSnapshot(opts: { resetThrottle: boolean }): Promise<void> {
     refreshGeneration += 1;
     queuedReplay = false;
+    snapshotLogin = null;
+    keptLogin = null;
     if (opts.resetThrottle) {
       lastRefreshAt = 0;
       lastAttemptAt = 0;
@@ -116,6 +143,20 @@ export function createXaiSubscriptionUsageReader(
     } catch (err) {
       deps.onRefreshError(err);
     }
+  }
+
+  function isLoginReplaced(since: number): boolean {
+    try {
+      const login = deps.loginGeneration();
+      return login !== null && login !== since;
+    } catch (err) {
+      deps.onRefreshError(err);
+      return false;
+    }
+  }
+
+  async function dropIfLoginReplaced(): Promise<void> {
+    if (keptLogin !== null && isLoginReplaced(keptLogin)) await clearCachedSnapshot({ resetThrottle: true });
   }
 
   function markSuccessSettled(): void {
@@ -139,6 +180,7 @@ export function createXaiSubscriptionUsageReader(
     generation: number,
     attemptSeq: number,
   ): Promise<void> {
+    snapshotLogin ??= credentials.loginGeneration;
     try {
       let recoverBilling: (() => void) | undefined;
       try {
@@ -171,6 +213,8 @@ export function createXaiSubscriptionUsageReader(
           try { recoverBilling(); } catch (err) { deps.onRefreshError(err); }
         }
       }
+      snapshotLogin = credentials.loginGeneration;
+      keptLogin = null;
       await deps.recordSnapshot(result);
       markSuccessSettled();
       refreshedActivitySeq = Math.max(refreshedActivitySeq, attemptSeq);
@@ -178,14 +222,20 @@ export function createXaiSubscriptionUsageReader(
     } catch (err) {
       if (generation !== refreshGeneration) return;
       if (deps.isUnauthorizedError(err)) {
-        await clearCachedSnapshot({ resetThrottle: false });
+        if (isLoginReplaced(credentials.loginGeneration)) {
+          await clearCachedSnapshot({ resetThrottle: true });
+          return;
+        }
+        const keepSnapshot = credentials.renewalPending && snapshotLogin === credentials.loginGeneration;
+        if (keepSnapshot) keptLogin = credentials.loginGeneration;
+        else await clearCachedSnapshot({ resetThrottle: false });
         const now = deps.now();
         lastRefreshAt = now;
         lastAttemptAt = now;
         backoffMs = 0;
         backoffUntil = 0;
         refreshedActivitySeq = Math.max(refreshedActivitySeq, attemptSeq);
-        lastKnownResetsAtMs = [];
+        if (!keepSnapshot) lastKnownResetsAtMs = [];
         return;
       }
       if (deps.isRateLimitedError(err)) {
@@ -266,11 +316,13 @@ export function createXaiSubscriptionUsageReader(
       if (options?.cacheOnly) {
         if (deps.hasCredentials) {
           if (!hasCredentialsSafe()) return null;
+          await dropIfLoginReplaced();
           const cached = await deps.readCachedSnapshot();
           return hasCredentialsSafe() ? cached : null;
         }
         const credentials = await readCredentialsSafe();
         if (!credentials) return null;
+        await dropIfLoginReplaced();
         return deps.readCachedSnapshot();
       }
       const credentials = await readCredentialsSafe();
@@ -284,6 +336,7 @@ export function createXaiSubscriptionUsageReader(
       }
       noCredentialsUntil = 0;
       hadCredentials = true;
+      await dropIfLoginReplaced();
       const cached = await deps.readCachedSnapshot();
       startRefresh(credentials, { resetsAtMs: xaiResetTimesMs(cached) });
       return cached;
@@ -294,6 +347,7 @@ export function createXaiSubscriptionUsageReader(
       if (!manual && opts?.activity !== false) {
         activitySeq += 1;
       }
+      const replacedLoginDropped = dropIfLoginReplaced();
       const now = deps.now();
       if (inFlight) return;
       if (!manual && now < noCredentialsUntil) return;
@@ -309,13 +363,15 @@ export function createXaiSubscriptionUsageReader(
           });
       if (!allowed) return;
       void (async () => {
-        const credentials = await readCredentialsSafe();
+        await replacedLoginDropped;
+        const credentials = await readCredentialsSafe(manual);
         if (!credentials) {
           noCredentialsUntil = deps.now() + timing.activeThrottleMs;
           return;
         }
         noCredentialsUntil = 0;
         hadCredentials = true;
+        await dropIfLoginReplaced();
         startRefresh(credentials, manual ? { manual: true } : undefined);
       })();
     },

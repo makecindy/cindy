@@ -193,6 +193,7 @@
       "limitedUntil": "Sem quota até {{reset}}",
       "belowReserve": "Atingiu a reserva mínima de quota",
       "belowReservePercent": "Atingiu a reserva mínima de quota de {{percent}}%",
+      "quotaUnreadable": "Não é possível ler a quota deste modelo agora; nada foi enviado para proteger a reserva mínima de quota. Tente mais tarde",
       "tight": "A quota de 5 horas está quase cheia, por isso é ignorada por agora",
       "noVision": "A mensagem tem imagens e esta fonte não as consegue ver",
       "expiringQuota": "Restam {{left}}% da quota, reposta a {{reset}}, por isso vai primeiro",

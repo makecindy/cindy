@@ -15,7 +15,7 @@ it('derives the key Electron uses from the desktop item and erases the password'
   const password = Buffer.from('synthetic-password');
   const read = vi.fn(() => password);
   expect(credential(() => read).read().toString('hex')).toBe(DERIVED);
-  expect(read).toHaveBeenCalledExactlyOnceWith('Cindy Safe Storage', 'Cindy');
+  expect(read).toHaveBeenCalledExactlyOnceWith('Cindy Safe Storage', 'Cindy Key');
   expect(password.every(byte => byte === 0)).toBe(true);
 });
 
@@ -66,7 +66,7 @@ it.runIf(process.platform === 'darwin')('calls the native interface correctly ag
 static int held;
 int32_t SecKeychainFindGenericPassword(const void *k, uint32_t sl, const char *s, uint32_t al, const char *a, uint32_t *length, void **data, void *item) {
   if (k || item || held) return -50;
-  if (sl != 18 || memcmp(s, "Cindy Safe Storage", 18) || al != 5 || memcmp(a, "Cindy", 5)) return -25300;
+  if (sl != 18 || memcmp(s, "Cindy Safe Storage", 18) || al != 9 || memcmp(a, "Cindy Key", 9)) return -25300;
   *length = 18; *data = malloc(18); memcpy(*data, "synthetic-password", 18); held = 1;
   return 0;
 }
@@ -75,8 +75,9 @@ int32_t SecKeychainItemFreeContent(void *attributes, void *data) { if (attribute
     const library = join(dir, 'fake.dylib');
     execFileSync('/usr/bin/clang', ['-dynamiclib', '-o', library, join(dir, 'fake.c')]);
     const read = openKeychain(library);
-    for (let i = 0; i < 2; i++) expect(read('Cindy Safe Storage', 'Cindy')).toEqual(Buffer.from('synthetic-password'));
-    expect(read('Other Safe Storage', 'Cindy')).toBe(-25300);
+    for (let i = 0; i < 2; i++) expect(read('Cindy Safe Storage', 'Cindy Key')).toEqual(Buffer.from('synthetic-password'));
+    expect(read('Other Safe Storage', 'Cindy Key')).toBe(-25300);
+    expect(read('Cindy Safe Storage', 'Cindy')).toBe(-25300);
     expect(credential(() => read).read().toString('hex')).toBe(DERIVED);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

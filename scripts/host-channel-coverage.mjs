@@ -46,6 +46,10 @@ export const OWNERSHIP_RULES = [
     reason: '信任其他系统账号的仓库须由本机窗口里的用户当面确认',
   },
   {
+    owner: 'B', reason: '本机供电不足时在桌面窗口提示 Agent 已放慢，并由窗口里的用户恢复原速', kind: 'invoke',
+    onlyModule: 'resource-governor/ipc.desktop.ts', channel: /^agent-power-notice:request$/,
+  },
+  {
     owner: 'B', reason: '可信桌面窗口撤销本机失败的待切换意图，不改生效路由或输入队列',
     kind: 'invoke', onlyModule: 'maker-ipc/register.ts',
     channel: /^maker:withdraw-failed-agent-switch$/,
@@ -80,7 +84,6 @@ export const OWNERSHIP_RULES = [
     reason: '桌面内嵌插件逻辑页（ghostPreload）内部探活与消息管道；客户端附着模式拒绝该管道，Host 进程内经 Chromium 沙箱 __cindyPluginRequest(ping/send) 承担',
     kind: 'invoke', onlyModule: 'cindy-brain/index.ts', embeddedPluginPipeOnly: true, channel: /^ghost-pipe:(ping|send)$/,
   },
-  { owner: 'W', reason: '窗口草稿与默认项归窗口，Host 默认值只经显式 apply 更新', channel: /^maker:sync-new-maker-draft$/ },
   { owner: 'W', reason: '当前可信窗口的浏览器标签与桌面窗口目录', channel: /^maker:at-context:list$/ },
   { owner: 'W', reason: '可信窗口按账号和端点读写对话展示缓存', channel: /^maker:chat:display-cache$/ },
   { owner: 'C', sub: 'two-phase', windowHalf: true, reason: '窗口一次领取桌面收到的安装文件路径，检查与安装另走插件通道', channel: /^ghosts:take-pending-install$/ },
@@ -149,8 +152,8 @@ export const OWNERSHIP_RULES = [
   },
   {
     owner: 'C', sub: 'window', kind: 'invoke',
-    reason: '用户在本窗口拖入或打开的本机文件：只做 stat 判断类型，或按敏感路径黑名单只读预览表格，与 read-file-bytes 同一读取方式',
-    channel: /^(local-db:session-share:classify-path|read-spreadsheet-preview)$/,
+    reason: '用户在本窗口拖入或打开的本机文件：只做 stat 判断类型，或按敏感路径黑名单只读预览表格或文档，与 read-file-bytes 同一读取方式',
+    channel: /^(local-db:session-share:classify-path|read-(spreadsheet|docx)-preview)$/,
   },
   { owner: 'B', reason: '窗口标注和邮件预览通过可信的桌面图片读取入口取得字节', channel: /^media:read-image-bytes$/ },
   {

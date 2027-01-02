@@ -225,27 +225,6 @@ describe('sidebar queued status', () => {
     expect(getByRole('img').getAttribute('aria-label')).toBe('newChat.pendingQueue.queued');
   });
 
-  it.each([true, false])('keeps the running spinner on the running accent (selected: %s)', (isActive) => {
-    const { getByRole } = render(
-      createElement(SidebarRightStatusIndicator, { kind: 'running', isActive }),
-    );
-    expect(getByRole('img').getAttribute('class')).toContain('text-[var(--status-bar-accent)]');
-  });
-
-  it('spells out only the states that need the user when labels are shown', () => {
-    const renderText = (kind: 'awaiting' | 'error' | 'done') => {
-      const view = render(
-        createElement(SidebarRightStatusIndicator, { kind, isActive: false, showLabel: true }),
-      );
-      const text = view.container.textContent;
-      view.unmount();
-      return text;
-    };
-    expect(renderText('awaiting')).toBe('ccAgent.sidebar.status.needsAttentionShort');
-    expect(renderText('error')).toBe('ccAgent.sidebar.status.errorShort');
-    expect(renderText('done')).toBe('');
-  });
-
   it('marks running, done, awaiting, and error as emphasized row states while idle and queued stay normal', () => {
     expect(isSidebarRightStatusUnreadOrBusy('running')).toBe(true);
     expect(isSidebarRightStatusUnreadOrBusy('done')).toBe(true);

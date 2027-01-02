@@ -1,11 +1,16 @@
 import { eq } from 'drizzle-orm';
 
 import { createHostContextRecoveryRollover } from '../agent/context-recovery-assembly.ts';
+import { createInputQueue } from '../agent/input-queue.mjs';
 import type { createHostProviderConfig } from '../agent/provider-config.ts';
 import type { createHostAgentGraph } from '../agent/runtime.ts';
 import { createHostRuntimeSelection } from '../agent/runtime-selection.ts';
+import { createHostMessageStore } from '../message-store.ts';
 import type { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
+import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.ts';
 import { messages, sessions } from '../../../desktop/src/main/localDb/schema.ts';
+import { getSessionRowSnapshotStrict } from '../../../desktop/src/main/localDb/sessionDispatchSnapshot.ts';
+import { clearSessionProvider, setSessionProvider } from '../../../desktop/src/main/maker-host/session-provider-store.ts';
 
 type Session = Awaited<ReturnType<ReturnType<typeof createHostAgentGraph>['maker']['createSession']>>;
 
@@ -19,9 +24,10 @@ export interface SubscriptionAccountTasksSetup {
   codexHistory?: object;
   held(): boolean;
   started?(taskId: string, sdkSessionId: string): void;
+  after(step: () => unknown): void;
 }
 
-export function subscriptionAccountTasks({ client, graph, config, project, agentKind, model, codexHistory = {}, held, started }: SubscriptionAccountTasksSetup) {
+export function subscriptionAccountTasks({ client, graph, config, project, agentKind, model, codexHistory = {}, held, started, after }: SubscriptionAccountTasksSetup) {
   const quiet = { debug() {}, info() {}, warn() {}, error() {} };
   const dbKind = agentKind === 'codex' ? 'codex' : 'cc';
   const runTask = async (id: string, providerId: string | null, extra: object = {}): Promise<Session> => {
@@ -77,5 +83,51 @@ export function subscriptionAccountTasks({ client, graph, config, project, agent
     } as never);
     await selection.applyPendingAgentSwitch(id);
   };
-  return { runTask, taskRow, startedTask, sendNext, chooseConnection, routeTo };
+  const chat = async (id: string, providerId: string) => {
+    await client.drizzle.insert(sessions).values({ id, source: 'desktop', status: 'active', agentKind: dbKind, model, providerId,
+      workingDir: project, agentDeviceId: null, createdAt: 1, updatedAt: 1 });
+    setSessionProvider(id, providerId);
+    after(() => clearSessionProvider(id));
+    let ended = 0;
+    let texts = 0;
+    let failure: string | null = null;
+    let wake = () => {};
+    const queue = createInputQueue({
+      getMaker: () => graph.maker, getOwner: getCurrentDbClientSnapshot, readSession: getSessionRowSnapshotStrict, admitLocalRoute: async () => {}, sent() {},
+      checkTurnProvider: (session: Session) => graph.checkTurnProvider(session),
+      persistMessage: createHostMessageStore({ getOwner: getCurrentDbClientSnapshot, publish() {} }),
+      hub: { publish(event: { sessionId?: string; type?: string; data?: { message?: string; isTerminal?: boolean } }) {
+        if (event.sessionId === id && event.type === 'text') texts++;
+        if (event.sessionId === id && (event.type === 'done' || (event.type === 'error' && event.data?.isTerminal))) {
+          ended++;
+          failure = event.type === 'error' ? event.data?.message ?? 'failed' : null;
+        }
+        wake();
+      } },
+    });
+    after(() => queue.dispose());
+    const settled = async (from: number): Promise<string | null> => {
+      for (;;) {
+        const { error, turnInProgress } = queue.projection(id);
+        if (!turnInProgress && !queue.isTurnRunning(id) && (error || ended > from)) return error ?? failure;
+        if (ended > from) await new Promise<void>(resolve => { setImmediate(resolve); });
+        else await new Promise<void>(resolve => { wake = resolve; });
+      }
+    };
+    const run = async (start: () => Promise<unknown>) => { const from = ended; await start(); return settled(from); };
+    return { queue,
+      async answering(text: string) {
+        const before = texts;
+        await queue.enqueue(id, { clientId: text, text });
+        while (texts === before) await new Promise<void>(resolve => { wake = resolve; });
+      },
+      say: (text: string) => run(() => queue.enqueue(id, { clientId: text, text })),
+      retry: () => run(() => queue.retryLastError(id)),
+      async said() {
+        await queue.drainHistories();
+        const rows = await client.drizzle.select().from(messages).where(eq(messages.sessionId, id)).orderBy(messages.createdAt);
+        return rows.filter(row => row.role === 'user').map(row => row.clientId);
+      } };
+  };
+  return { runTask, taskRow, startedTask, sendNext, chooseConnection, routeTo, chat };
 }

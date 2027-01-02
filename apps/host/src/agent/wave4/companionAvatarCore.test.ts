@@ -9,6 +9,7 @@ import { BOT_AVATAR_MAX_BYTES } from '../../../../desktop/src/shared/botAvatarVa
 import { createBlobStore } from '../../../../desktop/src/main/cindy-media/blobStore.js';
 import { createMediaIngest } from '../../../../desktop/src/main/cindy-media/ingestCore.js';
 import { createMediaRefCompensationJournal } from '../../../../desktop/src/main/cindy-media/refCompensationJournal.js';
+import { createMediaTransfer, type MediaTransferPorts } from '../../../../desktop/src/main/device-link/mediaTransfer.js';
 import { withCrossProcessLock } from '../../../../desktop/src/main/device-link/crossProcessLock.js';
 import { openOwnerDatabase } from '../../../../desktop/src/main/localDb/startupCore.js';
 import { createDbClientForHandle } from '../../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
@@ -469,4 +470,33 @@ test('local mode rejects remote device fetch via real capability guard, allows p
     assert.ok(slow && slow.first.some(ms => ms > 0), 'expected positive slow-fs business delay');
     t.diagnostic(`slow-fs avatar seed=${slow.seed} ops=${slow.first.length} max=${Math.max(...slow.first)}ms`);
   }
+});
+
+test('remote avatar download whose storage never answers ends, cleans up and can be opened again', async t => {
+  const f = await createAvatarFixture(t, 'cloud');
+  const png = await makePng(30, 60, 90);
+  const ossKey = `cindy/device-link/${f.ownerId}/temp-avatar-stalled.png`;
+  f.state.remoteResponder = async () => ({ ok: true, result: { ossKey, mimeType: 'image/png', size: png.byteLength } });
+  const requested = Promise.withResolvers<void>();
+  const transfer = createMediaTransfer({
+    fetch: () => { requested.resolve(); return new Promise(() => {}); },
+    deviceLinkApiFetch: async () => ({ getUrl: 'https://storage.invalid/avatar' }),
+    requireAppCapability: () => {},
+  } as unknown as MediaTransferPorts);
+  f.state.streamResponder = (key, _check, signal) => transfer.openMediaStream(key, undefined, signal);
+
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const request = { avatar: makeBlobUrl('remote-stalled'), deviceId: 'peer-1', fetch: true };
+  const pending = f.core.resolve(request, f.makeScope('doc-1'));
+  await requested.promise;
+  t.mock.timers.tick(12_000);
+  const outcome = await Promise.race([pending, new Promise(resolve => setImmediate(resolve, 'still waiting'))]);
+  t.mock.timers.reset();
+  assert.equal(outcome, null);
+  assert.deepEqual(f.state.removedKeys, [ossKey]);
+
+  f.state.streamResponder = null;
+  f.state.ossPayloads.set(ossKey, png);
+  const reopened = await f.core.resolve(request, f.makeScope('doc-2'));
+  assert.ok(reopened && reopened.startsWith('cindy-media://blobs/'));
 });

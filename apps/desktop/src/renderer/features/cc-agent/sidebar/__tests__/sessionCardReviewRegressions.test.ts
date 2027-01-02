@@ -319,7 +319,7 @@ describe('SessionCard review regressions', () => {
     );
   });
 
-  it('keeps selected running-session icons and remote marks on the active foreground color', () => {
+  it('keeps selected running-session icons and spinner on the active foreground color', () => {
     expect(sessionStatusIconSource).toContain(
       "colorClassName={isActive ? 'text-[var(--sidebar-item-active-foreground)]' : undefined}" ,
     );
@@ -425,7 +425,9 @@ describe('SessionCard review regressions', () => {
     expect(automationTimerIconSource).toMatch(
       /isActivelyRunning[\s\S]*?\? 'text-\[var\(--status-bar-accent\)\]'/,
     );
-    expect(automationGroupSource).toContain('className="size-4 text-[var(--status-bar-accent)]"');
+    expect(automationGroupSource).toMatch(
+      /hasActiveHidden\s*\?\s*'text-sidebar-item-active-foreground'\s*:\s*'text-sidebar-action-icon'/,
+    );
     expect(automationGroupSource).toContain('actionButtonToneClassName');
     expect(automationGroupSource).toContain(
       "? 'text-sidebar-item-active-foreground hover:text-sidebar-item-active-foreground hover:bg-[color-mix(in_srgb,var(--sidebar-item-active-foreground)_14%,transparent)]'",

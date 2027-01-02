@@ -96,13 +96,14 @@ export async function runFeishuProbe(args: {
     return config;
   });
   const originalHost = im.scope.host!;
-  const secrets = new Map([['feishu_bot_lifecycle_announcement', 'false']]);
+  const secrets = new Map<string, string>();
   im.scope.host = { ...originalHost, secrets: {
     read: key => secrets.get(key) ?? null,
     write: (key, value) => { secrets.set(key, value); return true; },
     remove: key => { secrets.delete(key); },
     isAvailable: () => true,
   } };
+  im.setLifecycleAnnouncement(false);
   const releases: Array<() => void> = [];
   const begin = (scope: Partial<FeishuToolScope>) => {
     const release = beginChannelToolScope({
@@ -128,6 +129,7 @@ export async function runFeishuProbe(args: {
     try {
       const toolNames = await tools.listTools();
       const release = begin({});
+      const beforeLane = fake.requests.map(({ method, path: route, body }) => `${method} ${route} ${body}`);
       const start = fake.requests.length;
       const reply = await tools.callTool('send_text', { text: 'real-host-feishu-reply', reply_to_message_id: 'om_trigger' });
       const file = await tools.callTool('send_file', { path: inside });
@@ -167,7 +169,7 @@ export async function runFeishuProbe(args: {
       const otherGroup = await past.callTool('search', { query: 'launch', lane: { ...LANE, chatId: 'oc_other' } });
       const image = await past.callTool('get_images', { message_id: 'om_image' });
       return {
-        mounted: true as const, verdict, enabledBefore, enabledAfter, toolNames, reply, file, fileDenied, reaction, api, lane,
+        mounted: true as const, verdict, enabledBefore, enabledAfter, toolNames, reply, file, fileDenied, reaction, api, beforeLane, lane,
         afterTurn, notice, noticeRequests, linked, noAccess, found, otherGroup, image,
       };
     } finally {

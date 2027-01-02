@@ -87,10 +87,8 @@ it('uses LegendList virtualization with platform-scoped history anchoring', () =
     expect(source).toContain('loadingEarlierRef.current || !transaction.promiseSettled');
     expect(source).toContain('setLoadEarlierEvaluationVersion((version) => version + 1);');
     expect(source).toMatch(/useEffect\(\(\) => \{\s*attemptAutoLoadEarlier\(\);\s*\}, \[[^\]]*historyProgressKey,[^\]]*onLoadEarlier, loadEarlierEvaluationVersion\]\);/);
-    expect(source).toContain('mobileMessageHistoryOnlyExpandedFirstWorkGroup(');
-    expect(source).toContain('regroupedHistoryContinuationRef.current = transaction.continueAfterRegroup');
-    expect(source).toContain('const continueAfterRegroup = userScrolledForOlder');
-    expect(source).toContain('if (continueAfterRegroup) {');
+    expect(source).toContain('!mobileHistoryPageAddedRows(transaction.startItems, listDataRef.current)');
+    expect(source).toContain('lastAutoLoadEarlierKeyRef.current = committedHistoryProgressKey;');
     expect(source).not.toContain('message.historyLoadConfirmation');
     expect(source).toContain('MOBILE_HISTORY_ANCHOR_VERIFY_MAX_FRAMES');
     expect(source).toContain('MOBILE_HISTORY_ANCHOR_VERIFY_MAX_MS');

@@ -39,7 +39,7 @@ function splitCompounds(selector: string): { combinator: string; compound: strin
   return compounds;
 }
 
-function matchesUnnamedElements(compound: string): boolean {
+function matchesGenericElements(compound: string): boolean {
   let named = '';
   let depth = 0;
   for (const char of compound.replace(/::?[\w-]+/g, (pseudo) => (/^:(is|where)$/.test(pseudo) ? '' : ':'))) {
@@ -47,13 +47,13 @@ function matchesUnnamedElements(compound: string): boolean {
     if (depth === 0) named += char;
     if (char === ')' && depth > 0) depth -= 1;
   }
-  return !/[.#[\w]/.test(named);
+  return !/[.#[]/.test(named);
 }
 
 function invalidatesWholeSubtree(selector: string): boolean {
   const compounds = splitCompounds(selector);
   const subject = compounds[compounds.length - 1].compound;
-  return matchesUnnamedElements(subject) && compounds.some(({ compound }, index) =>
+  return matchesGenericElements(subject) && compounds.some(({ compound }, index) =>
     index < compounds.length - 1 && compound.includes(':has(') && !/[+~]/.test(compounds[index + 1].combinator),
   );
 }
@@ -64,6 +64,8 @@ describe('chat and wallpaper CSS invalidation guards', () => {
     ['.a:has(> .b) > :not(.b)', true],
     ['.a:has(> .b) .c:not(:where(.d *)) > :first-child', true],
     ['.a:has(> .b) > ::before', true],
+    ['.a:has(> .b) > svg:last-child', true],
+    ['.a:has(> .b) > svg.c', false],
     ['.a:has(> .b) + [data-c] > :not(:first-child)', false],
     ['.a:has(> .b) > .c:not(.b)', false],
     ['.a:has(> .b) > :is(.c, .d)', false],
@@ -73,7 +75,7 @@ describe('chat and wallpaper CSS invalidation guards', () => {
     expect(invalidatesWholeSubtree(selector)).toBe(expected);
   });
 
-  it('never styles arbitrary elements behind an ancestor :has(), which recalculates the whole page on every overlay', () => {
+  it('never styles arbitrary elements or bare tags behind an ancestor :has(), which recalculates the whole page on every overlay', () => {
     const offenders: string[] = [];
     for (const file of readdirSync(rendererRoot, { recursive: true, encoding: 'utf8' })) {
       if (!file.endsWith('.css')) continue;

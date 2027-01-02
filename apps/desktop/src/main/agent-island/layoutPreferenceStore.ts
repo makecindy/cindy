@@ -2,6 +2,7 @@ import { app } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
 import { readAttachedFallbackJson } from '../attachedClientDataCore.js';
+import { isTransientFileReadError } from '../utils/transientFileReadError.js';
 
 import { createLogger } from '../logger.js';
 import type { AgentIslandLayoutPreference, AgentIslandDisplayIdentity } from './geometry.js';
@@ -25,6 +26,8 @@ const DEFAULTS: AgentIslandLayoutSettings = {
 };
 
 let cached: AgentIslandLayoutSettings | null = null;
+let cachedFromUnreadableFile = false;
+let readFailedSinceStart = false;
 
 function settingsFilePath(): string {
   return path.join(app.getPath('userData'), 'agent-island-layout-settings.json');
@@ -113,8 +116,9 @@ function clonePreference(preference: StoredLayoutPreference): AgentIslandLayoutP
 function readSettings(): AgentIslandLayoutSettings {
   if (cached) return cached;
   const file = settingsFilePath();
+  cachedFromUnreadableFile = false;
   try {
-    if (fs.existsSync(file)) {
+    if (fileExists(file)) {
       const parsed = JSON.parse(fs.readFileSync(file, 'utf-8'));
       cached = normalize(parsed);
       return cached;
@@ -129,13 +133,42 @@ function readSettings(): AgentIslandLayoutSettings {
       error: error instanceof Error ? error.message : String(error),
       path: file,
     });
-    try {
-      fs.unlinkSync(file);
-    } catch {
+    if (isTransientFileReadError(error)) {
+      cachedFromUnreadableFile = true;
+      readFailedSinceStart = true;
+    } else {
+      try {
+        fs.unlinkSync(file);
+      } catch {
+      }
     }
   }
   cached = { ...DEFAULTS };
   return cached;
+}
+
+function fileExists(file: string): boolean {
+  try {
+    fs.statSync(file);
+    return true;
+  } catch (error) {
+    if (isTransientFileReadError(error)) throw error;
+    return false;
+  }
+}
+
+function assertWritable(replacesWholeFile: boolean): void {
+  readSettings();
+  if (cachedFromUnreadableFile) {
+    cached = null;
+    readSettings();
+    if (cachedFromUnreadableFile) {
+      throw new Error('agent island layout settings file is unreadable; refusing to overwrite it');
+    }
+  }
+  if (replacesWholeFile && readFailedSinceStart) {
+    throw new Error('agent island layout settings were not read at startup; refusing to replace the file');
+  }
 }
 
 function writeSettings(next: AgentIslandLayoutSettings): void {
@@ -166,6 +199,7 @@ export function writeAgentIslandLayoutPreference(
   preference: AgentIslandLayoutPreference,
 ): void {
   if (!Number.isFinite(displayId)) return;
+  assertWritable(false);
   const detachedPreferences = readAgentIslandDetachedLayoutPreferences();
   const next = readAgentIslandLayoutPreferences();
   const normalized = normalizePreference(preference);
@@ -174,12 +208,20 @@ export function writeAgentIslandLayoutPreference(
   } else {
     next.delete(displayId);
   }
-  writeAgentIslandLayoutPreferences(next, detachedPreferences);
+  persistLayoutPreferences(next, detachedPreferences);
 }
 
 export function writeAgentIslandLayoutPreferences(
   preferences: Map<number, AgentIslandLayoutPreference>,
-  detachedPreferences: readonly AgentIslandLayoutPreference[] = readAgentIslandDetachedLayoutPreferences(),
+  detachedPreferences?: readonly AgentIslandLayoutPreference[],
+): void {
+  assertWritable(true);
+  persistLayoutPreferences(preferences, detachedPreferences ?? readAgentIslandDetachedLayoutPreferences());
+}
+
+function persistLayoutPreferences(
+  preferences: Map<number, AgentIslandLayoutPreference>,
+  detachedPreferences: readonly AgentIslandLayoutPreference[],
 ): void {
   const displays: Record<string, StoredLayoutPreference> = {};
   for (const [displayId, preference] of preferences) {

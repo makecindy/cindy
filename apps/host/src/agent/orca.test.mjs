@@ -437,7 +437,8 @@ test('controllers share the authoritative Orca team, permission decisions and pe
       pendingSwitches,
       async setOrcaWorkerRuntime({ targetSessionId, patch }, assertCurrent) {
         assertCurrent();
-        const effectiveProfile = { agentKind: 'codex', model: model.id, providerId: provider.id, effort: 'medium', fastMode: false };
+        const row = await read(targetSessionId);
+        const effectiveProfile = { agentKind: row.agentKind, model: row.model, providerId: row.providerId, effort: 'medium', fastMode: false };
         const previous = pendingSwitches.get(targetSessionId);
         const profile = { ...effectiveProfile, model: patch.model,
           agentKind: patch.harness ?? previous?.agentKind ?? effectiveProfile.agentKind };
@@ -1823,7 +1824,7 @@ test('controllers share the authoritative Orca team, permission decisions and pe
   });
 
   await runtime.input.closeRuntime(second.workerSessionId);
-  await t.test('set_worker_runtime rejects ACP Workers before staging a switch or resolving a model group', async () => {
+  await t.test('only stages an explicit local built-in engine and model for an ACP Worker', async () => {
     const before = sql.prepare('SELECT agent_kind, model, provider_id FROM sessions WHERE id = ?').get(second.workerSessionId);
     const updateRoute = sql.prepare('UPDATE sessions SET agent_kind = ?, model = ?, provider_id = ? WHERE id = ?');
     updateRoute.run('acp', 'fixture-acp-model', 'acp-plugin:fixture:engine', second.workerSessionId);
@@ -1834,13 +1835,26 @@ test('controllers share the authoritative Orca team, permission decisions and pe
       return { outcome: 'routed', route: { agentKind: 'codex', model: model.id, providerId: provider.id } };
     } });
     try {
-      for (const patch of [{ agent: 'codex', model: model.id }, { model_group: 'local-group' }]) {
+      for (const patch of [
+        { model: model.id },
+        { model_group: 'local-group' },
+        { agent: 'codex', model: model.id, provider_device_id: 'another-computer' },
+      ]) {
         const result = await fromAgent(runtime.mcp, 'lead', 'set_worker_runtime', { worker_id: second.workerId, ...patch });
         assert.equal(result.ok, false, JSON.stringify(result));
         assert.equal(result.errorCode, 'UNSUPPORTED_CAPABILITY', JSON.stringify(result));
       }
       assert.equal(runtime.pendingRuntime(second.workerSessionId), undefined);
       assert.equal(resolves, 0);
+      const staged = await fromAgent(runtime.mcp, 'lead', 'set_worker_runtime', {
+        worker_id: second.workerId, agent: 'codex', model: model.id, provider_id: provider.id,
+      });
+      assert.equal(staged.ok, true, JSON.stringify(staged));
+      assert.equal(staged.worker_id, second.workerId);
+      assert.equal(staged.session_id, second.workerSessionId);
+      assert.equal(staged.effective_boundary, 'next_send');
+      assert.equal(staged.effective.agent, 'acp');
+      assert.equal(staged.pending.profile.agent, 'codex');
     } finally {
       registerModelGroupStartBridge(previousBridge);
       updateRoute.run(before.agent_kind, before.model, before.provider_id, second.workerSessionId);

@@ -604,6 +604,10 @@ test('enforces guest, profileHold, account-switch, and unwired rejections for se
   })).ok, false);
   assert.equal((await guestCall('archive_sessions', { session_ids: ['idle-task'] })).ok, false);
   assert.equal((await guestCall('delete_session', { session_id: 'idle-task' })).ok, false);
+  const guestWorktree = await guestCall('create_task_worktree', { repo_dir: f.projectA });
+  assert.equal(guestWorktree.ok, false, JSON.stringify(guestWorktree));
+  assert.equal(guestWorktree.errorCode, 'PERMISSION_DENIED');
+  assert.equal(f.state.worktreeChanges.length, 0);
   assert.equal((await guestCall('create_task_tag', { name: 'GuestTag', color: 'blue' })).ok, false);
   assert.equal((await guestCall('list_task_tags', {})).ok, false);
 
@@ -711,18 +715,27 @@ test('create_task_worktree isolates concurrent base_ref and repo_dir mismatches 
   assert.equal(sequentialReuse.worktree_path, defaultBase.worktree_path);
 
   const idleCall = f.openRuntime('idle-task');
-  const [repoA, repoB] = await Promise.all([
+  const [repoA, repoB, duplicateA] = await Promise.all([
     idleCall('create_task_worktree', { repo_dir: f.projectA }),
     idleCall('create_task_worktree', { repo_dir: f.projectB }),
+    idleCall('create_task_worktree', { repo_dir: f.projectA }),
   ]);
   assert.equal(repoA.ok, true, JSON.stringify(repoA));
   assert.equal(repoA.created, true);
+  assert.equal(repoA.base_repo, f.projectA);
   assert.equal(repoB.ok, false, JSON.stringify(repoB));
   assert.equal(repoB.errorCode, 'WORKTREE_UNAVAILABLE');
+  assert.deepEqual(duplicateA, repoA);
 
   const sequentialMismatchRepo = await idleCall('create_task_worktree', { repo_dir: f.projectB });
   assert.equal(sequentialMismatchRepo.ok, false, JSON.stringify(sequentialMismatchRepo));
   assert.equal(sequentialMismatchRepo.errorCode, 'WORKTREE_UNAVAILABLE');
+
+  const bound = await idleCall('create_task_worktree', { repo_dir: f.projectA });
+  assert.equal(bound.ok, true, JSON.stringify(bound));
+  assert.equal(bound.created, false);
+  assert.equal(bound.worktree_path, repoA.worktree_path);
+  assert.deepEqual(f.state.worktreeChanges.filter(id => id === 'idle-task'), ['idle-task']);
 
   const pinnedCall = f.openRuntime('pinned-task');
   const [sameFirst, sameSecond] = await Promise.all([

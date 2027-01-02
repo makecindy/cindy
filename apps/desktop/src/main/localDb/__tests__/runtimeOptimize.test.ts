@@ -502,4 +502,56 @@ describe('main native connection startup and quarantine', () => {
     expect(statusOf('live-after-release')).toBe('pending');
   });
 
+  it('has already cancelled stale cards once the worker takes over and the main connection closes', async () => {
+    const owner = 'synthetic-owner';
+    const file = path.join(fixture.root, `${owner}.db`);
+    const seed = new Database(file);
+    try {
+      seed.exec(`
+        CREATE TABLE messages (
+          id TEXT PRIMARY KEY, client_id TEXT NOT NULL, session_id TEXT NOT NULL, role TEXT NOT NULL,
+          content TEXT NOT NULL, tool_use_id TEXT, agent_meta TEXT, agent_kind TEXT,
+          created_at INTEGER NOT NULL, rewind_at INTEGER
+        );
+        CREATE INDEX idx_messages_session_visible ON messages(session_id, created_at)
+          WHERE role IN ('user', 'assistant') AND rewind_at IS NULL;
+        CREATE INDEX idx_messages_session_authority ON messages(session_id, created_at)
+          WHERE role IN ('user', 'ask_user', 'plan_review') AND rewind_at IS NULL;
+      `);
+      const insert = seed.prepare(
+        "INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, 's1', ?, ?, 1000)",
+      );
+      insert.run('question', 'question', 'user', '{}');
+      insert.run('stale', 'stale', 'ask_user', JSON.stringify({ requestId: 'async-question:1', status: 'pending', answers: null }));
+    } finally {
+      seed.close();
+    }
+
+    let worker: Database.Database | null = null;
+    const manager = createLifecycleDbClientManager({
+      getCurrentDbPath: runtime.getCurrentDbPath,
+      closeMainDb: vi.fn(), quarantineMainDb: vi.fn(),
+      createWorkerClient: async ({ dbPath }) => {
+        const connection = worker = new Database(dbPath!);
+        return {
+          query: async (sql: string, params: unknown[] = []) => connection.prepare(sql).all(...params),
+          dispose: async () => { connection.close(); },
+        } as unknown as DbClient;
+      },
+      createInprocClient: async () => { throw new Error('unexpected fallback'); },
+      setCurrentDbClient: vi.fn(), clearCurrentDbClient: vi.fn(),
+      log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+    });
+    try {
+      await expect(runtime.ensureReady(owner)).resolves.toEqual({ ready: true });
+      const main = runtime.getRawDb();
+      await expect(manager.ensure(owner, {})).resolves.toEqual({ mode: 'worker', shouldReleaseMainDb: true });
+      runtime.closeDb({ preserveSchemaMigrationLease: true, skipOptimize: true });
+      expect(main.open).toBe(false);
+      expect(worker!.prepare("SELECT json_extract(content, '$.status') FROM messages WHERE id = 'stale'").pluck().get()).toBe('cancelled');
+    } finally {
+      await manager.dispose('test-end');
+    }
+  });
+
 });

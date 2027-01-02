@@ -5,6 +5,7 @@ import { Tooltip } from '@/components/ui/tooltip';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES } from '@/cindy-brain/PluginUiContributions';
 import { useComposerSendShortcutPreference } from '@/hooks/useComposerSendShortcutPreference';
+import { collectUnsentWork } from '@/lib/unsentWork';
 import { discardDraft } from '@/lib/composerDraftStore';
 import type { BotGroupAssistantDeviceWait, BotGroupMemberView, BotGroupMessageView, BotGroupSpeaker } from '../../../../shared/botGroupChat';
 import { formatBotGroupSelectionQuotes } from '../../../../shared/botGroupChat';
@@ -744,10 +745,13 @@ describe('BotGroupMessageEdit', () => {
     const { rerender } = render(<VirtualizedHarness mounted />);
     fireEvent.click(screen.getByTestId('start-virtual-edit'));
     const input = await screen.findByTestId('bot-group-edit-input') as HTMLTextAreaElement;
+    expect(await collectUnsentWork()).toEqual([]);
     fireEvent.change(input, { target: { value: 'Unsaved thread draft' } });
+    expect(await collectUnsentWork()).toEqual(['message-edit']);
 
     rerender(<VirtualizedHarness mounted={false} />);
     expect(screen.queryByTestId('bot-group-edit-input')).toBeNull();
+    expect(await collectUnsentWork()).toEqual(['message-edit']);
 
     rerender(<VirtualizedHarness mounted />);
     const remountedInput = await screen.findByTestId('bot-group-edit-input') as HTMLTextAreaElement;

@@ -7,6 +7,7 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { FormField } from '@/components/ui/form-field';
 import { Input } from '@/components/ui/input';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { startUnlockedInterval } from '@/hooks/screenLock';
 import {
   isGuestHomeRetentionDays,
   isRemoteAgentLimits,
@@ -83,10 +84,10 @@ export function RemoteAgentLimitsSection({
 
   useEffect(() => {
     void load();
-    const timer = window.setInterval(() => {
+    const stopRefreshing = startUnlockedInterval(() => {
       if (document.visibilityState !== 'hidden') void load();
     }, 5_000);
-    return () => { sequence.current += 1; reading.current = null; window.clearInterval(timer); };
+    return () => { sequence.current += 1; reading.current = null; stopRefreshing(); };
   }, [load]);
 
   const separateOwnerLimits = view !== null && (view.value.ownerPerDevice !== undefined || view.value.ownerTotal !== undefined);

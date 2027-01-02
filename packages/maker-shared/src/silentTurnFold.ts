@@ -229,7 +229,7 @@ export function foldSilentTurns<T extends { key: string }>(
       }
     } else {
       flushRun();
-      result.push(...turn.items);
+      for (const item of turn.items) result.push(item);
     }
     turn = null;
   };
@@ -257,7 +257,9 @@ export function foldSilentTurns<T extends { key: string }>(
     const current = turn as unknown as OpenTurn<T>;
     current.items.push(item);
     if (row.kind === 'visible' || (row.kind === 'process' && row.running)) current.foldable = false;
-    if (row.kind === 'handoff' || row.kind === 'reply' || row.kind === 'topicEntry') current.tasks.push(...row.tasks);
+    if (row.kind === 'handoff' || row.kind === 'reply' || row.kind === 'topicEntry') {
+      for (const task of row.tasks) current.tasks.push(task);
+    }
     if (row.kind === 'topicEntry') {
       if (current.fromUser && row.opened === 'later') current.foldable = false;
       if (row.topicSessionId) current.topics.add(row.topicSessionId);

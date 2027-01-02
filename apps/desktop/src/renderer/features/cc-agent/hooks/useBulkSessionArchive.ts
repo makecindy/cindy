@@ -9,6 +9,12 @@ import { summarizeWorktreesForRemoval } from '@/lib/worktreeRemovalWarning';
 import { archiveScheduleWarningMany } from '@/features/scheduler/lib/archiveScheduleWarning';
 import { toast } from '@/lib/toast';
 import { createLogger } from '@/lib/logger';
+import { getOfflineInboxIntent } from '@/features/device-link/offlineInboxIntentsStore';
+import {
+  buildLocalRestoreIdentity,
+  showBulkArchiveUndoToast,
+  type BulkArchiveUndoEntry,
+} from '../lib/bulkArchiveUndo';
 import { beginBulkSessionAction, type BulkSessionConfirm } from '../lib/bulkSessionAction';
 import { readBindingActionState } from '../lib/sessionBindingAction';
 import { isRemoteSessionWriteBlocked } from '../lib/remoteSessionWriteGuard';
@@ -121,6 +127,7 @@ export function useBulkSessionArchive({
 
     setBulkActionPending('archive');
     const failed: string[] = [];
+    const undoEntries: BulkArchiveUndoEntry[] = [];
     let queuedOffline = 0;
     try {
       for (const session of candidates) {
@@ -130,6 +137,18 @@ export function useBulkSessionArchive({
           if (!action.isCurrent()) return;
           if (queued) {
             queuedOffline += 1;
+            const queuedIntent = session.deviceLinkDeviceId
+              ? getOfflineInboxIntent(session.deviceLinkDeviceId, session.id)
+              : undefined;
+            if (session.deviceLinkDeviceId) {
+              undoEntries.push({
+                kind: 'offline-remote',
+                sessionId: session.id,
+                deviceId: session.deviceLinkDeviceId,
+                intentCreatedAt: queuedIntent?.kind === 'archive' ? queuedIntent.createdAt : null,
+                pinnedAt: session.pinnedAt ?? null,
+              });
+            }
             makerChatStore.purgeSession(session.id);
           } else {
             failed.push(session.id);
@@ -139,11 +158,26 @@ export function useBulkSessionArchive({
         try {
           const statusWriteTarget = await sessionService.resolveStatusWriteTarget(session.id);
           if (!action.isCurrent()) return;
-          await sessionService.setStatus(session.id, 'archived', statusWriteTarget);
+          const archived = await sessionService.setStatus(session.id, 'archived', statusWriteTarget);
           if (!action.isCurrent()) return;
           makerChatStore.closeSessionQuery(session.id, undefined, { onlyIfIdle: true });
           if (statusWriteTarget.kind === 'local') {
             patchLocal(session.id, { status: 'archived', pinnedAt: null });
+            undoEntries.push({
+              kind: 'local-session',
+              sessionId: session.id,
+              expected: buildLocalRestoreIdentity(archived) ?? buildLocalRestoreIdentity(session),
+              archivedAt: archived?.archivedAt ?? null,
+              pinnedAt: session.pinnedAt ?? null,
+            });
+          } else {
+            undoEntries.push({
+              kind: 'remote-session',
+              sessionId: session.id,
+              deviceId: statusWriteTarget.deviceId,
+              archivedAt: archived?.archivedAt ?? null,
+              pinnedAt: session.pinnedAt ?? null,
+            });
           }
           makerChatStore.purgeSession(session.id);
           invalidateSessionScrollBookmark(
@@ -181,16 +215,30 @@ export function useBulkSessionArchive({
 
       if (failed.length === 0) {
         const archived = t('ccAgent.sidebar.bulkSelection.archived', { count: succeededIds.size });
-        toast.success(queuedOffline > 0
-          ? `${archived} ${t('ccAgent.sidebar.offlineArchive.queuedMany', { count: queuedOffline })}`
-          : archived);
+        showBulkArchiveUndoToast({
+          variant: 'success',
+          message: queuedOffline > 0
+            ? `${archived} ${t('ccAgent.sidebar.offlineArchive.queuedMany', { count: queuedOffline })}`
+            : archived,
+          entries: undoEntries,
+          isOwnerCurrent: action.isCurrent,
+          patchLocal,
+          refreshSessions,
+          t,
+        });
       } else {
-        toast.error(
-          t('ccAgent.sidebar.bulkSelection.partialArchiveFailure', {
+        showBulkArchiveUndoToast({
+          variant: 'error',
+          message: t('ccAgent.sidebar.bulkSelection.partialArchiveFailure', {
             ok: succeededIds.size,
             fail: failed.length,
           }),
-        );
+          entries: undoEntries,
+          isOwnerCurrent: action.isCurrent,
+          patchLocal,
+          refreshSessions,
+          t,
+        });
       }
     } finally {
       setBulkActionPending(null);

@@ -1,7 +1,7 @@
 import { heldCredentialError } from './held-credentials.js';
 import { createHeldLoginCache } from './heldLoginCacheCore.js';
 import type { GuardedOAuthStorage } from '../../../desktop/src/main/maker-host/generic-oauth.js';
-import { createGrokOAuthService } from '../../../desktop/src/main/maker-host/grok-oauth-login.js';
+import { createGrokOAuthService, type GrokAccessTokenOptions } from '../../../desktop/src/main/maker-host/grok-oauth-login.js';
 import { isNativeProviderAuthBound } from '../../../desktop/src/main/maker-host/nativeProviderAuthBinding.js';
 
 type GrokService = ReturnType<typeof createGrokOAuthService>;
@@ -34,7 +34,7 @@ export function createHeldGrokLogins(ports: {
     cache.settle(providerId);
     return read(providerId);
   };
-  async function accessToken(providerId: string, attempts: number): Promise<string> {
+  async function accessToken(providerId: string, attempts: number, options?: GrokAccessTokenOptions): Promise<string> {
     if (!cache.settle(providerId)) throw new Error('The stored xAI sign-in cannot be read');
     if (held()) {
       const token = service.peekGrokAccessToken(providerId);
@@ -45,11 +45,11 @@ export function createHeldGrokLogins(ports: {
         throw heldCredentialError('the SuperGrok sign-in has expired, and it is not renewed');
     } else rejected.clear();
     const generation = service.getGrokOAuthCredentialGeneration(providerId);
-    const token = await service.getGrokAccessToken(providerId);
+    const token = await service.getGrokAccessToken(providerId, options);
     cache.settle(providerId);
     if (service.getGrokOAuthCredentialGeneration(providerId) === generation) return token;
     if (attempts <= 1) throw new Error('The xAI sign-in changed while its token was being read');
-    return accessToken(providerId, attempts - 1);
+    return accessToken(providerId, attempts - 1, options);
   }
   return {
     ...service,
@@ -59,6 +59,10 @@ export function createHeldGrokLogins(ports: {
     getGrokOAuthCredentialGeneration: settled(service.getGrokOAuthCredentialGeneration),
     peekGrokAccessToken: settled(service.peekGrokAccessToken),
     grokAccountIdentity: settled(service.grokAccountIdentity),
+    isGrokRenewalPending(providerId, accessToken) {
+      cache.settle(providerId);
+      return service.isGrokRenewalPending(providerId, accessToken);
+    },
     resetGrokOAuthMemoryCache(providerId) {
       if (providerId) cache.drop(providerId);
       else cache.clear();
@@ -77,7 +81,7 @@ export function createHeldGrokLogins(ports: {
       cache.settleOrForget(providerId);
       return service.runGrokOAuthLogin({ ...opts, assertCurrent }, providerId);
     },
-    getGrokAccessToken: (providerId = 'xai') => accessToken(providerId, 2),
+    getGrokAccessToken: (providerId = 'xai', options) => accessToken(providerId, 2, options),
     async recoverGrokAuthAfterRejection(rejectedAccessToken: string, providerId = 'xai') {
       if (!cache.settle(providerId)) return 'unchanged';
       if (!held()) { rejected.clear(); return service.recoverGrokAuthAfterRejection(rejectedAccessToken, providerId); }

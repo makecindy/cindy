@@ -184,13 +184,17 @@ export interface WithdrawnFailureNotice {
   text: string;
 }
 
+const WORKER_ACP_SWITCH_HINT =
+  'For an ACP Worker, switch only when the user authorizes it and specify both a local built-in agent and model.';
+
 export function buildWorkerFailureRecoveryNote(workerSessionId: string): string {
   return (
     '(Host note: this Worker is kept as it is: its conversation, working directory and uncommitted changes ' +
     `are intact, and its status is now error. To retry or continue, send_to_worker to the same worker (session_id: ${workerSessionId}). ` +
     'For a usage limit, keep the selected model and let its provider group try another account. Once those accounts are exhausted, continue this Worker using its configured model fallback order. Report the limit if no configured candidate can continue. ' +
-    'For a requested route change use set_worker_runtime (models and sources from list_available_models; local Workers only), ' +
-    'then send_to_worker: the new route starts with this conversation. ' +
+    'For a requested route change use set_worker_runtime (models and sources from list_available_models; local Workers only). ' +
+    `${WORKER_ACP_SWITCH_HINT} ` +
+    'Then use send_to_worker: the new route starts with this conversation. ' +
     'Archiving it and creating a replacement starts over without this context.)'
   );
 }
@@ -4272,9 +4276,9 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
       const detail = hint ? `${hint}\n\n${errorText}` : errorText;
       const hostNote = params.location === 'active-turn'
         ? `(Host note: message ${params.clientId} was saved in Worker ${params.sessionId}'s history, but startup failed before the turn could run. ` +
-          `Its status is now error. Fix or switch the Worker route (e.g. set_worker_runtime) and retry or continue via send_to_worker.)`
+          `Its status is now error. Fix or switch the Worker route (e.g. set_worker_runtime) and retry or continue via send_to_worker. ${WORKER_ACP_SWITCH_HINT})`
         : `(Host note: queued message ${params.clientId} is still at the head of Worker ${params.sessionId}'s queue and was not delivered. ` +
-          `Its status is now error. Fix or switch the Worker route (e.g. set_worker_runtime) and retry or withdraw queued message ${params.clientId} before sending duplicate work.)`;
+          `Its status is now error. Fix or switch the Worker route (e.g. set_worker_runtime) and retry or withdraw queued message ${params.clientId} before sending duplicate work. ${WORKER_ACP_SWITCH_HINT})`;
       const report =
         `${ORCA_AUTO_BRIDGE_FAILURE_HEADER}\n\n` +
         `${detail}\n\n` +

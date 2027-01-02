@@ -78,6 +78,8 @@ import {
   type OrcaTeamServiceDeps,
 } from '../../../desktop/src/main/maker-ipc/orcaTeamService.js';
 import { buildOrcaLeadSessionSnapshot, createOrcaWorkerCreationService } from '../../../desktop/src/main/maker-ipc/orcaWorkerCreationService.js';
+import { listPluginEngineViewsForAdmission } from '../../../desktop/src/main/maker-ipc/pluginEnginesIpc.js';
+import { readModelDisableOverrides } from '../../../desktop/src/main/maker-host/model-disable-store.js';
 import { createOrcaWorkerResumeScheduler } from '../../../desktop/src/main/maker-ipc/orcaWorkerResumeScheduler.js';
 import {
   createWorkerWorktree, getWorkerOwnedWorktree, resolveWorkerWorktreeSourceSelection,
@@ -866,6 +868,13 @@ export function createHostOrca(ports: HostOrcaPorts) {
       }
     },
     admitPluginEngineWorker: ports.admitPluginEngine,
+    readLocalPluginEngines: (providerId, model) => listPluginEngineViewsForAdmission(providerId, model),
+    readLocalPluginHostCatalog: async () => ({
+      providers: await ports.readProviderViews(),
+      access: readModelDisableOverrides(),
+      visibilityOverride: readHostModelVisibility,
+    }),
+    readRemotePluginEngineSupport: deviceId => remoteWorkers.readRemotePluginEngineSupport(deviceId),
     addOrUpdateWorker: async (input, check) => { await store.addOrUpdateWorker(input, check); },
     async markOrcaRoleIfNeeded(id, role, check) {
       const assertCurrent = captureAuthority(check);

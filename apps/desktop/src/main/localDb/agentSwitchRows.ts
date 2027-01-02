@@ -289,6 +289,10 @@ function readUnconsumedParkedReplayWatermark(
   }
 }
 
+function boundaryRolePredicate() {
+  return sql`${messages.role} IN ('context_rebuild', 'agent_switch')`;
+}
+
 export async function findParkedEngineSession(
   sessionId: string,
   targetDbKind: DbEngineKind,
@@ -309,7 +313,7 @@ export async function findParkedEngineSession(
   const [contextRebuild] = await db
     .select({ rowid: messageRowid, createdAt: messages.createdAt })
     .from(messages)
-    .where(and(eq(messages.sessionId, sessionId), eq(messages.role, 'context_rebuild'), afterClear))
+    .where(and(eq(messages.sessionId, sessionId), boundaryRolePredicate(), eq(messages.role, 'context_rebuild'), afterClear))
     .orderBy(desc(messages.createdAt), desc(messageRowid))
     .limit(1);
   const rows = await db
@@ -322,6 +326,7 @@ export async function findParkedEngineSession(
     .where(
       and(
         eq(messages.sessionId, sessionId),
+        boundaryRolePredicate(),
         eq(messages.role, 'agent_switch'),
         isNull(messages.rewindAt),
         afterClear,
@@ -600,6 +605,7 @@ export async function readLatestAgentSwitchAttribution(
     .where(
       and(
         eq(messages.sessionId, sessionId),
+        boundaryRolePredicate(),
         eq(messages.role, 'agent_switch'),
         isNull(messages.rewindAt),
         afterClear,

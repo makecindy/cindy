@@ -4,6 +4,7 @@ import {
 } from '../../../desktop/src/main/appSessionState.js';
 import { readAuthEndpoints } from '../auth/endpoints.mjs';
 import type { GuardedDeviceRead } from '../device-link/guarded-read.js';
+import { linkRevocation, type HostRevocationSource } from '../device-link/hostShareRevocationCore.js';
 import { createHostShareDirectory, type HostShareDirectoryDeps } from '../agent/provider-share-directory.js';
 import { createHostProviderShareGuest, type HostReceivedSharesDeps } from '../agent/provider-share-received.js';
 import type { ScopedShareRuntime } from '../agent/wave4/providerShareAccessCore.js';
@@ -11,6 +12,7 @@ import { createGroupShareRead } from '../agent/wave4/providerGroup/groupShareRea
 import type { createHostServerApi } from '../server-api.js';
 
 export interface GroupShareReadLink {
+  readonly shareRevocation?: HostRevocationSource;
   readonly settingsRevocation: ReturnType<HostShareDirectoryDeps['revocation']>;
   invokeGuardedDeviceRead(read: GuardedDeviceRead): Promise<InvokeResultPayload>;
   readDeviceLinkSettings?(): { agentNetOnlyEncrypted?: boolean };
@@ -107,7 +109,7 @@ export function createHostGroupShareRead(sources: HostGroupShareReadSources) {
           ownerKey: deps.authorityOwnerKey,
           isBoundaryPending: isAppSessionBoundaryPending,
           holdGeneration: sources.holdGeneration,
-          revocation: () => link.settingsRevocation,
+          revocation: () => linkRevocation(link),
           read: guarded => link.invokeGuardedDeviceRead(guarded),
         });
         return { guest, directory };

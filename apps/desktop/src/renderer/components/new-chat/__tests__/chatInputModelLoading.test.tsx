@@ -59,10 +59,18 @@ const h = vi.hoisted(() => ({ t: (key: string, _options?: Record<string, unknown
   setModel: vi.fn(), selectModel: undefined as ModelSelectorProps['onModelChange'] | undefined, selectEffort: undefined as string | null | undefined, selectEffortChange: undefined as ModelSelectorProps['onEffortChange'] | undefined, selectPermissionMode: undefined as undefined | ((mode: string) => Promise<void> | void), remoteProviders: [] as ProviderView[],
   setThinkingEnabled: vi.fn(), selectThinking: undefined as undefined | ((enabled: boolean) => void | boolean | Promise<void | boolean>), thinkingValue: undefined as boolean | undefined,
   selectProvider: undefined as ModelSelectorProps['onProviderChange'],
+  selectModelConfigure: undefined as ModelSelectorProps['onModelConfigure'],
+  selectProviderConfigure: undefined as ModelSelectorProps['onProviderConfigure'],
+  selectSessionEngineFilter: undefined as ModelSelectorProps['sessionEngineFilter'],
+  selectAgentSwitch: undefined as ModelSelectorProps['agentSwitch'],
+  selectPluginEngines: undefined as ModelSelectorProps['pluginEngines'],
+  selectPluginEngineSession: undefined as ModelSelectorProps['pluginEngineSession'],
+  selectPickerIdleClose: undefined as ModelSelectorProps['onPickerIdleClose'],
   selectFast: undefined as ModelSelectorProps['onFastModeChange'],
   switchSessionAgent: vi.fn(),
   localProviders: [] as ProviderView[],
   deviceProviders: [] as ProviderView[],
+  deviceProvidersUnsupported: false,
   deviceCapabilities: null as AgentCapabilities | null,
   deviceProvidersError: null as string | null,
   renderRealModelSelector: false,
@@ -134,6 +142,13 @@ vi.mock('../ModelSelector', async (original) => {
     h.sshCodex = sshCodex;
     h.selectModel = onModelChange;
     h.selectProvider = props.onProviderChange;
+    h.selectModelConfigure = props.onModelConfigure;
+    h.selectProviderConfigure = props.onProviderConfigure;
+    h.selectSessionEngineFilter = props.sessionEngineFilter;
+    h.selectAgentSwitch = props.agentSwitch;
+    h.selectPluginEngines = props.pluginEngines;
+    h.selectPluginEngineSession = props.pluginEngineSession;
+    h.selectPickerIdleClose = props.onPickerIdleClose;
     h.selectEffort = effort;
     h.selectEffortChange = onEffortChange;
     h.selectThinking = onThinkingChange;
@@ -206,7 +221,7 @@ vi.mock('@/voice-input/useVoiceInput', () => ({ useVoiceInput: (editor: Editor |
 } }));
 vi.mock('@/hooks/useProviders', () => ({ useProviders: () => ({ providers: h.localProviders, providerOrder: [], loading: false }) }));
 vi.mock('@/hooks/useDeviceProviders', () => ({
-  useDeviceProviders: () => ({ providers: h.deviceProviders, loading: false, unsupported: false, error: h.deviceProvidersError }),
+  useDeviceProviders: () => ({ providers: h.deviceProviders, loading: false, unsupported: h.deviceProvidersUnsupported, error: h.deviceProvidersError }),
   prefetchDeviceProviders: vi.fn(),
 }));
 vi.mock('@/hooks/useModelAccessStatus', () => ({ useModelAccessStatus: () => ({ accountTier: null }) }));
@@ -263,7 +278,7 @@ function resetToasts() {
 }
 
 beforeEach(() => { resetToasts(); h.platform = 'darwin'; h.listening = false; h.voiceDraftText = ''; h.processing = null; h.stop.mockClear(); h.cancel.mockClear(); h.selectEffort = undefined; h.selectEffortChange = undefined; h.selectPermissionMode = undefined; window.electronAPI = api; vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} }); });
-afterEach(() => { cleanup(); __resetGhostRecentUsageStoreForTest(); clearDraft('queue-shortcut'); clearPromptRecommendationSession('queue-shortcut'); h.remoteProviders = []; h.localProviders = []; h.remoteStatus = 'ready'; h.sshCatalogHosts = []; h.sshCodex = undefined; h.setModel.mockReset(); h.confirm.mockReset(); h.ghosts = []; h.showPluginChoices = false; h.atEntries = []; h.providerCall.mockReset(); h.subscriptionAccounts = undefined; h.t = (key) => key; vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+afterEach(() => { cleanup(); __resetGhostRecentUsageStoreForTest(); clearDraft('queue-shortcut'); clearPromptRecommendationSession('queue-shortcut'); h.remoteProviders = []; h.localProviders = []; h.deviceProviders = []; h.deviceProvidersUnsupported = false; h.deviceCapabilities = null; h.remoteStatus = 'ready'; h.sshCatalogHosts = []; h.sshCodex = undefined; h.setModel.mockReset(); h.confirm.mockReset(); h.ghosts = []; h.showPluginChoices = false; h.atEntries = []; h.providerCall.mockReset(); h.subscriptionAccounts = undefined; h.selectModelConfigure = undefined; h.selectProviderConfigure = undefined; h.selectSessionEngineFilter = undefined; h.selectAgentSwitch = undefined; h.selectPluginEngines = undefined; h.selectPluginEngineSession = undefined; h.selectPickerIdleClose = undefined; h.t = (key) => key; vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 const props = {
   sessionId: 'loading-test', initialWorkingDir: '/workspace', runtimeAgentKind: 'codex' as const,
@@ -487,7 +502,642 @@ it('notifies recovery after a model-only picker applies a replacement model', as
   await act(async () => {
     expect(await h.selectModel!('safe-model')).not.toBe(false);
   });
-  expect(onModelPickerSelectionApplied).toHaveBeenCalledOnce();
+  expect(onModelPickerSelectionApplied).toHaveBeenCalledExactlyOnceWith({
+    requestNonce: 1,
+    directSelectionApplied: true,
+  });
+});
+
+describe('ordinary composer model picker recovery selection forwarding', () => {
+  const anthropicProvider = (): ProviderView => ({
+    ...buildUserProvider({
+      id: 'anthropic-recovery-test',
+      name: 'Anthropic Recovery',
+      runtimes: {
+        'claude-code': {
+          baseUrl: 'https://api.anthropic.com',
+          models: [{ id: 'claude-sonnet-4-6', name: 'Claude Sonnet 4.6' }],
+        },
+      },
+    }, { modelRegistry: BUNDLED_CATALOG.modelRegistry }),
+    connected: true,
+  });
+
+  it('forwards requestNonce and staged revision across all picker switch paths after openRequest is consumed', async () => {
+    const onModelPickerSelectionApplied = vi.fn();
+    const sessionId = 'ordinary-recovery-paths';
+    const openai = sshNativeCodexProvider([sshModel('gpt-5.4'), sshModel('gpt-5.5')]);
+    const anthropic = anthropicProvider();
+    h.localProviders = [openai, anthropic];
+    const pluginSelect = vi.fn(async (_sel: unknown, opts?: { onSwitchStaged?: (revision: number) => void }) => {
+      opts?.onSwitchStaged?.(45);
+      return true;
+    });
+    const view = render(
+      <ChatInput
+        {...props}
+        sessionId={sessionId}
+        sessionOrcaRole={null}
+        initialModel="gpt-5.4"
+        initialProviderId="openai"
+        deviceLinkDeviceId={null}
+        hideRuntimeControls={false}
+        modelPickerRequest={1}
+        onModelPickerSelectionApplied={onModelPickerSelectionApplied}
+        pluginEngines={{ engines: [], active: null, onSelect: pluginSelect }}
+        onSend={vi.fn()}
+      />,
+    );
+    try {
+      await waitFor(() => expect(h.selectSessionEngineFilter).toBeDefined());
+      view.rerender(
+        <ChatInput
+          {...props}
+          sessionId={sessionId}
+          sessionOrcaRole={null}
+          initialModel="gpt-5.4"
+          initialProviderId="openai"
+          deviceLinkDeviceId={null}
+          hideRuntimeControls={false}
+          modelPickerRequest={0}
+          onModelPickerSelectionApplied={onModelPickerSelectionApplied}
+          pluginEngines={{ engines: [], active: null, onSelect: pluginSelect }}
+          onSend={vi.fn()}
+        />,
+      );
+
+      h.switchSessionAgent.mockResolvedValueOnce({
+        switched: false, agentKind: 'claude-code', model: 'claude-sonnet-4-6', engineReady: true,
+        deferred: true, pendingSwitchRevision: 11,
+      });
+      await act(async () => {
+        expect(await h.selectSessionEngineFilter!.onCrossEngineSelect({
+          targetAgent: 'claude-code',
+          providerId: anthropic.id,
+          modelId: 'claude-sonnet-4-6',
+          effort: '',
+        })).toBe(true);
+      });
+      expect(onModelPickerSelectionApplied).toHaveBeenLastCalledWith({
+        requestNonce: 1,
+        expectedSwitchRevision: 11,
+      });
+
+      view.rerender(
+        <ChatInput
+          {...props}
+          sessionId={sessionId}
+          sessionOrcaRole={null}
+          initialModel="gpt-5.4"
+          initialProviderId="openai"
+          deviceLinkDeviceId={null}
+          hideRuntimeControls={false}
+          modelPickerRequest={3}
+          onModelPickerSelectionApplied={onModelPickerSelectionApplied}
+          pluginEngines={{ engines: [], active: null, onSelect: pluginSelect }}
+          onSend={vi.fn()}
+        />,
+      );
+      await act(async () => {
+        expect(await h.selectPluginEngines!.onSelect({
+          providerId: 'acp-plugin:demo@xai',
+          modelId: 'grok-4',
+        })).toBe(true);
+      });
+      expect(onModelPickerSelectionApplied).toHaveBeenLastCalledWith({
+        requestNonce: 3,
+        expectedSwitchRevision: 45,
+      });
+
+      act(() => {
+        makerChatStore.clearAgentSwitchIntent(sessionId);
+      });
+      view.rerender(
+        <ChatInput
+          {...props}
+          sessionId={sessionId}
+          sessionOrcaRole={null}
+          initialModel="gpt-5.4"
+          initialProviderId="openai"
+          deviceLinkDeviceId={null}
+          hideRuntimeControls={false}
+          modelPickerRequest={4}
+          onModelPickerSelectionApplied={onModelPickerSelectionApplied}
+          pluginEngines={{ engines: [], active: null, onSelect: pluginSelect }}
+          onSend={vi.fn()}
+        />,
+      );
+      h.switchSessionAgent.mockResolvedValueOnce({
+        switched: false, agentKind: 'codex', model: 'gpt-5.5', engineReady: true,
+        deferred: true, pendingSwitchRevision: 44,
+      });
+      await act(async () => {
+        expect(await h.selectModel!('gpt-5.5')).not.toBe(false);
+      });
+      expect(onModelPickerSelectionApplied).toHaveBeenLastCalledWith({
+        requestNonce: 4,
+        expectedSwitchRevision: 44,
+      });
+
+      view.rerender(
+        <ChatInput
+          {...props}
+          sessionId={sessionId}
+          sessionOrcaRole={null}
+          initialModel="gpt-5.4"
+          initialProviderId="openai"
+          deviceLinkDeviceId={null}
+          hideRuntimeControls={false}
+          modelPickerRequest={5}
+          onModelPickerSelectionApplied={onModelPickerSelectionApplied}
+          pluginEngines={{ engines: [], active: null, onSelect: pluginSelect }}
+          onSend={vi.fn()}
+        />,
+      );
+      h.switchSessionAgent.mockResolvedValueOnce({
+        switched: false, agentKind: 'codex', model: 'gpt-5.5', engineReady: true,
+        deferred: true, pendingSwitchRevision: 55,
+      });
+      await act(async () => {
+        expect(await h.selectProvider!('openai', 'gpt-5.5')).not.toBe(false);
+      });
+      expect(onModelPickerSelectionApplied).toHaveBeenLastCalledWith({
+        requestNonce: 5,
+        expectedSwitchRevision: 55,
+      });
+
+      const prevElectronApi = window.electronAPI;
+      window.electronAPI = new Proxy(api, {
+        get: (target, key) =>
+          key === 'deviceLink'
+            ? new Proxy(api.deviceLink, {
+                get: (dlTarget, dlKey) =>
+                  dlKey === 'invoke'
+                    ? (_deviceId: string, channel: string, args: unknown[]) =>
+                        channel === 'maker:switch-session-agent'
+                          ? h.switchSessionAgent(...args)
+                          : Promise.resolve(undefined)
+                    : Reflect.get(dlTarget, dlKey),
+              })
+            : Reflect.get(target, key),
+      });
+      try {
+        h.deviceProvidersUnsupported = true;
+        h.deviceCapabilities = {
+          supportsSessionAgentSwitch: true,
+          supportsSessionAgentSwitchCas: true,
+        } as AgentCapabilities;
+        view.rerender(
+          <ChatInput
+            {...props}
+            sessionId={sessionId}
+            sessionOrcaRole={null}
+            initialModel="gpt-5.4"
+            initialProviderId="openai"
+            deviceLinkDeviceId="peer-host"
+            hideRuntimeControls={false}
+            modelPickerRequest={6}
+            onModelPickerSelectionApplied={onModelPickerSelectionApplied}
+            onSend={vi.fn()}
+          />,
+        );
+        await waitFor(() => expect(h.selectAgentSwitch).toBeDefined());
+        view.rerender(
+          <ChatInput
+            {...props}
+            sessionId={sessionId}
+            sessionOrcaRole={null}
+            initialModel="gpt-5.4"
+            initialProviderId="openai"
+            deviceLinkDeviceId="peer-host"
+            hideRuntimeControls={false}
+            modelPickerRequest={0}
+            onModelPickerSelectionApplied={onModelPickerSelectionApplied}
+            onSend={vi.fn()}
+          />,
+        );
+        h.switchSessionAgent.mockResolvedValueOnce({
+          switched: false, agentKind: 'claude-code', model: 'claude-sonnet-4-6', engineReady: true,
+          deferred: true, pendingSwitchRevision: 22,
+        });
+        await act(async () => {
+          expect(await h.selectAgentSwitch!.onSwitch('claude-code', 'claude-sonnet-4-6', anthropic.id)).toBe(true);
+        });
+        expect(onModelPickerSelectionApplied).toHaveBeenLastCalledWith({
+          requestNonce: 6,
+          expectedSwitchRevision: 22,
+        });
+      } finally {
+        window.electronAPI = prevElectronApi;
+      }
+    } finally {
+      makerChatStore.clearAgentSwitchIntent(sessionId);
+    }
+  });
+
+  it('forwards directSelectionApplied when an ordinary task switches immediately without a staged revision', async () => {
+    const onModelPickerSelectionApplied = vi.fn();
+    const sessionId = 'ordinary-immediate-switch';
+    const openai = sshNativeCodexProvider([sshModel('gpt-5.4'), sshModel('gpt-5.5')]);
+    const anthropic = anthropicProvider();
+    h.localProviders = [openai, anthropic];
+    const renderWith = (modelPickerRequest: number) => (
+      <ChatInput
+        {...props}
+        sessionId={sessionId}
+        sessionOrcaRole={null}
+        initialModel="gpt-5.4"
+        initialProviderId="openai"
+        deviceLinkDeviceId={null}
+        hideRuntimeControls={false}
+        modelPickerRequest={modelPickerRequest}
+        onModelPickerSelectionApplied={onModelPickerSelectionApplied}
+        onSend={vi.fn()}
+      />
+    );
+    const view = render(renderWith(1));
+    try {
+      await waitFor(() => expect(h.selectSessionEngineFilter).toBeDefined());
+      view.rerender(renderWith(0));
+
+      h.switchSessionAgent.mockResolvedValueOnce({
+        switched: true, agentKind: 'claude-code', model: 'claude-sonnet-4-6', engineReady: true,
+      });
+      view.rerender(renderWith(2));
+      await act(async () => {
+        expect(await h.selectSessionEngineFilter!.onCrossEngineSelect({
+          targetAgent: 'claude-code',
+          providerId: anthropic.id,
+          modelId: 'claude-sonnet-4-6',
+          effort: '',
+        })).toBe(true);
+      });
+      expect(onModelPickerSelectionApplied).toHaveBeenLastCalledWith({
+        requestNonce: 2,
+        directSelectionApplied: true,
+      });
+
+      act(() => {
+        makerChatStore.clearAgentSwitchIntent(sessionId);
+      });
+      h.switchSessionAgent.mockResolvedValueOnce({
+        switched: true, agentKind: 'codex', model: 'gpt-5.5', engineReady: true,
+      });
+      view.rerender(renderWith(3));
+      await act(async () => {
+        expect(await h.selectModel!('gpt-5.5')).not.toBe(false);
+      });
+      expect(onModelPickerSelectionApplied).toHaveBeenLastCalledWith({
+        requestNonce: 3,
+        directSelectionApplied: true,
+      });
+
+      act(() => {
+        makerChatStore.clearAgentSwitchIntent(sessionId);
+      });
+      h.switchSessionAgent.mockResolvedValueOnce({
+        switched: true, agentKind: 'codex', model: 'gpt-5.5', engineReady: true,
+      });
+      view.rerender(renderWith(4));
+      await act(async () => {
+        expect(await h.selectProvider!('openai', 'gpt-5.5')).not.toBe(false);
+      });
+      expect(onModelPickerSelectionApplied).toHaveBeenLastCalledWith({
+        requestNonce: 4,
+        directSelectionApplied: true,
+      });
+    } finally {
+      makerChatStore.clearAgentSwitchIntent(sessionId);
+    }
+  });
+
+  it('reports a same-engine reselect as applied only when setModel is not deferred', async () => {
+    const onModelPickerSelectionApplied = vi.fn();
+    const sessionId = 'ordinary-same-engine-reselect';
+    h.localProviders = [sshNativeCodexProvider([sshModel('gpt-5.4'), sshModel('gpt-5.5')])];
+    const renderWith = (modelPickerRequest: number) => (
+      <ChatInput
+        {...props}
+        sessionId={sessionId}
+        sessionOrcaRole={null}
+        initialModel="gpt-5.4"
+        initialProviderId="openai"
+        deviceLinkDeviceId={null}
+        hideRuntimeControls={false}
+        modelPickerRequest={modelPickerRequest}
+        onModelPickerSelectionApplied={onModelPickerSelectionApplied}
+        onSend={vi.fn()}
+      />
+    );
+    const view = render(renderWith(1));
+    try {
+      await waitFor(() => expect(h.selectModel).toBeTypeOf('function'));
+      view.rerender(renderWith(2));
+      h.switchSessionAgent.mockResolvedValueOnce({
+        switched: false, agentKind: 'codex', model: 'gpt-5.5', engineReady: true, sameEngineRevision: 7,
+      });
+      h.setModel.mockResolvedValueOnce({ deferred: true, superseded: false });
+      await act(async () => {
+        expect(await h.selectModel!('gpt-5.5')).not.toBe(false);
+      });
+      expect(onModelPickerSelectionApplied).toHaveBeenLastCalledWith({ requestNonce: 2 });
+
+      view.rerender(renderWith(3));
+      h.switchSessionAgent.mockResolvedValueOnce({
+        switched: false, agentKind: 'codex', model: 'gpt-5.5', engineReady: true, sameEngineRevision: 8,
+      });
+      h.setModel.mockResolvedValueOnce({ deferred: false, superseded: false });
+      await act(async () => {
+        expect(await h.selectModel!('gpt-5.5')).not.toBe(false);
+      });
+      expect(onModelPickerSelectionApplied).toHaveBeenLastCalledWith({
+        requestNonce: 3,
+        directSelectionApplied: true,
+      });
+    } finally {
+      makerChatStore.clearAgentSwitchIntent(sessionId);
+    }
+  });
+
+  it('does not trigger recovery on configure actions, manual switches, idle close, or session change', async () => {
+    const onModelPickerSelectionApplied = vi.fn();
+    const onModelPickerIdleClose = vi.fn();
+    const sessionA = 'ordinary-recovery-guards-a';
+    const sessionB = 'ordinary-recovery-guards-b';
+    const openai = sshNativeCodexProvider([sshModel('gpt-5.4'), sshModel('gpt-5.5')]);
+    const anthropic = anthropicProvider();
+    h.localProviders = [openai, anthropic];
+    h.setModel.mockResolvedValue({ deferred: false, superseded: false });
+    const pluginSelect = vi.fn(async (_sel: unknown, opts?: { onSwitchStaged?: (revision: number) => void }) => {
+      opts?.onSwitchStaged?.(88);
+      return true;
+    });
+    const view = render(
+      <ChatInput
+        {...props}
+        sessionId={sessionA}
+        sessionOrcaRole={null}
+        initialModel="gpt-5.4"
+        initialProviderId="openai"
+        deviceLinkDeviceId={null}
+        hideRuntimeControls={false}
+        modelPickerRequest={0}
+        onModelPickerSelectionApplied={onModelPickerSelectionApplied}
+        onModelPickerIdleClose={onModelPickerIdleClose}
+        pluginEngines={{ engines: [], active: null, onSelect: pluginSelect }}
+        onSend={vi.fn()}
+      />,
+    );
+    try {
+      await waitFor(() => expect(h.selectSessionEngineFilter).toBeDefined());
+      await act(async () => {
+        await h.selectModel!('gpt-5.5');
+      });
+      expect(onModelPickerSelectionApplied).not.toHaveBeenCalled();
+
+      view.rerender(
+        <ChatInput
+          {...props}
+          sessionId={sessionA}
+          sessionOrcaRole={null}
+          initialModel="gpt-5.4"
+          initialProviderId="openai"
+          deviceLinkDeviceId={null}
+          hideRuntimeControls={false}
+          modelPickerRequest={1}
+          onModelPickerSelectionApplied={onModelPickerSelectionApplied}
+          onModelPickerIdleClose={onModelPickerIdleClose}
+          pluginEngines={{ engines: [], active: null, onSelect: pluginSelect }}
+          onSend={vi.fn()}
+        />,
+      );
+      view.rerender(
+        <ChatInput
+          {...props}
+          sessionId={sessionA}
+          sessionOrcaRole={null}
+          initialModel="gpt-5.4"
+          initialProviderId="openai"
+          deviceLinkDeviceId={null}
+          hideRuntimeControls={false}
+          modelPickerRequest={0}
+          onModelPickerSelectionApplied={onModelPickerSelectionApplied}
+          onModelPickerIdleClose={onModelPickerIdleClose}
+          pluginEngines={{ engines: [], active: null, onSelect: pluginSelect }}
+          onSend={vi.fn()}
+        />,
+      );
+      h.switchSessionAgent.mockResolvedValueOnce({
+        switched: false, agentKind: 'claude-code', model: 'claude-sonnet-4-6', engineReady: true,
+        deferred: true, pendingSwitchRevision: 7,
+      });
+      await act(async () => {
+        await h.selectSessionEngineFilter!.onCrossEngineConfigure?.({
+          targetAgent: 'claude-code',
+          providerId: anthropic.id,
+          modelId: 'claude-sonnet-4-6',
+          effort: '',
+        });
+        await h.selectModelConfigure?.('gpt-5.5');
+        await h.selectProviderConfigure?.('openai', 'gpt-5.5');
+        await h.selectPluginEngines?.onSelectConfigure?.({
+          providerId: 'acp-plugin:demo@xai',
+          modelId: 'grok-4',
+          effort: 'high',
+        });
+      });
+      expect(pluginSelect).toHaveBeenCalledExactlyOnceWith({
+        providerId: 'acp-plugin:demo@xai',
+        modelId: 'grok-4',
+        effort: 'high',
+      });
+      expect(onModelPickerSelectionApplied).not.toHaveBeenCalled();
+
+      act(() => {
+        h.selectPickerIdleClose?.();
+      });
+      expect(onModelPickerIdleClose).toHaveBeenLastCalledWith({
+        hasPendingSelection: false,
+        requestNonce: 1,
+      });
+      await act(async () => {
+        await h.selectModel!('gpt-5.5');
+      });
+      expect(onModelPickerSelectionApplied).not.toHaveBeenCalled();
+
+      view.rerender(
+        <ChatInput
+          {...props}
+          sessionId={sessionA}
+          sessionOrcaRole={null}
+          initialModel="gpt-5.4"
+          initialProviderId="openai"
+          deviceLinkDeviceId={null}
+          hideRuntimeControls={false}
+          modelPickerRequest={2}
+          onModelPickerSelectionApplied={onModelPickerSelectionApplied}
+          onModelPickerIdleClose={onModelPickerIdleClose}
+          onSend={vi.fn()}
+        />,
+      );
+      view.rerender(
+        <ChatInput
+          {...props}
+          sessionId={sessionB}
+          sessionOrcaRole={null}
+          initialModel="gpt-5.4"
+          initialProviderId="openai"
+          deviceLinkDeviceId={null}
+          hideRuntimeControls={false}
+          modelPickerRequest={0}
+          onModelPickerSelectionApplied={onModelPickerSelectionApplied}
+          onModelPickerIdleClose={onModelPickerIdleClose}
+          onSend={vi.fn()}
+        />,
+      );
+      await act(async () => {
+        await h.selectModel!('gpt-5.5');
+      });
+      expect(onModelPickerSelectionApplied).not.toHaveBeenCalled();
+    } finally {
+      makerChatStore.clearAgentSwitchIntent(sessionA);
+      makerChatStore.clearAgentSwitchIntent(sessionB);
+    }
+  });
+
+  it('preserves pending recovery on failed switch and reports hasPendingSelection on sync close', async () => {
+    const onModelPickerSelectionApplied = vi.fn();
+    const onModelPickerIdleClose = vi.fn();
+    const sessionId = 'ordinary-recovery-inflight';
+    const openai = sshNativeCodexProvider([sshModel('gpt-5.4'), sshModel('gpt-5.5')]);
+    const anthropic = anthropicProvider();
+    h.localProviders = [openai, anthropic];
+    render(
+      <ChatInput
+        {...props}
+        sessionId={sessionId}
+        sessionOrcaRole={null}
+        initialModel="gpt-5.4"
+        initialProviderId="openai"
+        deviceLinkDeviceId={null}
+        hideRuntimeControls={false}
+        modelPickerRequest={9}
+        onModelPickerSelectionApplied={onModelPickerSelectionApplied}
+        onModelPickerIdleClose={onModelPickerIdleClose}
+        onSend={vi.fn()}
+      />,
+    );
+    try {
+      await waitFor(() => expect(h.selectSessionEngineFilter).toBeDefined());
+      h.switchSessionAgent.mockRejectedValueOnce(new Error('temporary failure'));
+      await act(async () => {
+        expect(await h.selectSessionEngineFilter!.onCrossEngineSelect({
+          targetAgent: 'claude-code',
+          providerId: anthropic.id,
+          modelId: 'claude-sonnet-4-6',
+          effort: '',
+        })).toBe(false);
+      });
+      expect(onModelPickerSelectionApplied).not.toHaveBeenCalled();
+
+      let resolveSwitch: ((value: unknown) => void) | undefined;
+      h.switchSessionAgent.mockImplementationOnce(
+        () => new Promise((resolve) => { resolveSwitch = resolve; }),
+      );
+      let selectionPromise!: Promise<void | boolean>;
+      act(() => {
+        selectionPromise = Promise.resolve(
+          h.selectSessionEngineFilter!.onCrossEngineSelect({
+            targetAgent: 'claude-code',
+            providerId: anthropic.id,
+            modelId: 'claude-sonnet-4-6',
+            effort: '',
+          }),
+        );
+        h.selectPickerIdleClose?.();
+      });
+      expect(onModelPickerIdleClose).toHaveBeenCalledExactlyOnceWith({
+        hasPendingSelection: true,
+        requestNonce: 9,
+      });
+      await waitFor(() => expect(resolveSwitch).toBeTypeOf('function'));
+      await act(async () => {
+        resolveSwitch!({
+          switched: false, agentKind: 'claude-code', model: 'claude-sonnet-4-6', engineReady: true,
+          deferred: true, pendingSwitchRevision: 77,
+        });
+        expect(await selectionPromise).toBe(true);
+      });
+      expect(onModelPickerSelectionApplied).toHaveBeenCalledExactlyOnceWith({
+        requestNonce: 9,
+        expectedSwitchRevision: 77,
+      });
+    } finally {
+      makerChatStore.clearAgentSwitchIntent(sessionId);
+    }
+  });
+
+  it('forwards directSelectionApplied for pluginEngineSession.onSelectModel and skips configure actions', async () => {
+    const onModelPickerSelectionApplied = vi.fn();
+    const sessionId = 'ordinary-recovery-plugin-session';
+    const onSelectModel = vi.fn(
+      async (_modelId: string, _effort?: string, _fastMode?: boolean | 'ultrafast', opts?: { onSelectionApplied?: () => void }) => {
+        opts?.onSelectionApplied?.();
+        return true;
+      },
+    );
+    const pluginEngineSession = {
+      providerId: 'acp-plugin:demo@xai',
+      engine: null,
+      engineName: 'Grok',
+      modelId: 'grok-3',
+      onSelectModel,
+    };
+    const view = render(
+      <ChatInput
+        {...props}
+        sessionId={sessionId}
+        sessionOrcaRole={null}
+        initialModel="grok-3"
+        initialProviderId="acp-plugin:demo@xai"
+        deviceLinkDeviceId={null}
+        hideRuntimeControls={false}
+        modelPickerRequest={12}
+        onModelPickerSelectionApplied={onModelPickerSelectionApplied}
+        pluginEngineSession={pluginEngineSession}
+        onSend={vi.fn()}
+      />,
+    );
+    await waitFor(() => expect(h.selectPluginEngineSession).toBeDefined());
+    view.rerender(
+      <ChatInput
+        {...props}
+        sessionId={sessionId}
+        sessionOrcaRole={null}
+        initialModel="grok-3"
+        initialProviderId="acp-plugin:demo@xai"
+        deviceLinkDeviceId={null}
+        hideRuntimeControls={false}
+        modelPickerRequest={0}
+        onModelPickerSelectionApplied={onModelPickerSelectionApplied}
+        pluginEngineSession={pluginEngineSession}
+        onSend={vi.fn()}
+      />,
+    );
+
+    await act(async () => {
+      await h.selectPluginEngineSession!.onSelectModelConfigure?.('grok-4', 'high');
+    });
+    expect(onModelPickerSelectionApplied).not.toHaveBeenCalled();
+
+    await act(async () => {
+      expect(await h.selectPluginEngineSession!.onSelectModel('grok-4', 'high')).toBe(true);
+    });
+    expect(onModelPickerSelectionApplied).toHaveBeenCalledExactlyOnceWith({
+      requestNonce: 12,
+      directSelectionApplied: true,
+    });
+  });
 });
 
 it.each(['reopen', 'browser comment', 'confirmed edit', 'rejected edit', 'remote push'] as const)(
@@ -498,8 +1148,8 @@ it.each(['reopen', 'browser comment', 'confirmed edit', 'rejected edit', 'remote
     const previousOwner = getDataOwnerGeneration();
     const hostRecord = { sessionKey: key, text: 'A', attachments: [], revision: 5, updatedAt: 100 };
     const list = vi.fn(async () => ({ drafts: [hostRecord], revision: 5 }));
-    const mutate = vi.fn(async (mutation: { text: string; richDoc: object }) => action === 'confirmed edit'
-      ? { applied: true, revision: 6, draft: { ...hostRecord, text: mutation.text, richDocText: mutation.text, richDoc: mutation.richDoc, revision: 6 } }
+    const mutate = vi.fn(async (mutation: { op?: string; text?: string; richDoc?: object }) => action === 'confirmed edit'
+      ? { applied: true, revision: 6, draft: { ...hostRecord, text: mutation.text ?? '', richDocText: mutation.text ?? '', richDoc: mutation.richDoc, revision: 6 } }
       : { applied: false, revision: 5, draft: hostRecord });
     let changed: ((event: unknown) => void) | undefined;
     const composerDraft = { list, mutate, onChanged(listener: (event: unknown) => void) { changed = listener; return noOp; } };
@@ -532,6 +1182,12 @@ it.each(['reopen', 'browser comment', 'confirmed edit', 'rejected edit', 'remote
       if (action === 'confirmed edit' || action === 'rejected edit') {
         expect(mutate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ op: 'setText', text: 'C', baseRevision: 5 }),
           { dataOwnerId: owner, ownerGeneration: getDataOwnerGeneration().generation });
+      } else if (action === 'browser comment') {
+        expect(mutate).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ op: 'setBrowserComments', sessionKey: key }),
+          { dataOwnerId: owner, ownerGeneration: getDataOwnerGeneration().generation },
+        );
+        expect(mutate.mock.calls.some(([call]) => call.op === 'setText')).toBe(false);
       } else {
         expect(mutate).not.toHaveBeenCalled();
       }
@@ -2574,6 +3230,23 @@ it('commits local provider Claude Code model switches in an SSH session even whe
   ]);
 });
 
+describe('Stop while a sent message is starting', () => {
+  afterEach(cleanup);
+
+  it('offers Stop from the button and Escape before the turn runs, and hides it once the start settles', () => {
+    const onStop = vi.fn();
+    const composer = (isSendStarting: boolean) => <ChatInput {...props} sessionId="send-starting"
+      isStreaming={false} isAgentBusy={false} isSendStarting={isSendStarting} onStop={onStop} onSend={vi.fn()} />;
+    const view = render(composer(true));
+    fireEvent.click(screen.getByRole('button', { name: /stop/i }));
+    expect(onStop).toHaveBeenCalledTimes(1);
+    fireEvent.keyDown(view.container.querySelector('.ProseMirror')!, { key: 'Escape' });
+    expect(onStop).toHaveBeenCalledTimes(2);
+    view.rerender(composer(false));
+    expect(screen.queryByRole('button', { name: /stop/i })).toBeNull();
+  });
+});
+
 describe('Claude Code model picker during a running turn', () => {
   const sessionId = 'cc-running-switch';
   const target = 'codeagent/claude-sonnet-4-6';
@@ -4105,6 +4778,17 @@ it.each(['pointer', 'Space'] as const)('does not activate a changed companion ac
   expect(onStartVoiceConversation).not.toHaveBeenCalled();
   fireEvent.click(action);
   expect(onStartVoiceConversation).toHaveBeenCalledOnce();
+});
+
+it('stops immediately on one Escape and tells it apart from the stop button', async () => {
+  const onStop = vi.fn();
+  render(<ChatInput {...companionProps()} onSend={vi.fn()} onStop={onStop} isStreaming />);
+  await waitFor(() => expect(h.editor).not.toBeNull());
+  await act(async () => { h.editor?.commands.clearContent(); });
+  fireEvent.keyDown(h.editor!.view.dom, { key: 'Escape', code: 'Escape' });
+  expect(onStop.mock.calls).toEqual([['escape-key']]);
+  fireEvent.click(screen.getByRole('button', { name: 'newChat.sendButton.stop' }));
+  expect(onStop.mock.calls).toEqual([['escape-key'], ['stop-button']]);
 });
 
 it('keeps attachment-only sends and the running stop/queue actions available for companions', async () => {

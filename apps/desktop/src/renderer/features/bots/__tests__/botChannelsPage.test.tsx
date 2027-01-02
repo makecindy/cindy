@@ -30,7 +30,24 @@ vi.mock('react-i18next', () => ({
   useTranslation: () => ({
     t: (key: string, opts?: Record<string, unknown>) =>
       opts ? `${key}:${JSON.stringify(opts)}` : key,
+    i18n: { exists: () => true },
   }),
+}));
+vi.mock('@/components/new-chat/ModelSelector', () => ({
+  ModelSelector: () => <button type="button" data-testid="model-trigger">model</button>,
+}));
+vi.mock('@/hooks/useAvailableAgents', () => ({
+  useModelPickerAgents: () => [],
+}));
+vi.mock('@/hooks/useModelRouteDevices', () => ({
+  useModelRouteDevices: () => ({ devices: null }),
+}));
+vi.mock('@/features/model-groups/modelGroupsClient', () => ({
+  useModelGroups: () => ({ config: { version: 1, routes: [] } }),
+  previewModelGroup: vi.fn(async () => null),
+}));
+vi.mock('@/components/settings/useSettingsPluginEngines', () => ({
+  useSettingsPluginEngines: () => ({ engines: [], hasSources: false, readCatalogue: vi.fn() }),
 }));
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({
   useConfirmDialog: () => ({ confirm: mocks.confirm }),
@@ -446,36 +463,54 @@ describe('BotChannelsPage', () => {
     expect(mocks.confirm).not.toHaveBeenCalled();
   });
 
-  it('lets the owner switch a known group to always-on per connection, and hides the section without groups', async () => {
+  it('lets the owner manage per-group settings and reply trigger via unified ImChatSettingsCard in the connection dialog', async () => {
     let activation: 'mention' | 'always' = 'mention';
-    const groups = () => ({
-      connectionId: 'a1b2c3d4e5f6',
-      groups: [{ chatId: '-1001', chatName: 'Hulu Report', activation }],
+    const chatList = () => ({
+      channel: 'telegram' as const,
+      connected: true,
+      source: 'local' as const,
+      listError: null,
+      chats: [
+        { chatId: '@dm', kind: 'dm' as const, name: null, avatarUrl: null, project: null, route: null, permissionMode: null, members: false, membersPaused: false, memberLimit: 10 },
+        { chatId: '-1001', kind: 'group' as const, name: 'Hulu Report', avatarUrl: null, project: null, route: null, permissionMode: null, members: false, memberPermission: 'default' as const, groupActivation: activation, membersPaused: false, memberLimit: 10 },
+      ],
+      projects: [],
+      channelProject: null,
+      companionDefaults: { botId: mia.id, name: mia.name, route: null, permissionMode: 'auto' as const },
     });
-    groupsApi = {
-      listGroups: vi.fn(async () => groups()),
-      setGroupActivation: vi.fn(async (payload: { mode: 'mention' | 'always' }) => {
-        activation = payload.mode;
-        return groups();
-      }),
-    };
+    const imChatSettingsList = vi.fn(async () => chatList());
+    const imChatSettingsSet = vi.fn(async (_ch: string, _chatId: string, patch: { groupActivation?: 'mention' | 'always' }) => {
+      if (patch.groupActivation) activation = patch.groupActivation;
+      return chatList().chats[1]!;
+    });
     const tgConn = connection();
     const api = installApi({ connections: [tgConn] });
+    Object.assign(window.electronAPI, {
+      maker: {
+        imChatSettingsList,
+        imChatSettingsSet,
+        imChatSettingsResumeMembers: vi.fn(),
+        imDefaultSettingsGet: vi.fn(async () => null),
+      },
+    });
     render(<BotImConnectionDialog connection={tgConn} api={api} botName={mia.name} open />);
 
     expect(await screen.findByText('Hulu Report')).toBeTruthy();
-    expect(screen.getByText('bots.channels.groups.hint:{"name":"Mia"}')).toBeTruthy();
-    fireEvent.click(screen.getByRole('radio', { name: 'bots.channels.groups.mode.always' }));
+    expect(imChatSettingsList).toHaveBeenCalledWith('telegram', { refresh: false, connectionId: 'a1b2c3d4e5f6' });
+    fireEvent.click(screen.getByRole('button', { name: 'settings.imBot.chats.expandAria:{"name":"Hulu Report"}' }));
+    fireEvent.click(await screen.findByRole('radio', { name: 'settings.imBot.chats.groupActivation.always' }));
     await waitFor(() =>
-      expect(groupsApi.setGroupActivation).toHaveBeenCalledWith({
-        id: 'a1b2c3d4e5f6',
-        chatId: '-1001',
-        mode: 'always',
-      }),
+      expect(imChatSettingsSet).toHaveBeenCalledWith(
+        'telegram',
+        '-1001',
+        { groupActivation: 'always' },
+        'Hulu Report',
+        'a1b2c3d4e5f6',
+      ),
     );
     await waitFor(() =>
       expect(
-        screen.getByRole('radio', { name: 'bots.channels.groups.mode.always' }).getAttribute('aria-checked'),
+        screen.getByRole('radio', { name: 'settings.imBot.chats.groupActivation.always' }).getAttribute('aria-checked'),
       ).toBe('true'),
     );
   });
@@ -628,15 +663,33 @@ describe('BotChannelsPage', () => {
     expect(screen.getByText('bots.channels.lanes.empty:{"name":"Mia"}')).toBeTruthy();
   });
 
-  it('does not render the groups section when the bot has not seen any group yet', async () => {
-    groupsApi = {
-      listGroups: vi.fn(async () => ({ connectionId: 'a1b2c3d4e5f6', groups: [] })),
-      setGroupActivation: vi.fn(),
-    };
+  it('shows the DM row and empty local group hint when the bot has not seen any group yet', async () => {
+    const imChatSettingsList = vi.fn(async () => ({
+      channel: 'telegram' as const,
+      connected: true,
+      source: 'local' as const,
+      listError: null,
+      chats: [
+        { chatId: '@dm', kind: 'dm' as const, name: null, avatarUrl: null, project: null, route: null, permissionMode: null, members: false, membersPaused: false, memberLimit: 10 },
+      ],
+      projects: [],
+      channelProject: null,
+      companionDefaults: { botId: mia.id, name: mia.name, route: null, permissionMode: 'auto' as const },
+    }));
     const tgConn = connection();
     const api = installApi({ connections: [tgConn] });
+    Object.assign(window.electronAPI, {
+      maker: {
+        imChatSettingsList,
+        imChatSettingsSet: vi.fn(),
+        imChatSettingsResumeMembers: vi.fn(),
+        imDefaultSettingsGet: vi.fn(async () => null),
+      },
+    });
     render(<BotImConnectionDialog connection={tgConn} api={api} botName={mia.name} open />);
-    await waitFor(() => expect(groupsApi.listGroups).toHaveBeenCalled());
+    await waitFor(() => expect(imChatSettingsList).toHaveBeenCalledWith('telegram', { refresh: false, connectionId: 'a1b2c3d4e5f6' }));
+    expect(await screen.findByText('settings.imBot.chats.dm.name')).toBeTruthy();
+    expect(screen.getByText('settings.imBot.chats.emptyLocal')).toBeTruthy();
     expect(screen.queryByText('bots.channels.groups.title')).toBeNull();
   });
 
@@ -1042,6 +1095,32 @@ describe('BotChannelsPage unified Settings handover and legacy preload compatibi
     expect(mocks.navigate).toHaveBeenLastCalledWith('/settings?tab=im-bot&imApp=wecom');
   });
 
+  it('lists the handed-over official TapTap bot with the linked forum account', async () => {
+    installApi({ connections: [] });
+    Object.assign(window.electronAPI, {
+      hookControl: {
+        get: vi.fn(async () => ({
+          hook: {
+            enabled: false,
+            taptap: {
+              enabled: true,
+              status: 'connected',
+              companionBotId: 'bot-1',
+              binding: { state: 'confirmed', principalName: '示例玩家', principalId: '20001' },
+            },
+          },
+        })),
+        onStatusChanged: vi.fn(() => () => undefined),
+      },
+    });
+    render(<BotChannelsPage bot={mia} />);
+    const taptapRow = await screen.findByRole('button', { name: /settings\.imBot\.apps\.taptap/ });
+    expect(within(taptapRow).getByText('示例玩家')).toBeTruthy();
+    expect(within(taptapRow).getByText('bots.channels.status.connected')).toBeTruthy();
+    fireEvent.click(taptapRow);
+    expect(mocks.navigate).toHaveBeenLastCalledWith('/settings?tab=im-bot&imApp=taptap');
+  });
+
   it('shows a single Settings redirect card when empty or when older preload APIs are absent', async () => {
     const api = installApi({ connections: [] });
     Object.assign(api, { add: undefined });
@@ -1078,23 +1157,44 @@ describe('BotChannelsPage unified Settings handover and legacy preload compatibi
   });
 });
 
-it.each([false, true])('edits iMessage settings with a blank password and refreshes groups (existing group: %s)', async existingGroup => {
+it.each([false, true])('edits iMessage settings with a blank password and refreshes unified chat list (existing group: %s)', async existingGroup => {
   const payload = { connections: [connection({ channel: 'imessage' })] };
   let saved = false;
-  const groupPayload = () => ({ connectionId: payload.connections[0].id, groups: saved
-    ? [{ chatId: 'any;+;new-group', chatName: 'New group', activation: 'mention' }]
-    : existingGroup ? [{ chatId: 'any;+;old-group', chatName: 'Old group', activation: 'mention' }] : [] });
-  groupsApi = { listGroups: vi.fn(async () => groupPayload()), setGroupActivation: vi.fn(async () => groupPayload()) };
+  const chatList = () => ({
+    channel: 'imessage' as const,
+    connected: true,
+    source: 'local' as const,
+    listError: null,
+    chats: [
+      { chatId: '@dm', kind: 'dm' as const, name: null, avatarUrl: null, project: null, route: null, permissionMode: null, members: false, membersPaused: false, memberLimit: 10 },
+      ...(saved
+        ? [{ chatId: 'any;+;new-group', kind: 'group' as const, name: 'New group', avatarUrl: null, project: null, route: null, permissionMode: null, members: false, memberPermission: 'default' as const, groupActivation: 'mention' as const, membersPaused: false, memberLimit: 10 }]
+        : existingGroup
+          ? [{ chatId: 'any;+;old-group', kind: 'group' as const, name: 'Old group', avatarUrl: null, project: null, route: null, permissionMode: null, members: false, memberPermission: 'default' as const, groupActivation: 'mention' as const, membersPaused: false, memberLimit: 10 }]
+          : []),
+    ],
+    projects: [],
+    channelProject: null,
+    companionDefaults: { botId: mia.id, name: mia.name, route: null, permissionMode: 'auto' as const },
+  });
+  const imChatSettingsList = vi.fn(async () => chatList());
   const api = installApi(payload);
+  Object.assign(window.electronAPI, {
+    maker: {
+      imChatSettingsList,
+      imChatSettingsSet: vi.fn(),
+      imChatSettingsResumeMembers: vi.fn(),
+    },
+  });
   const getIMessageConfig = vi.fn(async () => ({ serverUrl: 'http://127.0.0.1:1234', ownerAddress: 'owner@example.test',
     chatGuids: ['any;-;owner@example.test'], listenHost: '127.0.0.1', listenPort: 18747 }));
   const updateIMessageConfig = vi.fn(async () => { saved = true; return payload; });
   Object.assign(api, { getIMessageConfig, updateIMessageConfig });
   render(<BotChannelsPage bot={mia} />);
   await openConnectionDetail('imessage');
-  await waitFor(() => expect(groupsApi.listGroups).toHaveBeenCalled());
+  await waitFor(() => expect(imChatSettingsList).toHaveBeenCalledWith('imessage', { refresh: false, connectionId: payload.connections[0].id }));
   if (existingGroup) expect(await screen.findByText('Old group')).toBeTruthy();
-  else expect(screen.queryByText('bots.channels.groups.title')).toBeNull();
+  else expect(await screen.findByText('settings.imBot.chats.emptyLocal')).toBeTruthy();
   fireEvent.click(await screen.findByRole('button', { name: 'bots.channels.edit.button' }));
   const dialog = await screen.findByRole('dialog', { name: 'bots.channels.edit.title' });
   expect((within(dialog).getByLabelText('bots.channels.add.imessage.passwordLabel') as HTMLInputElement).value).toBe('');
@@ -1108,7 +1208,8 @@ it.each([false, true])('edits iMessage settings with a blank password and refres
   await waitFor(() => expect(screen.queryByRole('dialog', { name: 'bots.channels.edit.title' })).toBeNull());
   expect(await screen.findByText('New group')).toBeTruthy();
   expect(screen.queryByText('Old group')).toBeNull();
-  expect(screen.getByRole('radio', { name: 'bots.channels.groups.mode.always' })).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'settings.imBot.chats.expandAria:{"name":"New group"}' }));
+  expect(await screen.findByRole('radio', { name: 'settings.imBot.chats.groupActivation.always' })).toBeTruthy();
 });
 
 it('loads and polls IM lanes only while the task section is expanded', async () => {

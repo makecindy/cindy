@@ -24,15 +24,20 @@ import { holdClaudeStatusProbe, holdRecipeSecrets } from './held-credentials.js'
 import { hostOutbound, resolveHostOutboundProxy } from '../outbound.mjs';
 import { createClaudeNativeCli } from '../../../desktop/src/main/maker-host/claude-native-cli.js';
 import { readClaudeCliLoginStatusBySpawn } from '@cindy/maker-core/claude-cli-login-status';
-import { setActiveCatalog, setCustomProviders, setCustomProviderConfigs, setSubscriptionPoolProviders, setLocalCatalogOverrides, getActiveCatalog } from '../../../desktop/src/main/maker-host/active-catalog.js';
-import { publishSubscriptionPoolProviders } from '../../../desktop/src/main/maker-host/subscriptionPoolCatalog.js';
+import { setActiveCatalog, setCustomProviders, setCustomProviderConfigs, setSubscriptionPoolProviders, setLocalCatalogOverrides, getActiveCatalog, getActiveCatalogWithCodexModels, getActiveCatalogWithClaudeModels } from '../../../desktop/src/main/maker-host/active-catalog.js';
+import { filterLegacyGptContextProfiles } from '../../../desktop/src/main/maker-host/legacy-context-profiles.js';
+import { projectSubscriptionPoolCatalog, publishSubscriptionPoolProviders } from '../../../desktop/src/main/maker-host/subscriptionPoolCatalog.js';
+import { codexCatalogVersion } from '../../../desktop/src/main/agent-binaries/codexCatalogVersion.js';
 import { apiKeyPoolMembers } from '../../../desktop/src/main/subscription-accounts/apiKeyMembers.js';
 import {
+  accountProviderId,
   providerAccounts,
   readCreatedSubscriptionProvidersIfReadable,
+  readMergedProviderAccount,
   readSubscriptionAccountPoolViewFields,
 } from '../../../desktop/src/main/subscription-accounts/placement.js';
-import { readPool } from '../../../desktop/src/main/subscription-accounts/store.js';
+import { readPool, readProviderBoundAccountIds } from '../../../desktop/src/main/subscription-accounts/store.js';
+import { createHostNativeModelDiscovery } from '../assembly/native-model-discovery.js';
 import { createLogger } from '../../../desktop/src/main/logger.js';
 import { createCatalogCache } from '../../../desktop/src/main/maker-host/catalogCache.js';
 import { readModelCatalogOverrides } from '../../../desktop/src/main/maker-host/model-catalog-override-store.js';
@@ -154,10 +159,15 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
   });
   const claudeNative: typeof claudeCli = { ...claudeCli, async runClaudeCliLogin(...args) {
     const result = await claudeCli.runClaudeCliLogin(...args);
-    if (result.ok) subscriptionAccounts.loginChanged('anthropic');
+    if (result.ok) {
+      subscriptionAccounts.loginChanged('anthropic');
+      if (args[1] === undefined) nativeModelDiscovery.authChanged('anthropic', true, { email: result.status.email });
+    }
     return result;
   } };
-  const codexAccounts = createHostCodexAccounts(options, { owner, check, closed: () => closed, loginChanged: id => subscriptionAccounts.loginChanged(id, id !== 'openai') });
+  const codexAccounts = createHostCodexAccounts(options, { owner, check, closed: () => closed, loginChanged: id => {
+    subscriptionAccounts.loginChanged(id, id !== 'openai');
+  } });
   const profileHeld = () => options.isProfileHeld?.() === true;
   const refuseWhenHeld = (): void => { if (profileHeld()) throw new CustomProviderMigrationHeldError(); };
   const holdGeneration = () => options.profileHoldGeneration?.() ?? 0;
@@ -165,11 +175,14 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
     claude: claudeNative, held: profileHeld, holdGeneration,
     codexHome: () => path.join(options.profileDir, 'codex-home'),
     legacyCodexProvider: id => codexAccounts.codexAccountState(id),
+    codexLogins: codexAccounts,
     outboundFetch: (...args) => hostOutbound.outboundFetch(...args),
     assertWritable: () => { check(); refuseWhenHeld(); },
     remoteInvocationAllowed: id => options.getRemoteProviderInvocationEnabled?.(id) === true,
+    codexAccounts, codexBinary: () => options.getCodexBinary?.() ?? null, profileDir: options.profileDir, republish: () => list(),
     changed: providerId => {
       if (!isCurrent()) return;
+      nativeModelDiscovery.onPoolChanged(providerId);
       options.publish?.(SUBSCRIPTION_ACCOUNTS_CHANGED, { providerId });
       options.publish?.(MAKER_PUSH.PROVIDER_CHANGED, { providerId });
     },
@@ -177,6 +190,24 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
   const piGoogleAiUltra = createHostPiGoogleAiUltra({
     piBinaryPath: () => options.getPiBinary?.() ?? null, isCurrent, held: profileHeld, spawnTerminal: options.spawnPiTerminal,
     changed: () => { if (isCurrent()) options.publish?.(MAKER_PUSH.PROVIDER_CHANGED, { providerId: PI_GOOGLE_AI_ULTRA_PROVIDER }); },
+  });
+  let claudeOAuthCommitPending = false;
+  const nativeModelDiscovery = createHostNativeModelDiscovery({
+    profileDir: options.profileDir,
+    codexHome: () => path.join(options.profileDir, 'codex-home'),
+    codexCatalogVersion,
+    readClaudeCliStatus: async (force = false) => {
+      if (profileHeld()) return;
+      if (force) await claudeNative.refreshClaudeCliLoginStatus({ force: true });
+      else await claudeNative.readClaudeCliLoginStatus({ maxAgeMs: 30_000, staleWhileRevalidate: peekClaudeCliLoginStatus() !== null });
+    },
+    subscriptionAccounts: () => subscriptionAccounts,
+    isCurrent,
+    isHeld: profileHeld,
+    holdGeneration,
+    onModelsChanged: providerId => {
+      if (isCurrent()) options.publish?.(MAKER_PUSH.PROVIDER_CHANGED, { providerId });
+    },
   });
   const captureMigrationGuard = (): (() => void) => {
     const generationAtStart = holdGeneration();
@@ -278,6 +309,7 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
   const cancelLogins = async () => {
     claudeNative.cancelClaudeCliLogin();
     piGoogleAiUltra.cancelLogin();
+    subscriptionAccounts.cancelLogins();
     oauth.stopGenericOAuth();
     grok.resetGrokOAuthMemoryCache();
     await codexAccounts.close();
@@ -286,22 +318,56 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
     const value = readStrict(customProviderHeaderStorageKey(storedCustomProviderId(id), agent));
     return value === null ? null : parseCustomProviderHeaders(value);
   };
+  const isClaudeDefinitivelySignedOut = (): boolean =>
+    !isNativeProviderAuthBound('anthropic', { repair: false }) || peekClaudeCliLoginStatus()?.loggedIn === false;
   const readClaudeConnection = async (readOnly: () => boolean): Promise<boolean> => {
     if (readPool('anthropic')) return subscriptionAccounts.connected('anthropic') ?? hasClaudeNativeLoginReadOnly();
     if (readOnly()) return hasClaudeNativeLoginReadOnly();
-    if (!isNativeProviderAuthBound('anthropic') && isNativeProviderAuthRevoked('anthropic')) return false;
-    await claudeNative.readClaudeCliLoginStatus({ maxAgeMs: 30_000, staleWhileRevalidate: peekClaudeCliLoginStatus() !== null })
+    if (!isNativeProviderAuthBound('anthropic') && isNativeProviderAuthRevoked('anthropic')) {
+      claudeOAuthCommitPending = false;
+      if (nativeModelDiscovery.hasClaudeModels()) nativeModelDiscovery.authChanged('anthropic', false);
+      return false;
+    }
+    const forceRefresh = claudeOAuthCommitPending;
+    await (forceRefresh
+      ? claudeNative.refreshClaudeCliLoginStatus({ force: true })
+      : claudeNative.readClaudeCliLoginStatus({ maxAgeMs: 30_000, staleWhileRevalidate: peekClaudeCliLoginStatus() !== null }))
       .catch((error: unknown) => { log.warn('Claude sign-in status refresh failed', { error: String(error) }); });
     check();
     if (readOnly()) return hasClaudeNativeLoginReadOnly();
     if (claimDetectedNativeProviderAuth('anthropic', hasClaudeNativeLoginUnbound)) {
       log.info('Claude sign-in on this computer auto-bound to current owner');
+      claudeOAuthCommitPending = false;
+      nativeModelDiscovery.authChanged('anthropic', true, { email: peekClaudeCliLoginStatus()?.email });
       if (isCurrent()) options.publish?.(MAKER_PUSH.PROVIDER_CHANGED, { providerId: 'anthropic' });
     }
-    return hasClaudeNativeLogin();
+    const connected = hasClaudeNativeLogin();
+    if (connected) {
+      if (forceRefresh) {
+        claudeOAuthCommitPending = false;
+        nativeModelDiscovery.authChanged('anthropic', true, { email: peekClaudeCliLoginStatus()?.email });
+      } else if (!nativeModelDiscovery.hasClaudeModels()) {
+        void nativeModelDiscovery.refresh('anthropic', { force: false });
+      }
+    } else if (isClaudeDefinitivelySignedOut()) {
+      claudeOAuthCommitPending = false;
+      if (nativeModelDiscovery.hasClaudeModels()) nativeModelDiscovery.authChanged('anthropic', false);
+    }
+    return connected;
+  };
+  const onNativeOAuthCommitted = (channel: string): void => {
+    if (!isCurrent()) return;
+    if (channel === 'maker:claude-oauth:logout') {
+      claudeOAuthCommitPending = false;
+      subscriptionAccounts.loginChanged('anthropic');
+      nativeModelDiscovery.onNativeOAuthCommitted('logout');
+    } else if (channel === 'maker:claude-oauth:login') {
+      claudeOAuthCommitPending = true;
+      subscriptionAccounts.loginChanged('anthropic');
+    }
   };
   const api = {
-    piGoogleAiUltra,
+    piGoogleAiUltra, nativeModelDiscovery, onNativeOAuthCommitted,
     list, readKey, readHeaders, oauth, grok, readStoredXaiLogin: grokStorage.readStrict, builtinStore, mutationSecrets, customProviderHeaders: headers,
     hasBuiltinApiKey(id: ProviderSecretId) {
       try {
@@ -327,6 +393,16 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
         },
       };
     },
+    removeXaiLoginReversibly(id: string): () => boolean {
+      const previous = grokStorage.readStrict(id);
+      grok.logoutGrok(id);
+      return () => {
+        if (grokStorage.readStrict(id) !== null) return false;
+        const restored = previous === null || grokStorage.write(id, previous);
+        grok.resetGrokOAuthMemoryCache(id);
+        return restored;
+      };
+    },
     recipeSecretIo: holdRecipeSecrets(oauthStorage, () => options.isProfileHeld?.() === true), codexAccounts, claudeNative, subscriptionAccounts, cancelLogins,
     async publicViewsReadOnly(gatewayConnected = false) {
       return api.publicViews(gatewayConnected, { readOnly: true });
@@ -334,6 +410,7 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
     currentViews: () => api.publicViews(options.gatewayConnected?.() ?? false),
     async close() {
       closed = true;
+      nativeModelDiscovery.close();
       await Promise.all([subscriptionAccounts.close(), cancelLogins()]);
     },
     remoteBridgeToken() {
@@ -361,6 +438,7 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
       check();
       setActiveCatalog(result.catalog, result);
       await list();
+      await nativeModelDiscovery.hydrateFromCache();
     },
     async publicViews(gatewayConnected = false, viewOptions: { readOnly?: boolean; onByokUnavailable?: () => void } = {}) {
       const readOnly = () => viewOptions.readOnly === true || profileHeld();
@@ -383,6 +461,26 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
       if (!readOnly()) await subscriptionAccounts.warm();
       const service = createProviderService({
         getCatalog: () => piGoogleAiUltra.projectCatalog(getActiveCatalog()),
+        projectCatalog: (catalog, routingCatalog, include, includeLastConfirmed) => {
+          const projected = projectSubscriptionPoolCatalog(
+            piGoogleAiUltra.projectCatalog(catalog),
+            {
+              readPool,
+              codexAccountState: id => codexAccounts.codexAccountState(id),
+              getActiveCatalogWithCodexModels,
+              getActiveCatalogWithClaudeModels,
+              readMergedProviderAccount,
+              accountProviderId,
+              readProviderBoundAccountIds,
+              readSubscriptionPoolCodexModels: nativeModelDiscovery.readSubscriptionPoolCodexModels,
+              readSubscriptionPoolClaudeModels: nativeModelDiscovery.readSubscriptionPoolClaudeModels,
+            },
+            routingCatalog,
+            include,
+            includeLastConfirmed,
+          );
+          return routingCatalog ? projected : filterLegacyGptContextProfiles(projected);
+        },
         projectProvider: provider => {
           const poolFields = readSubscriptionAccountPoolViewFields(provider.id);
           return poolFields ? { ...provider, ...poolFields } : provider;
@@ -399,7 +497,11 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
             if (pooled !== undefined) return pooled;
             const state = await readCodexLocalAuthState(path.join(options.profileDir, 'codex-home'));
             const bound = isNativeProviderAuthBound('openai', { repair: !readOnly() });
-            return bound && state.authenticated && state.authSource === 'oauth';
+            const connected = bound && state.authenticated && state.authSource === 'oauth';
+            if (!connected && !readOnly() && nativeModelDiscovery.hasCodexModels()) {
+              nativeModelDiscovery.authChanged('openai', false);
+            }
+            return connected;
           }, false),
           xai: () => safeRead('xai', hasGrokLogin, false),
         },

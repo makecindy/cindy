@@ -114,6 +114,7 @@ async function fixture(t, chat, { socket, changed, me } = {}) {
   let held = false;
   let now = NOW;
   const entry = createHostGroupEntry({
+    translate: key => key,
     captureAccess: () => { throw new Error('Local IPC used the remote write channel'); },
     profileHeld: () => held,
     profileHoldGeneration: () => Number(held),

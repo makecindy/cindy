@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { Tooltip } from '@/components/ui/tooltip';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { collectUnsentWork } from '@/lib/unsentWork';
 import { clearDraft, getDraft, plainTextToTiptapDoc, saveDraft } from '@/lib/composerDraftStore';
 import { useAttachments } from '@/hooks/useAttachments';
 import type { BotGroupMemberView } from '../../../../shared/botGroupChat';
@@ -170,10 +171,13 @@ it('shows placeholder, blocks send until ready or cancelled, and restores send a
 
   render(<ThreadComposer />);
   const input = screen.getByRole('textbox') as HTMLTextAreaElement;
+  expect(await collectUnsentWork()).toEqual([]);
   fireEvent.change(input, { target: { value: 'Group reply with screenshot' } });
+  expect(await collectUnsentWork()).toEqual(['draft']);
 
   pasteImage(input, [1, 2, 3, 4], 'stuck.png');
   await waitFor(() => expect(h.cacheImageFromBuffer).toHaveBeenCalledTimes(1));
+  expect(await collectUnsentWork()).toEqual(expect.arrayContaining(['draft', 'attachment']));
 
   const sendButton = screen.getByRole('button', { name: 'bots.groupChat.server.sendReply' }) as HTMLButtonElement;
   expect(sendButton.disabled).toBe(true);

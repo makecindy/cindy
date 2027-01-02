@@ -30,6 +30,7 @@ import { agentNetMediaPeerUnavailable, type AgentNetMediaFailureReason } from '.
 import { desktopAgentNetMediaRoute } from './agentNetMediaRouteStore.js';
 import type { DeviceLinkPeerLinkView, DeviceLinkProviderShareRouteView } from '../../shared/deviceLinkIpc.js';
 import { relayDataPath, secureStorageAvailable, readRelayConfig } from './selfHostedRelayConfig.js';
+import { scheduleUnrefTimeout } from '../utils/scheduleDeadline';
 import { activeSelfHostedRelay } from './selfHostedRelayRouting.js';
 import { hostJoinBaseUrl } from './selfHostedRelayAddress.js';
 import { agentNetAllowsLegacy } from './agentNetRuntime.js';
@@ -39,6 +40,7 @@ import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { createSharedTaskJournal } from '../localDb/sharedTasks.js';
 import { agentNetMediaBinding, agentNetSharingSubject, delegationPrincipalMatches, type DelegationRequest } from '@cindy/agent-net-protocol';
 import { readDeviceLinkSettings } from './settings-store.desktop.js';
+import type { DeviceShareList } from '../../shared/deviceShare.js';
 import { captureDeviceShareAccess, confirmDeviceShareRevocation, readDeviceShareSource } from './deviceShareManagementCore.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { bindLinkedProviderShares, ensureLinkedProviderShares, linkedProviderShareRouteViews,
@@ -59,6 +61,8 @@ const HOST_UNAVAILABLE_BACKOFF_MS = [15_000, 60_000, 2 * 60_000, 5 * 60_000, 15 
 const SHARED_TASK_HOST_UNAVAILABLE_BACKOFF_MS = [...HOST_UNAVAILABLE_BACKOFF_MS, 60 * 60_000] as const;
 const DEFAULT_SCOPED_RECONNECT_MAX_MS = 5 * 60_000;
 const HOST_ONLINE_PARKED_WAKE_FLOOR_MS = 60_000;
+const USER_RETRY_HOST_FLOOR_MS = 60_000;
+const USER_RETRY_ONLINE_WAIT_MS = 5_000;
 const RENEW_TRANSIENT_BACKOFF_MS = [5_000, 10_000, 30_000, 60_000, 2 * 60_000, 5 * 60_000] as const;
 const AUTH_REJECT_FIRST_RETRY_MS = 5_000;
 const PARKED_HALF_OPEN_COOLDOWN_MS = [30 * 60_000, 60 * 60_000] as const;
@@ -106,6 +110,19 @@ function hostUnavailableBackoffDelayMs(streak: number, kind: AgentNetSharingRout
 function isHostUnavailableError(error: unknown): boolean {
   return errorCodeOf(error, '') === 'AGENT_NET_SHARING_HOST_UNAVAILABLE';
 }
+function responseContextOf(error: unknown): { status?: number; retryAt?: number } {
+  const row = error as { responseStatus?: unknown; responseRetryAt?: unknown } | null | undefined;
+  return {
+    status: httpStatusOf(error) ?? (typeof row?.responseStatus === 'number' ? row.responseStatus : undefined),
+    retryAt: typeof row?.responseRetryAt === 'number' ? row.responseRetryAt : undefined,
+  };
+}
+function isConnectivityError(error: unknown): boolean {
+  const { status } = responseContextOf(error);
+  if (status !== undefined) return status === 0 || status >= 500;
+  return error instanceof Error && (['TypeError', 'AbortError', 'TimeoutError'].includes(error.name)
+    || errorCodeOf(error, '') === 'AGENT_NET_SHARING_ABORTED');
+}
 interface TransportServerRetry {
   readonly wallUntil: number;
   readonly monotonicUntil?: number;
@@ -143,6 +160,8 @@ interface TransportBackoffControl {
   parkedReason?: 'not-found' | 'auth-reject' | 'host-unavailable';
   wasUnavailable?: boolean;
   lastHostOnlineWakeAt?: number;
+  hostUnavailableRetryAt?: number;
+  userRetryResumeAt?: number;
   wakeRenew?: (singleProbe?: boolean, scheduleAtServerRetry?: boolean) => void;
 }
 interface InitialTransportControl {
@@ -152,6 +171,7 @@ interface InitialTransportControl {
   hostUnavailableStreak?: number;
   wasUnavailable?: boolean;
   lastHostOnlineWakeAt?: number;
+  userRetryResumeAt?: number;
   serverRetry?: TransportServerRetry;
   lastStatus?: number;
   lastCode?: string;
@@ -219,6 +239,7 @@ interface Session {
   verifiedNativeAccountLists: Map<string, { confirmedAt: { wall: number; mono: number }; shareIds: Set<string> }>;
   transportControls: Map<string, TransportBackoffControl>;
   retiredTaskRetries: Map<string, TransportServerRetry>;
+  userRetryHosts: Map<string, { key: string; at: number }>;
   parkedTransportSnapshots: Map<string, ParkedTransportSnapshot>;
   lastParkedListSequence: Map<string, number>;
   admissionEpoch: Map<string, number>;
@@ -314,7 +335,7 @@ function retire(state: Session): void {
   state.clients.clear(); state.leases.clear(); state.connections.clear(); state.sockets.clear();
   state.originBackoff = undefined; state.executorNotFoundBackoff.clear(); state.verifiedNativeAccountLists.clear();
   state.membershipReader = undefined; state.membershipChecks.clear();
-  state.retiredTaskRetries.clear();
+  state.retiredTaskRetries.clear(); state.userRetryHosts.clear();
   state.transportControls.clear(); state.parkedTransportSnapshots.clear(); state.lastParkedListSequence.clear(); state.admissionEpoch.clear(); state.hostOnline.clear(); state.guestStatus.clear(); state.listedGuestTasks.clear();
 }
 function providerAuthorityOwnerKey(): string {
@@ -340,7 +361,7 @@ function owner(forgettingRelayId?: string): Session {
     unavailableProviderOrigins: new Set(), providerListReads: new Set(),
     originSyncGeneration: 0, membershipChecks: new Map(),
     executorNotFoundBackoff: new Map(), verifiedNativeAccountLists: new Map(),
-    retiredTaskRetries: new Map(),
+    retiredTaskRetries: new Map(), userRetryHosts: new Map(),
     transportControls: new Map(), parkedTransportSnapshots: new Map(), lastParkedListSequence: new Map(), admissionEpoch: new Map(), sharedTaskListSequence: 0, providerShareListSequence: 0, poolRoutes: new Map(), poolHosts: new Map(), hostOnline: new Map(), guestStatus: new Map(), listedGuestTasks: new Map() };
   return session;
 }
@@ -513,10 +534,11 @@ function reinstallPreservingPresence(state: Session, route: AgentNetSharingRoute
   if (prevGuestStatus !== undefined) state.guestStatus.set(key, prevGuestStatus);
   installRoute(state, route, initialControl);
 }
-function wakeTransportControl(state: Session, key: string, options: boolean | { force?: boolean; singleProbe?: boolean; hostOnlineWakeAt?: number } = false): boolean {
+function wakeTransportControl(state: Session, key: string, options: boolean | { force?: boolean; singleProbe?: boolean; hostOnlineWakeAt?: number; userRetry?: boolean } = false): boolean {
   const force = typeof options === 'boolean' ? options : options.force === true;
   const singleProbe = typeof options === 'object' && options.singleProbe === true;
   const hostOnlineWakeAt = typeof options === 'object' ? options.hostOnlineWakeAt : undefined;
+  const userRetry = typeof options === 'object' && options.userRetry === true;
   const control = state.transportControls.get(key);
   if (!control) return false;
   const guestStatus = state.guestStatus.get(key);
@@ -524,13 +546,15 @@ function wakeTransportControl(state: Session, key: string, options: boolean | { 
   const now = Date.now();
   if (control.serverRetryAt > now) return false;
   const hadBackoff = control.failures > 0 || control.hostUnavailableStreak > 0 || control.retryAt > now || control.parked === true;
+  const preservedFailures = singleProbe ? 2 : userRetry ? control.failures : 0;
+  const userRetryResumeAt = userRetry ? control.retryAt : undefined;
   const preservedNotFoundStreak = singleProbe ? 2 : force ? 0 : control.notFoundStreak;
   const preservedAuthRejectStreak = singleProbe ? 2 : force ? 0 : control.authRejectStreak;
   const preservedHostUnavailableStreak = singleProbe && key.startsWith('provider-share:')
     ? HOST_UNAVAILABLE_BACKOFF_MS.length - 1
     : force ? 0 : control.hostUnavailableStreak;
   const nextHostOnlineWakeAt = hostOnlineWakeAt ?? control.lastHostOnlineWakeAt;
-  control.failures = singleProbe ? 2 : 0;
+  control.failures = preservedFailures;
   control.notFoundStreak = preservedNotFoundStreak;
   control.authRejectStreak = preservedAuthRejectStreak;
   control.hostUnavailableStreak = preservedHostUnavailableStreak;
@@ -546,12 +570,13 @@ function wakeTransportControl(state: Session, key: string, options: boolean | { 
     const route = state.vault.routes.find(r => keyOf(r.kind, r.resourceId) === key);
     if (route && route.memberId && !route.retired) {
       reinstallPreservingPresence(state, route, {
-        failures: singleProbe ? 2 : 0,
+        failures: preservedFailures,
         notFoundStreak: preservedNotFoundStreak,
         authRejectStreak: preservedAuthRejectStreak,
         hostUnavailableStreak: preservedHostUnavailableStreak,
         wasUnavailable: true,
         ...(nextHostOnlineWakeAt !== undefined ? { lastHostOnlineWakeAt: nextHostOnlineWakeAt } : {}),
+        ...(userRetryResumeAt !== undefined ? { userRetryResumeAt, lastStatus: control.lastStatus, lastCode: control.lastCode } : {}),
       });
       return true;
     }
@@ -2521,6 +2546,7 @@ export async function createAgentNetDeviceShare(deviceName: string) {
   const created = await business(state, origin).request<AgentNetDeviceShare & { invitation: string }>(
     deviceSharesPath, { method: 'POST', body: { deviceName } });
   state.guard();
+  deviceShareReads.delete(state);
   const row = checkedDeviceShare(created);
   if (row.hostDeviceId !== origin.hostDeviceId || !row.expiresAt) throw new Error('INVALID_DEVICE_SHARE');
   const route = resourceRoute(origin, 'device-share', row.shareId, row.hostDeviceId);
@@ -2537,9 +2563,12 @@ export async function joinAgentNetDeviceShare(input: string): Promise<JoinedDevi
   const row = checkedDeviceShare(await business(state, route).request<AgentNetDeviceShare>(
     deviceSharesPath + '/join', { method: 'POST', body: { invitation } }));
   state.guard();
+  deviceShareReads.delete(state);
   if (row.shareId !== route.resourceId || row.hostDeviceId !== route.hostDeviceId || !row.memberId || !row.memberVersion
     || !row.guestSubject || row.guestSubject !== deviceShareSubject(state, route)) throw new Error('INVALID_DEVICE_SHARE_ADMISSION');
   rememberAgentNetSharingGuest(route, row.memberId, { clearLocalPark: true });
+  if (route.v === 2) await syncOrigins(state);
+  state.guard();
   return { ...row, memberId: row.memberId, memberVersion: row.memberVersion, guestSubject: row.guestSubject };
 }
 
@@ -2570,13 +2599,23 @@ function readDeviceShares(state: Session, origin: AgentNetSharingRoute, received
   return read;
 }
 
-export async function listAgentNetDeviceShares(received: boolean): Promise<AgentNetDeviceShare[]> {
+export async function listAgentNetDeviceShares(received: boolean): Promise<DeviceShareList<AgentNetDeviceShare>> {
   const state = owner();
   const known = state.vault.routes.filter(r => r.kind === 'device-share' && !r.retired && !!r.memberId === received);
   const sources = new Map<string, AgentNetSharingRoute>();
   for (const route of known) sources.set(listIdentityKey(route), route);
+  if (received) {
+    await syncOrigins(state);
+    state.guard();
+    for (const service of state.vault.services ?? []) {
+      if (service.v !== 2 || service.retired || isRemovedPrivateHostRoute(service) || !service.networkId.startsWith('account:')) continue;
+      const route = { ...service, kind: 'device-share' as const };
+      if (!sources.has(listIdentityKey(route))) sources.set(listIdentityKey(route), route);
+    }
+  }
   const result: AgentNetDeviceShare[] = [];
   const origins = [...sources.values()];
+  const unread: string[] = [];
   let available = 0;
   let cursor = 0;
   await Promise.all(Array.from({ length: Math.min(4, origins.length) }, async () => {
@@ -2584,7 +2623,10 @@ export async function listAgentNetDeviceShares(received: boolean): Promise<Agent
       const origin = origins[cursor++];
       const rows = await readDeviceShareSource(() => readDeviceShares(state, origin, received), state.guard);
       state.guard();
-      if (!rows) continue;
+      if (!rows) {
+        for (const route of known) if (listIdentityKey(route) === listIdentityKey(origin)) unread.push(route.resourceId);
+        continue;
+      }
       available++;
       for (const row of rows) {
         const old = agentNetSharingRoute('device-share', row.shareId);
@@ -2606,7 +2648,7 @@ export async function listAgentNetDeviceShares(received: boolean): Promise<Agent
   }));
   state.guard();
   if (origins.length && !available) throw new Error('DEVICE_SHARE_UNAVAILABLE');
-  return result;
+  return { shares: result, ...(available < origins.length ? { unread } : {}) };
 }
 
 export async function revokeAgentNetDeviceShare(shareId: string): Promise<void> {
@@ -2866,6 +2908,7 @@ function installRoute(state: Session, route: AgentNetSharingRoute, initialContro
             hostUnavailableStreak: initialControl?.hostUnavailableStreak ?? 0,
             wasUnavailable: initialControl?.wasUnavailable,
             lastHostOnlineWakeAt: initialControl?.lastHostOnlineWakeAt,
+            userRetryResumeAt: initialControl?.userRetryResumeAt,
             retryAt: route.kind === 'provider-share' ? initialControl?.serverRetry?.wallUntil ?? 0 : 0,
             serverRetry: initialControl?.serverRetry,
             get serverRetryAt() { return transportRetryAt(this.serverRetry, Date.now()); },
@@ -2912,8 +2955,10 @@ function installRoute(state: Session, route: AgentNetSharingRoute, initialContro
             if (lease && identity) {
               const delegation = await lease.acquire(); guard();
               if (control) {
+                if (control.userRetryResumeAt !== undefined) releaseUserRetryHost(state, route);
                 if (hadFailureState) control.wasUnavailable = true;
                 control.failures = 0; control.notFoundStreak = 0; control.hostUnavailableStreak = 0;
+                control.hostUnavailableRetryAt = undefined; control.userRetryResumeAt = undefined;
                 control.retryAt = 0; control.serverRetry = undefined; control.parked = false; control.parkedReason = undefined;
               }
               diagnostic({ stage, outcome: 'ok', grant: delegation, startedAt });
@@ -2926,6 +2971,8 @@ function installRoute(state: Session, route: AgentNetSharingRoute, initialContro
           } catch (error) {
             const status = httpStatusOf(error);
             if (control) recordTransportRetry(control, route.kind, error);
+            const resumeAt = control?.userRetryResumeAt;
+            if (control) { control.userRetryResumeAt = undefined; control.hostUnavailableRetryAt = undefined; }
             if (stage === 'acquire' && control && (status === 400 || status === 403 || status === 404)) {
               control.failures += 1;
               control.notFoundStreak = status === 404 ? control.notFoundStreak + 1 : 0;
@@ -2943,7 +2990,7 @@ function installRoute(state: Session, route: AgentNetSharingRoute, initialContro
               throw deferred;
             }
             if (stage === 'acquire' && control && isHostUnavailableError(error)) {
-              control.hostUnavailableStreak += 1;
+              if (resumeAt === undefined) control.hostUnavailableStreak += 1;
               control.notFoundStreak = 0;
               control.lastStatus = 503;
               control.lastCode = 'AGENT_NET_SHARING_HOST_UNAVAILABLE';
@@ -2951,11 +2998,18 @@ function installRoute(state: Session, route: AgentNetSharingRoute, initialContro
                 control.parked = true;
                 control.parkedReason = 'host-unavailable';
               }
-              const retryAt = Math.max(control.serverRetryAt, Date.now() + hostUnavailableBackoffDelayMs(control.hostUnavailableStreak, route.kind));
+              const retryAt = Math.max(control.serverRetryAt, resumeAt ?? Date.now() + hostUnavailableBackoffDelayMs(control.hostUnavailableStreak, route.kind));
               control.retryAt = retryAt;
+              control.hostUnavailableRetryAt = retryAt;
               const deferred = Object.assign(new Error('AGENT_NET_SHARING_HOST_UNAVAILABLE'), { retryAt });
               diagnostic({ stage, outcome: 'failed', error: deferred, startedAt });
               throw deferred;
+            }
+            if (stage === 'acquire' && control && resumeAt !== undefined) {
+              const { retryAt } = responseContextOf(error);
+              if (retryAt !== undefined) recordTransportRetry(control, route.kind, { code: errorCodeOf(error, 'AGENT_NET_SHARING_FAILED'), retryAt });
+              control.retryAt = Math.max(control.serverRetryAt, resumeAt);
+              if (isConnectivityError(error)) control.hostUnavailableRetryAt = control.retryAt;
             }
             diagnostic({ stage, outcome: 'failed', error, startedAt }); throw error;
           }
@@ -3001,7 +3055,7 @@ function installRoute(state: Session, route: AgentNetSharingRoute, initialContro
           state.sockets.set(key, liveEntry);
           if (route.kind === 'provider-share' && hadFailureState) notifyProviderShareRecovered(route.resourceId);
           if (control) control.wasUnavailable = false;
-          let renewal: ReturnType<typeof setTimeout> | undefined, ended = false, inRetryBackoff = false;
+          let renewal: (() => void) | undefined, ended = false, inRetryBackoff = false;
           let stableTimer: ReturnType<typeof setTimeout> | undefined = setTimeout(() => {
             stableTimer = undefined;
             if (!ended && state.sockets.get(key) === live) {
@@ -3013,10 +3067,10 @@ function installRoute(state: Session, route: AgentNetSharingRoute, initialContro
           let renewTransientFailures = 0, renewRejectedFailures = 0, renewParked = false;
           const schedule = (delayMs?: number) => {
             if (ended || !lease || !identity || !live.api.delegation) return;
-            if (renewal) clearTimeout(renewal);
+            renewal?.();
             inRetryBackoff = delayMs !== undefined;
             const wait = delayMs ?? Math.max(1000, live.api.delegation.expiresAt - Date.now() - 60_000);
-            renewal = setTimeout(() => { renewal = undefined; inRetryBackoff = false; void renew(); }, wait); renewal.unref();
+            renewal = scheduleUnrefTimeout(() => { renewal = undefined; inRetryBackoff = false; void renew(); }, wait);
           };
           const renew = async () => {
             let startedAt = Date.now(), grant = live.api.delegation;
@@ -3101,7 +3155,7 @@ function installRoute(state: Session, route: AgentNetSharingRoute, initialContro
                 renewParked = false;
                 renewRejectedFailures = singleProbe ? 2 : 0;
                 renewTransientFailures = 0;
-                if (renewal) clearTimeout(renewal);
+                renewal?.();
                 renewal = undefined;
                 if (serverWait > 0) { schedule(serverWait); return; }
                 inRetryBackoff = false;
@@ -3112,7 +3166,7 @@ function installRoute(state: Session, route: AgentNetSharingRoute, initialContro
               renewParked = false;
               renewRejectedFailures = singleProbe ? 2 : 0;
               renewTransientFailures = 0;
-              if (renewal) clearTimeout(renewal);
+              renewal?.();
               renewal = undefined;
               inRetryBackoff = false;
               void renew();
@@ -3120,7 +3174,7 @@ function installRoute(state: Session, route: AgentNetSharingRoute, initialContro
           }
           schedule(); socket.once('close', (closeCode: number) => {
             diagnostic({ stage: 'close', outcome: 'closed', grant: live.api.delegation, closeCode });
-            ended = true; liveEntry.closed = true; if (renewal) clearTimeout(renewal);
+            ended = true; liveEntry.closed = true; renewal?.(); renewal = undefined;
             if (stableTimer) { clearTimeout(stableTimer); stableTimer = undefined; }
             if (control) control.wakeRenew = undefined;
           });
@@ -3175,6 +3229,44 @@ export function wakeAgentNetSharing(): void {
     }
   }
   wakeProviderShareDelegationRechecks();
+}
+const userRetryHostKey = (route: AgentNetSharingRoute) => JSON.stringify([listIdentityKey(route), route.hostDeviceId]);
+function releaseUserRetryHost(state: Session, route: AgentNetSharingRoute): void {
+  const host = userRetryHostKey(route);
+  if (state.userRetryHosts.get(host)?.key === keyOf(route.kind, route.resourceId)) state.userRetryHosts.delete(host);
+}
+function waitsForUnavailableHost(state: Session, route: AgentNetSharingRoute): boolean {
+  if (route.kind !== 'shared-task' || !route.memberId || route.retired) return false;
+  const key = keyOf(route.kind, route.resourceId), control = state.transportControls.get(key), now = Date.now();
+  return !!control && !control.parked && control.retryAt > now && control.hostUnavailableRetryAt === control.retryAt
+    && control.serverRetryAt <= now && state.connections.get(key)?.getConnectionIssue()?.kind !== 'device-removed';
+}
+export async function retryAgentNetSharedTask(sharedTaskId?: string): Promise<boolean> {
+  const state = session;
+  if (!state || binding?.session !== state) return false;
+  state.guard();
+  const disabled = readDeviceLinkSettings().disabledControlDeviceIds ?? [];
+  const controllable = (route: AgentNetSharingRoute) => !disabled.includes(route.hostDeviceId)
+    && !disabled.includes(sharedTaskHostPeer(route.resourceId, route.hostDeviceId));
+  const waiting = state.vault.routes
+    .filter(route => (sharedTaskId === undefined || route.resourceId === sharedTaskId) && controllable(route) && waitsForUnavailableHost(state, route));
+  const retryAt = (route: AgentNetSharingRoute) => state.transportControls.get(keyOf(route.kind, route.resourceId))?.retryAt ?? 0;
+  let retried = false;
+  for (const route of waiting.sort((a, b) => retryAt(b) - retryAt(a))) {
+    const host = userRetryHostKey(route), key = keyOf(route.kind, route.resourceId);
+    const now = performance.now(), last = state.userRetryHosts.get(host);
+    if (last && now - last.at < USER_RETRY_HOST_FLOOR_MS) continue;
+    if (!wakeTransportControl(state, key, { userRetry: true })) continue;
+    state.userRetryHosts.set(host, { key, at: now });
+    retried = true;
+  }
+  if (sharedTaskId !== undefined) {
+    const key = keyOf('shared-task', sharedTaskId);
+    if (state.transportControls.get(key)?.userRetryResumeAt !== undefined) {
+      await state.connections.get(key)?.waitUntilOnline(USER_RETRY_ONLINE_WAIT_MS).catch(() => undefined);
+    }
+  }
+  return retried;
 }
 function safeRelayHost(server: string): string | null {
   try {

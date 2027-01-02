@@ -6,7 +6,7 @@ import {
   resolveDesktopBoundScheduleModelGroup,
 } from '../model-groups/sessionStart.desktop.js';
 import { hasModelGroup } from '../model-groups/store.js';
-import { app } from 'electron';
+import { app, net } from 'electron';
 import { warnMissingHookNode } from './missing-hook-node.desktop.js';
 import './pre-run-hook.desktop.js';
 import type { BrowserWindow } from 'electron';
@@ -80,6 +80,7 @@ import { resolveTeammateScheduleModel } from './teammateScheduleModel.js';
 import { withQuietRunArchive } from './quietRunArchive.js';
 import {
   archiveQuietScheduledTarget,
+  archiveQuietSilentTask,
   deleteUnusedScheduledTask,
   setInflightScheduledRunProbe,
 } from './quietRunArchive.desktop.js';
@@ -263,8 +264,9 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
     {
       isRunSilenced: (runId): boolean => getSchedulerIfInitialized()?.isRunSilenced(runId) ?? false,
       isRunQuietFailure: (runId): boolean => getSchedulerIfInitialized()?.isRunQuietFailure(runId) ?? false,
-      archiveIfUntouched: archiveQuietScheduledTarget,
-      deleteUnusedIfUntouched: deleteUnusedScheduledTask,
+      archiveIfUntouched: (...args) => archiveQuietScheduledTarget(...args),
+      archivePerRoundIfUntouched: (...args) => archiveQuietSilentTask(...args),
+      deleteUnusedIfUntouched: (...args) => deleteUnusedScheduledTask(...args),
       warn: (message, meta) => quietRunLog.warn(message, meta),
     },
   ),
@@ -272,6 +274,7 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
   touchUserSendInDb: (...args) => touchUserSendInDb(...args),
   canTick: createSleepSchedulerGate({
     probeConnectivity: () => checkHostOutboundConnectivity(),
+    isSystemReportedOffline: () => !net.isOnline(),
     log: (message, fields) => sleepAwareLog.info(message, fields),
   }),
   didSystemSuspendSince: (sinceMs) => didSystemSuspendSince(sinceMs),

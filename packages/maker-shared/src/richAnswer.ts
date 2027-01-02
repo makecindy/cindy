@@ -734,11 +734,17 @@ export class RichAnswerStream {
       return text;
     }
     if (!record(v) || JSON.stringify(v).length > 65_536) throw new RejectedOperation("invalid", "props");
-    return Object.fromEntries(
-      Object.entries(v).filter(
-        ([key]) => !["__proto__", "constructor", "prototype"].includes(key),
-      ),
+    const sanitized = Object.fromEntries(
+      Object.entries(v).filter(([key]) => !UNSAFE_KEYS.includes(key)),
     );
+    if (record(sanitized.style)) {
+      sanitized.style = Object.fromEntries(
+        Object.entries(sanitized.style).filter(
+          ([key]) => !UNSAFE_KEYS.includes(key),
+        ),
+      );
+    }
+    return sanitized;
   }
   private descendant(root: string, id: string): boolean {
     return (
@@ -1184,6 +1190,7 @@ export function richLaidOut(node: RichNode, values: RichValues): RichNode {
   if (style) {
     const next: Record<string, unknown> = {};
     for (const [key, v] of Object.entries(style)) {
+      if (UNSAFE_KEYS.includes(key)) continue;
       if (!dynamic(v)) { next[key] = v; continue; }
       const result = richEvaluate(v as RichData, values);
       if (result !== undefined && !isList(result) && !isObject(result)) next[key] = result;

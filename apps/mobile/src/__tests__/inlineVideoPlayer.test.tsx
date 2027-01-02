@@ -3,6 +3,7 @@ import { act, createElement as el } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { InlinePreviewCovered } from '@/session/messageHistoryActivity';
+import { VideoPrefetchDeferred } from '@/session/videoPrefetch';
 import { InlineVideoPlayer } from '@/session/InlineVideoPlayer';
 const h = vi.hoisted(() => ({ platform: '', focused: true, state: null as null | ((value: string) => void), player: null as any, download: null as any }));
 vi.mock('@/session/VideoDownloadButton', () => ({ VideoDownloadButton: (props: any) => { h.download = props; return null; } }));
@@ -135,6 +136,19 @@ it('rejects a non-video response and previews direct video without remote file a
 it.each(['video/webm', 'video/quicktime'])('passes %s to the inline download action', async mimeType => {
   await act(async () => render(vi.fn().mockResolvedValue({ ...result, mimeType, url: 'http://127.0.0.1:10000/opaque' })));
   expect(h.download).toMatchObject({ source: 'http://127.0.0.1:10000/opaque', mimeType });
+});
+
+it('keeps a deferred preview playable in place without automatically starting a full transfer', async () => {
+  const resolve = vi.fn().mockRejectedValueOnce(new VideoPrefetchDeferred()).mockResolvedValue(result);
+  await act(async () => render(resolve));
+  expect(resolve).toHaveBeenCalledOnce();
+  expect(container.textContent).not.toContain('loading');
+  expect(h.player).toBeNull();
+  await click();
+  expect(onOpen).not.toHaveBeenCalled();
+  expect(resolve).toHaveBeenCalledTimes(2);
+  expect(resolve.mock.calls[1][1]).toMatchObject({ front: true, prefetch: false });
+  expect(h.player).toMatchObject({ autoPlay: true, url: result.url });
 });
 
 it('promotes a pending preview on play without repeating the resolution', async () => {

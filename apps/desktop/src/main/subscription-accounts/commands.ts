@@ -115,6 +115,9 @@ export function parseSubscriptionAccountCommand(raw: unknown, localSettings = fa
       && (value.retryStatus === true || accountIdValid(value.retryStatus))) {
       return { action: 'read', providerId, retryStatus: value.retryStatus };
     }
+    if (localSettings && providerId === 'openai' && value.configuredOnly === true && value.forceRefresh !== true) {
+      return { action: 'read', providerId, configuredOnly: true };
+    }
     return {
       action: 'read',
       providerId,

@@ -10,6 +10,7 @@ import type { RemoteAgentPoller } from '../controller/poller';
 import { ExecutorWorkspace } from '../executor/workspace';
 import { snapshotHandleState } from '../host/runHost';
 import { isUndeliveredSend } from '../undeliveredSend';
+import { isUndeliveredResumeRefusal } from '../../maker-ipc/sharedSessionResumeRecovery';
 import { RemoteTurnTerminalOwnership } from '../turnLifecycle';
 import { noteRemoteSendFailure, remoteSendDiagnosticScope, type RemoteSendFailure } from '../sendDiagnostics';
 
@@ -87,6 +88,16 @@ describe('remote stream close settles the product turn', () => {
     const f = fixture('codex', error);
     try {
       await expect(f.controller.handle.send({ type: 'user', content: 'not sent' })).rejects.toBe(error);
+      expect(f.invoke).not.toHaveBeenCalled();
+    } finally { await f.session.close(); }
+  });
+
+  it('proves a resume refusal on reconnect happened before the input was written', async () => {
+    const error = new Error('[REMOTE_AGENT_INVALID] this conversation cannot be resumed on this computer');
+    const f = fixture('codex', error);
+    try {
+      await expect(f.session.send('not sent')).rejects.toBe(error);
+      expect(isUndeliveredResumeRefusal(error)).toBe(true);
       expect(f.invoke).not.toHaveBeenCalled();
     } finally { await f.session.close(); }
   });
@@ -430,6 +441,74 @@ describe('remote stream close settles the product turn', () => {
       ]);
       expect(f.session.getObservedCurrentTurnTerminal()).toMatchObject({ kind: 'error', generation: 2 });
     } finally { await f.session.close(); }
+  });
+
+  describe('running turn', () => {
+    const text: AgentEvent = { type: 'text', source: 'codex', data: { text: 'working' } };
+    const done: AgentEvent = { type: 'done', source: 'codex', data: {} };
+    const failed: AgentEvent = { type: 'error', source: 'codex', data: { isTerminal: true, message: 'failed' } };
+    const accepted = () => {
+      const owner = new RemoteTurnTerminalOwnership();
+      owner.beginSend(false, 'first');
+      owner.acceptSend('first');
+      return owner;
+    };
+
+    it.each([
+      ['done', (owner: RemoteTurnTerminalOwnership) => { owner.observe(done); }],
+      ['terminal error', (owner: RemoteTurnTerminalOwnership) => { owner.observe(failed); }],
+      ['stop', (owner: RemoteTurnTerminalOwnership) => { owner.abort(); }],
+      ['lost connection', (owner: RemoteTurnTerminalOwnership) => { owner.interrupt(); }],
+    ] as const)('ends at once and a late send failure does not bring it back: %s', (_name, end) => {
+      const owner = accepted();
+      owner.observe(text);
+      expect(owner.running).toBe(true);
+      owner.observe(done);
+      owner.beginSend(false, 'second');
+      owner.markRunning();
+      end(owner);
+      expect(owner.running).toBe(false);
+      owner.failSend('second');
+      expect(owner.running).toBe(false);
+    });
+
+    it('returns to the previous turn when a send fails and follows that turn to its end', () => {
+      const owner = accepted();
+      owner.beginSend(true, 'second');
+      owner.failSend('second');
+      expect(owner.running).toBe(true);
+      owner.observe(done);
+      expect(owner.running).toBe(false);
+      owner.beginSend(false, 'third');
+      owner.failSend('second');
+      expect(owner.running).toBe(true);
+      owner.failSend('third');
+      expect(owner.running).toBe(false);
+      owner.observe(text);
+      expect(owner.running).toBe(true);
+    });
+
+    it('keeps the new turn running when the stopped turn ends late', () => {
+      const owner = accepted();
+      owner.abort();
+      owner.beginSend(true, 'second', false, true);
+      owner.acceptSend('second');
+      expect(owner.observe(done)).toBe(false);
+      expect(owner.running).toBe(true);
+      expect(owner.observe(done)).toBe(true);
+      expect(owner.running).toBe(false);
+    });
+
+    it.each([['done', done], ['terminal error', failed]] as const)('ends a silent turn that follows a stopped and finished one: %s', (_name, ending) => {
+      const owner = accepted();
+      owner.abort();
+      owner.observe(done);
+      owner.beginSend(true, 'second', false, true);
+      owner.acceptSend('second');
+      expect(owner.running).toBe(true);
+      owner.observe(ending);
+      expect(owner.running).toBe(false);
+    });
   });
 
   it('keeps the prior-error tail fence only until its own send is accepted', () => {

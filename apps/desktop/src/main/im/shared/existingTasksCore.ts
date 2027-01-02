@@ -24,6 +24,7 @@ import { readModelGroupBindingForDispatch, unbindModelGroupSession } from '../..
 import {
   buildImDefaultRouteRecord,
   parseImDefaultRouteRecord,
+  preserveImWorkspaceOrigin,
   recordClaimsPendingIntent,
   sameImDefaultRoute,
   type ImDefaultRoute,
@@ -55,6 +56,7 @@ const OFFICIAL_CHANNELS: Partial<Record<SessionSource, string>> = {
   'discord-hook': 'discord',
   'wecom-hook': 'wecom',
   'dingtalk-hook': 'dingtalk',
+  'taptap-hook': 'taptap',
 };
 
 type NormalizeProvider = (route: ImDefaultRoute) => string | null;
@@ -200,7 +202,11 @@ export async function followImDefaultsForTasks(
       .update(sessions)
       .set({
         imDefaultRoute: buildImDefaultRouteRecord(
-          task.personal ? IM_REFOLLOW_FINGERPRINT : HOOK_REFOLLOW_FINGERPRINT, currentRouteOf(row)),
+          task.personal ? IM_REFOLLOW_FINGERPRINT : HOOK_REFOLLOW_FINGERPRINT,
+          currentRouteOf(row),
+          undefined,
+          preserveImWorkspaceOrigin(row.imDefaultRoute),
+        ),
         pendingModelChoice: null,
       })
       .where(and(

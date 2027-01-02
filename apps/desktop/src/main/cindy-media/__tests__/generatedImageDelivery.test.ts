@@ -952,4 +952,211 @@ describe('native image delivery', () => {
       'released',
     );
   });
+
+  it('drainRecoveries waits for an in-flight reconcile and stops further cleanup after abort', async () => {
+    const storage = captureGeneratedImageStorage();
+    const imgA = { ...image, blockId: 'image-a' };
+    const imgB = { ...image, blockId: 'image-b' };
+    const idA = generatedImageId(imgA);
+    const idB = generatedImageId(imgB);
+    raw.exec(
+      "INSERT INTO sessions (id, status, cleared_at, agent_device_id, remote_host_id, working_dir) VALUES ('deleted-a', 'deleted', NULL, NULL, NULL, NULL), ('deleted-b', 'deleted', NULL, NULL, NULL, NULL)",
+    );
+    await storage.journal.update('task:deleted-a', idA, () => initialGeneratedImageRecord('task:deleted-a', imgA));
+    await storage.journal.update('task:deleted-b', idB, () => initialGeneratedImageRecord('task:deleted-b', imgB));
+
+    const host = controller();
+    const abortController = new AbortController();
+    let releaseFirstCleanup!: () => void;
+    let firstCleanupStarted!: () => void;
+    const firstEntered = new Promise<void>((resolve) => {
+      firstCleanupStarted = resolve;
+    });
+    const originalRename = fs.rename;
+    let firstReleasedId: string | null = null;
+    const renameSpy = vi.spyOn(fs, 'rename').mockImplementation(async (...args) => {
+      const target = String(args[1]);
+      if (!firstReleasedId && (target.endsWith(`${idA}.json`) || target.endsWith(`${idB}.json`))) {
+        firstReleasedId = target.endsWith(`${idA}.json`) ? idA : idB;
+        firstCleanupStarted();
+        await new Promise<void>((resolve) => {
+          releaseFirstCleanup = resolve;
+        });
+      }
+      return originalRename.apply(fs, args);
+    });
+    try {
+      const reconciling = host.reconcile(abortController.signal);
+      await firstEntered;
+
+      abortController.abort();
+      let drained = false;
+      const draining = host.drainRecoveries().then(() => {
+        drained = true;
+      });
+      await Promise.resolve();
+      expect(drained).toBe(false);
+
+      releaseFirstCleanup();
+      await draining;
+      await reconciling;
+      expect(drained).toBe(true);
+      const firstScope = firstReleasedId === idA ? 'task:deleted-a' : 'task:deleted-b';
+      const secondScope = firstReleasedId === idA ? 'task:deleted-b' : 'task:deleted-a';
+      const secondId = firstReleasedId === idA ? idB : idA;
+      expect((await storage.journal.read(firstScope, firstReleasedId!))?.state).toBe('released');
+      expect((await storage.journal.read(secondScope, secondId))?.state).toBe('pending');
+    } finally {
+      renameSpy.mockRestore();
+    }
+  });
+
+  it('drainRecoveries with abortNetwork finishes promptly when inFlight download never responds and writes nothing afterwards', async () => {
+    raw.exec("UPDATE sessions SET agent_device_id = 'source'");
+    let resolveLateInvoke!: (value: { ok: boolean; result?: unknown }) => void;
+    let invokeEntered!: () => void;
+    const entered = new Promise<void>((resolve) => {
+      invokeEntered = resolve;
+    });
+    const host = createGeneratedImageDelivery({
+      invoke: () =>
+        new Promise((resolve) => {
+          invokeEntered();
+          resolveLateInvoke = resolve;
+        }),
+      publish: vi.fn(),
+    });
+    const run = host.start('task', event({ pathOrigin: 'remote-agent' }))!;
+    await entered;
+
+    const startedAt = Date.now();
+    await host.drainRecoveries({ abortNetwork: true });
+    await run.completion;
+    const elapsed = Date.now() - startedAt;
+    expect(elapsed).toBeLessThan(500);
+
+    const beforeLate = await captureGeneratedImageStorage().journal.read('task:task', id);
+    expect(beforeLate?.state).toBe('pending');
+    expect(raw.prepare('SELECT * FROM messages').all()).toHaveLength(0);
+
+    resolveLateInvoke({ ok: true, result: { imageRecovery: true } });
+    await new Promise((resolve) => setImmediate(resolve));
+    const afterLate = await captureGeneratedImageStorage().journal.read('task:task', id);
+    expect(afterLate).toEqual(beforeLate);
+    expect(raw.prepare('SELECT * FROM messages').all()).toHaveLength(0);
+  });
+
+  it('reconcile and cleanup abort promptly when remote release or upstream invoke never responds and write nothing afterwards', async () => {
+    const storage = captureGeneratedImageStorage();
+    raw.exec(
+      "INSERT INTO sessions (id, status, cleared_at, agent_device_id, remote_host_id, working_dir) VALUES ('deleted-remote', 'deleted', NULL, 'source', NULL, NULL)",
+    );
+    const imgRemote = { ...image, blockId: 'image-remote-hang' };
+    const idRemote = generatedImageId(imgRemote);
+    await storage.journal.update('remote:host-task', idRemote, () => ({
+      ...initialGeneratedImageRecord('remote:host-task', imgRemote),
+      state: 'released',
+      upstream: { agentDeviceId: 'source', sessionId: 'deleted-remote', relay: 'relay-1' },
+    }));
+    await storage.journal.updateCleanup('cleanup:deleted-remote:source', () => ({
+      version: 1,
+      scope: 'cleanup:deleted-remote:source',
+      sessionId: 'deleted-remote',
+      agentDeviceId: 'source',
+      clearedAt: null,
+      deleted: true,
+    }));
+
+    let resolveLateInvoke!: (value: { ok: boolean; result?: unknown }) => void;
+    let invokeEntered!: () => void;
+    const entered = new Promise<void>((resolve) => {
+      invokeEntered = resolve;
+    });
+    const host = createGeneratedImageDelivery({
+      invoke: () =>
+        new Promise((resolve) => {
+          invokeEntered();
+          resolveLateInvoke = resolve;
+        }),
+      publish: vi.fn(),
+    });
+    const abortController = new AbortController();
+    const reconciling = host.reconcile(abortController.signal);
+    await entered;
+
+    const startedAt = Date.now();
+    abortController.abort();
+    await host.drainRecoveries({ abortNetwork: true });
+    await reconciling;
+    const elapsed = Date.now() - startedAt;
+    expect(elapsed).toBeLessThan(500);
+
+    const beforeLateRecord = await storage.journal.read('remote:host-task', idRemote);
+    resolveLateInvoke({ ok: true, result: { imageRecovery: true, images: [], next: null } });
+    await new Promise((resolve) => setImmediate(resolve));
+    const afterLateRecord = await storage.journal.read('remote:host-task', idRemote);
+    expect(afterLateRecord).toEqual(beforeLateRecord);
+  });
+
+  it('reconcile waits for local upstreamReleased journal write to finish when abort fires after upstream invoke succeeds', async () => {
+    const storage = captureGeneratedImageStorage();
+    const imgLocalCommit = { ...image, blockId: 'image-upstream-local-commit' };
+    const idLocalCommit = generatedImageId(imgLocalCommit);
+    await storage.journal.update('remote:host-commit', idLocalCommit, () => ({
+      ...initialGeneratedImageRecord('remote:host-commit', imgLocalCommit),
+      state: 'released',
+      upstream: { agentDeviceId: 'source', sessionId: 'sess-commit', relay: 'relay-1' },
+    }));
+
+    let invokeCompleted = false;
+    let journalWriteEntered!: () => void;
+    const writeStarted = new Promise<void>((resolve) => {
+      journalWriteEntered = resolve;
+    });
+    let releaseJournalWrite!: () => void;
+    const originalRename = fs.rename;
+    const renameSpy = vi.spyOn(fs, 'rename').mockImplementation(async (...args) => {
+      const target = String(args[1]);
+      if (invokeCompleted && target.endsWith(`${idLocalCommit}.json`)) {
+        journalWriteEntered();
+        await new Promise<void>((resolve) => {
+          releaseJournalWrite = resolve;
+        });
+      }
+      return originalRename.apply(fs, args);
+    });
+
+    try {
+      const host = createGeneratedImageDelivery({
+        invoke: async (_device, _channel, args) => {
+          const request = args[0] as { op?: string };
+          if (request?.op === 'caps') return { ok: true, result: { imageRecoveryRelay: true } };
+          invokeCompleted = true;
+          return { ok: true, result: { ok: true } };
+        },
+        publish: vi.fn(),
+      });
+      const abortController = new AbortController();
+      const reconciling = host.reconcile(abortController.signal);
+      await writeStarted;
+
+      abortController.abort();
+      let drained = false;
+      const draining = host.drainRecoveries({ abortNetwork: true }).then(() => {
+        drained = true;
+      });
+      await Promise.resolve();
+      expect(drained).toBe(false);
+
+      releaseJournalWrite();
+      await draining;
+      await reconciling;
+      expect(drained).toBe(true);
+      expect((await storage.journal.read('remote:host-commit', idLocalCommit))?.upstreamReleased).toBe(
+        true,
+      );
+    } finally {
+      renameSpy.mockRestore();
+    }
+  });
 });

@@ -3,9 +3,9 @@ import { EventEmitter } from 'node:events';
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { AgentNetSocket } from '@cindy/agent-net/portable';
+import { AgentNetSocket, type PeerChannel } from '@cindy/agent-net/portable';
 import type { Delegation } from '@cindy/agent-net-protocol';
-import { DeviceLinkClient, sharedTaskHostPeer, type DeviceLinkClientOptions, type RoutedDeviceLinkClient } from '@cindy/device-link';
+import { DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT, DeviceLinkClient, PROTOCOL_VERSION, sharedTaskHostPeer, type DeviceLinkClientOptions, type RoutedDeviceLinkClient } from '@cindy/device-link';
 
 const guestLink = vi.hoisted(() => ({ connection: null as unknown }));
 vi.mock('../device-link/agentNetSharing', async original => ({
@@ -67,7 +67,7 @@ import { resetDeviceResponsivenessTracking } from '../device-link/unresponsiveDe
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const peer = sharedTaskHostPeer('task', 'm-host');
-const net: { hostOnline: boolean; relayReachable: boolean; uplink: EventEmitter; requests: number[]; dials: Array<{ due: number; reject(error: Error): void }> } =
+const net: { hostOnline: boolean; relayReachable: boolean; uplink: EventEmitter; requests: number[]; dials: Array<{ due: number; resolve(channel: PeerChannel): void; reject(error: Error): void }> } =
   { hostOnline: true, relayReachable: true, uplink: new EventEmitter(), requests: [], dials: [] };
 let root: Root;
 let context: DeviceLinkContextValue;
@@ -96,7 +96,7 @@ async function openGuestSocket(): Promise<AgentNetSocket> {
     bindings: {
       verifyCertificate: () => true, verifyDelegation: (_root, _value): _value is Delegation => true,
       createTransport: async () => ({ id: 'local', dial: {}, close: async () => undefined,
-        connect: () => new Promise((_resolve, reject) => { net.dials.push({ due: Date.now() + 3_000, reject }); }) }),
+        connect: () => new Promise((resolve, reject) => { net.dials.push({ due: Date.now() + 3_000, resolve, reject }); }) }),
     },
   });
   const note = (text: string) => { if (['link-open', 'invoke'].includes(JSON.parse(text).kind)) net.requests.push(Date.now()); };
@@ -216,4 +216,35 @@ it.each(['the phone has no link', 'the host does not answer'] as const)('keeps r
   expect(settled.length).toBeLessThanOrEqual(10);
   expect(Math.min(...gaps)).toBeGreaterThanOrEqual(30_000);
   expect(net.requests.length).toBeLessThanOrEqual(30);
+});
+
+it('shows the host as offline when it goes offline before confirming a message that was already written', async () => {
+  const receive: Array<(bytes: Uint8Array) => void> = [], drops: Array<() => void> = [], written: string[] = [];
+  const channel: PeerChannel = {
+    remoteId: Buffer.from('aG9zdA', 'base64url').toString('hex'), path: () => 'relay', close() {},
+    onData: handler => { receive.push(handler); }, onClose: handler => { drops.push(handler); },
+    onStreamReset: handler => { drops.push(() => handler([])); },
+    send(bytes) {
+      const frame = JSON.parse(Buffer.from(bytes.subarray(4)).toString()) as { kind: string; id?: string };
+      written.push(frame.kind);
+      if (frame.kind !== 'link-open') return;
+      const body = Buffer.from(JSON.stringify({ v: PROTOCOL_VERSION, id: frame.id, dst: 'a-phone', kind: 'link-accept',
+        sharedTask: { sharedTaskId: 'task', target: { role: 'guest', memberId: 'member' } },
+        payload: { appVersion: '1', allowlistHash: 'hash', capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT], transportStreamId: 'host-stream' } }));
+      const head = Buffer.alloc(4); head.writeUInt32BE(body.length);
+      queueMicrotask(() => { for (const deliver of receive) deliver(Buffer.concat([head, body])); });
+    },
+  };
+  let error: unknown;
+  await act(async () => { void context.openLink(peer).catch(() => undefined); await vi.advanceTimersByTimeAsync(10); });
+  await act(async () => { net.dials.splice(0).at(-1)!.resolve(channel); await vi.advanceTimersByTimeAsync(10); });
+  await act(async () => {
+    void context.invoke(peer, 'maker:input:enqueue', ['session', { clientId: 'one' }]).catch(reason => { error = reason; });
+    await vi.advanceTimersByTimeAsync(10);
+  });
+  expect(written).toContain('invoke');
+  await act(async () => { for (const drop of drops) drop(); apply('the host is listed offline'); });
+  await wait(60_000);
+  expect(error).toMatchObject({ code: 'NOT_CONNECTED', inFlight: true });
+  expect(context.getPresenceAvailability(peer)).toBe(false);
 });

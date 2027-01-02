@@ -1,3 +1,5 @@
+import type { SessionsSubscriptionOutcome } from '@/device-link/sessionsSubscriptionOutcome';
+
 export const HOME_DEVICE_SYNC_CONCURRENCY = 6;
 
 export interface HomeDeviceSyncCandidate {
@@ -52,6 +54,36 @@ export class HomeDeviceSyncLimiter {
       });
     }
   }
+}
+
+export type HomeDeviceConnectionState = 'idle' | 'syncing' | 'failed' | 'appNotRunning';
+
+export function isHomeDeviceSyncFailed(state: HomeDeviceConnectionState | undefined): boolean {
+  return state === 'failed' || state === 'appNotRunning';
+}
+
+export function updateHomeDeviceConnectionState(
+  current: Record<string, HomeDeviceConnectionState>,
+  deviceId: string,
+  state: HomeDeviceConnectionState,
+): Record<string, HomeDeviceConnectionState> {
+  if (state === 'idle') {
+    if (!(deviceId in current)) return current;
+    const { [deviceId]: _removed, ...next } = current;
+    return next;
+  }
+  if (current[deviceId] === state) return current;
+  return { ...current, [deviceId]: state };
+}
+
+export function applySessionsSubscriptionOutcome(
+  states: Record<string, HomeDeviceConnectionState>,
+  deviceId: string,
+  outcome: SessionsSubscriptionOutcome,
+): Record<string, HomeDeviceConnectionState> {
+  const state = states[deviceId];
+  if (outcome === 'acknowledged') return state === 'appNotRunning' ? { ...states, [deviceId]: 'failed' } : states;
+  return state === 'syncing' || state === 'appNotRunning' ? states : { ...states, [deviceId]: 'appNotRunning' };
 }
 
 export function resolveHomeDeviceSyncIds(

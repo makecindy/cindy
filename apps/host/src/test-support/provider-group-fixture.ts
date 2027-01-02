@@ -6,7 +6,7 @@ import path from 'node:path';
 import type { TestContext } from 'node:test';
 import type { AddressInfo } from 'node:net';
 import type { ProviderView } from '@cindy/model-providers';
-import { hostIpcPath } from '@cindy/maker-shared/host-ipc-registry';
+import { hostIpcPath, type HostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
 import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.ts';
 import {
   activeOwnerScopeKey, commitVolatileAppSession, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, ownerScopedUserDataPath,
@@ -96,6 +96,9 @@ export function replaceAtomically(file: string, value: unknown) {
   fs.writeFileSync(tmp, typeof value === 'string' ? value : JSON.stringify(value));
   fs.renameSync(tmp, file);
 }
+
+const { nativeOnly: _native, documentScope: _document, ...windowless } = PROVIDER_GROUP_COMMAND_IPC;
+const READS_IPC: HostIpcEntry = { ...windowless, channel: 'fixture:provider-group-reads' };
 
 export async function providerGroupFixture(context: TestContext, options: FixtureOptions = {}) {
   const t = lifoCleanup(context);
@@ -279,16 +282,16 @@ export async function providerGroupFixture(context: TestContext, options: Fixtur
   });
   const assemblyContext = testAssemblyContext({ providerGroup: () => runtime });
   const route = createHostIpcRoute({
-    instanceId: 'provider-group-fixture', entries: [PROVIDER_GROUP_COMMAND_IPC],
+    instanceId: 'provider-group-fixture', entries: [READS_IPC],
     bindings: {
-      [PROVIDER_GROUP_COMMAND_CHANNEL]: async (...args: Parameters<(typeof readBindings)[string]>) => {
+      [READS_IPC.channel]: async (...args: Parameters<(typeof readBindings)[string]>) => {
         const result = await readBindings[PROVIDER_GROUP_COMMAND_CHANNEL]!(...args);
         await afterBinding?.();
         return result;
       },
     },
-    captureReplyScope: (channel: string) => (PROVIDER_GROUP_REPLY_SCOPE.replyChannels as readonly string[]).includes(channel)
-      ? PROVIDER_GROUP_REPLY_SCOPE.replyScope(assemblyContext, channel) : undefined,
+    captureReplyScope: (channel: string) => channel === READS_IPC.channel
+      ? PROVIDER_GROUP_REPLY_SCOPE.replyScope(assemblyContext, PROVIDER_GROUP_COMMAND_CHANNEL) : undefined,
     assertWritable: () => { if (profileHold.held) throw holdError('Fixture profile is held'); },
     readOwnerStamp: getActiveDataOwnerPushStamp, isOwnerBoundaryPending: isAppSessionBoundaryPending,
   });
@@ -314,7 +317,7 @@ export async function providerGroupFixture(context: TestContext, options: Fixtur
     readOwner: () => windowOwner, applyAuthState: state => { windowOwner = state as ReturnType<typeof auth>; },
     fetch: async (url, init) => {
       const response = await fetch(url, init);
-      if (url === baseUrl + hostIpcPath(PROVIDER_GROUP_COMMAND_CHANNEL)) statuses.push(response.status);
+      if (url === baseUrl + hostIpcPath(READS_IPC.channel)) statuses.push(response.status);
       return response;
     },
   });
@@ -335,7 +338,7 @@ export async function providerGroupFixture(context: TestContext, options: Fixtur
       desktopWriting = true;
       try { replaceAtomically(file, value); } finally { desktopWriting = false; }
     },
-    command: (command: Record<string, unknown>) => proxy.invoke(PROVIDER_GROUP_COMMAND_IPC, [command]),
+    command: (command: Record<string, unknown>) => proxy.invoke(READS_IPC, [command]),
     afterBinding(hook: (() => void | Promise<void>) | undefined) { afterBinding = hook; },
     replaceLink() { currentLink = { ...link }; },
     release: () => { profileHold.held = false; },

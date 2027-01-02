@@ -34,6 +34,7 @@ import { recomputePrRefsForSession } from '../git-context/prRefsStore.js';
 import {
   isCodexNativeThreadStart,
   isSyntheticAssistantRow,
+  readQueuedBatchHead,
   resolveCodexForkEventTimestamp,
   resolveCodexTurnAnchor,
 } from './fork';
@@ -846,13 +847,6 @@ export interface RewindBatchMessage {
   content: string;
 }
 export type RewindPreviewResult = RewindFilesResult & { queuedBatchMessages?: RewindBatchMessage[] };
-
-function readQueuedBatchHead(agentMeta: string | null): string | undefined {
-  try {
-    const value: unknown = JSON.parse(agentMeta ?? 'null')?.queuedBatchHeadClientId;
-    return typeof value === 'string' && value.length > 0 ? value : undefined;
-  } catch { return undefined; }
-}
 
 function batchVisibleContent(content: string): string {
   try { return extractPlainText(JSON.parse(content)); }

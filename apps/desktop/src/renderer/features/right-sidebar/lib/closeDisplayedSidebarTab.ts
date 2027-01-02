@@ -33,7 +33,7 @@ export function closeDisplayedSidebarTab(
     return true;
   }
   if (!sessionId) return false;
-  void closeTab(sessionId, tabId).catch((err) => {
+  void closeTab(sessionId, tabId, { recordClosed: true }).catch((err) => {
     onCloseError?.(err);
   });
   return true;

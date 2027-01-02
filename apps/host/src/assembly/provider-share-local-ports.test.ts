@@ -266,10 +266,11 @@ async function fixture(t: TestContext, crossRegion = false) {
       cachedToken = grok().peekGrokAccessToken(id);
     };
     const reader = createXaiSubscriptionUsageReader({
+      loginGeneration: () => 0,
       async readCredentials() {
         if (state.held || !grok().hasGrokOAuthLogin(id)) return null;
         const accessToken = await grok().getGrokAccessToken(id).catch(() => null);
-        return accessToken ? { accessToken } : null;
+        return accessToken ? { accessToken, loginGeneration: 0, renewalPending: false } : null;
       },
       async fetchSnapshot({ accessToken }) {
         seen.xai.push(accessToken);

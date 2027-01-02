@@ -15,6 +15,7 @@ import {
   composerDocumentProjectedText,
   mentionComposerNode,
   textComposerDocument,
+  type ComposerDocument,
 } from '@/session/composerDocument';
 import { serializeAtResource } from '@/session/composerPalette';
 import { imageMimeFromUrl } from '@/session/remoteMediaDiskCache';
@@ -63,6 +64,14 @@ function containsPathToken(text: string, token: string): boolean {
   return false;
 }
 
+export function appendPathToComposerDocument(currentDocument: ComposerDocument, relPath: string, kind: 'file' | 'dir' = 'file'): ComposerDocument {
+  const token = serializeAtResource({ type: kind, relPath });
+  if (currentDocument.nodes.some(node => (node.type === 'mention' && node.kind === kind && node.raw === token) || (node.type === 'text' && containsPathToken(node.text, token)))) return currentDocument;
+  const existing = composerDocumentProjectedText(currentDocument);
+  const separated = existing.length > 0 && !existing.endsWith(' ') && !existing.endsWith('\n') ? appendComposerNode(currentDocument, { type: 'text', text: ' ' }) : currentDocument;
+  return appendComposerNode(appendComposerNode(separated, mentionComposerNode({ type: kind, relPath })), { type: 'text', text: ' ' });
+}
+
 export function mergePathIntoComposerDraft(
   sessionId: string,
   relPath: string,
@@ -72,7 +81,6 @@ export function mergePathIntoComposerDraft(
   const resident = isComposerDraftResidentSync(sessionId);
   const canUpdateSyncedDraft = resident && (!deviceId || isSyncedComposerDraftObserved(deviceId, sessionId));
   const existing = readComposerDraftSync(sessionId) ?? '';
-  const token = serializeAtResource({ type: kind, relPath });
   const currentDocument = readComposerDocumentDraftSync(sessionId) ?? textComposerDocument(existing);
   const currentEditedAt = composerDraftEditedAt(currentDocument);
   const cachedSynced = deviceId ? readSyncedComposerDraftSync(deviceId, sessionId) : undefined;
@@ -83,18 +91,8 @@ export function mergePathIntoComposerDraft(
     && existing === cachedSynced.text,
   );
   const shouldStampEditedAt = canUpdateSyncedDraft || matchesResidentDirtyDraft;
-  if (currentDocument.nodes.some(node =>
-    (node.type === 'mention' && node.kind === kind && node.raw === token)
-    || (node.type === 'text' && containsPathToken(node.text, token))
-  )) return existing;
-  const separated = existing.length > 0 && !existing.endsWith(' ') && !existing.endsWith('\n')
-    ? appendComposerNode(currentDocument, { type: 'text', text: ' ' })
-    : currentDocument;
-  const withMention = appendComposerNode(
-    separated,
-    mentionComposerNode({ type: kind, relPath }),
-  );
-  const mergedDocument = appendComposerNode(withMention, { type: 'text', text: ' ' });
+  const mergedDocument = appendPathToComposerDocument(currentDocument, relPath, kind);
+  if (mergedDocument === currentDocument) return existing;
   const merged = composerDocumentProjectedText(mergedDocument);
   saveComposerDocumentDraft(
     sessionId,

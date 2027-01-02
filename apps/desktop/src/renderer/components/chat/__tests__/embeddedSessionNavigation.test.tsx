@@ -27,8 +27,10 @@ const mocks = vi.hoisted(() => ({
     title: `Session ${sessionId}`,
     status: 'active',
   })),
-  resolveSessionMessageText: vi.fn(async () => 'Target message\nfull text'),
+  resolveSessionMessageText: vi.fn<(sessionId: string, messageClientId: string, deviceId?: string | null) => Promise<string | null>>(async () => 'Target message\nfull text'),
   listSessions: vi.fn(async (): Promise<unknown[]> => []),
+  isSidebarWindow: vi.fn(() => false),
+  getSessionTurnActive: vi.fn(async (_sessionId: string) => ({ inTurn: false })),
 }));
 
 function deferred<T>() {
@@ -84,6 +86,7 @@ vi.mock('@/lib/makerTransport', async (original) => ({ ...await original<typeof 
 vi.mock('@/lib/sessionService', () => ({ get: mocks.getSession, list: mocks.listSessions,
   resolveReferences: async ([sessionId]: string[]) => [{ sessionId, state: 'missing' }] }));
 vi.mock('@/lib/toast', () => ({ toast: { error: mocks.error, success: vi.fn() } }));
+vi.mock('@/lib/sidebarWindow', () => ({ isSidebarWindow: mocks.isSidebarWindow }));
 vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuthDeviceId: () => 'this-mac' }));
 vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({
   useDeviceLinkDeviceList: () => [
@@ -147,9 +150,13 @@ describe('sidebar-embedded session navigation boundary', () => {
     vi.clearAllMocks();
     mocks.remoteSessions = [];
     mocks.getSessionDeviceId.mockReset();
+    mocks.isSidebarWindow.mockReturnValue(false);
     __resetStickySessionOriginForTest();
     Object.defineProperty(window, 'electronAPI', {
-      configurable: true, value: { maker: { openSessionInNewWindow: mocks.openSessionInNewWindow } },
+      configurable: true, value: { maker: {
+        openSessionInNewWindow: mocks.openSessionInNewWindow,
+        getSessionTurnActive: mocks.getSessionTurnActive,
+      } },
     });
     Object.defineProperty(navigator, 'clipboard', {
       configurable: true, value: { writeText: mocks.writeText },
@@ -484,6 +491,31 @@ describe('sidebar-embedded session navigation boundary', () => {
       expect(screen.getAllByTestId('bot-started-task-status').map((node) => node.getAttribute('data-status'))).toEqual(['idle']);
     } finally {
       act(() => { clearSessionAttention('known-archived', { intent: 'explicit' }); sessionsStore.reset(); });
+    }
+  });
+
+  it('checks an already running linked task when its topic opens in a detached window', async () => {
+    const now = new Date().toISOString();
+    const running = { id: 'detached-running', title: 'Running', status: 'active', source: 'desktop', createdAt: now, updatedAt: now, activeTurnStartedAt: Date.parse(now) };
+    const idle = { ...running, id: 'detached-idle', title: 'Idle', activeTurnStartedAt: null };
+    mocks.isSidebarWindow.mockReturnValue(true);
+    mocks.getSessionTurnActive.mockResolvedValueOnce({ inTurn: true });
+    mocks.listSessions.mockResolvedValueOnce([running, idle]);
+    await act(async () => { await sessionsStore.ensureByFilter('all', { fresh: true }); });
+    const statuses = () => screen.getAllByTestId('bot-started-task-status').map(node => node.getAttribute('data-status'));
+    const view = render(<BotStartedTasksFooter tasks={[running, idle].map(({ id, title }) => ({
+      sessionId: id, title, created: true,
+    }))} />);
+    try {
+      await waitFor(() => expect(statuses()).toEqual(['running', 'idle']));
+      expect(mocks.getSessionTurnActive).toHaveBeenCalledExactlyOnceWith(running.id);
+
+      mocks.listSessions.mockResolvedValueOnce([{ ...running, lastTurnEndedAt: running.activeTurnStartedAt + 1 }, idle]);
+      await act(async () => { await sessionsStore.ensureByFilter('all', { fresh: true }); });
+      expect(statuses()).toEqual(['idle', 'idle']);
+    } finally {
+      view.unmount();
+      sessionsStore.reset();
     }
   });
 
@@ -1041,6 +1073,30 @@ describe('sidebar-embedded session navigation boundary', () => {
         },
       },
     });
+  });
+
+  it('shows the quoted message fallback when resolved message text is empty', async () => {
+    const pendingRead = deferred<string | null>();
+    mocks.resolveSessionMessageText.mockReturnValueOnce(pendingRead.promise);
+    const { container } = render(
+      <SessionLinkChip href="cindy://session/session-message?message=empty-body" />,
+    );
+    const label = () =>
+      container.querySelector('button[data-session-message-link]')?.getAttribute('aria-label');
+
+    await waitFor(() =>
+      expect(mocks.resolveSessionMessageText).toHaveBeenCalledWith('session-message', 'empty-body'),
+    );
+    let resolved: string | null | undefined;
+    await act(async () => {
+      pendingRead.resolve(null);
+      resolved = await pendingRead.promise;
+    });
+    expect(resolved).toBeNull();
+    expect(mocks.resolveSessionMessageText).toHaveBeenCalledTimes(1);
+    await waitFor(() =>
+      expect(label()).toBe('chat.userMessage.messageLinkFallback'),
+    );
   });
 
   it('caps anchored message labels before mounting them in the DOM', async () => {

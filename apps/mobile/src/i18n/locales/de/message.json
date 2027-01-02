@@ -138,6 +138,7 @@
     "sourcePeerUnnamed": "Eine Cindy-Nachricht",
     "turnChanges": {
       "title": "{{count}} Dateien geändert",
+      "single": "{{name}} geändert",
       "partial": "Es werden nur exakt erfasste Änderungen angezeigt"
     },
     "sourceLocalApp": "Von lokaler App „{{name}}“ gesendet",
@@ -198,6 +199,7 @@
       "wechat": "WeChat",
       "wecom": "WeCom",
       "dingtalk": "DingTalk",
+      "taptap": "TapTap",
       "imessage": "iMessage"
     },
     "copyStateCopying": "Wird kopiert",
@@ -536,6 +538,8 @@
     "taskMove": {
       "moved": "Von {{from}} nach {{to}} verschoben",
       "modelChanged": "{{from}} ist hier nicht verfügbar, daher geht es mit {{to}} weiter",
+      "modelHost": "Das Modell läuft weiterhin auf {{host}}. Lass diesen Computer eingeschaltet und online.",
+      "needsModel": "Hier ist kein Modell für diese Aufgabe verfügbar. Wähle ein Modell, um fortzufahren.",
       "anotherComputer": "einem anderen Computer"
     }
   },
@@ -746,6 +750,7 @@
     "lineNumbers": "Zeilennummern",
     "copyCurrentPage": "Aktuelle Seite kopieren",
     "copyCurrentPageDone": "Aktuelle Seite kopiert ({{page}} von {{count}})",
+    "findFailed": "Suche fehlgeschlagen",
     "rendered": "Dokument anzeigen"
   },
   "modelMismatch": {

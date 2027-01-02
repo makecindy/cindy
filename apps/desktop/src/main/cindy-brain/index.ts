@@ -28,7 +28,8 @@ import { getCachedPluginHarnessModels } from '../maker-host/pluginEngineModelCac
 import type { AgentDeps } from '@cindy/maker-core';
 import { createGhostExecutionPipe as createSlotExecutionPipe } from './executionPipe.js';
 import { GhostChangeChecksSlot } from './changeChecksSlot.js';
-import { hasConversationChanges, readTaskArchiveHumanRevision } from '../localDb/historyChangeCheck.js';
+import { hasConversationChanges, readTaskArchiveHumanState } from '../localDb/historyChangeCheck.js';
+import { taskManagementStore } from '../task-management/store.js';
 import { createPluginFileAccess } from '../mcp-apps/pluginFileAccess.js';
 import { ownsPersonalBuildMonitor } from '../personalBuildMonitor.js';
 import { importPickedFiles } from './pickedFiles.js';
@@ -693,6 +694,7 @@ import { handleGhostSecretsRequest } from './runtime/ghostSecretsEndpoint.js';
 import { handleGhostOauthRequest } from './runtime/ghostOauthEndpoint.js';
 import { handleGhostConnectionsRequest } from './runtime/ghostConnectionsEndpoint.js';
 import { GhostOauthAccountManager, type GhostOauthDecl } from './ghostOauthAccounts.js';
+import { duringPluginSignIn } from '../pluginSignInActivity.js';
 import { GhostSavedCredentialManager } from './ghostSavedCredentials.js';
 import { isReusableSavedSecret } from '../../shared/pluginAccountReuse.js';
 import { listReusableAccounts } from './listReusableAccounts.js';
@@ -5934,7 +5936,7 @@ export function getGhostCindySlot(): GhostCindySlot {
       searchWeb: (params) => getCindyProxySearchService().search(params),
       isModelAccessReady,
       isModelAccessTransientlyUnavailable,
-      oneshotText: async ({ prompt, maxTokens, timeoutMs, route, signal }) => {
+      oneshotText: async ({ prompt, parts, maxTokens, timeoutMs, route, signal }) => {
         signal?.throwIfAborted();
         const ownerScope = activeOwnerScopeKey();
         const deadline = performance.now() + timeoutMs;
@@ -5955,6 +5957,7 @@ export function getGhostCindySlot(): GhostCindySlot {
         }
         const r = await requestUtilityText(getMaker(), prompt, {
           source: 'plugin-text',
+          ...(parts ? { parts } : {}),
           maxTokens,
           timeoutMs: remainingMs,
           ...(signal ? { signal } : {}),
@@ -6478,7 +6481,7 @@ export async function executeGhostSetupAction(args: {
     const remote = getRemoteOauthContext();
     try {
       remote?.assertCurrent();
-      const connected = await getGhostOauthAccountManager().connectAccount(
+      const connected = await duringPluginSignIn(() => getGhostOauthAccountManager().connectAccount(
         storeId,
         secretKey,
         decl,
@@ -6489,7 +6492,7 @@ export async function executeGhostSetupAction(args: {
           assertCurrent: args.assertCurrent,
           beforeCommit: args.beforeCommit,
         },
-      );
+      ));
       remote?.finish(connected.ok);
       return connected.ok
         ? { ok: true }
@@ -9063,13 +9066,22 @@ async function installRemoteGhostFile(peer: string, attachment: string, target: 
   } finally { await fs.promises.rm(dir, { recursive: true, force: true }); }
 }
 
+function readTaskRestoredAt(sessionId: string): number | null | undefined {
+  try {
+    return taskManagementStore.restoredAtFor(sessionId);
+  } catch {
+    return null;
+  }
+}
+
 async function readTaskArchiveStatus(sessionId: string): Promise<TaskArchiveSnapshot> {
   const scope = captureDataOwnerBroadcastScope();
   return readArchiveStatusForTask(sessionId, {
     eligible: () => isDataOwnerBroadcastScopeCurrent(scope) && !getDeviceLinkInvokeContext()?.sharedTask &&
       !bindingStore.findByTarget(sessionId),
     cards: listTaskArchiveCards,
-    revision: readTaskArchiveHumanRevision,
+    restoredAt: readTaskRestoredAt,
+    revision: readTaskArchiveHumanState,
     status: async (id, keys) => (await loadGitContextIpc()).readOptedInTaskArchiveStatus(id, keys),
   });
 }
@@ -9285,6 +9297,7 @@ export function registerGhostIpc(
     installShare: (snapshot, prompt, assertScope) => requireRemotePluginManagementServices().installShare(snapshot, prompt, assertScope),
   });
   mobilePluginPages = new MobilePluginPages({
+    translate: t,
     onOpened: (id, surface) => recordPluginFunction(id, 'user', surface === 'mainView' ? 'main-view' : 'panel'),
     answerModelPicker: (pageId, requestId, route) => getGhostModelPicker().resolve(pageId, requestId, route),
     management: remotePluginManagement,
@@ -9458,7 +9471,7 @@ export function registerGhostIpc(
   ghostSetupKvStore = ghostKv;
   configurePluginSettings({
     entries: () => pluginSettingsEntries(listPluginHostUi(), readPluginHostUi),
-    read: instance => ghostKv.read(instance),
+    readStrict: ghostKv.readStrict,
     write: (instance, value) => {
       ghostKv.write(instance, value);
       getGhostSetupChangeBus().emit(instance, { source: 'kv' });

@@ -1,11 +1,13 @@
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { AgentNetSessionLinks, routeSessionPeers } from '@cindy/agent-net';
 import * as deviceLink from '@cindy/device-link';
 import { DeviceLinkClient, DeviceLinkError, SHARED_TASK_CAPABILITY, sharedTaskHostPeer, type Envelope, type InvokePayload } from '@cindy/device-link';
+import { desktopTransferCodec } from '../transferCodec';
 import { ensureInvokeLinkReady } from '../linkRecovery';
 import { routeLinkCloseForReopen } from '../transportTimeoutReopen';
-import { createResponsivenessTracker, type ResponsivenessTrackerDeps } from '../responsivenessTracker';
+import { buildDeviceResponsivenessProbeArgs, createResponsivenessTracker, type ResponsivenessTrackerDeps } from '../responsivenessTracker';
 
 const main = ts.createSourceFile('index.ts', readFileSync(new URL('../index.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
 const ipc = ts.createSourceFile('ipc.ts', readFileSync(new URL('../ipc.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
@@ -39,18 +41,20 @@ type Api = {
   tearDown(): void;
 };
 
-async function setup() {
+async function setup({ preparesSession = false, provesIdentity = false } = {}) {
+  let identity: 'ready' | 'needed' = 'ready';
+  const relaySession = {};
   const sent: Envelope[] = [];
   const held: Envelope[] = [];
   const hold = new Set<string>();
   let push: (env: object) => void = () => {};
   const answer = (env: Envelope) => push({
     v: 1, id: env.id, src: 'host', dst: 'self',
-    sharedTask: { sharedTaskId: 'shared-task', source: { role: 'host' }, target: { role: 'guest', memberId: 'member' } },
+    ...(env.sharedTask && { sharedTask: { sharedTaskId: 'shared-task', source: { role: 'host' }, target: { role: 'guest', memberId: 'member' } } }),
     ...(env.kind === 'link-open' ? { kind: 'link-accept', payload: { appVersion: 'test', allowlistHash: 'test' } }
       : { kind: 'invoke-result', payload: { ok: true, result: null } }),
   });
-  const client = new DeviceLinkClient({
+  const target = new DeviceLinkClient({
     getWsUrl: () => 'ws://memory.invalid/device-link', getToken: async () => 'test-token',
     getHello: () => ({ deviceName: 'self', platform: 'darwin', appVersion: 'test', remoteControlEnabled: true, busy: false }),
     createWebSocket: () => {
@@ -76,8 +80,16 @@ async function setup() {
       };
     },
     logger: { info() {}, debug() {}, warn() {}, error() {} },
+    ...(provesIdentity && { frameAuth: () => ({ sign: () => ({ signature: 'unit' }), verify: () => true,
+      peerChallenge: { session: relaySession, state: () => identity } }) }),
     timing: { pingIntervalMs: 600_000, requestTimeoutMs: 20_000 },
   });
+  const dials: Array<(connected: boolean) => void> = [];
+  const client = !preparesSession ? target : routeSessionPeers(target, new AgentNetSessionLinks({
+    session: () => null, connectionEpoch: () => 1, selfDeviceId: () => 'self', transferCodec: desktopTransferCodec,
+    log: { debug() {}, info() {}, warn() {}, error() {} },
+    agentNetPeer: () => 'online', connectedAt: () => null, connect: () => new Promise(resolve => { dials.push(resolve); }),
+  }));
   const lookups: Array<ReturnType<typeof Promise.withResolvers<typeof detail>>> = [];
   const changes = vi.fn();
   let now = 0;
@@ -94,7 +106,7 @@ async function setup() {
     openLinkCloseEpochs: new Map(), openLinkInFlight: new Map(), acceptedHandshakeByPeer: new Map(), revokedByRemote: new Set(),
     remoteLinkCloseListeners: new Map(), peerAccessRevision: 0, daemonOutboundLinks: new Set(),
     isDelegatedToLiveDaemon: () => false, readDeviceLinkSettings: () => ({ disabledControlDeviceIds: [] }),
-    DeviceLinkReadinessError: DeviceLinkError, CONNECT_READY_TIMEOUT_MS: 1_500, resolveRemoteInvokeTimeoutMs: () => undefined,
+    DeviceLinkReadinessError: DeviceLinkError, CONNECT_READY_TIMEOUT_MS: 1_500,
     snapshotSubscriptions: () => [], linkOpenCapabilities: () => [], CONTROLLER_CAPABILITIES: [], deviceName: () => 'self', app: { getVersion: () => 'test' },
     DEVICE_LINK_PUSH: {}, OPEN_LINK_OBSERVATION_CHANNEL: 'device-link:observe:open-link', broadcast: noop, refreshRemoteStatus: noop, replayActiveSubscriptions: noop,
     orcaCatalogAuthority: { noteChanged: noop }, invalidateProviderMetadataContinuity: noop, stopFilePeers: noop, invalidatePluginOauth: noop,
@@ -108,19 +120,22 @@ async function setup() {
   client.start();
   await settle();
   expect(client.getStatus()).toBe('online');
-  const close = () => api.handleCloseLink({
+  const close = (peer = shared) => api.handleCloseLink({
     clearDeviceResponsiveness: tracker.clearDevice, closeLink: api.closeRemoteLink,
-  }, shared);
-  const startProbe = async () => {
+  }, peer);
+  const probeSilentPeer = async (peer: string) => {
     for (let i = 0; i < 3; i++) {
-      await tracker.guardInvoke(shared, 'local-db:sessions:get', async () => {
+      await tracker.guardInvoke(peer, 'local-db:sessions:get', async () => {
         throw new DeviceLinkError('INVOKE_TIMEOUT', 'timed out');
       }).catch(noop);
     }
-    expect(tracker.isUnresponsive(shared)).toBe(true);
+    expect(tracker.isUnresponsive(peer)).toBe(true);
     now += 60_000;
     tracker.probeTick();
     await settle();
+  };
+  const startProbe = async () => {
+    await probeSilentPeer(shared);
     expect(lookups).toHaveLength(1);
   };
   const reopen = async () => {
@@ -129,8 +144,17 @@ async function setup() {
     await opened;
   };
   return {
-    hostCloses: (reason: string) => api.handleInboundControlFrame({ kind: 'link-close', src: shared, payload: { reason } }),
-    reopen, api, client, tracker, changes, hold, close, startProbe,
+    dials,
+    hostCloses: (reason: string, peer = shared) => api.handleInboundControlFrame({ kind: 'link-close', src: peer, payload: { reason } }),
+    reopen, api, client, tracker, changes, hold, close, startProbe, probeSilentPeer,
+    needIdentity: () => { identity = 'needed'; },
+    proveIdentity: async () => {
+      identity = 'ready';
+      push({ v: 1, kind: 'push', id: 'auth-response', src: 'host', payload: { channel: deviceLink.RELAY_AUTH_CHANNEL, payload: { type: 'response' } } });
+      await settle();
+    },
+    listReads: (limit: unknown) => sent.filter(env => env.kind === 'invoke' && env.dst === 'host' && !env.sharedTask
+      && (env.payload as InvokePayload).args?.[0] === limit).length,
     count: (kind: Envelope['kind']) => sent.filter(env => env.kind === kind && env.dst === 'host' && env.sharedTask?.sharedTaskId === 'shared-task').length,
     probesSent: () => sent.filter(env => env.kind === 'invoke' && (env.payload as InvokePayload).args?.[0] === 'session').length,
     release: async () => { hold.clear(); for (const env of held.splice(0)) answer(env); await settle(); },
@@ -231,5 +255,106 @@ describe('shared task recovery probe while the link is closed', () => {
     await vi.advanceTimersByTimeAsync(60_000);
     await Promise.all(busy);
     expect(h.probesSent()).toBe(expected);
+  });
+
+  it('reads the task once and stops probing after the host answers', async () => {
+    await h.startProbe();
+    await h.finishLookup();
+    expect([h.count('link-open'), h.count('invoke'), h.probesSent()]).toEqual([1, 1, 1]);
+    expect(h.tracker.isUnresponsive(shared)).toBe(false);
+    expect(h.changes).toHaveBeenLastCalledWith(shared, false, true);
+    expect(await h.nextTick()).toBe(1);
+    expect([h.count('link-open'), h.count('invoke')]).toEqual([1, 1]);
+  });
+
+  it('returns the answer of the host unchanged', async () => {
+    const probe = h.api.probeInvoke(shared, 'local-db:sessions:list', []);
+    await settle();
+    await h.finishLookup();
+    await expect(probe).resolves.toEqual({ ok: true, result: null });
+  });
+
+  it('recovers when the host takes 15 seconds to answer', async () => {
+    h.hold.add('invoke');
+    await h.startProbe();
+    await h.finishLookup();
+    expect(h.probesSent()).toBe(1);
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(h.tracker.isUnresponsive(shared)).toBe(true);
+    await h.release();
+    expect(h.tracker.isUnresponsive(shared)).toBe(false);
+    expect(h.changes).toHaveBeenLastCalledWith(shared, false, true);
+    expect(await h.nextTick()).toBe(1);
+    expect(h.count('invoke')).toBe(1);
+  });
+});
+
+describe('shared task recovery probe while a session is being prepared', () => {
+  let h: Awaited<ReturnType<typeof setup>>;
+  beforeEach(async () => { vi.useFakeTimers(); h = await setup({ preparesSession: true }); });
+  afterEach(() => { h.tracker.resetAll(); h.client.stop(); vi.useRealTimers(); });
+
+  it.each([['stayed open', 1], ['was closed and reopened', 0]] as const)('sends the waiting probe only over the original link (%s)', async (change, expected) => {
+    await h.startProbe();
+    await h.finishLookup();
+    h.dials.shift()!(false);
+    await settle();
+    expect(h.count('link-open')).toBe(1);
+    expect(h.dials).toHaveLength(1);
+    const waitingProbe = h.dials.shift()!;
+    expect(h.probesSent()).toBe(0);
+    if (change === 'was closed and reopened') {
+      h.close();
+      const reopened = h.api.openRemoteLink(shared, { explicit: true });
+      await settle();
+      h.dials.shift()!(false);
+      await reopened;
+      expect(h.count('link-open')).toBe(2);
+    }
+    waitingProbe(false);
+    await settle();
+    expect(h.probesSent()).toBe(expected);
+  });
+});
+
+describe('recovery probe of the same account while the relay checks who the computer is', () => {
+  const computer = 'host';
+  const [probeLimit] = buildDeviceResponsivenessProbeArgs();
+  let h: Awaited<ReturnType<typeof setup>>;
+  beforeEach(async () => {
+    vi.useFakeTimers();
+    h = await setup({ provesIdentity: true });
+    const opened = h.api.openRemoteLink(computer, { explicit: true });
+    await settle();
+    await opened;
+    h.needIdentity();
+  });
+  afterEach(() => { h.tracker.resetAll(); h.client.stop(); vi.useRealTimers(); });
+
+  it('sends one probe and recovers when the link stays open', async () => {
+    await h.probeSilentPeer(computer);
+    expect(h.listReads(probeLimit)).toBe(0);
+    await h.proveIdentity();
+    expect(h.listReads(probeLimit)).toBe(1);
+    expect(h.tracker.isUnresponsive(computer)).toBe(false);
+    expect(h.changes).toHaveBeenLastCalledWith(computer, false, true);
+  });
+
+  it.each([
+    ['this computer', () => h.close(computer)],
+    ['the other computer', () => h.hostCloses('toggle-off', computer)],
+  ] as const)('does not send the waiting probe after %s closes the link', async (_who, closeLink) => {
+    await h.probeSilentPeer(computer);
+    closeLink();
+    await h.proveIdentity();
+    expect(h.listReads(probeLimit)).toBe(0);
+  });
+
+  it('still merges identical task list reads while a probe is waiting', async () => {
+    await h.probeSilentPeer(computer);
+    const reads = [1, 2].map(() => h.client.invoke(computer, { channel: 'local-db:sessions:list', args: [50, 'all'] }));
+    await h.proveIdentity();
+    await expect(Promise.all(reads)).resolves.toMatchObject([{ ok: true }, { ok: true }]);
+    expect([h.listReads(50), h.listReads(probeLimit)]).toEqual([1, 1]);
   });
 });
