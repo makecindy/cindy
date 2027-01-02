@@ -6050,6 +6050,13 @@ function CCAgentSessionContent({
       }
     };
   }, [compactRequestGuard, sessionId]);
+  const recoveryPending = recoveryRequested || syntheticContinuationPending || !!activeReconnect?.recoveryAction;
+  const showErrorTailBanner = !readOnly && !!errorTailMsg && !errorTailBannerHidden
+    && !recoveryPending && !error && !credentialSwitchWait
+    && !isStreaming && !agentStatus.isRunning && !!sessionId;
+  const compactTailRef = useRef<{ clientId: string; text: string } | null>(null);
+  compactTailRef.current = showErrorTailBanner && errorTailMsg && errorTailText
+    ? { clientId: errorTailMsg.clientId, text: errorTailText } : null;
   const handleCompactRequest = useCallback(async () => {
     const sourceSession = session;
     if (!sourceSession || contextCompactionPending) return;
@@ -6092,6 +6099,7 @@ function CCAgentSessionContent({
           const requestTooLarge = isPiRequestSizeError(
             sourceSession.agentKind,
             makerChatStore.getSnapshot(sourceSessionId),
+            compactTailRef.current,
           );
           const result = await maker.compactSession(sourceSessionId);
           if (!compactRequestGuard.isCurrent(sourceSessionId, begun.epoch)) return;
@@ -6856,10 +6864,6 @@ function CCAgentSessionContent({
     pendingGoalConsumedRef.current = false;
   }, [sessionId]);
 
-  const recoveryPending = recoveryRequested || syntheticContinuationPending || !!activeReconnect?.recoveryAction;
-  const showErrorTailBanner = !readOnly && !!errorTailMsg && !errorTailBannerHidden
-    && !recoveryPending && !error && !credentialSwitchWait
-    && !isStreaming && !agentStatus.isRunning && !!sessionId;
   const showLiveErrorBanner = !readOnly && !!error && !recoveryRequested && !hasInlineOverloadRetry({
     error, errorReason, isRecoverable: errorIsRecoverable, messages, continuationTurnClientId,
   });

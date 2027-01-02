@@ -8,6 +8,9 @@ describe('manual compaction after a rejected Pi request', () => {
     '400 Upstream request failed: [invalid_request_error] decoded body exceeds 50331648 bytes',
     'HTTP 400: decoded body exceeds 1024 bytes',
     'OpenAI API error (400): decoded body exceeds 1024 bytes',
+    'Request body too large',
+    'The upstream request is too large.',
+    '{"error":{"type":"proxy_error","reason":"recovered_body_too_large"}}',
     'HTTP 413',
     'HTTP/1.1 413',
     '413 Payload Too Large',
@@ -34,6 +37,18 @@ describe('manual compaction after a rejected Pi request', () => {
       expect(isPiRequestSizeError('pi', { error, lastStopWasSideTask: false })).toBe(false);
     },
   );
+
+  it('uses only a visible, undisposed tail error when no live error takes priority', () => {
+    const tail = { clientId: 'failed', text: 'HTTP 413' };
+    const message = { clientId: tail.clientId, role: 'error', content: tail.text, timestamp: 1 } as const;
+    const state = { error: null, lastStopWasSideTask: false, messages: [message] };
+    expect(isPiRequestSizeError('pi', state, tail)).toBe(true);
+    expect(isPiRequestSizeError('pi', state, null)).toBe(false);
+    expect(isPiRequestSizeError('pi', { ...state, error: 'unrelated' }, tail)).toBe(false);
+    expect(isPiRequestSizeError('pi', { ...state, disposedErrorPersistId: tail.clientId }, tail)).toBe(false);
+    expect(isPiRequestSizeError('pi', { ...state, messages: [{ ...message, errorDismissed: true }] }, tail)).toBe(false);
+    expect(isPiRequestSizeError('pi', { ...state, messages: [message, { ...message, role: 'user' }] }, tail)).toBe(false);
+  });
 
   it('ignores errors from a side task', () => {
     expect(isPiRequestSizeError('pi', { error: 'HTTP 413', lastStopWasSideTask: true })).toBe(false);

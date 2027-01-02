@@ -1,10 +1,19 @@
+import { isRequestBodyTooLargeErrorMessage } from '@cindy/maker-shared/context-overflow-error';
+import { findErrorTailMessage } from '@/lib/errorTailMessage';
 import type { SessionChatState } from '@/lib/makerChatStore';
 
 export function isPiRequestSizeError(
   agentKind: string | null | undefined,
-  { error, lastStopWasSideTask }: Pick<SessionChatState, 'error' | 'lastStopWasSideTask'>,
+  state: Pick<SessionChatState, 'error' | 'lastStopWasSideTask'>
+    & Partial<Pick<SessionChatState, 'messages' | 'disposedErrorPersistId'>>,
+  visibleTail?: { clientId: string; text: string } | null,
 ): boolean {
-  if (agentKind !== 'pi' || lastStopWasSideTask || !error) return false;
+  if (agentKind !== 'pi' || state.lastStopWasSideTask) return false;
+  const error = state.error || (visibleTail &&
+    findErrorTailMessage(state.messages ?? [], state.disposedErrorPersistId)?.clientId === visibleTail.clientId
+    ? visibleTail.text : null);
+  if (!error) return false;
+  if (isRequestBodyTooLargeErrorMessage(error)) return true;
   if (/^(?:(?:HTTP(?:\/\d+(?:\.\d+)?)?\s+)?400(?:[:\s]|$)|[\w -]+ API error \(400\):)/i.test(error)
     && /\bdecoded body exceeds [0-9]+ bytes\b/i.test(error)) return true;
   return /\b(?:PI_REQUEST_BODY_RECOVERY_EXHAUSTED|BadRequest\.TooLarge|request_too_large|HTTP(?:\/\d+(?:\.\d+)?)?\s+413)\b/i.test(error)
