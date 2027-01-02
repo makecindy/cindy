@@ -130,6 +130,10 @@ test('host-request routes control-points, org-im-status and resource-usage and f
     },
   );
   assert.deepEqual(
+    await page.send('send', { type: 'host-request', kind: 'self-update' }),
+    { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' },
+  );
+  assert.deepEqual(
     await page.send('send', { type: 'host-request', kind: 'org-im-status', provider: 'unknown' }),
     { ok: false, errorCode: 'INVALID_REQUEST' },
   );

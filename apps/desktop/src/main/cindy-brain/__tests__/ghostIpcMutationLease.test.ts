@@ -46,14 +46,28 @@ describe('ghost 写路径 IPC 的 owner 租约(源码契约)', () => {
     const update = handlerBlock(source, 'ghosts:update');
     expect(update).toContain('updateLocalFile(event.sender, captureGhostMutationOwner(),');
     const github = handlerBlock(source, 'ghosts:github-release');
-    expect(github).toContain('updateLocalFile(event.sender, owner, file,');
+    expect(github).toMatch(/return installGithubRelease\(\{[^}]*\bowner\b[^}]*sender: event\.sender \}\)/);
     expect(github.indexOf('captureGhostMutationOwner()')).toBeGreaterThan(-1);
     expect(github.indexOf('captureGhostMutationOwner()')).toBeLessThan(github.indexOf('await '));
+    const releaseStart = source.indexOf('const installGithubRelease = (');
+    expect(releaseStart).toBeGreaterThan(-1);
+    expect(source.slice(releaseStart, source.indexOf('\n  };', releaseStart)))
+      .toContain('updateLocalFile(sender, owner, file,');
     const start = source.indexOf('const updateLocalFile = async (');
     expect(start).toBeGreaterThan(-1);
     const shared = source.slice(start, source.indexOf('\n  };', start));
     expect(shared).toContain('beginGhostMutation(mutationOwner)');
     expect(shared).toMatch(/finally\s*\{\s*releaseMutation\(\)/);
+  });
+
+  it('a plugin-requested update captures its owner before the lookup and installs through the same guarded path', () => {
+    const start = source.indexOf('const selfUpdate = createPluginSelfUpdate({');
+    expect(start).toBeGreaterThan(-1);
+    const block = source.slice(start, source.indexOf('\n  });', start));
+    expect(block.indexOf('captureGhostMutationOwner()')).toBeGreaterThan(-1);
+    expect(block.indexOf('captureGhostMutationOwner()')).toBeLessThan(block.indexOf('checkGithubRelease('));
+    expect(block).toMatch(/installGithubRelease\(\{[^]*\bowner\b[^]*sender: null, ready,/);
+    expect(source).toContain("sender === null ? { mode: 'automatic' } : {");
   });
 
   it('ghosts:set-enabled 同步委托共用入口，入口先持 owner 租约再异步修改', () => {

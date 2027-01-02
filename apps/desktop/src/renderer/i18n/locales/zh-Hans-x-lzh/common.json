@@ -11373,6 +11373,8 @@
         "codeDetail": "于独立沙箱中运行，不能访问君之文件与网络。",
         "resident": "常驻运行(生效即启，不召亦保背后处理程序)",
         "residentDetail": "闲时亦占少许内存；禁用或卸除后，进程即阖。",
+        "selfUpdate": "可自 GitHub 发布之页更新其身",
+        "selfUpdateDetail": "唯自 {{repository}} 取新出之正式版，验其档而后装。新版若求更多权限，仍候君允。",
         "subscribeTopics": "旁听君之差事动态(每轮往来与差事事件，不含讯之内容)",
         "subscribeMessage": "讯之内容",
         "subscribeMessageDetail": "收已存之君讯与 AI 之答；附件另循读取与交接之途。",

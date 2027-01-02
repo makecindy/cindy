@@ -362,6 +362,7 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
     if (kind === 'control-points') {
       return { ok: true, points: getGhostControlPointInfo(ports.availableGhosts(), id) };
     }
+    if (kind === 'self-update') return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' };
     if (kind === 'org-im-status') {
       return readOrgImStatus(payload, ports.readOrgImLane);
     }

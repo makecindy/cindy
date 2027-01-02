@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 
 const ts = createRequire(import.meta.url)('typescript');
 const src = new URL('../src/', import.meta.url);
-const revision = 'v3.15.0';
+const revision = 'v3.16.0';
 const output = new URL(`../author/${revision}/`, import.meta.url);
 const publicUrl = `https://raw.githubusercontent.com/makecindy/cindy/main/packages/plugin-protocol/author/${revision}/`;
 const publishedDeclaration = fileURLToPath(new URL('../author/v3.1.0/ghost.d.ts', import.meta.url));
@@ -104,6 +104,8 @@ subscription.fields.topics.shape = { items: { type: 'string' } };
 subscription.fields.hooks.shape = { items: { type: 'string' } };
 subscription.index = { type: 'unknown' };
 manifest.fields.githubRelease.shape = { type: 'string' };
+manifest.fields.selfUpdate.shape = { value: true };
+manifest.fields.selfUpdate.description = 'Lets a locally installed plugin ask Cindy to install a newer stable release from githubRelease.';
 manifest.fields.mcpApps.shape = reference('GhostMcpApps', declared('toolUi.ts', 'GhostMcpApps'));
 definitions.get('GhostUiResource').fields.browserFeatures.description = 'Local Desktop execution features enabled for this resource.';
 manifest.fields.recommendations.shape = { items: reference('GhostRecommendation', declared('recommendations.ts', 'GhostRecommendation')) };
@@ -273,6 +275,7 @@ schema.allOf = [
   whenPresentRequire('command', 'tools'),
   whenPresentRequire('settingsHeight', 'settingsHtml'),
   whenPresentRequire('githubRelease', 'settingsHtml'),
+  whenPresentRequire('selfUpdate', 'githubRelease'),
   whenPresentRequire('fileOpener', 'node'),
   whenPresentRequire('liveScreen', 'node'),
   { if: has('imEntranceMetadata'), then: { ...has('imEntrance'), properties: { imEntrance: { const: true } } } },

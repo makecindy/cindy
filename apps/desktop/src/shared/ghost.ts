@@ -19,7 +19,7 @@ export {
   type GhostSessionRawSnapshot,
   type GhostSessionTaskKind,
 } from '@cindy/plugin-protocol';
-import { getGhostGithubReleaseRepository, declaredGhostHostToolGroups, isGhostCindyModelActionsDeclaration } from '@cindy/plugin-protocol';
+import { getGhostGithubReleaseRepository, getGhostSelfUpdateRepository, declaredGhostHostToolGroups, isGhostCindyModelActionsDeclaration } from '@cindy/plugin-protocol';
 import { isValidGhostNetworkHostPattern as isValidPluginNetworkHostPattern, ghostNetworkTargetMatches } from '@cindy/plugin-protocol';
 export { ghostNetworkTargetMatches } from '@cindy/plugin-protocol';
 import { isGhostNavIconPath, isSafeGhostRelativePath as isSafePluginUiPath, getPluginToolUi, validateWithStoredMcpApps, ghostMcpAppsValidationError, parseGhostMcpApps } from '@cindy/plugin-protocol';
@@ -989,6 +989,7 @@ export interface GhostManifest {
   imEntrance?: boolean;
   imEntranceMetadata?: { name: string };
   githubRelease?: unknown;
+  selfUpdate?: unknown;
   card?: GhostCardNeeds;
   mail?: true;
   mailReader?: import('@cindy/maker-shared/mail-message').MailReaderDeclaration;
@@ -1934,6 +1935,16 @@ export function ghostPermissionItems(manifest: GhostManifest): GhostPermissionIt
       detailKey: 'residentDetail',
     });
   }
+  const selfUpdateRepository = getGhostSelfUpdateRepository(manifest);
+  if (selfUpdateRepository) {
+    items.push({
+      key: `self-update:${selfUpdateRepository}`,
+      kind: 'code',
+      labelKey: 'selfUpdate',
+      detailKey: 'selfUpdateDetail',
+      detailArgs: { repository: selfUpdateRepository },
+    });
+  }
   let codeDetailKey: string;
   if (manifest.node) codeDetailKey = 'codeDetailWithNode';
   else if (declaredGhostHostToolGroups(manifest).includes('terminal')) codeDetailKey = 'codeDetailTerminal';
@@ -2621,6 +2632,7 @@ const GHOST_MANIFEST_KNOWN_TOP_LEVEL_FIELDS = new Set([
   'imEntrance',
   'imEntranceMetadata',
   'githubRelease',
+  'selfUpdate',
   'slots',
   'card',
   'mail',
@@ -3921,6 +3933,9 @@ function validateGhostManifestInput(
   }
   if (raw.githubRelease !== undefined && !preserveHistoricalParameterSize && !getGhostGithubReleaseRepository(raw)) {
     return { ok: false, reason: 'githubRelease requires settingsHtml and a GitHub owner/repository' };
+  }
+  if (raw.selfUpdate !== undefined && !preserveHistoricalParameterSize && !getGhostSelfUpdateRepository(raw)) {
+    return { ok: false, reason: 'selfUpdate must be true and requires githubRelease' };
   }
   if (raw.imEntrance !== undefined && !preserveHistoricalParameterSize) {
     if (typeof raw.imEntrance !== 'boolean') return { ok: false, reason: 'imEntrance 必须是布尔值' };
@@ -5918,6 +5933,7 @@ function validateGhostManifestInput(
         ? { showTaskPreferences: raw.showTaskPreferences as boolean }
         : {}),
       ...(raw.githubRelease !== undefined ? { githubRelease: raw.githubRelease } : {}),
+      ...(raw.selfUpdate !== undefined ? { selfUpdate: raw.selfUpdate } : {}),
       ...(raw.imEntrance !== undefined ? { imEntrance: raw.imEntrance as boolean } : {}),
       ...(imEntranceMetadata ? { imEntranceMetadata } : {}),
       ...(tools !== undefined ? { tools } : {}),
@@ -6124,6 +6140,10 @@ export type GhostPipeHostRequest =
     }
   | {
       type: 'host-request';
+      kind: 'self-update';
+    }
+  | {
+      type: 'host-request';
       kind: 'org-im-status';
       provider: GhostOrgImProvider;
     }
@@ -6151,6 +6171,22 @@ export type GhostOrgImStatusResult =
 export type GhostOpenOrgImSettingsResult =
   | { ok: true }
   | { ok: false; errorCode: 'INVALID_REQUEST' | 'PERMISSION_DENIED' | 'HOST_NOT_READY' };
+
+export type GhostSelfUpdateResult =
+  | { ok: true; status: 'current' | 'updating'; version: string }
+  | {
+      ok: false;
+      errorCode:
+        | 'PERMISSION_DENIED'
+        | 'UNSUPPORTED_CAPABILITY'
+        | 'UPDATE_IN_PROGRESS'
+        | 'RATE_LIMITED'
+        | 'PLUGIN_BUSY'
+        | 'RELEASE_UNAVAILABLE'
+        | 'CONSENT_REQUIRED'
+        | 'UPDATE_FAILED';
+      version?: string;
+    };
 
 export interface GhostResourceUsageResult {
   ok: true;

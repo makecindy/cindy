@@ -137,6 +137,7 @@ export async function checkGithubPluginRelease(
   repository: string,
   pluginId: string,
   currentVersion: string,
+  stableOnly = false,
 ): Promise<{ check: GithubPluginReleaseCheck; authenticated: boolean }> {
   if (!parseAppUpdateVersion(currentVersion)) return { check: { status: 'unavailable' }, authenticated: false };
   const { data, authenticated } = await readGithubReleasesWithFallback(fetch, token, { repository });
@@ -144,7 +145,7 @@ export async function checkGithubPluginRelease(
   let release: GithubPluginRelease | undefined;
   for (const item of data.releases) {
     const candidate = readCandidates(item, pluginId)[0];
-    if (candidate && (!release || compareAppUpdateVersions(candidate.version, release.version) === 'newer')) {
+    if (candidate && !(stableOnly && candidate.prerelease) && (!release || compareAppUpdateVersions(candidate.version, release.version) === 'newer')) {
       const { pluginId: _id, ...matchingRelease } = candidate;
       release = matchingRelease;
     }

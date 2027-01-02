@@ -84,6 +84,19 @@ const userPrompt = (answer: boolean | Error) =>
 
 const reviewedDigest = 'a'.repeat(64);
 
+it('asks once before a plugin may update itself and never widens the source silently', async () => {
+  const base = { ...manifest(['api.weather.test']), settingsHtml: 'settings.html', githubRelease: 'example/plugin' };
+  const previous = installed(base);
+  const next: GhostManifest = { ...base, selfUpdate: true };
+  await expect(obtainGhostInstallConsent({ mode: 'automatic' }, previous, next, reviewedDigest))
+    .rejects.toSatisfy(isGhostInstallConsentRequiredError);
+  const granted = installed(next);
+  await expect(obtainGhostInstallConsent({ mode: 'automatic' }, granted, { ...next, version: '9.0.0' }, reviewedDigest))
+    .resolves.toEqual({ mode: 'unprompted' });
+  await expect(obtainGhostInstallConsent({ mode: 'automatic' }, granted, { ...next, githubRelease: 'other/plugin' }, reviewedDigest))
+    .rejects.toSatisfy(isGhostInstallConsentRequiredError);
+});
+
 it('keeps existing install policies when Node environment inheritance is enabled', async () => {
   const node = { entry: 'node/worker.cjs', protocol: 'json-rpc-stdio' as const };
   const previous = installed({ ...manifest(['api.weather.test']), node });
