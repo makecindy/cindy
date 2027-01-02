@@ -529,6 +529,9 @@
     "forkConfirm": "Iniciar nueva tarea",
     "forkCancel": "Cancelar",
     "preparing": "Preparando…",
+    "stopping": "Parando…",
+    "stopAfterUpload": "Se pausará tras la subida",
+    "stopNotDelivered": "No se pudo enviar la detención al dispositivo remoto. Es posible que esta tarea siga ejecutándose.",
     "modelSwitchPreparation": {
       "preparing": "Preparando…",
       "failed": "Error al cambiar",

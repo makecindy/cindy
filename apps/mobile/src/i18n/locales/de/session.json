@@ -526,6 +526,9 @@
     "forkConfirm": "Neue Aufgabe starten",
     "forkCancel": "Abbrechen",
     "preparing": "Wird vorbereitet…",
+    "stopping": "Wird gestoppt…",
+    "stopAfterUpload": "Pausiert nach dem Hochladen",
+    "stopNotDelivered": "Stopp konnte nicht an das entfernte Gerät gesendet werden. Diese Aufgabe läuft möglicherweise noch.",
     "modelSwitchPreparation": {
       "preparing": "Wird vorbereitet…",
       "failed": "Wechsel fehlgeschlagen",
