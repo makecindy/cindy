@@ -8684,6 +8684,7 @@ export class AgentInputCoordinator {
         })),
       } : {}),
       turnInProgress,
+      ...(state.pendingCompacts.length ? { compactQueued: true as const } : {}),
       queueSnapshot: {
         host: this.projectionHost,
         sequence: ++this.projectionSequence,
