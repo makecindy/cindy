@@ -1,4 +1,6 @@
+import type { Element, ElementContent, Root as HastRoot, RootContent as HastRootContent } from 'hast';
 import type { Nodes, Parent, PhrasingContent, Root, RootContent } from 'mdast';
+import rehypeSlug from 'rehype-slug';
 import type { Plugin } from 'unified';
 import { isCarouselFenceLanguage } from '@cindy/maker-shared/markdown-carousel';
 import type { PluginMessageBlock, PluginMessageSpan, PluginMessageItem } from '../../../shared/pluginUi';
@@ -49,6 +51,24 @@ function readable(node: PhrasingContent): string {
       return node.children.map(readable).join('');
     default: return 'children' in node ? node.children.map(readable).join('') : '';
   }
+}
+
+function footnoteNumbers(root: Root): ReadonlyMap<string, number> {
+  const numbers = new Map<string, number>();
+  const visit = (node: Nodes) => {
+    if (node.type === 'footnoteDefinition') return;
+    if (node.type === 'footnoteReference' && !numbers.has(node.identifier)) numbers.set(node.identifier, numbers.size + 1);
+    if ('children' in node) node.children.forEach(visit);
+  };
+  visit(root);
+  return numbers;
+}
+
+function withFootnoteNumbersAsText(children: PhrasingContent[], numbers: ReadonlyMap<string, number>): PhrasingContent[] {
+  return children.map((child): PhrasingContent => {
+    if (child.type === 'footnoteReference') return { type: 'text', value: String(numbers.get(child.identifier) ?? '') };
+    return 'children' in child ? { ...child, children: withFootnoteNumbersAsText(child.children, numbers) } : child;
+  });
 }
 
 function tableCellCopyText(node: PhrasingContent): string {
@@ -122,7 +142,32 @@ function insertInline(block: InlineBlock, id: string, positions: ReadonlySet<Pos
   block.children = split(block.children);
 }
 
+const ORIGINAL_HEADING = 'data-cindy-original-heading';
+const runRehypeSlug = (rehypeSlug as unknown as () => (tree: HastRoot) => void);
+
+const isOriginalHeadingContent = (node: ElementContent) =>
+  node.type === 'element' && node.properties[ORIGINAL_HEADING] !== undefined;
+
+export const rehypeSlugWithOriginalHeadings: Plugin<[], HastRoot> = () => {
+  const slug = runRehypeSlug();
+  return tree => {
+    const replaced: Array<[Element, ElementContent[]]> = [];
+    const mark = (node: HastRoot | HastRootContent | ElementContent) => {
+      if (!('children' in node)) return;
+      const original = node.type === 'element' ? node.children.find(isOriginalHeadingContent) : undefined;
+      if (node.type === 'element' && original?.type === 'element') {
+        replaced.push([node, node.children.filter(child => child !== original)]);
+        node.children = original.children;
+      } else node.children.forEach(mark);
+    };
+    mark(tree);
+    slug(tree);
+    for (const [heading, children] of replaced) heading.children = children;
+  };
+};
+
 export const remarkMessageSlots: Plugin<[number, MessageLayout], Root> = (part, layout) => tree => {
+  const numbers = footnoteNumbers(tree);
   walkBlocks(tree, part, (node, parent, id) => {
     const positions = layout.get(id) ?? layout.get('*');
     if (!positions) return;
@@ -132,7 +177,10 @@ export const remarkMessageSlots: Plugin<[number, MessageLayout], Root> = (part, 
           node.data ??= {};
           node.data.hProperties = { ...node.data.hProperties, 'data-cindy-original-cell': node.children.map(tableCellCopyText).join('') };
         }
-        node.children = [slot(id, 'replace')];
+        node.children = node.type === 'heading'
+          ? [{ type: 'emphasis', children: withFootnoteNumbersAsText(node.children, numbers), data: { hName: 'span', hProperties: { [ORIGINAL_HEADING]: 'true' } } },
+            slot(id, 'replace')]
+          : [slot(id, 'replace')];
       } else insertInline(node, id, positions);
       if (positions.has('before')) node.children.unshift(slot(id, 'before'));
       if (positions.has('after')) node.children.push(slot(id, 'after'));
