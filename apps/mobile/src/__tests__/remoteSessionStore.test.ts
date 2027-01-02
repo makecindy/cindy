@@ -9505,11 +9505,17 @@ describe('offline waiting hold release on interaction settlement', () => {
   beforeEach(() => remoteSessionStore.clear());
 
   it.each([
-    ['setPendingInteractions empty', (id: string) => remoteSessionStore.setPendingInteractions(id, [], { deviceId: 'dev-1' })],
-    ['maker:interaction-dismissed', (id: string) => remoteSessionStore.applyRemotePush('dev-1', 'maker:interaction-dismissed', {
-      sessionId: id, requestId: 'req-1', reason: 'resolved',
-    })],
-  ])('clears offline waiting while keeping offline running via %s', (_label, settle) => {
+    ['setPendingInteractions empty', (id: string) => {
+      remoteSessionStore.setPendingInteractions(id, [], { deviceId: 'dev-1' });
+    }],
+    ['authoritative maker:interaction-dismissed', (id: string) => {
+      const question = { request: { kind: 'ask_user_question', requestId: 'req-1' } };
+      remoteSessionStore.setPendingInteractions(id, [question], { deviceId: 'dev-1' });
+      remoteSessionStore.applyRemotePush('dev-1', 'maker:interaction-dismissed', {
+        sessionId: id, requestId: 'req-1', reason: 'resolved',
+      });
+    }],
+  ])('clears interaction-only offline waiting while keeping offline running via %s', (_label, settle) => {
     const question = { request: { kind: 'ask_user_question', requestId: 'req-1' } };
     remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('wait-only'), session('run-and-wait'), session('run-only')]);
     remoteSessionStore.setPendingInteractions('wait-only', [question], { deviceId: 'dev-1' });
@@ -9527,11 +9533,12 @@ describe('offline waiting hold release on interaction settlement', () => {
     try {
       settle('wait-only');
       expect(remoteSessionStore.getOfflineInboxSignals().get('wait-only')).toBeUndefined();
-      expect(notify).toHaveBeenCalledTimes(1);
+      expect(notify).toHaveBeenCalled();
 
+      const beforeSecond = notify.mock.calls.length;
       settle('run-and-wait');
       expect(remoteSessionStore.getOfflineInboxSignals().get('run-and-wait')).toEqual({ running: true });
-      expect(notify).toHaveBeenCalledTimes(2);
+      expect(notify.mock.calls.length).toBeGreaterThan(beforeSecond);
 
       settle('run-only');
       expect(remoteSessionStore.getOfflineInboxSignals().get('run-only')).toEqual({ running: true });
@@ -9540,20 +9547,87 @@ describe('offline waiting hold release on interaction settlement', () => {
     }
   });
 
-  it('clears offline asking hold on an orca worker when its interaction settles', () => {
+  it('keeps offline waiting on maker:interaction-dismissed until pending interactions are authoritative', () => {
+    const q1 = { request: { kind: 'ask_user_question', requestId: 'req-1' } };
+    const q2 = { request: { kind: 'ask_user_question', requestId: 'req-2' } };
+    remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('s-multi')]);
+    remoteSessionStore.setPendingInteractions('s-multi', [q1, q2], { deviceId: 'dev-1' });
+    remoteSessionStore.markDevicesOffline(['dev-1']);
+    expect(remoteSessionStore.getOfflineInboxSignals().get('s-multi')).toEqual({ waiting: true });
+
+    remoteSessionStore.applyRemotePush('dev-1', 'maker:interaction-dismissed', {
+      sessionId: 's-multi', requestId: 'req-1', reason: 'resolved',
+    });
+    expect(remoteSessionStore.getOfflineInboxSignals().get('s-multi')).toEqual({ waiting: true });
+
+    remoteSessionStore.setPendingInteractions('s-multi', [q2], { deviceId: 'dev-1' });
+    expect(remoteSessionStore.getOfflineInboxSignals().get('s-multi')).toEqual({ waiting: true });
+
+    remoteSessionStore.applyRemotePush('dev-1', 'maker:interaction-dismissed', {
+      sessionId: 's-multi', requestId: 'req-2', reason: 'resolved',
+    });
+    expect(remoteSessionStore.getOfflineInboxSignals().get('s-multi')).toBeUndefined();
+  });
+
+  it('preserves offline waiting originating from error activity, needs-interaction activity, or cached holds', () => {
+    remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('err-task'), session('activity-task')]);
+    remoteSessionStore.applySessionActivity('dev-1', {
+      sessionId: 'err-task', phase: 'error', attention: true, compactDetail: 'failed',
+    });
+    remoteSessionStore.applySessionActivity('dev-1', {
+      sessionId: 'activity-task', phase: 'needs-interaction', attention: true, compactDetail: 'waiting',
+    });
+    remoteSessionStore.markDevicesOffline(['dev-1']);
+    remoteSessionStore.hydrateDeviceSessionsIfEmpty('dev-2', 'Mac mini', [session('cached-task')], new Map([
+      ['cached-task', { waiting: true }],
+    ]));
+
+    expect(remoteSessionStore.getOfflineInboxSignals().get('err-task')).toEqual({ waiting: true });
+    expect(remoteSessionStore.getOfflineInboxSignals().get('activity-task')).toEqual({ running: true, waiting: true });
+    expect(remoteSessionStore.getOfflineInboxSignals().get('cached-task')).toEqual({ waiting: true });
+
+    remoteSessionStore.setPendingInteractions('err-task', [], { deviceId: 'dev-1' });
+    remoteSessionStore.setPendingInteractions('activity-task', [], { deviceId: 'dev-1' });
+    remoteSessionStore.setPendingInteractions('cached-task', [], { deviceId: 'dev-2' });
+
+    expect(remoteSessionStore.getOfflineInboxSignals().get('err-task')).toEqual({ waiting: true });
+    expect(remoteSessionStore.getOfflineInboxSignals().get('activity-task')).toEqual({ running: true, waiting: true });
+    expect(remoteSessionStore.getOfflineInboxSignals().get('cached-task')).toEqual({ waiting: true });
+  });
+
+  it('clears interaction-only offline asking on an orca worker while preserving flag- or activity-derived asking', () => {
     const question = { request: { kind: 'ask_user_question', requestId: 'req-w1' } };
     remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [
       session('lead-1', { orcaRole: 'lead' }),
-      session('worker-1', { orcaRole: 'worker', orcaLeadSessionId: 'lead-1' }),
+      session('worker-pending', { orcaRole: 'worker', orcaLeadSessionId: 'lead-1' }),
+      session('worker-flag', { orcaRole: 'worker', orcaLeadSessionId: 'lead-1', orcaHasPendingQuestion: true }),
+      session('worker-activity', { orcaRole: 'worker', orcaLeadSessionId: 'lead-1' }),
     ]);
-    remoteSessionStore.setPendingInteractions('worker-1', [question], { deviceId: 'dev-1' });
+    remoteSessionStore.setPendingInteractions('worker-pending', [question], { deviceId: 'dev-1' });
+    remoteSessionStore.applySessionActivity('dev-1', {
+      sessionId: 'worker-activity', phase: 'needs-interaction', interactionKind: 'ask_user_question', attention: false,
+    });
     remoteSessionStore.markDevicesOffline(['dev-1']);
-    expect(remoteSessionStore.getOfflineInboxSignals().get('worker-1')).toEqual({ asking: true });
+
+    expect(remoteSessionStore.getOfflineInboxSignals().get('worker-pending')).toEqual({ asking: true });
+    expect(remoteSessionStore.getOfflineInboxSignals().get('worker-flag')).toEqual({ asking: true });
+    expect(remoteSessionStore.getOfflineInboxSignals().get('worker-activity')).toEqual({ asking: true });
 
     remoteSessionStore.applyRemotePush('dev-1', 'maker:interaction-dismissed', {
-      sessionId: 'worker-1', requestId: 'req-w1', reason: 'resolved',
+      sessionId: 'worker-pending', requestId: 'req-w1', reason: 'resolved',
     });
-    expect(remoteSessionStore.getOfflineInboxSignals().get('worker-1')).toBeUndefined();
+    expect(remoteSessionStore.getOfflineInboxSignals().get('worker-pending')).toEqual({ asking: true });
+
+    remoteSessionStore.setPendingInteractions('worker-pending', [question], { deviceId: 'dev-1' });
+    remoteSessionStore.applyRemotePush('dev-1', 'maker:interaction-dismissed', {
+      sessionId: 'worker-pending', requestId: 'req-w1', reason: 'resolved',
+    });
+    expect(remoteSessionStore.getOfflineInboxSignals().get('worker-pending')).toBeUndefined();
+
+    remoteSessionStore.setPendingInteractions('worker-flag', [], { deviceId: 'dev-1' });
+    remoteSessionStore.setPendingInteractions('worker-activity', [], { deviceId: 'dev-1' });
+    expect(remoteSessionStore.getOfflineInboxSignals().get('worker-flag')).toEqual({ asking: true });
+    expect(remoteSessionStore.getOfflineInboxSignals().get('worker-activity')).toEqual({ asking: true });
   });
 });
 

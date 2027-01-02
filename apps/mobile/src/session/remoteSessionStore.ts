@@ -100,8 +100,9 @@ import {
   createOfflineInboxSignalHold,
   mergeOfflineInboxSignals,
   projectUncachedOrcaWorkerInboxSignals,
-  readTaskInboxSignals,
-  readWorkerInboxSignals,
+  readTaskInboxSignalHold,
+  readWorkerInboxSignalHold,
+  type OfflineInboxSignalHoldOptions,
   type OfflineInboxSignalIndex,
   type OfflineInboxSignals,
 } from '@/session/offlineInboxSignals';
@@ -1491,22 +1492,34 @@ function sessionById(sessionId: string): RemoteSession | undefined {
   return mergedSessionById.get(sessionId);
 }
 
-function readLiveInboxSignals(sessionId: string, deviceId: string): OfflineInboxSignals | undefined {
+function readLiveInboxSignalHold(
+  sessionId: string,
+  deviceId: string,
+): { signals: OfflineInboxSignals | undefined; interactionWaitingOnly: boolean } {
   const session = sessionById(sessionId);
   if (session && !isTaskListSession(session)) {
     const leadId = session.orcaRemoteLead?.leadSessionId ?? session.orcaLeadSessionId;
-    return readWorkerInboxSignals(session, leadId ? sessionById(leadId) : undefined, remoteSessionStore);
+    return readWorkerInboxSignalHold(session, leadId ? sessionById(leadId) : undefined, remoteSessionStore);
   }
   const starting = startingSessions.has(sessionId);
-  return readTaskInboxSignals({
+  return readTaskInboxSignalHold({
     activity: starting ? null : remoteSessionStore.getSessionLiveActivity(sessionId),
     pendingInteractionCount: remoteSessionStore.getPendingInteractions(sessionId, deviceId).length,
     running: starting || remoteSessionStore.isSessionRunning(sessionId),
   });
 }
 
-function holdInboxSignals(sessionId: string, deviceId: string, signals: OfflineInboxSignals | undefined): boolean {
-  const held = offlineInboxHold.hold(sessionId, deviceId, signals);
+function readLiveInboxSignals(sessionId: string, deviceId: string): OfflineInboxSignals | undefined {
+  return readLiveInboxSignalHold(sessionId, deviceId).signals;
+}
+
+function holdInboxSignals(
+  sessionId: string,
+  deviceId: string,
+  signals: OfflineInboxSignals | undefined,
+  options?: OfflineInboxSignalHoldOptions,
+): boolean {
+  const held = offlineInboxHold.hold(sessionId, deviceId, signals, options);
   if (held) bumpHomeStatusVersion();
   return held;
 }
@@ -1518,7 +1531,7 @@ function releaseInboxSignals(sessionId: string): boolean {
 }
 
 function releaseInboxWaitingSignals(sessionId: string): boolean {
-  const released = offlineInboxHold.releaseFlags(sessionId, ['waiting', 'asking']);
+  const released = offlineInboxHold.releaseInteractionWaiting(sessionId);
   if (released) bumpHomeStatusVersion();
   return released;
 }
@@ -4478,7 +4491,10 @@ function sweepDevicesOffline(deviceIds: readonly string[]): boolean {
   }
   for (const [sessionId, indexedDeviceId] of sessionDeviceIndex) {
     if (!idSet.has(indexedDeviceId)) continue;
-    changed = holdInboxSignals(sessionId, indexedDeviceId, readLiveInboxSignals(sessionId, indexedDeviceId)) || changed;
+    const liveHold = readLiveInboxSignalHold(sessionId, indexedDeviceId);
+    changed = holdInboxSignals(sessionId, indexedDeviceId, liveHold.signals, {
+      interactionWaitingOnly: liveHold.interactionWaitingOnly,
+    }) || changed;
     changed = settleSessionStarting(sessionId) || changed;
     if (sessionMessageSyncMarkers.delete(sessionId)) {
       bumpMessageVersion(sessionId);
@@ -6250,8 +6266,10 @@ export const remoteSessionStore = {
       : false;
     const authorityChanged = !pendingInteractionsAuthoritative.has(sessionId);
     pendingInteractionsAuthoritative.add(sessionId);
-    releaseInboxWaitingSignals(sessionId);
-    if (next.length === 0) sessionMessageLifecycle.retryPendingReclaim(sessionId);
+    if (next.length === 0) {
+      releaseInboxWaitingSignals(sessionId);
+      sessionMessageLifecycle.retryPendingReclaim(sessionId);
+    }
     if (deepValueEqual(pendingInteractions.get(sessionId) ?? emptyPendingInteractions, next)) {
       const learnedEmpty = next.length === 0 && !knownEmptyPendingInteractions.has(sessionId);
       if (learnedEmpty) knownEmptyPendingInteractions.add(sessionId);
@@ -7027,7 +7045,8 @@ export const remoteSessionStore = {
         const remainingAfterDismiss = (pendingInteractions.get(sessionId) ?? []).filter(
           (item) => item.request.requestId !== requestId,
         );
-        const waitingReleased = remainingAfterDismiss.length === 0
+        const waitingReleased = pendingInteractionsAuthoritative.has(sessionId)
+          && remainingAfterDismiss.length === 0
           && releaseInboxWaitingSignals(sessionId);
         this.dismissInteraction(sessionId, requestId);
         if ((messageChanged || waitingReleased) && !pendingItem) emit();
@@ -8141,7 +8160,10 @@ export const remoteSessionStore = {
     } else {
       for (const session of mergedSessions) {
         if (session.deviceLinkDeviceId !== deviceId || isTaskListSession(session)) continue;
-        holdInboxSignals(session.id, deviceId, readLiveInboxSignals(session.id, deviceId));
+        const liveHold = readLiveInboxSignalHold(session.id, deviceId);
+        holdInboxSignals(session.id, deviceId, liveHold.signals, {
+          interactionWaitingOnly: liveHold.interactionWaitingOnly,
+        });
       }
       orcaWorkerActivityHosts.delete(deviceId);
     }
