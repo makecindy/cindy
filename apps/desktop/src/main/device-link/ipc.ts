@@ -513,6 +513,7 @@ export async function handleSetEnabled(
     throwIpcError('INVALID_PARAMS', 'enabled must be a boolean');
   }
   const id = await deps.setEnabled(enabled);
+  if (!id) invalidateDeviceListCoalescing();
   return id ? { remoteControlEnabled: enabled, pending: true, confirmationId: id } : { remoteControlEnabled: enabled };
 }
 
@@ -668,6 +669,7 @@ export async function handleSetDeviceControlEnabled(
   }
   const normalizedDeviceId = deviceId.trim();
   const disabledControlDeviceIds = await deps.setDeviceControlEnabled(normalizedDeviceId, enabled);
+  invalidateDeviceListCoalescing();
   if (!enabled) {
     resetSubscriptionRefcountForDevice(normalizedDeviceId);
     deps.clearDeviceResponsiveness?.(normalizedDeviceId);
@@ -2568,7 +2570,10 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps(), v
     assertTrustedAppRendererEvent(e);
     if (enabled === 'confirm-published') {
       requireDeviceLinkCapability();
-      return confirmMemberSettings(id).then(status => ({ pending: Boolean(status) }));
+      return confirmMemberSettings(id).then(status => {
+        if (!status) invalidateDeviceListCoalescing();
+        return { pending: Boolean(status) };
+      });
     }
     return gated(handleSetEnabled)(deps, enabled);
   });

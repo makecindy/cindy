@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { ProviderView } from '@cindy/model-providers';
 import { createProviderGroupDirectory } from '../provider-group/directory';
-import { onProviderDirectoryDenied } from '../device-link/providerMetadataContinuity.js';
+import { onProviderDirectoryDenied, providerDirectoryGeneration } from '../device-link/providerMetadataContinuity.js';
 
 const capabilities = vi.hoisted(() => ({ canUseDeviceLink: true }));
 const metadataOwner = vi.hoisted(() => ({ key: 'directory-owner-a', generation: 0 }));
@@ -54,6 +54,7 @@ vi.mock('./index', () => ({
   getUnresponsiveDeviceIds: () => [],
   getUntrustedTransportDeviceIds: () => [],
   getRevokedByRemoteDeviceIds: () => [],
+  isAccessRevokedByPeer: () => false,
   clearPeerUntrustedTransport: vi.fn(),
   setKeepAwakeEnabled: vi.fn(),
   setRemoteTerminalEnabled: vi.fn(),
@@ -106,6 +107,7 @@ vi.mock('../device-link/index', () => ({
   getUnresponsiveDeviceIds: () => [],
   getUntrustedTransportDeviceIds: () => [],
   getRevokedByRemoteDeviceIds: () => [],
+  isAccessRevokedByPeer: () => false,
   clearPeerUntrustedTransport: vi.fn(),
   setKeepAwakeEnabled: vi.fn(),
   setRemoteTerminalEnabled: vi.fn(),
@@ -213,6 +215,7 @@ import {
 import { __testing as refcountTesting } from '../device-link/subscriptionRefcount';
 import { setSelfHostedRelaySource } from '../device-link/selfHostedRelayRouting';
 import { parseLocalSourceMissing } from '../../shared/attachmentSafety';
+import { createCachedWorkerAgentLocationsReader } from '../maker-ipc/workerAgentLocations.js';
 import { extractIpcError } from '../../shared/ipcError';
 import {
   applyControllerDisplayNamePresence,
@@ -470,6 +473,102 @@ describe('device-link IPC handlers', () => {
     expect(deps.clearDeviceResponsiveness).not.toHaveBeenCalled();
     await expect(handleSetDeviceControlEnabled(deps, '', true)).rejects.toThrowError(/\[INVALID_PARAMS\]/);
     await expect(handleSetDeviceControlEnabled(deps, 'dev-1', 'yes')).rejects.toThrowError(/\[INVALID_PARAMS\]/);
+  });
+
+  it('invalidates directory generation and refreshes cached worker locations when remote control toggles', async () => {
+    __resetDeviceListCoalescingForTests();
+    let disabledIds: string[] = [];
+    let localRemoteEnabled = true;
+    let apiCalls = 0;
+    const deps = makeDeps({
+      getState: () => ({
+        deviceId: 'self',
+        remoteControlEnabled: localRemoteEnabled,
+        keepAwake: false,
+        linkStatus: 'online',
+        connectionIssue: null,
+        standby: false,
+        controlledBy: [],
+        activeControllers: [],
+        revokedControllers: [],
+        disabledControlDeviceIds: [...disabledIds],
+        revokedByRemoteDeviceIds: [],
+        unresponsiveDeviceIds: [],
+        untrustedTransportDeviceIds: [],
+      }),
+      setDeviceControlEnabled: vi.fn(async (id: string, enabled: boolean) => {
+        disabledIds = enabled ? disabledIds.filter((item) => item !== id) : [...new Set([...disabledIds, id])];
+        return [...disabledIds];
+      }),
+      setEnabled: vi.fn(async (enabled: boolean) => {
+        localRemoteEnabled = enabled;
+      }),
+      apiFetch: vi.fn(async () => {
+        apiCalls += 1;
+        return {
+          devices: [
+            {
+              deviceId: 'dev-1',
+              name: 'Mac Studio',
+              platform: 'darwin',
+              appVersion: '1.0.0',
+              lastSeenAt: null,
+              online: true,
+              busy: false,
+              remoteControlEnabled: true,
+              isSelf: false,
+            },
+          ],
+        };
+      }) as unknown as DeviceLinkIpcDeps['apiFetch'],
+    });
+
+    const now = 10_000;
+    const reader = createCachedWorkerAgentLocationsReader({
+      captureOwner: () => 'owner-a',
+      now: () => now,
+      freshMs: 30_000,
+      swrMs: 120_000,
+      listDevices: () => handleListDevices(deps),
+    });
+
+    await expect(reader.read()).resolves.toEqual({
+      status: 'complete',
+      locations: [{ agentDeviceId: 'dev-1', name: 'Mac Studio' }],
+    });
+    expect(apiCalls).toBe(1);
+
+    const genBeforeDisable = providerDirectoryGeneration();
+    await handleSetDeviceControlEnabled(deps, 'dev-1', false);
+    expect(providerDirectoryGeneration()).toBe(genBeforeDisable + 1);
+    await expect(reader.read()).resolves.toEqual({ status: 'complete', locations: [] });
+    expect(apiCalls).toBe(2);
+
+    const genBeforeEnable = providerDirectoryGeneration();
+    await handleSetDeviceControlEnabled(deps, 'dev-1', true);
+    expect(providerDirectoryGeneration()).toBe(genBeforeEnable + 1);
+    await expect(reader.read()).resolves.toEqual({
+      status: 'complete',
+      locations: [{ agentDeviceId: 'dev-1', name: 'Mac Studio' }],
+    });
+    expect(apiCalls).toBe(3);
+
+    const genBeforeLocalToggle = providerDirectoryGeneration();
+    await handleSetEnabled(deps, false);
+    expect(providerDirectoryGeneration()).toBe(genBeforeLocalToggle + 1);
+    await reader.read();
+    expect(apiCalls).toBe(4);
+
+    const pendingDeps = makeDeps({
+      setEnabled: vi.fn(async () => 'confirm-1'),
+    });
+    const genBeforePending = providerDirectoryGeneration();
+    await expect(handleSetEnabled(pendingDeps, true)).resolves.toEqual({
+      remoteControlEnabled: true,
+      pending: true,
+      confirmationId: 'confirm-1',
+    });
+    expect(providerDirectoryGeneration()).toBe(genBeforePending);
   });
 
   it('listDevices:同一拍里的并发调用共用一个在途请求,结束后再调才重新发', async () => {
