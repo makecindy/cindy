@@ -1025,4 +1025,55 @@ describe('useAutomationScheduleSessionIndex marker reconciliation', () => {
     expect(markRunRead).toHaveBeenCalledTimes(1);
     expect(listSidebarIndexRuns).toHaveBeenCalledTimes(2);
   });
+
+  it('skips setIndex dispatch completely on repeated unchanged refreshes', async () => {
+    resetAutomationSchedulePublishedIndexForTests();
+    const run = indexRun({
+      runId: 'run-stable',
+      scheduleId: 'schedule-stable',
+      sessionId: 'session-1',
+      status: 'success',
+      readAt: 100,
+      firedAt: 100,
+    });
+    const listSidebarIndexRuns = vi.fn(async () => ({
+      runs: [structuredClone(run)],
+      inflightRunIds: [],
+      inflightPolicies: [],
+    }));
+    vi.stubGlobal('electronAPI', {
+      maker: {
+        schedule: {
+          listSidebarIndexRuns,
+          onEvent: vi.fn((listener: (event: SchedulerEvent) => void) => {
+            scheduleEventListener = listener;
+            return () => {
+              scheduleEventListener = null;
+            };
+          }),
+        },
+      },
+      notificationMarkSessionAttention: vi.fn().mockResolvedValue(undefined),
+      notificationClearSessionAttention: vi.fn().mockResolvedValue(undefined),
+    });
+
+    let ownerRenders = 0;
+    const { result } = renderHook(() => {
+      ownerRenders += 1;
+      return useAutomationScheduleSessionIndex();
+    });
+    await waitFor(() => expect(result.current.size).toBe(1));
+    const rendersAfterInitial = ownerRenders;
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      for (let i = 0; i < 10; i += 1) {
+        scheduleEventListener?.({ type: 'changed', scheduleId: 'schedule-stable' });
+        await waitFor(() => expect(listSidebarIndexRuns).toHaveBeenCalledTimes(i + 2));
+      }
+      expect(ownerRenders).toBe(rendersAfterInitial);
+      expect(errorSpy).not.toHaveBeenCalled();
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
 });

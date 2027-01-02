@@ -311,6 +311,7 @@ export function useAutomationScheduleSessionIndex(
   const [index, setIndex] = useState<ReadonlyMap<string, AutomationScheduleSessionInfo>>(
     () => new Map(),
   );
+  const indexRef = useRef(index);
   const activeSessionIdRef = useRef(activeSessionId);
   activeSessionIdRef.current = activeSessionId;
   const refreshSeqRef = useRef(0);
@@ -350,7 +351,11 @@ export function useAutomationScheduleSessionIndex(
       const built = projectScheduleSidebarIndex(runs);
       applyOptimisticUnreads(built);
       const next = reconcileAutomationScheduleSessionIndex(publishedIndex, built);
-      setIndex((prev) => (prev === next || (prev.size === 0 && next.size === 0) ? prev : next));
+      const current = indexRef.current;
+      if (current !== next && !(current.size === 0 && next.size === 0)) {
+        indexRef.current = next;
+        setIndex(next);
+      }
       publishIndex(next);
       retryAttemptRef.current = 0;
     } catch (error) {
