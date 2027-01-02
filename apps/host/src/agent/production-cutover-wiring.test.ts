@@ -106,7 +106,7 @@ test('authenticated instance registration stays separate while a write to the or
   const lockName = 'cindy-local-v1.local-profile-migration.json.mutation-lock.sqlite';
   const staging = join(root, 'staging');
   mkdirSync(staging);
-  writeFileSync(join(staging, lockName), '');
+  writeFileSync(join(staging, lockName), '', { mode: 0o600 });
   const profile = join(root, 'profile');
   renameSync(staging, profile);
   const file = join(profile, lockName);

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import fs, { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync, type FSWatcher } from 'node:fs';
+import fs, { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync, type FSWatcher } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -199,60 +199,149 @@ for (const when of ['before', 'after'] as const) test(`a desktop that took the l
   }
 });
 
-const platformBefore = process.platform;
+function listenAt(profile: string, release: { version?: string } = {}) {
+  const held = { barriers: 0 };
+  const barrier = { signal: new AbortController().signal, assertCurrent() {}, async release() { held.barriers--; } };
+  const endpoint = { instanceId: randomUUID(), baseUrl: 'http://127.0.0.1:18080', pid: process.pid, ...release };
+  const listening = listenForCutoverClient({ profile, assertCurrent() {} } as Parameters<typeof listenForCutoverClient>[0], endpoint, 'token',
+    async () => { held.barriers++; return barrier; });
+  return { held, listening };
+}
 
-function listenAt(profile: string) {
-  const barrier = { signal: new AbortController().signal, assertCurrent() {}, async release() {} };
-  const endpoint = { instanceId: randomUUID(), baseUrl: 'http://127.0.0.1:18080', pid: process.pid };
-  return listenForCutoverClient({ profile, assertCurrent() {} } as Parameters<typeof listenForCutoverClient>[0], endpoint, 'token', async () => barrier);
+async function refusesToListen(profile: string, code: string, release?: { version?: string }) {
+  const { held, listening } = listenAt(profile, release);
+  await assert.rejects(listening.then(close => close()), { code });
+  assert.equal(held.barriers, 0, 'the placeholder is let go');
+}
+
+function runAsLinux(t: TestContext) {
+  const original = process.platform;
+  Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
+  t.after(() => { Object.defineProperty(process, 'platform', { value: original, configurable: true }); });
+}
+
+function leaveKilledDesktopLock(profile: string) {
+  writeFileSync(join(profile, registrationName), '');
+  writeFileSync(join(profile, registrationName + '-journal'), Buffer.alloc(512));
+}
+
+function failLstat(t: TestContext, failure: (path: string) => string | false) {
+  const original = fs.lstatSync;
+  const failed: string[] = [];
+  fs.lstatSync = ((path: Parameters<typeof original>[0], ...rest: unknown[]) => {
+    const code = failure(String(path));
+    if (code) { failed.push(code); throw Object.assign(new Error(`${code}: lstat`), { code }); }
+    return (original as (...args: unknown[]) => unknown)(path, ...rest);
+  }) as typeof original;
+  syncBuiltinESMExports();
+  t.after(() => { fs.lstatSync = original; syncBuiltinESMExports(); });
+  return failed;
+}
+
+function settingsUnreadableWhileClearing(t: TestContext, profile: string, code: string) {
+  const settings = join(profile, 'settings.json');
+  const raised: unknown[] = [];
+  const onRaised = (error: unknown) => { raised.push(error); };
+  process.on('uncaughtException', onRaised);
+  t.after(() => process.off('uncaughtException', onRaised));
+  let clearing = false;
+  const failed = failLstat(t, path => clearing && path === settings && code);
+  const exec = Database.prototype.exec;
+  t.mock.method(Database.prototype, 'exec', function (this: Database.Database, sql: string) {
+    if (sql === 'BEGIN IMMEDIATE' && this.name.endsWith(registrationName) && !clearing) {
+      clearing = true;
+      writeFileSync(settings, '{"changed":true}');
+    }
+    return exec.call(this, sql);
+  });
+  return { raised, failed };
 }
 
 test('on Linux a local data lock that already exists but cannot be taken stops the Host from listening, with no leftover to clear', { timeout: 15_000 }, async t => {
   const profile = profileDirectory(t);
   writeFileSync(join(profile, registrationName), Buffer.alloc(4096, 'not a database'));
-  if (process.platform !== 'linux') {
-    // the checks below run the Linux branch; other systems already took this lock when the cutover opened
-    Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
-    t.after(() => { Object.defineProperty(process, 'platform', { value: platformBefore, configurable: true }); });
+  runAsLinux(t);
+  await refusesToListen(profile, 'HANDOVER_UNVERIFIED');
+});
+
+for (const kind of ['a symbolic link', 'a symbolic link to nothing', 'a hard link'] as const)
+test(`a local data lock that is ${kind} stops the Host and leaves the file outside the profile alone`, { skip: process.platform === 'win32', timeout: 15_000 }, async t => {
+  const profile = profileDirectory(t);
+  const outside = join(profileDirectory(t), 'outside.sqlite');
+  if (kind !== 'a symbolic link to nothing') {
+    const db = new DatabaseSync(outside);
+    db.exec('PRAGMA journal_mode=WAL; CREATE TABLE kept(id INTEGER)');
+    db.close();
+    chmodSync(outside, 0o644);
   }
-  await assert.rejects(listenAt(profile).then(close => close()), { code: 'HANDOVER_UNVERIFIED' });
+  (kind === 'a hard link' ? linkSync : symlinkSync)(outside, join(profile, registrationName));
+  const state = () => existsSync(outside) && { mode: lstatSync(outside).mode & 0o777, content: readFileSync(outside, 'hex') };
+  const before = state();
+  await refusesToListen(profile, 'HANDOVER_UNVERIFIED');
+  assert.deepEqual(state(), before);
+  runAsLinux(t);
+  await refusesToListen(profile, 'HANDOVER_UNVERIFIED');
+  assert.deepEqual(state(), before);
+});
+
+for (const [step, code] of [['the check that it has started', 'EMFILE'], ['reading the folder time', 'EIO']] as const)
+test(`the watch over clearing a killed desktop's lock is closed when ${step} fails with ${code}`, { timeout: 15_000 }, async t => {
+  const profile = profileDirectory(t);
+  leaveKilledDesktopLock(profile);
+  const service = watchService(t);
+  if (code === 'EIO') failLstat(t, path => service.opened === 2 && path === profile && code);
+  else {
+    const watch = fs.watch;
+    fs.watch = ((...args: Parameters<typeof watch>) => {
+      if (service.opened === 1) throw Object.assign(new Error(`${code}: watch`), { code });
+      return watch(...args);
+    }) as typeof watch;
+    syncBuiltinESMExports();
+  }
+  await refusesToListen(profile, code);
+  await new Promise(setImmediate);
+  assert.equal(service.opened, code === 'EIO' ? 2 : 1);
+  assert.equal(service.open.size, 0, 'no watch is left open');
+});
+
+test('an endpoint with only part of a release leaves no placeholder and no watch behind', { timeout: 15_000 }, async t => {
+  const profile = profileDirectory(t);
+  const service = watchService(t);
+  await refusesToListen(profile, 'HANDOVER_UNVERIFIED', { version: '1.2.3' });
+  await new Promise(setImmediate);
+  assert.equal(service.open.size, 0, 'no watch is left open');
 });
 
 test("a file that cannot be read while a killed desktop's lock is cleared counts as a change and raises nothing", { timeout: 20_000 }, async t => {
   const profile = profileDirectory(t);
-  const settings = join(profile, 'settings.json');
-  writeFileSync(settings, '{}');
-  writeFileSync(join(profile, registrationName), '');
-  writeFileSync(join(profile, registrationName + '-journal'), Buffer.alloc(512));
-  const raised: unknown[] = [];
-  const onRaised = (error: unknown) => { raised.push(error); };
-  process.on('uncaughtException', onRaised);
-  t.after(() => process.off('uncaughtException', onRaised));
-  const original = fs.lstatSync;
-  let unreadable = false, refused = 0;
-  fs.lstatSync = ((path: Parameters<typeof original>[0], ...rest: unknown[]) => {
-    if (unreadable && String(path) === settings) { refused++; throw Object.assign(new Error('EACCES: permission denied, lstat'), { code: 'EACCES' }); }
-    return (original as (...args: unknown[]) => unknown)(path, ...rest);
-  }) as typeof original;
-  syncBuiltinESMExports();
-  t.after(() => { fs.lstatSync = original; syncBuiltinESMExports(); });
-  let changes = 0;
-  const exec = Database.prototype.exec;
-  t.mock.method(Database.prototype, 'exec', function (this: Database.Database, sql: string) {
-    if (sql === 'BEGIN IMMEDIATE' && this.name.endsWith(registrationName) && !changes++) {
-      unreadable = true;
-      writeFileSync(settings, '{"changed":true}');
-    }
-    return exec.call(this, sql);
-  });
-  const close = await listenAt(profile);
+  writeFileSync(join(profile, 'settings.json'), '{}');
+  leaveKilledDesktopLock(profile);
+  const { raised, failed } = settingsUnreadableWhileClearing(t, profile, 'EACCES');
+  const close = await listenAt(profile).listening;
   try {
     // real-wait: the watch callback runs on a later turn of the event loop
     await delay(300);
   } finally { await close(); }
-  assert.ok(changes > 0);
-  assert.ok(refused > 0, 'the unreadable file was looked at');
+  assert.ok(failed.length > 0, 'the unreadable file was looked at');
   assert.equal(existsSync(join(profile, registrationName + '-journal')), false);
+  assert.deepEqual(raised, []);
+});
+
+for (const code of ['EACCES', 'EIO']) test(`a file that fails with ${code} while a killed desktop's lock is cleared keeps the folder time from before from being used again`, onMac, async t => {
+  const profile = profileDirectory(t);
+  writeFileSync(join(profile, 'settings.json'), '{}');
+  await retireDesktopTransports(profile, () => ({ dataOwnerId: 'local-v1', generation: 1 }), () => true, async () => {});
+  leaveKilledDesktopLock(profile);
+  // real-wait: FSEvents may still be reporting the files this test just made
+  await delay(1_500);
+  const folderTime = () => String(lstatSync(profile, { bigint: true }).ctimeNs);
+  const before = folderTime();
+  const { raised, failed } = settingsUnreadableWhileClearing(t, profile, code);
+  const startup = await captureCutoverStartup(profile, true);
+  assert.ok(startup && 'revision' in startup);
+  assert.ok(failed.length > 0, 'the unreadable file was looked at');
+  assert.notEqual(startup.revision, before);
+  assert.equal(startup.revision, folderTime());
   assert.deepEqual(raised, []);
 });
 

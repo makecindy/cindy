@@ -62,6 +62,8 @@ function sameLock(before: string, after: string) {
 }
 
 function takeRegistrationLock(profile: string) {
+  const entry = lstatSync(join(profile, registrationLock), { bigint: true, throwIfNoEntry: false });
+  if (entry && (!entry.isFile() || entry.nlink !== 1n)) throw new AdmissionError('HANDOVER_UNVERIFIED');
   const status = settleLocalProfileMigrationLock(profile, BRAND_IDENTITY.dbFilePrefix);
   if (status === 'busy') throw new AdmissionError('WRITER_STILL_RUNNING');
   if (status !== 'acquired') throw new AdmissionError('HANDOVER_UNVERIFIED');
@@ -87,17 +89,18 @@ async function clearLeftoverJournal(profile: string) {
       else if (name == null || name !== registrationLock && (!kept.has(name) || kept.get(name) !== inode(name))) touched = true;
     } catch { touched = true; }
   });
-  watcher.on('error', () => { touched = true; });
-  waitUntilWatching(profile);
-  const before = lstatSync(profile, { bigint: true });
   try {
+    watcher.on('error', () => { touched = true; });
+    waitUntilWatching(profile);
+    const before = lstatSync(profile, { bigint: true });
     takeRegistrationLock(profile);
     const after = lstatSync(profile, { bigint: true });
     if (present().length === found) return;
     await new Promise<void>(resolve => {
       let quiet: NodeJS.Timeout | undefined;
-      const limit = setTimeout(() => { touched = true; clearTimeout(quiet); resolve(); }, 5_000);
-      report = () => { clearTimeout(quiet); quiet = setTimeout(() => { clearTimeout(limit); resolve(); }, 1_000); };
+      const finish = () => { report = () => {}; clearTimeout(limit); clearTimeout(quiet); resolve(); };
+      const limit = setTimeout(() => { touched = true; finish(); }, 5_000);
+      report = () => { clearTimeout(quiet); quiet = setTimeout(finish, 1_000); };
     });
     const settled = registration();
     const undisturbed = !touched && settled.desktops === initial.desktops && sameLock(initial.lock, settled.lock)
@@ -192,13 +195,16 @@ async function listenForProfileClient(lease: Pick<AdmissionLease, 'profile' | 'a
   lease.assertCurrent();
   const scope = cutoverScope(lease.profile);
   const socket = cutoverSocket(scope, endpoint.instanceId);
+  const boundRelease = parseCutoverReleaseIdentity(endpoint);
+  const hasPartialRelease = !boundRelease && (
+    endpoint.version !== undefined || endpoint.commit !== undefined || endpoint.region !== undefined
+  );
+  if (hasPartialRelease) throw new AdmissionError('HANDOVER_UNVERIFIED');
   const barrier = await acquireBarrier(lease.profile);
   let registration: ReturnType<typeof monitorOriginalRegistration> | undefined;
   try {
     if (barrier) {
       await clearLeftoverJournal(lease.profile);
-      // macOS and Windows took an existing lock when the cutover opened, and taking it again would look like a writer
-      // to that watch; Linux has no such watch, so an existing lock is only proven usable here.
       if (process.platform === 'linux' || !lstatSync(join(lease.profile, registrationLock), { bigint: true, throwIfNoEntry: false }))
         takeRegistrationLock(lease.profile);
       registration = monitorOriginalRegistration(lease.profile);
@@ -211,11 +217,6 @@ async function listenForProfileClient(lease: Pick<AdmissionLease, 'profile' | 'a
     lease.assertCurrent();
     barrier?.assertCurrent();
   };
-  const boundRelease = parseCutoverReleaseIdentity(endpoint);
-  const hasPartialRelease = !boundRelease && (
-    endpoint.version !== undefined || endpoint.commit !== undefined || endpoint.region !== undefined
-  );
-  if (hasPartialRelease) throw new AdmissionError('HANDOVER_UNVERIFIED');
   const server = createServer({ maxHeaderSize: 2048, headersTimeout: 3000, requestTimeout: 3000 }, (req, res) => {
     const nonce = req.headers['x-cindy-challenge'];
     try {
