@@ -172,6 +172,22 @@ describe('mobile native boundary contracts', () => {
     expect(iosModule).toContain('let allowBackground = voiceProcessing && ((options?["allowBackground"] as? Bool) ?? false)');
     expect(iosModule).toContain('guard !((self.isCapturing || self.interruptedVoiceCall) && self.allowBackgroundCapture) else { return }');
 
+    const recoverStart = iosModule.indexOf('private func recoverVoiceCallCaptureLocked(reason: String)');
+    const recoverEnd = iosModule.indexOf('private func handleEngineConfigurationChange', recoverStart);
+    expect(recoverStart).toBeGreaterThan(-1);
+    expect(recoverEnd).toBeGreaterThan(recoverStart);
+    const recoverBlock = iosModule.slice(recoverStart, recoverEnd);
+    const activateIdx = recoverBlock.indexOf('try activateAudioSessionLocked(');
+    const carRouteIdx = recoverBlock.indexOf('let carRouteFallback = isCarAudioRoute(session)');
+    const captureStartIdx = recoverBlock.indexOf('try capture.start(');
+    const canContinueIdx = recoverBlock.indexOf('recoveryState.canContinueVoiceCallRecovery(');
+    expect(activateIdx).toBeGreaterThan(-1);
+    expect(carRouteIdx).toBeGreaterThan(activateIdx);
+    expect(captureStartIdx).toBeGreaterThan(carRouteIdx);
+    expect(canContinueIdx).toBeGreaterThan(captureStartIdx);
+    expect(recoverBlock.slice(captureStartIdx, canContinueIdx)).toContain('allowCarRouteFallback: carRouteFallback');
+    expect(recoverBlock.slice(canContinueIdx)).toContain('allowCarRouteFallback: carRouteFallback');
+
     const carPlayStrings = readFileSync(
       resolve(process.cwd(), 'modules/cindy-carplay/ios/en.lproj/Localizable.strings'),
       'utf8',
@@ -629,6 +645,58 @@ describe('android on-device speech pipe lifecycle', () => {
     expect(source).toContain('readFd = pipe[0]');
     expect(source).toContain('private fun closeReadEnd()');
     expect(source).toContain('override fun onReadyForSpeech(params: Bundle?) {\n      closeReadEnd()');
+  });
+
+  it('drains queued PCM writes before closing pipe write end and stopping recognizer on normal finish', () => {
+    const moduleSource = readFileSync(
+      resolve(
+        process.cwd(),
+        'modules/cindy-hold-to-talk/android/src/main/java/com/xd/cindy/holdtotalk/CindyHoldToTalkModule.kt',
+      ),
+      'utf8',
+    ).replace(/\r\n/g, '\n');
+    const writerSource = readFileSync(
+      resolve(
+        process.cwd(),
+        'modules/cindy-hold-to-talk/android/src/main/java/com/xd/cindy/holdtotalk/PcmPipeWriter.kt',
+      ),
+      'utf8',
+    ).replace(/\r\n/g, '\n');
+
+    expect(writerSource).not.toContain('import android.');
+    const drainBlockStart = writerSource.indexOf('fun drainAndClose(');
+    const closeImmediatelyStart = writerSource.indexOf('fun closeImmediately()');
+    expect(drainBlockStart).toBeGreaterThan(-1);
+    expect(closeImmediatelyStart).toBeGreaterThan(drainBlockStart);
+    const drainBlock = writerSource.slice(drainBlockStart, closeImmediatelyStart);
+    const executeIdx = drainBlock.indexOf('writerExecutor.execute');
+    const closeIdx = drainBlock.indexOf('closeWriteEnd()', executeIdx);
+    const drainedCbIdx = drainBlock.indexOf('onDrained()', closeIdx);
+    expect(executeIdx).toBeGreaterThan(-1);
+    expect(closeIdx).toBeGreaterThan(executeIdx);
+    expect(drainedCbIdx).toBeGreaterThan(closeIdx);
+
+    const closeImmBlock = writerSource.slice(closeImmediatelyStart);
+    expect(closeImmBlock).toContain('aborted.set(true)');
+    expect(closeImmBlock).toContain('closeWriteEnd()');
+    expect(closeImmBlock).toContain('writerExecutor.shutdownNow()');
+
+    const finishStart = moduleSource.indexOf('fun finish(');
+    const cancelStart = moduleSource.indexOf('fun cancel(');
+    expect(finishStart).toBeGreaterThan(-1);
+    expect(cancelStart).toBeGreaterThan(finishStart);
+    const finishBlock = moduleSource.slice(finishStart, cancelStart);
+    const delayIdx = finishBlock.indexOf('mainHandler.postDelayed(timeoutRunnable, timeoutMs)');
+    const drainCallIdx = finishBlock.indexOf('pcmWriter.drainAndClose');
+    const stopIdx = finishBlock.indexOf('recognizer.stopListening()');
+    expect(delayIdx).toBeGreaterThan(-1);
+    expect(drainCallIdx).toBeGreaterThan(delayIdx);
+    expect(stopIdx).toBeGreaterThan(drainCallIdx);
+    expect(finishBlock).toContain('mainHandler.removeCallbacks(');
+
+    const cancelBlock = moduleSource.slice(cancelStart);
+    expect(cancelBlock).toContain('pcmWriter.closeImmediately()');
+    expect(moduleSource).toContain('override fun onError(error: Int) {\n      finished.set(true)\n      closeReadEnd()\n      pcmWriter.closeImmediately()');
   });
 });
 

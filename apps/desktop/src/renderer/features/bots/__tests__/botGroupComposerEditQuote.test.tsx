@@ -1369,4 +1369,32 @@ describe('BotGroupComposer topic mode hides main-timeline quote drafts', () => {
     await waitFor(() => expect(onQuoteAcceptedSpy).toHaveBeenCalledExactlyOnceWith(QUOTE_A));
     expect(controls.getQuote()).toBeNull();
   });
+
+  it('continues CJK ordered lists (1、) and removes empty markers with Backspace in plain textarea drafts', () => {
+    render(
+      <TopicModeComposerHarness
+        mode="thread"
+        draftKey={THREAD_DRAFT_KEY}
+        initialTopicMode={false}
+        initialQuote={null}
+        onControls={() => {}}
+      />,
+    );
+
+    const textbox = screen.getByRole('textbox') as HTMLTextAreaElement;
+    fireEvent.change(textbox, { target: { value: '1、买菜' } });
+    textbox.setSelectionRange(4, 4);
+    fireEvent.keyDown(textbox, { key: 'Enter', shiftKey: true });
+    expect(textbox.value).toBe('1、买菜\n2、');
+
+    textbox.setSelectionRange(textbox.value.length, textbox.value.length);
+    fireEvent.keyDown(textbox, { key: 'Backspace' });
+    expect(textbox.value).toBe('1、买菜\n');
+
+    textbox.readOnly = true;
+    fireEvent.change(textbox, { target: { value: '1、只读中' } });
+    textbox.setSelectionRange(textbox.value.length, textbox.value.length);
+    fireEvent.keyDown(textbox, { key: 'Enter', shiftKey: true });
+    expect(textbox.value).toBe('1、只读中');
+  });
 });

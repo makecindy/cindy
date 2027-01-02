@@ -209,6 +209,86 @@ describe('queueMessageToComposerEditDraft', () => {
       }),
     ]);
   });
+
+  it.each([
+    { name: 'CRLF', quoteBreak: '\r\n', pastedStart: 72 },
+    { name: 'LF', quoteBreak: '\n', pastedStart: 71 },
+  ])('keeps the body pasted text chip when a $name quote repeats the body text', ({ quoteBreak, pastedStart }) => {
+    const entry = queuedMessage();
+    const pastedText = 'same selection';
+    const display = 'Pasted text (24 lines)';
+    const text = `> <!-- cindy-composer-quote -->\n> ${pastedText}${quoteBreak}> second quoted line\n\n${pastedText}`;
+    entry.text = text;
+    entry.chatMessage.content = text;
+    entry.chatMessage.quotesEncoded = true;
+    entry.chatMessage.pastedTextRanges = [{ start: pastedStart, end: pastedStart + pastedText.length, display }];
+
+    const prepared = queueMessageToComposerEditDraft('session-1', entry);
+    const inline = prepared.draft.text?.content?.[0]?.content ?? [];
+
+    expect(inline).toEqual([
+      expect.objectContaining({
+        type: 'composerQuote',
+        attrs: expect.objectContaining({ text: 'same selection\nsecond quoted line' }),
+      }),
+      expect.objectContaining({
+        type: 'pastedTextChip',
+        attrs: expect.objectContaining({ text: pastedText, display }),
+      }),
+    ]);
+  });
+
+  it('keeps quote nodes and repeated body pasted text chips in source order', () => {
+    const entry = queuedMessage();
+    const firstBody = 'before same selection';
+    const secondBody = 'after same selection';
+    const text = [
+      '> <!-- cindy-composer-quote -->',
+      '> same selection',
+      '> first quoted line',
+      '',
+      firstBody,
+      '',
+      '> <!-- cindy-composer-quote -->',
+      '> same selection',
+      '> second quoted line',
+      '',
+      secondBody,
+    ].join('\n');
+    const firstStart = text.indexOf(firstBody) + 'before '.length;
+    const secondStart = text.indexOf(secondBody) + 'after '.length;
+    entry.text = text;
+    entry.chatMessage.content = text;
+    entry.chatMessage.quotesEncoded = true;
+    entry.chatMessage.pastedTextRanges = [
+      { start: firstStart, end: firstStart + 'same selection'.length, display: 'first paste' },
+      { start: secondStart, end: secondStart + 'same selection'.length, display: 'second paste' },
+    ];
+
+    const prepared = queueMessageToComposerEditDraft('session-1', entry);
+    const inline = prepared.draft.text?.content?.[0]?.content ?? [];
+
+    expect(inline).toEqual([
+      expect.objectContaining({
+        type: 'composerQuote',
+        attrs: expect.objectContaining({ text: 'same selection\nfirst quoted line' }),
+      }),
+      { type: 'text', text: 'before ' },
+      expect.objectContaining({
+        type: 'pastedTextChip',
+        attrs: expect.objectContaining({ text: 'same selection', display: 'first paste' }),
+      }),
+      expect.objectContaining({
+        type: 'composerQuote',
+        attrs: expect.objectContaining({ text: 'same selection\nsecond quoted line' }),
+      }),
+      { type: 'text', text: 'after ' },
+      expect.objectContaining({
+        type: 'pastedTextChip',
+        attrs: expect.objectContaining({ text: 'same selection', display: 'second paste' }),
+      }),
+    ]);
+  });
 });
 
 describe('isQueueComposerEditCurrent', () => {

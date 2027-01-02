@@ -1,17 +1,19 @@
 // @vitest-environment jsdom
-import { act, createElement as el, Fragment, StrictMode, useImperativeHandle, useLayoutEffect, useRef, type ElementType, type ReactNode } from 'react';
+import { act, createElement as el, Fragment, Profiler, StrictMode, useImperativeHandle, useLayoutEffect, useRef, type ElementType, type ReactNode } from 'react';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { LegendListProps, LegendListRef } from '@legendapp/list/react-native';
+import { estimateMobileEntryRowHeight, seekMobileMessageListEnd } from '@/session/messageScroll';
+import type { MobileMessageRenderItem } from '@/session/messageRenderModel';
 
 const native = vi.hoisted(() => {
   (globalThis as { nativeFabricUIManager?: unknown }).nativeFabricUIManager = {};
-  return { viewport: 480, offset: 0, heldReads: [] as (() => void)[], holdRetries: false, invalidRow: '', invalidReads: 0, reads: new Map<string, number>(), layouts: new Map<Element, (event: unknown) => void>() };
+  return { viewport: 480, offset: 0, scrollEventDelay: 0, moveContent: (_by: number) => {}, heldReads: [] as (() => void)[], holdRetries: false, invalidRow: '', invalidReads: 0, reads: new Map<string, number>(), layouts: new Map<Element, (event: unknown) => void>() };
 });
-const heightOf = (row: string) => row === 'b' ? 100 : 60;
+const heightOf = (row: string) => /^\d+:/.test(row) ? parseInt(row, 10) : row === 'b' ? 100 : row.startsWith('reply') ? 900 : row === 'footer' ? 40 : 60;
 const rowHeight = (node: Element) => [...node.querySelectorAll('[data-row]')].reduce((sum, row) => sum + heightOf(row.getAttribute('data-row')!), 0);
 
 vi.mock('react-native', () => {
@@ -36,7 +38,14 @@ vi.mock('react-native', () => {
       if (onLayout) native.layouts.set(current, onLayout);
       return () => { native.layouts.delete(current); };
     }, [onLayout]);
-    const { height, opacity } = Object.assign({}, ...[style].flat(Infinity).filter(Boolean)) as { height?: number; opacity?: number };
+    const { height, opacity, top } = Object.assign({}, ...[style].flat(Infinity).filter(Boolean)) as { height?: number; opacity?: number; top?: number };
+    const adjust = typeof top === 'number' && top > 5_000_000 ? top : undefined;
+    const lastAdjust = useRef(adjust);
+    useLayoutEffect(() => {
+      const moved = (adjust ?? 0) - (lastAdjust.current ?? 0);
+      if (adjust !== undefined && lastAdjust.current !== undefined && moved !== 0) native.moveContent(moved);
+      lastAdjust.current = adjust;
+    }, [adjust]);
     return el('div', { ref: node, 'data-height': height, 'data-opacity': opacity }, children);
   }
   function ScrollView({ children, onLayout, onScroll, contentOffset, ref }: { children?: ReactNode; onLayout?: (event: unknown) => void; onScroll?: (event: unknown) => void; contentOffset?: { y: number }; ref?: React.Ref<unknown> }) {
@@ -45,8 +54,11 @@ vi.mock('react-native', () => {
     scroll.current = onScroll;
     const scrollTo = ({ y = 0 }: { y?: number }) => {
       native.offset = y;
-      scroll.current?.({ nativeEvent: { contentOffset: { x: 0, y }, contentSize: { width: 390, height: 10_000 }, layoutMeasurement: { width: 390, height: native.viewport } } });
+      const report = () => scroll.current?.({ nativeEvent: { contentOffset: { x: 0, y }, contentSize: { width: 390, height: 10_000 }, layoutMeasurement: { width: 390, height: native.viewport } } });
+      if (native.scrollEventDelay > 0) setTimeout(report, native.scrollEventDelay);
+      else report();
     };
+    native.moveContent = by => { if (native.scrollEventDelay > 0) scrollTo({ y: Math.max(0, native.offset + by) }); };
     useImperativeHandle(ref, () => ({
       measure: (done: (...frame: number[]) => void) => done(0, 0, 390, native.viewport, 0, 0),
       scrollTo, scrollToEnd: () => {},
@@ -84,7 +96,7 @@ let failures: unknown[];
 beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   native.invalidRow = ''; native.invalidReads = 0; native.layouts.clear(); native.reads.clear(); failures = [];
-  native.offset = 0; native.heldReads = []; native.holdRetries = false;
+  native.viewport = 480; native.scrollEventDelay = 0; native.offset = 0; native.heldReads = []; native.holdRetries = false;
   vi.useFakeTimers();
   vi.spyOn(console, 'error').mockImplementation(() => undefined);
   container = document.createElement('div'); document.body.append(container);
@@ -431,4 +443,149 @@ it.each([undefined, 'thread'])('keeps one budget while the same data set keeps u
   expect(native.reads.get('b')).toBe(4);
   expect(opacity()).toBe('1');
   expect(failures).toEqual([]);
+});
+
+const longReply = (key: string) => ({ key, type: 'message', message: { kind: 'assistant', body: '一段会折行的正文。\n'.repeat(60) } }) as unknown as MobileMessageRenderItem;
+
+it.each([
+  ['top-aligned', false, false],
+  ['bottom-aligned with a footer', true, true],
+])('opens a long %s history on its last reply without rendering the oldest ones', async (_name, alignItemsAtEnd, footer) => {
+  const replies = Array.from({ length: 30 }, (_, index) => `reply${index}`);
+  const { LegendList } = await vi.importActual<typeof import('@legendapp/list/react-native')>(nativeEntry);
+  const open = async (seek: () => void) => {
+    const rendered = new Set<string>();
+    function History() {
+      useLayoutEffect(seek, []);
+      return el(LegendList<string>, {
+        ref: list, data: replies, keyExtractor: (item: string) => item, recycleItems: false, drawDistance: 400, alignItemsAtEnd,
+        estimatedItemSize: estimateMobileEntryRowHeight(replies.map(longReply)),
+        contentContainerStyle: { paddingBottom: 24 },
+        ListFooterComponent: footer ? el('div', { 'data-row': 'footer' }) : undefined,
+        renderItem: ({ item }: { item: string }) => { rendered.add(item); return el('p', { 'data-row': item }, item); },
+      });
+    }
+    await act(async () => { root.render(el(History, { key: String(seek) })); });
+    await advance(1_000);
+    const state = list.current!.getState();
+    const maxOffset = Math.max(0, state.contentLength - native.viewport);
+    const clampedOffset = Math.min(native.offset, maxOffset);
+    const lastRowBottom = state.positionAtIndex(replies.length - 1)! + heightOf('reply29') - clampedOffset;
+    return { rendered, pastEnd: native.offset - maxOffset, trailingBelowLastRow: native.viewport - lastRowBottom };
+  };
+  const reference = await open(() => { void list.current!.scrollToEnd({ animated: false }); });
+  const opened = await open(() => { void seekMobileMessageListEnd(list.current, false, 24); });
+  expect(reference.rendered).toContain('reply0');
+  expect([...opened.rendered].map(row => Number(row.slice(5))).sort((a, b) => a - b)[0]).toBeGreaterThanOrEqual(26);
+  expect(opened.rendered).toContain('reply29');
+  expect(opened.pastEnd).toBe(0);
+  expect(opened.trailingBelowLastRow).toBe(reference.trailingBelowLastRow);
+  expect(opened.trailingBelowLastRow).toBe(24 + (footer ? 40 : 0));
+  expect(failures).toEqual([]);
+});
+
+it('leaves later jumps to the end to the list once a row has been measured', async () => {
+  await renderList({ data: scrollingRows });
+  const handle = list.current!;
+  const scrollToEnd = vi.fn(async () => {});
+  const scrollToIndex = vi.fn(async () => {});
+  const seek = () => seekMobileMessageListEnd({ getState: handle.getState, scrollToEnd, scrollToIndex }, false, 0);
+  await layoutRows(['b']);
+  expect(handle.getState().sizes.size).toBeGreaterThan(0);
+  await seek();
+  expect(scrollToEnd).toHaveBeenCalledExactlyOnceWith({ animated: false });
+  expect(scrollToIndex).not.toHaveBeenCalled();
+});
+
+const rowsOf = (height: number, count: number, name: string) => Array.from({ length: count }, (_, index) => `${height}:${name}${index}`);
+const messageOf = (row: string) => heightOf(row) > 300 ? longReply(row)
+  : ({ key: row, type: 'message', message: { kind: 'assistant', body: '好' } }) as unknown as MobileMessageRenderItem;
+const blankHeight = () => {
+  const state = list.current!.getState();
+  const bottom = state.contentLength <= native.viewport ? state.contentLength : native.offset + native.viewport;
+  let covered = native.offset;
+  let blank = 0;
+  state.data.forEach((row: string, index: number) => {
+    const start = state.positionAtIndex(index)!;
+    if (!isMounted(row) || start + heightOf(row) <= covered || start >= bottom) return;
+    blank += Math.max(0, start - covered);
+    covered = Math.min(bottom, start + heightOf(row));
+  });
+  return Math.round(blank + Math.max(0, bottom - covered));
+};
+
+const screenTop = (index: number) => list.current!.getState().positionAtIndex(index)! - native.offset;
+const pastEnd = () => native.offset - Math.max(0, list.current!.getState().contentLength - native.viewport);
+
+const frame = async () => {
+  await advance(16);
+  if (pastEnd() > 0) await act(async () => { native.moveContent(-pastEnd()); });
+};
+
+async function openHistory(rows: string[], drawDistance: number, estimatedItemSize: number, seek: () => Promise<void> | undefined) {
+  native.viewport = 800; native.scrollEventDelay = 16;
+  const { LegendList } = await vi.importActual<typeof import('@legendapp/list/react-native')>(nativeEntry);
+  let commits = 0;
+  const landed: { blank: number; commits: number }[] = [];
+  const land = (seeking: Promise<void> | undefined) => { void Promise.resolve(seeking).then(() => { landed.push({ blank: blankHeight(), commits }); }); };
+  function History() {
+    useLayoutEffect(() => land(seek()), []);
+    return el(Profiler, { id: 'history', onRender: () => { commits += 1; } }, el(LegendList<string>, {
+      ref: list, data: rows, keyExtractor: (item: string) => item, recycleItems: false, drawDistance, estimatedItemSize,
+      maintainVisibleContentPosition: { data: true, size: true },
+      renderItem: ({ item }: { item: string }) => el('p', { 'data-row': item }, item),
+    }));
+  }
+  await act(async () => { root.render(el(History)); });
+  return {
+    landed,
+    jump: (index: number) => act(async () => { land(list.current!.scrollToIndex({ index, viewPosition: 0, viewOffset: 112, animated: false })); }),
+  };
+}
+
+const shortRowsBetweenLongReplies = [...rowsOf(900, 10, 'older'), ...rowsOf(60, 40, 'short'), ...rowsOf(900, 10, 'newer')];
+
+describe.each([400, 800])('with %i points rendered ahead', drawDistance => {
+  it('opens at a short row above long replies with the screen already full', async () => {
+    const opened = await openHistory(shortRowsBetweenLongReplies, drawDistance, estimateMobileEntryRowHeight([]),
+      () => list.current!.scrollToIndex({ index: 25, viewPosition: 0, viewOffset: 112, animated: false }));
+    for (let index = 0; index < 50; index++) await frame();
+    expect(opened.landed).toEqual([{ blank: 0, commits: expect.any(Number) }]);
+    expect(blankHeight()).toBe(0);
+    expect(screenTop(25)).toBe(112);
+    expect(failures).toEqual([]);
+  });
+
+  it('fills the screen when a history opened on long replies later jumps to short rows', async () => {
+    const opened = await openHistory(shortRowsBetweenLongReplies, drawDistance,
+      estimateMobileEntryRowHeight(shortRowsBetweenLongReplies.map(messageOf)),
+      () => seekMobileMessageListEnd(list.current, false, 0));
+    for (let index = 0; index < 50; index++) await frame();
+    expect(pastEnd()).toBe(0);
+    await opened.jump(25);
+    const frames: number[] = [];
+    for (let index = 0; index < 30; index++) { await frame(); if (opened.landed.length === 2) frames.push(blankHeight()); }
+    expect(frames.length).toBeGreaterThan(0);
+    expect(Math.max(...frames)).toBe(0);
+    expect(screenTop(25)).toBeGreaterThanOrEqual(0);
+    expect(screenTop(25) + 60).toBeLessThanOrEqual(native.viewport);
+    expect(failures).toEqual([]);
+  });
+
+  it.each([
+    ['one long reply under many short rows', [...rowsOf(900, 10, 'older'), ...rowsOf(60, 30, 'short'), '500:last']],
+    ['a reply taller than the screen under many short rows', [...rowsOf(60, 30, 'short'), '900:last']],
+    ['less than one screen', rowsOf(60, 3, 'only')],
+  ])('opens %s at the end with the screen full from the moment it lands', async (_name, rows) => {
+    const opened = await openHistory(rows, drawDistance, estimateMobileEntryRowHeight(rows.map(messageOf)),
+      () => seekMobileMessageListEnd(list.current, false, 0));
+    const frames: number[] = [];
+    for (let index = 0; index < 30; index++) { await frame(); if (opened.landed.length === 1) frames.push(blankHeight()); }
+    expect(frames.length).toBeGreaterThan(0);
+    expect(Math.max(...frames)).toBe(0);
+    expect(opened.landed).toEqual([{ blank: 0, commits: expect.any(Number) }]);
+    expect(isMounted(rows.at(-1)!)).toBe(true);
+    expect(pastEnd()).toBe(0);
+    expect(failures).toEqual([]);
+  });
 });

@@ -809,4 +809,37 @@ class ChatNotificationLifecycleTest {
     assertNull(backoff.disconnected(replaced))
     assertEquals(30_000L, backoff.disconnected(next))
   }
+
+  @Test
+  fun socketErrorRequestsAuthRefreshOnlyForAuthErrors() {
+    val authFailures = mutableListOf<String>()
+    var closes = 0
+
+    handleChatSocketError(
+      errCode = "RATE_LIMITED",
+      token = "tok-a",
+      onAuthFailure = { authFailures.add(it) },
+      closeForReconnect = { closes += 1 },
+    )
+    assertEquals(emptyList<String>(), authFailures)
+    assertEquals(1, closes)
+
+    handleChatSocketError(
+      errCode = resolveChatSocketErrorCode(nestedCode = "TOKEN_EXPIRED", topLevelCode = ""),
+      token = "tok-a",
+      onAuthFailure = { authFailures.add(it) },
+      closeForReconnect = { closes += 1 },
+    )
+    assertEquals(listOf("tok-a"), authFailures)
+    assertEquals(2, closes)
+
+    handleChatSocketError(
+      errCode = resolveChatSocketErrorCode(nestedCode = null, topLevelCode = "INVALID_TOKEN"),
+      token = "tok-b",
+      onAuthFailure = { authFailures.add(it) },
+      closeForReconnect = { closes += 1 },
+    )
+    assertEquals(listOf("tok-a", "tok-b"), authFailures)
+    assertEquals(3, closes)
+  }
 }

@@ -16,7 +16,6 @@ import { untrustedTransportDevicesStore } from '@/features/device-link/untrusted
 
 import {
   useContext,
-  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -50,6 +49,7 @@ import { cn } from '@/lib/utils';
 import { useStableCallback } from '@/hooks/useStableCallback';
 import { useSidebarSessionScope, useSidebarSessionStatus } from './SessionNotificationProvider';
 import { toast } from '@/lib/toast';
+import { useRestoredAwaitingQuestions } from '@/lib/restoredAwaitingQuestions';
 import { createScheduleRunRetryConfirmation } from './sidebar/scheduleRunRetryConfirmation';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerPushCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { useCCSessions } from '@/hooks/useCCSessions';
@@ -1057,6 +1057,59 @@ const CONFIRM_INITIAL: ConfirmState = {
   session: undefined,
 };
 
+function scopeInboxSessionsForSelection(
+  allSessionsForAttention: Session[],
+  remoteProjectSessions: Session[],
+  selection: Parameters<typeof selectVisibleSessions>[2],
+  hiddenProjectKeys: Parameters<typeof sidebarSessionsWithHiddenProjectsAsDialogues>[1],
+  projectKeyScope: Parameters<typeof sidebarSessionsWithHiddenProjectsAsDialogues>[2],
+): Session[] {
+  const scoped = selectVisibleSessions(allSessionsForAttention, remoteProjectSessions, selection)
+    .filter(session => isTaskListSession(session)
+      && session.status !== 'deleted'
+      && (!session.deviceLinkDeviceId || !isSharedTaskPeer(session.deviceLinkDeviceId)));
+  return sidebarSessionsWithHiddenProjectsAsDialogues(scoped, hiddenProjectKeys, projectKeyScope);
+}
+
+function filterInboxSessionsForSidebar(
+  scoped: Session[],
+  inboxFilter: Parameters<typeof filterSidebarTasks>[1],
+  taskCreatorIndex: Parameters<typeof filterSidebarTasks>[2],
+  pluginSources: Parameters<typeof matchesPluginSessionSource>[1],
+  inboxHideAttentionSignals: Parameters<typeof filterSidebarTasks>[4],
+): Session[] {
+  return filterSidebarTasks(
+    scoped,
+    inboxFilter,
+    taskCreatorIndex,
+    undefined,
+    inboxHideAttentionSignals,
+  ).filter(session => matchesPluginSessionSource(session, pluginSources));
+}
+
+function selectInboxRowsFromGroups(
+  grouped: ReturnType<typeof useProjectGroups>,
+  teammatesElsewhere: Parameters<typeof withoutTeammateProjectsElsewhere>[1],
+  hiddenProjectKeys: Parameters<typeof visibleSidebarProjects>[1],
+  projectKeyScope: Parameters<typeof visibleSidebarProjects>[2],
+  inboxFilter: ExpandedProps['filter']['inbox'],
+  inboxProjectComparisonKeys: ReturnType<typeof buildProjectKeyComparisonSet> | null,
+): Session[] {
+  const projects = visibleSidebarProjects(
+    withoutTeammateProjectsElsewhere(grouped.projects, teammatesElsewhere),
+    hiddenProjectKeys, projectKeyScope,
+  ).filter(project =>
+    (inboxProjectComparisonKeys === null || isTeammateProjectPath(project.workingDir)
+      || projectKeyComparisonSetHas(inboxProjectComparisonKeys, project.projectKey, projectKeyScope)));
+  const scoped = [
+    ...projects.flatMap(project => project.sessions),
+    ...(inboxFilter.projectsAsSet === null || inboxFilter.projectsAsSet.has(DIALOGUE_FILTER_KEY) ? grouped.dialogues : []),
+    ...(inboxFilter.projects === 'all' ? grouped.unclassified : []),
+  ];
+  const inboxVendorPredicate = harnessFilterPredicate(inboxFilter.vendor);
+  return inboxVendorPredicate ? scoped.filter(inboxVendorPredicate) : scoped;
+}
+
 function ExpandedView({
   sessionsHook,
   allSessionsForAttention,
@@ -1361,6 +1414,7 @@ function ExpandedView({
     return new Set([...withOrcaLeads, ...unreadScheduleSessionIds, ...unreadPluginPageIds]);
   }, [notifications, orcaLeadWorkerAttention, unreadScheduleSessionIds, unreadPluginPageIds]);
   const remoteActivityRevision = useRemoteSessionActivityRevision('phase');
+  const restoredAwaitingQuestions = useRestoredAwaitingQuestions();
 
   const markAutomationSessionRunsRead = useStableCallback(
     (sessionId: string, deviceId?: string | null) => {
@@ -1635,31 +1689,17 @@ function ExpandedView({
   }, [deviceView, taskListMode, selectedMachineId, activityFilteredSessions, sessions, remoteProjectSessions,
     filter.status, effectiveIncludeArchived, hiddenProjectKeys, projectKeyScope, hideAutomations,
     hideIm, hideTaskCreated, hideGroupChat, creators, lastActivity, taskCreatorIndex, filter.pluginSources, tasksHideAttentionSignals]);
-  const scopeInboxSessions = useCallback((selection: typeof selectedMachineId) => {
-    const scoped = selectVisibleSessions(allSessionsForAttention, remoteProjectSessions, selection)
-      .filter(session => isTaskListSession(session)
-        && session.status !== 'deleted'
-        && (!session.deviceLinkDeviceId || !isSharedTaskPeer(session.deviceLinkDeviceId)));
-    return sidebarSessionsWithHiddenProjectsAsDialogues(scoped, hiddenProjectKeys, projectKeyScope);
-  }, [allSessionsForAttention, remoteProjectSessions, hiddenProjectKeys, projectKeyScope]);
   const statusIndependentSidebarSessions = useMemo(
-    () => scopeInboxSessions(selectedMachineId),
-    [scopeInboxSessions, selectedMachineId],
-  );
-  const filterInboxSessions = useCallback(
-    (scoped: Session[]) => filterSidebarTasks(
-      scoped,
-      inboxFilter,
-      taskCreatorIndex,
-      undefined,
-      inboxHideAttentionSignals,
-    )
-      .filter(session => matchesPluginSessionSource(session, filter.pluginSources)),
-    [inboxFilter, taskCreatorIndex, filter.pluginSources, inboxHideAttentionSignals],
+    () => scopeInboxSessionsForSelection(
+      allSessionsForAttention, remoteProjectSessions, selectedMachineId, hiddenProjectKeys, projectKeyScope,
+    ),
+    [allSessionsForAttention, remoteProjectSessions, selectedMachineId, hiddenProjectKeys, projectKeyScope],
   );
   const inboxSourceSessions = useMemo(
-    () => filterInboxSessions(statusIndependentSidebarSessions),
-    [filterInboxSessions, statusIndependentSidebarSessions],
+    () => filterInboxSessionsForSidebar(
+      statusIndependentSidebarSessions, inboxFilter, taskCreatorIndex, filter.pluginSources, inboxHideAttentionSignals,
+    ),
+    [statusIndependentSidebarSessions, inboxFilter, taskCreatorIndex, filter.pluginSources, inboxHideAttentionSignals],
   );
   const isInboxTeammateTask = isTeammateOwnInboxTask;
   const inboxGroups = useProjectGroups(inboxSourceSessions, projectAliases.aliases, true,
@@ -2134,32 +2174,35 @@ function ExpandedView({
       [...inboxFilter.projectsAsSet].filter(key => key !== DIALOGUE_FILTER_KEY), projectKeyScope),
     [inboxFilter.projectsAsSet, projectKeyScope],
   );
-  const selectInboxRows = useCallback((grouped: typeof inboxGroups) => {
-    const projects = visibleSidebarProjects(
-      withoutTeammateProjectsElsewhere(grouped.projects, teammatesElsewhere),
-      hiddenProjectKeys, projectKeyScope,
-    ).filter(project =>
-      (inboxProjectComparisonKeys === null || isTeammateProjectPath(project.workingDir)
-        || projectKeyComparisonSetHas(inboxProjectComparisonKeys, project.projectKey, projectKeyScope)));
-    const scoped = [
-      ...projects.flatMap(project => project.sessions),
-      ...(inboxFilter.projectsAsSet === null || inboxFilter.projectsAsSet.has(DIALOGUE_FILTER_KEY) ? grouped.dialogues : []),
-      ...(inboxFilter.projects === 'all' ? grouped.unclassified : []),
-    ];
-    const inboxVendorPredicate = harnessFilterPredicate(inboxFilter.vendor);
-    return inboxVendorPredicate ? scoped.filter(inboxVendorPredicate) : scoped;
-  }, [teammatesElsewhere, hiddenProjectKeys, projectKeyScope,
-    inboxFilter, inboxProjectComparisonKeys]);
-  const inboxSessions = useMemo(() => selectInboxRows(inboxGroups), [selectInboxRows, inboxGroups]);
+  const inboxSessions = useMemo(
+    () => selectInboxRowsFromGroups(
+      inboxGroups, teammatesElsewhere, hiddenProjectKeys, projectKeyScope, inboxFilter, inboxProjectComparisonKeys,
+    ),
+    [inboxGroups, teammatesElsewhere, hiddenProjectKeys, projectKeyScope, inboxFilter, inboxProjectComparisonKeys],
+  );
   const inboxLampsShown = taskListMode === 'inbox' && deviceView === 'devices';
   const lampsNeedOtherDevices = inboxLampsShown && selectedMachineId !== MACHINE_ALL;
   const lampScopeSessions = useMemo(
-    () => lampsNeedOtherDevices ? scopeInboxSessions(MACHINE_ALL) : statusIndependentSidebarSessions,
-    [lampsNeedOtherDevices, scopeInboxSessions, statusIndependentSidebarSessions],
+    () => lampsNeedOtherDevices
+      ? scopeInboxSessionsForSelection(
+          allSessionsForAttention, remoteProjectSessions, MACHINE_ALL, hiddenProjectKeys, projectKeyScope,
+        )
+      : statusIndependentSidebarSessions,
+    [
+      lampsNeedOtherDevices, allSessionsForAttention, remoteProjectSessions,
+      hiddenProjectKeys, projectKeyScope, statusIndependentSidebarSessions,
+    ],
   );
   const lampSourceSessions = useMemo(
-    () => lampsNeedOtherDevices ? filterInboxSessions(lampScopeSessions) : inboxSourceSessions,
-    [lampsNeedOtherDevices, filterInboxSessions, lampScopeSessions, inboxSourceSessions],
+    () => lampsNeedOtherDevices
+      ? filterInboxSessionsForSidebar(
+          lampScopeSessions, inboxFilter, taskCreatorIndex, filter.pluginSources, inboxHideAttentionSignals,
+        )
+      : inboxSourceSessions,
+    [
+      lampsNeedOtherDevices, lampScopeSessions, inboxFilter, taskCreatorIndex,
+      filter.pluginSources, inboxHideAttentionSignals, inboxSourceSessions,
+    ],
   );
   const lampInboxGroups = useProjectGroups(lampSourceSessions, projectAliases.aliases, true,
     undefined, localPlatform, lampsNeedOtherDevices ? undefined : inboxGroups, projectAliasMembers);
@@ -2168,14 +2211,21 @@ function ExpandedView({
     lampsNeedOtherDevices && pinnedProjectComparisonKeys.size > 0 ? undefined : allProjectGroups,
     projectAliasMembers);
   const inboxDeviceLampSessions = useMemo(() => inboxLampsShown ? [
-    ...(lampsNeedOtherDevices ? selectInboxRows(lampInboxGroups) : inboxSessions)
-      .filter(session => session.status !== 'archived'),
+    ...(lampsNeedOtherDevices
+      ? selectInboxRowsFromGroups(
+          lampInboxGroups, teammatesElsewhere, hiddenProjectKeys, projectKeyScope, inboxFilter, inboxProjectComparisonKeys,
+        )
+      : inboxSessions
+    ).filter(session => session.status !== 'archived'),
     ...lampScopeSessions.filter(session => session.pinnedAt != null),
     ...visibleSidebarProjects(lampPinnedGroups.projects, hiddenProjectKeys, projectKeyScope)
       .filter(project => projectKeyComparisonSetHas(pinnedProjectComparisonKeys, project.projectKey, projectKeyScope))
       .flatMap(project => pinnedProjectDisplaySessions(project.sessions, 'inbox')),
-  ] : EMPTY_DEVICE_LAMP_SESSIONS, [inboxLampsShown, lampsNeedOtherDevices, inboxSessions, selectInboxRows, lampInboxGroups, lampScopeSessions,
-    lampPinnedGroups, hiddenProjectKeys, projectKeyScope, pinnedProjectComparisonKeys]);
+  ] : EMPTY_DEVICE_LAMP_SESSIONS, [
+    inboxLampsShown, lampsNeedOtherDevices, inboxSessions, lampInboxGroups,
+    teammatesElsewhere, hiddenProjectKeys, projectKeyScope, inboxFilter, inboxProjectComparisonKeys,
+    lampScopeSessions, lampPinnedGroups, pinnedProjectComparisonKeys,
+  ]);
   const deviceLamps = useMemo(
     () => aggregateDeviceLamps(taskListMode === 'inbox' ? inboxDeviceLampSessions : deviceLampSessions, {
       runningSessionIds: displayRunningSessionIds,
@@ -2183,7 +2233,7 @@ function ExpandedView({
       attentionKinds,
       urgentSessionIds: urgentSet,
     }),
-    [taskListMode, inboxDeviceLampSessions, deviceLampSessions, displayRunningSessionIds, sidebarNotifications, attentionKinds, urgentSet, remoteActivityRevision],
+    [taskListMode, inboxDeviceLampSessions, deviceLampSessions, displayRunningSessionIds, sidebarNotifications, attentionKinds, urgentSet, remoteActivityRevision, restoredAwaitingQuestions],
   );
 
   const inboxLocalUrgentSessionIds = useMemo(() => new Set(
@@ -2307,12 +2357,11 @@ function ExpandedView({
 
   const [selectedSessionIds, setSelectedSessionIds] = useState<Set<string>>(() => new Set());
   const selectionAnchorSessionIdRef = useRef<string | null>(null);
-  const setSelectionAnchorSessionId = useCallback(
+  const setSelectionAnchorSessionId = useStableCallback(
     (next: string | null | ((prev: string | null) => string | null)) => {
       selectionAnchorSessionIdRef.current =
         typeof next === 'function' ? next(selectionAnchorSessionIdRef.current) : next;
     },
-    [],
   );
   const activeSessionIdRef = useRef(activeSessionId);
   activeSessionIdRef.current = activeSessionId;
@@ -4645,6 +4694,7 @@ function RailPanels({
   );
 
   const remoteActivityRevision = useRemoteSessionActivityRevision('phase');
+  const restoredAwaitingQuestions = useRestoredAwaitingQuestions();
   const railRunningActivityAtByRow = useSidebarRunningActivity(sortBy !== 'created');
   const cindyMakeSessions = useMemo(() => {
     const running = new Set(runningSessionIds);

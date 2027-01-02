@@ -30,6 +30,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   fs.rmSync(mocks.userDataPath, { recursive: true, force: true });
 });
 
@@ -126,4 +127,86 @@ it('round-trips a complete active and detached preference snapshot', async () =>
       displayName: 'Mi Monitor',
     }),
   ]);
+});
+
+function failReadsOfSettingsFile(code: string) {
+  const original = fs.readFileSync as (...args: unknown[]) => unknown;
+  let failing = true;
+  vi.spyOn(fs, 'readFileSync').mockImplementation(((target: unknown, ...rest: unknown[]) => {
+    if (failing && target === settingsFilePath()) throw Object.assign(new Error(`${code}: simulated`), { code });
+    return original(target, ...rest);
+  }) as never);
+  return { recover: () => { failing = false; } };
+}
+
+const savedLayout = JSON.stringify({
+  displays: { 1: { compactContentWidth: 300 }, 2: { compactContentWidth: 410 } },
+  detachedDisplays: [],
+});
+
+it.each(['EBUSY', 'EPERM', 'EACCES'])('keeps the layout file when reading it fails with %s', async (code) => {
+  fs.writeFileSync(settingsFilePath(), savedLayout);
+  failReadsOfSettingsFile(code);
+  const store = await import('../layoutPreferenceStore.js');
+
+  expect(store.readAgentIslandLayoutPreferences().size).toBe(0);
+  vi.restoreAllMocks();
+  expect(fs.readFileSync(settingsFilePath(), 'utf-8')).toBe(savedLayout);
+});
+
+it('refuses a single-display write while the file is still unreadable and leaves it untouched', async () => {
+  fs.writeFileSync(settingsFilePath(), savedLayout);
+  failReadsOfSettingsFile('EBUSY');
+  const store = await import('../layoutPreferenceStore.js');
+  store.readAgentIslandLayoutPreferences();
+
+  expect(() => store.writeAgentIslandLayoutPreference(1, { compactContentWidth: 320 })).toThrow(/unreadable/);
+  vi.restoreAllMocks();
+  expect(fs.readFileSync(settingsFilePath(), 'utf-8')).toBe(savedLayout);
+});
+
+it('refuses a write that is the first use of an unreadable file', async () => {
+  fs.writeFileSync(settingsFilePath(), savedLayout);
+  failReadsOfSettingsFile('EBUSY');
+  const store = await import('../layoutPreferenceStore.js');
+
+  expect(() => store.writeAgentIslandLayoutPreference(1, { compactContentWidth: 320 })).toThrow(/unreadable/);
+  expect(() => store.writeAgentIslandLayoutPreferences(new Map(), [])).toThrow(/unreadable/);
+  vi.restoreAllMocks();
+  expect(fs.readFileSync(settingsFilePath(), 'utf-8')).toBe(savedLayout);
+});
+
+it('merges a single-display write into the real file once it can be read again', async () => {
+  fs.writeFileSync(settingsFilePath(), savedLayout);
+  const failure = failReadsOfSettingsFile('EPERM');
+  const store = await import('../layoutPreferenceStore.js');
+  store.readAgentIslandLayoutPreferences();
+  failure.recover();
+
+  store.writeAgentIslandLayoutPreference(1, { compactContentWidth: 320 });
+
+  const persisted = JSON.parse(fs.readFileSync(settingsFilePath(), 'utf-8')) as {
+    displays: Record<string, AgentIslandLayoutPreference>;
+  };
+  expect(persisted.displays['1']).toEqual({ compactContentWidth: 320 });
+  expect(persisted.displays['2']).toEqual({ compactContentWidth: 410 });
+});
+
+it('refuses to replace the whole file from preferences that were read while it was unreadable', async () => {
+  fs.writeFileSync(settingsFilePath(), savedLayout);
+  const failure = failReadsOfSettingsFile('EACCES');
+  const store = await import('../layoutPreferenceStore.js');
+  const stalePreferences = store.readAgentIslandLayoutPreferences();
+  failure.recover();
+
+  expect(() => store.writeAgentIslandLayoutPreferences(stalePreferences, [])).toThrow(/refusing to replace/);
+  expect(fs.readFileSync(settingsFilePath(), 'utf-8')).toBe(savedLayout);
+});
+
+it('still deletes a layout file whose content is broken', async () => {
+  fs.writeFileSync(settingsFilePath(), '{broken');
+  const store = await import('../layoutPreferenceStore.js');
+
+  expect(store.readAgentIslandLayoutPreferences().size).toBe(0);
+  expect(fs.existsSync(settingsFilePath())).toBe(false);
 });

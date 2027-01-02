@@ -278,6 +278,51 @@ it.each([
     expect(halt).toHaveBeenCalled();
   } finally { stop(); }
 });
+it.each([
+  { late: 'an older listing of the task', lists: true },
+  { late: 'an older listing without the task', lists: false },
+])('ignores $late that arrives after a newer listing of the same admission', async ({ lists }) => {
+  const older = { sharedTaskId: receipt.resourceId, sessionId: 'remote-session', hostDeviceId: 'host', ownerAccountId: 'remote-owner', title: 'Older', revision: 1 };
+  const newer = { ...older, title: 'Newer', revision: 2 };
+  let page: Record<string, unknown> = { sharedTasks: [older] };
+  const held: PromiseWithResolvers<Response>[] = [];
+  let hold = false;
+  fake.http.mockImplementation(async (url: string, init: RequestInit) => {
+    if (url.endsWith('/join')) return admitted();
+    if (hold && (init.method ?? 'GET') === 'GET' && url.endsWith('/sharing/shared-tasks')) {
+      const pending = Promise.withResolvers<Response>(); held.push(pending); return pending.promise;
+    }
+    return Response.json(page);
+  });
+  const list = () => requestMobileAgentNetSharedTask('/api/device-link/shared-tasks', { method: 'GET' }, context, vi.fn()) as
+    Promise<{ sharedTasks: unknown[]; unavailableSharedTaskIds: string[] }>;
+  await joinMobileAgentNetSharedTask(link(), 'Guest', context);
+  const options = { getWsUrl: () => 'wss://unavailable.example.test', getToken: async () => null,
+    createWebSocket: () => { throw new Error('PRIMARY_MUST_NOT_BE_REQUIRED'); },
+    getHello: () => ({ deviceName: 'Phone', platform: 'test', appVersion: '1', remoteControlEnabled: false, busy: false }) };
+  const primary = new RoutedDeviceLinkClient(options), stop = bindMobileAgentNetSharing(primary, options, context);
+  const peer = sharedTaskHostPeer(receipt.resourceId, 'host');
+  try {
+    await expect(list()).resolves.toMatchObject({ sharedTasks: [older] });
+    await vi.waitFor(() => expect(primary.connectionFor(peer)).not.toBe(primary), { interval: 1 });
+    const halt = vi.spyOn(primary.connectionFor(peer), 'stop');
+    hold = true;
+    const first = list();
+    await vi.waitFor(() => expect(held).toHaveLength(1), { interval: 1 });
+    const second = list();
+    await vi.waitFor(() => expect(held).toHaveLength(2), { interval: 1 });
+    hold = false;
+    held[1].resolve(Response.json({ sharedTasks: [newer] }));
+    await expect(second).resolves.toMatchObject({ sharedTasks: [newer] });
+    held[0].resolve(Response.json({ sharedTasks: lists ? [older] : [] }));
+    await first;
+    expect(halt).not.toHaveBeenCalled();
+
+    page = { sharedTasks: [], unavailableSharedTaskIds: [receipt.resourceId] };
+    await expect(list()).resolves.toMatchObject({ sharedTasks: [newer], unavailableSharedTaskIds: [receipt.resourceId] });
+    expect(halt).not.toHaveBeenCalled();
+  } finally { stop(); }
+});
 it('only retains an unlisted guest peer while its own origin is incomplete and has not confirmed removal', async () => {
   let page: Record<string, unknown> = { sharedTasks: [], unavailableSharedTaskIds: [receipt.resourceId] };
   fake.http.mockImplementation(async (url: string) => url.endsWith('/join') ? admitted() : Response.json(page));

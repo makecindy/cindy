@@ -47,6 +47,8 @@ sources:
   - "apps/desktop/src/main/worktree/projectCheckoutCore.ts"
   - "apps/desktop/src/main/worktree/WorktreeManager.ts"
   - "apps/desktop/src/main/worktree/checkoutAdviceCore.ts"
+  - "apps/desktop/src/main/worktree/checkout.ts"
+  - "apps/desktop/src/main/worktree/checkoutCore.ts"
   - "apps/desktop/src/main/worktree/hibernateWorktreeCore.ts"
   - "apps/desktop/src/main/maker-ipc/workingDirectoryPreflight.ts"
   - "apps/desktop/src/main/hook-control/session-runner.ts"
@@ -138,6 +140,8 @@ verifiedRevision: 67b245a2283bc8b05c34e6f3fcdbd201b85ab8f3
 3. Review the result in the task and send follow-up instructions there. For work with several steps, give a completion condition, such as “continue until these three tests pass”.
 
 For long-running work across projects, see [Coordinate tasks across projects](/docs/en/work/parallel-tasks/) to learn how to report results, review them and take over unfinished work.
+
+On desktop, **Save and switch** stops before stashing changes in the parent repository if a submodule has uncommitted changes or untracked files. Handle those files in the submodule and try again.
 
 On desktop, the input box is centered by default in a new chat. To keep it at the bottom before and after sending your first message, choose **Bottom** under **Settings → Appearance → New chat input position**. Task suggestions or setup instructions appear above the input box. Scroll to see them in a smaller window.
 
@@ -244,7 +248,7 @@ Select a model beside the message box and send your next message. If the engine 
 
 On desktop, if Cindy can’t verify how much context your Pi task uses, your message stays in the queue. Cindy can’t confirm that the context fits the target model. The notice identifies the current and target models when their names are available. Click **Select a model and provider** and choose the original model or one with an equally large or larger context window. Retry the queued message when you’re ready. To use a smaller window, start a new task. A buddy’s main conversation is a long-lived shared session, so starting a new task is not a workaround; open buddy settings and choose **Restart buddy** to rebuild the context (conversation history and pending messages are kept, and the failed pending model switch is cleared), then choose an available model or one with a smaller context window and send again.
 
-When you choose a model on your phone or desktop for an existing remote Claude Code session, the picker shows both Cindy versions if the session host and the computer providing the model are online and report different versions. When browsing models from multiple computers, check the model or favorite row for version differences. If the remote catalog is out of date or Cindy can’t verify the context window, the picker marks the window as unverified. You can still select the model, but the switch may fail when you send a message. A version difference alone does not mean the switch will fail.
+When you choose a model on your phone or desktop for an existing remote Claude Code session, the picker marks a model or favorite row as having an unverified context window if the remote catalog is out of date or Cindy can’t verify the window. On those unverified rows, it also shows both Cindy versions when the session host and the computer providing the model are online and report different versions. Models with verified context windows do not show version differences in the picker. You can still select a model with an unverified window, but the switch may fail when you send a message.
 
 If sending fails after you switch remote models across devices, check the queue notice. For context window errors, mobile and desktop also show any known version difference. If the remote catalog is out of date, wait for it to refresh before retrying. If Cindy can’t check the catalog or verify the target model’s context window, tap **Change Model** on your phone or click **Select a model and provider** on desktop. Select the previous model or one with a verified context window. If the message is still queued, tap **Retry Send** on your phone or click **Retry** on desktop. Retrying without changing models repeats the same selection.
 
@@ -312,10 +316,6 @@ After the first reply finishes in your main one-to-one chat with a buddy, use **
 ## Merge queued messages
 
 In a local task on desktop, open a queued message’s menu and choose **Merge into previous message**. This option appears only when adjacent messages can be sent together. Replies to async questions stay queued separately, and consecutive merges do not cross them.
-
-## Edit the latest queued message with Up Arrow
-
-In a desktop task, press `↑` when the input box is completely empty (no text, chips, quotes or attachments) and you are not browsing history or editing another queued message. Cindy opens the latest editable queued message for editing with the caret at the end, matching **Edit** in the message menu. When no queued message is editable, `↑` browses input history as before. Pressing `↑` while editing a queued message leaves your edit in place.
 
 ## Collapse a long update
 

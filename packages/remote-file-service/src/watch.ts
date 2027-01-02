@@ -1,4 +1,4 @@
-import { watch as fsWatch, promises as fs, type FSWatcher } from 'node:fs';
+import { watch as fsWatch, promises as fs } from 'node:fs';
 import path from 'node:path';
 import {
   createEventIgnoreMatcher,
@@ -32,7 +32,7 @@ function isAlwaysIgnoredDirItself(relPath: string): boolean {
 
 export interface RemoteFileTreeEvent {
   workdir: string;
-  type: 'add' | 'change' | 'unlink';
+  type: 'add' | 'change' | 'unlink' | 'rescan';
   relPath: string;
 }
 
@@ -41,7 +41,7 @@ interface RebuildToken {
 }
 
 interface WatchEntry {
-  watcher: FSWatcher;
+  watcher: ReturnType<WorkdirWatchFn>;
   matcher: Matcher;
   hideMetaFiles: boolean;
   showIgnoredDirs: boolean;
@@ -72,7 +72,14 @@ function sameWatchOptions(a: WatchFilterOptions, b: WatchFilterOptions): boolean
   return a.hideMetaFiles === b.hideMetaFiles && a.showIgnoredDirs === b.showIgnoredDirs;
 }
 
+export type WorkdirWatchFn = (
+  workdir: string,
+  options: { recursive: true },
+  listener: (event: string, filename: string | null) => void,
+) => { close(): void; on(event: 'error', listener: (error: Error) => void): unknown };
+
 const COALESCE_MS = 50;
+const RESCAN_INTERVAL_MS = 60_000;
 
 const RECONCILE_RETRY_BASE_MS = 500;
 const RECONCILE_RETRY_MAX_MS = 8_000;
@@ -87,11 +94,15 @@ export class WorkdirWatchManager {
   private readonly retryTimers = new Map<string, NodeJS.Timeout>();
   private readonly retryAttempts = new Map<string, number>();
   private readonly rebuildTokens = new Map<string, RebuildToken>();
+  private readonly rescans = new Map<string, { owed: boolean; timer: NodeJS.Timeout }>();
 
   private static readonly DEFAULT_CONSUMER = 'default';
   private readonly emit: (event: RemoteFileTreeEvent) => void;
 
-  constructor(emit: (event: RemoteFileTreeEvent) => void) {
+  constructor(
+    emit: (event: RemoteFileTreeEvent) => void,
+    private readonly watch: WorkdirWatchFn = (workdir, options, listener) => fsWatch(workdir, options, listener),
+  ) {
     this.emit = emit;
   }
 
@@ -119,7 +130,11 @@ export class WorkdirWatchManager {
           current.options = current.committed;
         } else {
           this.desired.get(workdir)?.delete(consumerId);
-          if (this.desired.get(workdir)?.size === 0) this.desired.delete(workdir);
+          if (this.desired.get(workdir)?.size === 0) {
+            this.desired.delete(workdir);
+            this.clearReconcileRetry(workdir);
+            this.clearRescan(workdir);
+          }
         }
       }
       void this.reconcile(workdir)
@@ -141,6 +156,8 @@ export class WorkdirWatchManager {
       }
       const want = this.effectiveOptions(workdir);
       if (!want) {
+        this.clearReconcileRetry(workdir);
+        this.clearRescan(workdir);
         this.invalidateRebuildToken(workdir);
         this.closeEntry(workdir);
         return;
@@ -221,7 +238,7 @@ export class WorkdirWatchManager {
     }
 
     const entry: WatchEntry = {
-      watcher: null as unknown as FSWatcher,
+      watcher: null as unknown as ReturnType<WorkdirWatchFn>,
       matcher,
       hideMetaFiles: opts.hideMetaFiles,
       showIgnoredDirs: opts.showIgnoredDirs,
@@ -230,8 +247,12 @@ export class WorkdirWatchManager {
       closed: false,
       rebuildToken: null,
     };
-    const watcher = fsWatch(workdir, { recursive: true }, (eventType, filename) => {
-      if (!filename || entry.closed) return;
+    const watcher = this.watch(workdir, { recursive: true }, (eventType, filename) => {
+      if (entry.closed) return;
+      if (filename === null) {
+        this.requestRescan(workdir);
+        return;
+      }
       void this.handleRaw(workdir, entry, eventType, filename.toString());
     });
     watcher.on('error', (err) => {
@@ -275,9 +296,32 @@ export class WorkdirWatchManager {
       this.desired.delete(workdir);
     }
     this.clearReconcileRetry(workdir);
+    this.clearRescan(workdir);
     this.invalidateRebuildToken(workdir);
     if (this.starting.has(workdir)) this.stopDuringStart.add(workdir);
     this.closeEntry(workdir);
+  }
+
+  private requestRescan(workdir: string): void {
+    if (!this.desired.has(workdir)) return;
+    const recent = this.rescans.get(workdir);
+    if (recent) {
+      recent.owed = true;
+      return;
+    }
+    const timer = setTimeout(() => {
+      const owed = this.rescans.get(workdir)?.owed;
+      this.rescans.delete(workdir);
+      if (owed) this.requestRescan(workdir);
+    }, RESCAN_INTERVAL_MS);
+    timer.unref?.();
+    this.rescans.set(workdir, { owed: false, timer });
+    this.emit({ workdir, type: 'rescan', relPath: '' });
+  }
+
+  private clearRescan(workdir: string): void {
+    clearTimeout(this.rescans.get(workdir)?.timer);
+    this.rescans.delete(workdir);
   }
 
   private invalidateRebuildToken(workdir: string): void {
@@ -330,6 +374,7 @@ export class WorkdirWatchManager {
     for (const timer of this.retryTimers.values()) clearTimeout(timer);
     this.retryTimers.clear();
     this.retryAttempts.clear();
+    for (const workdir of [...this.rescans.keys()]) this.clearRescan(workdir);
     for (const workdir of [...this.starting.keys()]) this.stopDuringStart.add(workdir);
     for (const workdir of [...this.entries.keys()]) this.closeEntry(workdir);
   }

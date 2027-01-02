@@ -44,8 +44,21 @@ describe('classifyVisionCapability', () => {
     'deepseek-v4.1-flash-free',
     'DeepSeek-V4.1-Flash-Ultra-Fast[1m]',
     'deepseek/DeepSeek-V4-1-Flash-Economy-261214:batch',
+    'deepseek-ai/deepseek-v4.1-flash',
+    'deepseek-ai/DeepSeek-V4.1-Flash',
+    'deepseek-ai/deepseek-v4-flash',
+    'deepseek-ai/deepseek-v4-1-flash-261214',
+    'deepseek-ai/DeepSeek-V4-1-Flash-Economy-261214:batch',
+    'codex/deepseek-ai/DeepSeek-V4.1-Flash[1m]',
   ])('recognizes image input for %s', (id) => {
     expect(classifyVisionCapability(id)).toBe('vision');
+  });
+
+  it('keeps deepseek-ai/ text-only variants out of the Flash aliases', () => {
+    expect(classifyVisionCapability('deepseek-ai/deepseek-v4-pro')).toBe('no-vision');
+    expect(classifyVisionCapability('deepseek-ai/deepseek-v4.1-flash-text')).toBe('no-vision');
+    expect(classifyVisionCapability('deepseek-ai/deepseek-v4-flash-260425')).toBe('no-vision');
+    expect(classifyVisionCapability('deepseek-ai/deepseek-v4-1-flash-270101')).toBe('no-vision');
   });
 
   it('keeps other DeepSeek V4 models and text-only variants out of the Flash aliases', () => {

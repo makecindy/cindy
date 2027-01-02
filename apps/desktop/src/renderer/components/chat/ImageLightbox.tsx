@@ -694,7 +694,7 @@ function ImageLightboxContent({
     setIsAnnotating(false);
     drawingPointerIdRef.current = null;
     editor.reset(editableItemStrokes(galleryItems[index], failedAnnotationSourcesRef.current));
-    setNaturalSize(null);
+    setNaturalSize((size) => (size?.src === currentSrc ? size : null));
   }, [index, resetViewport]);
 
   useEffect(() => {
@@ -805,7 +805,7 @@ function ImageLightboxContent({
     const rect = overlay.getBoundingClientRect();
     const point = {
       cx: e.clientX - rect.left - rect.width / 2,
-      cy: e.clientY - rect.top - rect.height / 2,
+      cy: e.clientY - rect.top - (rect.height - imageBottomInset) / 2,
     };
     applyViewport(
       zoomAtPoint(current, point, IMAGE_DOUBLE_CLICK_SCALE, IMAGE_MIN_SCALE, LIGHTBOX_MAX_SCALE),

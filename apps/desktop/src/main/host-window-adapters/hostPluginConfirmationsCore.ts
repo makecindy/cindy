@@ -43,6 +43,8 @@ export interface HostPluginConfirmationsBridgeDeps<TWindow, TSender> {
   readOwner(): HostIpcOwnerStamp | null | undefined;
   findDocumentWindow(documentId: string): TWindow | undefined;
   getFallbackWindow(): TWindow | null | undefined;
+  getMainWindow(): TWindow | null | undefined;
+  isSecondaryWindow(window: TWindow): boolean;
   isTrustedWindow(window: TWindow | null | undefined): window is TWindow;
   isWindowDestroyed(window: TWindow): boolean;
   matchesSender(window: TWindow, sender: TSender): boolean;
@@ -249,7 +251,8 @@ export function createHostPluginConfirmationsBridge<TWindow extends object, TSen
     }
 
     if (!GLOBAL_ALLOWED_REQUESTS.has(channel)) return false;
-    const fallback = deps.getFallbackWindow();
+    const focused = deps.getFallbackWindow();
+    const fallback = focused && deps.isSecondaryWindow(focused) ? focused : deps.getMainWindow();
     if (deps.isTrustedWindow(fallback) && !deps.isWindowDestroyed(fallback)) {
       if (!watchedWindows.has(fallback)) {
         watchedWindows.add(fallback);

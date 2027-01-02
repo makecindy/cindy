@@ -93,6 +93,7 @@ export interface ModelGroupTurnContext {
   excludedCandidateKeys?: ReadonlySet<string>;
   forceCurrentUnavailable?: boolean;
   hardDisabledOnly?: boolean;
+  resumingRemoteRun?: boolean;
 }
 
 export interface ModelGroupTurnDecisionKeep {
@@ -324,10 +325,12 @@ export async function evaluateModelGroupBeforeSend(
     if (typeof fact.coolingUntilMs === 'number' && fact.coolingUntilMs > now) return false;
     return !isLimitedInTrace(fullPick.trace[idx]) && !isBelowReserveInTrace(fullPick.trace[idx]);
   });
+  const currentUnread = turn.resumingRemoteRun === true
+    && (currentFact?.remoteUnavailableReason === 'locations-unread' || currentFact?.remoteUnavailableReason === 'catalog-unread');
   const currentUnavailable = turn.forceCurrentUnavailable === true || nativeAccountMismatch
     ? true
     : currentInRoute
-      ? (currentCandidate?.off === true || currentFact?.available !== true || isLimitedInTrace(currentTrace) || currentBelowReserve || hasHealthyAlternative)
+      ? (currentCandidate?.off === true || (currentFact?.available !== true && !currentUnread) || isLimitedInTrace(currentTrace) || currentBelowReserve || hasHealthyAlternative)
       : !hoursRedirected;
 
   const triggerUnavailable = autoSwitchOn && currentUnavailable;

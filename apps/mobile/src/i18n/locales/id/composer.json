@@ -138,7 +138,9 @@
     "clearSearch": "Hapus pencarian",
     "loadingDevices": "Memuat daftar komputer…",
     "openFailedTitle": "Tidak bisa menerima konten yang dibagikan ini",
-    "openFailedMessage": "Coba bagikan lagi dari aplikasi aslinya."
+    "openFailedMessage": "Coba bagikan lagi dari aplikasi aslinya.",
+    "openFailedTooLargeMessage": "Berkas ini terlalu besar untuk dibuka di Cindy. Coba berkas yang lebih kecil.",
+    "openFailedNoSpaceMessage": "Ruang penyimpanan ponsel ini tidak cukup untuk membuka berkas ini. Kosongkan ruang lalu coba lagi."
   },
   "holdToTalk": {
     "releaseToSend": "Lepas untuk kirim",

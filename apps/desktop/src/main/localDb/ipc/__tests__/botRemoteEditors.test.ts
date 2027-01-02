@@ -1,4 +1,6 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
+import { SUPPORTED_LOCALES } from '../../../../shared/locale.js';
 import { createBotRemoteEditors, type BotRemoteEditorDeps } from '../botRemoteEditors.js';
 import { createBotRemoteSettingsResource } from '../botRemoteSettingsResource.js';
 import { RemoteResourceRegistryError } from '../../../device-link/remoteResourceRegistry.js';
@@ -276,6 +278,17 @@ describe('portable teammate memory pages', () => {
     vi.mocked(f.deps.memory.read).mockImplementationOnce(async () => { f.owner('b'); return { ...f.memories.get('user_coffee.md')! }; });
     await expect(f.resource('settings:bot-a/memory/user_coffee')).rejects.toThrow('OWNER_CHANGED');
   });
+});
+
+it.each(SUPPORTED_LOCALES)('uses the desktop write warning on the linked project list and toggle in %s', async locale => {
+  const f = fixture();
+  const project = { id: 'a'.repeat(64), name: 'Example', path: '/parent/child', linked: false, available: true };
+  f.deps.projects = { list: async () => [project], set: vi.fn() };
+  const list = await f.get(f.context, 'settings:bot-a/projects', locale);
+  const detail = await f.get(f.context, f.entries(list)[0].resourceId, locale);
+  const bundle = new URL(`../../../../renderer/i18n/locales/${locale}/common.json`, import.meta.url);
+  const warning = JSON.parse(readFileSync(bundle, 'utf8')).bots.projects.description;
+  expect([list, detail].map(page => page.blocks![0].fallbackMarkdown)).toEqual([warning, warning]);
 });
 
 it('links multiple projects through settings while keeping paths private and rejecting stale or foreign saves', async () => {

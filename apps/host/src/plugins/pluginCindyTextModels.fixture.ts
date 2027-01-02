@@ -123,14 +123,16 @@ export async function textModelFixture(context: TestContext, options: TextModelF
           usage: { total_tokens: 5 } }, 0.02);
       }
       if (url.pathname === '/v1/systemone') {
-        const questions = Array.isArray(body.questions) ? body.questions as Array<{ name: string; type: string }> : [];
-        return send({ answers: questions.map(question => question.type === 'predicate'
-          ? { name: question.name, type: 'predicate', probability: 0.86 }
-          : question.type === 'choice'
-            ? { name: question.name, type: 'choice', choice: 'refund', confidence: 0.9,
-                probabilities: [{ value: 'refund', probability: 0.9 }, { value: 'other', probability: 0.1 }] }
-            : { name: question.name, type: 'score', score: 1.75, confidence: 0.8,
-                probabilities: [{ value: 0, probability: 0 }, { value: 1, probability: 0.25 }, { value: 2, probability: 0.75 }] }) });
+        const answersByType = new Map<string, object>([
+          ['noul', { type: 'noul', noul: 0.86 }],
+          ['choice', { type: 'choice', choice: 'refund', confidence: 0.9, probabilities: { refund: 0.9, other: 0.1 } }],
+          ['score', { type: 'score', score: 1.75, confidence: 0.8,
+            probabilities: { 0: 0, 1: 0.25, 2: 0.75 }, legend: { 0: 'low', 1: 'normal', 2: 'high' } }],
+        ]);
+        const questions = body.questions as Record<string, { type: string }> | undefined;
+        const answers = Object.fromEntries(Object.entries(questions ?? {})
+          .map(([name, question]) => [name, answersByType.get(question.type)]));
+        return send({ model: body.model, answers, usage: { input_tokens: 10, output_tokens: 2 } });
       }
       res.writeHead(404).end();
     });

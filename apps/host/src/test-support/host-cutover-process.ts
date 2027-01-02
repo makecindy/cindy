@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
 import * as nodeModule from 'node:module';
@@ -30,6 +31,10 @@ const LOCAL_AGENT_CLOSE = process.env.CINDY_HOST_TEST_LOCAL_AGENT_CLOSE;
 const VIRTUAL_CHROMIUM_PROXY = 'cindy:host-chromium-proxy-fixture';
 const VIRTUAL_MAC_SYSTEM_PROXY = 'cindy:host-mac-system-proxy-fixture';
 const PROXY_HELPER = process.env.CINDY_HOST_TEST_PROXY_HELPER;
+const agentRuntimeUrl = new URL('../agent/runtime.ts', import.meta.url).href;
+const agentRuntimeJsUrl = new URL('../agent/runtime.js', import.meta.url).href;
+const VIRTUAL_AGENT_RUNTIME = 'cindy:host-agent-runtime-fixture';
+const PI_BACKGROUND_RUN = process.env.CINDY_HOST_TEST_PI_BACKGROUND_RUN;
 
 function eventsFile(): string | undefined {
   const dir = process.env.CINDY_HOST_PROCESS_EVENTS_DIR;
@@ -136,6 +141,8 @@ export function resolve(specifier: string, context: ResolveHookContext, next: Ne
       return { url: VIRTUAL_CUTOVER, shortCircuit: true };
     if (LOCAL_AGENT_CLOSE && (requested === localAgentServiceUrl || requested === localAgentServiceJsUrl))
       return { url: VIRTUAL_LOCAL_AGENT_SERVICE, shortCircuit: true };
+    if (PI_BACKGROUND_RUN && (requested === agentRuntimeUrl || requested === agentRuntimeJsUrl))
+      return { url: VIRTUAL_AGENT_RUNTIME, shortCircuit: true };
     if (PROXY_HELPER && context.parentURL.split('?')[0] === outboundProxyUrl) {
       if (requested === chromiumProxyUrl) return { url: VIRTUAL_CHROMIUM_PROXY, shortCircuit: true };
       if (requested === macSystemProxyUrl) return { url: VIRTUAL_MAC_SYSTEM_PROXY, shortCircuit: true };
@@ -179,6 +186,21 @@ export function load(url: string, context: LoadHookContext, next: NextLoad): Loa
         logHostProcessEvent({ type: 'local_agent_closing' });
         return closing(() => server.close());
       } };
+    }
+  ` };
+  if (url === VIRTUAL_AGENT_RUNTIME) return { format: 'module', shortCircuit: true, source: `
+    export * from ${JSON.stringify(agentRuntimeUrl)};
+    import { createHostAgentGraph as create } from ${JSON.stringify(agentRuntimeUrl)};
+    import { homedir } from 'node:os';
+    import { join } from 'node:path';
+    import { createHarnessWithPlaceholderRipgrep, startPiBackgroundRun } from ${JSON.stringify(new URL('./pi-background-run.ts', import.meta.url).href)};
+    import { logHostProcessEvent } from ${JSON.stringify(import.meta.url)};
+    export function createHostAgentGraph(options) {
+      const harnessRoot = createHarnessWithPlaceholderRipgrep(join(homedir(), 'harnesses'));
+      const graph = create({ ...options, harnessRoot, piBinaryPath: process.execPath });
+      startPiBackgroundRun(graph.instances.pi, options.userDataDir, ${JSON.stringify(PI_BACKGROUND_RUN)})
+        .catch(error => logHostProcessEvent({ type: 'pi_run_failed', error: String(error?.stack ?? error) }));
+      return graph;
     }
   ` };
   if (url !== VIRTUAL_CUTOVER) return next(url, context);
@@ -264,12 +286,21 @@ export function load(url: string, context: LoadHookContext, next: NextLoad): Loa
   };
 }
 
-export async function acquireDesktopStartupBarrier() {
+export async function acquireDesktopStartupBarrier(profile: string) {
   const lifetime = new AbortController();
+  const { observeProfileSingleton } = await import('../agent/profile-coexistence.js');
+  const holder = spawn(process.execPath, ['--eval', "process.once('disconnect', () => {})"],
+    { stdio: ['ignore', 'ignore', 'inherit', 'ipc'], env: { PATH: process.env.PATH } });
+  holder.unref();
+  holder.channel!.unref();
+  observeProfileSingleton(profile, holder, lifetime.signal, () => true);
   return {
     signal: lifetime.signal,
     assertCurrent() { if (lifetime.signal.aborted) throw new Error('Startup barrier released'); },
-    async release() { lifetime.abort(); },
+    async release() {
+      lifetime.abort();
+      if (holder.connected) holder.disconnect();
+    },
   };
 }
 

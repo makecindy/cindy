@@ -1249,11 +1249,11 @@ export function createTurnRunner(
           coldWiringVendorOptions.set(target.row.id, adapter.buildVendorOptions(userId, target.scopeKey));
         }
         const targetRowId = target.row.id;
-        const dmRouteOverride = target.botOwned?.lane === 'canonical' && isImChatSettingsChannel(channel)
-          ? readImChatSettings(channel, imCompanionSettingsKey(botContextId, target.botOwned.botId), IM_CHAT_DM_KEY)?.route ?? null
+        const dmModelSettings = target.botOwned?.lane === 'canonical' && isImChatSettingsChannel(channel)
+          ? readImChatSettings(channel, imCompanionSettingsKey(botContextId, target.botOwned.botId), IM_CHAT_DM_KEY)
           : null;
         try {
-          blocked = await withCompanionImDmRouteOverride(dmRouteOverride, () => deps.companion!.prepareSend!(targetRowId));
+          blocked = await withCompanionImDmRouteOverride(dmModelSettings, () => deps.companion!.prepareSend!(targetRowId));
         } catch (err) {
           if (isImAccountScopeClosedError(err)) throw err;
           const recovery = await tryColdPreDispatchRecovery(targetRowId, err, {
@@ -1267,7 +1267,7 @@ export function createTurnRunner(
             blocked = null;
           } else if (recovery.kind === 'account-switched') {
             try {
-              blocked = await withCompanionImDmRouteOverride(dmRouteOverride, () => deps.companion!.prepareSend!(targetRowId));
+              blocked = await withCompanionImDmRouteOverride(dmModelSettings, () => deps.companion!.prepareSend!(targetRowId));
             } catch (retryErr) {
               if (isImAccountScopeClosedError(retryErr)) throw retryErr;
               const botFallbackRecovery = await tryColdPreDispatchRecovery(targetRowId, retryErr, {
@@ -2391,17 +2391,17 @@ export function createTurnRunner(
         await resolveNotificationTarget(rowId, item.turn.scopeKey);
       }
       if (state.botLane && deps.companion?.prepareSend) {
-        const dmRouteOverride = item.chatSettingsTarget?.companionId
+        const dmModelSettings = item.chatSettingsTarget?.companionId
           && item.chatSettingsTarget.chatId === IM_CHAT_DM_KEY
           && isImChatSettingsChannel(channel)
-          ? readLiveChatSettings(item)?.route ?? null
+          ? readLiveChatSettings(item) ?? null
           : null;
         let blocked: string | null;
         if (deps.acquirePendingAgentSwitch) {
           expectedSessionCloses.set(rowId, { expectedSession: state.makerSession });
           try {
             blocked = await withCompanionImDmRouteOverride(
-              dmRouteOverride,
+              dmModelSettings,
               () => deps.companion!.prepareSend!(rowId, permissionWait.signal),
             );
           } finally {
@@ -2414,7 +2414,7 @@ export function createTurnRunner(
           }
         } else {
           blocked = await withCompanionImDmRouteOverride(
-            dmRouteOverride,
+            dmModelSettings,
             () => deps.companion!.prepareSend!(rowId, permissionWait.signal),
           );
         }

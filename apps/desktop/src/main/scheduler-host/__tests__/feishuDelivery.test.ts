@@ -509,3 +509,18 @@ it('sends a desktop-bound plan to the personal topic and refuses to widen the ta
   expect(resolveGroupTopicReplyAnchor).toHaveBeenCalledExactlyOnceWith('g/oc_group/omt_topic', expect.any(Function), expect.any(Function));
   expect(native).toHaveBeenCalledExactlyOnceWith({ method: 'GET', path: '/open-apis/im/v1/chats/oc_group/members/is_in_chat' });
 });
+
+it('skips registering scheduled Feishu run ownership when signal aborts before ownScheduledFeishuRun', async () => {
+  const controller = new AbortController();
+  controller.abort();
+  const handle = await beginScheduledFeishuDelivery(
+    schedule,
+    'aborted-run',
+    controller.signal,
+    async () => schedule,
+    'official',
+  );
+  expect(handle).toBeUndefined();
+  runId = 'aborted-run';
+  expect(hasScheduledCardDelivery(host)).toBe(false);
+});

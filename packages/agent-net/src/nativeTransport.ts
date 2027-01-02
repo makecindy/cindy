@@ -1210,7 +1210,12 @@ class NativeChannel implements PeerChannel {
       relayAddress: () => { const link = owner.linkOf(remoteId); return link ? { link } : null; },
       probe: (address) => fire({ op: 'probe', address }),
       measure: (address) => fire({ op: 'measure', address }),
-      setPreferRelay: (prefer) => fire({ op: 'preferRelay', prefer }),
+      setPreferRelay: (prefer) => {
+        fire({ op: 'preferRelay', prefer });
+        if (this.webrtcDeviceId && this.webrtcPort) {
+          this.owner.webrtcOverlay?.setRelayPreferred(this.webrtcDeviceId, prefer, this.webrtcPort);
+        }
+      },
       writeControl: (line) => { this.control.push(utf8(line)); owner.wake(); },
       onRelayReprobe: () => this.sendSupplement(),
       localRelayVia: () => owner.relayRoute()?.via ?? null,

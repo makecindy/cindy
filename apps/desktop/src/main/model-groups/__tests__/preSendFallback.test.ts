@@ -421,6 +421,29 @@ describe('smart routing pre-send fallback', () => {
     }
   });
 
+  it.each([
+    { resuming: true, fact: { available: false, remoteUnavailableReason: 'catalog-unread' as const }, action: 'keep' },
+    { resuming: true, fact: { available: false, remoteUnavailableReason: 'locations-unread' as const }, action: 'keep' },
+    { resuming: false, fact: { available: false, remoteUnavailableReason: 'catalog-unread' as const }, action: 'switch' },
+    { resuming: true, fact: { available: false, remoteUnavailableReason: 'model-not-selectable' as const }, action: 'switch' },
+    { resuming: true, fact: { available: false, quotaLimit: { untilMs: Date.now() + 3_600_000 } }, action: 'switch' },
+  ])('resumes an ended remote run on its own device unless the source is known to be unusable (%j)', async ({ resuming, fact, action }) => {
+    const original: ModelGroupCandidate = { agentKind: 'codex', providerId: 'openai', model: 'demo-model', agentDeviceId: 'studio' };
+    const shared: ModelGroupCandidate = { ...original, agentDeviceId: 'share:other' };
+    const selection = { type: 'route' as const, id: 'route' };
+    const decision = await evaluateModelGroupBeforeSend({
+      readBinding: () => ({ selection, pickedKey: modelGroupCandidateKey(original), at: Date.now() }),
+      config: () => normalizeModelGroupsConfig({ routes: [{ id: 'route', name: 'Route', strategy: 'order', candidates: [original, shared] }] }),
+      candidateFacts: async () => [
+        { modelName: 'Demo', sourceName: 'Studio', windows: null, ...fact },
+        { modelName: 'Demo', sourceName: 'Shared', windows: null, available: true },
+      ],
+      now: () => Date.now(),
+    }, 'remote-task', { source: 'desktop', agentKind: 'codex', providerId: 'openai', model: 'demo-model', agentDeviceId: 'studio', sdkSessionId: 'native-1' },
+    { autoResume: true, ...(resuming ? { resumingRemoteRun: true } : {}) });
+    expect(decision.action).toBe(action);
+  });
+
   it('returns immediately for an unbound local task when the remote directory is offline', async () => {
     const locations = vi.fn(() => new Promise<never>(() => {}));
     const runtime = createModelGroupRuntime({

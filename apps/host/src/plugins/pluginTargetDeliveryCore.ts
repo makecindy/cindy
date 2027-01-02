@@ -71,6 +71,7 @@ export interface HostPluginTargetDelivery {
     execution: SessionExecutionIdentity,
     outcome: PluginTargetTerminal['outcome'],
     outputMessageId: string | undefined,
+    inputClientIds?: readonly string[],
   ): void;
   flush(): Promise<unknown> | undefined;
   reset(): void;
@@ -256,14 +257,21 @@ export function createHostPluginTargetDelivery(ports: HostPluginTargetDeliveryPo
       }
       track(item.clientId, sessionId, execution);
     },
-    settled(sessionId, execution, outcome, outputMessageId) {
+    settled(sessionId, execution, outcome, outputMessageId, inputClientIds) {
       const terminal = { ...execution, outcome, ...(outputMessageId ? { outputMessageId } : {}) };
       const key = executionKey(sessionId, execution);
       ended.delete(key);
       ended.set(key, terminal);
       if (ended.size > RECENT_TERMINALS) ended.delete(ended.keys().next().value!);
+      const clientIds = new Set<string>();
       for (const [clientId, entry] of running) {
         if (entry.taskId !== sessionId || !isSameSessionExecution(entry.execution, execution)) continue;
+        clientIds.add(clientId);
+      }
+      for (const clientId of inputClientIds ?? []) {
+        if (clientId.startsWith('plugin-target:')) clientIds.add(clientId);
+      }
+      for (const clientId of clientIds) {
         running.delete(clientId);
         if (held) heldTerminals.set(clientId, { taskId: sessionId, terminal });
         else saveTerminal(clientId, sessionId, terminal);

@@ -40,7 +40,7 @@ const desktopEvaluation = createEvaluationService({
       transport: 'typesafe-system-one',
     }, record => runSystemOneNativeDecisions({
       model, questions, state, context,
-      onUsage: usage => record(nativeDecisionUsageTokens(usage)),
+      onUsage: record,
     })),
   },
   requestUtilityText: (prompt, options) => requestUtilityText(getMaker(), prompt, options),

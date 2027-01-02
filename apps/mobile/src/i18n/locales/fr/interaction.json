@@ -524,7 +524,8 @@
       "titleFileRead": "Autoriser la lecture de fichiers ?",
       "titleFileWrite": "Autoriser la modification de fichiers ?",
       "titleBrowser": "Autoriser cette étape dans le navigateur ?",
-      "titlePlugin": "Autoriser le plugin {{plugin}} ?"
+      "titlePlugin": "Autoriser le plugin {{plugin}} ?",
+      "titlePluginRemote": "Autoriser le plugin {{plugin}} sur {{device}} ?"
     },
     "ask": {
       "progress": "Question {{current}} sur {{total}}",

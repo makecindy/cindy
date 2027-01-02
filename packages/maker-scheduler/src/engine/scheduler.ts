@@ -886,10 +886,13 @@ export class Scheduler extends EventEmitter {
     this.lastTickAt = now;
     for (const sch of actives) {
       if (this.canManageAutomaticSchedule?.(sch) === false) continue;
-      if (await this.expireSchedule(sch, this.clock.now())) continue;
+      if (hasExpired(sch, this.clock)) {
+        await this.persistExpiry(sch);
+        continue;
+      }
       let current = sch;
       let next: number | undefined;
-      const unfinishedOnce = await this.hasUnfinishedOnceClaim(current);
+      const unfinishedOnce = needsOnceClaimCheck(current) && await this.storage.hasUnfinishedRuns(current.id);
       if (current.recurring && current.nextFireAt === undefined &&
         await this.storage.hasFreshRunningRuns(current.id, now - RUN_HEARTBEAT_STALE_MS)) {
         this.activeSchedules.set(current.id, current);
@@ -936,11 +939,6 @@ export class Scheduler extends EventEmitter {
     }, this.tickIntervalMs);
     this.tickHandle = tickHandle;
     this.started = true;
-  }
-
-  private async hasUnfinishedOnceClaim(schedule: Schedule): Promise<boolean> {
-    return !schedule.manual && !schedule.recurring && schedule.nextFireAt === undefined &&
-      schedule.lastFiredAt === undefined && await this.storage.hasUnfinishedRuns(schedule.id);
   }
 
   async stop(options?: { interrupted?: boolean }): Promise<void> {
@@ -1058,6 +1056,7 @@ export class Scheduler extends EventEmitter {
           listActiveTimeout = err;
         }
         if (this.tickHandle !== tickHandle) return;
+        const currentById = new Map<string, Schedule>();
         if (actives) {
           if (this.listActiveFailed) {
             this.listActiveGeneration += 1;
@@ -1066,18 +1065,20 @@ export class Scheduler extends EventEmitter {
           this.lastStorageResponseAt = now;
           const previousSchedules = new Map(this.activeSchedules);
           this.activeSchedules.clear();
-          const activeIds = new Set(actives.map((sch) => sch.id));
+          if (dispatchSnapshots.size || this.invalidScheduleIds.size || this.consecutiveDeferrals.size || this.persistentPrecheck.size) {
+            for (const sch of actives) currentById.set(sch.id, sch);
+          }
           for (const scheduleId of this.invalidScheduleIds) {
-            if (!activeIds.has(scheduleId)) this.invalidScheduleIds.delete(scheduleId);
+            if (!currentById.has(scheduleId)) this.invalidScheduleIds.delete(scheduleId);
           }
           let deferralsChanged = false;
           for (const scheduleId of this.consecutiveDeferrals.keys()) {
-            if (!activeIds.has(scheduleId) && this.consecutiveDeferrals.delete(scheduleId)) {
+            if (!currentById.has(scheduleId) && this.consecutiveDeferrals.delete(scheduleId)) {
               deferralsChanged = true;
             }
           }
           for (const scheduleId of this.persistentPrecheck.keys()) {
-            if (!activeIds.has(scheduleId) && !this.hasInflightAttemptForSchedule(scheduleId)) {
+            if (!currentById.has(scheduleId) && !this.hasInflightAttemptForSchedule(scheduleId)) {
               this.persistentPrecheck.delete(scheduleId);
             }
           }
@@ -1104,7 +1105,6 @@ export class Scheduler extends EventEmitter {
         } else {
           this.listActiveFailed = true;
         }
-        const currentById = new Map((actives ?? []).map((sch) => [sch.id, sch]));
         let dispatchReadTimeout: StorageAwaitTimeoutError | undefined;
         for (const [runId, previous] of dispatchSnapshots) {
           let current: Schedule | null | undefined = currentById.get(previous.id);
@@ -1148,14 +1148,20 @@ export class Scheduler extends EventEmitter {
       await this.runPreGatePhase('sweep', preGateDeadline, () => this.runSweepSingleFlight(now));
     }
     if (this.tickHandle !== tickHandle) return;
-    await this.runPreGatePhase('retryPendingReplans', preGateDeadline, () => this.retryPendingReplans(now));
-    if (this.tickHandle !== tickHandle) return;
+    if (this.pendingReplans.size) {
+      await this.runPreGatePhase('retryPendingReplans', preGateDeadline, () => this.retryPendingReplans(now));
+      if (this.tickHandle !== tickHandle) return;
+    }
     this.maybePruneExpiredSchedules(now);
     this.maybePruneOldSkippedRuns(now);
     const due: Schedule[] = [];
     for (const sch of this.activeSchedules.values()) {
       if (this.canManageAutomaticSchedule?.(sch) === false) continue;
-      if (await this.expireSchedule(sch, this.clock.now(), preGateDeadline)) continue;
+      if (hasExpired(sch, this.clock)) {
+        await this.persistExpiry(sch, preGateDeadline);
+        if (this.tickHandle !== tickHandle) return;
+        continue;
+      }
       if (this.tickHandle !== tickHandle) return;
       if (sch.nextFireAt !== undefined && sch.nextFireAt <= now && !this.inflightByschedule.has(sch.id)) {
         due.push(sch);
@@ -1370,23 +1376,21 @@ export class Scheduler extends EventEmitter {
     );
   }
 
-  private async expireSchedule(
+  private async persistExpiry(
     schedule: Schedule,
-    now: number,
     preGateDeadline?: number,
     storage: ScheduleRowStorage = this.storage,
-  ): Promise<boolean> {
-    if (!hasExpired(schedule, now)) return false;
+  ): Promise<void> {
     const pendingWrite = this.pendingExpireWrites.get(schedule.id);
-    if (pendingWrite && pendingWrite.version >= schedule.updatedAt) return true;
+    if (pendingWrite && pendingWrite.version >= schedule.updatedAt) return;
     if (preGateDeadline !== undefined && preGateRemaining(preGateDeadline) <= 0) {
       this.logPreGateTimeout('expireSchedule');
-      return true;
+      return;
     }
     const budget = Math.max(1, preGateRemaining(
       preGateDeadline ?? Date.now() + this.preGateStorageTimeoutMs,
     ));
-    if (!this.mayIssueStorageRequest(expireWriteKey(schedule.id))) return true;
+    if (!this.mayIssueStorageRequest(expireWriteKey(schedule.id))) return;
     let updatePromise: Promise<Schedule | null> | undefined;
     let fallbackRead: Promise<Schedule | null> | undefined;
     const generation = this.lifecycleGeneration;
@@ -1396,7 +1400,7 @@ export class Scheduler extends EventEmitter {
       }, schedule);
       this.trackPendingExpireWrite(schedule.id, schedule.updatedAt, updatePromise);
       const updated = await withStorageTimeout(updatePromise, budget, 'expireSchedule');
-      if (generation !== this.lifecycleGeneration) return true;
+      if (generation !== this.lifecycleGeneration) return;
       let current: Schedule | null;
       if (updated) {
         current = updated;
@@ -1409,10 +1413,10 @@ export class Scheduler extends EventEmitter {
           )),
           'expireSchedule',
         );
-        if (generation !== this.lifecycleGeneration) return true;
+        if (generation !== this.lifecycleGeneration) return;
       }
       if (current) {
-        if (this.isSupersededSnapshot(current)) return true;
+        if (this.isSupersededSnapshot(current)) return;
         this.refreshAutomaticDispatchSchedules(current);
         if (current.status === 'active') this.activeSchedules.set(current.id, current);
         else {
@@ -1428,12 +1432,11 @@ export class Scheduler extends EventEmitter {
       if (err instanceof StorageAwaitTimeoutError) {
         this.logPreGateTimeout(err.phase);
         if (updatePromise) this.armExpireLateApply(schedule.id, updatePromise, generation, storage, fallbackRead);
-        return true;
+        return;
       }
       this.activeSchedules.set(schedule.id, schedule);
       this.logger?.warn?.('scheduler: could not persist deadline expiry', { scheduleId: schedule.id, error: String(err) });
     }
-    return true;
   }
 
   private armExpireLateApply(
@@ -1693,7 +1696,7 @@ export class Scheduler extends EventEmitter {
         this.automaticDispatchSchedules.set(runId, claimed);
       }
       schedule = claimed;
-      if (await this.expireSchedule(schedule, this.clock.now())) return;
+      if (hasExpired(schedule, this.clock)) return await this.persistExpiry(schedule);
       try {
         computeNextFireAt(schedule, this.clock.now());
         this.invalidScheduleIds.delete(schedule.id);
@@ -3011,7 +3014,7 @@ export class Scheduler extends EventEmitter {
       const merged: Schedule = { ...existing, ...updates };
       const keepOnceClaim = existing.status === 'active' && !existing.manual && !existing.recurring &&
         !merged.recurring && !merged.manual && existing.nextFireAt === undefined && sameFireTiming(existing, merged) &&
-        (this.inflightByschedule.has(id) || await this.hasUnfinishedOnceClaim(existing));
+        (this.inflightByschedule.has(id) || (needsOnceClaimCheck(existing) && await this.storage.hasUnfinishedRuns(id)));
       if (merged.manual || keepOnceClaim) {
         updates.nextFireAt = undefined;
       } else if (
@@ -3102,6 +3105,7 @@ export class Scheduler extends EventEmitter {
       });
     }
     if (this.consecutiveDeferrals.delete(id)) this.emitRuntimeState();
+    this.consecutivePermissionBlocks.delete(id);
     this.emitScheduleChanged(id, existing, updated);
     return updated;
   }
@@ -3603,10 +3607,10 @@ export class Scheduler extends EventEmitter {
     try {
       const schedule = await this.storage.get(scheduleId);
       if (!schedule || schedule.status !== 'active' || this.canManageAutomaticSchedule?.(schedule) === false) return;
-      if (await this.expireSchedule(schedule, now)) return;
+      if (hasExpired(schedule, now)) return await this.persistExpiry(schedule);
       if (schedule.nextFireAt !== undefined) return;
       if (await this.storage.hasRunningRuns(scheduleId)) return;
-      if (await this.hasUnfinishedOnceClaim(schedule)) return;
+      if (needsOnceClaimCheck(schedule) && await this.storage.hasUnfinishedRuns(schedule.id)) return;
       const next = computeNextFireAt(schedule, now);
       if (next === undefined) return;
       const updated = await this.storage.update(scheduleId, { nextFireAt: next });
@@ -3817,6 +3821,7 @@ export class Scheduler extends EventEmitter {
   }
 
   private syncWaitingSchedules(schedules: Schedule[]): void {
+    if (!schedules.length && !this.waitingSchedules.size) return;
     const next = new Map<string, SchedulerWaitingSchedule>();
     const now = this.clock.now();
     for (const schedule of schedules) {
@@ -3899,7 +3904,7 @@ export class Scheduler extends EventEmitter {
   private wasRunAborted(schedule: Schedule, signal: AbortSignal, runError: string | undefined): boolean {
     if (signal.aborted) return true;
     if ((schedule.executionMode ?? 'agent') === 'script') return false;
-    return runError !== undefined && /abort/i.test(runError);
+    return runError !== undefined && /abort/i.test(omitScheduleRemoteSource(runError));
   }
 
   private registerInflight(scheduleId: string, runId: string, controller: AbortController): void {
@@ -4804,7 +4809,10 @@ export class Scheduler extends EventEmitter {
       const current = await this.replanStorage.get(scheduleId);
       if (!current) return true;
       if (current.status !== 'active') return true;
-      if (await this.expireSchedule(current, now, undefined, this.replanStorage)) return true;
+      if (hasExpired(current, now)) {
+        await this.persistExpiry(current, undefined, this.replanStorage);
+        return true;
+      }
       if (this.listActiveGeneration !== generation) {
         this.logger?.info?.('scheduler: retired replan skipped before writing', {
           schedulerInstanceId: this.schedulerInstanceId,
@@ -4935,7 +4943,6 @@ export class Scheduler extends EventEmitter {
   }
 
   private async retryPendingReplans(now: number): Promise<void> {
-    if (this.pendingReplans.size === 0) return;
     for (const pending of [...this.pendingReplans.values()]) {
       const inFlight = this.inFlightReplans.get(pending.scheduleId);
       if (
@@ -5139,8 +5146,12 @@ function normalizeExpireAt(value: number | null | undefined): number | undefined
   return value;
 }
 
-function hasExpired(schedule: { expireAt?: number | null }, now: number): boolean {
-  return schedule.expireAt != null && now >= schedule.expireAt;
+function needsOnceClaimCheck(schedule: Schedule): boolean {
+  return !schedule.manual && !schedule.recurring && schedule.nextFireAt === undefined && schedule.lastFiredAt === undefined;
+}
+
+function hasExpired(schedule: { expireAt?: number | null }, time: number | Clock): boolean {
+  return schedule.expireAt != null && (typeof time === 'number' ? time : time.now()) >= schedule.expireAt;
 }
 
 function beforeDeadline(schedule: { expireAt?: number | null }, next: number | undefined): number | undefined {

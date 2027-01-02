@@ -547,6 +547,12 @@ it('persists room thread index across restarts, fences owners and removes revoke
   restarted.forget(roomId);
   await restarted.flush();
   expect(await createChatThreadIndexCache('https://chat.example', () => 'actor-1', current).load(roomId)).toBeNull();
+
+  const v2Cache = createChatThreadIndexCache('https://chat.example', () => 'actor-1', current);
+  v2Cache.save(roomId, { ...index, version: 2 as unknown as typeof THREAD_INDEX_CACHE_VERSION });
+  await v2Cache.flush();
+  v2Cache.dispose();
+  expect(await createChatThreadIndexCache('https://chat.example', () => 'actor-1', current).load(roomId)).toBeNull();
   const legacyDir = path.join(state.root, owner.dataOwnerId, 'chat-thread-index');
   const legacyCache = createChatThreadIndexCache('https://chat.example', () => 'actor-1', current);
   legacyCache.save(roomId, index);

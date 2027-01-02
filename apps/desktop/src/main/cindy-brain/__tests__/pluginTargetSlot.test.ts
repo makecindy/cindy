@@ -955,4 +955,14 @@ describe('plugin target queries and delivery', () => {
     expect(f.send).toHaveBeenCalledOnce();
   });
 
+  it('distinguishes plugin target authorization failures from storage and I/O errors', async () => {
+    const { isPluginTargetDeliveryAuthorizationError } = await import('../pluginTargetSlot.js');
+    for (const code of ['PERMISSION_DENIED', 'TARGET_UNAVAILABLE', 'HOST_NOT_READY', 'TASK_NOT_FOUND', 'TASK_BUSY']) {
+      expect(isPluginTargetDeliveryAuthorizationError(Object.assign(new Error(code), { code }))).toBe(true);
+    }
+    expect(isPluginTargetDeliveryAuthorizationError(Object.assign(new Error('SQLITE_BUSY: database is locked'), { code: 'SQLITE_BUSY' }))).toBe(false);
+    expect(isPluginTargetDeliveryAuthorizationError(Object.assign(new Error('disk I/O error'), { code: 'SQLITE_IOERR' }))).toBe(false);
+    expect(isPluginTargetDeliveryAuthorizationError(new Error('database is closed'))).toBe(false);
+  });
+
 });

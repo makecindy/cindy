@@ -11,6 +11,7 @@ import {
 } from './override-settings-file.js';
 import { hasCommittedOwner, ownerScopedPath as ownerScopedUserDataPath } from '../ownerContext.js';
 import { atomicWriteFileSync } from '../utils/atomicWriteFile.js';
+import { isTransientFileReadError } from '../utils/transientFileReadError.js';
 
 import { inspectSettingsJson } from './inspect-settings-json.js';
 import { inspectSettingsFile, isSettingNumber, validateOptionalSettingsFields, type SettingsFileInspection } from './settings-inspection.js';
@@ -132,30 +133,30 @@ function writeJsonAtomic(filePath: string, value: unknown): void {
   atomicWriteFileSync(filePath, `${JSON.stringify(value, null, 2)}\n`);
 }
 
-function isReadableJsonObject(filePath: string): boolean {
+function isMarked(filePath: string): boolean {
   try {
     const parsed: unknown = JSON.parse(fs.readFileSync(filePath, 'utf8'));
     return Boolean(parsed && typeof parsed === 'object' && !Array.isArray(parsed));
-  } catch {
-    return false;
+  } catch (error) {
+    return isTransientFileReadError(error);
   }
 }
 
-function readMigratedPiPct(piPath: string): number | null {
+function readMigratedPiPct(piPath: string): number | 'unreadable' | null {
   try {
     const parsed: unknown = JSON.parse(fs.readFileSync(piPath, 'utf8'));
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
     const pct = (parsed as { piAutoCompactPct?: unknown }).piAutoCompactPct;
     if (typeof pct !== 'number' || !Number.isFinite(pct)) return null;
     return clampPct(pct);
-  } catch {
-    return null;
+  } catch (error) {
+    return isTransientFileReadError(error) ? 'unreadable' : null;
   }
 }
 
 function markPiMigrationDone(ownerRoot: string | null): void {
   const marker = piMigrationMarkerPath(ownerRoot ?? undefined);
-  if (isReadableJsonObject(marker)) return;
+  if (isMarked(marker)) return;
   writeJsonAtomic(marker, { version: 1 });
 }
 
@@ -171,17 +172,20 @@ const piStores = new Map<string, ReturnType<typeof createOverrideSettingsFile<Pi
 
 function migratePiFromLegacyIfNeeded(ownerRoot: string | null): void {
   const marker = piMigrationMarkerPath(ownerRoot ?? undefined);
-  if (isReadableJsonObject(marker)) return;
+  if (isMarked(marker)) return;
   const piPath = piSettingsFilePath(ownerRoot ?? undefined);
-  if (readMigratedPiPct(piPath) !== null) {
+  const saved = readMigratedPiPct(piPath);
+  if (saved === 'unreadable') return;
+  if (saved !== null) {
     markPiMigrationDone(ownerRoot);
     return;
   }
   const claude = currentStore().readState();
+  if (currentStore().isUnreadable()) return;
   if (claude.isCustomized) {
     const pct = clampPct(claude.value.claudeCodeAutoCompactPct);
     writeJsonAtomic(piPath, { piAutoCompactPct: pct });
-    if (readMigratedPiPct(piPath) === null) {
+    if (typeof readMigratedPiPct(piPath) !== 'number') {
       log.warn('pi compaction migration wrote an unreadable override; will retry next start', {
         pct,
       });

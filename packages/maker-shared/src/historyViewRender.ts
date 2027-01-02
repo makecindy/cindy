@@ -5,6 +5,130 @@ import { liveContentWithHistoryOrder } from './historyViewHandoff.js';
 
 const historyArtifactsByItems = new WeakMap<object, readonly HistoryFileArtifact[]>();
 
+function queueBefore<T>(pending: Map<string | undefined, T[]>, anchor: string | undefined, row: T): void {
+  const batch = pending.get(anchor);
+  if (batch) batch.push(row);
+  else pending.set(anchor, [row]);
+}
+
+function insertQueuedMessages<T extends HistoryMessageSource>(rows: T[], pending: Map<string | undefined, T[]>): T[] {
+  if (pending.size === 1) {
+    const [anchor, batch] = pending.entries().next().value!;
+    if (batch.length === 1) {
+      const index = anchor === undefined ? rows.length : rows.findIndex(item => item.clientId === anchor);
+      rows.splice(index, 0, batch[0]);
+      pending.clear();
+      return rows;
+    }
+  }
+  for (const row of pending.get(undefined) ?? []) rows.push(row);
+  pending.delete(undefined);
+  if (!pending.size) return rows;
+  const merged: T[] = [];
+  rows.reverse();
+  while (rows.length) {
+    const id = rows[rows.length - 1].clientId;
+    const batch = pending.get(id);
+    if (!batch) {
+      merged.push(rows.pop()!);
+      continue;
+    }
+    pending.delete(id);
+    for (let i = batch.length - 1; i >= 0; i--) rows.push(batch[i]);
+  }
+  return merged;
+}
+
+type Arrival<T> = { row: T; time: number; anchor?: string; chronological: boolean };
+
+function mergeInterleavedMessages<T extends HistoryMessageSource>(rows: T[], arrivals: Arrival<T>[]): T[] {
+  const anchors = new Map<string | undefined, { count: number; next: number; target: number }>();
+  for (const { anchor, chronological } of arrivals) {
+    if (chronological) continue;
+    const position = anchors.get(anchor);
+    if (position) position.count++;
+    else anchors.set(anchor, { count: 1, next: -1, target: -1 });
+  }
+  const slots: (T | undefined)[] = [];
+  function reserve(row?: T) {
+    const position = anchors.get(row?.clientId);
+    if (position && position.next < 0) {
+      position.next = slots.length;
+      position.target = slots.length + position.count;
+      slots.length = position.target;
+    }
+    slots.push(row);
+  }
+  for (const row of rows) reserve(row);
+  reserve();
+
+  const base = 2 ** Math.ceil(Math.log2(slots.length));
+  const latest = new Float64Array(base * 2).fill(-Infinity);
+  const validTime = (time: number) => Number.isNaN(time) ? -Infinity : time;
+  slots.forEach((row, index) => {
+    if (row) latest[base + index] = validTime(Date.parse(row.createdAt));
+  });
+  latest[base + slots.length - 1] = Infinity;
+  for (let i = base - 1; i > 0; i--) latest[i] = Math.max(latest[i * 2], latest[i * 2 + 1]);
+  function firstLater(time: number) {
+    let i = 1;
+    while (i < base) i = latest[i * 2] > time ? i * 2 : i * 2 + 1;
+    return i - base;
+  }
+
+  const before = new Map<number, Arrival<T>[]>();
+  for (const arrival of arrivals) {
+    if (arrival.chronological) {
+      const index = firstLater(arrival.time);
+      const batch = before.get(index);
+      if (batch) batch.push(arrival);
+      else before.set(index, [arrival]);
+    } else {
+      const position = anchors.get(arrival.anchor)!;
+      const index = position.next++;
+      slots[index] = arrival.row;
+      let max = validTime(arrival.time);
+      const prior = before.get(position.target);
+      if (prior) {
+        before.delete(position.target);
+        before.set(index, prior);
+        for (const item of prior) max = Math.max(max, item.time);
+      }
+      for (let i = index + base; i && latest[i] < max; i = Math.floor(i / 2)) latest[i] = max;
+    }
+  }
+
+  const merged: T[] = [];
+  for (let index = 0; index < slots.length; index++) {
+    const batch = before.get(index);
+    if (batch) for (const item of batch.sort((a, b) => a.time - b.time)) merged.push(item.row);
+    const row = slots[index];
+    if (row) merged.push(row);
+  }
+  return merged;
+}
+
+function mergeEarlierMessages<T extends HistoryMessageSource>(rows: T[], earlier: { row: T; time: number }[]): T[] {
+  if (earlier.length === 1) {
+    const { row, time } = earlier[0];
+    const before = rows.findIndex(known => Date.parse(known.createdAt) > time);
+    rows.splice(before < 0 ? rows.length : before, 0, row);
+    return rows;
+  }
+  earlier.sort((a, b) => a.time - b.time);
+  const merged: T[] = [];
+  let next = 0;
+  for (const known of rows) {
+    if (next < earlier.length) {
+      const time = Date.parse(known.createdAt);
+      while (next < earlier.length && earlier[next].time < time) merged.push(earlier[next++].row);
+    }
+    merged.push(known);
+  }
+  while (next < earlier.length) merged.push(earlier[next++].row);
+  return merged;
+}
+
 function historyArtifactsFor<T extends HistoryMessageSource>(snapshot: HistoryViewSnapshot<T>): readonly HistoryFileArtifact[] {
   const key = snapshot.items;
   let cached = historyArtifactsByItems.get(key);
@@ -53,7 +177,7 @@ export function renderHistoryView<T extends HistoryMessageSource, TItem>(options
     return (summary.isStreaming || summary.hasRunningTools === true) && !hasAuthoritativeLines(summary)
       && cached?.complete === true && cached.revision === historyDetailRevision(preview);
   };
-  const rows: T[] = [];
+  let rows: T[] = [];
   const seen = new Set<string>();
   const placeholders = new Set<string>();
   const references = new Map<string, HistoryWorkSummary>();
@@ -64,9 +188,15 @@ export function renderHistoryView<T extends HistoryMessageSource, TItem>(options
   const isLocal = (row: T) => isLocalUserRow(row) || isEphemeral(row);
   const isStaleTail = (row: T) => options.staleTail?.has(row.clientId) === true && !isLocal(row);
   const isLive = (row: T) => options.isLive?.(row) || isPendingHandoff(row) || isStaleTail(row);
-  const live = new Map(options.liveMessages.filter(isLive).map((row) => [row.clientId, row]));
+  const live = new Map<string, T>();
+  for (const row of options.liveMessages) if (isLive(row)) live.set(row.clientId, row);
   const leaves = historyViewLeaves(snapshot.items);
-  const sourceIds = new Set(leaves.flatMap((item) => item.type === 'messages' ? item.messages.map((row) => row.clientId) : []));
+  const sourceIds = new Set<string>();
+  if (snapshot.details.size || options.placeBeforeLaterWork) {
+    for (const item of leaves) {
+      if (item.type === 'messages') for (const row of item.messages) sourceIds.add(row.clientId);
+    }
+  }
   let endMs = 0;
   for (const item of leaves) {
     if (item.type === 'messages') {
@@ -123,11 +253,13 @@ export function renderHistoryView<T extends HistoryMessageSource, TItem>(options
     }
     endMs = Math.max(endMs, summary.endedAtMs);
   }
-  const pendingTail = [...(options.pendingHandoff ?? [])].flatMap((id) => {
-    const row = live.get(id);
-    return row?.role === 'assistant' && !seen.has(id) ? [row] : [];
-  });
-  let pendingIndex = 0;
+  const pendingTail: T[] = [];
+  if (options.pendingHandoff) {
+    for (const id of options.pendingHandoff) {
+      const row = live.get(id);
+      if (row?.role === 'assistant' && !seen.has(id)) pendingTail.push(row);
+    }
+  }
   const beforeAnchor = new Map<string, string>();
   if (options.precedingAssistantIds) {
     for (const user of options.liveMessages) {
@@ -142,36 +274,66 @@ export function renderHistoryView<T extends HistoryMessageSource, TItem>(options
       }
     }
   }
-  const orderedLiveMessages = options.liveMessages.map((source) =>
-    isPendingHandoff(source) && !seen.has(source.clientId)
-      ? pendingTail[pendingIndex++] : source);
+  let orderedLiveMessages = options.liveMessages;
+  if (pendingTail.length) {
+    const remaining = new Set(pendingTail.map(row => row.clientId));
+    const ordered: T[] = [];
+    let pendingIndex = 0;
+    for (const row of options.liveMessages) {
+      if (!isPendingHandoff(row) || seen.has(row.clientId)) ordered.push(row);
+      else if (remaining.delete(row.clientId)) ordered.push(pendingTail[pendingIndex++]);
+    }
+    orderedLiveMessages = ordered;
+  }
+  const arrivals: Arrival<T>[] = [];
+  let chronological = 0;
+  let deferredTail = false;
   for (const row of orderedLiveMessages) {
     if (!isLive(row) || seen.has(row.clientId)) continue;
-    const createdAt = Date.parse(row.createdAt);
+    const time = Date.parse(row.createdAt);
     const anchor = beforeAnchor.get(row.clientId);
-    if (anchor !== undefined) {
-      rows.splice(rows.findIndex(known => known.clientId === anchor), 0, row);
-    } else if (isStaleTail(row) && !isPendingHandoff(row) && createdAt < endMs) {
-      const before = rows.findIndex((known) => Date.parse(known.createdAt) > createdAt);
-      rows.splice(before < 0 ? rows.length : before, 0, row);
-    } else if (isStaleTail(row) || createdAt >= endMs || isPendingHandoff(row)) rows.push(row);
+    if (anchor === undefined) {
+      if (time >= endMs) {
+        if (!deferredTail) {
+          rows.push(row);
+          continue;
+        }
+      } else if (!isPendingHandoff(row)) {
+        if (!isStaleTail(row)) continue;
+        if (time < endMs) {
+          arrivals.push({ row, time, chronological: true });
+          chronological++;
+          continue;
+        }
+      }
+      deferredTail = true;
+    }
+    arrivals.push({ row, time, anchor, chronological: false });
   }
-  const renderedIds = new Set(rows.map((row) => row.clientId));
+  const queued = new Map<string | undefined, T[]>();
+  if (chronological && chronological === arrivals.length) rows = mergeEarlierMessages(rows, arrivals);
+  else if (chronological) rows = mergeInterleavedMessages(rows, arrivals);
+  else if (arrivals.length) {
+    for (const { row, anchor } of arrivals) queueBefore(queued, anchor, row);
+    rows = insertQueuedMessages(rows, queued);
+  }
+  const renderedIds = new Set<string>();
+  const localMessages = options.isLocalUser || options.isLocalMessage ? orderedLiveMessages : [];
+  if (localMessages.length) for (const row of rows) renderedIds.add(row.clientId);
   const isEphemeralCard = (row: T) => isEphemeral(row) && !isFoldableWorkRole(row.role);
   let beforeClientId: string | undefined;
   let beforeNonCardClientId: string | undefined;
   const anchoredBefore = new Map<string, string>();
   const laterLiveRowsByLocal = new Map<string, T[]>();
   const trailingNonLocal: T[] = [];
-  for (let index = orderedLiveMessages.length - 1; index >= 0; index--) {
-    const row = orderedLiveMessages[index];
+  for (let index = localMessages.length - 1; index >= 0; index--) {
+    const row = localMessages[index];
     if (renderedIds.has(row.clientId)) {
       beforeClientId = row.clientId;
       beforeNonCardClientId = row.clientId;
       trailingNonLocal.length = 0;
     } else if (isLocal(row)) {
-      const before = beforeClientId === undefined ? -1 : rows.findIndex((item) => item.clientId === beforeClientId);
-      rows.splice(before < 0 ? rows.length : before, 0, row);
+      queueBefore(queued, beforeClientId, row);
       renderedIds.add(row.clientId);
       if (beforeNonCardClientId !== undefined) anchoredBefore.set(row.clientId, beforeNonCardClientId);
       if (isLocalUserRow(row)) {
@@ -189,7 +351,8 @@ export function renderHistoryView<T extends HistoryMessageSource, TItem>(options
       trailingNonLocal.push(row);
     }
   }
-  if (options.placeBeforeLaterWork && references.size > 0) {
+  if (queued.size) rows = insertQueuedMessages(rows, queued);
+  if (localMessages.length && options.placeBeforeLaterWork && references.size > 0) {
     let precedingNonWorkClientId: string | undefined;
     let precedingLocalUserClientId: string | undefined;
     for (const row of orderedLiveMessages) {

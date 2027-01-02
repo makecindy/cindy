@@ -25,6 +25,11 @@ const state = vi.hoisted(() => ({
   historyLoading: false,
   historyError: null as Error | null,
   publish: vi.fn().mockResolvedValue(undefined),
+  autoRuns: new Map<string, { nextFireAt: number }[]>(),
+  turnInboxPolicies: new Map<string, 'silent' | 'notify'>(),
+}));
+const autoRunsFor = vi.hoisted(() => ({
+  read: undefined as unknown as (session: { id: string }) => { nextFireAt: number }[] | undefined,
 }));
 const botState = vi.hoisted(() => ({
   bots: [] as unknown[],
@@ -113,7 +118,14 @@ vi.mock('@/lib/sessionAttentionStore', () => ({
   getSessionAttentionKinds: () => state.attention,
   subscribeSessionAttention: () => () => undefined,
 }));
+vi.mock('@/features/scheduler/lib/inboxAutoRuns', () => ({
+  useInboxAutoRuns: () => {
+    autoRunsFor.read ??= (session) => state.autoRuns.get(session.id);
+    return autoRunsFor.read;
+  },
+}));
 vi.mock('@/state/agentIslandActivity', () => ({
+  useLocalTurnInboxPolicies: () => state.turnInboxPolicies,
   useAgentIslandActivityMap: () => state.localActivities,
   useActionableAgentIslandActivities: () => state.localActivities,
 }));
@@ -160,6 +172,8 @@ afterEach(() => {
   state.history = null;
   state.remoteSessions = [];
   state.localActivities = new Map();
+  state.autoRuns = new Map();
+  state.turnInboxPolicies = new Map();
   state.running = new Map();
   state.starting = new Set();
   state.background = new Set();
@@ -419,6 +433,21 @@ describe('app badge projection lifecycle', () => {
     render(<AppBadgeAttentionSync />);
     expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({ count: 2 }));
     expect(state.publish).toHaveBeenCalledTimes(3);
+  });
+
+  it('holds a done task that its bound schedule will run again within ten minutes, then counts it once the window passes', () => {
+    vi.useFakeTimers();
+    const deliveredAt = Date.now();
+    vi.stubGlobal('electronAPI', { notificationSetAppAttentionCount: state.publish });
+    state.sessions = [{ id: 'bound', status: 'active', lastActivityAt: new Date(deliveredAt).toISOString() }];
+    state.attention = new Map([['bound', 'done']]);
+    state.autoRuns = new Map([['bound', [{ nextFireAt: deliveredAt + 5 * 60_000 }]]]);
+    render(<AppBadgeAttentionSync />);
+    expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({ count: 0 }));
+    act(() => {
+      vi.advanceTimersByTime(7 * 60_000);
+    });
+    expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({ count: 1 }));
   });
 
   it('resends a badge update that failed when the window regains focus, without repeating a delivered one', async () => {

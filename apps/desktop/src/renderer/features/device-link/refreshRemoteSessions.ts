@@ -31,6 +31,7 @@ import {
   recordRemoteSessionListRejection,
   remoteSessionSyncResumeGeneration,
 } from './remoteChannelBackoff';
+import { noteRemoteDeviceAnswered } from './remoteResourceReadRetry';
 import type { CachedDeviceSessionsSnapshot } from './mirrorCacheClient';
 
 const log = createLogger('device-link-refresh');
@@ -623,6 +624,7 @@ async function runRefreshRemoteDeviceSessions(
           return 'superseded';
         const ordinary = parseRemoteSessionList(value, status);
         clearPeerUpstreamDisconnected(deviceId);
+        noteRemoteDeviceAnswered(window.electronAPI.deviceLink, deviceId);
         remoteProjectsStore.mergeDeviceSessions(deviceId, deviceName, ordinary, status);
         if (status === 'active') {
           for (const session of ordinary) reconcileRemoteLegacyErrorTurn(deviceId, session);

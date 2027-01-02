@@ -141,33 +141,3 @@ export function resolvePendingQueueRowAvailability({
     canEdit: !entry.remoteDelivery && !availability.actions.edit.disabled,
   };
 }
-
-export interface EditableQueuedMessageState {
-  steeringClientIds: readonly string[];
-  editLocks: readonly string[];
-  interactionLocks: readonly string[];
-  readOnly?: boolean;
-  editingClientId?: string | null;
-}
-
-export function findLatestEditableQueuedMessage(
-  queue: readonly QueuedMessage[],
-  state: EditableQueuedMessageState,
-): QueuedMessage | null {
-  const visibleQueue = queue.filter((entry) => !isHiddenPendingQueueClientId(entry.clientId));
-  for (let index = visibleQueue.length - 1; index >= 0; index -= 1) {
-    const entry = visibleQueue[index];
-    if (!entry || entry.clientId === state.editingClientId) continue;
-    const { canEdit } = resolvePendingQueueRowAvailability({
-      entry,
-      index,
-      count: visibleQueue.length,
-      steeringClientIds: state.steeringClientIds,
-      editLocks: state.editLocks,
-      interactionLocks: state.interactionLocks,
-      readOnly: state.readOnly,
-    });
-    if (canEdit) return entry;
-  }
-  return null;
-}

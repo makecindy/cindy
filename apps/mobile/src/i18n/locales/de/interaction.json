@@ -520,7 +520,8 @@
       "titleFileRead": "Lesen von Dateien erlauben?",
       "titleFileWrite": "Ändern von Dateien erlauben?",
       "titleBrowser": "Diesen Browserschritt erlauben?",
-      "titlePlugin": "Plugin {{plugin}} erlauben?"
+      "titlePlugin": "Plugin {{plugin}} erlauben?",
+      "titlePluginRemote": "Plugin {{plugin}} auf {{device}} erlauben?"
     },
     "ask": {
       "progress": "Frage {{current}} von {{total}}",

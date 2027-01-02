@@ -29,6 +29,7 @@ const {
   buildShareStageMotionFreeze,
   expandScrollableBlocks,
   inlineCloneImages,
+  inlineSvgContentStyles,
   prepareShareMessageClone,
   queryShareableMessageIds,
   redactTextNodes,
@@ -531,6 +532,25 @@ describe('expandScrollableBlocks', () => {
     expect(tall.style.height).toBe('auto');
     expect(tall.style.maxHeight).toBe('none');
     expect(tall.style.width).toBe('');
+  });
+});
+
+describe('inlineSvgContentStyles', () => {
+  it('keeps class-based SVG colors and text size once page stylesheets are gone', () => {
+    const sheet = document.createElement('style');
+    sheet.textContent = '.axis { fill: rgb(160, 160, 160); font-size: 12px } .guide { stroke: rgb(60, 60, 60) }';
+    document.head.appendChild(sheet);
+    const stage = root('<svg><line class="guide"></line><text class="axis">30</text></svg><p class="axis">Body</p>');
+    document.body.appendChild(stage);
+
+    inlineSvgContentStyles(stage);
+    sheet.remove();
+
+    const label = window.getComputedStyle(stage.querySelector('text')!);
+    expect(label.getPropertyValue('fill')).toBe('rgb(160, 160, 160)');
+    expect(label.getPropertyValue('font-size')).toBe('12px');
+    expect(window.getComputedStyle(stage.querySelector('line')!).getPropertyValue('stroke')).toBe('rgb(60, 60, 60)');
+    expect(stage.querySelector('p')!.hasAttribute('style')).toBe(false);
   });
 });
 
