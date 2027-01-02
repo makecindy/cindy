@@ -97,7 +97,7 @@ import {
 } from '@/session/sessionMessageLifecycle';
 import { classifySessionRetention, type SessionRetentionKind } from '@/session/sessionRetention';
 import { getHomeViewSession } from '@/session/homeViewSession';
-import { isSessionScheduleRunningInIndexCache } from '@/session/scheduleIndex';
+import { readSessionScheduleRunningInIndexCache } from '@/session/scheduleIndex';
 import {
   createOfflineInboxSignalHold,
   mergeOfflineInboxSignals,
@@ -1493,8 +1493,14 @@ function sessionById(sessionId: string): RemoteSession | undefined {
   return mergedSessionById.get(sessionId);
 }
 
-function isSessionScheduleRunning(sessionId: string, deviceId: string): boolean {
-  if (isSessionScheduleRunningInIndexCache(deviceId, sessionId)) return true;
+function isSessionScheduleRunning(
+  sessionId: string,
+  deviceId: string,
+  fallbackScheduleRunning?: (id: string) => boolean,
+): boolean {
+  const cached = readSessionScheduleRunningInIndexCache(deviceId, sessionId);
+  if (cached !== undefined) return cached;
+  if (fallbackScheduleRunning) return fallbackScheduleRunning(sessionId);
   const viewSession = getHomeViewSession();
   if (!viewSession.has('scheduleIndex')) return false;
   const index = viewSession.read<ReadonlyMap<string, { running?: boolean }>>('scheduleIndex', new Map());
@@ -1513,7 +1519,7 @@ function readLiveInboxSignals(
       session,
       leadId ? sessionById(leadId) : undefined,
       remoteSessionStore,
-      id => isScheduleRunning?.(id) === true || isSessionScheduleRunning(id, deviceId),
+      id => isSessionScheduleRunning(id, deviceId, isScheduleRunning),
     );
   }
   const starting = startingSessions.has(sessionId);

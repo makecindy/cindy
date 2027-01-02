@@ -24,7 +24,12 @@ import { buildQueuedTextMessage } from '@/session/inputProjection';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
 import { SESSION_STARTING_TTL_MS } from '@/session/sessionStarting';
 import { createMobileMakerTransport, type RemoteInvoke } from '@/device-link/mobileMakerTransport';
-import { invalidateRunningSessionScheduleEntries, restoreSessionScheduleIndexEntries } from '@/session/scheduleIndex';
+import {
+  clearSessionScheduleIndexCache,
+  invalidateRunningSessionScheduleEntries,
+  noteScheduleEventInIndexCache,
+  restoreSessionScheduleIndexEntries,
+} from '@/session/scheduleIndex';
 import type { RemoteSessionScheduleInfo } from '@/session/sessionList';
 import { collectMobileOrcaLeadFollowingKeys } from '@/session/teammateWorkspaceTasks';
 import type { QueuedRemoteMessage, RemoteSession } from '@/session/types';
@@ -564,19 +569,12 @@ describe('a message just sent from this phone', () => {
   });
 
   it('keeps an Orca Lead in Working on disconnect when its Worker only has a running schedule', () => {
+    clearSessionScheduleIndexCache();
     const scheduleOnlyLead = task('sched-lead', { orcaRole: 'lead' });
     const scheduleOnlyWorker = worker('sched-worker', 'sched-lead');
     remoteSessionStore.setDeviceSessions(MAC, 'Mac', [...TASKS, scheduleOnlyLead, scheduleOnlyWorker]);
     const schedules: ScheduleIndex = new Map([
-      ['sched-worker', {
-        running: true,
-        unreadCount: 0,
-        unreadRunIds: [],
-        hasUnreadFailedRun: false,
-        hasActiveFollowUp: false,
-        hasActiveSchedule: true,
-        schedules: [],
-      }],
+      ['sched-worker', automation({ running: true })],
     ]);
     getHomeViewSession().write(HOME_SCHEDULE_INDEX_KEY, schedules);
 
@@ -589,5 +587,33 @@ describe('a message just sent from this phone', () => {
       remoteSessionStore.getOfflineInboxSignals(),
     );
     expect(projected.get('sched-lead')?.running).toBe(true);
+  });
+
+  it('ignores stale retained home scheduleIndex running state after a schedule event invalidates the device index', () => {
+    clearSessionScheduleIndexCache();
+    const scheduleOnlyLead = task('sched-lead-stale', { orcaRole: 'lead' });
+    const scheduleOnlyWorker = worker('sched-worker-stale', 'sched-lead-stale');
+    remoteSessionStore.setDeviceSessions(MAC, 'Mac', [...TASKS, scheduleOnlyLead, scheduleOnlyWorker]);
+    getHomeViewSession().write(
+      HOME_SCHEDULE_INDEX_KEY,
+      new Map<string, RemoteSessionScheduleInfo>([['sched-worker-stale', automation({ running: true })]]),
+    );
+
+    noteScheduleEventInIndexCache(MAC, {
+      invalidate: true,
+      sessionId: 'sched-worker-stale',
+      scheduleListChanged: false,
+    });
+
+    const snapshot = collectHomeListSnapshot();
+    expect(snapshot.inboxSignals?.get('sched-lead-stale')?.running).not.toBe(true);
+
+    disconnect();
+    const projected = projectOrcaLeadInboxSignals(
+      remoteSessionStore.getSessions(),
+      remoteSessionStore.getOfflineInboxSignals(),
+    );
+    expect(projected.get('sched-lead-stale')?.running).not.toBe(true);
+    clearSessionScheduleIndexCache();
   });
 });

@@ -510,17 +510,17 @@ export function isSessionBoundToScheduleInIndexCache(
   return scheduleBoundSessionsByDevice.get(deviceId)?.sessionIds.has(sessionId) === true;
 }
 
-export function isSessionScheduleRunningInIndexCache(
+export function readSessionScheduleRunningInIndexCache(
   deviceId: string | null | undefined,
   sessionId: string,
-): boolean {
-  if (!deviceId) return false;
-  for (const cache of scheduleIndexCaches) {
-    if (cache.entries.get(deviceId)?.acceptedIndex?.get(sessionId)?.running === true) {
-      return true;
-    }
-  }
-  return false;
+): boolean | undefined {
+  if (!deviceId) return undefined;
+  if (compactScheduleIndexCache.eventInvalidated.has(deviceId)) return false;
+  const entry = compactScheduleIndexCache.entries.get(deviceId);
+  if (!entry) return undefined;
+  if (entry.invalidated) return false;
+  if (!entry.acceptedIndex) return undefined;
+  return entry.acceptedIndex.get(sessionId)?.running === true;
 }
 
 export function archivedPageNeedsScheduleHistory(
