@@ -83,7 +83,7 @@ function createLocalReserveGuard(
   const assertOwner = () => {
     if (owner !== activeOwnerScopeKey() || isAppSessionBoundaryPending()) throw new Error('Subscription account owner changed');
   };
-  const assertReserve = async () => {
+  const readHold = async () => {
     for (let attempt = 0; attempt < 4; attempt += 1) {
       const model = currentModel();
       const percent = model ? await readModelGroupReserveForDispatch(sessionId, ref.providerId, model) : undefined;
@@ -91,16 +91,20 @@ function createLocalReserveGuard(
       const hold = percent ? await readPluginEngineAccountReserveHold(ref.engineKey, accountId, model, percent) : null;
       assertOwner();
       if (currentModel() !== model) continue;
-      if (hold) throw poolReserveHoldError([hold]);
-      return;
+      return hold;
     }
-    throw poolReserveHoldError(['quotaUnreadable']);
+    return 'quotaUnreadable';
   };
   return {
     async check(kind, signal) {
       if (kind === 'send') generation += 1;
       const current = generation;
-      await assertReserve();
+      const hold = await readHold();
+      if (hold) {
+        const error = poolReserveHoldError([hold]);
+        if (kind !== 'send' || signal?.aborted || current !== generation) throw error;
+        throw new TurnDispatchRejectedError(error.message, { cause: error, diagnostic: 'quota-reserve-held' });
+      }
       signal?.throwIfAborted();
       if (current !== generation) throw new TurnDispatchRejectedError('Turn stopped before dispatch');
     },
@@ -135,7 +139,12 @@ function wrapHandle(
             if (settled) throw settled.error;
           }
           if (guard) {
-            await guard.check('send', args[1]?.signal);
+            try {
+              await guard.check('send', args[1]?.signal);
+            } catch (error) {
+              if (!closing && error instanceof TurnDispatchRejectedError && error.diagnostic === 'quota-reserve-held') lease.running(false);
+              throw error;
+            }
             if (closing) throw new Error('Subscription account runtime is closing');
           }
           lease.assertDispatchable();

@@ -1159,9 +1159,11 @@ export class Session {
           this.insideProviderSendSync = false;
         }
       } catch (e) {
-        if (e instanceof TurnDispatchRejectedError) {
+        const quotaHeld = e instanceof TurnDispatchRejectedError && e.diagnostic === 'quota-reserve-held';
+        if (e instanceof TurnDispatchRejectedError && !(quotaHeld && reservation.cancelled)) {
           dispatchConfirmedUndispatched = true;
           onProviderDispatchRejected?.(e.message);
+          if (quotaHeld) throw e;
           if (remotePolicyMode && !reservation.cancelled) {
             const unsupported = new TurnPermissionPolicyUnsupportedError(this.agentKind, remotePolicyMode);
             if (e.message === unsupported.message) throw unsupported;

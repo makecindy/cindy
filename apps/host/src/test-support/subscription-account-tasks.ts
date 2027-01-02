@@ -19,7 +19,7 @@ export interface SubscriptionAccountTasksSetup {
   graph: ReturnType<typeof createHostAgentGraph>;
   config: ReturnType<typeof createHostProviderConfig>;
   project: string;
-  agentKind: 'claude-code' | 'codex';
+  agentKind: 'claude-code' | 'codex' | 'acp';
   model: string;
   codexHistory?: object;
   held(): boolean;
@@ -29,7 +29,7 @@ export interface SubscriptionAccountTasksSetup {
 
 export function subscriptionAccountTasks({ client, graph, config, project, agentKind, model, codexHistory = {}, held, started, after }: SubscriptionAccountTasksSetup) {
   const quiet = { debug() {}, info() {}, warn() {}, error() {} };
-  const dbKind = agentKind === 'codex' ? 'codex' : 'cc';
+  const dbKind = agentKind === 'claude-code' ? 'cc' : agentKind;
   const runTask = async (id: string, providerId: string | null, extra: object = {}): Promise<Session> => {
     const session = await graph.maker.createSession({ id, agentKind, model, workingDir: project, providerId, ...extra } as never);
     const finished = new Promise<void>((resolve, reject) => {
@@ -83,7 +83,7 @@ export function subscriptionAccountTasks({ client, graph, config, project, agent
     } as never);
     await selection.applyPendingAgentSwitch(id);
   };
-  const chat = async (id: string, providerId: string) => {
+  const chat = async (id: string, providerId: string, queueDeps: object = {}) => {
     await client.drizzle.insert(sessions).values({ id, source: 'desktop', status: 'active', agentKind: dbKind, model, providerId,
       workingDir: project, agentDeviceId: null, createdAt: 1, updatedAt: 1 });
     setSessionProvider(id, providerId);
@@ -104,6 +104,7 @@ export function subscriptionAccountTasks({ client, graph, config, project, agent
         }
         wake();
       } },
+      ...queueDeps,
     });
     after(() => queue.dispose());
     const settled = async (from: number): Promise<string | null> => {

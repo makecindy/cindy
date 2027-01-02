@@ -509,6 +509,38 @@ describe('Session close lifecycle', () => {
     expect(close).toHaveBeenCalledTimes(1);
   });
 
+  it.each([false, true])('settles a quota hold before dispatch when stopped is %s', async (stopped) => {
+    vi.useFakeTimers();
+    try {
+      const { promise: eventLoop, resolve: endEvents } = createDeferred();
+      const held = new TurnDispatchRejectedError('quota reserve', { diagnostic: 'quota-reserve-held' });
+      const onProviderDispatchRejected = vi.fn();
+      const session: Session = new Session({
+        id: 'session-quota-held', agentKind: 'acp', workDir: '/repo', capabilities: {} as never, logger: createLogger() as never,
+        handle: {
+          id: 'thread-quota-held', agentKind: 'acp', model: 'm',
+          async send() {
+            if (stopped) void session.abort();
+            throw held;
+          },
+          async abort() {},
+          async *events() { await eventLoop; yield* []; },
+          async close() { endEvents(); },
+          setInteractionResolver() {},
+        } as unknown as AgentSessionHandle,
+      });
+      const sending = session.send('hello', { onProviderDispatchRejected });
+      if (stopped) await expect(sending).resolves.toEqual({ accepted: false, reason: 'cancelled-before-dispatch' });
+      else await expect(sending).rejects.toBe(held);
+      expect(onProviderDispatchRejected).toHaveBeenCalledTimes(stopped ? 0 : 1);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(session.getStatus()).toBe(stopped ? 'closed' : 'active');
+      await session.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('keeps a provider-accepted send accepted when cancellation races with its response', async () => {
     const sendStarted = createDeferred();
     const providerAccepted = createDeferred();
