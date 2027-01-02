@@ -51,6 +51,7 @@ interface ArtifactCapture {
   webContents: WebContents;
   directory: string;
   accepting: boolean;
+  backgroundBlocked?: boolean;
   pending: PendingDownload[];
   usedNames: Set<string>;
   reservedBytes: number;
@@ -234,18 +235,24 @@ export class RsbWebviewArtifacts {
     this.captures.set(wc, capture);
 
     let value: T;
+    let actionDoneAt = 0;
     try {
       value = await action();
+      actionDoneAt = Date.now();
       const settleMs = context.backgroundGrace
         ? Math.min(this.downloadGraceMs, Math.max(0, context.settleMs ?? DEFAULT_BACKGROUND_SETTLE_MS))
         : this.downloadGraceMs;
-      if (settleMs > 0 && (!context.backgroundGrace || capture.pending.length === 0)) await wait(settleMs);
+      if (settleMs > 0) await wait(settleMs);
       this.assertActive();
       if (context.backgroundGrace && capture.pending.length === 0) {
         this.captures.delete(wc);
-        const remainingMs = this.downloadGraceMs - settleMs;
-        if (remainingMs > 0) this.startBackgroundCapture(wc, capture, remainingMs, boundedTimeout(context.timeoutMs));
-        else { capture.accepting = false; await this.removeDirectory(directory); }
+        const remainingMs = this.downloadGraceMs - (Date.now() - actionDoneAt);
+        if (!capture.backgroundBlocked && remainingMs > 0) {
+          this.startBackgroundCapture(wc, capture, remainingMs, boundedTimeout(context.timeoutMs));
+        } else {
+          capture.accepting = false;
+          await this.removeDirectory(directory);
+        }
         return { value, downloads: [] };
       }
     } catch (err) {
@@ -256,14 +263,41 @@ export class RsbWebviewArtifacts {
       throw err;
     }
     capture.accepting = false;
-    this.captures.delete(wc);
-
     if (capture.pending.length === 0) {
+      this.captures.delete(wc);
       await this.removeDirectory(directory);
       return { value, downloads: [] };
     }
 
     const timeoutMs = boundedTimeout(context.timeoutMs);
+    let followUpBg: BackgroundCapture | undefined;
+    try {
+      if (context.backgroundGrace && !capture.backgroundBlocked) {
+        const remainingMs = this.downloadGraceMs - (Date.now() - actionDoneAt);
+        if (remainingMs > 0) {
+          captureSequence += 1;
+          const followUpDir = await fs.promises.mkdtemp(
+            path.join(parent, `${Date.now().toString(36)}-${captureSequence.toString(36)}-`),
+          );
+          if (this.disposed || capture.backgroundBlocked) {
+            await this.removeDirectory(followUpDir);
+          } else {
+            followUpBg = this.startBackgroundCapture(wc, {
+              id: `${Date.now().toString(36)}-${captureSequence.toString(36)}`,
+              sessionId: context.sessionId,
+              webContents: wc,
+              directory: followUpDir,
+              accepting: true,
+              pending: [],
+              usedNames: new Set(),
+              reservedBytes: 0,
+            }, remainingMs, timeoutMs);
+          }
+        }
+      }
+    } finally {
+      this.captures.delete(wc);
+    }
     const completion = Promise.all(capture.pending.map((entry) => entry.done));
     let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
     const timeout = new Promise<BrowserArtifact[]>((_resolve, reject) => {
@@ -277,6 +311,7 @@ export class RsbWebviewArtifacts {
       downloads = await Promise.race([completion, timeout]);
       this.assertActive();
     } catch (err) {
+      await followUpBg?.cancel();
       await this.removeDirectory(directory);
       throw err;
     } finally {
@@ -457,7 +492,7 @@ export class RsbWebviewArtifacts {
         startedAt,
         finishedAt: new Date().toISOString(),
       };
-      capture.onDone?.(artifact);
+      if (capture.pending.includes(pending)) capture.onDone?.(artifact);
       finishDownload(artifact);
     });
 
@@ -596,6 +631,9 @@ export class RsbWebviewArtifacts {
   }
 
   private async cancelBackground(predicate: (capture: ArtifactCapture) => boolean): Promise<void> {
+    for (const capture of this.captures.values()) {
+      if (predicate(capture)) capture.backgroundBlocked = true;
+    }
     for (let i = this.lateDownloads.length - 1; i >= 0; i -= 1) {
       const e = this.lateDownloads[i]!;
       if (predicate({ webContents: e.wc, sessionId: e.sessionId } as ArtifactCapture)) this.lateDownloads.splice(i, 1);
@@ -631,7 +669,12 @@ export class RsbWebviewArtifacts {
     return true;
   }
 
-  private startBackgroundCapture(wc: WebContents, capture: ArtifactCapture, graceMs: number, timeoutMs: number): void {
+  private startBackgroundCapture(
+    wc: WebContents,
+    capture: ArtifactCapture,
+    graceMs: number,
+    timeoutMs: number,
+  ): BackgroundCapture {
     const emitter = wc as unknown as { once?: (ev: string, fn: () => void) => void };
     if (typeof emitter.once === 'function' && !this.destroyedListeners.has(wc)) {
       const onDestroyed = () => { this.destroyedListeners.delete(wc); void this.clearTab(wc); };
@@ -658,7 +701,7 @@ export class RsbWebviewArtifacts {
         }
         await Promise.allSettled(recordJobs);
         this.backgroundCaptures.delete(bg);
-        if (cancelled || this.disposed || !completedAny) await this.removeDirectory(capture.directory);
+        if (this.disposed || !completedAny) await this.removeDirectory(capture.directory);
       })();
     };
     const bg: BackgroundCapture = {
@@ -686,6 +729,7 @@ export class RsbWebviewArtifacts {
     this.backgroundCaptures.add(bg);
     graceTimer = setTimeout(closeWindow, graceMs);
     graceTimer.unref?.();
+    return bg;
   }
 
   private async removeDirectory(directory: string): Promise<void> {

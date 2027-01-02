@@ -516,4 +516,86 @@ describe('RsbWebviewArtifacts', () => {
     expect(onDestroy.cancel).toHaveBeenCalledTimes(1);
     await artifacts.dispose();
   });
+
+  it('preserves remaining grace window for async follow-up downloads even when an initial download starts immediately', async () => {
+    const harness = artifactHarness();
+    const artifacts = createArtifacts(1_500);
+    const first = downloadItem('completed');
+    const second = downloadItem('completed');
+
+    const res = await artifacts.capture(
+      harness.wc,
+      { sessionId: 'session-multi', timeoutMs: 1_000, settleMs: 10, backgroundGrace: true },
+      async () => {
+        harness.emitDownload(first);
+        first.finish();
+        return 'ok';
+      },
+    );
+    expect(res.downloads).toHaveLength(1);
+    expect(res.downloads[0]!.path).toBe(first.savedPath());
+
+    const event = { preventDefault: vi.fn() };
+    harness.emitDownload(second, event);
+    expect(event.preventDefault).not.toHaveBeenCalled();
+    second.finish();
+    await Promise.resolve();
+
+    const late = artifacts.takeLateDownloads(harness.wc, 'session-multi');
+    expect(late).toHaveLength(1);
+    expect(late[0]!.path).toBe(second.savedPath());
+    await artifacts.dispose();
+  });
+
+  it('blocks background handoff when clearSession runs mid-action and preserves completed files on clearSession', async () => {
+    const harness = artifactHarness();
+    const artifacts = createArtifacts(1_500);
+
+    await artifacts.capture(
+      harness.wc,
+      { sessionId: 'session-cleared', timeoutMs: 1_000, settleMs: 10, backgroundGrace: true },
+      async () => {
+        await artifacts.clearSession('session-cleared');
+        return 'done';
+      },
+    );
+    const afterClearEvent = { preventDefault: vi.fn() };
+    harness.emitDownload(downloadItem('completed'), afterClearEvent);
+    expect(afterClearEvent.preventDefault).toHaveBeenCalledTimes(1);
+
+    await artifacts.capture(
+      harness.wc,
+      { sessionId: 'session-retain', timeoutMs: 1_000, settleMs: 10, backgroundGrace: true },
+      async () => 'ok',
+    );
+    const finished = downloadItem('completed');
+    harness.emitDownload(finished);
+    finished.finish();
+    await Promise.resolve();
+    const savedPath = finished.savedPath();
+    await artifacts.clearSession('session-retain');
+    expect(fs.existsSync(savedPath)).toBe(true);
+    await artifacts.dispose();
+  });
+
+  it('does not report background count-quota overflow downloads in lateDownloads', async () => {
+    const harness = artifactHarness();
+    const artifacts = createArtifacts(1_500);
+
+    await artifacts.capture(
+      harness.wc,
+      { sessionId: 'session-quota', timeoutMs: 1_000, settleMs: 10, backgroundGrace: true },
+      async () => 'ok',
+    );
+    const items = Array.from({ length: 10 }, () => downloadItem('completed'));
+    for (const item of items) {
+      harness.emitDownload(item);
+      item.finish();
+    }
+    await Promise.resolve();
+
+    const late = artifacts.takeLateDownloads(harness.wc, 'session-quota');
+    expect(late).toHaveLength(8);
+    await artifacts.dispose();
+  });
 });
