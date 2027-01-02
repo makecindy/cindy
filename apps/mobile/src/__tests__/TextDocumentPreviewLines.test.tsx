@@ -84,8 +84,18 @@ vi.mock('@legendapp/list/react-native', () => {
 
 vi.mock('react-native', async () => {
   const { createElement } = await import('react');
-  const View = ({ children, testID, style }: { children?: ReactNode; testID?: string; style?: { backgroundColor?: string } }) =>
-    createElement('div', { 'data-testid': testID, 'data-bg': style?.backgroundColor }, children);
+  const View = ({
+    children,
+    testID,
+    accessibilityRole,
+    style,
+  }: {
+    children?: ReactNode;
+    testID?: string;
+    accessibilityRole?: string;
+    style?: { backgroundColor?: string };
+  }) =>
+    createElement('div', { 'data-testid': testID, role: accessibilityRole, 'data-bg': style?.backgroundColor }, children);
   return {
     View,
     Text: View,
@@ -634,5 +644,42 @@ describe('TextDocumentPreview inline find navigation', () => {
       find: makeFind(1),
     });
     expect(state.scrollCalls).toEqual([{ index: 1, viewPosition: 0.3, animated: false }]);
+  });
+
+  it('shows find failure status with alert role instead of 0/0 when external search fails', async () => {
+    const baseFind: TextDocumentFindController = {
+      open: true,
+      query: 'needle',
+      total: 0,
+      current: 0,
+      activeRow: null,
+      onToggle: vi.fn(),
+      onQueryChange: vi.fn(),
+      onPrevious: vi.fn(),
+      onNext: vi.fn(),
+      onClose: vi.fn(),
+    };
+
+    await renderPreview({
+      text: 'alpha\nbeta',
+      find: { ...baseFind, failed: true, searching: false },
+    });
+    const alert = host.querySelector('[role="alert"]');
+    expect(alert?.textContent).toBe('message.attachmentPreview.findFailed');
+    expect(host.textContent).not.toContain('0/0');
+
+    await renderPreview({
+      text: 'alpha\nbeta',
+      find: { ...baseFind, failed: true, searching: true },
+    });
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+    expect(host.textContent).toContain('…');
+
+    await renderPreview({
+      text: 'alpha\nbeta',
+      find: { ...baseFind, failed: false, searching: false },
+    });
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+    expect(host.textContent).toContain('0/0');
   });
 });

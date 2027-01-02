@@ -3,6 +3,7 @@ import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerPushCu
 import { getBotProfiles, refreshBotProfiles, useBotProfiles } from './botStore';
 import { subscribeBotReadState } from './botReadState';
 import { makerChatStore } from '@/lib/makerChatStore';
+import { emitRefresh } from '@/lib/sessionsBus';
 import { startBotGroupSync } from './botGroupStore';
 
 export function useBotUnreadSync(): void {
@@ -12,6 +13,16 @@ export function useBotUnreadSync(): void {
   const runningBots = bots.flatMap(bot => bot.sessions.filter(session => running.get(session.id)?.isRunning).map(session => session.id)).sort().join(',');
   const scheduledRefresh = useRef<(() => void) | null>(null);
   const lastMountedOwner = useRef<typeof owner | null>(null);
+  const visibility = useRef<{ owner: typeof owner; hidden: Map<string, boolean> } | null>(null);
+  useEffect(() => {
+    const previous = visibility.current;
+    visibility.current = { owner, hidden: new Map(bots.map(bot => [bot.id, Boolean(bot.hiddenAt)])) };
+    if (previous?.owner !== owner || !isDataOwnerGenerationCurrent(owner)) return;
+    if (bots.some(bot => previous.hidden.has(bot.id) && previous.hidden.get(bot.id) !== Boolean(bot.hiddenAt))) {
+      emitRefresh();
+    }
+  }, [bots, owner]);
+
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const refresh = () => {

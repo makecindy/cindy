@@ -139,7 +139,7 @@ it('lists the implemented operations and refuses unknown ones', async () => {
   const { call } = setup();
   const caps = await call('caps', undefined, null);
   expect(caps).toMatchObject({ ok: true, value: { version: 1 } });
-  expect((caps as any).value.ops).toEqual(expect.arrayContaining(['caps', 'profile.get', 'profile.update', 'memory.update', 'lifecycle.run']));
+  expect((caps as any).value.ops).toEqual(expect.arrayContaining(['caps', 'profile.get', 'profile.update', 'memory.update', 'lifecycle.run', 'lifecycle.deleteKeepLocalProject']));
   expect(await call('shell.exec')).toMatchObject({ ok: false, code: 'INVALID_PARAMS' });
   const { deps, call: bare } = setup();
   expect(await bare('profile.get', undefined, null)).toMatchObject({ ok: false, code: 'INVALID_PARAMS' });

@@ -706,6 +706,14 @@ describe('Pi MCP request lifecycle', () => {
     expect(h.warn).toHaveBeenLastCalledWith('[cindy-bridge] reconnect cindy recovered (1 tools)');
   });
 
+  it('reports the fixed tool schema diagnostic without exposing server error data', async () => {
+    const h = gatewayWithFetch(vi.fn(async () => Response.json({
+      error: { code: -32603, message: 'MCP_TOOL_SCHEMA_INVALID', data: 'private response data' },
+    })));
+    const request = h.client.request('tools/list');
+    await expect(request).rejects.toThrow(/^MCP tools\/list returned an invalid tool schema$/);
+  });
+
   it('does not log reconnect failure diagnostics for cancelled recovery', async () => {
     const h = gatewayWithFetch(vi.fn());
     const abortError = new Error('aborted');

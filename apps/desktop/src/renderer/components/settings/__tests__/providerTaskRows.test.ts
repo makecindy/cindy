@@ -641,4 +641,30 @@ describe('provider tasks in use', () => {
     expect(providerTaskSummary(rows.slice(3))).toMatchObject({ status: 'error', count: 1 });
     expect(providerTaskSummary(rows.slice(4))).toMatchObject({ status: 'idle', count: 1 });
   });
+
+  it('ignores off candidates when deriving recordedRouteModel for pendingRoute next-turn label', () => {
+    const index = localProviderTaskIndex(providers, providerTaskKey(null, 'openai'), 'self');
+    const route = {
+      id: 'route-with-off',
+      name: 'Mixed Route',
+      strategy: 'order' as const,
+      candidates: [
+        { agentKind: 'codex' as const, model: 'gpt-5.5', providerId: 'openai' },
+        { agentKind: 'cc' as const, model: 'claude-sonnet-4-5', providerId: 'anthropic', off: true },
+      ],
+    };
+    const pendingTask = task('pending-route-off', {
+      modelGroupBinding: {
+        selection: { type: 'route', id: route.id },
+        routeName: route.name,
+        autoSwitch: true,
+        pendingSwitch: true,
+      },
+    });
+    expect(resolveProviderTaskNextTurn(pendingTask, index, { routes: [route] }, null)).toEqual({
+      kind: 'pendingRoute',
+      modelName: 'gpt-5.5',
+      routing: { routeId: route.id },
+    });
+  });
 });
