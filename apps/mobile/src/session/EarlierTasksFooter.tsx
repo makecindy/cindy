@@ -41,8 +41,11 @@ export function EarlierTasksFooter({ deviceId, label, filter, invoke, projectWor
       && remoteSessionStore.isDeviceSessionListMutationEpochCurrent(deviceId, epoch);
     setState('loading');
     try {
+      const sideChatCountOrder = remoteSessionStore.captureSideChatCountOrder();
       const next = await readEarlierTaskPages({ deviceId, invoke, pages: expected, current, projectWorkingDir, limit });
-      if (next && current()) remoteSessionStore.appendDeviceTaskPage(deviceId, expected, next.pages, next.sessions);
+      if (next && current()) {
+        remoteSessionStore.appendDeviceTaskPage(deviceId, expected, next.pages, next.sessions, sideChatCountOrder);
+      }
       if (request.current === token) setState('idle');
     } catch {
       if (request.current === token) setState(current() ? 'retry' : 'idle');

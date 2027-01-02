@@ -120,6 +120,8 @@
     "resume": "Nebenchat fortsetzen",
     "list": "Liste der Nebenchats",
     "summary": "Nebenchats · {{count}}",
+    "running": "Nebenchats · {{count}} aktiv",
+    "runningSummary": "Nebenchats · {{count}} · {{running}} aktiv",
     "fromMain": "Aus „{{title}}“",
     "mainTask": "Hauptaufgabe",
     "commandDescription": "Öffne einen Nebenchat; füge nach /side eine Frage hinzu",

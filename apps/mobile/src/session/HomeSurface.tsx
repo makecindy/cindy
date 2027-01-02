@@ -49,6 +49,7 @@ import { useRetainedHomeState, getHomeViewSession } from './homeViewSession';
 import { collectHomeListSnapshot, HOME_SCHEDULE_INDEX_KEY } from './homeListSnapshot';
 import { projectOrcaLeadInboxSignals } from './offlineInboxSignals';
 import { rememberRecentTask } from './recentTasks';
+import { observeUnlistedSideChats } from './runningSideChats';
 import { homeListStyles, MobilePluginSessionCatalog, SESSION_ROW_LONG_PRESS_MS, SessionStatusMark, SessionStatusPulse, useMobilePluginSessionIdentity } from '@/session/HomeListVisuals';
 import { homeSessionRowMetrics, type HomeSessionRowMetrics } from '@/session/homeSessionRowMetrics';
 import { AnimationVisibilityProvider } from '@/hooks/useLoopingAnimation';
@@ -444,6 +445,7 @@ import {
   useRemoteSessionMessagePreview,
   useRemoteHomeSessions,
   useSessionRunningOrStarting,
+  useRunningSideChatIds,
 } from '@/session/remoteSessionStore';
 import { mapContentEqual } from '@/utils/valueEquality';
 import { useHomeDeviceModels } from './homeDeviceModels';
@@ -1546,13 +1548,14 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         await subscribe(HOME_LIST_SUBSCRIPTION_OWNER, device.deviceId, ['sessions']);
         assertCurrentScope();
       });
-      const [[list, sessionListMutationEpoch, listSubscription, pages], [activeSessions, activeSessionSnapshotEpoch]] =
+      const [[list, sessionListMutationEpoch, listSubscription, pages, sideChatCountOrder], [activeSessions, activeSessionSnapshotEpoch]] =
         await runIndependentSnapshotReads([
           async () => {
             assertCurrentScope();
             const epoch = remoteSessionStore.captureDeviceSessionListMutationEpoch(device.deviceId);
             const listSubscription = getSubscriptionIdentity?.(device.deviceId, ['sessions']);
             const pages: RemoteTaskPages = { filter: requestedListFilter, cursors: [], legacy: false };
+            const sideChatCountOrder = remoteSessionStore.captureSideChatCountOrder();
             const list = await readHomeSessionList(requestedListFilter, async status => {
               assertCurrentScope();
               const result = await invoke<unknown>(device.deviceId, 'local-db:sessions:list', [
@@ -1563,7 +1566,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
               return firstRemoteTaskPage(result, status, pages, LIST_LIMIT);
             });
             assertCurrentScope();
-            return [list, epoch, listSubscription, pages] as const;
+            return [list, epoch, listSubscription, pages, sideChatCountOrder] as const;
           },
           async () => {
             assertCurrentScope();
@@ -1611,7 +1614,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
           device.deviceId,
           device.name,
           nextSessions,
-          { status: requestedListFilter, subscription: listSubscription },
+          { status: requestedListFilter, subscription: listSubscription, sideChatCountOrder },
           pages,
         );
         if (activeSessions !== null) {
@@ -2696,6 +2699,8 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     );
   }), [invoke]);
 
+  const homeSyncTargetKey = useMemo(() => [...homeSyncDeviceIds].sort().join(','), [homeSyncDeviceIds]);
+
   useEffect(() => {
     const expectedAccountGeneration = accountGeneration;
     const selectedDeviceIdAtStart = selectedDeviceIdRef.current;
@@ -2717,6 +2722,11 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       else if (results.some((result) => !result.superseded)) setError(null);
     });
   }, [accountGeneration, homeSyncDeviceIds, homeSyncRows, hydrateDeviceSessions, reconcileHomeDeviceSyncScope, selectedDeviceId]);
+
+  useEffect(() => {
+    if (!screenFocused || !homeAppActive) return;
+    return observeUnlistedSideChats(invoke, isCurrentHomeSyncTarget);
+  }, [screenFocused, homeAppActive, accountGeneration, homeRelayRouteGeneration, connectionEpoch, selectedDeviceId, homeSyncTargetKey, invoke, isCurrentHomeSyncTarget]);
 
   useEffect(() => {
     const unregisters = homeSyncRows.map((item) =>
@@ -6999,6 +7009,11 @@ function HomeSessionRowInner({
     || item.liveActivity?.attention === true;
   const group = onToggleAutomationGroup ? item.automationGroup : undefined;
   const groupExpanded = !!group && !!expandedAutomationGroups?.includes(group.key);
+  const runningSideChats = useRunningSideChatIds(projectDeviceId ?? '', group || remoteDisconnected ? '' : item.session.id).length;
+  const total = (item.session as RemoteSession).sideChatCount;
+  const sideChatCount = !group && typeof total === 'number' && Number.isSafeInteger(total) && total >= runningSideChats ? total : 0;
+  const showSideChats = sideChatCount > 0 || runningSideChats > 0;
+  const sideChatColor = runningSideChats ? colors.statusAccent : colors.textSecondary;
   const highlightSidebarSelection = useHomeActiveSelectionValue(selection => selection.highlightSidebarSelection === true);
   const { status: rightStatus, target: statusTarget } = resolveMobileSessionRowStatus(item, sessionIsRunning, groupExpanded);
   const opened = (group ? statusTarget : item).session as RemoteSession;
@@ -7076,6 +7091,11 @@ function HomeSessionRowInner({
   );
   const accessibilityTitle = [item.title, pluginName, sharedRole === 'owned' ? t('sharedTask.roleHost') : undefined]
     .filter(Boolean).join(', ');
+  const sideChatSummary = sideChatCount && runningSideChats
+    ? t('session.sideChat.runningSummary', { count: sideChatCount, running: runningSideChats })
+    : sideChatCount ? t('session.sideChat.summary', { count: sideChatCount })
+      : runningSideChats ? t('session.sideChat.running', { count: runningSideChats }) : '';
+  const rowAccessibilityTitle = sideChatSummary ? `${accessibilityTitle}, ${sideChatSummary}` : accessibilityTitle;
   const attributedTo = !group && taskTeammate
     ? ', ' + t((latestItem.session as RemoteSession).companion ? 'devices.list.a11y.ownedBy' : 'devices.list.a11y.createdBy', { name: taskTeammate.name }) : '';
   const followedBy = !attributedTo && !group && followers.length
@@ -7085,7 +7105,7 @@ function HomeSessionRowInner({
     ? groupRowOpensPrimary
       ? t('devices.list.a11y.openAutomationLatest', { title: accessibilityTitle })
       : t('devices.list.a11y.automationTask', { title: accessibilityTitle })
-    : t('devices.list.a11y.openConversation', { title: accessibilityTitle }) + attributedTo + followedBy;
+    : t('devices.list.a11y.openConversation', { title: rowAccessibilityTitle }) + attributedTo + followedBy;
   const handlePress = selectionMode && onPressSelection
     ? onPressSelection
     : group
@@ -7197,7 +7217,7 @@ function HomeSessionRowInner({
           <View style={[styles.sessionTitleRow, groupChevronVisible && styles.sessionTitleRowGroupHit]}>
             <View style={[styles.sessionTitleCluster, groupChevronVisible && styles.sessionTitleClusterGroupHit]}>
               <Text
-                style={[styles.sessionTitle, !groupChevronVisible && !item.session.tags?.length && styles.sessionTitleFill]}
+                style={[styles.sessionTitle, !showSideChats && !groupChevronVisible && !item.session.tags?.length && styles.sessionTitleFill]}
                 ellipsizeMode="tail"
                 numberOfLines={1}
                 testID={titleTestIDPrefix === 'deviceDetail.sessionRowTitle'
@@ -7206,6 +7226,14 @@ function HomeSessionRowInner({
               >
                 {item.title}
               </Text>
+              {showSideChats ? (
+                <View style={styles.sideChatIndicator} testID={`home.sideChats.${item.session.id}`}>
+                  <MessagesSquare accessible={false} size={iconSize.md} color={sideChatColor} strokeWidth={iconStroke.regular} />
+                  {sideChatCount > 0 ? (
+                    <Text numberOfLines={1} style={[styles.sideChatCount, { color: sideChatColor }]}>{sideChatCount}</Text>
+                  ) : null}
+                </View>
+              ) : null}
               <TaskTagDots tags={item.session.tags} surfaceColor={colors.surface} />
             </View>
             {group && groupChevronVisible ? (
@@ -7844,6 +7872,8 @@ function useHomeStyles(scope?: WallpaperScope) {
 const makeWallpaperStyles = (colors: ThemeColors, reading: ReadingLayout) => makeStyles(colors, reading, 'transparent');
 const makeStyles = (colors: ThemeColors, reading: ReadingLayout, listSurface: string = colors.surface) => StyleSheet.create({
   ...homeListStyles(colors, reading, listSurface),
+  sideChatIndicator: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs },
+  sideChatCount: { fontSize: typeScale.caption, lineHeight: lineHeight.caption, fontWeight: fontWeight.medium, fontVariant: ['tabular-nums'] },
   safeArea: { flex: 1, backgroundColor: listSurface },
   pressed: mobileInteractionStyles.pressed,
   disabled: { opacity: 0.45 },

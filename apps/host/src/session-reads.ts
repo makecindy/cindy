@@ -63,7 +63,7 @@ export async function readHostSessionList(db: DbClient['drizzle'], body?: Record
       limit: Math.min(cap, 200), before, includePinned,
       assertCurrent,
       read: (size, cursor, pins) => read({
-        cap: size, statusFilter, includePinned: pins, separatePinned: true, before: cursor, includePluginSession: true,
+        cap: size, statusFilter, includePinned: pins, separatePinned: true, before: cursor, includePluginSession: true, includeSideChatCount: true,
       }),
     });
   }

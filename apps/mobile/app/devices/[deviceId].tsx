@@ -1,6 +1,8 @@
 import { useOrcaQuestionRows } from '@/session/useOrcaQuestionRows';
 import { TaskSnoozeSheet } from '@/session/TaskSnoozeSheet';
-import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
+import { getMobileAuthOwner, isMobileAuthOwnerCurrent, subscribeMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { getSelfHostedRelayRouteGeneration, subscribeSelfHostedRelayRoute } from '@/device-link/selfHostedRelayRouting';
+import { observeDeviceSideChats } from '@/session/runningSideChats';
 import { readHomeSessionList } from '@/session/homeDeviceSync';
 import { readTeammateTasks } from '@/session/readTeammateTasks';
 import { EarlierTasksFooter } from '@/session/EarlierTasksFooter';
@@ -8,7 +10,7 @@ import { firstRemoteTaskPage, type RemoteTaskPages } from '@/session/remoteTaskP
 import { deviceDisplayName } from '@/device-link/deviceName';
 import { Redirect, useIsFocused, useLocalSearchParams, useRouter } from 'expo-router';
 import { useHeaderHeight } from 'expo-router/react-navigation';
-import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useSharedValue } from 'react-native-reanimated';
 import {
   AppState,
@@ -185,7 +187,13 @@ function DeviceDetailScreenContent() {
   const router = useRouter();
   const guardedPush = useGuardedPush();
   const { width: screenWidth } = useWindowDimensions();
-  const { connectionIssue, getPresenceAvailability, getSubscriptionIdentity, invoke, status, subscribe, unsubscribe } = useDeviceLink();
+  const { connectionEpoch, connectionIssue, getPresenceAvailability, getSubscriptionIdentity, invoke, status, subscribe, unsubscribe } = useDeviceLink();
+  const ownerGeneration = useSyncExternalStore(subscribeMobileAuthOwner, getMobileAuthOwner).generation;
+  const relayGeneration = useSyncExternalStore(subscribeSelfHostedRelayRoute, getSelfHostedRelayRouteGeneration);
+  useEffect(() => {
+    if (!screenFocused || !appStateActive || !deviceId || status !== 'online') return;
+    return observeDeviceSideChats(invoke, deviceId);
+  }, [screenFocused, appStateActive, deviceId, status, invoke, connectionEpoch, ownerGeneration, relayGeneration]);
   const localNetworkStatus = useLocalNetworkStatus();
   const maker = useMobileMakerTransport(deviceId);
   const scheduleEventSnapshot = useRemoteScheduleEventSnapshot(deviceId);
@@ -355,7 +363,7 @@ function DeviceDetailScreenContent() {
       const mutationEpoch = remoteSessionStore.captureDeviceSessionListMutationEpoch(deviceId);
       const initialPages = initialTaskPagesRef.current;
       initialTaskPagesRef.current = undefined;
-      const { list, pages, subscription } = await withTransientRemoteRetry(async () => {
+      const { list, pages, subscription, sideChatCountOrder } = await withTransientRemoteRetry(async () => {
         const previousSubscription = getSubscriptionIdentity?.(deviceId, ['sessions']);
         await subscribe(`device:${deviceId}`, deviceId, ['sessions']);
         const subscription = getSubscriptionIdentity?.(deviceId, ['sessions']);
@@ -366,6 +374,7 @@ function DeviceDetailScreenContent() {
           return { list: null, pages: initialPages, subscription };
         }
         const pages: RemoteTaskPages = { filter: requestedListFilter, cursors: [], legacy: false };
+        const sideChatCountOrder = remoteSessionStore.captureSideChatCountOrder();
         const sessions = await readHomeSessionList(requestedListFilter, async status => {
           if (!isCurrentList()) return [];
           const rows = await invoke<unknown>(deviceId, 'local-db:sessions:list', [
@@ -381,11 +390,11 @@ function DeviceDetailScreenContent() {
           status: requestedListFilter, limit: LIST_LIMIT, current: isCurrentList,
           publishInitial: rows => {
             if (isCurrentList() && remoteSessionStore.isDeviceSessionListMutationEpochCurrent(deviceId, mutationEpoch)) {
-              remoteSessionStore.setDeviceSessions(deviceId, deviceName, rows, { status: requestedListFilter, subscription });
+              remoteSessionStore.setDeviceSessions(deviceId, deviceName, rows, { status: requestedListFilter, subscription, sideChatCountOrder });
             }
           },
         });
-        return { list, pages, subscription };
+        return { list, pages, subscription, sideChatCountOrder };
       });
       if (!isCurrentQuery()) return;
       if (getSubscriptionIdentity?.(deviceId, ['sessions']) !== subscription
@@ -393,7 +402,7 @@ function DeviceDetailScreenContent() {
         remoteSessionStore.requestReseed(deviceId);
         return;
       }
-      if (list) remoteSessionStore.setDeviceSessions(deviceId, deviceName, list, { status: requestedListFilter, subscription }, pages);
+      if (list) remoteSessionStore.setDeviceSessions(deviceId, deviceName, list, { status: requestedListFilter, subscription, sideChatCountOrder }, pages);
       remoteScheduleEventStore.clearDeviceMirrorInvalidation(deviceId);
       invalidateOfflineScheduleIndexFailureFor(deviceId);
       void loadSharedSessionScheduleIndex(deviceId, maker, canLoadScheduleIndex, { includeHistory: includeScheduleHistory })

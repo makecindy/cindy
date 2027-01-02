@@ -21,7 +21,7 @@ export function useSideChatCount({ deviceId, sessionId, maker, owner, enabled, r
   refreshKey: string;
   readPendingIds?: (hostIds?: ReadonlySet<string>) => Promise<readonly string[]>;
   subscribePending?: (listener: () => void) => () => void;
-}): number {
+}): { count: number; confirmedHostIds?: ReadonlySet<string> } {
   const [snapshot, setSnapshot] = useState<{
     deviceId: string;
     sessionId: string;
@@ -47,7 +47,7 @@ export function useSideChatCount({ deviceId, sessionId, maker, owner, enabled, r
     let request = 0;
     const refresh = () => {
       const epoch = ++request;
-      const cacheScope = captureSideChatsCacheScope(deviceId);
+      const cacheScope = captureSideChatsCacheScope(deviceId, sessionId);
       const isCurrent = () => active && request === epoch && isMobileAuthOwnerCurrent(owner)
         && (!owner.accountKey || isSideChatsCacheScopeCurrent(cacheScope));
       const readHostIds = remoteAvailable
@@ -64,17 +64,25 @@ export function useSideChatCount({ deviceId, sessionId, maker, owner, enabled, r
             if (row.pendingLocalCreation && row.source === 'side-chat' && row.parentSessionId === sessionId
               && (row.deviceLinkDeviceId === deviceId || row.canonicalDeviceId === deviceId)) localIds.add(row.id);
           }
+          if (hostIds) {
+            const count = new Set([...hostIds, ...localIds]).size;
+            putCachedSideChats(cacheScope, deviceId, sessionId, { confirmedHostIds: [...hostIds], count });
+            setSnapshot({ deviceId, sessionId, owner, confirmedHostIds: hostIds, count });
+            if (hostIds.size && maker.getSession) {
+              void loadSideChatRows({ deviceId, parentId: sessionId, hostIds, maker: { getSession: maker.getSession } });
+            }
+            return;
+          }
           setSnapshot(previous => {
             const sameTask = previous?.deviceId === deviceId && previous.sessionId === sessionId && previous.owner === owner;
             const cached = !sameTask && owner.accountKey.trim() && !owner.switching
               ? getCachedSideChats(deviceId, sessionId)
               : null;
-            const confirmedHostIds = hostIds
-              ?? (sameTask
-                ? previous.confirmedHostIds
-                : cached?.confirmedHostIds
-                  ? new Set(cached.confirmedHostIds)
-                  : undefined);
+            const confirmedHostIds = sameTask
+              ? previous.confirmedHostIds
+              : cached?.confirmedHostIds
+                ? new Set(cached.confirmedHostIds)
+                : undefined;
             const cachedForCount = confirmedHostIds || !owner.accountKey.trim() || owner.switching
               ? null
               : (cached ?? getCachedSideChats(deviceId, sessionId));
@@ -82,17 +90,8 @@ export function useSideChatCount({ deviceId, sessionId, maker, owner, enabled, r
             const count = confirmedHostIds
               ? new Set([...confirmedHostIds, ...localIds]).size
               : Math.max(knownCount ?? 0, new Set([...(cachedForCount?.rows.map(row => row.id) ?? []), ...localIds]).size);
-            if (hostIds) {
-              putCachedSideChats(cacheScope, deviceId, sessionId, {
-                confirmedHostIds: [...hostIds],
-                count,
-              });
-            }
             return { deviceId, sessionId, owner, confirmedHostIds, count };
           });
-          if (hostIds?.size && maker.getSession) {
-            void loadSideChatRows({ deviceId, parentId: sessionId, hostIds, maker: { getSession: maker.getSession } });
-          }
         }
       });
     };
@@ -122,13 +121,16 @@ export function useSideChatCount({ deviceId, sessionId, maker, owner, enabled, r
     refresh();
     return () => { active = false; unsubscribe(); unsubscribeReseed?.(); unsubscribePending?.(); };
   }, [deviceId, sessionId, maker, owner, enabled, remoteAvailable, refreshKey, readPendingIds, subscribePending]));
-  if (!enabled) return 0;
+  if (!enabled) return { count: 0 };
   if (snapshot?.deviceId === deviceId && snapshot.sessionId === sessionId && snapshot.owner === owner) {
-    return snapshot.count;
+    return snapshot;
   }
   if (owner.accountKey.trim() && !owner.switching) {
     const cached = getCachedSideChats(deviceId, sessionId);
-    if (cached) return cached.count ?? cached.rows.length;
+    if (cached) return {
+      count: cached.count ?? cached.rows.length,
+      confirmedHostIds: cached.confirmedHostIds ? new Set(cached.confirmedHostIds) : undefined,
+    };
   }
-  return 0;
+  return { count: 0 };
 }

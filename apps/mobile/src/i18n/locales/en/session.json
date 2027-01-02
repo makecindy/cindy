@@ -120,6 +120,8 @@
     "resume": "Continue side chat",
     "list": "Side chat list",
     "summary": "Side chats · {{count}}",
+    "running": "Side chats · {{count}} running",
+    "runningSummary": "Side chats · {{count}} · {{running}} running",
     "fromMain": "From “{{title}}”",
     "mainTask": "Main session",
     "commandDescription": "Open a side chat; add a question after /side",

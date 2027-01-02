@@ -120,6 +120,8 @@
     "resume": "Lanjutkan obrolan samping",
     "list": "Daftar obrolan samping",
     "summary": "Obrolan samping · {{count}}",
+    "running": "Obrolan samping · {{count}} berjalan",
+    "runningSummary": "Obrolan samping · {{count}} · {{running}} berjalan",
     "fromMain": "Dari “{{title}}”",
     "mainTask": "Tugas utama",
     "commandDescription": "Buka obrolan samping; tulis pertanyaan setelah /side",

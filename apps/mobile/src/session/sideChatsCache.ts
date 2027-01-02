@@ -20,6 +20,7 @@ export interface SideChatsCacheScope {
   relayGeneration: number;
   deviceId: string;
   revocation: object | undefined;
+  isCountCurrent?: (() => boolean) & { order?: number };
 }
 
 export interface CachedSideChatsEntry {
@@ -54,7 +55,7 @@ function syncScope(): void {
     || relayKey !== lastRelayKey
     || relayGen !== lastRelayGen
   ) {
-    cache.clear();
+    clearSideChatsCache();
     lastOwnerKey = owner.accountKey;
     lastOwnerGen = owner.generation;
     lastRelayKey = relayKey;
@@ -64,9 +65,10 @@ function syncScope(): void {
 
 export function clearSideChatsCache(): void {
   cache.clear();
+  remoteSessionStore.clearPendingSideChatCounts?.();
 }
 
-export function captureSideChatsCacheScope(deviceId = ''): SideChatsCacheScope | null {
+export function captureSideChatsCacheScope(deviceId = '', parentId?: string | null): SideChatsCacheScope | null {
   syncScope();
   const owner = getMobileAuthOwner();
   if (owner.switching || !owner.accountKey.trim() || revokedDevicesStore.has(deviceId)) return null;
@@ -76,6 +78,7 @@ export function captureSideChatsCacheScope(deviceId = ''): SideChatsCacheScope |
     relayGeneration: getSelfHostedRelayRouteGeneration(),
     deviceId,
     revocation: revokedDevicesStore.getRevocationToken(deviceId),
+    isCountCurrent: parentId ? remoteSessionStore.captureSideChatCountGuard(parentId) : undefined,
   };
 }
 
@@ -237,6 +240,9 @@ export function putCachedSideChats(
     count,
     updatedAt: now,
   });
+  if (hostIds && (!scope.isCountCurrent || scope.isCountCurrent())) {
+    remoteSessionStore.setSideChatCount(normalizedDevice, normalizedParent, hostIds.size, scope.isCountCurrent?.order);
+  }
 }
 
 export function upsertCachedSideChatRow(
@@ -266,6 +272,9 @@ export function upsertCachedSideChatRow(
     count: Math.max(nextRows.length, existing?.confirmedHostIds ? nextIds.size : 0, existing?.count ?? 0),
     updatedAt: Date.now(),
   });
+  if (existing?.confirmedHostIds && nextIds.size !== existing.confirmedHostIds.length) {
+    remoteSessionStore.requestReseed?.(normalizedDevice);
+  }
 }
 
 export function removeCachedSideChatRow(
@@ -288,9 +297,12 @@ export function removeCachedSideChatRow(
     rows: nextRows,
     parent: existing.parent,
     confirmedHostIds: nextConfirmed,
-    count: existing.count !== undefined ? Math.max(0, nextRows.length) : undefined,
+    count: existing.count !== undefined ? Math.max(nextConfirmed?.length ?? 0, nextRows.length) : undefined,
     updatedAt: Date.now(),
   });
+  if (nextConfirmed && nextConfirmed.length !== existing.confirmedHostIds?.length) {
+    remoteSessionStore.requestReseed?.(normalizedDevice);
+  }
 }
 
 export const sideChatsCache = {
@@ -311,6 +323,7 @@ export const sideChatsCache = {
 };
 
 revokedDevicesStore.subscribe(() => {
+  remoteSessionStore.clearPendingSideChatCounts?.(id => revokedDevicesStore.has(id));
   for (const [key, entry] of cache) {
     if (revokedDevicesStore.has(entry.deviceId)) cache.delete(key);
   }

@@ -131,6 +131,9 @@ sources:
   - "apps/desktop/src/renderer/lib/sessionMarkdownExport.ts"
   - "apps/desktop/src/main/sessionMarkdownSave.ts"
   - "apps/desktop/src/shared/sessionMarkdownFileName.ts"
+  - "apps/mobile/src/session/HomeSurface.tsx"
+  - "apps/mobile/src/session/SideChatsSheet.tsx"
+  - "apps/mobile/app/sessions/[sessionId].tsx"
 verified: 2026-12-31
 verifiedRevision: 67b245a2283bc8b05c34e6f3fcdbd201b85ab8f3
 ---
@@ -308,6 +311,14 @@ Cindy 只比较本机已有的 Git 记录，不会联网。改动在 GitHub 等�
 在桌面端，右键点击消息中的本地文件链接，选择**用「插件名」打开**。如果多个插件支持同一扩展名，你可以每次单独选择。这个选择不会改变默认打开方式或左键点击行为。
 
 菜单只列出已启用且获准打开该类型文件的插件。如果所选插件未能打开文件，可以重新右键选择其他方式。其他电脑上的文件和缓存的附件不显示插件选项。
+
+## 在手机上查看侧边追问数量和运行状态
+
+在 iOS 或 Android 的任务列表中，标题旁的气泡和数字表示这条任务有多少条侧边追问，包含已归档的追问。有追问正在运行时，气泡和数字会高亮，数字仍是总数。没有追问的任务不显示气泡。
+
+打开主任务，输入框上方的**侧边追问**会显示总数和运行中的数量。点**侧边追问**返回最近的追问。有多条追问时，点**返回主任务**旁的数字打开列表，查看哪些追问标有**运行中**。追问结束或等你回答时，该条追问的运行标识会消失。
+
+如果电脑上的 Cindy 版本较旧，手机可能要先打开主任务才能显示总数。总数尚未确认时，正在运行的追问只显示高亮气泡。
 
 ## 在伙伴私聊中开启侧边追问
 

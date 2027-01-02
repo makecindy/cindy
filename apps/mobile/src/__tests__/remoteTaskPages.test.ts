@@ -85,6 +85,28 @@ describe('remote task pages', () => {
     expect(() => firstRemoteTaskPage({ sessions: [] }, 'all', fresh, 200)).toThrow();
   });
 
+  it('reconciles only the count on a continuation already opened via detail, including equal confirmations', () => {
+    const pages = initial();
+    remoteSessionStore.setDeviceSessions('mac', 'Mac', [], undefined, pages);
+    remoteSessionStore.upsertDeviceSession('mac', 'Mac', row('parent'));
+    const append = (count: number, order: number) => {
+      const current = remoteSessionStore.getDeviceTaskPages('mac')!;
+      expect(remoteSessionStore.appendDeviceTaskPage('mac', current, initial(), [
+        { ...row('parent'), title: 'older title', sideChatCount: count },
+      ], order)).toBe(true);
+    };
+    append(2, remoteSessionStore.captureSideChatCountOrder());
+    expect(remoteSessionStore.getHomeSessions()).toMatchObject([{ title: 'parent', sideChatCount: 2 }]);
+    const stale = remoteSessionStore.captureSideChatCountOrder();
+    const guard = remoteSessionStore.captureSideChatCountGuard('parent');
+    append(2, remoteSessionStore.captureSideChatCountOrder());
+    expect(guard()).toBe(false);
+    append(9, stale);
+    expect(remoteSessionStore.getHomeSessions()[0]?.sideChatCount).toBe(2);
+    append(0, remoteSessionStore.captureSideChatCountOrder());
+    expect(remoteSessionStore.getHomeSessions()).toMatchObject([{ title: 'parent', sideChatCount: 0 }]);
+  });
+
   it('rejects old continuations after an identical refresh or logout and preserves newer fields on duplicates', () => {
     const pages = initial();
     const refreshed = initial();

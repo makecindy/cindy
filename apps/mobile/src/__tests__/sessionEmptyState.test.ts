@@ -98,6 +98,7 @@ it.each(['resolve', 'reject'])('keeps a new filter pending when the old request 
       withTransientRemoteRetry: (read: () => Promise<unknown>) => read(),
       remoteSessionStore: {
         getHomeSessions: () => [],
+        captureSideChatCountOrder: () => 7,
         captureDeviceSessionListMutationEpoch: () => 0,
         isDeviceSessionListMutationEpochCurrent: () => true,
         setDeviceSessions: (_id: string, _name: string, rows: unknown[]) => {
@@ -156,6 +157,7 @@ it.each(['same', 'refreshed', 'filter'])('keeps the expanded project only on ini
     remoteSessionStore: {
       getDeviceTaskPages: () => mode === 'refreshed' ? { ...pages } : pages,
       getHomeSessions: () => [], setDeviceSessions: publish,
+      captureSideChatCountOrder: () => 7,
       captureDeviceSessionListMutationEpoch: () => 0, isDeviceSessionListMutationEpochCurrent: () => true,
     },
     remoteScheduleEventStore: { clearDeviceMirrorInvalidation: noop }, invalidateOfflineScheduleIndexFailureFor: noop,
@@ -172,7 +174,7 @@ it.each(['same', 'refreshed', 'filter'])('keeps the expanded project only on ini
   await sync();
   expect(invoke).toHaveBeenCalledTimes(mode === 'same' ? 1 : 2);
   expect(publish).toHaveBeenLastCalledWith('mac', 'Mac', [],
-    { status: listQueryScope.filter, subscription: 1 }, expect.objectContaining({ filter: listQueryScope.filter }));
+    { status: listQueryScope.filter, subscription: 1, sideChatCountOrder: 7 }, expect.objectContaining({ filter: listQueryScope.filter }));
 });
 
 const base = {

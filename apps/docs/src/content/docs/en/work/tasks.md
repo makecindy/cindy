@@ -131,6 +131,9 @@ sources:
   - "apps/desktop/src/renderer/lib/sessionMarkdownExport.ts"
   - "apps/desktop/src/main/sessionMarkdownSave.ts"
   - "apps/desktop/src/shared/sessionMarkdownFileName.ts"
+  - "apps/mobile/src/session/HomeSurface.tsx"
+  - "apps/mobile/src/session/SideChatsSheet.tsx"
+  - "apps/mobile/app/sessions/[sessionId].tsx"
 verified: 2026-12-31
 verifiedRevision: 67b245a2283bc8b05c34e6f3fcdbd201b85ab8f3
 ---
@@ -308,6 +311,14 @@ Open the archived task and select **Restore worktree** in the banner. If another
 On desktop, right-click a local file link in a message. Choose **Open with** followed by the plugin name. If several plugins support the extension, you can choose one each time. This leaves your default and click behavior unchanged.
 
 Only enabled plugins with permission to open that file type appear. If the selected plugin can’t open it, choose another option from the menu. Files on another computer and cached attachments don’t offer plugin actions.
+
+## Check side chat counts and activity on your phone
+
+On iOS and Android, the number next to the chat bubbles in the session list shows the total number of side chats, including archived ones. When a side chat is running, the bubbles and number light up. The number still shows the total. Sessions without side chats have no bubbles.
+
+Open the main session to see the total and how many are running above the message box. Tap **Side chats** to return to the latest side chat. If you have more than one, tap the number next to **Return to main session** to see which ones are marked **Running**. This label disappears when a side chat finishes or needs your input.
+
+If your computer runs an older version of Cindy, you may need to open the main session before the total appears. Until your phone knows the total, highlighted bubbles alone indicate that a side chat is running.
 
 ## Open a side chat with a buddy
 

@@ -120,6 +120,8 @@
     "resume": "사이드 채팅 계속",
     "list": "사이드 채팅 목록",
     "summary": "사이드 채팅 · {{count}}개",
+    "running": "사이드 채팅 · {{count}}개 실행 중",
+    "runningSummary": "사이드 채팅 · {{count}}개 · {{running}}개 실행 중",
     "fromMain": "출처: {{title}}",
     "mainTask": "원래 작업",
     "commandDescription": "사이드 채팅 열기. /side 뒤에 질문을 입력할 수 있습니다",

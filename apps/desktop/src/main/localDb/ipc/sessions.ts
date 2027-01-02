@@ -1142,7 +1142,7 @@ export function registerSessionIpc(
           async read(size, cursor, pins) {
             const rows = await settleSessionRead(ownerScope, readSessionListWithPreviews(() =>
               selectOrdinarySessionListRows(db, {
-                cap: size, statusFilter, includePinned: pins, separatePinned: true, before: cursor, includePluginSession: true,
+                cap: size, statusFilter, includePinned: pins, separatePinned: true, before: cursor, includePluginSession: true, includeSideChatCount: true,
               }), assertCurrent));
             scheduleSessionListProjectionBackfill(rows);
             return rows;

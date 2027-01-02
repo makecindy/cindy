@@ -123,6 +123,8 @@
     "resume": "Continuar conversa lateral",
     "list": "Lista de conversas laterais",
     "summary": "Conversas laterais · {{count}}",
+    "running": "Conversas laterais · {{count}} em curso",
+    "runningSummary": "Conversas laterais · {{count}} · {{running}} em curso",
     "fromMain": "De «{{title}}»",
     "mainTask": "Tarefa principal",
     "commandDescription": "Abrir uma conversa lateral; pode adicionar uma pergunta após /side",

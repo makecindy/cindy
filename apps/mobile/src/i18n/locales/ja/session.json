@@ -120,6 +120,8 @@
     "resume": "サイドチャットを続ける",
     "list": "サイドチャット一覧",
     "summary": "サイドチャット · {{count}} 件",
+    "running": "サイドチャット · {{count}} 件実行中",
+    "runningSummary": "サイドチャット · {{count}} 件 · {{running}} 件実行中",
     "fromMain": "「{{title}}」から",
     "mainTask": "メインタスク",
     "commandDescription": "サイドチャットを開く。/side の後に質問を入力できます",
