@@ -212,6 +212,16 @@ function createUnavailablePageLog() {
   };
 }
 
+function historyBatchByKey(sessionId: string, clearedAt: number | null, ids: string[], clientIds: string[] = []) {
+  return and(
+    clientIds.length ? eq(messages.sessionId, sessionId) : eq(sql`+${messages.sessionId}`, sessionId),
+    isNull(messages.rewindAt),
+    or(ids.length || !clientIds.length ? inArray(messages.id, ids) : undefined,
+      clientIds.length ? inArray(messages.clientId, clientIds) : undefined),
+    clearedAt !== null ? gt(sql`+${messages.createdAt}`, clearedAt) : undefined,
+  );
+}
+
 export function createLocalHistoryViewReader(ports: LocalHistoryViewReaderPorts) {
   const readMessagesList = createReadMessagesList(ports);
   const readRunning = (sessionId: string) => ports.running(sessionId);
@@ -234,8 +244,7 @@ export function createLocalHistoryViewReader(ports: LocalHistoryViewReaderPorts)
       for (let offset = 0; offset < ids.length; offset += 100) {
         const batch = ids.slice(offset, offset + 100);
         const rows = await db.select({ ...getMessageSelectFields(), rowid: messageRowid }).from(messages)
-          .where(and(eq(messages.sessionId, sid), inArray(messages.id, batch), isNull(messages.rewindAt),
-            session.clearedAt !== null ? gt(messages.createdAt, session.clearedAt) : undefined));
+          .where(historyBatchByKey(sid, session.clearedAt, batch));
         if (rows.length !== batch.length) throwIpcError('NOT_FOUND', 'History range changed');
         result.push(...(ports.restoreTaskImages ? await ports.restoreTaskImages(imageDbClient, rows) : rows).map(messageToCamelWithRowid));
       }
@@ -254,10 +263,7 @@ export function createLocalHistoryViewReader(ports: LocalHistoryViewReaderPorts)
         const storedIds = batch.filter((id) => !id.startsWith('history-live:'));
         const clientIds = batch.filter((id) => id.startsWith('history-live:')).map((id) => id.slice('history-live:'.length));
         const rows = await db.select({ id: messages.id, clientId: messages.clientId }).from(messages)
-          .where(and(eq(messages.sessionId, sid), isNull(messages.rewindAt),
-            or(storedIds.length ? inArray(messages.id, storedIds) : undefined,
-              clientIds.length ? inArray(messages.clientId, clientIds) : undefined),
-            session.clearedAt !== null ? gt(messages.createdAt, session.clearedAt) : undefined));
+          .where(historyBatchByKey(sid, session.clearedAt, storedIds, clientIds));
         for (const row of rows) { valid.add(row.id); valid.add(`history-live:${row.clientId}`); }
       }
       if (ids.some((id) => !valid.has(id))) throwIpcError('NOT_FOUND', 'History range changed');

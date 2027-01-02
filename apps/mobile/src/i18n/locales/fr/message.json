@@ -138,6 +138,7 @@
     "sourcePeerUnnamed": "Un message Cindy",
     "turnChanges": {
       "title": "{{count}} fichiers modifiés",
+      "single": "{{name}} modifié",
       "partial": "Seules les modifications capturées avec exactitude sont affichées"
     },
     "sourceLocalApp": "Envoyé par l'app locale « {{name}} »",
@@ -198,6 +199,7 @@
       "wechat": "WeChat",
       "wecom": "WeCom",
       "dingtalk": "DingTalk",
+      "taptap": "TapTap",
       "imessage": "iMessage"
     },
     "copyStateCopying": "Copie en cours",
@@ -538,6 +540,8 @@
     "taskMove": {
       "moved": "Déplacée de {{from}} vers {{to}}",
       "modelChanged": "{{from}} n’est pas disponible ici, la suite se fait avec {{to}}",
+      "modelHost": "Le modèle reste fourni par {{host}}. Gardez cet ordinateur allumé et connecté.",
+      "needsModel": "Aucun modèle n’est disponible ici pour cette tâche. Choisissez-en un pour continuer.",
       "anotherComputer": "un autre ordinateur"
     }
   },

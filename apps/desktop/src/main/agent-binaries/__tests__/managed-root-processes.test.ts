@@ -31,10 +31,8 @@ vi.mock('../../logger', () => ({
 }));
 
 import { PROCESS_MONITOR_SAMPLE_CHANNEL, PROCESS_MONITOR_SUBSCRIBE_CHANNEL } from '../../../shared/processMonitor.js';
-import {
-  classifyAgentCommandLine,
-  startAgentProcessPriorityWatcher,
-} from '../../agent-process-priority.js';
+import { classifyAgentCommandLine } from '../../agent-process-priority.js';
+import { startDesktopAgentProcessPriorityWatcher } from '../../agent-process-priority.desktop.js';
 import { selectInitialEngineRoot } from '../managed-root.js';
 import { buildChildrenByParent, type OsProcessRow, type OsProcessSnapshot } from '../../process-monitor/agent-scan.js';
 import { _resetProcessMonitorIpcForTests, registerProcessMonitorIpc } from '../../process-monitor/ipc.js';
@@ -69,7 +67,7 @@ it('registers the chosen managed engine directory for agent process priority dis
   const engineRoot = path.join(state.userData, 'Custom Engines');
   fs.mkdirSync(engineRoot);
   selectInitialEngineRoot(engineRoot);
-  const watcher = startAgentProcessPriorityWatcher();
+  const watcher = startDesktopAgentProcessPriorityWatcher();
   try {
     expect(classifyAgentCommandLine(path.join(engineRoot, 'claude-code', '2.1.219', 'claude').toLowerCase())).toBe('claude');
     expect(classifyAgentCommandLine(path.join(engineRoot, 'codex-package', '0.180.0', 'bin', 'codex').toLowerCase())).toBe('codex');

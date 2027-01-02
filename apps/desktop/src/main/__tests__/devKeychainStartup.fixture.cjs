@@ -174,6 +174,9 @@ const boundaries = {
   './regionUserData.js': { resolveRegionUserDataDirName: () => null },
   './linuxPasswordStore.js': { configureLinuxPasswordStore: noop },
   './device-link/newProfileDefaults.js': { isUnusedProfileDir: () => false },
+  './updateChannelStore.js': {
+    inspectUpdateChannelSettings: () => ({ status: 'ready', value: { enableBeta: true, orgDefaultEnableBeta: false } }),
+  },
   './cindy-make/versionStartup.js': {
     bufferCindyVersionOpenEvents: noop,
     prepareCindyVersionStartup: markOnly ? () => markReached('version-startup') : noop,

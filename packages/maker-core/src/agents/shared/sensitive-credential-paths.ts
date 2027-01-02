@@ -58,6 +58,10 @@ export const SENSITIVE_CREDENTIAL_PATH_PATTERN_SPECS = [
     source: String.raw`(?:^|[\\/\s'"~])antigravity-oauth-token(?:[\s'"]|$)`,
     flags: "i",
   },
+  {
+    source: String.raw`(?:^|[\\/\s'"~])model-request-retention-key\.v\d+\.json(?:\.[^\\/\s'"]*)?(?:[\s'"]|$)`,
+    flags: "i",
+  },
 ] as const;
 
 export const REVIEW_SENSITIVE_CREDENTIAL_PATH_PATTERN_SPECS = [
@@ -91,6 +95,8 @@ export const SENSITIVE_CREDENTIAL_GLOB_PATTERNS = [
   "**/.gemini/antigravity-cli",
   "**/.gemini/antigravity-cli/**",
   "**/antigravity-oauth-token",
+  "**/model-request-retention-key.v*.json",
+  "**/model-request-retention-key.v*.json.*",
   "**/pi-google-ai-ultra",
   "**/pi-google-ai-ultra/**",
   "**/pi-agent-home/run-tmp/*/auth.json",

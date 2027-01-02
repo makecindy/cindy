@@ -411,6 +411,7 @@ const SELF_ZONE_IM_OUTBOUND_SOURCES = new Set([
   'wecom-hook',
   'dingtalk',
   'dingtalk-hook',
+  'taptap-hook',
   'wechat',
   'imessage',
 ]);

@@ -125,7 +125,7 @@ export function buildMacOSUpdateScript(params: MacUpdateScriptParams): string {
     'if [ -n "$STRAY_PIDS" ]; then',
     `    echo "[$(date)] instance(s) launched during update ($STRAY_PIDS) — terminating before swap" >> "${logPath}"`,
     '    kill $STRAY_PIDS 2>/dev/null',
-    '    for i in 1 2 3 4 5; do',
+    '    for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do',
     `        pgrep -f "${appBundleEre}" >/dev/null || break`,
     '        sleep 1',
     '    done',

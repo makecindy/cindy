@@ -8,7 +8,7 @@ import { captureOrcaDeliveryBaselines, evaluateOrcaDeliveryScope } from '../orca
 import { classifyStartupWorkerProviderProbeFailure, createStartupWorkerProviderReachability } from '../startupWorkerProviderReachability.js';
 import { loadStartupInterruptedEntry } from './startupInterruptedEntry.fixture.js';
 import { createHeldRequests, loadHostConnectivity } from './hostConnectivityHarness.js';
-import { createInputEnqueueHarness } from './inputEnqueueHarness.js';
+import { createInputEnqueueHarness, createUsageLimitedTurnErrorHarness } from './inputEnqueueHarness.js';
 import { IpcHarness } from './helpers/ipcHarness.js';
 import { registerMakerSessionSendHandler } from '../sessionSendHandler.js';
 import { MAKER_INVOKE } from '../channels.js';
@@ -52,6 +52,16 @@ import {
 } from '../../../shared/agentInputQueue.js';
 
 describe('host outbound connectivity probe', () => {
+  it.each(['network-change', 'system-resume', 'device-link-connected'] as const)(
+    'lets unreachable Codex accounts be read again before tasks resume on %s', source => {
+      const { networkChanged, ports } = loadHostConnectivity();
+      networkChanged(source);
+      expect(ports.retryUnreachableSubscriptionAccounts).toHaveBeenCalledOnce();
+      expect(ports.networkRecoveryAutoResume.notifyNetworkChanged).toHaveBeenCalledExactlyOnceWith(source);
+      expect(ports.retryUnreachableSubscriptionAccounts.mock.invocationCallOrder[0])
+        .toBeLessThan(ports.networkRecoveryAutoResume.notifyNetworkChanged.mock.invocationCallOrder[0]);
+    });
+
   it.each([
     ['gateway-5xx', 503, false],
     ['timeout', null, false],
@@ -224,6 +234,42 @@ describe('host outbound connectivity probe', () => {
     } finally {
       vi.restoreAllMocks();
     }
+  });
+
+  it('drops a success that crossed a network change when another outage arrives before it is delivered', async () => {
+    const { requests, outboundFetch } = createHeldRequests();
+    const { check, noteFailure, networkChanged } = loadHostConnectivity({ outboundFetch });
+    noteFailure({ message: 'ENOTFOUND' });
+    const pending = check();
+    networkChanged();
+    let outageScheduled = false;
+    requests[0].resolve({
+      get status() {
+        if (!outageScheduled) {
+          outageScheduled = true;
+          queueMicrotask(() => queueMicrotask(() => noteFailure({ message: 'ENOTFOUND' })));
+        }
+        return 200;
+      },
+    });
+    await expect(pending).resolves.toBe(false);
+    expect(outboundFetch).toHaveBeenCalledOnce();
+  });
+
+  it('accepts the fresh recheck as current evidence even if the first probe crossed a network change', async () => {
+    const { requests, outboundFetch } = createHeldRequests();
+    const { check, noteFailure, networkChanged, isOffline, ports } = loadHostConnectivity({ outboundFetch });
+    const pending = check();
+    networkChanged();
+    noteFailure({ message: 'ENOTFOUND' });
+    requests[0].resolve({ status: 200 });
+    await vi.waitFor(() => expect(outboundFetch).toHaveBeenCalledTimes(2));
+    const joined = check();
+    requests[1].resolve({ status: 200 });
+    await expect(Promise.all([pending, joined])).resolves.toEqual([true, true]);
+    expect(outboundFetch).toHaveBeenCalledTimes(2);
+    expect(ports.networkRecoveryAutoResume.notifyOutboundProbeSucceeded).toHaveBeenCalledOnce();
+    expect(isOffline()).toBe(false);
   });
 
   it.each([true, false])('probes again for a caller that joins after a network change (reachable: %s)', async (reachable) => {
@@ -1493,6 +1539,42 @@ describe('NetworkRecoveryAutoResume', () => {
       expect(h.deps.cancel).toHaveBeenCalledTimes(online ? 1 : 0);
       expect(h.service.hasWaitingSession('s1')).toBe(!online);
     }
+  });
+
+  it.each([true, false])('checks the network before a scheduled quota fallback waits while the system reports offline (reachable: %s)', async reachable => {
+    const outboundFetch = vi.fn(async () => {
+      if (!reachable) throw new Error('ENOTFOUND');
+      return { status: 200 };
+    });
+    const net = { isOnline: () => false };
+    const h: ReturnType<typeof createHarness> = createHarness({
+      isSystemReportedOffline: () => !net.isOnline(), probeConnectivity: vi.fn(() => host.check()),
+    });
+    const host = loadHostConnectivity({ net, outboundFetch, networkRecoveryAutoResume: h.service });
+    const usageToken = h.nextToken();
+    const networkToken = h.nextToken();
+    const pending: { runId: string; attemptToken: number; usageLimitToken?: number; networkRecoveryToken?: number } = {
+      runId: 'run', attemptToken: 1, usageLimitToken: usageToken,
+    };
+    const finishNetworkWait = vi.fn();
+    const finishUsageWait = vi.fn();
+    const { fallback } = createUsageLimitedTurnErrorHarness({
+      net, isHostLocallyOffline: host.isOffline, noteHostHardOfflineFailure: host.noteFailure,
+      pendingSchedulerAutoResumeRunBySession: new Map([['s1', pending]]),
+      schedulerAutoResumeFailureListeners: new Map(), schedulerAutoResumeRunKey: () => 'run',
+      usageLimitAutoResume: { onTurnError: async () => false },
+      agentInputCoordinatorHolder: { promoteUsageLimitCandidateToNetworkRecovery: () => networkToken },
+      networkRecoveryAutoResume: h.service,
+      finishSchedulerNetworkRecoveryWait: finishNetworkWait, finishSchedulerUsageLimitWait: finishUsageWait,
+    });
+    const signals = { reason: 'upstream-server-error', message: 'The upstream model service returned a server error.' };
+    const runFallback = fallback as (...args: [...Parameters<typeof fallback>, typeof pending]) => ReturnType<typeof fallback>;
+    await expect(runFallback('s1', signals, usageToken, undefined, pending)).resolves.toBe(!reachable);
+    expect(outboundFetch).toHaveBeenCalledOnce();
+    expect(h.service.hasWaitingSession('s1')).toBe(!reachable);
+    expect(pending).toMatchObject({ usageLimitToken: undefined, networkRecoveryToken: networkToken });
+    expect(finishNetworkWait.mock.calls).toEqual(reachable ? [['s1', networkToken]] : []);
+    expect(finishUsageWait).not.toHaveBeenCalled();
   });
 
   it('does not probe for errors that no outage could explain or when the system reports online', async () => {
