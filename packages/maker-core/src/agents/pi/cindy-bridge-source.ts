@@ -246,6 +246,7 @@ const PI_PACKAGE_MANAGEMENT_ENV = 'CINDY_PI_PACKAGE_MANAGEMENT';
 const PI_BASH_PACKAGE_HOME_ENV = 'CINDY_PI_BASH_PACKAGE_HOME';
 const PI_PACKAGE_MANAGEMENT_TITLE = 'cindy:pi-package';
 const MAX_PI_PACKAGE_SOURCE_LENGTH = 2_048;
+const __name = (target: any, value: string) => Object.defineProperty(target, 'name', { value, configurable: true });
 const projectPiPackageCommandDiagnostic = ${projectPiPackageCommandDiagnostic.toString()};
 const projectPiManagedCommandFailure = ${projectPiManagedCommandFailure.toString()};
 const projectPiRequestDiagnostics = ${projectPiRequestDiagnostics.toString()};

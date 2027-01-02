@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import { execFile } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawnHostPiSubagentRunner } from './pi-subagent-runner.ts';
 import { probeProcessStartTimeSec, startParentWatchdog } from './pi-subagent-parent-watchdog.cts';
 import { createHostAgentGraph } from './runtime.ts';
@@ -169,42 +169,108 @@ test('paths outside the declared run directory are refused before any process st
 });
 
 
+const runnerEntry = path.join(here, '../../../../packages/maker-core/src/agents/pi/cindy-subagent-runner-source.ts');
+const sourceModule = await import(pathToFileURL(runnerEntry).href);
+const sourceRunner = (sourceModule.default ?? sourceModule).CINDY_SUBAGENT_RUNNER_SOURCE;
 const { outputFiles: [runnerModule] } = await build({
-  entryPoints: [path.join(here, '../../../../packages/maker-core/src/agents/pi/cindy-subagent-runner-source.ts')],
-  bundle: true, format: 'esm', platform: 'node', target: 'node22', write: false,
+  entryPoints: [runnerEntry], bundle: true, format: 'esm', platform: 'node', target: 'node22', write: false,
 });
 const { CINDY_SUBAGENT_RUNNER_SOURCE } = await import(`data:text/javascript;base64,${Buffer.from(runnerModule.text).toString('base64')}`);
 
-function stageRealRun(root, runId, { ignoreTerm = false } = {}) {
+function stageRealRun(root, runId, { ignoreTerm = false, runnerSource = CINDY_SUBAGENT_RUNNER_SOURCE, parallel = false } = {}) {
   const runDir = path.join(root, 'runs', runId);
   fs.mkdirSync(runDir, { recursive: true });
   const piPids = path.join(root, `${runId}-pi.pids`);
+  const prompts = path.join(root, 'prompts.jsonl');
+  const release = path.join(root, 'release');
   const fakePi = path.join(root, `${runId}-fake-pi`);
   fs.writeFileSync(fakePi, `#!/bin/sh\nexec '${process.execPath.replaceAll("'", "'\\''")}' "$0.cjs" "$@"\n`, { mode: 0o755 });
-  fs.writeFileSync(`${fakePi}.cjs`, `
-require('node:fs').appendFileSync(${JSON.stringify(piPids)}, process.pid + '\\n');
+  fs.writeFileSync(`${fakePi}.cjs`, `const fs = require('node:fs');
+fs.appendFileSync(${JSON.stringify(piPids)}, process.pid + '\\n');
+${parallel ? `
+let pending = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', function onData(chunk) {
+  pending += chunk;
+  const frames = pending.split('\\n');
+  if (frames.length < 3) return;
+  process.stdin.removeListener('data', onData);
+  const state = JSON.parse(frames[0]);
+  if (state.type !== 'get_state' || !state.id) throw new Error('Expected a Pi state request');
+  process.stdout.write(JSON.stringify({ type: 'response', command: 'get_state', id: state.id, success: true, data: { thinkingLevel: 'medium' } }) + '\\n');
+  const prompt = JSON.parse(frames[1]);
+  if (prompt.type !== 'prompt') throw new Error('Expected a Pi RPC prompt');
+  fs.appendFileSync(${JSON.stringify(prompts)}, JSON.stringify(prompt.message) + '\\n');
+  const barrier = setInterval(() => {
+    if (!fs.existsSync(${JSON.stringify(release)})) return;
+    clearInterval(barrier);
+    for (const event of [
+      { type: 'agent_start' },
+      { type: 'message_end', message: { role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'result:' + prompt.message }] } },
+      { type: 'agent_settled' },
+    ]) process.stdout.write(JSON.stringify(event) + '\\n');
+  }, 20);
+});` : `
 process.stdin.resume();
-setInterval(() => {}, 1000);
+setInterval(() => {}, 1000);`}
 `);
   const runner = ignoreTerm
     ? `process.on('SIGTERM', () => {});
 require('node:child_process').spawn(${JSON.stringify(fakePi)}, [], { stdio: 'ignore', detached: true }).unref();
 setInterval(() => {}, 1000);
 `
-    : CINDY_SUBAGENT_RUNNER_SOURCE;
+    : runnerSource;
   fs.writeFileSync(path.join(runDir, 'runner.cjs'), runner);
+  const taskNames = parallel ? ['A', 'B'] : ['fixture'];
   fs.writeFileSync(path.join(runDir, 'config.json'), JSON.stringify({
-    version: 1, runId, runDir, cwd: root, binary: fakePi, timeoutMs: 60_000, interactiveOwner: 'host',
+    version: 1, runId, runDir, cwd: root, binary: parallel ? process.execPath : fakePi,
+    ...(parallel ? { binaryPrefixArgs: [`${fakePi}.cjs`] } : {}),
+    timeoutMs: 60_000, interactiveOwner: 'host',
+    mode: parallel ? 'parallel' : 'single', concurrency: parallel ? 2 : 1,
     bridgeExtension: path.join(runDir, 'bridge.js'), childConfigHome: path.join(runDir, 'child-home'),
-    tasks: [{ childId: 'child-1', agent: 'worker', task: 'fixture', tools: 'read', profilePrompt: 'fixture',
-      provider: 'fixture', sessionId: 'child-session', sessionDir: path.join(runDir, 'sessions', 'child') }],
+    tasks: taskNames.map((task, index) => ({
+      childId: `child-${index + 1}`, agent: 'worker', task, tools: 'read', profilePrompt: 'fixture',
+      provider: 'fixture', sessionId: `session-${index}`, sessionDir: path.join(runDir, 'sessions', `child-${index}`),
+    })),
   }));
-  return { piPids, request: {
+  return { piPids, prompts, release, request: {
     runId, runDir, runnerFile: path.join(runDir, 'runner.cjs'), configFile: path.join(runDir, 'config.json'),
     cwd: root, env: fixtureRunnerEnv(root),
   } };
 }
 const readPids = file => (fs.existsSync(file) ? fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map(Number) : []);
+
+for (const [mode, runnerSource] of [['tsx source', sourceRunner], ['release bundle', CINDY_SUBAGENT_RUNNER_SOURCE]]) {
+  test(`parallel Pi tasks on ${mode} receive two prompts and finish independently`, { timeout: 25_000 }, async t => {
+    assert.equal(typeof runnerSource, 'string');
+    const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-pi-parallel-')));
+    t.after(() => fs.promises.rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+    fs.mkdirSync(path.join(root, 'home'));
+    const { prompts, release, request } = stageRealRun(root, 'parallel', { parallel: true, runnerSource });
+    const resultPath = path.join(request.runDir, 'result.json');
+    const runner = spawnHostPiSubagentRunner(request);
+    let exited = false;
+    const exit = new Promise(resolve => runner.once('exit', code => { exited = true; resolve(code); }));
+    const readPrompts = () => fs.existsSync(prompts)
+      ? fs.readFileSync(prompts, 'utf8').split('\n').slice(0, -1).map(line => JSON.parse(line))
+      : [];
+    try {
+      await waitFor(() => readPrompts().length === 2 || fs.existsSync(resultPath));
+      if (fs.existsSync(resultPath)) assert.fail(fs.readFileSync(resultPath, 'utf8'));
+      assert.deepEqual(readPrompts().sort(), ['A', 'B']);
+      fs.writeFileSync(release, 'run both');
+      await waitFor(() => fs.existsSync(resultPath));
+      const result = JSON.parse(fs.readFileSync(resultPath, 'utf8'));
+      assert.equal(result.state, 'completed');
+      assert.deepEqual(result.tasks.map(task => [task.status, task.output, task.resultReady]), [
+        ['completed', 'result:A', true], ['completed', 'result:B', true],
+      ]);
+      assert.equal(await exit, 0);
+    } finally {
+      if (!exited) { runner.kill('SIGTERM'); await exit; }
+    }
+  });
+}
 
 function hostPiGraph(root) {
   configureHostOwner({ userDataDir: root, ownerId: 'pi-runner-owner' });
