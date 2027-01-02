@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { REMOTE_RESOURCE_LIST_CHANNEL } from '@cindy/device-link';
+import { DeviceLinkError, REMOTE_RESOURCE_LIST_CHANNEL } from '@cindy/device-link';
 import type { RemoteInvoke } from '@/device-link/mobileMakerTransport';
 import { readTeammateTasks } from '@/session/readTeammateTasks';
 import { normalizeTaskTeammateSelection, taskTeammateKey, taskTeammateOptions, parseTaskCompanion, isTeammateTask } from '@/session/teammateTaskSource';
@@ -50,6 +50,59 @@ describe('mobile teammate task list', () => {
     const cleared = await readTeammateTasks({ ...input, invoke: empty as RemoteInvoke, sessions: [task('created')], previous });
     expect(cleared).toHaveLength(1);
     expect(cleared[0].taskTeammate).toBeNull();
+  });
+
+  it.each([false, true])('keeps confirmed teammate tasks when a later detail batch times out (cached: %s)', async cached => {
+    const lanes = Array.from({ length: 10 }, (_, index) => task('lane-' + index, {
+      source: 'bot', companion: { id: 'cindy-default', role: 'channel' }, deviceLinkDeviceId: 'mac',
+    }));
+    const batches: string[][] = [];
+    const invoke = vi.fn(async (_device: string, api: string, args: string[][]) => {
+      if (api === 'local-db:history:query') return { ok: true, sessions: lanes };
+      if (api === 'local-db:sessions:get-many') {
+        batches.push(args[0]);
+        if (batches.length === 2) throw new DeviceLinkError('INVOKE_TIMEOUT', 'timed out');
+        return [
+          task('lane-0', { source: 'bot', title: 'Fresh title' }),
+          task('lane-2', { source: 'bot', status: 'archived' }),
+          ...lanes.slice(3, 8),
+        ];
+      }
+      if (api === REMOTE_RESOURCE_LIST_CHANNEL) return { collectionId: 'teammates', items: [bot()] };
+      if (api === 'maker:bot-delegations:list') return { ok: true, delegations: [] };
+      throw new Error(api);
+    });
+    const rows = await readTeammateTasks({
+      ...input, status: 'active', invoke: invoke as RemoteInvoke, sessions: [task('ordinary')],
+      previous: cached ? [lanes[0], lanes[1], lanes[2], lanes[8]] : [],
+    });
+
+    expect(batches).toEqual([lanes.slice(0, 8), lanes.slice(8)].map(batch => batch.map(row => row.id)));
+    expect(rows.find(row => row.id === 'lane-0')).toMatchObject({
+      title: 'Fresh title', companion: lanes[0].companion, taskTeammate: { name: 'Cindy' },
+    });
+    expect(rows.map(row => row.id).sort()).toEqual([
+      'lane-0', 'lane-3', 'lane-4', 'lane-5', 'lane-6', 'lane-7', ...(cached ? ['lane-8'] : []), 'ordinary',
+    ]);
+  });
+
+  it.each(['NOT_CONNECTED', 'ACCESS_REVOKED'] as const)('does not merge partial task details on %s', async code => {
+    const lanes = Array.from({ length: 9 }, (_, index) => task('lane-' + index, {
+      source: 'bot', companion: { id: 'cindy-default', role: 'channel' }, deviceLinkDeviceId: 'mac',
+    }));
+    const failure = new DeviceLinkError(code, 'remote read stopped');
+    const invoke = vi.fn(async (_device: string, api: string, args: string[][]) => {
+      if (api === 'local-db:history:query') return { ok: true, sessions: lanes };
+      if (api === 'local-db:sessions:get-many') {
+        if (args[0].includes('lane-8')) throw failure;
+        return lanes.slice(0, 8);
+      }
+      if (api === REMOTE_RESOURCE_LIST_CHANNEL) return { collectionId: 'teammates', items: [] };
+      throw new Error(api);
+    });
+    const pending = readTeammateTasks({ ...input, invoke: invoke as RemoteInvoke, sessions: [], previous: [lanes[8]] });
+    if (code === 'ACCESS_REVOKED') await expect(pending).rejects.toBe(failure);
+    else expect((await pending).map(row => row.id)).toEqual(['lane-8']);
   });
 
   it('stops after account/query invalidation and propagates access revocation', async () => {
