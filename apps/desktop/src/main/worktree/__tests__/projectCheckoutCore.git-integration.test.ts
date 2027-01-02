@@ -54,6 +54,7 @@ vi.mock('../../logger', () => ({
 const failure = vi.hoisted(() => ({
   onAdd: null as ((args: readonly string[], cwd: string) => void) | null,
   onRemove: null as ((args: readonly string[], cwd: string) => void) | null,
+  onBranchCheck: null as ((args: readonly string[], cwd: string) => void) | null,
   onWithdrawBranch: null as ((args: readonly string[], cwd: string) => void) | null,
   hideHookCommand: false,
   createWorktreeOverride: null as ((...args: unknown[]) => unknown) | null,
@@ -78,6 +79,7 @@ vi.mock('../gitExec', async (load) => {
     }
     if (args[0].includes('worktree') && args[0].includes('add')) failure.onAdd?.(args[0], args[1] ?? '');
     if (args[0].includes('worktree') && args[0].includes('remove')) failure.onRemove?.(args[0], args[1] ?? '');
+    if (args[0][0] === 'for-each-ref') failure.onBranchCheck?.(args[0], args[1] ?? '');
     if (args[0][0] === 'update-ref' && args[0][1] === '-d' && args[0][2]?.startsWith('refs/heads/')) {
       failure.onWithdrawBranch?.(args[0], args[1] ?? '');
     }
@@ -870,6 +872,36 @@ it('keeps a precreated branch redirected before cleanup even if its tip is uncha
     expect(discarded).toEqual({ status: 'discarded', branchDeleted: false });
   } finally {
     failure.onRemove = null;
+  }
+}, 30_000);
+
+it('preserves a precreated generated branch when owner switches during branch check before deletion', async () => {
+  const { repo, head, options } = await reserve();
+  const sessionId = randomUUID();
+  const result = await createWorktree({
+    sessionId, baseRepo: repo, sourceBranch: 'main', name: 'owner-branch-keep', recoveryKey: randomUUID(),
+  }, options);
+  if (!result.ok) throw new Error(result.error.message);
+  const branchRef = 'refs/heads/' + result.meta.branch;
+  let ownerSwitched = false;
+  const withdrawCalled = vi.fn();
+  const triggerSwitch = vi.fn(() => { ownerSwitched = true; });
+  failure.onBranchCheck = triggerSwitch;
+  failure.onWithdrawBranch = withdrawCalled;
+  try {
+    const discarded = await discardPrecreatedWorktree(sessionId, result.meta.path, {
+      canRemove: async () => true,
+      assertWriteAllowed: () => {
+        if (ownerSwitched) throw new Error('worktree cleanup owner changed');
+      },
+    });
+    expect(triggerSwitch).toHaveBeenCalled();
+    expect(withdrawCalled).not.toHaveBeenCalled();
+    expect(discarded).toEqual({ status: 'discarded', branchDeleted: false });
+    expect(git(repo, 'rev-parse', '--verify', `${branchRef}^{commit}`)).toBe(head);
+  } finally {
+    failure.onBranchCheck = null;
+    failure.onWithdrawBranch = null;
   }
 }, 30_000);
 

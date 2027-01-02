@@ -4519,6 +4519,306 @@ describe('sendToSessionInternal two-phase worktree provisioning wiring', () => {
     }
   });
 
+  it('removes worktree even when async provisioning aborts or fails after handoff', async () => {
+    const dbRows = new Map<string, Record<string, unknown>>();
+    const deletedRows: string[] = [];
+    const removedWorktrees: string[] = [];
+    let uuidSeq = 0;
+
+    const runScenario = async (mode: 'abort' | 'throw') => {
+      const cancelProvisioning = vi.fn();
+      const removeWorktreeForSession = vi.fn(async (id: string) => {
+        if (dbRows.has(id)) return;
+        removedWorktrees.push(id);
+      });
+      const caller = new AbortController();
+      const h = botTaskDispatchHarness(
+        {},
+        {},
+        {
+          randomUUID: () => `prov-race-${++uuidSeq}`,
+          handoffProvisioningHolder: {
+            beginProvisioning: vi.fn(async () => ({ state: 'provisioning' as const })),
+            cancelProvisioning,
+            enforceLockIfBlocked: vi.fn(),
+            isBlocked: () => true,
+          },
+          openSession: vi.fn(async (input: { id?: string; body: Record<string, unknown> }) => {
+            const id = input.id ?? `prov-race-${++uuidSeq}`;
+            const row = { ...input.body, id, status: 'active', userSendAt: null, planModeEnabled: false };
+            dbRows.set(id, row);
+            return { row, value: undefined };
+          }),
+          deleteUnsentSessionRow: vi.fn(async (id: string) => {
+            deletedRows.push(id);
+            dbRows.delete(id);
+          }),
+          getSessionRowSnapshot: async (id: string) => {
+            if (mode === 'abort') caller.abort();
+            return mode === 'throw' ? null : (dbRows.get(id) ?? null);
+          },
+          maker: {
+            getSession: () => undefined,
+            getSessionMeta: async (id: string) => ({
+              id,
+              agentKind: 'claude-code',
+              workDir: '/repo',
+              model: 'claude-opus-fixture',
+            }),
+          },
+          broadcastSessionCreated: vi.fn(),
+          enqueueSendToSessionMessage: vi.fn(async () => undefined),
+          worktreeManager: {
+            getForSession: () => null,
+            listAll: () => [],
+            detectCwd: async () => ({ gitInstalled: true, isGitRepo: true, repoRoot: '/repo', isInsideWorktree: false }),
+            removeWorktreeForSession,
+          },
+          resolveHandoffBaseRepo: vi.fn(async () => ({ baseRepo: '/repo' })),
+        },
+      );
+
+      const res = await h.sendToSessionInternal({
+        dispatcherSessionId: 'source',
+        message: `Race scenario ${mode}`,
+        useWorktree: true,
+        signal: caller.signal,
+      });
+      return { res, cancelProvisioning, removeWorktreeForSession, id: `prov-race-${uuidSeq}` };
+    };
+
+    const aborted = await runScenario('abort');
+    expect(aborted.res).toMatchObject({ ok: false, errorCode: 'REQUEST_CANCELLED' });
+    expect(aborted.cancelProvisioning).toHaveBeenCalledWith(aborted.id);
+    expect(aborted.removeWorktreeForSession).toHaveBeenCalledWith(
+      aborted.id,
+      expect.objectContaining({
+        preserveDirty: true,
+        assertWriteAllowed: expect.any(Function),
+        canRemove: expect.any(Function),
+      }),
+    );
+    expect(deletedRows).toContain(aborted.id);
+    expect(removedWorktrees).toContain(aborted.id);
+
+    const threw = await runScenario('throw');
+    expect(threw.res).toMatchObject({ ok: false, errorCode: 'AGENT_NOT_READY' });
+    expect(threw.cancelProvisioning).toHaveBeenCalledWith(threw.id);
+    expect(threw.removeWorktreeForSession).toHaveBeenCalledWith(
+      threw.id,
+      expect.objectContaining({
+        preserveDirty: true,
+        assertWriteAllowed: expect.any(Function),
+        canRemove: expect.any(Function),
+      }),
+    );
+    expect(deletedRows).toContain(threw.id);
+    expect(removedWorktrees).toContain(threw.id);
+  });
+
+  it.each(['abort', 'throw', 'during-rollback', 'during-remove'] as const)(
+    'preserves old owner worktree when owner switches on %s after async provisioning handoff',
+    async (mode) => {
+      const dbRows = new Map<string, Record<string, unknown>>();
+      const removedWorktrees: string[] = [];
+      let currentOwner: Record<string, unknown> = { owner: 'account-A' };
+      const cancelProvisioning = vi.fn();
+      const duringRemoveGuards: Array<{
+        assertWriteAllowedPassed: boolean;
+        assertWriteError: unknown;
+        canRemoveResult: boolean | undefined;
+      }> = [];
+      const removeWorktreeForSession = vi.fn(
+        async (
+          id: string,
+          options?: { assertWriteAllowed?: () => void; canRemove?: () => Promise<boolean> },
+        ) => {
+          if (mode === 'during-remove') {
+            currentOwner = { owner: 'account-B' };
+            let assertWriteAllowedPassed = false;
+            let assertWriteError: unknown;
+            try {
+              options?.assertWriteAllowed?.();
+              assertWriteAllowedPassed = true;
+            } catch (error) {
+              assertWriteError = error;
+            }
+            const canRemoveResult = await options?.canRemove?.();
+            duringRemoveGuards.push({ assertWriteAllowedPassed, assertWriteError, canRemoveResult });
+            return;
+          }
+          removedWorktrees.push(id);
+        },
+      );
+      const deleteUnsentSessionRow = vi.fn(async (id: string) => {
+        dbRows.delete(id);
+        if (mode === 'during-rollback') {
+          currentOwner = { owner: 'account-B' };
+        }
+        return true;
+      });
+      const caller = new AbortController();
+      const h = botTaskDispatchHarness(
+        {},
+        {},
+        {
+          randomUUID: () => `prov-owner-switch-${mode}`,
+          getCurrentDbClientSnapshot: () => currentOwner as never,
+          handoffProvisioningHolder: {
+            beginProvisioning: vi.fn(async () => ({ state: 'provisioning' as const })),
+            cancelProvisioning,
+            enforceLockIfBlocked: vi.fn(),
+            isBlocked: () => true,
+          },
+          openSession: vi.fn(async (input: { id?: string; body: Record<string, unknown> }) => {
+            const id = input.id ?? `prov-owner-switch-${mode}`;
+            const row = { ...input.body, id, status: 'active', userSendAt: null, planModeEnabled: false };
+            dbRows.set(id, row);
+            return { row, value: undefined };
+          }),
+          deleteUnsentSessionRow,
+          getSessionRowSnapshot: async (id: string) => {
+            if (mode === 'abort') {
+              currentOwner = { owner: 'account-B' };
+              caller.abort();
+              return dbRows.get(id) ?? null;
+            }
+            if (mode === 'throw') {
+              currentOwner = { owner: 'account-B' };
+              return null;
+            }
+            caller.abort();
+            return dbRows.get(id) ?? null;
+          },
+          maker: {
+            getSession: () => undefined,
+            getSessionMeta: async (id: string) => ({
+              id,
+              agentKind: 'claude-code',
+              workDir: '/repo',
+              model: 'claude-opus-fixture',
+            }),
+          },
+          broadcastSessionCreated: vi.fn(),
+          enqueueSendToSessionMessage: vi.fn(async () => undefined),
+          worktreeManager: {
+            getForSession: () => null,
+            listAll: () => [],
+            detectCwd: async () => ({ gitInstalled: true, isGitRepo: true, repoRoot: '/repo', isInsideWorktree: false }),
+            removeWorktreeForSession,
+          },
+          resolveHandoffBaseRepo: vi.fn(async () => ({ baseRepo: '/repo' })),
+        },
+      );
+
+      await h.sendToSessionInternal({
+        dispatcherSessionId: 'source',
+        message: `Owner switch ${mode}`,
+        useWorktree: true,
+        signal: caller.signal,
+      });
+
+      expect(removedWorktrees).toEqual([]);
+      if (mode === 'abort' || mode === 'throw') {
+        expect(cancelProvisioning).not.toHaveBeenCalled();
+        expect(deleteUnsentSessionRow).not.toHaveBeenCalled();
+        expect(removeWorktreeForSession).not.toHaveBeenCalled();
+      } else if (mode === 'during-rollback') {
+        expect(removeWorktreeForSession).not.toHaveBeenCalled();
+      } else {
+        expect(removeWorktreeForSession).toHaveBeenCalledTimes(1);
+        expect(duringRemoveGuards).toHaveLength(1);
+        const [guard] = duringRemoveGuards;
+        expect(guard?.assertWriteAllowedPassed).toBe(false);
+        expect(guard?.assertWriteError).toBeInstanceOf(Error);
+        expect((guard?.assertWriteError as Error).message).toContain('worktree cleanup owner changed');
+        expect(guard?.canRemoveResult).toBe(false);
+      }
+    },
+  );
+
+  it.each(['provisioning', 'ready'] as const)(
+    'does not roll back session row, provisioning, or worktree when broadcast throws after first-message enqueue succeeds (%s)',
+    async (provState) => {
+      const dbRows = new Map<string, Record<string, unknown>>();
+      const queuedInputs: Array<{ targetSessionId: string; message: string }> = [];
+      const cancelProvisioning = vi.fn();
+      const deleteUnsentSessionRow = vi.fn(async (id: string) => {
+        dbRows.delete(id);
+        return true;
+      });
+      const removeWorktreeForSession = vi.fn(async () => undefined);
+      const sessionId = `prov-committed-${provState}`;
+      const h = botTaskDispatchHarness(
+        {},
+        {},
+        {
+          randomUUID: () => sessionId,
+          handoffProvisioningHolder: {
+            beginProvisioning: vi.fn(async () => (
+              provState === 'provisioning'
+                ? { state: 'provisioning' as const }
+                : {
+                    state: 'ready' as const,
+                    meta: {
+                      path: '/repo/.worktrees/fast-1',
+                      baseRepo: '/repo',
+                      sourceBranch: 'main',
+                    },
+                  }
+            )),
+            cancelProvisioning,
+            enforceLockIfBlocked: vi.fn(),
+            isBlocked: () => provState === 'provisioning',
+          },
+          openSession: vi.fn(async (input: { id?: string; body: Record<string, unknown> }) => {
+            const id = input.id ?? sessionId;
+            const row = { ...input.body, id, status: 'active', userSendAt: null, planModeEnabled: false };
+            dbRows.set(id, row);
+            return { row, value: undefined };
+          }),
+          deleteUnsentSessionRow,
+          getSessionRowSnapshot: async (id: string) => dbRows.get(id) ?? null,
+          maker: {
+            getSession: () => undefined,
+            getSessionMeta: async (id: string) => ({
+              id,
+              agentKind: 'claude-code',
+              workDir: provState === 'ready' ? '/repo/.worktrees/fast-1' : '/repo',
+              model: 'claude-opus-fixture',
+            }),
+          },
+          broadcastSessionCreated: vi.fn(() => {
+            throw new Error('broadcast failed after enqueue');
+          }),
+          enqueueSendToSessionMessage: vi.fn(async (input: { targetSessionId: string; message: string }) => {
+            queuedInputs.push({ targetSessionId: input.targetSessionId, message: input.message });
+          }),
+          worktreeManager: {
+            getForSession: () => null,
+            listAll: () => [],
+            detectCwd: async () => ({ gitInstalled: true, isGitRepo: true, repoRoot: '/repo', isInsideWorktree: false }),
+            removeWorktreeForSession,
+          },
+          resolveHandoffBaseRepo: vi.fn(async () => ({ baseRepo: '/repo' })),
+        },
+      );
+
+      const res = await h.sendToSessionInternal({
+        dispatcherSessionId: 'source',
+        message: `Post-enqueue throw ${provState}`,
+        useWorktree: true,
+      });
+
+      expect(res).toMatchObject({ ok: false, message: expect.stringContaining('broadcast failed after enqueue') });
+      expect(queuedInputs).toEqual([{ targetSessionId: sessionId, message: `Post-enqueue throw ${provState}` }]);
+      expect(dbRows.has(sessionId)).toBe(true);
+      expect(cancelProvisioning).not.toHaveBeenCalled();
+      expect(deleteUnsentSessionRow).not.toHaveBeenCalled();
+      expect(removeWorktreeForSession).not.toHaveBeenCalled();
+    },
+  );
+
   it.each(['manual', 'route'])('queues task-to-task input for a saved %s pick', async (kind) => {
     const enqueue = vi.fn(async () => undefined);
     const beforeSend = vi.fn(async () => { throw new Error('entered direct-send routing'); });
