@@ -7227,6 +7227,11 @@ export interface GhostEventSubagentUsageData extends GhostEventTurnStartData {
   requests: GhostTurnUsageSegment[];
 }
 
+export interface GhostModelRequestUsageData {
+  sessionId: string;
+  requests: GhostTurnUsageSegment[];
+}
+
 export interface GhostTurnUsageSegment {
   agentRole?: 'main' | 'subagent';
   subagentId?: string;
@@ -7402,6 +7407,12 @@ export type GhostPipeEventPush =
     }
   | {
       type: 'event';
+      name: 'did-model-request-usage';
+      ts: number;
+      data: GhostModelRequestUsageData;
+    }
+  | {
+      type: 'event';
       name: 'will-user-message';
       hookId: string;
       ts: number;
@@ -7471,6 +7482,7 @@ export interface GhostPipeFileOpenResult {
 
 export interface GhostPipeEventVerdict {
   type: 'event-verdict';
+  observeUsage?: boolean;
   hookId: string;
   action: 'allow' | 'block' | 'rewrite' | 'render' | 'skip' | 'route' | 'transform' | 'context' | 'memories' | 'tool';
   tool?: import('@cindy/maker-core/tool-lifecycle').ToolLifecycleVerdict;

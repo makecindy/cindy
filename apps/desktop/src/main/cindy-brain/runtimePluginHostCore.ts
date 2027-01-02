@@ -53,6 +53,8 @@ export function createSubscriptionGatewayReader(ports: DeliveryPorts) {
         listGhosts: availableGhosts,
         listGhostsAsync: listGhostNotificationCandidates,
         findGhostForDelivery: findGhostNotificationTarget,
+        usageTargetSelected: (sessionId, pluginId) => readRuntimePluginSettings(sessionId)?.['will-model-request']
+          ?.some(target => (pluginId === undefined || target.pluginId === pluginId) && target.onFailure === 'skip-optimization') === true,
         isRunning: (id) => getGhostRuntime().stateOf(id) === 'running',
         isRunningInstall: ports.isRunningInstall,
         wake: async (ghost) => {

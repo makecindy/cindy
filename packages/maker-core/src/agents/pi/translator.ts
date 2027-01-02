@@ -661,13 +661,15 @@ export function beginPiModelRequest(ctx: PiTranslateContext): ModelRequestIdenti
   return identity;
 }
 
+type PiRequestLink = { receipt: PiUsageReceipt; identity: ModelRequestIdentity };
+
 function applyUsage(
   ctx: PiTranslateContext,
   usage: PiUsage | undefined,
   model?: string,
   priceVariant?: 'standard' | 'priority',
   observedRequestedAt?: number,
-): void {
+): PiRequestLink | undefined {
   const identity = ctx.pendingModelRequest;
   if (identity !== 'ambiguous') ctx.pendingModelRequest = undefined;
   const dispatchedAt = ctx.pendingRequestStartedAt;
@@ -715,8 +717,13 @@ function applyUsage(
       ? { requestedAt }
       : {}),
   });
-  ctx.usageReceipts.push({ ...ctx.turnUsageSegments.at(-1)!, recordedAt: Date.now() });
-  if (identity && identity !== 'ambiguous') ctx.turnUsageSegments.at(-1)![MODEL_REQUEST_USAGE] = identity;
+  const segment = ctx.turnUsageSegments.at(-1)!;
+  const receipt = { ...segment, recordedAt: Date.now() };
+  ctx.usageReceipts.push(receipt);
+  if (identity && identity !== 'ambiguous') {
+    segment[MODEL_REQUEST_USAGE] = identity;
+    return { receipt, identity };
+  }
 }
 
 export function piTurnUsageOf(ctx: PiTranslateContext) {
@@ -731,7 +738,7 @@ export function piTurnUsageOf(ctx: PiTranslateContext) {
   };
 }
 
-function publishUsageReceipts(queue: AsyncQueue<AgentEvent>, ctx: PiTranslateContext): void {
+function publishUsageReceipts(queue: AsyncQueue<AgentEvent>, ctx: PiTranslateContext, link?: PiRequestLink): void {
   const receipts = ctx.usageReceipts.slice(ctx.usageReceiptCursor);
   if (!receipts.length) return;
   ctx.usageReceiptCursor = ctx.usageReceipts.length;
@@ -742,7 +749,8 @@ function publishUsageReceipts(queue: AsyncQueue<AgentEvent>, ctx: PiTranslateCon
       outputTokens: receipts.reduce((sum, r) => sum + r.outputTokens, 0),
       cacheReadTokens: receipts.reduce((sum, r) => sum + (r.cacheReadTokens ?? 0), 0),
       cacheCreationTokens: receipts.reduce((sum, r) => sum + (r.cacheCreateTokens ?? 0), 0),
-      segments: receipts.filter(r => !r.unpriced),
+      segments: receipts.filter(r => !r.unpriced).map(receipt =>
+        receipt === link?.receipt ? { ...receipt, [MODEL_REQUEST_USAGE]: link.identity } : receipt),
       segmentsComplete: receipts.every(r => !r.unpriced),
     },
   } });
@@ -1510,14 +1518,14 @@ function translatePiEventInternal(
       const priceVariant =
         (typeof observed === 'object' ? observed.priceVariant : observed) ?? pendingPriceVariant ?? reportedPriceVariant ?? ctx.getPriceVariant?.() ?? 'standard';
       const observedRequestedAt = typeof observed === 'object' ? observed.requestedAt : undefined;
-      applyUsage(
+      const link = applyUsage(
         ctx,
         normalizedUsage,
         message.model || (typeof observed === 'object' ? observed.model : undefined),
         priceVariant,
         observedRequestedAt,
       );
-      publishUsageReceipts(queue, ctx);
+      publishUsageReceipts(queue, ctx, link);
       const hadGenerationHeartbeat = ctx.generationHeartbeatAt > 0;
       samplePiGenerationHeartbeat(ctx);
       const messageDurationMs =

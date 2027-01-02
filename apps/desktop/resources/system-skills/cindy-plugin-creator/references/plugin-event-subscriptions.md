@@ -101,7 +101,17 @@ async function reconcileSessionStates(sessionIds) {
 `did-turn-end` 的 `endReason` 区分正常完成 `completed`、中断 `interrupted`（包括用户主动停止）和异常 `error`。
 成功次数只计 `completed`，中断和异常单独记。统计已消耗 token 时，按任何终态实际提供的 `usage` 记账。
 
-按请求核对用量时，同时订阅 `turn` 和 `will-model-request`。时间字段均为 Unix 毫秒。
+### 优化插件按请求接收用量
+
+本机优化插件在 `will-model-request` 的 `payload` 阶段收到 `requestId` 和 `requestStartedAt` 后，可以在本次 `event-verdict` 的顶层附带 `observeUsage: true`。适用于失败时跳过优化（`skip-optimization`）的 `allow` 或有效 `transform` 答复。此字段不放入模型请求。每次请求单独选择，省略时行为不变。远端执行和仅凭伙伴会话授权的调用不适用。
+
+宿主用 `did-model-request-usage` 向本次参与的插件发送 `data.sessionId` 和 `data.requests[]`。该事件无需订阅 `turn`，也不包含回合总量、消息或其他插件的请求。定时回合、机器人、侧聊和 Orca 任务仍遵守原有回合事件范围。宿主在投递时复核账号、任务选择、安装版本与运行状态。插件停止、授权变化、暂挂、宿主重启或待配对上限（最近 8192 个请求）可能导致缺失，不唤醒插件或重放。
+
+Pi 主请求可在回合内收到回执。Codex 和 Claude Code 等待宿主确认唯一关联，通常在回合结束时收到。子代理也必须有可核对的请求标识。回执沿用下述用量明细字段，不表示回合已经成功。时间字段均为 Unix 毫秒。
+
+### 用回合明细核对
+
+同时订阅 `turn` 的插件可以用回合和独立子代理事件补漏。按 `sessionId`、`requestId` 和 `requestStartedAt` 去重，先到的明细结算一次。不要再叠加已结算的分段或其所在的回合总量。旧宿主会忽略 `observeUsage`，继续使用原有回合明细。
 
 - `did-turn-end.data.turnStartedAt` 记录宿主看到回合开始的时间。若回合跨过统计起点，不能把整轮用量都算入新时段。
 - 本机 Pi 主请求，以及经本机代理且能唯一核对的 Codex、Claude Code 请求可带 `requestId` 和 `requestStartedAt`。用同一会话内的 `requestId` 关联 [payload 阶段](plugin-control-points.md)的记录，按请求开始时间判断所属时段。

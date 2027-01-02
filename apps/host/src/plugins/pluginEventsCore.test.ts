@@ -5,6 +5,7 @@ import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { AgentEvent } from '@cindy/maker-core';
+import { createModelRequestIdentity, MODEL_REQUEST_USAGE } from '@cindy/maker-core/tool-lifecycle';
 import { eq } from 'drizzle-orm';
 import { chromium } from 'playwright-core';
 
@@ -83,7 +84,7 @@ function substitutePages(t: TestContext) {
   return pages;
 }
 
-async function fixture(context: TestContext, ownerId = LOCAL_DATA_OWNER_ID) {
+async function fixture(context: TestContext, ownerId = LOCAL_DATA_OWNER_ID, includeOptimizer = false) {
   const t = lifoCleanup(context);
   const pages = substitutePages(context);
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-plugin-events-'));
@@ -106,9 +107,11 @@ async function fixture(context: TestContext, ownerId = LOCAL_DATA_OWNER_ID) {
     const archive = await writeTestCindyPackage(path.join(root, id + '.cindy'), {
       schemaVersion: 3, minCindyVersion: '0.1.61', id, name: id, kind: 'chip', version: '1.0.0', entry: 'main.js', launch: 'resident',
       ...(topics.length ? { subscribe: { topics } } : {}),
+      ...(includeOptimizer && id === 'events-bystander' && { subscribe: { hooks: ['will-model-request'], defaultOn: true } }),
       tools: [{ name: 'echo', description: 'echo', parameters: { type: 'object' } }],
     }, { 'main.js': '' });
-    const installed = await manager.install(archive, { namespace: 'local', uiCapabilityApproved: true });
+    const installed = await manager.install(archive, { namespace: 'local', uiCapabilityApproved: true,
+      approvedRuntimeDefaultOn: includeOptimizer && id === 'events-bystander' });
     assert.ok('ghost' in installed && installed.ghost, JSON.stringify(installed));
     return installed.ghost;
   }
@@ -357,6 +360,39 @@ test('a late terminal from a superseded turn does not end the current one', asyn
   assert.equal(isFencedStaleTerminalEvent(fence, 'task', { type: 'done', data: {}, turnScope: 'background', ...late } as unknown as AgentEvent), false);
   assert.equal(isFencedStaleTerminalEvent(fence, 'task', { type: 'text', data: {}, ...late } as unknown as AgentEvent), false);
   assert.equal(isFencedStaleTerminalEvent(null, 'task', { type: 'done', data: {}, ...late } as unknown as AgentEvent), false);
+});
+
+test('an optimizer receives only the requested usage on a worker without subscribing to turns', async t => {
+  const f = await fixture(t, LOCAL_DATA_OWNER_ID, true);
+  const session = await f.send('worker', 'work');
+  const gateway = f.runtime.taskPlugins.getGhostSubscriptionGateway();
+  const pluginId = installedGhostStoragePart(f.bystander);
+  assert.ok(gateway.hasUsageTarget(session.id));
+  const identity = createModelRequestIdentity();
+  const page = f.page(f.bystander);
+  page.onEvent = event => {
+    if (event.name === 'will-model-request') gateway.handleVerdict(pluginId, {
+      type: 'event-verdict', hookId: Reflect.get(event, 'hookId'), action: 'allow', observeUsage: true,
+    });
+  };
+  f.running(session);
+  const result = await gateway.screenControlPoint('will-model-request', {
+    sessionId: session.id, ...identity, phase: 'payload', request: { model: 'm' },
+    route: { agentKind: 'pi', providerId: 'local', model: 'm' },
+  }, { pluginId, onFailure: 'skip-optimization' });
+  assert.equal(result.action, 'allow');
+  const segment = { inputTokens: 11, outputTokens: 3, [MODEL_REQUEST_USAGE]: identity };
+  const usage = { segments: [segment, { ...segment, [MODEL_REQUEST_USAGE]: createModelRequestIdentity() }] };
+  session.emit({ ...f.stamp(session), source: 'pi', type: 'account_usage', data: { type: 'pi/request_usage', usage } });
+  await t.waitFor(() => assert.equal(page.delivered.filter(e => e.name === 'did-model-request-usage').length, 1));
+  session.emit({ ...f.stamp(session), source: 'pi', type: 'done', data: { usage } });
+  await f.settle();
+  assert.deepEqual(f.names(f.bystander), ['will-model-request', 'did-model-request-usage']);
+  assert.deepEqual(page.delivered.find(e => e.name === 'did-model-request-usage')?.data, {
+    sessionId: 'worker', requests: [{ ...identity, inputTokens: 11, outputTokens: 3, agentRole: 'main', includedInTurnTotal: true }],
+  });
+  assert.deepEqual(f.names(f.turnsOnly), []);
+  assert.deepEqual(f.events('turn'), []);
 });
 
 test('worker tasks announce neither lifecycle nor turns', async t => {
