@@ -659,7 +659,7 @@ public class XdtMobileRealtimeAudioModule: Module {
             self.cancelVoiceCallRecoveryLocked()
             self.drainTimer?.cancel()
             self.drainTimer = nil
-            self.capture.stop()
+            self.capture.tearDownEngine()
             self.collectChunksLocked(emit: false)
             self.isCapturing = false
             self.interruptedVoiceCall = true
@@ -722,6 +722,10 @@ public class XdtMobileRealtimeAudioModule: Module {
       engineStartedAt = Date().timeIntervalSince1970 * 1000
       isCapturing = true
       recoveryState.beginVoiceCallStartup(now: ProcessInfo.processInfo.systemUptime)
+      if capture.hasUnfinishedPlayback {
+        voiceCallRecoveryRound += 1
+        voiceCallAwaitedRecoveryRound = voiceCallRecoveryRound
+      }
       installEngineConfigurationObserver()
       startDrainTimerLocked()
     } catch {

@@ -370,6 +370,41 @@ scenario("a drain tick after a second stop does not finish a dropped reply befor
     check(call.errors.count == 1 && call.errors.first?["playbackFailed"] as? Bool == true, "interrupted \(interrupted): errors \(call.errors)")
   }
 }
+scenario("a system interruption before the first recovered frame keeps a dropped reply until resumed unless cancelled") {
+  for cancel in ["none", "stopPlayback", "cancelAfterResume", "hangUp"] {
+    let call = Call(); wait(0.05)
+    check(call.play("reply", done: true), "cancel \(cancel): reply refused")
+    XdtAudioCapture.stops = [.silent]
+    call.stopEngine(); wait(0.05)
+    check(call.capture.restarts == 1 && call.finished == 0, "cancel \(cancel): restarted \(call.capture.restarts), finished \(call.finished)")
+    NotificationCenter.default.post(
+      name: AVAudioSession.interruptionNotification,
+      object: call.session,
+      userInfo: [AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.began.rawValue]
+    )
+    wait(0.05)
+    check(call.finished == 0, "cancel \(cancel): finished \(call.finished) during interruption")
+    if cancel == "stopPlayback" { call.stopPlayback() }
+    if cancel == "hangUp" { call.stop() }
+    XdtAudioCapture.firstFrameDelay = 0.08
+    NotificationCenter.default.post(
+      name: AVAudioSession.interruptionNotification,
+      object: call.session,
+      userInfo: [
+        AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.ended.rawValue,
+        AVAudioSessionInterruptionOptionKey: AVAudioSession.InterruptionOptions.shouldResume.rawValue,
+      ]
+    )
+    wait(0.03)
+    check(call.finished == 0, "cancel \(cancel): finished \(call.finished) before resumed first frame")
+    if cancel == "cancelAfterResume" { call.stopPlayback() }
+    wait(0.12)
+    let expected = cancel == "none" ? 1 : 0
+    check(call.finished == expected, "cancel \(cancel): expected \(expected) finish(es), got \(call.finished)")
+    check(call.errors.isEmpty, "cancel \(cancel): errors \(call.errors)")
+    call.stop()
+  }
+}
 scenario("an engine restarted just before the deadline gets time for its first frame") {
   for rebuilt in [false, true] {
     let call = Call(stops: [.notified]); wait(2.95)
