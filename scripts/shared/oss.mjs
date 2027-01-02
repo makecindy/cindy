@@ -80,8 +80,13 @@ if (OSS_ENV_KEYS.every((key) => process.env[key]?.trim())) {
 
 export function sha256(filePath) {
   const hash = crypto.createHash('sha256');
-  const data = fs.readFileSync(filePath);
-  hash.update(data);
+  const chunk = Buffer.allocUnsafe(4 * 1024 * 1024);
+  const fd = fs.openSync(filePath, 'r');
+  try {
+    for (let read; (read = fs.readSync(fd, chunk)) > 0;) hash.update(chunk.subarray(0, read));
+  } finally {
+    fs.closeSync(fd);
+  }
   return hash.digest('hex');
 }
 
