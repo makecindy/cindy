@@ -262,33 +262,63 @@ async function writeTurnInboxPolicy(
   if (!db) return false;
   try {
     if (expectedTurn) {
+      const [latestUser] = await db
+        .select({
+          clientId: messages.clientId,
+          createdAt: messages.createdAt,
+          rowid: sql<number>`"messages"."rowid"`,
+        })
+        .from(messages)
+        .where(and(eq(messages.sessionId, sessionId), eq(messages.role, 'user'), isNull(messages.rewindAt)))
+        .orderBy(desc(messages.createdAt), desc(sql.raw('"messages"."rowid"')))
+        .limit(1);
       if (expectedTurn.clientIds && expectedTurn.clientIds.length > 0) {
-        const [latestUser] = await db
-          .select({ clientId: messages.clientId })
-          .from(messages)
-          .where(and(eq(messages.sessionId, sessionId), eq(messages.role, 'user'), isNull(messages.rewindAt)))
-          .orderBy(desc(messages.createdAt), desc(sql.raw('"messages"."rowid"')))
-          .limit(1);
         if (latestUser && !expectedTurn.clientIds.includes(latestUser.clientId)) return false;
       }
-      if (expectedTurn.resultMessageClientId || expectedTurn.settledAt !== undefined) {
+      if (expectedTurn.resultMessageClientId) {
+        const [resultMsg] = await db
+          .select({
+            createdAt: messages.createdAt,
+            rowid: sql<number>`"messages"."rowid"`,
+          })
+          .from(messages)
+          .where(and(
+            eq(messages.sessionId, sessionId),
+            eq(messages.role, 'assistant'),
+            eq(messages.clientId, expectedTurn.resultMessageClientId),
+            isNull(messages.rewindAt),
+          ))
+          .limit(1);
+        if (!resultMsg) return false;
+        if (latestUser && (
+          latestUser.createdAt > resultMsg.createdAt ||
+          (latestUser.createdAt === resultMsg.createdAt && latestUser.rowid > resultMsg.rowid)
+        )) {
+          return false;
+        }
+        if (expectedTurn.settledAt !== undefined) {
+          const cutoff = Math.max(expectedTurn.settledAt, resultMsg.createdAt);
+          const [newerAssistant] = await db
+            .select({ createdAt: messages.createdAt })
+            .from(messages)
+            .where(and(
+              eq(messages.sessionId, sessionId),
+              eq(messages.role, 'assistant'),
+              isNull(messages.rewindAt),
+              gt(messages.createdAt, cutoff),
+            ))
+            .limit(1);
+          if (newerAssistant) return false;
+        }
+      } else if (expectedTurn.settledAt !== undefined) {
         const [latestAssistant] = await db
-          .select({ clientId: messages.clientId, createdAt: messages.createdAt })
+          .select({ createdAt: messages.createdAt })
           .from(messages)
           .where(and(eq(messages.sessionId, sessionId), eq(messages.role, 'assistant'), isNull(messages.rewindAt)))
           .orderBy(desc(messages.createdAt), desc(sql.raw('"messages"."rowid"')))
           .limit(1);
-        if (latestAssistant) {
-          if (expectedTurn.resultMessageClientId && latestAssistant.clientId !== expectedTurn.resultMessageClientId) {
-            return false;
-          }
-          if (
-            !expectedTurn.resultMessageClientId &&
-            expectedTurn.settledAt !== undefined &&
-            latestAssistant.createdAt > expectedTurn.settledAt
-          ) {
-            return false;
-          }
+        if (latestAssistant && latestAssistant.createdAt > expectedTurn.settledAt) {
+          return false;
         }
       }
     }
@@ -296,7 +326,12 @@ async function writeTurnInboxPolicy(
       .set({ lastTurnInboxPolicy: policy, ...(handledAt === undefined ? {} : { inboxHandledAt: handledAt }) })
       .where(and(
         eq(sessions.id, sessionId),
-        expectedTurn ? isNull(sessions.activeTurnStartedAt) : undefined,
+        expectedTurn
+          ? or(
+              isNull(sessions.activeTurnStartedAt),
+              and(isNotNull(sessions.lastTurnEndedAt), sql`${sessions.lastTurnEndedAt} >= ${sessions.activeTurnStartedAt}`),
+            )
+          : undefined,
         handledAt === undefined ? sql`${sessions.lastTurnInboxPolicy} IS NOT ${policy}` : undefined,
       ))
       .run();

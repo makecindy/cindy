@@ -663,6 +663,51 @@ describe('sessionActiveTurn', () => {
     expect(afterLatest).toEqual({ p: 'silent', h: t2 + 200 });
   });
 
+  it('records delivery for a finished turn with retained activeTurnStartedAt and interleaved subagent messages, while rejecting active turns', async () => {
+    const { recordSessionTurnDeliveredElsewhere } = await import('../sessionActiveTurn.js');
+    const client = createTestDbClient();
+    await seedSession(client, 's-interleaved-group');
+    const t1 = Date.now() - 2_000;
+    await client.exec(
+      `INSERT INTO messages (id, client_id, session_id, role, content, created_at)
+       VALUES (?, ?, ?, 'user', 'turn 1', ?),
+              (?, ?, ?, 'assistant', 'main stream', ?),
+              (?, ?, ?, 'assistant', 'subagent stream', ?)`,
+      [
+        'm-u1', 'cid-u1', 's-interleaved-group', t1,
+        'm-main', 'cid-main', 's-interleaved-group', t1 + 10,
+        'm-sub', 'cid-sub', 's-interleaved-group', t1 + 15,
+      ],
+    );
+    await client.exec(
+      'UPDATE sessions SET active_turn_started_at = ?, last_turn_ended_at = ?, last_turn_inbox_policy = NULL, inbox_handled_at = NULL WHERE id = ?',
+      [t1 + 50, t1 + 20, 's-interleaved-group'],
+    );
+
+    const whileRunning = await recordSessionTurnDeliveredElsewhere('s-interleaved-group', t1 + 60, {
+      clientIds: ['cid-u1'],
+      resultMessageClientId: 'cid-main',
+      settledAt: t1 + 20,
+    });
+    expect(whileRunning).toBe(false);
+
+    await client.exec(
+      'UPDATE sessions SET active_turn_started_at = ?, last_turn_ended_at = ? WHERE id = ?',
+      [t1, t1 + 20, 's-interleaved-group'],
+    );
+    const afterFinished = await recordSessionTurnDeliveredElsewhere('s-interleaved-group', t1 + 100, {
+      clientIds: ['cid-u1'],
+      resultMessageClientId: 'cid-main',
+      settledAt: t1 + 20,
+    });
+    expect(afterFinished).toBe(true);
+    const row = await client.queryOne<{ p: string | null; h: number | null }>(
+      'SELECT last_turn_inbox_policy AS p, inbox_handled_at AS h FROM sessions WHERE id = ?',
+      ['s-interleaved-group'],
+    );
+    expect(row).toEqual({ p: 'silent', h: t1 + 100 });
+  });
+
   it('freezes the notify context before an async barrier settles', async () => {
     const { markSessionTurnEndedAfterBarrier, setOnSessionTurnEndedPersisted } =
       await import('../sessionActiveTurn.js');
