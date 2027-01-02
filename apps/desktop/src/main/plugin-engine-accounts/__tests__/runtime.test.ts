@@ -2935,6 +2935,83 @@ describe('plugin engine account pool', () => {
     expect(readPluginEngineBinding(ENGINE, 'task:neon-task-missing')).toBeUndefined();
   });
 
+  it('retains verified native-model support for send and compaction when a matching session lists no alternatives', async () => {
+    h.harnesses = [{ ...h.harnesses[0], models: [{ id: 'hydrogen', name: 'Hydrogen' }] }];
+    h.status.set(A, { state: 'signed-in', identity: { email: 'a@example.com' } });
+    h.status.set(B, { state: 'signed-in', identity: { email: 'b@example.com' } });
+    const seed = await acquirePluginEngineAccount(PROVIDER, 'hydrogen', [], { routedAccountId: A });
+    seed!.observeModels([{ id: 'neon', displayName: 'Neon' }]);
+    seed!.release();
+
+    let capsListener: ((capabilities: NonNullable<AgentSessionHandle['negotiatedCapabilities']>) => void) | undefined;
+    let assertNative: (() => void) | undefined;
+    let liveModel = 'neon';
+    const sent: string[] = [];
+    let compacted = 0;
+    const agent = {
+      kind: 'acp',
+      async startSession(options: StartSessionOptions): Promise<AgentSessionHandle> {
+        assertNative = options[NATIVE_SUBSCRIPTION_ACCOUNT]?.assertCurrent;
+        return {
+          id: 'native-empty-options',
+          get model() { return liveModel; },
+          negotiatedCapabilities: { availableModels: [] },
+          onCapabilitiesChange(listener: (capabilities: NonNullable<AgentSessionHandle['negotiatedCapabilities']>) => void) {
+            capsListener = listener;
+            return () => { capsListener = undefined; };
+          },
+          send: async (input: { content: string }) => { sent.push(input.content); },
+          compactSession: async (_instructions?: string, beforeDispatch?: () => Promise<void>) => {
+            await beforeDispatch?.();
+            compacted += 1;
+            return { compacted: true };
+          },
+          events: async function* () {},
+          close: async () => {},
+        } as unknown as AgentSessionHandle;
+      },
+    } as unknown as BaseAgent;
+
+    const handle = await withPluginEngineAccounts(agent).startSession({
+      providerId: PROVIDER, sessionId: 'empty-options-neon', model: 'neon', workingDir: '/w',
+    } as StartSessionOptions);
+    try {
+      expect(readPluginEnginePoolModels(PROVIDER)).toEqual([]);
+      expect(() => assertNative?.()).not.toThrow();
+      await handle.send({ type: 'user', content: 'first' } as never);
+      await handle.compactSession?.();
+      expect(sent).toEqual(['first']);
+      expect(compacted).toBe(1);
+
+      capsListener?.({ availableModels: [] } as never);
+      await handle.send({ type: 'user', content: 'second' } as never);
+      expect(sent).toEqual(['first', 'second']);
+
+      h.status.set(A, { state: 'signed-in', identity: { email: 'a@example.com' }, models: ['hydrogen'] });
+      await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER, retryStatus: A });
+      await expect(handle.send({ type: 'user', content: 'revoked' } as never)).rejects.toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+      await expect(handle.compactSession?.()).rejects.toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+
+      h.status.set(A, { state: 'signed-in', identity: { email: 'a@example.com' } });
+      await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER, retryStatus: A });
+      capsListener?.({ availableModels: [{ id: 'hydrogen', displayName: 'Hydrogen' }] } as never);
+      await expect(handle.send({ type: 'user', content: 'alternatives' } as never)).rejects.toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+
+      capsListener?.({ availableModels: [] } as never);
+      await handle.send({ type: 'user', content: 'empty-again' } as never);
+      h.status.set(A, { state: 'signed-in', identity: { email: 'other@example.com' } });
+      await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER, retryStatus: A });
+      await expect(handle.send({ type: 'user', content: 'identity-changed' } as never)).rejects.toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+
+      liveModel = 'hydrogen';
+      h.status.set(A, { state: 'signed-in', identity: { email: 'a@example.com' } });
+      await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER, retryStatus: A });
+      await expect(handle.send({ type: 'user', content: 'model-mismatch' } as never)).rejects.toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+    } finally {
+      await handle.close();
+    }
+  });
+
   it('hands a task off before sending when its account is used up or paused, and fails when no account is left', async () => {
     const rebuild = vi.fn(async (_id: string, assertCurrent: () => void) => { assertCurrent(); });
     const deps = {
@@ -3614,6 +3691,48 @@ describe('plugin engine account pool', () => {
     h.status.set(B, { state: 'signed-in', identity: { email: 'other@example.com' } });
     await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER, retryStatus: B });
     expect(await checkLocalPluginEngineCandidateAvailable(PROVIDER, 'neon', B)).toBe(false);
+  });
+
+  it('admits a single-default legacy catalog when a fresh signed-in report omits models', async () => {
+    const { rememberPluginHarnessModels } = await import('../../maker-host/pluginEngineModelCache.js');
+    h.harnesses = [{ ...h.harnesses[0], models: [{ id: 'hydrogen', name: 'Hydrogen' }] }];
+    await updatePluginEnginePool(ENGINE, pool => ({
+      ...pool,
+      accounts: [{ id: 'default', label: 'Default', paused: false, limit: 2, weight: 1 }],
+      placement: {},
+    }));
+    h.status.set('default', { state: 'signed-in', identity: { email: 'default@example.com' } });
+    rememberPluginHarnessModels(ENGINE, [{ id: 'neon', displayName: 'Neon' }]);
+    await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER, retryStatus: 'default' });
+
+    expect(readPluginEnginePoolModels(PROVIDER).map(entry => entry.id)).toContain('neon');
+    const source = listPluginEnginePoolSources(PROVIDER, 'neon')?.find(entry => entry.id === 'default');
+    expect(source?.admissible).toBe(true);
+    expect(source?.usable).toBe(true);
+    expect(source?.declaredModelIds).toContain('neon');
+    expect(await checkLocalPluginEngineCandidateAvailable(PROVIDER, 'neon', 'default')).toBe(true);
+    expect(accountOffersSwitchModel(PROVIDER, 'default', 'neon')).toBe(true);
+    expect(readPluginEngineAccountBlocked(ENGINE, 'default', 'neon')).toBe(false);
+
+    const lease = await acquirePluginEngineAccount(PROVIDER, 'neon', ['task:legacy-neon']);
+    expect(lease?.accountId).toBe('default');
+    expect(() => lease!.assertDispatchable('neon')).not.toThrow();
+
+    h.status.set('default', { state: 'signed-in', identity: { email: 'default@example.com' }, models: ['hydrogen'] });
+    await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER, retryStatus: 'default' });
+    expect(() => lease!.assertDispatchable('neon')).toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+    lease!.release();
+
+    h.status.set('default', { state: 'signed-in', identity: { email: 'default@example.com' } });
+    await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER, retryStatus: 'default' });
+    await updatePluginEnginePool(ENGINE, pool => ({
+      ...pool,
+      accounts: [...pool.accounts, { id: B, label: 'Second', paused: false, limit: 2, weight: 1 }],
+    }));
+    expect(await checkLocalPluginEngineCandidateAvailable(PROVIDER, 'neon', 'default')).toBe(false);
+    await expect(acquirePluginEngineAccount(PROVIDER, 'neon', ['task:legacy-neon-two-accounts'])).rejects.toMatchObject({
+      code: 'PLUGIN_ENGINE_ACCOUNT_MODEL_UNAVAILABLE',
+    });
   });
 
   it('limits inherited model group candidates to the declared catalog', async () => {

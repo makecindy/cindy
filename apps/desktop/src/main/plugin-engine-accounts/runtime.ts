@@ -371,11 +371,12 @@ export function listPluginEnginePoolSources(providerId: string, model?: string):
     const fresh = isStatusFresh(snapshot, now);
     const report = fresh && snapshot?.status?.state === 'signed-in' ? snapshot.status : undefined;
     const models = reportedModelSet(report);
+    const context: SessionModelContext = { engineKey: ref.engineKey, pool, account };
     const inherited = !models && declaredModelIds && report
-      ? new Set([...declaredModelIds, ...sessionModels(snapshot).map(entry => entry.id)]) : declaredModelIds;
+      ? new Set([...declaredModelIds, ...sessionModels(snapshot, context).map(entry => entry.id)]) : declaredModelIds;
     const loggingIn = [...state.logins.values()].some((login) => login.engineKey === ref.engineKey && login.accountId === account.id);
     const admissible = !account.paused && !loggingIn && admissibleFor(snapshot, account)
-      && offersModel(snapshot, model, requireReport, now);
+      && offersModel(snapshot, model, requireReport, now, context);
     const scopes = currentCooling(state.cooling.get(key), now);
     const coolingScopes = Object.keys(scopes).length > 0 ? scopes : undefined;
     const usage = state.usage.get(key)?.usage ?? null;
@@ -517,7 +518,7 @@ export async function probeLocalPluginEngineCandidateAvailable(
       const usageFresh = !reportsUsage || isUsageFresh(usageCached, now);
       const usageLimited = model !== undefined && pluginUsageState(usageCached?.usage, model, now, latestRef.engineKey).limited;
       if (usageFresh && usageLimited) return 'blocked';
-      const supported = admissibleFor(snapshot, account) && offersModel(snapshot, model, requireReport, now);
+      const supported = admissibleFor(snapshot, account) && offersModel(snapshot, model, requireReport, now, { engineKey: latestRef.engineKey, pool, account });
       if (statusFresh && !supported) return 'blocked';
       if (supported && !usageLimited && ((statusFresh && usageFresh) || afterBudget)) return 'usable';
       return 'probe';
@@ -1459,15 +1460,42 @@ export async function needsPluginAccountModelHandoff(providerId: string, account
   return !accountOffersSwitchModel(providerId, accountId, model, 'bound');
 }
 
-function sessionModels(snapshot: StatusSnapshot | undefined): CachedPluginEngineModel[] {
-  return snapshot?.catalogKey && !snapshot.failed && snapshot.status?.state === 'signed-in'
-    ? getCachedPluginHarnessModels(snapshot.catalogKey) : [];
+interface SessionModelContext {
+  engineKey: string;
+  pool: PluginEnginePoolConfig;
+  account: PluginEngineAccountConfig;
 }
 
-function offersModel(snapshot: StatusSnapshot | undefined, model: string | undefined, requireReport = false, now?: number): boolean {
+function legacySingleDefaultModels(
+  engineKey: string,
+  pool: PluginEnginePoolConfig,
+  account: PluginEngineAccountConfig,
+  snapshot: StatusSnapshot | undefined,
+): CachedPluginEngineModel[] {
+  return account.id === 'default' && pool.accounts.length === 1 && pool.accounts[0]?.id === 'default'
+    && accountSuffix(pool, 'default') === null && signedInFor(snapshot, account)
+    ? getCachedPluginHarnessModels(engineKey) : [];
+}
+
+function sessionModels(snapshot: StatusSnapshot | undefined, context?: SessionModelContext): CachedPluginEngineModel[] {
+  if (!snapshot?.catalogKey || snapshot.failed || snapshot.status?.state !== 'signed-in') return [];
+  const cached = getCachedPluginHarnessModels(snapshot.catalogKey);
+  return cached.length || !context ? cached : legacySingleDefaultModels(context.engineKey, context.pool, context.account, snapshot);
+}
+
+function offersModel(
+  snapshot: StatusSnapshot | undefined,
+  model: string | undefined,
+  requireReport = false,
+  now?: number,
+  context?: SessionModelContext,
+  verifiedModel?: string,
+): boolean {
   const models = snapshot?.status?.models;
   if (requireReport) return isStatusFresh(snapshot, now ?? Date.now()) && !!model
-    && (models?.includes(model) ?? sessionModels(snapshot).some(entry => entry.id === model));
+    && (models?.includes(model)
+      ?? ((!!verifiedModel && verifiedModel === model)
+        || sessionModels(snapshot, context).some(entry => entry.id === model)));
   return !model || model === PLUGIN_ENGINE_DEFAULT_MODEL || !models || models.includes(model);
 }
 
@@ -1491,7 +1519,8 @@ function accountBlocked(view: AccountViewState, engineKey: string, account: Plug
   const key = accountKey(engineKey, account.id);
   const snapshot = state.status.get(key);
   const requireReport = pluginAccountModelSource(engineKey, model) === 'reported';
-  if (!offersModel(snapshot, model, requireReport)) return true;
+  const context: SessionModelContext = { engineKey, pool: effectivePluginEnginePool(engineKey), account };
+  if (!offersModel(snapshot, model, requireReport, undefined, context)) return true;
   if (snapshot && !snapshot.failed
     && ((!signedInFor(snapshot, account) && !identityUnconfirmed(snapshot, account))
       || needsVerification(snapshot))) return true;
@@ -1553,7 +1582,7 @@ export interface PluginEngineAccountLease {
   accountDir: string | undefined;
   pinned: boolean;
   recheckDispatch(model: string | undefined): Promise<unknown> | undefined;
-  assertDispatchable(model?: string): void;
+  assertDispatchable(model?: string, verifiedModel?: string): void;
   observeFailure(error: unknown, model: string | undefined, phase: 'start' | 'run'): boolean;
   bind(keys: string[], via?: string, assertWritable?: () => void, provisional?: boolean): Promise<void>;
   reserveForTask(taskId: string): void;
@@ -1724,7 +1753,7 @@ export async function acquirePluginEngineAccount(
       const hold = pluginReserveHold(state, engineKey, account.id, model, reservePercent, now);
       const reserveHold = hold === 'quotaUnreadable' && !admissible ? null : hold;
       const eligibleBeforeModel = !loggingIn && admissible && !usage.limited && !reserveHold && !cooling;
-      const modelSupported = offersModel(snapshot, model, requireReportedModel, now)
+      const modelSupported = offersModel(snapshot, model, requireReportedModel, now, { engineKey, pool: latest, account })
         && (!options.modelSwitch || (isStatusFresh(snapshot, now) && signedInFor(snapshot, account)));
       let rejection: PluginPoolRejection | null = null;
       let retryAt: number | null = null;
@@ -1919,7 +1948,7 @@ export async function acquirePluginEngineAccount(
       assertCurrent();
       return readStatus(state, ref, selected);
     },
-    assertDispatchable(dispatchModel = model) {
+    assertDispatchable(dispatchModel = model, verifiedModel?: string) {
       assertOwner(state);
       const latestPool = effectivePluginEnginePool(engineKey);
       const account = latestPool.accounts.find(entry => entry.id === selected);
@@ -1932,8 +1961,11 @@ export async function acquirePluginEngineAccount(
       const snapshot = state.status.get(key);
       if (account.reloginIdentity) assertBoundIdentity(snapshot, account);
       const requireReport = pluginAccountModelSource(engineKey, dispatchModel) === 'reported';
+      const sameCatalog = !!modelCatalog?.key && snapshot?.catalogKey === modelCatalog.key;
+      const context: SessionModelContext = { engineKey, pool: latestPool, account };
       if ((requireReport || (options.stayOnProvider && snapshot && !snapshot.failed))
-        && (!offersModel(snapshot, dispatchModel, requireReport) || needsVerification(snapshot) || (requireReport && !signedInFor(snapshot, account))))
+        && (!offersModel(snapshot, dispatchModel, requireReport, undefined, context, sameCatalog ? verifiedModel : undefined)
+          || needsVerification(snapshot) || (requireReport && !signedInFor(snapshot, account))))
         throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable');
     },
     observeFailure(error, failedModel, phase) {

@@ -29,12 +29,16 @@ import {
   type PluginEngineAccountLease,
 } from './runtime.js';
 
-function accountCapability(lease: PluginEngineAccountLease, selection: Pick<StartSessionOptions, 'model'>): NativeSubscriptionAccount {
+interface SessionSelection extends Pick<StartSessionOptions, 'model'> {
+  verifiedModel?: () => string | undefined;
+}
+
+function accountCapability(lease: PluginEngineAccountLease, selection: SessionSelection): NativeSubscriptionAccount {
   return {
     id: `plugin-engine:${lease.accountId}`,
     configDir: lease.accountDir ?? '',
     defaultProfile: lease.accountDir === undefined,
-    assertCurrent: () => lease.assertDispatchable(selection.model),
+    assertCurrent: () => lease.assertDispatchable(selection.model, selection.verifiedModel?.()),
     readState: async () => ({ authenticated: true }),
   };
 }
@@ -149,21 +153,33 @@ export function syncPluginEngineLiveModel(sessionId: string, model: string, nati
 
 function wrapHandle(
   handle: AgentSessionHandle, lease: PluginEngineAccountLease, options: StartSessionOptions, ref: PluginEngineProviderRef,
-  selection: Pick<StartSessionOptions, 'model'>, owner: string,
+  selection: SessionSelection, owner: string,
 ): AgentSessionHandle {
   let closing = false;
+  let emptyCatalogModel: string | undefined;
+  const syncEmptyCatalogModel = (capabilities: AgentSessionHandle['negotiatedCapabilities']) => {
+    if (!capabilities || capabilities.availableModelsOmitted === true) {
+      if (emptyCatalogModel && handle.model !== emptyCatalogModel) emptyCatalogModel = undefined;
+      return;
+    }
+    emptyCatalogModel = Array.isArray(capabilities.availableModels) && capabilities.availableModels.length === 0 && handle.model
+      ? handle.model : undefined;
+  };
+  selection.verifiedModel = () => (emptyCatalogModel && handle.model === emptyCatalogModel ? emptyCatalogModel : undefined);
   const guard = createLocalReserveGuard(options, ref, lease.accountId, () => selection.model);
   const untrack = trackSessionModel(options.sessionId, owner, handle, selection);
   const prepareDispatch = () => {
     if (closing) throw new Error('Subscription account runtime is closing');
-    lease.assertDispatchable(selection.model);
+    lease.assertDispatchable(selection.model, selection.verifiedModel?.());
     lease.prepareQuotaDispatch();
   };
+  syncEmptyCatalogModel(handle.negotiatedCapabilities);
   if (handle.negotiatedCapabilities && handle.negotiatedCapabilities.availableModelsOmitted !== true) {
     lease.observeModels(handle.negotiatedCapabilities.availableModels);
   }
   const stopModelUpdates = handle.onCapabilitiesChange?.(capabilities => {
     if (closing) return;
+    syncEmptyCatalogModel(capabilities);
     if (capabilities && capabilities.availableModelsOmitted !== true) lease.observeModels(capabilities.availableModels);
     lease.updateRunningModel(handle.model ?? '');
   });
@@ -219,6 +235,7 @@ function wrapHandle(
         return method
           ? async (...args: Parameters<AgentSessionHandle['close']>) => {
               closing = true;
+              emptyCatalogModel = undefined;
               untrack();
               stopModelUpdates?.();
               lease.running(true);
@@ -362,7 +379,7 @@ export function withPluginEngineAccounts<T extends BaseAgent>(agent: T): T {
             const current = lease;
             let handle: AgentSessionHandle | undefined;
             try {
-              const selection = { model: options.model };
+              const selection: SessionSelection = { model: options.model };
               handle = await target.startSession({ ...options, [NATIVE_SUBSCRIPTION_ACCOUNT]: accountCapability(current, selection) });
               if (startedWithoutRequestedModel(ref.engineKey, options, handle)) throw new PluginEngineAccountModelUnavailableError();
               await current.bind([...keys, `native:${handle.id}`]);
