@@ -301,6 +301,39 @@ export class RemoteTerminalHostService {
     sendPush: RemoteTerminalPushSender,
   ): Promise<RemoteTerminalOpenReply> {
     if (req.sessionId) {
+      const pending = this.pendingOpens.get(req.sessionId);
+      if (pending) {
+        if (pending.controllerDeviceId !== controllerDeviceId) {
+          return Promise.reject(
+            new Error('[REMOTE_TERMINAL_NOT_FOUND] remote terminal session not found'),
+          );
+        }
+        return pending.promise.then((reply) => {
+          const existing = this.sessions.get(req.sessionId!);
+          if (
+            !existing ||
+            existing.controllerDeviceId !== controllerDeviceId ||
+            existing.generation !== reply.generation
+          ) {
+            throw new Error('[REMOTE_TERMINAL_NOT_FOUND] remote terminal session not found');
+          }
+          if (!this.isEnabled()) {
+            throw new Error('[REMOTE_TERMINAL_DISABLED] remote terminal is disabled on this computer');
+          }
+          if (this.isControllerAllowed && !this.isControllerAllowed(controllerDeviceId)) {
+            throw new Error('[ACCESS_REVOKED] remote terminal access revoked');
+          }
+          existing.sendPush = sendPush;
+          existing.lastActivityAt = this.now();
+          if (!existing.exit && req.cols !== undefined && req.rows !== undefined) {
+            this.terminalService.manager.resize(existing.ptyId, req.cols, req.rows);
+            existing.cols = req.cols;
+            existing.rows = req.rows;
+          }
+          return this.toOpenReply(existing, true);
+        });
+      }
+
       const existing = this.sessions.get(req.sessionId);
       if (existing) {
         if (existing.controllerDeviceId !== controllerDeviceId) {
@@ -317,26 +350,19 @@ export class RemoteTerminalHostService {
         }
         return this.toOpenReply(existing, true);
       }
-
-      const pending = this.pendingOpens.get(req.sessionId);
-      if (pending) {
-        if (pending.controllerDeviceId !== controllerDeviceId) {
-          return Promise.reject(
-            new Error('[REMOTE_TERMINAL_NOT_FOUND] remote terminal session not found'),
-          );
-        }
-        return pending.promise;
-      }
     }
 
     let controllerCount = 0;
     for (const s of this.sessions.values()) {
       if (s.controllerDeviceId === controllerDeviceId) controllerCount += 1;
     }
+    let pendingOnlyTotal = 0;
     for (const p of this.pendingOpens.values()) {
+      if (this.sessions.has(p.sessionId)) continue;
+      pendingOnlyTotal += 1;
       if (p.controllerDeviceId === controllerDeviceId) controllerCount += 1;
     }
-    const totalCount = this.sessions.size + this.pendingOpens.size;
+    const totalCount = this.sessions.size + pendingOnlyTotal;
     if (
       controllerCount >= this.maxSessionsPerController ||
       totalCount >= this.maxSessionsTotal
@@ -440,7 +466,6 @@ export class RemoteTerminalHostService {
           log.info('remote terminal opened', {
             safe: { sessionId, shellId: created.shellId, cols, rows },
           });
-          return this.toOpenReply(session, false);
         } catch (error) {
           this.sessions.delete(sessionId);
           this.ptyToSessionId.delete(ptyId);
@@ -453,6 +478,7 @@ export class RemoteTerminalHostService {
             `[REMOTE_TERMINAL_SPAWN_FAILED] ${error instanceof Error ? error.message : 'failed to spawn shell'}`,
           );
         }
+        return await this.toOpenReply(session, false);
       } finally {
         this.pendingOpens.delete(sessionId);
       }
@@ -795,6 +821,10 @@ export class RemoteTerminalHostService {
     }
     if (pid === undefined) {
       throw new Error('[REMOTE_TERMINAL_NOT_FOUND] remote terminal session not found');
+    }
+    if (pid === 0 && session.exit) {
+      this.disposeSession(session, 'closed', false);
+      throw new Error('[REMOTE_TERMINAL_SPAWN_FAILED] terminal failed to start');
     }
     return {
       version: REMOTE_TERMINAL_PROTOCOL_VERSION,

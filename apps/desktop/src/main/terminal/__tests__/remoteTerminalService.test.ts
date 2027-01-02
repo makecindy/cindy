@@ -638,4 +638,146 @@ describe('RemoteTerminalHostService', () => {
       ),
     ).toBe(true);
   });
+
+  it('rejects open with REMOTE_TERMINAL_SPAWN_FAILED when PTY exits with pid 0 before startup completes', async () => {
+    vi.useRealTimers();
+    const harness = createFakePtyHarness();
+    const spawn = vi.fn((command: string, args: string[], opts: { cols?: number; rows?: number }) => {
+      const pty = harness.spawn(command, args, opts);
+      (pty as { pid: number }).pid = 0;
+      queueMicrotask(() => pty.__triggerExit({ exitCode: 1 }));
+      return pty;
+    });
+    const terminalService = new HostTerminalService({ spawn });
+    const service = new RemoteTerminalHostService({
+      terminalService,
+      isEnabled: () => true,
+      getDefaultCwd: () => TEST_CWD,
+    });
+
+    await expect(service.handleInvoke('phone-a', { op: 'open' }, () => {})).rejects.toThrow(
+      'REMOTE_TERMINAL_SPAWN_FAILED',
+    );
+    expect(service.activeSessionCount()).toBe(0);
+
+    let triggerConcurrentExit!: () => void;
+    const concurrentSpawn = vi.fn((command: string, args: string[], opts: { cols?: number; rows?: number }) => {
+      const pty = harness.spawn(command, args, opts);
+      (pty as { pid: number }).pid = 0;
+      triggerConcurrentExit = () => pty.__triggerExit({ exitCode: 1 });
+      return pty;
+    });
+    const concurrentService = new RemoteTerminalHostService({
+      terminalService: new HostTerminalService({ spawn: concurrentSpawn }),
+      isEnabled: () => true,
+      getDefaultCwd: () => TEST_CWD,
+    });
+
+    const firstOpen = concurrentService.handleInvoke('phone-a', { op: 'open', sessionId: 'sess-concurrent-fail' }, () => {});
+    await vi.waitFor(() => expect(concurrentSpawn).toHaveBeenCalledTimes(1));
+    const reattachOpen = concurrentService.handleInvoke('phone-a', { op: 'open', sessionId: 'sess-concurrent-fail' }, () => {});
+    triggerConcurrentExit();
+
+    await expect(firstOpen).rejects.toThrow('REMOTE_TERMINAL_SPAWN_FAILED');
+    await expect(reattachOpen).rejects.toThrow('REMOTE_TERMINAL_SPAWN_FAILED');
+    expect(concurrentService.activeSessionCount()).toBe(0);
+  });
+
+  it('counts PID-0 starting sessions only once toward controller and total session quotas', async () => {
+    vi.useRealTimers();
+    const harness = createFakePtyHarness();
+    const spawnedPtys: Array<ReturnType<typeof harness.spawn>> = [];
+    const spawn = vi.fn((command: string, args: string[], opts: { cols?: number; rows?: number }) => {
+      const pty = harness.spawn(command, args, opts);
+      (pty as { pid: number }).pid = 0;
+      spawnedPtys.push(pty);
+      return pty;
+    });
+    const service = new RemoteTerminalHostService({
+      terminalService: new HostTerminalService({ spawn }),
+      isEnabled: () => true,
+      getDefaultCwd: () => TEST_CWD,
+      maxSessionsPerController: 3,
+      maxSessionsTotal: 3,
+    });
+
+    const p1 = service.handleInvoke('phone-a', { op: 'open', sessionId: 'sess-pid0-1' }, () => {});
+    const p2 = service.handleInvoke('phone-a', { op: 'open', sessionId: 'sess-pid0-2' }, () => {});
+    await vi.waitFor(() => expect(spawnedPtys).toHaveLength(2));
+
+    const p3 = service.handleInvoke('phone-a', { op: 'open', sessionId: 'sess-pid0-3' }, () => {});
+    await vi.waitFor(() => expect(spawnedPtys).toHaveLength(3));
+
+    await expect(
+      service.handleInvoke('phone-a', { op: 'open', sessionId: 'sess-pid0-4' }, () => {}),
+    ).rejects.toThrow('REMOTE_TERMINAL_LIMIT');
+
+    spawnedPtys.forEach((pty, index) => {
+      (pty as { pid: number }).pid = 100 + index;
+    });
+    const replies = (await Promise.all([p1, p2, p3])) as RemoteTerminalOpenReply[];
+    expect(replies.map((r) => r.sessionId)).toEqual(['sess-pid0-1', 'sess-pid0-2', 'sess-pid0-3']);
+    service.closeAll('closed');
+  });
+
+  it('reattaches a concurrent open during PID-0 startup with updated push callback, size, and reconnected flag', async () => {
+    vi.useRealTimers();
+    const harness = createFakePtyHarness();
+    let activePty!: ReturnType<typeof harness.spawn>;
+    const spawn = vi.fn((command: string, args: string[], opts: { cols?: number; rows?: number }) => {
+      const pty = harness.spawn(command, args, opts);
+      (pty as { pid: number }).pid = 0;
+      activePty = pty;
+      return pty;
+    });
+    const service = new RemoteTerminalHostService({
+      terminalService: new HostTerminalService({ spawn }),
+      isEnabled: () => true,
+      getDefaultCwd: () => TEST_CWD,
+    });
+
+    const firstPushes: RemoteTerminalPushPayload[] = [];
+    const secondPushes: RemoteTerminalPushPayload[] = [];
+    const firstPush = vi.fn((_ch: string, payload: unknown) => {
+      firstPushes.push(payload as RemoteTerminalPushPayload);
+    });
+    const secondPush = vi.fn((_ch: string, payload: unknown) => {
+      secondPushes.push(payload as RemoteTerminalPushPayload);
+    });
+    const firstOpen = service.handleInvoke(
+      'phone-a',
+      { op: 'open', sessionId: 'sess-concurrent-ok', cols: 80, rows: 24 },
+      firstPush,
+    ) as Promise<RemoteTerminalOpenReply>;
+    await vi.waitFor(() => expect(spawn).toHaveBeenCalledTimes(1));
+
+    const secondOpen = service.handleInvoke(
+      'phone-a',
+      { op: 'open', sessionId: 'sess-concurrent-ok', cols: 120, rows: 40 },
+      secondPush,
+    ) as Promise<RemoteTerminalOpenReply>;
+
+    (activePty as { pid: number }).pid = 4321;
+    const [firstReply, secondReply] = await Promise.all([firstOpen, secondOpen]);
+    expect(spawn).toHaveBeenCalledTimes(1);
+    expect(firstReply.reattached).toBe(false);
+    expect(secondReply.reattached).toBe(true);
+    expect(secondReply.generation).toBe(firstReply.generation);
+    expect(secondReply.cols).toBe(120);
+    expect(secondReply.rows).toBe(40);
+    expect(activePty.__resizes).toContainEqual({ cols: 120, rows: 40 });
+
+    firstPushes.length = 0;
+    secondPushes.length = 0;
+    activePty.__triggerData('hello-new-callback');
+    await vi.waitFor(() => expect(secondPushes.length).toBeGreaterThan(0));
+    expect(firstPushes).toHaveLength(0);
+    expect(
+      secondPushes
+        .flatMap((p) => (p.event.type === 'data' ? remoteTerminalPushDataChunks(p.event).map((c) => c.data) : []))
+        .join(''),
+    ).toContain('hello-new-callback');
+
+    service.closeAll('closed');
+  });
 });
