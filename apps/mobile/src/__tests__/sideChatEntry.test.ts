@@ -453,7 +453,9 @@ describe('loading side chat rows from the computer', () => {
   it('preserves a newer confirmed empty host list instead of resurrecting a stale non-empty listSideChats response', async () => {
     let resolveList!: (rows: Array<{ id: string }>) => void;
     const maker = {
-      listSideChats: vi.fn(() => new Promise<Array<{ id: string }>>(done => { resolveList = done; })),
+      listSideChats: vi.fn()
+        .mockImplementationOnce(() => new Promise<Array<{ id: string }>>(done => { resolveList = done; }))
+        .mockResolvedValueOnce([]),
       getSession: vi.fn(async (id: string) => chat(id, 6)),
     };
     const pending = resolveSideChatEntry({
@@ -468,6 +470,7 @@ describe('loading side chat rows from the computer', () => {
     const entry = await pending;
     expect(entry).toEqual({ kind: 'create' });
     expect(getCachedSideChats(deviceId, parent.id)?.confirmedHostIds).toEqual([]);
+    expect(maker.listSideChats).toHaveBeenCalledTimes(2);
     expect(maker.getSession).not.toHaveBeenCalled();
   });
 
@@ -475,7 +478,9 @@ describe('loading side chat rows from the computer', () => {
     cacheHostIds();
     let resolveList!: (rows: Array<{ id: string }>) => void;
     const maker = {
-      listSideChats: vi.fn(() => new Promise<Array<{ id: string }>>(done => { resolveList = done; })),
+      listSideChats: vi.fn()
+        .mockImplementationOnce(() => new Promise<Array<{ id: string }>>(done => { resolveList = done; }))
+        .mockResolvedValueOnce([]),
       getSession: vi.fn(async (id: string) => chat(id, 6)),
     };
     const pending = resolveSideChatEntry({
@@ -490,6 +495,31 @@ describe('loading side chat rows from the computer', () => {
     const entry = await pending;
     expect(entry).toEqual({ kind: 'create' });
     expect(getCachedSideChats(deviceId, parent.id)?.confirmedHostIds).toEqual([]);
+    expect(maker.listSideChats).toHaveBeenCalledTimes(2);
     expect(maker.getSession).not.toHaveBeenCalled();
+  });
+
+  it('skips queued row fetches and discards stale responses when scope is revoked or switched while waiting for a slot', async () => {
+    const ids = ['s1', 's2', 's3', 's4', 's5'];
+    cacheHostIds(...ids);
+    const pendingResolvers: Array<(row: RemoteSession) => void> = [];
+    const maker = {
+      getSession: vi.fn((id: string) => new Promise<RemoteSession>(resolve => {
+        pendingResolvers.push(resolve);
+        void id;
+      })),
+    };
+    const loadPromise = loadSideChatRows({ deviceId, parentId: parent.id, hostIds: ids, maker });
+    await Promise.resolve();
+    expect(maker.getSession).toHaveBeenCalledTimes(4);
+
+    revokedDevicesStore.markRevoked(deviceId);
+    for (let i = 0; i < 4; i++) {
+      pendingResolvers[i]!(chat(ids[i]!, i + 1));
+    }
+    const rows = await loadPromise;
+    expect(rows).toEqual([]);
+    expect(maker.getSession).toHaveBeenCalledTimes(4);
+    expect(maker.getSession).not.toHaveBeenCalledWith('s5');
   });
 });

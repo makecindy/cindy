@@ -6,6 +6,7 @@ import {
   getCachedSideChats,
   getSideChatConfirmationRevision,
   hydrateSideChatsFromStore,
+  isSideChatsCacheScopeCurrent,
   putCachedSideChats,
   upsertCachedSideChatRow,
 } from './sideChatsCache';
@@ -121,7 +122,11 @@ function fetchSideChatRow(
   if (running && running.revocation === scope.revocation) return running.promise;
   const entry: InFlightFetch = {
     revocation: scope.revocation,
-    promise: runLimited(() => maker.getSession(id).catch(() => null)).finally(() => {
+    promise: runLimited(async () => {
+      if (!isSideChatsCacheScopeCurrent(scope)) return null;
+      const row = await maker.getSession(id).catch(() => null);
+      return isSideChatsCacheScopeCurrent(scope) ? row : null;
+    }).finally(() => {
       if (byMaker.get(key) === entry) byMaker.delete(key);
     }),
   };
@@ -173,7 +178,28 @@ export async function resolveSideChatEntry({ parent, deviceId, maker, remoteAvai
         latestEntry?.confirmedHostIds !== undefined
         && (latestEntry.confirmedHostIdsRevision ?? 0) > startConfirmationRevision
       ) {
-        hostIds = latestEntry.confirmedHostIds;
+        if (latestEntry.confirmedHostIds.length === 0 && listedIds.length > 0) {
+          if (!isSideChatsCacheScopeCurrent(scope)) return { kind: 'list' };
+          const recheckStartRevision = getSideChatConfirmationRevision();
+          const recheckedIds = (await maker.listSideChats(parent.id)).map(row => row.id);
+          const recheckedRevision = claimSideChatConfirmationRevision();
+          const postRecheckEntry = getCachedSideChats(deviceId, parent.id);
+          if (
+            postRecheckEntry?.confirmedHostIds !== undefined
+            && (postRecheckEntry.confirmedHostIdsRevision ?? 0) > recheckStartRevision
+          ) {
+            hostIds = postRecheckEntry.confirmedHostIds;
+          } else {
+            hostIds = recheckedIds;
+            putCachedSideChats(scope, deviceId, parent.id, {
+              confirmedHostIds: hostIds,
+              confirmedHostIdsRevision: recheckedRevision,
+              count: Math.max(hostIds.length, postRecheckEntry?.count ?? 0),
+            });
+          }
+        } else {
+          hostIds = latestEntry.confirmedHostIds;
+        }
       } else {
         hostIds = listedIds;
         if (cachedHostIds || latestEntry?.confirmedHostIds !== undefined) {
