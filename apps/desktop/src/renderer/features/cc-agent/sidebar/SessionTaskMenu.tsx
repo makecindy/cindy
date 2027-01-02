@@ -52,7 +52,7 @@ import { isTaskTurnRunning } from './runningTaskMove';
 import { useOptionalConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { SessionSnoozeCustomDialog, SessionSnoozeSubmenu, type SnoozeAction } from './SessionSnoozeAction';
 import { TaskMoveDialog } from './TaskMoveDialog';
-import { canContinueElsewhere, continueElsewhereBlockedReason } from './taskMoveClient';
+import { canContinueElsewhere } from './taskMoveClient';
 import { TaskRuntimePluginsDialog } from './TaskRuntimePluginsDialog';
 import { SessionProjectSettingsDialog } from './SessionProjectMenuButton';
 import { setSessionNotificationsMuted } from './sessionNotificationMute';
@@ -599,7 +599,6 @@ function ActiveSessionTaskMenu({
                       ? (deviceId) => setDialog({ kind: 'migration', deviceId })
                       : undefined
                   }
-                  continueElsewhereBlockedReason={continueElsewhereBlockedReason(session)}
                 />
               )}
               {!pluginPage && exportShare}

@@ -1,4 +1,4 @@
-import { copilotModelsRequest, resolveCopilotAccountUrl } from './copilot-account-url.js';
+import { copilotModelsRequest, resolveCopilotAccountUrl, withCopilotAutoModel } from './copilot-account-url.js';
 import { issueModelSourceSnapshot, modelSourceRequestSignature } from './model-source-snapshots.js';
 import { collectModelDiscoveryPages } from './model-discovery-pages.js';
 import { openManagementAuthorization, presentManagementDeviceCode, attachManagementAuthorization, assertManagementAuthorizationCurrent } from '../host-settings/managementAuthorization.js';
@@ -899,6 +899,7 @@ async function discoverGenericOAuthModels(
   try {
     res = await io.fetchImpl(url, {
       headers,
+      ...(copilot ? { redirect: 'error' } : {}),
       signal: AbortSignal.timeout(REFRESH_FETCH_TIMEOUT_MS),
     });
   } catch {
@@ -922,7 +923,12 @@ async function discoverGenericOAuthModels(
     return page.json();
   });
   return isCurrent() && models
-    ? issueModelSourceSnapshot(models, agent ?? 'claude-code', modelSourceRequestSignature(url, { headers }))
+    ? issueModelSourceSnapshot(
+      copilot && agent === 'pi' && providerOAuthContract(oauth) === 'copilot'
+        ? withCopilotAutoModel(models, json)
+        : models,
+      agent ?? 'claude-code', modelSourceRequestSignature(url, { headers }),
+    )
     : null;
 }
 return { readCopilotUsageCredential, readGenericOAuthAccessToken, getGenericOAuthLoginGeneration, configureGenericOAuth, hasGenericOAuthLogin, logoutGenericOAuth, removeGenericOAuthCredentialsReversibly, resetGenericOAuthMemoryCache, refreshGenericOAuthIfNeeded, readCachedGenericOAuthAccessToken, cancelGenericOAuthLogin, stopGenericOAuth, runGenericOAuthLogin, deriveModelsDiscoveryUrl, discoverGenericOAuthModels };

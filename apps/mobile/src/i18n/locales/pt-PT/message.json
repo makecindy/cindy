@@ -138,6 +138,7 @@
     "sourcePeerUnnamed": "Uma mensagem do Cindy",
     "turnChanges": {
       "title": "{{count}} ficheiros alterados",
+      "single": "{{name}} alterado",
       "partial": "São mostradas apenas as alterações registadas com exatidão"
     },
     "sourceLocalApp": "Enviado pela aplicação local «{{name}}»",
@@ -469,6 +470,8 @@
     "taskMove": {
       "moved": "Movida de {{from}} para {{to}}",
       "modelChanged": "{{from}} não está disponível aqui, por isso continua com {{to}}",
+      "modelHost": "O modelo continua em {{host}}. Mantenha esse computador ligado e online.",
+      "needsModel": "Não há aqui um modelo para esta tarefa. Escolha um modelo para continuar.",
       "anotherComputer": "outro computador"
     },
     "pluginModelRoute": {

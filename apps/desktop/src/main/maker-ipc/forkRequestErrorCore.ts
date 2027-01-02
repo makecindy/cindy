@@ -3,10 +3,19 @@ import {
   CODEX_RESUME_NOT_READY_WIRE_MESSAGE,
   isCodexResumeNotReadyProjectionError,
 } from '@cindy/maker-shared/agent-input-projection';
+import { appNotRunningTarget, SHARED_TASK_APP_NOT_RUNNING_MARKER } from '@cindy/maker-shared/device-link-contract';
 import { extractForkErrorCode } from '@cindy/maker-shared/fork-request';
 import { createIpcError, isIpcError } from '../../shared/ipc-errors.js';
 import { sharedTaskRecoveryError, sharedTaskRecoveryFor, sharedTaskRecoveryReason, sharedTaskRecoveryStage } from '../../shared/sharedTaskRecovery.js';
 import { isForkError } from '../maker-orchestration/sessionBranchCreationCore.js';
+
+function closedAppSource(message: string): Error | undefined {
+  return appNotRunningTarget(message) ? new Error(message) : undefined;
+}
+
+function closedAppMarker(message: string): string {
+  return appNotRunningTarget(message) ? `${SHARED_TASK_APP_NOT_RUNNING_MARKER} ` : '';
+}
 
 export function sideChatIpcError(
   error: unknown,
@@ -20,7 +29,7 @@ export function sideChatIpcError(
     : typeof fields?.message === 'string'
       ? fields.message
       : String(error);
-  onFailure?.(code, message);
+  onFailure?.(code, appNotRunningTarget(message) ? SHARED_TASK_APP_NOT_RUNNING_MARKER : message);
   if (code === 'SOURCE_NOT_FOUND') return createIpcError('NOT_FOUND', 'Source task is unavailable');
   if (code === 'REMOTE_NOT_SUPPORTED') return createIpcError('UNSUPPORTED_CAPABILITY', 'Native history is on another execution host');
   if (code === 'NO_PRIOR_ASSISTANT' || code === 'SOURCE_NEVER_RAN') {
@@ -39,12 +48,12 @@ export function sideChatIpcError(
   }
   const retainedRecovery = sharedTaskRecoveryReason(message);
   if (retainedRecovery) {
-    const safe = sharedTaskRecoveryError(sharedTaskRecoveryStage(message) ?? 'capability', retainedRecovery);
+    const safe = sharedTaskRecoveryError(sharedTaskRecoveryStage(message) ?? 'capability', retainedRecovery, closedAppSource(message));
     return createIpcError('PRECONDITION_FAILED', safe.message);
   }
   const remoteCode = remoteAgentErrorCode(message);
   return createIpcError('PRECONDITION_FAILED', remoteCode
-    ? `[${remoteCode}] Could not create a side chat from this history`
+    ? `[${remoteCode}] ${closedAppMarker(message)}Could not create a side chat from this history`
     : 'Could not create a side chat from this history');
 }
 
@@ -57,10 +66,10 @@ export function forkRequestIpcError(error: unknown, onFailure: (code: string | u
   onFailure(diagnosticCode && /^[A-Z][A-Z_]{0,63}$/.test(diagnosticCode) ? diagnosticCode : undefined);
   const retainedRecovery = sharedTaskRecoveryReason(message);
   const remote = remoteAgentErrorCode(message);
-  if (remote && !retainedRecovery) return createIpcError('PRECONDITION_FAILED', `[${remote}] The native history is unavailable`);
+  if (remote && !retainedRecovery) return createIpcError('PRECONDITION_FAILED', `[${remote}] ${closedAppMarker(message)}The native history is unavailable`);
   const recovery = retainedRecovery ?? sharedTaskRecoveryFor(message, 'share:');
   if (recovery || code === 'IPC_ERROR') {
-    const safe = sharedTaskRecoveryError(sharedTaskRecoveryStage(message) ?? 'capability', recovery ?? 'unknown');
+    const safe = sharedTaskRecoveryError(sharedTaskRecoveryStage(message) ?? 'capability', recovery ?? 'unknown', closedAppSource(message));
     return createIpcError('PRECONDITION_FAILED', safe.message);
   }
   if (code === 'SOURCE_NOT_FOUND' || code === 'MESSAGE_NOT_FOUND') return createIpcError('NOT_FOUND', 'The fork source is unavailable');

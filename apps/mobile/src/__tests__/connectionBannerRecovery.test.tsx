@@ -176,3 +176,20 @@ it('keeps transient timeouts and unresponsive probes quiet, while showing action
   render('online', 'recovered'); expect(visible).toBe(false);
   advance(2_000); expect(visible).toBe(false);
 });
+
+it('tells the user to open the app on the other computer and clears once it is back', () => {
+  const props = { status: 'online' as const, loading: false, lastSyncedAt: null, onSync: () => {} };
+  const title = () => container.querySelector('[data-testid="connection.title"]')?.textContent;
+  const copy = '这台电脑上的 Cindy 没有运行，请在那台电脑上打开。';
+  act(() => root.render(createElement(ConnectionBanner, { ...props, density: 'compact', error: '[IPC_ERROR] CINDY_UPSTREAM_DISCONNECTED' })));
+  advance(2_999);
+  expect(title()).toBeUndefined();
+  advance(1);
+  expect(title()).toBe(copy);
+  expect(container.querySelector('[data-testid="connection.syncButton"]')).not.toBeNull();
+  expect(container.querySelector('[data-testid="connection.recoveryProgress"]')).toBeNull();
+  act(() => root.render(createElement(ConnectionBanner, { ...props, error: '[IPC_ERROR] CINDY_UPSTREAM_DISCONNECTED' })));
+  expect(container.querySelector('[data-testid="connection.copy"]')?.textContent).toBe(copy);
+  act(() => root.render(createElement(ConnectionBanner, { ...props, error: null })));
+  expect(container.textContent).toBe('');
+});

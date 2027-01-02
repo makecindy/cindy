@@ -453,6 +453,7 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
       taskActions: { input: id => queue.taskActionInput(id) },
     });
     bound = createHostGroupEntry({
+      translate: key => key,
       changed: native?.changed,
       endpoint: () => endpoint, token: () => 'test-account-token', profileHeld: () => profileHeld,
       profileHoldGeneration() {
@@ -796,6 +797,7 @@ test('Host group lists keep the last spoken message behind the snapshot and the 
   for (let i = 0; i < 21; i++) f.say(f.human, 'Member joined', { origin: 'system', createdAt });
   for (let i = 0; i < 100; i++) f.say(f.human, 'Topic reply', { threadRootId: spoken.id, createdAt });
   const entry = createHostGroupEntry({
+    translate: key => key,
     profileHoldGeneration: () => 0,
     profileHeld: () => false,
     captureAccess: () => () => {},
@@ -2327,6 +2329,7 @@ test('host agentTools prioritizes visible groups over personally hidden groups d
   let listStateReads = 0;
   const clock = 1_000;
   const entry = createHostGroupEntry({
+    translate: key => key,
     profileHoldGeneration: () => 0,
     profileHeld: () => false,
     now: () => clock,
