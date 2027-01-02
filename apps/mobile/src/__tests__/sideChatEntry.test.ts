@@ -93,6 +93,13 @@ describe('entering side chats from the main task', () => {
     await expect(resolve(host())).resolves.toEqual({ kind: 'create' });
   });
 
+  it('re-checks the computer instead of trusting a cached empty list, so a side chat made elsewhere is not duplicated', async () => {
+    cacheHostIds();
+    const maker = host(chat('made-on-desktop', 2));
+    await expect(resolve(maker)).resolves.toMatchObject({ kind: 'open', row: { id: 'made-on-desktop' } });
+    expect(maker.listSideChats).toHaveBeenCalledTimes(1);
+  });
+
   it('lists instead of creating when the side chat list fails for an ordinary reason', async () => {
     const maker = host(chat('one', 1));
     maker.listSideChats.mockRejectedValue(new Error('TIMEOUT'));
@@ -317,4 +324,50 @@ it('does not bring back a side chat closed while its row was loading', async () 
   const rows = await loading;
   expect(getCachedSideChats(deviceId, parent.id)?.rows).toEqual([]);
   expect(rows).toEqual([]);
+});
+
+describe('loading side chat rows from the computer', () => {
+  const holdingMaker = () => {
+    const pending: Array<{ id: string; finish(): void }> = [];
+    let running = 0;
+    let peak = 0;
+    const getSession = vi.fn((id: string) => new Promise<RemoteSession>(done => {
+      running += 1;
+      peak = Math.max(peak, running);
+      pending.push({ id, finish: () => { running -= 1; done(chat(id, 1)); } });
+    }));
+    return { getSession, pending, peak: () => peak };
+  };
+  const flush = async () => {
+    for (let i = 0; i < 4; i++) await Promise.resolve();
+  };
+
+  it('never has more than four rows being read from the computer at once', async () => {
+    const ids = Array.from({ length: 10 }, (_, index) => `row-${index}`);
+    cacheHostIds(...ids);
+    const maker = holdingMaker();
+    const loading = loadSideChatRows({ deviceId, parentId: parent.id, hostIds: ids, maker });
+    await flush();
+    expect(maker.getSession).toHaveBeenCalledTimes(4);
+    while (maker.pending.length > 0) {
+      maker.pending.shift()!.finish();
+      await flush();
+    }
+    expect(await loading).toHaveLength(10);
+    expect(maker.getSession).toHaveBeenCalledTimes(10);
+    expect(maker.peak()).toBe(4);
+  });
+
+  it('shares one read between callers asking for the same row at the same time', async () => {
+    cacheHostIds('one', 'two');
+    const maker = holdingMaker();
+    const first = loadSideChatRows({ deviceId, parentId: parent.id, hostIds: ['one', 'two'], maker });
+    const second = loadSideChatRows({ deviceId, parentId: parent.id, hostIds: ['one', 'two'], maker });
+    await flush();
+    expect(maker.getSession).toHaveBeenCalledTimes(2);
+    maker.pending.splice(0).forEach(item => item.finish());
+    expect((await first).map(row => row.id)).toEqual(['one', 'two']);
+    expect((await second).map(row => row.id)).toEqual(['one', 'two']);
+    expect(maker.getSession).toHaveBeenCalledTimes(2);
+  });
 });
