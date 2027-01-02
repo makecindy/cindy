@@ -3,6 +3,8 @@ import { ErrorNotice } from '@/components/ErrorNotice';
 import { MainWindowActionButton } from '@/components/MobilePrimitives';
 import {
   ActivityIndicator,
+  Dimensions,
+  Platform,
   Pressable,
   StyleSheet,
   View,
@@ -58,6 +60,8 @@ export function PluginTaskPickerView({
     styles = useThemedStyles(makeStyles);
   const insets = useSafeAreaInsets(),
     { height } = useWindowDimensions();
+  const screen = Platform.OS === "android" ? Dimensions.get("screen") : null;
+  const androidTablet = screen !== null && Math.min(screen.width, screen.height) >= 600;
   const heights = useMemo(
     () =>
       computeContextSheetSnapHeights({
@@ -75,7 +79,7 @@ export function PluginTaskPickerView({
   );
   return (
     <SheetModal
-      nativePresentation
+      nativePresentation={!androidTablet}
       visible={visible}
       onRequestClose={onClose}
       onBackdropPress={onClose}
