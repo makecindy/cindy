@@ -15,8 +15,9 @@ import { getNewChatDefaultPermissionMode, setNewChatDefaultPermissionMode } from
 import { getDataOwnerGeneration, isDataOwnerIdCurrent } from '@/contexts/dataOwnerGeneration';
 import { resetMainLayout } from '@/layout/resetMainLayout';
 import { parseUserBubblePreference } from '@cindy/maker-shared';
-import { AppActionError, electron as api, requireApplied, unavailable } from './error';
+import { AppActionError, requireApplied, unavailable } from './error';
 
+const api = () => window.electronAPI;
 
 function owner(): string {
   return getDataOwnerGeneration().dataOwnerId ?? unavailable('请先登录 Cindy。');

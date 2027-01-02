@@ -72,12 +72,13 @@ import { sessionsStore } from '@/lib/sessionsStore';
 import { sidebarOwnerStorageKey } from '@/lib/sidebarOwnerStorage';
 import { summarizeWorktreesForRemoval } from '@/lib/worktreeRemovalWarning';
 import { extractIpcError } from '@/utils/ipcError';
-import { AppActionError, electron as api, requireApplied, unavailable } from './error';
+import { AppActionError, requireApplied, unavailable } from './error';
 
 type Args<Id extends keyof typeof tasksActions> = AppActionArgs<(typeof tasksActions)[Id]>;
 type Owner = ReturnType<typeof getDataOwnerGeneration>;
 
 const SETTLE_MS = 1_000;
+const api = () => window.electronAPI;
 
 function signedInOwner(): { generation: Owner; current: () => boolean } {
   const generation = getDataOwnerGeneration();

@@ -6,10 +6,11 @@ import { notifySetupMigrationStateChanged, openSetupMigration } from '@/features
 import { openFirstRunGuide } from '@/features/first-run-guide/firstRunGuideStore';
 import { offersOriginalSessions } from '../../shared/pluginEngines';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, type DataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
-import { AppActionError, electron as api, requireAccount, unavailable } from './error';
+import { AppActionError, requireAccount, unavailable } from './error';
 
 const PLAN_LIMIT = 4;
 const plans = new Map<string, { plan: SetupMigrationPlan; owner: DataOwnerGeneration }>();
+const api = () => window.electronAPI;
 
 export const plannedSource = (planId: string) => plans.get(planId)?.plan.source.name;
 
