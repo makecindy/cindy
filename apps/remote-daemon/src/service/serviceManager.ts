@@ -333,60 +333,9 @@ export async function installPlatformService(
     const { authorized, recovery } = standby;
     if (!authorized() || plan === 'cooldown') return { spec: job.spec, installedVersion, registered: false, deferred: true };
     if (plan === 'observe' || plan === 'wait' || plan === 'scheduled') {
-      if (plan !== 'observe') {
-        if (!installedVersion && options.release && authorized()) {
-          const restored = await store.restoreLatestActivePointer(options.release.version, authorized);
-          if (restored.status === 'restored' || restored.status === 'already-active') {
-            installedVersion = restored.version;
-          } else if (restored.status === 'missing' && authorized()) {
-            const adoptConcurrentActive = async (): Promise<string | null> => {
-              if ((await store.readActiveVersion()) === null) return null;
-              const rechecked = await store.restoreLatestActivePointer(options.release!.version, authorized);
-              return rechecked.status === 'restored' || rechecked.status === 'already-active'
-                ? rechecked.version
-                : await store.readActiveVersion();
-            };
-            const concurrentActive = await adoptConcurrentActive();
-            if (concurrentActive !== null) {
-              installedVersion = concurrentActive;
-            } else {
-              const sha256 =
-                options.release.sha256 ?? (await computeDirectorySha256(options.release.sourceDir));
-              if (authorized()) {
-                const activeAfterHash = await adoptConcurrentActive();
-                if (activeAfterHash !== null) {
-                  installedVersion = activeAfterHash;
-                } else {
-                  await store.stageVersion({
-                    version: options.release.version,
-                    sourceDir: options.release.sourceDir,
-                    expectedSha256: sha256,
-                    runningVersion: '0.0.0',
-                    requireNoActivePointer: true,
-                  });
-                  if (authorized()) {
-                    try {
-                      await store.activateStagedVersion('0.0.0', authorized, {
-                        requireNoActivePointer: true,
-                      });
-                      installedVersion = options.release.version;
-                    } catch (error) {
-                      if (error instanceof Error && error.message === 'ACTIVE_POINTER_ALREADY_SET') {
-                        installedVersion = await store.readActiveVersion();
-                      } else if (!(error instanceof Error && error.message === 'ACTIVATION_ABORTED_BUSY' && !authorized())) {
-                        throw error;
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          }
-        }
-        if (installedVersion && recovery.shouldCheckFiles(installedVersion)) {
-          if (macApp && !recovery.needsNodeRuntime) await installMacSupervisor(store.paths, authorized, runCommand);
-          else await repairStandbyFiles(store, options.nodeExecutable ? undefined : macNode, authorized);
-        }
+      if (plan !== 'observe' && installedVersion && recovery.shouldCheckFiles(installedVersion)) {
+        if (macApp && !recovery.needsNodeRuntime) await installMacSupervisor(store.paths, authorized, runCommand);
+        else await repairStandbyFiles(store, options.nodeExecutable ? undefined : macNode, authorized);
       }
       return { spec: job.spec, installedVersion, registered: true, deferred: plan === 'scheduled' || !authorized() };
     }

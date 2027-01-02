@@ -66,6 +66,7 @@ export async function installMacSupervisor(
   }
   const staging = await fs.mkdtemp(path.join(paths.stateDir, '.supervisor-'));
   const copy = path.join(staging, BUNDLE);
+  let preserveBackup = false;
   try {
     const expected = await computeDirectorySha256(source);
     await fs.cp(source, copy, { recursive: true, mode: constants.COPYFILE_FICLONE });
@@ -80,12 +81,24 @@ export async function installMacSupervisor(
       try {
         await fs.rename(copy, app);
       } catch (error) {
-        await fs.rename(backup, app).catch(() => {});
+        try {
+          await fs.rename(backup, app);
+        } catch (rollbackError) {
+          preserveBackup = true;
+          throw new AggregateError(
+            [error, rollbackError],
+            'Failed to replace damaged macOS supervisor bundle and restore backup',
+          );
+        }
         throw error;
       }
     } else await fs.rename(copy, app);
   } finally {
-    await fs.rm(staging, { recursive: true, force: true });
+    if (preserveBackup) {
+      await fs.rm(copy, { recursive: true, force: true }).catch(() => {});
+    } else {
+      await fs.rm(staging, { recursive: true, force: true });
+    }
   }
 }
 

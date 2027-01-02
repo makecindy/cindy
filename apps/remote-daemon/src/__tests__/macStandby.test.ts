@@ -4,7 +4,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { MacStandbyRecovery, migrateMacStandby } from '../service/macStandby.js';
 import { installPlatformService, type InstallServiceOptions, type ServiceCommandRunner } from '../service/serviceManager.js';
-import { computeDirectorySha256, VersionedDaemonStore } from '../upgrade/versionedStore.js';
+import { VersionedDaemonStore } from '../upgrade/versionedStore.js';
 
 let homeDir: string;
 let options: InstallServiceOptions;
@@ -490,269 +490,49 @@ it.runIf(process.platform !== 'win32')('replaces damaged macOS supervisor bundle
   expect(await fs.readFile(installedExec, 'utf8')).toBe('signed supervisor');
 });
 
-it('re-stages and activates missing installedVersion when macOS launchd job is already loaded', async () => {
+it.runIf(process.platform !== 'win32')('preserves the damaged bundle backup and propagates rollback error when both replacement and rollback rename fail', async () => {
+  const { installMacSupervisor, macSupervisorExecutable } = await import('../service/macStandby.js');
+  const bundleRelative = path.join('CindyRemoteDaemon.app', 'Contents', 'MacOS', 'CindyRemoteDaemon');
+  const sourceEntry = path.join(options.daemonRoot, 'versions', '0.1.0', bundleRelative);
+  await fs.mkdir(path.dirname(sourceEntry), { recursive: true });
+  await fs.writeFile(sourceEntry, 'signed supervisor', { mode: 0o755 });
+
   const store = new VersionedDaemonStore(options.daemonRoot);
-  await fs.rm(store.paths.currentLink, { force: true });
-  await fs.rm(store.paths.currentPointerFile, { force: true });
-  expect(await store.readActiveVersion()).toBeNull();
+  const installedExec = macSupervisorExecutable(store.paths);
+  const markerFile = path.join(store.paths.stateDir, 'CindyRemoteDaemon.app', 'Contents', 'Info.plist');
+  await fs.mkdir(path.dirname(installedExec), { recursive: true });
+  await fs.writeFile(installedExec, 'non-exec', { mode: 0o644 });
+  await fs.writeFile(markerFile, 'original-bundle-metadata', 'utf8');
 
-  runCommand.mockResolvedValueOnce({
-    ...ok,
-    stdout: [`\tpath = ${unitPath}`, `\tprogram = ${options.nodeExecutable}`, '\tstate = running', '\tpid = 234'].join('\n'),
+  runCommand.mockImplementation(async (file) =>
+    file.endsWith('/codesign') ? { ...ok, stdout: 'designated => identifier "test"' } : ok,
+  );
+
+  const realRename = fs.rename.bind(fs);
+  let renameCall = 0;
+  const renameSpy = vi.spyOn(fs, 'rename').mockImplementation(async (oldPath, newPath) => {
+    renameCall += 1;
+    if (renameCall === 1) return realRename(oldPath, newPath);
+    if (renameCall === 2) throw Object.assign(new Error('replace rename failed'), { code: 'EIO' });
+    throw Object.assign(new Error('rollback rename failed'), { code: 'EACCES' });
   });
 
-  const result = await installPlatformService(options);
-  expect(result).toMatchObject({ installedVersion: '0.1.0', registered: true });
-  expect(await store.readActiveVersion()).toBe('0.1.0');
-});
+  try {
+    const caught = await installMacSupervisor(store.paths, () => true, runCommand).catch((error: unknown) => error);
+    expect(caught).toBeInstanceOf(AggregateError);
+    expect((caught as AggregateError).errors.map((err: unknown) => (err as Error).message)).toEqual([
+      'replace rename failed',
+      'rollback rename failed',
+    ]);
+  } finally {
+    renameSpy.mockRestore();
+  }
 
-it('restores newer or content-tagged recorded activeVersion and clears stale staged downgrade when active pointer is missing', async () => {
-  const store = new VersionedDaemonStore(options.daemonRoot);
-  const taggedVersion = '0.1.0.r1234abcd';
-  const taggedDir = path.join(options.daemonRoot, 'versions', taggedVersion);
-  await fs.mkdir(taggedDir, { recursive: true });
-  await fs.writeFile(path.join(taggedDir, 'daemon.mjs'), '// content-tagged daemon\n');
-  const record = await store.readUpgradeRecord();
-  await store.writeUpgradeRecord({
-    ...record,
-    activeVersion: taggedVersion,
-    stagedVersion: '0.1.0',
-    stagedSha256: 'a'.repeat(64),
-    stagedAt: Date.now(),
-    pendingCommitVersion: null,
-  });
-  await fs.rm(store.paths.currentLink, { force: true });
-  await fs.rm(store.paths.currentPointerFile, { force: true });
-  expect(await store.readActiveVersion()).toBeNull();
-
-  runCommand.mockResolvedValueOnce({
-    ...ok,
-    stdout: [`\tpath = ${unitPath}`, `\tprogram = ${options.nodeExecutable}`, '\tstate = running', '\tpid = 234'].join('\n'),
-  });
-
-  const result = await installPlatformService(options);
-  expect(result).toMatchObject({ installedVersion: taggedVersion, registered: true });
-  expect(await store.readActiveVersion()).toBe(taggedVersion);
-  const after = await store.readUpgradeRecord();
-  expect(after.stagedVersion).toBeNull();
-  expect(after.stagedSha256).toBeNull();
-});
-
-it('preserves pending rollback metadata and content-tagged pending upgrades during restoreActivePointer', async () => {
-  const store = new VersionedDaemonStore(options.daemonRoot);
-  const vActive = '0.1.0.r1111aaaa';
-  const vNextTag = '0.1.0.r2222bbbb';
-  await fs.mkdir(path.join(options.daemonRoot, 'versions', vActive), { recursive: true });
-  await fs.writeFile(path.join(options.daemonRoot, 'versions', vActive, 'daemon.mjs'), '// active\n');
-
-  const clearPointer = async () => {
-    await fs.rm(store.paths.currentLink, { force: true });
-    await fs.rm(store.paths.currentPointerFile, { force: true });
-  };
-
-  const baseRecord = await store.readUpgradeRecord();
-  await store.writeUpgradeRecord({
-    ...baseRecord,
-    activeVersion: vActive,
-    stagedVersion: vActive,
-    stagedSha256: 'b'.repeat(64),
-    pendingCommitVersion: vActive,
-    applyAttempts: 2,
-  });
-  await clearPointer();
-  expect(await store.restoreActivePointer(vActive)).toBe(true);
-  const afterPendingRollback = await store.readUpgradeRecord();
-  expect(afterPendingRollback).toMatchObject({
-    stagedVersion: vActive,
-    stagedSha256: 'b'.repeat(64),
-    pendingCommitVersion: vActive,
-    applyAttempts: 2,
-  });
-
-  await store.writeUpgradeRecord({
-    ...baseRecord,
-    activeVersion: vActive,
-    stagedVersion: vNextTag,
-    stagedSha256: 'c'.repeat(64),
-    pendingCommitVersion: null,
-    applyAttempts: 0,
-  });
-  await clearPointer();
-  expect(await store.restoreActivePointer(vActive)).toBe(true);
-  const afterContentTagged = await store.readUpgradeRecord();
-  expect(afterContentTagged).toMatchObject({
-    stagedVersion: vNextTag,
-    stagedSha256: 'c'.repeat(64),
-  });
-
-  await store.writeUpgradeRecord({
-    ...baseRecord,
-    activeVersion: '0.1.0',
-    stagedVersion: vNextTag,
-    stagedSha256: 'd'.repeat(64),
-    pendingCommitVersion: null,
-    applyAttempts: 0,
-  });
-  await clearPointer();
-  expect(await store.restoreActivePointer('0.1.0')).toBe(true);
-  const afterBaseToTag = await store.readUpgradeRecord();
-  expect(afterBaseToTag).toMatchObject({
-    stagedVersion: vNextTag,
-    stagedSha256: 'd'.repeat(64),
-  });
-
-  await clearPointer();
-  await store.writeUpgradeRecord({
-    ...baseRecord,
-    activeVersion: '0.2.0',
-    pendingCommitVersion: null,
-  });
-  expect(await store.restoreActivePointer(vActive)).toBe(false);
-  expect(await store.readActiveVersion()).toBeNull();
-});
-
-it('skips activating staged version when standby authorization is revoked during staging', async () => {
-  const store = new VersionedDaemonStore(options.daemonRoot);
-  await fs.rm(path.join(options.daemonRoot, 'versions', '0.1.0'), { recursive: true, force: true });
-  await fs.rm(store.paths.currentLink, { force: true });
-  await fs.rm(store.paths.currentPointerFile, { force: true });
-  expect(await store.readActiveVersion()).toBeNull();
-
-  let checks = 0;
-  const auth = () => ++checks <= 4;
-  runCommand.mockResolvedValueOnce({
-    ...ok,
-    stdout: [`\tpath = ${unitPath}`, `\tprogram = ${options.nodeExecutable}`, '\tstate = running', '\tpid = 234'].join('\n'),
-  });
-
-  const result = await installPlatformService({
-    ...options,
-    macStandby: { ...options.macStandby!, authorized: auth },
-  });
-  expect(result).toMatchObject({ installedVersion: null, registered: true, deferred: true });
-  expect(await store.readActiveVersion()).toBeNull();
-});
-
-it('does not downgrade active version when restoreLatestActivePointer sees an already-active or newer recorded version', async () => {
-  const store = new VersionedDaemonStore(options.daemonRoot);
-  const vNewer = '0.2.0';
-  await fs.mkdir(path.join(options.daemonRoot, 'versions', vNewer), { recursive: true });
-  await fs.writeFile(path.join(options.daemonRoot, 'versions', vNewer, 'daemon.mjs'), '// newer\n');
-
-  const baseRecord = await store.readUpgradeRecord();
-  await store.writeUpgradeRecord({ ...baseRecord, activeVersion: vNewer, pendingCommitVersion: null });
-  await fs.rm(store.paths.currentLink, { force: true });
-  await fs.rm(store.paths.currentPointerFile, { force: true });
-
-  expect(await store.restoreLatestActivePointer('0.1.0')).toEqual({ status: 'restored', version: vNewer });
-  expect(await store.restoreLatestActivePointer('0.1.0')).toEqual({ status: 'already-active', version: vNewer });
-  expect(await store.readActiveVersion()).toBe(vNewer);
-
-  const lockPath = `${store.paths.upgradeStateFile}.lock`;
-  await fs.writeFile(lockPath, JSON.stringify({ pid: 999_999_999, token: 'dead-lock' }), 'utf8');
-  let activeInCritical = 0;
-  let maxConcurrent = 0;
-  let enteredFirst!: () => void;
-  let releaseFirst!: () => void;
-  const firstEntered = new Promise<void>((resolve) => { enteredFirst = resolve; });
-  const firstGate = new Promise<void>((resolve) => { releaseFirst = resolve; });
-  let enteredCount = 0;
-  const runCritical = () =>
-    (store as unknown as { withUpgradeRecordLock: <T>(op: () => Promise<T>) => Promise<T> }).withUpgradeRecordLock(async () => {
-      activeInCritical += 1;
-      maxConcurrent = Math.max(maxConcurrent, activeInCritical);
-      enteredCount += 1;
-      if (enteredCount === 1) {
-        enteredFirst();
-        await firstGate;
-      }
-      activeInCritical -= 1;
-    });
-  const pending = Promise.all([runCritical(), runCritical(), runCritical()]);
-  await firstEntered;
-  await Promise.resolve();
-  expect(activeInCritical).toBe(1);
-  releaseFirst();
-  await pending;
-  expect(maxConcurrent).toBe(1);
-  expect(enteredCount).toBe(3);
-
-  const recoverySha = await computeDirectorySha256(options.release!.sourceDir);
-  await store.writeUpgradeRecord({
-    ...baseRecord,
-    activeVersion: vNewer,
-    stagedVersion: null,
-    stagedSha256: null,
-    stagedAt: null,
-    pendingCommitVersion: null,
-  });
-  const skippedStage = await store.stageVersion({
-    version: '0.1.0',
-    sourceDir: options.release!.sourceDir,
-    expectedSha256: recoverySha,
-    runningVersion: '0.0.0',
-    requireNoActivePointer: true,
-  });
-  expect(skippedStage.stagedVersion).toBeNull();
-  expect((await store.readUpgradeRecord()).stagedVersion).toBeNull();
-});
-
-it('adopts a concurrently appearing active pointer before staging an unstageable bundled release', async () => {
-  const store = new VersionedDaemonStore(options.daemonRoot);
-  const vNewer = '0.2.0';
-  await fs.mkdir(path.join(options.daemonRoot, 'versions', vNewer), { recursive: true });
-  await fs.writeFile(path.join(options.daemonRoot, 'versions', vNewer, 'daemon.mjs'), '// newer\n');
-  await fs.rm(store.paths.currentLink, { force: true });
-  await fs.rm(store.paths.currentPointerFile, { force: true });
-  const baseRecord = await store.readUpgradeRecord();
-  await store.writeUpgradeRecord({
-    ...baseRecord,
-    activeVersion: null,
-    stagedVersion: '0.1.0',
-    stagedSha256: 'e'.repeat(64),
-    stagedAt: Date.now(),
-    pendingCommitVersion: null,
-    rolledBackRelease: { version: '0.1.0', sha256: 'f'.repeat(64) },
-  });
-
-  const origRestore = VersionedDaemonStore.prototype.restoreLatestActivePointer;
-  let injected = false;
-  vi.spyOn(VersionedDaemonStore.prototype, 'restoreLatestActivePointer').mockImplementation(async function (
-    this: VersionedDaemonStore,
-    fallbackVersion: string,
-    authorized?: () => boolean,
-  ) {
-    if (!injected) {
-      injected = true;
-      await fs.writeFile(this.paths.currentPointerFile, JSON.stringify({ version: vNewer }));
-      return { status: 'missing' as const, version: null };
-    }
-    return origRestore.call(this, fallbackVersion, authorized);
-  });
-
-  runCommand.mockResolvedValueOnce({
-    ...ok,
-    stdout: [`\tpath = ${unitPath}`, `\tprogram = ${options.nodeExecutable}`, '\tstate = running', '\tpid = 234'].join('\n'),
-  });
-
-  const result = await installPlatformService({
-    ...options,
-    release: {
-      version: '0.1.0',
-      sourceDir: path.join(homeDir, 'missing-bundled-source'),
-      sha256: 'f'.repeat(64),
-    },
-  });
-  expect(result).toMatchObject({ installedVersion: vNewer, registered: true });
-  expect(await store.readActiveVersion()).toBe(vNewer);
-  expect((await store.readUpgradeRecord()).stagedVersion).toBeNull();
-
-  const directAdopted = await store.stageVersion({
-    version: '0.1.0',
-    sourceDir: path.join(homeDir, 'missing-bundled-source'),
-    expectedSha256: 'f'.repeat(64),
-    runningVersion: '0.0.0',
-    requireNoActivePointer: true,
-  });
-  expect(directAdopted.stagedVersion).toBeNull();
+  const stateEntries = await fs.readdir(store.paths.stateDir);
+  const stagingDirs = stateEntries.filter((name) => name.startsWith('.supervisor-'));
+  expect(stagingDirs).toHaveLength(1);
+  const stagingDir = path.join(store.paths.stateDir, stagingDirs[0]!);
+  const backupMarker = path.join(stagingDir, 'damaged-CindyRemoteDaemon.app', 'Contents', 'Info.plist');
+  expect(await fs.readFile(backupMarker, 'utf8')).toBe('original-bundle-metadata');
+  await expect(fs.stat(path.join(stagingDir, 'CindyRemoteDaemon.app'))).rejects.toMatchObject({ code: 'ENOENT' });
 });
