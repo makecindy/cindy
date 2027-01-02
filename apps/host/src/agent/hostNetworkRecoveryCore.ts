@@ -307,7 +307,9 @@ export function createHostNetworkRecovery(ports: HostNetworkRecoveryPorts) {
         if (!reinstate.has(sessionId)) reinstate.set(sessionId, entry);
         return 'capacity-wait';
       }
-      return coordinator.continueAfterNetworkRecovery(sessionId, held!.token, info);
+      const outcome = await coordinator.continueAfterNetworkRecovery(sessionId, held!.token, info);
+      if (outcome === 'resumed' && leases.get(token) === held) leases.delete(token);
+      return outcome;
     },
     log: (message, fields) => ports.log(message, fields),
   });

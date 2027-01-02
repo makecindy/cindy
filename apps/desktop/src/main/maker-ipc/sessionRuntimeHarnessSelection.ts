@@ -186,6 +186,7 @@ export async function setSessionRuntimeHarness<Kind extends EngineKind>(
         || (targetHarness === 'acp' && targetProviderId !== base.providerId);
       const targetModel = patch.model?.trim()
         || (targetHarness === 'acp' && engineChanged ? 'default' : base.model);
+      const resetAxes = engineChanged && (targetHarness === 'acp' || base.agentKind === 'acp');
       const profile = await deps.resolve(
         {
           ...(patch.agentDeviceId !== undefined || base.agentDeviceId !== undefined
@@ -194,10 +195,10 @@ export async function setSessionRuntimeHarness<Kind extends EngineKind>(
           agentKind: targetHarness,
           model: targetModel,
           providerId: targetProviderId,
-          effort: patch.effort !== undefined ? patch.effort : (engineChanged ? null : base.effort),
+          effort: patch.effort !== undefined ? patch.effort : (resetAxes ? null : base.effort),
           fastMode: patch.fastMode !== undefined
             ? patch.fastMode
-            : (engineChanged ? false : base.fastMode),
+            : (resetAxes ? false : base.fastMode),
         },
         { effort: patch.effort !== undefined, fast: patch.fastMode !== undefined },
       );

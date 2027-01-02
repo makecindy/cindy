@@ -175,7 +175,7 @@ import { localRouteCandidatesInPickOrder } from '../utility-model/auxiliaryRoute
 import { PluginDownloadSlot } from './downloadSlot.js';
 import { createDownloader } from '../downloader/index.js';
 import { handlePluginTaskRequest, type PluginTaskHandler } from './taskSlot.js';
-import { PluginTargetSlot, type PluginTargetAdapter } from './pluginTargetSlot.js';
+import { PluginTargetSlot, isPluginTargetDeliveryAuthorizationError, type PluginTargetAdapter } from './pluginTargetSlot.js';
 import { notePluginTargetFailure, pluginTargetErrorResponse, pluginTargetRequestStage } from './pluginTargetDiagnostics.js';
 import { handlePluginObserveRequest, type PluginObserveAdapter } from './pluginObserveSlot.js';
 import { createCompanionWatchHub, handlePluginCompanionRequest, type CompanionWatchHub, type PluginCompanionAdapter } from './pluginCompanionSlot.js';
@@ -3307,6 +3307,7 @@ export function setPluginCompanionAdapter(adapter: PluginCompanionAdapter | null
   }) : null;
   return pluginCompanionHub;
 }
+export { isPluginTargetDeliveryAuthorizationError };
 export async function assertPluginTargetQueuedDelivery(taskId: string, clientId: string): Promise<void> {
   await pluginTargetSlot.assertQueuedDelivery(taskId, clientId);
 }

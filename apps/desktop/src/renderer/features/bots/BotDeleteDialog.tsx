@@ -35,6 +35,10 @@ export function BotDeleteDialog({
 
   if (!bot) return null;
 
+  const supportsKeepLocalProject = Boolean(deleteAction)
+    || target.kind === 'local'
+    || target.lifecycle.supportsKeepLocalProject === true;
+
   const deleteBot = async (keepLocalProject: boolean) => {
     if (inFlight.current) return;
     inFlight.current = true;
@@ -87,25 +91,32 @@ export function BotDeleteDialog({
         offline ? 'bots.lifecycle.deleteOfflineDescription' : 'bots.lifecycle.deleteDescription',
         { name: bot.name },
       )}
-      checkboxes={[
-        {
-          id: KEEP_LOCAL_PROJECT_ID,
-          label: t('bots.lifecycle.keepLocalProject'),
-          defaultChecked: false,
-        },
-      ]}
-      resolveCheckedOverrides={(checkedIds) =>
-        checkedIds.has(KEEP_LOCAL_PROJECT_ID)
-          ? {
-              description: t(
-                offline
-                  ? 'bots.lifecycle.deleteOfflineDescriptionKeepProject'
-                  : 'bots.lifecycle.deleteDescriptionKeepProject',
-                { name: bot.name },
-              ),
-              confirmText: t('bots.lifecycle.delete'),
-              confirmVariant: 'destructive',
-            }
+      checkboxes={
+        supportsKeepLocalProject
+          ? [
+              {
+                id: KEEP_LOCAL_PROJECT_ID,
+                label: t('bots.lifecycle.keepLocalProject'),
+                defaultChecked: false,
+              },
+            ]
+          : undefined
+      }
+      resolveCheckedOverrides={
+        supportsKeepLocalProject
+          ? (checkedIds) =>
+              checkedIds.has(KEEP_LOCAL_PROJECT_ID)
+                ? {
+                    description: t(
+                      offline
+                        ? 'bots.lifecycle.deleteOfflineDescriptionKeepProject'
+                        : 'bots.lifecycle.deleteDescriptionKeepProject',
+                      { name: bot.name },
+                    ),
+                    confirmText: t('bots.lifecycle.delete'),
+                    confirmVariant: 'destructive',
+                  }
+                : undefined
           : undefined
       }
       content={

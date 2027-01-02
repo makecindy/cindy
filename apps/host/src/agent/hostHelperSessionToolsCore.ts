@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { and, eq, inArray } from 'drizzle-orm';
 import type { XdtHelperMcpDeps } from '@cindy/mcps';
 import type { DataOwnerPushStamp } from '../../../desktop/src/shared/dataOwnerPush.js';
@@ -19,6 +20,7 @@ import { bindingStore } from '../../../desktop/src/main/im/binding.js';
 import { assertTaskActionCurrent, captureTaskActionSyncGuard, taskActionRevocationCode } from '../../../desktop/src/main/maker-ipc/taskActionAuthorization.js';
 import {
   prepareTaskWorktree,
+  resolveHandoffBaseRepo,
   sameTaskWorktreeRequest,
   taskWorktreeRequestFingerprint,
   type TaskWorktreeRequestFingerprint,
@@ -618,14 +620,47 @@ export function createHostHelperSessionTools(
       const request = taskWorktreeRequestFingerprint({ repoDir, baseRef, sparseProfile });
       const existing = worktreeInFlight.get(callerSessionId);
       if (existing) {
-        if (!sameTaskWorktreeRequest(existing.request, request)) {
-          return Promise.resolve({
-            ok: false as const,
-            errorCode: 'WORKTREE_UNAVAILABLE',
-            message: 'Another worktree request is in progress with a different repository, base_ref, or sparse_profile.',
-          });
-        }
-        return existing.run;
+        if (sameTaskWorktreeRequest(existing.request, request)) return existing.run;
+        const conflict = {
+          ok: false as const,
+          errorCode: 'WORKTREE_UNAVAILABLE',
+          message: 'Another worktree request is in progress with a different repository, base_ref, or sparse_profile.',
+        };
+        if (
+          existing.request.baseRef !== request.baseRef ||
+          existing.request.sparseProfile !== undefined ||
+          request.sparseProfile !== undefined ||
+          (existing.request.repoDir !== undefined && request.repoDir !== undefined)
+        ) return Promise.resolve(conflict);
+        return ports.withAccountDataAccess(callerSessionId, async assertCurrent => {
+          await assertTaskActionCurrent();
+          await assertCurrent();
+          const dbSnapshot = getCurrentDbClientSnapshot();
+          if (!dbSnapshot) return conflict;
+          const directory = repoDir ?? (await dbSnapshot.client.drizzle
+            .select({ workingDir: sessions.workingDir })
+            .from(sessions).where(eq(sessions.id, callerSessionId)).limit(1))[0]?.workingDir;
+          await assertCurrent();
+          if (!directory || !path.isAbsolute(directory)) return conflict;
+          const lifecycle = ports.worktree.lifecycle();
+          const wt = {
+            getForSession, listAll,
+            detectCwd: (cwd: string) => lifecycle.detect(cwd),
+            suggestName: (repo: string) => lifecycle.suggestName(repo),
+            listBranches: (repo: string) => lifecycle.listBranches(repo),
+            resolveCommit: revParseCommit,
+            createWorktree: (req: Parameters<HostWorktreeLifecycle['createWorktree']>[0]) =>
+              lifecycle.createWorktree(req, { awaitFullCheckout: true }),
+            ...hostHandoffSourceResolvers,
+          };
+          const target = await resolveHandoffBaseRepo(wt, undefined, directory);
+          await assertCurrent();
+          if (!target.baseRepo) return conflict;
+          const result = await existing.run;
+          return result.ok && path.relative(target.baseRepo, result.baseRepo) === '' ? result : conflict;
+        }).catch((error): Awaited<ReturnType<NonNullable<XdtHelperMcpDeps['createTaskWorktree']>>> => ({
+          ok: false, errorCode: errorCodeOf(error), message: msgOf(error),
+        }));
       }
       let entry: {
         request: TaskWorktreeRequestFingerprint;

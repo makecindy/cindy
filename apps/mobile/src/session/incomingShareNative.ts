@@ -16,6 +16,7 @@ const native = requireOptionalNativeModule<{
   cancelPendingImports?(): void;
   getShareContainerUri?(): string | null;
   consumeOpenFileFailure?(): boolean;
+  consumeOpenFileFailureReason?(): string | null;
   addListener?(eventName: 'onIncomingShareUpdated', listener: () => void): { remove(): void };
 }>('CindyIncomingShare');
 const snapshots = new WeakMap<SharePayload[], string>();
@@ -82,6 +83,22 @@ function describeNativeError(error: unknown): string {
     if (code || name) return [name, code].filter(Boolean).join(':');
   }
   return 'unknown';
+}
+
+export type OpenFileFailureReason = 'file_too_large' | 'no_space' | 'unknown';
+
+export function consumeOpenFileFailureReason(): OpenFileFailureReason | null {
+  if (typeof native?.consumeOpenFileFailureReason !== 'function') {
+    return consumeOpenFileFailure() ? 'unknown' : null;
+  }
+  try {
+    const reason = native.consumeOpenFileFailureReason();
+    if (typeof reason !== 'string') return null;
+    return reason === 'file_too_large' || reason === 'no_space' ? reason : 'unknown';
+  } catch (error) {
+    mobileDebugLog('warn', 'files', `Incoming open-file failure check failed (${describeNativeError(error)})`);
+    return null;
+  }
 }
 
 export function consumeOpenFileFailure(): boolean {

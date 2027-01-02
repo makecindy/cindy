@@ -215,6 +215,7 @@ export async function beginScheduledFeishuDelivery(schedule: Schedule, runId: st
   }
   let initialChannel: ScheduledFeishuChannel | undefined;
   try { initialChannel = target?.channel(); } catch (err) { prepareError = err; }
+  if (signal.aborted) return undefined;
   if (official && !grant && prepareError) {
     return {
       release: ownScheduledFeishuRun(runId, {

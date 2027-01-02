@@ -310,6 +310,7 @@ import {
 import { createStdioTransport } from './app-server/stdioTransport.js';
 import { parseMcpElicitationForm, mcpElicitationFormContent, mcpElicitationUrl } from './mcp-elicitation.js';
 import { CodexInteractionBroker } from './interaction-broker.js';
+import { RemoteStopWatch } from './remote-stop-watch.js';
 import { SYSTEM_PROMPT_APPEND as MAKER_CODEX_SYSTEM_PROMPT_APPEND } from './system-prompt-append.js';
 import { nativeAutoReviewContinuationConfig } from './native-auto-review-policy.js';
 import { sendCodexApprovalFeedback } from './approval-feedback.js';
@@ -4887,6 +4888,9 @@ assertRouteCurrent();
       }
     }
     let turnStartGeneration = 0;
+    const remoteStopWatch = new RemoteStopWatch(Boolean(opts.remoteHostId),
+      () => this.deps.logger.child('codex/remoteStop'),
+      () => ({ turnGeneration: turnStartGeneration, sharedConnection: host.activeSubscriptions > (subscription ? 1 : 0) }));
     let isTurnStartPending = false;
     let turnStartFailedWithoutTurnId = false;
     const bufferedOrphanTurnIds = new Set<string>();
@@ -13340,7 +13344,7 @@ assertRouteCurrent();
           threadMayHaveRollout = true;
           beginCodexGenerationTurn(translatorRt, params.turn.id);
           if (manualCompact?.cancelled) {
-            void host.request(Method.TurnInterrupt, { threadId, turnId: params.turn.id })
+            void remoteStopWatch.observe(host.request(Method.TurnInterrupt, { threadId, turnId: params.turn.id }), true)
               .catch((error: unknown) => retireManualCompact(error instanceof Error ? error : new Error(String(error))));
           }
           return;
@@ -14453,7 +14457,7 @@ assertRouteCurrent();
           });
         }
       } catch { log.warn('Could not capture Codex MCP calls for user stop'); }
-      return host.request(Method.TurnInterrupt, { threadId, turnId }).then(result => {
+      return remoteStopWatch.observe(host.request(Method.TurnInterrupt, { threadId, turnId }), false).then(result => {
         try { cancelTools?.(); } catch { log.warn('Could not cancel Codex MCP calls after user stop'); }
         return result;
       });
@@ -15544,7 +15548,7 @@ assertRouteCurrent();
         if (manualCompact) {
           manualCompact.cancelled = true;
           if (manualCompact.turnId) {
-            await host.request(Method.TurnInterrupt, { threadId, turnId: manualCompact.turnId });
+            await remoteStopWatch.observe(host.request(Method.TurnInterrupt, { threadId, turnId: manualCompact.turnId }), true);
           }
           return;
         }

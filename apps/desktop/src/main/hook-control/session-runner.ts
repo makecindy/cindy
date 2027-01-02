@@ -1323,6 +1323,7 @@ export function createMakerHookSessionRunner(
         ? queryTurn(access.root, {
             allowGroupHistory: Boolean(req.groupHistoryAccess),
             imLazyWorktree: true,
+            supportsRemoteCustomMcp: effectiveAgentKind === 'claude-code',
           })
         : null;
       let workspaceHandoff = req.worktreeContinuation?.handoff;

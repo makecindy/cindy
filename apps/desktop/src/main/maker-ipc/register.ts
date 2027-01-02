@@ -201,6 +201,7 @@ import {
   setPluginObserveAdapter,
   setPluginCompanionAdapter,
   assertPluginTargetQueuedDelivery,
+  isPluginTargetDeliveryAuthorizationError,
   getPluginTaskSourceSessionId,
   setPluginTaskUninstaller,
   setArchivedPluginPageActivityCleaner,
@@ -23827,6 +23828,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         providerId,
         modelId: read.modelId,
         bounds: read.bounds,
+        storedBudget: read.storedBudget,
+        storedBudgetCustomized: read.storedBudgetCustomized,
         compactionPercent: resolveSessionContextWindowCompactionPercent({
           agentDeviceId: read.agentDeviceId,
           agent: read.agent,
@@ -27462,7 +27465,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     onAcceptedQueuedMessage: async (sessionId, item, restoredFromSnapshot): Promise<void> => {
       if (item.clientId.startsWith('plugin-target:')) {
         try { await assertPluginTargetQueuedDelivery(sessionId, item.clientId); }
-        catch { throw new AcceptedCallbackDispatchCancelled('Plugin target delivery is no longer authorized'); }
+        catch (error) {
+          if (isPluginTargetDeliveryAuthorizationError(error)) {
+            throw new AcceptedCallbackDispatchCancelled('Plugin target delivery is no longer authorized');
+          }
+          throw error;
+        }
       }
       if (restoredFromSnapshot && item.clientId.startsWith('bot-dm:')) {
         throw new AcceptedCallbackDispatchCancelled('Buddy direct messages were retired');
@@ -30495,7 +30503,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   async function readSessionContextWindowBoundsForSession(
     sessionId: string,
     requestedRoute: ReturnType<typeof normalizeSessionContextWindowBoundsRoute> = null,
-  ): Promise<{ bounds: SessionContextWindowBounds | null; agent: AgentKind; providerId: string | null; modelId: string; agentDeviceId: string | null; settledElsewhere: boolean } | null> {
+  ): Promise<{ bounds: SessionContextWindowBounds | null; agent: AgentKind; providerId: string | null; modelId: string; agentDeviceId: string | null; settledElsewhere: boolean; storedBudget: number | null; storedBudgetCustomized: boolean } | null> {
     const [row] = await getDbClient()
       .drizzle.select({
         agentKind: sessions.agentKind,
@@ -30542,7 +30550,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           });
         },
       });
-      return { bounds, agent, providerId, modelId, agentDeviceId: row?.agentDeviceId ?? null, settledElsewhere: true };
+      return { bounds, agent, providerId, modelId, agentDeviceId: row?.agentDeviceId ?? null, settledElsewhere: true, storedBudget: budget, storedBudgetCustomized: budgetCustomized };
     }
     const bounds = resolveSessionContextWindowBoundsAcrossCatalogs({
       catalogs: [getDesktopProviderModelAccessCatalog, getDesktopProviderLastConfirmedCatalog],
@@ -30555,7 +30563,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         budgetCustomized,
       }),
     });
-    return { bounds, agent, providerId, modelId, agentDeviceId: row?.agentDeviceId ?? null, settledElsewhere: false };
+    return { bounds, agent, providerId, modelId, agentDeviceId: row?.agentDeviceId ?? null, settledElsewhere: false, storedBudget: budget, storedBudgetCustomized: budgetCustomized };
   }
 
   ipcMain.handle(
