@@ -18,12 +18,14 @@ export const SAVED_ROUTE_NEEDS_DESKTOP = 'This plugin saves a task route that on
 export interface HostPluginTaskDefaultRoutePorts {
   resolveExecution(selection: SessionModelSelection): Promise<SessionExecutionSelection>;
   auxiliaryModels(): readonly ParsedAuxiliaryModelRef[];
+  readCurrentNewTaskRoute?(): ModelRoute | undefined;
   reportAuxiliaryFallback?(route: { agentKind: string; providerId: string; model: string } | null): void;
 }
 
 export interface HostPluginTaskRouteSources extends Pick<SessionExecutionResolverDeps,
   'captureOwner' | 'availableAgents' | 'availableModels' | 'readProviderRouting' | 'hasCindyAiApiKey'> {
   readNewTaskRoute(): Promise<ModelRoute | undefined>;
+  readCurrentNewTaskRoute?(): ModelRoute | undefined;
   auxiliaryModels(): readonly ParsedAuxiliaryModelRef[];
   reportAuxiliaryFallback?: HostPluginTaskDefaultRoutePorts['reportAuxiliaryFallback'];
 }
@@ -44,12 +46,31 @@ export function createHostPluginTaskDefaultRoutePorts(sources: HostPluginTaskRou
       })(selection);
     },
     auxiliaryModels: () => sources.auxiliaryModels(),
+    ...(sources.readCurrentNewTaskRoute ? { readCurrentNewTaskRoute: () => sources.readCurrentNewTaskRoute!() } : {}),
     reportAuxiliaryFallback: sources.reportAuxiliaryFallback,
   };
 }
 
 export function pluginTaskDefaultsOf(ghost: Pick<InstalledGhost, 'manifest'> | null, config: PluginTaskConfig) {
   return ghost && ghost.manifest.showTaskPreferences !== false ? config : undefined;
+}
+
+export function readHostPluginTaskModelPreference(
+  defaults: PluginTaskConfig | undefined,
+  ports?: Pick<HostPluginTaskDefaultRoutePorts, 'readCurrentNewTaskRoute' | 'auxiliaryModels'>,
+) {
+  const config = defaults ?? {};
+  const fallback = config.agentKind && config.model && config.providerId
+    ? undefined : ports?.readCurrentNewTaskRoute?.();
+  const chain = pluginTaskSelectionIsOpen(config) && ports
+    ? ports.auxiliaryModels()
+    : undefined;
+  return {
+    ...config,
+    inheritedDefault: fallback || chain ? JSON.stringify([
+      fallback?.harness, fallback?.model, fallback?.providerId, fallback?.effort, fallback?.fastMode, chain,
+    ]) : undefined,
+  };
 }
 
 export async function resolveHostPluginTaskDefaultRoute(
@@ -74,6 +95,7 @@ export async function resolveHostPluginTaskDefaultRoute(
           assertCurrent();
           break;
         } catch (error) {
+          assertCurrent();
           if (error instanceof PluginTaskError) throw error;
           execution = undefined;
         }
@@ -97,6 +119,7 @@ export async function resolveHostPluginTaskDefaultRoute(
     };
   } catch (error) {
     if (error instanceof PluginTaskError) throw error;
+    assertCurrent();
     throw new PluginTaskError('ROUTE_UNAVAILABLE', error instanceof Error ? error.message : '任务模型不可用，请重新选择');
   }
 }

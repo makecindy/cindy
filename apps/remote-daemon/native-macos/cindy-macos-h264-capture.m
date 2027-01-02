@@ -636,6 +636,7 @@ API_AVAILABLE(macos(12.3))
 @interface H264CaptureRecovery : NSObject
 @property(nonatomic, readonly) uint64_t generation;
 @property(nonatomic) BOOL suspended;
+@property(nonatomic) BOOL startInFlight;
 @property(nonatomic, copy) void (^schedule)(int64_t delay, dispatch_block_t action);
 @property(nonatomic, copy) void (^start)(uint64_t generation, int contentAttempt);
 @property(nonatomic, copy) void (^reset)(BOOL startupFailure);
@@ -650,15 +651,16 @@ API_AVAILABLE(macos(12.3))
 @implementation H264CaptureRecovery {
   int _restarts;
   BOOL _waiting;
+  BOOL _deferredRestart;
   uint64_t _deadline;
 }
 
 - (void)armDeadline {
   uint64_t token = ++_deadline;
-  if (!_waiting || _suspended) return;
+  if (!_waiting || _suspended || _startInFlight) return;
   uint64_t generation = _generation;
   self.schedule(kFirstFrameTimeoutNs, ^{
-    if (token == self->_deadline && self->_waiting) [self restart:generation];
+    if (token == self->_deadline && self->_waiting && !self->_startInFlight) [self restart:generation];
   });
 }
 
@@ -668,7 +670,22 @@ API_AVAILABLE(macos(12.3))
   [self armDeadline];
 }
 
+- (void)setStartInFlight:(BOOL)startInFlight {
+  if (_startInFlight == startInFlight) return;
+  _startInFlight = startInFlight;
+  if (!startInFlight && _deferredRestart) {
+    _deferredRestart = NO;
+    [self scheduleAttempt:0 after:kStreamRestartDelayNs];
+    return;
+  }
+  [self armDeadline];
+}
+
 - (void)begin:(int)contentAttempt {
+  if (_startInFlight) {
+    _deferredRestart = YES;
+    return;
+  }
   ++_generation;
   _waiting = YES;
   [self armDeadline];
@@ -682,6 +699,7 @@ API_AVAILABLE(macos(12.3))
 - (void)invalidate {
   ++_generation;
   _waiting = NO;
+  _deferredRestart = NO;
 }
 
 - (void)scheduleAttempt:(int)attempt after:(int64_t)delay {
@@ -703,8 +721,12 @@ API_AVAILABLE(macos(12.3))
   BOOL startupFailure = _waiting;
   [self invalidate];
   self.reset(startupFailure);
-  if (_restarts++ < kStreamMaxRestarts) [self scheduleAttempt:0 after:kStreamRestartDelayNs];
-  else self.exhausted();
+  if (_restarts++ < kStreamMaxRestarts) {
+    if (_startInFlight) _deferredRestart = YES;
+    else [self scheduleAttempt:0 after:kStreamRestartDelayNs];
+  } else {
+    self.exhausted();
+  }
 }
 @end
 
@@ -1280,8 +1302,56 @@ static BOOL testUserStoppedStreamDetection(void) {
   return YES;
 }
 
+static BOOL testCaptureRecoveryStartInFlight(void) {
+  H264CaptureRecovery *recovery = [H264CaptureRecovery new];
+  __block dispatch_block_t deadline = nil, retry = nil;
+  __block int starts = 0, resets = 0;
+  __block uint64_t active = 0;
+  recovery.schedule = ^(int64_t delay, dispatch_block_t action) {
+    if (delay == kFirstFrameTimeoutNs) deadline = action;
+    else retry = action;
+  };
+  recovery.start = ^(uint64_t generation, int attempt) {
+    (void)attempt;
+    ++starts;
+    active = generation;
+  };
+  recovery.reset = ^(BOOL startup) {
+    (void)startup;
+    ++resets;
+  };
+  recovery.exhausted = ^{};
+
+  [recovery begin:0];
+  if (starts != 1 || !deadline) return NO;
+  dispatch_block_t staleDeadline = deadline;
+  deadline = nil;
+  recovery.startInFlight = YES;
+  staleDeadline();
+  if (resets != 0 || retry || starts != 1) return NO;
+
+  [recovery restart:active];
+  if (resets != 1 || retry || starts != 1) return NO;
+  [recovery begin:0];
+  if (starts != 1) return NO;
+
+  recovery.startInFlight = NO;
+  if (!retry || starts != 1) return NO;
+  retry();
+  retry = nil;
+  if (starts != 2 || !deadline) return NO;
+
+  recovery.startInFlight = YES;
+  [recovery restart:active];
+  [recovery invalidate];
+  recovery.startInFlight = NO;
+  if (retry || starts != 2) return NO;
+  return YES;
+}
+
 static int runSelfTest(void) {
   if (!testCaptureRecovery()) return 15;
+  if (!testCaptureRecoveryStartInFlight()) return 33;
   if (!testUserStoppedStreamDetection()) return 32;
   if (!isRecoverableEncodeStatus(kVTInvalidSessionErr) ||
       !isRecoverableEncodeStatus(kVTVideoEncoderMalfunctionErr) ||
@@ -1834,6 +1904,8 @@ int main(int argc, const char *argv[]) {
     __block CindyVTH264Encoder *encoder = nil;
     __block dispatch_source_t cursorTimer = nil;
     dispatch_group_t draining = dispatch_group_create();
+    static atomic_int pendingStarts;
+    atomic_init(&pendingStarts, 0);
     __block dispatch_block_t retireStream = nil;
     dispatch_block_t retireCapture = ^{
       activeOutput.retired = YES;
@@ -1846,15 +1918,15 @@ int main(int argc, const char *argv[]) {
 
     __block atomic_int exitCode;
     atomic_init(&exitCode, -1);
+    H264ShutdownWatchdog *shutdownWatchdog = [[H264ShutdownWatchdog alloc] initWithAction:^{
+      releasePowerAssertions();
+      _exit(atomic_load(&exitCode));
+    }];
     void (^shutdown)(int) = ^(int code) {
-      int expected = -1;
-      if (!atomic_compare_exchange_strong(&exitCode, &expected, code)) {
-        if (code == kExitUserStopped && expected == 5) {
-          atomic_compare_exchange_strong(&exitCode, &expected, kExitUserStopped);
-        }
-        return;
-      }
+      if (!recordH264ShutdownExitCode(&exitCode, code, kExitUserStopped)) return;
       atomic_store(&stopping, true);
+      [shutdownWatchdog armWithTimeoutNs:h264ShutdownTimeoutNs(atomic_load(&pendingStarts), snapshot)];
+      releasePowerAssertions();
       dispatch_async(controlQueue, ^{
         if (cursorTimer) {
           dispatch_source_cancel(cursorTimer);
@@ -1863,24 +1935,22 @@ int main(int argc, const char *argv[]) {
         [recovery invalidate];
         retireCapture();
         releasePowerAssertions();
+        [shutdownWatchdog armWithTimeoutNs:h264ShutdownTimeoutNs(atomic_load(&pendingStarts), snapshot)];
         dispatch_group_notify(draining, encodeQueue, ^{
           [encoder flushAndInvalidate];
-          _exit(atomic_load(&exitCode));
-        });
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC),
-                       dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-          releasePowerAssertions();
           _exit(atomic_load(&exitCode));
         });
       });
     };
 
     static dispatch_source_t sigtermSource;
-    sigtermSource = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, SIGTERM, 0, controlQueue);
+    sigtermSource = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, SIGTERM, 0,
+                                           dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
     dispatch_source_set_event_handler(sigtermSource, ^{ shutdown(0); });
     dispatch_resume(sigtermSource);
     static dispatch_source_t sigintSource;
-    sigintSource = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, SIGINT, 0, controlQueue);
+    sigintSource = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, SIGINT, 0,
+                                          dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
     dispatch_source_set_event_handler(sigintSource, ^{ shutdown(0); });
     dispatch_resume(sigintSource);
 
@@ -2082,11 +2152,35 @@ int main(int argc, const char *argv[]) {
             }
           }
           if (@available(macOS 12.3, *)) {
+            atomic_fetch_add(&pendingStarts, 1);
+            if (atomic_load(&stopping) || recovery.generation != thisGen) {
+              if (atomic_fetch_sub(&pendingStarts, 1) - 1 == 0 && atomic_load(&stopping)) {
+                [shutdownWatchdog armWithTimeoutNs:kH264ShutdownDrainTimeoutNs];
+              }
+              return;
+            }
             activeStream = stream;
             activeOutput = out;
-            retireStream = startH264Stream(stream, controlQueue, draining, ^(NSError *err) {
-              if (out.onStreamStopped) out.onStreamStopped(isUserStoppedStreamError(err));
-            });
+            recovery.startInFlight = YES;
+            retireStream = startH264StreamTracked(
+              stream,
+              controlQueue,
+              draining,
+              &pendingStarts,
+              YES,
+              ^(NSError *err) {
+                if (out.onStreamStopped) out.onStreamStopped(isUserStoppedStreamError(err));
+              },
+              ^(NSError *err) {
+                if (err && isUserStoppedStreamError(err)) shutdown(kExitUserStopped);
+                if (atomic_load(&pendingStarts) == 0) {
+                  recovery.startInFlight = NO;
+                  if (atomic_load(&stopping)) {
+                    [shutdownWatchdog armWithTimeoutNs:kH264ShutdownDrainTimeoutNs];
+                  }
+                }
+              }
+            );
           }
         });
       }];

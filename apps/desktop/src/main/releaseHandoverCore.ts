@@ -1,16 +1,33 @@
 import { admissionDiagnosticCode } from '@cindy/maker-core/handover-error';
 import type { StartupDiagnostic } from './profileStartupDiagnostics.js';
 import { createHash } from 'node:crypto';
-import type fs from 'node:fs';
+import fs, { type BigIntStats } from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import {
   resolveVerifiedWindowsPhysicalPath,
   sameVerifiedWindowsPhysicalPath,
 } from './windowsPhysicalPathCore.js';
+import {
+  createVerifyPool,
+  defaultVerifyThreads,
+  minThreadedEntries,
+  VerifyThreadFailure,
+  type VerifyFsKind,
+  type VerifyJob,
+  type VerifyPool,
+  type VerifyThreadsOption,
+} from './releaseVerifyPool.js';
 
 type Files = typeof fs;
-export type ReleaseTarget = { platform: string; arch: string; version: string; region: string };
+type RealFsKind = 'fs' | 'original-fs';
+export type ReleaseTarget = { platform: string; arch: string; version: string; region: string; embedded?: boolean };
 export type ReleasePin = { sha256: string; commit: string; modules: string };
+
+const SMALL_FILE_BYTES = 512 * 1024;
+const CHUNK_READ_BYTES = 512 * 1024;
+const YIELD_EVERY_FILES = 256;
+const YIELD_EVERY_BYTES = 32 * 1024 * 1024;
 
 function pathModuleFor(platform: string, sample: string) {
   return platform === 'win32' && /^[A-Za-z]:\\/.test(sample) ? path.win32 : path;
@@ -24,6 +41,9 @@ function asNodePlatform(platform: string): NodeJS.Platform {
 function requireRelease(ok: unknown): asserts ok {
   if (!ok) throw new Error('Invalid managed Host release');
 }
+
+const DESKTOP_OWNED_FILES = ['bin/electron-codec.cjs'];
+export const embeddedHostExclusions = (platform: string) => platform === 'darwin' ? DESKTOP_OWNED_FILES : [];
 
 const TREE_OBSERVER = 'resources/native/cindy-tree-observer';
 const TREE_OBSERVER_CPU: Record<string, { macho: number; elf: number }> = {
@@ -47,9 +67,19 @@ export function treeObserverHeaderMatches(header: Uint8Array, platform: string, 
     view[4] === 2 && view[5] === 1 && [2, 3].includes(view.readUInt16LE(16)) && view.readUInt16LE(18) === cpu.elf;
 }
 
+function statIdentity(s: BigIntStats): string {
+  return [s.dev, s.ino, s.size, s.mtimeNs, s.ctimeNs, s.mode, s.nlink].join('/');
+}
+
+function isReparse(io: Files, targetPath: string): boolean {
+  const checker = (io as Files & { isReparsePoint?: (p: string) => boolean }).isReparsePoint;
+  return checker?.(targetPath) === true;
+}
+
 function regular(io: Files, file: string) {
+  requireRelease(!isReparse(io, file));
   const stat = io.lstatSync(file, { bigint: true });
-  requireRelease(stat.isFile() && stat.nlink === 1n && io.realpathSync.native(file) === file);
+  requireRelease(stat.isFile() && !stat.isSymbolicLink() && stat.nlink === 1n && io.realpathSync.native(file) === file);
   return stat;
 }
 
@@ -61,11 +91,13 @@ export function readReleaseFile(io: Files, file: string, limit = 1024 * 1024) {
 function captureFiles(io: Files) {
   const files = new Map<string, string>();
   function identity(file: string) {
-    const s = io.lstatSync(file, { bigint: true });
-    return [s.dev, s.ino, s.size, s.mtimeNs, s.ctimeNs, s.mode, s.nlink].join('/');
+    return statIdentity(io.lstatSync(file, { bigint: true }));
   }
   return {
     remember(file: string) { files.set(file, identity(file)); },
+    rememberStat(file: string, stat: BigIntStats) { files.set(file, statIdentity(stat)); },
+    rememberId(file: string, id: string) { files.set(file, id); },
+    entries() { return Array.from(files.entries()); },
     check() {
       for (const [file, id] of files) requireRelease(identity(file) === id);
     },
@@ -77,11 +109,222 @@ export function checksumPin(io: Files, root: string) {
   return createHash('sha256').update(bytes).digest('hex');
 }
 
+function tryLoadOriginalFs(): unknown {
+  const getBuiltin = (process as { getBuiltinModule?: (id: string) => unknown }).getBuiltinModule;
+  if (typeof getBuiltin === 'function') {
+    const builtin = getBuiltin('original-fs');
+    if (builtin) return builtin;
+  }
+  if (typeof process.versions.electron === 'string') {
+    try {
+      const moduleName = 'original-fs';
+      const loader = typeof require === 'function' ? require : createRequire(import.meta.url);
+      return loader(moduleName);
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
+}
+
+export function loadRealFs(kind: RealFsKind): Files | null {
+  if (kind === 'fs') return fs;
+  return (tryLoadOriginalFs() as Files | undefined) ?? null;
+}
+
+function detectRealFsKind(io: Files): RealFsKind | null {
+  if (io === fs) return 'fs';
+  const getBuiltin = (process as { getBuiltinModule?: (id: string) => unknown }).getBuiltinModule;
+  if (typeof getBuiltin === 'function' && io === getBuiltin('node:fs')) return 'fs';
+  const originalFs = tryLoadOriginalFs();
+  if (originalFs && io === originalFs) return 'original-fs';
+  return null;
+}
+
+export type RegularReleaseFileInput = {
+  file: string;
+  name: string;
+  expected: string;
+  isObserver: boolean;
+};
+
+export type RegularReleaseFilePolicy = {
+  platform: string;
+  nodeName: string;
+  rootDev: bigint;
+  useRealFsPath: boolean;
+};
+
+export type RegularReleaseFileBuffers = {
+  reusable: Buffer;
+};
+
+export type VerifiedFileRecord = { id: string; header: Uint8Array | null; size: bigint };
+
+export function createVerifyBuffers(): RegularReleaseFileBuffers {
+  return { reusable: Buffer.allocUnsafe(Math.max(SMALL_FILE_BYTES + 1, CHUNK_READ_BYTES)) };
+}
+
+function assertFileEntryChecks(
+  stat: BigIntStats,
+  item: RegularReleaseFileInput,
+  policy: RegularReleaseFilePolicy,
+): void {
+  requireRelease(stat.isFile() && !stat.isSymbolicLink() && stat.nlink === 1n);
+  if (item.name === policy.nodeName || item.name === 'bin/host.mjs') {
+    requireRelease(stat.size > 0n);
+  }
+  if (item.name === policy.nodeName && policy.platform !== 'win32') {
+    requireRelease((stat.mode & 0o111n) !== 0n);
+  }
+  if (item.isObserver) {
+    requireObserver(
+      (stat.mode & 0o111n) !== 0n
+      && (stat.mode & 0o022n) === 0n
+      && stat.dev === policy.rootDev,
+    );
+  }
+}
+
+function assertSameFileStat(a: BigIntStats, b: BigIntStats, maskWinExecBits: boolean): void {
+  const modeMatches = maskWinExecBits && process.platform === 'win32'
+    ? (a.mode & ~0o111n) === (b.mode & ~0o111n)
+    : a.mode === b.mode;
+  requireRelease(
+    a.isFile()
+    && !a.isSymbolicLink()
+    && a.nlink === 1n
+    && a.dev === b.dev
+    && a.ino === b.ino
+    && a.size === b.size
+    && a.mtimeNs === b.mtimeNs
+    && a.ctimeNs === b.ctimeNs
+    && modeMatches,
+  );
+}
+
+function finalizeRegularFileVerification(
+  io: Files,
+  item: RegularReleaseFileInput,
+  policy: RegularReleaseFilePolicy,
+  before: BigIntStats | null,
+  readStat: BigIntStats,
+  digest: string,
+  header: Uint8Array | null,
+): VerifiedFileRecord {
+  let finalStat = readStat;
+  if (before) {
+    const after = policy.useRealFsPath
+      ? io.lstatSync(item.file, { bigint: true })
+      : regular(io, item.file);
+    assertSameFileStat(after, before, false);
+    finalStat = after;
+  }
+  requireRelease(digest === item.expected);
+  return { id: statIdentity(finalStat), header, size: finalStat.size };
+}
+
+export async function verifyRegularReleaseFile(
+  io: Files,
+  item: RegularReleaseFileInput,
+  policy: RegularReleaseFilePolicy,
+  buffers: RegularReleaseFileBuffers,
+  afterChunk?: (bytesRead: number) => Promise<void>,
+): Promise<VerifiedFileRecord> {
+  const hasFdOps = policy.useRealFsPath
+    && typeof io.openSync === 'function'
+    && typeof io.fstatSync === 'function'
+    && typeof io.readSync === 'function'
+    && typeof io.closeSync === 'function';
+  const hasNoFollow = Boolean(hasFdOps && process.platform !== 'win32' && io.constants?.O_NOFOLLOW);
+
+  let before: BigIntStats | null = null;
+  if (!hasNoFollow) {
+    before = policy.useRealFsPath
+      ? io.lstatSync(item.file, { bigint: true })
+      : regular(io, item.file);
+    assertFileEntryChecks(before, item, policy);
+  }
+
+  const hash = createHash('sha256');
+  let header: Buffer | null = null;
+  let readStat: BigIntStats;
+
+  if (hasFdOps) {
+    const openFlags = io.constants.O_RDONLY
+      | (hasNoFollow ? io.constants.O_NOFOLLOW : 0)
+      | (hasNoFollow && io.constants.O_NONBLOCK ? io.constants.O_NONBLOCK : 0);
+    const fd = io.openSync(item.file, openFlags);
+    try {
+      readStat = io.fstatSync(fd, { bigint: true });
+      if (before) {
+        assertSameFileStat(readStat, before, true);
+      } else {
+        assertFileEntryChecks(readStat, item, policy);
+      }
+      if (readStat.size === 0n) {
+        if (item.isObserver) header = Buffer.alloc(0);
+      } else if (readStat.size <= BigInt(SMALL_FILE_BYTES)) {
+        const size = Number(readStat.size);
+        let offset = io.readSync(fd, buffers.reusable, 0, size + 1, 0);
+        if (offset < size) {
+          while (offset < size) {
+            const bytesRead = io.readSync(fd, buffers.reusable, offset, size + 1 - offset, offset);
+            if (bytesRead === 0) break;
+            offset += bytesRead;
+          }
+        }
+        requireRelease(offset === size);
+        const view = buffers.reusable.subarray(0, offset);
+        if (item.isObserver) header = Buffer.from(view.subarray(0, Math.min(64, view.length)));
+        hash.update(view);
+      } else {
+        let total = 0n;
+        for (;;) {
+          const bytesRead = io.readSync(fd, buffers.reusable, 0, CHUNK_READ_BYTES, null);
+          if (bytesRead === 0) break;
+          if (item.isObserver && header === null) {
+            header = Buffer.from(buffers.reusable.subarray(0, Math.min(64, bytesRead)));
+          }
+          hash.update(buffers.reusable.subarray(0, bytesRead));
+          total += BigInt(bytesRead);
+          if (afterChunk) await afterChunk(bytesRead);
+        }
+        requireRelease(total === readStat.size);
+      }
+    } finally {
+      io.closeSync(fd);
+    }
+  } else {
+    readStat = before!;
+    const data = io.readFileSync(item.file);
+    requireRelease(BigInt(data.length) === readStat.size);
+    if (item.isObserver) header = data.subarray(0, Math.min(64, data.length));
+    hash.update(data);
+  }
+
+  return finalizeRegularFileVerification(io, item, policy, before, readStat, hash.digest('hex'), header);
+}
+
 type ManagedPackageCheck = 'managed-host-package' | 'managed-host-directory' | 'managed-checksum-manifest' |
   'managed-package-files' | 'managed-tree-observer' | 'managed-release-metadata';
 
 export async function verifyHostRelease(io: Files, root: string, target: ReleaseTarget, pin: ReleasePin,
-  checking?: (check: ManagedPackageCheck) => void, diagnostic?: StartupDiagnostic) {
+  checking?: (check: ManagedPackageCheck) => void, diagnostic?: StartupDiagnostic, threads?: VerifyThreadsOption) {
+  if (threads && threads.workers >= 2) {
+    try {
+      return await verifyHostReleaseOnce(io, root, target, pin, checking, diagnostic, threads);
+    } catch (error) {
+      if (!(error instanceof VerifyThreadFailure)) throw error;
+      threads.onMode?.('fallback');
+    }
+  }
+  return verifyHostReleaseOnce(io, root, target, pin, checking, diagnostic, undefined);
+}
+
+async function verifyHostReleaseOnce(io: Files, root: string, target: ReleaseTarget, pin: ReleasePin,
+  checking: ((check: ManagedPackageCheck) => void) | undefined, diagnostic: StartupDiagnostic | undefined,
+  threads: VerifyThreadsOption | undefined) {
   const { platform, arch, version, region } = target;
   requireRelease(['darwin', 'linux', 'win32'].includes(platform) && ['arm64', 'x64'].includes(arch) &&
     ['global', 'cn'].includes(region) && /^\d+\.\d+\.\d+$/.test(version) && version !== '0.0.0' &&
@@ -99,72 +342,160 @@ export async function verifyHostRelease(io: Files, root: string, target: Release
   }
   const pathApi = pathModuleFor(platform, canonicalRoot);
   const files = captureFiles(io);
-  files.remember(canonicalRoot);
+  const rootStat = io.lstatSync(canonicalRoot, { bigint: true });
+  files.rememberStat(canonicalRoot, rootStat);
   checking?.('managed-checksum-manifest');
-  files.remember(pathApi.join(canonicalRoot, 'SHA256SUMS.json'));
-  const bytes = readReleaseFile(io, pathApi.join(canonicalRoot, 'SHA256SUMS.json'), 32 * 1024 * 1024);
+  const manifestPath = pathApi.join(canonicalRoot, 'SHA256SUMS.json');
+  files.remember(manifestPath);
+  const bytes = readReleaseFile(io, manifestPath, 32 * 1024 * 1024);
   requireRelease(createHash('sha256').update(bytes).digest('hex') === pin.sha256);
   const entries = JSON.parse(bytes.toString('utf8'));
   requireRelease(entries && typeof entries === 'object' && !Array.isArray(entries));
   const remaining = new Map(Object.entries(entries));
+  if (target.embedded) for (const name of embeddedHostExclusions(platform)) remaining.delete(name);
   const node = platform === 'win32' ? 'bin/node.exe' : 'bin/node';
   for (const name of [node, 'bin/host.mjs', 'release.json']) requireRelease(remaining.has(name));
   const observes = platform === 'darwin' || platform === 'linux';
   checking?.('managed-package-files');
-  const rootDev = io.lstatSync(canonicalRoot, { bigint: true }).dev;
+  const rootDev = rootStat.dev;
   let observerSeen = false;
-  async function visit(dir: string) {
-    for (const item of await io.promises.readdir(dir, { withFileTypes: true })) {
+
+  const verifyObserverPostRead = (file: string, header: Uint8Array | null) => {
+    requireObserver(header && treeObserverHeaderMatches(header, platform, arch));
+    try {
+      io.accessSync(file, io.constants.X_OK);
+    } catch (error) {
+      diagnostic?.('managed-tree-observer', admissionDiagnosticCode(error));
+      requireObserver(false);
+    }
+    observerSeen = true;
+  };
+
+  const verifySymlink = (file: string, name: string) => {
+    const stat = io.lstatSync(file, { bigint: true });
+    requireRelease(stat.isSymbolicLink());
+    files.rememberStat(file, stat);
+    const link = io.readlinkSync(file);
+    requireRelease(platform === 'darwin' && /^resources\/(chromium|credential-runtime)\//.test(name) &&
+      !pathApi.isAbsolute(link) && io.realpathSync.native(file).startsWith(canonicalRoot + pathApi.sep));
+    const expected = remaining.get(name);
+    requireRelease(typeof expected === 'string' && createHash('sha256').update('link\0' + link).digest('hex') === expected);
+    remaining.delete(name);
+  };
+
+  const realFsKind = detectRealFsKind(io);
+  const useThreads = Boolean(threads && realFsKind && Object.keys(entries).length >= minThreadedEntries(threads));
+  if (threads && !useThreads) threads.onMode?.('single');
+  const verifyBuffers = createVerifyBuffers();
+  const verifyPolicy: RegularReleaseFilePolicy = {
+    platform,
+    nodeName: node,
+    rootDev,
+    useRealFsPath: Boolean(realFsKind),
+  };
+
+  let filesSinceYield = 0;
+  let bytesSinceYield = 0n;
+  async function yieldToMainThread() {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    filesSinceYield = 0;
+    bytesSinceYield = 0n;
+  }
+
+  async function noteChunkBytes(bytesRead: number) {
+    bytesSinceYield += BigInt(bytesRead);
+    if (bytesSinceYield >= BigInt(YIELD_EVERY_BYTES)) await yieldToMainThread();
+  }
+
+  let pool: VerifyPool | undefined;
+  const dispatched: Array<{ file: string; observer: boolean }> = [];
+
+  async function visit(dir: string, relPrefix: string) {
+    const items = realFsKind
+      ? io.readdirSync(dir, { withFileTypes: true })
+      : await io.promises.readdir(dir, { withFileTypes: true });
+    for (const item of items) {
       const file = pathApi.join(dir, item.name);
-      const name = pathApi.relative(canonicalRoot, file).split(pathApi.sep).join('/');
+      const name = relPrefix ? `${relPrefix}/${item.name}` : item.name;
       if (name === 'SHA256SUMS.json') continue;
-      files.remember(file);
-      if (item.isDirectory()) {
-        requireRelease(io.realpathSync.native(file) === file);
-        await visit(file);
+      let isDir = item.isDirectory();
+      let isLink = item.isSymbolicLink();
+      if (!isDir && !isLink && typeof item.isFile === 'function' && !item.isFile()) {
+        const probe = io.lstatSync(file, { bigint: true });
+        isDir = probe.isDirectory();
+        isLink = probe.isSymbolicLink();
+      }
+      if (isDir) {
+        requireRelease(!isReparse(io, file));
+        if (!realFsKind || platform === 'win32' || process.platform === 'win32') {
+          requireRelease(io.realpathSync.native(file) === file);
+        }
+        const stat = io.lstatSync(file, { bigint: true });
+        requireRelease(stat.isDirectory() && !stat.isSymbolicLink());
+        files.rememberStat(file, stat);
+        await visit(file, name);
         continue;
       }
-      const hash = createHash('sha256');
-      if (item.isSymbolicLink()) {
-        const link = io.readlinkSync(file);
-        requireRelease(platform === 'darwin' && /^resources\/(chromium|credential-runtime)\//.test(name) &&
-          !pathApi.isAbsolute(link) && io.realpathSync.native(file).startsWith(canonicalRoot + pathApi.sep));
-        hash.update('link\0' + link);
-      } else {
-        const before = regular(io, file);
-        const observer = observes && name === TREE_OBSERVER;
-        if (name === node || name === 'bin/host.mjs') requireRelease(before.size > 0n);
-        if (name === node && platform !== 'win32') requireRelease((before.mode & 0o111n) !== 0n);
-        if (observer) {
-          requireObserver((before.mode & 0o111n) !== 0n && (before.mode & 0o022n) === 0n && before.dev === rootDev);
-        }
-        let header: Buffer | undefined;
-        for await (const chunk of io.createReadStream(file)) {
-          header ??= chunk;
-          hash.update(chunk);
-        }
-        const after = regular(io, file);
-        requireRelease(before.dev === after.dev && before.ino === after.ino && before.ctimeNs === after.ctimeNs);
-        if (observer) {
-          requireObserver(header && treeObserverHeaderMatches(header, platform, arch));
-          try {
-            io.accessSync(file, io.constants.X_OK);
-          } catch (error) {
-            diagnostic?.('managed-tree-observer', admissionDiagnosticCode(error));
-            requireObserver(false);
-          }
-          observerSeen = true;
-        }
+      if (isLink) {
+        verifySymlink(file, name);
+        continue;
       }
-      requireRelease(remaining.get(name) === hash.digest('hex'));
+      const expected = remaining.get(name);
+      requireRelease(typeof expected === 'string');
       remaining.delete(name);
+      const observer = observes && name === TREE_OBSERVER;
+      if (pool) {
+        const job: VerifyJob = { index: dispatched.length, file, name, expected, isObserver: observer };
+        dispatched.push({ file, observer });
+        const room = pool.add(job);
+        filesSinceYield += 1;
+        if (room) await room;
+        if (filesSinceYield >= YIELD_EVERY_FILES) await yieldToMainThread();
+        continue;
+      }
+      const { id, header, size } = await verifyRegularReleaseFile(
+        io,
+        { file, name, expected, isObserver: observer },
+        verifyPolicy,
+        verifyBuffers,
+        noteChunkBytes,
+      );
+      files.rememberId(file, id);
+      if (observer) verifyObserverPostRead(file, header);
+      filesSinceYield += 1;
+      if (size <= BigInt(SMALL_FILE_BYTES)) bytesSinceYield += size;
+      if (filesSinceYield >= YIELD_EVERY_FILES || bytesSinceYield >= BigInt(YIELD_EVERY_BYTES)) {
+        await yieldToMainThread();
+      }
     }
   }
-  await visit(canonicalRoot);
+  if (useThreads && threads && realFsKind) {
+    pool = createVerifyPool({
+      workers: threads.workers,
+      launcher: threads.launcher,
+      init: { fsKind: realFsKind satisfies VerifyFsKind, platform, nodeName: node, rootDev },
+      ...(threads.stallMs !== undefined ? { stallMs: threads.stallMs } : {}),
+    });
+  }
+  try {
+    await visit(canonicalRoot, '');
+    if (pool) {
+      const results = await pool.finish();
+      requireRelease(results.length === dispatched.length);
+      for (const [index, result] of results.entries()) {
+        const { file, observer } = dispatched[index]!;
+        files.rememberId(file, result.id);
+        if (observer) verifyObserverPostRead(file, result.header);
+      }
+      threads?.onMode?.('threaded');
+    }
+  } finally {
+    if (pool) await pool.abort();
+  }
   checking?.('managed-tree-observer');
   requireObserver(!observes || observerSeen);
   checking?.('managed-checksum-manifest');
-  requireRelease(!remaining.size && createHash('sha256').update(readReleaseFile(io, pathApi.join(canonicalRoot, 'SHA256SUMS.json'), 32 * 1024 * 1024)).digest('hex') === pin.sha256);
+  requireRelease(!remaining.size && createHash('sha256').update(readReleaseFile(io, manifestPath, 32 * 1024 * 1024)).digest('hex') === pin.sha256);
   checking?.('managed-release-metadata');
   const raw = readReleaseFile(io, pathApi.join(canonicalRoot, 'release.json'));
   requireRelease(createHash('sha256').update(raw).digest('hex') === entries['release.json']);
@@ -179,7 +510,7 @@ export async function verifyHostRelease(io: Files, root: string, target: Release
 
 type Launch = ReleaseTarget & {
   resources: string; executable: string; packaged: boolean; custom: boolean;
-  reset: boolean; api: boolean; unused: boolean; result?: string;
+  reset: boolean; api: boolean; unused: boolean; result?: string; verifyWorker?: string;
 };
 
 export function coldStartVerifier(io: Files, pin: ReleasePin | null, launch: Launch, diagnostic?: StartupDiagnostic) {
@@ -217,8 +548,9 @@ export function coldStartVerifier(io: Files, pin: ReleasePin | null, launch: Lau
       const source = readReleaseFile(io, pathApi.join(canonicalResources, 'cindy-source.json'));
       requireRelease(JSON.parse(source.toString('utf8')).sourceCommit === pin.commit);
       check = 'managed-host-package';
-      const checkHost = await verifyHostRelease(io, pathApi.join(canonicalResources, 'cindy-host'), launch, pin,
-        current => { check = current; }, diagnostic);
+      const checkHost = await verifyHostRelease(io, pathApi.join(canonicalResources, 'cindy-host'), { ...launch, embedded: true }, pin,
+        current => { check = current; }, diagnostic,
+        defaultVerifyThreads(launch.platform, launch.verifyWorker));
       const release = Object.freeze({
         version: launch.version,
         commit: pin.commit,

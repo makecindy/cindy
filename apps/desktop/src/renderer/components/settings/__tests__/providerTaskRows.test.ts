@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { CODEX_MODEL_ACCESS_DENIED_MESSAGE } from '@cindy/maker-shared/model-access-error';
 import { listedSourceFolds, type ProviderView } from '@cindy/model-providers';
 import { collectRemoteProviderGroups } from '@/lib/remoteProviderGroups';
 import type { ProviderGroupConfig } from '../../../../shared/providerGroup';
@@ -197,6 +198,46 @@ describe('provider tasks in use', () => {
 
   });
 
+  it.each([
+    task('native'),
+    task('plugin', { agentKind: 'acp' as Session['agentKind'], providerId: 'acp-plugin:example:a@openai' }),
+  ])('names the new ACP engine when switching from $id on the same host', session => {
+    const index = {
+      ...localProviderTaskIndex(providers, providerTaskKey(null, 'openai'), 'self'),
+      engineIdentities: [
+        { deviceId: null, engine: { providerId: 'acp-plugin:example:a', name: 'Engine A', models: [] } },
+        { deviceId: null, engine: { providerId: 'acp-plugin:example:b', name: 'Engine B', models: [] } },
+      ],
+    };
+    const next = resolveProviderTaskNextTurn(session, index, { routes: [] }, {
+      target: 'acp', model: session.model, providerId: 'acp-plugin:example:b@openai',
+    });
+    expect(next).toEqual({
+      kind: 'pendingSwitch', modelName: session.model, source: providers[0], agentKind: 'acp', engineName: 'Engine B',
+    });
+  });
+
+  it('names the destination host when the same ACP engine switches providers', () => {
+    const engine = { providerId: 'acp-plugin:example:engine', name: 'Example engine', models: [] };
+    const index = {
+      ...localProviderTaskIndex(providers, providerTaskKey(null, 'openai'), 'self'),
+      engineIdentities: [{ deviceId: null, engine }],
+    };
+    const session = task('host-switch', { agentKind: 'acp' as Session['agentKind'], providerId: engine.providerId + '@openai' });
+    const target = { agentKind: 'acp' as const, providerId: engine.providerId + '@xd', model: session.model };
+    const expected = { kind: 'pendingSwitch', modelName: session.model, source: providers[2] };
+    expect(attributeProviderTask(session, index)?.pluginEngine?.name).toBe(engine.name);
+    expect(resolveProviderTaskNextTurn(session, index, { routes: [] }, {
+      target: target.agentKind, model: target.model, providerId: target.providerId,
+    })).toEqual(expected);
+    expect(resolveProviderTaskNextTurn({ ...session, modelGroupBinding: {
+      selection: { type: 'route', id: 'route' }, routeName: 'Route', autoSwitch: true, alignmentTarget: target,
+    } }, index, { routes: [] }, null)).toEqual(expected);
+    expect(resolveProviderTaskNextTurn(session, index, { routes: [] }, {
+      target: 'acp', model: target.model, providerId: engine.providerId,
+    })?.source).toBe(engine.name);
+  });
+
   it('resolves the next turn against the destination catalogue in a projected cross-device switch', () => {
     const model = 'gpt-5.5';
     const namedProvider = (name: string, displayName: string) => provider('openai', { name, models: {
@@ -334,6 +375,33 @@ describe('provider tasks in use', () => {
     const models = providerTaskModels(current, 'GPT-5.5', nextTurn);
     expect(models.filterModel).toEqual({ modelName: 'gpt-5.5' });
     expect(models.nextTurn?.routing).toBeUndefined();
+  });
+
+  it('keeps pending model and engine changes when the target account label is unavailable', () => {
+    const index = localProviderTaskIndex(providers, providerTaskKey(null, 'openai'), 'self');
+    const candidate = { agentKind: 'codex' as const, model: 'gpt-5.5', providerId: 'openai', accountId: 'default' };
+    const route = { id: 'route', name: 'Route', strategy: 'order' as const, candidates: [candidate] };
+    const selection = { type: 'route' as const, id: route.id };
+    const binding = { selection, routeName: route.name, autoSwitch: true, currentAccountId: 'default' };
+    const current = task('pending-unlabeled-account', { modelGroupBinding: binding });
+
+    const modelChange = resolveProviderTaskNextTurn({
+      ...current,
+      modelGroupBinding: { ...binding, alignmentTarget: { ...candidate, model: 'gpt-6', accountId: 'unlabeled' } },
+    }, index, { routes: [route] }, null);
+    expect(modelChange).toEqual({ kind: 'pendingSwitch', modelName: 'gpt-6' });
+    expect(providerTaskModels(current, 'gpt-5.5', modelChange).filterModel).toEqual({ modelName: 'gpt-6' });
+
+    const engineChange = resolveProviderTaskNextTurn({
+      ...current,
+      modelGroupBinding: { ...binding, pendingAccountId: 'unlabeled' },
+      runtimePending: {
+        generation: 1,
+        source: 'agent',
+        profile: { agentKind: 'pi', providerId: 'openai', model: 'gpt-5.5', effort: null, fastMode: false },
+      },
+    }, index, { routes: [route] }, null);
+    expect(engineChange).toEqual({ kind: 'pendingSwitch', agentKind: 'pi' });
   });
 
   it('includes only active local routes and folds aliases into the destination pool', () => {
@@ -485,6 +553,8 @@ describe('provider tasks in use', () => {
   it.each([
     { name: 'a completed retry', endedAt: 400, running: false, expected: 'idle' },
     { name: 'a running retry', endedAt: 100, running: true, expected: 'running' },
+    { name: 'a retry after Codex denied model access', endedAt: 100, running: true, errorMsg: CODEX_MODEL_ACCESS_DENIED_MESSAGE, expected: 'running' },
+    { name: 'a clean turn after Codex denied model access', endedAt: 400, running: false, errorMsg: CODEX_MODEL_ACCESS_DENIED_MESSAGE, expected: 'idle' },
     { name: 'an unresolved precheck', endedAt: 100, running: true, preRunBlocked: true as const, expected: 'error' },
     { name: 'an unread execution failure', endedAt: 200, running: false, expected: 'error' },
     { name: 'a read execution failure', endedAt: 200, running: false, read: true, expected: 'idle' },

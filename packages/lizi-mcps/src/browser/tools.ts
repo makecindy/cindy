@@ -15,7 +15,7 @@ import {
   type BrowserMcpDeps,
   type ResolvedBrowserScreenshot,
 } from '../types.js';
-import type { BrowserToolContentBlock, BrowserToolRegistry, BrowserToolResult } from './tool-registry.js';
+import { SCREENSHOT_ARGS_HINT, type BrowserToolContentBlock, type BrowserToolRegistry, type BrowserToolResult } from './tool-registry.js';
 import { cdpCommandIssue, runCdpCommands } from './cdp.js';
 import {
   buildExtractFnSource,
@@ -221,7 +221,7 @@ function elementQuerySchema(deps: BrowserMcpDeps) {
     if (deps.supportsSemanticQueries?.() === false) {
       ctx.addIssue({
         code: 'custom',
-        message: '当前浏览器后端不支持语义元素查询',
+        message: '当前浏览器后端不支持语义元素查询，请用最新快照中的 ref。上传文件也可用 inputRef 或 element 指定文件输入框。',
       });
     }
   });
@@ -300,16 +300,17 @@ const PAGE_CONTENT_LOADING_MS = 3000;
 const PAGE_CONTENT_PLACEHOLDER = /^(about|chrome|chrome-search|edge|brave|devtools):/;
 const PAGE_CONTENT_MAX_PROBE_FAILURES = 6;
 
-type ReadFailure = { message: string; errorCode?: string; error?: string; reason?: unknown };
+type ReadFailure = { message: string; errorCode?: string; error?: string; reason?: unknown; cause?: string };
 type PageTextRead = { state: 'ok'; page: PageText } | ({ state: 'failed' } & ReadFailure) | { state: 'unsupported' };
 
 function readFailure(result: Partial<BrowserControlResult> | undefined, fallback: string): ReadFailure {
-  const data = result?.data as { error?: unknown; reason?: unknown } | undefined;
+  const data = result?.data as { error?: unknown; reason?: unknown; cause?: unknown } | undefined;
   const reason = typeof data?.reason === 'string' ? data.reason.slice(0, 500) : data?.reason;
   return {
     message: typeof result?.message === 'string' && result.message ? result.message : fallback,
     errorCode: typeof result?.errorCode === 'string' ? result.errorCode : 'BROWSER_RUNTIME_ACTION_FAILED',
     ...(typeof data?.error === 'string' ? { error: data.error } : {}),
+    ...(typeof data?.cause === 'string' ? { cause: data.cause } : {}),
     ...(reason !== undefined && reason !== null ? { reason } : {}),
   };
 }
@@ -402,12 +403,24 @@ async function waitForPageContent(
   }
 }
 
-function limitAfterSnapshot(result: BrowserControlResult, maxChars: number): BrowserControlResult {
+function limitAfterSnapshot(result: BrowserControlResult, maxChars?: number, limit?: number): BrowserControlResult {
   const data = result.data as { snapshot?: unknown; refs?: Record<string, unknown>; [key: string]: unknown } | undefined;
-  if (!result.ok || typeof data?.snapshot !== 'string' || data.snapshot.length <= maxChars) return result;
-  const prefix = data.snapshot.slice(0, maxChars);
-  const newline = prefix.lastIndexOf('\n');
-  const snapshot = newline >= 0 ? prefix.slice(0, newline) : prefix;
+  if (!result.ok || typeof data?.snapshot !== 'string') return result;
+  let snapshot = data.snapshot;
+  if (maxChars !== undefined && snapshot.length > maxChars) {
+    const prefix = snapshot.slice(0, maxChars);
+    const newline = prefix.lastIndexOf('\n');
+    snapshot = newline >= 0 ? prefix.slice(0, newline) : prefix;
+  }
+  if (limit !== undefined && data.backend !== 'user-browser') {
+    let end = -1;
+    for (let line = 0; line < limit; line++) {
+      end = snapshot.indexOf('\n', end + 1);
+      if (end < 0) break;
+    }
+    if (end >= 0 && end < snapshot.length - 1) snapshot = snapshot.slice(0, end);
+  }
+  if (snapshot === data.snapshot) return result;
   const visibleRefs = new Set([...snapshot.matchAll(/\[ref=([^\]]+)\]/g)].map((match) => match[1]));
   return {
     ...result,
@@ -821,7 +834,7 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
       '注意:直接调用本工具时,wait/evaluate/saveResource 不是顶层 action(会报 INVALID_ARGS),它们只能作为 act 的 request.kind 子操作(配方 steps 里仅 wait/evaluate 是合法 DSL action,saveResource 在配方中同样不可用)。',
     rules: ['browser-workflow'],
     inputShape: {
-      action: z.enum(ACTIONS).describe('浏览器操作类型'),
+      action: z.enum(ACTIONS).describe('open 默认后台打开，省略 background / active。screenshot 直接返回图片，不传尺寸或保存路径。'),
       intent: z.string().max(120).optional().describe('open/navigate/siteguide: 可选操作意图，用于本地匹配配方；不会自动执行'),
       deferValidation: z.boolean().optional().describe('saveRecipe: 仅明确读取步骤的新流程可存候选，下次真实任务校验；交互和任意脚本须当次验证，不为测试重放写操作'),
       steps: z.array(z.record(z.string(), z.unknown())).min(1).max(BATCH_MAX_STEPS).optional().describe(
@@ -902,11 +915,11 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
       element: z.string().optional(),
       type: z.enum(['png', 'jpeg']).optional(),
       level: z.string().optional(),
-      paths: z.array(z.string()).optional(),
+      paths: z.array(z.string()).optional().describe('upload 使用绝对路径。我的浏览器和侧边栏只接收本机任务工作目录或本任务受管目录内的文件，按真实路径检查。'),
       inputRef: z.string().optional(),
       query: elementQuery
         .optional()
-        .describe('action=upload 时定位文件输入框；字段语义与 act.request.query 一致'),
+        .describe('action=upload 仅侧边栏支持 query，其他后端用 inputRef / ref 或 element'),
       timeoutMs: z.number().int().positive().optional(),
       dialogId: z.string().optional(),
       accept: z.boolean().optional(),
@@ -920,7 +933,7 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
           '不要把属性拼进选择器(如 "h3 a@title" 非法);不确定结构先用 snapshot 看 DOM。',
       ),
       recipeId: z.string().optional().describe('action=recipe: 要执行的站点配方 id(可先用 siteguide 查可用配方)'),
-      inputs: z.record(z.string(), z.unknown()).optional().describe('action=recipe: 配方输入变量'),
+      inputs: z.record(z.string(), z.unknown()).optional().describe('action=recipe: 配方输入变量，须同时给 recipeId 或 recipeDraft + site'),
       site: z.string().optional().describe('action=siteguide / saveRecipe: 站点 host。siteguide 带 site 返回该站指南;**siteguide 省略 site 则列出全部内置站点+可用配方目录**(用于发现有哪些现成配方)。saveRecipe 写到该站的本地层'),
       recipeDraft: z
         .record(z.string(), z.unknown())
@@ -991,6 +1004,9 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
           || args.overwrite !== undefined
           || args.shots !== undefined;
         if (hasRenderOnlyArg && args.action !== 'render') {
+          if (args.action === 'screenshot') {
+            return errorResult('screenshot', SCREENSHOT_ARGS_HINT + '本地 HTML 或回环预览页需要指定 viewport / outPath 时用 render。');
+          }
           return errorResult(args.action, 'htmlPath / html / viewport / deviceScaleFactor / colorScheme / scrollY / waitMs / outPath / overwrite / shots 仅用于 action=render');
         }
         if (args.action === 'render') {
@@ -1208,7 +1224,7 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
             if (issue) return errorResult('recipe', issue);
             entry = { recipe: parsed.data, provenance: 'user' };
           } else {
-            if (!args.recipeId) return errorResult('recipe', 'recipe requires recipeId 或 recipeDraft + site');
+            if (!args.recipeId) return errorResult('recipe', 'recipe requires recipeId 或 recipeDraft + site。仅有 inputs 无法选定配方，请先用 siteguide + site 查找 recipeId。');
             entry = (await recipeRegistry(deps)).get(args.recipeId);
           }
           if (!entry) return errorResult('recipe', `unknown recipe: ${args.recipeId}`);
@@ -1595,7 +1611,13 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
             content: [{ type: 'text', text: resultText({ ok, action: 'read',
               ...(!ok ? {
                 errorCode: typeof firstFailure?.errorCode === 'string' ? firstFailure.errorCode : 'BROWSER_RUNTIME_ACTION_FAILED',
-                ...(typeof firstFailure?.error === 'string' ? { data: { error: firstFailure.error, ...(firstFailure.reason !== undefined ? { reason: firstFailure.reason } : {}) } } : {}),
+                ...(typeof firstFailure?.error === 'string' ? {
+                  data: {
+                    error: firstFailure.error,
+                    ...(firstFailure.reason !== undefined ? { reason: firstFailure.reason } : {}),
+                    ...(firstFailure.cause !== undefined ? { cause: firstFailure.cause } : {}),
+                  },
+                } : {}),
               } : {}),
               ...(failed && ok ? { failed } : {}), pages: out,
               ...(!ok && out.length === 1 && typeof out[0]!.message === 'string' ? { message: out[0]!.message } : {}) }) }],
@@ -1636,8 +1658,8 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
         if (args.action === 'screenshot') {
           return await screenshotToolResult(result, deps);
         }
-        if (args.action === 'snapshot' && result.ok && typeof args.maxChars === 'number') {
-          result = limitAfterSnapshot(result, args.maxChars);
+        if (args.action === 'snapshot' && result.ok && (args.maxChars !== undefined || args.limit !== undefined)) {
+          result = limitAfterSnapshot(result, args.maxChars, args.limit);
         }
         if (args.action === 'open' && result.ok) {
           const sameSiteTabs = await listSameSiteTabs(runtime, args.profile, result).catch(() => []);
@@ -1676,7 +1698,7 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
             if (afterSnapshot.ok) {
               const loginWall = await detectLoginWallWithFallback(runtime, args.profile, readTargetId(afterSnapshot) ?? targetId);
               if (loginWall) afterSnapshot = { loginWall, ...afterSnapshot } as typeof afterSnapshot;
-              afterSnapshot = limitAfterSnapshot(afterSnapshot, snapshotOptions.maxChars ?? 4000);
+              afterSnapshot = limitAfterSnapshot(afterSnapshot, snapshotOptions.maxChars ?? 4000, snapshotOptions.limit);
             }
           } catch (err) {
             afterSnapshot = {

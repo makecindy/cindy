@@ -1,0 +1,30 @@
+// 渲染器测试分片之二：cc-agent、bots 与聊天输入组件，以及其余目录里直接引用主进程实现的测试。
+// include 顺序要求见 tsconfig.renderer-tests.json。
+{
+  "extends": "./tsconfig.json",
+  "include": [
+    "src/renderer/**/*.d.ts",
+    "src/renderer/quota-tray-panel.tsx",
+    "*.d.ts",
+    "src/renderer/features/cc-agent/**/__tests__/**/*",
+    "src/renderer/features/bots/**/__tests__/**/*",
+    "src/renderer/components/chat/**/__tests__/**/*",
+    "src/renderer/components/new-chat/**/__tests__/**/*",
+    "src/renderer/cindy-brain/__tests__/ghostCardRemote.test.ts",
+    "src/renderer/cindy-brain/__tests__/localTaskShortcutRules.test.ts",
+    "src/renderer/features/cloud-settings/__tests__/authorization-client.test.ts",
+    "src/renderer/features/cloud-settings/__tests__/client.test.ts",
+    "src/renderer/features/cloud-settings/__tests__/deviceLinkAuthorizationCancel.test.tsx",
+    "src/renderer/features/cloud-settings/__tests__/localSettingsPush.test.ts",
+    "src/renderer/features/plugin/__tests__/MyPluginsPage.cancelReview.test.tsx",
+    "src/renderer/features/provider-share/__tests__/providerShareInsightsFlow.test.tsx",
+    "src/renderer/features/right-sidebar/plugins/background-tasks/__tests__/backgroundCommandWakeup.test.ts",
+    "src/renderer/features/right-sidebar/plugins/mail-preview/MailPreview.test.tsx",
+    "src/renderer/features/right-sidebar/plugins/review/__tests__/ReviewTabBody.discardStale.test.tsx",
+    "src/renderer/features/task-tags/__tests__/TaskTagEditorClose.test.tsx",
+    "src/renderer/hooks/__tests__/useSessionGitContext.remote.test.ts",
+    "src/renderer/hooks/__tests__/useSharedTaskRecovery.test.tsx",
+    "src/renderer/lib/__tests__/customProviders.test.ts",
+    "src/renderer/state/orcaSavedTeamsTools.test.ts"
+  ]
+}

@@ -845,8 +845,9 @@ export function createProviderSync(ports: ProviderSyncPorts): ProviderSync {
   function backOff(): void {
     resumeFailures += 1;
     const wait = PROVIDER_SYNC_RESUME_BACKOFF_MS * 2 ** Math.min(resumeFailures - 1, 16);
-    resumeAfter = ports.now() + Math.min(PROVIDER_SYNC_RESUME_MAX_BACKOFF_MS, wait);
-    retryAfter = ports.now() + Math.min(PROVIDER_SYNC_RETRY_MAX_BACKOFF_MS, wait);
+    const now = performance.now();
+    resumeAfter = now + Math.min(PROVIDER_SYNC_RESUME_MAX_BACKOFF_MS, wait);
+    retryAfter = now + Math.min(PROVIDER_SYNC_RETRY_MAX_BACKOFF_MS, wait);
   }
 
   function resumeAt(due: number, at: number): void {
@@ -854,13 +855,13 @@ export function createProviderSync(ports: ProviderSyncPorts): ProviderSync {
     resumeTimer = setTimeout(() => {
       resumeTimer = null;
       if (current(at)) tryResume();
-    }, due - ports.now());
+    }, Math.max(1, Math.ceil(due - performance.now())));
   }
 
   function tryResume(): void {
     if (resuming || !owing()) return;
     const at = epoch;
-    if (resumeAfter > ports.now()) {
+    if (resumeAfter > performance.now()) {
       resumeAt(resumeAfter, at);
       return;
     }

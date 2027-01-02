@@ -1084,3 +1084,33 @@ describe('PlainUnifiedDiff inline diff helpers', () => {
     expect(container.textContent).toContain('const label = "new";');
   });
 });
+
+it.each(['unified', 'split'] as const)('anchors %s comments to original sides and selected code', (viewMode) => {
+  const diff = fileDiff({
+    oldPath: 'before.txt',
+    hunks: [{ ...hunk(0, 4, 1), lines: [
+      line(0, 'delete', ' old <x>', 4, null),
+      line(1, 'add', 'const first', null, 8),
+      line(2, 'add', '  second()', null, 9),
+    ] }],
+  });
+  const onComment = vi.fn();
+  const view = render(createElement(PlainUnifiedDiff, { diff, viewMode, onComment }));
+  const buttons = within(view.container).getAllByRole('button', { name: /addComment/ });
+  expect(buttons).toHaveLength(3);
+  fireEvent.click(buttons[0]);
+  expect(onComment).toHaveBeenCalledWith({
+    path: 'before.txt', side: 'old', start: 4, end: 4, code: ' old <x>',
+  });
+  const code = view.container.querySelectorAll('[data-review-code]');
+  const range = document.createRange();
+  range.setStart(code[1].firstChild!, 6);
+  range.setEnd(code[2].firstChild!, 8);
+  window.getSelection()!.removeAllRanges();
+  window.getSelection()!.addRange(range);
+  fireEvent.click(buttons[2]);
+  expect(onComment).toHaveBeenLastCalledWith({
+    path: 'file.txt', side: 'new', start: 8, end: 9, code: 'first\n  second',
+  });
+  view.unmount();
+});

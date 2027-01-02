@@ -167,14 +167,14 @@ export async function readProjectSnapshot(
       }
     })();
   } else if (operation === 'snapshot_show') {
-    const raw = await git(['cat-file', 'commit', target], maxFileBytes);
-    const parent = raw.split('\n', 2)[1];
+    const [resolved, parent] = (await git(['rev-list', '--parents', '-n', '1', target])).trim().split(' ');
+    if (resolved !== target || (parent !== undefined && (!sha.test(parent) || parent.length !== commit.length))) {
+      throw new Error('Invalid snapshot parent');
+    }
     const revisions = [target];
-    if (parent?.startsWith('parent ')) {
-      const oid = parent.slice(7);
-      if (!sha.test(oid) || oid.length !== commit.length) throw new Error('Invalid snapshot parent');
-      await git(['merge-base', '--is-ancestor', oid, target]);
-      revisions.unshift(oid);
+    if (parent !== undefined) {
+      await git(['merge-base', '--is-ancestor', parent, target]);
+      revisions.unshift(parent);
     }
     result = changes(await git(['diff-tree', '--root', '--no-commit-id', '-r', '--raw', '-z',
       '--no-renames', '--no-ext-diff', '--no-textconv', '--ignore-submodules=all', ...revisions, '--']));

@@ -5,7 +5,7 @@ import { Building2, Copy, LogOut, Pencil, QrCode, UserPlus, UserRound } from 'lu
 import { useLocation, useNavigate } from 'react-router-dom';
 
 import { cn } from '@/lib/utils';
-import { checkAccountLeave } from '@/lib/accountLeaveNotice';
+import { runAccountLeave } from '@/lib/accountLeaveNotice';
 import { toast } from '@/lib/toast';
 import { useAuth } from '@/contexts/AuthContext';
 import { useOptionalConfirmDialog } from '@/components/ui/confirm-dialog-provider';
@@ -39,7 +39,7 @@ function abbreviateUserId(id: string): string {
 }
 
 export function UserProfileCard() {
-  const { user, mode } = useAuth();
+  const { user, mode, prepareAddAccount } = useAuth();
   const confirmDialog = useOptionalConfirmDialog();
   const { handleLogout } = useLogout();
   const signInToCindy = useSignInToCindy();
@@ -125,7 +125,15 @@ export function UserProfileCard() {
   };
 
   const openAddAccount = async () => {
-    if ((await checkAccountLeave(confirmDialog?.confirm, t, 'add-account')) === 'cancelled') return;
+    try {
+      if (!await runAccountLeave({
+        action: { leaveAction: 'add-account' }, confirm: confirmDialog?.confirm, t,
+        commit: async options => { if (options) await prepareAddAccount(options); },
+      })) return;
+    } catch {
+      toast.error(t('sidebar.accountSwitcher.startFailed'));
+      return;
+    }
     navigate('/add-account', {
       state: { returnTo: `${location.pathname}${location.search}` },
     });

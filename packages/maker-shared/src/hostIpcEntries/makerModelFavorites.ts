@@ -24,7 +24,7 @@ const REMOTE_MODEL_FAVORITE: HostIpcSchema = {
   type: 'object',
   properties: {
     uid: { type: 'string', nonBlank: true, maxLength: 512 },
-    providerId: { type: 'string', nonBlank: true, maxLength: 512 },
+    providerId: { type: 'string', nonBlank: true, maxLength: 2048 },
     modelId: { type: 'string', nonBlank: true, maxLength: 512 },
     agent: { type: 'string', enum: ['cc', 'codex', 'pi'] },
     effort: { type: 'string', maxLength: 64, optional: true },
@@ -72,6 +72,18 @@ const FAVORITE_MUTATION: HostIpcSchema = {
   ],
 };
 
+const FAVORITE_IMPORT_ITEM: HostIpcSchema = {
+  type: 'object',
+  properties: {
+    uid: { type: 'string', nonBlank: true, maxLength: 512, optional: true },
+    providerId: { type: 'string', nonBlank: true, maxLength: 2048 },
+    modelId: { type: 'string', nonBlank: true, maxLength: 512 },
+    agent: { type: 'string', enum: ['cc', 'codex', 'pi'] },
+    effort: { type: 'string', maxLength: 64, optional: true },
+    fast: FAVORITE_FAST,
+  },
+};
+
 export const MAKER_MODEL_FAVORITES_IPC: readonly HostIpcEntry[] = [
   {
     channel: 'maker:model-favorites:apply',
@@ -89,6 +101,15 @@ export const MAKER_MODEL_FAVORITES_IPC: readonly HostIpcEntry[] = [
     access: 'read',
     sender: 'trusted-app-renderer',
     params: [],
+    result: { type: 'array', items: REMOTE_MODEL_FAVORITE },
+  },
+  {
+    channel: 'maker:model-favorites:import-window',
+    contractVersion: 1,
+    audience: ['local'],
+    access: 'write',
+    sender: 'trusted-app-renderer',
+    params: [{ type: 'array', items: FAVORITE_IMPORT_ITEM }],
     result: { type: 'array', items: REMOTE_MODEL_FAVORITE },
   },
 ];

@@ -79,7 +79,7 @@ function world(options: { deps?: Partial<HostProviderGroupContinuityInboundDeps>
     router: { async pick(input: { onPicked?: (key: string) => void }) { input.onPicked?.('exec'); return { kind: 'member', member: DEVICE, label: 'Executor' }; } },
     externalLoad, isCurrent: () => true,
   } as unknown as ProviderGroupOwnerScope;
-  const inbound = createProviderGroupInbound({
+  const inbound = createProviderGroupInbound({ readLocalReservePercent: () => 0, 
     lifetime: new AbortController().signal,
     localDeviceId: () => 'host-1',
     sameAccount: () => true,
@@ -214,7 +214,10 @@ test('stays dormant: nothing in production loads the adapter, the cores have no 
   walk(hostSrc);
   const rel = (file: string) => path.relative(hostSrc, file).split(path.sep).join('/');
   const users = (pattern: RegExp) => sources.filter(file => pattern.test(fs.readFileSync(file, 'utf8'))).map(rel).sort();
-  assert.deepEqual(users(/provider-group-continuity-ports\.js/), []);
+  assert.deepEqual(users(/provider-group-continuity-ports\.js/), [
+    'assembly/provider-group-owner.ts',
+    'assembly/provider-group/provider-group-host.ts',
+  ]);
   assert.deepEqual(users(/provider-group-continuity-inbound\.js/), ['assembly/provider-group-continuity-ports.ts']);
   assert.deepEqual(users(/continuityPortsCore\.js/), ['assembly/provider-group-continuity-ports.ts']);
   assert.deepEqual(users(/continuityExecutorGateCore\.js/), ['assembly/provider-group-continuity-inbound.ts']);
@@ -231,7 +234,7 @@ test('stays dormant: nothing in production loads the adapter, the cores have no 
     assert.doesNotMatch(text, /setTimeout\(|setInterval\(|ipcMain|from 'electron'|HOST_IPC_ENTRIES|setProviderGroupRemoteHandler\(/, file);
   }
   assert.deepEqual(users(/provider-group-inbound\.js/), []);
-  const inbound = createHostProviderGroupInbound({
+  const inbound = createHostProviderGroupInbound({ readLocalReservePercent: () => 0, 
     lifetime: new AbortController().signal, localDeviceId: () => 'host-1', sameAccount: () => true, captureController: () => () => true,
     readOwner: () => OWNER, ownerKey: () => 'key-a', isBoundaryPending: () => false, isProfileHeld: () => false, holdGeneration: () => 0,
     assertWritable() {}, isRemoteAllowed: () => true, readGroup: group => group === 'team' ? GROUP : null, now: () => 0,

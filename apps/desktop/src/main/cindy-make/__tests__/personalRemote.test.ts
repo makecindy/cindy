@@ -287,6 +287,96 @@ describe('classifyRemoteGitError', () => {
     [{ code: 'cancelled' }, 'network'],
     [{ code: 'busy' }, 'source'],
     [{ stderr: ' ! [rejected] stale info' }, 'failed'],
+    [{ stderr: "error: failed to push some refs to 'C:\\Temp\\aSsLbz\\fork.git'" }, 'failed'],
+    [{ stderr: "error: failed to push some refs to '/tmp/tls/fork.git'" }, 'failed'],
+    [{ stderr: "error: failed to push some refs to '/tmp/my SSL certificate problem/repo'" }, 'failed'],
+    [{ stderr: ' ! [rejected] feature/tls -> feature/tls (non-fast-forward)' }, 'failed'],
+    [{ stderr: 'remote: Permission to org/ssl-tools.git denied to user.' }, 'github'],
+    [{ stderr: 'fatal: Authentication failed for [REDACTED_URL]\nTLS alert' }, 'github'],
+    [
+      { stderr: "error: failed to push some refs to 'C:\\temp\\x;TLS handshake failed\\fork.git'" },
+      'failed',
+    ],
+    [
+      { stderr: "error: failed to push some refs to '/tmp/x:SSL certificate problem/repo.git'" },
+      'failed',
+    ],
+    [{ stderr: "fatal: cannot lock ref 'refs/heads/x;SSL_ERROR_test': File exists." }, 'failed'],
+    [{ stderr: '[stderr truncated] SSL certificate problem: certificate has expired' }, 'network'],
+    [
+      {
+        stderr:
+          'error: RPC failed; curl 35 schannel: failed to receive handshake, SSL/TLS connection failed',
+      },
+      'network',
+    ],
+    [
+      { stderr: 'error: RPC failed; curl 56 OpenSSL SSL_read: Connection was aborted, errno 10053' },
+      'network',
+    ],
+    [{ stderr: 'error: RPC failed; HTTP 200 curl 55 OpenSSL SSL_write: Broken pipe' }, 'network'],
+    [{ stderr: 'error: RPC failed; curl 56 SSLRead() return error -9806' }, 'network'],
+    [{ stderr: 'error: RPC failed; HTTP 200 curl 55 SSLWrite() return error -9806' }, 'network'],
+    [{ stderr: 'curl: (56) SSLRead() return error -9806' }, 'network'],
+    [{ stderr: 'error: RPC failed; curl 23 SSLWrite()/output: Permission denied' }, 'failed'],
+    [
+      { stderr: "error: failed to push some refs to '/tmp/SSLRead() return error -9806/repo'" },
+      'failed',
+    ],
+    [{ stderr: 'curl: (35) TLS handshake failed' }, 'network'],
+    [
+      {
+        stderr:
+          "error: RPC failed; curl 60 SSL: no alternative certificate subject name matches target hostname 'example.invalid'",
+      },
+      'network',
+    ],
+    [{ stderr: 'error: RPC failed; curl 35 TLS cert problem: certificate has expired' }, 'network'],
+    [{ stderr: 'error: RPC failed; curl 91 SSL server certificate status verification FAILED' }, 'network'],
+    [
+      {
+        stderr:
+          'error: RPC failed; curl 35 schannel: next InitializeSecurityContext failed: SEC_E_ILLEGAL_MESSAGE (0x80090326) - This error usually occurs when a fatal SSL/TLS alert is received (e.g. handshake failed). More detail may be available in the Windows System event log.',
+      },
+      'network',
+    ],
+    [
+      { stderr: 'error: RPC failed; curl 56 LibreSSL SSL_read: unexpected eof while reading, errno 0' },
+      'network',
+    ],
+    [{ stderr: 'curl: (35) LibreSSL/3.3.6: error:14094410:SSL routines:handshake failure' }, 'network'],
+    [{ stderr: 'error: RPC failed; curl 60 server certificate verification failed' }, 'network'],
+    [{ stderr: 'error: RPC failed; HTTP 200 curl 56 LibreSSL/3.3.6: unexpected eof' }, 'network'],
+    [{ stderr: 'error: RPC failed; HTTP 200 curl 23 Failed writing to /tmp/ssl/data' }, 'failed'],
+    [{ stderr: 'error: RPC failed; HTTP 403 curl 22 The requested URL returned error: 403' }, 'github'],
+    [{ stderr: "error: failed to push some refs to '/tmp/curl 35 SSL: bad cert/repo'" }, 'failed'],
+    [
+      { stderr: 'error: RPC failed; curl 60 SSL: bad certificate\nfatal: Authentication failed' },
+      'github',
+    ],
+    [
+      { stderr: "error: failed to push some refs to '/tmp/tls/repo'\r\ncurl: (35) SSL connect error" },
+      'network',
+    ],
+    [
+      { stderr: 'remote: Permission to org/repo denied to user.\nOpenSSL SSL_read: aborted' },
+      'github',
+    ],
+    [{ stderr: 'remote: TLS handshake failed' }, 'network'],
+    [{ stderr: 'B4410000:error:0A00010B:SSL routines:wrong version number' }, 'network'],
+    [{ stderr: 'curl 35 SSL connect error' }, 'network'],
+    [{ stderr: 'fatal: Could not resolve host: example.invalid' }, 'network'],
+    [{ stderr: 'fatal: SSL certificate problem: certificate has expired' }, 'network'],
+    [{ stderr: 'fatal: SSL peer certificate or SSH remote key was not OK' }, 'network'],
+    [{ stderr: 'fatal: TLSv1.3 alert handshake failure' }, 'network'],
+    [{ stderr: 'error: RPC failed; curl 35 OpenSSL SSL_connect: SSL_ERROR_SYSCALL' }, 'network'],
+    [{ stderr: 'error: RPC failed; curl 56 GnuTLS recv error (-110)' }, 'network'],
+    [{ stderr: 'fatal: gnutls_handshake() failed' }, 'network'],
+    [{ stderr: 'SSL routines:tls_validate_record_header:wrong version number' }, 'network'],
+    [
+      { stderr: "fatal: TLS handshake failed\nerror: failed to push some refs to '/tmp/tls/repo'" },
+      'network',
+    ],
     [new PersonalRemoteError('forkConflict'), 'forkConflict'],
   ])('maps %o to %s', (error, code) => {
     expect(classifyRemoteGitError(error)).toBe(code);

@@ -11,6 +11,7 @@ import {
   type GitlabAccountsMigrationManager,
 } from '../gitlabAccountsMigration.js';
 
+const unrecorded = () => ({ isHandled: () => false, markHandled: () => true });
 const available = <T>(value: T) => ({ status: 'available' as const, value });
 const missing = { status: 'missing' as const };
 const retryableFailure = { status: 'retryable-failure' as const };
@@ -67,6 +68,8 @@ function makeDeps(overrides?: Partial<GitlabAccountsMigrationDeps>): GitlabAccou
     legacyTokenExists: () => true,
     readLegacyConnection: () => available({ baseUrl: 'https://gitlab.example.com', username: 'devuser' }),
     manager: memoryManager(),
+    connectionListSaved: () => false,
+    record: unrecorded(),
     ...overrides,
   };
 }

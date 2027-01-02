@@ -54,6 +54,36 @@ describe('applyTeammateTemplate', () => {
     });
   });
 
+  it.each([
+    ['GBK', Buffer.from('bcbcc4dccbb5c3f70a', 'hex')],
+    ['UTF-16 without a BOM', Buffer.from('my own rules\n', 'utf16le')],
+  ])('leaves %s rules files untouched on every start and still sets up the project', async (_encoding, original) => {
+    dir = await fs.mkdtemp(path.join(os.tmpdir(), 'teammate-template-'));
+    const rules = ['AGENTS.md', 'AGENTS.override.md', 'CLAUDE.md'];
+    for (const relative of rules) await fs.writeFile(path.join(dir, relative), original);
+    await expect(applyTeammateTemplate(dir, 'Mimi')).resolves.toBe(true);
+    await expect(applyTeammateTemplate(dir, 'Mimi')).resolves.toBe(false);
+    await expect(applyTeammateTemplate(dir, 'Mimi', TEAMMATE_TEMPLATE_VERSION + 1)).resolves.toBe(true);
+    for (const relative of rules) {
+      expect((await fs.readFile(path.join(dir, relative))).toString('hex')).toBe(original.toString('hex'));
+    }
+    await expect(fs.readFile(path.join(dir, '.agents/skills/hand-off/SKILL.md'), 'utf8')).resolves.toContain('name: hand-off');
+
+    await fs.writeFile(path.join(dir, 'AGENTS.md'), '技能说明\n');
+    await expect(applyTeammateTemplate(dir, 'Mimi', TEAMMATE_TEMPLATE_VERSION + 1)).resolves.toBe(true);
+    await expect(fs.readFile(path.join(dir, 'AGENTS.md'), 'utf8')).resolves.toMatch(/^技能说明\n[^]*<!-- project-memory -->/);
+  });
+
+  it('keeps the BOM and text of UTF-8 rules when adding the project routes', async () => {
+    dir = await fs.mkdtemp(path.join(os.tmpdir(), 'teammate-template-'));
+    const original = Buffer.from('\uFEFF技能说明\n');
+    await fs.writeFile(path.join(dir, 'AGENTS.md'), original);
+    await expect(applyTeammateTemplate(dir, 'Mimi')).resolves.toBe(true);
+    const written = await fs.readFile(path.join(dir, 'AGENTS.md'));
+    expect(written.subarray(0, original.length).equals(original)).toBe(true);
+    expect(written.toString('utf8')).toContain('<!-- project-memory -->');
+  });
+
   it('repairs a missing standard at the same version and respects the disabled shelf', async () => {
     dir = await fs.mkdtemp(path.join(os.tmpdir(), 'buddy-settings-'));
     const profile = botSkillRootDir(dir, 'Test');

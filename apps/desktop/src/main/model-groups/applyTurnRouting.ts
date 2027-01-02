@@ -1,3 +1,4 @@
+import { isSamePluginEngine } from '../../shared/pluginEngineProviderId.js';
 import type { SessionModelChoiceCommit, StoredSessionModelChoice } from '../localDb/sessionModelChoice.js';
 import { randomUUID } from 'node:crypto';
 import { formatUnavailableModelGroup } from '@cindy/maker-shared/error-redaction';
@@ -15,10 +16,14 @@ import {
   type ModelGroupRouteNote,
   type ModelGroupSelection,
 } from '../../shared/modelGroups.js';
+import { modelGroupWhyText } from '../../shared/modelGroupRouteNoteText.js';
+import { withSendToSessionLock } from '../maker-ipc/sendToSessionLock.js';
 import { ScheduledModelSelectionBusyError } from '../maker-ipc/modelSelectionBusyError.js';
 import { createLogger } from '../logger.js';
 import { getSessionRuntimeControlSnapshot, type SessionRuntimeRouteChangeAttribution } from '../maker-ipc/sessionRuntimeControl.js';
+import { reportRouteCooldownSkip } from './sourceCooldown.js';
 import { bindModelGroupSession, claimModelGroupAlignment, clearModelGroupAlignments, isModelGroupSessionDetachedForDispatch, readModelGroupBindingForDispatch, readModelGroupSessionBinding, targetMatchesPickedKey } from './sessionBindings.js';
+import { currentCodexAccountReadRetryIdentity, type IsAwaitingCodexAccount } from '../subscription-accounts/accountServiceError.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import type {
   ModelGroupTurnContext,
@@ -26,6 +31,7 @@ import type {
   ModelGroupTurnDecision,
   ModelGroupTurnDecisionSwitch,
   ModelGroupTurnSwitchNoteDetail,
+  ScheduledOfflineRecovery,
 } from './turnRouting.js';
 
 const log = createLogger('model-groups:turn-routing');
@@ -77,6 +83,7 @@ export interface RunModelGroupBeforeSendPorts {
   readSession(sessionId: string): Promise<RunModelGroupBeforeSendSessionRow | null>;
   readBotProfileModelGroup?(sessionId: string): Promise<ModelGroupSelection | null>;
   readTaskAccount?(sessionId: string, providerId: string, nativeSessionId?: string | null): string | undefined;
+  isAwaitingCodexAccount?: IsAwaitingCodexAccount;
   evaluateTurnRouting(
     sessionId: string,
     current: ModelGroupTurnCurrentRoute,
@@ -127,6 +134,7 @@ export interface RunModelGroupBeforeSendPorts {
     providerId: string;
     effort?: string;
     fastMode?: boolean | 'ultrafast';
+    fastModeCarried?: true;
     skipBootstrap: boolean;
     routeChangeAttribution: Required<SessionRuntimeRouteChangeAttribution>;
     accountId?: string;
@@ -163,6 +171,13 @@ export function describeModelGroupTurnSwitchCause(
       .replace(/\{\{(from|to)\}\}/g, (_, which) => which === 'from' ? source : destination);
   }
   if (cause === 'alignment') return DEFAULT_CAUSE_LABELS.alignment;
+  if (cause === 'preflight-unavailable' && detail?.cooldown) {
+    return modelGroupWhyText(
+      { ...detail.cooldown, why: 'cooldown', quota: null },
+      (key, values) => translate(key).replace(/\{\{(\w+)\}\}/g, (match, name: string) => String(values?.[name] ?? match)),
+      'en',
+    );
+  }
   if (cause === 'preflight-unavailable') return translate('modelGroups.turnSwitch.preflightUnavailable');
   if (cause === 'image-input') return translate('modelGroups.turnSwitch.imageInput');
   if (cause === 'cache-expired') return translate('modelGroups.turnSwitch.cacheExpired');
@@ -172,7 +187,7 @@ export function describeModelGroupTurnSwitchCause(
   return translate(key).replaceAll('{{source}}', detail?.source ?? '');
 }
 
-type ModelGroupSwitchNote = Pick<ModelGroupTurnDecisionSwitch, 'cause' | 'groupName' | 'fromLabel' | 'toLabel' | 'fromSource' | 'toSource' | 'usesCredits' | 'disabledModel'> & {
+type ModelGroupSwitchNote = Pick<ModelGroupTurnDecisionSwitch, 'cause' | 'groupName' | 'fromLabel' | 'toLabel' | 'fromSource' | 'toSource' | 'usesCredits' | 'disabledModel' | 'cooldown'> & {
   target: Pick<ModelGroupTurnDecisionSwitch['target'], 'effort'>;
 };
 
@@ -185,6 +200,10 @@ function describeSwitchReason(
       source: decision.fromSource ?? decision.fromLabel,
       destination: decision.toSource ?? decision.toLabel,
     });
+  }
+  if (decision.cooldown && ports.describeCause) {
+    const { modelName } = decision.cooldown;
+    return `${modelName} → ${ports.describeCause(decision.cause, { source: modelName, cooldown: decision.cooldown })}`;
   }
   if (decision.cause === 'source-disabled' && ports.describeCause) {
     return ports.describeCause(decision.cause, {
@@ -224,6 +243,30 @@ function asModelGroupAgentKind(value: string | null | undefined): ModelGroupAgen
   return null;
 }
 
+export type ScheduledGroupRecovery = string | ScheduledOfflineRecovery;
+
+export async function recoverScheduledGroupBeforeSend(
+  sessionId: string,
+  recovery: ScheduledGroupRecovery,
+  signal: AbortSignal | undefined,
+  run: (options: Parameters<typeof runModelGroupBeforeSend>[2]) => Promise<{ switched: boolean }>,
+): Promise<boolean> {
+  const recover = async () => {
+    signal?.throwIfAborted();
+    const result = await run({
+      scheduled: true,
+      bootstrapAfterSwitch: false,
+      forceCurrentUnavailable: true,
+      signal,
+      ...(typeof recovery === 'string'
+        ? { fallbackSelection: { type: 'route' as const, id: recovery } }
+        : { scheduledOffline: recovery }),
+    });
+    return result.switched;
+  };
+  return typeof recovery === 'string' ? withSendToSessionLock(sessionId, recover) : recover();
+}
+
 export async function runModelGroupBeforeSend(
   ports: RunModelGroupBeforeSendPorts,
   sessionId: string,
@@ -233,6 +276,7 @@ export async function runModelGroupBeforeSend(
     bootstrapAfterSwitch?: boolean;
     scheduled?: boolean;
     fallbackSelection?: ModelGroupSelection;
+    scheduledOffline?: ScheduledOfflineRecovery;
     forceCurrentUnavailable?: boolean;
     hardDisabledOnly?: boolean;
     expectedScheduledBaseline?: string;
@@ -245,6 +289,10 @@ export async function runModelGroupBeforeSend(
   let hardBlocked = false;
   const execute = async (): Promise<{ switched: boolean; decision?: ModelGroupTurnDecisionSwitch }> => {
     const row = await ports.readSession(sessionId);
+    const offline = options.scheduledOffline;
+    if (offline && (row?.agentDeviceId !== offline.failedDeviceId || row.remoteHostId || row.scheduledModelBaseline)) {
+      return { switched: false };
+    }
     const expectedBaseline = options.expectedScheduledBaseline;
     const restoringDisabledBaseline = options.hardDisabledOnly === true && expectedBaseline !== undefined;
     const baselineConflict = () => new ScheduledModelSelectionBusyError('Scheduled model selection changed during source recovery');
@@ -253,7 +301,7 @@ export async function runModelGroupBeforeSend(
       ? await readModelGroupBindingForDispatch(sessionId) : null;
     const stored = (ports.resolveDeferredSelection || restoringDisabledBaseline) ? await ports.readDeferredChoice?.(sessionId) : null;
     if (restoringDisabledBaseline && stored) throw baselineConflict();
-    if (options.hardDisabledOnly && stored) return { switched: false };
+    if ((options.hardDisabledOnly || offline) && stored) return { switched: false };
     const readRestorationState = async () => {
       try {
         const current = await ports.readSession(sessionId);
@@ -301,6 +349,7 @@ export async function runModelGroupBeforeSend(
     const recoveringScheduledBaseline = savedScheduledBaseline !== null;
 
     const detached = await isModelGroupSessionDetachedForDispatch(sessionId);
+    if (offline && detached) return { switched: false };
     const baselineSelection = options.forceCurrentUnavailable && savedScheduledBaseline && binding
       && targetMatchesPickedKey(binding.pickedKey, {
         ...savedScheduledBaseline,
@@ -335,7 +384,7 @@ export async function runModelGroupBeforeSend(
             ? savedScheduledBaseline.agentDeviceId
             : (row.agentDeviceId ?? null),
           effort: savedScheduledBaseline.effort ?? null,
-          fastMode: savedScheduledBaseline.agentKind === 'acp' ? false : savedScheduledBaseline.fastMode,
+          fastMode: savedScheduledBaseline.fastMode,
         }
       : current;
     const excludedCandidateKeys = new Set(options.autoResume
@@ -436,6 +485,7 @@ export async function runModelGroupBeforeSend(
         scheduled: options.scheduled === true,
         overrideSelection,
         ...(excludedCandidateKeys.size > 0 ? { excludedCandidateKeys } : {}),
+        ...(offline ? { scheduledOffline: offline } : {}),
         ...(options.forceCurrentUnavailable ? { forceCurrentUnavailable: true } : {}),
         ...(options.hardDisabledOnly ? { hardDisabledOnly: true } : {}),
       });
@@ -451,10 +501,12 @@ export async function runModelGroupBeforeSend(
       let stopRetry = false;
       const selectedFastMode = deferred?.options.fastMode === false ? false : switchDecision.target.fastMode;
       const fallbackFastMode = recoveringScheduledBaseline
-        ? (savedScheduledBaseline.agentKind === 'acp' ? false : savedScheduledBaseline.fastMode)
+        ? savedScheduledBaseline.fastMode
         : (row.fastMode ?? false);
-      const nextFastMode = switchDecision.target.agentKind === 'acp'
-        ? false
+      const leavesPluginSpeed = (evaluationCurrent.agentKind === 'acp' || switchDecision.target.agentKind === 'acp')
+        && !isSamePluginEngine(evaluationCurrent.providerId, switchDecision.target.providerId);
+      const nextFastMode = leavesPluginSpeed
+        ? selectedFastMode ?? false
         : (selectedFastMode ?? fallbackFastMode);
 
       const rowAccountId = recoveringScheduledBaseline && row.providerId
@@ -516,7 +568,7 @@ export async function runModelGroupBeforeSend(
         : (row.effort ?? null);
       const nextEffort = switchDecision.target.effort ?? fallbackEffort;
       const crossEffort = recoveringScheduledBaseline ? nextEffort ?? undefined : switchDecision.target.effort;
-      const crossFastMode = recoveringScheduledBaseline || switchDecision.target.agentKind === 'acp'
+      const crossFastMode = leavesPluginSpeed || recoveringScheduledBaseline || switchDecision.target.agentKind === 'acp'
         ? nextFastMode
         : selectedFastMode;
       if (!useCrossPath) {
@@ -578,6 +630,7 @@ export async function runModelGroupBeforeSend(
           providerId: switchDecision.target.providerId,
           effort: crossEffort,
           fastMode: crossFastMode,
+          ...(selectedFastMode === undefined && switchDecision.target.agentKind === 'acp' ? { fastModeCarried: true as const } : {}),
           skipBootstrap: !options.bootstrapAfterSwitch,
           routeChangeAttribution,
           ...localRoute,
@@ -642,6 +695,14 @@ export async function runModelGroupBeforeSend(
 
       await writeModelGroupSwitchNote(ports, sessionId, switchDecision);
 
+      if (switchDecision.cooldown && switchDecision.cooldownUntilMs !== undefined) {
+        reportRouteCooldownSkip('before-send', {
+          kind: switchDecision.cooldown.cooldownKind,
+          scope: switchDecision.cooldown.cooldownScope,
+          untilMs: switchDecision.cooldownUntilMs,
+          remainingSeconds: switchDecision.cooldown.cooldownRemainingSeconds,
+        }, switchDecision);
+      }
       log.info('model group mid-task switch applied before send', {
         sessionId,
         cause: switchDecision.cause,
@@ -683,12 +744,22 @@ export async function runModelGroupBeforeSend(
               scheduled: options.scheduled === true,
               overrideSelection,
               excludedCandidateKeys,
+              ...(offline ? { scheduledOffline: offline } : {}),
               ...(options.forceCurrentUnavailable ? { forceCurrentUnavailable: true } : {}),
               ...(options.hardDisabledOnly ? { hardDisabledOnly: true } : {}),
             });
       } catch (error) {
         if (mustBlockOnSwitchFailure) throwReserveBlocked(blockGroupName);
         throw error;
+      }
+      if (offline) {
+        offline.assertCurrent();
+        log.info('scheduled offline route evaluated', {
+          sessionId,
+          action: currentDecision.action,
+          reason: currentDecision.action === 'keep' ? currentDecision.reason : undefined,
+          attempt: attempt + 1,
+        });
       }
       if (currentDecision.action === 'block') {
         throwReserveBlocked(currentDecision.groupName, currentDecision.reasons);
@@ -702,6 +773,15 @@ export async function runModelGroupBeforeSend(
       if (currentDecision.currentBelowReserve) {
         mustBlockOnSwitchFailure = true;
         blockGroupName = currentDecision.groupName;
+      }
+      const staysOnAccount = !recoveringScheduledBaseline && !currentDecision.crossEngine && !currentDecision.crossLocation
+        && !currentDecision.crossAccount && currentDecision.target.providerId === row.providerId;
+      if (!staysOnAccount && ports.isAwaitingCodexAccount?.(sessionId, row)) {
+        if (mustBlockOnSwitchFailure) throwReserveBlocked(blockGroupName);
+        if (currentDecision.cause === 'source-disabled' && currentCodexAccountReadRetryIdentity(row)) {
+          throwReserveBlocked(currentDecision.groupName, ['off']);
+        }
+        return { switched: false };
       }
       if (currentDecision.alignment) {
         const alignment = currentDecision.alignment;
@@ -738,6 +818,10 @@ export async function runModelGroupBeforeSend(
         }
       } catch (error) {
         if (hardBlocked || error instanceof ScheduledModelSelectionBusyError) throw error;
+        if (isIpcError(error) && error.code === 'SESSION_RUNNING') {
+          if (mustBlockOnSwitchFailure) throwReserveBlocked(blockGroupName);
+          return { switched: false };
+        }
         if (!canRetryNextCandidate) {
           if (mustBlockOnSwitchFailure) throwReserveBlocked(blockGroupName);
           throw error;

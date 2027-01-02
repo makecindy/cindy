@@ -6,6 +6,7 @@ import {
   type ReviewableAction,
   type ReviewVerdict,
 } from '../shared/auto-review.js';
+import { powerShellReviewCommand } from '../shared/powershell-review-command.js';
 
 export type BuiltinAutoReviewVerdict = ReviewVerdict;
 
@@ -28,44 +29,6 @@ const SAFE_STATEFUL_TOOLS: ReadonlySet<string> = new Set([
 const FILE_WRITE_TOOLS: ReadonlySet<string> = new Set([
   'Write', 'Edit', 'MultiEdit', 'NotebookEdit',
 ]);
-
-function powerShellExecCommand(command: string): string {
-  const trimmed = command.trim();
-  if (!trimmed) return '';
-  return looksLikePowerShellInvocation(trimmed)
-    ? trimmed
-    : `pwsh -Command ${quoteAsSingleShellToken(trimmed)}`;
-}
-
-function quoteAsSingleShellToken(text: string): string {
-  return `'${text.replaceAll("'", `'"'"'`)}'`;
-}
-
-function looksLikePowerShellInvocation(command: string): boolean {
-  const withoutOperator = command.replace(/^(?:&{1,2}|\.(?=[\s'"]))\s*/, '');
-  const target = leadingShellToken(withoutOperator);
-  return target !== null && isPowerShellExecutable(target.value);
-}
-
-function leadingShellToken(text: string): { value: string; length: number } | null {
-  const quote = text[0];
-  if (quote === '"' || quote === "'") {
-    for (let i = 1; i < text.length; i++) {
-      if (text[i] !== quote) continue;
-      if (text[i + 1] === quote) { i++; continue; }
-      return { value: text.slice(1, i).replaceAll(quote + quote, quote), length: i + 1 };
-    }
-    return null;
-  }
-  const match = /^\S+/.exec(text);
-  return match ? { value: match[0], length: match[0].length } : null;
-}
-
-function isPowerShellExecutable(token: string): boolean {
-  const base = token.split(/[\\/]/).pop() ?? '';
-  const stem = base.replace(/\.exe$/i, '').toLowerCase();
-  return stem === 'pwsh' || stem === 'powershell';
-}
 
 function extractFilePath(toolName: string, input: unknown): string | undefined {
   const obj = input as Record<string, unknown> | null;
@@ -133,7 +96,7 @@ export function normalizeBuiltinToolForAutoReview(
     return { kind: 'exec', command: extractCommand(input) };
   }
   if (toolName === 'PowerShell') {
-    return { kind: 'exec', command: powerShellExecCommand(extractCommand(input)) };
+    return { kind: 'exec', command: powerShellReviewCommand(extractCommand(input)) };
   }
   if (toolName === 'WebFetch' || toolName === 'WebSearch') {
     return {

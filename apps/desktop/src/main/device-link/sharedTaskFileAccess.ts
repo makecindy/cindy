@@ -1,6 +1,7 @@
 import { parseFsWatchTopic } from '@cindy/device-link';
 import { getSessionFsSnapshot } from '../localDb/sessionFsSnapshot.js';
 import { normalizeWorkingDirForStorage } from '../../shared/workingDir.js';
+import { openSharedTaskPathScope, rememberSharedTaskWatchScope } from './sharedTaskPathScope.js';
 import { MAX_SHARED_TASK_TOPICS, sharedTaskWorkdirGeneration, type SharedTaskPeerCapture } from './sharedTaskDispatch.js';
 
 function deny(): never { throw new Error('[PERMISSION_DENIED] Working directory does not belong to this shared task'); }
@@ -32,10 +33,14 @@ export async function admitSharedTaskFsWatchTopics(
   if (watched.size === 0) return { topics: [...topics], verified: new Set(), isFresh };
   const own = capture.isCurrent() && capture.authorize('file.read') ? await sharedTaskWorkdir(capture) : null;
   const verified = new Set<string>();
-  if (own && capture.isCurrent()) {
+  const scope = own && !own.remoteHostId ? await openSharedTaskPathScope(own.recorded) : null;
+  if (own && capture.isCurrent() && scope?.accepts('') !== false) {
     const allowed = new Set([own.recorded, own.workingDir]);
     for (const topic of watched) {
-      if (allowed.has(parseFsWatchTopic(topic)!)) verified.add(topic);
+      const workdir = parseFsWatchTopic(topic)!;
+      if (!allowed.has(workdir)) continue;
+      rememberSharedTaskWatchScope(capture.author.sessionId, workdir, scope);
+      verified.add(topic);
     }
   }
   return { topics: topics.filter((topic) => typeof topic !== 'string' || !watched.has(topic) || verified.has(topic)), verified, isFresh };

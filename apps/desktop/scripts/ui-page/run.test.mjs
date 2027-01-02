@@ -5,11 +5,36 @@ import path from 'node:path';
 import { expect, test, vi } from 'vitest';
 import { _electron } from 'playwright-core';
 import { runPlan } from './run.mjs';
+import { buildPage } from './build.mjs';
 
 vi.mock('playwright-core', () => ({ chromium: {}, _electron: { launch: vi.fn() } }));
-vi.mock('./build.mjs', async (original) => ({ ...(await original()), buildPage: async () => ({}) }));
+vi.mock('./build.mjs', async (original) => ({ ...(await original()), buildPage: vi.fn(async () => ({})) }));
+
+test('a stopped launch never builds later pages or stores bundles on the plan', async () => {
+  const temp = await mkdtemp(path.join(os.tmpdir(), 'ui-run-'));
+  try {
+    vi.stubEnv('ELECTRON_OVERRIDE_DIST_PATH', temp);
+    vi.mocked(buildPage).mockClear();
+    _electron.launch.mockRejectedValueOnce(new Error('stop at launch'));
+    const pages = ['first', 'second'].map(name => ({
+      definition: { name },
+      variants: [{ viewport: { width: 640, height: 480 } }],
+    }));
+    const summary = await runPlan({ pages }, { engine: 'electron', mode: 'check', output: temp });
+    expect(summary.status).toBe('failed');
+    expect(summary.errors.join(' ')).toContain('stop at launch');
+    expect(buildPage).toHaveBeenCalledExactlyOnceWith(pages[0].definition, undefined, 'electron');
+    expect(summary.pages.map(page => page.name)).toEqual(['first']);
+    for (const page of pages) expect(page).not.toHaveProperty('bundles');
+    expect(summary.cleanup.scratchRemoved).toBe(true);
+  } finally {
+    vi.unstubAllEnvs();
+    await rm(temp, { recursive: true, force: true });
+  }
+});
 
 test('each failed Electron launch removes its own home and leaves the parent untouched', async () => {
+  _electron.launch.mockClear();
   const temp = await mkdtemp(path.join(os.tmpdir(), 'ui-run-'));
   const parent = await mkdtemp(path.join(temp, 'parent-'));
   const sentinel = path.join(parent, 'sentinel');

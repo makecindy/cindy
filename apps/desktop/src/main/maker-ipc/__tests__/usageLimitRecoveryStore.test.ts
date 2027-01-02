@@ -78,6 +78,15 @@ describe('durable quota waiting', () => {
     expect(h.create().readAll()).toEqual([]);
   });
 
+  it('preserves the account-switch marker across restart and leaves older waits unchanged', async () => {
+    const h = fixture(), store = h.create();
+    await store.save({ ...h.record, accountSwitch: true });
+    expect(h.create().readAllStrict()).toEqual([{ ...h.record, accountSwitch: true }]);
+    expect(await store.take(h.record.sessionId, h.record.id)).toBe(true);
+    await store.save(h.record);
+    expect(h.create().readAllStrict()).toEqual([h.record]);
+  });
+
   it('persists cancellation without deleting a newer wait or crossing accounts', async () => {
     const h = fixture(); const store = h.create();
     await store.save(h.record);

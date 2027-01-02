@@ -38,6 +38,7 @@ export interface HostImRegionalProductionPorts {
   publicKey(): KeyObject | undefined;
   telegram(): OfferInputs['telegram'];
   subscribeOwnerStop?: (listener: () => void) => () => void;
+  onTeammatesReady?(): void;
   offerPatch?(offer: BaseOffer): Partial<ImRegionalAssemblyOffer>;
 }
 
@@ -100,6 +101,7 @@ export function createHostImRegionalProduction(ports: HostImRegionalProductionPo
       teammatesDrained: row => row.phase === 'active'
         && row.target === ports.instanceId
         && row.source === base.peerInstance,
+      onTeammatesReady: ports.onTeammatesReady,
       ...(patched ?? {}),
     };
   }
@@ -178,6 +180,7 @@ export interface HostImRegionalProductionLifecycle {
     windowKey: RegionalWindowKeySource | KeyObject | undefined,
   ): () => ReturnType<HostImRegionalProduction['endpoint']>;
   isAttachedHost(): boolean;
+  onTeammatesReady(listener: () => void): void;
   startOwner(input: { credentials: ImRegionalRuntimePorts['credentials']; current(): boolean }): ImRegionalOwnerAttachment | undefined;
   closeOwner(): Promise<void>;
   disposeListeners(): void;
@@ -194,6 +197,7 @@ export function createHostImRegionalProductionLifecycle(
   let production: HostImRegionalProduction | null = null;
   const unsubscribers: Array<() => void> = [];
   let listenersAttached = false;
+  let teammatesReady = () => {};
 
   function ensureProduction(): HostImRegionalProduction | null {
     if (production) return production;
@@ -214,6 +218,7 @@ export function createHostImRegionalProductionLifecycle(
       publicKey: () => windowKey.read(),
       telegram: ports.telegram,
       subscribeOwnerStop: ports.subscribeOwnerStop,
+      onTeammatesReady: () => teammatesReady(),
       offerPatch: ports.offerPatch,
     });
     production = instance;
@@ -253,6 +258,7 @@ export function createHostImRegionalProductionLifecycle(
       return () => instance?.endpoint();
     },
     isAttachedHost: () => boundInstanceId !== null,
+    onTeammatesReady(listener) { teammatesReady = listener; },
     startOwner(input) {
       const instance = ensureProduction();
       if (!instance || !ports.confirmations()) return undefined;

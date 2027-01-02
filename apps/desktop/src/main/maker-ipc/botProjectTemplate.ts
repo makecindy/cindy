@@ -6,6 +6,8 @@ import { canonicalJson, COMPANION_VALUE_MAX_BYTES } from '../companion-cloud/upl
 import { BOT_SKILL_MAX_BODY_BYTES, parseBotSkillFile, withBotSkillWrite } from './botSkillStore.js';
 import { PROJECT_SETTINGS_GUIDE, PROJECT_SETTINGS_PATH, isStandardProjectSkill } from './botProjectSettingsGuide.js';
 import { GROUP_REQUEST_GUIDANCE, GROUP_TEAMMATE_PROJECT_GUIDANCE } from './groupCollaborationSkillContent.js';
+import { readWorkspaceText } from './workspaceTextFile.js';
+import { trackManualTeammateWrite } from './memoryTidyWriteActivityCore.js';
 
 export const TEAMMATE_TEMPLATE_VERSION = 15;
 export const TEAMMATE_TEMPLATE_RECORD = path.join('.cindy', 'template.json');
@@ -347,7 +349,8 @@ export async function applyTeammateTemplate(workspace: string, displayName: stri
 async function applyTemplateFiles(workspace: string, version: number, files: Record<string, string>,
   readPrevious?: ReadPreviousTemplate, assertWritable?: () => void): Promise<boolean> {
   assertWritable?.();
-  const writeTemplate = (file: string, content: string) => write(file, content, assertWritable);
+  const writeTemplate = (file: string, content: string) =>
+    trackManualTeammateWrite({ workspace }, () => write(file, content, assertWritable));
   if (await throughLink(workspace, TEAMMATE_TEMPLATE_RECORD)) return false;
   const recordPath = path.join(workspace, TEAMMATE_TEMPLATE_RECORD);
   const recordText = await readText(recordPath);
@@ -359,8 +362,10 @@ async function applyTemplateFiles(workspace: string, version: number, files: Rec
   let projectChanged = false;
   for (const relative of ['AGENTS.md', 'AGENTS.override.md', 'CLAUDE.md']) {
     if (await throughLink(workspace, relative)) continue;
-    const current = await readText(path.join(workspace, relative));
-    if (current === null || (relative === 'CLAUDE.md' && /(?:^|\s)@AGENTS\.md(?:\s|$)/.test(current))) continue;
+    const existing = await readWorkspaceText(path.join(workspace, relative));
+    if (existing.state !== 'text') continue;
+    const current = existing.text;
+    if (relative === 'CLAUDE.md' && /(?:^|\s)@AGENTS\.md(?:\s|$)/.test(current)) continue;
     if (relative === 'AGENTS.md' && record?.files[relative] === hash(current) && record.version < version) continue;
     const missing = [
       !current.includes('<!-- project-memory -->') && MEMORY_ROUTE,

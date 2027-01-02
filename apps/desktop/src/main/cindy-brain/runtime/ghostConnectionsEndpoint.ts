@@ -1,3 +1,4 @@
+import { credentialErrorCode } from '../../secrets/ghostSecretStoreCore.js';
 import { GhostKvError } from '../ghostKvStore.js';
 import { assertGhostProtocolTargetCurrent, GhostProtocolTargetChangedError } from './ghostProtocolTargetGuard.js';
 import { GHOST_SECRET_VALUE_MAX_CHARS } from './ghostSecretsEndpoint.js';
@@ -228,7 +229,7 @@ export async function handleGhostConnectionsRequest(args: {
       return { status: 204 };
     } catch (err) {
       if (err instanceof GhostProtocolTargetChangedError) return { status: 403 };
-      log?.warn('ghost connections 删除连接意外失败', { ghostId, declKey, err: String(err) });
+      log?.warn('ghost connections 删除连接意外失败', { ghostId, declKey, stage: 'remove', code: credentialErrorCode(err) });
       return { status: 500 };
     }
   }

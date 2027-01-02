@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { guestPolicySkipped } from '../../shared/__tests__/guestPolicyProbe';
 import type { IMMessageEvent } from '@cindy/im';
 
 import { setMainLocale } from '../../../i18n.desktop';
@@ -121,6 +122,34 @@ describe('Telegram group history access scope', () => {
     }
   });
 
+  it('resolves connectedChatForLane only for the matching live companion bot group and topic routes', () => {
+    const status = vi.fn().mockReturnValue({ kind: 'connected', appId: '777' });
+    const owner = vi.fn().mockReturnValue('123');
+    const adapter = buildTelegramAdapter(
+      { getStatus: status, getOwnerUserId: owner } as never,
+      {} as never,
+      { companionBotId: 'bot-mimi' },
+    );
+    expect(adapter.connectedChatForLane?.('bot-mimi', 'im:telegram:777:g:-1001')).toBe('g/-1001');
+    expect(adapter.connectedChatForLane?.('bot-mimi', 'im:telegram:777:g:-1001:t:42')).toBe('g/-1001/42');
+    for (const [bot, key] of [
+      ['other', 'im:telegram:777:g:-1001'],
+      ['bot-mimi', 'im:telegram:778:g:-1001'],
+      ['bot-mimi', 'im:telegram:777:dm:555'],
+      ['bot-mimi', 'im:telegram:777:g:not-numeric'],
+      ['bot-mimi', 'im:telegram:777:g:-1001:t:x'],
+      ['bot-mimi', 'im:telegram:777:g:-1001:t:'],
+      ['bot-mimi', `im:telegram:official:${'a'.repeat(64)}`],
+    ] as const) {
+      expect(adapter.connectedChatForLane?.(bot, key)).toBeUndefined();
+    }
+    owner.mockReturnValue('');
+    expect(adapter.connectedChatForLane?.('bot-mimi', 'im:telegram:777:g:-1001')).toBeUndefined();
+    owner.mockReturnValue('123');
+    status.mockReturnValue({ kind: 'disconnected' });
+    expect(adapter.connectedChatForLane?.('bot-mimi', 'im:telegram:777:g:-1001')).toBeUndefined();
+  });
+
   it('keeps owner-triggered group turns unrestricted while enforcing policy on guests', () => {
     const groupEvent = {
       messageId: 'm-policy',
@@ -138,7 +167,7 @@ describe('Telegram group history access scope', () => {
       confirmationSurface: 'channel',
     });
     expect(ownerPolicy).toBeUndefined();
-    expect(adapter.turnPolicyOptionalForMode?.('bypassPermissions', guestPolicy!)).toBe(false);
+    expect(guestPolicySkipped(adapter, 'telegram', 'bypassPermissions')).toBe(false);
   });
 
   it('settings bot: a teammate chosen in 谁来回复 takes effect per message and can be switched back', () => {
@@ -156,12 +185,12 @@ describe('Telegram group history access scope', () => {
     } as unknown as IMMessageEvent;
     expect(adapter.turnPermissionPolicyFor?.(ownerTurn)).toBeUndefined();
     const guestPersonal = adapter.turnPermissionPolicyFor?.(guestTurn);
-    expect(adapter.turnPolicyOptionalForMode?.('bypassPermissions', guestPersonal!)).toBe(false);
+    expect(guestPolicySkipped(adapter, 'telegram', 'bypassPermissions')).toBe(false);
     companion = 'bot-mimi';
     expect(adapter.turnPermissionPolicyFor?.(ownerTurn)).toBeUndefined();
-    expect(adapter.turnPolicyOptionalForMode?.('bypassPermissions', guestPersonal!)).toBe(true);
+    expect(guestPolicySkipped(adapter, 'telegram', 'bypassPermissions')).toBe(true);
     companion = null;
-    expect(adapter.turnPolicyOptionalForMode?.('bypassPermissions', guestPersonal!)).toBe(false);
+    expect(guestPolicySkipped(adapter, 'telegram', 'bypassPermissions')).toBe(false);
   });
 
   it('teammate bot: owner turns carry no policy, guest turns confirm destructive calls only, Full access wins', () => {
@@ -185,9 +214,9 @@ describe('Telegram group history access scope', () => {
     });
     expect(guestPolicy!.forceConfirmToolCall('Bash', { command: 'rm -rf dist' })).toBe(true);
     expect(guestPolicy!.forceConfirmToolCall('Write', { file_path: 'a.md', content: 'x' })).toBe(false);
-    expect(teammate.turnPolicyOptionalForMode?.('bypassPermissions', guestPolicy!)).toBe(true);
-    expect(teammate.turnPolicyOptionalForMode?.('auto', guestPolicy!)).toBe(false);
-    expect(teammate.turnPolicyOptionalForMode?.('ask', guestPolicy!)).toBe(false);
+    expect(guestPolicySkipped(teammate, 'telegram', 'bypassPermissions')).toBe(true);
+    expect(guestPolicySkipped(teammate, 'telegram', 'auto')).toBe(false);
+    expect(guestPolicySkipped(teammate, 'telegram', 'ask')).toBe(false);
   });
 
   it('does not attach a group confirmation policy to DMs', () => {

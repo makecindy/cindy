@@ -13,6 +13,7 @@ export type UtilityModelPricing = {
 };
 
 export type UtilityModelProfile = {
+  supportsImageInput?: boolean;
   id: string;
   model: string;
   transport: UtilityModelTransport;
@@ -36,6 +37,7 @@ export const UTILITY_MODEL_PROFILES = {
   'codex-gpt-5.4-mini': {
     id: 'codex-gpt-5.4-mini',
     model: 'gpt-5.4-mini',
+    supportsImageInput: true,
     transport: 'codex-responses',
     auth: 'codex',
     settingsTab: 'providers',
@@ -57,6 +59,7 @@ export const UTILITY_MODEL_PROFILES = {
   'litellm-gpt-5.4-mini': {
     id: 'litellm-gpt-5.4-mini',
     model: 'gpt-5.4-mini',
+    supportsImageInput: true,
     transport: 'litellm-chat-completions',
     auth: 'api-key',
     settingsTab: 'providers',

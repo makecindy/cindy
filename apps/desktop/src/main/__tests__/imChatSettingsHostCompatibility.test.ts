@@ -77,6 +77,12 @@ it.each(['old', 'partial', 'mismatch', 'current'])('negotiates Feishu settings w
   } finally { f.close(); }
 });
 
+const currentV3 = new Map(current);
+for (const key of original.keys()) {
+  const entry = findHostIpcEntry(key + ':v3')!;
+  currentV3.set(entry.channel, hostIpcFingerprint(entry));
+}
+
 it('leaves non-Feishu groups on the original channels even when v2 is available', async () => {
   const f = fixture(current);
   try {
@@ -85,4 +91,23 @@ it('leaves non-Feishu groups on the original channels even when v2 is available'
     await f.invoke('resume-members', ['telegram', '-1001', null]);
     expect(f.calls).toEqual([...original.keys()]);
   } finally { f.close(); }
+});
+
+it('negotiates v3 across all channels including imessage and fails closed on older hosts for v3-only fields', async () => {
+  const f3 = fixture(currentV3);
+  try {
+    await f3.invoke('list', ['imessage', { connectionId: 'a1b2c3d4e5f6' }]);
+    await f3.invoke('set', ['telegram', '-1001', { memberPermission: 'all', groupActivation: 'always' }, null, 'a1b2c3d4e5f6']);
+    await f3.invoke('resume-members', ['feishu', 'oc_group', null, 'a1b2c3d4e5f6']);
+    expect(f3.calls).toEqual([...original.keys()].map(name => name + ':v3'));
+  } finally { f3.close(); }
+
+  const f2 = fixture(current);
+  try {
+    await expect(f2.invoke('list', ['imessage', {}])).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    await expect(f2.invoke('list', ['feishu', { connectionId: 'a1b2c3d4e5f6' }])).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    await expect(f2.invoke('set', ['feishu', 'oc_group', { memberPermission: 'all' }, null])).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    await expect(f2.invoke('set', ['telegram', '-1001', { groupActivation: 'always' }, null])).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    expect(f2.calls).toEqual([]);
+  } finally { f2.close(); }
 });

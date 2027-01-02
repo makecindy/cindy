@@ -6,16 +6,10 @@ import type { DataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
 import type { AuthorVisibilityAudience } from '../../shared/pluginAuthor.js';
 import type {
   PluginPublisherConfirmDecision,
+  PluginPublisherConfirmPayload,
   PublisherAudienceContext,
 } from '../../shared/pluginPublisher.js';
-import type { PluginPublisherConfirmFacts } from './types.js';
-
-export interface PluginPublisherConfirmRequest {
-  requestId: string;
-  ownerStamp: DataOwnerPushStamp;
-  facts: PluginPublisherConfirmFacts;
-  audience: PublisherAudienceContext;
-}
+export type PluginPublisherConfirmRequest = PluginPublisherConfirmPayload;
 
 export interface MobileConfirmTarget {
   sessionId: string;
@@ -39,7 +33,7 @@ export class PluginPublisherConfirmBridge {
 
   request(
     requesterId: number,
-    facts: PluginPublisherConfirmFacts,
+    facts: PluginPublisherConfirmPayload['facts'],
     ownerStamp: DataOwnerPushStamp,
     send: (request: PluginPublisherConfirmRequest) => boolean,
     signal?: AbortSignal,
@@ -50,16 +44,16 @@ export class PluginPublisherConfirmBridge {
     const requestId = randomUUID();
     return new Promise<PluginPublisherConfirmDecision>((resolve) => {
       const onAbort = (): void => this.settle(requestId, { confirmed: false });
-      const request: MobilePluginPublishRequest = { kind: 'plugin_publish_confirm', requestId, facts, audience };
-      const session = mobile && { sessionId: mobile.sessionId, request, ownerStamp, dismiss: () => mobile.dismiss(requestId) };
+      const session = mobile && 'version' in facts ? {
+        sessionId: mobile.sessionId, ownerStamp, dismiss: () => mobile.dismiss(requestId),
+        request: { kind: 'plugin_publish_confirm' as const, requestId, facts, audience },
+      } : undefined;
       this.pending.set(requestId, { requesterId, audience, resolve, signal, onAbort, mobile: session });
       signal?.addEventListener('abort', onAbort, { once: true });
       let delivered = false;
       try {
         delivered = send({ requestId, ownerStamp, facts, audience });
-        if (mobile) {
-          delivered = mobile.show(request) || delivered;
-        }
+        if (mobile && session) delivered = mobile.show(session.request) || delivered;
       } finally {
         if (!delivered) this.settle(requestId, { confirmed: false });
       }
@@ -79,6 +73,7 @@ export class PluginPublisherConfirmBridge {
     const accepted = confirmed === true;
     this.settle(requestId, {
       confirmed: accepted,
+      ...(confirmed === false ? { cancelled: true } : {}),
       ...(accepted && pending.audience.kind === 'editable' && visibilityAudience
         ? { visibilityAudience }
         : {}),
@@ -108,7 +103,7 @@ export class PluginPublisherConfirmBridge {
         } catch { return false; }
       } else if (decision.visibilityAudience !== undefined) return false;
     }
-    this.settle(requestId, { confirmed: decision.confirmed, visibilityAudience });
+    this.settle(requestId, decision.confirmed ? { confirmed: true, visibilityAudience } : { confirmed: false, cancelled: true });
     return true;
   }
 

@@ -24,7 +24,6 @@ const FORBIDDEN_RELATIONSHIP_TERMS = [
 ];
 
 const RELATIONSHIP_RULE_DOCS = new Set([
-  'AGENTS.md',
   'docs/product-rules/core-product-principles.md',
   'docs/design-rules/DESIGN.md',
   'docs/dev-rules/maker-core-and-agent-behavior.md',

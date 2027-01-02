@@ -1,19 +1,32 @@
 package app.cindy.incomingshare
 
+import android.app.Activity
 import android.content.ClipData
 import android.content.Intent
 import android.net.Uri
+import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
 import java.io.File
+import expo.modules.kotlin.Promise
 import expo.modules.kotlin.functions.Coroutine
+import expo.modules.kotlin.functions.Queues
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import expo.modules.kotlin.exception.CodedException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.withContext
 import java.io.IOException
 
 class CindyIncomingShareModule : Module() {
+  private data class PendingSave(val promise: Promise, val source: File)
+
+  private var pendingSave: PendingSave? = null
+  private val saveRequestCode = 48174
+  private val saveScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
   private fun slot(): IncomingShareSlot =
     IncomingShareSlot.forContext(requireNotNull(appContext.reactContext))
 
@@ -107,6 +120,83 @@ class CindyIncomingShareModule : Module() {
 
     Function("getShareContainerUri") {
       Uri.fromFile(slot().containerDir).toString()
+    }
+
+    AsyncFunction("saveFileAs") { sourceUri: String, fileName: String, mimeType: String?, promise: Promise ->
+      when {
+        pendingSave != null -> promise.reject("ERR_FILE_SAVE_BUSY", "Another file save is already in progress", null)
+        else -> {
+          try {
+            val context = requireNotNull(appContext.reactContext)
+            val uri = Uri.parse(sourceUri)
+            require(uri.scheme == "file") { "Expected a local file" }
+            val source = FileSaveSupport.resolveSourceFile(
+              File(context.cacheDir, "remote-media-share"),
+              uri.path,
+            )
+            val activity = requireNotNull(appContext.currentActivity)
+            pendingSave = PendingSave(promise, source)
+            val request = FileSaveSupport.resolveSaveRequest(mimeType, fileName) { extension ->
+              MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension)
+            }
+            val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+              addCategory(Intent.CATEGORY_OPENABLE)
+              type = request.mimeType
+              putExtra(Intent.EXTRA_TITLE, request.title)
+            }
+            activity.startActivityForResult(intent, saveRequestCode)
+          } catch (error: Exception) {
+            pendingSave = null
+            promise.reject("ERR_FILE_SAVE_OPEN", "Unable to open the save picker", error)
+          }
+        }
+      }
+    }.runOnQueue(Queues.MAIN)
+
+    OnActivityResult { _, result ->
+      if (result.requestCode != saveRequestCode) return@OnActivityResult
+      val pending = pendingSave ?: return@OnActivityResult
+      pendingSave = null
+      if (result.resultCode != Activity.RESULT_OK) {
+        pending.promise.resolve("cancelled")
+        return@OnActivityResult
+      }
+      val target = result.data?.data
+      if (target == null) {
+        pending.promise.reject("ERR_FILE_SAVE_FAILED", "Save destination was not returned", null)
+        return@OnActivityResult
+      }
+      val context = appContext.reactContext
+      if (context == null) {
+        pending.promise.reject("ERR_FILE_SAVE_FAILED", "App context is unavailable", null)
+        return@OnActivityResult
+      }
+      FileSaveSupport.launchSave(
+        scope = saveScope,
+        source = pending.source,
+        openOutput = { context.contentResolver.openOutputStream(target, "w") },
+        openInput = { pending.source.inputStream() },
+        deleteTarget = { FileSaveSupport.deleteCreatedDocument(context.contentResolver, target) },
+        onSaved = {
+          withContext(Dispatchers.Main) { pending.promise.resolve("saved") }
+        },
+        onFailed = { error ->
+          withContext(Dispatchers.Main) {
+            pending.promise.reject("ERR_FILE_SAVE_FAILED", "Unable to save the file", error)
+          }
+        },
+        onClosed = {
+          withContext(Dispatchers.Main) {
+            pending.promise.reject("ERR_FILE_SAVE_CLOSED", "File save was closed", null)
+          }
+        },
+      )
+    }
+
+    OnDestroy {
+      pendingSave?.promise?.reject("ERR_FILE_SAVE_CLOSED", "File save was closed", null)
+      pendingSave = null
+      saveScope.cancel()
     }
   }
 }

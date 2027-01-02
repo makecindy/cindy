@@ -4,6 +4,7 @@ import { LegendList, type LegendListRef } from '@legendapp/list/react-native';
 import { Bot, Crown, File, FileImage, Forward, Ghost, MessageSquare, Send } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
 import { Text } from '@/components/AppText';
+import { useStableCallback } from '@/hooks/useStableCallback';
 import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { fontWeight, iconSize, iconStroke, lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
 import { messageBubbleBase, userMessageBubble } from './messageBubbleStyles';
@@ -46,12 +47,29 @@ export function MyQuestionsList({ model, currentId, scrollProps }: {
   currentId?: string;
   scrollProps: Pick<ScrollViewProps, 'style' | 'contentContainerStyle' | 'keyboardShouldPersistTaps' | 'testID'>;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
   const { colors: bubble } = useUserBubbleAppearance();
   const loadErrorText = model.loadError
     ? t(model.loadError === 'retry' ? 'session.questions.loadFailed' : 'session.questions.indexUnavailable') : null;
+  const onLoadEarlier = useStableCallback(model.onLoadEarlier);
+  const onJump = useStableCallback(model.onJump);
+  const bubbleBackground = bubble?.background;
+  const bubbleBorder = bubble?.border;
+  const language = i18n?.language;
+  const listExtraData = useMemo(
+    () => ({
+      loadingEarlier: model.loadingEarlier,
+      loadErrorText,
+      currentId,
+      colors,
+      bubbleBackground,
+      bubbleBorder,
+      language,
+    }),
+    [model.loadingEarlier, loadErrorText, currentId, colors, bubbleBackground, bubbleBorder, language],
+  );
   useEffect(() => {
     if (loadErrorText && Platform.OS === 'ios') {
       AccessibilityInfo.announceForAccessibilityWithOptions(loadErrorText, { queue: true });
@@ -65,6 +83,7 @@ export function MyQuestionsList({ model, currentId, scrollProps }: {
     {...scrollProps}
     ref={ref}
     data={rows}
+    extraData={listExtraData}
     keyExtractor={row => 'earlier' in row ? 'earlier' : row.clientId}
     estimatedItemSize={44}
     recycleItems={false}
@@ -82,7 +101,7 @@ export function MyQuestionsList({ model, currentId, scrollProps }: {
         <>
           <Pressable style={styles.earlier} accessibilityRole="button" testID="session.myQuestions.loadEarlier"
             disabled={model.loadingEarlier} accessibilityState={{ disabled: model.loadingEarlier, busy: model.loadingEarlier }}
-            onPress={() => { hasInteracted.current = true; model.onLoadEarlier(); }}>
+            onPress={() => { hasInteracted.current = true; onLoadEarlier(); }}>
             <Text style={styles.actionText}>{t(model.loadingEarlier ? 'session.questions.loading' : 'session.questions.loadEarlier')}</Text>
           </Pressable>
           {loadErrorText ? <Text style={styles.loadError} accessibilityRole="alert" testID="session.myQuestions.loadError">{loadErrorText}</Text> : null}
@@ -124,7 +143,7 @@ export function MyQuestionsList({ model, currentId, scrollProps }: {
           accessibilityRole="button" accessibilityLabel={[...headings.map(heading => heading.label), answerLabel, preview].filter(Boolean).join(' · ')}
           accessibilityState={{ selected: current }}
           accessibilityHint={current ? t('session.questions.current') : undefined}
-          testID={`session.myQuestions.row.${item.clientId}`} onPress={() => model.onJump(item.clientId)}>
+          testID={`session.myQuestions.row.${item.clientId}`} onPress={() => onJump(item.clientId)}>
           <View style={[styles.marker, current && { backgroundColor: colors.textPrimary }]} />
           {item.isOwn && !answerLabel ? ownBubble : <View style={styles.other}>
             {!item.isOwn && headings.length ? <View style={styles.source}>

@@ -9,6 +9,8 @@ import { isUndispatchedRemoteInput, RemoteAgentRemoteError, RemoteAgentRunClient
 import type { RemoteAgentPoller } from '../controller/poller';
 import { ExecutorWorkspace } from '../executor/workspace';
 import { snapshotHandleState } from '../host/runHost';
+import { isUndeliveredSend } from '../undeliveredSend';
+import { isUndeliveredResumeRefusal } from '../../maker-ipc/sharedSessionResumeRecovery';
 import { RemoteTurnTerminalOwnership } from '../turnLifecycle';
 import { noteRemoteSendFailure, remoteSendDiagnosticScope, type RemoteSendFailure } from '../sendDiagnostics';
 
@@ -87,6 +89,45 @@ describe('remote stream close settles the product turn', () => {
     try {
       await expect(f.controller.handle.send({ type: 'user', content: 'not sent' })).rejects.toBe(error);
       expect(f.invoke).not.toHaveBeenCalled();
+    } finally { await f.session.close(); }
+  });
+
+  it('proves a resume refusal on reconnect happened before the input was written', async () => {
+    const error = new Error('[REMOTE_AGENT_INVALID] this conversation cannot be resumed on this computer');
+    const f = fixture('codex', error);
+    try {
+      await expect(f.session.send('not sent')).rejects.toBe(error);
+      expect(isUndeliveredResumeRefusal(error)).toBe(true);
+      expect(f.invoke).not.toHaveBeenCalled();
+    } finally { await f.session.close(); }
+  });
+
+  const SHARE_UNAVAILABLE = '[REMOTE_AGENT_SHARE_UNAVAILABLE] the shared provider is not available right now';
+
+  it('marks a send as undelivered when the shared computer cannot be reached before writing', async () => {
+    const error = new Error(SHARE_UNAVAILABLE);
+    const f = fixture('codex', error);
+    try {
+      await expect(f.session.send('not sent')).rejects.toBe(error);
+      expect(f.invoke).not.toHaveBeenCalled();
+      expect(isUndeliveredSend(error)).toBe(true);
+    } finally { await f.session.close(); }
+  });
+
+  it.each([
+    { stage: 'before writing', written: false, inFlight: undefined, undelivered: true },
+    { stage: 'after writing', written: true, inFlight: undefined, undelivered: false },
+    { stage: 'with an in-flight failure', written: false, inFlight: true, undelivered: false },
+  ])('reports whether a refused send was delivered $stage', async ({ written, inFlight, undelivered }) => {
+    const f = fixture();
+    try {
+      f.invoke.mockImplementationOnce(async (_args, options) => {
+        if (written) options?.beforeDispatch?.();
+        throw Object.assign(new Error(SHARE_UNAVAILABLE), inFlight === undefined ? {} : { inFlight });
+      });
+      const failure = await f.session.send('maybe sent').then(() => null, (error: unknown) => error);
+      expect(String(failure)).toContain('REMOTE_AGENT_SHARE_UNAVAILABLE');
+      expect(isUndeliveredSend(failure)).toBe(undelivered);
     } finally { await f.session.close(); }
   });
 
@@ -916,6 +957,83 @@ describe('remote Plan execution state across proxyHandle and runHost', () => {
       expect(session.stablePlanModeState?.enabled).toBe(true);
     } finally {
       await session.close();
+    }
+  });
+
+  it('notifies onExecutionPlanMode from incoming executionPlanMode snapshots without conflating armed planMode', async () => {
+    const observedExecutionPlanModes: Array<boolean | null> = [];
+    const client = new RemoteAgentRunClient('run-1', {
+      invoke: vi.fn(async () => ({})),
+      unregister: vi.fn(),
+    } as unknown as RemoteAgentPoller, {
+      onEvent() {}, onState() {}, onClosed() {}, onRequest: async () => ({ type: 'callback' }), onWs() {},
+    }, randomUUID);
+    const controller = createRemoteAgentHandle({
+      client,
+      started: {
+        id: 'sdk-codex',
+        agentKind: 'codex',
+        model: 'gpt-5',
+        shadowDir: '',
+        methods: ['setPlanMode'],
+        state: { planMode: true, executionPlanMode: true, negotiatedCapabilities: planSupportedCaps },
+      },
+      workspace: new ExecutorWorkspace({ workingDir: os.tmpdir() }),
+      recordApproval() {},
+      newId: randomUUID,
+      onExecutionPlanMode: (enabled) => { observedExecutionPlanModes.push(enabled); },
+      dispose: async () => undefined,
+    });
+    try {
+      expect(observedExecutionPlanModes).toEqual([true]);
+      controller.onState({ planMode: true, executionPlanMode: false });
+      expect(observedExecutionPlanModes).toEqual([true, false]);
+      expect(controller.handle.getPlanMode?.()).toBe(true);
+      expect(controller.handle.getExecutionPlanMode?.()).toBe(false);
+
+      controller.onState({ planMode: false, executionPlanMode: null });
+      expect(observedExecutionPlanModes).toEqual([true, false, null]);
+    } finally {
+      await controller.handle.close();
+    }
+  });
+
+  it('treats explicitly unsupported negotiated planMode capability as inactive for onExecutionPlanMode', async () => {
+    const observedExecutionPlanModes: Array<boolean | null> = [];
+    const client = new RemoteAgentRunClient('run-acp-no-plan', {
+      invoke: vi.fn(async () => ({})),
+      unregister: vi.fn(),
+    } as unknown as RemoteAgentPoller, {
+      onEvent() {}, onState() {}, onClosed() {}, onRequest: async () => ({ type: 'callback' }), onWs() {},
+    }, randomUUID);
+    const controller = createRemoteAgentHandle({
+      client,
+      started: {
+        id: 'sdk-acp-no-plan',
+        agentKind: 'acp',
+        model: 'gemini-4-neon',
+        shadowDir: '',
+        methods: [],
+        state: {
+          planMode: null,
+          executionPlanMode: null,
+          negotiatedCapabilities: {
+            permissionModes: [{ id: 'bypassPermissions' }],
+            planMode: { supported: false, reason: 'sdk-missing' },
+          },
+        },
+      },
+      workspace: new ExecutorWorkspace({ workingDir: os.tmpdir() }),
+      recordApproval() {},
+      newId: randomUUID,
+      onExecutionPlanMode: (enabled) => { observedExecutionPlanModes.push(enabled); },
+      dispose: async () => undefined,
+    });
+    try {
+      expect(observedExecutionPlanModes).toEqual([false]);
+      expect(controller.handle.getExecutionPlanMode?.()).toBeNull();
+    } finally {
+      await controller.handle.close();
     }
   });
 

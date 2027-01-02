@@ -126,6 +126,8 @@ export const publishContextSchema = z.union([
     pluginId: id,
     status: z.string(),
     canEdit: z.literal(true),
+    visibilityRevision: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+    visibilityAuthority: z.enum(['author', 'admin']).optional(),
     visibilityAudience: visibilityAudienceSchema,
     visibilityAudienceMembers: z.array(memberReferenceSchema),
   }),

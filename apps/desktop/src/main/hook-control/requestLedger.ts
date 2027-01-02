@@ -11,9 +11,8 @@ import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFil
 import { companionUnavailableSessionId } from './companionDispatchFailure.js';
 
 const FILE_VERSION = 1;
-const DEFAULT_MAX_ENTRIES = 2_000;
 const MAX_ENTRY_BYTES = 8_000_000;
-const DEFAULT_MAX_FILE_BYTES = 32_000_000;
+export const HOOK_REQUEST_LEDGER_LIMITS = { entries: 2_000, fileBytes: 32_000_000 } as const;
 export const HOOK_TERMINAL_DELIVERY_TTL_MS = 24 * 60 * 60_000;
 
 export function terminalDeliveryExpired(
@@ -89,7 +88,7 @@ function isCompanionUnavailableTerminal(requestId: string, ack: TaskAckPayload, 
     && turnEnd.sessionId === null;
 }
 
-function isTerminalRecord(value: unknown): value is HookTerminalRecord {
+export function isTerminalRecord(value: unknown): value is HookTerminalRecord {
   if (!isRecord(value)) return false;
   if (
     typeof value.connectionId !== 'string' ||
@@ -150,8 +149,8 @@ export function createHookRequestLedger(deps: {
   now?: () => number;
   releaseMedia?: (media: HookMediaReference[]) => Promise<void>;
 }): HookRequestLedger {
-  const maxEntries = Math.max(1, Math.floor(deps.maxEntries ?? DEFAULT_MAX_ENTRIES));
-  const maxFileBytes = Math.max(1_024, Math.floor(deps.maxFileBytes ?? DEFAULT_MAX_FILE_BYTES));
+  const maxEntries = Math.max(1, Math.floor(deps.maxEntries ?? HOOK_REQUEST_LEDGER_LIMITS.entries));
+  const maxFileBytes = Math.max(1_024, Math.floor(deps.maxFileBytes ?? HOOK_REQUEST_LEDGER_LIMITS.fileBytes));
   const pendingTtlMs = Math.max(0, Math.floor(deps.pendingTtlMs ?? HOOK_TERMINAL_DELIVERY_TTL_MS));
   const now = deps.now ?? Date.now;
   let cachedEntries: HookTerminalRecord[] | undefined;

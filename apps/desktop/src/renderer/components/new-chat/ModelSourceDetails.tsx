@@ -57,6 +57,7 @@ type SourceUsage = ProviderUsageSnapshots & {
 };
 const NO_USAGE: ReadonlyMap<string, SourceUsage> = new Map();
 const UsageContext = createContext<ReadonlyMap<string, SourceUsage>>(NO_USAGE);
+const GroupUsageContext = createContext<ReadonlyMap<string, ProviderGroupUsage>>(new Map());
 const ClockContext = createContext(0);
 type RuntimeBalances = ReadonlyMap<AgentKind, DeepSeekAccountUsageSnapshot | null>;
 type BalanceReaders = {
@@ -216,15 +217,8 @@ export function ModelSourceUsageProvider({
   const enabled = scope !== null && !isProviderShareAgentDeviceId(scope.deviceId);
   const deviceId = scope?.deviceId ?? null;
   const selfDeviceId = useOptionalAuthDeviceId();
-  const accountProviders = (enabled ? providers : [])
-    .filter(
-      (provider) =>
-        !isSourceRouteProviderId(provider.id) &&
-        (provider.id === 'anthropic' || provider.id === 'openai' || !!provider.subscriptionPool || !!provider.subscriptionAccountPool) &&
-        provider.auth?.method === 'oauth' &&
-        !provider.subscriptionAccount?.reconnectRequired,
-    )
-    .map((provider) => provider.id);
+  const accountProviders = new Set<string>();
+  const groups = new Map<string, ProviderGroupUsage>();
   const previewPool = scope !== null;
   useEffect(() => {
     if (!enabled) return;
@@ -241,10 +235,17 @@ export function ModelSourceUsageProvider({
     ? providers.reduce<ReactNode>((content, row) => {
         if (isSourceRouteProviderId(row.id)) return content;
         const group = groupUsageOf?.(row.id);
+        if (group) groups.set(row.id, group);
         if (group && (group.kind !== 'running' || !group.usage)) return content;
         const provider = group?.kind === 'running' && group.usage ? group.usage.provider : row;
         const readerDeviceId =
           group?.kind === 'running' && group.usage ? group.usage.scope.deviceId : deviceId;
+        if (
+          (readerDeviceId ?? selfDeviceId) === (deviceId ?? selfDeviceId) &&
+          (provider.id === 'anthropic' || provider.id === 'openai' || provider.subscriptionPool || provider.subscriptionAccountPool) &&
+          provider.auth?.method === 'oauth' &&
+          !provider.subscriptionAccount?.reconnectRequired
+        ) accountProviders.add(provider.id);
         const balanceTarget = localDeepSeekTarget({ provider: row, deviceId, group }, selfDeviceId);
         if (balanceTarget) {
           balanceTargets.set(row.id, balanceTarget);
@@ -288,16 +289,18 @@ export function ModelSourceUsageProvider({
     <ModelPickerAccountProvider
       enabled={previewPool}
       taskId={scope?.taskId}
-      providerIds={accountProviders}
+      providerIds={[...accountProviders]}
       deviceId={deviceId === selfDeviceId ? null : deviceId}
     >
-      <ClockContext.Provider value={nowMs}>
-        {isolated ? (
-          <UsageContext.Provider value={NO_USAGE}>{withBalanceReaders}</UsageContext.Provider>
-        ) : (
-          withBalanceReaders
-        )}
-      </ClockContext.Provider>
+      <GroupUsageContext.Provider value={groups}>
+        <ClockContext.Provider value={nowMs}>
+          {isolated ? (
+            <UsageContext.Provider value={NO_USAGE}>{withBalanceReaders}</UsageContext.Provider>
+          ) : (
+            withBalanceReaders
+          )}
+        </ClockContext.Provider>
+      </GroupUsageContext.Provider>
     </ModelPickerAccountProvider>
   );
 }
@@ -458,6 +461,16 @@ function modelSourceQuota(
 
 export function useModelSourceUsage(providerId: string) { return useContext(UsageContext).get(providerId); }
 
+export function useModelSourceGroup(providerId: string) { return useContext(GroupUsageContext).get(providerId); }
+
+export function useModelSourceAccount(providerId: string, deviceId?: string | null) {
+  const sourceGroup = useModelSourceGroup(providerId);
+  const group = deviceId === undefined ? sourceGroup : undefined;
+  const member = group?.kind === 'running' ? group.usage : null;
+  const account = useModelPickerAccount(member?.provider.id ?? providerId, member ? member.scope.deviceId : deviceId);
+  return { account: group && !member ? null : account, group, member };
+}
+
 export function useModelSourceNow() { return useContext(ClockContext); }
 
 export function ModelSourceDetails({
@@ -491,8 +504,8 @@ export function ModelSourceDetails({
     : null;
   const deepSeekDetails = deepSeek ? buildDeepSeekUsageCard(deepSeek, t, i18n?.resolvedLanguage).details : undefined;
   const nowMs = useContext(ClockContext);
-  const pickerAccount = useModelPickerAccount(providerId);
-  const codex = (pickerAccount?.kind ?? providerId) === 'openai';
+  const { account: pickerAccount, group, member } = useModelSourceAccount(providerId);
+  const codex = (pickerAccount?.kind ?? member?.provider.id ?? providerId) === 'openai';
   const poolParts = pickerAccount?.members?.map((account, index) => {
     const view = modelSourceQuota(
       {
@@ -546,7 +559,7 @@ export function ModelSourceDetails({
         : formatClaudeSubscriptionPlanLabel(account.plan, account.planTier, account.planDisplayName);
     return { percent, title: [name, memberPlan, detail || '—'].filter(Boolean).join(' · ') };
   });
-  const candidateUsage = usages.get(providerId);
+  const candidateUsage = group && !member ? undefined : usages.get(providerId);
   const sourceUsage = deepSeek !== undefined
     || (candidateUsage?.source === 'copilot' && agent && !candidateUsage.copilotAgents.includes(agent))
     ? undefined : candidateUsage;
@@ -631,7 +644,9 @@ export function ModelSourceDetails({
     ? undefined
     : pickerAccount
       ? pickerAccount.identity
-      : accountIdentity;
+      : group
+        ? member?.provider.openAiAccount?.identity?.trim() || member?.provider.subscriptionAccount?.identity?.trim()
+        : accountIdentity;
   const copilotUsage = sourceUsage;
   const copilotDetails = copilotUsage?.source === 'copilot' && copilotUsage.copilot
     ? buildCopilotUsageCard(copilotUsage.copilot, t, nowMs).details : undefined;

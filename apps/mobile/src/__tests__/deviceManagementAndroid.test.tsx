@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, createElement, forwardRef, useImperativeHandle, useRef, type ReactNode } from "react";
+import { act, createElement, forwardRef, useImperativeHandle, useRef, type ReactElement, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MACHINE_STATUS_CHANNEL, PEER_APP_UPDATE_CHANNEL, type DeviceView } from "@cindy/device-link";
@@ -306,6 +306,7 @@ vi.mock("@/device-link/agentNetRuntime", () => ({
   isMobileAgentNetDirectoryPending: () => false,
   mobileAgentNetShouldUseLegacyPeer: () => false,
   subscribeMobileAgentNetDirectory: () => () => {},
+  subscribeMobileAgentNetReachability: () => () => {},
 }));
 vi.mock("@/session/useRemoteCompanionQuery", () => ({
   useRemoteCompanionQuery: (...args: unknown[]) => {
@@ -1040,6 +1041,37 @@ describe("Android device management follows iOS interactions", () => {
       }
     },
   );
+
+  it('opens the same Windows device from the iOS device list and remote desktop toolbar', () => {
+    const { devices, platform } = captured;
+    const windows = { ...updatable('target'), name: 'Windows PC', platform: 'win32' } as DeviceView;
+    captured.devices = [windows];
+    captured.platform = 'ios';
+    captured.push.mockClear();
+    try {
+      renderToStaticMarkup(createElement(DeviceManagementScreen));
+      const row = captured.pressables.find((props) => props.testID === 'deviceManagement.open.target');
+      expect(row).toBeDefined();
+      (row?.onPress as () => void)();
+      expect(captured.push).toHaveBeenLastCalledWith({
+        pathname: '/devices/manage/[deviceId]', params: { deviceId: windows.deviceId },
+      });
+
+      renderToStaticMarkup(createElement(DeviceInformationScreen));
+      const toolbar = captured.header?.rightToolbar as ReactElement<{
+        children: ReactElement<{ accessibilityLabel: string; onPress(): void }>;
+      }>;
+      expect(toolbar.props.children.props.accessibilityLabel).toBe('remoteDesktop.title');
+      toolbar.props.children.props.onPress();
+      expect(captured.push).toHaveBeenLastCalledWith({
+        pathname: '/devices/desktop/[deviceId]', params: { deviceId: windows.deviceId, deviceName: windows.name },
+      });
+    } finally {
+      captured.devices = devices;
+      captured.platform = platform;
+      captured.push.mockClear();
+    }
+  });
 
   it('places remote desktop in the header, moves session import to the manage section, and drops show-tasks on Android and iOS', () => {
     renderToStaticMarkup(createElement(DeviceInformationScreen));

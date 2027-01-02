@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { execFile, type ExecFileException } from 'node:child_process';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -33,11 +33,21 @@ it('merges two processes marking fifty independent review decisions each', async
     }
   `;
   try {
-    const children = await Promise.allSettled(['left', 'right'].map(id =>
+    const sides = ['left', 'right'];
+    const children = await Promise.allSettled(sides.map(id =>
       promisify(execFile)(process.execPath, ['--import', 'tsx', '--import', '../host/src/loaders/test-slow-fs.ts', '--input-type=module', '-e', script, file, id],
         { cwd: path.resolve(import.meta.dirname, '../../../..') })));
-    for (const child of children) {
-      if (child.status === 'rejected') throw child.reason;
+    for (const [index, child] of children.entries()) {
+      if (child.status === 'rejected') {
+        const error = child.reason as ExecFileException;
+        const summarize = (output?: string) => output === undefined ? 'unavailable'
+          : JSON.stringify(output.length > 512 ? '...' + output.slice(-512) : output);
+        throw new Error(
+          `Review marker writer ${sides[index]} failed (code=${error.code ?? 'unavailable'}, signal=${error.signal ?? 'none'}, ` +
+          `killed=${error.killed ?? 'unavailable'}, stderr=${summarize(error.stderr)}, stdout=${summarize(error.stdout)})`,
+          { cause: child.reason },
+        );
+      }
       if (process.env.CINDY_TEST_SLOW_FS === '1') expect(child.value.stdout).toContain('positive delay in writer');
     }
     const markers = JSON.parse(await readFile(file, 'utf8')).read;

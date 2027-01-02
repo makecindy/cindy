@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest';
 import { REMOTE_DESKTOP_NETWORK } from '@cindy/device-link';
+import { DESKTOP_GPU_CAPTURE_FRAME } from '../../../../shared/remoteDesktop';
 import { startDesktopCaptureHost } from '../captureHost';
 import { gpuCaptureStream } from '../gpuCaptureStream';
 
@@ -200,7 +201,7 @@ it('handles display-hold and display-swap on both GPU and getDisplayMedia captur
   expect(h.gpuHold).toHaveBeenCalledTimes(1);
   h.command({ id: 'swap-gpu', op: 'display-swap', lease: 'lease', gpuCapture: true });
   await flush();
-  expect(h.gpuResume).toHaveBeenCalledWith(120);
+  expect(h.gpuResume).toHaveBeenCalledExactlyOnceWith();
   expect(h.gpuRefresh).toHaveBeenCalledTimes(1);
   expect(h.api.reply).toHaveBeenCalledWith('swap-gpu', true);
 
@@ -212,4 +213,51 @@ it('handles display-hold and display-swap on both GPU and getDisplayMedia captur
   await flush();
   expect(h.videoSender.replaceTrack).toHaveBeenLastCalledWith(nextMedia.video);
   expect(h.api.reply).toHaveBeenCalledWith('swap-media', true);
+});
+
+it('replies negatively without refreshing when the GPU swap fails', async () => {
+  const h = setup({ gpu: 'ok' });
+  await flush();
+  h.gpuResume.mockRejectedValueOnce(new Error('DESKTOP_VIDEO_STOPPED'));
+  h.command({ id: 'hold', op: 'display-hold', lease: 'lease' });
+  h.command({ id: 'failed', op: 'display-swap', lease: 'lease', gpuCapture: true });
+  await flush();
+  expect(h.api.reply).toHaveBeenCalledWith('failed', false);
+  expect(h.gpuRefresh).not.toHaveBeenCalled();
+});
+
+it('keeps a slow GPU swap but reports a missing frame to the reconnect path', async () => {
+  vi.useFakeTimers();
+  const real = await vi.importActual<typeof import('../gpuCaptureStream')>('../gpuCaptureStream');
+  vi.mocked(gpuCaptureStream).mockImplementationOnce(real.gpuCaptureStream);
+  const canvas = document.createElement('canvas');
+  const drawImage = vi.fn();
+  Object.defineProperties(canvas, {
+    captureStream: { value: () => media('gpu') },
+    getContext: { value: () => ({ drawImage }) },
+  });
+  const elements: { createElement(tag: 'canvas'): HTMLCanvasElement } = document;
+  const create = vi.spyOn(elements, 'createElement').mockReturnValueOnce(canvas);
+  const h = setup({ gpu: 'ok' });
+  await flush();
+  create.mockRestore();
+  const draw = () => canvas.dispatchEvent(new Event(DESKTOP_GPU_CAPTURE_FRAME));
+  draw();
+  await flush();
+  const swap = (id: string) => {
+    h.command({ id: 'hold', op: 'display-hold', lease: 'lease' });
+    h.command({ id, op: 'display-swap', lease: 'lease', gpuCapture: true });
+  };
+  swap('slow');
+  await vi.advanceTimersByTimeAsync(200);
+  expect(h.api.reply).not.toHaveBeenCalledWith('slow', expect.anything());
+  draw();
+  await flush();
+  expect(h.api.reply).toHaveBeenCalledWith('slow', true);
+  expect(drawImage).toHaveBeenCalledOnce();
+  swap('missing');
+  await vi.advanceTimersByTimeAsync(500);
+  expect(h.api.reply).toHaveBeenCalledWith('missing', false);
+  expect(drawImage).toHaveBeenCalledOnce();
+  expect(h.capture).not.toHaveBeenCalled();
 });

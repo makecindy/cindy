@@ -1,4 +1,4 @@
-import { feishuLaneFromRoute } from '../shared/imBotBindingRoute';
+import { feishuLaneFromRoute, isFeishuPrivateTopic } from '../shared/imBotBindingRoute';
 import { imQuestionRespondent } from '../shared/questionPresentation.js';
 import { formatTaskTopicTitle } from '@cindy/maker-shared/session-title';
 import { captureImContext } from '../../../shared/imMessageSource';
@@ -22,10 +22,16 @@ import {
 } from './groupContext';
 import { createFeishuGroupTurnPermissionPolicy } from './permissionPolicy';
 import { readImChatSettings } from '../shared/chatSettingsStore.js';
+import { imCompanionSettingsKey } from '../shared/guestGate.js';
 import { imChatPermissionMode } from '../shared/chatOverrides';
 import type { FeishuText } from './uiTextCore';
 import { REACTION_PROCESSING } from './uiTextCore';
 import type { ImUiTextPack } from '../shared/types';
+
+export function feishuToolsHint(service: 'feishu' | 'lark'): string {
+  const platform = service === 'lark' ? 'Lark' : '飞书';
+  return `本轮可直接用 cindy_feishu_bot 工具操作${platform} Open API(send_text / send_markdown / send_file 发到本对话或回复某条消息, set_reaction 表情, get_chat 群信息与成员, get_message 读消息, pin_message 置顶, call_api 任意接口), 默认目标就是本条所在对话。`;
+}
 
 export interface FeishuAdapterPorts {
   ensureWorkingDir(botAppId: string): string;
@@ -131,7 +137,7 @@ export function buildFeishuAdapterCore(
     ui,
     sessions: {
       source: 'feishu',
-      sessionIdFor: (botAppId, userId, scopeKey) => `feishu_${botAppId}_${sessionSafeUserId(scopeKey?.startsWith('feishu-topic:') ? userId + '/' + scopeKey : userId)}`,
+      sessionIdFor: (botAppId, userId, scopeKey) => `feishu_${botAppId}_${sessionSafeUserId(isFeishuPrivateTopic(scopeKey) ? userId + '/' + scopeKey : userId)}`,
       defaultTitle: (userId) => {
         const lane = decodeFeishuLaneUserId(userId);
         if (!lane) return `[${channelLabel()}·DM] ${userId.slice(-6)}`;
@@ -143,8 +149,8 @@ export function buildFeishuAdapterCore(
       ensureWorkingDir,
       extraInsertColumns: (botAppId, userId, scopeKey) => ({
         feishuBotAppId: botAppId,
-        feishuOpenId: scopeKey?.startsWith('feishu-topic:') ? scopeKey : userId,
-        ...(scopeKey?.startsWith('feishu-topic:') ? { imUserId: userId } : {}),
+        feishuOpenId: isFeishuPrivateTopic(scopeKey) ? scopeKey : userId,
+        ...(isFeishuPrivateTopic(scopeKey) ? { imUserId: userId } : {}),
       }),
       permissionModeFor: (userId, projectPermissionMode) => {
         const lane = decodeFeishuLaneUserId(userId);
@@ -185,25 +191,25 @@ export function buildFeishuAdapterCore(
       );
       const botId = feishuIm.getBotAppId();
       const service = feishuIm.getService();
-      scope.readMessageImages = async (messageId) => {
+      const readOnSameConnection = async <T>(read: () => Promise<T>): Promise<T> => {
         if (!botId || feishuIm.getBotAppId() !== botId || feishuIm.getService() !== service)
           throw new Error('HISTORY_CONNECTION_CHANGED');
-        const images = await feishuIm.readHistoryImages(
-          messageId,
-          scope.lane!.chatId,
-          scope.lane!.threadId,
-        );
+        const value = await read();
         if (feishuIm.getBotAppId() !== botId || feishuIm.getService() !== service)
           throw new Error('HISTORY_CONNECTION_CHANGED');
-        return images;
+        return value;
       };
+      scope.readMessageImages = (messageId) => readOnSameConnection(() =>
+        feishuIm.readHistoryImages(messageId, scope.lane!.chatId, scope.lane!.threadId));
+      scope.readMessageFiles = (messageId) => readOnSameConnection(() =>
+        feishuIm.readHistoryFiles(messageId, scope.lane!.chatId, scope.lane!.threadId));
       return scope;
     },
     queuedEmoji: 'OneSecond',
     buildVendorOptions: (userId) => ({ feishuChatId: userId, source: 'feishu' }),
     companionLane: (userId, scopeKey) => {
-      if (userId === feishuIm.getOwnerOpenId() && /^feishu-topic:om_[A-Za-z0-9_-]+:omt_[A-Za-z0-9_-]+:oc_[A-Za-z0-9_-]+$/.test(scopeKey ?? '')) {
-        return { kind: 'direct-topic', userId, scopeKey: scopeKey! };
+      if (userId === feishuIm.getOwnerOpenId() && isFeishuPrivateTopic(scopeKey)) {
+        return { kind: 'direct-topic', userId, scopeKey };
       }
       const lane = decodeFeishuLaneUserId(userId);
       if (lane) return { kind: 'group', chatId: lane.chatId, threadId: lane.threadId };
@@ -219,7 +225,7 @@ export function buildFeishuAdapterCore(
         isCompanion() ? 'destructive' : 'mutating',
       );
     },
-    turnPolicyOptionalForMode: (mode) => mode === 'bypassPermissions' && isCompanion(),
+    isCompanionBot: isCompanion,
     channelNoteSourceFor: async (event) => {
       const lane = decodeFeishuLaneUserId(event.senderId);
       const toolsHint = ports.channelToolsHint?.(feishuIm.getService());
@@ -263,7 +269,7 @@ export function buildFeishuAdapterCore(
         im: feishuIm,
         respondent: lane ? event.speaker?.id : imQuestionRespondent(event),
         botId: event.contextId,
-        laneUserId: event.scopeKey?.startsWith('feishu-topic:') ? event.scopeKey : event.senderId,
+        laneUserId: isFeishuPrivateTopic(event.scopeKey) ? event.scopeKey : event.senderId,
         chatId,
         threadId: lane ? lane.threadId : event.replyThread?.threadId ?? '',
         chatKind: lane ? 'group' : 'direct',
@@ -296,8 +302,11 @@ export function buildFeishuAdapterCore(
       const lane = decodeFeishuLaneUserId(event.senderId);
       let replyPrefix = '';
       const parentId = event.feishuTopicParentId;
-      const canReadVideo = () => !isCompanion() && feishuIm.getBotAppId() === event.contextId &&
-        readImChatSettings('feishu', event.contextId, event.chatId)?.receiveTopicVideos === true;
+      const companionId = typeof options.companionBotId === 'function'
+        ? options.companionBotId()
+        : options.companionBotId;
+      const canReadVideo = () => feishuIm.getBotAppId() === event.contextId &&
+        readImChatSettings('feishu', imCompanionSettingsKey(event.contextId, companionId), event.chatId)?.receiveTopicVideos === true;
       let videoReply = null;
       if (parentId && lane?.threadId && lane.chatId === event.chatId && !event.groupContextLane &&
           event.invoked && !event.replyContext && !event.protectedContent && canReadVideo()) {

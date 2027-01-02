@@ -3,7 +3,7 @@ import { useFocusedCompanionWallpaper } from '@/theme/useFocusedCompanionWallpap
 import { companionWallpaperKey, useWallpaper } from '@/theme/wallpaper';
 import { useCloudCompanionHome } from '@/chat/useCloudCompanion';
 import { forwardedRequestDisplayText } from '@cindy/maker-shared/message-source';
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { ActivityIndicator, RefreshControl, StyleSheet, View } from 'react-native';
 import { CompanionDirectMessageList } from '@/session/CompanionDirectMessageList';
@@ -84,8 +84,12 @@ export default function CompanionDirectMessages() {
     pullFallback.current = setTimeout(() => setPulling(false), PULL_REFRESH_FALLBACK_MS);
   }, [online, refresh]);
   useFocusEffect(useCallback(() => startFocusedTopicSubscription({ deviceId, owner: `companion-direct:${threadId}`, topic: 'sessions', subscribe, unsubscribe }), [deviceId, threadId, subscribe, unsubscribe]));
-  useSyncExternalStore(subscribeRemoteResourceCache, remoteResourceCacheRevision);
+  const resourceCacheRevision = useSyncExternalStore(subscribeRemoteResourceCache, remoteResourceCacheRevision);
   useEffect(() => { if (userId) void readRemoteResourceSnapshot(userId); }, [userId]);
+  const listExtraData = useMemo(
+    () => ({ resourceCacheRevision, online, colors, language: i18n.language, botId, deviceId, userId }),
+    [resourceCacheRevision, online, colors, i18n.language, botId, deviceId, userId],
+  );
   const thread = value?.ok ? value.thread : null;
   const failed = Boolean(error || value?.ok === false);
   const participant = (id: string, fallbackName: string) => {
@@ -102,6 +106,7 @@ export default function CompanionDirectMessages() {
       onBack={() => goBackGuarded(router)} />
     <CompanionDirectMessageList {...simpleScrollInsetProps} contentContainerStyle={styles.content} testID="companion.directThread"
       messages={messages}
+      extraData={listExtraData}
       renderMessage={(message) => {
         const ownSide = message.senderBotId === botId;
         const sender = participant(message.senderBotId, message.senderBotName);

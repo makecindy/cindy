@@ -22,12 +22,18 @@ import type { IMMessageEvent } from '@cindy/im';
 import { imChatSettingsFile, readImChatSettings } from '../../../desktop/src/main/im/shared/chatSettingsStore.ts';
 import { imChatSource, type ImChatSource } from '../../../desktop/src/main/im/shared/chatSources.ts';
 import { createPersonalGuestGate } from '../../../desktop/src/main/im/shared/guestGate.ts';
-import { registerHostImChatSource } from '../agent/imChatSettingsCore.ts';
+import { registerHostBotImChatSourceResolver, registerHostImChatSource } from '../agent/imChatSettingsCore.ts';
 import { acquireRegionalImHandoff } from '../agent/wave4/imAccountBoundaryOwners.ts';
 import { readTelegramBehavior, readTelegramPersona } from '../../../desktop/src/main/im/telegram/behaviorStore.ts';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
 import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
 import { botProfiles, botSessionLinks, hookGroupMessages, messages, sessions } from '../../../desktop/src/main/localDb/schema.ts';
+import { createSessionModelChoiceStore } from '../../../desktop/src/main/localDb/sessionModelChoice.ts';
+import {
+  capturePendingAgentSwitchForClear,
+  clearPendingAgentSwitchIfUnchanged,
+  createPendingAgentSwitchRegistry,
+} from '../../../desktop/src/main/maker-ipc/sessionAgentSwitchHandler.ts';
 import { configureSqliteVecExtPath } from '../../../desktop/src/main/localDb/sqliteVecLoader.ts';
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.ts';
 import { withSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
@@ -126,6 +132,26 @@ async function createFixture(context: TestContext, options: {
 
   let currentOwner = await openOwner('owner-alpha');
   t.after(() => currentOwner.close());
+
+  const pendingChoices = createSessionModelChoiceStore(() => currentOwner.client);
+  const pendingSwitches = createPendingAgentSwitchRegistry({
+    ...pendingChoices,
+    scopeKey: () => getActiveDataOwnerPushStamp().dataOwnerId ?? null,
+  });
+  const pendingClearedBroadcasts: string[] = [];
+  const pendingSwitchRuntime = {
+    capturePendingSwitchForRestart: (sessionId: string) =>
+      capturePendingAgentSwitchForClear(pendingSwitches, sessionId),
+    clearPendingSwitchForRestart: (sessionId: string, captured: unknown) =>
+      clearPendingAgentSwitchIfUnchanged(
+        pendingSwitches,
+        sessionId,
+        captured as Awaited<ReturnType<typeof capturePendingAgentSwitchForClear>>,
+      ),
+    publishPendingSwitchCleared: (sessionId: string) => {
+      pendingClearedBroadcasts.push(sessionId);
+    },
+  };
 
   const credentials = await createPreparedLinuxCredentialStore({
     userDataDir: profile,
@@ -336,6 +362,7 @@ async function createFixture(context: TestContext, options: {
     interactionBroker: interactionBroker as never,
     profileDir: profile,
     readSessionOwnerStamp: getActiveDataOwnerPushStamp,
+    runtimeSelection: pendingSwitchRuntime,
     get sessionControlAdmission() { return sessionAdmission; },
     taskWriteAdmission: {
       assertWritable,
@@ -497,6 +524,9 @@ async function createFixture(context: TestContext, options: {
     wired,
     runningSessions,
     restartEvents,
+    pendingSwitches,
+    pendingChoices,
+    pendingClearedBroadcasts,
     setMyNameCalls,
     feishuLifecycleApplied,
     get hostDiscord() { return hostDiscord; },
@@ -739,6 +769,33 @@ test('im-cold-settings manifest and IPC channels work end-to-end over real HTTP/
   const dmAfterReset = (reset.body.result as { lanes: Array<{ sessionId: string; state: string }> }).lanes
     .find(lane => lane.sessionId === seeded.dmId)!;
   assert.equal(dmAfterReset.state, 'idle');
+});
+
+test('botImConnection:reset-lane clears a stale pending model choice that blocks sending', async context => {
+  const f = await createFixture(context);
+  const seeded = await seedTeammateConnectionWithLanes(f.currentOwner.client.drizzle);
+  await f.pendingSwitches.set(seeded.dmId, {
+    sameAgentSelection: true,
+    targetAgentKind: 'pi',
+    model: 'small-a',
+    providerId: 'B',
+    targetAgentDeviceId: null,
+    rememberLocalSelection: true,
+    requiresModelReselection: true,
+    reselectionFailureCode: 'MODEL_CONTEXT_USAGE_UNKNOWN',
+  });
+  assert.equal(f.pendingSwitches.get(seeded.dmId)?.requiresModelReselection, true);
+  assert.equal((await f.pendingChoices.read(seeded.dmId))?.choice.kind, 'manual');
+
+  const reset = await f.primaryDoc.call('botImConnection:reset-lane', [{
+    id: seeded.connection.id,
+    sessionId: seeded.dmId,
+  }]);
+  assert.equal(reset.status, 200);
+  assert.equal(reset.body.ok, true);
+  assert.equal(f.pendingSwitches.get(seeded.dmId), undefined);
+  assert.equal(await f.pendingChoices.read(seeded.dmId), null);
+  assert.deepEqual(f.pendingClearedBroadcasts, [seeded.dmId]);
 });
 
 test('feishu lifecycle failure does not mutate wsClient, and invalid params / remote / disconnected document calls are rejected', async context => {
@@ -1221,4 +1278,92 @@ test('Host chat sources are withdrawn by reference and a retired source refuses 
   assert.equal(imChatSource('discord'), null);
   const gone = await f.primaryDoc.call('maker:im-chat-settings:list', ['discord', { refresh: false, summary: true }]);
   assert.equal(gone.body.error?.code, 'PRECONDITION_FAILED');
+});
+
+test('Host im-chat-settings v3 supports memberPermission, groupActivation, connectionId and imessage while v1/v2 strip v3 fields', async context => {
+  const f = await createFixture(context);
+  const activations = new Map<string, 'mention' | 'always'>([['any;+;group-alpha', 'mention']]);
+  context.after(registerHostImChatSource('feishu', chatSource('feishu'), () => {}));
+  context.after(registerHostBotImChatSourceResolver((channel, connectionId) => {
+    if (channel !== 'imessage' || connectionId !== 'a1b2c3d4e5f6') return null;
+    return {
+      botId: () => 'imsg_ctx_1',
+      connected: () => true,
+      companionBotId: () => 'bot_companion_1',
+      known: async () => [{ chatId: 'any;+;group-alpha', name: 'Family Chat', avatarUrl: null, kind: 'group' as const }],
+      groupActivation: {
+        get: (chatId: string) => activations.get(chatId) ?? 'mention',
+        set: (chatId: string, mode: 'mention' | 'always') => { activations.set(chatId, mode); },
+      },
+    };
+  }, () => {}));
+
+  const setV3Feishu = await f.primaryDoc.call('maker:im-chat-settings:set:v3', [
+    'feishu',
+    CHATS.feishu,
+    { members: true, memberPermission: 'all', receiveTopicVideos: true },
+    'Feishu Group',
+  ]);
+  assert.equal(setV3Feishu.status, 200, JSON.stringify(setV3Feishu.body));
+  assert.equal((setV3Feishu.body.result as Record<string, unknown>).memberPermission, 'all');
+  assert.equal((setV3Feishu.body.result as Record<string, unknown>).receiveTopicVideos, true);
+
+  const listV1 = await f.primaryDoc.call('maker:im-chat-settings:list', ['feishu', { refresh: false }]);
+  assert.equal(listV1.status, 200, JSON.stringify(listV1.body));
+  const v1Result = listV1.body.result as { chats: Array<Record<string, unknown>>; companionDefaults?: unknown };
+  assert.equal('companionDefaults' in v1Result, false);
+  const v1Chat = v1Result.chats.find(c => c.chatId === CHATS.feishu)!;
+  assert.equal('memberPermission' in v1Chat, false);
+  assert.equal('groupActivation' in v1Chat, false);
+  assert.equal('receiveTopicVideos' in v1Chat, false);
+
+  const listV2 = await f.primaryDoc.call('maker:im-chat-settings:list:v2', ['feishu', { refresh: false }]);
+  assert.equal(listV2.status, 200, JSON.stringify(listV2.body));
+  const v2Chat = (listV2.body.result as { chats: Array<Record<string, unknown>> }).chats.find(c => c.chatId === CHATS.feishu)!;
+  assert.equal(v2Chat.receiveTopicVideos, true);
+  assert.equal('memberPermission' in v2Chat, false);
+  assert.equal('groupActivation' in v2Chat, false);
+
+  const setImsgV3 = await f.primaryDoc.call('maker:im-chat-settings:set:v3', [
+    'imessage',
+    'any;+;group-alpha',
+    { members: true, memberPermission: 'all', groupActivation: 'always', permissionMode: 'bypassPermissions' },
+    'Family Chat',
+    'a1b2c3d4e5f6',
+  ]);
+  assert.equal(setImsgV3.status, 200, JSON.stringify(setImsgV3.body));
+  assert.deepEqual(setImsgV3.body.result, {
+    chatId: 'any;+;group-alpha',
+    kind: 'group',
+    name: 'Family Chat',
+    avatarUrl: null,
+    project: null,
+    route: null,
+    permissionMode: 'bypassPermissions',
+    members: true,
+    memberPermission: 'all',
+    groupActivation: 'always',
+    membersPaused: false,
+    memberLimit: 10,
+  });
+
+  const listImsgV3 = await f.primaryDoc.call('maker:im-chat-settings:list:v3', [
+    'imessage',
+    { refresh: false, connectionId: 'a1b2c3d4e5f6' },
+  ]);
+  assert.equal(listImsgV3.status, 200, JSON.stringify(listImsgV3.body));
+  const imsgChats = (listImsgV3.body.result as { chats: Array<Record<string, unknown>> }).chats;
+  assert.equal(imsgChats[0]?.chatId, '@dm');
+  assert.equal(imsgChats[1]?.chatId, 'any;+;group-alpha');
+  assert.equal(imsgChats[1]?.memberPermission, 'all');
+  assert.equal(imsgChats[1]?.groupActivation, 'always');
+
+  const resumeImsgV3 = await f.primaryDoc.call('maker:im-chat-settings:resume-members:v3', [
+    'imessage',
+    'any;+;group-alpha',
+    'Family Chat',
+    'a1b2c3d4e5f6',
+  ]);
+  assert.equal(resumeImsgV3.status, 200, JSON.stringify(resumeImsgV3.body));
+  assert.equal((resumeImsgV3.body.result as Record<string, unknown>).membersPaused, false);
 });

@@ -28,6 +28,34 @@ beforeAll(async () => {
   await i18n.changeLanguage('zh-CN');
 });
 
+describe('literal emphasis delimiters', () => {
+  it('keeps ordinary stars and underscores as text', () => {
+    for (const input of [
+      '删除所有 *.log 和 *.tmp 文件',
+      '计算 2 * 3 * 4 = 24',
+      '_layout.tsx 和 _app.tsx',
+      '_layout.tsx、_app.tsx',
+      '_README.md、_API', '_focus_suffix', '这是_重点_abc',
+      '_ 两侧带空格 _',
+    ]) {
+      expect(parseMobileMarkdownInlines(input)).toEqual([{ type: 'text', text: input }]);
+    }
+  });
+
+  it('retains emphasis adjacent to Chinese and literal stars', () => {
+    for (const [input, type, text] of [
+      ['这是*重点*内容', 'emphasis', '重点'],
+      ['这是**重点**内容', 'strong', '重点'],
+      ['**注意：**后面的字', 'strong', '注意：'],
+      ['这是_重点_内容', 'emphasis', '重点'],
+      ['**重点 **后面，**另一处**', 'strong', '另一处'],
+      ['*.log 和 *真的重要*', 'emphasis', '真的重要'],
+    ]) {
+      expect(parseMobileMarkdownInlines(input)).toContainEqual({ type, text });
+    }
+  });
+});
+
 describe('settled Markdown parse cache', () => {
   it('evicts least recently read bodies beyond the source budget', () => {
     clearMobileMarkdownDocumentCache();
@@ -184,6 +212,131 @@ describe('incremental mobile Markdown parsing', () => {
       }
     }
   });
+
+  it('skips reused prefix paragraph snapshots and indexes lazily only when a long paragraph flushes', () => {
+    const countPreviousSnapshotLookups = (
+      previous: ReturnType<typeof parseMobileMarkdownDocument>,
+      run: () => ReturnType<typeof parseMobileMarkdownDocument>,
+    ) => {
+      const tracked = new Set<object>(previous.blocks);
+      const originalGet = WeakMap.prototype.get;
+      let lookups = 0;
+      const spy = vi.spyOn(WeakMap.prototype, 'get').mockImplementation(function (
+        this: ThisParameterType<typeof originalGet>,
+        key: Parameters<typeof originalGet>[0],
+      ) {
+        if (typeof key === 'object' && key !== null && tracked.has(key)) lookups += 1;
+        return Reflect.apply(originalGet, this, [key]);
+      });
+      try {
+        return { result: run(), lookups };
+      } finally {
+        spy.mockRestore();
+      }
+    };
+
+    const shortPrefix = Array.from({ length: 1000 }, (_, i) => `short ${i}`).join('\n\n') + '\n\n';
+    let shortDoc = parseMobileMarkdownIncremental(shortPrefix + 'tail');
+    let totalShortLookups = 0;
+    for (let step = 0; step < 40; step += 1) {
+      const nextText = `${shortDoc.source} x${step}`;
+      const { result, lookups } = countPreviousSnapshotLookups(
+        shortDoc,
+        () => parseMobileMarkdownIncremental(nextText, shortDoc),
+      );
+      expect(result.incremental).toBe(true);
+      expect(result.reusedBlockCount).toBe(1000);
+      totalShortLookups += lookups;
+      shortDoc = result;
+    }
+    expect(totalShortLookups).toBe(0);
+    expect(shortDoc.blocks).toEqual(parseMobileMarkdownDocument(shortDoc.source).blocks);
+    expect(shortDoc.ranges).toEqual(parseMobileMarkdownDocument(shortDoc.source).ranges);
+
+    const longBody = '**字段** 和 `value` '.repeat(80);
+    const mixedPrefix = [
+      longBody,
+      '- parent\n  - child',
+      '$$\nx = 1\n$$',
+      '```ts\nconst a = 1;\n```',
+      '',
+    ].join('\n\n');
+    const mixedShortStart = parseMobileMarkdownIncremental(mixedPrefix + 'tail');
+    const mixedShort = countPreviousSnapshotLookups(
+      mixedShortStart,
+      () => parseMobileMarkdownIncremental(mixedShortStart.source + ' more', mixedShortStart),
+    );
+    expect(mixedShort.result.incremental).toBe(true);
+    expect(mixedShort.result.reusedBlockCount).toBe(5);
+    expect(mixedShort.lookups).toBe(0);
+    expect(mixedShort.result.blocks).toEqual(parseMobileMarkdownDocument(mixedShort.result.source).blocks);
+    expect(mixedShort.result.ranges).toEqual(parseMobileMarkdownDocument(mixedShort.result.source).ranges);
+    expect(mixedShort.result.blocks.at(-1)?.key).toBe(parseMobileMarkdownDocument(mixedShort.result.source).blocks.at(-1)?.key);
+
+    const mixedLongStart = parseMobileMarkdownIncremental(mixedPrefix + longBody);
+    const mixedLong = countPreviousSnapshotLookups(
+      mixedLongStart,
+      () => parseMobileMarkdownIncremental(mixedLongStart.source + ' **end**', mixedLongStart),
+    );
+    expect(mixedLong.result.incremental).toBe(true);
+    expect(mixedLong.result.reusedBlockCount).toBe(5);
+    expect(mixedLong.lookups).toBe(1);
+    expect(mixedLong.result.reusedInlineUtf16Length).toBeGreaterThan(1000);
+    expect(mixedLong.result.blocks).toEqual(parseMobileMarkdownDocument(mixedLong.result.source).blocks);
+    expect(mixedLong.result.ranges).toEqual(parseMobileMarkdownDocument(mixedLong.result.source).ranges);
+    const prevTail = mixedLongStart.blocks.at(-1);
+    const nextTail = mixedLong.result.blocks.at(-1);
+    if (!prevTail || prevTail.type !== 'paragraph' || !nextTail || nextTail.type !== 'paragraph') {
+      throw new Error('paragraph expected');
+    }
+    expect(nextTail.inlines[0]).toBe(prevTail.inlines[0]);
+
+    const boundaryPrefix = `${longBody}\n\n`;
+    const below1024 = 'a'.repeat(1020) + ' ';
+    const at1022 = parseMobileMarkdownIncremental(boundaryPrefix + below1024 + 'b');
+    const growTo1023 = countPreviousSnapshotLookups(
+      at1022,
+      () => parseMobileMarkdownIncremental(at1022.source + 'c', at1022),
+    );
+    expect(growTo1023.lookups).toBe(0);
+    expect(growTo1023.result.source.length - boundaryPrefix.length).toBe(1023);
+    expect(growTo1023.result.reusedInlineUtf16Length).toBe(0);
+    const growTo1024 = countPreviousSnapshotLookups(
+      growTo1023.result,
+      () => parseMobileMarkdownIncremental(growTo1023.result.source + 'd', growTo1023.result),
+    );
+    expect(growTo1024.lookups).toBe(1);
+    expect(growTo1024.result.source.length - boundaryPrefix.length).toBe(1024);
+    expect(growTo1024.result.reusedInlineUtf16Length).toBe(0);
+    const growPast1024 = countPreviousSnapshotLookups(
+      growTo1024.result,
+      () => parseMobileMarkdownIncremental(growTo1024.result.source + ' tail', growTo1024.result),
+    );
+    expect(growPast1024.lookups).toBe(1);
+    expect(growPast1024.result.reusedInlineUtf16Length).toBe(1021);
+    expect(growPast1024.result.blocks).toEqual(parseMobileMarkdownDocument(growPast1024.result.source).blocks);
+    expect(growPast1024.result.ranges).toEqual(parseMobileMarkdownDocument(growPast1024.result.source).ranges);
+
+    const fenceNoNewline = parseMobileMarkdownIncremental('```ts\nconst a = 1;\n```');
+    const afterFenceNoNewline = countPreviousSnapshotLookups(
+      fenceNoNewline,
+      () => parseMobileMarkdownIncremental(fenceNoNewline.source + '\n\ntail', fenceNoNewline),
+    );
+    expect(afterFenceNoNewline.result.incremental).toBe(true);
+    expect(afterFenceNoNewline.lookups).toBe(0);
+    expect(afterFenceNoNewline.result.blocks).toEqual(parseMobileMarkdownDocument(afterFenceNoNewline.result.source).blocks);
+    expect(afterFenceNoNewline.result.ranges).toEqual(parseMobileMarkdownDocument(afterFenceNoNewline.result.source).ranges);
+
+    const edited = parseMobileMarkdownIncremental(
+      'edited ' + mixedLong.result.source.slice(6),
+      mixedLong.result,
+    );
+    expect(edited.incremental).toBe(false);
+    expect(edited.reusedBlockCount).toBe(0);
+    expect(edited.reusedInlineUtf16Length).toBe(0);
+    expect(edited.blocks).toEqual(parseMobileMarkdownDocument(edited.source).blocks);
+    expect(edited.ranges).toEqual(parseMobileMarkdownDocument(edited.source).ranges);
+  });
 });
 
 describe('messageMarkdown', () => {
@@ -257,6 +410,47 @@ describe('messageMarkdown', () => {
       },
     ]);
     expect(JSON.stringify(blocks)).not.toContain('"inlines"');
+  });
+
+  it('顶格围栏只接受合法缩进的关闭行,四空格和制表符仍留在代码中', () => {
+    expect(parseMobileMarkdown('```text\nbefore\n    ```\nafter\n```')).toEqual([
+      {
+        type: 'code',
+        key: 'code:0:0',
+        language: 'text',
+        text: 'before\n    ```\nafter',
+      },
+    ]);
+    expect(parseMobileMarkdown('~~~text\nbefore\n\t~~~\nafter\n~~~')).toEqual([
+      {
+        type: 'code',
+        key: 'code:0:0',
+        language: 'text',
+        text: 'before\n\t~~~\nafter',
+      },
+    ]);
+  });
+
+  it.each(['', ' ', '  ', '   '])('顶格围栏允许 %j 缩进关闭,并允许尾随空白', indent => {
+    expect(parseMobileMarkdown(`~~~text\nbefore\n${indent}~~~~ \t`)).toEqual([
+      {
+        type: 'code',
+        key: 'code:0:0',
+        language: 'text',
+        text: 'before',
+      },
+    ]);
+  });
+
+  it('顶格关闭行要求相同围栏字符且长度不少于开头', () => {
+    expect(parseMobileMarkdown('```text\nbefore\n~~\n``\nafter\n````')).toEqual([
+      {
+        type: 'code',
+        key: 'code:0:0',
+        language: 'text',
+        text: 'before\n~~\n``\nafter',
+      },
+    ]);
   });
 
   it('keeps unclosed fenced code as a code block', () => {
@@ -611,6 +805,36 @@ describe('messageMarkdown', () => {
     ]);
   });
 
+  it('preserves balanced parentheses in markdown link destinations', () => {
+    expect(parseMobileMarkdownInlines(
+      '见 [Python](https://en.wikipedia.org/wiki/Python_(programming_language)) 词条，另见 [Foo](https://example.com/a_(b)/c_(d)).',
+    )).toEqual([
+      { type: 'text', text: '见 ' },
+      {
+        type: 'link',
+        text: 'Python',
+        url: 'https://en.wikipedia.org/wiki/Python_(programming_language)',
+      },
+      { type: 'text', text: ' 词条，另见 ' },
+      {
+        type: 'link',
+        text: 'Foo',
+        url: 'https://example.com/a_(b)/c_(d)',
+      },
+      { type: 'text', text: '.' },
+    ]);
+  });
+
+  it('trims only terminal punctuation and keeps balanced URL parentheses', () => {
+    const segment = 'v1.2;'.repeat(1024);
+    for (const path of [segment + 'readme', segment + 'notes(en)']) {
+      const url = 'https://example.com/' + path;
+      expect(parseMobileMarkdownInlines(`[docs](${url}.,;:!?)`)).toEqual([
+        { type: 'link', text: 'docs', url },
+      ]);
+    }
+  });
+
   it('parses common inline formatting tokens', () => {
     expect(parseMobileMarkdownInlines(
       'Use **bold**, *em*, `code`, ~~gone~~, [docs](https://example.com/docs).',
@@ -806,6 +1030,85 @@ describe('messageMarkdown', () => {
         ],
       },
     ]);
+  });
+
+  it.each([0, 1, 2, 3, 4])('splits table pipes after %i consecutive backslashes with GFM escaping rules', slashCount => {
+    const table = parseMobileMarkdown([
+      '| First | Second | Third | Fourth |',
+      '| --- | --- | --- | --- |',
+      `| one | two${'\\'.repeat(slashCount)}|three | four |`,
+    ].join('\n'))[0];
+    if (table.type !== 'table') throw new Error('expected table');
+
+    expect(mobileMarkdownTableToTsv(table)).toBe(slashCount % 2 === 0
+      ? `First\tSecond\tThird\tFourth\none\ttwo${'\\'.repeat(slashCount / 2)}\tthree\tfour`
+      : `First\tSecond\tThird\tFourth\none\ttwo${'\\'.repeat(Math.floor(slashCount / 2))}|three\tfour\t`);
+  });
+
+  it('applies escaped-pipe parity inside code spans and retains n minus one backslashes', () => {
+    const source = '| First | Second | Third | Fourth |\n| --- | --- | --- | --- |\n| one | `two\\|inside` | three | four |';
+    const table = parseMobileMarkdown(source)[0];
+    if (table.type !== 'table') throw new Error('expected table');
+
+    expect(mobileMarkdownTableToTsv(table)).toBe('First\tSecond\tThird\tFourth\none\ttwo|inside\tthree\tfour');
+  });
+
+  it.each([1, 3, 5])('keeps %i minus one backslashes before escaped pipes inside code spans', slashCount => {
+    const source = `| First | Second | Third | Fourth |\n| --- | --- | --- | --- |\n| one | \`two${'\\'.repeat(slashCount)}|inside\` | three | four |`;
+    const table = parseMobileMarkdown(source)[0];
+    if (table.type !== 'table') throw new Error('expected table');
+
+    expect(mobileMarkdownTableToTsv(table)).toBe(`First\tSecond\tThird\tFourth\none\ttwo${'\\'.repeat(slashCount - 1)}|inside\tthree\tfour`);
+  });
+
+  it('splits unescaped pipes inside code spans', () => {
+    const source = '| First | Second | Third | Fourth |\n| --- | --- | --- | --- |\n| one | `two|inside` | three | four |';
+    const table = parseMobileMarkdown(source)[0];
+    if (table.type !== 'table') throw new Error('expected table');
+
+    expect(mobileMarkdownTableToTsv(table)).toBe('First\tSecond\tThird\tFourth\t\none\t`two\tinside`\tthree\tfour');
+  });
+
+  it.each([2, 4])('splits code span pipes preceded by %i backslashes', slashCount => {
+    const source = `| First | Second | Third | Fourth |\n| --- | --- | --- | --- |\n| one | \`two${'\\'.repeat(slashCount)}|inside\` | three | four |`;
+    const table = parseMobileMarkdown(source)[0];
+    if (table.type !== 'table') throw new Error('expected table');
+
+    expect(mobileMarkdownTableToTsv(table)).toBe(`First\tSecond\tThird\tFourth\t\none\t\`two${'\\'.repeat(slashCount / 2)}\tinside\`\tthree\tfour`);
+  });
+
+  it('keeps code span slash handling within the current cell after an unmatched backtick in the prior cell', () => {
+    const slashRun = '\\'.repeat(3);
+    const source = [
+      '| A | B | C | D |',
+      '| --- | --- | --- | --- |',
+      `| \`one | \`two${slashRun}|mid\` | three | four |`,
+    ].join('\n');
+    const table = parseMobileMarkdown(source)[0];
+    if (table.type !== 'table') throw new Error('expected table');
+
+    expect(mobileMarkdownTableToTsv(table)).toBe('A\tB\tC\tD\n`one\ttwo\\\\|mid\tthree\tfour');
+  });
+
+  it('does not pair unmatched backticks across cells when folding escaped pipes', () => {
+    const slashRun = '\\'.repeat(3);
+    const source = [
+      '| A | B | C | D |',
+      '| --- | --- | --- | --- |',
+      `| one\` | two${slashRun}|mid | three\` | four |`,
+    ].join('\n');
+    const table = parseMobileMarkdown(source)[0];
+    if (table.type !== 'table') throw new Error('expected table');
+
+    expect(mobileMarkdownTableToTsv(table)).toBe('A\tB\tC\tD\none`\ttwo\\|mid\tthree`\tfour');
+  });
+
+  it('uses backslash parity to recognize a trailing table boundary', () => {
+    const source = '| First | Second | Third | Fourth |\n| --- | --- | --- | --- |\n| one | two | three | four\\\\|';
+    const table = parseMobileMarkdown(source)[0];
+    if (table.type !== 'table') throw new Error('expected table');
+
+    expect(mobileMarkdownTableToTsv(table)).toBe('First\tSecond\tThird\tFourth\none\ttwo\tthree\tfour\\');
   });
 
 
@@ -1436,6 +1739,40 @@ describe('local path links(文件 chip 链路的链接形态)', () => {
     ]);
   });
 
+  it('keeps local destinations with unmatched parentheses inside angle brackets', () => {
+    expect(parseMobileMarkdownInlines('[a](<docs/a)b.md>) [b](docs/a(b).md) [c](<docs/c(d.md>)')).toEqual([
+      { type: 'link', text: 'a', url: 'docs/a)b.md' },
+      { type: 'text', text: ' ' },
+      { type: 'link', text: 'b', url: 'docs/a(b).md' },
+      { type: 'text', text: ' ' },
+      { type: 'link', text: 'c', url: 'docs/c(d.md' },
+    ]);
+  });
+
+  it('recovers after incomplete destinations and falls back to plain paths before a newline', () => {
+    const unfinished = '[draft](<notes'.repeat(4096) + '\n';
+    expect(parseMobileMarkdownInlines(unfinished + '[file](<docs/a.md)\n[next](<docs/b.md>)')).toEqual([
+      { type: 'text', text: unfinished },
+      { type: 'link', text: 'file', url: '<docs/a.md' },
+      { type: 'text', text: '\n' },
+      { type: 'link', text: 'next', url: 'docs/b.md' },
+    ]);
+  });
+
+  it('uses the last matching title opener and preserves an escaped closing quote', () => {
+    const path = 'docs/' + 'draft "part '.repeat(1024) + 'a.md';
+    expect(parseMobileMarkdownInlines(`[file](${path}\t"chapter \\"one\\"")`)).toEqual([
+      { type: 'link', text: 'file', url: path },
+    ]);
+    const incomplete = path + ' "notes\\"';
+    expect(parseMobileMarkdownInlines(`[file](${incomplete})`)).toEqual([
+      { type: 'link', text: 'file', url: incomplete },
+    ]);
+    expect(parseMobileMarkdownInlines("![photo](docs/a.png 'a \\'caption\\'')")).toEqual([
+      { type: 'image', alt: 'photo', url: 'docs/a.png' },
+    ]);
+  });
+
   it('非路径形状的 [x](y) 保持字面文本', () => {
     expect(parseMobileMarkdownInlines('数组 [1](2) 形态')).toEqual([
       { type: 'text', text: '数组 [1](2) 形态' },
@@ -1836,6 +2173,28 @@ describe('groupMobileMarkdownSelectableBlocks', () => {
     expect(first.blocks.map(block => block.type)).toEqual(['heading', 'list_item', 'blockquote', 'paragraph']);
   });
 
+  it('keeps a short styled Android quote together when it borders a fallback image chip', () => {
+    const groups = compactGroups(`${spacedQuote}\n\n图 ![图](shot.png) 说明`);
+    expect(groups).toHaveLength(1);
+    const first = groups[0];
+    if (first.type !== 'text_run') throw new Error('expected selectable text');
+    expect(first.blocks.map(block => block.type)).toEqual(['blockquote', 'paragraph']);
+    expect(first.blocks[0]?.inlines.map(inline => 'text' in inline ? inline.text : '').join('')).toBe(quoteWords.join(' '));
+  });
+
+  it('keeps a short styled Android quote in one selectable block when the adjacent reply text is long', () => {
+    const groups = compactGroups(`${spacedQuote}\n\n${'长'.repeat(260)}`);
+    expect(groups.length).toBeGreaterThan(1);
+    const quoteGroups = groups.filter(group => group.type === 'text_run'
+      && group.blocks.some(block => block.type === 'blockquote'));
+    expect(quoteGroups).toHaveLength(1);
+    const quoteGroup = quoteGroups[0];
+    if (quoteGroup.type !== 'text_run') throw new Error('expected selectable text');
+    const quoteBlocks = quoteGroup.blocks.filter(block => block.type === 'blockquote');
+    expect(quoteBlocks).toHaveLength(1);
+    expect(quoteBlocks[0]?.inlines.map(inline => 'text' in inline ? inline.text : '').join('')).toBe(quoteWords.join(' '));
+  });
+
   it('keeps ordinary grouping and large or complex quoted replies bounded', () => {
     const body = ['> 引用', ...numberedParagraphs].join('\n\n');
     expect(compactGroups(body, { ...compactQuoteOptions, keepCompactQuotedTextTogether: false }).length).toBeGreaterThan(1);
@@ -2088,6 +2447,54 @@ describe('LaTeX math(块级 $$ 围栏与 inline $ 定界符)', () => {
     expect(parseMobileMarkdown('$$\nE = mc^2\n$$')).toEqual([
       { type: 'math', key: 'math:0:0', text: 'E = mc^2' },
     ]);
+  });
+
+  it('LaTeX 双反斜线后仍闭合 display math，保留公式和后续段落（含行号与增量入口）', () => {
+    const source = String.raw`$$a \\
+b\\$$
+
+后续段落`;
+    const expected = [
+      { type: 'math', key: 'math:0:0', srcLine: 0, text: String.raw`a \\
+b\\` },
+      {
+        type: 'paragraph',
+        key: 'p:4:1',
+        srcLine: 3,
+        inlines: [{ type: 'text', text: '后续段落' }],
+      },
+    ];
+
+    const parsed = parseMobileMarkdownDocument(source, { srcLines: true });
+    expect(parsed.blocks).toEqual(expected);
+    expect(parsed.ranges.map(({ startLine, endLineExclusive }) => [startLine, endLineExclusive]))
+      .toEqual([[0, 2], [3, 4]]);
+    const prefix = String.raw`开头
+
+$$a \\
+b\\$$`;
+    const previous = parseMobileMarkdownDocument(prefix);
+    const appended = parseMobileMarkdownIncremental(`${previous.source}\n\n后续段落`, previous);
+    expect(appended.incremental).toBe(true);
+    expect(appended.blocks).toEqual(parseMobileMarkdownDocument(appended.source).blocks);
+    expect(parseMobileMarkdown(source)).toEqual([
+      { type: 'math', key: 'math:0:0', text: String.raw`a \\
+b\\` },
+      { type: 'paragraph', key: 'p:4:1', inlines: [{ type: 'text', text: '后续段落' }] },
+    ]);
+
+    const oddEscape = String.raw`$$a
+b\$$
+still math
+$$
+
+仍在公式后`;
+    const oddParsed = parseMobileMarkdown(oddEscape);
+    expect(oddParsed.map((block) => block.type)).toEqual(['math', 'paragraph']);
+    expect(oddParsed[0]).toMatchObject({ type: 'math', text: String.raw`a
+b\$$
+still math` });
+    expect(oddParsed[1]).toMatchObject({ type: 'paragraph' });
   });
 
   it('单行 $$x$$ 独占一行 → math 块', () => {
@@ -2493,5 +2900,86 @@ describe('streaming past a table', () => {
     const next = parseMobileMarkdownIncremental(old.source + ' --> after', old);
     expect(next.reusedBlockCount).toBe(0);
     expect(next.blocks).toEqual(parseMobileMarkdownDocument(next.source).blocks);
+  });
+
+  it.each(['<br>', '<br/>', '<br />', '<BR>', '<Br />'])('parses %s as a line break only inside table cells', (tag) => {
+    const blocks = parseMobileMarkdown(`| 头${tag}换 | 代码 |\n| --- | --- |\n| 第一行${tag}第二行 | \`<br>\` |\n\n正文${tag}不变`);
+    const tableBlock = blocks.find((block) => block.type === 'table');
+    expect(tableBlock?.type).toBe('table');
+    if (tableBlock?.type !== 'table') throw new Error('missing table');
+    expect(tableBlock.header[0]).toEqual([
+      { type: 'text', text: '头' },
+      { type: 'break', text: '\n' },
+      { type: 'text', text: '换' },
+    ]);
+    expect(tableBlock.rows[0].cells[0]).toEqual([
+      { type: 'text', text: '第一行' },
+      { type: 'break', text: '\n' },
+      { type: 'text', text: '第二行' },
+    ]);
+    expect(tableBlock.rows[0].cells[1]).toEqual([{ type: 'code', text: '<br>' }]);
+    expect(mobileMarkdownTableToTsv(tableBlock)).toBe('头 换\t代码\n第一行 第二行\t<br>');
+    const paragraph = blocks.find((block) => block.type === 'paragraph');
+    expect(paragraph?.type === 'paragraph' && paragraph.inlines).toEqual([{ type: 'text', text: `正文${tag}不变` }]);
+  });
+
+  it('parses <br> inside formatted table cell spans while keeping escaped, attributed, and other HTML literal', () => {
+    const blocks = parseMobileMarkdown(
+      '| **粗<br>体** | \\<br> |\n| --- | --- |\n| <br onclick="alert(1)"> | </br> |\n| <script>alert(1)</script><br>ok | <!-- <br> --> |',
+    );
+    const tableBlock = blocks[0];
+    if (tableBlock?.type !== 'table') throw new Error('missing table');
+    expect(tableBlock.header[0]).toEqual([
+      { type: 'strong', text: '粗' },
+      { type: 'break', text: '\n' },
+      { type: 'strong', text: '体' },
+    ]);
+    expect(tableBlock.header[1].some((inline) => inline.type === 'break')).toBe(false);
+    expect(tableBlock.rows[0].cells[0].some((inline) => inline.type === 'break')).toBe(false);
+    expect(tableBlock.rows[0].cells[1].some((inline) => inline.type === 'break')).toBe(false);
+    expect(tableBlock.rows[1].cells[0]).toEqual([
+      { type: 'text', text: '<script>alert(1)</script>' },
+      { type: 'break', text: '\n' },
+      { type: 'text', text: 'ok' },
+    ]);
+    expect(tableBlock.rows[1].cells[1].some((inline) => inline.type === 'break')).toBe(false);
+  });
+
+  it('ignores <br> nested inside HTML tag attributes while still breaking standalone <br> in the same cell', () => {
+    const blocks = parseMobileMarkdown(
+      '| 单元格 A | 单元格 B |\n| --- | --- |\n| <span title="a<br>b">x</span> | <img alt="<br>"> |\n| <a title=\'a<br>b\'>前<br>后</a> | `<span title="` <br> `">` |',
+    );
+    const tableBlock = blocks[0];
+    if (tableBlock?.type !== 'table') throw new Error('missing table');
+    expect(tableBlock.rows[0].cells[0]).toEqual([{ type: 'text', text: '<span title="a<br>b">x</span>' }]);
+    expect(tableBlock.rows[0].cells[1]).toEqual([{ type: 'text', text: '<img alt="<br>">' }]);
+    expect(tableBlock.rows[1].cells[0]).toEqual([
+      { type: 'text', text: "<a title='a<br>b'>前" },
+      { type: 'break', text: '\n' },
+      { type: 'text', text: '后</a>' },
+    ]);
+    expect(tableBlock.rows[1].cells[1]).toEqual([
+      { type: 'code', text: '<span title="' },
+      { type: 'text', text: ' ' },
+      { type: 'break', text: '\n' },
+      { type: 'text', text: ' ' },
+      { type: 'code', text: '">' },
+    ]);
+  });
+
+  it('preserves enclosing HTML tag context for marked spans inside attributes and scales linearly on many <br> tags', () => {
+    const attrBlocks = parseMobileMarkdown(
+      '| 属性 | 嵌套 |\n| --- | --- |\n| <span title="*a<br>b*">x</span> | <span title="**_a<br>b_**">y</span> |',
+    );
+    const attrTable = attrBlocks[0];
+    if (attrTable?.type !== 'table') throw new Error('missing table');
+    expect(attrTable.rows[0].cells[0].some((inline) => inline.type === 'break')).toBe(false);
+    expect(attrTable.rows[0].cells[1].some((inline) => inline.type === 'break')).toBe(false);
+
+    const repeatedCell = Array.from({ length: 4000 }, (_, i) => `r${i}`).join('<br>');
+    const bigBlocks = parseMobileMarkdown(`| col | b |\n| --- | --- |\n| ${repeatedCell} | ok |`);
+    const bigTable = bigBlocks[0];
+    if (bigTable?.type !== 'table') throw new Error('missing table');
+    expect(bigTable.rows[0].cells[0].filter((inline) => inline.type === 'break')).toHaveLength(3999);
   });
 });

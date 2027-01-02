@@ -106,6 +106,7 @@ export function rtcDiagnosticSummary(message: Record<string, unknown>) {
       "candidate-limit",
       "connect-timeout",
       "answer-timeout",
+      "first-frame-timeout",
     ].includes(message.reason)
       ? message.reason
       : "other";

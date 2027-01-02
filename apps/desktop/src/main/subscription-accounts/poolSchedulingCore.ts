@@ -1,8 +1,9 @@
+import { formatUnavailableModelGroup } from '@cindy/maker-shared/error-redaction';
 import { matchScopedWindowForModel } from '@cindy/maker-shared/subscription-usage';
 import { coolingScope, currentCooling, type ProviderGroupCooling } from '../provider-group/cooling.js';
 import { fiveHourTightFor, pickRouteMember, routeMembersFull, routeSchedulingCandidates,
   type PickOptions, type SchedulableMember } from '../provider-group/scheduler.js';
-import { providerGroupMemberUsageState, providerGroupUsageSnapshot } from '../provider-group/usage.js';
+import { providerGroupCodexUsageCurrent, providerGroupCodexUsageReadable, providerGroupMemberUsageState, providerGroupUsageSnapshot } from '../provider-group/usage.js';
 import type { RouteStrategy } from '../../shared/routeStrategy.js';
 import type { SubscriptionPoolScheduling, SubscriptionProvider } from '../../shared/subscriptionAccounts.js';
 
@@ -86,11 +87,81 @@ export function poolAccountModelAvailable(input: PoolAccountAvailabilityInput): 
   return !!scoped && scoped.utilization < 100 && scoped.resetsAt != null && scoped.resetsAt * 1000 > now;
 }
 
-export function poolBoundBelowReserve(
+export function poolAccountModelQuotaAvailability(input: PoolAccountAvailabilityInput): boolean | null {
+  const { facts, provider, model } = input;
+  if (input.paused || !facts?.authenticated || facts.unavailable
+    || input.cooled() || input.signingIn() || input.defaultUnbound()) return false;
+  if (provider === 'openai' && !input.supportsModel()) return false;
+  if (!input.legacyAllowed()) return false;
+  const now = input.now;
+  if (provider === 'openai') {
+    const codexUsage = facts.usage?.codexUsage;
+    if (!codexUsage) return null;
+    const usage = providerGroupMemberUsageState({ codexUsage }, nativeModel(provider, model), now, 'codex');
+    const limited = usage.limited || ('quotaSpent' in usage && usage.quotaSpent === true);
+    if (limited) return false;
+    return usage.quota !== null ? true : null;
+  }
+  const snapshot = providerGroupUsageSnapshot(facts.usage?.claudeUsage, now);
+  if (!snapshot) return null;
+  const usage = providerGroupMemberUsageState({ claudeUsage: snapshot }, model, now, 'claude-code');
+  if (usage.limited) return false;
+  if (usage.quota !== null) return true;
+  const scoped = matchScopedWindowForModel(snapshot.scoped, model);
+  return scoped && scoped.utilization < 100 && scoped.resetsAt != null && scoped.resetsAt * 1000 > now
+    ? true : null;
+}
+
+export const NEAR_RESERVE_USAGE_TTL_MS = 30_000;
+const NEAR_RESERVE_BUFFER_PERCENT = 10;
+
+export function claudeUsageNearReserve(usage: UsageInput, reservePercent: number, now: number): boolean {
+  const threshold = reservePercent + NEAR_RESERVE_BUFFER_PERCENT;
+  const globalLeft = providerGroupMemberUsageState(usage, undefined, now, 'claude-code').minWindowLeft;
+  if (globalLeft != null && globalLeft <= threshold) return true;
+  return (usage.claudeUsage?.scoped ?? []).some(window =>
+    Number.isFinite(window.utilization)
+    && (!window.resetsAt || window.resetsAt * 1000 > now)
+    && Math.max(0, Math.min(100, 100 - window.utilization)) <= threshold,
+  );
+}
+
+export type PoolReserveHold = 'belowReserve' | 'quotaUnreadable';
+
+export function poolQuotaCurrent(provider: SubscriptionProvider, usage: UsageInput | null | undefined, now: number): boolean {
+  return provider === 'openai' ? providerGroupCodexUsageCurrent(usage?.codexUsage, now)
+    : providerGroupUsageSnapshot(usage?.claudeUsage, now) !== null;
+}
+
+export function poolReserveHold(
+  provider: SubscriptionProvider, usage: UsageInput | null | undefined, model: string | undefined, reservePercent: number, now: number,
+): PoolReserveHold | null {
+  if (reservePercent <= 0) return null;
+  const native = model === undefined ? undefined : nativeModel(provider, model);
+  if (provider === 'openai' ? !providerGroupCodexUsageReadable(usage?.codexUsage, native, now)
+    : !providerGroupUsageSnapshot(usage?.claudeUsage, now)) return 'quotaUnreadable';
+  const facts = providerGroupMemberUsageState(usage ?? {}, native, now,
+    provider === 'openai' ? 'codex' : 'claude-code');
+  return facts.limited || (facts.minWindowLeft != null && facts.minWindowLeft <= reservePercent) ? 'belowReserve' : null;
+}
+
+export function poolReserveHoldError(holds: readonly PoolReserveHold[]): Error {
+  return new Error('[MODEL_SELECTION_UNAVAILABLE] ' + formatUnavailableModelGroup('', [...new Set(holds)]));
+}
+
+export function poolBoundReserveHold(
   provider: SubscriptionProvider, usage: UsageInput, model: string, reservePercent: number, now: number,
-): boolean | undefined {
+): PoolReserveHold | false | undefined {
+  if (poolReserveHold(provider, usage, model, reservePercent, now) === 'quotaUnreadable') return 'quotaUnreadable';
   const facts = providerGroupMemberUsageState(usage, nativeModel(provider, model), now, provider === 'openai' ? 'codex' : 'claude-code');
-  return facts.limited || (facts.minWindowLeft != null ? facts.minWindowLeft <= reservePercent : undefined);
+  if (facts.limited) return 'belowReserve';
+  if (facts.minWindowLeft == null) return undefined;
+  return facts.minWindowLeft <= reservePercent ? 'belowReserve' : false;
+}
+
+export function poolBoundBelowReserve(...args: Parameters<typeof poolBoundReserveHold>): boolean | undefined {
+  const hold = poolBoundReserveHold(...args);
+  return hold === undefined ? undefined : hold !== false;
 }
 
 export function poolProfileGroups<T extends { id: string }>(

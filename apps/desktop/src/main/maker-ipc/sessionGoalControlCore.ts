@@ -1,5 +1,5 @@
 import type { GoalController } from '../goal-host/controller.js';
-import type { GoalUpdatePatch } from '../goal-host/types.js';
+import type { GoalUpdatePatch, SetGoalInput } from '../goal-host/types.js';
 import { GoalControllerInputError, GoalSessionRestoreError, GoalUpdateSupersededError, GoalControllerDisposedError } from '../goal-host/controller.js';
 import { throwIpcError, requireString, requireObject } from '../utils/ipcValidate.js';
 
@@ -17,6 +17,29 @@ export function throwGoalControllerIpcError(error: unknown): never {
     throwIpcError('PRECONDITION_FAILED', error.message);
   }
   throw error;
+}
+
+function readLimitValue(value: unknown, name: GoalLimitPatchKey): number | null {
+  if (value === null || typeof value === 'number') return value;
+  throwIpcError('INVALID_PARAMS', `${name} must be a number or null`);
+}
+
+export function readSetGoalInput(input: unknown): SetGoalInput {
+  const obj = requireObject(input, 'goal');
+  const sessionId = requireString(obj.sessionId, 'sessionId');
+  const objective = requireString(obj.objective, 'objective');
+  if (!objective.trim()) throwIpcError('INVALID_PARAMS', 'objective must not be empty');
+  if (obj.limits === undefined) return { sessionId, objective };
+  const lim = requireObject(obj.limits, 'limits');
+  return {
+    sessionId,
+    objective,
+    limits: {
+      maxTurns: readLimitValue(lim.maxTurns, 'maxTurns'),
+      budgetTokens: readLimitValue(lim.budgetTokens, 'budgetTokens'),
+      noProgressLimit: readLimitValue(lim.noProgressLimit, 'noProgressLimit'),
+    },
+  };
 }
 
 function readOptionalLimit(value: unknown, name: GoalLimitPatchKey, patch: GoalUpdatePatch): void {

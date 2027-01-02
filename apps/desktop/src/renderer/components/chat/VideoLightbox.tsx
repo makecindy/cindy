@@ -16,6 +16,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { isLightboxCovered, useLightboxLayerPresence } from '@/lib/lightboxLayer';
 import { registerMedia } from '@/lib/mediaPlaybackBus';
+import { remoteVideoCoverUrl } from '@/lib/mediaThumbnail';
 import { useSidebarTargetSessionId } from '@/features/cc-agent/embeddedSessionNavigation';
 import { getMediaPreviewOpenPreference } from '@/hooks/useMediaPreviewOpenPreference';
 import { useChatSessionFile } from './ChatSessionFileContext';
@@ -28,13 +29,13 @@ import {
 } from './MediaSidebarAction';
 import { useAutoOpenInSidebar, useAutoSidebarPreviewDisabled } from './SidebarPreviewAction';
 import { PREVIEW_PANEL_CLASS, PREVIEW_PANEL_STYLE, PreviewHeader, PreviewFooter, PreviewScrim } from './PreviewChrome';
+import { RemoteFileWaiting } from './RemoteFileWaiting';
 import { previewSourceName } from '@cindy/maker-shared/attachment-preview';
 import { Z_INDEX_LAYERS } from '@/styles/generated/token-mappings';
-import {
-  isRemoteMediaUrl,
-  nextRemoteMediaManualRetryToken,
-  toRemoteMediaManualRetryUrl,
-} from '../../../shared/remoteMediaUrl';
+import { freshMediaUrl } from '../../../shared/mediaReload';
+import { isRemoteMediaUrl } from '../../../shared/remoteMediaUrl';
+
+const FIRST_FRAME_TIMEOUT_MS = 8_000;
 
 interface VideoLightboxProps {
   trackPresence?: boolean;
@@ -45,6 +46,7 @@ interface VideoLightboxProps {
   initialTime?: number;
   forceModal?: boolean;
   onClose: (time?: number) => void;
+  onUnplayable?: () => void;
 }
 
 export function VideoLightbox(props: VideoLightboxProps) {
@@ -104,18 +106,28 @@ function VideoLightboxContent({
   filename,
   sessionId,
   kind = 'video',
-  initialTime = 0, onClose, trackPresence }: VideoLightboxProps) {
+  initialTime = 0, onClose, trackPresence, onUnplayable }: VideoLightboxProps) {
   const restorePreviewFocus = usePreviewFocusReturn();
   const { t } = useTranslation();
   const Media = kind === 'audio' ? 'audio' : 'video';
   const [isVisible, setIsVisible] = useState(false);
   const [failed, setFailed] = useState(false);
-  const [manualRetry, setManualRetry] = useState<{ src: string; token: string } | null>(null);
-  const mediaSrc =
-    manualRetry?.src === src && isRemoteMediaUrl(src)
-      ? toRemoteMediaManualRetryUrl(src, manualRetry.token)
-      : src;
+  const [reloaded, setReloaded] = useState<{ src: string; url: string } | null>(null);
+  const mediaSrc = reloaded?.src === src ? reloaded.url : src;
   const isClosingRef = useRef(false);
+  const [readySrc, setReadySrc] = useState<string | null>(null);
+  const waiting = isRemoteMediaUrl(src) && !failed && readySrc !== mediaSrc;
+  const coverUrl = remoteVideoCoverUrl(src);
+  const displayName = filename ?? previewSourceName(src, t('attachmentPreview.video'));
+  const onUnplayableRef = useRef(onUnplayable);
+  onUnplayableRef.current = onUnplayable;
+  useEffect(() => {
+    if (!waiting || !onUnplayableRef.current) return;
+    const timer = setTimeout(() => {
+      if (!isClosingRef.current) onUnplayableRef.current?.();
+    }, FIRST_FRAME_TIMEOUT_MS);
+    return () => clearTimeout(timer);
+  }, [waiting, mediaSrc]);
   const overlayRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   useLightboxLayerPresence(trackPresence);
@@ -251,7 +263,7 @@ function VideoLightboxContent({
         }}
       />
         <PreviewHeader
-          name={filename ?? previewSourceName(src, t('attachmentPreview.video'))}
+          name={displayName}
           actions={
             <MediaSidebarAction
               kind={kind}
@@ -290,6 +302,11 @@ function VideoLightboxContent({
             ) : undefined
           }
         />
+      {waiting ? (
+        <div className="pointer-events-none absolute inset-x-0 bottom-0 top-16 z-raised">
+          <RemoteFileWaiting name={displayName} coverUrl={coverUrl} />
+        </div>
+      ) : null}
       <Media
           ref={videoRef}
         controls
@@ -300,6 +317,7 @@ function VideoLightboxContent({
           onLoadedMetadata={() => {
             if (videoRef.current) videoRef.current.currentTime = initialTime;
           }}
+          onLoadedData={() => setReadySrc(mediaSrc)}
         tabIndex={0}
         style={{
             width: kind === 'audio' ? 'min(640px, calc(var(--preview-width) - 80px))' : 'calc(var(--preview-width) - 80px)',
@@ -309,6 +327,7 @@ function VideoLightboxContent({
           cursor: 'default',
           position: 'relative',
           zIndex: 1,
+          opacity: waiting ? 0 : 1,
         }}
         onClick={(e) => e.stopPropagation()}
         onMouseDown={(e) => e.stopPropagation()}
@@ -319,7 +338,9 @@ function VideoLightboxContent({
           setMenuPos({ x: e.clientX, y: e.clientY });
         }}
         onError={() => {
-            setFailed(true);
+          if (isClosingRef.current) return;
+          if (waiting && onUnplayable) onUnplayable();
+          else setFailed(true);
         }}
       />
         {failed ? (
@@ -332,11 +353,7 @@ function VideoLightboxContent({
               className="rounded-full border border-[var(--border-default)] px-4 py-2 text-sm"
               onClick={() => {
                 setFailed(false);
-                if (isRemoteMediaUrl(src)) {
-                  setManualRetry({ src, token: nextRemoteMediaManualRetryToken() });
-                } else {
-                  videoRef.current?.load();
-                }
+                setReloaded({ src, url: freshMediaUrl(src) });
               }}
             >
               {t('attachmentPreview.retry')}

@@ -8,7 +8,14 @@ const mocks = vi.hoisted(() => ({
   toastInfo: vi.fn(),
 }));
 vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
+  useTranslation: () => ({
+    t: (key: string, opts?: Record<string, unknown>) =>
+      key === 'commonUi.listSeparator'
+        ? ', '
+        : opts && 'names' in opts
+          ? `${key}:${String(opts.names)}`
+          : key,
+  }),
 }));
 vi.mock('../botStore', () => ({ runBotLifecycleAction: mocks.runBotLifecycleAction }));
 vi.mock('@/lib/toast', () => ({ toast: { info: mocks.toastInfo } }));
@@ -92,6 +99,57 @@ describe('BotDeleteDialog', () => {
 
     await waitFor(() => expect(onDeleted).toHaveBeenCalledWith('bot-1'));
     expect(mocks.toastInfo).not.toHaveBeenCalled();
+  });
+
+  it('notifies which original-app automations were not restored after deletion', async () => {
+    mocks.runBotLifecycleAction.mockResolvedValueOnce({
+      status: 'deleted',
+      warnings: [
+        'IMPORTED_AUTOMATION_RESTORE_SKIPPED:Daily Digest',
+        'IMPORTED_AUTOMATION_RESTORE_SKIPPED:Weekly Sync',
+      ],
+    });
+    const onDeleted = vi.fn();
+    render(
+      <BotDeleteDialog
+        bot={{ id: 'bot-1', name: 'Filo' } as never}
+        onOpenChange={vi.fn()}
+        onDeleted={onDeleted}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'bots.lifecycle.delete' }));
+
+    await waitFor(() => expect(onDeleted).toHaveBeenCalledWith('bot-1'));
+    expect(mocks.toastInfo).toHaveBeenCalledWith(
+      'bots.lifecycle.importedAutomationsNotRestored:Daily Digest, Weekly Sync',
+      { duration: 8000 },
+    );
+  });
+
+  it('notifies un-restored original-app automations when deleting on a remote computer', async () => {
+    const run = vi.fn(async () => ({
+      status: 'deleted' as const,
+      warnings: ['IMPORTED_AUTOMATION_RESTORE_SKIPPED:Nightly Audit'],
+    }));
+    const onDeleted = vi.fn();
+    render(
+      <BotSettingsTargetContext.Provider value={{ kind: 'remote', lifecycle: { run } } as unknown as BotSettingsTarget}>
+        <BotDeleteDialog
+          bot={{ id: 'bot-1', name: 'Filo' } as never}
+          onOpenChange={vi.fn()}
+          onDeleted={onDeleted}
+        />
+      </BotSettingsTargetContext.Provider>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'bots.lifecycle.delete' }));
+
+    await waitFor(() => expect(onDeleted).toHaveBeenCalledWith('bot-1'));
+    expect(mocks.toastInfo).toHaveBeenCalledWith(
+      'bots.lifecycle.importedAutomationsNotRestored:Nightly Audit',
+      { duration: 8000 },
+    );
   });
 
   it('updates description and passes keepLocalProject when the checkbox is checked', async () => {

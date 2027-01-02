@@ -40,7 +40,9 @@ export function readDispatchReceiptStatus(value: unknown): DispatchReceiptStatus
     : undefined;
 }
 
-function localTargetOf(value: unknown): string | undefined {
+export function localSendToSessionTarget(call: { server: string; tool: string; args: unknown }): string | undefined {
+  if (call.server !== 'cindy_helper' || call.tool !== 'send_to_session') return undefined;
+  const value = (call.args as Record<string, unknown> | null)?.target_session_id;
   if (typeof value !== 'string' || value.length === 0) return undefined;
   const target = value.startsWith('local::') ? value.slice('local::'.length) : value;
   return target.length > 0 && !target.includes('::') && !target.includes('://') ? target : undefined;
@@ -50,11 +52,10 @@ export function resolveSendToSessionDispatchReceipt(
   call: { server: string; tool: string; args: unknown },
   dispatcherSessionId: string | undefined,
 ): TaskActionDispatchReceipt | undefined {
-  if (!dispatcherSessionId || call.server !== 'cindy_helper' || call.tool !== 'send_to_session') return undefined;
+  if (!dispatcherSessionId || localSendToSessionTarget(call) !== dispatcherSessionId) return undefined;
   const args = call.args;
   if (!args || typeof args !== 'object' || Array.isArray(args)) return undefined;
   const record = args as Record<string, unknown>;
-  if (localTargetOf(record.target_session_id) !== dispatcherSessionId) return undefined;
   const status = readDispatchReceiptStatus(record.receipt_status);
   return { targetSessionId: dispatcherSessionId, ...(status ? { status } : {}) };
 }

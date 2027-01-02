@@ -453,6 +453,13 @@ export class InputHandoffService {
     return !!entry?.snapshot && !entry.snapshot.terminal;
   }
 
+  finishedNormally(requestId: string): boolean {
+    const entry = this.entries.get(requestId);
+    if (!entry?.result || entry.silent) return false;
+    const { status, reason } = entry.result;
+    return status === 'succeeded' || (status === 'cancelled' && reason === 'cancelled');
+  }
+
   succeeded(requestId: string): boolean {
     return this.entries.get(requestId)?.result?.status === 'succeeded';
   }

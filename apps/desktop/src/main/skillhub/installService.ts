@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { HOST_SKILLHUB_INSTALL_DOWNLOAD_BUDGET_MS } from '@cindy/maker-shared/host-ipc-registry';
 import { createDownloadProgressReporter } from '../downloader/progressReporter.js';
+import { trackManualTeammateWrite } from '../maker-ipc/memoryTidyWriteActivityCore.js';
 import { DownloadError, type DownloadOptions, type DownloadResult } from '../downloader/types.js';
 import { isLocalSkillTargetCurrent, type LocalSkillTarget } from './localSkillTarget';
 import {
@@ -1262,7 +1263,10 @@ async function uninstallLocked(
     )
       throw new Error('Skill source changed; refresh and retry');
     trashAttempted = true;
-    await ports.trashItem!(operationPath);
+    await trackManualTeammateWrite(
+      { paths: [operationPath, resolved] },
+      () => ports.trashItem!(operationPath),
+    );
     cleanup.phase = 'removed';
     writeUninstallCleanup(cleanup);
   } catch (error) {

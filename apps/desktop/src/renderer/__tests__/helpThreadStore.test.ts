@@ -10,9 +10,11 @@ import {
   markMessageFeedbackSubmitted,
   resetHelpThread,
 } from '@/lib/helpThreadStore';
-import type { HelpAnswerResult } from '@/../shared/helpTypes';
+import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import type { HelpAnswerResult, HelpMessage } from '@/../shared/helpTypes';
 
-const KEY = 'xdt-help-thread-v1';
+const UNOWNED_KEY = 'xdt-help-thread-v1';
+const KEY = `${UNOWNED_KEY}:account-a`;
 
 function createStorageMock() {
   let store: Record<string, string> = {};
@@ -32,7 +34,7 @@ function createStorageMock() {
 
 let storageMock: ReturnType<typeof createStorageMock>;
 
-function setHelpAsk(impl: () => Promise<HelpAnswerResult>): void {
+function setHelpAsk(impl: (request: { messages: HelpMessage[] }) => Promise<HelpAnswerResult>): void {
   (window as unknown as { electronAPI: { maker: { helpAsk: unknown } } }).electronAPI.maker.helpAsk = impl;
 }
 
@@ -42,6 +44,7 @@ beforeEach(() => {
   vi.stubGlobal('window', {
     electronAPI: { maker: { helpAsk: async () => ({ kind: 'no-answer' }) as HelpAnswerResult } },
   });
+  setDataOwnerGeneration('account-a');
   __resetHelpThreadStoreForTest();
 });
 
@@ -232,5 +235,81 @@ describe('persistence', () => {
     resetHelpThread();
     expect(getHelpThreadState().messages).toHaveLength(0);
     expect(storageMock.getItem(KEY)).toBeNull();
+  });
+});
+
+describe('account isolation', () => {
+  const contents = () => getHelpThreadState().messages.map((m) => m.content);
+
+  it('neither shows nor sends another account\'s thread, and brings each one back', async () => {
+    const sent: string[][] = [];
+    setHelpAsk(async ({ messages }) => {
+      sent.push(messages.map((m) => m.content));
+      return { kind: 'ai', answer: `answer ${sent.length}` };
+    });
+    await askHelp('from a', 'en');
+
+    setDataOwnerGeneration(null);
+    expect(contents()).toEqual([]);
+    setDataOwnerGeneration('account-b');
+    expect(contents()).toEqual([]);
+    await askHelp('from b', 'en');
+    expect(sent).toEqual([['from a'], ['from b']]);
+
+    setDataOwnerGeneration('account-a');
+    expect(contents()).toEqual(['from a', 'answer 1']);
+    resetHelpThread();
+    setDataOwnerGeneration('account-b');
+    expect(contents()).toEqual(['from b', 'answer 2']);
+  });
+
+  it('drops an answer that arrives after switching accounts', async () => {
+    const resolvers: ((r: HelpAnswerResult) => void)[] = [];
+    setHelpAsk(() => new Promise<HelpAnswerResult>((r) => { resolvers.push(r); }));
+    const fromA = askHelp('from a', 'en');
+    setDataOwnerGeneration('account-b');
+    expect(getHelpThreadState().pending).toBe(false);
+    const fromB = askHelp('from b', 'en');
+
+    resolvers[0]({ kind: 'ai', answer: 'for a' });
+    await fromA;
+    expect(contents()).toEqual(['from b']);
+    expect(getHelpThreadState().pending).toBe(true);
+
+    resolvers[1]({ kind: 'ai', answer: 'for b' });
+    await fromB;
+    expect(contents()).toEqual(['from b', 'for b']);
+  });
+
+  it('keeps a pending question when the same account is refreshed', async () => {
+    let resolve!: (r: HelpAnswerResult) => void;
+    setHelpAsk(() => new Promise<HelpAnswerResult>((r) => { resolve = r; }));
+    const asked = askHelp('q', 'en');
+    setDataOwnerGeneration('account-a');
+    resolve({ kind: 'ai', answer: 'a' });
+    await asked;
+    expect(contents()).toEqual(['q', 'a']);
+  });
+
+  it('shows a thread saved without an account to nobody and removes it', () => {
+    storageMock.setItem(UNOWNED_KEY, JSON.stringify({ messages: [{ role: 'user', content: 'whose?' }] }));
+    __hydrateHelpThreadForTest();
+    expect(contents()).toEqual([]);
+    setDataOwnerGeneration('account-b');
+    expect(contents()).toEqual([]);
+    expect(storageMock.getItem(UNOWNED_KEY)).toBeNull();
+  });
+
+  it('sends and saves nothing while no account is active', async () => {
+    vi.useFakeTimers();
+    const ask = vi.fn(async () => ({ kind: 'no-answer' }) as HelpAnswerResult);
+    setHelpAsk(ask);
+    const setItem = vi.spyOn(storageMock, 'setItem');
+    setDataOwnerGeneration(null);
+    await askHelp('q', 'en');
+    vi.advanceTimersByTime(150);
+    expect(ask).not.toHaveBeenCalled();
+    expect(setItem).not.toHaveBeenCalled();
+    expect(contents()).toEqual([]);
   });
 });

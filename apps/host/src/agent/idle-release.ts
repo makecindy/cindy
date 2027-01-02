@@ -86,7 +86,7 @@ export function createHostIdleRelease(deps: {
     withLock: withSendToSessionLock,
     close,
     now: wall,
-    released: (sessionId, idleMs) => log.info('claudeIdleWatcher: released idle runtime', { sessionId, idleMs }),
+    released: (sessionId, idleMs, pressure) => log.info('claudeIdleWatcher: released idle runtime', { sessionId, idleMs, ...pressure }),
     warn: (message) => log.warn(message),
   });
   const codex = createClaudeIdleReleaseWatcher({
@@ -105,7 +105,7 @@ export function createHostIdleRelease(deps: {
     withLock: withSendToSessionLock,
     close,
     now: wall,
-    released: (sessionId, idleMs) => log.info('codexIdleWatcher: released idle runtime', { sessionId, idleMs }),
+    released: (sessionId, idleMs, pressure) => log.info('codexIdleWatcher: released idle runtime', { sessionId, idleMs, ...pressure }),
     warn: (message) => log.warn(message),
   });
   const pluginEngine = createClaudeIdleReleaseWatcher({
@@ -121,10 +121,11 @@ export function createHostIdleRelease(deps: {
       || deps.hasPendingInteraction(id)
       || hasIdleReleaseQueuedWork(coordinator, id)
       || pendingCredentialSwitch(id),
+    hasPendingInteraction: (id) => deps.hasPendingInteraction(id),
     withLock: withSendToSessionLock,
     close,
     now: wall,
-    released: (sessionId, idleMs) => log.info('pluginEngineIdleWatcher: released idle runtime', { sessionId, idleMs }),
+    released: (sessionId, idleMs, pressure) => log.info('pluginEngineIdleWatcher: released idle runtime', { sessionId, idleMs, ...pressure }),
     warn: (message) => log.warn(message),
   });
   const pi = createPiIdleReleaseWatcher({

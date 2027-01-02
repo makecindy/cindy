@@ -11,12 +11,29 @@ import yaml from "js-yaml";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "..");
 const DESKTOP_DIR = path.join(REPO_ROOT, "apps", "desktop");
+const REMOTE_DAEMON_DIR = path.join(REPO_ROOT, "apps", "remote-daemon");
 const MOBILE_DIR = path.join(REPO_ROOT, "apps", "mobile");
+const PACKAGES_DIR = path.join(REPO_ROOT, "packages");
 const NOTICES_DIR = path.join(REPO_ROOT, "docs", "legal", "notices");
 const SBOM_DIR = path.join(NOTICES_DIR, "sbom");
 export const WINDOWS_CARGO_TARGETS = [
   "x86_64-pc-windows-msvc",
   "aarch64-pc-windows-msvc",
+];
+export const MACOS_CARGO_TARGETS = [
+  "x86_64-apple-darwin",
+  "aarch64-apple-darwin",
+];
+export const LINUX_CARGO_TARGETS = [
+  "x86_64-unknown-linux-gnu",
+  "aarch64-unknown-linux-gnu",
+];
+export const IOS_CARGO_TARGETS = ["aarch64-apple-ios"];
+export const ANDROID_CARGO_TARGETS = [
+  "aarch64-linux-android",
+  "armv7-linux-androideabi",
+  "i686-linux-android",
+  "x86_64-linux-android",
 ];
 export const WINDOWS_ANDROID_PLATFORM_TOOLS_TARGETS = [
   "win32-x64",
@@ -24,21 +41,131 @@ export const WINDOWS_ANDROID_PLATFORM_TOOLS_TARGETS = [
 ];
 const DEFAULT_WINDOWS_ANDROID_PLATFORM_TOOLS_TARGET = "win32-x64";
 
-const CARGO_MANIFESTS = [
-  path.join(DESKTOP_DIR, "native", "windows-taskbar", "Cargo.toml"),
-  path.join(DESKTOP_DIR, "native", "xbox-gamepad", "windows-gamepad-helper", "Cargo.toml"),
-  path.join(DESKTOP_DIR, "native", "worklouder", "windows-micro-helper", "Cargo.toml"),
-  path.join(DESKTOP_DIR, "native", "remote-desktop", "windows-input", "Cargo.toml"),
-  path.join(DESKTOP_DIR, "native", "remote-desktop", "windows-host", "Cargo.toml"),
-  path.join(DESKTOP_DIR, "cindy-updater", "src-tauri", "Cargo.toml"),
-  path.join(
-    DESKTOP_DIR,
-    "native",
-    "voice-input",
-    "windows-function-key-listener",
-    "Cargo.toml",
+const REMOTE_DAEMON_NATIVE_MEDIA_MANIFEST = path.join(
+  REMOTE_DAEMON_DIR,
+  "native-media",
+  "Cargo.toml",
+);
+const REMOTE_DAEMON_NATIVE_WINDOWS_MANIFEST = path.join(
+  REMOTE_DAEMON_DIR,
+  "native-windows",
+  "Cargo.toml",
+);
+const AGENT_NET_NODE_MANIFEST = path.join(
+  PACKAGES_DIR,
+  "agent-net-native",
+  "node",
+  "Cargo.toml",
+);
+const AGENT_NET_NATIVE_MANIFEST = path.join(
+  PACKAGES_DIR,
+  "agent-net-native",
+  "Cargo.toml",
+);
+const WINDOWS_SNAPSHOT_MANIFEST = path.join(
+  DESKTOP_DIR,
+  "native",
+  "region-screenshot",
+  "windows-snapshot",
+  "Cargo.toml",
+);
+
+export const ARTIFACT_CARGO_CONFIGS = {
+  "desktop-win": {
+    targets: WINDOWS_CARGO_TARGETS,
+    manifests: [
+      path.join(DESKTOP_DIR, "native", "windows-taskbar", "Cargo.toml"),
+      path.join(
+        DESKTOP_DIR,
+        "native",
+        "xbox-gamepad",
+        "windows-gamepad-helper",
+        "Cargo.toml",
+      ),
+      path.join(
+        DESKTOP_DIR,
+        "native",
+        "worklouder",
+        "windows-micro-helper",
+        "Cargo.toml",
+      ),
+      path.join(
+        DESKTOP_DIR,
+        "native",
+        "remote-desktop",
+        "windows-input",
+        "Cargo.toml",
+      ),
+      path.join(
+        DESKTOP_DIR,
+        "native",
+        "remote-desktop",
+        "windows-host",
+        "Cargo.toml",
+      ),
+      path.join(DESKTOP_DIR, "cindy-updater", "src-tauri", "Cargo.toml"),
+      path.join(
+        DESKTOP_DIR,
+        "native",
+        "voice-input",
+        "windows-function-key-listener",
+        "Cargo.toml",
+      ),
+      WINDOWS_SNAPSHOT_MANIFEST,
+      REMOTE_DAEMON_NATIVE_MEDIA_MANIFEST,
+      REMOTE_DAEMON_NATIVE_WINDOWS_MANIFEST,
+      AGENT_NET_NODE_MANIFEST,
+    ],
+  },
+  "desktop-macos": {
+    targets: MACOS_CARGO_TARGETS,
+    manifests: [REMOTE_DAEMON_NATIVE_MEDIA_MANIFEST, AGENT_NET_NODE_MANIFEST],
+  },
+  "desktop-linux": {
+    targets: LINUX_CARGO_TARGETS,
+    manifests: [REMOTE_DAEMON_NATIVE_MEDIA_MANIFEST, AGENT_NET_NODE_MANIFEST],
+  },
+  "mobile-ios": {
+    targets: IOS_CARGO_TARGETS,
+    manifests: [AGENT_NET_NATIVE_MANIFEST],
+  },
+  "mobile-android": {
+    targets: ANDROID_CARGO_TARGETS,
+    manifests: [AGENT_NET_NATIVE_MANIFEST],
+  },
+};
+
+export const CARGO_MANIFESTS = [
+  ...new Set(
+    Object.values(ARTIFACT_CARGO_CONFIGS).flatMap((config) => config.manifests),
   ),
 ];
+
+const REQUIRED_SHIPPED_CARGO_MANIFESTS = {
+  "desktop-win": [
+    "apps/desktop/native/windows-taskbar/Cargo.toml",
+    "apps/desktop/native/xbox-gamepad/windows-gamepad-helper/Cargo.toml",
+    "apps/desktop/native/worklouder/windows-micro-helper/Cargo.toml",
+    "apps/desktop/native/remote-desktop/windows-input/Cargo.toml",
+    "apps/desktop/native/remote-desktop/windows-host/Cargo.toml",
+    "apps/desktop/cindy-updater/src-tauri/Cargo.toml",
+    "apps/desktop/native/voice-input/windows-function-key-listener/Cargo.toml",
+    "apps/desktop/native/region-screenshot/windows-snapshot/Cargo.toml",
+    "apps/remote-daemon/native-media/Cargo.toml",
+    "apps/remote-daemon/native-windows/Cargo.toml",
+    "packages/agent-net-native/node/Cargo.toml",
+  ],
+  "desktop-macos": [
+    "apps/remote-daemon/native-media/Cargo.toml",
+    "packages/agent-net-native/node/Cargo.toml",
+  ],
+  "desktop-linux": [
+    "apps/remote-daemon/native-media/Cargo.toml",
+    "packages/agent-net-native/node/Cargo.toml",
+  ],
+  "mobile-ios": ["packages/agent-net-native/Cargo.toml"],
+  "mobile-android": ["packages/agent-net-native/Cargo.toml"],
+};
 
 function normalizeWorkspacePattern(pattern) {
   return String(pattern)
@@ -661,15 +788,27 @@ function cargoExecutable() {
   return candidate && fs.existsSync(candidate) ? candidate : "cargo";
 }
 
-export function collectCargoClosure(manifest, target) {
+function isInternalFirstPartyCargoPackage(pkg, repoRoot = REPO_ROOT) {
+  if (pkg.source !== null) return false;
+  if (!Array.isArray(pkg.publish) || pkg.publish.length > 0) return false;
+  const pkgDir = path.dirname(pkg.manifest_path);
+  const effectiveRoot = rootForPackage(repoRoot, pkgDir);
+  if (!isSameOrInside(pkgDir, effectiveRoot)) return false;
+  const relParts = path.relative(effectiveRoot, pkgDir).split(/[\\/]/);
+  return !relParts.includes("vendor");
+}
+
+export function collectCargoClosure(manifest, target, options) {
   if (typeof target !== "string" || target.length === 0) {
     throw new Error(
       "collectCargoClosure() requires an explicit target: license notices would otherwise depend on the generating machine",
     );
   }
+  const [command, ...prefixArgs] = options?.cargoCommand || [cargoExecutable()];
   const raw = execFileSync(
-    cargoExecutable(),
+    command,
     [
+      ...prefixArgs,
       "metadata",
       "--locked",
       "--format-version",
@@ -702,7 +841,7 @@ export function collectCargoClosure(manifest, target) {
   for (const id of includedIds) {
     if (id === rootId) continue;
     const pkg = packageById.get(id);
-    if (!pkg) continue;
+    if (!pkg || isInternalFirstPartyCargoPackage(pkg, options?.repoRoot)) continue;
     const pkgDir = path.dirname(pkg.manifest_path);
     const texts = findLicenseFiles(pkgDir);
     let licenseText = texts.licenseText;
@@ -730,6 +869,21 @@ export function collectCargoClosure(manifest, target) {
       a.name.localeCompare(b.name) || a.version.localeCompare(b.version),
   );
   return { packages, excluded: [], missing: [] };
+}
+
+export function collectArtifactCargoClosure(artifactName, options) {
+  const configs = options?.configs ?? ARTIFACT_CARGO_CONFIGS;
+  const config = configs[artifactName];
+  if (!config) {
+    throw new Error(`Unknown Cargo artifact config: ${artifactName}`);
+  }
+  return mergeClosures(
+    ...config.manifests.flatMap((manifest) =>
+      config.targets.map((target) =>
+        collectCargoClosure(manifest, target, options),
+      ),
+    ),
+  );
 }
 
 const MIT_TEXT = (copyright) => `${copyright}
@@ -1793,10 +1947,49 @@ function assertTrackedBinariesRegistered() {
   }
 }
 
+export function assertShippedCargoManifestsRegistered(
+  configs = ARTIFACT_CARGO_CONFIGS,
+  repoRoot = REPO_ROOT,
+) {
+  const missing = [];
+  for (const [artifact, requiredManifests] of Object.entries(
+    REQUIRED_SHIPPED_CARGO_MANIFESTS,
+  )) {
+    const config = configs[artifact];
+    if (
+      !config ||
+      !Array.isArray(config.targets) ||
+      config.targets.length === 0
+    ) {
+      missing.push(`${artifact}: missing target triples`);
+      continue;
+    }
+    const registered = new Set(
+      (config.manifests || []).map((manifest) =>
+        path.relative(repoRoot, manifest).split(path.sep).join("/"),
+      ),
+    );
+    for (const relManifest of requiredManifests) {
+      if (!registered.has(relManifest)) {
+        missing.push(`${artifact}: ${relManifest}`);
+      }
+      if (!fs.existsSync(path.join(repoRoot, ...relManifest.split("/")))) {
+        missing.push(`${artifact}: ${relManifest} (file not found)`);
+      }
+    }
+  }
+  if (missing.length) {
+    throw new Error(
+      `shipped Cargo manifests must be registered for license generation:\n${missing.join("\n")}`,
+    );
+  }
+}
+
 function generateThirdPartyNotices() {
   assertNativeDeclarations();
   assertProjectPodspecLicenses();
   assertTrackedBinariesRegistered();
+  assertShippedCargoManifestsRegistered();
   for (const manifest of CARGO_MANIFESTS) {
     if (!fs.existsSync(path.join(path.dirname(manifest), "Cargo.lock"))) {
       throw new Error(
@@ -1826,13 +2019,11 @@ function generateThirdPartyNotices() {
     os: "android",
     cpu: "arm64",
   });
-  const cargoClosure = mergeClosures(
-    ...CARGO_MANIFESTS.flatMap((manifest) =>
-      WINDOWS_CARGO_TARGETS.map((target) =>
-        collectCargoClosure(manifest, target),
-      ),
-    ),
-  );
+  const desktopWinCargo = collectArtifactCargoClosure("desktop-win");
+  const desktopMacCargo = collectArtifactCargoClosure("desktop-macos");
+  const desktopLinuxCargo = collectArtifactCargoClosure("desktop-linux");
+  const mobileIosCargo = collectArtifactCargoClosure("mobile-ios");
+  const mobileAndroidCargo = collectArtifactCargoClosure("mobile-android");
 
   const apacheText =
     projectNpm.packages.find(
@@ -1845,7 +2036,7 @@ function generateThirdPartyNotices() {
   const artifactDefinitions = {
     "mobile-harmony": buildHarmonyArtifact(),
     "desktop-win": {
-      closure: mergeClosures(desktopWinNpm, cargoClosure),
+      closure: mergeClosures(desktopWinNpm, desktopWinCargo),
       manual: [
         ...buildDesktopCommonEntries(apacheText, [
           "@img/sharp-win32-x64",
@@ -1856,11 +2047,11 @@ function generateThirdPartyNotices() {
       productName: "Cindy desktop application — Windows x64/arm64",
       description: ["Windows x64 与 arm64 桌面安装包的第三方开源组件声明。"],
       notes: [
-        "合并 x64 与 arm64 原生可选包及对应 Windows Cargo 目标闭包;包含 Rust/Tauri updater、Windows 功能键监听器的运行时 crate 闭包和随包 Android Platform-Tools(win32-arm64 复用 win32-x64 官方包)。",
+        "合并 x64 与 arm64 原生可选包及对应 Windows Cargo 目标闭包;包含 Rust/Tauri updater、Windows 原生辅助程序、远程桌面媒体与启动器、Agent-Net 原生模块的运行时 crate 闭包和随包 Android Platform-Tools(win32-arm64 复用 win32-x64 官方包)。",
       ],
     },
     "desktop-macos": {
-      closure: desktopMacNpm,
+      closure: mergeClosures(desktopMacNpm, desktopMacCargo),
       manual: [
         ...buildDesktopCommonEntries(apacheText, [
           "@img/sharp-libvips-darwin-x64",
@@ -1873,11 +2064,11 @@ function generateThirdPartyNotices() {
         "macOS Intel 与 Apple Silicon 桌面安装包的第三方开源组件声明。",
       ],
       notes: [
-        "合并 x64 与 arm64 原生可选包;不包含运行时按需下载的 Android Platform-Tools。",
+        "合并 x64 与 arm64 原生可选包及对应 macOS Cargo 目标闭包(远程桌面媒体服务与 Agent-Net 原生模块);不包含运行时按需下载的 Android Platform-Tools。",
       ],
     },
     "desktop-linux": {
-      closure: desktopLinuxNpm,
+      closure: mergeClosures(desktopLinuxNpm, desktopLinuxCargo),
       manual: buildDesktopCommonEntries(apacheText, [
         "@img/sharp-libvips-linux-x64",
         "@img/sharp-libvips-linux-arm64",
@@ -1885,25 +2076,27 @@ function generateThirdPartyNotices() {
       productName: "Cindy desktop application — Linux x64/arm64 glibc",
       description: ["Linux x64 与 arm64 glibc 桌面安装包的第三方开源组件声明。"],
       notes: [
-        "合并 x64 与 arm64 原生可选包;不包含运行时按需下载的 Android Platform-Tools。",
+        "合并 x64 与 arm64 原生可选包及对应 Linux glibc Cargo 目标闭包(远程桌面媒体服务与 Agent-Net 原生模块);不包含运行时按需下载的 Android Platform-Tools。",
       ],
     },
     "mobile-ios": {
-      closure: mobileIosNpm,
+      closure: mergeClosures(mobileIosNpm, mobileIosCargo),
       manual: buildMobileEntries(apacheText, "ios"),
       productName: "Cindy mobile application — iOS",
-      description: ["iOS JS 生产依赖及仓库显式声明的原生 SDK/字体组件。"],
+      description: ["iOS JS 生产依赖、随包 Rust 原生组件闭包及仓库显式声明的原生 SDK/字体组件。"],
       notes: [
+        "包含随包静态链接的 Agent-Net Rust 原生组件(aarch64-apple-ios)Cargo 依赖闭包。",
         "Expo managed 工程的完整 Pod 闭包在构建时生成;本文件不声称替代具体构建产物的 Podfile.lock 审计。",
         "不含只在开发机构建期使用、不随 app 分发的平台可选原生包(其 JS 包自身仍已声明)。",
       ],
     },
     "mobile-android": {
-      closure: mobileAndroidNpm,
+      closure: mergeClosures(mobileAndroidNpm, mobileAndroidCargo),
       manual: buildMobileEntries(apacheText, "android"),
       productName: "Cindy mobile application — Android",
-      description: ["Android JS 生产依赖及仓库显式声明的原生 SDK/字体组件。"],
+      description: ["Android JS 生产依赖、随包 Rust 原生组件闭包及仓库显式声明的原生 SDK/字体组件。"],
       notes: [
+        "包含随包链接的 Agent-Net Rust 原生组件(arm64-v8a/armeabi-v7a/x86/x86_64)Cargo 依赖闭包。",
         "Expo managed 工程的完整 Gradle 闭包在构建时生成;本文件不声称替代具体 APK/AAB 的依赖报告。",
         "不含只在开发机构建期使用、不随 app 分发的平台可选原生包(其 JS 包自身仍已声明)。",
       ],
@@ -1916,7 +2109,6 @@ function generateThirdPartyNotices() {
 
   const projectClosure = mergeClosures(
     projectNpm,
-    cargoClosure,
     ...Object.values(artifactDefinitions).map((artifact) => artifact.closure),
   );
   const projectManual = mergeComponents(

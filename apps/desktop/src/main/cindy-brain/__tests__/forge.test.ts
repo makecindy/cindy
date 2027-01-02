@@ -21,9 +21,8 @@ import {
   PLUGIN_MEMBER_UPLOAD_MAX_ZIP_ENTRIES,
 } from '@cindy/plugin-protocol';
 
+import { FORGE_GUIDE, FORGE_PAGE_MANUAL } from '../../../shared/forgeGuide/forgeGuide';
 import {
-  FORGE_GUIDE,
-  FORGE_PAGE_MANUAL,
   packGhostDir as packGhostDirRaw,
   packGhostDirToFile,
   scaffoldGhostDir as scaffoldGhostDirRaw,

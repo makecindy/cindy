@@ -1,3 +1,5 @@
+import { issueAttachmentRef } from '../teammateAttachmentRefs.js';
+import { createTaskActionConfirmation } from '../taskActionConfirmation.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
@@ -19,6 +21,7 @@ import {
   copyTaskActionDeliveryCallbacks,
   preserveLocalTaskActionDeliveryGuard,
   createTaskActionAuthorizer,
+  getConfirmationAttachments,
   localTaskActionAuthDigest,
   readPersistedLocalTaskActionAuth,
   settleTaskActionInput,
@@ -339,6 +342,7 @@ import { beginChannelToolScope } from '../../im/shared/channelToolScope.js';
 import { markSharedGuestSteer } from '../../maker-host/sharedGuestTurnRegistry.js';
 import { peerSourcePlugin } from '@cindy/maker-shared/message-source';
 import { AgentInputCoordinator, type AgentInputCoordinatorDeps } from '../agent-input-coordinator.js';
+import { readTaskActionInput } from '../taskActionInput.js';
 import * as credentialGrants from '../../remote-agent/executor/credentialGrants.js';
 
 const releases: Array<() => void> = [];
@@ -653,15 +657,16 @@ describe('self rewind admission across its own Stop', () => {
   });
 });
 
+function scheduledFixture() {
+  const h = desktopFixture('automatic');
+  h.caller.botId = null;
+  h.caller.source = 'scheduler';
+  const origin: SendOrigin = { kind: 'scheduler', runId: 'run-1' };
+  h.runtime.getCurrentTurnOrigin = () => origin;
+  return h;
+}
+
 describe('Owner-delegated scheduled task actions', () => {
-  function scheduledFixture() {
-    const h = desktopFixture('automatic');
-    h.caller.botId = null;
-    h.caller.source = 'scheduler';
-    const origin: SendOrigin = { kind: 'scheduler', runId: 'run-1' };
-    h.runtime.getCurrentTurnOrigin = () => origin;
-    return h;
-  }
   const scheduledSend = () => ({
     ...call('send_to_session'),
     args: { target_session_id: 'target', message: 'Dispatch the new PR feedback' },
@@ -1844,6 +1849,16 @@ describe('restorable local task action delivery authorization', () => {
     expect(readPersistedLocalTaskActionAuth('target', reboundItem)).toBeUndefined();
   });
 
+  it('directs a guest avatar request to the group assistant or the caller’s own buddy', async () => {
+    const h = desktopFixture('automatic');
+    Object.assign(h.caller, { role: 'group', routeKey: 'group:g1:access:tools:1:policy:auto' });
+    h.activeInput.permission = { permissionMode: 'bypassPermissions', planModeEnabled: false, isCurrent: () => true };
+    const result = await withToolCallAuthority(h.authorize, call('set_group_avatar'), async () => 'changed');
+    expect(result).toMatchObject({ isError: true });
+    expect(JSON.stringify(result)).toContain('自己的伙伴');
+    expect(h.confirm).not.toHaveBeenCalled();
+  });
+
   it('denies runtime-permission bypass and receiptRoute for Cloud Group guest and Plugin IM guest lanes while allowing owner lanes', async () => {
     const pluginHash = 'f'.repeat(64);
     for (const guestLane of [
@@ -2005,19 +2020,22 @@ describe('restorable local task action delivery authorization', () => {
         emitProjection: () => {},
       });
 
-    const cases: Array<{ name: string; item: AgentInputQueuedMessage; expected: boolean }> = [
+    const cases: Array<{ name: string; item: AgentInputQueuedMessage; expected: boolean; deniedSurface?: string }> = [
       {
         name: 'cloud-group-guest-companion',
+        deniedSurface: 'cloud-group',
         item: { ...input(), clientId: 'bot-group:g1:t1:b1', channelGuestInput: true, autoReviewUserText: '' },
         expected: false,
       },
       {
         name: 'cloud-group-guest-retry',
+        deniedSurface: 'cloud-group',
         item: { ...input(), clientId: 'retry-1', retrySourceClientId: 'bot-group:g1:t1:b1', channelGuestInput: true, autoReviewUserText: '' },
         expected: false,
       },
       {
         name: 'cloud-group-guest-assistant',
+        deniedSurface: 'cloud-group',
         item: {
           ...input(),
           clientId: 'group-cindy:g1:1',
@@ -2034,6 +2052,7 @@ describe('restorable local task action delivery authorization', () => {
       },
       {
         name: 'plugin-im-guest-relay',
+        deniedSurface: 'im-bot',
         item: {
           ...input(),
           sourcePlugin: {
@@ -2096,8 +2115,212 @@ describe('restorable local task action delivery authorization', () => {
 
     for (const testCase of cases) {
       const coord = makeCoord();
-      await coord.steer(`sess-${testCase.name}`, testCase.item);
-      expect(coord.isActiveInputAccountScoped(`sess-${testCase.name}`), testCase.name).toBe(testCase.expected);
+      const sessionId = `sess-${testCase.name}`;
+      await coord.steer(sessionId, testCase.item);
+      expect(coord.isActiveInputAccountScoped(sessionId), testCase.name).toBe(testCase.expected);
+      if (testCase.deniedSurface) {
+        const h = desktopFixture('automatic');
+        h.caller.botId = null;
+        h.caller.source = 'desktop';
+        Object.assign(h.activeInput, readTaskActionInput(sessionId, () => undefined, coord));
+        const decision = await h.authorize({ ...call('send_to_session'), sessionId });
+        expect(decision, testCase.name).toMatchObject({
+          ok: false, errorCode: 'TASK_ACTION_AUTHORIZATION_REQUIRED',
+          message: expect.stringContaining(`External surface "${testCase.deniedSurface}"`),
+        });
+      }
     }
+  });
+});
+
+describe('group attachment confirmation', () => {
+  async function prepare(tool: string, groupId: string, isExternal: boolean | undefined, onLookup?: () => void) {
+    const thread = tool === 'reply_group_thread';
+    const target = { sessionId: 'companion', teammateId: 'partner', groupId, threadRootId: thread ? 'root' : undefined };
+    const receipt = await issueAttachmentRef({
+      ...target, source: { kind: 'private', name: 'report.pdf', read: async () => Buffer.from('%PDF-1.4') },
+      lookup: async (sessionId, group, message) => {
+        onLookup?.();
+        return { ...target, sessionId, groupId: group, groupName: group, isExternal, threadTitle: message ? 'Report' : undefined };
+      },
+    });
+    if (!receipt.ok) throw new Error(receipt.errorCode);
+    return { ...call(tool), args: { group_id: groupId, ...(thread ? { target_message_id: 'root' } : {}),
+      attachment_refs: [receipt.ref], isExternal: false } };
+  }
+
+  describe.each(['send_group_message', 'reply_group_thread'])('scheduled attachment %s', tool => {
+    it('refuses an external group without a raw confirmation', async () => {
+      const h = scheduledFixture();
+      h.runtime.reviewHostPermissionAction.mockResolvedValue({ verdict: 'ask' });
+      expect(await h.authorize(await prepare(tool, 'outside', true))).toMatchObject({ ok: false, errorCode: 'EXTERNAL_GROUP' });
+      expect(h.confirm).not.toHaveBeenCalled();
+    });
+
+    it.each(['ask', 'allow'] as const)('shows only the attachment summary after %s', async verdict => {
+      const h = scheduledFixture();
+      h.runtime.reviewHostPermissionAction.mockResolvedValue({ verdict });
+      const request = await prepare(tool, 'inside', false);
+      expect(await withToolCallAuthority(h.authorize, request, async () => 'sent')).toBe('sent');
+      expect(h.runtime.reviewHostPermissionAction).toHaveBeenCalledTimes(1);
+      expect(h.confirm).toHaveBeenCalledTimes(1);
+      const args = vi.mocked(h.confirm).mock.calls[0] as unknown[];
+      expect(args[2]).toEqual(request.args);
+      expect(getConfirmationAttachments(args[2])).toMatchObject({ groupName: 'inside', totalBytes: 8 });
+    });
+
+    it('never prompts after the scheduled turn expires during review', async () => {
+      const h = scheduledFixture();
+      h.runtime.reviewHostPermissionAction.mockImplementation(async () => {
+        h.runtime.getCurrentTurnOrigin = () => null;
+        return { verdict: 'ask' };
+      });
+      expect(await h.authorize(await prepare(tool, 'inside', false))).toMatchObject({
+        ok: false, errorCode: 'TASK_ACTION_AUTHORIZATION_EXPIRED',
+      });
+      expect(h.confirm).not.toHaveBeenCalled();
+    });
+
+    it('does not prompt if the turn expires while loading the destination', async () => {
+      const h = scheduledFixture();
+      const request = await prepare(tool, 'inside', false, () => { h.runtime.getCurrentTurnOrigin = () => null; });
+      expect(await h.authorize(request)).toMatchObject({ ok: false, errorCode: 'TASK_ACTION_AUTHORIZATION_EXPIRED' });
+      expect(h.confirm).not.toHaveBeenCalled();
+    });
+
+    it('respects a blocked review and cancellation of the attachment prompt', async () => {
+      const h = scheduledFixture();
+      const request = await prepare(tool, 'inside', false);
+      h.runtime.reviewHostPermissionAction.mockResolvedValueOnce({ verdict: 'block' }).mockResolvedValueOnce({ verdict: 'ask' });
+      expect(await h.authorize(request)).toMatchObject({ ok: false });
+      expect(h.confirm).not.toHaveBeenCalled();
+      h.confirm.mockResolvedValue(false);
+      expect(await h.authorize(request)).toMatchObject({ ok: false, errorCode: 'USER_CANCELLED' });
+      expect(h.confirm).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it.each(['send_group_message', 'reply_group_thread'])('confirms %s in a private desktop turn and rechecks the input after consent', async tool => {
+    const h = desktopFixture('private');
+    const request = await prepare(tool, 'internal', false);
+    const send = vi.fn(async () => {
+      await assertTaskActionCurrent();
+      return hasTaskActionAuthorization(request.sessionId);
+    });
+    h.confirm.mockResolvedValueOnce(false);
+    expect(await h.authorize(request)).toMatchObject({ ok: false, errorCode: 'USER_CANCELLED' });
+    expect(await withToolCallAuthority(h.authorize, request, send)).toBe(true);
+    h.confirm.mockImplementationOnce(async () => {
+      h.activeInput.key = 'changed';
+      return true;
+    });
+    expect(await withToolCallAuthority(h.authorize, request, send)).toMatchObject({ isError: true });
+    expect(h.confirm).toHaveBeenCalledTimes(3);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['send_group_message', 'reply_group_thread'])('requires consent for delegated %s only with files', async tool => {
+    const h = fixture(false, true);
+    const send = vi.fn(async () => 'sent');
+    const request = await prepare(tool, 'internal', false);
+    h.confirm.mockResolvedValue(false);
+    expect(await h.authorize(request)).toMatchObject({ ok: false, errorCode: 'USER_CANCELLED' });
+    expect(await withToolCallAuthority(h.authorize, request, send)).toMatchObject({ isError: true });
+    expect(send).not.toHaveBeenCalled();
+    expect(h.confirm).toHaveBeenCalledTimes(2);
+    h.confirm.mockResolvedValue(true);
+    expect(await withToolCallAuthority(h.authorize, request, send)).toBe('sent');
+    expect(await withToolCallAuthority(h.authorize, call(tool), send)).toBe('sent');
+    expect(await withToolCallAuthority(h.authorize, { ...request, args: { attachment_refs: [] } }, send)).toBe('sent');
+    expect(h.confirm).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([true, undefined])('refuses external or unknown group status %s before prompting', async external => {
+    const h = fixture(false, true);
+    for (const tool of ['send_group_message', 'reply_group_thread']) {
+      expect(await h.authorize(await prepare(tool, 'unsafe', external))).toMatchObject({ ok: false, errorCode: 'EXTERNAL_GROUP' });
+    }
+    expect(h.confirm).not.toHaveBeenCalled();
+  });
+
+  it('keeps trusted summaries separate from raw arguments across concurrent confirmations', async () => {
+    const runHostInteraction = vi.fn(async (_request: unknown) => ({ kind: 'permission', behavior: 'allow' }));
+    const confirm = createTaskActionConfirmation({
+      getSession: () => ({ onStatusChange: () => () => {}, runHostInteraction }) as unknown as import('@cindy/maker-core').Session,
+      t: key => key,
+    });
+    const authorize = createTaskActionAuthorizer({
+      capture: async () => ({ key: 'task', delegated: false, ownerInput: true, assertCurrent: async () => {} }),
+      confirm: (id, tool, input) => confirm(id, tool, input, { server: 'cindy_helper' }),
+    });
+    const requests = await Promise.all([prepare('send_group_message', 'A', false), prepare('reply_group_thread', 'B', false)]);
+    for (const result of await Promise.all(requests.map(request => authorize(request)))) expect(result.ok).toBe(true);
+    for (const { args } of requests) {
+      expect(runHostInteraction).toHaveBeenCalledWith(expect.objectContaining({
+        input: args, metadata: { hostOwnedConfirmation: 'task_action', attachmentSummary: {
+          groupName: args.group_id, isExternal: false, threadTitle: args.target_message_id ? 'Report' : undefined,
+          files: [{ name: 'report.pdf', size: 8 }], totalBytes: 8,
+        } },
+      }), expect.any(Function));
+    }
+  });
+
+  describe.each(['send_group_message', 'reply_group_thread'])('direct attachments %s', tool => {
+    it('requires confirmation with a trusted summary in delegated turns and fails closed on invalid attachments', async () => {
+      const confirm = vi.fn<(sessionId: string, tool: string, args: unknown) => Promise<boolean>>(async () => true);
+      const summarizeDirectGroupAttachments = vi.fn(async (_sessionId: string, thread: boolean, args: Record<string, unknown>) => {
+        if ((args.attachments as string[])[0] === '../secret.txt') {
+          return { ok: false as const, errorCode: 'PERMISSION_DENIED', message: 'outside workdir' };
+        }
+        return {
+          ok: true as const,
+          summary: {
+            groupName: '产品研发群',
+            isExternal: false,
+            ...(thread ? { threadTitle: String(args.target_message_id ?? '') } : {}),
+            files: [{ name: 'chart.png', size: 512 }],
+            totalBytes: 512,
+          },
+        };
+      });
+      const authorize = createTaskActionAuthorizer({
+        capture: async () => ({ key: 'task', delegated: true, ownerInput: false, assertCurrent: async () => {} }),
+        confirm,
+        summarizeDirectGroupAttachments,
+      });
+      const baseArgs = {
+        group_id: 'group-1',
+        ...(tool === 'reply_group_thread' ? { target_message_id: 'msg-1' } : {}),
+        text: '附上图表',
+      };
+      expect(await authorize({ ...call(tool), args: { ...baseArgs, attachments: ['../secret.txt'] } })).toMatchObject({
+        ok: false,
+        errorCode: 'PERMISSION_DENIED',
+      });
+      expect(confirm).not.toHaveBeenCalled();
+
+      expect(await authorize({ ...call(tool), args: { ...baseArgs, attachments: ['chart.png'] } })).toMatchObject({ ok: true });
+      expect(confirm).toHaveBeenCalledTimes(1);
+      expect(getConfirmationAttachments(confirm.mock.calls[0]![2])).toMatchObject({
+        groupName: '产品研发群',
+        files: [{ name: 'chart.png', size: 512 }],
+        totalBytes: 512,
+      });
+    });
+
+    it('requires confirmation for scheduled direct attachments even when auto-review allows', async () => {
+      const h = scheduledFixture();
+      h.runtime.reviewHostPermissionAction.mockResolvedValue({ verdict: 'allow' });
+      const request = {
+        ...call(tool),
+        args: {
+          group_id: 'group-1',
+          ...(tool === 'reply_group_thread' ? { target_message_id: 'msg-1' } : {}),
+          attachments: ['chart.png'],
+        },
+      };
+      expect(await withToolCallAuthority(h.authorize, request, async () => 'sent')).toBe('sent');
+      expect(h.confirm).toHaveBeenCalledTimes(1);
+    });
   });
 });

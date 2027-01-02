@@ -21,6 +21,7 @@ interface GhostGrantConfirmCardProps {
   ) => void;
   shortcutsEnabled?: boolean;
   readOnly?: boolean;
+  sshTask?: boolean;
 }
 
 export function GhostGrantConfirmCard({
@@ -28,6 +29,7 @@ export function GhostGrantConfirmCard({
   onRespond,
   shortcutsEnabled = true,
   readOnly = false,
+  sshTask = false,
 }: GhostGrantConfirmCardProps) {
   const { t } = useTranslation();
   const isPaneFocused = useSplitPaneFocus();
@@ -101,7 +103,7 @@ export function GhostGrantConfirmCard({
       disabled={actionsDisabled}
       aria-busy={pending.submitting}
       className={cn(
-        'w-full max-w-[914px] rounded-xl border p-4',
+        'w-full min-w-0 max-w-[914px] rounded-xl border p-4',
         'border-[var(--chat-input-border)] bg-[var(--chat-input-bg)]',
       )}
     >
@@ -118,6 +120,11 @@ export function GhostGrantConfirmCard({
           <p className="mt-1 text-12 leading-relaxed text-[var(--status-bar-meta)]">
             {t(descriptionKey)}
           </p>
+          {sshTask ? (
+            <p className="mt-1 text-12 font-medium leading-relaxed text-[var(--chat-input-text)]">
+              {t('ghostGrant.confirm.sshLocalFiles')}
+            </p>
+          ) : null}
         </div>
         <Badge tone="outline" size="md">
           {t('ghostGrant.confirm.count', { count: pending.items.length })}
@@ -172,7 +179,7 @@ export function GhostGrantConfirmCard({
         </label>
       ) : null}
 
-      <div className="mt-4 flex items-center justify-end gap-2">
+      <div className="mt-4 flex flex-wrap items-center justify-end gap-2">
         <Button
           variant="secondary"
           size="md"

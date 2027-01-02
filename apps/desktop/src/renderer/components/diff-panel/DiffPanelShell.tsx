@@ -73,6 +73,19 @@ export function DiffPanelShell({
   const [retainShadow, setRetainShadow] = useState(open);
 
   const draggingRef = useRef(false);
+  const resizeCleanupRef = useRef<((persist: boolean) => void) | null>(null);
+
+  useEffect(() => {
+    if (!open || isFloating) {
+      resizeCleanupRef.current?.(false);
+    }
+  }, [open, isFloating]);
+
+  useEffect(() => {
+    return () => {
+      resizeCleanupRef.current?.(false);
+    };
+  }, []);
 
   useEffect(() => {
     if (open) {
@@ -107,29 +120,49 @@ export function DiffPanelShell({
   const onResizeStart = useCallback(
     (e: React.MouseEvent) => {
       e.preventDefault();
+      resizeCleanupRef.current?.(false);
+      const prevUserSelect = document.body.style.userSelect;
+      const prevCursor = document.body.style.cursor;
       draggingRef.current = true;
       document.body.style.userSelect = 'none';
       document.body.style.cursor = 'col-resize';
 
+      const finish = (persist: boolean) => {
+        if (!draggingRef.current) return;
+        draggingRef.current = false;
+        if (resizeCleanupRef.current === finish) resizeCleanupRef.current = null;
+        document.body.style.userSelect = prevUserSelect;
+        document.body.style.cursor = prevCursor;
+        window.removeEventListener('mousemove', onMove);
+        window.removeEventListener('mouseup', onUp);
+        window.removeEventListener('blur', onCancel);
+        document.removeEventListener('visibilitychange', onHidden);
+        if (persist) {
+          setWidth((current) => {
+            window.localStorage.setItem(storageKey, String(current));
+            return current;
+          });
+        }
+      };
       const onMove = (ev: MouseEvent) => {
         if (!draggingRef.current) return;
+        if (typeof ev.buttons === 'number' && ev.buttons === 0) {
+          finish(false);
+          return;
+        }
         const next = clampWidth(window.innerWidth - ev.clientX);
         setWidth(next);
       };
-      const onUp = () => {
-        if (!draggingRef.current) return;
-        draggingRef.current = false;
-        document.body.style.userSelect = '';
-        document.body.style.cursor = '';
-        window.removeEventListener('mousemove', onMove);
-        window.removeEventListener('mouseup', onUp);
-        setWidth((current) => {
-          window.localStorage.setItem(storageKey, String(current));
-          return current;
-        });
+      const onUp = () => finish(true);
+      const onCancel = () => finish(false);
+      const onHidden = () => {
+        if (document.visibilityState === 'hidden') finish(false);
       };
+      resizeCleanupRef.current = finish;
       window.addEventListener('mousemove', onMove);
       window.addEventListener('mouseup', onUp);
+      window.addEventListener('blur', onCancel);
+      document.addEventListener('visibilitychange', onHidden);
     },
     [clampWidth, storageKey],
   );
@@ -195,6 +228,7 @@ export function DiffPanelShell({
         style={{ width: `${panelWidth}px`, maxWidth: isFloating ? 'calc(100% - 24px)' : '90vw' }}
         onTransitionEnd={onShadowTransitionEnd}
         aria-hidden={!open}
+        inert={!open}
         role={isFloating ? undefined : 'complementary'}
         aria-label={ariaLabel}
       >

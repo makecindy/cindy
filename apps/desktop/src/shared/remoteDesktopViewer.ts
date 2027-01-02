@@ -22,6 +22,7 @@ export const REMOTE_VIEWER = {
   LOCALE: 'remote-desktop-viewer:locale',
   FULLSCREEN: 'remote-desktop-viewer:fullscreen',
   RESIZE: 'remote-desktop-viewer:resize',
+  FLOATING: 'remote-desktop-viewer:floating',
   INPUT_FOCUS: 'remote-desktop-viewer:input-focus',
   PREFERENCES: 'remote-desktop-viewer:preferences',
   SAFETY: 'remote-desktop-viewer:safety',
@@ -66,7 +67,7 @@ export interface LiveScreenEmbedBridge {
     generation: number,
     id: string,
     outcome: RemoteViewerChannelOutcome,
-  ): Promise<void>;
+  ): Promise<boolean | void>;
   onActive(listener: (payload: { embedId: string; state: RemoteViewerState }) => void): () => void;
   onChannelRequest(
     listener: (payload: { embedId: string } & RemoteViewerChannelRequest) => void,
@@ -198,6 +199,13 @@ export function parseRememberedViewerResolution(value: unknown): RememberedViewe
     : null;
 }
 
+export type RemoteViewerOutcome<T> = { result: T } | { ended: string };
+
+export function unwrapViewerOutcome<T>(outcome: RemoteViewerOutcome<T>): T {
+  if ('ended' in outcome) throw new Error(`[PRECONDITION_FAILED] ${outcome.ended}`);
+  return outcome.result;
+}
+
 export interface RemoteViewerChannelRequest {
   generation: number;
   id: string;
@@ -222,7 +230,15 @@ export interface RemoteViewerCredentialState {
   biometricAvailable: boolean;
   biometricVerification: boolean;
 }
+export const FLOATING_VIEWER_BAR_HEIGHT = 34;
+export type FloatingViewerCommand =
+  | { kind: 'enter'; aspect: number }
+  | { kind: 'leave' }
+  | { kind: 'opacity'; percent: number }
+  | { kind: 'ignoreMouse'; enabled: boolean };
+
 export interface RemoteDesktopViewerApi {
+  floating?(generation: number, command: FloatingViewerCommand): Promise<void>;
   state(): Promise<RemoteViewerState>;
   request(
     generation: number,
@@ -255,7 +271,7 @@ export interface RemoteDesktopViewerApi {
   safety?(generation: number, retry?: boolean): Promise<RemoteViewerSafety>;
   clipboardSync?(generation: number, intent?: ClipboardSyncIntent): Promise<RemoteViewerSafety>;
   onChannelRequest?(listener: (request: RemoteViewerChannelRequest) => void): () => void;
-  channelReply?(generation: number, id: string, outcome: RemoteViewerChannelOutcome): Promise<void>;
+  channelReply?(generation: number, id: string, outcome: RemoteViewerChannelOutcome): Promise<boolean | void>;
   resolution?(
     generation: number,
     displayId: string,

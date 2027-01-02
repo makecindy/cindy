@@ -208,7 +208,7 @@ export function SessionTabsBar({
                       e.preventDefault();
                       commitRename();
                     }
-                    if (e.key === 'Escape') {
+                    if (e.key === 'Escape' && !e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229) {
                       e.preventDefault();
                       cancelRename();
                     }

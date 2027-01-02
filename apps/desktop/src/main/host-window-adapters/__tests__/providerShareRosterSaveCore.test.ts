@@ -5,7 +5,11 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createIpcError } from '../../../shared/ipc-errors';
 import {
-  providerShareRosterCsv, providerShareRosterFiles, saveProviderShareRoster, type ProviderShareRosterSnapshot,
+  providerShareRosterCsv,
+  providerShareRosterFiles,
+  providerShareRosterMemberStatus,
+  saveProviderShareRoster,
+  type ProviderShareRosterSnapshot,
 } from '../providerShareRosterSaveCore';
 
 vi.mock('node:fs/promises', async (importOriginal) => {
@@ -129,5 +133,19 @@ describe('provider share roster save', () => {
     expect(replace.entries()).toEqual([]);
     const missing = setup([roster()], { pick: join(tmpdir(), 'roster-save-missing-dir', 'x.csv') });
     await expect(saveProviderShareRoster('anthropic', missing.ports)).rejects.toMatchObject({ code: 'INTERNAL', message: expect.stringContaining('Could not create the roster file') });
+  });
+
+  it('distinguishes pendingAcceptance members from paused members in exported roster status', () => {
+    expect(providerShareRosterMemberStatus({ status: 'active' })).toBe('active');
+    expect(providerShareRosterMemberStatus({ status: 'paused' })).toBe('paused');
+    expect(providerShareRosterMemberStatus({ status: 'paused', pendingAcceptance: true, ownerPaused: false }))
+      .toBe('pending_acceptance');
+    expect(providerShareRosterMemberStatus({ status: 'paused', pendingAcceptance: true, ownerPaused: true }))
+      .toBe('pending_acceptance_paused');
+    const csv = providerShareRosterCsv([
+      { shareId: 's1', memberId: 'm1', displayName: 'Colleague', note: '', status: providerShareRosterMemberStatus({ status: 'paused', pendingAcceptance: true, ownerPaused: false }) },
+    ], '2026-12-28T00:00:00.000Z');
+    expect(csv).toContain('"pending_acceptance"');
+    expect(csv).not.toContain('"paused"');
   });
 });

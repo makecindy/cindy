@@ -1,8 +1,11 @@
 import { INLINE_TEXT_PREVIEW_BYTES, localTextPages, openTextPages, isBinaryPreviewText } from './textPreviewPages';
 import type { FilePeerVideoCompat } from '@cindy/device-link';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
+import { withDeviceRequestFailure } from '@/device-link/remoteAccessTargets';
 import { withTransientRemoteRetry } from '@/device-link/remoteRetry';
 import { isLocalAgentNetMediaReceipt } from '@/device-link/agentNetLocalMediaReceipt';
+import { inferAudioMimeType } from '@/device-link/localAudioMime';
+import type { LocalMediaPlaybackStreamOptions } from '@/device-link/localMediaStream';
 import { i18n } from '@/i18n';
 import type {
   FileBrowserReadFileResult,
@@ -21,7 +24,9 @@ import {
   canPreviewResolvedRemoteMedia,
   isResolvedRemoteMediaFresh,
   resolveMobileRemoteMedia,
+  wrapPlaybackStream,
   type MobileRemoteMediaPresignResult,
+  type MobileRemoteMediaResolverDeps,
   type MobileResolvedRemoteMedia,
 } from '@/session/remoteMedia';
 
@@ -36,6 +41,7 @@ export interface RemoteAbsFileFetchDeps {
   deviceId: string;
   openLink: (deviceId: string) => Promise<unknown>;
   presignGet: (ossKey: string) => Promise<MobileRemoteMediaPresignResult>;
+  openLocalAudioStream?: MobileRemoteMediaResolverDeps['openLocalAudioStream'];
   deleteOssObject?: (key: string) => void;
   isCancelled?: () => boolean;
 }
@@ -100,6 +106,11 @@ function rememberPendingUpload(key: string, entry: PendingUploadEntry): void {
   }
 }
 
+function releaseAbortedResolvedMedia(resolved: MobileResolvedRemoteMedia): void {
+  if (resolved.closeUnusedStream) resolved.closeUnusedStream();
+  else resolved.protectLocalFile?.()?.();
+}
+
 export async function fetchRemoteAbsFileToMedia(
   deps: RemoteAbsFileFetchDeps,
   absPath: string,
@@ -133,6 +144,28 @@ export async function fetchRemoteAbsFileToMedia(
           throw new Error(i18n.t('files.export.leftPage'));
         }
         pendingUploads.delete(key);
+        if (kind === 'audio' && localReceipt && signed.getUrl.startsWith('file://')) {
+          const mimeType = inferAudioMimeType(pending.mimeType, absPath);
+          const openStream = deps.openLocalAudioStream
+            ?? ((streamOptions: LocalMediaPlaybackStreamOptions) =>
+              import('@/device-link/localMediaStream').then((m) => m.openLocalMediaPlaybackStream(streamOptions)));
+          const playback = await openStream({
+            uri: signed.getUrl,
+            mimeType,
+            size: pending.size,
+            protectLocalFile: signed.protectLocalFile,
+          });
+          if (!playback) throw new Error('LOCAL_AUDIO_STREAM_UNAVAILABLE');
+          if (deps.isCancelled?.()) {
+            void playback.close();
+            throw new Error(i18n.t('files.export.leftPage'));
+          }
+          return wrapPlaybackStream(playback, {
+            ossKey: pending.ossKey,
+            size: playback.size,
+            mimeType,
+          });
+        }
         const resolved: MobileResolvedRemoteMedia = {
           url: signed.getUrl,
           ...(localReceipt ? { protectLocalFile: signed.protectLocalFile } : {}),
@@ -214,18 +247,22 @@ export async function fetchRemoteAbsFileToMedia(
     };
     const resolved = await withTransientRemoteRetry(async () => {
       assertActive();
-      return resolveMobileRemoteMedia(
+      return withDeviceRequestFailure(deps.deviceId, () => resolveMobileRemoteMedia(
         { kind, url: remoteFileMediaUrl(absPath, undefined, ssh) },
-        { fetchRemoteMedia, presignGet },
+        {
+          fetchRemoteMedia,
+          presignGet,
+          ...(deps.openLocalAudioStream ? { openLocalAudioStream: deps.openLocalAudioStream } : {}),
+        },
         fetchOpts,
-      ).catch((error: unknown) => {
+      )).catch((error: unknown) => {
         if (!exporting) throw error;
         return { error };
       });
     });
     if ('error' in resolved) throw resolved.error;
     if (exporting && !isMobileAuthOwnerCurrent(owner)) {
-      resolved.protectLocalFile?.()?.();
+      releaseAbortedResolvedMedia(resolved);
       throw new Error('FILE_PEER_CANCELLED');
     }
     if (deps.stream === false && resolved.ossKey && resolved.url.startsWith('file://')) {
@@ -234,7 +271,7 @@ export async function fetchRemoteAbsFileToMedia(
     }
     check();
     if (abort?.signal.aborted) {
-      resolved.protectLocalFile?.()?.();
+      releaseAbortedResolvedMedia(resolved);
       throw new Error(i18n.t('files.export.leftPage'));
     }
     unclaimedKey = undefined;
@@ -269,7 +306,7 @@ export async function fetchRemoteAbsFileOnce(
     assertActive();
     await deps.openLink(deps.deviceId);
     assertActive();
-    return resolveMobileRemoteMedia(
+    return withDeviceRequestFailure(deps.deviceId, () => resolveMobileRemoteMedia(
       { kind: 'file', url: remoteFileMediaUrl(absPath, undefined, ssh, constraints) },
       { fetchRemoteMedia: deps.maker.fetchRemoteMedia, presignGet: deps.presignGet },
       {
@@ -277,7 +314,7 @@ export async function fetchRemoteAbsFileOnce(
         ...(deps.skipCache === false ? { revalidate: true } : { skipCache: true }),
         ...(onProgress ? { onProgress } : {}),
       },
-    );
+    ));
   });
 }
 

@@ -36,6 +36,8 @@ export interface TextChannelIM {
 
   reactToMessage?(messageId: string, emoji: string): Promise<string | null>;
 
+  setTyping?(userId: string, typing: boolean): Promise<void>;
+
   allowsAutomaticReactions?(): boolean;
 
   removeMessageReaction?(messageId: string, reactionToken: string): Promise<void>;
@@ -86,7 +88,7 @@ export interface RichChannelIM extends TextChannelIM {
     },
   ): Promise<StreamingTextHandle>;
 
-  beginOutboundTurn?(userId: string): OutboundTurnToken;
+  beginOutboundTurn?(userId: string, sourceMessageId?: string): OutboundTurnToken;
   endOutboundTurn?(token: OutboundTurnToken): void;
 
   threadKeyForMessage?(messageId: string): string;

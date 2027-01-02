@@ -41,7 +41,7 @@ vi.mock('../remote-desktop/inputOwnership.js', () => ({
   },
 }));
 vi.mock('../mcp-integrations/browser.desktop.js', () => ({ createDesktopEmbeddedBackend: () => {
-  const value = { call: vi.fn(async () => ({ generation: f.backends.length })), probeControl: vi.fn(), canReleaseClient: () => true, dispose: vi.fn(async () => {}) };
+  const value = { call: vi.fn(async () => ({ generation: f.backends.length })), probeControl: vi.fn(), clearSessionMarks: vi.fn(), canReleaseClient: () => true, dispose: vi.fn(async () => {}) };
   f.backends.push(value); return value;
 } }));
 import { connectHostPlatformClient } from '../host-platform/client.desktop.js';
@@ -64,6 +64,9 @@ describe('client embedded browser lifecycle', () => {
       await f.execute({ method: 'identity', ownerId: 'owner' }, signal);
       const first = f.backends[0];
       await f.execute({ method: 'browser.call', request: {} }, signal);
+      await expect(f.execute({ method: 'browser.clearSessionMarks', sessionId: 'sess-1' }, signal)).resolves.toBe(true);
+      expect(first.clearSessionMarks).toHaveBeenCalledWith('sess-1');
+      await expect(f.execute({ method: 'browser.clearSessionMarks', sessionId: '' }, signal)).rejects.toThrow('PLATFORM_OPERATION_INVALID');
       f.sockets[0].emit('close');
       await vi.advanceTimersByTimeAsync(250);
       expect(f.sockets).toHaveLength(2);

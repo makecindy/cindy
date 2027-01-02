@@ -7,7 +7,8 @@ import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { describe, expect, it, vi } from 'vitest';
 import { createDbClientForHandle } from '../../localDb/client/createDbClientForHandle.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/current.js';
-import { readCachedImage } from '../readCachedImage.js';
+import { createBlobStore } from '../blobStore.js';
+import { readCachedImage, readPreviewSize } from '../readCachedImage.js';
 
 const owner = vi.hoisted(() => ({ dataOwnerId: 'local', ownerGeneration: 1 }));
 vi.mock('../../appSessionState.js', () => ({
@@ -15,6 +16,29 @@ vi.mock('../../appSessionState.js', () => ({
 }));
 
 describe('embedded image cache reader', () => {
+  it('reads only owned blob dimensions and discards an in-flight owner change', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'preview-size-'));
+    const db = new Database(':memory:');
+    try {
+      db.exec('CREATE TABLE media_blobs (hash TEXT PRIMARY KEY, ext TEXT, mime_type TEXT, bytes INTEGER, is_cache INTEGER, created_at INTEGER, last_access_at INTEGER)');
+      setCurrentDbClient(createDbClientForHandle({ db, drizzle: drizzle(db) }), owner.dataOwnerId);
+      const store = createBlobStore({ getUserDataDir: () => root });
+      const buffer = Buffer.from('89504e470d0a1a0a0000000d494844520000200000002000', 'hex');
+      const { url, hash } = await store.writeBlob({ buffer, mimeType: 'image/png' });
+      await expect(readPreviewSize({ url }, root)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+      db.prepare("INSERT INTO media_blobs VALUES (?, '.png', 'image/png', ?, 1, 1, 1)").run(hash, buffer.length);
+      await expect(readPreviewSize({ url }, root)).resolves.toEqual({ width: 8192, height: 8192 });
+      await expect(readPreviewSize({ url: url + '?extra=1' }, root)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+      const pending = readPreviewSize({ url }, root);
+      owner.ownerGeneration++;
+      await expect(pending).rejects.toMatchObject({ code: 'OWNER_CHANGED' });
+    } finally {
+      clearCurrentDbClient();
+      db.close();
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('requires the active ledger and withholds linked files or a reply crossing an account change', async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'embedded-image-'));
     const db = new Database(path.join(root, 'owner.sqlite'));

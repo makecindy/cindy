@@ -386,6 +386,9 @@ test('an imported subscription uses the actual owner pool and stored usage until
   const pooled = await quota.result('openai');
   assert.equal(pooled.state, 'ready');
   assert.equal(pooled.windows[0]?.remainingPercent, 60);
+  const pooledAccounts = await quota.accounts('openai', { cacheOnly: true });
+  assert.equal(pooledAccounts.length, 1);
+  assert.equal(pooledAccounts[0]?.windows[0]?.remainingPercent, 60);
   const moved = await quota.result(alias);
   assert.deepEqual(moved, pooled);
   assert.doesNotMatch(JSON.stringify(moved), /test-profile|codex-imported/);
@@ -481,4 +484,75 @@ test('disconnected primary and empty account pools never reuse standalone window
   p.state.loggedIn = false;
   assert.equal((await f.readQuota()).state, 'unavailable');
   assert.equal(f.count(), 1);
+});
+
+test('accounts() forwards cacheOnly to login preparation, Claude, xAI, Codex cache, plugin engines, and enterprise XD without triggering live refreshes', async () => {
+  const f = fixture();
+  const prepareOptions: Array<{ providerId: string; options: { cacheOnly?: boolean } | undefined }> = [];
+  const pluginOptions: Array<{ cacheOnly?: boolean } | undefined> = [];
+  const claudeOptions: Array<{ fresh?: boolean; background?: boolean; cacheOnly?: boolean } | undefined> = [];
+  const xaiOptions: Array<{ fresh?: boolean; cacheOnly?: boolean } | undefined> = [];
+  let codexLiveCalls = 0;
+  let codexCacheCalls = 0;
+  f.inputs.prepareLogins = async (providerId, _check, options) => {
+    prepareOptions.push({ providerId, options });
+  };
+  f.inputs.usageService.readClaudeSubscription = async (_id, options) => {
+    claudeOptions.push(options);
+    return subscription();
+  };
+  f.inputs.usageService.readXaiSubscription = async (_id, options) => {
+    xaiOptions.push(options);
+    return { updatedAt: Date.now(), creditUsagePercent: 30, resetsAt: Math.floor(Date.now() / 1000) + 900 };
+  };
+  f.inputs.usageService.readCodexRateLimits = async () => {
+    codexLiveCalls += 1;
+    throw new Error('live codex should not run in cacheOnly mode');
+  };
+  f.inputs.codexCachedUsage = async () => {
+    codexCacheCalls += 1;
+    return { appServerBuckets: { codex: bucket() }, updatedAt: Date.now() };
+  };
+  f.inputs.pluginEnginePoolUsages = async (_id, options) => {
+    pluginOptions.push(options);
+    return [{ usage: { updatedAt: Date.now(), windows: [{ label: 'weekly', remainingPercent: 77 }] } }];
+  };
+
+  const claudeCached = await f.quota.accounts('anthropic', { cacheOnly: true });
+  assert.equal(claudeCached.length, 1);
+  assert.equal(claudeCached[0]?.windows[0]?.remainingPercent, 80);
+  assert.deepEqual(claudeOptions, [{ cacheOnly: true }]);
+  assert.deepEqual(prepareOptions.slice(0, 2), [
+    { providerId: 'anthropic', options: { cacheOnly: true } },
+    { providerId: 'anthropic', options: { cacheOnly: true } },
+  ]);
+
+  const xaiCached = await f.quota.accounts('xai', { cacheOnly: true });
+  assert.equal(xaiCached.length, 1);
+  assert.equal(xaiCached[0]?.windows[0]?.remainingPercent, 70);
+  assert.deepEqual(xaiOptions, [{ cacheOnly: true }]);
+
+  const codexCached = await f.quota.accounts('openai', { cacheOnly: true });
+  assert.equal(codexCached.length, 1);
+  assert.equal(codexCached[0]?.windows[0]?.remainingPercent, 60);
+  assert.equal(codexCacheCalls, 1);
+  assert.equal(codexLiveCalls, 0);
+
+  const pluginCached = await f.quota.accounts(engine, { cacheOnly: true });
+  assert.equal(pluginCached.length, 1);
+  assert.equal(pluginCached[0]?.windows[0]?.remainingPercent, 77);
+  assert.deepEqual(pluginOptions, [{ cacheOnly: true }]);
+
+  const xdCached = await f.quota.accounts('xd', { cacheOnly: true });
+  assert.equal(xdCached.length, 1);
+  assert.equal(xdCached[0]?.balance?.remaining, 60);
+  assert.equal(f.calls.includes('org:false'), false);
+
+  const xdActive = await f.quota.accounts('xd', { cacheOnly: false });
+  assert.equal(xdActive[0]?.balance?.remaining, 60);
+  assert.equal(f.calls.includes('org:false'), true);
+  assert.deepEqual(prepareOptions.slice(-2), [
+    { providerId: 'xd', options: { cacheOnly: false } },
+    { providerId: 'xd', options: { cacheOnly: false } },
+  ]);
 });

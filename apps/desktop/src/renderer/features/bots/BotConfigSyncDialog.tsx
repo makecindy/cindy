@@ -45,12 +45,11 @@ function errorKeyFor(code: BotConfigSyncErrorCode): string {
       return 'bots.configSync.errors.remoteControlOff';
     case 'REMOTE_MAIN_TASK_UNAVAILABLE':
       return 'bots.configSync.errors.remoteMainTaskUnavailable';
+    case 'MODEL_REQUIRED':
     case 'REMOTE_MODEL_UNAVAILABLE':
       return 'bots.configSync.errors.remoteModelUnavailable';
     case 'DUPLICATE_NAME':
       return 'bots.guided.duplicateName';
-    case 'MODEL_REQUIRED':
-      return 'bots.guided.modelRequired';
     case 'CINDY_IDENTITY_BLOCKED':
       return 'bots.configSync.errors.cindyBlocked';
     default:

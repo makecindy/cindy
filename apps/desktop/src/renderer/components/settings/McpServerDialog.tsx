@@ -136,12 +136,21 @@ export function McpServerDialog({ initial, proposal, embedded, teammate, existin
     }
     const configId =
       editing && initial ? initial.id : uniqueId(trimmedName, new Set(existingIds ?? []));
+    const keepUnreadableHeaders =
+      editing && initial?.headersUnreadable === true && Object.keys(headerMap).length === 0;
+    const clearReadableHeaders =
+      editing &&
+      initial?.headersUnreadable !== true &&
+      Object.keys(initial?.headers ?? {}).length > 0 &&
+      Object.keys(headerMap).length === 0;
     const config: CustomMcpConfig = {
       id: configId,
       name: trimmedName,
       transport,
       url: trimmedUrl,
       headers: headerMap,
+      ...(keepUnreadableHeaders ? { headersUnreadable: true } : {}),
+      ...(clearReadableHeaders ? { headersUnreadable: false } : {}),
     };
     savingRef.current = true;
     setSaving(true);
@@ -276,7 +285,7 @@ export function McpServerDialog({ initial, proposal, embedded, teammate, existin
                 hasToken={hasToken}
                 placeholder={tokenPlaceholder}
               />
-              {!(tokenDraft ?? storedToken)?.trim() && !headers.some(h => h.name.trim().toLowerCase() === 'authorization') && (
+              {!(tokenDraft ?? storedToken)?.trim() && !(initial?.headersUnreadable && headers.every(h => !h.name.trim())) && !headers.some(h => h.name.trim().toLowerCase() === 'authorization') && (
                 <Button
                   variant="secondary"
                   disabled={saving}
@@ -290,6 +299,11 @@ export function McpServerDialog({ initial, proposal, embedded, teammate, existin
                 <legend className="mb-2 text-13 font-medium text-[var(--settings-section-title)]">
                   {t('settings.mcp.fields.headers')}
                 </legend>
+                {initial?.headersUnreadable && (
+                  <p role="status" className="text-13 leading-relaxed text-[var(--text-danger)]">
+                    {t('settings.mcp.fields.headersUnreadableHelp')}
+                  </p>
+                )}
                 {headers.map((h, i) => (
                   <div key={h._key} className="flex min-w-0 items-center gap-2">
                     <FormField

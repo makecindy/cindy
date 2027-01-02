@@ -8,21 +8,32 @@ import { messages } from '../schema';
 
 export function historyOutlineContent(): SQL<string> {
   const body = messages.content;
+  const contains = (marker: string) => sql`instr(CAST(${body} AS BLOB), CAST(${marker} AS BLOB)) > 0`;
   const callNames = sql.join(GHOST_CALL_TOOL_NAMES.map(name => sql`${name}`), sql`, `);
   const pluginTarget = (path: string) => sql`CASE WHEN json_type(${body}, ${`${path}.namespace`}) IS NULL
     THEN json_object('ghost_id', json_extract(${body}, ${`${path}.ghost_id`}))
     ELSE json_object('ghost_id', json_extract(${body}, ${`${path}.ghost_id`}),
       'namespace', json_extract(${body}, ${`${path}.namespace`})) END`;
+  const receipt = sql`CASE WHEN json_type(${body}, '$') = 'array' THEN json_extract(${body}, '$[0].text') ELSE json_extract(${body}, '$') END`;
+  const delivered = sql`length(${body}) <= 16384 AND (${contains('worker_id')} OR ${contains('results')})
+    AND CASE WHEN json_valid(${receipt}) THEN json_type(${receipt}, '$.ok') IS 'true'
+      AND (json_type(${receipt}, '$.target_session_id') IS NULL OR json_type(${receipt}, '$.wake_kind') IS NULL)
+      AND json_type(${receipt}, '$.reply_access_prompt') IS NOT 'true'
+      AND NOT EXISTS (SELECT 1 FROM json_each(CASE WHEN json_type(${receipt}, '$.results') = 'array' THEN json_extract(${receipt}, '$.results') ELSE '[]' END)
+        WHERE CASE WHEN type = 'object'
+        THEN json_type(value, '$.ok') IS 'false' OR (json_type(value, '$.status') = 'text' AND json_extract(value, '$.status') <> 'created')
+        ELSE 0 END)
+      ELSE 0 END`;
   return sql<string>`CASE
-    WHEN ${messages.role} = 'tool_result' AND NOT json_valid(${body})
-      AND NOT (length(${body}) <= 16384
-        AND (instr(${body}, 'xdt-file://') > 0 OR instr(${body}, 'cindy-media://') > 0))
-      THEN json_quote(CASE WHEN CASE
+    WHEN ${messages.role} NOT IN ('thinking', 'tool_use', 'tool_result', 'assistant') THEN ${body}
+    WHEN NOT json_valid(${body}) THEN CASE
+      WHEN ${messages.role} <> 'tool_result' THEN ${body}
+      WHEN length(${body}) <= 16384 AND (${contains('xdt-file://')} OR ${contains('cindy-media://')}) THEN ${body}
+      ELSE json_quote(CASE WHEN CASE
         WHEN json_valid(${messages.agentMeta}) AND json_type(${messages.agentMeta}, '$.toolResultIsError') = 'true' THEN 1
         WHEN json_valid(${messages.agentMeta}) AND json_type(${messages.agentMeta}, '$.toolResultIsError') = 'false' THEN 0
-        ELSE instr(${body}, '<tool_use_error>') > 0 END
-        THEN '<tool_use_error>' ELSE '' END)
-    WHEN NOT json_valid(${body}) THEN ${body}
+        ELSE ${contains('<tool_use_error>')} END
+        THEN '<tool_use_error>' ELSE '' END) END
     WHEN ${messages.role} = 'thinking' THEN json_object('isRedacted', json(CASE
       WHEN (json_type(${body}, '$') = 'text' AND length(json_extract(${body}, '$')) > 0)
         OR length(json_extract(${body}, '$.text')) > 0 OR json_extract(${body}, '$.isRedacted') = 1
@@ -48,8 +59,9 @@ export function historyOutlineContent(): SQL<string> {
       'toolName', json_extract(${body}, '$.toolName'),
       'toolUseId', json_extract(${body}, '$.toolUseId'),
       'input', CASE WHEN json_extract(${body}, '$.toolName') = 'cindy_mcp_call_tool'
-        THEN json_object('server', json_extract(${body}, '$.input.server'), 'tool', json_extract(${body}, '$.input.tool'))
-        ELSE json_object('file_path', json_extract(${body}, '$.input.file_path'),
+        THEN json_object('server', json_extract(${body}, '$.input.server'), 'tool', json_extract(${body}, '$.input.tool'),
+          'args', json_object('name', json_extract(${body}, '$.input.args.name')))
+        ELSE json_object('name', json_extract(${body}, '$.input.name'), 'file_path', json_extract(${body}, '$.input.file_path'),
           'path', json_extract(${body}, '$.input.path'),
           'command', json_extract(${body}, '$.input.command'),
           'displayCommand', json_extract(${body}, '$.input.displayCommand'),
@@ -61,21 +73,20 @@ export function historyOutlineContent(): SQL<string> {
             FROM json_each(${body}, '$.input.changes')), '[]')))
         END)
     WHEN ${messages.role} = 'tool_result'
-      AND instr(${body}, 'xdt_') = 0 AND instr(${body}, 'xdt-file:') = 0 AND instr(${body}, 'cindy-media:') = 0
-      -- A send_to_session receipt stays readable: the teammate chat lists the task it started.
-      AND NOT (length(${body}) <= 16384 AND instr(${body}, '"target_session_id"') > 0 AND instr(${body}, '"wake_kind"') > 0)
-      AND NOT (length(${body}) <= 16384 AND instr(${body}, 'cindy_process_media') > 0)
+      AND NOT (${contains('xdt_')} OR ${contains('xdt-file:')} OR ${contains('cindy-media:')})
+      AND NOT (length(${body}) <= 16384 AND (
+        (${contains('"target_session_id"')} AND ${contains('"wake_kind"')}) OR ${contains('cindy_process_media')}))
       THEN json_quote(CASE WHEN CASE
         WHEN json_valid(${messages.agentMeta}) AND json_type(${messages.agentMeta}, '$.toolResultIsError') IN ('true', 'false')
           THEN json_extract(${messages.agentMeta}, '$.toolResultIsError')
-        WHEN instr(${body}, '<tool_use_error>') > 0 OR CASE
+        WHEN ${contains('<tool_use_error>')} OR CASE
           WHEN json_valid(json_extract(${body}, '$')) THEN
             json_extract(json_extract(${body}, '$'), '$.ok') IS 0
             OR json_extract(json_extract(${body}, '$'), '$.success') IS 0
             OR lower(json_extract(json_extract(${body}, '$'), '$.status')) IN ('error', 'failed', 'failure')
           ELSE 0 END THEN 1
         ELSE 0 END
-        THEN '<tool_use_error>' ELSE '' END)
+        THEN '<tool_use_error>' WHEN ${delivered} THEN '{"ok":true}' ELSE '' END)
     WHEN ${messages.role} = 'assistant'
       AND length(CASE WHEN json_valid(${messages.agentMeta}) THEN json_extract(${messages.agentMeta}, '$.parentUuid') END) > 0 THEN json_quote('')
     ELSE ${body} END`;

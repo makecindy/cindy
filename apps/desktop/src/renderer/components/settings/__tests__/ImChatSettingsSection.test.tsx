@@ -157,22 +157,140 @@ async function pick(combobox: HTMLElement, label: string | RegExp) {
   fireEvent.click(await screen.findByRole('option', { name: label }));
 }
 
-it('交给伙伴时仍可设置本群审批和提问权限', async () => {
-  state.list.mockResolvedValue(listOf([
-    { ...FOLLOWING, chatId: '@dm', kind: 'dm', name: null },
-    FOLLOWING,
-  ]));
+it('交给伙伴时复用完整按群与私聊设置（项目、模型、权限、成员授权）', async () => {
+  state.list.mockResolvedValue({
+    ...listOf([
+      { ...FOLLOWING, chatId: '@dm', kind: 'dm', name: null },
+      FOLLOWING,
+    ]),
+    companionDefaults: {
+      botId: 'companion-a',
+      name: '小美',
+      route: { agentKind: 'codex', model: 'gpt-6.2-sol', providerId: 'openai', agentDeviceId: null, effort: 'high' },
+      permissionMode: 'auto',
+    },
+  });
   render(<ImPersonalBotLayout id="test" toCompanion receive={null} defaults={<div>默认模型</div>}
     chats={<ImChatSettingsCard channel="feishu" companionId="companion-a" />} connection={null} />);
-  fireEvent.click(await screen.findByRole('button', { name: 'settings.imBot.chats.expandAria:项目群' }));
+  expect(await screen.findByText('settings.imBot.sections.chats')).toBeTruthy();
   expect(screen.queryByText('默认模型')).toBeNull();
-  expect(screen.queryByText('settings.imBot.chats.dm.name')).toBeNull();
-  expect(screen.queryByTestId('model-trigger')).toBeNull();
-  await pick(await screen.findByRole('combobox', { name: 'settings.imBot.chats.permission.label' }),
+  expect(screen.getByText('settings.imBot.chats.dm.name')).toBeTruthy();
+  fireEvent.click(await screen.findByRole('button', { name: 'settings.imBot.chats.expandAria:settings.imBot.chats.dm.name' }));
+  expect(screen.queryByRole('combobox', { name: 'settings.imBot.chats.project.label' })).toBeNull();
+  expect(await screen.findByTestId('model-trigger')).toBeTruthy();
+
+  fireEvent.click(await screen.findByRole('button', { name: 'settings.imBot.chats.expandAria:项目群' }));
+  const groupEditor = await waitFor(() => {
+    const el = document.querySelector('[data-im-chat-editor="oc_group1"]') as HTMLElement | null;
+    expect(el).not.toBeNull();
+    return el!;
+  });
+  expect(await within(groupEditor).findByRole('combobox', { name: 'settings.imBot.chats.project.label' })).toBeTruthy();
+  expect(within(groupEditor).getByTestId('model-trigger')).toBeTruthy();
+  await pick(within(groupEditor).getByRole('combobox', { name: 'settings.imBot.chats.permission.label' }),
     'newChat.permissionSelector.modes.codex.ask.label');
   await waitFor(() => expect(state.set).toHaveBeenCalledWith('feishu', 'oc_group1', { permissionMode: 'ask' }, '项目群'));
-  fireEvent.click(await screen.findByRole('checkbox'));
+  fireEvent.click(within(groupEditor).getByRole('checkbox', { name: /settings\.imBot\.chats\.members\.label/ }));
   await waitFor(() => expect(state.set).toHaveBeenCalledWith('feishu', 'oc_group1', { members: true }, '项目群'));
+});
+
+it('群成员权限两档单选：放开同我权限需二次确认，完全访问时展示明确警告，切回默认直接生效', async () => {
+  let currentChat: ImChatSettingsView = {
+    ...FOLLOWING,
+    permissionMode: 'bypassPermissions',
+    members: true,
+    memberPermission: 'default',
+  };
+  state.list.mockImplementation(async () => listOf([currentChat]));
+  state.set.mockImplementation(async (_ch: string, _chatId: string, patch: Record<string, unknown>) => {
+    currentChat = {
+      ...currentChat,
+      ...(patch.memberPermission ? { memberPermission: patch.memberPermission as ImChatSettingsView['memberPermission'] } : {}),
+    };
+    return currentChat;
+  });
+  await openGroup();
+
+  const defaultRadio = screen.getByRole('radio', { name: /settings\.imBot\.chats\.members\.permission\.default\.title/ });
+  const allRadio = screen.getByRole('radio', { name: /settings\.imBot\.chats\.members\.permission\.all\.title/ });
+  expect(defaultRadio.getAttribute('aria-checked')).toBe('true');
+  expect(allRadio.getAttribute('aria-checked')).toBe('false');
+
+  state.confirm.mockResolvedValueOnce(false);
+  fireEvent.click(allRadio);
+  await waitFor(() => expect(state.confirm).toHaveBeenCalledTimes(1));
+  expect(state.confirm.mock.calls[0]![0]).toMatchObject({
+    title: 'settings.imBot.chats.members.permission.allConfirm.bypassTitle:项目群',
+    description: 'settings.imBot.chats.members.permission.allConfirm.bypassDescription',
+    confirmVariant: 'destructive',
+  });
+  expect(state.set).not.toHaveBeenCalled();
+
+  state.confirm.mockResolvedValueOnce(true);
+  fireEvent.click(allRadio);
+  await waitFor(() =>
+    expect(state.set).toHaveBeenCalledWith('feishu', 'oc_group1', { memberPermission: 'all' }, '项目群'),
+  );
+  expect(await screen.findByText('settings.imBot.chats.members.permission.allBypassWarning')).toBeTruthy();
+  expect(screen.getByText(/settings\.imBot\.chats\.members\.allChip/)).toBeTruthy();
+
+  fireEvent.click(defaultRadio);
+  await waitFor(() =>
+    expect(state.set).toHaveBeenLastCalledWith('feishu', 'oc_group1', { memberPermission: 'default' }, '项目群'),
+  );
+  expect(state.confirm).toHaveBeenCalledTimes(2);
+});
+
+it('嵌入伙伴弹窗模式透传 connectionId、modal-nested 确认层与 Telegram 群触发方式', async () => {
+  let currentChat: ImChatSettingsView = {
+    ...FOLLOWING,
+    chatId: '-1001',
+    name: '产品群',
+    members: true,
+    memberPermission: 'default',
+    groupActivation: 'mention',
+  };
+  state.list.mockImplementation(async () => ({
+    ...listOf([currentChat]),
+    channel: 'telegram',
+    companionDefaults: {
+      botId: 'companion-a',
+      name: '小美',
+      route: { agentKind: 'codex', model: 'gpt-6.2-sol', providerId: 'openai', agentDeviceId: null, effort: 'high' },
+      permissionMode: 'auto',
+    },
+  }));
+  state.set.mockImplementation(async (_ch: string, _chatId: string, patch: Record<string, unknown>) => {
+    currentChat = {
+      ...currentChat,
+      ...(patch.groupActivation ? { groupActivation: patch.groupActivation as ImChatSettingsView['groupActivation'] } : {}),
+      ...(patch.memberPermission ? { memberPermission: patch.memberPermission as ImChatSettingsView['memberPermission'] } : {}),
+    };
+    return currentChat;
+  });
+  render(
+    <ImChatSettingsCard
+      channel="telegram"
+      companionId="companion-a"
+      connectionId="conn-tg-1"
+      variant="embedded"
+      confirmLayer="modal-nested"
+    />,
+  );
+  await waitFor(() => expect(state.list).toHaveBeenCalledWith('telegram', { refresh: false, connectionId: 'conn-tg-1' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'settings.imBot.chats.expandAria:产品群' }));
+  fireEvent.click(await screen.findByRole('radio', { name: 'settings.imBot.chats.groupActivation.always' }));
+  await waitFor(() =>
+    expect(state.set).toHaveBeenCalledWith('telegram', '-1001', { groupActivation: 'always' }, '产品群', 'conn-tg-1'),
+  );
+  state.confirm.mockResolvedValueOnce(true);
+  fireEvent.click(screen.getByRole('radio', { name: /settings\.imBot\.chats\.members\.permission\.all\.title/ }));
+  await waitFor(() =>
+    expect(state.confirm).toHaveBeenCalledWith(expect.objectContaining({ layer: 'modal-nested' })),
+  );
+  await waitFor(() =>
+    expect(state.set).toHaveBeenLastCalledWith('telegram', '-1001', { memberPermission: 'all' }, '产品群', 'conn-tg-1'),
+  );
 });
 
 it('改成完全访问前点名这个群确认, 取消不保存, 确认后保存并在行上写明', async () => {
@@ -476,7 +594,7 @@ it.each([
 
   expect(await screen.findByText(`settings.imBot.chats.${notice}`)).toBeTruthy();
   expect(screen.queryByText(`settings.imBot.chats.${empty}`)).toBeNull();
-  expect(screen.queryByText('settings.imBot.chats.dm.name') === null).toBe(companionId !== null);
+  expect(screen.queryByText('settings.imBot.chats.dm.name')).not.toBeNull();
 
   state.list.mockResolvedValue({ ...listOf([dm]), channel });
   fireEvent.click(screen.getByRole('button', { name: 'settings.imBot.chats.refresh' }));

@@ -9,7 +9,7 @@ import {
 } from './imDefaultSettings.js';
 import { pluginEngineKeyFromProviderId } from './pluginEngines.js';
 
-export const IM_CHAT_SETTINGS_CHANNELS = ['feishu', 'telegram', 'discord', 'dingtalk', 'wecom'] as const;
+export const IM_CHAT_SETTINGS_CHANNELS = ['feishu', 'telegram', 'discord', 'dingtalk', 'wecom', 'imessage'] as const;
 export type ImChatSettingsChannel = (typeof IM_CHAT_SETTINGS_CHANNELS)[number];
 
 export function isImChatSettingsChannel(value: unknown): value is ImChatSettingsChannel {
@@ -18,7 +18,25 @@ export function isImChatSettingsChannel(value: unknown): value is ImChatSettings
 
 export const IM_CHAT_LEGACY_MEMBER_CHANNELS: readonly ImChatSettingsChannel[] = ['dingtalk'];
 
+export const IM_CHAT_LEGACY_COMPANION_MEMBER_CHANNELS: readonly ImChatSettingsChannel[] = ['dingtalk', 'feishu', 'imessage'];
+
+export const IM_CHAT_COMPANION_MEMBER_GATE_INTRODUCED_AT = Date.UTC(2026, 11, 31, 14, 35, 56);
+
 export const IM_CHAT_TRANSPORT_MEMBER_CHANNELS: readonly ImChatSettingsChannel[] = ['telegram'];
+
+export const IM_CHAT_MEMBER_PERMISSIONS = ['default', 'all'] as const;
+export type ImChatMemberPermission = (typeof IM_CHAT_MEMBER_PERMISSIONS)[number];
+
+export function isImChatMemberPermission(value: unknown): value is ImChatMemberPermission {
+  return value === 'default' || value === 'all';
+}
+
+export const IM_CHAT_GROUP_ACTIVATIONS = ['mention', 'always'] as const;
+export type ImChatGroupActivation = (typeof IM_CHAT_GROUP_ACTIVATIONS)[number];
+
+export function isImChatGroupActivation(value: unknown): value is ImChatGroupActivation {
+  return value === 'mention' || value === 'always';
+}
 
 export const IM_CHAT_MEMBER_BREAKER_LIMIT = 10;
 export const IM_CHAT_MEMBER_QUEUE_LIMIT = 5;
@@ -39,6 +57,13 @@ export interface ImChatRoute {
   modelGroup?: string | null;
 }
 
+export interface ImChatCompanionDefaults {
+  botId: string;
+  name: string;
+  route: ImChatRoute | null;
+  permissionMode: ImDefaultPermissionMode;
+}
+
 export interface ImChatSettingsView {
   chatId: string;
   kind: 'group' | 'channel' | 'dm';
@@ -53,8 +78,10 @@ export interface ImChatSettingsView {
   route: ImChatRoute | null;
   permissionMode: ImDefaultPermissionMode | null;
   members: boolean;
+  memberPermission?: ImChatMemberPermission;
   membersPaused: boolean;
   memberLimit?: ImChatMemberLimit;
+  groupActivation?: ImChatGroupActivation;
   receiveTopicVideos?: boolean;
 }
 
@@ -72,6 +99,7 @@ export interface ImChatSettingsList {
     available: boolean;
     config: { route: ImChatRoute | null; permissionMode: ImDefaultPermissionMode | null } | null;
   } | null;
+  companionDefaults?: ImChatCompanionDefaults | null;
 }
 
 export interface ImChatSettingsPatch {
@@ -79,7 +107,9 @@ export interface ImChatSettingsPatch {
   route?: ImChatRoute | null;
   permissionMode?: ImDefaultPermissionMode | null;
   members?: boolean;
+  memberPermission?: ImChatMemberPermission;
   memberLimit?: ImChatMemberLimit;
+  groupActivation?: ImChatGroupActivation;
   receiveTopicVideos?: boolean;
 }
 
@@ -93,6 +123,7 @@ const CHAT_ID_RES: Record<ImChatSettingsChannel, RegExp> = {
   discord: new RegExp(`^${SNOWFLAKE}/${SNOWFLAKE}$`),
   dingtalk: /^[^\s\u0000-\u001f\u007f]{1,256}$/,
   wecom: /^[^\s\u0000-\u001f\u007f]{1,256}$/,
+  imessage: /^(?:iMessage|any);\+;[^\r\n]{1,480}$/,
 };
 
 export function isImChatId(channel: ImChatSettingsChannel, value: unknown): value is string {
@@ -188,6 +219,10 @@ export function parseImChatSettingsPatch(value: unknown): ImChatSettingsPatch {
     if (typeof raw.members !== 'boolean') throw new Error('IM_CHAT_SETTINGS_INVALID');
     patch.members = raw.members;
   }
+  if ('memberPermission' in raw) {
+    if (!isImChatMemberPermission(raw.memberPermission)) throw new Error('IM_CHAT_SETTINGS_INVALID');
+    patch.memberPermission = raw.memberPermission;
+  }
   if ('receiveTopicVideos' in raw) {
     if (typeof raw.receiveTopicVideos !== 'boolean') throw new Error('IM_CHAT_SETTINGS_INVALID');
     patch.receiveTopicVideos = raw.receiveTopicVideos;
@@ -195,6 +230,10 @@ export function parseImChatSettingsPatch(value: unknown): ImChatSettingsPatch {
   if ('memberLimit' in raw) {
     if (!isImChatMemberLimit(raw.memberLimit)) throw new Error('IM_CHAT_SETTINGS_INVALID');
     patch.memberLimit = raw.memberLimit;
+  }
+  if ('groupActivation' in raw) {
+    if (!isImChatGroupActivation(raw.groupActivation)) throw new Error('IM_CHAT_SETTINGS_INVALID');
+    patch.groupActivation = raw.groupActivation;
   }
   return patch;
 }

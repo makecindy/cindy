@@ -1329,8 +1329,10 @@ function handleSystem(
     msg.subtype === 'task_progress' ||
     msg.subtype === 'task_notification'
   ) {
-    if (msg.subtype === 'task_notification' && msg.tool_use_id) {
-      const invocation = ctx.turn.subagentTasks?.get(msg.tool_use_id);
+    if (msg.subtype === 'task_notification') {
+      const parentToolUseId = msg.tool_use_id
+        ?? (msg.task_id ? ctx.rt.subagentParentToolUseIdByTaskId.get(msg.task_id) : undefined);
+      const invocation = parentToolUseId ? ctx.turn.subagentTasks?.get(parentToolUseId) : undefined;
       if (invocation) {
         const total = msg.usage?.total_tokens;
         const completion = msg.task_id && (msg.status === 'completed' || msg.status === undefined) &&
@@ -2317,6 +2319,7 @@ function subscriptionResetForPeriod(
 
 function handleResult(
   msg: {
+    subtype?: string;
     stop_reason?: string;
     is_error?: boolean;
     errors?: string[];
@@ -3011,6 +3014,9 @@ function handleResult(
     modelUsageCumulativeStartsAtZero: ctx.modelUsageCumulativeStartsAtZero?.() === true,
     ...(generationTrace ? { generationTrace } : {}),
   };
+  const replyInterrupted = ctx.turn.interruptRequested
+    && ctx.turn.interruptGeneration === ctx.turn.generation
+    && (msg.is_error === true || msg.subtype === 'error_during_execution');
   const resultWithAssistantMessageId = ctx.turn.lastAssistantRequestId
     ? { ...resultWithUsageSegments, assistant_message_id: ctx.turn.lastAssistantRequestId }
     : resultWithUsageSegments;
@@ -3019,7 +3025,9 @@ function handleResult(
     data:
       isSilentStopTurn
         ? { ...resultWithAssistantMessageId, silentStop: true }
-        : resultWithAssistantMessageId,
+        : replyInterrupted
+          ? { ...resultWithAssistantMessageId, replyInterrupted }
+          : resultWithAssistantMessageId,
     source: 'claude-code',
   });
   resetTurnState(ctx.turn);

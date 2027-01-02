@@ -26,7 +26,10 @@ export interface MobileHtmlPreview {
   updated?: Promise<MobileHtmlPreview | null>;
   close(): Promise<void>;
 }
-export interface HtmlPreviewProgress extends TransferProgress { name: string }
+export interface HtmlPreviewProgress extends TransferProgress {
+  name: string;
+  download?: { received: number; total: number; active: number };
+}
 type ProgressListener = (progress: HtmlPreviewProgress) => void;
 export type PrepareMobileHtmlPreview = (absPath: string, signal: AbortSignal, onProgress?: ProgressListener, preferCache?: boolean) => Promise<MobileHtmlPreview>;
 

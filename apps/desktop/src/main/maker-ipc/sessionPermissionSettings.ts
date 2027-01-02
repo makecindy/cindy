@@ -1,4 +1,5 @@
 import type { AgentEvent, Maker, PermissionMode, Session } from '@cindy/maker-core';
+import { matchSupportedPermissionMode } from '@cindy/maker-shared/permission-mode';
 import { eq } from 'drizzle-orm';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { sessions } from '../localDb/schema.js';
@@ -21,6 +22,7 @@ export async function commitSessionPermissionModeWith(
     assertPermissionSettingsEditable: (sessionId: string) => Promise<void>;
     broadcastSessionPatched: BroadcastSessionPatched;
     syncBotLinkedLanePermissions: (canonicalSessionId: string) => Promise<void>;
+    onBotPermissionChanged: (botId: string) => void;
     markRemoteSettingPersistedInsideHandler: MarkRemoteSettingPersistedInsideHandler;
     log: Logger;
   },
@@ -28,10 +30,11 @@ export async function commitSessionPermissionModeWith(
   mode: string,
   remote = false,
   beforeMutation?: () => Promise<void>,
+  reportUnsupportedPiPermissionMode = false,
 ) {
   const {
     maker, assertPermissionSettingsEditable, broadcastSessionPatched, syncBotLinkedLanePermissions,
-    markRemoteSettingPersistedInsideHandler, log,
+    onBotPermissionChanged, markRemoteSettingPersistedInsideHandler, log,
   } = ports;
   const snapshot = getCurrentDbClientSnapshot();
   const assertOwnerCurrent = () => {
@@ -59,8 +62,14 @@ export async function commitSessionPermissionModeWith(
     assertOwnerCurrent();
     const changed = (crossPluginTemp ? savedBaseline.permissionMode : row.permissionMode) !== mode;
     const sess = maker.getSession(sessionId);
+    if (reportUnsupportedPiPermissionMode && !crossPluginTemp && sess?.agentKind === 'pi'
+        && sess.getStatus() === 'active' && !sess.hasStartedClosing() && isSessionPermissionMode(mode)
+        && matchSupportedPermissionMode(mode, sess.capabilities.permissionModes.map(option => option.id)) === null) {
+      throwIpcError('UNSUPPORTED_CAPABILITY', `The live Pi session does not support permission mode '${mode}'.`);
+    }
     if (changed) invalidateSessionPermissionRecoveries(sessionId);
     let runtimeChanged = false;
+    let changedBotId: string | undefined;
     try {
       if (sess && !crossPluginTemp) {
         await sess.setPermissionMode(mode as PermissionMode);
@@ -70,6 +79,7 @@ export async function commitSessionPermissionModeWith(
       assertOwnerCurrent();
       const saved = await snapshot!.client.tx('bots.persistSessionPermission', {sessionId, mode});
       if (!saved.updated) throwIpcError('NOT_FOUND', 'session not found');
+      changedBotId = saved.changedBotId;
       assertOwnerCurrent();
     } catch (error) {
       if (runtimeChanged && sess && snapshot === getCurrentDbClientSnapshot()) {
@@ -81,6 +91,7 @@ export async function commitSessionPermissionModeWith(
     }
     if (changed) forgetCredentialGrants(sessionId);
     broadcastSessionPatched(sessionId, { permissionMode: mode });
+    if (changedBotId) onBotPermissionChanged(changedBotId);
     await syncBotLinkedLanePermissions(sessionId);
     if (remote) {
       const result = {};

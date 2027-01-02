@@ -158,10 +158,10 @@ export async function createRelayFixture(share?: { id: string; host: string; gue
     dropFrames(predicate: (frame: Envelope) => boolean) {
       drop = predicate;
     },
-    disconnect(id: string, code?: number) {
+    disconnect(id: string, code?: number, reason = "injected backpressure") {
       const peer = peers.get(id);
       if (!peer) throw new Error(`fixture peer not connected: ${id}`);
-      if (code) peer.ws.close(code, "injected backpressure");
+      if (code) peer.ws.close(code, reason);
       else peer.ws.terminate();
     },
     async close() {

@@ -16,6 +16,7 @@ import { MAKER_INVOKE } from '../../maker-ipc/channels.js';
 import { assertTrustedAppRendererEvent } from '../../security/trustedAppRenderer.js';
 import { throwIpcError } from '../../utils/ipcValidate.js';
 import { assertOwnerScopeSettledForWrite } from '../ownerScopedStorage.js';
+import { isBotImConnectionId } from './botImConnectionStore.js';
 import {
   ImChatSettingsError,
   listImChatSettingsForUi,
@@ -30,6 +31,12 @@ function parseName(value: unknown): string | null {
   if (value === null || value === undefined) return null;
   if (typeof value !== 'string') throwIpcError('INVALID_PARAMS', 'chat name must be a string');
   return value.trim().slice(0, MAX_NAME_LENGTH) || null;
+}
+
+function parseConnectionId(value: unknown): string | null {
+  if (value === null || value === undefined) return null;
+  if (!isBotImConnectionId(value)) throwIpcError('INVALID_PARAMS', 'invalid connection id');
+  return value;
 }
 
 function parseChannel(value: unknown): ImChatSettingsChannel {
@@ -57,17 +64,23 @@ export function registerImChatSettingsIpc(): void {
       assertTrustedAppRendererEvent(event);
       const channel = parseChannel(rawChannel);
       const options = rawOptions !== null && typeof rawOptions === 'object' ? (rawOptions as Record<string, unknown>) : {};
-      return listImChatSettingsForUi(channel, { refresh: options.refresh === true, summary: options.summary === true });
+      const connectionId = parseConnectionId(options.connectionId);
+      return listImChatSettingsForUi(channel, {
+        refresh: options.refresh === true,
+        summary: options.summary === true,
+        ...(connectionId ? { connectionId } : {}),
+      });
     },
   );
   ipcMain.handle(
     MAKER_INVOKE.IM_CHAT_SETTINGS_SET,
-    async (event, rawChannel: unknown, rawChatId: unknown, rawPatch: unknown, rawName: unknown): Promise<ImChatSettingsView> => {
+    async (event, rawChannel: unknown, rawChatId: unknown, rawPatch: unknown, rawName: unknown, rawConnectionId?: unknown): Promise<ImChatSettingsView> => {
       assertTrustedAppRendererEvent(event);
       const ownerScopeKey = activeOwnerScopeKey();
       const channel = parseChannel(rawChannel);
       assertDesktopImWritable(channel);
       const chatId = parseChatId(channel, rawChatId);
+      const connectionId = parseConnectionId(rawConnectionId);
       let patch: ImChatSettingsPatch;
       try {
         patch = parseImChatSettingsPatch(rawPatch);
@@ -76,7 +89,7 @@ export function registerImChatSettingsIpc(): void {
       }
       const name = parseName(rawName);
       try {
-        return await saveImChatSettings(channel, chatId, patch, name, () => assertOwnerScopeSettledForWrite(ownerScopeKey));
+        return await saveImChatSettings(channel, chatId, patch, name, () => assertOwnerScopeSettledForWrite(ownerScopeKey), connectionId);
       } catch (err) {
         rethrow(err);
       }
@@ -84,15 +97,16 @@ export function registerImChatSettingsIpc(): void {
   );
   ipcMain.handle(
     MAKER_INVOKE.IM_CHAT_SETTINGS_RESUME_MEMBERS,
-    async (event, rawChannel: unknown, rawChatId: unknown, rawName: unknown): Promise<ImChatSettingsView> => {
+    async (event, rawChannel: unknown, rawChatId: unknown, rawName: unknown, rawConnectionId?: unknown): Promise<ImChatSettingsView> => {
       assertTrustedAppRendererEvent(event);
       const ownerScopeKey = activeOwnerScopeKey();
       const channel = parseChannel(rawChannel);
       assertDesktopImWritable(channel);
       const chatId = parseChatId(channel, rawChatId);
+      const connectionId = parseConnectionId(rawConnectionId);
       const name = parseName(rawName);
       try {
-        return await resumeImChatMembers(channel, chatId, name, () => assertOwnerScopeSettledForWrite(ownerScopeKey));
+        return await resumeImChatMembers(channel, chatId, name, () => assertOwnerScopeSettledForWrite(ownerScopeKey), connectionId);
       } catch (err) {
         rethrow(err);
       }

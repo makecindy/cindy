@@ -39,6 +39,8 @@ function makeGate(): CommandConcurrencyGate & {
   return {
     acquire: vi.fn().mockResolvedValue('immediate'),
     release: vi.fn(),
+    releaseForeground: vi.fn(),
+    moveToBackground: vi.fn(),
     releaseSession: vi.fn(),
     snapshot: vi.fn(() => ({ running: 0, queued: 0 })),
   };
@@ -73,8 +75,30 @@ describe('bash concurrency hooks', () => {
     expect(gate.acquire).toHaveBeenCalledWith({
       toolUseId: 'tool-1',
       sessionId: 'session-1',
+      heavy: true,
       signal: hookOptions.signal,
     });
+  });
+
+  it.each([
+    ['cd apps/desktop && CI=1 pnpm --filter desktop exec vitest run', true],
+    ['env DEBUG=1 /usr/bin/make -j4', true],
+    ['npm run build:mobile', true],
+    ['npx playwright test', true],
+    ['dotnet build', true],
+    ['git log --grep="pnpm test"', false],
+    ['printf "make -j4"', false],
+    ['pnpm --filter desktop list', false],
+    ['playwright --help', false],
+    ['test -f output', false],
+  ] as const)('classifies %s without forwarding command text', async (command, heavy) => {
+    const gate = makeGate();
+    const hooks = createBashConcurrencyHooks(gate, fakeLogger);
+    const input = { ...baseInput, hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command } };
+    await hooks.PreToolUse![0].hooks[0](input as never, 'id', hookOptions);
+    const [args] = gate.acquire.mock.calls[0]!;
+    expect(!!args.heavy).toBe(heavy);
+    expect(args).not.toHaveProperty('command');
   });
 
   it('ignores non-Bash tools that the regex matcher can still hit (BashOutput)', async () => {
@@ -132,7 +156,8 @@ describe('bash concurrency hooks', () => {
     } as never;
     const result = await matcher.hooks[0](input, 'tool-9', hookOptions);
     expect(result).toEqual({ continue: true });
-    expect(gate.release).toHaveBeenCalledWith('tool-9', expect.any(String));
+    const settle = eventName === 'PostToolUse' ? gate.releaseForeground : gate.release;
+    expect(settle).toHaveBeenCalledWith('tool-9', expect.any(String));
   });
 
   it('does not release for non-Bash tool events', async () => {
@@ -276,6 +301,28 @@ describe('bash concurrency hooks', () => {
       hookSpecificOutput: { permissionDecision: 'deny' },
     });
     expect(realGate.snapshot()).toEqual({ running: 0, queued: 0 });
+  });
+
+  it('counts heavy run_in_background Bash until its background task ends', async () => {
+    const realGate = createCommandConcurrencyGate({
+      readMaxConcurrent: () => 1,
+      log: { info: vi.fn(), warn: vi.fn(), debug: vi.fn() },
+    });
+    const hooks = createBashConcurrencyHooks(realGate, fakeLogger, {
+      queryScope: { scopeId: 'q', signal: new AbortController().signal },
+    });
+    const event = (name: string, id: string) => ({
+      ...baseInput, hook_event_name: name, tool_name: 'Bash', tool_use_id: id,
+      tool_input: { command: 'cargo test', run_in_background: true },
+    } as never);
+    await hooks.PreToolUse![0].hooks[0](event('PreToolUse', 'bg-1'), 'bg-1', hookOptions);
+    await hooks.PostToolUse![0].hooks[0](event('PostToolUse', 'bg-1'), 'bg-1', hookOptions);
+    expect(realGate.snapshot()).toEqual({ running: 1, queued: 0 });
+    const second = hooks.PreToolUse![0].hooks[0](event('PreToolUse', 'bg-2'), 'bg-2', hookOptions);
+    expect(realGate.snapshot()).toEqual({ running: 1, queued: 1 });
+    realGate.release('bg-1', 'background-task-ended', 'q');
+    await expect(second).resolves.toEqual({ continue: true });
+    expect(realGate.snapshot()).toEqual({ running: 1, queued: 0 });
   });
 
   it('isolates slots per queryScope and blocks late PreToolUse and SessionEnd callbacks after query retirement', async () => {

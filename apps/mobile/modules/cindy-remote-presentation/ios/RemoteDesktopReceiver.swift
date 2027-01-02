@@ -51,6 +51,9 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
     var frames: Int?
     var received: Int?
     var lost: Int?
+    var lossBaseReceived: Int?
+    var lossBaseLost: Int?
+    var lossBaseTime: Double
     var unambiguous: Bool
   }
   private var statsBusy = false
@@ -454,10 +457,13 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
             guard let value = RemoteDesktopBridgeNumber.integer(video.values[key]), signed || value >= 0 else { return nil }
             return value
           }
+          let receivedCounter = counter("packetsReceived")
+          let lostCounter = counter("packetsLost", signed: true)
           let sample = StatsSample(id: video.id, ssrc: counter("ssrc"), path: pair?.id,
                                    time: video.timestamp_us, bytes: counter("bytesReceived"),
-                                   frames: counter("framesDecoded"), received: counter("packetsReceived"),
-                                   lost: counter("packetsLost", signed: true),
+                                   frames: counter("framesDecoded"), received: receivedCounter,
+                                   lost: lostCounter, lossBaseReceived: receivedCounter,
+                                   lossBaseLost: lostCounter, lossBaseTime: video.timestamp_us,
                                    unambiguous: videos.count == 1 && pair != nil)
           let previous = self.statsSample
           self.statsSample = sample
@@ -472,8 +478,26 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
               if let bytes = delta(sample.bytes, previous.bytes) { data["bytesPerSecond"] = bytes / elapsed }
               if elapsed <= 5 && sample.unambiguous && previous.unambiguous {
                 if let frames = delta(sample.frames, previous.frames) { data["decodedFps"] = frames / elapsed }
-                if let received = delta(sample.received, previous.received), let lost = delta(sample.lost, previous.lost), received + lost > 0 {
-                  data["packetLossPercent"] = lost * 100 / (received + lost)
+                let carriedElapsed = (sample.time - previous.lossBaseTime) / 1_000_000
+                let useCarried = carriedElapsed > 0 && carriedElapsed <= 5
+                let baseReceived = useCarried ? previous.lossBaseReceived : previous.received
+                let baseLost = useCarried ? previous.lossBaseLost : previous.lost
+                let baseTime = useCarried ? previous.lossBaseTime : previous.time
+                if let received = delta(sample.received, baseReceived),
+                   let lost = delta(sample.lost, baseLost),
+                   received + lost > 0 {
+                  let total = received + lost
+                  if lost == 0 {
+                    data["packetLossPercent"] = 0.0
+                  } else if total >= 20 {
+                    data["packetLossPercent"] = lost * 100 / total
+                  } else {
+                    var carried = sample
+                    carried.lossBaseReceived = baseReceived
+                    carried.lossBaseLost = baseLost
+                    carried.lossBaseTime = baseTime
+                    self.statsSample = carried
+                  }
                 }
               }
             }

@@ -255,6 +255,25 @@ function waitForExit(
   });
 }
 
+function closeBarrierStdin(child: ChildProcessWithoutNullStreams, payload?: string): void {
+  if (child.exitCode !== null || child.signalCode !== null) {
+    return;
+  }
+  if (child.stdin.destroyed || child.stdin.writableEnded) {
+    child.kill();
+    return;
+  }
+  try {
+    if (payload === undefined) {
+      child.stdin.end();
+    } else {
+      child.stdin.end(payload);
+    }
+  } catch {
+    child.kill();
+  }
+}
+
 export async function acquireWindowsPackagedInstanceBarrier(options: {
   userDataDir: string;
   programName: string;
@@ -281,6 +300,11 @@ export async function acquireWindowsPackagedInstanceBarrier(options: {
       windowsHide: true,
     },
   );
+  child.stdin.on('error', () => {
+    if (child.exitCode === null && child.signalCode === null) {
+      child.kill();
+    }
+  });
   let status: BarrierStatus;
   try {
     const { line } = await waitForBarrierStatus(child, timeoutMs);
@@ -296,7 +320,7 @@ export async function acquireWindowsPackagedInstanceBarrier(options: {
       }
     }
   } catch (error) {
-    child.stdin.end();
+    closeBarrierStdin(child);
     await waitForExit(child);
     throw error;
   }
@@ -316,11 +340,7 @@ export async function acquireWindowsPackagedInstanceBarrier(options: {
       if (released) return;
       released = true;
       held = false;
-      try {
-        child.stdin.end('\n');
-      } catch {
-        child.kill();
-      }
+      closeBarrierStdin(child, '\n');
       await waitForExit(child);
     },
   };

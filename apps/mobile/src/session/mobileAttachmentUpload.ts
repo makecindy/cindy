@@ -38,6 +38,9 @@ import { DEVICE_LINK_API_BASE_URL, getOfficialDeviceLinkApiBaseUrl } from '@/con
 import { deviceLinkMediaApiBaseUrl, getSelfHostedRelayRouteGeneration } from '@/device-link/selfHostedRelayRouting';
 import { i18n } from '@/i18n';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
+import type { UploadFailurePoint } from '@/debug/uploadFailureEvidence';
+import type { AttachmentUploadTiming } from './mobileLocalAttachmentUpload';
+import { noteAccountRequestFailure } from '@/device-link/remoteAccessTargets';
 import { withTransientRemoteRetry } from '@/device-link/remoteRetry';
 import { isAttachmentOssRef, parseAttachmentOssRef } from '@/session/attachmentOssRef';
 import { AttachmentCopyError } from '@/session/attachmentUploadFailure';
@@ -148,6 +151,9 @@ export async function presignMobileAttachmentUpload(
           ext: uploadExtForName(candidate.name),
           ...(options.sharedTaskId ? { sharedTaskId: options.sharedTaskId } : {}),
         },
+      }).catch((error: unknown) => {
+        noteAccountRequestFailure(error, options.sharedTaskId);
+        throw error;
       });
     },
     { maxAttempts: PRESIGN_MAX_ATTEMPTS },
@@ -632,9 +638,14 @@ export async function uploadMobileAttachmentFromFile(
     onProgress?: (loaded: number, total: number) => void;
     restartProgress?: () => (loaded: number, total: number) => void;
     pendingTransfer?: MobileAttachmentOssPendingTransfer;
+    timing?: AttachmentUploadTiming;
+    onPreparationProgress?: (hashedBytes?: number) => void;
     onPendingTransfer?: (transfer: MobileAttachmentOssPendingTransfer | null) => Promise<void> | void;
+    at?: UploadFailurePoint;
   },
 ): Promise<RemoteSerializedAttachment> {
+  const at: UploadFailurePoint = options.at ?? { phase: 'connection' };
+  at.phase = 'connection';
   const owner = getMobileAuthOwner();
   const route = getSelfHostedRelayRouteGeneration();
   const isActive = () => !!owner.accountKey && isMobileAuthOwnerCurrent(owner)
@@ -647,19 +658,41 @@ export async function uploadMobileAttachmentFromFile(
   };
   const prepared = await prepareMobileAgentNetMedia({ deviceId: options.deviceId, signal: options.signal, assertCurrent });
   prepared();
+  const assertOssSize = () => {
+    try {
+      assertMobileOssAttachmentSize(candidate.size);
+    } catch (error) {
+      at.phase = 'connection';
+      at.reason = 'OSS_SIZE_LIMIT';
+      throw error;
+    }
+  };
   const peerCandidate = !!options.deviceId && !options.sharedTaskId && !isScopedPeer(options.deviceId);
   if (
     !isWithinMobileOssAttachmentLimit(candidate.size) &&
     !canUploadEncryptedMobileMedia(options.deviceId) &&
     !(peerCandidate && await canMobilePeerUpload(options.deviceId!, candidate.size))
   ) {
-    assertMobileOssAttachmentSize(candidate.size);
+    assertOssSize();
   }
+  const { timing } = options;
+  const startTransfer = (route: 'peer' | 'encrypted' | 'oss') => {
+    options.onPreparationProgress?.();
+    if (!timing) return;
+    timing.transfer = { route, startedAt: performance.now() };
+    mobileDebugLog('debug', 'files', 'attachment transfer', { trace: timing.trace, route });
+  };
+  at.phase = 'snapshot';
+  const snapshotStarted = performance.now();
   const snapshot = options.deps?.snapshotFile
     ? await options.deps.snapshotFile(fileUri)
     : options.deps?.readFileChunk
       ? { uri: fileUri, size: candidate.size }
       : await snapshotMobileAttachmentFile(fileUri);
+  options.onPreparationProgress?.();
+  if (timing) mobileDebugLog('debug', 'files', 'attachment snapshot', {
+    trace: timing.trace, ms: Math.round(performance.now() - snapshotStarted),
+  });
   const retain = async (attachment: RemoteSerializedAttachment) => {
     if (attachment.category === 'image' && isActive()) {
       try {
@@ -675,6 +708,7 @@ export async function uploadMobileAttachmentFromFile(
   };
   try {
     if (snapshot.size !== candidate.size) {
+      at.reason = 'SOURCE_SIZE_CHANGED';
       throw new Error(`Attachment size changed: expected ${candidate.size}, actual ${snapshot.size}`);
     }
     const assertDirectEncryptedCurrent = () => {
@@ -684,23 +718,41 @@ export async function uploadMobileAttachmentFromFile(
       }
       assertCurrent();
     };
+    const hashSnapshot = async (signal = options.signal) => {
+      const started = performance.now();
+      let hash: string;
+      try {
+        hash = await sha256MobileAttachmentFile(snapshot.uri, candidate.size, {
+          readChunk: options.deps?.readFileChunk,
+          openFile: options.deps?.openFile,
+          onProgress: options.onPreparationProgress,
+          signal,
+        });
+      } catch (error) {
+        if (!signal?.aborted) at.phase = 'digest';
+        throw error;
+      }
+      if (timing) mobileDebugLog('debug', 'files', 'attachment digest', {
+        trace: timing.trace, ms: Math.round(performance.now() - started),
+      });
+      return hash;
+    };
     let snapshotHash: string | undefined;
     const uploadBySession = async (directOnly: boolean) => {
-      const sha256 = snapshotHash ??= await sha256MobileAttachmentFile(snapshot.uri, candidate.size, {
-        readChunk: options.deps?.readFileChunk,
-        openFile: options.deps?.openFile,
-        signal: options.signal,
-      });
+      const sha256 = snapshotHash ??= await hashSnapshot();
+      at.phase = 'peer';
       assertDirectEncryptedCurrent();
       let peerRef: string | null;
       try {
+        startTransfer('peer');
         peerRef = await tryMobilePeerUpload(
           options.deviceId!,
           snapshot.uri,
           { size: candidate.size, sha256, mimeType: candidate.mimeType, originalName: candidate.name },
           options.signal,
           reportProgress,
-          { ...(directOnly ? { requireDirectStream: true } : { requireAgentNetStream: true }), assertCurrent: assertDirectEncryptedCurrent },
+          { ...(directOnly ? { requireDirectStream: true } : { requireAgentNetStream: true }),
+            trace: timing?.trace, assertCurrent: assertDirectEncryptedCurrent },
         );
       } catch (error) {
         if (!directOnly || options.signal?.aborted || isDirectPeerAbortError(error)) throw error;
@@ -730,6 +782,7 @@ export async function uploadMobileAttachmentFromFile(
     let nativeEncryptedReadHandle: { offset: number | null; readBytes(length: number): Promise<Uint8Array>; close(): void } | undefined;
     let encrypted: { key: string; sha256: string } | null = null;
     let cloudFailure: unknown;
+    at.phase = 'encrypted';
     try {
       encrypted = await tryUploadEncryptedMobileMedia({ deviceId: options.deviceId,
         size: candidate.size, contentType: effectiveUploadMimeType(candidate.mimeType), signal: options.signal,
@@ -751,7 +804,7 @@ export async function uploadMobileAttachmentFromFile(
           const base64 = options.deps?.readFileChunk ? await options.deps.readFileChunk(snapshot.uri, offset, length)
             : await (await import('expo-file-system/legacy')).readAsStringAsync(snapshot.uri, { encoding: 'base64', position: offset, length });
           return fromBase64Url(base64.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''));
-        } }, prepared);
+        } }, prepared, () => startTransfer('encrypted'));
     } catch (error) {
       const failure = error as { status?: number; code?: string } | null;
       if (failure?.status !== 0 || (failure.code !== 'AGENT_NET_REQUEST_TIMEOUT' && failure.code !== 'AGENT_NET_NETWORK_ERROR')
@@ -769,8 +822,10 @@ export async function uploadMobileAttachmentFromFile(
       if (!path || (attemptDirectEncryptedPeer && path === 'direct') || !peerStreamTransport(options.deviceId!)
         || !canAttemptMobilePeerUpload(options.deviceId!, candidate.size)
         || !canUploadEncryptedMobileMedia(options.deviceId)) throw cloudFailure;
+      restartProgress();
       const attachment = await uploadBySession(false);
       if (attachment) return attachment;
+      at.phase = 'encrypted';
       throw cloudFailure;
     }
     if (encrypted) {
@@ -785,6 +840,7 @@ export async function uploadMobileAttachmentFromFile(
       && !options.deps?.uploadFile
       && isNativeBackgroundUploadSupported()
     ) {
+      at.phase = 'oss';
       const pending = options.pendingTransfer;
       const query = await getNativeBackgroundUploadResult(pending.transferId);
       let recoveredOk = query.state === 'completed'
@@ -826,34 +882,31 @@ export async function uploadMobileAttachmentFromFile(
     let sha256: string;
     let presigned: MobileAttachmentPresignResult;
     if (attemptPeer) {
-      sha256 = await sha256MobileAttachmentFile(snapshot.uri, candidate.size, {
-        readChunk: options.deps?.readFileChunk,
-        openFile: options.deps?.openFile,
-        signal: options.signal,
-      });
+      sha256 = await hashSnapshot();
+      at.phase = 'peer';
       prepared();
+      startTransfer('peer');
       const peerRef = await tryMobilePeerUpload(options.deviceId!, snapshot.uri, {
         size: candidate.size, sha256, mimeType: candidate.mimeType, originalName: candidate.name,
-      }, options.signal, reportProgress);
+      }, options.signal, reportProgress, { trace: timing?.trace, assertCurrent: assertDirectEncryptedCurrent });
+      assertDirectEncryptedCurrent();
       if (peerRef) {
         const attachment = buildMobileUploadedAttachment({ ...candidate, sha256, peerRef, id: options.id });
         if (!attachment) throw new Error(i18n.t('composer.upload.noFileRead'));
         return await retain(attachment);
       }
       restartProgress();
-      assertMobileOssAttachmentSize(candidate.size);
+      at.phase = 'presign';
+      assertOssSize();
       presigned = await presignMobileAttachmentUpload(candidate, options, prepared);
     } else {
-      assertMobileOssAttachmentSize(candidate.size);
+      at.phase = 'presign';
+      assertOssSize();
       const hashAbort = new AbortController();
       const forwardAbort = () => hashAbort.abort();
       if (options.signal?.aborted) hashAbort.abort();
       else options.signal?.addEventListener('abort', forwardAbort, { once: true });
-      const sha256Promise = sha256MobileAttachmentFile(snapshot.uri, candidate.size, {
-        readChunk: options.deps?.readFileChunk,
-        openFile: options.deps?.openFile,
-        signal: hashAbort.signal,
-      });
+      const sha256Promise = hashSnapshot(hashAbort.signal);
       try {
         [sha256, presigned] = await hashAndPresignAttachment(
           sha256Promise,
@@ -889,7 +942,9 @@ export async function uploadMobileAttachmentFromFile(
         persistedTransferId = transferId;
       }
       : undefined;
+    at.phase = 'oss';
     try {
+      startTransfer('oss');
       await putMobileAttachmentUploadFromFile(
         presigned.putUrl,
         snapshot.uri,

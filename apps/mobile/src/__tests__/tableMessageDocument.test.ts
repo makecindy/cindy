@@ -1,12 +1,14 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, createElement } from 'react';
+import { act, createElement, useLayoutEffect, useState } from 'react';
+import type { ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { TableMessageDocument as TableView, TableDocumentRowContext, useTableDocumentList } from '@/session/TableMessageDocument';
 import { MessageHistoryActive } from '@/session/messageHistoryActivity';
 import { RichContentContext, useMessageRichContentLifecycle } from '@/session/richContentContext';
 import { RichContentRuntime } from '@/session/richContentRuntime';
 import { SelectionQuoteContext } from '@/session/selectionQuote';
+import { SidebarReadingHold } from '@/session/useSidebarReadingPosition';
 import { parseMobileMarkdown } from '@/session/messageMarkdown';
 import { buildMessageContentLayout } from '@/session/messageContentLayout';
 import { ReadingScaleContext } from '@/theme/ReadingScaleContext';
@@ -15,13 +17,14 @@ import { buildTableMessageContent, parseTableMessageObservation, supportsTableMe
   TABLE_MESSAGE_SHELL, tableMessageUpdateScript, type TableMessageDocument } from '@/session/tableMessageHtml';
 
 const native = vi.hoisted(() => ({ props: null as any, layout: null as any, layouts: [] as ((event: any) => void)[],
-  height: 0, live: 0, mounts: 0, appState: 'active' as 'active' | 'background',
+  height: 0, edge: 0, boxWidth: 360, live: 0, mounts: 0, appState: 'active' as 'active' | 'background',
   onAppStateChange: undefined as ((state: 'active' | 'background' | 'inactive') => void) | undefined,
-  fontScale: 1, inject: vi.fn(), open: vi.fn(), pin: vi.fn(), quote: vi.fn(), side: vi.fn() }));
+  fontScale: 1, inject: vi.fn(), syncLayout: vi.fn(), open: vi.fn(), pin: vi.fn(), quote: vi.fn(), side: vi.fn() }));
 vi.mock('react-native', () => ({
   View: (props: any) => {
     if (props.testID === 'message.tableTextDocument') {
       native.layout = props.onLayout; native.layouts.push(props.onLayout); native.height = props.style.height;
+      props.ref.current = { getBoundingClientRect: () => ({ top: 0, width: native.boxWidth, height: native.height }) };
     }
     return props.children;
   }, StyleSheet: { hairlineWidth: 1 },
@@ -45,6 +48,8 @@ vi.mock('@/theme', async () => {
   const { lightColors, lineHeight } = await import('@/theme/tokens');
   return { useTheme: () => ({ colors: lightColors }), lineHeight };
 });
+vi.mock('@legendapp/list/react-native', () => ({ useSyncLayout: () => native.syncLayout }));
+vi.mock('@/session/sessionPaneMotion', () => ({ useSettledPaneEdge: () => native.edge }));
 vi.mock('@/components/AppText', () => ({ MAX_FONT_SIZE_MULTIPLIER: 1.2 }));
 vi.mock('@/platform/windowDimension', () => ({ useWindowFontScale: () => native.fontScale }));
 vi.mock('@/session/MarkdownBlockCopyButton', () => ({ MarkdownBlockCopyButton: () => null }));
@@ -227,7 +232,7 @@ describe('actual message carrier lifecycle', () => {
   const source = '[外链](https://example.test)\n\n' + markdown;
   const context = { commitQuote: native.quote, askInSideChat: native.side };
   beforeEach(() => {
-    vi.useFakeTimers(); native.fontScale = 1;
+    vi.useFakeTimers(); native.fontScale = 1; native.edge = 0; native.boxWidth = 360; native.syncLayout.mockReset();
     native.appState = 'active'; native.onAppStateChange = undefined; native.layouts = [];
     native.mounts = 0; native.live = 0;
     native.inject.mockClear(); native.open.mockClear(); native.pin.mockClear(); native.quote.mockClear();
@@ -235,14 +240,17 @@ describe('actual message carrier lifecycle', () => {
     runtime = new RichContentRuntime(); root = createRoot(document.createElement('div'));
   });
   afterEach(() => { act(() => root.unmount()); runtime.clear(); vi.useRealTimers(); });
-  const draw = (text = source, visible = true, advance = 250, step: ReadingScale = 'md') => {
+  const paint = (text = source, visible = true, step: ReadingScale = 'md', rowLayout = layout, after: ReactNode = null) => {
     act(() => root.render(createElement(ReadingScaleContext.Provider, { value: step },
       createElement(RichContentContext.Provider, { value: runtime },
       createElement(TableDocumentRowContext.Provider, { value: { key: 'row', visible, pin: native.pin } },
         createElement(SelectionQuoteContext.Provider, { value: context },
-          createElement(TableView, { text, blocks: parseMobileMarkdown(text), layout,
+          createElement(TableView, { text, blocks: parseMobileMarkdown(text), layout: rowLayout,
             documentKey: 'one-message', selectable: true, initialHeight: 120,
-            onReadyChange: ready, onFailure: fail })))))));
+            onReadyChange: ready, onFailure: fail }), after))))));
+  };
+  const draw = (text = source, visible = true, advance = 250, step: ReadingScale = 'md') => {
+    paint(text, visible, step);
     act(() => native.layout({ nativeEvent: { layout: { width: 360 } } }));
     act(() => vi.advanceTimersByTime(advance));
   };
@@ -313,6 +321,69 @@ describe('actual message carrier lifecycle', () => {
     css.remove();
     send({ kind: 'height', revision: old.revision, height: 900, width: 360, slots: [] });
     expect(native.height).not.toBe(900);
+  });
+
+  it('waits for the repaint before shrinking but makes room before growing', () => {
+    draw();
+    const narrow = load();
+    send({ kind: 'height', revision: narrow.revision, height: 900, width: 360, slots: [] });
+    const resize = (width: number) => act(() => native.layout({ nativeEvent: { layout: { width } } }));
+    native.syncLayout.mockClear();
+    resize(640);
+    expect(native.height).toBe(900);
+    send({ kind: 'height', revision: payload().revision, height: 700, width: 360, slots: [] });
+    expect(native.height).toBe(900);
+    expect(native.syncLayout).not.toHaveBeenCalled();
+    send({ kind: 'height', revision: payload().revision, height: 600, width: 640, slots: [] });
+    expect(native.height).toBe(600);
+    expect(native.syncLayout).toHaveBeenCalledTimes(1);
+    resize(360);
+    expect(native.height).toBe(900);
+    expect(native.syncLayout).toHaveBeenCalledTimes(2);
+    send({ kind: 'height', revision: payload().revision, height: 900, width: 360, slots: [] });
+    resize(640);
+    expect(native.height).toBe(900);
+    send({ kind: 'height', revision: payload().revision, height: 600, width: 640, slots: [] });
+    expect(native.height).toBe(600);
+  });
+
+  it('makes room in the commit that narrows the pane instead of waiting for the layout event', () => {
+    draw();
+    const narrow = load();
+    send({ kind: 'height', revision: narrow.revision, height: 900, width: 360, slots: [] });
+    act(() => native.layout({ nativeEvent: { layout: { width: 640 } } }));
+    send({ kind: 'height', revision: payload().revision, height: 600, width: 640, slots: [] });
+    expect(native.height).toBe(600);
+    native.syncLayout.mockClear();
+    native.edge = 350;
+    paint(source, true, 'md', buildMessageContentLayout({ screenWidth: 704 }));
+    expect(native.height).toBe(900);
+    expect(native.syncLayout).toHaveBeenCalledTimes(1);
+  });
+
+  it('settles the reading position after the list measures the taller document', () => {
+    let measured = 0, announce = () => {};
+    const settled: number[] = [];
+    const settle = () => { settled.push(measured); };
+    function ListMeasurement() {
+      const [pass, setPass] = useState(0);
+      announce = () => setPass(value => value + 1);
+      useLayoutEffect(() => { measured = native.height; }, [pass]);
+      return null;
+    }
+    const after = () => [createElement(ListMeasurement, { key: 'list' }), createElement(SidebarReadingHold, { key: 'hold', settle })];
+    native.syncLayout.mockImplementation(() => announce());
+    draw();
+    const narrow = load();
+    send({ kind: 'height', revision: narrow.revision, height: 900, width: 360, slots: [] });
+    act(() => native.layout({ nativeEvent: { layout: { width: 640 } } }));
+    paint(source, true, 'md', layout, after());
+    send({ kind: 'height', revision: payload().revision, height: 600, width: 640, slots: [] });
+    expect(measured).toBe(600);
+    settled.length = 0;
+    native.edge = 350;
+    paint(source, true, 'md', buildMessageContentLayout({ screenWidth: 704 }), after());
+    expect(settled).toEqual([900]);
   });
 
   it('keeps the new carrier pinned when an old carrier in the same message releases its range', () => {

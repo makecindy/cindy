@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from 'react';
-import { DeviceLinkError, type DeviceLinkErrorCode } from '@cindy/device-link';
+import { DeviceLinkError, isAwaitingPeerAckError, isScopedPeer, parseSharedTaskPeer, type DeviceLinkErrorCode } from '@cindy/device-link';
 import { recordMobileHealth } from '@/debug/structuredDiagnosticEvents';
+import { isFocusedRecoveryDevice } from './foregroundRecovery';
 import { revokedDevicesStore } from '@/device-link/revokedDevicesStore';
 import { localNetworkStore } from '@/device-link/localNetworkStatus';
 import {
@@ -70,8 +71,15 @@ export function createDeviceUnresponsiveError(deviceId: string): DeviceLinkError
 
 const breaker = createDeviceResponsivenessBreaker({
   onOpenChanged: (deviceId, open) => {
-    if (open) unresponsiveDevicesStore.markUnresponsive(deviceId);
-    else unresponsiveDevicesStore.clearUnresponsive(deviceId);
+    if (!open) {
+      unresponsiveDevicesStore.clearUnresponsive(deviceId);
+      return;
+    }
+    if (appActive && isFocusedRecoveryDevice(deviceId) && !isScopedPeer(deviceId)
+      && !revokedDevicesStore.has(deviceId) && localNetworkStore.getSnapshot().status !== 'unavailable') {
+      breaker.expediteProbe(deviceId, { preserveBackoff: true });
+    }
+    unresponsiveDevicesStore.markUnresponsive(deviceId);
   },
 });
 
@@ -87,6 +95,7 @@ export function expediteDeviceResponsivenessProbe(
 }
 
 export const DEVICE_RESPONSIVENESS_PROBE_CHANNEL = 'local-db:sessions:list';
+const SHARED_TASK_PROBE_CHANNEL = 'local-db:sessions:get';
 
 export function buildDeviceResponsivenessProbeArgs(): unknown[] {
   return [1, 'all', { includePinned: false }];
@@ -103,6 +112,7 @@ const SUSPEND_OVERSHOOT_MARGIN_MS = 30_000;
 
 let appActive = true;
 let appLifecycleEpoch = 0;
+const peerAckFailureCohorts = new WeakMap<object, number>();
 const slotLifecycle = new WeakMap<BreakerSendSlot, {
   startedAt: number;
   startedMono: number;
@@ -167,16 +177,29 @@ export function acquireDeviceSendSlot(
   return slot;
 }
 
+function slotForFailure(
+  slot: BreakerSendSlot,
+  outcome: BreakerSettleOutcome,
+  error: unknown,
+): BreakerSendSlot {
+  if (outcome !== 'timeout' || !(error instanceof DeviceLinkError) || !isAwaitingPeerAckError(error)) return slot;
+  const failure = error.sharedFailure ?? error;
+  const cohort = peerAckFailureCohorts.get(failure) ?? slot.cohort;
+  peerAckFailureCohorts.set(failure, cohort);
+  return { ...slot, cohort };
+}
+
 export function settleDeviceSend(
   deviceId: string,
   slot: BreakerSendSlot,
   outcome: BreakerSettleOutcome,
+  error?: unknown,
 ): void {
   const effective = outcome === 'timeout'
     && (revokedDevicesStore.has(deviceId) || spansLocalInterruption(slot))
     ? 'inconclusive'
     : outcome;
-  breaker.settle(deviceId, slot, effective);
+  breaker.settle(deviceId, slotForFailure(slot, effective, error), effective);
   if (effective === 'timeout') {
     const issued = slotLifecycle.get(slot);
     if (issued) {
@@ -193,7 +216,10 @@ export function clearDeviceResponsivenessTrackingFor(deviceId: string): void {
 }
 
 export function classifyDeviceSendFailure(error: unknown): BreakerSettleOutcome {
-  return error instanceof DeviceLinkError && error.code === 'INVOKE_TIMEOUT' && !error.expiredBeforeDelivery
+  return error instanceof DeviceLinkError && (
+    (error.code === 'INVOKE_TIMEOUT' && !error.expiredBeforeDelivery)
+    || isAwaitingPeerAckError(error)
+  )
     ? 'timeout'
     : 'inconclusive';
 }
@@ -206,7 +232,14 @@ export const BREAKER_NEUTRAL_INVOKE_CHANNELS: ReadonlySet<string> = new Set([
   'device-link:voice:transcribe',
 ]);
 
-export function classifyDeviceSendSuccess(channel: string, wasProbe = false): BreakerSettleOutcome {
+export function classifyDeviceSendSuccess(
+  channel: string,
+  wasProbe = false,
+  reply?: { deviceId: string; servedOnOpenLink: boolean },
+): BreakerSettleOutcome {
+  if (wasProbe && reply && parseSharedTaskPeer(reply.deviceId)?.role === 'host') {
+    return channel === SHARED_TASK_PROBE_CHANNEL && reply.servedOnOpenLink ? 'responded' : 'inconclusive';
+  }
   if (wasProbe && channel !== DEVICE_RESPONSIVENESS_PROBE_CHANNEL) return 'inconclusive';
   return BREAKER_NEUTRAL_INVOKE_CHANNELS.has(channel) ? 'inconclusive' : 'responded';
 }
