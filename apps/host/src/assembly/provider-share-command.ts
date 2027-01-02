@@ -125,7 +125,8 @@ export interface HostProviderShareCommandDeps {
   custody?: HostProviderShareCustodyDeps;
   quota?: Omit<ProviderShareQuotaAccountLocalSources, 'assertCurrent'>;
   guestRead?: Pick<HostGuestShareReadsDeps, 'invokeShare'>;
-  availability?: Omit<ProviderShareAvailabilitySyncSources, 'agentNet' | 'shares'> & {
+  availability?: Omit<ProviderShareAvailabilitySyncSources, 'agentNet' | 'shares' | 'publish'> & {
+    publish?(shares: Parameters<NonNullable<ProviderShareAvailabilitySyncSources['publish']>>[0], ended: AbortSignal): Promise<void>;
     evidence: Pick<ProviderShareAvailabilityEvidence, 'executorProof'>;
   };
   relay: {
@@ -443,7 +444,8 @@ export function createHostProviderShareCommand(deps: HostProviderShareCommandDep
     });
     await grant.precise(() => run(...args));
   };
-  const availabilityUsage = availabilityDeps?.usage;
+  const availabilityUsage = availabilityDeps?.usage, availabilityPublish = availabilityDeps?.publish;
+  const ended = new AbortController();
   const sync = availabilityDeps && createProviderShareAvailabilitySync({
     ...availabilityDeps,
     shares: () => {
@@ -451,7 +453,7 @@ export function createHostProviderShareCommand(deps: HostProviderShareCommandDep
       return access.ownedShares() ?? [];
     },
     agentNet: gate,
-    publish: availabilityDeps.publish && fenced(availabilityDeps.publish),
+    publish: availabilityPublish && fenced(shares => availabilityPublish(shares, ended.signal)),
     usage: availabilityUsage && { flush: fenced(() => availabilityUsage.flush()), import: fenced((id: string) => availabilityUsage.import(id)) },
   });
   const restartSync = () => {
@@ -595,8 +597,9 @@ export function createHostProviderShareCommand(deps: HostProviderShareCommandDep
       if (!services) authority.close();
       reconnect.stop();
       sync?.stop();
+      ended.abort();
       for (const off of detach.splice(0)) off();
-      await lifecycle.stop();
+      try { await lifecycle.stop(); } finally { await sync?.idle(); }
     },
   };
 }

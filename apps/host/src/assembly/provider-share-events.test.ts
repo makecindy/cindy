@@ -359,7 +359,7 @@ test('detaching stops every event and a second attach is refused', t => {
   assert.deepEqual(f.world.published, []);
 });
 
-test('the Host share shells stay dormant and the desktop share half enters only through bootstrap', () => {
+test('the Host share shells are loaded only by the activation, and the desktop share half enters only through bootstrap', () => {
   const apps = path.join(import.meta.dirname, '..', '..', '..');
   const sources = ['host', 'desktop'].flatMap(app => fs.readdirSync(path.join(apps, app, 'src'), { recursive: true }).map(String)
     .map(file => path.join(app, 'src', file))
@@ -375,7 +375,8 @@ test('the Host share shells stay dormant and the desktop share half enters only 
   ];
   const eventUsers = /provider-share-events|providerShare(?:Events|Roster)Core|createHostProviderShareEvents/;
   const typeOnly = ['provider-share-local-ports.ts', 'provider-share-session-hooks.ts'].map(file => path.join('host', 'src', 'assembly', file));
-  assert.deepEqual(outside(eventUsers, [...hostShells, ...typeOnly]), [path.join('host', 'src', 'test-support', 'provider-share-entry-fixture.ts')]);
+  assert.deepEqual(outside(eventUsers, [...hostShells, ...typeOnly]),
+    [path.join('host', 'src', 'assembly', 'provider-share-activation.ts'), path.join('host', 'src', 'test-support', 'provider-share-entry-fixture.ts')]);
   for (const file of typeOnly) {
     assert.deepEqual(sources.find(source => source.file === file)!.text.split(/\r?\n/).filter(line => eventUsers.test(line)),
       ["import type { HostProviderShareEvents } from './provider-share-events.js';"], file);

@@ -304,6 +304,25 @@ test('requests on a watched remote link are announced once, listed until they di
     'a remote read started in the previous generation is dropped');
 });
 
+test('stopping and starting again for the same account re-sends the lists without announcing seen requests, and another account starts over', () => {
+  const h = harness();
+  h.state.owned = [share('s-1', 'anthropic', [request('r-1')])];
+  h.state.received = { list: [received('x-1')], confirmed: true, sequence: 1 };
+  h.events.start();
+  h.take();
+  h.events.stop();
+  h.state.owned = [share('s-1', 'anthropic', [request('r-1'), request('r-2')])];
+  h.events.start();
+  assert.deepEqual(h.take().map(([channel, event]) => [channel, (event as { request?: { requestId: string } } | null)?.request?.requestId]), [
+    [PROVIDER_SHARE_IPC.REQUESTED, 'r-2'], [PROVIDER_SHARE_IPC.OWNED_CHANGED, undefined], [PROVIDER_SHARE_IPC.RECEIVED_CHANGED, undefined],
+  ]);
+  h.events.stop();
+  h.state.owner = OWNER_B;
+  h.events.start();
+  assert.deepEqual(h.take().filter(([channel]) => channel === PROVIDER_SHARE_IPC.REQUESTED)
+    .map(([, event]) => (event as { request: { requestId: string } }).request.requestId), ['r-1', 'r-2']);
+});
+
 test('seen sets are bounded and stopping detaches every subscription', () => {
   const h = harness({ limit: 2 });
   h.state.owned = [share('s-1', 'anthropic', [request('r-1'), request('r-2'), request('r-3')])];

@@ -6,7 +6,7 @@ import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import Database from 'better-sqlite3';
 import { acquireHostAdmission } from '@cindy/maker-core/handover-gate';
-import { buildProviderShareLink, createProviderShareApi, type InvokeResultPayload, type ProviderShareReceived } from '@cindy/device-link';
+import { buildProviderShareLink, createProviderShareApi, type ProviderShareReceived } from '@cindy/device-link';
 import { findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
 import { buildUserProvider, type ProviderView } from '@cindy/model-providers';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
@@ -36,13 +36,13 @@ import { createHostProviderConfig } from '../agent/provider-config.ts';
 import { createHostUsageService } from '../agent/usage-service.ts';
 import { SUBSCRIPTION_ACCOUNT_FACTS_TTL_MS } from '../agent/wave4/providerGroup/subscriptionAccountFactsCore.ts';
 import { providerShareLocalRoute } from '../agent/wave4/providerShareCommandRoutesCore.ts';
-import type { HostCrossRegionLinkClient } from '../agent/wave4/providerShareCrossRegionLiveCore.ts';
 import { createProviderShareLinkedHost } from '../agent/wave4/providerShareLinkedHostCore.ts';
 import { ShareVaultAliasPendingError } from '../agent/wave4/providerShareVaultReceiptCore.ts';
 import { createCredentialStore } from '../credentials/store.mjs';
 import { createReceivedCatalogOutboundInvoker } from '../device-link/receivedCatalogTransportCore.ts';
 import { hostOutbound } from '../outbound.mjs';
 import { createHostServerApi } from '../server-api.ts';
+import { CrossRegionPeer } from '../test-support/provider-share-cross-region-peer.ts';
 import { createHostPartyUsageGrant } from './provider-share-attribution.ts';
 import { wireHostShares } from './provider-share-command.ts';
 import { createHostProviderShareEvents } from './provider-share-events.ts';
@@ -115,34 +115,6 @@ const remaining = (percent: number) => ({ ...INSIGHTS, quota: { ...INSIGHTS.quot
   windows: [{ ...INSIGHTS.quota.accounts[0]!.windows[0]!, remainingPercent: percent }] }] } });
 const crossShare = (patch: Partial<ProviderShareReceived> = {}) => ({ ...crossRegionParityShare('share-cross', 'cn'), providerId: CLAUDE, ...patch }) as ProviderShareReceived;
 
-class PeerClient implements HostCrossRegionLinkClient {
-  status = 'idle';
-  readonly opened = new Set<string>();
-  readonly statuses = new Set<(status: string) => void>();
-  constructor(private readonly answer: (peer: string) => Promise<InvokeResultPayload>) {}
-  start() { this.status = 'online'; }
-  stop() { this.drop('stopped'); }
-  drop(status: string) { this.status = status; for (const listener of [...this.statuses]) listener(status); }
-  getStatus() { return this.status; }
-  getConnectionEpoch() { return 1; }
-  getPeerLinkGeneration() { return 1; }
-  isOutboundExplicitlyClosed() { return false; }
-  onStatusChange(listener: (status: string) => void) { this.statuses.add(listener); return () => { this.statuses.delete(listener); }; }
-  onFrame() { return () => {}; }
-  onPeerStreamAccepted() { return () => {}; }
-  isLinkReady(peer: string) { return this.status === 'online' && this.opened.has(peer); }
-  needsLinkRecovery() { return false; }
-  hasOfflineDirectPath() { return false; }
-  async waitUntilOnline() {}
-  async openLink(peer: string, _payload: unknown, _timeoutMs?: number, options?: { preSend?: () => void }) { options?.preSend?.(); this.opened.add(peer); return {}; }
-  async invoke(peer: string, _payload: unknown, _timeoutMs?: number, options?: { preSend?: () => void; beforeDispatch?: () => void; onRequestWritten?: () => void }) {
-    options?.preSend?.();
-    options?.beforeDispatch?.();
-    options?.onRequestWritten?.();
-    return this.answer(peer);
-  }
-}
-
 async function fixture(t: TestContext, crossRegion = false) {
   const profile = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'share-local-ports-')));
   const owner = 'local-ports-' + ++counter;
@@ -165,7 +137,7 @@ async function fixture(t: TestContext, crossRegion = false) {
   const seen = { cross: [] as string[], groups: [] as object[], posts: [] as string[], pushes: [] as string[], published: [] as string[], aborted: [] as string[], peerReads: [] as unknown[][], claude: 0, codex: [] as string[], xai: [] as string[] };
   const boundaries = new Set<() => void>();
   const relays = new Set<() => void>();
-  const clients: PeerClient[] = [];
+  const clients: CrossRegionPeer[] = [];
   const notify = () => { for (const listener of [...boundaries]) listener(); };
 
   async function shareServer(route: string, method: string): Promise<Response> {
@@ -379,7 +351,7 @@ async function fixture(t: TestContext, crossRegion = false) {
       endpoints: region => region === 'cn' ? { authApiBaseUrl: 'https://auth.cn.fixture.invalid', deviceLinkApiBaseUrl: PEER_REGION }
         : { authApiBaseUrl: PARITY_ENDPOINT, deviceLinkApiBaseUrl: PARITY_ENDPOINT },
       createClient() {
-        const client = new PeerClient(async peer => {
+        const client = new CrossRegionPeer(async peer => {
           seen.cross.push(peer);
           await state.beforeCrossReply();
           return { ok: true, result: remaining(41) };
@@ -927,13 +899,14 @@ test('a Fast policy saved through the owner view reaches the current group once 
   assert.deepEqual([f.seen.groups.length, f.seen.groups[0] === first, f.seen.groups[1] === second], [2, true, true]);
 });
 
-test('the local domain stays dormant: only it loads the local ports, nothing loads it, and no channel is registered', () => {
+test('only the local domain loads the local ports, only the activation loads the local domain, and no channel is registered', () => {
   const root = path.join(import.meta.dirname, '..');
   const users = (name: string, factory: string) => fs.readdirSync(root, { recursive: true }).map(String).filter(file => /\.[cm]?[jt]s$/.test(file) && !file.includes('.test.')
     && [`/${name}.js'`, `/${name}.ts'`, factory].some(text => fs.readFileSync(path.join(root, file), 'utf8').includes(text))).sort();
   const files = (...names: string[]) => names.map(name => path.join('assembly', name));
   assert.deepEqual(users('provider-share-local-ports', 'createHostProviderShareLocalPorts'), files('provider-share-local-domain.ts', 'provider-share-local-ports.ts'));
   assert.deepEqual(users('provider-share-local-domain', 'createHostProviderShareLocalDomain'),
-    [...files('provider-share-local-domain.ts'), path.join('test-support', 'provider-share-entry-fixture.ts')]);
+    [...files('provider-share-activation.ts', 'provider-share-local-domain.ts'),
+      ...['provider-share-activation-fixture.ts', 'provider-share-entry-fixture.ts', 'provider-share-world.ts'].map(file => path.join('test-support', file))]);
   assert.equal(findHostIpcEntry('provider-share:command'), undefined);
 });

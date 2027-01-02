@@ -503,7 +503,7 @@ test('the delivery scope ignores hold but follows owner, device, endpoint, polic
   const users = readdirSync(root, { recursive: true }).map(String).filter(file =>
     /\.[cm]?[jt]s$/.test(file) && !file.includes('.test.') && !file.startsWith('test-support') &&
     /provider-share-writer|providerShareWriterCore|createHostShareWriter/.test(readFileSync(path.join(root, file), 'utf8')));
-  assert.deepEqual(users, [path.join('assembly', 'provider-share-writer.ts')]);
+  assert.deepEqual(users.sort(), ['provider-share-activation.ts', 'provider-share-writer.ts'].map(file => path.join('assembly', file)));
 });
 
 test('a dangling directory link in the middle of the path, a linked delta file or a link swapped in mid-transaction never lets a write leave the profile', async t => {

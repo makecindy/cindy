@@ -451,14 +451,20 @@ export function createAgentNetNode(ports: AgentNetNodePorts) {
     return opened;
   }
 
+  function usableMember(): AgentNetClient | null {
+    const api = client ?? member;
+    if (!api || api.certificate.subject !== ports.subject() || api.certificate.deviceId !== ports.deviceId()
+      || api.certificate.expiresAt <= Date.now()) return null;
+    return api;
+  }
+
   return {
     active,
-    currentMember(): AgentNetClient | null {
-      if (!active()) return null;
-      const api = client ?? member;
-      if (!api || api.certificate.subject !== ports.subject() || api.certificate.deviceId !== ports.deviceId()
-        || api.certificate.expiresAt <= Date.now()) return null;
-      return api;
+    currentMember: (): AgentNetClient | null => active() ? usableMember() : null,
+    savedMember(): AgentNetClient | null {
+      if (!ports.current()) return null;
+      if (!client && !member) void loadMember();
+      return usableMember();
     },
     member: (): Promise<AgentNetClient> => ensureClient(),
     async rejoin(options?: { force?: boolean }): Promise<'rejoined' | 'skipped'> {
@@ -622,12 +628,13 @@ export function createAgentNetNode(ports: AgentNetNodePorts) {
   };
 }
 export type AgentNetNode = ReturnType<typeof createAgentNetNode>;
-export type AgentNetNodeSharingView = Pick<AgentNetNode, 'active' | 'currentMember' | 'scopedPeerTarget' | 'certificateFor'
+export type AgentNetNodeSharingView = Pick<AgentNetNode, 'active' | 'currentMember' | 'savedMember' | 'scopedPeerTarget' | 'certificateFor'
   | 'relayConnected' | 'onDelegationsChange' | 'refreshDirectory' | 'supportsLinkedProviderShares' | 'openScopedSocket'>;
 export function agentNetNodeSharingView(node: AgentNetNode): AgentNetNodeSharingView {
   return Object.freeze({
     active: () => node.active(),
     currentMember: () => node.currentMember(),
+    savedMember: () => node.savedMember(),
     scopedPeerTarget: (peer: string) => node.scopedPeerTarget(peer),
     certificateFor: (deviceId: string) => node.certificateFor(deviceId),
     relayConnected: () => node.relayConnected(),

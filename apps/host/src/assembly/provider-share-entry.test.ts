@@ -285,12 +285,12 @@ for (const [label, retire] of [
   });
 }
 
-test('the share entry and its prepared family stay dormant: only each other load them and neither channel is registered', () => {
+test('the share entry and its prepared family are loaded only by each other and the activation, and neither channel is registered', () => {
   const root = path.join(import.meta.dirname, '..');
   const users = fs.readdirSync(root, { recursive: true }).map(String).filter(file => /\.[cm]?[jt]s$/.test(file) && !file.includes('.test.')
     && !file.startsWith('test-support') && /provider-share-entry|providerShareEntryCore|providerShareIpcCore|provider-share-host-contract|\/provider-share\.[jt]s/.test(fs.readFileSync(path.join(root, file), 'utf8')));
   assert.deepEqual(users.sort(), [path.join('agent', 'wave4', 'providerShareIpcCore.ts'),
-    ...['provider-share-entry.ts', 'provider-share.ts'].map(file => path.join('assembly', file))]);
+    ...['provider-share-activation.ts', 'provider-share-entry.ts', 'provider-share.ts'].map(file => path.join('assembly', file))]);
   assert.equal(HOST_FAMILY_ASSEMBLY.some(entry => entry.family === 'provider-share'), false);
   for (const channel of [COMMAND, ROSTER]) assert.equal(findHostIpcEntry(channel), undefined);
 });

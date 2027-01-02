@@ -341,12 +341,12 @@ test('the shared budget trims the least recently active guests, never the one ju
   assert.equal(fitHostedVaultBudget(vault, () => 'x'.repeat(LINKED_SHARES_LIMITS.vaultBytes + 1), 'share-1', { memberId: 'new', deviceId: 'd-new' }), null);
 });
 
-test('the linked host is dormant: no production importer and no registered link channel', () => {
+test('the linked host is loaded only by the share sources, and has no registered link channel', () => {
   const src = path.join(import.meta.dirname, '..', '..');
   const users = fs.readdirSync(src, { recursive: true }).map(String).filter(file =>
     /\.[cm]?[jt]s$/.test(file) && !file.includes('.test.') && !file.startsWith('test-support')
     && /providerShareLinkedHostCore|provider-share-linked-host|createHostProviderShareLinkedHost/.test(fs.readFileSync(path.join(src, file), 'utf8')));
-  assert.deepEqual(users.sort(), [path.join('assembly', 'provider-share-linked-host.ts')]);
+  assert.deepEqual(users.sort(), ['provider-share-host-sources.ts', 'provider-share-linked-host.ts'].map(file => path.join('assembly', file)));
   assert.equal(HOST_IPC_ENTRIES.some(entry => entry.channel === 'provider-share:agent-net-link:v1'), false);
 });
 

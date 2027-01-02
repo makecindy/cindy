@@ -594,10 +594,32 @@ describe('sharing reads on the Agent-Net node', () => {
     const view = agentNetNodeSharingView(node);
     expect(Object.isFrozen(view)).toBe(true);
     expect(Object.keys(view).sort()).toEqual(['active', 'certificateFor', 'currentMember', 'onDelegationsChange', 'openScopedSocket',
-      'refreshDirectory', 'relayConnected', 'scopedPeerTarget', 'supportsLinkedProviderShares']);
+      'refreshDirectory', 'relayConnected', 'savedMember', 'scopedPeerTarget', 'supportsLinkedProviderShares']);
     expect(view.active()).toBe(true);
+    expect(view.savedMember()).toBe(view.currentMember());
     fx.state.enabled = false;
     expect(view.active()).toBe(false);
+  });
+
+  it('still answers for shares it already made after encryption is turned off or the computer restarts, but only for this account and computer', async () => {
+    const fx = ready();
+    const first = createAgentNetNode(fx.ports);
+    const api = await first.member();
+    fx.state.enabled = false;
+    first.close();
+    expect(first.currentMember()).toBeNull();
+    expect(first.savedMember()).toBe(api);
+
+    const restarted = createAgentNetNode(fx.ports);
+    expect(restarted.savedMember()).toBeNull();
+    await vi.waitFor(() => expect(restarted.savedMember()?.certificate.signature).toBe(api.certificate.signature));
+    expect(restarted.currentMember()).toBeNull();
+    fx.state.subject = 'account-b';
+    expect(restarted.savedMember()).toBeNull();
+    fx.state.subject = 'account-a';
+    expect(restarted.savedMember()).not.toBeNull();
+    fx.ports.current = () => false;
+    expect(restarted.savedMember()).toBeNull();
   });
 
   it('tracks linked-provider-shares-v1 capability from /api/agent-net/info and fails closed when unavailable or inactive', async () => {

@@ -974,7 +974,7 @@ async function setupDirectoryHostFixture(tc: TestContext) {
   };
 }
 
-test('provider-share-directory stays dormant with zero production importers and matches cutover contracts structurally', () => {
+test('provider-share-directory is loaded only by the share activation and matches cutover contracts structurally', () => {
   const root = path.join(import.meta.dirname, '..');
   const nonTestFiles = fs.readdirSync(root, { recursive: true })
     .map(String)
@@ -983,11 +983,9 @@ test('provider-share-directory stays dormant with zero production importers and 
     const text = fs.readFileSync(path.join(root, file), 'utf8');
     return /providerShareDirectoryCore|createHostProviderShareDirectory|createProviderShareDirectoryCore|assembly\/provider-share-directory/.test(text);
   }).sort();
-  assert.deepEqual(
-    hits,
-    ['agent/wave4/providerShareDirectoryCore.ts', 'assembly/provider-share-directory.ts'].map(item => path.normalize(item)),
-  );
-  for (const file of hits) {
+  const own = ['agent/wave4/providerShareDirectoryCore.ts', 'assembly/provider-share-directory.ts'].map(item => path.normalize(item));
+  assert.deepEqual(hits, [own[0], path.normalize('assembly/provider-share-activation.ts'), own[1]]);
+  for (const file of own) {
     assert.doesNotMatch(
       fs.readFileSync(path.join(root, file), 'utf8'),
       /setInterval|registerHost|hostIpcEntries|hostIpcDomains|provider-share-local-domain|createHostProviderShareLocalDomain/,

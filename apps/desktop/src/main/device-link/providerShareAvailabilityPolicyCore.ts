@@ -34,10 +34,11 @@ const registry = createOverrideSettingsFile<{ shares: Record<string, string> | n
 });
 const mutation = new AsyncLocalStorage<{ active: boolean }>();
 let tail: Promise<unknown> = Promise.resolve();
-function withAvailabilityPolicyLock<T>(work: () => Promise<T>): Promise<T> {
+function withAvailabilityPolicyLock<T>(work: () => Promise<T>, assertActive?: () => void): Promise<T> {
   const assertCurrent = captureProviderManagementScope();
   const check = () => {
     assertCurrent();
+    assertActive?.();
     options?.assertWritable?.();
   };
   const result = tail.then(async () => {
@@ -64,12 +65,12 @@ function hasAgentNetPoolRegistration(shareId: string): boolean {
   if (!shares) throw new Error('Shared standby registrations could not be read');
   return Object.hasOwn(shares, POOL_PREFIX + shareId);
 }
-async function rememberAvailabilityShare(shareId: string, providerId: string, transport?: 'agent-net'): Promise<void> {
+async function rememberAvailabilityShare(shareId: string, providerId: string, transport?: 'agent-net', assertActive?: () => void): Promise<void> {
   const key = transport === 'agent-net' ? POOL_PREFIX + shareId : shareId;
   await registry.updateAtomic(({ value }) => {
     if (value.shares === null) throw new Error('Shared standby registrations could not be read');
     return { shares: { ...value.shares, [key]: providerId } };
-  }, options?.assertWritable ? { assertWritable: options.assertWritable } : undefined);
+  }, { assertWritable: () => { assertActive?.(); options?.assertWritable?.(); } });
 }
 function withAvailabilityPolicyMutation<T>(providerId: string | undefined, work: () => Promise<T>): Promise<T> {
   const owner = activeOwnerScopeKey();

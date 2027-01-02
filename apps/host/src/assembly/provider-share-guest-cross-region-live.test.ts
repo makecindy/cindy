@@ -459,7 +459,7 @@ test('shared marker queue re-checks scope and write authority before queued writ
   assert.deepEqual([...(recovered.accounts[accountKey] ?? [])].sort(), ['cn', 'global']);
 });
 
-test('dormancy source contract: cross-region live module has zero production importers and no production wiring', () => {
+test('the cross-region live module is loaded only by the Host share sources', () => {
   const repoRoot = path.resolve(import.meta.dirname, '../../../..');
   const scanRoots = [
     path.join(repoRoot, 'apps/host/src'),
@@ -496,5 +496,5 @@ test('dormancy source contract: cross-region live module has zero production imp
     }
   };
   for (const root of scanRoots) walk(root);
-  assert.deepEqual(offenders, []);
+  assert.deepEqual(offenders, ['apps/host/src/assembly/provider-share-host-sources.ts']);
 });

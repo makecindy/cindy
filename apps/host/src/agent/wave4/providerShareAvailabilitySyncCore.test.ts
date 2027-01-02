@@ -67,18 +67,22 @@ function syncHarness(overrides: Partial<ProviderShareAvailabilitySyncSources> = 
   return { calls, state, clock, sync: createProviderShareAvailabilitySync(sources) };
 }
 
-test('the availability sync is built but no production module starts it yet', () => {
+test('the availability sync is loaded only by its gate, the share command and the Host sources', () => {
   const importers: string[] = [];
   const walk = (dir: string) => {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
       const file = path.join(dir, entry.name);
       if (entry.isDirectory()) walk(file);
-      else if (/\.(ts|mts|mjs)$/.test(entry.name) && !/\.test\./.test(entry.name)
+      else if (/\.(ts|mts|mjs)$/.test(entry.name) && !/\.test\./.test(entry.name) && entry.name !== 'desktop-module-setters.ts'
         && /providerShareAvailabilitySyncCore|providerShareAvailabilityPublisherCore/.test(fs.readFileSync(file, 'utf8'))) importers.push(path.relative(src, file));
     }
   };
   walk(src);
-  assert.deepEqual(importers, [path.join('agent', 'wave4', 'providerShareAvailabilityGateCore.ts'), path.join('assembly', 'provider-share-command.ts')]);
+  assert.deepEqual(importers, [
+    path.join('agent', 'wave4', 'providerShareAvailabilityGateCore.ts'),
+    path.join('assembly', 'provider-share-command.ts'),
+    path.join('assembly', 'provider-share-host-sources.ts'),
+  ]);
 });
 
 test('nothing runs before start, and stop clears the timer and pending work', async () => {

@@ -107,7 +107,7 @@ test('the cross-region guest core and its assembly are dormant: nothing in produ
     }
   };
   walk(src);
-  assert.deepEqual(importers, []);
+  assert.deepEqual(importers, [path.join('assembly', 'provider-share-host-sources.ts')]);
 });
 
 test('a cross-region request goes to the peer region with an identity card, keeps its token and marks the region', async t => {

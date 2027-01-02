@@ -160,7 +160,7 @@ test('without an injected share handler a scoped push is dropped exactly as befo
   assert.deepEqual(h.ordinary, [{ deviceId: 'phone', channel: 'sessions:changed' }]);
 });
 
-test('dormant: no production file injects sharePeerPush, and the router only lives behind device-link.ts', () => {
+test('only the share activation injects sharePeerPush, and the router only lives behind device-link.ts', () => {
   const repoRoot = path.resolve(import.meta.dirname, '../../..');
   const allowed = new Set(['apps/host/src/device-link.ts', 'apps/host/src/device-link/sharePeerPushCore.ts']);
   const offenders: string[] = [];
@@ -177,5 +177,5 @@ test('dormant: no production file injects sharePeerPush, and the router only liv
     }
   };
   for (const root of ['apps/host/src', 'apps/desktop/src', 'apps/remote-daemon/src', 'packages']) walk(path.join(repoRoot, root));
-  assert.deepEqual(offenders, []);
+  assert.deepEqual(offenders, ['apps/host/src/assembly/provider-share-activation.ts']);
 });

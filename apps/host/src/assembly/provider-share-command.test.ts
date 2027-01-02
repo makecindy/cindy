@@ -110,7 +110,7 @@ async function quota(command: ReturnType<typeof setup>['command']) {
   return { port, result: prepared.result };
 }
 
-test('the share command composition stays dormant: no production importer and no registered contract', () => {
+test('the share command composition is loaded only by the activation, and its contract is not registered', () => {
   const root = path.join(import.meta.dirname, '..');
   const users = fs.readdirSync(root, { recursive: true }).map(String).filter(file =>
     /\.[cm]?[jt]s$/.test(file) && !file.includes('.test.') && !file.startsWith('test-support') &&
@@ -121,7 +121,7 @@ test('the share command composition stays dormant: no production importer and no
     [path.join('assembly', 'provider-share-deletion.ts')]: "import type { HostProviderShareCommand } from './provider-share-command.js';",
     [path.join('assembly', 'provider-share-session-hooks.ts')]: "import type { HostProviderShareCommand, HostProviderShareCommandDeps } from './provider-share-command.js';",
   };
-  assert.deepEqual(users.sort(), [path.join('assembly', 'provider-share-command.ts'), ...Object.keys(typeOnly)].sort());
+  assert.deepEqual(users.sort(), [...['provider-share-activation.ts', 'provider-share-command.ts'].map(file => path.join('assembly', file)), ...Object.keys(typeOnly)].sort());
   for (const [file, line] of Object.entries(typeOnly)) {
     assert.deepEqual(fs.readFileSync(path.join(root, file), 'utf8').split(/\r?\n/).filter(row => /provider-share-command|createHostProviderShareCommand/.test(row)), [line]);
   }
