@@ -196,12 +196,14 @@ function trackClose(transport: AcpLineTransport): {
   const detach = transport.onClose((info) => {
     if (info.reason !== 'protocol-error') markStopped();
   });
+  void transport.exited?.then(markStopped);
   void whenStopped.then(detach);
   return {
     stopped: () => stopped,
     whenStopped,
     transport: {
       ...(transport.byokModelEffort ? { byokModelEffort: transport.byokModelEffort } : {}),
+      setSessionOpening: (opening) => transport.setSessionOpening?.(opening),
       write: (line) => transport.write(line),
       onLine: (listener) => transport.onLine(listener),
       onClose: (listener) => transport.onClose(listener),

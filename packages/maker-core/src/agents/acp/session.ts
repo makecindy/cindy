@@ -784,6 +784,7 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
     onRequest: (method, params, signal, afterReply) => router.request(method, params, signal, afterReply),
   });
   try {
+    opts.transport.setSessionOpening?.(true);
     const snapshotSource = opts.reviewMode || opts.hostToolsOnly ? undefined : opts.contextSnapshot;
     const initializeResult = await connection.request('initialize', {
       protocolVersion: ACP_PROTOCOL_VERSION,
@@ -962,6 +963,7 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
       opts.fastMode,
     );
     if (connection.closed) throw new AcpConnectionClosedError(connection.closed);
+    opts.transport.setSessionOpening?.(false);
     if (snapshot) snapshotSource?.onApplied(sessionId, snapshot);
     return session;
   } catch (error) {

@@ -14,10 +14,12 @@ export interface AcpTransportClosed {
 }
 
 export interface AcpLineTransport {
+  setSessionOpening?(opening: boolean): void;
   byokModelEffort?: AcpByokModelEffort;
   write(line: string): void;
   onLine(listener: (line: string) => void): () => void;
   onClose(listener: (info: AcpTransportClosed) => void): () => void;
+  exited?: Promise<void>;
   close(): Promise<void>;
 }
 
