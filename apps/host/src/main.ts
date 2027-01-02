@@ -112,7 +112,10 @@ import { createHostPeerInbox, hostPeerInboxRoute, type HostPeerInbox } from './a
 import { PEER_INBOX_LOCAL_STATE_FILE } from '../../desktop/src/main/peer-inbox/peerInboxLocalStateCore.js';
 import { bindPeerInboxTurnOutcome } from '../../desktop/src/main/peer-inbox/peerInboxTurn.js';
 import { PEER_INBOX_CHANGED_CHANNEL } from '../../desktop/src/shared/peerInbox.js';
+import { hostProviderKeySources } from './assembly/provider-key-sources.js';
+import { PROVIDER_USE_CHANGED_CHANNEL } from '../../desktop/src/shared/providerUseView.js';
 import { createBusinessSessionId } from '../../desktop/src/main/sessionIds.js';
+import { applyProviderUseLocally } from '../../desktop/src/main/provider-sync/localProviderUseApply.js';
 import { createAccountPreferenceChanges } from '../../desktop/src/main/account-preferences/accountPreferencesCore.js';
 import { createHostGroupToolAuthority } from './agent/group-execution-local.js';
 import { createHostGroupTaskTool } from './agent/group-task-tool.js';
@@ -3679,6 +3682,7 @@ const hostModelGroups = createHostModelGroups({
   onBindingChanged: (sessionId) => runtimeSelection.broadcastBindingProjection(sessionId),
   isProfileHeld: () => inputQueue.isHeldForDesktop(),
   profileHoldGeneration: () => inputQueue.profileHoldGeneration(),
+  providerUseFor: (providerId, agentDeviceId) => hostProviderUse?.decisionFor(providerId, agentDeviceId) ?? null,
 });
 botModelChainStore.setBotModelGroupPreview(async (id, options) => {
   const pick = await hostModelGroups.pickModelGroupRoute(id, botModelGroupPreviewOptions(options));
@@ -4985,7 +4989,7 @@ const hostWiringServices: Parameters<typeof hostAssemblySources>[0] & SharedWiri
   currentGateway, eventHub, generatedImages, ghostsIpcService, hostAutoTitle, hostAuxiliaryModels,
   hostGoal, hostLog, hostModelGroups, hostProfile, hostProviderBindings, hostProviderGroups,
   hostProviderSettings, hostSessionStop, hostTaskSummary, hostWriteRefusal, inputQueue,
-  peerInbox: () => hostPeerInbox?.inbox() ?? null,
+  peerInbox: () => hostPeerInbox?.inbox() ?? null, providerUse: () => hostProviderUse,
   insertSessionMessage, interactionBroker, isHostCompanionModelVisible, layout, listProviders,
   maintenanceBridge: maintenanceSupervision.bridge, databaseMaintenanceSupervision: maintenanceSupervision.databaseMaintenance,
   memberCatalogAccess: () => deviceLink?.captureOrcaCatalogAuthority(),
@@ -7290,11 +7294,15 @@ function startDeviceLink(): void {
     assertWritable: () => assertHostIpcWritable(),
     log: providerSyncLog,
   });
-  accountPreferenceChanges.subscribe(key => providerSync.notifyPreferenceChanged(key));
+  accountPreferenceChanges.subscribe(key => {
+    providerUse.notifyPreferenceChanged(key);
+    providerSync.notifyPreferenceChanged(key);
+  });
   hostProviderUse?.stop();
   const providerUse = hostProviderUse = createHostProviderUse({
     sync: providerSync,
     facts: providerSyncFacts,
+    request: (...args) => chatRequest(...args),
     assertWritable: () => assertHostIpcWritable(),
     deviceName: () => readHostDeviceName(),
     localProviders: {
@@ -7309,6 +7317,46 @@ function startDeviceLink(): void {
       runLocation: id => readProviderRunLocation(id),
       remoteAllowed: id => remoteProviderAccessStore?.isRemoteProviderInvocationAllowed(id) === true,
     },
+    local: {
+      async apply(fact, choice) {
+        assertHostIpcWritable();
+        await applyProviderUseLocally(fact, choice, (providerId, work) =>
+          hostProviderSettings.withAvailabilityPolicyMutation(providerId, work));
+        hostProviderSettings.broadcastProviderChanged();
+      },
+      remoteAllowed: fact => remoteProviderAccessStore?.isRemoteProviderInvocationAllowed(fact.localId) === true,
+      remoteInUse: fact => deviceLink?.remoteAgentTurnRunningProviders().includes(fact.localId) === true,
+      remoteDepended: fact => {
+        if (hostProviderGroups.readProviderGroup(fact.localId) !== null) return true;
+        for (const group of Object.values(hostProviderGroups.listProviderGroups())) {
+          if ((group.localAccountIds ?? []).includes(fact.localId)) return true;
+          if (group.members.some(member => member.kind === 'local' && member.providerId === fact.localId)) return true;
+        }
+        return false;
+      },
+      async setRemoteAllowed(fact, enabled) {
+        assertHostIpcWritable();
+        if (!remoteProviderAccessStore) throw new Error('HOST_NOT_READY');
+        await remoteProviderAccessStore.setRemoteProviderInvocationEnabled(fact.localId, enabled);
+      },
+    },
+    keys: {
+      codec: {
+        available: () => ownerCredentials !== null,
+        encrypt: plaintext => (ownerCredentials ?? throwIpcError('PRECONDITION_FAILED', 'Secure storage is not ready')).encrypt(plaintext),
+        decrypt: ciphertext => (ownerCredentials ?? throwIpcError('PRECONDITION_FAILED', 'Secure storage is not ready')).decrypt(ciphertext),
+      },
+      sources: hostProviderKeySources(hostWiringServices, {
+        ready: () => providerConfig !== null && !inputQueue.isHeldForDesktop(),
+        assertWritable: () => assertHostIpcWritable(),
+      }),
+      link: {
+        isOnline: id => deviceLink?.sameAccountPresence()?.isOnline(id) === true,
+        canBeAsked: () => deviceLink?.acceptsRemoteControl() === true,
+        invoke: async (id, channel, args) => await (deviceLink ?? throwIpcError('PRECONDITION_FAILED', 'Device link is not ready'))
+          .invokeRemoteWorker(id, channel, args),
+      },
+    },
     onLocalChange(listener) {
       const offs = [
         eventHub.subscribe((event: { channel?: string }) => {
@@ -7316,9 +7364,16 @@ function startDeviceLink(): void {
         }),
         onProviderDisableChange(() => listener()),
         onPluginEnginesChanged(listener),
+        hostProviderGroups.onProviderGroupChanged(() => listener()),
         remoteProviderAccessStore?.onRemoteProviderAccessChanged(() => listener()),
       ];
       return () => { for (const off of offs) off?.(); };
+    },
+    onViewChanged() {
+      eventHub.publish({
+        type: 'plugin_push', channel: PROVIDER_USE_CHANGED_CHANNEL, payload: {}, ownerStamp: getActiveDataOwnerPushStamp(),
+      });
+      hostProviderSettings.broadcastProviderChanged();
     },
     log: providerSyncLog,
   });
@@ -7611,6 +7666,9 @@ function startDeviceLink(): void {
   });
   deviceLink = hostSettingsObservation.start(hook => createHostDeviceLink({
     ...hook,
+    providerListingAllowed: (requesterDeviceId, providerId) =>
+      hostProviderUse?.listingAllowed(requesterDeviceId, providerId) ?? true,
+    providerKeys: () => hostProviderUse?.keys ?? null,
     unattended: !!unattended,
     remoteDesktop: hostRemoteDesktop,
     maintenance,
@@ -7832,7 +7890,10 @@ function startDeviceLink(): void {
         .from(sessionTable).where(eq(sessionTable.id, sessionId)).limit(1);
       return !!row;
     },
-    createRuntimeSession: (input, check) => createHostRuntimeSession(runtimeCreatePorts(), input, { assertCurrent: check }, true),
+    createRuntimeSession: async (input, check) => {
+      if (!companionAssembly?.runtime()) await hostProviderUse?.refreshBeforeTask();
+      return createHostRuntimeSession(runtimeCreatePorts(), input, { assertCurrent: check }, true);
+    },
     send: (sessionId, message, createOpts, sendOpts) => inputQueue.send(sessionId, message, createOpts, sendOpts),
     withInputAttempt: maintenance.withInputAttempt,
     captureNewInput: maintenance.captureAdmission,

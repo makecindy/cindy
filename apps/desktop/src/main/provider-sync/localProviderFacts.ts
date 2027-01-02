@@ -181,6 +181,10 @@ function pluginEngineFact(engine: PluginEngineView, input: LocalProviderInventor
   };
 }
 
+export function pluginEngineCanServeRemotely(engines: readonly PluginEngineView[], localId: string): boolean {
+  return engines.find((engine) => engine.providerId === localId)?.remoteUse?.supported === true;
+}
+
 export function buildLocalProviderFacts(input: LocalProviderInventory): LocalProviderFact[] {
   const configs = new Map(input.customConfigs.map((config) => [config.id, config]));
   const facts: LocalProviderFact[] = [];
@@ -204,6 +208,20 @@ export interface LocalProviderSources {
   remoteAllowed(providerId: string): boolean;
 }
 
+async function readInventory(sources: LocalProviderSources): Promise<LocalProviderInventory | null> {
+  if (!(await sources.ready())) return null;
+  const providers = await sources.providers();
+  const customConfigs = sources.customConfigs();
+  if (!customConfigs) return null;
+  return {
+    providers,
+    customConfigs,
+    pluginEngines: sources.pluginEngines(),
+    runLocation: (providerId) => sources.runLocation(providerId),
+    remoteAllowed: (providerId) => sources.remoteAllowed(providerId),
+  };
+}
+
 function failureCode(error: unknown): string {
   const code = (error as { code?: unknown } | null)?.code;
   return typeof code === 'string' && /^[A-Z0-9_]{1,40}$/.test(code) ? code : 'UNKNOWN';
@@ -216,17 +234,9 @@ export function createLocalProviderReader(
   let lastFailure: string | null = null;
   return async () => {
     try {
-      if (!(await sources.ready())) return null;
-      const providers = await sources.providers();
-      const customConfigs = sources.customConfigs();
-      if (!customConfigs) return null;
-      const facts = buildLocalProviderFacts({
-        providers,
-        customConfigs,
-        pluginEngines: sources.pluginEngines(),
-        runLocation: (providerId) => sources.runLocation(providerId),
-        remoteAllowed: (providerId) => sources.remoteAllowed(providerId),
-      });
+      const inventory = await readInventory(sources);
+      if (!inventory) return null;
+      const facts = buildLocalProviderFacts(inventory);
       lastFailure = null;
       return facts;
     } catch (error) {
@@ -274,4 +284,37 @@ export function localProviderEntryKeys(
       return { natural: `plugin:${plugin}:${providerIdDigest('engine', fact.plugin.harnessId)}` };
     }
   }
+}
+
+const PLUGIN_ACCOUNT_SUFFIX = /~[a-z0-9]{8}$/;
+
+export function createBoundProviderReader(
+  sources: LocalProviderSources,
+  recorder: {
+    ready(): boolean;
+    local(): ReadonlyMap<string, { localId: string; kind: ProviderEntryKind }>;
+  },
+  log: { warn(message: string, meta?: Record<string, unknown>): void },
+): () => Promise<((providerId: string) => boolean) | null> {
+  let lastFailure: string | null = null;
+  return async () => {
+    try {
+      const inventory = await readInventory(sources);
+      if (!inventory || !recorder.ready()) return null;
+      const bound = new Set<string>();
+      for (const provider of inventory.providers) if (provider.subscriptionPoolAlias) bound.add(provider.id);
+      for (const engine of inventory.pluginEngines) if (engine.accountProviderOf) bound.add(engine.providerId);
+      for (const fact of buildLocalProviderFacts(inventory)) {
+        if (fact.kind === 'subscription' || fact.kind === 'local-model') bound.add(fact.localId);
+      }
+      for (const [key, entry] of recorder.local()) if (entry.kind === 'api' && key.includes('~')) bound.add(entry.localId);
+      lastFailure = null;
+      return (providerId) => bound.has(providerId) || PLUGIN_ACCOUNT_SUFFIX.test(providerId);
+    } catch (error) {
+      const code = failureCode(error);
+      if (lastFailure !== code) log.warn('providers of this computer could not be read', { code });
+      lastFailure = code;
+      return null;
+    }
+  };
 }

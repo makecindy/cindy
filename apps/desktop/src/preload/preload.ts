@@ -785,6 +785,7 @@ const fanOutMakerAuthLoginProgress = createIpcFanOut('maker:auth:login-progress'
 const fanOutQianfanQuotaChanged = createIpcFanOut('maker:provider:qianfan-quota-changed');
 const fanOutBailianQuotaChanged = createIpcFanOut('maker:provider:bailian-quota-changed');
 const fanOutMakerProvidersChanged = createIpcFanOut('maker:provider:changed');
+const fanOutProviderUseChanged = createIpcFanOut('maker:provider-use:changed');
 const fanOutMakerChatEmbeddingChanged = createIpcFanOut('maker:chat-embedding:changed');
 const fanOutMakerLocalModelStatus = createIpcFanOut('maker:local-model:status');
 const fanOutMakerLocalModelPullProgress = createIpcFanOut('maker:local-model:pull-progress');
@@ -7364,6 +7365,19 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('maker:provider:remote-access:set', input),
     setProviderRunLocation: (input: { providerId: string; location: string | null }): Promise<{ ok: true }> =>
       ipcRenderer.invoke('maker:provider:run-location:set', input),
+    getProviderUseView: (): Promise<import('../shared/providerUseView').ProviderUseView> =>
+      ipcRenderer.invoke('maker:provider-use:view'),
+    setProviderUseCell: (
+      input: import('../shared/providerUseView').ProviderUseSetCellInput,
+    ): Promise<import('../shared/providerUseView').ProviderUseSetCellResult> =>
+      ipcRenderer.invoke('maker:provider-use:set-cell', input),
+    setProviderSyncEnabled: (enabled: boolean): Promise<import('../shared/providerUseView').ProviderUseView> =>
+      ipcRenderer.invoke('maker:provider-use:set-enabled', { enabled }),
+    actOnProviderKeySync: (
+      action: import('../shared/providerKeySyncView').ProviderKeySyncAction,
+    ): Promise<import('../shared/providerUseView').ProviderUseView> =>
+      ipcRenderer.invoke('maker:provider-use:keys-act', action),
+    onProviderUseChanged: fanOutProviderUseChanged,
     refreshBuiltinProviderModels: (
       providerId: import('../shared/providerModelRefresh').BuiltinRefreshableProviderId,
     ): Promise<import('../shared/providerModelRefresh').ProviderModelRefreshResult> =>

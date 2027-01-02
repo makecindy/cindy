@@ -34,6 +34,7 @@ import {
   type ModelGroupPick,
 } from './pick.js';
 import { modelGroupRouteFor } from '../../shared/modelGroupRouteFor.js';
+import { placeModelGroupRoute, type ModelGroupPlacementDeps } from './providerUseRoute.js';
 import { modelGroupAlignmentExpired, modelGroupAlignmentFitsContext, modelGroupFitsContext } from './alignmentCore.js';
 import { isModelGroupRecoverySource, isSameEngine, pickRecoveryCandidate, recoveryContext } from './recoveryPick.js';
 import type { ModelGroupSourceStatusQuery } from './sourceStatus.js';
@@ -148,6 +149,7 @@ export interface ModelGroupStatefulPickInput {
   groupName: string;
   via: readonly ModelGroupAppliedException[];
   route: ModelGroupRoute;
+  configuredRoute?: ModelGroupRoute;
   facts: readonly ModelGroupCandidateFacts[];
   needsImage: boolean;
   context?: ModelGroupResolveRequest['context'];
@@ -164,7 +166,8 @@ export interface ModelGroupTurnRoutingDeps {
   readTaskAccount?(sessionId: string, providerId: string, nativeSessionId?: string | null): string | undefined;
   sourceStatus?: ModelGroupSourceStatusQuery;
   config(boundSource?: ModelGroupTurnCurrentRoute): ModelGroupsConfig | Promise<ModelGroupsConfig>;
-  augmentFailoverRoute?(route: ModelGroupRoute, config: ModelGroupsConfig): import('./sourceRoutes.js').SameAccountFailoverExpansion;
+  augmentFailoverRoute?: ModelGroupPlacementDeps['augmentFailoverRoute'];
+  providerUseFor?: ModelGroupPlacementDeps['providerUseFor'];
   candidateFacts(
     route: ModelGroupRoute,
     context?: ModelGroupResolveRequest['context'],
@@ -232,19 +235,22 @@ export async function evaluateModelGroupBeforeSend(
   const currentStatus = bindingActive ? sourceStatus?.(current) : undefined;
   const hard = currentStatus?.kind === 'disabled';
   if (turn.hardDisabledOnly && !hard) return { action: 'keep', reason: 'current-optimal' };
-  const augmented = !sshHostId && !current.readOnlyLocal && deps.augmentFailoverRoute
-    ? deps.augmentFailoverRoute(target.route, config)
-    : { route: target.route, failoverCovers: undefined };
+  const usesTable = !sshHostId && !current.readOnlyLocal;
+  const placed = placeModelGroupRoute(deps, target.route, config, {
+    table: usesTable,
+    backups: usesTable,
+    running: { ...current, accountId: currentAccountId },
+  });
   const route: ModelGroupRoute = sshHostId || current.readOnlyLocal || offline
     ? {
-        ...augmented.route,
-        candidates: augmented.route.candidates.map(candidate => {
+        ...placed.route,
+        candidates: placed.route.candidates.map(candidate => {
           const excludedDevice = candidate.agentDeviceId && (sshHostId || current.readOnlyLocal
             || offline?.unavailableDeviceIds.has(candidate.agentDeviceId));
           return excludedDevice || candidate.agentKind === 'acp' ? { ...candidate, off: true } : candidate;
         }),
       }
-    : augmented.route;
+    : placed.route;
 
   const hasRunNativeThread = !!current.sdkSessionId && Number.isFinite(current.lastTurnEndedAt)
     && (current.lastTurnEndedAt ?? 0) > 0;
@@ -262,7 +268,8 @@ export async function evaluateModelGroupBeforeSend(
       cachedQuota: true,
       continuingSourceKey,
       ...(boundQuotaAccount ? { boundQuotaSource: { key: currentKey, accountId: boundQuotaAccount } } : {}),
-      ...(augmented.failoverCovers?.size ? { failoverCovers: augmented.failoverCovers } : {}),
+      ...(placed.failoverCovers?.size ? { failoverCovers: placed.failoverCovers } : {}),
+      ...(placed.notUsedHere.size ? { notUsedHere: placed.notUsedHere } : {}),
     },
   );
 
@@ -453,11 +460,13 @@ export async function evaluateModelGroupBeforeSend(
 
   const alignment = bindingActive ? storedBinding.alignment : undefined;
   if (alignment && !turn.autoResume && !turn.forceCurrentUnavailable && !nativeAccountMismatch) {
-    const index = route.candidates.findIndex(candidate => modelGroupCandidateKey(candidate) === alignment.targetKey);
+    const index = route.candidates.findIndex((candidate, idx) =>
+      modelGroupCandidateKey(placed.configured[idx] ?? candidate) === alignment.targetKey);
     const candidate = route.candidates[index];
+    const candidateKey = candidate && modelGroupCandidateKey(candidate);
     const fact = facts[index];
     if (candidate && !modelGroupAlignmentExpired(alignment, now)
-      && alignment.targetKey !== currentKey && !excludedCandidateKeys?.has(alignment.targetKey)
+      && candidateKey !== currentKey && !excludedCandidateKeys?.has(candidateKey)
       && alignmentRoute && isSameEngine(candidate, current)
       && modelGroupCandidateHasQuota(candidate, fact, now, route)
       && modelGroupAlignmentFitsContext(contextTokens, Math.max(current.contextWindow ?? 0, currentWindow ?? 0), fact.contextWindow, !!candidate.agentDeviceId || candidate.agentKind === 'acp')
@@ -474,7 +483,7 @@ export async function evaluateModelGroupBeforeSend(
 
   const boundRoute = !currentInRoute && hoursRedirected ? findModelGroupRoute(config, selection) : null;
   const disabledInAutoRoute = currentInRoute
-    ? isAutoModelGroupId(target.route.parent?.id ?? '') && target.route.candidates[currentIdx]?.off === true
+    ? isAutoModelGroupId(target.route.parent?.id ?? '') && placed.configured[currentIdx]?.off === true
     : !!boundRoute && isAutoModelGroupId(boundRoute.parent?.id ?? '')
       && boundRoute.candidates.some((c) => c.off === true && modelGroupCandidateKey(c) === currentKey);
   const closedSource = alignmentRoute && currentCandidate?.off === true;
@@ -517,6 +526,7 @@ export async function evaluateModelGroupBeforeSend(
       groupName: target.groupName,
       via: target.via,
       route,
+      ...(placed.route === target.route ? {} : { configuredRoute: target.route }),
       facts: compatibleFacts,
       needsImage,
       context,
@@ -578,7 +588,8 @@ export async function evaluateModelGroupBeforeSend(
   } else {
     const sameSeat = (c: ModelGroupCandidate) => isSameEngine(c, current)
       && (c.agentDeviceId || undefined) === currentLocation;
-    const pool = makeFilteredRoute((c, i) => i === currentIdx || (fitsContext(i) && (staleAndHeavy || sameSeat(c))));
+    const pool = makeFilteredRoute((c, i) => i === currentIdx
+      || (i !== placed.tablePlaceIdx && fitsContext(i) && (staleAndHeavy || sameSeat(c))));
     if (!pool.candidates.some((c) => !c.off)) return { action: 'keep', reason: 'current-optimal' };
     picked = usablePick(pickModelGroupCandidate(pool, facts, {
       now,

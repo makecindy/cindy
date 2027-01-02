@@ -5,8 +5,10 @@ import { isProviderDefinitionFingerprint, isProviderEntryKey } from '@cindy/mode
 import type { PluginEngineView } from '../../../shared/pluginEngines.js';
 import {
   buildLocalProviderFacts,
+  createBoundProviderReader,
   createLocalProviderReader,
   localProviderEntryKeys,
+  pluginEngineCanServeRemotely,
   providerIdDigest,
   providerNameWithoutEmail,
   providerPlaceFingerprint,
@@ -198,6 +200,16 @@ describe('what this computer has', () => {
     expect(local('cindy-local-ollama', { connected: false })).toMatchObject({ kind: 'local-model', status: 'unreachable' });
     expect(local('vllm', { routing: { codex: { upstream: 'http://localhost:8000/v1' } } } as Partial<ProviderView>)).toMatchObject({ kind: 'local-model' });
     expect(local('relay', { routing: { codex: { upstream: 'https://relay.example/v1' } } } as Partial<ProviderView>)).toMatchObject({ kind: 'api' });
+  });
+
+  it('serves a plugin engine to other computers only when the engine supports remote use', () => {
+    const engines = [
+      engine('remote', { remoteUse: { supported: true, enabled: false } } as Partial<PluginEngineView>),
+      engine('local-only', { remoteUse: { supported: false, enabled: false } } as Partial<PluginEngineView>),
+      engine('unknown'),
+    ];
+    expect(engines.map((item) => pluginEngineCanServeRemotely(engines, item.providerId))).toEqual([true, false, false]);
+    expect(pluginEngineCanServeRemotely(engines, 'acp-plugin:missing')).toBe(false);
   });
 
   it('lists the plugin engines the settings page lists', () => {
@@ -476,5 +488,37 @@ describe('the key of a provider in the list', () => {
     expect(keys({ localId: 'relay', kind: 'api' }, 'not a device')).toEqual({ natural: digest('provider', 'relay') });
     expect(keys({ localId: 'x', kind: 'plugin-engine' })).toBeNull();
     expect(keys({ localId: 'anthropic', kind: 'builtin' }, 'not a device')).toEqual({ natural: digest('provider', 'anthropic') });
+  });
+});
+
+describe('which providers only exist on this computer', () => {
+  it('names extra sign-ins, local models, merged accounts, engine accounts and clashing API providers, once they are known', async () => {
+    let known = false;
+    const read = createBoundProviderReader({
+      ready: () => true,
+      providers: async () => [
+        builtin('openai'), provider('relay'), provider('clash'),
+        provider('second-login', { auth: { method: 'oauth', native: 'codex' } } as Partial<ProviderView>),
+        provider('merged-login', { subscriptionPoolAlias: true } as Partial<ProviderView>),
+        provider('own-model', { auth: { method: 'none' } } as Partial<ProviderView>),
+      ],
+      customConfigs: () => [custom('relay'), custom('clash')],
+      pluginEngines: () => [engine('agent'), engine('agent-account', { accountProviderOf: 'agent' } as Partial<PluginEngineView>)],
+      runLocation: () => undefined,
+      remoteAllowed: () => false,
+    }, {
+      ready: () => known,
+      local: () => new Map([
+        [providerIdDigest('provider', 'relay'), { localId: 'relay', kind: 'api' as const }],
+        [`${providerIdDigest('provider', 'clash')}~${STUDIO}`, { localId: 'clash', kind: 'api' as const }],
+      ]),
+    }, { warn: () => {} });
+    expect(await read()).toBeNull();
+    known = true;
+    const bound = (await read())!;
+    const here = ['second-login', 'merged-login', 'own-model', 'clash', 'acp-plugin:instance-on-this-computer:agent-account', 'acp-plugin:elsewhere:agent~ab12cd34'];
+    const everywhere = ['openai', 'relay', 'acp-plugin:instance-on-this-computer:agent', 'not-here'];
+    expect(here.filter((id) => !bound(id))).toEqual([]);
+    expect(everywhere.filter(bound)).toEqual([]);
   });
 });

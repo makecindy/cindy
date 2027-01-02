@@ -40,9 +40,12 @@ import {
   commitModelGroupsConfig,
   hasModelGroup,
   inspectModelGroupsRevision,
+  inspectStoredModelGroups,
+  onModelGroupsStoredChanged,
   readModelGroupsConfig,
   readModelGroupsConfigForSelected,
   readStoredModelGroupsConfig,
+  replaceStoredModelGroups,
   setModelGroupSourceCatalog,
   writeModelGroupsConfig,
 } from '../store.js';
@@ -104,6 +107,48 @@ describe('model groups store', () => {
     expect(hasModelGroup('missing')).toBe(false);
     writeModelGroupsConfig({ routes: [] });
     expect(hasModelGroup('r1')).toBe(false);
+  });
+
+  it('replaces the whole saved setup only while it is still the one that was read', async () => {
+    paths.file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'mg-store-')), 'model-groups.json');
+    const empty = inspectStoredModelGroups()!;
+    expect(empty.config.routes).toEqual([]);
+    writeModelGroupsConfig({ routes: [ROUTE], autoName: { 'auto:openai': 'Mine' }, hiddenAuto: ['auto:xai'] });
+    const changed = vi.fn();
+    const off = onModelGroupsStoredChanged(changed);
+    const next = { routes: [{ ...ROUTE, id: 'r2', name: 'From the account' }] };
+    expect(await replaceStoredModelGroups(next, { expectedRevision: empty.revision, assertCurrent: () => {} })).toBe('conflict');
+    expect(changed).not.toHaveBeenCalled();
+    const current = inspectStoredModelGroups()!;
+    expect(current.config.autoName).toEqual({ 'auto:openai': 'Mine' });
+    await expect(replaceStoredModelGroups(next, { expectedRevision: current.revision, assertCurrent: () => { throw new Error('signed out'); } })).rejects.toThrow('signed out');
+    expect(readStoredModelGroupsConfig().routes[0]?.id).toBe('r1');
+    expect(await replaceStoredModelGroups(next, { expectedRevision: current.revision, assertCurrent: () => {} })).toBe('saved');
+    off();
+    expect(changed).toHaveBeenCalledTimes(1);
+    const saved = readStoredModelGroupsConfig();
+    expect(saved.routes.map((route) => route.name)).toEqual(['From the account']);
+    expect([saved.autoName, saved.hiddenAuto]).toEqual([undefined, undefined]);
+    fs.writeFileSync(paths.file, '{ broken');
+    expect(inspectStoredModelGroups()).toBeNull();
+  });
+
+  it('tells a setup that was cleared on purpose from a file that is gone', async () => {
+    paths.file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'mg-store-')), 'model-groups.json');
+    writeModelGroupsConfig({ routes: [] });
+    expect(inspectStoredModelGroups()).toMatchObject({ missing: true });
+    expect(fs.existsSync(paths.file)).toBe(false);
+    writeModelGroupsConfig({ routes: [ROUTE] });
+    expect(inspectStoredModelGroups()).toMatchObject({ missing: false });
+    writeModelGroupsConfig({ routes: [] });
+    const cleared = inspectStoredModelGroups()!;
+    expect([cleared.config.routes, cleared.missing]).toEqual([[], false]);
+    expect(await replaceStoredModelGroups({ routes: [ROUTE] }, { expectedRevision: cleared.revision, assertCurrent: () => {} })).toBe('saved');
+    const saved = inspectStoredModelGroups()!;
+    expect(await replaceStoredModelGroups({ routes: [] }, { expectedRevision: saved.revision, assertCurrent: () => {} })).toBe('saved');
+    expect(inspectStoredModelGroups()).toMatchObject({ missing: false });
+    fs.unlinkSync(paths.file);
+    expect(inspectStoredModelGroups()).toMatchObject({ missing: true });
   });
 
   it('reloads newly discovered local models after model catalog invalidation', async () => {

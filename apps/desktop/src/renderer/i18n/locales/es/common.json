@@ -6118,6 +6118,111 @@
         "custom": "Continúe con la configuración personalizada. Puede buscar modelos o agregarlos manualmente.",
         "configure": "Configurar proveedor",
         "keepCustom": "Continuar con la configuración personalizada"
+      },
+      "use": {
+        "title": "Uso en tus computadoras",
+        "summaryDirect": "{{count}} directo",
+        "summaryDirectOne": "Directo en {{device}}",
+        "summaryVia": "{{count}} a través de {{device}}",
+        "summaryOff": "{{count}} sin usar",
+        "unknownComputer": "Computadora eliminada",
+        "thisComputer": "Esta computadora",
+        "listSeparator": ", ",
+        "choiceLabel": "Cómo usa {{device}} este proveedor",
+        "choice": {
+          "direct": "Usar directamente",
+          "via": "Usar a través de {{device}}",
+          "off": "No usar"
+        },
+        "status": {
+          "ready": "Listo",
+          "needsLogin": "Requiere iniciar sesión",
+          "needsKey": "Requiere clave",
+          "notInstalled": "No instalado",
+          "unreachable": "Sin conexión con el servicio",
+          "servingClosed": "No abierto",
+          "offline": "Sin conexión",
+          "viaUnavailable": "Esa computadora no puede ofrecerlo ahora",
+          "needsUpdate": "Actualización requerida",
+          "viaOffline": "{{device}} sin conexión",
+          "viaNotOpen": "{{device}} no abierto"
+        },
+        "cannotDirect": {
+          "api": "Esta computadora no tiene su configuración ni su clave. Cópialas con el Asistente de migración.",
+          "localModel": "Solo {{device}} puede usarlo directamente",
+          "engine": "Este motor no está instalado en esta computadora",
+          "subscription": "Esta conexión se agregó en otra computadora y solo se puede usar a través de ella"
+        },
+        "confirm": {
+          "title": "¿Dejar de usarlo directamente en {{device}}?",
+          "description": "{{devices}} usan este proveedor a través de esta computadora. También dejarán de funcionar, así que se cambiarán a «No usar».",
+          "alsoOff": "Cambiarlas también a No usar"
+        },
+        "refused": {
+          "unavailable": "No se puede cambiar ahora. Inténtalo más tarde.",
+          "removed": "Este proveedor se eliminó",
+          "not-direct": "Solo se puede usar a través de una computadora que lo use directamente",
+          "cannot-direct": "Esta computadora no puede usarlo directamente",
+          "self": "Una computadora no puede pasar por sí misma",
+          "rejected": "No se pudo guardar. Inténtalo de nuevo."
+        },
+        "viaNote": "Esta computadora usa este proveedor a través de {{device}}.",
+        "viaNoteSignIn": "Esta computadora usa esta suscripción a través de {{device}}. Inicia sesión aquí y pasará a uso directo.",
+        "signInHere": "Iniciar sesión en esta computadora",
+        "autoOpened": "Se activó automáticamente porque {{devices}} lo usan a través de esta computadora. Se desactivará cuando ninguna lo use así; si lo activaste tú, seguirá activado.",
+        "elsewhere": "En otras computadoras · {{count}}",
+        "elsewhereNote": "Esta computadora no lo usa ahora. Elige abajo cómo lo usa cada computadora.",
+        "switch": {
+          "title": "Sincronizar proveedores y enrutamiento inteligente entre computadoras",
+          "description": "Configura un proveedor una vez y úsalo en todas las computadoras de tu cuenta: directamente, a través de otra o no usarlo. Los ajustes de enrutamiento inteligente también se sincronizan. Activarlo o desactivarlo aquí cambia todas tus computadoras, incluidos los hosts en la nube.",
+          "signedOut": "Disponible después de iniciar sesión.",
+          "forced": "Esta computadora está controlada por un ajuste de inicio y no se puede cambiar aquí.",
+          "writeFailed": "No se pudo guardar. Inténtalo de nuevo."
+        },
+        "keys": {
+          "title": "Sincronizar también las claves API",
+          "description": "Las claves viajan cifradas entre tus ordenadores y nunca se guardan en el servidor de la cuenta. Aprueba cada ordenador una vez; las claves nuevas o cambiadas se actualizan solas después. Los inicios de sesión de suscripción no se sincronizan.",
+          "noSecureStorage": "Este ordenador no tiene un almacenamiento seguro del sistema disponible, así que no se pueden sincronizar las claves.",
+          "notApproved": "Este ordenador aún no está aprobado",
+          "notApprovedHint": "Un ordenador aprobado debe estar en línea y permitir el control remoto.",
+          "join": "Aprobar este ordenador",
+          "retry": "Reintentar",
+          "startOver": "Empezar de nuevo aquí",
+          "startOverTitle": "¿Empezar de nuevo desde este ordenador?",
+          "startOverDescription": "Úsalo si perdiste o reinstalaste un ordenador aprobado. Se anulan todas las aprobaciones anteriores y los demás ordenadores deberán comparar un código otra vez. Las claves que ya hay en cada ordenador se conservan.",
+          "asking": "Contactando con un ordenador aprobado…",
+          "code": "Código {{code}}",
+          "compare": "Comprueba que «{{device}}» muestra el mismo código. Elige «Igual» solo si coincide.",
+          "waitingAllow": "Esperando a que «{{device}}» lo permita…",
+          "same": "Igual",
+          "different": "Diferente",
+          "failed": {
+            "no-computer": "Ninguno de tus ordenadores aprobados está en línea. Abre uno y vuelve a intentarlo.",
+            "declined": "No se permitió o se agotó el tiempo.",
+            "unavailable": "No se pudo conectar con ese ordenador. Inténtalo de nuevo.",
+            "remote-off": "El control remoto está desactivado en ese ordenador. Actívalo y vuelve a intentarlo.",
+            "outdated": "La versión de Cindy de ese ordenador es demasiado antigua. Actualízala y vuelve a intentarlo.",
+            "mismatch": "Los códigos no coinciden y se ha detenido. Este ordenador no recibió ninguna clave."
+          },
+          "approved": "Aprobado. Las claves se actualizan automáticamente",
+          "remove": "Quitar",
+          "removeTitle": "¿Quitar «{{device}}»?",
+          "removeDescription": "No recibirá claves nuevas, pero las que ya tiene seguirán en él. Si has perdido el ordenador, cambia las claves en cada proveedor.",
+          "allowTitle": "¿Dar tus claves API a «{{device}}»?",
+          "allowDescription": "Primero comprueba que «{{device}}» muestra el mismo código. Al permitirlo, recibirá las claves de todos los proveedores sincronizados y se mantendrá al día.",
+          "allow": "Permitir",
+          "deny": "Denegar",
+          "entry": {
+            "synced": "La clave se sincroniza entre tus ordenadores aprobados",
+            "waiting": "La clave aún no ha llegado. Continuará cuando esté en línea un ordenador que la tenga",
+            "remote-off": "La clave aún no está aquí: el control remoto está desactivado en este ordenador y en el que la tiene. Actívalo en uno de los dos para continuar",
+            "own": "Este ordenador usa su propia clave, distinta de la sincronizada",
+            "excluded": "La clave de este proveedor no se sincroniza"
+          },
+          "useSynced": "Usar la sincronizada",
+          "exclude": "No sincronizar",
+          "include": "Volver a sincronizar"
+        }
       }
     },
     "experimental": {
@@ -20042,6 +20147,11 @@
         "badgeDefault": "Predet.",
         "badgeAuto": "Auto",
         "badgeFollow": "Sigue"
+      },
+      "providerUse": {
+        "offline": "{{device}} sin conexión",
+        "notOpen": "{{device}} no abierto",
+        "unavailable": "{{device}} no disponible"
       }
     },
     "permissionSelector": {
@@ -31071,6 +31181,7 @@
       "standby": "Esta vez no le toca",
       "standbyQuota": "Le queda un {{left}}% de cuota y no se restablece hasta el {{reset}}, así que se reserva",
       "off": "Desactivada en esta ruta",
+      "notUsedHere": "No se usa en esta computadora",
       "unavailable": "Sin conexión, o este modelo no se puede elegir ahora",
       "limited": "Cuota agotada",
       "limitedUntil": "Cuota agotada hasta el {{reset}}",

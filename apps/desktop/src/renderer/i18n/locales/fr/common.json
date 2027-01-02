@@ -6118,6 +6118,111 @@
         "custom": "Continuez avec des paramètres personnalisés. Vous pouvez récupérer les modèles ou les ajouter manuellement.",
         "configure": "Configurer le fournisseur",
         "keepCustom": "Continuer avec des paramètres personnalisés"
+      },
+      "use": {
+        "title": "Utilisé sur vos ordinateurs",
+        "summaryDirect": "{{count}} en direct",
+        "summaryDirectOne": "Direct sur {{device}}",
+        "summaryVia": "{{count}} via {{device}}",
+        "summaryOff": "{{count}} désactivé(s)",
+        "unknownComputer": "Ordinateur retiré",
+        "thisComputer": "Cet ordinateur",
+        "listSeparator": ", ",
+        "choiceLabel": "Comment {{device}} utilise ce fournisseur",
+        "choice": {
+          "direct": "Utiliser directement",
+          "via": "Utiliser via {{device}}",
+          "off": "Ne pas utiliser"
+        },
+        "status": {
+          "ready": "Prêt",
+          "needsLogin": "Connexion requise",
+          "needsKey": "Clé requise",
+          "notInstalled": "Non installé",
+          "unreachable": "Connexion impossible",
+          "servingClosed": "Non ouvert",
+          "offline": "Hors ligne",
+          "viaUnavailable": "Cet ordinateur ne peut pas le fournir pour l’instant",
+          "needsUpdate": "Mise à jour requise",
+          "viaOffline": "{{device}} hors ligne",
+          "viaNotOpen": "{{device}} non ouvert"
+        },
+        "cannotDirect": {
+          "api": "Cet ordinateur n’a pas sa configuration ni sa clé. Copiez-les avec l’Assistant de migration.",
+          "localModel": "Seul {{device}} peut l’utiliser directement",
+          "engine": "Ce moteur n’est pas installé sur cet ordinateur",
+          "subscription": "Cette connexion a été ajoutée sur un autre ordinateur et ne peut être utilisée que via celui-ci"
+        },
+        "confirm": {
+          "title": "Ne plus l’utiliser directement sur {{device}} ?",
+          "description": "{{devices}} utilisent ce fournisseur via cet ordinateur. Ils ne fonctionneront plus non plus et passeront aussi à « Ne pas utiliser ».",
+          "alsoOff": "Les passer aussi à Ne pas utiliser"
+        },
+        "refused": {
+          "unavailable": "Impossible de modifier pour l’instant. Réessayez plus tard.",
+          "removed": "Ce fournisseur a été supprimé",
+          "not-direct": "Possible uniquement via un ordinateur qui l’utilise directement",
+          "cannot-direct": "Cet ordinateur ne peut pas l’utiliser directement",
+          "self": "Un ordinateur ne peut pas passer par lui-même",
+          "rejected": "Enregistrement impossible. Réessayez."
+        },
+        "viaNote": "Cet ordinateur utilise ce fournisseur via {{device}}.",
+        "viaNoteSignIn": "Cet ordinateur utilise cet abonnement via {{device}}. Connectez-vous ici pour passer à une utilisation directe.",
+        "signInHere": "Se connecter sur cet ordinateur",
+        "autoOpened": "Activé automatiquement parce que {{devices}} l’utilisent via cet ordinateur. Il se désactive quand plus aucun ordinateur ne l’utilise ainsi ; si vous l’avez activé vous-même, il reste activé.",
+        "elsewhere": "Sur d’autres ordinateurs · {{count}}",
+        "elsewhereNote": "Cet ordinateur ne l’utilise pas pour l’instant. Choisissez ci-dessous comment chaque ordinateur l’utilise.",
+        "switch": {
+          "title": "Synchroniser les fournisseurs et le routage intelligent entre ordinateurs",
+          "description": "Configurez un fournisseur une fois et utilisez-le sur tous les ordinateurs de votre compte : directement, via un autre ordinateur ou pas du tout. Les réglages du routage intelligent sont aussi synchronisés. L’activer ou le désactiver ici s’applique à tous vos ordinateurs, hôtes cloud compris.",
+          "signedOut": "Disponible après connexion.",
+          "forced": "Cet ordinateur est contrôlé par un paramètre de lancement et ne peut pas être modifié ici.",
+          "writeFailed": "Enregistrement impossible. Réessayez."
+        },
+        "keys": {
+          "title": "Synchroniser aussi les clés API",
+          "description": "Les clés circulent chiffrées entre vos ordinateurs et ne sont jamais conservées sur le serveur du compte. Approuvez chaque ordinateur une fois ; les clés ajoutées ou remplacées se mettent ensuite à jour seules. Les connexions par abonnement ne sont pas synchronisées.",
+          "noSecureStorage": "Aucun stockage système sécurisé n’est disponible sur cet ordinateur : les clés ne peuvent pas être synchronisées.",
+          "notApproved": "Cet ordinateur n’est pas encore approuvé",
+          "notApprovedHint": "Un ordinateur approuvé doit être en ligne et autoriser le contrôle à distance.",
+          "join": "Approuver cet ordinateur",
+          "retry": "Réessayer",
+          "startOver": "Recommencer ici",
+          "startOverTitle": "Recommencer depuis cet ordinateur ?",
+          "startOverDescription": "À utiliser si un ordinateur approuvé a été perdu ou réinstallé. Toutes les approbations précédentes prennent fin et vos autres ordinateurs devront comparer un code à nouveau. Les clés déjà présentes sur chaque ordinateur y restent.",
+          "asking": "Connexion à un ordinateur approuvé…",
+          "code": "Code {{code}}",
+          "compare": "Vérifiez que « {{device}} » affiche le même code. Ne choisissez « Identique » que si c’est le cas.",
+          "waitingAllow": "En attente de l’autorisation sur « {{device}} »…",
+          "same": "Identique",
+          "different": "Différent",
+          "failed": {
+            "no-computer": "Aucun de vos ordinateurs approuvés n’est en ligne. Ouvrez-en un et réessayez.",
+            "declined": "La demande a été refusée ou a expiré.",
+            "unavailable": "Impossible de joindre cet ordinateur. Réessayez.",
+            "remote-off": "Le contrôle à distance est désactivé sur cet ordinateur. Activez-le et réessayez.",
+            "outdated": "La version de Cindy sur cet ordinateur est trop ancienne. Mettez-la à jour et réessayez.",
+            "mismatch": "Les codes ne correspondent pas, l’opération est arrêtée. Cet ordinateur n’a reçu aucune clé."
+          },
+          "approved": "Approuvé. Les clés se mettent à jour automatiquement",
+          "remove": "Retirer",
+          "removeTitle": "Retirer « {{device}} » ?",
+          "removeDescription": "Il ne recevra plus de nouvelles clés, mais celles qu’il possède y restent. Si l’ordinateur est perdu, remplacez les clés auprès de chaque fournisseur.",
+          "allowTitle": "Donner vos clés API à « {{device}} » ?",
+          "allowDescription": "Vérifiez d’abord que « {{device}} » affiche le même code. Une fois autorisé, il reçoit les clés de tous les fournisseurs synchronisés et reste à jour.",
+          "allow": "Autoriser",
+          "deny": "Refuser",
+          "entry": {
+            "synced": "La clé est synchronisée entre vos ordinateurs approuvés",
+            "waiting": "La clé n’est pas encore arrivée. La suite reprendra quand un ordinateur qui la possède sera en ligne",
+            "remote-off": "La clé n’est pas encore arrivée : le contrôle à distance est désactivé sur cet ordinateur et sur celui qui la possède. Activez-le sur l’un des deux pour continuer",
+            "own": "Cet ordinateur utilise sa propre clé, différente de la clé synchronisée",
+            "excluded": "La clé de ce fournisseur n’est pas synchronisée"
+          },
+          "useSynced": "Utiliser la clé synchronisée",
+          "exclude": "Ne pas synchroniser",
+          "include": "Resynchroniser"
+        }
       }
     },
     "experimental": {
@@ -20042,6 +20147,11 @@
         "badgeDefault": "Défaut",
         "badgeAuto": "Auto",
         "badgeFollow": "Suivi"
+      },
+      "providerUse": {
+        "offline": "{{device}} hors ligne",
+        "notOpen": "{{device}} non ouvert",
+        "unavailable": "{{device}} indisponible"
       }
     },
     "permissionSelector": {
@@ -31071,6 +31181,7 @@
       "standby": "Ce n'est pas son tour",
       "standbyQuota": "Il lui reste {{left}} % de quota, réinitialisé seulement le {{reset}} : elle est gardée pour plus tard",
       "off": "Désactivée dans cette route",
+      "notUsedHere": "Non utilisé sur cet ordinateur",
       "unavailable": "Non connectée, ou ce modèle ne peut pas être choisi pour l'instant",
       "limited": "Quota épuisé",
       "limitedUntil": "Quota épuisé jusqu'au {{reset}}",

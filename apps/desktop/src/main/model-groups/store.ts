@@ -52,6 +52,7 @@ const store = createOverrideSettingsFile<ModelGroupsConfig>({
   log,
   label: 'model groups',
   maxBytes: 512 * 1024,
+  keepEmptyFile: true,
   logLoadedValue: false,
 });
 
@@ -270,6 +271,30 @@ export function readLocalModelGroupsSnapshot(): ModelGroupsConfig {
     catalog?.scope === ownerScope() ? catalog.value : null,
   );
   return { ...config, localRevision: snapshot.revision };
+}
+
+export function inspectStoredModelGroups(): { revision: string; config: ModelGroupsConfig; missing: boolean } | null {
+  store.invalidateIfChanged();
+  const snapshot = store.inspect();
+  return snapshot.status === 'ready' ? { revision: snapshot.revision, config: snapshot.value, missing: store.isMissing() } : null;
+}
+
+export async function replaceStoredModelGroups(
+  config: ModelGroupsConfig,
+  options: { expectedRevision: string; assertCurrent(): void },
+): Promise<'saved' | 'conflict'> {
+  const desired = storedOverrides(normalizeModelGroupsConfig(config));
+  try {
+    await store.commitAtomic({ set: desired, clear: STORED_KEYS.filter((key) => !Object.hasOwn(desired, key)) }, options);
+  } catch (error) {
+    if (error instanceof OverrideSettingsError && error.code === 'CONFLICT') return 'conflict';
+    throw error;
+  }
+  store.invalidateIfChanged();
+  invalidateSyncBatchKey(MODEL_GROUPS_STORED_BATCH_KEY);
+  invalidateSyncBatchKey(MODEL_GROUPS_SELECTED_BATCH_KEY);
+  logWritten(readStoredModelGroupsConfig());
+  return 'saved';
 }
 
 export function inspectModelGroupsRevision(): string | null {

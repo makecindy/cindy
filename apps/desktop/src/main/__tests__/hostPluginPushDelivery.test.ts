@@ -12,6 +12,7 @@ import { PROJECT_IMPORTS_CHANGED_CHANNEL } from '@cindy/maker-shared/project-ali
 import { HOOK_CONTROL_EVENT } from '../../shared/hookControlIpc';
 import { MODEL_ACCESS_STATUS_CHANNEL } from '../../shared/modelAccess';
 import { PEER_INBOX_CHANGED_CHANNEL } from '../../shared/peerInbox';
+import { PROVIDER_USE_CHANGED_CHANNEL } from '../../shared/providerUseView';
 import { PLUGIN_ENGINES_PUSH } from '../../shared/pluginEngines';
 import { TASK_ARCHIVE_NOTICE, TASK_MANAGEMENT_CHANGED } from '../../shared/taskManagement';
 import { MAKER_PUSH } from '../maker-ipc/channels';
@@ -324,6 +325,7 @@ describe('deliverHostPluginPush', () => {
   it.each([
     [MAKER_PUSH.BOT_WORKBENCH_CHANGED, { botId: 'bot-fixture' }],
     [PEER_INBOX_CHANGED_CHANNEL, null],
+    [PROVIDER_USE_CHANGED_CHANNEL, {}],
     [PROJECT_IMPORTS_CHANGED_CHANNEL, { jobs: [] }],
     [ORCA_SAVED_TEAMS_CHANGED, 3],
     [MAKER_PUSH.SESSION_CREDENTIAL_SWITCH_APPLIED, { sessionId: 'task' }],

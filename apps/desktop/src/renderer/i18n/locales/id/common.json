@@ -6026,6 +6026,111 @@
         "custom": "Lanjutkan dengan pengaturan kustom. Kamu bisa mengambil daftar model atau menambahkannya secara manual.",
         "configure": "Konfigurasikan penyedia",
         "keepCustom": "Lanjutkan dengan pengaturan kustom"
+      },
+      "use": {
+        "title": "Dipakai di komputer Anda",
+        "summaryDirect": "{{count}} langsung",
+        "summaryDirectOne": "Langsung di {{device}}",
+        "summaryVia": "{{count}} lewat {{device}}",
+        "summaryOff": "{{count}} tidak dipakai",
+        "unknownComputer": "Komputer yang dihapus",
+        "thisComputer": "Komputer ini",
+        "listSeparator": ", ",
+        "choiceLabel": "Cara {{device}} memakai penyedia ini",
+        "choice": {
+          "direct": "Pakai langsung",
+          "via": "Pakai lewat {{device}}",
+          "off": "Jangan pakai"
+        },
+        "status": {
+          "ready": "Siap",
+          "needsLogin": "Perlu masuk",
+          "needsKey": "Perlu kunci",
+          "notInstalled": "Belum terpasang",
+          "unreachable": "Tidak bisa terhubung",
+          "servingClosed": "Belum dibuka",
+          "offline": "Offline",
+          "viaUnavailable": "Komputer itu tidak bisa menyediakannya sekarang",
+          "needsUpdate": "Perlu pembaruan",
+          "viaOffline": "{{device}} offline",
+          "viaNotOpen": "{{device}} tidak dibuka"
+        },
+        "cannotDirect": {
+          "api": "Komputer ini tidak punya pengaturan dan kuncinya. Salin dengan Asisten Migrasi.",
+          "localModel": "Hanya {{device}} yang bisa memakainya langsung",
+          "engine": "Mesin ini belum terpasang di komputer ini",
+          "subscription": "Koneksi ini ditambahkan di komputer lain dan hanya bisa dipakai lewat komputer itu"
+        },
+        "confirm": {
+          "title": "Berhenti memakainya langsung di {{device}}?",
+          "description": "{{devices}} memakai penyedia ini lewat komputer ini. Mereka juga tidak akan bisa memakainya, jadi akan diubah ke “Jangan pakai” juga.",
+          "alsoOff": "Ubah juga ke Jangan pakai"
+        },
+        "refused": {
+          "unavailable": "Belum bisa diubah sekarang. Coba lagi nanti.",
+          "removed": "Penyedia ini sudah dihapus",
+          "not-direct": "Hanya bisa lewat komputer yang memakainya langsung",
+          "cannot-direct": "Komputer ini tidak bisa memakainya langsung",
+          "self": "Komputer tidak bisa lewat dirinya sendiri",
+          "rejected": "Gagal menyimpan. Coba lagi."
+        },
+        "viaNote": "Komputer ini memakai penyedia ini lewat {{device}}.",
+        "viaNoteSignIn": "Komputer ini memakai langganan ini lewat {{device}}. Masuk di sini agar beralih ke pemakaian langsung.",
+        "signInHere": "Masuk di komputer ini",
+        "autoOpened": "Dinyalakan otomatis karena {{devices}} memakainya lewat komputer ini. Akan mati lagi saat tidak ada komputer yang memakainya begitu; jika Anda menyalakannya sendiri, tetap menyala.",
+        "elsewhere": "Di komputer lain · {{count}}",
+        "elsewhereNote": "Komputer ini sedang tidak memakainya. Pilih di bawah cara tiap komputer memakainya.",
+        "switch": {
+          "title": "Sinkronkan penyedia dan grup model antarkomputer",
+          "description": "Atur penyedia sekali dan pakai di setiap komputer akun Anda: langsung, lewat komputer lain, atau tidak sama sekali. Pengaturan grup model juga ikut disinkronkan. Menyalakan atau mematikannya di sini berlaku untuk semua komputer Anda, termasuk host cloud.",
+          "signedOut": "Tersedia setelah masuk.",
+          "forced": "Komputer ini dikendalikan oleh pengaturan peluncuran dan tidak bisa diubah di sini.",
+          "writeFailed": "Gagal menyimpan. Coba lagi."
+        },
+        "keys": {
+          "title": "Sinkronkan juga kunci API",
+          "description": "Kunci dikirim terenkripsi antar komputer Anda dan tidak pernah disimpan di server akun. Setujui setiap komputer satu kali; kunci baru atau yang diganti akan diperbarui sendiri. Login langganan tidak disinkronkan.",
+          "noSecureStorage": "Komputer ini tidak memiliki penyimpanan sistem yang aman, jadi kunci tidak dapat disinkronkan.",
+          "notApproved": "Komputer ini belum disetujui",
+          "notApprovedHint": "Komputer yang sudah disetujui harus online dan mengizinkan kendali jarak jauh.",
+          "join": "Setujui komputer ini",
+          "retry": "Coba lagi",
+          "startOver": "Mulai ulang di sini",
+          "startOverTitle": "Mulai ulang dari komputer ini?",
+          "startOverDescription": "Gunakan jika komputer yang disetujui hilang atau dipasang ulang. Semua persetujuan sebelumnya berakhir, dan komputer lain perlu mencocokkan kode lagi. Kunci yang sudah ada di tiap komputer tetap tersimpan.",
+          "asking": "Menghubungi komputer yang sudah disetujui…",
+          "code": "Kode {{code}}",
+          "compare": "Periksa apakah “{{device}}” menampilkan kode yang sama. Pilih “Sama” hanya jika cocok.",
+          "waitingAllow": "Menunggu “{{device}}” mengizinkan…",
+          "same": "Sama",
+          "different": "Berbeda",
+          "failed": {
+            "no-computer": "Semua komputer yang disetujui sedang offline. Buka salah satunya lalu coba lagi.",
+            "declined": "Tidak diizinkan, atau waktu habis.",
+            "unavailable": "Tidak dapat terhubung ke komputer itu. Coba lagi.",
+            "remote-off": "Kendali jarak jauh di komputer itu mati. Nyalakan lalu coba lagi.",
+            "outdated": "Cindy di komputer itu terlalu lama. Perbarui lalu coba lagi.",
+            "mismatch": "Kode tidak cocok, jadi proses dihentikan. Komputer ini tidak menerima kunci apa pun."
+          },
+          "approved": "Disetujui. Kunci diperbarui otomatis",
+          "remove": "Hapus",
+          "removeTitle": "Hapus “{{device}}”?",
+          "removeDescription": "Komputer itu tidak akan menerima kunci baru, tetapi kunci yang sudah ada tetap tersimpan di sana. Jika komputer hilang, ganti kuncinya di setiap penyedia.",
+          "allowTitle": "Berikan kunci API Anda ke “{{device}}”?",
+          "allowDescription": "Periksa dulu apakah “{{device}}” menampilkan kode yang sama. Setelah diizinkan, komputer itu menerima kunci semua penyedia yang disinkronkan dan terus diperbarui.",
+          "allow": "Izinkan",
+          "deny": "Tolak",
+          "entry": {
+            "synced": "Kunci disinkronkan antar komputer yang disetujui",
+            "waiting": "Kunci belum diterima. Proses berlanjut saat komputer yang memilikinya online",
+            "remote-off": "Kunci belum ada di sini: kendali jarak jauh mati di komputer ini dan di komputer yang memilikinya. Nyalakan di salah satunya untuk melanjutkan",
+            "own": "Komputer ini memakai kuncinya sendiri, berbeda dari yang disinkronkan",
+            "excluded": "Kunci penyedia ini tidak disinkronkan"
+          },
+          "useSynced": "Pakai yang disinkronkan",
+          "exclude": "Jangan sinkronkan",
+          "include": "Sinkronkan lagi"
+        }
       }
     },
     "experimental": {
@@ -19774,6 +19879,11 @@
         "badgeDefault": "Bawaan",
         "badgeAuto": "Otomatis",
         "badgeFollow": "Mengikuti"
+      },
+      "providerUse": {
+        "offline": "{{device}} offline",
+        "notOpen": "{{device}} tidak dibuka",
+        "unavailable": "{{device}} tidak tersedia"
       }
     },
     "permissionSelector": {
@@ -30588,6 +30698,7 @@
       "standby": "Tidak dipilih kali ini",
       "standbyQuota": "Sisa kuota {{left}}%, baru di-reset {{reset}}, jadi disimpan dulu",
       "off": "Nonaktif di mode ini",
+      "notUsedHere": "Tidak digunakan di komputer ini",
       "unavailable": "Belum tersambung, atau model ini tidak bisa dipilih saat ini",
       "limited": "Kuota habis",
       "limitedUntil": "Kuota habis, pulih {{reset}}",

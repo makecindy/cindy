@@ -22,6 +22,7 @@ import {
   clearModelGroupAlignments, expireModelGroupAlignments, readModelGroupAlignmentBindings, setModelGroupAlignment, targetMatchesPickedKey,
   type PendingModelGroupTarget,
 } from './sessionBindings.js';
+import { placeModelGroupRoute, runningSourceRow, type ModelGroupPlacementDeps } from './providerUseRoute.js';
 import { isModelGroupRecoverySource } from './recoveryPick.js';
 import { readModelGroupsConfigForSelected } from './store.js';
 
@@ -31,6 +32,7 @@ interface AlignmentRuntimePorts {
   now(): number;
   refresh(): Promise<void>;
   candidateFacts(route: ModelGroupRoute, options: ModelGroupCandidateFactsOptions): Promise<ModelGroupCandidateFacts[]>;
+  providerUseFor?: ModelGroupPlacementDeps['providerUseFor'];
   running(): ReadonlySet<string>;
   taskAccount?(sessionId: string, providerId: string): string | undefined;
   pendingTarget?(sessionId: string): PendingModelGroupTarget | null;
@@ -249,7 +251,7 @@ export function createModelGroupAlignmentRuntime(ports: AlignmentRuntimePorts) {
     const rows = rowsForRoute.filter(row => !row.remoteHostId);
     const live = ports.running();
     const effectiveRouteRevisions = new Map<string, string>();
-    const factsByRoute = new Map<string, Promise<{ route: ModelGroupRoute; facts: ModelGroupCandidateFacts[] }>>();
+    const factsByRoute = new Map<string, Promise<{ route: ModelGroupRoute; placed: ModelGroupRoute; facts: ModelGroupCandidateFacts[] }>>();
     const tasks = await Promise.all(rows.map(async (row): Promise<AlignmentTask | null> => {
       const { binding, pendingTarget, choice, baselineRoute, noopBaseline } = row;
       const activeAt = lastUsedAt(row);
@@ -270,13 +272,18 @@ export function createModelGroupAlignmentRuntime(ports: AlignmentRuntimePorts) {
       if (!reading) {
         const route = resolved.route;
         effectiveRouteRevisions.set(route.id, modelGroupAlignmentRevision(route));
-        reading = ports.candidateFacts(route, { cachedQuota: true }).then(facts => ({ route, facts }));
+        const { route: placed, notUsedHere } = placeModelGroupRoute(ports, route, config, { table: true, backups: false });
+        reading = ports.candidateFacts(placed, { cachedQuota: true, ...(notUsedHere.size ? { notUsedHere } : {}) })
+          .then(facts => ({ route, placed, facts }));
         factsByRoute.set(resolved.route.id, reading);
       }
-      const { route: effective, facts } = await reading;
-      const exactIndex = effective.candidates.findIndex(candidate => modelGroupSourceMatches(candidate, current));
-      const currentIndex = exactIndex >= 0 ? exactIndex : effective.candidates.findIndex(candidate =>
+      const { route: effective, placed, facts } = await reading;
+      const placedIndex = placed.candidates.findIndex(candidate => modelGroupSourceMatches(candidate, current));
+      const exactIndex = placedIndex >= 0 ? placedIndex : placed.candidates.findIndex(candidate =>
         !candidate.accountId && modelGroupSourceMatches(candidate, { ...current, accountId: undefined }));
+      const currentIndex = exactIndex >= 0 || !current.providerId || !current.model ? exactIndex : runningSourceRow(effective, {
+        ...current, agentKind: normalizeDbEngineKind(current.agentKind), providerId: current.providerId, model: current.model,
+      }, ports.providerUseFor);
       const currentCandidate = effective.candidates[currentIndex];
       const currentSource = currentCandidate && route.sourceKey(currentCandidate);
       const retiring = currentSource !== undefined && retiringKeys.has(currentSource);
@@ -288,7 +295,7 @@ export function createModelGroupAlignmentRuntime(ports: AlignmentRuntimePorts) {
         : null;
       const keepingClosedSource = currentCandidate?.off && modelGroupUsesAlignment(effective.strategy);
       const currentDisabled = !keepingClosedSource && disabledModelGroupNextTurn(config, binding.selection, current, now);
-      const nextCandidate = pendingTarget ? effective.candidates.find(candidate => modelGroupSourceMatches(candidate, pendingTarget))
+      const nextCandidate = pendingTarget ? effective.candidates[placed.candidates.findIndex(candidate => modelGroupSourceMatches(candidate, pendingTarget))]
         : planned ?? (!currentDisabled && !row.pendingChoice && (!currentCandidate?.off || keepingClosedSource) ? currentCandidate : undefined);
       const nextKey = nextCandidate ? route.sourceKey(nextCandidate) : null;
       const currentWindow = Math.max(row.contextWindow, facts[currentIndex]?.contextWindow ?? 0);
@@ -297,12 +304,13 @@ export function createModelGroupAlignmentRuntime(ports: AlignmentRuntimePorts) {
       for (const [index, candidate] of effective.candidates.entries()) {
         const key = route.sourceKey(candidate);
         if (key === nextKey || !sourceKeys.has(key)) continue;
+        const { agentDeviceId } = placed.candidates[index];
         if (!canMoveBetween(current, candidate)) blocked.push({ source: key, reason: 'engine' });
         else if (!modelGroupCandidateHasQuota(candidate, facts[index], now, effective)) blocked.push({ source: key, reason: 'unavailable' });
-        else if (!modelGroupAlignmentFitsContext(contextTokens, currentWindow, facts[index]?.contextWindow, !!candidate.agentDeviceId || candidate.agentKind === 'acp')) blocked.push({ source: key, reason: 'context' });
+        else if (!modelGroupAlignmentFitsContext(contextTokens, currentWindow, facts[index]?.contextWindow, !!agentDeviceId || candidate.agentKind === 'acp')) blocked.push({ source: key, reason: 'context' });
         else targets.push({
           source: key, key: modelGroupCandidateKey(candidate),
-          accountOnly: (candidate.agentDeviceId ?? null) === current.agentDeviceId && candidate.providerId === current.providerId && candidate.model === current.model
+          accountOnly: (agentDeviceId ?? null) === current.agentDeviceId && candidate.providerId === current.providerId && candidate.model === current.model
             && (candidate.accountId ?? null) !== (current.accountId ?? null),
         });
       }

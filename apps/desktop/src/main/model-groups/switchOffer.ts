@@ -22,7 +22,7 @@ import { parseScheduledModelBaseline } from '../../shared/scheduledModelBaseline
 import { usageModelSelection } from '../../shared/usageModelLabel.js';
 import { pickModelGroupCandidate, type ModelGroupCandidateFacts, type ModelGroupCandidateFactsOptions } from './pick.js';
 import { isModelGroupRecoverySource, isSameEngine, pickRecoveryCandidate, recoveryContext } from './recoveryPick.js';
-import type { SameAccountFailoverExpansion } from './sourceRoutes.js';
+import { placeModelGroupRoute, type ModelGroupPlacementDeps } from './providerUseRoute.js';
 import { modelGroupRouteFor } from '../../shared/modelGroupRouteFor.js';
 import type { ModelGroupSessionBinding } from './sessionBindings.js';
 
@@ -55,7 +55,8 @@ export interface ModelGroupSwitchOfferDeps {
   isShared(sessionId: string): boolean;
   hasGoal(sessionId: string): Promise<boolean>;
   config(): ModelGroupsConfig;
-  augmentFailoverRoute?(route: ModelGroupRoute, config: ModelGroupsConfig): SameAccountFailoverExpansion;
+  augmentFailoverRoute?: ModelGroupPlacementDeps['augmentFailoverRoute'];
+  providerUseFor?: ModelGroupPlacementDeps['providerUseFor'];
   candidateFacts(
     route: ModelGroupRoute,
     context?: ModelGroupResolveRequest['context'],
@@ -242,15 +243,17 @@ export async function computeModelGroupSwitchOffer(
 
   const sshHostId = row.remoteHostId || undefined;
   const restrictLocal = Boolean(sshHostId || recovery?.localOnly === true || recovery?.readOnlyLocal === true);
-  const augmented = !restrictLocal && deps.augmentFailoverRoute
-    ? deps.augmentFailoverRoute(target.route, config)
-    : { route: target.route, failoverCovers: undefined };
-  const { route, failoverCovers } = augmented;
   const excludeCurrentModel = recovery?.excludeCurrentModel === true || hint?.excludeCurrentModel === true;
   const accountUnavailable = recovery?.accountUnavailable ?? !excludeCurrentModel;
   const connectionUnreachable = recovery?.connectionUnreachable === true;
   const groupExhausted = recovery?.providerGroupExhausted === true || hint?.providerGroupExhausted === true;
   const blockedDelegatedOrigin = recovery?.providerGroupMemberBlocked === true && groupOriginBase !== null;
+  const { route, failoverCovers, notUsedHere } = placeModelGroupRoute(deps, target.route, config, {
+    table: !sshHostId && recovery?.readOnlyLocal !== true,
+    backups: !restrictLocal,
+    ...(isModelGroupAgentKind(current.agentKind)
+      ? { running: { ...(blockedDelegatedOrigin ? groupOriginBase : current), agentKind: current.agentKind } } : {}),
+  });
   const exhaustedGroup = groupExhausted && deps.readExhaustedProviderGroup
     ? await deps.readExhaustedProviderGroup(sessionId, current)
     : undefined;
@@ -347,10 +350,11 @@ export async function computeModelGroupSwitchOffer(
   }
 
   const context = recoveryContext(bindingMatchesCurrent ? storedBinding : null, recovery?.current ?? row, recovery);
-  const factsOptions = sshHostId || failoverCovers?.size
+  const factsOptions = sshHostId || failoverCovers?.size || notUsedHere.size
     ? {
         ...(sshHostId ? { sshHostId } : {}),
         ...(failoverCovers?.size ? { failoverCovers } : {}),
+        ...(notUsedHere.size ? { notUsedHere } : {}),
       }
     : undefined;
   const facts = await deps.candidateFacts(

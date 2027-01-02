@@ -6118,6 +6118,111 @@
         "custom": "Continue com configurações personalizadas. Você pode buscar modelos ou adicioná-los manualmente.",
         "configure": "Configurar provedor",
         "keepCustom": "Continuar com configurações personalizadas"
+      },
+      "use": {
+        "title": "Uso nos seus computadores",
+        "summaryDirect": "{{count}} direto",
+        "summaryDirectOne": "Direto em {{device}}",
+        "summaryVia": "{{count}} por meio de {{device}}",
+        "summaryOff": "{{count}} sem usar",
+        "unknownComputer": "Computador removido",
+        "thisComputer": "Este computador",
+        "listSeparator": ", ",
+        "choiceLabel": "Como {{device}} usa este provedor",
+        "choice": {
+          "direct": "Usar diretamente",
+          "via": "Usar por meio de {{device}}",
+          "off": "Não usar"
+        },
+        "status": {
+          "ready": "Pronto",
+          "needsLogin": "Requer login",
+          "needsKey": "Requer chave",
+          "notInstalled": "Não instalado",
+          "unreachable": "Não foi possível conectar",
+          "servingClosed": "Não aberto",
+          "offline": "Offline",
+          "viaUnavailable": "Esse computador não pode oferecê-lo agora",
+          "needsUpdate": "Atualização necessária",
+          "viaOffline": "{{device}} offline",
+          "viaNotOpen": "{{device}} não aberto"
+        },
+        "cannotDirect": {
+          "api": "Este computador não tem a configuração e a chave. Copie-as com o Assistente de Migração.",
+          "localModel": "Só {{device}} pode usá-lo diretamente",
+          "engine": "Este mecanismo não está instalado neste computador",
+          "subscription": "Esta conexão foi adicionada em outro computador e só pode ser usada por meio dele"
+        },
+        "confirm": {
+          "title": "Parar de usar diretamente em {{device}}?",
+          "description": "{{devices}} usam este provedor por meio deste computador. Eles também deixarão de funcionar e passarão para “Não usar”.",
+          "alsoOff": "Passar também para Não usar"
+        },
+        "refused": {
+          "unavailable": "Não é possível alterar agora. Tente mais tarde.",
+          "removed": "Este provedor foi excluído",
+          "not-direct": "Só é possível por meio de um computador que o use diretamente",
+          "cannot-direct": "Este computador não pode usá-lo diretamente",
+          "self": "Um computador não pode passar por si mesmo",
+          "rejected": "Não foi possível salvar. Tente novamente."
+        },
+        "viaNote": "Este computador usa este provedor por meio de {{device}}.",
+        "viaNoteSignIn": "Este computador usa esta assinatura por meio de {{device}}. Faça login aqui para passar ao uso direto.",
+        "signInHere": "Fazer login neste computador",
+        "autoOpened": "Ativado automaticamente porque {{devices}} o usam por meio deste computador. Será desativado quando nenhum computador o usar assim; se você mesmo ativou, continua ativado.",
+        "elsewhere": "Em outros computadores · {{count}}",
+        "elsewhereNote": "Este computador não o usa agora. Escolha abaixo como cada computador o usa.",
+        "switch": {
+          "title": "Sincronizar provedores e roteamento inteligente entre computadores",
+          "description": "Configure um provedor uma vez e use-o em todos os computadores da sua conta: diretamente, por meio de outro computador ou não usar. As configurações de roteamento inteligente também são sincronizadas. Ativar ou desativar aqui vale para todos os seus computadores, incluindo hosts na nuvem.",
+          "signedOut": "Disponível depois do login.",
+          "forced": "Este computador é controlado por uma configuração de inicialização e não pode ser alterado aqui.",
+          "writeFailed": "Não foi possível salvar. Tente novamente."
+        },
+        "keys": {
+          "title": "Sincronizar também as chaves de API",
+          "description": "As chaves trafegam criptografadas entre seus computadores e nunca ficam no servidor da conta. Aprove cada computador uma vez; chaves novas ou trocadas são atualizadas sozinhas depois. Logins de assinatura não são sincronizados.",
+          "noSecureStorage": "Este computador não tem armazenamento seguro do sistema disponível, então não é possível sincronizar chaves.",
+          "notApproved": "Este computador ainda não foi aprovado",
+          "notApprovedHint": "Um computador aprovado precisa estar online e permitir o controle remoto.",
+          "join": "Aprovar este computador",
+          "retry": "Tentar novamente",
+          "startOver": "Recomeçar aqui",
+          "startOverTitle": "Recomeçar a partir deste computador?",
+          "startOverDescription": "Use esta opção se um computador aprovado foi perdido ou reinstalado. Todas as aprovações anteriores são encerradas e os outros computadores precisarão comparar um código de novo. As chaves que já estão em cada computador permanecem.",
+          "asking": "Contatando um computador aprovado…",
+          "code": "Código {{code}}",
+          "compare": "Confira se “{{device}}” mostra o mesmo código. Só escolha “Igual” se for o mesmo.",
+          "waitingAllow": "Aguardando “{{device}}” permitir…",
+          "same": "Igual",
+          "different": "Diferente",
+          "failed": {
+            "no-computer": "Nenhum dos seus computadores aprovados está online. Abra um deles e tente novamente.",
+            "declined": "Não foi permitido ou o tempo acabou.",
+            "unavailable": "Não foi possível conectar a esse computador. Tente novamente.",
+            "remote-off": "O controle remoto está desligado nesse computador. Ligue-o e tente novamente.",
+            "outdated": "A versão do Cindy nesse computador é muito antiga. Atualize e tente novamente.",
+            "mismatch": "Os códigos não coincidem e a operação foi interrompida. Este computador não recebeu nenhuma chave."
+          },
+          "approved": "Aprovado. As chaves são atualizadas automaticamente",
+          "remove": "Remover",
+          "removeTitle": "Remover “{{device}}”?",
+          "removeDescription": "Ele não receberá novas chaves, mas as que já tem continuam nele. Se o computador foi perdido, troque as chaves em cada provedor.",
+          "allowTitle": "Dar suas chaves de API para “{{device}}”?",
+          "allowDescription": "Primeiro confira se “{{device}}” mostra o mesmo código. Ao permitir, ele recebe as chaves de todos os provedores sincronizados e se mantém atualizado.",
+          "allow": "Permitir",
+          "deny": "Recusar",
+          "entry": {
+            "synced": "A chave é sincronizada entre seus computadores aprovados",
+            "waiting": "A chave ainda não chegou. Continuará quando um computador que a tem estiver online",
+            "remote-off": "A chave ainda não está aqui: o controle remoto está desativado neste computador e no que tem a chave. Ative em um dos dois para continuar",
+            "own": "Este computador usa a própria chave, diferente da sincronizada",
+            "excluded": "A chave deste provedor não é sincronizada"
+          },
+          "useSynced": "Usar a sincronizada",
+          "exclude": "Não sincronizar",
+          "include": "Sincronizar de novo"
+        }
       }
     },
     "experimental": {
@@ -20042,6 +20147,11 @@
         "badgeDefault": "Padrão",
         "badgeAuto": "Auto",
         "badgeFollow": "Segue"
+      },
+      "providerUse": {
+        "offline": "{{device}} offline",
+        "notOpen": "{{device}} não aberto",
+        "unavailable": "{{device}} indisponível"
       }
     },
     "permissionSelector": {
@@ -31072,6 +31182,7 @@
       "standby": "Não foi escolhida desta vez",
       "standbyQuota": "Restam {{left}}% da cota, que só é redefinida {{reset}}, por isso fica reservada para depois",
       "off": "Desativada nesta rota",
+      "notUsedHere": "Não usado neste computador",
       "unavailable": "Sem conexão, ou este modelo não pode ser escolhido agora",
       "limited": "Sem cota",
       "limitedUntil": "Sem cota até {{reset}}",

@@ -15,6 +15,19 @@ vi.mock('react-i18next', async (importOriginal) => ({
 const toastError = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/toast', () => ({ toast: { error: toastError, success: vi.fn() } }));
 vi.mock('@/lib/scrollbarAutoHide', () => ({ flashScrollbar: () => {} }));
+const providerUse = vi.hoisted(() => ({ entryFor: null as string | null, asked: [] as Array<string | null | undefined> }));
+vi.mock('@/hooks/useProviderUseView', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/hooks/useProviderUseView')>()),
+  useProviderUseEntry: (providerId: string | null | undefined) => {
+    providerUse.asked.push(providerId);
+    return providerId && providerId === providerUse.entryFor
+      ? { view: { selfDeviceId: 'studio' }, entry: { key: 'use-entry' } }
+      : { view: null, entry: null };
+  },
+}));
+vi.mock('../ProviderUsePanel', () => ({
+  ProviderUseSection: ({ entry }: { entry: { key: string } }) => <div data-testid="provider-use-section">{entry.key}</div>,
+}));
 
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
 import type { PluginEngineView } from '../../../../shared/pluginEngines';
@@ -88,11 +101,23 @@ async function chooseFromMenu(item: string) {
 
 afterEach(() => {
   cleanup();
+  providerUse.entryFor = null;
+  providerUse.asked = [];
   vi.unstubAllGlobals();
   toastError.mockReset();
 });
 
 describe('plugin providers in the provider list', () => {
+  it('opens the cross-computer usage table from the plugin provider detail, unless the provider is turned off', () => {
+    const view = engine({ name: 'Antigravity' });
+    providerUse.entryFor = view.providerId;
+    const shown = renderDetail(view);
+    expect(screen.getByTestId('provider-use-section').textContent).toBe('use-entry');
+    expect(providerUse.asked).toContain(view.providerId);
+    shown.updateView({ ...view, suspended: true });
+    expect(screen.queryByTestId('provider-use-section')).toBeNull();
+  });
+
   it('manages reasoning and visibility in the Antigravity model settings', async () => {
     const api = stubApi();
     const engineView = engine({ name: 'Antigravity', models: [{ id: 'gemini', displayName: 'Gemini', efforts: ['low', 'high'], defaultEffort: 'high' }],

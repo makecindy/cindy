@@ -187,7 +187,13 @@ import { modelCatalogKey, parseModelCatalogKey, type ControlledModelFavoriteSour
 import { RemoteSourceMark } from '@/components/icons/RemoteSourceMark';
 import { RouteSourceMark } from '@/components/icons/RouteSourceMark';
 import { buildUnifiedRail, remoteAgentProviders, type UnifiedRowConfig } from './unifiedModelSelection';
-import { readDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
+import { buildUnavailableViaSources } from './providerUseSelector';
+import {
+  readDeviceLinkDeviceList,
+  useDeviceLinkDeviceList,
+  useDeviceLinkDeviceListAuthoritative,
+} from '@/features/device-link/useDeviceLinkDeviceList';
+import { useProviderUseView } from '@/hooks/useProviderUseView';
 import { remoteModelVersionMismatch } from '@cindy/maker-shared/agent-input-projection';
 import {
   collectRemoteProviderGroups,
@@ -1820,6 +1826,21 @@ function ModelSelectorContentView({
   const favoriteModelGroupCount = useFavoriteModelGroupCount(
     modelGroups?.config ?? MODEL_GROUPS_DEFAULTS,
     preferenceStore?.modelGroupFavorites?.items,
+  );
+  const localProviderUseEnabled = pickerOpen && !homeDeviceId && !remoteAgent?.catalogHostDeviceId && !deviceIdProp;
+  const providerUseView = useProviderUseView(localProviderUseEnabled);
+  const deviceLinkList = useDeviceLinkDeviceList();
+  const deviceLinkAuthoritative = useDeviceLinkDeviceListAuthoritative();
+  const unavailableViaSources = useMemo(
+    () => (localProviderUseEnabled
+      ? buildUnavailableViaSources({
+          view: providerUseView,
+          deviceList: deviceLinkList,
+          authoritative: deviceLinkAuthoritative,
+          t,
+        })
+      : []),
+    [localProviderUseEnabled, providerUseView, deviceLinkList, deviceLinkAuthoritative, t],
   );
   const remoteAgentUnavailableDeviceIds = useMemo(
     () =>
@@ -3702,6 +3723,7 @@ function ModelSelectorContentView({
             }
             {...(modelMemory ? { modelMemory } : {})}
             {...(preferenceStore ? { preferenceStore } : {})}
+            {...(unavailableViaSources.length > 0 ? { unavailableViaSources } : {})}
             {...(remoteAgent && remoteAgentLocalRailItems
               ? {
                   remoteSources: {

@@ -18,6 +18,14 @@ import {
   ProviderOwnComputersStatus,
   ProviderRunLocationSubtitle,
 } from './ProviderRunLocationRow';
+import {
+  ProviderUseAutoOpenedNote,
+  ProviderUseElsewhereDetail,
+  ProviderUseElsewhereGroup,
+  ProviderUseSection,
+  ProviderUseViaNote,
+} from './ProviderUsePanel';
+import { providerUseActive, useProviderUseEntry, useProviderUseView } from '@/hooks/useProviderUseView';
 import { providerSpeechSetup, providerRealtimeSetup } from '../../../shared/speechProviderSetup';
 import { SubscriptionFastSetting } from '@/features/provider-share/SubscriptionFastSetting';
 import { CodexResetCredits } from '../status/CodexResetCredits';
@@ -253,10 +261,11 @@ function RemoteProviderAccessRow({
   onManageShare: () => void;
   poolName?: string;
 }) {
-  const { api: pageApi, hooks: pageHooks } = useProvidersPageSource();
+  const { api: pageApi, hooks: pageHooks, target } = useProvidersPageSource();
   const { t } = useTranslation();
   const navigate = useNavigate();
   const localGroups = pageHooks.useLocalProviderGroupsState();
+  const providerUse = useProviderUseEntry(target.kind === 'local' && provider.remoteInvocationEnabled === true ? provider.id : null);
   const [enabled, setEnabled] = useState(provider.remoteInvocationEnabled === true);
   const [busy, setBusy] = useState(false);
   useEffect(() => {
@@ -299,6 +308,9 @@ function RemoteProviderAccessRow({
             t('settings.providers.detail.remoteAccess.description')
           )}
         </span>
+        {enabled && providerUse.entry && providerUse.view ? (
+          <ProviderUseAutoOpenedNote entry={providerUse.entry} view={providerUse.view} />
+        ) : null}
       </div>
       <div className="ml-auto flex shrink-0 items-center gap-3">
         <ProviderShareEntryButton
@@ -706,6 +718,7 @@ function DetailHeader({
   const taskHeader = useProviderTaskHeader(provider ? taskUsage ?? undefined : undefined, { providerName: provider ? providerDisplayName(provider, t) : title });
   const management = useProviderManagement(provider);
   const borrowing = pageHooks.useProviderBorrow(provider).borrowed !== null;
+  const providerUse = useProviderUseEntry(target.kind === 'local' && can('runLocation') ? provider?.id : null);
   const canRename = can('rename') && !!provider && provider.id !== 'xd' && !isOrganizationManagedProvider(provider);
   const resolvedDelete = !can('remove')
     ? undefined
@@ -792,7 +805,7 @@ function DetailHeader({
       <ProviderAccountHeader
         icon={provider && (isProviderConnectionIcon(provider.logoKind) || provider.customIcon) ? providerIcon(provider, 18) : icon}
         title={provider ? providerDisplayName(provider, t) : title}
-        subtitle={provider && can('runLocation') ? (
+        subtitle={provider && can('runLocation') && !providerUse.entry ? (
           <ProviderRunLocationSubtitle
             provider={provider}
             subtitle={`${subtitle}${singleAgentNote ? ` · ${singleAgentNote}` : ''}`}
@@ -937,7 +950,19 @@ function DetailHeader({
         ref={detailScrollRef}
         className="flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden overflow-y-auto overscroll-contain [&>*]:shrink-0"
       >
+        {provider && providerUse.entry && providerUse.view ? (
+          <ProviderUseViaNote
+            key={`use-via:${provider.id}`}
+            provider={provider}
+            entry={providerUse.entry}
+            view={providerUse.view}
+            {...(primaryAction && !primaryAction.disabled ? { signIn: primaryAction.onClick } : {})}
+          />
+        ) : null}
         {shownDetail && <div className="px-5 pb-4">{shownDetail}</div>}
+        {provider && providerUse.entry && providerUse.view ? (
+          <ProviderUseSection key={`use:${provider.id}`} entry={providerUse.entry} view={providerUse.view} />
+        ) : null}
         {provider?.subscriptionFastPolicy && can('modelSettings') && <div className="px-5 pb-4"><SubscriptionFastSetting key={provider.id} provider={provider} deviceId={target.kind === 'remote' ? target.deviceId : undefined} /></div>}
         {accountList && subscriptionPool && subscriptionKind && (
           <SubscriptionAccountsSection
@@ -2639,6 +2664,12 @@ export function ProvidersSection({ routing = false, onRoutingChange, routingFall
   const retainingInvitationRef = useRef<{ invitation: ProviderShareInvitation; epoch: number } | null>(null);
   retainingInvitationRef.current = retainingInvitation;
   const [selectedRemoteKey, setSelectedRemoteKey] = useState<string | null>(null);
+  const [selectedUseKey, setSelectedUseKey] = useState<string | null>(null);
+  const providerUseView = useProviderUseView(target.kind === 'local' && can('runLocation'));
+  const activeProviderUse = target.kind === 'local' && providerUseActive(providerUseView) ? providerUseView : null;
+  const selectedUseEntry = selectedUseKey && activeProviderUse
+    ? activeProviderUse.entries.find((entry) => entry.key === selectedUseKey && !entry.localProviderId) ?? null
+    : null;
   const { received: receivedShares, loaded: receivedSharesLoaded, retryCatalogShareIds } = pageHooks.useProviderShareReceived();
   const receivedSharesRef = useRef(receivedShares);
   receivedSharesRef.current = receivedShares;
@@ -2689,11 +2720,12 @@ export function ProvidersSection({ routing = false, onRoutingChange, routingFall
     ? remotePluginEngines.find((entry) => entry.key === selectedEngineKey) ?? null
     : null;
   const otherDeviceSelected = selectedShare !== null || selectedInvitation !== null || retryCatalogShareId !== null || selectedRemote !== null || selectedEngine !== null
-    || selectedRemoteEngine !== null;
+    || selectedRemoteEngine !== null || selectedUseEntry !== null;
   const selectProvider = useCallback((providerId: string) => {
     selectionEpochRef.current += 1;
     setShareTarget(null);
     setRailOpen(false);
+    setSelectedUseKey(null);
     setSelectedShareId(null);
     setSelectedInvitationId(null);
     setRetainingInvitation(null);
@@ -2706,6 +2738,7 @@ export function ProvidersSection({ routing = false, onRoutingChange, routingFall
     selectionEpochRef.current += 1;
     setShareTarget(null);
     setRailOpen(false);
+    setSelectedUseKey(null);
     setSelectedInvitationId(null);
     setRetainingInvitation(null);
     setPendingAcceptedShare(null);
@@ -2717,6 +2750,7 @@ export function ProvidersSection({ routing = false, onRoutingChange, routingFall
     selectionEpochRef.current += 1;
     setShareTarget(null);
     setRailOpen(false);
+    setSelectedUseKey(null);
     setSelectedShareId(null);
     setRetainingInvitation(null);
     setPendingAcceptedShare(null);
@@ -2728,6 +2762,7 @@ export function ProvidersSection({ routing = false, onRoutingChange, routingFall
     selectionEpochRef.current += 1;
     setShareTarget(null);
     setRailOpen(false);
+    setSelectedUseKey(null);
     setSelectedShareId(null);
     setSelectedInvitationId(null);
     setRetainingInvitation(null);
@@ -2739,6 +2774,7 @@ export function ProvidersSection({ routing = false, onRoutingChange, routingFall
     selectionEpochRef.current += 1;
     setShareTarget(null);
     setRailOpen(false);
+    setSelectedUseKey(null);
     setSelectedShareId(null);
     setSelectedInvitationId(null);
     setRetainingInvitation(null);
@@ -4165,6 +4201,25 @@ export function ProvidersSection({ routing = false, onRoutingChange, routingFall
               />}
               {renderRailStateGroup('hidden', hiddenLocalProviders, hiddenRemoteProviders, hiddenEngines, hiddenRemoteEngines)}
               {renderRailStateGroup('suspended', suspendedLocalProviders, suspendedRemoteProviders, suspendedEngines, suspendedRemoteEngines)}
+              {activeProviderUse ? (
+                <ProviderUseElsewhereGroup
+                  view={activeProviderUse}
+                  selectedKey={hideProviderSelection ? null : selectedUseEntry?.key ?? null}
+                  onOpen={(entry) => {
+                    selectionEpochRef.current += 1;
+                    setShareTarget(null);
+                    setFocusedModel(null);
+                    setRailOpen(false);
+                    setSelectedShareId(null);
+                    setSelectedInvitationId(null);
+                    setRetainingInvitation(null);
+                    setPendingAcceptedShare(null);
+                    setSelectedRemoteKey(null);
+                    setSelectedEngineKey(null);
+                    setSelectedUseKey(entry.key);
+                  }}
+                />
+              ) : null}
             </div>
             {(can('setup') || can('fileImport') || can('localAppImport')) && (
             <div id={providersSettings.addProvider.targetId}
@@ -4221,6 +4276,8 @@ export function ProvidersSection({ routing = false, onRoutingChange, routingFall
             key={
               selectedInvitation
                 ? `invitation:${selectedInvitation.memberId}`
+                : selectedUseEntry
+                ? `use:${selectedUseEntry.key}`
                 : selectedShare || retryCatalogShareId
                 ? `share:${selectedShare?.shareId ?? retryCatalogShareId}`
                 : selectedRemote
@@ -4250,6 +4307,8 @@ export function ProvidersSection({ routing = false, onRoutingChange, routingFall
                 onAccepted={handleInvitationAccepted}
                 onDeclined={handleInvitationDeclined}
               />
+            ) : selectedUseEntry && activeProviderUse ? (
+              <ProviderUseElsewhereDetail entry={selectedUseEntry} view={activeProviderUse} />
             ) : selectedShare ? (
               <ProviderShareReceivedDetail share={selectedShare} displayShares={displayShares} taskUsage={selectedTaskUsage} />
             ) : retryCatalogShareId ? (

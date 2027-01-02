@@ -6040,6 +6040,111 @@
         "custom": "Fahre mit benutzerdefinierten Einstellungen fort. Du kannst Modelle abrufen oder manuell hinzufügen.",
         "configure": "Anbieter konfigurieren",
         "keepCustom": "Mit benutzerdefinierten Einstellungen fortfahren"
+      },
+      "use": {
+        "title": "Auf deinen Computern",
+        "summaryDirect": "{{count}} direkt",
+        "summaryDirectOne": "Direkt auf {{device}}",
+        "summaryVia": "{{count}} über {{device}}",
+        "summaryOff": "{{count}} aus",
+        "unknownComputer": "Entfernter Computer",
+        "thisComputer": "Dieser Computer",
+        "listSeparator": ", ",
+        "choiceLabel": "Wie {{device}} diesen Anbieter nutzt",
+        "choice": {
+          "direct": "Direkt nutzen",
+          "via": "Über {{device}} nutzen",
+          "off": "Nicht nutzen"
+        },
+        "status": {
+          "ready": "Bereit",
+          "needsLogin": "Anmeldung nötig",
+          "needsKey": "Schlüssel nötig",
+          "notInstalled": "Nicht installiert",
+          "unreachable": "Keine Verbindung",
+          "servingClosed": "Nicht freigegeben",
+          "offline": "Offline",
+          "viaUnavailable": "Dieser Computer kann ihn gerade nicht bereitstellen",
+          "needsUpdate": "Update erforderlich",
+          "viaOffline": "{{device}} offline",
+          "viaNotOpen": "{{device}} nicht freigegeben"
+        },
+        "cannotDirect": {
+          "api": "Auf diesem Computer fehlen Einstellungen und Schlüssel. Übertrage sie mit dem Migrationsassistenten.",
+          "localModel": "Nur {{device}} kann es direkt nutzen",
+          "engine": "Diese Engine ist auf diesem Computer nicht installiert",
+          "subscription": "Diese Verbindung wurde auf einem anderen Computer hinzugefügt und lässt sich nur über ihn nutzen"
+        },
+        "confirm": {
+          "title": "Auf {{device}} nicht mehr direkt nutzen?",
+          "description": "{{devices}} nutzen diesen Anbieter über diesen Computer. Sie funktionieren dann auch nicht mehr und werden ebenfalls auf „Nicht nutzen“ gesetzt.",
+          "alsoOff": "Ebenfalls auf Nicht nutzen setzen"
+        },
+        "refused": {
+          "unavailable": "Das lässt sich gerade nicht ändern. Versuche es später erneut.",
+          "removed": "Dieser Anbieter wurde gelöscht",
+          "not-direct": "Nur über einen Computer möglich, der ihn direkt nutzt",
+          "cannot-direct": "Dieser Computer kann ihn nicht direkt nutzen",
+          "self": "Ein Computer kann nicht über sich selbst gehen",
+          "rejected": "Speichern fehlgeschlagen. Versuche es erneut."
+        },
+        "viaNote": "Dieser Computer nutzt diesen Anbieter über {{device}}.",
+        "viaNoteSignIn": "Dieser Computer nutzt dieses Abo über {{device}}. Melde dich hier an, dann wird auf direkte Nutzung umgestellt.",
+        "signInHere": "Auf diesem Computer anmelden",
+        "autoOpened": "Automatisch eingeschaltet, weil {{devices}} ihn über diesen Computer nutzen. Es schaltet sich wieder aus, wenn kein Computer ihn mehr so nutzt; was du selbst eingeschaltet hast, bleibt an.",
+        "elsewhere": "Auf anderen Computern · {{count}}",
+        "elsewhereNote": "Dieser Computer nutzt ihn gerade nicht. Wähle unten für jeden Computer, wie er ihn nutzt.",
+        "switch": {
+          "title": "Anbieter und smartes Routing zwischen Computern synchronisieren",
+          "description": "Richte einen Anbieter einmal ein und nutze ihn auf jedem Computer deines Kontos: direkt, über einen anderen Computer oder gar nicht. Die Einstellungen für smartes Routing werden ebenfalls synchronisiert. Ein- oder Ausschalten gilt hier für alle deine Computer, auch Cloud-Hosts.",
+          "signedOut": "Nach der Anmeldung verfügbar.",
+          "forced": "Dieser Computer wird über eine Starteinstellung gesteuert und lässt sich hier nicht ändern.",
+          "writeFailed": "Speichern fehlgeschlagen. Versuche es erneut."
+        },
+        "keys": {
+          "title": "API-Schlüssel mitsynchronisieren",
+          "description": "Schlüssel werden verschlüsselt zwischen deinen Computern übertragen und nie auf dem Kontoserver gespeichert. Bestätige jeden Computer einmal; neue und ersetzte Schlüssel werden danach automatisch aktualisiert. Abo-Anmeldungen werden nicht synchronisiert.",
+          "noSecureStorage": "Auf diesem Computer ist kein sicherer Systemspeicher verfügbar. Schlüssel können nicht synchronisiert werden.",
+          "notApproved": "Dieser Computer ist noch nicht bestätigt",
+          "notApprovedHint": "Ein bestätigter Computer muss online sein und Fernsteuerung erlauben.",
+          "join": "Diesen Computer bestätigen",
+          "retry": "Erneut versuchen",
+          "startOver": "Hier neu beginnen",
+          "startOverTitle": "Von diesem Computer aus neu beginnen?",
+          "startOverDescription": "Für den Fall, dass ein freigegebener Computer verloren ging oder neu installiert wurde. Alle bisherigen Freigaben enden, und deine anderen Computer müssen erneut einen Code vergleichen. Schlüssel, die schon auf den Computern sind, bleiben dort.",
+          "asking": "Bestätigter Computer wird kontaktiert …",
+          "code": "Code {{code}}",
+          "compare": "Prüfe, ob „{{device}}“ denselben Code zeigt. Wähle nur dann „Gleich“.",
+          "waitingAllow": "Warten, bis „{{device}}“ es erlaubt …",
+          "same": "Gleich",
+          "different": "Anders",
+          "failed": {
+            "no-computer": "Keiner deiner bestätigten Computer ist online. Öffne einen und versuche es erneut.",
+            "declined": "Es wurde nicht erlaubt oder die Zeit ist abgelaufen.",
+            "unavailable": "Der Computer war nicht erreichbar. Versuche es erneut.",
+            "remote-off": "Auf diesem Computer ist die Fernsteuerung aus. Schalte sie ein und versuche es erneut.",
+            "outdated": "Cindy ist auf diesem Computer zu alt. Aktualisiere es und versuche es erneut.",
+            "mismatch": "Die Codes stimmen nicht überein, der Vorgang wurde gestoppt. Dieser Computer hat keine Schlüssel erhalten."
+          },
+          "approved": "Bestätigt. Schlüssel werden automatisch aktualisiert",
+          "remove": "Entfernen",
+          "removeTitle": "„{{device}}“ entfernen?",
+          "removeDescription": "Er erhält keine neuen Schlüssel mehr, vorhandene bleiben dort. Ist der Computer verloren, ersetze die Schlüssel bei den Anbietern.",
+          "allowTitle": "Deine API-Schlüssel an „{{device}}“ geben?",
+          "allowDescription": "Prüfe zuerst, ob „{{device}}“ denselben Code zeigt. Danach erhält er die Schlüssel aller synchronisierten Anbieter und bleibt aktuell.",
+          "allow": "Erlauben",
+          "deny": "Ablehnen",
+          "entry": {
+            "synced": "Der Schlüssel wird zwischen deinen bestätigten Computern synchronisiert",
+            "waiting": "Der Schlüssel ist noch nicht da. Es geht weiter, sobald ein Computer mit dem Schlüssel online ist",
+            "remote-off": "Schlüssel noch nicht da: Die Fernsteuerung ist auf diesem Computer und auf dem mit dem Schlüssel ausgeschaltet. Schalte sie auf einem von beiden ein, um fortzufahren",
+            "own": "Dieser Computer nutzt einen eigenen Schlüssel, der vom synchronisierten abweicht",
+            "excluded": "Der Schlüssel dieses Anbieters wird nicht synchronisiert"
+          },
+          "useSynced": "Synchronisierten verwenden",
+          "exclude": "Nicht synchronisieren",
+          "include": "Wieder synchronisieren"
+        }
       }
     },
     "experimental": {
@@ -19831,6 +19936,11 @@
         "badgeDefault": "Standard",
         "badgeAuto": "Auto",
         "badgeFollow": "Folgt"
+      },
+      "providerUse": {
+        "offline": "{{device}} offline",
+        "notOpen": "{{device}} nicht freigegeben",
+        "unavailable": "{{device}} nicht verfügbar"
       }
     },
     "permissionSelector": {
@@ -30679,6 +30789,7 @@
       "standby": "Diesmal nicht an der Reihe",
       "standbyQuota": "Noch {{left}} % Kontingent, Zurücksetzung erst am {{reset}} – wird aufgespart",
       "off": "In dieser Route deaktiviert",
+      "notUsedHere": "Auf diesem Computer nicht verwendet",
       "unavailable": "Nicht verbunden, oder dieses Modell ist gerade nicht wählbar",
       "limited": "Kontingent aufgebraucht",
       "limitedUntil": "Kontingent aufgebraucht bis {{reset}}",

@@ -1,5 +1,6 @@
 export const PROVIDER_LIST_INDEX_KEY = 'providers.index.v1';
 export const PROVIDER_USE_HEADER_KEY = 'providers.use.v1';
+export const PROVIDER_SYNC_SWITCH_KEY = 'providers.sync.v1';
 const DEFINITION_KEY_PREFIX = 'providers.def.v1:';
 const USE_COLUMN_KEY_PREFIX = 'providers.use.v1:';
 const DEVICE_STATUS_KEY_PREFIX = 'providers.status.v1:';
@@ -70,6 +71,24 @@ export function providerSyncValueBytes(value: unknown): number {
     } else bytes += 3;
   }
   return bytes;
+}
+
+export interface ProviderSyncSwitch {
+  on: boolean;
+  updatedAt: number;
+  updatedBy?: string;
+}
+
+export function parseProviderSyncSwitch(raw: unknown): ProviderSyncSwitch | null {
+  const doc = openVersioned(raw);
+  if (!doc || doc === 'unsupported' || typeof doc.on !== 'boolean') return null;
+  const updatedAt = time(doc.updatedAt);
+  if (!updatedAt) return null;
+  return { on: doc.on, updatedAt, ...(isProviderDeviceId(doc.updatedBy) ? { updatedBy: doc.updatedBy } : {}) };
+}
+
+export function providerSyncSwitchValue(on: boolean, at: number, by: string | null): Record<string, unknown> {
+  return { v: 1, on, updatedAt: at, ...(by && isProviderDeviceId(by) ? { updatedBy: by } : {}) };
 }
 
 export type ProviderEntryKind = 'builtin' | 'api' | 'subscription' | 'local-model' | 'plugin-engine';
@@ -342,7 +361,7 @@ export interface ProviderUseFacts {
   statuses?: Readonly<Record<string, ProviderDeviceStatus | null | undefined>>;
 }
 
-export type ProviderUseSource = 'cell' | 'pending' | 'device-default' | 'kind-default' | 'removed';
+export type ProviderUseSource = 'cell' | 'device-default' | 'kind-default' | 'removed';
 
 export type ProviderUseIssue =
   | 'unsupported'
@@ -353,7 +372,6 @@ export interface EffectiveProviderUse {
   mode: ProviderUseMode;
   via: string[];
   source: ProviderUseSource;
-  pending: boolean;
   issue?: ProviderUseIssue;
 }
 
@@ -361,13 +379,17 @@ interface BaseUse {
   mode: ProviderUseMode;
   listed: readonly string[];
   source: ProviderUseSource;
-  pending?: true;
+  otherwise?: 'direct' | 'off';
   issue?: ProviderUseIssue;
 }
 
-function statusReady(facts: ProviderUseFacts, entryKey: string, deviceId: string): boolean {
-  const code = own(own(facts.statuses, deviceId)?.entries, entryKey);
-  return code === 'ready' || code === 'serving-closed';
+function statusCode(facts: ProviderUseFacts, entryKey: string, deviceId: string): ProviderDeviceStatusCode | undefined {
+  return own(own(facts.statuses, deviceId)?.entries, entryKey);
+}
+
+
+function openOn(facts: ProviderUseFacts, entryKey: string, deviceId: string): boolean {
+  return statusCode(facts, entryKey, deviceId) === 'ready';
 }
 
 function localModelElsewhere(entry: ProviderListEntry | undefined, deviceId: string): boolean {
@@ -391,24 +413,20 @@ function baseUse(facts: ProviderUseFacts, entryKey: string, deviceId: string): B
     return explicit(cell, 'cell');
   }
 
-  if (entry?.origin.migrated && entry.origin.deviceId !== deviceId && own(facts.table.devices, deviceId)?.legacy) {
-    return { mode: 'off', listed: [], source: 'pending', pending: true };
-  }
-
   const fallback = own(facts.table.deviceDefaults, deviceId);
   if (fallback && !(fallback.mode === 'direct' && localModelElsewhere(entry, deviceId))) {
     return explicit(fallback, 'device-default');
   }
 
-  if (!entry || entry.kind === 'api') return { mode: 'direct', listed: [], source: 'kind-default' };
-  if (entry.kind === 'local-model') {
+  if (entry?.kind === 'local-model') {
     return entry.homeDeviceId === deviceId
       ? { mode: 'direct', listed: [], source: 'kind-default' }
       : { mode: 'via', listed: [entry.homeDeviceId!], source: 'kind-default' };
   }
-  return statusReady(facts, entryKey, deviceId)
-    ? { mode: 'direct', listed: [], source: 'kind-default' }
-    : { mode: 'via', listed: [], source: 'kind-default' };
+  const code = statusCode(facts, entryKey, deviceId);
+  if (code === undefined || code === 'not-installed') return { mode: 'via', listed: [], source: 'kind-default', otherwise: 'off' };
+  if (code === 'needs-login') return { mode: 'via', listed: [], source: 'kind-default', otherwise: 'direct' };
+  return { mode: 'direct', listed: [], source: 'kind-default' };
 }
 
 function byRegistration(table: ProviderUseTable): (a: string, b: string) => number {
@@ -418,11 +436,18 @@ function byRegistration(table: ProviderUseTable): (a: string, b: string) => numb
   };
 }
 
-function viaCandidates(facts: ProviderUseFacts, entryKey: string, deviceId: string, listed: readonly string[]): string[] {
+function viaCandidates(
+  facts: ProviderUseFacts,
+  entryKey: string,
+  deviceId: string,
+  listed: readonly string[],
+  open = false,
+): string[] {
   const usable = (candidate: string): boolean =>
     candidate !== deviceId &&
     own(facts.table.devices, candidate) !== undefined &&
-    baseUse(facts, entryKey, candidate).mode === 'direct';
+    baseUse(facts, entryKey, candidate).mode === 'direct' &&
+    (!open || openOn(facts, entryKey, candidate));
   if (listed.length > 0) return listed.filter((candidate, at) => listed.indexOf(candidate) === at && usable(candidate));
   return Object.keys(facts.table.devices).filter(usable).sort(byRegistration(facts.table));
 }
@@ -438,16 +463,30 @@ export function effectiveProviderUse(
       mode: base.mode,
       via: [],
       source: base.source,
-      pending: base.pending === true,
       ...(base.issue ? { issue: base.issue } : {}),
     };
   }
-  const via = viaCandidates(facts, entryKey, deviceId, base.listed);
-  if (via.length > 0) return { mode: 'via', via, source: base.source, pending: false };
-  if (base.source === 'kind-default' && base.listed.length === 0) {
-    return { mode: 'direct', via: [], source: 'kind-default', pending: false };
+  const fallback = base.source === 'kind-default';
+  const via = viaCandidates(facts, entryKey, deviceId, base.listed, fallback);
+  if (via.length > 0) return { mode: 'via', via, source: base.source };
+  if (fallback) return { mode: base.otherwise ?? 'off', via: [], source: 'kind-default' };
+  return { mode: 'via', via: [], source: base.source, issue: 'via-unavailable' };
+}
+
+export function providerUseViaDemand(
+  facts: ProviderUseFacts,
+  entryKey: string,
+  deviceId: string,
+): { deviceIds: string[]; latest: number } {
+  const deviceIds: string[] = [];
+  let latest = 0;
+  for (const [other, cell] of Object.entries(own(facts.table.cells, entryKey) ?? {})) {
+    if (other === deviceId || cell.unsupported || cell.mode !== 'via' || !(cell.via ?? []).includes(deviceId)) continue;
+    if (own(facts.table.devices, other) === undefined) continue;
+    deviceIds.push(other);
+    latest = Math.max(latest, cell.updatedAt);
   }
-  return { mode: 'via', via: [], source: base.source, pending: false, issue: 'via-unavailable' };
+  return { deviceIds: deviceIds.sort(byRegistration(facts.table)), latest };
 }
 
 export type ProviderViaBlock = 'offline' | 'closed' | 'not-ready' | 'outdated';

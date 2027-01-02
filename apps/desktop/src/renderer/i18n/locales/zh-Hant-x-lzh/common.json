@@ -5978,6 +5978,111 @@
         "custom": "續自訂之設，可取模型清單或親增之。",
         "configure": "往設之",
         "keepCustom": "續自訂"
+      },
+      "use": {
+        "title": "用於何機",
+        "summaryDirect": "{{count}} 機直用",
+        "summaryDirectOne": "{{device}} 直用",
+        "summaryVia": "{{count}} 機借 {{device}} 用",
+        "summaryOff": "{{count}} 機不用",
+        "unknownComputer": "已去之機",
+        "thisComputer": "此機",
+        "listSeparator": "、",
+        "choiceLabel": "{{device}} 何以用此供方",
+        "choice": {
+          "direct": "直用",
+          "via": "借 {{device}} 用",
+          "off": "不用"
+        },
+        "status": {
+          "ready": "已備",
+          "needsLogin": "待登門",
+          "needsKey": "待密鑰",
+          "notInstalled": "未裝",
+          "unreachable": "不通",
+          "servingClosed": "未開",
+          "offline": "離線",
+          "viaUnavailable": "彼機今不可用",
+          "needsUpdate": "須更版本",
+          "viaOffline": "{{device}} 離線",
+          "viaNotOpen": "{{device}} 未開放"
+        },
+        "cannotDirect": {
+          "api": "此機無其配置與密鑰，可以遷移助理錄之",
+          "localModel": "唯 {{device}} 可直用",
+          "engine": "此機未裝此引擎",
+          "subscription": "此乃他機另增之連，唯借彼機用"
+        },
+        "confirm": {
+          "title": "{{device}} 改為不直用乎？",
+          "description": "{{devices}} 方借之用此供方。改之則彼亦不可用，當並改為「不用」。",
+          "alsoOff": "並改為不用"
+        },
+        "refused": {
+          "unavailable": "今不可改，稍後再試",
+          "removed": "此供方已刪",
+          "not-direct": "唯可借直用之機",
+          "cannot-direct": "此機不可直用之",
+          "self": "不可借己而用",
+          "rejected": "未能存，請再試"
+        },
+        "viaNote": "此機借 {{device}} 用此供方。",
+        "viaNoteSignIn": "此機借 {{device}} 用此訂閱。於此機登門後，改為直用。",
+        "signInHere": "於此機登門",
+        "autoOpened": "{{devices}} 方借此機用之，故自開。無機復借此機，則自閉；汝自開者，不閉。",
+        "elsewhere": "他機所有 · {{count}}",
+        "elsewhereNote": "此機今未用之。可於下擇各機之用法。",
+        "switch": {
+          "title": "供方與智慧路由通諸機",
+          "description": "供方一設，帳號諸機皆可用：各機或直用、或借他機、或不用。智慧路由之設亦隨之同步。於此開閉，帳號諸機（含雲主機）皆隨之。",
+          "signedOut": "登門後可用。",
+          "forced": "此機由啟動參數所制，此處不可改。",
+          "writeFailed": "未能存，請再試"
+        },
+        "keys": {
+          "title": "API 密鑰亦同步",
+          "description": "密鑰加密往來於諸機之間，賬號伺服器不存。每機先准一次，其後新增、更換者自更。訂閱登入不同步。",
+          "noSecureStorage": "此機無可用之系統安全存儲，不能同步密鑰。",
+          "notApproved": "此機未准",
+          "notApprovedHint": "須有一已准之機在線，且許遠程控制。",
+          "join": "准此機",
+          "retry": "再試",
+          "startOver": "自此機重始",
+          "startOverTitle": "自此機重始乎？",
+          "startOverDescription": "已准之機或失或重裝，可用此法。前准盡廢，他機須重核一碼。諸機已有之密鑰皆存。",
+          "asking": "方聯絡已准之機…",
+          "code": "驗碼 {{code}}",
+          "compare": "視「{{device}}」所示之碼同否，同則點「相符」。",
+          "waitingAllow": "待「{{device}}」允之…",
+          "same": "相符",
+          "different": "不符",
+          "failed": {
+            "no-computer": "已准之機皆不在線。啟其一而再試。",
+            "declined": "未獲允准，或候時已盡。",
+            "unavailable": "不得連彼機，請再試。",
+            "remote-off": "彼機已閉遠程控制，啟之再試。",
+            "outdated": "彼機之 Cindy 過舊，更新而後再試。",
+            "mismatch": "驗碼不符，已止。此機未得密鑰。"
+          },
+          "approved": "已准，密鑰自更",
+          "remove": "移除",
+          "removeTitle": "移除「{{device}}」乎？",
+          "removeDescription": "彼機不復得新密鑰，已有者仍留其上。若機已失，請赴供方處易其密鑰。",
+          "allowTitle": "以 API 密鑰予「{{device}}」乎？",
+          "allowDescription": "先核「{{device}}」所示驗碼同否。允之，則彼得諸同步供方之密鑰，其後自更。",
+          "allow": "允",
+          "deny": "拒",
+          "entry": {
+            "synced": "密鑰同步於已准諸機之間",
+            "waiting": "密鑰未至，俟有密鑰之機在線則續",
+            "remote-off": "密鑰未至：此機與有密鑰之機皆閉遠程控制，啟其一則續",
+            "own": "此機自用其密鑰，與同步者異",
+            "excluded": "此供方之密鑰不同步"
+          },
+          "useSynced": "改用同步者",
+          "exclude": "不同步",
+          "include": "復同步"
+        }
       }
     },
     "experimental": {
@@ -19704,6 +19809,11 @@
         "badgeDefault": "常例",
         "badgeAuto": "自擇",
         "badgeFollow": "從"
+      },
+      "providerUse": {
+        "offline": "{{device}} 離線",
+        "notOpen": "{{device}} 未開放",
+        "unavailable": "{{device}} 今不可用"
       }
     },
     "permissionSelector": {
@@ -30466,6 +30576,7 @@
       "standby": "此番未及",
       "standbyQuota": "限額尚餘 {{left}}%，{{reset}} 方重設，姑留之",
       "off": "已於此路停用",
+      "notUsedHere": "此機不用",
       "unavailable": "未連線，或此模型今不可擇",
       "limited": "限額已盡",
       "limitedUntil": "限額已盡，{{reset}} 復",

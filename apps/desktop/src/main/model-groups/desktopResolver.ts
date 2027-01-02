@@ -36,6 +36,7 @@ import { getProviderGroupRemoteGroups, getProviderGroupRouter } from '../provide
 import { fiveHourTightFor } from '../provider-group/scheduler.js';
 import { PROVIDER_GROUP_ADOPT_TIMEOUT_MS, withTimeout } from '../provider-group/sessionGroupCore.js';
 import { onProviderGroupChanged, readProviderGroup } from '../provider-group/store.js';
+import { providerUseDecisionFromGate } from '../provider-sync/providerListingGate.js';
 import { FIVE_HOURS_MS, quotaWindowsScheduleState } from '../provider-group/usage.js';
 import { registerMenubarRouteCatalogRefresh } from '../menubar/routeConfig.js';
 import { getQuotaOverviewService, type QuotaOverviewBuild } from '../quota-overview/service.js';
@@ -787,6 +788,7 @@ export const desktopModelGroupRuntime = createModelGroupRuntime({
     ...(options?.background ? {} : { forAdmission: true }),
     ...(captureSourceStatus ? { live: true, captureSourceStatus } : {}),
   }),
+  providerUseFor: (providerId, agentDeviceId) => providerUseDecisionFromGate(providerId, agentDeviceId),
   pricing: async () => ({ gateway: await getGatewayModelPricing(), reference: getReferenceModelPricing() }),
   listSshCodexProviders: (hostId) => sshCodexProvidersReader ? sshCodexProvidersReader(hostId) : Promise.resolve([]),
   readSession: (sessionId) => getSessionRowSnapshot(sessionId),

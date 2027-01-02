@@ -8,6 +8,8 @@ import type { CustomProviderConfig, ProviderView } from '@cindy/model-providers'
 import { PROVIDER_USE_HEADER_KEY, providerUseColumnKey } from '@cindy/model-providers/provider-use';
 import { AccountPreferenceError } from '../../../desktop/src/main/account-preferences/accountPreferencesCore.js';
 import { ChatResponseError } from '../../../desktop/src/main/maker-ipc/chatServerErrors.js';
+import { MODEL_GROUP_SYNC_INDEX_KEY, modelGroupUnitKey, modelGroupUnitRef } from '../../../desktop/src/main/model-groups/modelGroupSyncDoc.js';
+import { readStoredModelGroupsConfig, writeModelGroupsConfig } from '../../../desktop/src/main/model-groups/store.js';
 import { configureOwnerContext } from '../../../desktop/src/main/ownerContext.js';
 import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { createHostAccountPreferenceRequest, createHostProviderSync, createHostProviderUse } from './provider-sync.js';
@@ -63,26 +65,29 @@ function profile(t: TestContext, switchedOn = true, awaitRecordingRuns = false) 
   const assertWritable = () => {
     if (state.held) throw new Error('profile is held');
   };
+  const request: Parameters<typeof createHostProviderSync>[0]['request'] = async (
+    baseUrl, route, _signal, method = 'GET', body, _actorId, assertCurrent,
+  ) => {
+    assertCurrent?.();
+    calls.push(`${method} ${baseUrl}${route.split('?')[0]}`);
+    if (method === 'GET') {
+      const key = decodeURIComponent(route.slice(route.indexOf('key=') + 4));
+      asked.push(`GET ${key}`);
+      if (!state.online) throw new TypeError('fetch failed');
+      const row = rows.get(key);
+      return row ? [{ key, ...row }] : [];
+    }
+    const write = body as { key: string; expectedRevision: number; value: unknown };
+    asked.push(`POST ${write.key}`);
+    if (!state.online) throw new TypeError('fetch failed');
+    const revision = rows.get(write.key)?.revision ?? 0;
+    if (write.expectedRevision !== revision) throw new ChatResponseError('REVISION_CONFLICT', 409);
+    rows.set(write.key, { value: write.value, revision: revision + 1 });
+    return { key: write.key, revision: revision + 1 };
+  };
   const host = () => createHostProviderSync({
     facts,
-    async request(baseUrl, route, _signal, method = 'GET', body, _actorId, assertCurrent) {
-      assertCurrent?.();
-      calls.push(`${method} ${baseUrl}${route.split('?')[0]}`);
-      if (method === 'GET') {
-        const key = decodeURIComponent(route.slice(route.indexOf('key=') + 4));
-        asked.push(`GET ${key}`);
-        if (!state.online) throw new TypeError('fetch failed');
-        const row = rows.get(key);
-        return row ? [{ key, ...row }] : [];
-      }
-      const write = body as { key: string; expectedRevision: number; value: unknown };
-      asked.push(`POST ${write.key}`);
-      if (!state.online) throw new TypeError('fetch failed');
-      const revision = rows.get(write.key)?.revision ?? 0;
-      if (write.expectedRevision !== revision) throw new ChatResponseError('REVISION_CONFLICT', 409);
-      rows.set(write.key, { value: write.value, revision: revision + 1 });
-      return { key: write.key, revision: revision + 1 };
-    },
+    request,
     assertWritable,
     log: { info() {}, warn() {} },
   });
@@ -97,10 +102,12 @@ function profile(t: TestContext, switchedOn = true, awaitRecordingRuns = false) 
     },
   };
   const warnings: string[] = [];
-  const recording = (sync = host()) => {
+  const viewed = { changes: 0 };
+  const recording = (sync = host(), keys?: Parameters<typeof createHostProviderUse>[0]['keys']) => {
     const use = createHostProviderUse({
       sync,
       facts,
+      request,
       assertWritable,
       deviceName: () => {
         local.named += 1;
@@ -118,9 +125,14 @@ function profile(t: TestContext, switchedOn = true, awaitRecordingRuns = false) 
         runLocation: () => undefined,
         remoteAllowed: () => true,
       },
+      ...(keys ? { keys } : {}),
       onLocalChange(listener) {
         local.listeners.add(listener);
         return () => { local.listeners.delete(listener); };
+      },
+      onViewChanged() {
+        viewed.changes += 1;
+        local.changed();
       },
       log: { info() {}, warn(message) { warnings.push(message); } },
     });
@@ -156,7 +168,7 @@ function profile(t: TestContext, switchedOn = true, awaitRecordingRuns = false) 
       return fs.existsSync(dir) ? fs.readdirSync(dir).filter((name) => name.endsWith('.json')) : [];
     });
   };
-  return { root, rows, calls, asked, state, host, files, local, recording, warnings, listed, pass, until };
+  return { root, rows, calls, asked, state, host, files, local, recording, warnings, viewed, listed, pass, until };
 }
 
 const addApi = { type: 'entry.add', entryKey: 'api', entry: { kind: 'api', name: 'API' } } as const;
@@ -285,7 +297,7 @@ test('records what this Host has once it is started, and again when something he
   assert.deepEqual(p.listed(), ['relay', 'second']);
 });
 
-test('takes no part while the switch is not set: nothing is read here, asked of the account, saved or listened to', async t => {
+test('takes no part while the account switch is off: only the switch is asked, nothing is read here, saved or listened to', async t => {
   const p = profile(t, false);
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
   const { use, sync } = p.recording();
@@ -294,9 +306,73 @@ test('takes no part while the switch is not set: nothing is read here, asked of 
   sync.notifyPreferenceChanged(LIST);
   p.local.changed();
   await p.pass(3 * 60 * MINUTE, 10_000);
-  assert.deepEqual([p.local.looked, p.local.named, p.asked, p.local.listeners.size], [0, 0, [], 0]);
-  assert.deepEqual(fs.readdirSync(p.root), []);
+  assert.deepEqual([p.local.looked, p.local.named, p.local.listeners.size], [0, 0, 0]);
+  assert.deepEqual([...new Set(p.asked)], ['GET providers.sync.v1']);
+  assert.deepEqual(p.files(), []);
   assert.equal(sync.snapshot().phase, 'off');
+});
+
+test('follows the account switch: turned on elsewhere it starts, turned off it stops and keeps what this Host had', async t => {
+  const p = profile(t, false);
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const { use, sync } = p.recording();
+  use.start();
+  await p.pass(MINUTE);
+  assert.equal(sync.snapshot().phase, 'off');
+
+  p.rows.set('providers.sync.v1', { value: { v: 1, on: true, updatedAt: 1 }, revision: 1 });
+  use.notifyPreferenceChanged('providers.sync.v1');
+  await p.until(() => p.listed().length === 1 && p.rows.has(providerUseColumnKey(HOST)), SOON);
+  assert.equal(p.local.listeners.size, 1);
+  assert.deepEqual(p.files().filter(name => name.startsWith('switch-')).length, 1);
+
+  p.rows.set('providers.sync.v1', { value: { v: 1, on: false, updatedAt: 2 }, revision: 2 });
+  use.notifyPreferenceChanged('providers.sync.v1');
+  await p.until(() => sync.snapshot().phase === 'off', SOON);
+  assert.equal(p.local.listeners.size, 0);
+  const before = p.asked.length;
+  p.local.providers.push(relay('second'));
+  p.local.changed();
+  await p.pass(10 * MINUTE);
+  assert.deepEqual(p.listed(), ['relay']);
+  assert.deepEqual([...new Set(p.asked.slice(before))], []);
+});
+
+test('shows the table, changes it and flips the switch from this Host, saying so once each time', async t => {
+  const p = profile(t, false, true);
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const { use } = p.recording();
+  const off = use.view();
+  assert.deepEqual([off.enabled, off.ready, off.entries.length], [false, false, 0]);
+  use.start();
+  await p.pass(MINUTE);
+  assert.equal((await use.setEnabled(true)).enabled, true);
+  await p.until(() => use.view().entries.length === 1 && use.view().devices.length === 1);
+  const [entry] = use.view().entries;
+  assert.equal(entry!.localProviderId, 'relay');
+  assert.equal(entry!.cells[HOST]?.mode, 'direct');
+
+  await p.pass(2 * MINUTE);
+  const settled = p.viewed.changes;
+  await p.pass(10 * MINUTE);
+  assert.equal(p.viewed.changes, settled);
+
+  const refused = () => { throw new Error('owner changed'); };
+  await assert.rejects(use.setCell({ entryKey: entry!.key, deviceId: HOST, choice: { mode: 'off' } }, refused), /owner changed/);
+  assert.equal(use.view().entries[0]!.cells[HOST]?.mode, 'direct');
+  assert.deepEqual(await use.setCell({ entryKey: entry!.key, deviceId: HOST, choice: { mode: 'off' } }), { status: 'saved' });
+  assert.equal(use.view().entries[0]!.cells[HOST]?.mode, 'off');
+  await p.pass(MINUTE);
+  assert.ok(p.viewed.changes > settled);
+
+  await assert.rejects(use.setEnabled(false, refused));
+  assert.equal(use.view().enabled, true);
+  assert.equal((await use.setEnabled(false)).enabled, false);
+  assert.deepEqual([use.view().ready, use.view().entries.length], [false, 0]);
+  use.stop();
+  const stopped = p.viewed.changes;
+  await p.pass(2 * MINUTE);
+  assert.equal(p.viewed.changes, stopped);
 });
 
 test('sends nothing that says where an API provider connects, what it offers or what it goes by on this Host', async t => {
@@ -358,7 +434,8 @@ test('records nothing while the profile is held for the desktop, and catches up 
   await p.until(() => p.listed().length === 1, SOON);
   assert.deepEqual(p.listed(), ['relay']);
   await p.pass(2 * MINUTE);
-  assert.deepEqual(p.files().map(name => name.startsWith('record-')).sort(), [false, true]);
+  assert.deepEqual(p.files().filter(name => /^(record|model-groups)-/.test(name)).map(name => name.split('-')[0]).sort(), ['model', 'record']);
+  assert.equal(p.files().length, 3);
 });
 
 test('starts recording when the account signs in after the Host has started', async t => {
@@ -432,4 +509,101 @@ test('keeps a failure to itself when it is told to look again', t => {
   use.start();
   use.resumed(false);
   assert.deepEqual(p.warnings, ['provider use could not resume']);
+});
+
+test('shares smart routing through the account in both directions, and leaves the file alone while the desktop holds the profile', async t => {
+  const p = profile(t);
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const route = (id: string, name: string) => ({
+    id, name, strategy: 'order' as const, candidates: [{ agentKind: 'codex' as const, providerId: 'relay', model: 'm-1' }],
+  });
+  writeModelGroupsConfig({ routes: [route('here', 'Here')] });
+  const names = () => readStoredModelGroupsConfig().routes.map(item => item.name);
+  const unit = (id: string) => modelGroupUnitKey(modelGroupUnitRef('route', id));
+  const index = () => p.rows.get(MODEL_GROUP_SYNC_INDEX_KEY) as { value: { units: Record<string, object>; order: object }; revision: number } | undefined;
+  const { use } = p.recording();
+  use.start();
+  await p.until(() => Object.keys(index()?.value.units ?? {}).length === 1, 2 * MINUTE);
+  assert.equal((p.rows.get(unit('here'))?.value as { value: { name: string } }).value.name, 'Here');
+
+  const elsewhere = (id: string, name: string) => {
+    const stamp = { at: Date.now() + 1, by: 'laptop-2' };
+    const ref = modelGroupUnitRef('route', id);
+    p.rows.set(unit(id), { value: { v: 1, ...stamp, kind: 'route', id, value: route(id, name) }, revision: (p.rows.get(unit(id))?.revision ?? 0) + 1 });
+    const { value, revision } = index()!;
+    p.rows.set(MODEL_GROUP_SYNC_INDEX_KEY, { value: { ...value, units: { ...value.units, [ref]: stamp } }, revision: revision + 1 });
+    use.notifyPreferenceChanged(MODEL_GROUP_SYNC_INDEX_KEY);
+  };
+  await p.pass(MINUTE);
+  const views = p.viewed.changes;
+  elsewhere('there', 'There');
+  await p.until(() => names().length === 2, SOON);
+  assert.deepEqual(names(), ['Here', 'There']);
+  await p.pass(MINUTE);
+  assert.ok(p.viewed.changes > views);
+
+  p.state.held = true;
+  elsewhere('here', 'Renamed there');
+  await p.pass(MINUTE);
+  assert.deepEqual(names(), ['Here', 'There']);
+  p.state.held = false;
+  use.resumed(false);
+  await p.until(() => names().includes('Renamed there'), SOON);
+
+  elsewhere('late', 'Just before a task');
+  await use.refreshBeforeTask();
+  assert.deepEqual(names().sort(), ['Just before a task', 'Renamed there', 'There']);
+
+  use.stop();
+  const asked = p.asked.length;
+  writeModelGroupsConfig({ routes: [route('off', 'While off')] });
+  await p.pass(2 * MINUTE);
+  assert.equal(p.asked.length, asked);
+});
+
+test('keeps key sync records encrypted in the owner folder, sends no keys to the server, and refuses computers nobody approved', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const p = profile(t);
+  const sealed = (text: string) => Buffer.from([...Buffer.from(text)].map(byte => byte ^ 0x5a)).toString('base64');
+  const opened = (text: string) => Buffer.from([...Buffer.from(text, 'base64')].map(byte => byte ^ 0x5a)).toString('utf8');
+  const { sync, use } = p.recording(undefined, {
+    codec: { available: () => true, encrypt: sealed, decrypt: opened },
+    sources: {
+      configs: async () => p.local.providers.map(provider => provider.config),
+      eligible: () => true,
+      hydrate: config => config,
+      keys: () => ({ codex: 'sk-host-secret' }),
+      create: async () => true,
+      update: async () => true,
+    },
+    link: { isOnline: () => false, canBeAsked: () => true, invoke: async () => ({ ok: false, error: { code: 'DEVICE_OFFLINE', message: 'offline' } }) },
+  });
+  sync.start();
+  use.start();
+  await p.until(() => use.view().ready && use.view().keys?.known === true);
+  assert.equal(use.view().keys?.enabled, false);
+  assert.equal(p.files().some(name => name.startsWith('keys-')), false);
+
+  const turning = use.keysAct({ type: 'set-enabled', enabled: true });
+  await p.pass(MINUTE);
+  assert.deepEqual((await turning).keys?.members, [HOST]);
+  await p.until(() => Object.values(use.view().keys?.entries ?? {}).includes('synced'));
+  const name = p.files().find(file => file.startsWith('keys-'));
+  assert.ok(name);
+  const folder = path.join(p.root, 'owners');
+  const text = fs.readdirSync(folder).map(owner => path.join(folder, owner, 'provider-sync', name))
+    .filter(file => fs.existsSync(file)).map(file => fs.readFileSync(file, 'utf8')).join('');
+  assert.ok(text.includes('"box"'));
+  assert.equal(/privateKey|digest/.test(text), false);
+  assert.equal(JSON.stringify([...p.rows]).includes('sk-host-secret'), false);
+  await assert.rejects(
+    async () => use.keys!.channel.handle('stranger', { v: 1, action: 'pull', id: '0'.repeat(36), box: 'x' }),
+    /\[KEY_SYNC_NOT_APPROVED\]/,
+  );
+
+  use.stop();
+  await assert.rejects(
+    async () => use.keys!.channel.handle('stranger', { v: 1, action: 'pull', id: '0'.repeat(36), box: 'x' }),
+    /\[KEY_SYNC_UNAVAILABLE\]/,
+  );
 });

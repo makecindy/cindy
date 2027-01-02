@@ -14,7 +14,7 @@ const desktopDeps: DeviceSyncKeyStoreDeps = {
 
 export const deviceSyncKeyStore = new DeviceSyncKeyStore(desktopDeps);
 
-function isDesktopDeviceSyncSecureStorageAvailable(): boolean {
+export function isDesktopDeviceSyncSecureStorageAvailable(): boolean {
   try {
     return isDeviceSyncSecureStorageAvailable({
       platform: process.platform,

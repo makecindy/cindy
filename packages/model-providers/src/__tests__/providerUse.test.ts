@@ -27,6 +27,9 @@ import {
   providerSyncValueBytes,
   providerUseColumnKey,
   providerUseDependents,
+  providerUseViaDemand,
+  parseProviderSyncSwitch,
+  providerSyncSwitchValue,
   stampProviderSyncChange,
   type ProviderDefinitionChange,
   type ProviderSyncIntent,
@@ -175,6 +178,14 @@ describe('reading provider sync records', () => {
     expect(table.cells).toEqual({ api: { [STUDIO]: { mode: 'off', updatedAt: 20, updatedBy: STUDIO } } });
   });
 
+  it('reads the account switch, and treats anything unreadable as never set', () => {
+    expect(parseProviderSyncSwitch(providerSyncSwitchValue(true, 5, STUDIO))).toEqual({ on: true, updatedAt: 5, updatedBy: STUDIO });
+    expect(parseProviderSyncSwitch(providerSyncSwitchValue(false, 6, 'bad id'))).toEqual({ on: false, updatedAt: 6 });
+    expect(parseProviderSyncSwitch({ v: 2, on: true, updatedAt: 5 })).toBeNull();
+    expect(parseProviderSyncSwitch({ v: 1, on: 'yes', updatedAt: 5 })).toBeNull();
+    expect(parseProviderSyncSwitch(null)).toBeNull();
+  });
+
   it('keeps only the status codes it knows', () => {
     expect(parseProviderDeviceStatus({ v: 1, appVersion: '2.0.0', updatedAt: 9, entries: {
       a: 'ready', b: 'needs-login', c: 'rate-limited', __proto__: 'ready',
@@ -192,19 +203,19 @@ describe('how a computer ends up using a provider', () => {
       defaults: { [LAPTOP]: cell('direct') },
       columns: { [LAPTOP]: { api: cell('off') } },
     });
-    expect(effectiveProviderUse(f, 'api', LAPTOP)).toEqual({ mode: 'off', via: [], source: 'cell', pending: false });
+    expect(effectiveProviderUse(f, 'api', LAPTOP)).toEqual({ mode: 'off', via: [], source: 'cell' });
   });
 
-  it('holds back a provider another computer brought in during the upgrade until the user confirms', () => {
+  it('lets a computer that never chose borrow a provider brought in during the upgrade, as before', () => {
     const f = facts({
-      entries: { brought: entry('api', { origin: { deviceId: STUDIO, migrated: true } }), added: entry('api') },
+      entries: { brought: entry('api', { origin: { deviceId: STUDIO, migrated: true } }), closed: entry('api') },
       devices: { [STUDIO]: device(1, { legacy: true }), [LAPTOP]: device(2, { legacy: true }), [CLOUD]: device(3) },
-      defaults: { [LAPTOP]: cell('direct') },
+      columns: { [STUDIO]: { brought: cell('direct'), closed: cell('direct') } },
+      statuses: { [STUDIO]: { brought: 'ready', closed: 'serving-closed' } },
     });
-    expect(effectiveProviderUse(f, 'brought', LAPTOP)).toEqual({ mode: 'off', via: [], source: 'pending', pending: true });
-    expect(effectiveProviderUse(f, 'brought', STUDIO)).toMatchObject({ mode: 'direct', pending: false });
-    expect(effectiveProviderUse(f, 'brought', CLOUD)).toMatchObject({ mode: 'direct', pending: false });
-    expect(effectiveProviderUse(f, 'added', LAPTOP)).toMatchObject({ mode: 'direct', source: 'device-default', pending: false });
+    expect(effectiveProviderUse(f, 'brought', LAPTOP)).toEqual({ mode: 'via', via: [STUDIO], source: 'kind-default' });
+    expect(effectiveProviderUse(f, 'brought', CLOUD)).toEqual({ mode: 'via', via: [STUDIO], source: 'kind-default' });
+    expect(effectiveProviderUse(f, 'closed', LAPTOP)).toEqual({ mode: 'off', via: [], source: 'kind-default' });
   });
 
   it('defaults by kind when nothing was chosen', () => {
@@ -216,15 +227,45 @@ describe('how a computer ends up using a provider', () => {
         local: entry('local-model', { homeDeviceId: STUDIO }),
       },
       devices,
-      statuses: { [STUDIO]: { sub: 'ready' }, [CLOUD]: { sub: 'serving-closed' }, [LAPTOP]: { sub: 'needs-login' } },
+      statuses: {
+        [STUDIO]: { sub: 'ready', api: 'ready', local: 'ready' },
+        [CLOUD]: { sub: 'serving-closed', api: 'serving-closed', unused: 'needs-login' },
+        [LAPTOP]: { sub: 'needs-login', unused: 'needs-login' },
+      },
     });
-    expect(effectiveProviderUse(f, 'api', LAPTOP)).toEqual({ mode: 'direct', via: [], source: 'kind-default', pending: false });
+    expect(effectiveProviderUse(f, 'api', STUDIO)).toEqual({ mode: 'direct', via: [], source: 'kind-default' });
+    expect(effectiveProviderUse(f, 'api', CLOUD)).toEqual({ mode: 'direct', via: [], source: 'kind-default' });
+    expect(effectiveProviderUse(f, 'api', LAPTOP)).toEqual({ mode: 'via', via: [STUDIO], source: 'kind-default' });
     expect(effectiveProviderUse(f, 'sub', STUDIO)).toMatchObject({ mode: 'direct' });
-    expect(effectiveProviderUse(f, 'sub', LAPTOP)).toEqual({ mode: 'via', via: [STUDIO, CLOUD], source: 'kind-default', pending: false });
-    expect(effectiveProviderUse(f, 'unused', LAPTOP)).toEqual({ mode: 'direct', via: [], source: 'kind-default', pending: false });
+    expect(effectiveProviderUse(f, 'sub', LAPTOP)).toEqual({ mode: 'via', via: [STUDIO], source: 'kind-default' });
+    expect(effectiveProviderUse(f, 'unused', LAPTOP)).toEqual({ mode: 'direct', via: [], source: 'kind-default' });
+    expect(effectiveProviderUse(f, 'unused', STUDIO)).toEqual({ mode: 'off', via: [], source: 'kind-default' });
     expect(effectiveProviderUse(f, 'local', STUDIO)).toMatchObject({ mode: 'direct' });
-    expect(effectiveProviderUse(f, 'local', LAPTOP)).toEqual({ mode: 'via', via: [STUDIO], source: 'kind-default', pending: false });
-    expect(effectiveProviderUse(f, 'cindy-ai', LAPTOP)).toMatchObject({ mode: 'direct', source: 'kind-default' });
+    expect(effectiveProviderUse(f, 'local', LAPTOP)).toEqual({ mode: 'via', via: [STUDIO], source: 'kind-default' });
+    expect(effectiveProviderUse(f, 'cindy-ai', LAPTOP)).toEqual({ mode: 'off', via: [], source: 'kind-default' });
+  });
+
+  it('does not borrow a local model whose computer keeps it closed', () => {
+    const f = facts({
+      entries: { local: entry('local-model', { homeDeviceId: STUDIO }) },
+      devices,
+      statuses: { [STUDIO]: { local: 'serving-closed' } },
+    });
+    expect(effectiveProviderUse(f, 'local', LAPTOP)).toEqual({ mode: 'off', via: [], source: 'kind-default' });
+  });
+
+  it('lists the computers that explicitly go through this one', () => {
+    const f = facts({
+      entries: { api: entry('api') },
+      devices: { ...devices, gone: device(4) },
+      columns: {
+        [LAPTOP]: { api: { ...cell('via', [STUDIO]), updatedAt: 40 } },
+        [CLOUD]: { api: { ...cell('via', [CLOUD, STUDIO]), updatedAt: 30 } },
+        [STUDIO]: { api: cell('direct') },
+      },
+    });
+    expect(providerUseViaDemand(f, 'api', STUDIO)).toEqual({ deviceIds: [LAPTOP, CLOUD], latest: 40 });
+    expect(providerUseViaDemand(f, 'api', CLOUD)).toEqual({ deviceIds: [], latest: 0 });
   });
 
   it('only goes through computers that use the provider directly, in the chosen order', () => {
@@ -235,8 +276,9 @@ describe('how a computer ends up using a provider', () => {
         [LAPTOP]: { api: cell('via', [CLOUD, 'relay', STUDIO, 'unregistered']) },
         relay: { api: cell('via', [STUDIO]) },
       },
+      statuses: { [STUDIO]: { api: 'serving-closed' }, [CLOUD]: { api: 'needs-key' } },
     });
-    expect(effectiveProviderUse(f, 'api', LAPTOP)).toEqual({ mode: 'via', via: [CLOUD, STUDIO], source: 'cell', pending: false });
+    expect(effectiveProviderUse(f, 'api', LAPTOP)).toEqual({ mode: 'via', via: [CLOUD, STUDIO], source: 'cell' });
   });
 
   it('stays unavailable rather than switching when no chosen computer uses the provider directly', () => {
@@ -246,7 +288,7 @@ describe('how a computer ends up using a provider', () => {
       columns: { [LAPTOP]: { api: cell('via', [CLOUD]) }, [CLOUD]: { api: cell('off') } },
     });
     expect(effectiveProviderUse(f, 'api', LAPTOP)).toEqual({
-      mode: 'via', via: [], source: 'cell', pending: false, issue: 'via-unavailable',
+      mode: 'via', via: [], source: 'cell', issue: 'via-unavailable',
     });
   });
 
@@ -255,6 +297,7 @@ describe('how a computer ends up using a provider', () => {
       entries: { api: entry('api') },
       devices: { late: device(9), early: device(2), [LAPTOP]: device(5), 'tie-b': device(4), 'tie-a': device(4), away: device(1) },
       columns: { [LAPTOP]: { api: cell('via') }, away: { api: cell('off') } },
+      statuses: Object.fromEntries(['late', 'early', 'tie-a', 'tie-b', 'away'].map((id) => [id, { api: 'ready' }])),
     });
     expect(effectiveProviderUse(f, 'api', LAPTOP).via).toEqual(['early', 'tie-a', 'tie-b', 'late']);
   });
@@ -265,10 +308,11 @@ describe('how a computer ends up using a provider', () => {
       devices,
       defaults: { [LAPTOP]: cell('via', [STUDIO]), [CLOUD]: cell('direct') },
       columns: { [STUDIO]: { elsewhere: cell('off') } },
+      statuses: { [STUDIO]: { api: 'ready', local: 'ready' } },
     });
-    expect(effectiveProviderUse(f, 'api', LAPTOP)).toEqual({ mode: 'via', via: [STUDIO], source: 'device-default', pending: false });
+    expect(effectiveProviderUse(f, 'api', LAPTOP)).toEqual({ mode: 'via', via: [STUDIO], source: 'device-default' });
     expect(effectiveProviderUse(f, 'elsewhere', LAPTOP)).toMatchObject({ mode: 'via', via: [], issue: 'via-unavailable' });
-    expect(effectiveProviderUse(f, 'local', CLOUD)).toEqual({ mode: 'via', via: [STUDIO], source: 'kind-default', pending: false });
+    expect(effectiveProviderUse(f, 'local', CLOUD)).toEqual({ mode: 'via', via: [STUDIO], source: 'kind-default' });
   });
 
   it('treats a choice it cannot honour as off and says why', () => {
@@ -283,13 +327,13 @@ describe('how a computer ends up using a provider', () => {
       columns: { [LAPTOP]: { local: cell('direct'), api: cell('rotate'), gone: cell('direct') } },
     });
     expect(effectiveProviderUse(f, 'local', LAPTOP)).toEqual({
-      mode: 'off', via: [], source: 'cell', pending: false, issue: 'local-model-elsewhere',
+      mode: 'off', via: [], source: 'cell', issue: 'local-model-elsewhere',
     });
-    expect(effectiveProviderUse(f, 'api', LAPTOP)).toEqual({ mode: 'off', via: [], source: 'cell', pending: false, issue: 'unsupported' });
+    expect(effectiveProviderUse(f, 'api', LAPTOP)).toEqual({ mode: 'off', via: [], source: 'cell', issue: 'unsupported' });
     expect(effectiveProviderUse(f, 'api', CLOUD)).toEqual({
-      mode: 'off', via: [], source: 'device-default', pending: false, issue: 'unsupported',
+      mode: 'off', via: [], source: 'device-default', issue: 'unsupported',
     });
-    expect(effectiveProviderUse(f, 'gone', LAPTOP)).toEqual({ mode: 'off', via: [], source: 'removed', pending: false });
+    expect(effectiveProviderUse(f, 'gone', LAPTOP)).toEqual({ mode: 'off', via: [], source: 'removed' });
   });
 
   it('takes the first candidate that works and reports the ones it skipped', () => {
@@ -313,6 +357,7 @@ describe('checking a change of use before it is written', () => {
     },
     devices: { [STUDIO]: device(1), [LAPTOP]: device(2), [CLOUD]: device(3), spare: device(4) },
     columns: { [LAPTOP]: { api: cell('via', [STUDIO]) }, [CLOUD]: { api: cell('via', [STUDIO, 'spare']) } },
+    statuses: { [STUDIO]: { api: 'serving-closed' }, spare: { api: 'ready' } },
   });
 
   it('lists the computers that go through the one being changed', () => {
@@ -635,7 +680,6 @@ describe('provider use properties', () => {
           }
           if (effective.mode !== 'via') expect(effective.via).toEqual([]);
           expect(effective.issue === 'via-unavailable').toBe(effective.mode === 'via' && effective.via.length === 0);
-          if (effective.pending) expect(effective).toMatchObject({ mode: 'off', source: 'pending' });
         }
       }
     }));
@@ -648,7 +692,7 @@ describe('provider use properties', () => {
       const column = applied({ v: 1, cells: input.columns?.[id] ?? {} }, setCell(key, id, next, 1000));
       const after = facts({ ...input, columns: { ...input.columns, [id]: column.cells as Record<string, unknown> } });
       const effective = effectiveProviderUse(after, key, id);
-      expect(effective).toMatchObject({ mode: next.mode, source: 'cell', pending: false });
+      expect(effective).toMatchObject({ mode: next.mode, source: 'cell' });
       expect(effective.issue).toBeUndefined();
       if (next.mode === 'via' && next.via) expect(effective.via).toEqual(next.via);
     }));

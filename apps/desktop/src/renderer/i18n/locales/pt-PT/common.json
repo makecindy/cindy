@@ -6118,6 +6118,111 @@
         "custom": "Continue com definições personalizadas. Pode obter modelos ou adicioná-los manualmente.",
         "configure": "Configurar fornecedor",
         "keepCustom": "Continuar com definições personalizadas"
+      },
+      "use": {
+        "title": "Utilização nos seus computadores",
+        "summaryDirect": "{{count}} direto",
+        "summaryDirectOne": "Direto em {{device}}",
+        "summaryVia": "{{count}} através de {{device}}",
+        "summaryOff": "{{count}} sem utilizar",
+        "unknownComputer": "Computador removido",
+        "thisComputer": "Este computador",
+        "listSeparator": ", ",
+        "choiceLabel": "Como {{device}} utiliza este fornecedor",
+        "choice": {
+          "direct": "Utilizar diretamente",
+          "via": "Utilizar através de {{device}}",
+          "off": "Não utilizar"
+        },
+        "status": {
+          "ready": "Pronto",
+          "needsLogin": "Requer início de sessão",
+          "needsKey": "Requer chave",
+          "notInstalled": "Não instalado",
+          "unreachable": "Não foi possível ligar",
+          "servingClosed": "Não aberto",
+          "offline": "Offline",
+          "viaUnavailable": "Esse computador não o pode disponibilizar agora",
+          "needsUpdate": "Atualização necessária",
+          "viaOffline": "{{device}} offline",
+          "viaNotOpen": "{{device}} não aberto"
+        },
+        "cannotDirect": {
+          "api": "Este computador não tem a configuração e a chave. Copie-as com o Assistente de Migração.",
+          "localModel": "Só {{device}} o pode utilizar diretamente",
+          "engine": "Este motor não está instalado neste computador",
+          "subscription": "Esta ligação foi adicionada noutro computador e só pode ser utilizada através dele"
+        },
+        "confirm": {
+          "title": "Deixar de utilizar diretamente em {{device}}?",
+          "description": "{{devices}} utilizam este fornecedor através deste computador. Também deixarão de funcionar e passarão para «Não utilizar».",
+          "alsoOff": "Passar também para Não utilizar"
+        },
+        "refused": {
+          "unavailable": "Não é possível alterar agora. Tente mais tarde.",
+          "removed": "Este fornecedor foi eliminado",
+          "not-direct": "Só é possível através de um computador que o utilize diretamente",
+          "cannot-direct": "Este computador não o pode utilizar diretamente",
+          "self": "Um computador não pode passar por si próprio",
+          "rejected": "Não foi possível guardar. Tente novamente."
+        },
+        "viaNote": "Este computador utiliza este fornecedor através de {{device}}.",
+        "viaNoteSignIn": "Este computador utiliza esta subscrição através de {{device}}. Inicie sessão aqui para passar à utilização direta.",
+        "signInHere": "Iniciar sessão neste computador",
+        "autoOpened": "Ativado automaticamente porque {{devices}} o utilizam através deste computador. Será desativado quando nenhum computador o utilizar assim; se o ativou manualmente, mantém-se ativado.",
+        "elsewhere": "Noutros computadores · {{count}}",
+        "elsewhereNote": "Este computador não o utiliza agora. Escolha abaixo como cada computador o utiliza.",
+        "switch": {
+          "title": "Sincronizar fornecedores e roteamento inteligente entre computadores",
+          "description": "Configure um fornecedor uma vez e utilize-o em todos os computadores da sua conta: diretamente, através de outro computador ou não utilizar. As definições de roteamento inteligente também são sincronizadas. Ativar ou desativar aqui aplica-se a todos os seus computadores, incluindo anfitriões na nuvem.",
+          "signedOut": "Disponível depois de iniciar sessão.",
+          "forced": "Este computador é controlado por uma definição de arranque e não pode ser alterado aqui.",
+          "writeFailed": "Não foi possível guardar. Tente novamente."
+        },
+        "keys": {
+          "title": "Sincronizar também as chaves de API",
+          "description": "As chaves circulam encriptadas entre os seus computadores e nunca ficam no servidor da conta. Aprove cada computador uma vez; as chaves novas ou substituídas atualizam-se depois sozinhas. Os inícios de sessão de subscrição não são sincronizados.",
+          "noSecureStorage": "Este computador não tem armazenamento seguro do sistema disponível, pelo que não é possível sincronizar chaves.",
+          "notApproved": "Este computador ainda não foi aprovado",
+          "notApprovedHint": "Um computador aprovado tem de estar online e permitir o controlo remoto.",
+          "join": "Aprovar este computador",
+          "retry": "Tentar novamente",
+          "startOver": "Recomeçar aqui",
+          "startOverTitle": "Recomeçar a partir deste computador?",
+          "startOverDescription": "Use esta opção se um computador aprovado se perdeu ou foi reinstalado. Todas as aprovações anteriores terminam e os outros computadores terão de comparar um código novamente. As chaves já existentes em cada computador mantêm-se.",
+          "asking": "A contactar um computador aprovado…",
+          "code": "Código {{code}}",
+          "compare": "Confirme se «{{device}}» mostra o mesmo código. Escolha «Igual» apenas se for o mesmo.",
+          "waitingAllow": "A aguardar que «{{device}}» permita…",
+          "same": "Igual",
+          "different": "Diferente",
+          "failed": {
+            "no-computer": "Nenhum dos seus computadores aprovados está online. Abra um deles e tente novamente.",
+            "declined": "Não foi permitido ou o tempo esgotou-se.",
+            "unavailable": "Não foi possível ligar a esse computador. Tente novamente.",
+            "remote-off": "O controlo remoto está desligado nesse computador. Ligue-o e tente novamente.",
+            "outdated": "A versão do Cindy nesse computador é demasiado antiga. Atualize-a e tente novamente.",
+            "mismatch": "Os códigos não coincidem e a operação foi interrompida. Este computador não recebeu nenhuma chave."
+          },
+          "approved": "Aprovado. As chaves são atualizadas automaticamente",
+          "remove": "Remover",
+          "removeTitle": "Remover «{{device}}»?",
+          "removeDescription": "Não receberá novas chaves, mas as que já tem continuam nele. Se perdeu o computador, substitua as chaves em cada fornecedor.",
+          "allowTitle": "Dar as suas chaves de API a «{{device}}»?",
+          "allowDescription": "Primeiro confirme se «{{device}}» mostra o mesmo código. Ao permitir, recebe as chaves de todos os fornecedores sincronizados e mantém-se atualizado.",
+          "allow": "Permitir",
+          "deny": "Recusar",
+          "entry": {
+            "synced": "A chave é sincronizada entre os seus computadores aprovados",
+            "waiting": "A chave ainda não chegou. Continuará quando um computador que a tenha estiver online",
+            "remote-off": "A chave ainda não está aqui: o controlo remoto está desligado neste computador e no que a tem. Ligue-o num dos dois para continuar",
+            "own": "Este computador usa a sua própria chave, diferente da sincronizada",
+            "excluded": "A chave deste fornecedor não é sincronizada"
+          },
+          "useSynced": "Usar a sincronizada",
+          "exclude": "Não sincronizar",
+          "include": "Voltar a sincronizar"
+        }
       }
     },
     "experimental": {
@@ -20042,6 +20147,11 @@
         "badgeDefault": "Predef.",
         "badgeAuto": "Auto",
         "badgeFollow": "Segue"
+      },
+      "providerUse": {
+        "offline": "{{device}} offline",
+        "notOpen": "{{device}} não aberto",
+        "unavailable": "{{device}} indisponível"
       }
     },
     "permissionSelector": {
@@ -31071,6 +31181,7 @@
       "standby": "Não foi escolhida desta vez",
       "standbyQuota": "Restam {{left}}% da quota, que só é reposta {{reset}}, por isso fica guardada para depois",
       "off": "Desativada nesta rota",
+      "notUsedHere": "Não usado neste computador",
       "unavailable": "Sem ligação, ou este modelo não pode ser escolhido agora",
       "limited": "Sem quota",
       "limitedUntil": "Sem quota até {{reset}}",

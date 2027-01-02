@@ -7325,6 +7325,13 @@ interface ElectronAPI {
     }) => Promise<{ ok: true; enabled: boolean }>;
     /** 供应商「运行于」：deviceId、'local'，或 null 回到默认；写入后经 PROVIDER_CHANGED 刷新。 */
     setProviderRunLocation: (input: { providerId: string; location: string | null }) => Promise<{ ok: true }>;
+    getProviderUseView: () => Promise<import('../shared/providerUseView').ProviderUseView>;
+    setProviderUseCell: (
+      input: import('../shared/providerUseView').ProviderUseSetCellInput,
+    ) => Promise<import('../shared/providerUseView').ProviderUseSetCellResult>;
+    setProviderSyncEnabled: (enabled: boolean) => Promise<import('../shared/providerUseView').ProviderUseView>;
+    actOnProviderKeySync: (action: import('../shared/providerKeySyncView').ProviderKeySyncAction) => Promise<import('../shared/providerUseView').ProviderUseView>;
+    onProviderUseChanged: (cb: () => void) => () => void;
     /** Persist the visible provider order only if the active owner still matches. */
     setProviderOrder: (
       dataOwnerId: string | null,

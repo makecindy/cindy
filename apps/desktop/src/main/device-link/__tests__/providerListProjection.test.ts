@@ -966,3 +966,50 @@ describe('schedule sidebar index tunnel cap', () => {
     });
   });
 });
+
+describe('what a computer offers to another one of the same account', () => {
+  const listed = {
+    providers: [
+      { id: 'anthropic', remoteInvocationEnabled: true },
+      { id: 'openai', remoteInvocationEnabled: true },
+      { id: 'relay', remoteInvocationEnabled: false },
+    ],
+    providerOrder: ['anthropic', 'openai', 'relay'],
+  };
+
+  it('marks only the copies the table says the asking computer does not use through here', () => {
+    const asked: string[] = [];
+    const result = __testing.withProviderListingFor(listed, 'laptop-2', (requester, providerId) => {
+      asked.push(`${requester}:${providerId}`);
+      return providerId !== 'openai';
+    }) as typeof listed;
+    expect(asked).toEqual(['laptop-2:anthropic', 'laptop-2:openai']);
+    expect(result.providers).toEqual([
+      { id: 'anthropic', remoteInvocationEnabled: true },
+      { id: 'openai', remoteInvocationEnabled: true, notForThisComputer: true },
+      { id: 'relay', remoteInvocationEnabled: false },
+    ]);
+    expect(result.providerOrder).toEqual(listed.providerOrder);
+    expect(listed.providers[1]).toEqual({ id: 'openai', remoteInvocationEnabled: true });
+  });
+
+  it('marks the plugin engines the table says the asking computer does not use through here, and keeps them listed', () => {
+    const engines = [{ providerId: 'plugin-engine:a' }, { providerId: 'plugin-engine:b' }];
+    const asked: string[] = [];
+    const result = __testing.withPluginEngineListingFor(engines, 'laptop-2', (requester, providerId) => {
+      asked.push(`${requester}:${providerId}`);
+      return providerId !== 'plugin-engine:b';
+    });
+    expect(asked).toEqual(['laptop-2:plugin-engine:a', 'laptop-2:plugin-engine:b']);
+    expect(result).toEqual([{ providerId: 'plugin-engine:a' }, { providerId: 'plugin-engine:b', notForThisComputer: true }]);
+    expect(engines).toHaveLength(2);
+    expect(__testing.withPluginEngineListingFor(engines, 'laptop-2', () => true)).toBe(engines);
+    expect(__testing.withPluginEngineListingFor(null, 'laptop-2', () => false)).toBe(null);
+  });
+
+  it('hands the list back untouched when every copy is allowed or the reply is not a list', () => {
+    expect(__testing.withProviderListingFor(listed, 'laptop-2', () => true)).toBe(listed);
+    expect(__testing.withProviderListingFor(null, 'laptop-2', () => false)).toBe(null);
+    expect(__testing.withProviderListingFor({ providers: 'x' }, 'laptop-2', () => false)).toEqual({ providers: 'x' });
+  });
+});

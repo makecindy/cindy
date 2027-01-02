@@ -6,6 +6,7 @@ import { modelAccessByokFamily } from '../model-access-byok.js';
 import { modelsSshMountFamily } from '../models-ssh-mount.js';
 import { providerCatalogFamily } from '../provider-catalog.js';
 import { providerCustomFamily } from '../provider-custom.js';
+import { providerUseFamily } from '../provider-use.js';
 import { remoteSshAssembly } from '../remote-ssh.js';
 
 export const families = [
@@ -17,5 +18,6 @@ export const families = [
   modelsSshMountFamily,
   providerCatalogFamily,
   providerCustomFamily,
+  providerUseFamily,
   remoteSshAssembly,
 ] as const;

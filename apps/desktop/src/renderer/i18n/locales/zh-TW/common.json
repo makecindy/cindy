@@ -5978,6 +5978,111 @@
         "custom": "繼續自訂設定，可取得模型清單或手動新增。",
         "configure": "前往設定",
         "keepCustom": "繼續自訂"
+      },
+      "use": {
+        "title": "在哪些電腦上用",
+        "summaryDirect": "{{count}} 台直接用",
+        "summaryDirectOne": "{{device}} 直接用",
+        "summaryVia": "{{count}} 台經 {{device}} 用",
+        "summaryOff": "{{count}} 台不用",
+        "unknownComputer": "已移除的電腦",
+        "thisComputer": "這台",
+        "listSeparator": "、",
+        "choiceLabel": "{{device}} 怎麼用這個供應商",
+        "choice": {
+          "direct": "直接用",
+          "via": "經 {{device}} 用",
+          "off": "不用"
+        },
+        "status": {
+          "ready": "已就緒",
+          "needsLogin": "需要登入",
+          "needsKey": "需要金鑰",
+          "notInstalled": "沒有安裝",
+          "unreachable": "連不上",
+          "servingClosed": "沒開放",
+          "offline": "離線",
+          "viaUnavailable": "那台現在用不了",
+          "needsUpdate": "需要更新",
+          "viaOffline": "{{device}} 離線",
+          "viaNotOpen": "{{device}} 已不開放"
+        },
+        "cannotDirect": {
+          "api": "這台沒有它的設定和金鑰，可以用遷移助理複製過來",
+          "localModel": "只能在 {{device}} 上直接用",
+          "engine": "這台沒有安裝這個引擎",
+          "subscription": "這是另一台電腦另加的連線，只能經那台用"
+        },
+        "confirm": {
+          "title": "把 {{device}} 改成不直接用？",
+          "description": "{{devices}} 正經它用這個供應商。改了以後它們也會用不了，要一起改成「不用」。",
+          "alsoOff": "一起改成不用"
+        },
+        "refused": {
+          "unavailable": "現在改不了，稍後再試",
+          "removed": "這個供應商已經刪除了",
+          "not-direct": "只能經「直接用」的電腦用",
+          "cannot-direct": "這台電腦不能直接用它",
+          "self": "不能經自己用",
+          "rejected": "沒能儲存，請重試"
+        },
+        "viaNote": "這台電腦經 {{device}} 使用這個供應商。",
+        "viaNoteSignIn": "這台電腦經 {{device}} 使用這個訂閱。在這台登入後，會改成直接用。",
+        "signInHere": "在這台登入",
+        "autoOpened": "{{devices}} 正經這台用，所以自動開啟了。沒有電腦再經這台用時會自動關回去；你自己開啟的不會被關。",
+        "elsewhere": "別的電腦上有 · {{count}}",
+        "elsewhereNote": "這台電腦現在沒有用它。可以在下面選每台電腦怎麼用。",
+        "switch": {
+          "title": "供應商和智慧路由跨電腦同步",
+          "description": "供應商設定一次，帳號下每台電腦都能用：每台可以直接用、經另一台用或不用。智慧路由的設定也一起同步。在這裡開啟或關閉，帳號下所有電腦（含雲端主機）一起跟著變。",
+          "signedOut": "登入後可用。",
+          "forced": "這台電腦由啟動參數控制，這裡改不了。",
+          "writeFailed": "沒能儲存，請重試"
+        },
+        "keys": {
+          "title": "API 金鑰也一起同步",
+          "description": "金鑰在你的電腦之間加密傳送，帳號伺服器不會保存。每台電腦先核准一次，之後新增或更換的金鑰會自動更新。訂閱登入不會同步。",
+          "noSecureStorage": "這台電腦沒有可用的系統安全儲存空間，無法同步金鑰。",
+          "notApproved": "這台電腦尚未核准",
+          "notApprovedHint": "需要一台已核准的電腦在線上，並且允許遠端控制。",
+          "join": "核准這台電腦",
+          "retry": "重試",
+          "startOver": "從這台重新開始",
+          "startOverTitle": "從這台電腦重新開始？",
+          "startOverDescription": "適合已核准的電腦遺失或重灌的情況。之前的核准全部失效，其他電腦要重新核對一次。各台電腦上已有的金鑰都會保留。",
+          "asking": "正在聯絡已核准的電腦…",
+          "code": "確認碼 {{code}}",
+          "compare": "看看「{{device}}」上顯示的是不是同一個碼，一樣才點「一致」。",
+          "waitingAllow": "等「{{device}}」點允許…",
+          "same": "一致",
+          "different": "不一致",
+          "failed": {
+            "no-computer": "已核准的電腦都不在線上。開啟其中一台再試。",
+            "declined": "沒有得到允許，或等待逾時。",
+            "unavailable": "無法連上那台電腦，請再試一次。",
+            "remote-off": "那台電腦關閉了遠端控制，開啟後再試。",
+            "outdated": "那台電腦的 Cindy 版本太舊，更新後再試。",
+            "mismatch": "確認碼不一致，已經停止。這台電腦沒有拿到金鑰。"
+          },
+          "approved": "已核准，金鑰會自動更新",
+          "remove": "移除",
+          "removeTitle": "移除「{{device}}」？",
+          "removeDescription": "它不會再收到新金鑰，已有的金鑰會留在那台電腦上。如果電腦遺失，請到供應商那裡更換金鑰。",
+          "allowTitle": "把 API 金鑰給「{{device}}」？",
+          "allowDescription": "先核對「{{device}}」上顯示的確認碼是否一樣。允許後，它會收到參加同步的所有供應商金鑰，之後自動更新。",
+          "allow": "允許",
+          "deny": "拒絕",
+          "entry": {
+            "synced": "金鑰在已核准的電腦之間同步",
+            "waiting": "金鑰還沒取到，有金鑰的電腦上線後會繼續",
+            "remote-off": "金鑰還沒取到：這台和有金鑰的電腦都關閉了遠端控制，開啟其中一台就會繼續",
+            "own": "這台用的是自己的金鑰，和同步的不一樣",
+            "excluded": "這個供應商的金鑰不同步"
+          },
+          "useSynced": "改用同步的",
+          "exclude": "不同步",
+          "include": "恢復同步"
+        }
       }
     },
     "experimental": {
@@ -19704,6 +19809,11 @@
         "badgeDefault": "預設",
         "badgeAuto": "自動",
         "badgeFollow": "跟隨"
+      },
+      "providerUse": {
+        "offline": "{{device}} 離線",
+        "notOpen": "{{device}} 未開放",
+        "unavailable": "{{device}} 目前無法使用"
       }
     },
     "permissionSelector": {
@@ -30465,6 +30575,7 @@
       "standby": "這次沒輪到",
       "standbyQuota": "還剩 {{left}}% 配額，{{reset}} 才重設，先留著",
       "off": "已在這個路由裡停用",
+      "notUsedHere": "這台電腦不用",
       "unavailable": "沒有連線，或這個模型現在不可選",
       "limited": "配額用完了",
       "limitedUntil": "配額用完了，{{reset}} 恢復",

@@ -23,6 +23,12 @@ import { readProviderConnectionIcons, readProviderPresentation, setProviderConne
 import type { DeploymentDetectionResult } from '../../shared/providerDetection.js';
 import { pruneProviderGroupBindings } from '../provider-group/bindings.desktop.js';
 import { captureProviderManagementScope } from '../provider-group/managementScope.js';
+import {
+  serveProviderUseSetCell,
+  serveProviderUseKeysAct,
+  serveProviderUseSetEnabled,
+  type ProviderUseService,
+} from '../provider-sync/providerUseIpcCore.js';
 import { writeProviderGroup } from '../provider-group/store.js';
 import { detachRemovedProviders } from '../subscription-accounts/placement.js';
 
@@ -256,6 +262,7 @@ export interface ProviderHandlerDeps extends ProviderMutationDeps {
   setRemoteProviderInvocationEnabled?(providerId: string, enabled: boolean): void | Promise<void>;
   getProviderRunLocation?(providerId: string): string | undefined;
   setProviderRunLocation?(providerId: string, location: string | null): void;
+  providerUse?: ProviderUseService;
   clearProviderDisableOverrides?(providerId: string): void;
   getLedgerCurrency(): MoneyCurrency;
   readModelPriceOverride(target: ModelPriceOverrideTarget): ModelPriceOverrideView;
@@ -452,6 +459,18 @@ export function createCustomProviderFromMain(
 ): Promise<CustomProviderUpdateResult> {
   if (!mainProcessProviderCreate) throw new Error('provider handlers are not registered');
   return mainProcessProviderCreate(input, keys);
+}
+
+let mainProcessProviderUpdate:
+  | ((input: unknown, keys: unknown) => Promise<CustomProviderUpdateResult>)
+  | null = null;
+
+export function updateCustomProviderFromMain(
+  input: unknown,
+  keys: Record<string, string>,
+): Promise<CustomProviderUpdateResult> {
+  if (!mainProcessProviderUpdate) throw new Error('provider handlers are not registered');
+  return mainProcessProviderUpdate(input, keys);
 }
 
 export function registerProviderHandlers(
@@ -1243,6 +1262,30 @@ export function registerProviderHandlers(
     return { ok: true };
   });
 
+  registry.handle(MAKER_INVOKE.PROVIDER_USE_VIEW, async (event) => {
+    assertTrustedProviderMutationSender(event);
+    if (!deps.providerUse) throwIpcError('INTERNAL', 'provider use is not wired');
+    return deps.providerUse.view();
+  });
+
+  registry.handle(MAKER_INVOKE.PROVIDER_USE_SET_CELL, async (event, input: unknown) => {
+    assertTrustedProviderMutationSender(event);
+    if (!deps.providerUse) throwIpcError('INTERNAL', 'provider use is not wired');
+    return serveProviderUseSetCell(deps.providerUse, input);
+  });
+
+  registry.handle(MAKER_INVOKE.PROVIDER_USE_SET_ENABLED, async (event, input: unknown) => {
+    assertTrustedProviderMutationSender(event);
+    if (!deps.providerUse) throwIpcError('INTERNAL', 'provider use is not wired');
+    return serveProviderUseSetEnabled(deps.providerUse, input);
+  });
+
+  registry.handle(MAKER_INVOKE.PROVIDER_USE_KEYS_ACT, async (event, input: unknown) => {
+    assertTrustedProviderMutationSender(event);
+    if (!deps.providerUse) throwIpcError('INTERNAL', 'provider use is not wired');
+    return serveProviderUseKeysAct(deps.providerUse, input);
+  });
+
   const parsePriceTarget = (value: unknown): ModelPriceOverrideTarget => {
     if (!value || typeof value !== 'object' || Array.isArray(value)) {
       throwIpcError('INVALID_PARAMS', 'price override target must be an object');
@@ -1737,6 +1780,7 @@ export function registerProviderHandlers(
     if (!options) throwIpcError('INVALID_PARAMS', 'invalid custom provider update options');
     return providerMutations.updateCustomProvider(input as CustomProviderConfig, keys, options, resolveLatest, assertActionCurrent);
   }
+  mainProcessProviderUpdate = (input, keys) => updateProviderFromInput(MAIN_PROCESS_SENDER, input, keys);
   deps.registerCloudCredentialReplacement?.(async (event, providerId, keys) => {
     assertTrustedProviderMutationSender(event);
     const id = storedCustomProviderId(requireProviderId(providerId));

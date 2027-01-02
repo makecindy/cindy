@@ -226,6 +226,14 @@ export interface PluginEngineAccountProvidersAccess {
 }
 let accountProvidersAccess: PluginEngineAccountProvidersAccess | null = null;
 
+export async function setPluginEngineSuspended(providerId: string, suspended: boolean): Promise<void> {
+  const access = settingsAccess;
+  const view = listPluginEngineViews().find((item) => item.providerId === providerId);
+  if (!access || !view) throw new Error('Plugin engine settings are not available here');
+  if ((view.suspended === true) === suspended) return;
+  await access.update(view.key, { suspended });
+}
+
 export function pluginEngineSettingsOf(harness: Pick<PluginHarness, 'key'>): PluginEngineSettings {
   return settingsAccess?.read(harness.key) ?? {};
 }

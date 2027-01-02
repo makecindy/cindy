@@ -157,7 +157,7 @@ describe('provider sync', () => {
     await quiet();
   });
 
-  it('reads the list, the table header and each registered computer once, then stays quiet', async () => {
+  it('reads the list, the table header, each registered computer and its status once, then stays quiet', async () => {
     const { server, studio } = await pair();
     await studio.sync.submit(setCell('api', STUDIO, 'off'));
     await settle();
@@ -167,7 +167,10 @@ describe('provider sync', () => {
     fresh.sync.start();
     expect(fresh.sync.snapshot().phase).toBe('waiting');
     await settle();
-    expect(server.log).toEqual(['GET list', 'GET header', `GET column:${LAPTOP}`, `GET column:${STUDIO}`]);
+    expect(server.log).toEqual([
+      'GET list', 'GET header', `GET column:${LAPTOP}`, `GET column:${STUDIO}`,
+      `GET ${providerDeviceStatusKey(STUDIO)}`, `GET ${providerDeviceStatusKey(LAPTOP)}`,
+    ]);
     const snapshot = fresh.sync.snapshot();
     expect(snapshot).toMatchObject({ phase: 'ready', fresh: true, unsupported: false, pending: 0, unsupportedDevices: [] });
     expect(liveProviderEntryKeys(snapshot.index)).toEqual(['api']);
@@ -175,7 +178,7 @@ describe('provider sync', () => {
     expect(effectiveProviderUse({ index: snapshot.index, table: snapshot.table }, 'api', STUDIO)).toMatchObject({ mode: 'off', source: 'cell' });
 
     await vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1000);
-    expect(server.log).toHaveLength(4);
+    expect(server.log).toHaveLength(6);
   });
 
   it('shows a change at once, saves it, and the other computer picks it up when it is told', async () => {
@@ -360,7 +363,7 @@ describe('provider sync', () => {
     expect(host.sync.snapshot().table.devices[LAPTOP]).toMatchObject({ name: 'Work laptop' });
   });
 
-  it('reads a changed record once for a burst of notifications and ignores records that are not its own', async () => {
+  it('reads a changed record or status once for a burst of notifications and ignores records that are not its own', async () => {
     const { server, laptop } = await pair();
     const column = providerUseColumnKey(STUDIO);
     for (let i = 0; i < 5; i += 1) laptop.sync.notifyPreferenceChanged(column);
@@ -368,12 +371,14 @@ describe('provider sync', () => {
     laptop.sync.notifyPreferenceChanged(providerUseColumnKey('a-stranger'));
     laptop.sync.notifyPreferenceChanged(providerDefinitionKey('api'));
     laptop.sync.notifyPreferenceChanged(providerDeviceStatusKey(STUDIO));
+    laptop.sync.notifyPreferenceChanged(providerDeviceStatusKey(STUDIO));
+    laptop.sync.notifyPreferenceChanged(providerDeviceStatusKey('a-stranger'));
     await vi.advanceTimersByTimeAsync(PROVIDER_SYNC_CHANGE_DEBOUNCE_MS - 1);
     expect(server.log).toEqual([]);
     await vi.advanceTimersByTimeAsync(1);
-    expect(server.log).toEqual([`GET column:${STUDIO}`]);
+    expect(server.log).toEqual([`GET column:${STUDIO}`, `GET ${providerDeviceStatusKey(STUDIO)}`]);
     await vi.advanceTimersByTimeAsync(60_000);
-    expect(server.log).toHaveLength(1);
+    expect(server.log).toHaveLength(2);
 
     server.log.length = 0;
     const held = gate();
@@ -406,7 +411,7 @@ describe('provider sync', () => {
     laptop.sync.notifyPreferenceChanged(providerUseColumnKey(STUDIO));
     laptop.sync.notifyPreferenceChanged(HEADER);
     await vi.advanceTimersByTimeAsync(PROVIDER_SYNC_CHANGE_DEBOUNCE_MS);
-    expect(server.log).toEqual(['GET header', `GET column:${STUDIO}`]);
+    expect(server.log).toEqual(['GET header', `GET column:${STUDIO}`, `GET ${providerDeviceStatusKey(STUDIO)}`]);
     expect(shownCell(laptop, 'api', STUDIO)).toMatchObject({ mode: 'off', updatedBy: STUDIO });
   });
 
@@ -1121,7 +1126,10 @@ describe('provider sync when the connection to the server comes back', () => {
   });
 
   const HOUR = 60 * 60 * 1000;
-  const EVERYTHING = ['GET list', 'GET header', `GET column:${STUDIO}`, `GET column:${LAPTOP}`];
+  const EVERYTHING = [
+    'GET list', 'GET header', `GET column:${STUDIO}`, `GET column:${LAPTOP}`,
+    `GET ${providerDeviceStatusKey(STUDIO)}`, `GET ${providerDeviceStatusKey(LAPTOP)}`,
+  ];
   const attempts = (server: Server) => server.log.filter((line) => line === 'GET list').length;
   const answer = (server: Server, status: number | undefined, method?: 'GET' | 'POST') => server.intercept((call) => {
     if (!method || call.method === method) throw new AccountPreferenceError('FAILED', status);

@@ -41,6 +41,7 @@ export interface ModelGroupCandidateFactsOptions {
   continuingSourceKey?: string;
   boundQuotaSource?: { key: string; accountId: string };
   failoverCovers?: ReadonlyMap<string, readonly string[]>;
+  notUsedHere?: ReadonlySet<number>;
 }
 
 export interface ModelGroupQuotaLimit {
@@ -57,6 +58,7 @@ export type ModelGroupRemoteUnavailableReason =
 
 export interface ModelGroupCandidateFacts {
   available: boolean;
+  skipWhy?: 'notUsedHere';
   quotaLimit?: ModelGroupQuotaLimit;
   remoteUnavailableReason?: ModelGroupRemoteUnavailableReason;
   modelName: string;
@@ -615,6 +617,7 @@ export function pickModelGroupCandidate(
     };
     if (row === picked) return { ...base, state: 'picked', why, ...(row.limited ? { limitedUntilMs: row.limitedUntilMs } : {}) };
     if (row.candidate.off) return { ...base, state: 'skipped', why: 'off' };
+    if (fact?.skipWhy) return { ...base, state: 'skipped', why: fact.skipWhy };
     if (row.sameAccountFailoverInactive) return { ...base, state: 'standby', why: 'standby' };
     if (fact?.available !== true) {
       return fact?.quotaLimit

@@ -172,6 +172,7 @@ export interface HostModelGroupsPorts extends ModelGroupAccountRecovery {
   onBindingChanged?(sessionId: string): void;
   isProfileHeld(): boolean;
   profileHoldGeneration(): number;
+  providerUseFor?: ModelGroupRuntimePorts['providerUseFor'];
 }
 
 function parseCreatedAtMs(value: unknown): number | null {
@@ -281,6 +282,7 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
       readLocalSubscriptionQuota(view, accountId, now, model, reservePercent).catch(() => null),
     usageProfile: (options) => (options?.dryRun ? autoUsageProfileStore.readForPreview(200) : autoUsageProfileStore.peek()),
     runningSessions: () => ports.runningSessions(),
+    providerUseFor: ports.providerUseFor ? (providerId, agentDeviceId) => ports.providerUseFor!(providerId, agentDeviceId) : undefined,
     onCommitPick: (candidate) => autoUsageProfileStore.recordPick(candidate),
     onDispose: () => autoUsageProfileStore.dispose(),
     pricing: () => ports.readPricing(),

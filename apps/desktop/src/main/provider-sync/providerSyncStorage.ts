@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { createOverrideSettingsFile } from '../maker-host/override-settings-file.js';
 import type { ProviderSyncStorage } from './providerSyncCore.js';
+import type { ProviderSyncSwitchStorage } from './providerSyncSwitchCore.js';
 import type { ProviderUseRecorderStorage } from './providerUseRecorderCore.js';
 
 const MAX_FILE_BYTES = 8 * 1024 * 1024;
@@ -51,6 +52,69 @@ function normalizeRecord(raw: unknown): RecordFile {
   };
 }
 
+export function providerSyncSwitchFileName(chatEndpoint: string | null | undefined): string {
+  return `switch-${providerSyncFileName(chatEndpoint)}`;
+}
+
+interface SwitchFile {
+  v: number;
+  on?: boolean;
+}
+
+const SWITCH_DEFAULTS: SwitchFile = { v: 1 };
+
+function normalizeSwitch(raw: unknown): SwitchFile {
+  const source = isRecord(raw) ? raw : {};
+  return {
+    v: typeof source.v === 'number' ? source.v : 1,
+    ...(typeof source.on === 'boolean' ? { on: source.on } : {}),
+  };
+}
+
+export function modelGroupSyncFileName(chatEndpoint: string | null | undefined): string {
+  return `model-groups-${providerSyncFileName(chatEndpoint)}`;
+}
+
+interface ModelGroupSyncFile {
+  v: number;
+  joined: boolean;
+  units: Record<string, unknown>;
+  order: Record<string, unknown>;
+  before?: Record<string, unknown>;
+}
+
+const MODEL_GROUP_SYNC_DEFAULTS: ModelGroupSyncFile = { v: 1, joined: false, units: {}, order: {} };
+
+function normalizeModelGroupSync(raw: unknown): ModelGroupSyncFile {
+  const source = isRecord(raw) ? raw : {};
+  return {
+    v: typeof source.v === 'number' ? source.v : 1,
+    joined: source.joined === true,
+    units: isRecord(source.units) ? source.units : {},
+    order: isRecord(source.order) ? source.order : {},
+    ...(isRecord(source.before) ? { before: source.before } : {}),
+  };
+}
+
+export function providerKeySyncFileName(chatEndpoint: string | null | undefined): string {
+  return `keys-${providerSyncFileName(chatEndpoint)}`;
+}
+
+interface ProviderKeySyncFile {
+  v: number;
+  box?: string;
+}
+
+const PROVIDER_KEY_SYNC_DEFAULTS: ProviderKeySyncFile = { v: 1 };
+
+function normalizeProviderKeySync(raw: unknown): ProviderKeySyncFile {
+  const source = isRecord(raw) ? raw : {};
+  return {
+    v: typeof source.v === 'number' ? source.v : 1,
+    ...(typeof source.box === 'string' ? { box: source.box } : {}),
+  };
+}
+
 export interface ProviderSyncFilePorts {
   account(): string | null;
   filePath(): string;
@@ -67,6 +131,18 @@ export function createProviderSyncFileStorage(ports: ProviderSyncFilePorts): Pro
 
 export function createProviderUseRecordFileStorage(ports: ProviderSyncFilePorts): ProviderUseRecorderStorage {
   return createAccountFile(ports, { label: 'provider-use-record', defaults: RECORD_DEFAULTS, normalize: normalizeRecord });
+}
+
+export function createProviderSyncSwitchFileStorage(ports: ProviderSyncFilePorts): ProviderSyncSwitchStorage {
+  return createAccountFile(ports, { label: 'provider-sync-switch', defaults: SWITCH_DEFAULTS, normalize: normalizeSwitch });
+}
+
+export function createModelGroupSyncFileStorage(ports: ProviderSyncFilePorts): ProviderSyncStorage {
+  return createAccountFile(ports, { label: 'model-group-sync', defaults: MODEL_GROUP_SYNC_DEFAULTS, normalize: normalizeModelGroupSync });
+}
+
+export function createProviderKeySyncFileStorage(ports: ProviderSyncFilePorts): ProviderSyncStorage {
+  return createAccountFile(ports, { label: 'provider-key-sync', defaults: PROVIDER_KEY_SYNC_DEFAULTS, normalize: normalizeProviderKeySync });
 }
 
 function createAccountFile<T extends object>(

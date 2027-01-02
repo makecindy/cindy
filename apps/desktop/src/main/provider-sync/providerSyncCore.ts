@@ -22,6 +22,7 @@ import {
   providerUseColumnKey,
   stampProviderSyncChange,
   type ProviderDefinition,
+  type ProviderDeviceStatus,
   type ProviderDeviceStatusCode,
   type ProviderListIndex,
   type ProviderSyncChange,
@@ -71,6 +72,7 @@ export interface ProviderSyncSnapshot {
   index: ProviderListIndex;
   table: ProviderUseTable;
   unsupportedDevices: string[];
+  statuses: Record<string, ProviderDeviceStatus | null>;
   pending: number;
 }
 
@@ -134,6 +136,7 @@ function emptySnapshot(): ProviderSyncSnapshot {
     index: { v: 1, entries: {}, order: [] },
     table: { devices: {}, deviceDefaults: {}, cells: {} },
     unsupportedDevices: [],
+    statuses: {},
     pending: 0,
   };
 }
@@ -272,6 +275,8 @@ export function createProviderSync(ports: ProviderSyncPorts): ProviderSync {
   let statusTimer: ReturnType<typeof setTimeout> | null = null;
   let statusRow: AccountPreferenceRow | null = null;
   let statusWriting: Promise<void> | null = null;
+  let statuses = new Map<string, ProviderDeviceStatus | null>();
+  const statusTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
   function emit(): void {
     cached = null;
@@ -313,6 +318,9 @@ export function createProviderSync(ports: ProviderSyncPorts): ProviderSync {
     statusTimer = null;
     statusRow = null;
     statusWriting = null;
+    statuses = new Map();
+    for (const timer of statusTimers.values()) clearTimeout(timer);
+    statusTimers.clear();
   }
 
   function adopt(): boolean {
@@ -396,6 +404,10 @@ export function createProviderSync(ports: ProviderSyncPorts): ProviderSync {
       if (column.status === 'ok') columns[deviceId] = column.value;
       else unsupportedDevices.push(deviceId);
     }
+    const known: Record<string, ProviderDeviceStatus | null> = {};
+    for (const deviceId of Object.keys(header.value.devices)) {
+      if (statuses.has(deviceId)) known[deviceId] = statuses.get(deviceId) ?? null;
+    }
     return {
       phase: fullyRead || rows.size > 0 || pending > 0 ? 'ready' : 'waiting',
       fresh: fullyRead,
@@ -403,8 +415,38 @@ export function createProviderSync(ports: ProviderSyncPorts): ProviderSync {
       index: index.value,
       table: assembleProviderUseTable(header.value, columns),
       unsupportedDevices,
+      statuses: known,
       pending,
     };
+  }
+
+  function statusDeviceIds(): string[] {
+    const header = parseProviderUseHeader(mergedValue(PROVIDER_USE_HEADER_KEY));
+    return header.status === 'ok' ? Object.keys(header.value.devices).slice(0, MAX_TRACKED_DEVICES) : [];
+  }
+
+  async function readStatus(deviceId: string, at: number): Promise<void> {
+    const row = await ports.preferences.read(providerDeviceStatusKey(deviceId), guard(at));
+    if (!current(at)) return;
+    const parsed = parseProviderDeviceStatus(row.value);
+    const before = statuses.get(deviceId);
+    if (statuses.has(deviceId) && isDeepStrictEqual(before, parsed)) return;
+    statuses.set(deviceId, parsed);
+    emit();
+  }
+
+  async function readStatuses(at: number): Promise<void> {
+    const ids = statusDeviceIds();
+    for (const deviceId of [...statuses.keys()]) {
+      if (!ids.includes(deviceId)) statuses.delete(deviceId);
+    }
+    for (let at2 = 0; at2 < ids.length; at2 += READ_BATCH) {
+      await Promise.all(ids.slice(at2, at2 + READ_BATCH).map((deviceId) =>
+        readStatus(deviceId, at).catch((error) => {
+          if (current(at)) noteFailure('provider sync status read failed', error);
+        })));
+      if (!current(at)) return;
+    }
   }
 
   function acceptRow(key: string, row: AccountPreferenceRow): boolean {
@@ -464,6 +506,8 @@ export function createProviderSync(ports: ProviderSyncPorts): ProviderSync {
           fresh.delete(key);
           unsaved = true;
         }
+        await readStatuses(at);
+        if (!current(at)) return;
         if (!fullyRead) {
           fullyRead = true;
           emit();
@@ -489,7 +533,13 @@ export function createProviderSync(ports: ProviderSyncPorts): ProviderSync {
       if (!current(at)) return;
       await readNow(key, at);
       if (!current(at)) return;
-      if (key === PROVIDER_USE_HEADER_KEY) await readRows(trackedColumnKeys().filter((column) => !fresh.has(column)));
+      if (key === PROVIDER_USE_HEADER_KEY) {
+        await readRows(trackedColumnKeys().filter((column) => !fresh.has(column)));
+        if (!current(at)) return;
+        for (const deviceId of statusDeviceIds()) {
+          if (!statuses.has(deviceId)) await readStatus(deviceId, at).catch(() => undefined);
+        }
+      }
     } catch (error) {
       if (current(at)) {
         behind = true;
@@ -905,6 +955,16 @@ export function createProviderSync(ports: ProviderSyncPorts): ProviderSync {
   }
 
   function notifyPreferenceChanged(key: string): void {
+    const parsed = parseProviderSyncKey(key);
+    if (parsed?.kind === 'status') {
+      if (!adopt() || statusTimers.has(parsed.deviceId) || !statusDeviceIds().includes(parsed.deviceId)) return;
+      const at = epoch;
+      statusTimers.set(parsed.deviceId, setTimeout(() => {
+        statusTimers.delete(parsed.deviceId);
+        if (current(at)) void readStatus(parsed.deviceId, at).catch(() => undefined);
+      }, PROVIDER_SYNC_CHANGE_DEBOUNCE_MS));
+      return;
+    }
     if (!isTableKey(key) || !adopt()) return;
     if (parseProviderSyncKey(key)?.kind === 'use-column' && !trackedColumnKeys().includes(key)) return;
     if (timers.has(key)) return;

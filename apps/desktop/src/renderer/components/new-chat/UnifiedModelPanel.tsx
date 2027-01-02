@@ -2,6 +2,7 @@ import { isGroupQuotaProvider } from './byokGroupQuotaPresentation';
 import { useByokGroupQuota } from './useByokGroupQuota';
 import { getGroupedUpstreamAccess, upstreamApplicationForModel, UpstreamApplicationGuide, upstreamPluginPreparation, useUpstreamApplicationDialog } from './UpstreamApplicationGuide';
 import { useRemoteModelFavorites, type FavoriteStore } from '@/state/useRemoteModelFavorites';
+import type { UnavailableViaSource } from './providerUseSelector';
 import type { ControlledModelFavoriteSource } from '../../../shared/controlledModelCatalog';
 import {
   parseProviderShareFavoriteSource,
@@ -344,6 +345,7 @@ export interface UnifiedModelPanelProps {
   catalogNotice?: ReactNode;
   emptyCatalogNotice?: ReactNode;
   rowNoticeOf?: (entry: UnifiedModelEntry, config: UnifiedRowConfig, deviceId: string | null) => ReactNode;
+  unavailableViaSources?: readonly UnavailableViaSource[];
   remoteSources?: {
     localRailItems: readonly UnifiedRailItem[];
     localProviders: readonly ProviderView[];
@@ -500,6 +502,7 @@ function UnifiedModelPanelContent({
   catalogNotice,
   emptyCatalogNotice,
   rowNoticeOf,
+  unavailableViaSources,
   remoteSources,
   quickConfig,
 }: UnifiedModelPanelProps & { panelRoot: React.RefObject<HTMLDivElement | null>; deferCatalog: boolean }) {
@@ -2558,6 +2561,43 @@ function UnifiedModelPanelContent({
     );
   };
 
+  const visibleUnavailableVia = useMemo(() => {
+    if (!unavailableViaSources?.length || listRail.kind !== 'all') return [];
+    const needle = query.trim().toLowerCase();
+    if (!needle) return unavailableViaSources;
+    return unavailableViaSources.filter((item) =>
+      item.name.toLowerCase().includes(needle)
+      || item.deviceName.toLowerCase().includes(needle)
+      || item.reason.toLowerCase().includes(needle));
+  }, [unavailableViaSources, listRail.kind, query]);
+  const unavailableViaBlock = visibleUnavailableVia.length > 0 ? (
+    <div
+      data-testid="model-selector-unavailable-via-group"
+      role="group"
+      aria-label={t('settings.providers.use.title')}
+      className="mt-1 flex flex-col gap-0.5 border-t border-[var(--model-dropdown-border)] pt-1.5"
+    >
+      {visibleUnavailableVia.map((item) => (
+        <div
+          key={item.key}
+          data-testid="model-selector-unavailable-via"
+          role="option"
+          aria-disabled="true"
+          aria-selected="false"
+          className="flex min-h-8 cursor-not-allowed items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 opacity-60 select-none"
+        >
+          <span className="min-w-0 truncate text-13 text-[var(--text-primary)]">
+            {t('newChat.modelSelector.unified.railRemoteProvider', {
+              provider: item.name,
+              device: item.deviceName,
+            })}
+          </span>
+          <span className="shrink-0 text-12 text-[var(--text-tertiary)]">{item.reason}</span>
+        </div>
+      ))}
+    </div>
+  ) : null;
+
   const renderSection = (section: (typeof sections)[number], previous?: (typeof sections)[number]) => {
     const grouped = !!(focusedProviderAccess || groupAccess(section));
     return (
@@ -2917,7 +2957,7 @@ function UnifiedModelPanelContent({
               ) : null}
               {catalogNotice}
             </>
-          ) : !hasRows && hiddenRowCount === 0 && !(routeSub === ROUTE_ALL && (hasUserRoutes || mergedPluginEngines.length > 0)) && !(listRail.kind === 'all' && (pinnedTopHasRows || hasVisiblePluginEngineMatch))
+          ) : !hasRows && hiddenRowCount === 0 && !(routeSub === ROUTE_ALL && (hasUserRoutes || mergedPluginEngines.length > 0)) && !(listRail.kind === 'all' && (pinnedTopHasRows || hasVisiblePluginEngineMatch || visibleUnavailableVia.length > 0))
             && !(favoritesPinnedHasRows && listRail.kind === 'favorites' && !query.trim()) ? (
             emptyCatalogNotice ?? (
               <div className="w-0 min-w-full px-3 py-6 text-center text-13 text-[var(--text-tertiary)]">
@@ -2970,8 +3010,9 @@ function UnifiedModelPanelContent({
                 })}
               </div>
               {hiddenShown ? null : hiddenDisclosure}
+              {unavailableViaBlock}
               </>
-            ) : <>{listSections.map((section, index) => renderSection(section, listSections[index - 1]))}{hiddenShown ? null : hiddenDisclosure}</>
+            ) : <>{listSections.map((section, index) => renderSection(section, listSections[index - 1]))}{hiddenShown ? null : hiddenDisclosure}{unavailableViaBlock}</>
           )}
           </div>
         </div>

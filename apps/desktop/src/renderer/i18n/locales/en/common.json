@@ -6040,6 +6040,111 @@
         "custom": "Continue with custom settings. You can fetch models or add them manually.",
         "configure": "Configure provider",
         "keepCustom": "Continue with custom settings"
+      },
+      "use": {
+        "title": "Used on your computers",
+        "summaryDirect": "{{count}} direct",
+        "summaryDirectOne": "Direct on {{device}}",
+        "summaryVia": "{{count}} through {{device}}",
+        "summaryOff": "{{count}} off",
+        "unknownComputer": "Removed computer",
+        "thisComputer": "This computer",
+        "listSeparator": ", ",
+        "choiceLabel": "How {{device}} uses this provider",
+        "choice": {
+          "direct": "Use directly",
+          "via": "Use through {{device}}",
+          "off": "Don’t use"
+        },
+        "status": {
+          "ready": "Ready",
+          "needsLogin": "Needs sign-in",
+          "needsKey": "Needs a key",
+          "notInstalled": "Not installed",
+          "unreachable": "Can’t connect",
+          "servingClosed": "Not open",
+          "offline": "Offline",
+          "viaUnavailable": "That computer can’t serve it now",
+          "needsUpdate": "Update required",
+          "viaOffline": "{{device}} offline",
+          "viaNotOpen": "{{device}} not open"
+        },
+        "cannotDirect": {
+          "api": "This computer doesn’t have its settings and key. Copy them over with the Migration Assistant.",
+          "localModel": "Only {{device}} can use it directly",
+          "engine": "This engine isn’t installed on this computer",
+          "subscription": "This connection was added on another computer and can only be used through it"
+        },
+        "confirm": {
+          "title": "Stop using it directly on {{device}}?",
+          "description": "{{devices}} use this provider through it. They’ll stop working too, so they’ll be set to “Don’t use” as well.",
+          "alsoOff": "Set them to Don’t use"
+        },
+        "refused": {
+          "unavailable": "Can’t change this right now. Try again later.",
+          "removed": "This provider was deleted",
+          "not-direct": "You can only go through a computer that uses it directly",
+          "cannot-direct": "This computer can’t use it directly",
+          "self": "A computer can’t go through itself",
+          "rejected": "Couldn’t save. Try again."
+        },
+        "viaNote": "This computer uses this provider through {{device}}.",
+        "viaNoteSignIn": "This computer uses this subscription through {{device}}. Sign in here and it switches to direct use.",
+        "signInHere": "Sign in on this computer",
+        "autoOpened": "Turned on because {{devices}} use it through this computer. It turns off again when no computer does; if you turned it on yourself, it stays on.",
+        "elsewhere": "On other computers · {{count}}",
+        "elsewhereNote": "This computer doesn’t use it now. Choose how each computer uses it below.",
+        "switch": {
+          "title": "Sync providers and smart routing across computers",
+          "description": "Set up a provider once and use it on every computer on your account: each one can use it directly, through another computer, or not at all. Smart routing settings sync too. Turning this on or off here changes it for all your computers, including cloud hosts.",
+          "signedOut": "Available after you sign in.",
+          "forced": "This computer is controlled by a launch setting and can’t be changed here.",
+          "writeFailed": "Couldn’t save. Try again."
+        },
+        "keys": {
+          "title": "Sync API keys too",
+          "description": "Keys travel encrypted between your computers and are never stored on the account server. Approve each computer once; new and replaced keys then update on their own. Subscription sign-ins are not synced.",
+          "noSecureStorage": "This computer has no secure system storage available, so keys can't be synced.",
+          "notApproved": "This computer isn't approved yet",
+          "notApprovedHint": "An approved computer must be online and allow remote control.",
+          "join": "Approve this computer",
+          "retry": "Try again",
+          "startOver": "Start over here",
+          "startOverTitle": "Start over from this computer?",
+          "startOverDescription": "Use this when an approved computer was lost or reinstalled. All earlier approvals end, and your other computers need to compare a code again. Keys already on each computer stay there.",
+          "asking": "Contacting an approved computer…",
+          "code": "Code {{code}}",
+          "compare": "Check that “{{device}}” shows the same code. Only choose “Same” if it does.",
+          "waitingAllow": "Waiting for “{{device}}” to allow it…",
+          "same": "Same",
+          "different": "Different",
+          "failed": {
+            "no-computer": "None of your approved computers are online. Open one and try again.",
+            "declined": "It wasn't allowed, or the request timed out.",
+            "unavailable": "Couldn't reach that computer. Try again.",
+            "remote-off": "Remote control is off on that computer. Turn it on and try again.",
+            "outdated": "Cindy on that computer is too old. Update it and try again.",
+            "mismatch": "The codes didn't match, so this was stopped. This computer received no keys."
+          },
+          "approved": "Approved. Keys update automatically",
+          "remove": "Remove",
+          "removeTitle": "Remove “{{device}}”?",
+          "removeDescription": "It won't receive new keys, but the keys it already has stay on it. If the computer is lost, replace the keys with each provider.",
+          "allowTitle": "Give your API keys to “{{device}}”?",
+          "allowDescription": "First check that “{{device}}” shows the same code. Once allowed, it receives the keys of all synced providers and stays up to date.",
+          "allow": "Allow",
+          "deny": "Deny",
+          "entry": {
+            "synced": "The key is synced between your approved computers",
+            "waiting": "The key hasn't arrived yet. It will continue when a computer that has it is online",
+            "remote-off": "Key not here yet: remote control is off on both this computer and the one that has it. Turn it on for either one to continue",
+            "own": "This computer uses its own key, which differs from the synced one",
+            "excluded": "This provider's key is not synced"
+          },
+          "useSynced": "Use the synced key",
+          "exclude": "Don't sync",
+          "include": "Sync again"
+        }
       }
     },
     "experimental": {
@@ -19829,6 +19934,11 @@
         "badgeDefault": "Default",
         "badgeAuto": "Auto",
         "badgeFollow": "Following"
+      },
+      "providerUse": {
+        "offline": "{{device}} offline",
+        "notOpen": "{{device}} not open",
+        "unavailable": "{{device}} unavailable"
       }
     },
     "permissionSelector": {
@@ -30677,6 +30787,7 @@
       "standby": "Not picked this time",
       "standbyQuota": "{{left}}% of its quota is left and does not reset until {{reset}}, so it is kept for later",
       "off": "Off in this route",
+      "notUsedHere": "Not used on this computer",
       "unavailable": "Not connected, or this model cannot be selected now",
       "limited": "Out of quota",
       "limitedUntil": "Out of quota until {{reset}}",

@@ -5978,6 +5978,111 @@
         "custom": "사용자 지정 설정을 계속합니다. 모델 목록을 가져오거나 직접 추가할 수 있습니다.",
         "configure": "설정으로 이동",
         "keepCustom": "사용자 지정 계속"
+      },
+      "use": {
+        "title": "사용하는 컴퓨터",
+        "summaryDirect": "{{count}}대 직접 사용",
+        "summaryDirectOne": "{{device}}에서 직접 사용",
+        "summaryVia": "{{count}}대 {{device}} 경유",
+        "summaryOff": "{{count}}대 사용 안 함",
+        "unknownComputer": "제거된 컴퓨터",
+        "thisComputer": "이 컴퓨터",
+        "listSeparator": ", ",
+        "choiceLabel": "{{device}}에서 이 제공자를 사용하는 방식",
+        "choice": {
+          "direct": "직접 사용",
+          "via": "{{device}} 경유로 사용",
+          "off": "사용 안 함"
+        },
+        "status": {
+          "ready": "준비됨",
+          "needsLogin": "로그인 필요",
+          "needsKey": "키 필요",
+          "notInstalled": "설치 안 됨",
+          "unreachable": "연결할 수 없음",
+          "servingClosed": "열려 있지 않음",
+          "offline": "오프라인",
+          "viaUnavailable": "그 컴퓨터는 지금 사용할 수 없음",
+          "needsUpdate": "업데이트 필요",
+          "viaOffline": "{{device}} 오프라인",
+          "viaNotOpen": "{{device}} 원격 사용 닫힘"
+        },
+        "cannotDirect": {
+          "api": "이 컴퓨터에는 설정과 키가 없습니다. 마이그레이션 도우미로 복사할 수 있습니다",
+          "localModel": "{{device}}에서만 직접 사용할 수 있습니다",
+          "engine": "이 컴퓨터에는 이 엔진이 설치되어 있지 않습니다",
+          "subscription": "다른 컴퓨터에서 추가한 연결이라 그 컴퓨터를 거쳐서만 사용할 수 있습니다"
+        },
+        "confirm": {
+          "title": "{{device}}에서 직접 사용을 그만할까요?",
+          "description": "{{devices}}이(가) 이 컴퓨터를 거쳐 사용하고 있습니다. 변경하면 함께 사용할 수 없게 되므로 모두 \"사용 안 함\"으로 바꿉니다.",
+          "alsoOff": "함께 사용 안 함으로 변경"
+        },
+        "refused": {
+          "unavailable": "지금은 변경할 수 없습니다. 잠시 후 다시 시도하세요",
+          "removed": "이 제공자는 삭제되었습니다",
+          "not-direct": "직접 사용하는 컴퓨터를 거쳐서만 사용할 수 있습니다",
+          "cannot-direct": "이 컴퓨터에서는 직접 사용할 수 없습니다",
+          "self": "자기 자신을 거칠 수는 없습니다",
+          "rejected": "저장하지 못했습니다. 다시 시도하세요"
+        },
+        "viaNote": "이 컴퓨터는 {{device}}을(를) 거쳐 이 제공자를 사용합니다.",
+        "viaNoteSignIn": "이 컴퓨터는 {{device}}을(를) 거쳐 이 구독을 사용합니다. 여기서 로그인하면 직접 사용으로 바뀝니다.",
+        "signInHere": "이 컴퓨터에서 로그인",
+        "autoOpened": "{{devices}}이(가) 이 컴퓨터를 거쳐 사용하고 있어 자동으로 켰습니다. 거치는 컴퓨터가 없어지면 다시 자동으로 꺼집니다. 직접 켠 경우에는 꺼지지 않습니다.",
+        "elsewhere": "다른 컴퓨터에 있음 · {{count}}",
+        "elsewhereNote": "이 컴퓨터는 지금 사용하지 않습니다. 아래에서 컴퓨터별 사용 방식을 선택하세요.",
+        "switch": {
+          "title": "컴퓨터 간 제공자 및 스마트 라우팅 동기화",
+          "description": "제공자를 한 번 설정하면 계정의 모든 컴퓨터에서 사용할 수 있습니다. 컴퓨터마다 직접 사용, 다른 컴퓨터 경유, 사용 안 함 중에서 고를 수 있습니다. 스마트 라우팅 설정도 함께 동기화됩니다. 여기서 켜거나 끄면 클라우드 호스트를 포함한 모든 컴퓨터에 함께 적용됩니다.",
+          "signedOut": "로그인하면 사용할 수 있습니다.",
+          "forced": "이 컴퓨터는 실행 설정으로 제어되어 여기서 바꿀 수 없습니다.",
+          "writeFailed": "저장하지 못했습니다. 다시 시도하세요"
+        },
+        "keys": {
+          "title": "API 키도 함께 동기화",
+          "description": "키는 내 컴퓨터 사이에서 암호화되어 전송되며 계정 서버에 저장되지 않습니다. 컴퓨터마다 한 번만 승인하면 추가하거나 바꾼 키가 자동으로 업데이트됩니다. 구독 로그인은 동기화되지 않습니다.",
+          "noSecureStorage": "이 컴퓨터에서 안전한 시스템 저장소를 사용할 수 없어 키를 동기화할 수 없습니다.",
+          "notApproved": "이 컴퓨터는 아직 승인되지 않았습니다",
+          "notApprovedHint": "승인된 컴퓨터가 온라인이고 원격 제어를 허용해야 합니다.",
+          "join": "이 컴퓨터 승인",
+          "retry": "다시 시도",
+          "startOver": "여기서 다시 시작",
+          "startOverTitle": "이 컴퓨터에서 다시 시작할까요?",
+          "startOverDescription": "승인된 컴퓨터를 잃어버렸거나 다시 설치했을 때 사용하세요. 이전 승인은 모두 취소되며 다른 컴퓨터에서 코드를 다시 확인해야 합니다. 각 컴퓨터에 있는 키는 그대로 남습니다.",
+          "asking": "승인된 컴퓨터에 연결하는 중…",
+          "code": "확인 코드 {{code}}",
+          "compare": "“{{device}}”에 같은 코드가 표시되는지 확인하고, 같을 때만 “일치”를 선택하세요.",
+          "waitingAllow": "“{{device}}”에서 허용하기를 기다리는 중…",
+          "same": "일치",
+          "different": "불일치",
+          "failed": {
+            "no-computer": "승인된 컴퓨터가 모두 오프라인입니다. 하나를 켜고 다시 시도하세요.",
+            "declined": "허용되지 않았거나 시간이 초과되었습니다.",
+            "unavailable": "해당 컴퓨터에 연결하지 못했습니다. 다시 시도하세요.",
+            "remote-off": "해당 컴퓨터의 원격 제어가 꺼져 있습니다. 켠 뒤 다시 시도하세요.",
+            "outdated": "해당 컴퓨터의 Cindy 버전이 너무 낮습니다. 업데이트한 뒤 다시 시도하세요.",
+            "mismatch": "코드가 일치하지 않아 중단했습니다. 이 컴퓨터는 키를 받지 않았습니다."
+          },
+          "approved": "승인됨. 키가 자동으로 업데이트됩니다",
+          "remove": "제거",
+          "removeTitle": "“{{device}}”을(를) 제거할까요?",
+          "removeDescription": "새 키는 더 이상 받지 않지만 이미 있는 키는 그 컴퓨터에 남습니다. 컴퓨터를 잃어버렸다면 각 제공자에서 키를 교체하세요.",
+          "allowTitle": "“{{device}}”에 API 키를 줄까요?",
+          "allowDescription": "먼저 “{{device}}”에 같은 코드가 표시되는지 확인하세요. 허용하면 동기화 중인 모든 제공자의 키를 받고 이후 자동으로 업데이트됩니다.",
+          "allow": "허용",
+          "deny": "거부",
+          "entry": {
+            "synced": "키가 승인된 컴퓨터 사이에서 동기화됩니다",
+            "waiting": "키를 아직 받지 못했습니다. 키가 있는 컴퓨터가 온라인이 되면 계속합니다",
+            "remote-off": "키를 아직 받지 못했습니다. 이 컴퓨터와 키가 있는 컴퓨터 모두 원격 제어가 꺼져 있습니다. 둘 중 하나에서 켜면 계속됩니다",
+            "own": "이 컴퓨터는 동기화된 키와 다른 자체 키를 사용합니다",
+            "excluded": "이 제공자의 키는 동기화하지 않습니다"
+          },
+          "useSynced": "동기화된 키 사용",
+          "exclude": "동기화 안 함",
+          "include": "다시 동기화"
+        }
       }
     },
     "experimental": {
@@ -19704,6 +19809,11 @@
         "badgeDefault": "기본",
         "badgeAuto": "자동",
         "badgeFollow": "따름"
+      },
+      "providerUse": {
+        "offline": "{{device}} 오프라인",
+        "notOpen": "{{device}} 원격 사용 닫힘",
+        "unavailable": "{{device}} 현재 사용 불가"
       }
     },
     "permissionSelector": {
@@ -30466,6 +30576,7 @@
       "standby": "이번에는 선택되지 않음",
       "standbyQuota": "할당량이 {{left}}% 남았고 {{reset}}에야 초기화되어 남겨 둠",
       "off": "이 라우트에서 꺼짐",
+      "notUsedHere": "이 컴퓨터에서 사용 안 함",
       "unavailable": "연결되지 않았거나 지금 이 모델을 선택할 수 없음",
       "limited": "할당량을 다 씀",
       "limitedUntil": "할당량을 다 씀, {{reset}}에 회복",

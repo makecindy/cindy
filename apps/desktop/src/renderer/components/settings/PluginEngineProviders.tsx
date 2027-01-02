@@ -25,6 +25,7 @@ import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, subscribeDataOwne
 import { usePluginEngineRemoteUseSwitch } from '@/features/plugin/PluginEngineRemoteUse';
 import { ProviderShareEntryButton } from '@/features/provider-share/ProviderShareEntryButton';
 import { peekPluginEngineUsage, readPluginEngineUsage } from '@/hooks/pluginEngineUsage';
+import { useProviderUseEntry } from '@/hooks/useProviderUseView';
 import { requestPluginEnginesRefresh } from '@/hooks/usePluginEngines';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
@@ -38,6 +39,7 @@ import {
 import { providersSettings } from './ProvidersSection.settings-search';
 import { PluginModelAdvancedDialog } from './PluginModelAdvancedDialog';
 import { ProviderAccountHeader } from './ProviderAccountHeader';
+import { ProviderUseSection } from './ProviderUsePanel';
 import { useProviderTaskHeader, type ProviderTaskUsage } from './ProviderTasksInUse';
 import { SettingsTextInput } from './SettingsTextInput';
 import { SubscriptionAccountsSection } from './SubscriptionAccountsSection';
@@ -512,9 +514,10 @@ export function PluginEngineProviderDetail({
   pendingShareRequests: number;
   onManageShare: () => void;
 }) {
-  const { api: pageApi, can } = useProvidersPageSource();
+  const { api: pageApi, can, target } = useProvidersPageSource();
   const { t } = useTranslation();
   const navigate = useNavigate();
+  const providerUse = useProviderUseEntry(target.kind === 'local' && can('runLocation') ? engine.providerId : null);
   const rename = usePluginEngineRename();
   const visibilityError = t('settings.providers.models.visibilityWriteFailed');
   const accessError = t('settings.providers.models.accessWriteFailed');
@@ -683,6 +686,9 @@ export function PluginEngineProviderDetail({
         {!engine.suspended && !engine.accounts && engine.reportsUsage && (
           <PluginEngineUsage key={`usage:${engine.key}`} deviceId={null} engineKey={engine.key} />
         )}
+        {!engine.suspended && providerUse.entry && providerUse.view ? (
+          <ProviderUseSection key={`use:${engine.providerId}`} entry={providerUse.entry} view={providerUse.view} />
+        ) : null}
         {!engine.suspended && <EngineModels engine={engine} />}
       </div>
     </div>

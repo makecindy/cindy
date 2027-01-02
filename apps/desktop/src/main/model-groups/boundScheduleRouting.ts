@@ -26,6 +26,7 @@ import {
   type ModelGroupCandidateFacts,
   type ModelGroupCandidateFactsOptions,
 } from './pick.js';
+import { placeModelGroupRoute, type ModelGroupPlacementDeps } from './providerUseRoute.js';
 import type { ModelGroupResolveLimits } from './resolver.js';
 import type { ModelGroupSourceStatusQuery } from './sourceStatus.js';
 import type { ModelGroupStartRoute } from './sessionStart.js';
@@ -85,7 +86,8 @@ export interface BoundScheduleModelGroupPorts {
     permanentTarget: BoundSchedulePermanentTarget,
   ): Promise<ModelGroupSelection | null>;
   readTaskAccount?(sessionId: string, providerId: string): string | undefined;
-  augmentFailoverRoute?(route: ModelGroupRoute, config: ModelGroupsConfig): import('./sourceRoutes.js').SameAccountFailoverExpansion;
+  augmentFailoverRoute?: ModelGroupPlacementDeps['augmentFailoverRoute'];
+  providerUseFor?: ModelGroupPlacementDeps['providerUseFor'];
   candidateFacts(
     route: ModelGroupRoute,
     context?: ModelGroupResolveRequest['context'],
@@ -169,12 +171,21 @@ export async function resolveBoundScheduleModelGroup(
     && request.target.lastTurnEndedAt > 0;
 
   if (!request.retry && hasActiveScheduledBaseline && hasRunNativeThread && currentDbAgentKind && request.target.providerId && request.target.model) {
-    const augmented = !location && !sshHostId && ports.augmentFailoverRoute
-      ? ports.augmentFailoverRoute(targetRoute.route, config)
-      : { route: targetRoute.route, failoverCovers: undefined };
+    const currentLocation = request.target.agentDeviceId || undefined;
+    const currentAccountId = !currentLocation
+      ? ports.readTaskAccount?.(request.sessionId, request.target.providerId)
+      : undefined;
+    const placed = placeModelGroupRoute(ports, targetRoute.route, config, {
+      table: !sshHostId,
+      backups: !location && !sshHostId,
+      running: {
+        agentKind: currentDbAgentKind, providerId: request.target.providerId, model: request.target.model,
+        agentDeviceId: currentLocation, accountId: currentAccountId,
+      },
+    });
     const constrainedRoute: ModelGroupRoute = {
-      ...augmented.route,
-      candidates: augmented.route.candidates.map((candidate) => {
+      ...placed.route,
+      candidates: placed.route.candidates.map((candidate) => {
         if (excludeCandidate(candidate)) return { ...candidate, off: true };
         if (location && (candidate.agentDeviceId ?? null) !== location.agentDeviceId) {
           return { ...candidate, off: true };
@@ -188,10 +199,6 @@ export async function resolveBoundScheduleModelGroup(
         return candidate;
       }),
     };
-    const currentLocation = request.target.agentDeviceId || undefined;
-    const currentAccountId = !currentLocation
-      ? ports.readTaskAccount?.(request.sessionId, request.target.providerId)
-      : undefined;
     const currentBaseKey = modelGroupCandidateKey({
       agentKind: currentDbAgentKind,
       providerId: request.target.providerId,
@@ -218,7 +225,8 @@ export async function resolveBoundScheduleModelGroup(
         ...(sshHostId ? { sshHostId } : {}),
         cachedQuota: true,
         continuingSourceKey: currentKey,
-        ...(augmented.failoverCovers?.size ? { failoverCovers: augmented.failoverCovers } : {}),
+        ...(placed.failoverCovers?.size ? { failoverCovers: placed.failoverCovers } : {}),
+        ...(placed.notUsedHere.size ? { notUsedHere: placed.notUsedHere } : {}),
       });
       const fullPick = pickModelGroupCandidate(constrainedRoute, facts, {
         now,

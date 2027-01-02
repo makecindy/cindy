@@ -499,6 +499,7 @@ export interface InboundDispatchPorts {
   prepareShareAvailability?: typeof prepareShareAvailability;
   readZhipuCodingPlanAccountUsage?: typeof readZhipuCodingPlanAccountUsage;
   isRemoteProviderInvocationAllowed?: (providerId: string) => boolean;
+  providerListingAllowed?: (requesterDeviceId: string, providerId: string) => boolean;
   readKimiCodingAccountUsage?: typeof readKimiCodingAccountUsage;
   readOpenCodeGoAccountUsage?: typeof readOpenCodeGoAccountUsage;
   executeTaskTags: typeof executeTaskTags;
@@ -614,6 +615,7 @@ export function createInboundDispatch(ports: InboundDispatchPorts) {
     configureStandbyGuestCleanup,
     readZhipuCodingPlanAccountUsage,
     isRemoteProviderInvocationAllowed,
+    providerListingAllowed,
     readKimiCodingAccountUsage = unavailable('readKimiCodingAccountUsage'),
     readOpenCodeGoAccountUsage = unavailable('readOpenCodeGoAccountUsage'),
     executeTaskTags,
@@ -7531,6 +7533,43 @@ function providerShareGuestRunning(src: string): number | null {
   return count;
 }
 
+function withProviderListingFor(
+  result: unknown,
+  requesterDeviceId: string,
+  allowed: (requesterDeviceId: string, providerId: string) => boolean,
+): unknown {
+  if (!result || typeof result !== 'object' || Array.isArray(result)) return result;
+  const providers = (result as { providers?: unknown }).providers;
+  if (!Array.isArray(providers)) return result;
+  let changed = false;
+  const next = providers.map((provider: unknown) => {
+    if (!provider || typeof provider !== 'object' || Array.isArray(provider)) return provider;
+    const view = provider as Record<string, unknown>;
+    if (view.remoteInvocationEnabled !== true || typeof view.id !== 'string') return provider;
+    if (allowed(requesterDeviceId, view.id)) return provider;
+    changed = true;
+    return { ...view, notForThisComputer: true };
+  });
+  return changed ? { ...(result as Record<string, unknown>), providers: next } : result;
+}
+
+function withPluginEngineListingFor(
+  result: unknown,
+  requesterDeviceId: string,
+  allowed: (requesterDeviceId: string, providerId: string) => boolean,
+): unknown {
+  if (!Array.isArray(result)) return result;
+  let changed = false;
+  const next = result.map((engine: unknown) => {
+    if (!engine || typeof engine !== 'object' || Array.isArray(engine)) return engine;
+    const providerId = (engine as { providerId?: unknown }).providerId;
+    if (typeof providerId !== 'string' || allowed(requesterDeviceId, providerId)) return engine;
+    changed = true;
+    return { ...(engine as Record<string, unknown>), notForThisComputer: true };
+  });
+  return changed ? next : result;
+}
+
 function projectProviderListForShare(
   result: unknown, providerId: string, guestRunning: number | null = null, groupStatus: ProviderShareGroupState[] | null = null,
   controller?: string,
@@ -8537,9 +8576,13 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
         isProviderSharePeer(src),
       ));
     const ownList = payload.channel === 'maker:provider:list' && isSameAccountController(src);
+    const ownEngineList = payload.channel === PLUGIN_ENGINES_INVOKE.LIST && isSameAccountController(src);
+    const listed = ownList && providerListingAllowed
+      ? withProviderListingFor(projected, src, providerListingAllowed)
+      : ownEngineList && providerListingAllowed ? withPluginEngineListingFor(projected, src, providerListingAllowed) : projected;
     const decorated = ownList && providerGroupRemoteHandler
-      ? await timing.measure('decorate', () => Promise.resolve(providerGroupRemoteHandler!.decorateProviderList(projected)))
-      : projected;
+      ? await timing.measure('decorate', () => Promise.resolve(providerGroupRemoteHandler!.decorateProviderList(listed)))
+      : listed;
     if (ports.mobileBoundByok && ownList && mobileBoundByokList
         && mobileBoundByokController() && decorated && typeof decorated === 'object'
         && 'providers' in decorated && Array.isArray(decorated.providers)
@@ -8718,6 +8761,8 @@ const __testing = {
   optionalControllerCapabilities,
   sendInvokeResultSafe,
   projectInvokeResultForTunnel,
+  withProviderListingFor,
+  withPluginEngineListingFor,
   projectProviderListForShare,
   capScheduleSidebarIndexForTunnel,
   remoteScheduleIndexMaxBytes: REMOTE_SCHEDULE_INDEX_MAX_BYTES,
