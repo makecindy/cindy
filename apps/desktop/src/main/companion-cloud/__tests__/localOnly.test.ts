@@ -3057,4 +3057,27 @@ describe('turning a companion\'s cloud sync off and on', () => {
     expect(scansAfterRetry).toBe(1);
     expect(t.local.rows.map(row => row.clientId)).toEqual(['cloud-history:report-delayed']);
   });
+
+  it('rechecks actor and home ownership after ownership verification when re-enabling an already-active actor', async () => {
+    const t = setup({
+      sync: { off: true, since: 5 },
+      installationId: 'install-a',
+      handler: (route, method) => {
+        if (route === '/preferences' && method === 'GET') {
+          t.actors[0] = { ...t.actors[0]!, homeDeviceId: 'laptop' };
+          return [{ key: COMPANION_INSTALL_KEY, value: { installationId: 'install-a', deviceId: 'desk' }, revision: 1 }];
+        }
+        throw new Error(`unexpected ${method} ${route}`);
+      },
+    });
+    t.actors[0]!.disabled = false;
+
+    expect(await t.runtime.setCloudSync('bot_mia', true)).toEqual({
+      ok: false,
+      code: 'HOME_CONFLICT',
+      homeDeviceId: 'laptop',
+    });
+    expect(t.writeCloudSync).not.toHaveBeenCalled();
+    expect(t.sync()).toEqual({ off: true, since: 5 });
+  });
 });

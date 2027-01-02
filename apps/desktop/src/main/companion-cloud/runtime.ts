@@ -2798,25 +2798,27 @@ export function startCompanionCloud(input: {
           return { ok: false, code: 'HOME_CONFLICT', homeDeviceId: currentActor?.homeDeviceId ?? null };
         if (state.bot(botId)?.cloudClear) return { ok: false, code: 'BUSY' };
         const verifiedEpoch = currentActor ? await verifyLocalOnlyInstallOwner(currentActor, input.api) : 0;
+        const assertEnableCurrent = () => {
+          fence.assertCurrent();
+          const latestActor = cloudActor(botId);
+          if (state.isDemoted(botId) || installOwner(botId) === 'other'
+            || (currentActor?.homeDeviceId != null && currentActor.homeDeviceId !== self)) {
+            throw homeConflict(latestActor?.homeDeviceId ?? currentActor?.homeDeviceId ?? null);
+          }
+          if (latestActor && ((currentActor && latestActor.id !== currentActor.id)
+            || (latestActor.homeDeviceId != null && latestActor.homeDeviceId !== self))) {
+            throw homeConflict(latestActor.homeDeviceId);
+          }
+          if (currentActor && installId && !currentInstallEpoch(botId, verifiedEpoch)) {
+            const settled = settledInstallOwner(botId, currentActor.id);
+            if (settled === 'other' || settled === 'handed') throw homeConflict((latestActor ?? currentActor).homeDeviceId);
+            dropStaleMineInstall(botId, installEpochs.get(botId) ?? verifiedEpoch + 1);
+            throw new Error('INSTALL_CHECK_SUPERSEDED');
+          }
+        };
+        assertEnableCurrent();
+        if (state.bot(botId)?.cloudClear) return { ok: false, code: 'BUSY' };
         if (currentActor?.disabled) {
-          const assertEnableCurrent = () => {
-            fence.assertCurrent();
-            const latestActor = cloudActor(botId);
-            if (state.isDemoted(botId) || installOwner(botId) === 'other'
-              || (currentActor.homeDeviceId != null && currentActor.homeDeviceId !== self)) {
-              throw homeConflict(latestActor?.homeDeviceId ?? currentActor.homeDeviceId);
-            }
-            if (latestActor && (latestActor.id !== currentActor.id || (latestActor.homeDeviceId != null && latestActor.homeDeviceId !== self))) {
-              throw homeConflict(latestActor.homeDeviceId);
-            }
-            if (installId && !currentInstallEpoch(botId, verifiedEpoch)) {
-              const settled = settledInstallOwner(botId, currentActor.id);
-              if (settled === 'other' || settled === 'handed') throw homeConflict((latestActor ?? currentActor).homeDeviceId);
-              dropStaleMineInstall(botId, installEpochs.get(botId) ?? verifiedEpoch + 1);
-              throw new Error('INSTALL_CHECK_SUPERSEDED');
-            }
-          };
-          assertEnableCurrent();
           try {
             await withCompanionRequestGuard(
               assertEnableCurrent,
@@ -2832,7 +2834,7 @@ export function startCompanionCloud(input: {
           currentActor.deleteDisposition = null;
         }
         const at = Date.now();
-        await write(botId, true, at, fence.assertCurrent);
+        await write(botId, true, at, assertEnableCurrent);
         sync.set(botId, { off: false, since: at });
         if (currentActor && state.bot(botId)?.actorId === currentActor.id)
           state.update(botId, currentActor.id, entry => { delete entry.cloudCleared; });
