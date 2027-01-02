@@ -24,6 +24,7 @@ import {
 import { effectiveGuestHomeRetentionDays, type RemoteAgentLimits } from '../../../desktop/src/shared/remoteAgentLimits.js';
 
 const LIMITS_FILE_NAME = 'remote-agent-limits.json';
+const LIMITS_WATCH_POLL_INTERVAL_MS = 250;
 
 export interface HostGuestHomeRetentionPorts {
   profileDir: string;
@@ -77,6 +78,8 @@ export function createHostGuestHomeRetention(
   let activeDir: string | null = null;
   let sweeper: GuestHomeRetentionSweeper | null = null;
   let watcher: fs.FSWatcher | null = null;
+  let watchedLimitsFile: string | null = null;
+  let watchFileListener: ((current: fs.Stats, previous: fs.Stats) => void) | null = null;
   let draining: Promise<void> = Promise.resolve();
 
   const canRunForScope = (expectedScope: string): boolean => (
@@ -93,11 +96,21 @@ export function createHostGuestHomeRetention(
     draining = draining.then(() => pending, () => pending);
   };
 
-  const closeWatcher = (): void => {
+  const closeDirWatcher = (): void => {
     if (!watcher) return;
     const currentWatcher = watcher;
     watcher = null;
     try { currentWatcher.close(); } catch { }
+  };
+
+  const closeWatcher = (): void => {
+    closeDirWatcher();
+    if (!watchedLimitsFile || !watchFileListener) return;
+    const file = watchedLimitsFile;
+    const listener = watchFileListener;
+    watchedLimitsFile = null;
+    watchFileListener = null;
+    try { fs.unwatchFile(file, listener); } catch { }
   };
 
   const pause = (): void => {
@@ -127,9 +140,30 @@ export function createHostGuestHomeRetention(
 
   const attachWatcher = (ownerDir: string, expectedScope: string): void => {
     closeWatcher();
+    const limitsFile = path.join(ownerDir, LIMITS_FILE_NAME);
+    const listener = (current: fs.Stats, previous: fs.Stats): void => {
+      if (watchFileListener !== listener || !canRunForScope(expectedScope)) return;
+      if (
+        current.mtimeMs !== previous.mtimeMs
+        || current.ctimeMs !== previous.ctimeMs
+        || current.size !== previous.size
+        || current.ino !== previous.ino
+        || current.nlink !== previous.nlink
+      ) {
+        void triggerIfEnabled();
+      }
+    };
+    watchedLimitsFile = limitsFile;
+    watchFileListener = listener;
+    try {
+      fs.watchFile(limitsFile, { interval: LIMITS_WATCH_POLL_INTERVAL_MS, persistent: false }, listener);
+    } catch {
+      watchedLimitsFile = null;
+      watchFileListener = null;
+    }
     try {
       if (!fs.existsSync(ownerDir)) return;
-      const nextWatcher = fs.watch(ownerDir, (_eventType, filename) => {
+      const nextWatcher = fs.watch(ownerDir, { persistent: false }, (_eventType, filename) => {
         if (watcher !== nextWatcher || !canRunForScope(expectedScope)) return;
         const name = typeof filename === 'string' ? filename : filename ? String(filename) : null;
         if (name !== null && name !== LIMITS_FILE_NAME) return;
@@ -137,11 +171,11 @@ export function createHostGuestHomeRetention(
       });
       nextWatcher.unref?.();
       nextWatcher.on('error', () => {
-        if (watcher === nextWatcher) closeWatcher();
+        if (watcher === nextWatcher) closeDirWatcher();
       });
       watcher = nextWatcher;
     } catch {
-      closeWatcher();
+      closeDirWatcher();
     }
   };
 
@@ -160,7 +194,7 @@ export function createHostGuestHomeRetention(
       return;
     }
     if (sweeper && activeScope === scope && activeDir === ownerDir) {
-      if (!watcher) attachWatcher(ownerDir, scope);
+      if (!watcher && !watchFileListener) attachWatcher(ownerDir, scope);
       return;
     }
     pause();

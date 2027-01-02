@@ -905,3 +905,47 @@ test('interrupts guest tree inspection on Host shutdown before the next file, de
     await restarted.close();
   }
 });
+
+test('cross-process limits file creation triggers cleanup even when owner dir did not exist at startup', async t => {
+  const profileDir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-guest-ret-nodir-')));
+  const ownerId = `owner-ret-nodir-${randomUUID().slice(0, 8)}`;
+  configureAppDataDir(profileDir);
+  configureHostOwner({ userDataDir: profileDir, ownerId });
+  const ownerDir = ownerScopedUserDataPath();
+  const limitsFile = path.join(ownerDir, 'remote-agent-limits.json');
+  const guestHomesRoot = path.join(profileDir, 'remote-agent', 'guest-homes');
+  const expiredDir = path.join(guestHomesRoot, 'guest-expired-late-dir');
+  assert.equal(fs.existsSync(ownerDir), false);
+
+  const handle = createHostGuestHomeRetention({
+    profileDir,
+    isHeld: () => false,
+    onProfileHold: () => () => {},
+    addHoldReleaseGate: () => () => {},
+    onProfileWritable: () => () => {},
+    onAuthChanged: () => () => {},
+    activeGuestScopes: () => ({ guestDirs: new Set<string>(), nativeIds: new Set<string>() }),
+    withGuestHomeLock: (_name, fn) => fn(),
+    now: () => FIXED_NOW,
+    initialDelayMs: 60 * 60 * 1000,
+    intervalMs: 6 * 60 * 60 * 1000,
+  });
+  t.after(async () => {
+    await handle.close();
+    commitVolatileAppSession('signed-out', null, true);
+    configureHostOwner({ userDataDir: profileDir, ownerId: null });
+    fs.rmSync(profileDir, { recursive: true, force: true });
+  });
+
+  await writeAgedFile(path.join(expiredDir, 'codex', 'sessions', '2026', '10', 'rollout-late.jsonl'), 'old', 15);
+  fs.mkdirSync(ownerDir, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(limitsFile, JSON.stringify({
+    perDevice: 16,
+    total: 64,
+    idleMinutes: 30,
+    guestHomeRetentionEnabled: true,
+    guestHomeRetentionDays: 1,
+  }), { mode: 0o600 });
+
+  await waitFor(() => !fs.existsSync(expiredDir), 'late owner dir creation triggers cleanup without restart', 2_000);
+});
