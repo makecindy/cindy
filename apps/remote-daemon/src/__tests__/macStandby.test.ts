@@ -519,6 +519,7 @@ it('restores newer or content-tagged recorded activeVersion and clears stale sta
     stagedVersion: '0.1.0',
     stagedSha256: 'a'.repeat(64),
     stagedAt: Date.now(),
+    pendingCommitVersion: null,
   });
   await fs.rm(store.paths.currentLink, { force: true });
   await fs.rm(store.paths.currentPointerFile, { force: true });
@@ -535,6 +536,62 @@ it('restores newer or content-tagged recorded activeVersion and clears stale sta
   const after = await store.readUpgradeRecord();
   expect(after.stagedVersion).toBeNull();
   expect(after.stagedSha256).toBeNull();
+});
+
+it('preserves pending rollback metadata and content-tagged pending upgrades during restoreActivePointer', async () => {
+  const store = new VersionedDaemonStore(options.daemonRoot);
+  const vActive = '0.1.0.r1111aaaa';
+  const vNextTag = '0.1.0.r2222bbbb';
+  await fs.mkdir(path.join(options.daemonRoot, 'versions', vActive), { recursive: true });
+  await fs.writeFile(path.join(options.daemonRoot, 'versions', vActive, 'daemon.mjs'), '// active\n');
+
+  const baseRecord = await store.readUpgradeRecord();
+  await store.writeUpgradeRecord({
+    ...baseRecord,
+    activeVersion: vActive,
+    stagedVersion: vActive,
+    stagedSha256: 'b'.repeat(64),
+    pendingCommitVersion: vActive,
+    applyAttempts: 2,
+  });
+  expect(await store.restoreActivePointer(vActive)).toBe(true);
+  const afterPendingRollback = await store.readUpgradeRecord();
+  expect(afterPendingRollback).toMatchObject({
+    stagedVersion: vActive,
+    stagedSha256: 'b'.repeat(64),
+    pendingCommitVersion: vActive,
+    applyAttempts: 2,
+  });
+
+  await store.writeUpgradeRecord({
+    ...baseRecord,
+    activeVersion: vActive,
+    stagedVersion: vNextTag,
+    stagedSha256: 'c'.repeat(64),
+    pendingCommitVersion: null,
+    applyAttempts: 0,
+  });
+  expect(await store.restoreActivePointer(vActive)).toBe(true);
+  const afterContentTagged = await store.readUpgradeRecord();
+  expect(afterContentTagged).toMatchObject({
+    stagedVersion: vNextTag,
+    stagedSha256: 'c'.repeat(64),
+  });
+
+  await store.writeUpgradeRecord({
+    ...baseRecord,
+    activeVersion: '0.1.0',
+    stagedVersion: vNextTag,
+    stagedSha256: 'd'.repeat(64),
+    pendingCommitVersion: null,
+    applyAttempts: 0,
+  });
+  expect(await store.restoreActivePointer('0.1.0')).toBe(true);
+  const afterBaseToTag = await store.readUpgradeRecord();
+  expect(afterBaseToTag).toMatchObject({
+    stagedVersion: vNextTag,
+    stagedSha256: 'd'.repeat(64),
+  });
 });
 
 it('skips activating staged version when standby authorization is revoked during staging', async () => {

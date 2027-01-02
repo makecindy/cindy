@@ -138,11 +138,54 @@ async function swapSymlinkAtomic(linkPath: string, targetPath: string): Promise<
   }
 }
 
+function isContentTaggedVersion(version: string): boolean {
+  return /\.r[0-9a-f]+$/i.test(version);
+}
+
+function isStaleDowngradeStage(stagedVersion: string, activeVersion: string): boolean {
+  if (stagedVersion === activeVersion) return false;
+  const cmp = compareSemver(stagedVersion, activeVersion);
+  if (cmp < 0) return true;
+  return cmp === 0 && !isContentTaggedVersion(stagedVersion) && isContentTaggedVersion(activeVersion);
+}
+
+const UPGRADE_RECORD_LOCK_TIMEOUT_MS = 5_000;
+const UPGRADE_RECORD_LOCK_STALE_MS = 15_000;
+
 export class VersionedDaemonStore {
   readonly paths: RemoteDaemonPaths;
 
   constructor(root: string) {
     this.paths = buildRemoteDaemonPaths(root);
+  }
+
+  private async withUpgradeRecordLock<T>(operation: () => Promise<T>): Promise<T> {
+    await this.ensureLayout();
+    const lockPath = `${this.paths.upgradeStateFile}.lock`;
+    const deadline = Date.now() + UPGRADE_RECORD_LOCK_TIMEOUT_MS;
+    let handle: fs.FileHandle | null = null;
+    while (!handle) {
+      try {
+        handle = await fs.open(lockPath, 'wx', 0o600);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+        const stat = await fs.stat(lockPath).catch(() => null);
+        if (stat && Date.now() - stat.mtimeMs > UPGRADE_RECORD_LOCK_STALE_MS) {
+          await fs.unlink(lockPath).catch(() => {});
+          continue;
+        }
+        if (Date.now() >= deadline) {
+          throw new Error('UPGRADE_RECORD_LOCK_TIMEOUT');
+        }
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+    }
+    try {
+      return await operation();
+    } finally {
+      await handle.close().catch(() => {});
+      await fs.unlink(lockPath).catch(() => {});
+    }
   }
 
   async ensureLayout(): Promise<void> {
@@ -180,17 +223,23 @@ export class VersionedDaemonStore {
     if (canActivate && !canActivate()) return false;
     await swapSymlinkAtomic(this.paths.currentLink, targetDir);
     await writeAtomicJson(this.paths.currentPointerFile, { version }, 0o600);
-    const record = await this.readUpgradeRecord();
-    if (record.stagedVersion && compareSemver(record.stagedVersion, version) <= 0) {
-      await this.writeUpgradeRecord({
-        ...record,
-        activeVersion: version,
-        stagedVersion: null,
-        stagedSha256: null,
-        stagedAt: null,
-        applyAttempts: 0,
-      });
-    }
+    await this.withUpgradeRecordLock(async () => {
+      const record = await this.readUpgradeRecord();
+      if (
+        record.stagedVersion &&
+        record.stagedVersion !== record.pendingCommitVersion &&
+        isStaleDowngradeStage(record.stagedVersion, version)
+      ) {
+        await this.writeUpgradeRecord({
+          ...record,
+          activeVersion: version,
+          stagedVersion: null,
+          stagedSha256: null,
+          stagedAt: null,
+          applyAttempts: record.pendingCommitVersion ? record.applyAttempts : 0,
+        });
+      }
+    });
     return true;
   }
 
@@ -282,16 +331,19 @@ export class VersionedDaemonStore {
       throw err;
     }
 
-    const next: PersistedUpgradeRecord = {
-      ...record,
-      activeVersion: record.activeVersion ?? runningVersion,
-      stagedVersion: version,
-      stagedSha256: expectedSha,
-      stagedAt: params.nowMs ?? Date.now(),
-      applyAttempts: 0,
-    };
-    await this.writeUpgradeRecord(next);
-    return next;
+    return this.withUpgradeRecordLock(async () => {
+      const latest = await this.readUpgradeRecord();
+      const next: PersistedUpgradeRecord = {
+        ...latest,
+        activeVersion: latest.activeVersion ?? runningVersion,
+        stagedVersion: version,
+        stagedSha256: expectedSha,
+        stagedAt: params.nowMs ?? Date.now(),
+        applyAttempts: latest.pendingCommitVersion ? latest.applyAttempts : 0,
+      };
+      await this.writeUpgradeRecord(next);
+      return next;
+    });
   }
 
   async activateStagedVersion(
@@ -302,58 +354,60 @@ export class VersionedDaemonStore {
     previousVersion: string;
     activeDir: string;
   }> {
-    const record = await this.readUpgradeRecord();
-    const targetVersion = record.stagedVersion;
-    if (!targetVersion || !isSafeVersionString(targetVersion)) {
-      throw new Error('NO_STAGED_VERSION');
-    }
-    const targetDir = versionDirectoryFor(this.paths, targetVersion);
-    if (record.stagedSha256) {
-      const actual = await computeDirectorySha256(targetDir);
-      if (actual !== record.stagedSha256) {
-        throw new Error('STAGED_VERSION_CORRUPTED');
+    return this.withUpgradeRecordLock(async () => {
+      const record = await this.readUpgradeRecord();
+      const targetVersion = record.stagedVersion;
+      if (!targetVersion || !isSafeVersionString(targetVersion)) {
+        throw new Error('NO_STAGED_VERSION');
       }
-    }
-    if (canActivate && !canActivate()) {
-      throw new Error('ACTIVATION_ABORTED_BUSY');
-    }
+      const targetDir = versionDirectoryFor(this.paths, targetVersion);
+      if (record.stagedSha256) {
+        const actual = await computeDirectorySha256(targetDir);
+        if (actual !== record.stagedSha256) {
+          throw new Error('STAGED_VERSION_CORRUPTED');
+        }
+      }
+      if (canActivate && !canActivate()) {
+        throw new Error('ACTIVATION_ABORTED_BUSY');
+      }
 
-    const prevVersion =
-      isSafeVersionString(runningVersion) &&
-      runningVersion !== '0.0.0' &&
-      runningVersion !== targetVersion
-        ? runningVersion
-        : record.activeVersion && record.activeVersion !== targetVersion
-          ? record.activeVersion
-          : runningVersion;
-    const prevDir = versionDirectoryFor(this.paths, prevVersion);
-    const prevExists = await fs
-      .stat(prevDir)
-      .then(() => true)
-      .catch(() => false);
+      const prevVersion =
+        isSafeVersionString(runningVersion) &&
+        runningVersion !== '0.0.0' &&
+        runningVersion !== targetVersion
+          ? runningVersion
+          : record.activeVersion && record.activeVersion !== targetVersion
+            ? record.activeVersion
+            : runningVersion;
+      const prevDir = versionDirectoryFor(this.paths, prevVersion);
+      const prevExists = await fs
+        .stat(prevDir)
+        .then(() => true)
+        .catch(() => false);
 
-    if (prevExists) {
-      await swapSymlinkAtomic(this.paths.previousLink, prevDir);
-      await writeAtomicJson(this.paths.previousPointerFile, { version: prevVersion }, 0o600);
-    }
+      if (prevExists) {
+        await swapSymlinkAtomic(this.paths.previousLink, prevDir);
+        await writeAtomicJson(this.paths.previousPointerFile, { version: prevVersion }, 0o600);
+      }
 
-    await swapSymlinkAtomic(this.paths.currentLink, targetDir);
-    await writeAtomicJson(this.paths.currentPointerFile, { version: targetVersion }, 0o600);
+      await swapSymlinkAtomic(this.paths.currentLink, targetDir);
+      await writeAtomicJson(this.paths.currentPointerFile, { version: targetVersion }, 0o600);
 
-    const next: PersistedUpgradeRecord = {
-      ...record,
-      activeVersion: targetVersion,
-      previousVersion: prevExists ? prevVersion : record.previousVersion,
-      pendingCommitVersion: targetVersion,
-      applyAttempts: 0,
-    };
-    await this.writeUpgradeRecord(next);
+      const next: PersistedUpgradeRecord = {
+        ...record,
+        activeVersion: targetVersion,
+        previousVersion: prevExists ? prevVersion : record.previousVersion,
+        pendingCommitVersion: targetVersion,
+        applyAttempts: 0,
+      };
+      await this.writeUpgradeRecord(next);
 
-    return {
-      activatedVersion: targetVersion,
-      previousVersion: prevVersion,
-      activeDir: targetDir,
-    };
+      return {
+        activatedVersion: targetVersion,
+        previousVersion: prevVersion,
+        activeDir: targetDir,
+      };
+    });
   }
 
   async revertPendingActivation(runningVersion: string): Promise<void> {
@@ -364,29 +418,34 @@ export class VersionedDaemonStore {
       .then(() => true)
       .catch(() => false);
     if (!exists) return;
-    const record = await this.readUpgradeRecord();
-    await swapSymlinkAtomic(this.paths.currentLink, runningDir);
-    await writeAtomicJson(this.paths.currentPointerFile, { version: runningVersion }, 0o600);
-    await this.writeUpgradeRecord({
-      ...record,
-      activeVersion: runningVersion,
-      pendingCommitVersion: null,
-      applyAttempts: 0,
+    await this.withUpgradeRecordLock(async () => {
+      const record = await this.readUpgradeRecord();
+      await swapSymlinkAtomic(this.paths.currentLink, runningDir);
+      await writeAtomicJson(this.paths.currentPointerFile, { version: runningVersion }, 0o600);
+      await this.writeUpgradeRecord({
+        ...record,
+        activeVersion: runningVersion,
+        pendingCommitVersion: null,
+        applyAttempts: 0,
+      });
     });
   }
 
   async commitRunningVersion(runningVersion: string): Promise<PersistedUpgradeRecord> {
-    const record = await this.readUpgradeRecord();
-    const next: PersistedUpgradeRecord = {
-      ...record,
-      activeVersion: runningVersion,
-      stagedVersion: record.stagedVersion === runningVersion ? null : record.stagedVersion,
-      stagedSha256: record.stagedVersion === runningVersion ? null : record.stagedSha256,
-      stagedAt: record.stagedVersion === runningVersion ? null : record.stagedAt,
-      pendingCommitVersion: null,
-      applyAttempts: 0,
-    };
-    await this.writeUpgradeRecord(next);
+    const next = await this.withUpgradeRecordLock(async () => {
+      const record = await this.readUpgradeRecord();
+      const updated: PersistedUpgradeRecord = {
+        ...record,
+        activeVersion: runningVersion,
+        stagedVersion: record.stagedVersion === runningVersion ? null : record.stagedVersion,
+        stagedSha256: record.stagedVersion === runningVersion ? null : record.stagedSha256,
+        stagedAt: record.stagedVersion === runningVersion ? null : record.stagedAt,
+        pendingCommitVersion: null,
+        applyAttempts: 0,
+      };
+      await this.writeUpgradeRecord(updated);
+      return updated;
+    });
     await this.pruneOldVersions([
       runningVersion,
       next.previousVersion,
@@ -399,47 +458,49 @@ export class VersionedDaemonStore {
     maxAttempts?: number;
     nowMs?: number;
   } = {}): Promise<{ rolledBack: boolean; restoredVersion: string | null }> {
-    const maxAttempts = params.maxAttempts ?? 2;
-    const record = await this.readUpgradeRecord();
-    if (!record.pendingCommitVersion) {
-      return { rolledBack: false, restoredVersion: null };
-    }
-    if (record.applyAttempts < maxAttempts) {
+    return this.withUpgradeRecordLock(async () => {
+      const maxAttempts = params.maxAttempts ?? 2;
+      const record = await this.readUpgradeRecord();
+      if (!record.pendingCommitVersion) {
+        return { rolledBack: false, restoredVersion: null };
+      }
+      if (record.applyAttempts < maxAttempts) {
+        await this.writeUpgradeRecord({
+          ...record,
+          applyAttempts: record.applyAttempts + 1,
+        });
+        return { rolledBack: false, restoredVersion: null };
+      }
+      const fallback = record.previousVersion;
+      if (!fallback || !isSafeVersionString(fallback)) {
+        return { rolledBack: false, restoredVersion: null };
+      }
+      const fallbackDir = versionDirectoryFor(this.paths, fallback);
+      const exists = await fs
+        .stat(fallbackDir)
+        .then(() => true)
+        .catch(() => false);
+      if (!exists) {
+        return { rolledBack: false, restoredVersion: null };
+      }
+
+      await swapSymlinkAtomic(this.paths.currentLink, fallbackDir);
+      await writeAtomicJson(this.paths.currentPointerFile, { version: fallback }, 0o600);
       await this.writeUpgradeRecord({
         ...record,
-        applyAttempts: record.applyAttempts + 1,
+        activeVersion: fallback,
+        stagedVersion: null,
+        stagedSha256: null,
+        stagedAt: null,
+        pendingCommitVersion: null,
+        applyAttempts: 0,
+        lastRollbackAt: params.nowMs ?? Date.now(),
+        rolledBackRelease: record.stagedVersion === record.pendingCommitVersion && record.stagedSha256
+          ? { version: record.pendingCommitVersion, sha256: record.stagedSha256 }
+          : null,
       });
-      return { rolledBack: false, restoredVersion: null };
-    }
-    const fallback = record.previousVersion;
-    if (!fallback || !isSafeVersionString(fallback)) {
-      return { rolledBack: false, restoredVersion: null };
-    }
-    const fallbackDir = versionDirectoryFor(this.paths, fallback);
-    const exists = await fs
-      .stat(fallbackDir)
-      .then(() => true)
-      .catch(() => false);
-    if (!exists) {
-      return { rolledBack: false, restoredVersion: null };
-    }
-
-    await swapSymlinkAtomic(this.paths.currentLink, fallbackDir);
-    await writeAtomicJson(this.paths.currentPointerFile, { version: fallback }, 0o600);
-    await this.writeUpgradeRecord({
-      ...record,
-      activeVersion: fallback,
-      stagedVersion: null,
-      stagedSha256: null,
-      stagedAt: null,
-      pendingCommitVersion: null,
-      applyAttempts: 0,
-      lastRollbackAt: params.nowMs ?? Date.now(),
-      rolledBackRelease: record.stagedVersion === record.pendingCommitVersion && record.stagedSha256
-        ? { version: record.pendingCommitVersion, sha256: record.stagedSha256 }
-        : null,
+      return { rolledBack: true, restoredVersion: fallback };
     });
-    return { rolledBack: true, restoredVersion: fallback };
   }
 
   async pruneOldVersions(keepVersions: readonly string[]): Promise<void> {
