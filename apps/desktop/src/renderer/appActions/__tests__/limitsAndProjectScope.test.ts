@@ -112,3 +112,21 @@ describe('changing a connection after the account was switched', () => {
     expect(write).not.toHaveBeenCalled();
   });
 });
+
+describe('other writes after the account was switched', () => {
+  it.each([
+    ['share.revoke-link', { linkId: 'link-1' }],
+    ['share.create-link', { providerId: 'relay' }],
+  ])('%s does not send its command to the newly active account', async (id, args) => {
+    setDataOwnerGeneration('account-a', 1);
+    shareCommand.mockImplementation(async ({ action }) => {
+      if (action === 'list') return { shares: [{ providerId: 'relay', links: [{ linkId: 'link-1' }], members: [] }] };
+      return { version: 1, status: 'ok' };
+    });
+    Object.assign((window as unknown as { electronAPI: { maker: Record<string, unknown> } }).electronAPI.maker, {
+      listProviders: async () => { setDataOwnerGeneration('account-b', 2); return { providers: [{ id: 'relay', connected: true, models: {}, auth: { method: 'none' } }] }; } });
+    const reply = await run(id, args);
+    expect(reply).toMatchObject({ ok: false });
+    expect(shareCommand).not.toHaveBeenCalledWith(expect.objectContaining({ action: id === 'share.revoke-link' ? 'revoke-link' : 'create-link' }));
+  });
+});

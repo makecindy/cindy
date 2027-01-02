@@ -21,7 +21,7 @@ import { saveLspMode } from '@/lib/lspModeStore';
 import { saveSilentEncryptedRetry } from '@/lib/silentEncryptedRetryStore';
 import { readUserPrompt, setUserPrompt } from '@/lib/userPromptStore';
 import { voiceModelNeedsDownload } from '@/lib/voiceModels';
-import { AppActionError, requireApplied, unavailable } from './error';
+import { AppActionError, pinAccount, requireApplied, unavailable } from './error';
 
 const api = () => window.electronAPI;
 const same = (left: string, right: string) => left.trim().toLowerCase() === right.trim().toLowerCase();
@@ -332,16 +332,26 @@ export const mediaHandlers: AppActionHandlers<typeof mediaActions> = {
   },
   'collaboration.read': readCollaboration,
   'collaboration.update': async ({ workerSoftLimit, workerHardLimit, workerIdleReleaseMinutes, remoteWorkerModel, botRotation }) => {
+    const sameAccount = pinAccount();
     const workflows = api().localDb.orcaWorkflows;
     const current = await readCollaboration();
     const limits = [['workerHardLimit', workerHardLimit], ['workerSoftLimit', workerSoftLimit]] as const;
     for (const [key, value] of (workerHardLimit ?? 20) < current.workerSoftLimit ? [...limits].reverse() : limits)
-      if (value !== undefined) await workflows.setCollaborationSetting(key, value);
-    if (workerIdleReleaseMinutes !== undefined) await workflows.setCollaborationSetting('workerIdleReleaseMinutes', workerIdleReleaseMinutes);
-    if (remoteWorkerModel !== undefined)
+      if (value !== undefined) {
+        sameAccount();
+        await workflows.setCollaborationSetting(key, value);
+      }
+    if (workerIdleReleaseMinutes !== undefined) {
+      sameAccount();
+      await workflows.setCollaborationSetting('workerIdleReleaseMinutes', workerIdleReleaseMinutes);
+    }
+    if (remoteWorkerModel !== undefined) {
+      sameAccount();
       await workflows.setCollaborationSetting('remoteWorkerModel', parseRemoteWorkerDefault(remoteWorkerModel) ?? null);
+    }
     if (botRotation !== undefined) {
       const { contextTokens, ...merged } = { ...defaultBotRotation, ...current.botRotation, ...botRotation };
+      sameAccount();
       await workflows.setCollaborationSetting('botRotation', botRotation && { ...merged, ...(contextTokens ? { contextTokens } : {}) });
     }
     const next = await readCollaboration();
