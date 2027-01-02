@@ -192,7 +192,7 @@ export type FsRpcMethodName = keyof FsRpcMethods;
 
 export interface FsRpcEvents {
   search: SearchEvent;
-  fileTree: { workdir: string; type: 'add' | 'change' | 'unlink'; relPath: string };
+  fileTree: { workdir: string; type: 'add' | 'change' | 'unlink' | 'rescan'; relPath: string };
 }
 
 export type FsRpcEventName = keyof FsRpcEvents;

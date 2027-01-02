@@ -598,4 +598,38 @@ describe('WorkdirWatchManager 过滤开关', () => {
       vi.useRealTimers();
     }
   });
+
+  it('监听说不清哪个文件变了时请控制端重读；持续通知每分钟最多一次，停止后不再发', async () => {
+    vi.useFakeTimers();
+    const manager = new WorkdirWatchManager((event) => emitted.push(event));
+    try {
+      await manager.start('/repo', {});
+      const unknownChange = () => h.created.at(-1)!.cb?.('rename', null);
+      unknownChange();
+      expect(emitted).toEqual([{ workdir: '/repo', type: 'rescan', relPath: '' }]);
+
+      for (let second = 0; second < 600; second += 1) {
+        unknownChange();
+        await vi.advanceTimersByTimeAsync(1_000);
+      }
+      expect(emitted).toHaveLength(11);
+      await vi.advanceTimersByTimeAsync(600_000);
+      expect(emitted).toHaveLength(11);
+
+      unknownChange();
+      unknownChange();
+      await manager.start('/repo', { showIgnoredDirs: true });
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(emitted).toHaveLength(13);
+
+      unknownChange();
+      manager.stop('/repo');
+      await vi.advanceTimersByTimeAsync(600_000);
+      expect(emitted).toHaveLength(13);
+      expect(emitted.every((event) => event.type === 'rescan')).toBe(true);
+    } finally {
+      manager.stopAll();
+      vi.useRealTimers();
+    }
+  });
 });
