@@ -225,3 +225,21 @@ it('keeps the interruption notice unchanged when a startup question is also wait
   notice.update({ ...activity([broken]), awaitingAnswer: [task('asked', 'asked:1')] }, allowed);
   expect(send).toHaveBeenCalledExactlyOnceWith(expect.any(String), [broken]);
 });
+
+it('does not persist a notice or close the boot window when sending to phones returns false', () => {
+  const { send, make } = harness();
+  send.mockReturnValueOnce(false).mockReturnValueOnce(true);
+  const notice = make();
+  const broken = task('broken', 'broken:1');
+  notice.online();
+  notice.update(activity([broken]), allowed);
+  expect(send).toHaveBeenCalledTimes(1);
+
+  notice.update(activity([broken]), allowed);
+  expect(send).toHaveBeenCalledTimes(2);
+
+  const nextBoot = make();
+  nextBoot.online();
+  nextBoot.update(activity([broken]), allowed);
+  expect(send).toHaveBeenCalledTimes(2);
+});
