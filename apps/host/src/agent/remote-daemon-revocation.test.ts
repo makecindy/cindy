@@ -455,6 +455,7 @@ async function createAccountSwitchDaemonHarness(
     logoutInFlight: false,
     loginFlow: { isCommitSealed: () => false },
     inputQueue: { hasRunningTurns: () => false, isHeldForDesktop: () => false },
+    hasSharedExecution: () => false,
     configureUserDataDir,
     readGhostSkillProjectionBoundaryState,
     server: { freezeOwnerRequests: () => {}, pauseOwnerRequests: async () => {}, resumeOwnerRequests: () => {} },

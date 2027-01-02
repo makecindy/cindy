@@ -14,7 +14,7 @@ import {
   sha256,
   signAndPackMacApp,
 } from './ci/lib.mjs';
-import { artifactBaseName, assertSignableBuildInfo, signedBuildInfo } from './ci/package-lib.mjs';
+import { artifactBaseName, assertManagedHostSha256, assertSignableBuildInfo, readManagedHost, signedBuildInfo } from './ci/package-lib.mjs';
 import { applyMacSigningConfigToEnv } from './ci/release-regions.mjs';
 
 function fail(message) {
@@ -39,8 +39,10 @@ function assertNoLinksOut(dir, { allowInternal }) {
 
 function main() {
   loadDotenv(undefined, { refreshReleaseConfig: false });
-  const { values } = parseArgs({ options: { 'build-info': { type: 'string' } } });
-  if (!values['build-info']) fail('用法: sign-desktop.mjs --build-info <package-desktop.mjs --stage build 写出的 build-info.json>');
+  const { values } = parseArgs({ options: { 'build-info': { type: 'string' }, 'managed-host-sha256': { type: 'string' } } });
+  if (!values['build-info']) fail('用法: sign-desktop.mjs --build-info <package-desktop.mjs --stage build 写出的 build-info.json> [--managed-host-sha256 <签 Host 时记下的摘要>]');
+  const hostSha256 = values['managed-host-sha256'];
+  if (hostSha256 !== undefined) assertManagedHostSha256(hostSha256);
   if (process.platform !== 'darwin') fail('macOS 签名与公证只能在 macOS 上执行');
 
   const buildInfoPath = path.resolve(values['build-info']);
@@ -53,6 +55,9 @@ function main() {
     ({ region, arch, version, unsignedName } = assertSignableBuildInfo(pending));
   } catch (err) {
     fail(`${buildInfoPath} 不是可签名的 --stage build 产物: ${err.message}`);
+  }
+  if (readManagedHost(pending) !== Boolean(hostSha256)) {
+    fail(hostSha256 ? '传了 --managed-host-sha256,但 build-info 说包里没有 Host' : '这个包带了 Host,必须传 --managed-host-sha256。填签 Host 时独立记下的摘要');
   }
   const unsigned = pending.files.find((f) => f.role === 'unsigned-app');
   const payloadPath = path.join(artifactDir, unsignedName);
@@ -113,6 +118,7 @@ function main() {
       baseName,
       identity,
       webAuthnProvisioningProfile,
+      managedHost: { sha256: hostSha256, version, region, commit: pending.commitSha },
     });
     for (const { name } of files) {
       const dest = path.join(artifactDir, name);

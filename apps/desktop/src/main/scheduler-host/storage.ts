@@ -286,6 +286,32 @@ function addCompatibleRegionalMoney(
 
 const SQLITE_IN_CHUNK_SIZE = 500;
 
+async function scheduleCostMessages(db: SchedulerDrizzleDb, sessionIds: string[], selectedRuns?: SQL) {
+  const inSessions = inArray(messages.sessionId, sessionIds);
+  const roles = sql`${messages.role} IN ('user', 'assistant')`;
+  const columns = {
+    sessionId: messages.sessionId,
+    role: messages.role,
+    agentMeta: messages.agentMeta,
+    createdAt: messages.createdAt,
+    id: messages.id,
+  };
+  const [scope] = await db.select({
+    moreRewindsThanRequested: sql<number>`EXISTS (
+      SELECT 1 FROM ${messages} WHERE ${messages.rewindAt} IS NOT NULL
+      LIMIT 1 OFFSET (SELECT count(*) FROM ${messages} WHERE ${inSessions})
+    )`,
+  }).from(sql`(SELECT 1)`);
+  if (scope.moreRewindsThanRequested) {
+    return db.select(columns).from(messages).where(and(inSessions, roles, selectedRuns)).as('cost_messages');
+  }
+  return db.select(columns).from(messages)
+    .where(and(inSessions, roles, isNull(messages.rewindAt), selectedRuns))
+    .unionAll(db.select(columns).from(messages)
+      .where(and(inArray(sql`+${messages.sessionId}`, sessionIds), roles, isNotNull(messages.rewindAt), selectedRuns)))
+    .as('cost_messages');
+}
+
 interface LegacyScheduleLookupEntry {
   id: string;
   name: string;
@@ -1064,10 +1090,17 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
       return runs;
     }
 
+    const runIds = JSON.stringify([...attributableRunIds]);
+    const selectedRuns = sql`CASE WHEN json_valid(${messages.agentMeta})
+      THEN json_extract(${messages.agentMeta}, '$.origin.runId') IN (SELECT value FROM json_each(${runIds}))
+      ELSE ${messages.agentMeta} IS NOT NULL END`;
     const rows: { agentMeta: string | null }[] = [];
     for (const sessionIdChunk of chunkArray([...sessionIds], SQLITE_IN_CHUNK_SIZE)) {
-      rows.push(...await db.select({ agentMeta: messages.agentMeta }).from(messages)
-        .where(and(inArray(messages.sessionId, sessionIdChunk), inArray(messages.role, ['user', 'assistant']))));
+      const batch = await runAsBackgroundDbRpc(async () => {
+        const costs = await scheduleCostMessages(db, sessionIdChunk, selectedRuns);
+        return db.select({ agentMeta: costs.agentMeta }).from(costs);
+      });
+      rows.push(...batch);
     }
     const ledger = new Map<
       string,
@@ -1530,21 +1563,16 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
 
     const messageRows: Pick<typeof messages.$inferSelect, 'sessionId' | 'role' | 'agentMeta' | 'createdAt' | 'id'>[] = [];
     for (const sessionIdChunk of chunkArray([...scanSessionIds], SQLITE_IN_CHUNK_SIZE)) {
-      messageRows.push(...await db.select({
-        sessionId: messages.sessionId,
-        role: messages.role,
-        agentMeta: messages.agentMeta,
-        createdAt: messages.createdAt,
-        id: messages.id,
-      }).from(messages).where(and(
-        inArray(messages.sessionId, sessionIdChunk),
-        inArray(messages.role, ['user', 'assistant']),
-      )).orderBy(
-        messages.sessionId,
-        messages.createdAt,
-        sql`case ${messages.role} when 'user' then 0 else 1 end`,
-        messages.id,
-      ));
+      const batch = await runAsBackgroundDbRpc(async () => {
+        const costs = await scheduleCostMessages(db, sessionIdChunk);
+        return db.select().from(costs).orderBy(
+          costs.sessionId,
+          costs.createdAt,
+          sql`case ${costs.role} when 'user' then 0 else 1 end`,
+          costs.id,
+        );
+      });
+      messageRows.push(...batch);
     }
 
     let activeSessionId: string | null = null;

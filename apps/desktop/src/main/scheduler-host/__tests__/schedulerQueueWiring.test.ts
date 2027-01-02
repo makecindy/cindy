@@ -534,6 +534,7 @@ describe('scheduler queue wiring', () => {
           snoozed_at INTEGER,
           hidden_at INTEGER,
           source TEXT,
+          working_dir TEXT,
           worktree_path TEXT,
           remote_host_id TEXT,
           agent_device_id TEXT,

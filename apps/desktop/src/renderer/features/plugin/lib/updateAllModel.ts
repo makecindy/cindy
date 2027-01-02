@@ -19,6 +19,8 @@ export interface UpdateAllRow {
   pluginId: string;
   ghostId: string;
   namespace?: string | null;
+  sourceType?: PluginMarketItem['sourceType'];
+  scope?: PluginMarketItem['scope'];
   name: string;
   fromVersion: string;
   toVersion: string;
@@ -44,6 +46,8 @@ export function buildUpdateAllRows(
       pluginId: item.pluginId,
       ghostId: item.ghostId,
       ...deliveryNamespaceFields(item),
+      sourceType: item.sourceType,
+      scope: item.scope,
       name: item.name,
       fromVersion: installedVersionByPluginId.get(item.pluginId) ?? '',
       toVersion: item.version,

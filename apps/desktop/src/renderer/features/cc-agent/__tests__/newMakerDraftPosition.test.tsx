@@ -728,6 +728,32 @@ describe('suggestion entries preserve existing composer draft', () => {
     expect(JSON.stringify(afterReplaceList)).toContain('Original user note +tail');
   });
 
+  it.each([false, true])('keeps manually retyped suggestion text before the draft flush (with a second paragraph: %s)', async (withSecondParagraph) => {
+    const { editor } = await mountWithEditor();
+    const [first, next] = builtinSuggestionButtons();
+    expect(first && next).toBeTruthy();
+
+    await act(async () => { fireEvent.click(first.button); });
+    expect(editor.getText()).toBe(first.prompt);
+
+    await act(async () => {
+      editor.commands.clearContent();
+      expect(editor.getText()).toBe('');
+      editor.commands.insertContent(first.prompt);
+      if (withSecondParagraph) {
+        editor.commands.splitBlock();
+        editor.commands.insertContent('My additional note');
+      }
+      fireEvent.click(next.button);
+    });
+
+    expect(getComposerDraft(NEW_MAKER_DRAFT_KEY)?.text?.content?.map((block) => block.content?.[0]?.text)).toEqual([
+      next.prompt,
+      first.prompt,
+      ...(withSecondParagraph ? ['My additional note'] : []),
+    ]);
+  });
+
   it('scopes suggestion drafts per device key across local -> remote -> local and replaces moved prior suggestions without stacking', async () => {
     const first = await mountWithEditor();
     const remoteKey = remoteNewMakerDraftKey('remote-dev');
