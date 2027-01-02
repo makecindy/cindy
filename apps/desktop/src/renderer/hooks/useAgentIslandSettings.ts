@@ -379,16 +379,14 @@ export function syncAgentIslandEnabledToMain(): void {
   })();
 }
 
-export function useResyncAgentIslandSettingsAfterLogin(isAuthenticated: boolean): void {
-  const previousAuthRef = useRef<boolean | null>(null);
-
+export function useResyncAgentIslandSettingsAfterLogin(canEnterApp: boolean, ownerGeneration = 0): void {
+  const previousGenerationRef = useRef<number | null>(null);
   useEffect(() => {
-    const previous = previousAuthRef.current;
-    previousAuthRef.current = isAuthenticated;
-    if (isAuthenticated && previous !== true) {
-      syncAgentIslandEnabledToMain();
-    }
-  }, [isAuthenticated]);
+    const current = canEnterApp ? ownerGeneration : null;
+    const previous = previousGenerationRef.current;
+    previousGenerationRef.current = current;
+    if (current !== null && current !== previous) syncAgentIslandEnabledToMain();
+  }, [canEnterApp, ownerGeneration]);
 }
 
 export async function setAgentIslandEnabled(next: boolean): Promise<boolean> {

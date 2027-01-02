@@ -185,7 +185,7 @@ function MakerBootstrap() {
   const { isAuthenticated, dataOwnerId, dataOwnerRecoveryEpoch, canEnterApp, mode, dataOwnerGeneration } = useAuth();
   const { effectiveLocale } = useLocale();
 
-  useResyncAgentIslandSettingsAfterLogin(isAuthenticated);
+  useResyncAgentIslandSettingsAfterLogin(canEnterApp, dataOwnerGeneration);
 
   useEffect(() => installCcMgrUpgradeListener(), []);
 
