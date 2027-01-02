@@ -209,6 +209,47 @@ describe('chunkDiscordText', () => {
       expect(chunk.startsWith('```')).toBe(false);
     }
   });
+
+  it('tracks deeply indented root fences and closes implicitly ended list fences', () => {
+    const fourSpaceAtRoot = [
+      '    ```ts',
+      ...Array.from({ length: 40 }, (_, i) => `    const **value${i}** = "root-indented-code";`),
+      '    ```',
+      '',
+      '尾段正文。',
+    ].join('\n');
+    const rootChunks = chunkDiscordText(fourSpaceAtRoot, 800);
+    expect(rootChunks.length).toBeGreaterThan(1);
+    expectFencedChunks(rootChunks.slice(1), 'ts', 'const **value', '尾段正文。');
+
+    const implicitEndedByProse = [
+      '- item',
+      '  ```ts',
+      ...Array.from({ length: 30 }, (_, i) => `  const item${i} = "unclosed-in-list";`),
+      'plain prose after list ends',
+      ...Array.from({ length: 40 }, (_, i) => `普通正文段落第 ${i} 行，应该在代码块外`),
+    ].join('\n');
+    const implicitChunks = chunkDiscordText(implicitEndedByProse, 800);
+    expect(implicitChunks.length).toBeGreaterThan(2);
+    expect(implicitChunks[1]!.startsWith('  ```ts\n')).toBe(true);
+    expect(implicitChunks[1]!).toContain('  ```\nplain prose after list ends');
+    expect(implicitChunks[implicitChunks.length - 1]!.startsWith('```')).toBe(false);
+    expect(implicitChunks[implicitChunks.length - 1]!.startsWith('  ```')).toBe(false);
+
+    const misalignedPlainClose = [
+      '- item',
+      '  ```ts',
+      '  const a = 1;',
+      '```',
+      ...Array.from({ length: 80 }, (_, i) => `普通正文段落第 ${i} 行`),
+    ].join('\n');
+    const plainCloseChunks = chunkDiscordText(misalignedPlainClose, 800);
+    expect(plainCloseChunks.length).toBeGreaterThan(1);
+    for (const chunk of plainCloseChunks.slice(1)) {
+      expect(chunk.startsWith('```')).toBe(false);
+      expect(chunk.startsWith('  ```')).toBe(false);
+    }
+  });
 });
 
 function expectFencedChunks(

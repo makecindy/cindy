@@ -141,6 +141,52 @@ describe('chunkTelegramSource', () => {
       expect(chunk.startsWith('  ```ts\n')).toBe(true);
     }
   });
+
+  it('keeps four-space root fences aligned with Telegram rendering and closes implicit list fences', () => {
+    const fourSpaceAtRoot = [
+      '    ```ts',
+      ...Array.from({ length: 130 }, (_, i) => `    const **value${i}** = "root-indented-code";`),
+      '    ```',
+      '',
+      '尾段正文。',
+    ].join('\n');
+    const rootChunks = chunkTelegramSource(fourSpaceAtRoot);
+    expect(rootChunks.length).toBeGreaterThan(1);
+    expectFencedChunks(rootChunks.slice(1), 'ts', 'const **value', '尾段正文。');
+    for (const chunk of rootChunks.slice(1)) {
+      const { html } = markdownToTelegramHtml(chunk);
+      expect(html).toContain('<pre><code class="language-ts">');
+      expect(html).not.toContain('<b>value');
+    }
+
+    const implicitEndedByProse = [
+      '- item',
+      '  ```ts',
+      '  const a = 1;',
+      'plain prose after list ends',
+      ...Array.from({ length: 300 }, (_, i) => `普通正文段落第 ${i} 行`),
+    ].join('\n');
+    const implicitChunks = chunkTelegramSource(implicitEndedByProse);
+    expect(implicitChunks.length).toBeGreaterThan(1);
+    for (const chunk of implicitChunks.slice(1)) {
+      expect(chunk.startsWith('```')).toBe(false);
+      expect(chunk.startsWith('  ```')).toBe(false);
+    }
+
+    const misalignedPlainClose = [
+      '- item',
+      '  ```ts',
+      '  const a = 1;',
+      '```',
+      ...Array.from({ length: 300 }, (_, i) => `普通正文段落第 ${i} 行`),
+    ].join('\n');
+    const plainCloseChunks = chunkTelegramSource(misalignedPlainClose);
+    expect(plainCloseChunks.length).toBeGreaterThan(1);
+    for (const chunk of plainCloseChunks.slice(1)) {
+      expect(chunk.startsWith('```')).toBe(false);
+      expect(chunk.startsWith('  ```')).toBe(false);
+    }
+  });
 });
 
 function expectFencedChunks(
