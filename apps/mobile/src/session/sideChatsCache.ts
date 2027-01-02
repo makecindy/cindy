@@ -43,10 +43,6 @@ const cache = new Map<string, StoredEntry>();
 let nextCacheRevision = 0;
 let nextConfirmedHostIdsRevision = 0;
 
-export function getSideChatConfirmationRevision(): number {
-  return nextConfirmedHostIdsRevision;
-}
-
 export function claimSideChatConfirmationRevision(): number {
   return ++nextConfirmedHostIdsRevision;
 }

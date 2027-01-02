@@ -1230,8 +1230,73 @@ describe('side chat summary count', () => {
       await act(async () => { resolveCountList([]); });
       resolveEntryList([{ id: 'created-during-count-rpc' }]);
       await expect(entryPromise).resolves.toMatchObject({ kind: 'open', row: { id: 'created-during-count-rpc' } });
-      expect(entryMaker.listSideChats).toHaveBeenCalledTimes(2);
+      expect(entryMaker.listSideChats).toHaveBeenCalledTimes(1);
       expect(getCachedSideChats('device', 'main')?.confirmedHostIds).toEqual(['created-during-count-rpc']);
+    } finally {
+      ui.close();
+      sideChatsCache.clear();
+      setMobileAuthOwner(previousOwner);
+    }
+  });
+
+  it('does not discard a serial entry recheck when an older count RPC resolves empty during the recheck', async () => {
+    const previousOwner = getMobileAuthOwner().accountKey;
+    setMobileAuthOwner('acct-side-recheck-stale-count', 'global');
+    putCachedSideChats(captureSideChatsCacheScope('device'), 'device', 'main', { confirmedHostIds: [], count: 0 });
+    let resolveCountList!: (rows: Array<{ id: string }>) => void;
+    const countListSideChats = vi.fn(() => new Promise<Array<{ id: string }>>(resolve => { resolveCountList = resolve; }));
+    const ui = mount({ listSideChats: countListSideChats }, async () => []);
+    try {
+      await ui.render();
+      expect(countListSideChats).toHaveBeenCalledTimes(1);
+
+      let resolveFirstEntryList!: (rows: Array<{ id: string }>) => void;
+      let resolveRecheckList!: (rows: Array<{ id: string }>) => void;
+      const remoteRow = {
+        ...child,
+        id: 'existing-during-recheck',
+        userId: 'acct-side-recheck-stale-count',
+        title: 'Side chat',
+        workingDir: '/project',
+        workspaceKind: 'project',
+        agentKind: 'cc',
+        model: 'selected',
+        effort: 'high',
+        permissionMode: 'default',
+        fastMode: false,
+        userSendAt: null,
+        createdAt: '2026-01-02T00:00:00Z',
+        updatedAt: '2026-01-02T00:00:00Z',
+      } as unknown as RemoteSession;
+      const entryMaker = {
+        listSideChats: vi.fn()
+          .mockImplementationOnce(() => new Promise<Array<{ id: string }>>(resolve => { resolveFirstEntryList = resolve; }))
+          .mockImplementationOnce(() => new Promise<Array<{ id: string }>>(resolve => { resolveRecheckList = resolve; })),
+        getSession: vi.fn(async () => remoteRow),
+      };
+      const entryPromise = resolveSideChatEntry({
+        parent: { ...remoteRow, id: 'main', source: undefined, parentSessionId: undefined },
+        deviceId: 'device',
+        maker: entryMaker,
+        remoteAvailable: true,
+        readPending: async () => [],
+      });
+
+      // A newer non-empty confirmation arrives after entry starts, conflicting with entry's empty list and triggering serial recheck.
+      putCachedSideChats(captureSideChatsCacheScope('device'), 'device', 'main', {
+        confirmedHostIds: ['existing-during-recheck'],
+        count: 1,
+      });
+      resolveFirstEntryList([]);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(entryMaker.listSideChats).toHaveBeenCalledTimes(2);
+
+      // The older count RPC (started before entry and recheck) resolves empty while the serial recheck is in flight.
+      await act(async () => { resolveCountList([]); });
+      resolveRecheckList([{ id: 'existing-during-recheck' }]);
+      await expect(entryPromise).resolves.toMatchObject({ kind: 'open', row: { id: 'existing-during-recheck' } });
+      expect(getCachedSideChats('device', 'main')?.confirmedHostIds).toEqual(['existing-during-recheck']);
     } finally {
       ui.close();
       sideChatsCache.clear();

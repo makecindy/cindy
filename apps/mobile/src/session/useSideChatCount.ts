@@ -57,11 +57,12 @@ export function useSideChatCount({ deviceId, sessionId, maker, owner, enabled, r
       const cacheScope = captureSideChatsCacheScope(deviceId);
       const isCurrent = () => active && request === epoch && isMobileAuthOwnerCurrent(owner)
         && (!owner.accountKey || isSideChatsCacheScopeCurrent(cacheScope));
+      const hostConfirmationRevision = remoteAvailable ? claimSideChatConfirmationRevision() : undefined;
       const readHostIds = remoteAvailable
         ? maker.listSideChats(sessionId)
             .then(rows => ({
               ids: new Set(rows.map(row => row.id)),
-              revision: claimSideChatConfirmationRevision(),
+              revision: hostConfirmationRevision!,
             }))
             .catch(() => undefined)
         : Promise.resolve(undefined);
