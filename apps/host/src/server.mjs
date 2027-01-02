@@ -428,6 +428,7 @@ export function createHostServer(input) {
   const log = deps.serverLog ?? createLogger('host-server');
   const preAdmissionWarnNow = deps.now ?? Date.now;
   const preAdmissionWarnWindowMs = deps.preAdmissionWarnWindowMs ?? 30_000;
+  const preAdmissionWarnMaxEntries = deps.preAdmissionWarnMaxEntries ?? 64;
   const preAdmissionWarnState = new Map();
   const logPreAdmissionRefusal = (stage, reason) => {
     const key = `${stage}:${reason}`;
@@ -435,11 +436,20 @@ export function createHostServer(input) {
     const state = preAdmissionWarnState.get(key);
     if (state && now - state.lastAt < preAdmissionWarnWindowMs) {
       state.suppressed += 1;
+      preAdmissionWarnState.delete(key);
+      preAdmissionWarnState.set(key, state);
       return;
     }
     const suppressed = state?.suppressed ?? 0;
-    if (!state && preAdmissionWarnState.size >= 64) {
-      preAdmissionWarnState.delete(preAdmissionWarnState.keys().next().value);
+    if (state) {
+      preAdmissionWarnState.delete(key);
+    } else if (preAdmissionWarnState.size >= preAdmissionWarnMaxEntries) {
+      for (const [entryKey, entry] of preAdmissionWarnState) {
+        if (now - entry.lastAt >= preAdmissionWarnWindowMs) preAdmissionWarnState.delete(entryKey);
+      }
+      while (preAdmissionWarnState.size >= preAdmissionWarnMaxEntries) {
+        preAdmissionWarnState.delete(preAdmissionWarnState.keys().next().value);
+      }
     }
     preAdmissionWarnState.set(key, { lastAt: now, suppressed: 0 });
     log.warn('request rejected before admission', { stage, reason, ...(suppressed > 0 ? { suppressed } : {}) });
