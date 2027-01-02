@@ -706,4 +706,35 @@ describe('plugin engine model list', () => {
     expect(cache.getCachedPluginHarnessModels(`${KEY}|acct-1|d1`)).toEqual([]);
     expect(cache.getCachedPluginHarnessModels(`${KEY}|acct-2|d2`)).toHaveLength(1);
   });
+
+  it('preserves bare engine catalog during account pruning and keeps catalogs observed during a transient read error', () => {
+    cache.rememberPluginHarnessModels(KEY, offered.slice(0, 1));
+    cache.rememberPluginHarnessModels(`${KEY}|acct-stale|d1`, offered);
+    cache.rememberPluginHarnessModels(`${KEY}|acct-live|d2`, offered.slice(1));
+
+    expect(cache.prunePluginEngineAccountModels(KEY, new Set(['acct-live']))).toBe(true);
+    expect(cache.getCachedPluginHarnessModels(KEY)).toHaveLength(1);
+    expect(cache.getCachedPluginHarnessModels(`${KEY}|acct-stale|d1`)).toEqual([]);
+    expect(cache.getCachedPluginHarnessModels(`${KEY}|acct-live|d2`)).toHaveLength(1);
+
+    cache.resetPluginHarnessModelCacheForTests();
+    const readSpy = vi.spyOn(fs, 'readFileSync').mockImplementation(() => {
+      throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
+    });
+    try {
+      expect(cache.getCachedPluginHarnessModels(KEY)).toEqual([]);
+      cache.rememberPluginHarnessModels(`${KEY}|acct-new|d3`, offered);
+      expect(cache.getCachedPluginHarnessModels(`${KEY}|acct-new|d3`)).toHaveLength(2);
+    } finally {
+      readSpy.mockRestore();
+    }
+
+    expect(cache.getCachedPluginHarnessModels(KEY)).toHaveLength(1);
+    expect(cache.getCachedPluginHarnessModels(`${KEY}|acct-live|d2`)).toHaveLength(1);
+    expect(cache.getCachedPluginHarnessModels(`${KEY}|acct-new|d3`)).toHaveLength(2);
+
+    cache.resetPluginHarnessModelCacheForTests();
+    expect(cache.getCachedPluginHarnessModels(`${KEY}|acct-new|d3`)).toHaveLength(2);
+    expect(cache.getCachedPluginHarnessModels(`${KEY}|acct-live|d2`)).toHaveLength(1);
+  });
 });

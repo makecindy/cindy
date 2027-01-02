@@ -33,6 +33,7 @@ const MAX_REPORTED_CONTEXT_WINDOW = 4_000_000;
 const harnessModels = new Map<string, CachedPluginEngineModel[]>();
 const harnessResumeSupport = new Map<string, boolean>();
 let harnessModelsFile: string | null = null;
+let harnessModelsLoaded = false;
 const listeners = new Set<() => void>();
 const detailsListeners = new Set<() => void>();
 const liveDetails = new Map<string, Map<symbol, PluginEngineReportedModelDetails>>();
@@ -163,41 +164,62 @@ function fileExceedsLimit(filePath: string): boolean {
 
 function load(options?: { throwOnReadError?: boolean }): void {
   const file = ownerScopedUserDataPath(MODELS_FILE);
-  if (harnessModelsFile === file) return;
-  harnessModels.clear();
-  harnessResumeSupport.clear();
-  if (fileExceedsLimit(file)) {
+  if (harnessModelsFile !== file) {
     harnessModelsFile = file;
+    harnessModelsLoaded = false;
+    harnessModels.clear();
+    harnessResumeSupport.clear();
+  }
+  if (harnessModelsLoaded) return;
+  if (fileExceedsLimit(file)) {
+    harnessModelsLoaded = true;
     return;
   }
   let text: string | null;
   try {
     text = readAtomicFileSync(file);
   } catch (error) {
-    harnessModelsFile = null;
     if (options?.throwOnReadError) throw error;
     return;
   }
-  harnessModelsFile = file;
-  if (!text) return;
-  try {
-    const parsed = JSON.parse(text) as { harnesses?: unknown; resumeSupport?: unknown };
-    const entries = parsed?.harnesses && typeof parsed.harnesses === 'object' ? Object.entries(parsed.harnesses) : [];
-    for (const [key, models] of entries.slice(-MAX_MODEL_CATALOGS)) {
-      if (!key || key.length > MAX_CATALOG_KEY_LEN) continue;
-      const list = toCachedModels(models);
-      if (list.length) harnessModels.set(key, list);
+  const pendingModels = new Map(harnessModels);
+  const pendingResume = new Map(harnessResumeSupport);
+  harnessModels.clear();
+  harnessResumeSupport.clear();
+  harnessModelsLoaded = true;
+  if (text) {
+    try {
+      const parsed = JSON.parse(text) as { harnesses?: unknown; resumeSupport?: unknown };
+      const entries = parsed?.harnesses && typeof parsed.harnesses === 'object' ? Object.entries(parsed.harnesses) : [];
+      for (const [key, models] of entries.slice(-MAX_MODEL_CATALOGS)) {
+        if (!key || key.length > MAX_CATALOG_KEY_LEN) continue;
+        const list = toCachedModels(models);
+        if (list.length) harnessModels.set(key, list);
+      }
+      const resumeEntries = parsed?.resumeSupport && typeof parsed.resumeSupport === 'object'
+        ? Object.entries(parsed.resumeSupport as Record<string, unknown>)
+        : [];
+      for (const [key, supported] of resumeEntries.slice(-MAX_HARNESSES)) {
+        const normalized = normalizeHarnessResumeKey(key);
+        if (normalized && typeof supported === 'boolean') harnessResumeSupport.set(normalized, supported);
+      }
+    } catch {
+      harnessModels.clear();
+      harnessResumeSupport.clear();
     }
-    const resumeEntries = parsed?.resumeSupport && typeof parsed.resumeSupport === 'object'
-      ? Object.entries(parsed.resumeSupport as Record<string, unknown>)
-      : [];
-    for (const [key, supported] of resumeEntries.slice(-MAX_HARNESSES)) {
-      const normalized = normalizeHarnessResumeKey(key);
-      if (normalized && typeof supported === 'boolean') harnessResumeSupport.set(normalized, supported);
+  }
+  if (pendingModels.size || pendingResume.size) {
+    for (const [key, value] of pendingModels) {
+      harnessModels.delete(key);
+      harnessModels.set(key, value);
     }
-  } catch {
-    harnessModels.clear();
-    harnessResumeSupport.clear();
+    while (harnessModels.size > MAX_MODEL_CATALOGS) harnessModels.delete(harnessModels.keys().next().value!);
+    for (const [key, value] of pendingResume) {
+      harnessResumeSupport.delete(key);
+      harnessResumeSupport.set(key, value);
+    }
+    while (harnessResumeSupport.size > MAX_HARNESSES) harnessResumeSupport.delete(harnessResumeSupport.keys().next().value!);
+    if (!options?.throwOnReadError) save();
   }
 }
 
@@ -234,7 +256,7 @@ function writePayloadSync(
   models: Map<string, CachedPluginEngineModel[]>,
   resume: ReadonlyMap<string, boolean>,
 ): void {
-  if (!harnessModelsFile) return;
+  if (!harnessModelsFile || !harnessModelsLoaded) return;
   const { payload, droppedKeys } = serializePayload(models, resume);
   atomicWriteFileSync(harnessModelsFile, payload);
   for (const key of droppedKeys) models.delete(key);
@@ -334,7 +356,6 @@ export function prunePluginEngineAccountModels(engineKey: string, liveAccountIds
   if (!engineKey) return false;
   const prefix = `${engineKey}|`;
   return removeMatchingModels((key) => {
-    if (key === engineKey) return !liveAccountIds.has('default');
     if (!key.startsWith(prefix)) return false;
     const rest = key.slice(prefix.length);
     const sep = rest.indexOf('|');
@@ -372,6 +393,7 @@ export function resetPluginHarnessModelCacheForTests(): void {
   harnessModels.clear();
   harnessResumeSupport.clear();
   harnessModelsFile = null;
+  harnessModelsLoaded = false;
   liveDetails.clear();
   handoffWindows.clear();
   reportedModelsOwner = -1;
