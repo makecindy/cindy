@@ -10,6 +10,7 @@ import {
   mobileRemoteDesktopSessionStore,
   probeMobileRemoteDesktopSessions,
   probeMobileRemoteDesktopSessionsBatch,
+  syncMobileRemoteDesktopPeers,
 } from '@/device-link/remoteDesktopSessionStore';
 
 describe('mobileRemoteDesktopSessionStore', () => {
@@ -248,5 +249,78 @@ describe('mobileRemoteDesktopSessionStore', () => {
     const lockAttempt = await lockMobileRemoteDesktopScreen(invoke, 'desktop-off');
     expect(lockAttempt).toEqual({ ok: false, code: 'DESKTOP_DISABLED' });
     expect(mobileRemoteDesktopSessionStore.getSnapshot().entries.get('desktop-off')?.kind).toBe('disabled');
+  });
+
+  it('ignores stale lockScreen disabled replies after the device goes offline and reconnects ready', async () => {
+    await probeMobileRemoteDesktopSessions(
+      vi.fn(async () => ({ version: 1, sessions: [] })),
+      'desktop-reconnect',
+      { now: () => 1_000 },
+    );
+    expect(mobileRemoteDesktopSessionStore.getSnapshot().entries.get('desktop-reconnect')?.kind).toBe('ready');
+
+    let rejectLock!: (error: Error) => void;
+    const lockInvoke = vi.fn(
+      () => new Promise<unknown>((_resolve, reject) => {
+        rejectLock = reject;
+      }),
+    );
+    const lockPromise = lockMobileRemoteDesktopScreen(lockInvoke, 'desktop-reconnect');
+
+    syncMobileRemoteDesktopPeers([{ deviceId: 'desktop-reconnect', online: false }], { loaded: true });
+    expect(mobileRemoteDesktopSessionStore.getSnapshot().entries.get('desktop-reconnect')).toBeUndefined();
+
+    const probeInvoke = vi.fn(async () => ({ version: 1, sessions: [] }));
+    await probeMobileRemoteDesktopSessions(probeInvoke, 'desktop-reconnect', { now: () => 2_000 });
+    expect(mobileRemoteDesktopSessionStore.getSnapshot().entries.get('desktop-reconnect')?.kind).toBe('ready');
+
+    rejectLock(new Error('DESKTOP_DISABLED'));
+    const result = await lockPromise;
+    expect(result).toEqual({ ok: false, code: 'DESKTOP_DISABLED' });
+    const entry = mobileRemoteDesktopSessionStore.getSnapshot().entries.get('desktop-reconnect');
+    expect(entry?.kind).toBe('ready');
+    expect(canLockMobileRemoteDesktop(true, entry)).toBe(true);
+
+    await probeMobileRemoteDesktopSessions(probeInvoke, 'desktop-reconnect', { now: () => 20_000 });
+    expect(probeInvoke).toHaveBeenCalledTimes(2);
+  });
+
+  it('ignores stale lockScreen capabilities disabled reply when device reconnects during recheck', async () => {
+    await probeMobileRemoteDesktopSessions(
+      vi.fn(async () => ({ version: 1, sessions: [] })),
+      'desktop-cap-race',
+      { now: () => 1_000 },
+    );
+
+    let resolveCapabilities!: (value: unknown) => void;
+    const lockInvoke = vi.fn(async (_deviceId: string, _channel: string, args: unknown[]) => {
+      const op = (args[0] as { op?: string } | undefined)?.op;
+      if (op === 'lockScreen') {
+        throw new Error('DESKTOP_UNAVAILABLE');
+      }
+      return new Promise<unknown>((resolve) => {
+        resolveCapabilities = resolve;
+      });
+    });
+
+    const lockPromise = lockMobileRemoteDesktopScreen(lockInvoke, 'desktop-cap-race');
+    await vi.waitFor(() => {
+      expect(resolveCapabilities).toBeDefined();
+    });
+
+    syncMobileRemoteDesktopPeers([{ deviceId: 'desktop-cap-race', online: false }], { loaded: true });
+    const probeInvoke = vi.fn(async () => ({ version: 1, sessions: [] }));
+    await probeMobileRemoteDesktopSessions(probeInvoke, 'desktop-cap-race', { now: () => 2_000 });
+    expect(mobileRemoteDesktopSessionStore.getSnapshot().entries.get('desktop-cap-race')?.kind).toBe('ready');
+
+    resolveCapabilities({ version: 1, enabled: false });
+    const result = await lockPromise;
+    expect(result).toEqual({ ok: false, code: 'DESKTOP_DISABLED' });
+    const entry = mobileRemoteDesktopSessionStore.getSnapshot().entries.get('desktop-cap-race');
+    expect(entry?.kind).toBe('ready');
+    expect(canLockMobileRemoteDesktop(true, entry)).toBe(true);
+
+    await probeMobileRemoteDesktopSessions(probeInvoke, 'desktop-cap-race', { now: () => 20_000 });
+    expect(probeInvoke).toHaveBeenCalledTimes(2);
   });
 });

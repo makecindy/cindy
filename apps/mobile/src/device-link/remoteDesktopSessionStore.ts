@@ -338,8 +338,11 @@ export async function lockMobileRemoteDesktopScreen(
 ): Promise<MobileRemoteDesktopActionResult> {
   const owner = getMobileAuthOwner();
   const relayGeneration = getSelfHostedRelayRouteGeneration();
+  const epoch = probeEpoch.get(deviceId) ?? 0;
   const isScopeCurrent = () =>
     isMobileAuthOwnerCurrent(owner) && getSelfHostedRelayRouteGeneration() === relayGeneration;
+  const isDeviceCurrent = () =>
+    isScopeCurrent() && (probeEpoch.get(deviceId) ?? 0) === epoch;
   try {
     const raw = await invoke<unknown>(deviceId, REMOTE_DESKTOP_CHANNEL, [{ op: 'lockScreen' }], {
       noResultCache: true,
@@ -350,8 +353,8 @@ export async function lockMobileRemoteDesktopScreen(
     return { ok: true, locked: true };
   } catch (error) {
     const code = errorCodeOf(error);
-    if (isScopeCurrent() && await isRemoteDesktopDisabledByPeer(invoke, deviceId, code)) {
-      if (isScopeCurrent()) {
+    if (isDeviceCurrent() && await isRemoteDesktopDisabledByPeer(invoke, deviceId, code)) {
+      if (isDeviceCurrent()) {
         const fetchedAt = Date.now();
         bumpEpoch(deviceId);
         probedAt.set(deviceId, fetchedAt);
