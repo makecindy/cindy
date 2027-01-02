@@ -359,6 +359,57 @@ it("renders every dot when the optional visible limit is omitted", async () => {
   expect(node.querySelectorAll("div")).toHaveLength(4);
 });
 
+it.each([
+  ["create", "  Plans  "],
+  ["create", "  "],
+  ["edit", "Plans"],
+  ["edit", ""],
+])("uses the last tag inputs before %s with %j", async (mode, name) => {
+  h.invoke.mockImplementation(async (_device, _channel, [request]) => {
+    const saved = {
+      ...tag,
+      name: request.name?.trim() ?? tag.name,
+      color: request.color ?? tag.color,
+    };
+    const tags = request.action === "create" ? [tag, { ...saved, id: "created" }] : [saved];
+    return { tags, sessions: [] };
+  });
+  await act(async () =>
+    root.render(
+      <TaskTagsPanel session={session} expanded onExpandedChange={onExpandedChange} />,
+    ),
+  );
+  const button = (label: string) =>
+    Array.from(node.querySelectorAll("button")).find(
+      (b) => b.textContent === label || b.getAttribute("aria-label") === label,
+    )!;
+  const adding = mode === "create";
+  await act(async () => button(adding ? "taskTags.add" : "taskTags.editLabel").click());
+  await act(async () => h.input.onChangeText("Earlier"));
+  const submit = button(adding ? "taskTags.create" : "taskTags.save");
+  expect(submit.disabled).toBe(false);
+  await act(async () => {
+    h.input.onChangeText(name);
+    button("taskTags.green").click();
+    submit.click();
+  });
+  const writes = h.invoke.mock.calls.slice(1).map((call) => call[2][0]);
+  if (!name.trim()) {
+    expect(writes).toEqual([]);
+    expect(h.input.value).toBe(name);
+    expect(submit.disabled).toBe(true);
+  } else if (adding) {
+    expect(writes).toEqual([
+      { action: "create", name, color: "green" },
+      { action: "attach", sessionIds: [session.id], tagIds: ["created"] },
+    ]);
+  } else {
+    expect(writes).toEqual([
+      { action: "update", tagId: tag.id, revision: 1, name, nameCustomized: true, color: "green" },
+    ]);
+  }
+});
+
 it("retries a committed attachment whose response was lost without updating a stale revision", async () => {
   let fail = true;
   h.invoke.mockImplementation(async (_device, _channel, [request]) => {
@@ -428,12 +479,21 @@ it("drives native tag pages from the shared expanded state", async () => {
   await act(async () => state.onEdit("tag"));
   expect(state.page).toBe("edit");
   expect(state.form.canDelete).toBe(true);
+  const previous = state.form;
   await act(async () => back());
   expect(state.page).toBe("list");
   await act(async () => state.onAdd());
   expect(state.page).toBe("add");
   expect(state.form.canSubmit).toBe(false);
   await act(async () => state.form.onNameChange("Ideas"));
+  await act(async () => {
+    previous.onNameChange("Old edit");
+    previous.onColor("green");
+    previous.onSubmit();
+  });
+  expect(state.form.name).toBe("Ideas");
+  expect(state.form.colors.find((item: { selected: boolean }) => item.selected)?.value).toBe("blue");
+  expect(h.invoke).toHaveBeenCalledTimes(2);
   expect(state.form.canSubmit).toBe(true);
   await act(async () => back());
   await act(async () => back());

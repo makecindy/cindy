@@ -426,6 +426,18 @@ export function TaskTagsPanel({
   const [supportedColors, setSupportedColors] = useState<readonly TaskTagColor[]>(
     cached?.supportedColors ?? TASK_TAG_COLORS.slice(0, 7),
   );
+  const draftRef = useRef({ name, color });
+  const draft = draftRef.current;
+  function changeName(value: string) {
+    if (draft !== draftRef.current) return;
+    draft.name = value;
+    setName(value);
+  }
+  function changeColor(value: TaskTagColor) {
+    if (draft !== draftRef.current) return;
+    draft.color = value;
+    setColor(value);
+  }
   const [deletion, setDeletion] = useState<TaskTagResult['deletion']>();
   const requestGeneration = useRef(0);
   const catalogGeneration = useRef(0);
@@ -565,8 +577,12 @@ export function TaskTagsPanel({
     setFormOpen(true);
     setEditing(tag);
     editName.current = tag ? tagName(tag, t) : '';
-    setName(editName.current);
-    setColor(tag?.color === 'none' ? 'white' : (tag?.color ?? 'blue'));
+    draftRef.current = {
+      name: editName.current,
+      color: tag?.color === 'none' ? 'white' : (tag?.color ?? 'blue'),
+    };
+    setName(draftRef.current.name);
+    setColor(draftRef.current.color);
     setDeletion(undefined);
     requestAnimationFrame(() => {
       listRef.current?.scrollTo({ y: 0, animated: false });
@@ -736,7 +752,7 @@ export function TaskTagsPanel({
       tagIds: [tag.id],
     });
   const canManage = !busy && error !== 'unavailable' && (!blocked || hasCatalog);
-  const canSubmit =
+  const validTag = (name: string, color: TaskTagColor) =>
     Boolean(name.trim()) &&
     (supportedColors.includes(color) || (editing?.color === 'none' && color === 'white'));
   function submit() {
@@ -750,6 +766,8 @@ export function TaskTagsPanel({
         if (attached) closeEditor();
         return;
       }
+      const { name, color } = draft;
+      if (draft !== draftRef.current || !validTag(name, color)) return;
       const r = await run(
         editing
           ? {
@@ -800,6 +818,7 @@ export function TaskTagsPanel({
       if (r) closeEditor();
     });
   }
+  const canSubmit = validTag(name, color);
   const page: TaskTagsPage = deletion
     ? 'delete'
     : formOpen
@@ -890,7 +909,7 @@ export function TaskTagsPanel({
       },
       form: {
         name,
-        onNameChange: setName,
+        onNameChange: changeName,
         locked: busy || blocked || Boolean(pendingAttach),
         colors: TASK_TAG_COLORS.map((value) => ({
           value,
@@ -901,7 +920,7 @@ export function TaskTagsPanel({
           selected: color === value,
           available: supportedColors.includes(value),
         })),
-        onColor: setColor,
+        onColor: changeColor,
         hint: t(
           supportedColors.length < TASK_TAG_COLORS.length
             ? 'taskTags.unavailable'
@@ -1253,7 +1272,7 @@ export function TaskTagsPanel({
                   accessibilityLabel={t('taskTags.name')}
                   editable={!busy && !blocked && !pendingAttach}
                   value={name}
-                  onChangeText={setName}
+                  onChangeText={changeName}
                   maxLength={80}
                   style={[
                     textStyle,
@@ -1278,7 +1297,7 @@ export function TaskTagsPanel({
                       disabled={
                         busy || blocked || Boolean(pendingAttach) || !supportedColors.includes(c)
                       }
-                      onPress={() => setColor(c)}
+                      onPress={() => changeColor(c)}
                       style={{
                         width: '16.666667%',
                         minHeight: 44,
