@@ -5,13 +5,16 @@ import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { existsSync, promises as fs, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import test from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
 import { acquireHostAdmission, WRITER_ADMISSION_MARKER_FILE } from '@cindy/maker-core/handover-gate';
 import { admitHostProfile } from './handover-admission.js';
 import { prepareMigrationRuntimeManifest } from '../../../desktop/src/main/localDb/migrationRunner.js';
 import { linuxCutoverPaths, linuxDesktopTarget, publishLinuxRetirement } from '../../../desktop/src/main/linuxCutoverBinding.js';
+import { prepareCodexGlobalPluginsBridge } from '../../../desktop/src/main/maker-host/codex-global-plugins.js';
+import { prepareCodexGlobalSkillsLinks } from '../../../desktop/src/main/maker-host/codex-global-skills.js';
+import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { openLinuxCutover } from './linux-production-cutover.js';
 import { importLinuxProfileOnce } from './linux-profile-import.js';
 
@@ -509,4 +512,208 @@ test('Linux import allows nested symlinks inside cindy-versions/versions/<id>/ru
     await tamper(badSource);
     await assert.rejects(importLinuxProfileOnce(badSource, badTarget, () => {}), { code: 'HANDOVER_UNVERIFIED' });
   }
+});
+
+test('Linux import preserves allowed profile, plugin-skill, and codex links, rewrites targets safely, skips auth, and rejects tampering across resume', {
+  skip: process.platform !== 'linux',
+}, async t => {
+  const root = await fs.realpath(await fs.mkdtemp(join(tmpdir(), 'cutover-linux-profile-links-')));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const home = join(root, 'home');
+  const appData = join(root, 'app-data');
+  const source = join(appData, 'CindyGlobal');
+  const target = join(appData, 'CindyHost', 'global');
+  const outside = join(root, 'outside');
+  const localLib = join(root, 'lib', 'pkg');
+  const aliasToSource = join(root, 'my-cindy');
+  const owner = join(source, 'owners', 'owner-a');
+  const previousHome = process.env.HOME;
+  const previousCodexHome = process.env.CODEX_HOME;
+  const previousAppData = process.env.CINDY_HOST_APP_DATA_DIR;
+  process.env.HOME = home;
+  process.env.CINDY_HOST_APP_DATA_DIR = appData;
+  delete process.env.CODEX_HOME;
+  configureAppDataDir(appData);
+  t.after(() => {
+    if (previousHome === undefined) delete process.env.HOME;
+    else process.env.HOME = previousHome;
+    if (previousCodexHome === undefined) delete process.env.CODEX_HOME;
+    else process.env.CODEX_HOME = previousCodexHome;
+    if (previousAppData === undefined) delete process.env.CINDY_HOST_APP_DATA_DIR;
+    else process.env.CINDY_HOST_APP_DATA_DIR = previousAppData;
+  });
+
+  await fs.mkdir(join(home, '.codex', 'skills', 'user-codex'), { recursive: true, mode: 0o700 });
+  await fs.mkdir(join(home, '.agents', 'skills', 'user-agent'), { recursive: true, mode: 0o700 });
+  await fs.mkdir(join(home, '.codex', 'plugins', 'cache', 'direct-market', 'demo-plugin', '.codex-plugin'), { recursive: true, mode: 0o700 });
+  await fs.mkdir(join(home, '.codex', 'plugins', 'cache', 'overlay-market', 'routed-plugin', 'skills', 'routed-skill'), { recursive: true, mode: 0o700 });
+  await fs.mkdir(join(home, '.codex', 'plugins', 'cache', 'overlay-market', 'routed-plugin', '.codex-plugin'), { recursive: true, mode: 0o700 });
+  await fs.mkdir(join(home, '.codex', 'plugins', 'cache', 'overlay-market', 'sibling-plugin', '.codex-plugin'), { recursive: true, mode: 0o700 });
+  await fs.mkdir(join(appData, 'Cindy', 'shared-system-skills', '.versions', 'v108-abc', 'learn'), { recursive: true, mode: 0o700 });
+  await fs.mkdir(join(outside, 'sub'), { recursive: true, mode: 0o700 });
+  await fs.mkdir(localLib, { recursive: true, mode: 0o700 });
+  await fs.mkdir(target, { recursive: true, mode: 0o700 });
+  await fs.writeFile(join(home, '.codex', 'auth.json'), '{"ok":true}');
+  await fs.writeFile(join(home, '.codex', 'skills', 'user-codex', 'SKILL.md'), '# user codex\n');
+  await fs.writeFile(join(home, '.agents', 'skills', 'user-agent', 'SKILL.md'), '# user agent\n');
+  await fs.writeFile(join(home, '.codex', 'plugins', 'cache', 'direct-market', 'demo-plugin', '.codex-plugin', 'plugin.json'), '{"name":"demo-plugin"}');
+  await fs.writeFile(join(home, '.codex', 'plugins', 'cache', 'overlay-market', 'routed-plugin', '.codex-plugin', 'plugin.json'), '{"name":"routed-plugin"}');
+  await fs.writeFile(join(home, '.codex', 'plugins', 'cache', 'overlay-market', 'routed-plugin', 'skills', 'routed-skill', 'SKILL.md'), '---\nname: routed-skill\ndescription: demo\n---\nbody\n');
+  await fs.writeFile(join(home, '.codex', 'plugins', 'cache', 'overlay-market', 'sibling-plugin', '.codex-plugin', 'plugin.json'), '{"name":"sibling-plugin"}');
+  const sharedLearnSkill = join(appData, 'Cindy', 'shared-system-skills', '.versions', 'v108-abc', 'learn', 'SKILL.md');
+  await fs.writeFile(sharedLearnSkill, '# builtin learn\n');
+  await fs.writeFile(join(outside, 'external.txt'), 'external');
+  await fs.writeFile(join(outside, 'data.txt'), 'external-data');
+  await fs.writeFile(join(localLib, 'index.js'), 'module.exports = "local-pkg";\n');
+  await fs.mkdir(source, { recursive: true, mode: 0o700 });
+  await fs.symlink(source, aliasToSource);
+
+  const nodeModulesDir = join(owner, 'dialogues', '2026-12-01', 'site', 'node_modules');
+  await fs.mkdir(join(nodeModulesDir, '.bin'), { recursive: true });
+  await fs.mkdir(join(nodeModulesDir, 'tool'), { recursive: true });
+  await fs.writeFile(join(nodeModulesDir, 'tool', 'cli.js'), 'cli');
+  await fs.symlink('../tool/cli.js', join(nodeModulesDir, '.bin', 'tool'));
+  await fs.symlink(relative(nodeModulesDir, localLib), join(nodeModulesDir, 'local-pkg'));
+  await fs.symlink(join(outside, 'gone', 'pkg'), join(nodeModulesDir, 'removed'));
+  await fs.symlink(join(source, 'owners', 'owner-a', 'dialogues', 'gone', 'item'), join(nodeModulesDir, 'internal-gone'));
+  await fs.symlink(source + '-sibling/file', join(nodeModulesDir, 'sibling-prefix'));
+  await fs.symlink(`${join(source, 'owners')}/../../outside/external.txt`, join(nodeModulesDir, 'dotdot-escape'));
+  await fs.mkdir(join(owner, 'bots', 'bot-a'), { recursive: true });
+  await fs.symlink(outside, join(owner, 'bots', 'bot-a', 'workspace'));
+  await fs.mkdir(join(owner, 'bots', 'bot-b', 'workspace', '.venv', 'bin'), { recursive: true });
+  await fs.writeFile(join(owner, 'bots', 'bot-b', 'workspace', 'shared.txt'), 'copied-data');
+  await fs.writeFile(join(owner, 'bots', 'bot-b', 'workspace', 'data.txt'), 'internal-wrong-data');
+  await fs.symlink(join(outside, 'sub'), join(owner, 'bots', 'bot-b', 'workspace', 'through'));
+  await fs.symlink('/usr/bin/python3', join(owner, 'bots', 'bot-b', 'workspace', '.venv', 'bin', 'python3'));
+  await fs.mkdir(join(owner, 'bots', 'bot-c'), { recursive: true });
+  await fs.symlink(join(source, 'owners', 'owner-a', 'bots', 'bot-b', 'workspace'), join(owner, 'bots', 'bot-c', 'workspace'));
+  await fs.mkdir(join(owner, 'bots', 'bot-c', 'skills', 's1'), { recursive: true });
+  await fs.symlink(`${join(source, 'owners', 'owner-a', 'bots', 'bot-b', 'workspace', 'through')}/../data.txt`, join(owner, 'bots', 'bot-c', 'skills', 's1', 'through-data.txt'));
+  await fs.symlink(join(aliasToSource, 'owners', 'owner-a', 'bots', 'bot-b', 'workspace', 'shared.txt'), join(owner, 'bots', 'bot-c', 'skills', 's1', 'via-alias.txt'));
+
+  const approvedSkill = join(owner, 'ghost-install-state', 'skill-snapshots', 'helper', 'rev-1', 'skills', 'guide');
+  const approvedSkillMd = join(approvedSkill, 'SKILL.md');
+  await fs.mkdir(approvedSkill, { recursive: true });
+  await fs.writeFile(approvedSkillMd, '# guide\n');
+  await fs.mkdir(join(owner, 'ghost-install-state', 'agent-skills', 'skills'), { recursive: true });
+  await fs.symlink(approvedSkill, join(owner, 'ghost-install-state', 'agent-skills', 'skills', 'helper--guide'));
+
+  const codexHome = join(source, 'codex-home');
+  await fs.mkdir(join(codexHome, 'tmp'), { recursive: true });
+  await fs.symlink(join(home, '.codex', 'auth.json'), join(codexHome, 'auth.json'));
+  await prepareCodexGlobalSkillsLinks(codexHome, {
+    homeDir: home,
+    appDataDir: appData,
+    managedSkills: [
+      { claudeCommandName: 'learn', path: sharedLearnSkill },
+      { claudeCommandName: 'helper--guide', path: approvedSkillMd },
+    ],
+  });
+  await prepareCodexGlobalPluginsBridge(codexHome, {
+    homeDir: home,
+    capabilityRouting: {
+      overrides: [
+        {
+          capabilityId: 'routed-skill',
+          source: {
+            kind: 'harness-plugin',
+            harness: 'codex',
+            surface: 'skill',
+            id: 'routed-skill',
+            containerId: 'routed-plugin@overlay-market',
+            artifactId: 'routed-skill',
+          },
+          invocation: 'explicit-only',
+        },
+      ],
+    },
+  });
+  await fs.mkdir(join(source, 'cindy-versions'), { recursive: true });
+  await fs.writeFile(join(source, 'cindy-versions', 'selected.json'), '{"id":"v1"}');
+  await fs.symlink('../gone-tmp', join(codexHome, 'tmp', 'ephemeral'));
+  await fs.symlink(join(source, 'owners', 'owner-a', 'bots', 'bot-b', 'workspace'), join(codexHome, 'tmp', 'internal-ws'));
+  await fs.symlink(join(source, 'cindy-versions', 'selected.json'), join(codexHome, 'tmp', 'versions-ref'));
+
+  await fs.mkdir(join(source, 'logs'), { recursive: true });
+  await fs.writeFile(join(source, 'logs', 'main-2026-12-31.log'), 'released');
+  await fs.symlink('main-2026-12-31.log', join(source, 'logs', 'current.log'));
+  await fs.symlink('main-2026-12-31.log', join(source, 'logs', 'latest'));
+  await fs.writeFile(join(source, 'settings.json'), '{"ok":true}\n');
+
+  let interrupted = false;
+  await assert.rejects(importLinuxProfileOnce(source, target, () => {
+    if (!interrupted && existsSync(join(target, 'codex-home'))) {
+      interrupted = true;
+      throw Error('interrupted mid-publish');
+    }
+  }), /interrupted mid-publish/);
+
+  const publishedTmpLink = join(target, 'codex-home', 'tmp', 'ephemeral');
+  await fs.unlink(publishedTmpLink);
+  await fs.symlink('../tampered-tmp', publishedTmpLink);
+  await assert.rejects(importLinuxProfileOnce(source, target, () => {}), { code: 'HANDOVER_UNVERIFIED' });
+  await fs.unlink(publishedTmpLink);
+  await fs.symlink('../gone-tmp', publishedTmpLink);
+
+  const publishedInternalLink = join(target, 'codex-home', 'tmp', 'internal-ws');
+  assert.equal(await fs.readlink(publishedInternalLink), join(target, 'owners', 'owner-a', 'bots', 'bot-b', 'workspace'));
+  await fs.unlink(publishedInternalLink);
+  await fs.symlink(join(source, 'owners', 'owner-a', 'bots', 'bot-b', 'workspace'), publishedInternalLink);
+  await assert.rejects(importLinuxProfileOnce(source, target, () => {}), { code: 'HANDOVER_UNVERIFIED' });
+  await fs.unlink(publishedInternalLink);
+  await fs.symlink(join(target, 'owners', 'owner-a', 'bots', 'bot-b', 'workspace'), publishedInternalLink);
+
+  const publishedSkillLink = join(target, 'codex-home', 'skills', 'cindy-helper--guide');
+  const expectedSkillTarget = join(target, 'owners', 'owner-a', 'ghost-install-state', 'skill-snapshots', 'helper', 'rev-1', 'skills', 'guide');
+  assert.equal(await fs.readlink(publishedSkillLink), expectedSkillTarget);
+  await fs.unlink(publishedSkillLink);
+  await fs.symlink(outside, publishedSkillLink);
+  await assert.rejects(importLinuxProfileOnce(source, target, () => {}), { code: 'HANDOVER_UNVERIFIED' });
+  await fs.unlink(publishedSkillLink);
+  await fs.symlink(expectedSkillTarget, publishedSkillLink);
+
+  const imported = await importLinuxProfileOnce(source, target, () => {});
+  imported.finish();
+
+  const targetOwner = join(target, 'owners', 'owner-a');
+  const targetNodeModules = join(targetOwner, 'dialogues', '2026-12-01', 'site', 'node_modules');
+  assert.equal(await fs.readlink(join(targetNodeModules, '.bin', 'tool')), '../tool/cli.js');
+  assert.equal(await fs.readlink(join(targetNodeModules, 'local-pkg')), relative(targetNodeModules, localLib));
+  assert.equal(await fs.readFile(join(targetNodeModules, 'local-pkg', 'index.js'), 'utf8'), 'module.exports = "local-pkg";\n');
+  assert.equal(await fs.readlink(join(targetNodeModules, 'removed')), join(outside, 'gone', 'pkg'));
+  assert.equal(await fs.readlink(join(targetNodeModules, 'internal-gone')), join(targetOwner, 'dialogues', 'gone', 'item'));
+  assert.equal(await fs.readlink(join(targetNodeModules, 'sibling-prefix')), source + '-sibling/file');
+  assert.equal(await fs.readlink(join(targetNodeModules, 'dotdot-escape')), `${join(source, 'owners')}/../../outside/external.txt`);
+  assert.equal(await fs.readlink(join(targetOwner, 'bots', 'bot-a', 'workspace')), outside);
+  assert.equal(await fs.readlink(join(targetOwner, 'bots', 'bot-b', 'workspace', '.venv', 'bin', 'python3')), '/usr/bin/python3');
+  assert.equal(await fs.readlink(join(targetOwner, 'bots', 'bot-c', 'workspace')), join(targetOwner, 'bots', 'bot-b', 'workspace'));
+  assert.equal(await fs.readlink(join(targetOwner, 'bots', 'bot-c', 'skills', 's1', 'through-data.txt')), `${join(targetOwner, 'bots', 'bot-b', 'workspace', 'through')}/../data.txt`);
+  assert.equal(await fs.readlink(join(targetOwner, 'bots', 'bot-c', 'skills', 's1', 'via-alias.txt')), join(targetOwner, 'bots', 'bot-b', 'workspace', 'shared.txt'));
+  assert.equal(await fs.readlink(join(target, 'codex-home', 'tmp', 'ephemeral')), '../gone-tmp');
+  assert.equal(await fs.readlink(join(target, 'codex-home', 'tmp', 'internal-ws')), join(targetOwner, 'bots', 'bot-b', 'workspace'));
+  assert.equal(await fs.readlink(join(target, 'codex-home', 'tmp', 'versions-ref')), join(source, 'cindy-versions', 'selected.json'));
+  assert.equal(await fs.readlink(join(target, 'logs', 'latest')), 'main-2026-12-31.log');
+  await assert.rejects(fs.lstat(join(target, 'codex-home', 'auth.json')), { code: 'ENOENT' });
+  await assert.rejects(fs.lstat(join(target, 'logs', 'current.log')), { code: 'ENOENT' });
+
+  await fs.rm(source, { recursive: true, force: true });
+  assert.equal(await fs.readFile(join(targetOwner, 'bots', 'bot-c', 'workspace', 'shared.txt'), 'utf8'), 'copied-data');
+  assert.equal(await fs.readFile(join(targetOwner, 'bots', 'bot-c', 'skills', 's1', 'through-data.txt'), 'utf8'), 'external-data');
+  assert.equal(await fs.readFile(join(targetOwner, 'bots', 'bot-c', 'skills', 's1', 'via-alias.txt'), 'utf8'), 'copied-data');
+  assert.equal(await fs.readFile(join(targetOwner, 'ghost-install-state', 'agent-skills', 'skills', 'helper--guide', 'SKILL.md'), 'utf8'), '# guide\n');
+  assert.equal(await fs.readFile(join(target, 'codex-home', 'skills', 'xdt-codex', 'user-codex', 'SKILL.md'), 'utf8'), '# user codex\n');
+  assert.equal(await fs.readFile(join(target, 'codex-home', 'skills', 'xdt-agents', 'user-agent', 'SKILL.md'), 'utf8'), '# user agent\n');
+  assert.equal(await fs.readFile(join(target, 'codex-home', 'skills', 'cindy-learn', 'SKILL.md'), 'utf8'), '# builtin learn\n');
+  assert.equal(await fs.readFile(join(target, 'codex-home', 'skills', 'cindy-helper--guide', 'SKILL.md'), 'utf8'), '# guide\n');
+  assert.equal(await fs.readFile(join(target, 'codex-home', 'plugins', 'cache', 'direct-market', 'demo-plugin', '.codex-plugin', 'plugin.json'), 'utf8'), '{"name":"demo-plugin"}');
+  assert.equal(await fs.readFile(join(target, 'codex-home', 'plugins', 'cache', 'overlay-market', 'sibling-plugin', '.codex-plugin', 'plugin.json'), 'utf8'), '{"name":"sibling-plugin"}');
+  assert.equal(await fs.readFile(join(outside, 'external.txt'), 'utf8'), 'external');
+
+  const badSource = join(root, 'bad-source');
+  const badTarget = join(root, 'bad-target');
+  await fs.mkdir(join(badSource, 'owners', 'owner-a', 'dialogues', 'worktree-markers'), { recursive: true });
+  await fs.mkdir(badTarget, { recursive: true });
+  await fs.symlink(join(outside, 'external.txt'), join(badSource, 'owners', 'owner-a', 'dialogues', 'worktree-markers', 'task.json'));
+  await assert.rejects(importLinuxProfileOnce(badSource, badTarget, () => {}), { code: 'HANDOVER_UNVERIFIED' });
+  assert.deepEqual(await fs.readdir(badTarget), []);
 });

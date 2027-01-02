@@ -18,8 +18,10 @@ import { getAppDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { codexHomeDir } from '../../../desktop/src/shared/codexHome.js';
 
 export interface ManagedCodexLinks {
-  verify(path: string, stat: BigIntStats): Promise<string | null>;
+  verify(path: string, stat: BigIntStats, ioPath?: string): Promise<string | null>;
 }
+
+export type ManagedCodexLinkKind = 'auth' | 'skill' | 'plugin';
 
 export interface ManagedCodexLinksFs {
   lstat(path: string, options: { bigint: true }): Promise<BigIntStats>;
@@ -198,6 +200,41 @@ function locateManagedCodexEntry(
         rest: segments.slice(3),
       };
     }
+  }
+  return null;
+}
+
+export function classifyManagedCodexLinkPath(
+  profileRoot: string,
+  entryPath: string,
+  platform: NodeJS.Platform = process.platform,
+): ManagedCodexLinkKind | null {
+  const located = locateManagedCodexEntry(entryPath, [profileRoot], platform);
+  if (!located) return null;
+  const { isPrimary, rest } = located;
+  if (isPrimary && rest.length === 1 && rest[0] === 'auth.json') return 'auth';
+  if (rest.length === 2 && rest[0] === 'skills') {
+    const name = rest[1]!;
+    if (
+      name === CODEX_LEGACY_CODEX_SKILLS_LINK_NAME ||
+      name === CODEX_SHARED_AGENTS_SKILLS_LINK_NAME ||
+      (name.startsWith('cindy-') && name.length > 'cindy-'.length)
+    ) {
+      return 'skill';
+    }
+    return null;
+  }
+  if (rest.length === 3 && rest[0] === 'plugins' && rest[1] === 'cache') {
+    const marketplace = rest[2]!;
+    return marketplace && !marketplace.startsWith('.') ? 'plugin' : null;
+  }
+  if (rest.length === 4 && rest[0] === 'plugins' && rest[1] === 'cache') {
+    const marketplace = rest[2]!;
+    const pluginName = rest[3]!;
+    if (!marketplace || marketplace.startsWith('.') || !pluginName || pluginName === CODEX_PLUGIN_OVERLAY_MARKER) {
+      return null;
+    }
+    return 'plugin';
   }
   return null;
 }
@@ -399,7 +436,7 @@ export async function readManagedCodexLinks(
   ]);
 
   return {
-    async verify(entryPath, entryStat) {
+    async verify(entryPath, entryStat, ioPath = entryPath) {
       if (!entryStat.isSymbolicLink()) return null;
       const located = locateManagedCodexEntry(entryPath, profileRootPaths, platform);
       if (!located) return null;
@@ -413,7 +450,7 @@ export async function readManagedCodexLinks(
         return null;
       }
 
-      const raw = await io.readlink(entryPath).catch((error: unknown) => {
+      const raw = await io.readlink(ioPath).catch((error: unknown) => {
         failWithDiagnostic('readlink', error);
       });
       if (!isSafeManagedCodexTarget(raw, platform)) throw new AdmissionError('HANDOVER_UNVERIFIED');
@@ -423,14 +460,14 @@ export async function readManagedCodexLinks(
         if (authLinkKeys.has(comparableRaw) || !allowedAuthTargets.has(comparableRaw)) {
           throw new AdmissionError('HANDOVER_UNVERIFIED');
         }
-        const landed = await io.stat(entryPath, { bigint: true }).catch((error: unknown) => {
+        const landed = await io.stat(ioPath, { bigint: true }).catch((error: unknown) => {
           if (isErrnoCode(error, 'ENOENT')) return null;
           failWithDiagnostic('auth-stat', error);
         });
         if (landed !== null && !landed.isFile()) {
           throw new AdmissionError('HANDOVER_UNVERIFIED');
         }
-        const after = await io.lstat(entryPath, { bigint: true }).catch((error: unknown) => {
+        const after = await io.lstat(ioPath, { bigint: true }).catch((error: unknown) => {
           failWithDiagnostic('auth-lstat', error);
         });
         if (!sameEntry(entryStat, after)) throw new AdmissionError('HANDOVER_UNVERIFIED');
@@ -459,7 +496,7 @@ export async function readManagedCodexLinks(
           throw new AdmissionError('HANDOVER_UNVERIFIED');
         }
         await verifyDirectoryLinkDestination(
-          entryPath,
+          ioPath,
           entryStat,
           skillsDirKeys,
           io,
@@ -489,7 +526,7 @@ export async function readManagedCodexLinks(
         if (!allowedTargets.has(comparableRaw)) {
           throw new AdmissionError('HANDOVER_UNVERIFIED');
         }
-        await verifyDirectoryLinkDestination(entryPath, entryStat, cacheDirKeys, io, platform);
+        await verifyDirectoryLinkDestination(ioPath, entryStat, cacheDirKeys, io, platform);
         return raw;
       }
 
@@ -497,7 +534,7 @@ export async function readManagedCodexLinks(
       if (!pluginName || pluginName === CODEX_PLUGIN_OVERLAY_MARKER) {
         throw new AdmissionError('HANDOVER_UNVERIFIED');
       }
-      const markerStat = await io.lstat(pathOps.join(pathOps.dirname(entryPath), CODEX_PLUGIN_OVERLAY_MARKER), { bigint: true }).catch((error: unknown) => {
+      const markerStat = await io.lstat(pathOps.join(pathOps.dirname(ioPath), CODEX_PLUGIN_OVERLAY_MARKER), { bigint: true }).catch((error: unknown) => {
         if (isErrnoCode(error, 'ENOENT')) throw new AdmissionError('HANDOVER_UNVERIFIED');
         failWithDiagnostic('plugin-overlay-marker-lstat', error);
       });
@@ -512,7 +549,7 @@ export async function readManagedCodexLinks(
       if (!allowedTargets.has(comparableRaw)) {
         throw new AdmissionError('HANDOVER_UNVERIFIED');
       }
-      await verifyDirectoryLinkDestination(entryPath, entryStat, cacheDirKeys, io, platform);
+      await verifyDirectoryLinkDestination(ioPath, entryStat, cacheDirKeys, io, platform);
       return raw;
     },
   };

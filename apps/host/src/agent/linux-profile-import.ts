@@ -1,8 +1,8 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { closeSync, constants, fsyncSync, fstatSync, lstatSync, mkdtempSync, openSync, readSync, realpathSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
-import { chmod, lstat, mkdir, mkdtemp, open, readFile, readdir, readlink, realpath, rename, rm, unlink } from 'node:fs/promises';
-import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
+import { chmod, lstat, mkdir, mkdtemp, open, readFile, readdir, readlink, realpath, rename, rm, symlink, unlink } from 'node:fs/promises';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { promisify } from 'node:util';
 import type { MigrationRuntimeManifest } from '../../../desktop/src/main/localDb/migrationRunner.js';
@@ -10,7 +10,9 @@ import {
   AdmissionError, isHostProfileAdopted, WRITER_ADMISSION_LEDGER_FILE, WRITER_ADMISSION_MARKER_FILE,
 } from '@cindy/maker-core/handover-gate';
 import { restartStableIdentity } from '../../../desktop/src/main/restartStableIdentityCore.js';
+import { classifyManagedCodexLinkPath, readManagedCodexLinks, type ManagedCodexLinks } from './managedCodexLinksCore.js';
 import { readManagedSkillLinks, type ManagedSkillLinks } from './managedSkillLinksCore.js';
+import { profileLinkKind, readProfileLink } from './profileLinksCore.js';
 
 const run = promisify(execFile);
 const sourceTransient = new Set(['.dev-instances', 'SingletonLock', 'SingletonCookie', 'SingletonSocket',
@@ -140,18 +142,221 @@ async function verifySourceCustomVersionsDirectory(source: string, check: () => 
   });
 }
 
+export interface RewriteLinkTargetsOptions {
+  from: readonly string[];
+  to: string;
+  canonicalFrom?: string;
+}
+
+export interface SnapshotLinuxImportOptions {
+  sourceLogRoot?: boolean;
+  profileRoot?: string;
+  logicalPath?: string;
+  rewriteLinkTargets?: RewriteLinkTargetsOptions;
+  managedLinks?: ManagedSkillLinks;
+  managedCodexLinks?: ManagedCodexLinks;
+  allowPreservedLinks?: boolean;
+  anchorDirectory?: (fd: number, directory: string) => string;
+}
+
+function stripTrailingSlashes(value: string): string {
+  return value.length > 1 ? value.replace(/\/+$/, '') : value;
+}
+
+function splitTailAfterPrefix(text: string, prefix: string): string | null {
+  const clean = stripTrailingSlashes(prefix);
+  if (text === clean) return '';
+  if (clean === '/') return text.startsWith('/') ? text : null;
+  return text.startsWith(clean + '/') ? text.slice(clean.length) : null;
+}
+
+function analyzeInsideTail(
+  initialSegments: readonly string[],
+  tail: string,
+): { escapes: boolean; topSegment?: string } {
+  const stack = [...initialSegments];
+  for (const segment of tail.split('/')) {
+    if (!segment || segment === '.') continue;
+    if (segment === '..') {
+      if (stack.length === 0) return { escapes: true };
+      stack.pop();
+    } else {
+      stack.push(segment);
+    }
+  }
+  return { escapes: false, topSegment: stack[0] };
+}
+
+function isNonCopiedSourceRootEntry(name: string): boolean {
+  return isSourceTransient(name) || name === 'host-api-token';
+}
+
+function prefixEndIndices(absPath: string): number[] {
+  const indices: number[] = [];
+  let i = 0;
+  while (i < absPath.length) {
+    while (i < absPath.length && absPath[i] === '/') i += 1;
+    if (i >= absPath.length) break;
+    while (i < absPath.length && absPath[i] !== '/') i += 1;
+    indices.push(i);
+  }
+  return indices;
+}
+
+async function tryRewriteAbsoluteToTarget(
+  text: string,
+  rewrite: RewriteLinkTargetsOptions,
+): Promise<string | null> {
+  const targetRoot = stripTrailingSlashes(rewrite.to);
+  for (const fromRoot of rewrite.from) {
+    if (!fromRoot || !isAbsolute(fromRoot)) continue;
+    const tail = splitTailAfterPrefix(text, fromRoot);
+    if (tail === null) continue;
+    const analysis = analyzeInsideTail([], tail);
+    if (analysis.escapes) return null;
+    if (analysis.topSegment && isNonCopiedSourceRootEntry(analysis.topSegment)) return null;
+    return targetRoot + tail;
+  }
+  const canonicalFrom = rewrite.canonicalFrom
+    ? stripTrailingSlashes(rewrite.canonicalFrom)
+    : rewrite.from[0] ? stripTrailingSlashes(resolve(rewrite.from[0])) : null;
+  if (!canonicalFrom || !isAbsolute(canonicalFrom)) return null;
+  for (const endIndex of prefixEndIndices(text)) {
+    const prefix = text.slice(0, endIndex);
+    const resolved = await realpath(prefix).catch(() => null);
+    if (resolved === null) break;
+    if (resolved !== canonicalFrom && !inside(canonicalFrom, resolved)) continue;
+    const rel = relative(canonicalFrom, resolved);
+    const initialSegments = rel ? rel.split(sep) : [];
+    const tail = text.slice(endIndex);
+    const analysis = analyzeInsideTail(initialSegments, tail);
+    if (analysis.escapes) return null;
+    if (analysis.topSegment && isNonCopiedSourceRootEntry(analysis.topSegment)) return null;
+    const mappedPrefix = rel ? join(targetRoot, rel) : targetRoot;
+    return mappedPrefix + tail;
+  }
+  return null;
+}
+
+function splitLeadingRelativeTraversals(text: string): { upCount: number; restRaw: string } {
+  let upCount = 0;
+  let cursor = 0;
+  while (cursor < text.length) {
+    const slash = text.indexOf('/', cursor);
+    const end = slash === -1 ? text.length : slash;
+    const segment = text.slice(cursor, end);
+    if (segment === '' || segment === '.') {
+      cursor = slash === -1 ? text.length : slash + 1;
+      continue;
+    }
+    if (segment === '..') {
+      upCount += 1;
+      cursor = slash === -1 ? text.length : slash + 1;
+      continue;
+    }
+    return { upCount, restRaw: text.slice(cursor) };
+  }
+  return { upCount, restRaw: '' };
+}
+
+async function rewriteProfileLinkTarget(
+  rawTarget: Buffer,
+  logicalPath: string,
+  profileRoot: string | undefined,
+  rewrite?: RewriteLinkTargetsOptions,
+): Promise<Buffer> {
+  if (!rewrite) return rawTarget;
+  const text = rawTarget.toString('utf8');
+  if (!text || !Buffer.from(text, 'utf8').equals(rawTarget) || text.includes('\0')) {
+    return rawTarget;
+  }
+  if (isAbsolute(text)) {
+    const rewritten = await tryRewriteAbsoluteToTarget(text, rewrite);
+    return rewritten === null ? rawTarget : Buffer.from(rewritten, 'utf8');
+  }
+  const sourceRoot = profileRoot ?? rewrite.canonicalFrom;
+  if (!sourceRoot || !isAbsolute(sourceRoot) || !inside(sourceRoot, logicalPath)) return rawTarget;
+  const sourceLinkDir = dirname(logicalPath);
+  const relLinkDir = relative(sourceRoot, sourceLinkDir);
+  const depthSegments = relLinkDir ? relLinkDir.split(sep) : [];
+  if (!analyzeInsideTail(depthSegments, text).escapes) return rawTarget;
+
+  const targetRoot = stripTrailingSlashes(rewrite.to);
+  const targetLinkDir = relLinkDir ? join(targetRoot, relLinkDir) : targetRoot;
+  const { upCount, restRaw } = splitLeadingRelativeTraversals(text);
+  if (upCount > depthSegments.length) {
+    const base = resolve(sourceLinkDir, '../'.repeat(upCount));
+    const candidateAbs = restRaw
+      ? (base === '/' ? '/' + restRaw : base + '/' + restRaw)
+      : base;
+    const rewrittenAbs = await tryRewriteAbsoluteToTarget(candidateAbs, rewrite);
+    if (rewrittenAbs !== null) {
+      const relToTargetRoot = relative(targetLinkDir, targetRoot) || '.';
+      const suffix = rewrittenAbs.slice(targetRoot.length);
+      if (!suffix) return Buffer.from(relToTargetRoot, 'utf8');
+      return Buffer.from(relToTargetRoot === '.' ? suffix.replace(/^\/+/, '') : relToTargetRoot + suffix, 'utf8');
+    }
+    const relBase = relative(targetLinkDir, base) || '.';
+    if (!restRaw) {
+      return Buffer.from(text.endsWith('/') && !relBase.endsWith('/') ? relBase + '/' : relBase, 'utf8');
+    }
+    return Buffer.from(relBase === '.' ? restRaw : relBase + '/' + restRaw, 'utf8');
+  }
+
+  let current = sourceLinkDir;
+  let depth = depthSegments.length;
+  for (const segment of text.split('/')) {
+    if (!segment || segment === '.') continue;
+    if (segment === '..') {
+      if (depth === 0) break;
+      current = dirname(current);
+      depth -= 1;
+      continue;
+    }
+    const next = join(current, segment);
+    const stat = await lstat(next, { bigint: true }).catch(() => null);
+    if (stat?.isSymbolicLink()) return rawTarget;
+    current = next;
+    depth += 1;
+  }
+  const resolvedAbs = resolve(sourceLinkDir, text);
+  const rewrittenAbs = await tryRewriteAbsoluteToTarget(resolvedAbs, rewrite);
+  const rebased = relative(targetLinkDir, rewrittenAbs ?? resolvedAbs) || '.';
+  return Buffer.from(text.endsWith('/') && !rebased.endsWith('/') ? rebased + '/' : rebased, 'utf8');
+}
+
+async function copyAndHashSymlink(
+  rawTarget: Buffer,
+  logicalPath: string,
+  profileRoot: string | undefined,
+  destination: string | undefined,
+  hash: ReturnType<typeof createHash>,
+  rewrite?: RewriteLinkTargetsOptions,
+): Promise<void> {
+  const finalTarget = await rewriteProfileLinkTarget(rawTarget, logicalPath, profileRoot, rewrite);
+  hash.update('symlink:').update(finalTarget);
+  if (destination) {
+    await symlink(finalTarget, destination);
+    const created = await identity(destination);
+    if (!created.stat.isSymbolicLink()) return refuse();
+    const writtenTarget = await readlink(destination, { encoding: 'buffer' });
+    if (Buffer.compare(writtenTarget, finalTarget) !== 0) return refuse();
+  }
+}
+
 export async function snapshotLinuxImportEntry(
   source: string,
   destination: string | undefined,
   check: () => void,
-  options?: {
-    sourceLogRoot?: boolean;
-    managedLinks?: ManagedSkillLinks;
-    anchorDirectory?: (fd: number, directory: string) => string;
-  },
+  options?: SnapshotLinuxImportOptions,
 ): Promise<string | null> {
   const sourceLogRoot = options?.sourceLogRoot ?? false;
+  const profileRoot = options?.profileRoot;
+  const logicalPath = options?.logicalPath ?? source;
   const managedLinks = sourceLogRoot ? undefined : options?.managedLinks;
+  const managedCodexLinks = sourceLogRoot ? undefined : options?.managedCodexLinks;
+  const allowPreservedLinks = sourceLogRoot ? false : (options?.allowPreservedLinks ?? false);
+  if (allowPreservedLinks && destination) return refuse();
   const before = await identity(source);
   const hash = createHash('sha256');
   if (sourceLogRoot && !before.stat.isDirectory()) return refuse();
@@ -171,13 +376,23 @@ export async function snapshotLinuxImportEntry(
           await verifySourceLogPointer(anchored);
           continue;
         }
+        const childOptions: SnapshotLinuxImportOptions | undefined =
+          profileRoot || options?.rewriteLinkTargets || managedLinks || managedCodexLinks || allowPreservedLinks || options?.anchorDirectory
+            ? {
+                profileRoot,
+                logicalPath: join(logicalPath, name),
+                rewriteLinkTargets: options?.rewriteLinkTargets,
+                managedLinks,
+                managedCodexLinks,
+                allowPreservedLinks,
+                anchorDirectory: options?.anchorDirectory,
+              }
+            : undefined;
         const digest = await snapshotLinuxImportEntry(
           join(anchored, name),
           destination && join(destination, name),
           check,
-          managedLinks || options?.anchorDirectory
-            ? { managedLinks, anchorDirectory: options?.anchorDirectory }
-            : undefined,
+          childOptions,
         );
         if (digest === null) continue;
         hash.update(JSON.stringify([name, digest]));
@@ -212,11 +427,76 @@ export async function snapshotLinuxImportEntry(
         }
       } finally { await output?.close(); }
     } finally { await input.close(); }
-  } else if (managedLinks && before.stat.isSymbolicLink()) {
-    if (await managedLinks.verify(source, before.stat) === null) return refuse();
-    const after = await identity(source);
-    if (after.key !== before.key || after.revision !== before.revision) return refuse();
-    return null;
+  } else if (before.stat.isSymbolicLink()) {
+    if (managedLinks && await managedLinks.verify(source, before.stat) !== null) {
+      const after = await identity(source);
+      if (after.key !== before.key || after.revision !== before.revision) return refuse();
+      return null;
+    }
+    const codexKind = !sourceLogRoot && profileRoot ? classifyManagedCodexLinkPath(profileRoot, logicalPath) : null;
+    if (managedCodexLinks) {
+      const codexRaw = await managedCodexLinks.verify(logicalPath, before.stat, source);
+      if (codexRaw !== null) {
+        if (codexKind === 'auth') {
+          const after = await identity(source);
+          if (after.key !== before.key || after.revision !== before.revision) return refuse();
+          return null;
+        }
+        if (codexKind === 'skill' || codexKind === 'plugin') {
+          await copyAndHashSymlink(
+            Buffer.from(codexRaw, 'utf8'),
+            logicalPath,
+            profileRoot,
+            destination,
+            hash,
+            options?.rewriteLinkTargets,
+          );
+          const after = await identity(source);
+          if (after.key !== before.key || after.revision !== before.revision) return refuse();
+          return hash.digest('hex');
+        }
+        return refuse();
+      }
+    }
+    const linkKind = profileRoot ? profileLinkKind(profileRoot, logicalPath) : null;
+    if (linkKind === 'plugin-skill' && profileRoot) {
+      const encodedTarget = await readProfileLink(
+        profileRoot,
+        logicalPath,
+        before.stat,
+        allowPreservedLinks ? 'recorded' : 'plugin-skill',
+        source,
+      );
+      await copyAndHashSymlink(
+        Buffer.from(encodedTarget, 'base64'),
+        logicalPath,
+        profileRoot,
+        destination,
+        hash,
+        allowPreservedLinks ? undefined : options?.rewriteLinkTargets,
+      );
+    } else if (allowPreservedLinks && profileRoot && (codexKind === 'skill' || codexKind === 'plugin')) {
+      const encodedTarget = await readProfileLink(profileRoot, logicalPath, before.stat, 'recorded', source);
+      await copyAndHashSymlink(
+        Buffer.from(encodedTarget, 'base64'),
+        logicalPath,
+        profileRoot,
+        undefined,
+        hash,
+      );
+    } else if (linkKind === 'recorded' && profileRoot) {
+      const encodedTarget = await readProfileLink(profileRoot, logicalPath, before.stat, 'recorded', source);
+      await copyAndHashSymlink(
+        Buffer.from(encodedTarget, 'base64'),
+        logicalPath,
+        profileRoot,
+        destination,
+        hash,
+        allowPreservedLinks ? undefined : options?.rewriteLinkTargets,
+      );
+    } else {
+      return refuse();
+    }
   } else return refuse();
   const after = await identity(source);
   if (after.key !== before.key || after.revision !== before.revision) return refuse();
@@ -227,10 +507,9 @@ async function snapshotEntry(
   source: string,
   destination: string | undefined,
   check: () => void,
-  sourceLogRoot = false,
-  managedLinks?: ManagedSkillLinks,
+  options?: SnapshotLinuxImportOptions,
 ): Promise<string> {
-  const digest = await snapshotLinuxImportEntry(source, destination, check, { sourceLogRoot, managedLinks });
+  const digest = await snapshotLinuxImportEntry(source, destination, check, options);
   if (digest === null) return refuse();
   return digest;
 }
@@ -352,7 +631,11 @@ export async function importLinuxProfileOnce(sourcePath: string, targetPath: str
     let recorded = false;
     try {
       await chmod(stage, 0o700);
-      const managedLinks = await readManagedSkillLinks(source);
+      const [managedLinks, managedCodexLinks] = await Promise.all([
+        readManagedSkillLinks(source),
+        readManagedCodexLinks(source),
+      ]);
+      const sourceRoots = resolve(sourcePath) !== source ? [source, resolve(sourcePath)] : [source];
       const entries: ImportEntry[] = [];
       const names = new Set((await readdir(source)).sort());
       for (const name of names) {
@@ -372,8 +655,16 @@ export async function importLinuxProfileOnce(sourcePath: string, targetPath: str
         }
         const from = join(source, name);
         const to = join(stage, name);
-        const digest = /^cindy-.+\.db$/.test(name) ? await copyAccount(from, to, check)
-          : await snapshotEntry(from, to, check, name === 'logs', name === 'logs' ? undefined : managedLinks);
+        const digest = /^cindy-.+\.db$/.test(name)
+          ? await copyAccount(from, to, check)
+          : await snapshotEntry(from, to, check, {
+              sourceLogRoot: name === 'logs',
+              profileRoot: source,
+              logicalPath: from,
+              rewriteLinkTargets: { from: sourceRoots, to: target, canonicalFrom: source },
+              managedLinks: name === 'logs' ? undefined : managedLinks,
+              managedCodexLinks: name === 'logs' ? undefined : managedCodexLinks,
+            });
         entries.push({ name, digest, key: (await identity(join(stage, name))).key });
       }
       if ((await identity(source)).revision !== original.revision) return refuse();
@@ -462,8 +753,13 @@ export async function importLinuxProfileOnce(sourcePath: string, targetPath: str
     if (pending.size + published.size !== expected.size) return refuse();
     for (const entry of entries) {
       if (pending.has(entry.name) === published.has(entry.name)) return refuse();
-      const path = join(published.has(entry.name) ? target : stage, entry.name);
-      if ((await identity(path)).key !== entry.key || await snapshotEntry(path, undefined, check) !== entry.digest) return refuse();
+      const entryRoot = published.has(entry.name) ? target : stage;
+      const path = join(entryRoot, entry.name);
+      if ((await identity(path)).key !== entry.key || await snapshotEntry(path, undefined, check, {
+        profileRoot: entryRoot,
+        logicalPath: path,
+        allowPreservedLinks: true,
+      }) !== entry.digest) return refuse();
     }
     for (const entry of entries) {
       if (cleanup.has(entry.name)) clearFencedWal(join(target, entry.name), entry, check);

@@ -133,11 +133,15 @@ async function assertPluginSkillTarget(profile: string, path: string, target: st
 }
 
 export async function readProfileLink(
-  profile: string, path: string, stat: BigIntStats, kind: ProfileLinkKind,
+  profile: string,
+  path: string,
+  stat: BigIntStats,
+  kind: ProfileLinkKind,
+  ioPath: string = path,
 ): Promise<string> {
-  const target = await readlink(path, { encoding: 'buffer' }).catch(failWithDiagnostic('readlink'));
+  const target = await readlink(ioPath, { encoding: 'buffer' }).catch(failWithDiagnostic('readlink'));
   if (kind === 'plugin-skill') await assertPluginSkillTarget(profile, path, target.toString());
-  const after = await lstat(path, { bigint: true }).catch(failWithDiagnostic('link-lstat'));
+  const after = await lstat(ioPath, { bigint: true }).catch(failWithDiagnostic('link-lstat'));
   if (!after.isSymbolicLink() || after.dev !== stat.dev || after.ino !== stat.ino ||
       after.birthtimeNs !== stat.birthtimeNs || after.ctimeNs !== stat.ctimeNs || after.mode !== stat.mode)
     throw new AdmissionError('HANDOVER_UNVERIFIED');
