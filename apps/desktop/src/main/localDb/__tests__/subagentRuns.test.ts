@@ -304,6 +304,117 @@ describe('durable Subagent runs', () => {
     expect(updated).not.toHaveProperty('reasoningEffort');
   });
 
+  it('accumulates ACP durationMs and toolUses across restarted instances without double-counting or leaking internal state', async () => {
+    insertMessage('parent-acp-epoch', 'tool_use', '{}', 'acp-epoch', 1);
+    const baseChild = {
+      provider: 'acp',
+      taskId: 'acp-epoch',
+      parentToolUseId: 'acp-epoch',
+      reportedActivity: 'idle',
+    };
+    const first = await persistSubagentTaskUpdate('session-1', observed({
+      ...baseChild, status: 'running', acpMetricEpoch: 'epoch-1', model: 'gpt-5', reasoningEffort: 'high',
+      usage: { durationMs: 0, toolUses: 0 },
+    }, { providerRunIds: ['child-epoch'] }), 'acp', 1000);
+    await persistSubagentTaskUpdate('session-1', observed({
+      ...baseChild, status: 'completed', acpMetricEpoch: 'epoch-1',
+      usage: { durationMs: 100, toolUses: 1 },
+      subagentTranscript: [{ id: 'msg-e1', childId: 'child-epoch', role: 'subagent', content: 'r1', occurredAt: 1050 }],
+    }, { kind: 'terminal' }), 'acp', 1100);
+
+    const spawnedAgain = await persistSubagentTaskUpdate('session-1', observed({
+      ...baseChild, status: 'running', acpMetricEpoch: 'epoch-2',
+      usage: { durationMs: 0, toolUses: 0 },
+    }, { providerRunIds: ['child-epoch'] }), 'acp', 2000);
+    expect(spawnedAgain?.runId).toBe(first?.runId);
+    expect(spawnedAgain?.created).toBe(false);
+    const duringR2 = await getSubagentRunDetail('session-1', 'acp', baseChild.taskId);
+    expect(duringR2?.usage).toEqual({ durationMs: 100, toolUses: 1 });
+    expect(duringR2?.capabilities.viewFullTranscript).toBe(true);
+
+    const r2Idle = observed({
+      ...baseChild, status: 'completed', acpMetricEpoch: 'epoch-2',
+      usage: { durationMs: 50, toolUses: 1 },
+    }, { kind: 'terminal' });
+    await persistSubagentTaskUpdate('session-1', r2Idle, 'acp', 2050);
+    await persistSubagentTaskUpdate('session-1', r2Idle, 'acp', 2051);
+    await persistSubagentTaskUpdate('session-1', observed({
+      ...baseChild, status: 'completed', acpMetricEpoch: 'epoch-1',
+      usage: { durationMs: 100, toolUses: 1 },
+    }, { kind: 'terminal' }), 'acp', 2060);
+
+    const afterR2 = await getSubagentRunDetail('session-1', 'acp', baseChild.taskId);
+    expect(afterR2).toMatchObject({ model: 'gpt-5', reasoningEffort: 'high', usage: { durationMs: 150, toolUses: 2 } });
+    expect(afterR2?.usage).not.toHaveProperty('totalTokens');
+    expect(afterR2?.capabilities).not.toHaveProperty('_acpMetrics');
+    expect(afterR2?.capabilities.viewFullTranscript).toBe(true);
+    expect(afterR2?.capabilities.reportedActivity).toBe('idle');
+
+    await persistSubagentTaskUpdate('session-1', observed({
+      ...baseChild, status: 'completed', acpMetricEpoch: 'epoch-3',
+      usage: { durationMs: 30, toolUses: 1 },
+    }, { kind: 'terminal' }), 'acp', 3030);
+    const afterR3 = await getSubagentRunDetail('session-1', 'acp', baseChild.taskId);
+    expect(afterR3?.usage).toEqual({ durationMs: 180, toolUses: 3 });
+
+    insertMessage('parent-acp-legacy', 'tool_use', '{}', 'acp-legacy', 2);
+    const legacy = { provider: 'acp', taskId: 'acp-legacy', parentToolUseId: 'acp-legacy' };
+    await persistSubagentTaskUpdate('session-1', observed({
+      ...legacy, status: 'completed', model: 'gpt-5', usage: { durationMs: 250, toolUses: 3 },
+    }, { providerRunIds: ['child-legacy'] }), 'acp', 4000);
+    await persistSubagentTaskUpdate('session-1', observed({
+      ...legacy, status: 'completed', acpMetricEpoch: 'legacy-next', usage: { durationMs: 40, toolUses: 1 },
+    }, { kind: 'terminal' }), 'acp', 4040);
+    const afterLegacy = await getSubagentRunDetail('session-1', 'acp', legacy.taskId);
+    expect(afterLegacy?.usage).toEqual({ durationMs: 290, toolUses: 4 });
+  });
+
+  it('ignores malformed ACP metric epoch state, clamps overflow, and leaves non-ACP providers untouched', async () => {
+    insertMessage('parent-acp-malformed', 'tool_use', '{}', 'acp-malformed', 3);
+    const child = { provider: 'acp', taskId: 'acp-malformed', parentToolUseId: 'acp-malformed' };
+    const created = await persistSubagentTaskUpdate('session-1', observed({
+      ...child, status: 'completed', acpMetricEpoch: 'epoch-ok', model: 'gpt-5',
+      usage: { durationMs: 120, toolUses: 2 },
+    }, { providerRunIds: ['child-malformed'] }), 'acp', 1000);
+    expect(created?.runId).toBeTruthy();
+
+    rawDb.prepare('UPDATE subagent_runs SET capabilities = ? WHERE id = ?').run('{broken-json', created!.runId);
+    await persistSubagentTaskUpdate('session-1', observed({
+      ...child, status: 'completed', acpMetricEpoch: '__proto__',
+      usage: { durationMs: 10, toolUses: 1 },
+    }, { kind: 'terminal' }), 'acp', 1100);
+    const afterReserved = await getSubagentRunDetail('session-1', 'acp', child.taskId);
+    expect(afterReserved?.usage).toEqual({ durationMs: 10, toolUses: 1 });
+
+    await persistSubagentTaskUpdate('session-1', observed({
+      ...child, status: 'completed', acpMetricEpoch: 123,
+      usage: { durationMs: 25 },
+    }, { kind: 'terminal' }), 'acp', 1200);
+    const afterBadEpoch = await getSubagentRunDetail('session-1', 'acp', child.taskId);
+    expect(afterBadEpoch?.usage).toEqual({ durationMs: 25, toolUses: 1 });
+
+    await persistSubagentTaskUpdate('session-1', observed({
+      ...child, status: 'completed', acpMetricEpoch: 'epoch-overflow',
+      usage: { durationMs: Number.MAX_SAFE_INTEGER, toolUses: Number.NaN },
+    }, { kind: 'terminal' }), 'acp', 1300);
+    const afterOverflow = await getSubagentRunDetail('session-1', 'acp', child.taskId);
+    expect(afterOverflow?.usage).toEqual({ durationMs: Number.MAX_SAFE_INTEGER, toolUses: 1 });
+    expect(afterOverflow?.usage).not.toHaveProperty('totalTokens');
+    expect(afterOverflow?.capabilities).not.toHaveProperty('_acpMetrics');
+
+    insertMessage('parent-pi-cost', 'tool_use', '{}', 'pi-cost', 4);
+    await persistSubagentTaskUpdate('session-1', observed({
+      provider: 'pi', taskType: 'pi_subagent', taskId: 'pi-cost', parentToolUseId: 'pi-cost', status: 'completed',
+      acpMetricEpoch: 'pi-epoch-1', usage: { totalTokens: 500, toolUses: 2, durationMs: 300, costUsd: 0.02 },
+    }, { providerRunIds: ['pi-gen-1'] }), 'pi', 2000);
+    await persistSubagentTaskUpdate('session-1', observed({
+      provider: 'pi', taskType: 'pi_subagent', taskId: 'pi-cost', parentToolUseId: 'pi-cost', status: 'completed',
+      acpMetricEpoch: 'pi-epoch-2', usage: { totalTokens: 400, toolUses: 1, durationMs: 100, costUsd: 0.01 },
+    }, { kind: 'terminal' }), 'pi', 2100);
+    const piDetail = await getSubagentRunDetail('session-1', 'pi', 'pi-cost');
+    expect(piDetail?.usage).toEqual({ totalTokens: 400, toolUses: 1, durationMs: 100, costUsd: 0.01 });
+  });
+
   it('reads only the verified native Codex thread and tails a completed UTF-8 line', async () => {
     const parent = '00000000-0000-4000-8000-000000000001';
     const child = '00000000-0000-4000-8000-000000000002';

@@ -84,6 +84,7 @@ export function redactEventForRenderer(event: AgentEvent): AgentEvent {
       'subagentTranscript',
       'subagentTranscriptChildren',
       'subagentParentContext',
+      'acpMetricEpoch',
       'returnedResult',
       'returnedResultEmpty',
       'returnedResultTruncated',

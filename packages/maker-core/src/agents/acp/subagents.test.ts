@@ -75,6 +75,24 @@ describe('AcpSubagents', () => {
     });
   });
 
+  it('assigns a distinct acpMetricEpoch per child instance while keeping it stable across turns', () => {
+    const first = create();
+    first.subagents.handle('root', 'root', running);
+    first.subagents.handle('root', 'root', idle);
+    const epochs1 = first.events
+      .filter((event) => event.type === 'agent_task_update')
+      .map((event) => (event.data as { acpMetricEpoch?: string }).acpMetricEpoch);
+    expect(epochs1.length).toBeGreaterThanOrEqual(2);
+    expect(typeof epochs1[0]).toBe('string');
+    expect(new Set(epochs1).size).toBe(1);
+
+    const second = create();
+    second.subagents.handle('root', 'root', running);
+    const epoch2 = (second.events.findLast((event) => event.type === 'agent_task_update')?.data as { acpMetricEpoch?: string })?.acpMetricEpoch;
+    expect(typeof epoch2).toBe('string');
+    expect(epoch2).not.toBe(epochs1[0]);
+  });
+
   it('does not reuse a previous run reply when a subagent reruns without new text', () => {
     const { events, subagents } = create();
     subagents.announce('root', 'root', running);

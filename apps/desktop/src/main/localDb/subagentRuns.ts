@@ -175,6 +175,108 @@ function parseActivity(raw: string): SubagentActivityEntry[] {
   }
 }
 
+type AcpMetricEpochState = {
+  current: string;
+  seen: Record<string, { baseDurationMs: number; baseToolUses: number }>;
+};
+const MAX_ACP_METRIC_EPOCHS = 16;
+const RESERVED_EPOCH_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function isRecordObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function addClamped(base: number, delta: number): number {
+  return Math.min(Number.MAX_SAFE_INTEGER, base + delta);
+}
+
+function parseAcpMetricState(raw: string | undefined): AcpMetricEpochState | null {
+  if (!raw) return null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!isRecordObject(parsed)) return null;
+    const state = parsed._acpMetrics;
+    if (!isRecordObject(state)) return null;
+    if (typeof state.current !== 'string' || !state.current) return null;
+    if (RESERVED_EPOCH_KEYS.has(state.current)) return null;
+    if (!isRecordObject(state.seen)) return null;
+    const seen: Record<string, { baseDurationMs: number; baseToolUses: number }> = {};
+    for (const [key, val] of Object.entries(state.seen)) {
+      if (!key || RESERVED_EPOCH_KEYS.has(key) || !isRecordObject(val)) continue;
+      const baseDurationMs = boundedNumber(typeof val.baseDurationMs === 'number' ? val.baseDurationMs : undefined);
+      const baseToolUses = boundedNumber(typeof val.baseToolUses === 'number' ? val.baseToolUses : undefined);
+      if (baseDurationMs !== undefined && baseToolUses !== undefined) {
+        seen[key] = { baseDurationMs, baseToolUses };
+      }
+    }
+    return { current: state.current, seen };
+  } catch {
+    return null;
+  }
+}
+
+function resolveAcpMetricValues(
+  data: unknown,
+  update: AgentTaskUpdate,
+  existing: SubagentRunRow | undefined,
+  resumed: boolean,
+): {
+  durationMs: number | null;
+  toolUses: number | null;
+  acpMetrics: AcpMetricEpochState | null;
+} {
+  const incomingDuration = boundedNumber(update.usage?.durationMs);
+  const incomingToolUses = boundedNumber(update.usage?.toolUses);
+  const prevState = parseAcpMetricState(existing?.capabilities);
+  const rawEpoch = update.provider === 'acp' && isRecordObject(data) ? data.acpMetricEpoch : undefined;
+  const candidateEpoch = typeof rawEpoch === 'string' ? boundedText(rawEpoch, TEXT_LIMITS.id) : undefined;
+  const epoch = candidateEpoch && !RESERVED_EPOCH_KEYS.has(candidateEpoch) ? candidateEpoch : undefined;
+  if (!epoch || (incomingDuration === undefined && incomingToolUses === undefined)) {
+    return {
+      durationMs: incomingDuration ?? (resumed ? null : existing?.durationMs ?? null),
+      toolUses: incomingToolUses ?? (resumed ? null : existing?.toolUses ?? null),
+      acpMetrics: prevState,
+    };
+  }
+  if (prevState && Object.prototype.hasOwnProperty.call(prevState.seen, epoch)) {
+    if (prevState.current !== epoch) {
+      return {
+        durationMs: existing?.durationMs ?? null,
+        toolUses: existing?.toolUses ?? null,
+        acpMetrics: prevState,
+      };
+    }
+    const base = prevState.seen[epoch];
+    if (!base) {
+      return {
+        durationMs: existing?.durationMs ?? null,
+        toolUses: existing?.toolUses ?? null,
+        acpMetrics: prevState,
+      };
+    }
+    return {
+      durationMs: incomingDuration === undefined ? existing?.durationMs ?? null : addClamped(base.baseDurationMs, incomingDuration),
+      toolUses: incomingToolUses === undefined ? existing?.toolUses ?? null : addClamped(base.baseToolUses, incomingToolUses),
+      acpMetrics: prevState,
+    };
+  }
+  const baseDurationMs = existing?.durationMs ?? 0;
+  const baseToolUses = existing?.toolUses ?? 0;
+  const nextSeen = { ...(prevState?.seen ?? {}) };
+  nextSeen[epoch] = { baseDurationMs, baseToolUses };
+  const keys = Object.keys(nextSeen);
+  if (keys.length > MAX_ACP_METRIC_EPOCHS) {
+    for (const oldKey of keys.slice(0, keys.length - MAX_ACP_METRIC_EPOCHS)) {
+      delete nextSeen[oldKey];
+    }
+  }
+  return {
+    durationMs: incomingDuration === undefined ? existing?.durationMs ?? null : addClamped(baseDurationMs, incomingDuration),
+    toolUses: incomingToolUses === undefined ? existing?.toolUses ?? null : addClamped(baseToolUses, incomingToolUses),
+    acpMetrics: { current: epoch, seen: nextSeen },
+  };
+}
+
 function parseCapabilities(raw: string): SubagentCapabilities {
   let value: Record<string, unknown> = {};
   try {
@@ -626,6 +728,7 @@ export async function persistSubagentTaskUpdate(
     boundedText(observation.parentToolUseId, TEXT_LIMITS.id) ??
     existing?.parentToolUseId ??
     null;
+  const metricValues = resolveAcpMetricValues(data, update, existing, resumed);
   const values = {
     parentToolUseId,
     aliases: JSON.stringify(aliases),
@@ -645,13 +748,16 @@ export async function persistSubagentTaskUpdate(
       : (boundedText(update.reasoningEffort, TEXT_LIMITS.reasoningEffort) ?? existing?.reasoningEffort ?? null),
     totalTokens:
       boundedNumber(update.usage?.totalTokens) ?? (resumed ? null : existing?.totalTokens ?? null),
-    toolUses: boundedNumber(update.usage?.toolUses) ?? (resumed ? null : existing?.toolUses ?? null),
-    durationMs:
-      boundedNumber(update.usage?.durationMs) ?? (resumed ? null : existing?.durationMs ?? null),
+    toolUses: metricValues.toolUses,
+    durationMs: metricValues.durationMs,
     costUsd: isPiDurable
       ? boundedCost(update.usage?.costUsd) ?? (resumed ? null : existing?.costUsd ?? null)
       : existing?.costUsd ?? null,
-    capabilities: JSON.stringify(capabilitiesForUpdate(update, data, providerRunIds, existing)),
+    capabilities: JSON.stringify(
+      metricValues.acpMetrics
+        ? { ...capabilitiesForUpdate(update, data, providerRunIds, existing), _acpMetrics: metricValues.acpMetrics }
+        : capabilitiesForUpdate(update, data, providerRunIds, existing),
+    ),
     activity: JSON.stringify(activity),
     ...(isPiDurable
       ? returnedResultValues(data, terminal(status), existing, resumed)

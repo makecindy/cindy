@@ -19,6 +19,7 @@ interface Child {
   reasoningEffort?: string;
   activeSince?: number;
   activeMs?: number;
+  metricEpoch: string;
   toolUseIds: Set<string>;
   cwd?: string;
   directories?: string[];
@@ -86,6 +87,7 @@ export class AcpSubagents {
           reportedActivity: child.reportedActivity,
           title: child.title,
           description: child.description,
+          acpMetricEpoch: child.metricEpoch,
           model: child.model,
           reasoningEffort: child.reasoningEffort,
           usage: {
@@ -157,6 +159,7 @@ export class AcpSubagents {
         reportedActivity: 'unknown',
         messages: new Map(),
         dirty: new Set(),
+        metricEpoch: randomUUID(),
         toolUseIds: new Set(),
         translator: this.createTranslator(taskId),
       };
