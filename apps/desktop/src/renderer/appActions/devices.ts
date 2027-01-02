@@ -214,10 +214,14 @@ async function requireSshAccess() {
 }
 
 async function changeSshAccess(
-  write: () => Promise<SshAccessLocalState>, applied: (state: SshAccessLocalState) => boolean,
+  write: (sameAccount: () => void) => Promise<SshAccessLocalState>, applied: (state: SshAccessLocalState) => boolean,
 ) {
+  const sameAccount = pinAccount();
+  sameAccount();
   await requireSshAccess();
-  await write();
+  sameAccount();
+  await write(sameAccount);
+  sameAccount();
   const state = await api().sshAccess.read();
   requireApplied(applied(state));
   return state;
@@ -538,9 +542,10 @@ export const devicesHandlers: AppActionHandlers<typeof devicesActions> = {
     requireApplied(state.manualKeys.some(key => key.fingerprint === fingerprint));
     return state;
   },
-  'ssh-access.remove-key': ({ fingerprint }) => changeSshAccess(async () => {
+  'ssh-access.remove-key': ({ fingerprint }) => changeSshAccess(async (sameAccount) => {
     if (!(await api().sshAccess.read()).manualKeys.some(key => key.fingerprint === fingerprint))
       throw new AppActionError('NOT_FOUND', '没有找到这把公钥。');
+    sameAccount();
     return api().sshAccess.removeKey(fingerprint);
   }, state => !state.manualKeys.some(key => key.fingerprint === fingerprint)),
   'ssh-access.remove-device': async ({ deviceId }) => {

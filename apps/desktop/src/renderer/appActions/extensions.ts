@@ -1008,7 +1008,9 @@ export const extensionsHandlers: AppActionHandlers<typeof extensionsActions> = {
     const companionOf = (hook: SlackHookView) => (provider === 'slack' ? hook.companionBotId : providerOf(hook, provider).companionBotId) ?? null;
     const set = api().hookControl.setProviderCompanion ?? unavailable();
     sameAccount();
-    const { hook } = await set(provider, companionId, companionOf(await officialView()));
+    const expected = companionOf(await officialView());
+    sameAccount();
+    const { hook } = await set(provider, companionId, expected);
     requireApplied(companionOf(hook) === companionId);
     return readOfficial(hook);
   },
