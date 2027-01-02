@@ -1,4 +1,4 @@
-import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, Dimensions, Platform, Pressable, StyleSheet, View } from 'react-native';
 import { Search, X } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
 import { resolveRemoteText } from '@cindy/device-link';
@@ -28,7 +28,10 @@ export function CompanionMemoryPage({ memory: m, online, botName, memoryEnabled 
     <CompanionSettingsRow icon={null} label={label} onPress={onPress} disabled={blocked} busy={busy} destructive={destructive} testID={testID} />;
 
   if (m.view === 'list') {
-    const showSearch = !!m.searchPanel && (m.groups.length > 0 || !!m.query);
+    const clearedNoResults = !m.groups.length && !m.query.trim() && !!m.searchPanel?.query?.trim();
+    const screen = clearedNoResults && Platform.OS === 'android' ? Dimensions.get('screen') : null;
+    const restoringList = !!screen && Math.min(screen.width, screen.height) >= 600;
+    const showSearch = !!m.searchPanel && (m.groups.length > 0 || !!m.query || restoringList);
     return <View style={styles.content}>
       {!memoryEnabled ? note(tr('memoryDisabled')) : null}
       {receipt}
@@ -44,7 +47,7 @@ export function CompanionMemoryPage({ memory: m, online, botName, memoryEnabled 
       </View> : null}
       {m.listFailed ? <View accessibilityRole="alert" style={styles.stack}>{note(tr('memoryLoadFailed'), false, true)}
         <MainWindowActionButton action={{ label: t('devices.resources.retry'), disabled: !online, onPress: m.retry }} /></View>
-        : !m.listLoaded ? (online ? spinner : null)
+        : !m.listLoaded || restoringList ? (online ? spinner : null)
         : m.groups.length ? m.groups.map(group => <View key={group.id} style={styles.stack} accessibilityLabel={group.title}>
           <Text accessibilityRole="header" style={styles.groupTitle}>{group.title}<Text style={styles.count}>{`  ${group.count}`}</Text></Text>
           <View style={styles.group}>{group.entries.map((entry, index) =>
