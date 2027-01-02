@@ -29,8 +29,24 @@ function doctypeEnd(text: string): number {
   return -1;
 }
 
+function utf16BomEncoding(bytes: Uint8Array): 'utf-16le' | 'utf-16be' | null {
+  if (bytes.byteLength < 2) return null;
+  if (bytes[0] === 0xfe && bytes[1] === 0xff) return 'utf-16be';
+  if (bytes[0] === 0xff && bytes[1] === 0xfe) {
+    if (bytes.byteLength >= 4 && bytes[2] === 0x00 && bytes[3] === 0x00) return null;
+    return 'utf-16le';
+  }
+  return null;
+}
+
+function decodeProbe(bytes: Uint8Array, declared: boolean): string {
+  const probe = bytes.subarray(0, declared ? DECLARED_SVG_PROBE_BYTES : PROBE_BYTES);
+  const encoding = declared ? utf16BomEncoding(probe) : null;
+  return new TextDecoder(encoding ?? 'utf-8').decode(probe);
+}
+
 function startsWithSvgRoot(bytes: Uint8Array, declared = false): boolean {
-  let text = new TextDecoder().decode(bytes.subarray(0, declared ? DECLARED_SVG_PROBE_BYTES : PROBE_BYTES)).trimStart();
+  let text = decodeProbe(bytes, declared).trimStart();
   for (let skipped = SKIPPED.find(([open]) => text.startsWith(open)); skipped;) {
     const balancedDoctype = declared && /^<!doctype/i.test(text);
     const end = balancedDoctype ? doctypeEnd(text) : text.indexOf(skipped[1], skipped[0].length);
@@ -42,7 +58,13 @@ function startsWithSvgRoot(bytes: Uint8Array, declared = false): boolean {
 }
 
 export function isSvg(bytes: Uint8Array, declaredMime = ''): boolean {
-  return startsWithSvgRoot(bytes) || (declaredMime === SVG_MIME && sniffMediaMime(bytes) === null && startsWithSvgRoot(bytes, true));
+  if (startsWithSvgRoot(bytes)) return true;
+  if (declaredMime !== SVG_MIME) return false;
+  const sniffed = sniffMediaMime(bytes);
+  if (sniffed !== null && !(utf16BomEncoding(bytes) === 'utf-16le' && sniffed === 'audio/mpeg')) {
+    return false;
+  }
+  return startsWithSvgRoot(bytes, true);
 }
 
 export function restrictSvg(response: Response): Response {
