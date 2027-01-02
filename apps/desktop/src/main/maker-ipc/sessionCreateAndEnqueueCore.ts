@@ -126,7 +126,7 @@ export interface SessionCreateAndEnqueuePorts {
     route: CreateSessionAndEnqueueModelRoute,
     resolved: ResolvedModelRouteResult,
     options?: { skipBind?: boolean },
-  ): Promise<{ bound?: boolean } | void>;
+  ): Promise<void>;
   writeModelGroupRouteNote(sessionId: string, resolved: ResolvedModelRouteResult, locale?: SupportedLocale): Promise<void>;
   checkProviderAuth?(
     agentKind: CreateSessionAndEnqueueRequest['agentKind'],
@@ -151,7 +151,7 @@ export interface SessionCreateAndEnqueuePorts {
   retryWorktreeProvisioning?(sessionId: string): Promise<WorktreeProvisionRetryOutcome>;
   hasAcceptedInput?(sessionId: string, clientId: string): Promise<boolean>;
   hasLiveSessionInput?(sessionId: string): boolean;
-  deleteUnsentSession?(sessionId: string): Promise<boolean | void>;
+  deleteUnsentSession?(sessionId: string): Promise<void>;
   prepareDeferredSession?(
     opts: Record<string, unknown>,
   ): Promise<PreparedDeferredSessionResult | null>;
@@ -162,7 +162,6 @@ export interface SessionCreateAndEnqueuePorts {
     agentKind?: string;
     workDir?: string;
     session?: Record<string, unknown>;
-    created?: boolean;
   }>;
   enableOrca?(sessionId: string, options: Record<string, unknown>): Promise<void>;
   enqueueInput(
@@ -560,22 +559,13 @@ async function rollbackPreboundModelGroupSession(
 async function rollbackUnsentSession(
   sessionId: string,
   ports: SessionCreateAndEnqueuePorts,
-  options?: { unbindModelGroup?: boolean },
 ): Promise<void> {
   try {
     ports.assertOwnerCurrent();
   } catch {
     return;
   }
-  if (ports.hasLiveSessionInput?.(sessionId) === true) {
-    return;
-  }
-  const deleted = await ports.deleteUnsentSession?.(sessionId)
-    .then((result) => result === true)
-    .catch(() => false) ?? false;
-  if (deleted && options?.unbindModelGroup) {
-    await rollbackPreboundModelGroupSession(sessionId, ports);
-  }
+  await ports.deleteUnsentSession?.(sessionId).catch(() => undefined);
 }
 
 export async function runSessionCreateAndEnqueue(
@@ -1023,7 +1013,7 @@ export async function runSessionCreateAndEnqueue(
           finalWorkDir = created.workDir ?? finalWorkDir;
           sessionRecord =
             created.session ?? (await ports.getExistingSession(sessionId)) ?? undefined;
-          createdInThisCall = created.created !== false;
+          createdInThisCall = true;
         }
       } catch (error) {
         if (modelGroupPrebound) {
@@ -1044,23 +1034,15 @@ export async function runSessionCreateAndEnqueue(
       }
     }
 
-    let modelGroupBound = modelGroupPrebound;
     let modelRouteApplied = false;
     if (request.modelRoute && resolvedModelRoute && ports.applyModelGroupBinding) {
       try {
-        const applyResult = await ports.applyModelGroupBinding(
+        await ports.applyModelGroupBinding(
           sessionId,
           request.modelRoute,
           resolvedModelRoute,
           modelGroupPrebound ? { skipBind: true } : undefined,
         );
-        if (!modelGroupPrebound) {
-          if (applyResult && typeof applyResult.bound === 'boolean') {
-            if (applyResult.bound) modelGroupBound = true;
-          } else if (resolvedModelRoute.outcome === 'routed') {
-            modelGroupBound = true;
-          }
-        }
         modelRouteApplied = true;
       } catch (error) {
         const code = modelGroupSettlementFailureCode(error);
@@ -1093,7 +1075,7 @@ export async function runSessionCreateAndEnqueue(
       projection = await ports.enqueueInput(sessionId, enqueuedItem, request.enqueueOpts);
     } catch (error) {
       if (createdInThisCall && !worktreeProvisioning) {
-        await rollbackUnsentSession(sessionId, ports, { unbindModelGroup: modelGroupBound });
+        await rollbackUnsentSession(sessionId, ports);
       }
       throw error;
     }
@@ -1194,8 +1176,7 @@ export function createDispatchBackedSessionCreateAndEnqueuePorts(deps: {
   getWorktreeProvisioning: () => WorktreeProvisioningServiceAdapter | null;
   hasAcceptedInput: NonNullable<SessionCreateAndEnqueuePorts['hasAcceptedInput']>;
   hasLiveSessionInput?: SessionCreateAndEnqueuePorts['hasLiveSessionInput'];
-  createSession?: SessionCreateAndEnqueuePorts['createSession'];
-  deleteUnsentSession?(sessionId: string): Promise<boolean | void>;
+  deleteUnsentSession?(sessionId: string): Promise<void>;
 }): SessionCreateAndEnqueuePorts {
   const initialProvisioning = deps.getWorktreeProvisioning();
   const beginWorktreeProvisioning: SessionCreateAndEnqueuePorts['beginWorktreeProvisioning'] =
@@ -1354,7 +1335,6 @@ export function createDispatchBackedSessionCreateAndEnqueuePorts(deps: {
       const tasks: Promise<unknown>[] = [];
       let commitFailure: string | undefined;
       let bindFailure: string | undefined;
-      let bound = false;
       if (decisionId) {
         tasks.push(deps.dispatchLocal('model-groups:commit', [decisionId]).catch((error: unknown) => {
           commitFailure = modelGroupSettlementFailureCode(error);
@@ -1384,9 +1364,6 @@ export function createDispatchBackedSessionCreateAndEnqueuePorts(deps: {
                   : {}),
               },
             ])
-            .then(() => {
-              bound = true;
-            })
             .catch((error: unknown) => {
               bindFailure = modelGroupSettlementFailureCode(error);
             }),
@@ -1399,7 +1376,6 @@ export function createDispatchBackedSessionCreateAndEnqueuePorts(deps: {
           ...(bindFailure ? { bind: bindFailure } : {}),
         });
       }
-      return { bound };
     },
     async writeModelGroupRouteNote(sessionId, resolved, requestedLocale) {
       if (
@@ -1456,7 +1432,6 @@ export function createDispatchBackedSessionCreateAndEnqueuePorts(deps: {
       return local?.dubiousOwnership ? { ...detected, reason: 'dubious-ownership' } : detected;
     },
     async createSession(opts) {
-      if (deps.createSession) return deps.createSession(opts);
       const raw = await deps.dispatchLocal('maker:create-session', [opts]);
       const rec = asRecord(raw);
       return {
@@ -1464,7 +1439,6 @@ export function createDispatchBackedSessionCreateAndEnqueuePorts(deps: {
         agentKind: asNonEmptyString(rec?.agentKind),
         workDir: asNonEmptyString(rec?.workDir),
         session: asRecord(rec?.session),
-        ...(typeof rec?.created === 'boolean' ? { created: rec.created } : {}),
       };
     },
     async enableOrca(sessionId, options) {

@@ -13479,14 +13479,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           agentInputCoordinatorHolder?.hasQueuedItemWhere(sessionId, () => true, { includeRecovery: true }) === true,
         deleteUnsentSession: (sessionId) => {
           assertOwnerCurrent();
-          if (!ownerDb) return Promise.resolve(false);
-          const hasLiveInput = () =>
-            isSessionInTurn(sessionId) ||
-            maker.getSession(sessionId)?.isTurnRunning() === true ||
-            agentInputCoordinatorHolder?.hasPendingQueuedWork(sessionId) === true ||
-            agentInputCoordinatorHolder?.hasQueuedItemWhere(sessionId, () => true, { includeRecovery: true }) === true;
-          return deleteUnsentSessionRow(sessionId, ownerDb.drizzle, assertOwnerCurrent, () => !hasLiveInput())
-            .then((deleted) => Boolean(deleted));
+          if (!ownerDb) return Promise.resolve();
+          return deleteUnsentSessionRow(sessionId, ownerDb.drizzle).then(() => undefined);
         },
         prepareDeferredSession: async (rawOpts) => {
           assertOwnerCurrent();

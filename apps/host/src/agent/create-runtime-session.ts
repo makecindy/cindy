@@ -190,7 +190,7 @@ export async function createHostSessionUnderLock(ports: HostRuntimeSessionCreate
     if (!stored && opts.deferRuntimeStart === true && opts.workspaceKind === 'dialogue' &&
         !opts.resumeSessionId && opts.agentKind !== 'acp') {
       (guard.assertReply ?? assertCurrent)();
-      return { row: rowState, runtime: undefined, createdRuntime: undefined, agentGraph: undefined, result: { sessionId: id, agentKind: opts.agentKind,
+      return { row: rowState, runtime: undefined, result: { sessionId: id, agentKind: opts.agentKind,
         workDir: opts.workingDir, session: { ...row, turnElapsedMs: null, imAttached: false } } };
     }
     assertCurrent();
@@ -205,7 +205,7 @@ export async function createHostSessionUnderLock(ports: HostRuntimeSessionCreate
       if (createdRuntime === runtime) await agentGraph.maker.closeSessionIfCurrent?.(runtime, 'runtime-refresh', { onlyIfIdle: true });
       throw cause;
     }
-    return { row: rowState as RowState, runtime, createdRuntime, agentGraph, result: { sessionId: runtime.id, agentKind: runtime.agentKind,
+    return { row: rowState as RowState, runtime, createdRuntime, result: { sessionId: runtime.id, agentKind: runtime.agentKind,
       workDir: runtime.workDir, capabilities: runtime.capabilities, usedProjectContext: false } };
   } catch (cause) {
     if (createdDirectory && rowState === 'absent' && ports.isDirectoryUnclaimed) {
@@ -227,13 +227,8 @@ export async function createHostSessionUnderLock(ports: HostRuntimeSessionCreate
   }
 }
 
-export interface HostRuntimeSessionCreateOutcome {
-  created: boolean;
-  closeCreatedRuntime?: () => Promise<void>;
-}
-
 export async function createHostRuntimeSession(ports: HostRuntimeSessionCreatePorts, input: unknown,
-  guard?: CreateSignal, locked = false, onOutcome?: (outcome: HostRuntimeSessionCreateOutcome) => void) {
+  guard?: CreateSignal, locked = false) {
   assertHostSshTaskUnsupported(input);
   const raw = input as Record<string, unknown>;
   const id = resolveBusinessSessionId(raw?.id);
@@ -242,20 +237,8 @@ export async function createHostRuntimeSession(ports: HostRuntimeSessionCreatePo
     if (activeOwnerScopeKey() !== scope || isAppSessionBoundaryPending()) throwIpcError('OWNER_CHANGED', 'Host account changed');
   } };
   const create = () => createHostSessionUnderLock(ports, raw, id, admission);
-  try {
-    const outcome = await (locked ? create() : withSendToSessionLock(id, create, undefined, admission.signal));
-    const { createdRuntime, agentGraph } = outcome;
-    onOutcome?.({
-      created: outcome.row === 'inserted',
-      ...(createdRuntime && agentGraph ? {
-        closeCreatedRuntime: async () => {
-          if (ports.getAgentGraph()?.maker !== agentGraph.maker) return;
-          await agentGraph.maker.closeSessionIfCurrent?.(createdRuntime, 'runtime-refresh');
-        },
-      } : {}),
-    });
-    return outcome.result;
-  } catch (error) {
+  try { return (await (locked ? create() : withSendToSessionLock(id, create, undefined, admission.signal))).result; }
+  catch (error) {
     const cause = error instanceof HostSessionCreationFailure ? error.cause : error;
     log.warn('session creation failed', {
       sessionId: id, target: remoteTargetKindOf(raw) ?? 'local',

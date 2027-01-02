@@ -9,7 +9,7 @@ import { configureHostOwner } from './claude-auth.mjs';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { testAssemblyContext } from '../test-support/assembly-context.mjs';
 import { hostSessionRowPorts, makerSessionLifecycleFamily } from '../assembly/maker-session-lifecycle.js';
-import { consumeHostReviewerStart, createHostRuntimeSession, createHostSessionUnderLock, type HostRuntimeSessionCreatePorts } from './create-runtime-session.js';
+import { consumeHostReviewerStart, createHostSessionUnderLock, type HostRuntimeSessionCreatePorts } from './create-runtime-session.js';
 import { reconcilePrivateReview } from './private-review-run.js';
 import type { ReviewStartReceipt } from '../../../desktop/src/main/localDb/worker/opHandlers/reviewStartReceiptTx.js';
 import { createHostMessageStore } from '../message-store.js';
@@ -445,47 +445,4 @@ test('Host create refuses plugin engines and SSH on a remote target before any t
   await assert.rejects(f.create({ agentKind: 'codex', remoteHostId: 'ssh' }), /Remote target unavailable \(ssh\)/);
   assert.equal((await f.db.drizzle.select().from(sessions)).length, 0);
   assert.equal(f.state.starts, 0);
-});
-
-test('createHostRuntimeSession reports whether the session row was newly inserted or reused and closes only the created runtime', async t => {
-  const f = await fixture(t);
-  const projectDir = path.join(f.profile, 'proj');
-  mkdirSync(projectDir, { recursive: true });
-  await f.db.drizzle.insert(recentWorkdirs).values({ path: projectDir, lastUsedAt: Date.now() });
-  const outcomes: Array<{ created: boolean; closeCreatedRuntime?: () => Promise<void> }> = [];
-  await createHostRuntimeSession(
-    f.ports,
-    { ...f.input, id: 'same-id-race', workspaceKind: 'project', workingDir: projectDir },
-    { assertCurrent() {} },
-    true,
-    (outcome) => { outcomes.push(outcome); },
-  );
-  await createHostRuntimeSession(
-    f.ports,
-    { ...f.input, id: 'same-id-race', workspaceKind: 'project', workingDir: projectDir },
-    { assertCurrent() {} },
-    true,
-    (outcome) => { outcomes.push(outcome); },
-  );
-  assert.deepEqual(outcomes.map(o => o.created), [true, false]);
-  assert.equal(typeof outcomes[0]?.closeCreatedRuntime, 'function');
-  assert.equal(outcomes[1]?.closeCreatedRuntime, undefined);
-  assert.equal((await f.db.drizzle.select().from(sessions)).length, 1);
-
-  const replacement = { id: 'same-id-race', agentKind: 'pi', workDir: projectDir, capabilities: {} } as Session;
-  f.live.set('same-id-race', replacement);
-  await outcomes[0]?.closeCreatedRuntime?.();
-  assert.equal(f.live.get('same-id-race'), replacement);
-
-  const createdRuntimeOutcomes: Array<{ created: boolean; closeCreatedRuntime?: () => Promise<void> }> = [];
-  await createHostRuntimeSession(
-    f.ports,
-    { ...f.input, id: 'fresh-project-close', workspaceKind: 'project', workingDir: projectDir },
-    { assertCurrent() {} },
-    true,
-    (outcome) => { createdRuntimeOutcomes.push(outcome); },
-  );
-  assert.equal(f.live.has('fresh-project-close'), true);
-  await createdRuntimeOutcomes[0]?.closeCreatedRuntime?.();
-  assert.equal(f.live.has('fresh-project-close'), false);
 });

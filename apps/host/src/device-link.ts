@@ -6,7 +6,6 @@ import {
   createDispatchBackedSessionCreateAndEnqueuePorts,
   runSessionCreateAndEnqueue,
 } from '../../desktop/src/main/maker-ipc/sessionCreateAndEnqueueCore.js';
-import { deleteUnsentSessionRow } from '../../desktop/src/main/localDb/provisionalSessions.js';
 import { createMainI18n } from '../../desktop/src/main/i18n.js';
 import { companionFailureCode, registerCompanionCloudControl, type CompanionCloudControl } from '../../desktop/src/main/companion-cloud/control.js';
 import type { CompanionSwitchOptions } from '../../desktop/src/shared/companionCloud.js';
@@ -64,7 +63,6 @@ import {
 } from '../../desktop/src/main/device-link/remotePluginCallService.js';
 import { hostedStartOptions } from '../../desktop/src/main/remote-agent/host/hostedStartOptions.js';
 import type { HostBuiltinRemoteHosting } from './agent/remote-agent-builtin-hosting.js';
-import type { HostRuntimeSessionCreateOutcome } from './agent/create-runtime-session.js';
 import type { SshAccessTarget } from '../../desktop/src/main/ssh-access/sshAccessTargetCore.js';
 import type { SshTunnelTarget } from '../../desktop/src/main/ssh-access/sshTunnelTarget.js';
 import type { WebTunnelTarget } from '../../desktop/src/main/loopback-tunnel/webTunnelTarget.js';
@@ -443,18 +441,13 @@ export interface HostDeviceLinkPorts {
   isBusyForProjectArchive(sessionId: string): boolean;
   hasPendingQueuedWork?(sessionId: string): boolean;
   hasQueuedItems?(sessionId: string): boolean;
-  withTaskInputSuspended?<T>(sessionIds: string[], work: () => Promise<T>, admit?: () => boolean): Promise<T | undefined>;
   readSessionActivityMeta?(sessionId: string): Promise<{ title: string | null; workingDir: string | null; agentKind: string | null } | null>;
   getHistoryToolName?(sessionId: string, toolUseId: string): string;
   sessionInTurn(sessionId: string, options?: { excludeSettling?: boolean }): boolean;
   hasPendingInteraction(sessionId: string): boolean;
   onProjectTaskStatus(sessionId: string, patch: { status: 'active'; lastTurnInboxPolicy: null } | { status: 'archived' }): void;
   preparePiSkillRuntime(id: string, workingDir: string, route?: { model: string; nextInputChars?: number }): Promise<void>;
-  createRuntimeSession(
-    input: unknown,
-    assertCurrent: () => void,
-    onOutcome?: (outcome: HostRuntimeSessionCreateOutcome) => void,
-  ): Promise<unknown>;
+  createRuntimeSession(input: unknown, assertCurrent: () => void): Promise<unknown>;
   closeRuntimeSession(sessionId: string, opts?: unknown): Promise<void>;
   deleteMessage?: (sid: string, cid: string, access: { assert(): void; recheck(): Promise<void> }) => Promise<unknown>;
   atContext: (check: () => void) => Pick<ReturnType<typeof import('./assembly/maker-at-context.js').assembleAtContext>, 'scan' | 'usage'>;
@@ -1889,16 +1882,13 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     assertCurrent();
     return readGitSafetyWire();
   });
-  const createSessionWithBackfill = async (
-    input: unknown,
-    scope: ReturnType<typeof captureDeviceWorktreeWrite>,
-    onOutcome?: (outcome: HostRuntimeSessionCreateOutcome) => void,
-  ) => {
+  registry.register('maker:create-session', async ([input]) => {
     const body = requireObject(input);
     const requestedId = typeof body.id === 'string' && body.id ? body.id : null;
+    const scope = captureDeviceWorktreeWrite();
     const create = async () => {
       scope.assertWriteAllowed();
-      const result = await deps.createRuntimeSession(input, scope.assertWriteAllowed, onOutcome) as { sessionId?: unknown };
+      const result = await deps.createRuntimeSession(input, scope.assertWriteAllowed) as { sessionId?: unknown };
       if (typeof result?.sessionId === 'string') {
         try { await worktrees.backfillWorktreePath(result.sessionId, scope.assertWriteAllowed); }
         catch (error) { log.warn('Worktree path backfill failed', error); }
@@ -1907,13 +1897,10 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       return result;
     };
     return requestedId ? withSendToSessionLock(requestedId, create) : create();
-  };
-  registry.register('maker:create-session', ([input]) =>
-    createSessionWithBackfill(input, captureDeviceWorktreeWrite()));
+  });
   const routeI18n = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
   registry.register(CREATE_SESSION_AND_ENQUEUE_CHANNEL, async ([rawRequest]) => {
     const scope = captureDeviceWorktreeWrite();
-    let closeCreatedRuntime: (() => Promise<void>) | undefined;
     return runSessionCreateAndEnqueue(
       rawRequest,
       createDispatchBackedSessionCreateAndEnqueuePorts({
@@ -1960,67 +1947,6 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
           deps.sessionInTurn(sessionId) ||
           deps.hasPendingQueuedWork?.(sessionId) === true ||
           deps.hasQueuedItems?.(sessionId) === true,
-        createSession: async (opts) => {
-          let created: boolean | undefined;
-          closeCreatedRuntime = undefined;
-          const raw = await createSessionWithBackfill(opts, scope, (outcome) => {
-            created = outcome.created;
-            closeCreatedRuntime = outcome.closeCreatedRuntime;
-          });
-          const rec = raw && typeof raw === 'object' && !Array.isArray(raw)
-            ? (raw as Record<string, unknown>)
-            : undefined;
-          return {
-            sessionId: typeof rec?.sessionId === 'string' && rec.sessionId ? rec.sessionId : String(opts.id ?? ''),
-            ...(typeof rec?.agentKind === 'string' && rec.agentKind ? { agentKind: rec.agentKind } : {}),
-            ...(typeof rec?.workDir === 'string' && rec.workDir ? { workDir: rec.workDir } : {}),
-            ...(rec?.session && typeof rec.session === 'object' && !Array.isArray(rec.session)
-              ? { session: rec.session as Record<string, unknown> }
-              : {}),
-            ...(created !== undefined ? { created } : {}),
-          };
-        },
-        deleteUnsentSession: async (sessionId) => {
-          const hasLiveInput = () =>
-            deps.sessionInTurn(sessionId) ||
-            deps.hasPendingQueuedWork?.(sessionId) === true ||
-            deps.hasQueuedItems?.(sessionId) === true;
-          return withSendToSessionLock(sessionId, async () => {
-            const canRollback = () => {
-              assertCurrent();
-              scope.assertWriteAllowed();
-              return !hasLiveInput();
-            };
-            if (!canRollback()) return false;
-            const executeDelete = async () => {
-              const deleted = Boolean(await deleteUnsentSessionRow(
-                sessionId,
-                undefined,
-                () => {
-                  assertCurrent();
-                  scope.assertWriteAllowed();
-                },
-                () => !hasLiveInput(),
-              ));
-              if (deleted && closeCreatedRuntime) {
-                const close = closeCreatedRuntime;
-                closeCreatedRuntime = undefined;
-                try {
-                  assertCurrent();
-                  scope.assertWriteAllowed();
-                  await close();
-                } catch (error) {
-                  log.warn('Failed to close rolled-back runtime session', { sessionId, error });
-                }
-              }
-              return deleted;
-            };
-            if (deps.withTaskInputSuspended) {
-              return (await deps.withTaskInputSuspended([sessionId], executeDelete, canRollback)) === true;
-            }
-            return executeDelete();
-          });
-        },
       }),
     );
   });

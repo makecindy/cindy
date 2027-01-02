@@ -1660,279 +1660,6 @@ describe('runSessionCreateAndEnqueue', () => {
       'maker:create-session',
       'model-groups:unbind-session',
     ]);
-    expect(dispatchLocal).toHaveBeenCalledWith('model-groups:unbind-session', [
-      { sessionId: 'session-atomic-2' },
-    ]);
-  });
-
-  it('rolls back prebound model-group binding when deferred creation or enqueue fails, but keeps binding when session survives or owner changes', async () => {
-    const deleteUnsentSession = vi.fn(async () => true);
-    const unbindModelGroupSession = vi.fn(async () => undefined);
-    const route = {
-      outcome: 'routed' as const,
-      decisionId: 'dec-rollback',
-      route: {
-        agentKind: 'acp',
-        providerId: 'acp-plugin:test:engine',
-        model: 'dsh-v1',
-        accountId: 'acct-b',
-      },
-    };
-    const request = baseRequest({
-      id: 'session-rollback-prebound',
-      agentKind: 'acp',
-      model: 'dsh-v1',
-      providerId: 'acp-plugin:test:engine',
-      modelRoute: { routeId: 'daily', isSourceRoute: false },
-    });
-
-    const deferredRequest = baseRequest({
-      id: 'session-rollback-prebound-deferred',
-      agentKind: 'codex',
-      model: 'gpt-5.4',
-      providerId: 'openai',
-      modelRoute: { routeId: 'daily', isSourceRoute: false },
-    });
-    const deferredRoute = {
-      outcome: 'routed' as const,
-      decisionId: 'dec-rollback-deferred',
-      route: {
-        agentKind: 'codex',
-        providerId: 'openai',
-        model: 'gpt-5.4',
-      },
-    };
-    const deferredFailPorts = makePorts({
-      resolveModelGroup: vi.fn(async () => deferredRoute),
-      bindModelGroupSession: vi.fn(async () => true),
-      unbindModelGroupSession: vi.fn(async () => { throw new Error('unbind best effort'); }),
-      prepareDeferredSession: vi.fn(async () => { throw new Error('prepare failed'); }),
-    });
-    await expect(runSessionCreateAndEnqueue(deferredRequest, deferredFailPorts)).rejects.toThrow('prepare failed');
-    expect(deferredFailPorts.unbindModelGroupSession).toHaveBeenCalledExactlyOnceWith('session-rollback-prebound-deferred');
-
-    const enqueueFailPorts = makePorts({
-      resolveModelGroup: vi.fn(async () => route),
-      bindModelGroupSession: vi.fn(async () => true),
-      unbindModelGroupSession,
-      applyModelGroupBinding: vi.fn(async () => undefined),
-      deleteUnsentSession,
-      enqueueInput: vi.fn(async () => { throw new Error('enqueue failed'); }),
-    });
-    await expect(runSessionCreateAndEnqueue(request, enqueueFailPorts)).rejects.toThrow('enqueue failed');
-    expect(deleteUnsentSession).toHaveBeenCalledExactlyOnceWith('session-rollback-prebound');
-    expect(unbindModelGroupSession).toHaveBeenCalledExactlyOnceWith('session-rollback-prebound');
-
-    for (const deleteImpl of [
-      undefined,
-      vi.fn(async () => false),
-      vi.fn(async () => { throw new Error('db busy'); }),
-    ]) {
-      const keepBindingUnbind = vi.fn(async () => undefined);
-      const survivingPorts = makePorts({
-        resolveModelGroup: vi.fn(async () => route),
-        bindModelGroupSession: vi.fn(async () => true),
-        unbindModelGroupSession: keepBindingUnbind,
-        applyModelGroupBinding: vi.fn(async () => undefined),
-        deleteUnsentSession: deleteImpl,
-        enqueueInput: vi.fn(async () => { throw new Error('enqueue failed'); }),
-      });
-      await expect(runSessionCreateAndEnqueue(request, survivingPorts)).rejects.toThrow('enqueue failed');
-      expect(keepBindingUnbind).not.toHaveBeenCalled();
-    }
-
-    let ownerCurrent = true;
-    const ownerChangedUnbind = vi.fn(async () => undefined);
-    const ownerChangedPorts = makePorts({
-      assertOwnerCurrent: () => {
-        if (!ownerCurrent) throw new Error('[OWNER_CHANGED] switched');
-      },
-      resolveModelGroup: vi.fn(async () => route),
-      bindModelGroupSession: vi.fn(async () => true),
-      unbindModelGroupSession: ownerChangedUnbind,
-      createSession: vi.fn(async () => {
-        ownerCurrent = false;
-        throw new Error('create failed after owner switch');
-      }),
-    });
-    await expect(runSessionCreateAndEnqueue(request, ownerChangedPorts)).rejects.toThrow('create failed after owner switch');
-    expect(ownerChangedUnbind).not.toHaveBeenCalled();
-
-    let persistedAfterCreateFail = false;
-    const survivingCreateUnbind = vi.fn(async () => undefined);
-    const survivingCreatePorts = makePorts({
-      prepareDeferredSession: undefined,
-      getExistingSession: vi.fn(async () => (persistedAfterCreateFail
-        ? { id: 'session-rollback-prebound', status: 'active', agentKind: 'claude-code', model: 'claude-sonnet-4-6', workingDir: '/workspace/repo', worktreePath: null }
-        : null)),
-      resolveModelGroup: vi.fn(async () => route),
-      bindModelGroupSession: vi.fn(async () => true),
-      unbindModelGroupSession: survivingCreateUnbind,
-      createSession: vi.fn(async () => {
-        persistedAfterCreateFail = true;
-        throw new Error('runtime failed after DB insert');
-      }),
-    });
-    await expect(runSessionCreateAndEnqueue(request, survivingCreatePorts)).rejects.toThrow('runtime failed after DB insert');
-    expect(survivingCreateUnbind).not.toHaveBeenCalled();
-
-    const probeFailUnbind = vi.fn(async () => undefined);
-    let createAttempted = false;
-    const probeFailPorts = makePorts({
-      prepareDeferredSession: undefined,
-      getExistingSession: vi.fn(async () => {
-        if (createAttempted) throw new Error('db lookup failed');
-        return null;
-      }),
-      resolveModelGroup: vi.fn(async () => route),
-      bindModelGroupSession: vi.fn(async () => true),
-      unbindModelGroupSession: probeFailUnbind,
-      createSession: vi.fn(async () => {
-        createAttempted = true;
-        throw new Error('create failed');
-      }),
-    });
-    await expect(runSessionCreateAndEnqueue(request, probeFailPorts)).rejects.toThrow('create failed');
-    expect(probeFailUnbind).not.toHaveBeenCalled();
-
-    let bindAttempts = 0;
-    const retryBindDispatch = vi.fn(async (channel: string) => {
-      if (channel === 'model-groups:resolve') return route;
-      if (channel === 'model-groups:bind-session') {
-        bindAttempts += 1;
-        if (bindAttempts === 1) throw new Error('prebind transient error');
-        return { ok: true };
-      }
-      if (channel === 'model-groups:commit') return { ok: true };
-      if (channel === 'maker:create-session') {
-        return {
-          workDir: '/workspace/repo',
-          session: {
-            id: 'session-retry-bind-rollback',
-            status: 'active',
-            agentKind: 'acp',
-            model: 'dsh-v1',
-            workingDir: '/workspace/repo',
-          },
-        };
-      }
-      if (channel === 'maker:input:enqueue') {
-        throw new Error('original enqueue failure');
-      }
-      return { ok: true };
-    });
-    const retryBindDelete = vi.fn(async () => true);
-    const retryBindPorts = createDispatchBackedSessionCreateAndEnqueuePorts({
-      modelGroupNoteText,
-      assertOwnerCurrent: vi.fn(),
-      getExistingSession: vi.fn(async () => null),
-      getWorktreeProvisioning: () => null,
-      hasAcceptedInput: vi.fn(async () => false),
-      deleteUnsentSession: retryBindDelete,
-      dispatchLocal: retryBindDispatch,
-    });
-    await expect(
-      runSessionCreateAndEnqueue(
-        baseRequest({
-          id: 'session-retry-bind-rollback',
-          agentKind: 'acp',
-          model: 'dsh-v1',
-          providerId: 'acp-plugin:test:engine',
-          modelRoute: { routeId: 'daily', isSourceRoute: false },
-        }),
-        retryBindPorts,
-      ),
-    ).rejects.toThrow('original enqueue failure');
-    expect(retryBindDelete).toHaveBeenCalledExactlyOnceWith('session-retry-bind-rollback');
-    expect(
-      retryBindDispatch.mock.calls.filter(([ch]) => ch === 'model-groups:unbind-session'),
-    ).toEqual([['model-groups:unbind-session', [{ sessionId: 'session-retry-bind-rollback' }]]]);
-
-    const bothBindFailDispatch = vi.fn(async (channel: string) => {
-      if (channel === 'model-groups:resolve') return route;
-      if (channel === 'model-groups:bind-session') {
-        throw new Error('bind always fails');
-      }
-      if (channel === 'model-groups:commit') return { ok: true };
-      if (channel === 'maker:create-session') {
-        return {
-          workDir: '/workspace/repo',
-          session: {
-            id: 'session-both-bind-fail',
-            status: 'active',
-            agentKind: 'acp',
-            model: 'dsh-v1',
-            workingDir: '/workspace/repo',
-          },
-        };
-      }
-      if (channel === 'maker:input:enqueue') {
-        throw new Error('enqueue failure without binding');
-      }
-      return { ok: true };
-    });
-    const bothBindFailDelete = vi.fn(async () => true);
-    const bothBindFailPorts = createDispatchBackedSessionCreateAndEnqueuePorts({
-      modelGroupNoteText,
-      assertOwnerCurrent: vi.fn(),
-      getExistingSession: vi.fn(async () => null),
-      getWorktreeProvisioning: () => null,
-      hasAcceptedInput: vi.fn(async () => false),
-      deleteUnsentSession: bothBindFailDelete,
-      dispatchLocal: bothBindFailDispatch,
-    });
-    await expect(
-      runSessionCreateAndEnqueue(
-        baseRequest({
-          id: 'session-both-bind-fail',
-          agentKind: 'acp',
-          model: 'dsh-v1',
-          providerId: 'acp-plugin:test:engine',
-          modelRoute: { routeId: 'daily', isSourceRoute: false },
-        }),
-        bothBindFailPorts,
-      ),
-    ).rejects.toThrow('enqueue failure without binding');
-    expect(bothBindFailDelete).toHaveBeenCalledExactlyOnceWith('session-both-bind-fail');
-    expect(
-      bothBindFailDispatch.mock.calls.filter(([ch]) => ch === 'model-groups:unbind-session'),
-    ).toEqual([]);
-
-    const concurrentDelete = vi.fn(async () => true);
-    const concurrentUnbind = vi.fn(async () => undefined);
-    const concurrentPorts = makePorts({
-      prepareDeferredSession: undefined,
-      getExistingSession: vi.fn(async () => null),
-      resolveModelGroup: vi.fn(async () => route),
-      bindModelGroupSession: vi.fn(async () => true),
-      unbindModelGroupSession: concurrentUnbind,
-      applyModelGroupBinding: vi.fn(async () => ({ bound: false })),
-      createSession: vi.fn(async () => ({
-        sessionId: 'session-concurrent-existing',
-        agentKind: 'acp',
-        workDir: '/workspace/repo',
-        session: { id: 'session-concurrent-existing', status: 'active', agentKind: 'acp' },
-        created: false,
-      })),
-      deleteUnsentSession: concurrentDelete,
-      enqueueInput: vi.fn(async () => {
-        throw new Error('enqueue failed on reused session');
-      }),
-    });
-    await expect(
-      runSessionCreateAndEnqueue(
-        baseRequest({
-          id: 'session-concurrent-existing',
-          agentKind: 'acp',
-          model: 'dsh-v1',
-          providerId: 'acp-plugin:test:engine',
-          modelRoute: { routeId: 'daily', isSourceRoute: false },
-        }),
-        concurrentPorts,
-      ),
-    ).rejects.toThrow('enqueue failed on reused session');
-    expect(concurrentDelete).not.toHaveBeenCalled();
-    expect(concurrentUnbind).not.toHaveBeenCalled();
   });
 
   it('forwards routed modelGroup into create-session and deferred payloads so session creation logs model-group provenance accurately', async () => {
@@ -2086,6 +1813,121 @@ describe('runSessionCreateAndEnqueue', () => {
         routeSource: 'direct',
       }),
     );
+  });
+
+  it('unbinds a prebound model group when session creation fails without leaving a row, and keeps it when a row survives or enqueue fails', async () => {
+    const routed = {
+      outcome: 'routed',
+      agentKind: 'codex',
+      providerId: 'openai',
+      model: 'gpt-5.4',
+    };
+    const request = baseRequest({
+      id: 'session-prebind-rollback',
+      agentKind: 'codex',
+      model: 'gpt-5.4',
+      providerId: 'openai',
+      modelRoute: { routeId: 'smart-local', isSourceRoute: false },
+    });
+
+    const unbindOnCreateFail = vi.fn(async () => undefined);
+    const createFailPorts = makePorts({
+      prepareDeferredSession: undefined,
+      resolveModelGroup: vi.fn(async () => routed),
+      bindModelGroupSession: vi.fn(async () => true),
+      unbindModelGroupSession: unbindOnCreateFail,
+      createSession: vi.fn(async () => {
+        throw new Error('disk full');
+      }),
+    });
+    await expect(runSessionCreateAndEnqueue(request, createFailPorts)).rejects.toThrow('disk full');
+    expect(unbindOnCreateFail).toHaveBeenCalledExactlyOnceWith('session-prebind-rollback');
+
+    const unbindWhenRowSurvives = vi.fn(async () => undefined);
+    let getCount = 0;
+    const partialFailPorts = makePorts({
+      prepareDeferredSession: undefined,
+      resolveModelGroup: vi.fn(async () => routed),
+      bindModelGroupSession: vi.fn(async () => true),
+      unbindModelGroupSession: unbindWhenRowSurvives,
+      getExistingSession: vi.fn(async () => {
+        getCount += 1;
+        return getCount === 1 ? null : { id: 'session-prebind-rollback', status: 'active' };
+      }),
+      createSession: vi.fn(async () => {
+        throw new Error('runtime failed after insert');
+      }),
+    });
+    await expect(runSessionCreateAndEnqueue(request, partialFailPorts)).rejects.toThrow('runtime failed after insert');
+    expect(unbindWhenRowSurvives).not.toHaveBeenCalled();
+
+    let ownerActive = true;
+    const unbindOnOwnerSwitch = vi.fn(async () => undefined);
+    const ownerSwitchPorts = makePorts({
+      prepareDeferredSession: undefined,
+      assertOwnerCurrent: vi.fn(() => {
+        if (!ownerActive) throw new Error('OWNER_CHANGED');
+      }),
+      resolveModelGroup: vi.fn(async () => routed),
+      bindModelGroupSession: vi.fn(async () => true),
+      unbindModelGroupSession: unbindOnOwnerSwitch,
+      createSession: vi.fn(async () => {
+        ownerActive = false;
+        throw new Error('create failed after owner switch');
+      }),
+    });
+    await expect(runSessionCreateAndEnqueue(request, ownerSwitchPorts)).rejects.toThrow('create failed after owner switch');
+    expect(unbindOnOwnerSwitch).not.toHaveBeenCalled();
+
+    const unbindOnEnqueueFail = vi.fn(async () => undefined);
+    const enqueueFailPorts = makePorts({
+      prepareDeferredSession: undefined,
+      resolveModelGroup: vi.fn(async () => routed),
+      bindModelGroupSession: vi.fn(async () => true),
+      unbindModelGroupSession: unbindOnEnqueueFail,
+      enqueueInput: vi.fn(async () => {
+        throw new Error('queue rejected');
+      }),
+    });
+    await expect(runSessionCreateAndEnqueue(request, enqueueFailPorts)).rejects.toThrow('queue rejected');
+    expect(unbindOnEnqueueFail).not.toHaveBeenCalled();
+
+    const dispatchCalls: Array<{ channel: string; args: unknown[] }> = [];
+    const dispatchPorts = createDispatchBackedSessionCreateAndEnqueuePorts({
+      assertOwnerCurrent: () => undefined,
+      modelGroupNoteText: {
+        t: (key) => key,
+        locale: () => 'en',
+        locationName: (id) => id,
+      },
+      getExistingSession: async () => null,
+      dispatchLocal: async (channel, args) => {
+        dispatchCalls.push({ channel, args });
+        if (channel === 'maker:create-session') throw new Error('create boom');
+        if (channel === 'model-groups:resolve') {
+          return {
+            outcome: 'routed',
+            route: {
+              agentKind: 'codex',
+              providerId: 'openai',
+              model: 'gpt-5.4',
+            },
+          };
+        }
+        if (channel === 'maker:provider:list') {
+          return [{ id: 'openai', connected: true, agentKinds: ['codex'] }];
+        }
+        return { ok: true };
+      },
+      getWorktreeBranchPref: async () => null,
+      getWorktreeProvisioning: () => null,
+      hasAcceptedInput: async () => false,
+    });
+    await expect(runSessionCreateAndEnqueue(request, dispatchPorts)).rejects.toThrow('create boom');
+    expect(dispatchCalls).toContainEqual({
+      channel: 'model-groups:unbind-session',
+      args: [{ sessionId: 'session-prebind-rollback' }],
+    });
   });
 });
 

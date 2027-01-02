@@ -7802,7 +7802,6 @@ function startDeviceLink(): void {
       agentGraph?.maker.listActiveSessions().filter(session => session.isTurnRunning()).length ?? 0),
     hasPendingQueuedWork: id => inputQueue.hasPendingQueuedWork(id),
     hasQueuedItems: id => inputQueue.hasQueuedItems(id),
-    withTaskInputSuspended: (ids, work, admit) => inputQueue.withTaskInputSuspended(ids, work, admit),
     readSessionActivityMeta: readHostSessionActivityMeta,
     getHistoryToolName: (id, toolUseId) => inputQueue.getHistoryToolName(id, toolUseId),
     isBusyForProjectArchive: isHostTaskBusyForArchive,
@@ -7833,7 +7832,7 @@ function startDeviceLink(): void {
         .from(sessionTable).where(eq(sessionTable.id, sessionId)).limit(1);
       return !!row;
     },
-    createRuntimeSession: (input, check, onOutcome) => createHostRuntimeSession(runtimeCreatePorts(), input, { assertCurrent: check }, true, onOutcome),
+    createRuntimeSession: (input, check) => createHostRuntimeSession(runtimeCreatePorts(), input, { assertCurrent: check }, true),
     send: (sessionId, message, createOpts, sendOpts) => inputQueue.send(sessionId, message, createOpts, sendOpts),
     withInputAttempt: maintenance.withInputAttempt,
     captureNewInput: maintenance.captureAdmission,
