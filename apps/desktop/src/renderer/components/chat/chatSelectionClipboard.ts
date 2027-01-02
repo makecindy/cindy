@@ -219,6 +219,13 @@ export function copyChatSelection(event: ClipboardEvent<HTMLElement>, options?: 
     if (node.nodeType === Node.TEXT_NODE) {
       const parent = node.parentElement!;
       if (['hidden', 'collapse'].includes(inheritedStyle(parent, 'visibility')) || unselectable(parent)) return null;
+      if (
+        node.textContent === '\n' &&
+        node.previousSibling?.nodeName === 'BR' &&
+        !preservesWhitespace(whitespaceOf(parent))
+      ) {
+        return null;
+      }
       const start = node === range.startContainer ? range.startOffset : 0;
       const end = node === range.endContainer ? range.endOffset : node.textContent!.length;
       return doc.createTextNode(node.textContent!.slice(start, end));
@@ -418,7 +425,13 @@ export function copyChatSelection(event: ClipboardEvent<HTMLElement>, options?: 
     staging.appendChild(content);
     try {
       doc.body.appendChild(staging);
-      plainText = content.innerText ?? content.textContent ?? '';
+      if (typeof content.innerText === 'string') {
+        plainText = content.innerText;
+      } else {
+        const plainClone = content.cloneNode(true) as HTMLElement;
+        plainClone.querySelectorAll('br').forEach((br) => br.replaceWith('\n'));
+        plainText = plainClone.textContent ?? '';
+      }
     } finally {
       staging.remove();
     }

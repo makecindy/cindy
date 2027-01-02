@@ -1,3 +1,4 @@
+import { readLatestTurnEndRecord } from '../localDb/turnEndRecords.js';
 import { projectSessionActivity, resolveSessionRightStatus, type SessionActivitySnapshot } from '@cindy/maker-shared/session-activity';
 
 import { DESKTOP_TASK_LIST_SESSION_SOURCES, type SessionSource } from '../../shared/sessionSource.js';
@@ -50,6 +51,7 @@ const readDefaultSessionActivity = createSessionActivityReader({
   getProvisioningSnapshot: (sessionId) => provisioningSnapshotLookup?.(sessionId) ?? null,
   getPersistedFacts: readPersistedSessionActivityFacts,
   getLatestTerminal: readLatestSessionTerminal,
+  getLatestTurnEnd: readLatestTurnEndRecord,
   isTurnRunning: (sessionId) => turnRunningLookup?.(sessionId) === true,
 });
 
@@ -104,6 +106,7 @@ export function createCanonicalSessionRightStatusBatchReader(
 export function createCanonicalSessionActivityBatchReader(
   persisted: ReadonlyMap<string, PersistedSessionActivityFacts>,
   getLatestTerminal: typeof readLatestSessionTerminal = readLatestSessionTerminal,
+  getLatestTurnEnd: typeof readLatestTurnEndRecord = readLatestTurnEndRecord,
 ) {
   const live = new Map(
     (getAgentIslandService()?.getSessionActivitySnapshots() ?? []).map((item) => [item.sessionId, item]),
@@ -113,6 +116,7 @@ export function createCanonicalSessionActivityBatchReader(
     getProvisioningSnapshot: (sessionId) => provisioningSnapshotLookup?.(sessionId) ?? null,
     getPersistedFacts: async (sessionId) => persisted.get(sessionId) ?? null,
     getLatestTerminal,
+    getLatestTurnEnd,
     isTurnRunning: (sessionId) => turnRunningLookup?.(sessionId) === true,
   });
 }

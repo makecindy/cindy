@@ -56,7 +56,7 @@ describe('HookTaskCard attached context', () => {
     expect(screen.getByText('Alex · 来自 iMessage 私聊')).toBeTruthy();
   });
 
-  it.each(['telegram', 'feishu', 'slack', 'discord', 'wechat', 'wecom', 'dingtalk', 'x', 'future'])(
+  it.each(['telegram', 'feishu', 'slack', 'discord', 'wechat', 'wecom', 'dingtalk', 'taptap', 'x', 'future'])(
     'shows accurate group counts and their total for %s',
     (im) => {
       render(
@@ -248,6 +248,7 @@ describe('HookTaskCard attached context', () => {
         ['wechat', wechat],
         ['wecom', wecom],
         ['dingtalk', dingtalk],
+        ['taptap', 'TapTap'],
         ['future-channel', 'future-channel'],
       ]) {
         const { unmount } = render(<HookTaskCard im={im} userText="Question" />);
@@ -268,6 +269,7 @@ describe('HookTaskCard attached context', () => {
     'wecom',
     'wechat',
     'discord',
+    'taptap',
     'future-channel',
   ])('uses the same collapsed groups for %s without platform-specific context labels', (im) => {
     const source = {
