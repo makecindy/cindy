@@ -4138,6 +4138,51 @@ describe('BotGroupChatView', () => {
     });
   });
 
+  async function openTimelineRename() {
+    const manage = vi.fn().mockResolvedValue({ ok: true });
+    window.electronAPI.maker.chatServer.manage = manage;
+    const topic = msg({ id: 'selected', content: 'Contract notes', title: 'Draft', canRenameTopic: true });
+    const other = msg({ id: 'other', sequence: 2, content: 'Other notes', title: 'Other', canRenameTopic: true });
+    const group = detail({ serverBacked: true, chatMode: 'topic', supportsTopicRename: true, messages: [topic, other] });
+    mocks.getBotGroup.mockResolvedValue({ ok: true, group });
+    renderView();
+    const article = (await screen.findByText('Contract notes')).closest('article')!;
+    fireEvent.pointerDown(within(article).getByRole('button', { name: 'chat.messageActionBar.moreActions' }), { button: 0 });
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'bots.groupChat.timeline.renameTopic' }));
+    const input = await screen.findByTestId('bot-group-rename-topic-input') as HTMLInputElement;
+    const save = screen.getByTestId('bot-group-rename-topic-save') as HTMLButtonElement;
+    const refresh = (update: Partial<BotGroupMessageView>) => {
+      mocks.getBotGroup.mockResolvedValue({ ok: true, group: { ...group, messages: [{ ...topic, ...update }, other] } });
+      act(() => mocks.pushes.forEach(push => push({ groupId: group.id, change: 'messages' })));
+    };
+    return { input, save, manage, refresh };
+  }
+
+  it('compares a timeline rename with the refreshed title of the selected topic', async () => {
+    const { input, save, manage, refresh } = await openTimelineRename();
+    fireEvent.change(input, { target: { value: 'Reviewed' } });
+    expect(save.disabled).toBe(false);
+    refresh({ title: 'Reviewed' });
+    await screen.findByText('Reviewed');
+    expect(save.disabled).toBe(true);
+    fireEvent.change(input, { target: { value: 'Draft' } });
+    fireEvent.click(save);
+    await waitFor(() => expect(manage).toHaveBeenCalledWith({
+      groupId: 'g1', action: { type: 'renameTopic', messageId: 'selected', title: 'Draft' },
+    }));
+  });
+
+  it('does not revive a timeline rename after the target loses and regains permission', async () => {
+    const { input, manage, refresh } = await openTimelineRename();
+    fireEvent.change(input, { target: { value: 'Unsent edit' } });
+    refresh({ canRenameTopic: false });
+    await waitFor(() => expect(screen.queryByTestId('bot-group-rename-topic-dialog')).toBeNull());
+    refresh({ title: 'Restored', canRenameTopic: true });
+    await screen.findByText('Restored');
+    expect(screen.queryByTestId('bot-group-rename-topic-dialog')).toBeNull();
+    expect(manage).not.toHaveBeenCalledWith(expect.objectContaining({ action: expect.objectContaining({ type: 'renameTopic' }) }));
+  });
+
   it('refreshes on a push for this group and shows the unavailable state after delete', async () => {
     renderView();
     await screen.findByText('周六 8:10 有票');
