@@ -232,4 +232,17 @@ class UsageWidgetAllSubscriptionsTest {
     assertEquals(158f - WIDGET_PAGER_MARGIN_DP, scaled.layoutRight * scale, 0.001f)
     assertEquals(WIDGET_PAGER_HEIGHT_DP, scaled.layoutHeight * scale, 0.001f)
   }
+
+  @Test
+  fun describesOnlyTheVisibleQuotaPageSourcesForTalkBack() {
+    val sources = state(null).snapshotOrNull!!.sources
+    val page0 = widgetQuotaRows(sources, pinnedCount = 0, layoutWidth = 158f, family = WidgetFamily.Small, paged = true, page = 0)
+    val page1 = widgetQuotaRows(sources, pinnedCount = 0, layoutWidth = 158f, family = WidgetFamily.Small, paged = true, page = 1)
+    assertEquals("Quota: Plan 1 11%, Plan 2 22%, Plan 3 33%, Plan 4 44%", describeQuotaSources("Quota", sources, page0))
+    assertEquals("Quota: Plan 5 55%", describeQuotaSources("Quota", sources, page1))
+    assertEquals(
+      "Quota: Plan 1 11%, Plan 2 22%, Plan 3 33%, Plan 4 44%, Plan 5 55%",
+      describeQuotaSources("Quota", sources, null),
+    )
+  }
 }

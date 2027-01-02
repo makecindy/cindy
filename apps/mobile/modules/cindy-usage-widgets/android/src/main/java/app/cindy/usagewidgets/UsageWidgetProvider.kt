@@ -353,9 +353,7 @@ abstract class UsageWidgetProviderBase(private val kind: WidgetKind) : AppWidget
       val title = format.text(if (kind == WidgetKind.Quota) "quotaName" else "usageName")
       val snapshot = state.snapshotOrNull ?: return title
       val base = when (kind) {
-        WidgetKind.Quota -> title + ": " + snapshot.sources.joinToString(", ") { source ->
-          listOfNotNull(source.name, source.value?.let { it + (source.unit ?: "") }).joinToString(" ")
-        }
+        WidgetKind.Quota -> describeQuotaSources(title, snapshot.sources, page)
         WidgetKind.Usage -> {
           val today = snapshot.usage.daily.lastOrNull()
           if (today == null) title else "$title: ${format.tokens(today.totalTokens)} ${format.s("tokenUnit")}"
