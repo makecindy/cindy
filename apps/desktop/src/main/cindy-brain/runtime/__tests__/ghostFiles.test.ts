@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 
-import { ghostBootHtml, ghostFileMime, resolveGhostFilePath } from '../ghostFiles.js';
+import { GHOST_BRIDGE_ERROR_PATH, ghostBootHtml, ghostFileMime, resolveGhostFilePath } from '../ghostFiles.js';
 
 const ROOT = path.resolve('/fake/brain/demo');
 
@@ -41,5 +41,11 @@ describe('ghostFileMime / ghostBootHtml', () => {
     expect(html).not.toContain("img-src 'self' data:");
     expect(html).not.toContain('blob:');
     expect(html).not.toContain('media-src');
+  });
+
+  it('启动文档先加载桥接错误重建脚本再加载插件入口', () => {
+    const html = ghostBootHtml('main.js');
+    expect(html).toContain(`<script src="${GHOST_BRIDGE_ERROR_PATH}"></script>`);
+    expect(html.indexOf(GHOST_BRIDGE_ERROR_PATH)).toBeLessThan(html.indexOf('<script src="/main.js">'));
   });
 });

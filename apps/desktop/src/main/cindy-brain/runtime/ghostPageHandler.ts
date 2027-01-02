@@ -3,7 +3,8 @@ import { GHOST_SCHEME, ghostPanelLoopbackEmbedAllowed, type InstalledGhost, type
 import type { PluginModelPickerResult } from '../../../shared/pluginModelPicker.js';
 import { installedGhostStoragePart } from '../../../shared/pluginIdentity.js';
 import { restrictSvg } from '../../cindy-media/svgDocument.js';
-import { GHOST_BOOT_PATH, GHOST_MAIL_SDK_PATH, ghostBootHtml, ghostFileMime, resolveGhostFilePath } from './ghostFiles.js';
+import { GHOST_BOOT_PATH, GHOST_BRIDGE_ERROR_PATH, GHOST_MAIL_SDK_PATH, ghostBootHtml, ghostFileMime, resolveGhostFilePath } from './ghostFiles.js';
+import ghostBridgeErrorRuntimeSource from './ghostBridgeErrorRuntime.js?raw';
 import mailComposeRuntimeSource from './mailComposeRuntime.js?raw';
 import { handleGhostKvRequest, readBoundedBodyText } from './ghostKvEndpoint.js';
 
@@ -304,6 +305,11 @@ export function createGhostPageHandler(ports: GhostPagePorts) {
             'Cache-Control': 'no-cache',
           },
         });
+      }
+      if (url.pathname === GHOST_BRIDGE_ERROR_PATH) {
+        return new Response(ghostBridgeErrorRuntimeSource, { status: 200, headers: {
+          'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-cache',
+        } });
       }
       if (url.pathname === GHOST_MAIL_SDK_PATH) {
         return new Response(mailComposeRuntimeSource, { status: 200, headers: {

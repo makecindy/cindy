@@ -48,7 +48,10 @@ const PLUGIN = 'task-defaults';
 const route = { agentKind: 'cc', model: 'claude-sonnet-4-6', providerId: 'xd', effort: 'medium', fastMode: false } as const;
 const lightModel = encodeCatalogModelPin({ agentKind: 'codex', providerId: 'xd', model: 'gpt-5.4-mini' });
 
-type Result = { ok: true; data: Record<string, unknown> } | { ok: false; error: { code: string; message: string } };
+type Result = { ok: true; data: Record<string, unknown> } | {
+  ok: false;
+  error: { code: string; message: string; reason?: string; requiredPermissionMode?: string };
+};
 type Row = {
   title: string; agentKind: string; model: string; providerId: string; effort: string; permissionMode: string;
   workingDir: string | null; projectDir: string | null; workspaceKind: string;
@@ -360,6 +363,54 @@ test('a plugin with hidden task preferences creates tasks with the permission it
     kind: 'send', taskId: data.taskId, expectedRevision: data.revision, text: 'Start', requestKey: 'hidden-auto-send',
   });
   assert.equal(sent.ok, true, JSON.stringify(sent));
+});
+
+test('capabilities list requestable create permissions for current settings and create denials name the exceeded ceiling', async t => {
+  const f = await setup(t);
+  const modes = async () => {
+    const caps = await f.send({ kind: 'capabilities' });
+    assert.equal(caps.ok, true, JSON.stringify(caps));
+    return (caps as Extract<Result, { ok: true }>).data.createPermissionModes;
+  };
+  assert.deepEqual(await modes(), ['ask']);
+  const deniedAuto = await f.create({ route, permissionMode: 'auto' });
+  assert.equal(deniedAuto.ok, false);
+  assert.deepEqual((deniedAuto as Extract<Result, { ok: false }>).error, {
+    code: 'PERMISSION_DENIED',
+    message: 'Requested permission exceeds plugin dispatch policy',
+    retryable: false,
+    reason: 'PERMISSION_MODE_EXCEEDS_PLUGIN_POLICY',
+    requiredPermissionMode: 'auto',
+  });
+  f.configure({ permissionMode: 'auto' });
+  assert.deepEqual(await modes(), ['ask', 'auto']);
+  assert.equal(f.created(await f.create({ route, permissionMode: 'auto' })).permissionMode, 'auto');
+  const deniedBypass = await f.create({ route, permissionMode: 'bypassPermissions' });
+  assert.equal(deniedBypass.ok, false);
+  assert.equal((deniedBypass as Extract<Result, { ok: false }>).error.requiredPermissionMode, 'bypassPermissions');
+  f.configure({ permissionMode: 'bypassPermissions' });
+  assert.deepEqual(await modes(), ['ask', 'auto', 'bypassPermissions']);
+  assert.equal(f.created(await f.create({ route, permissionMode: 'bypassPermissions' })).permissionMode, 'bypassPermissions');
+  f.configure({ permissionMode: 'plan' });
+  assert.deepEqual(await modes(), []);
+  const deniedPlan = await f.create({ route, permissionMode: 'ask' });
+  assert.equal(deniedPlan.ok, false);
+  assert.equal((deniedPlan as Extract<Result, { ok: false }>).error.reason, 'PERMISSION_MODE_EXCEEDS_PLUGIN_POLICY');
+  assert.equal((deniedPlan as Extract<Result, { ok: false }>).error.requiredPermissionMode, 'ask');
+  f.configure({ permissionMode: 'bypassPermissions' });
+  assert.deepEqual(await modes(), ['ask', 'auto', 'bypassPermissions']);
+  f.configure({ permissionMode: 'ask' });
+  assert.equal((await f.create({ route, permissionMode: 'bypassPermissions' })).ok, false);
+});
+
+test('hidden task preferences advertise all three requestable permissions and accept them on create', async t => {
+  const f = await setup(t, { showTaskPreferences: false });
+  f.configure({ permissionMode: 'plan' });
+  const caps = await f.send({ kind: 'capabilities' });
+  assert.equal(caps.ok, true, JSON.stringify(caps));
+  assert.deepEqual((caps as Extract<Result, { ok: true }>).data.createPermissionModes,
+    ['ask', 'auto', 'bypassPermissions']);
+  assert.equal(f.created(await f.create({ route, permissionMode: 'bypassPermissions' })).permissionMode, 'bypassPermissions');
 });
 
 test('an auto-titled task opens with the draft title and asks for a title after its first send', async t => {

@@ -47,6 +47,35 @@ export type PluginTaskPermissionMode = (typeof PLUGIN_TASK_PERMISSION_MODES)[num
 export function isPluginTaskPermissionMode(value: unknown): value is PluginTaskPermissionMode {
   return typeof value === 'string' && (PLUGIN_TASK_PERMISSION_MODES as readonly string[]).includes(value);
 }
+export function isPluginTaskPermissionAllowed(taskMode: unknown, configuredMode: unknown, planModeEnabled = false): boolean {
+  const rank = (mode: unknown) => mode === 'plan' ? 0 : (mode === 'ask' || mode === 'default') ? 1 : mode === 'acceptEdits' ? 2 : mode === 'auto' ? 3 : mode === 'bypassPermissions' ? 4 : -1;
+  const task = rank(taskMode);
+  return !planModeEnabled && task >= 0 && task <= Math.max(0, rank(configuredMode));
+}
+export function pluginTaskCreatePermissionModes(
+  showTaskPreferences: boolean | undefined,
+  configuredMode: unknown,
+): PluginTaskPermissionMode[] {
+  const validCeiling = typeof configuredMode === 'string'
+    && ((PLUGIN_TASK_PERMISSION_MODES as readonly string[]).includes(configuredMode)
+      || configuredMode === 'plan' || configuredMode === 'acceptEdits');
+  const ceiling = validCeiling ? configuredMode : 'ask';
+  return PLUGIN_TASK_PERMISSION_MODES.filter(mode => showTaskPreferences === false || isPluginTaskPermissionAllowed(mode, ceiling));
+}
+export const PLUGIN_TASK_PERMISSION_EXCEEDED_REASON = 'PERMISSION_MODE_EXCEEDS_PLUGIN_POLICY' as const;
+export type PluginTaskErrorReason = typeof PLUGIN_TASK_PERMISSION_EXCEEDED_REASON;
+export interface PluginTaskErrorDetails {
+  reason?: PluginTaskErrorReason;
+  requiredPermissionMode?: PluginTaskPermissionMode;
+}
+export function pluginTaskErrorDetails(value: unknown): PluginTaskErrorDetails {
+  if (!value || typeof value !== 'object') return {};
+  const record = value as { reason?: unknown; requiredPermissionMode?: unknown };
+  return {
+    ...(record.reason === PLUGIN_TASK_PERMISSION_EXCEEDED_REASON ? { reason: record.reason } : {}),
+    ...(isPluginTaskPermissionMode(record.requiredPermissionMode) ? { requiredPermissionMode: record.requiredPermissionMode } : {}),
+  };
+}
 export type PluginTaskRunStatus =
   | 'queued'
   | 'running'
@@ -218,5 +247,5 @@ export type PluginTaskResult =
   | { ok: true; data: unknown }
   | {
       ok: false;
-      error: { code: string; message: string; retryable: boolean };
+      error: { code: string; message: string; retryable: boolean } & PluginTaskErrorDetails;
     };

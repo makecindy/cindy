@@ -8,7 +8,8 @@ import {
   applyPluginTaskModelRoute, normalizeImProjectPermissionMode, resolveSharedImProjectPluginRoute,
 } from '../../../desktop/src/main/maker-ipc/pluginTaskModelRoute.js';
 import {
-  isPluginTaskPermissionAllowed, PluginTaskError, pluginTaskMatchesImProject, type PluginTaskService, type PluginTaskServiceDeps,
+  isPluginTaskPermissionAllowed, PluginTaskError, pluginTaskMatchesImProject, pluginTaskPermissionCeilingError,
+  type PluginTaskService, type PluginTaskServiceDeps,
 } from '../../../desktop/src/main/maker-ipc/pluginTaskService.js';
 import { withSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.js';
 import { HOOK_CHAT_WORKSPACE_ALIAS } from '../../../desktop/src/shared/hookControlIpc.js';
@@ -215,7 +216,7 @@ export function createHostPluginImProjects(ports: HostPluginImProjectPorts & { a
         project.assertCurrent();
         const ceiling = input.ceiling();
         if (ceiling !== undefined && !isPluginTaskPermissionAllowed(request.permissionMode, ceiling)) {
-          throw new PluginTaskError('PERMISSION_DENIED', 'Requested permission exceeds plugin dispatch policy');
+          throw pluginTaskPermissionCeilingError(request.permissionMode);
         }
       };
       assertCurrent();

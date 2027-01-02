@@ -34,6 +34,7 @@ import { BOT_FAILURE_REASONS, isBotFailureAttentionWorthy, type BotFailureReason
 import type { PluginTargetCandidate, PluginTargetKind, PluginTargetRef } from '../../../desktop/src/shared/pluginTargets.js';
 import {
   PLUGIN_TASK_RECEIPT_MAX_JSON_CHARS,
+  pluginTaskCreatePermissionModes,
   type PluginTaskRoute,
   type PluginTaskRun,
   type PluginTaskView,
@@ -931,6 +932,10 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
         };
       },
       canCreate: () => Boolean(availableExecution()),
+      createPermissionModes: (pluginId) => pluginTaskCreatePermissionModes(
+        deps.getGhost(pluginId)?.manifest.showTaskPreferences,
+        pluginTaskDefaultsOf(deps.getGhost(pluginId), readPluginTaskConfig(pluginId, { allowMigrate: false }))?.permissionMode,
+      ),
       canAutoTitle: () => Boolean(availableExecution()?.scheduleAutoTitle),
       canDispatch: () => Boolean(availableExecution()?.tasks && unbind),
       dispatch(pluginId, request, assertWritable) {

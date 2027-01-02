@@ -28,6 +28,7 @@ import { setTaskChangeListener } from '../../localDb/taskEvents.js';
 import { ghostInstallTargetContext, resolveForgeInstallTarget, resolveLegacyForgeUpdateTarget } from '../ghostInstallTarget.js';
 import { ghostInstallApprovalToken } from '../../../shared/ghost.js';
 import { isReusableSavedSecret } from '../../../shared/pluginAccountReuse.js';
+import { pluginTaskCreatePermissionModes, pluginTaskErrorDetails } from '../../../shared/pluginTasks.js';
 import { withPluginSchedulerApproval } from '../pluginSchedulerApproval.js';
 import { clearStalePluginPageActivityOnKeyChange } from '../pluginSessionInstallationKey.js';
 import {
@@ -75,6 +76,9 @@ const productionIdentityDeps = {
   notifyHostRosterChanged: () => {},
   ghostInstallApprovalToken,
   isReusableSavedSecret,
+  pluginTaskCreatePermissionModes,
+  pluginTaskErrorDetails,
+  getPluginTaskDefaults: () => undefined,
   withPluginSchedulerApproval,
   desktopPluginHostToolReaders: {},
   requestPluginHostToolCall: async () => ({ isError: true, content: [{ type: 'text', text: '{"ok":false,"errorCode":"HOST_NOT_READY"}' }] }),

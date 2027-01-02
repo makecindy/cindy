@@ -31,8 +31,9 @@ import {
 } from '../pluginTaskService.js';
 import type { PluginTaskRoute, PluginTaskView } from '../../../shared/pluginTasks.js';
 import { controlOwnedSessionExecution, isSameSessionExecution, withdrawOwnedSessionInputs } from '../sessionExecutionOwnership.js';
-import { PLUGIN_TEAM_PLAN_MAX_JSON_CHARS, PLUGIN_TASK_FOLLOW_UP_MS, PLUGIN_TASK_RECEIPT_MAX_JSON_CHARS } from '../../../shared/pluginTasks.js';
+import { PLUGIN_TASK_FOLLOW_UP_MS, PLUGIN_TASK_PERMISSION_EXCEEDED_REASON, PLUGIN_TASK_RECEIPT_MAX_JSON_CHARS, PLUGIN_TEAM_PLAN_MAX_JSON_CHARS } from '../../../shared/pluginTasks.js';
 import { resolveRemotePluginTaskRoute, savedPluginTaskRemoteRoute } from '../pluginTaskModelRoute.js';
+import { pluginTaskPermissionCeilingDetails } from '../pluginTaskError.js';
 import type { ProviderView } from '@cindy/model-providers';
 import { eq, getTableColumns, getTableName } from 'drizzle-orm';
 import * as schema from '../../localDb/schema.js';
@@ -1145,6 +1146,45 @@ it('rejects an unauthorized creation permission before reserving a task', async 
   expect(f.rows.size).toBe(0);
   configured.permissionMode = 'auto';
   expect((await f.service.create('p', request)).permissionMode).toBe('auto');
+});
+
+it('names the required permission mode when plugin settings cap creation', async () => {
+  const f = fixture(), configured = { permissionMode: 'ask' };
+  useProductionPermissionCreator(f, configured);
+  const denied = await f.service.create('p', { requestKey: 'capped', title: 'Work', permissionMode: 'auto' })
+    .catch((error: unknown) => error);
+  expect(denied).toMatchObject({
+    code: 'PERMISSION_DENIED',
+    reason: PLUGIN_TASK_PERMISSION_EXCEEDED_REASON,
+    requiredPermissionMode: 'auto',
+  });
+  configured.permissionMode = 'auto';
+  expect((await f.service.create('p', { requestKey: 'allowed', title: 'Work', permissionMode: 'auto' })).permissionMode)
+    .toBe('auto');
+});
+
+it.each([
+  { stored: 'acceptEdits', ceiling: 'ask', required: 'auto' },
+  { stored: 'default', ceiling: 'plan', required: 'ask' },
+] as const)('names the lowest sufficient public mode when a stored $stored task exceeds the $ceiling ceiling', async ({ stored, ceiling, required }) => {
+  const f = fixture(), task = await f.create();
+  Object.assign(f.tasks.get(task.taskId)!, { permissionMode: stored });
+  f.deps.readPermissionMode = () => ceiling;
+  await expect(f.service.send('p', {
+    taskId: task.taskId, expectedRevision: task.revision, requestKey: 'legacy-ceiling', text: 'input',
+  })).rejects.toMatchObject({
+    code: 'PERMISSION_DENIED',
+    reason: PLUGIN_TASK_PERMISSION_EXCEEDED_REASON,
+    requiredPermissionMode: required,
+  });
+  expect(f.deps.dispatch).not.toHaveBeenCalled();
+});
+
+it('maps a legacy plan mode to ask and omits the mode when it is unsupported', () => {
+  expect(pluginTaskPermissionCeilingDetails('plan')).toEqual({
+    reason: PLUGIN_TASK_PERMISSION_EXCEEDED_REASON, requiredPermissionMode: 'ask',
+  });
+  expect(pluginTaskPermissionCeilingDetails('unknown')).toEqual({ reason: PLUGIN_TASK_PERMISSION_EXCEEDED_REASON });
 });
 
 it.each(['route', 'persistence'] as const)('rechecks creation permission after %s preparation', async phase => {
@@ -2462,6 +2502,29 @@ describe('current plugin dispatch authority', () => {
     await expect(f.service.accept(run.taskId,{clientId:run.inputMessageId},f.execution)).rejects.toMatchObject({code:'PERMISSION_DENIED'});
     await expect(f.service.get('p',run.taskId)).resolves.toMatchObject({planModeEnabled:true});
     await expect(f.service.cancel('p',run.runId)).resolves.toMatchObject({status:'cancelled'});
+  });
+  it('reports a stored Plan Mode send denial without permission ceiling details', async () => {
+    const f = fixture(), task = await f.create();
+    Object.assign(f.tasks.get(task.taskId)!, { permissionMode: 'ask', planModeEnabled: true });
+    f.deps.readLiveSession = () => undefined;
+    const error = await f.service.send('p', {
+      taskId: task.taskId, expectedRevision: task.revision, requestKey: 'stored-plan', text: 'input',
+    }).catch((reason: unknown) => reason);
+    expect(error).toMatchObject({ code: 'PERMISSION_DENIED' });
+    expect((error as { reason?: unknown }).reason).toBeUndefined();
+    expect((error as { requiredPermissionMode?: unknown }).requiredPermissionMode).toBeUndefined();
+    expect(f.deps.dispatch).not.toHaveBeenCalled();
+  });
+  it('reports a queued Plan Mode denial without permission ceiling details', async () => {
+    const f = fixture(), run = await f.send();
+    Object.assign(f.tasks.get(run.taskId)!, { permissionMode: 'ask', planModeEnabled: true });
+    const calls = vi.mocked(f.deps.dispatch).mock.calls.length;
+    const error = await f.service.accept(run.taskId, { clientId: run.inputMessageId }, f.execution)
+      .catch((reason: unknown) => reason);
+    expect(error).toMatchObject({ code: 'PERMISSION_DENIED' });
+    expect((error as { reason?: unknown }).reason).toBeUndefined();
+    expect((error as { requiredPermissionMode?: unknown }).requiredPermissionMode).toBeUndefined();
+    expect(vi.mocked(f.deps.dispatch).mock.calls.length).toBe(calls);
   });
   it.each(['plan', 'ask', 'acceptEdits', 'auto', 'bypassPermissions'])('allows only authority within %s configuration', configured => {
     const modes = ['plan', 'ask', 'acceptEdits', 'auto', 'bypassPermissions'];

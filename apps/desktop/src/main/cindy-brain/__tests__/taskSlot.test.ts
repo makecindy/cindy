@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { isPluginTeamPlanWithinBudget, PLUGIN_TEAM_PLAN_MAX_JSON_CHARS } from '../../../shared/pluginTasks.js';
+import { isPluginTeamPlanWithinBudget, PLUGIN_TASK_PERMISSION_EXCEEDED_REASON, PLUGIN_TEAM_PLAN_MAX_JSON_CHARS } from '../../../shared/pluginTasks.js';
 import { handlePluginTaskRequest, validPluginTaskRequest } from '../taskSlot.js';
 import type { InstalledGhost } from '../../../shared/ghost.js';
 import { buildPluginMessage } from '../../../shared/pluginMessage.js';
@@ -7,6 +7,7 @@ import { parseUserContent } from '../../../renderer/lib/imageRef.js';
 import { projectPersistedAgentFacingUserText } from '@cindy/maker-shared/agent-input-projection';
 import { createGhostPageBridge } from '../../../shared/ghostPageBridge.js';
 import { ensurePluginTaskApproval } from '../taskCapability.js';
+import { PluginTaskError } from '../../maker-ipc/pluginTaskError.js';
 
 describe('plugin task pipe', () => {
   it('routes binding discovery and candidate reports by caller identity and rejects injected grants', async () => {
@@ -203,6 +204,64 @@ describe('plugin task pipe', () => {
     expect(validPluginTaskRequest({ ...create, permissionMode: 'auto', confirmed: true })).toBe(false);
     expect(validPluginTaskRequest({ type: 'tasks-request', kind: 'send', taskId: 't', requestKey: 's',
       text: 'Continue', expectedRevision: 1, permissionMode: 'auto' })).toBe(false);
+  });
+  it('advertises live requestable create permissions and carries ceiling denial fields through the page bridge', async () => {
+    let modes: Array<'ask' | 'auto' | 'bypassPermissions'> = ['ask'];
+    const denied = new PluginTaskError('PERMISSION_DENIED', 'Requested permission exceeds plugin dispatch policy', false, {
+      reason: PLUGIN_TASK_PERMISSION_EXCEEDED_REASON, requiredPermissionMode: 'bypassPermissions',
+    });
+    const handler = vi.fn(async () => { throw denied; });
+    const deps = { getGhost: () => ghost, handler, isCurrent: () => true, createPermissionModes: () => modes };
+    await expect(handlePluginTaskRequest('p', { type: 'tasks-request', kind: 'capabilities' }, deps))
+      .resolves.toMatchObject({ ok: true, data: { createPermissionModes: ['ask'] } });
+    modes = ['ask', 'auto'];
+    await expect(handlePluginTaskRequest('p', { type: 'tasks-request', kind: 'capabilities' }, deps))
+      .resolves.toMatchObject({ ok: true, data: { createPermissionModes: ['ask', 'auto'] } });
+    const hiddenGhost = { ...ghost, manifest: { ...ghost.manifest, showTaskPreferences: false } } as InstalledGhost;
+    await expect(handlePluginTaskRequest('p', { type: 'tasks-request', kind: 'capabilities' }, {
+      getGhost: () => hiddenGhost, handler, isCurrent: () => true,
+    })).resolves.toMatchObject({ ok: true, data: { createPermissionModes: ['ask', 'auto', 'bypassPermissions'] } });
+    await expect(handlePluginTaskRequest('p', { type: 'tasks-request', kind: 'capabilities' }, {
+      getGhost: () => ghost, handler, isCurrent: () => true,
+    })).resolves.toMatchObject({ ok: true, data: { createPermissionModes: ['ask'] } });
+
+    const page = createGhostPageBridge({
+      ping: async () => ({ ok: true, id: 'p' }),
+      send: payload => handlePluginTaskRequest('p', payload, deps),
+    });
+    await expect(page.api.tasks.create!({ requestKey: 'k', title: 'T', permissionMode: 'bypassPermissions' }))
+      .rejects.toMatchObject({
+        code: 'PERMISSION_DENIED', reason: PLUGIN_TASK_PERMISSION_EXCEEDED_REASON,
+        requiredPermissionMode: 'bypassPermissions',
+      });
+    const plainDenied = createGhostPageBridge({
+      ping: async () => ({ ok: true, id: 'p' }),
+      send: payload => handlePluginTaskRequest('p', payload, {
+        ...deps,
+        handler: async () => { throw new PluginTaskError('PERMISSION_DENIED', 'Plugin task capability is unavailable'); },
+      }),
+    });
+    const plainError = await plainDenied.api.tasks.create!({ requestKey: 'k', title: 'T' })
+      .catch((value: unknown) => value);
+    expect(plainError).toMatchObject({ code: 'PERMISSION_DENIED' });
+    expect(plainError).not.toHaveProperty('reason');
+    expect(plainError).not.toHaveProperty('requiredPermissionMode');
+
+    const targetPage = createGhostPageBridge({
+      ping: async () => ({ ok: true, id: 'p' }),
+      send: async () => ({
+        ok: false,
+        error: {
+          code: 'PERMISSION_DENIED', message: 'PERMISSION_DENIED', retryable: false,
+          reason: PLUGIN_TASK_PERMISSION_EXCEEDED_REASON, requiredPermissionMode: 'auto',
+        },
+      }),
+    });
+    await expect(targetPage.api.targets.send!({
+      requestKey: 'target', target: { kind: 'project', id: '/project' }, text: 'Run', permissionMode: 'auto',
+    })).rejects.toMatchObject({
+      code: 'PERMISSION_DENIED', reason: PLUGIN_TASK_PERMISSION_EXCEEDED_REASON, requiredPermissionMode: 'auto',
+    });
   });
   it('requires its own declared capability; errand alone grants nothing', async () => {
     const handler = vi.fn();
