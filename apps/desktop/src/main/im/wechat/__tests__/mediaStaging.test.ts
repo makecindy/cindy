@@ -76,6 +76,12 @@ describe('WeChat media staging validation', () => {
     const cjk = __testing.sanitizeAttachmentName(`${'报'.repeat(100)}.pdf`, 'fallback.bin');
     expect(cjk).toBe(`${'报'.repeat(59)}.pdf`);
     expect(Buffer.byteLength(`${'0'.repeat(36)}-${'0'.repeat(36)}-${cjk}`)).toBeLessThanOrEqual(255);
+    expect(__testing.sanitizeAttachmentName('v1.2.最终版', 'fallback.bin')).toBe('v1.2.最终版');
+    for (const ext of ['bat', 'exe', 'cmd', 'lnk']) {
+      expect(__testing.sanitizeAttachmentName(`${'报'.repeat(59)}.${ext}报`, 'fallback.bin')).toBe(
+        `${'报'.repeat(59)}_${ext}`,
+      );
+    }
   });
 
   it('wraps worker-decoded mono PCM in a valid 24 kHz WAV container', () => {

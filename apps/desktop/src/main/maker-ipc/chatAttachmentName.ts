@@ -28,7 +28,7 @@ export function truncateAttachmentFileName(name: string, maxChars: number, maxBy
   if (name.length <= maxChars && Buffer.byteLength(name) <= maxBytes) return name;
   const match = FILE_EXTENSION.exec(name);
   const extension = match && match.index > 0 && match[0].length < Math.min(maxChars, maxBytes) ? match[0] : '';
-  const stem = name.slice(0, name.length - extension.length);
+  const stem = extension ? name.slice(0, name.length - extension.length) : name.replaceAll('.', '_');
   const charBudget = maxChars - extension.length;
   const byteBudget = maxBytes - extension.length;
   return `${takeWithinLimits(GRAPHEME_SEGMENTER.segment(stem), charBudget, byteBudget) || takeWithinLimits(stem, charBudget, byteBudget)}${extension}`;
