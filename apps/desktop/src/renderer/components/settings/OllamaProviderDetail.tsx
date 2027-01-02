@@ -10,6 +10,7 @@ import {
   type DataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
 import { toast } from '@/lib/toast';
+import { stopOllamaDownload } from '@/lib/localOllama';
 import { extractIpcError } from '@/utils/ipcError';
 import type {
   CuratedOllamaModel,
@@ -458,11 +459,7 @@ export function OllamaProviderDetail({ onChanged }: { onChanged: () => void }) {
       upsertPull({ name, status: 'cancelled', phase: 'cancelled', done: true });
     }
     try {
-      if (reason === 'cancel' && current.phase === 'paused') {
-        await pageApi.maker.localModelDiscardPaused(name);
-      } else {
-        await pageApi.maker.localModelAbort(reason, name);
-      }
+      await stopOllamaDownload(pageApi.maker, reason, name, current.phase);
     } catch {
       failed = true;
       if (isDataOwnerGenerationCurrent(owner)) toast.error(t('settings.providers.local.pullFailed'));

@@ -31406,5 +31406,379 @@
     "close": "닫기",
     "message": "메모리 부족 후 창이 자동으로 복구되었습니다. 실행 중인 작업은 유지됩니다.",
     "return": "원래 작업으로 돌아가기"
+  },
+  "appActions": {
+    "account": {
+      "sign-out": {
+        "off": "로그아웃하고 실행 중인 작업 중단",
+        "on": "로그아웃하고 실행 중인 작업 중단. 이 기기에서 기기 공유를 통해 다른 사용자의 작업을 실행 중입니다. 계속하면 해당 작업이 중단됩니다."
+      },
+      "switch": {
+        "off": "계정을 전환하고 실행 중인 작업 중단",
+        "on": "계정을 전환하고 실행 중인 작업 중단. 이 기기에서 기기 공유를 통해 다른 사용자의 작업을 실행 중입니다. 계속하면 해당 작업이 중단됩니다."
+      },
+      "reset-avatar": "기본 아바타로 복원"
+    },
+    "android-control": {
+      "update": "Cindy가 이 ADB 프로그램을 실행하도록 허용"
+    },
+    "app": {
+      "restart": "Cindy 재시작 및 실행 중인 작업 중단"
+    },
+    "away": {
+      "clear-cover": "프라이버시 화면의 커버 이미지 제거"
+    },
+    "background-service": {
+      "update": "다음 실행 시 Cindy 백그라운드 서비스로 전환(이전 버전으로 되돌릴 수 없음)"
+    },
+    "beta": {
+      "set": "베타 채널 참여"
+    },
+    "browser-control": {
+      "update": "AI의 내 브라우저 또는 로그인 상태 사용 허용"
+    },
+    "builtin-tools": {
+      "update": "AI의 이 기본 제공 도구 사용 허용"
+    },
+    "cindy-ai": {
+      "disconnect": "Cindy AI 연결을 끊고 이 컴퓨터의 키 삭제",
+      "rotate-key": "Cindy AI 키를 교체하고 이전 키를 즉시 무효화"
+    },
+    "cloud-computer": {
+      "reboot": "이 클라우드 컴퓨터를 재시작하고 실행 중인 작업 중단",
+      "reconnect": "이 클라우드 컴퓨터를 내 계정에 다시 연결",
+      "start": "이 클라우드 컴퓨터 시작",
+      "stop": "이 클라우드 컴퓨터를 종료하고 실행 중인 작업 중단"
+    },
+    "codex-reset": {
+      "auto-use": "Codex 한도 초기화 자동 사용 허용",
+      "use": "Codex 한도 초기화 1회 사용(되돌릴 수 없음)"
+    },
+    "collaboration": {
+      "update": "협업 설정 변경(동시에 더 많은 작업이 실행될 수 있음)"
+    },
+    "controller": {
+      "restore": "이 기기의 이 컴퓨터 제어 다시 허용",
+      "revoke": "이 기기의 이 컴퓨터 제어 더 이상 허용 안 함"
+    },
+    "database": {
+      "cleanup": "Cindy 재시작 및 삭제했거나 장기 보관한 작업의 메시지 영구 삭제"
+    },
+    "device": {
+      "delete": "이 오프라인 기기를 내 기기에서 삭제",
+      "end-remote-desktop": "이 기기의 원격 데스크톱 종료",
+      "restart": "이 기기 재시작",
+      "set-control": "이 컴퓨터의 이 기기 제어 허용",
+      "set-route": "항상 이 연결 경로 사용",
+      "set-wake-proxy": "이 기기가 이 컴퓨터를 깨우도록 허용",
+      "shutdown": "이 기기 전원 끄기",
+      "sleep": "이 기기를 절전 모드로 전환"
+    },
+    "device-share": {
+      "create": "다른 사람이 이 컴퓨터의 이 폴더들을 사용할 수 있는 초대 만들기",
+      "join": "이 기기 공유 초대 수락",
+      "revoke": "이 기기 공유 종료",
+      "update": "다른 사람이 사용할 수 있는 폴더와 권한 변경"
+    },
+    "discord-bot": {
+      "update-access": "Discord 봇이 여기서 작동하거나 멤버가 사용하도록 허용"
+    },
+    "engines": {
+      "install": "이 엔진 설치",
+      "uninstall": "이 컴퓨터에서 이 엔진 제거",
+      "update": "이 엔진 업데이트(Cindy가 재시작되어 작업이 중단될 수 있음)"
+    },
+    "feishu-groups": {
+      "update": "Feishu 봇이 @ 멘션 없이도 그룹 메시지에 답하도록 허용"
+    },
+    "group": {
+      "accept-invite": "이 그룹에 참여하거나 참여 신청",
+      "add-companion": "이 동반자를 그룹에 추가",
+      "ban-member": "이 멤버를 그룹에서 내보내고 다시 참여 차단",
+      "create-invite": "링크를 가진 사람이 참여하거나 신청할 수 있는 그룹 링크 만들기",
+      "decide-join-request": "이 참여 요청 승인 또는 차단",
+      "delete-local": "이 그룹과 대화 기록 삭제(복구할 수 없음)",
+      "delete-message": "이 그룹 메시지 삭제",
+      "dissolve": "이 그룹 해산(모든 멤버가 사용할 수 없게 됨)",
+      "hide-everywhere": "그룹에서 나가지 않고 내 모든 기기에서 이 그룹 제거",
+      "leave": "이 그룹에서 나가기",
+      "remove-member": "이 멤버를 그룹에서 내보내기",
+      "set-archived": {
+        "off": "이 그룹 보관 해제",
+        "on": "이 그룹을 보관하고 모든 멤버의 메시지 전송 중지"
+      },
+      "set-cindy-computer": "이 그룹에서 Cindy가 이 컴퓨터를 사용하도록 설정",
+      "set-project": "이 그룹이 이 폴더 또는 저장소를 사용하도록 설정",
+      "set-role": "이 멤버를 그룹 관리자로 지정",
+      "stop-round": "그룹에서 진행 중인 답장 중지",
+      "transfer-owner": "이 멤버에게 그룹 소유권 이전",
+      "unban-member": "이 멤버의 그룹 재참여 허용",
+      "update-companion": "그룹 멤버의 이 동반자 사용 권한 확대",
+      "update-join-rules": "그룹에 참여하거나 다른 사람을 초대할 수 있는 범위 확대",
+      "resume-companion": "그룹 멤버의 이 동반자 사용 다시 허용"
+    },
+    "im-chats": {
+      "resume-members": "그룹 멤버의 봇 사용 다시 허용",
+      "update": "이 그룹 채팅에서 사용할 수 있는 권한 확대"
+    },
+    "im-defaults": {
+      "reset": "봇의 기본 모델과 권한 복원(권한은 자동으로 설정됨)",
+      "update": "봇이 만드는 작업의 기본 권한 확대"
+    },
+    "im-models": {
+      "change-all": "모든 봇과 채팅 작업이 사용하는 모델 변경"
+    },
+    "instructions": {
+      "update": "앞으로 모든 작업이 따르는 사용자 정의 지침 변경"
+    },
+    "labs": {
+      "update": "의미 검색을 위해 새 메시지를 임베딩 모델로 전송"
+    },
+    "llamacpp": {
+      "cancel": "설치 또는 다운로드를 취소하고 미완료 파일 삭제",
+      "install": "llama.cpp 다운로드 및 설치",
+      "restart": "llama.cpp를 재시작하고 생성 중인 내용 중단",
+      "stop": "llama.cpp를 중지하고 생성 중인 내용 중단"
+    },
+    "local-app": {
+      "revoke": "이 로컬 앱의 Cindy 사용 더 이상 허용 안 함"
+    },
+    "logs": {
+      "upload": "최근 로그를 Cindy 팀에 업로드"
+    },
+    "mcp": {
+      "delete": "이 외부 도구와 키 삭제",
+      "disconnect": "이 외부 도구의 계정 인증 해제"
+    },
+    "memory-care": {
+      "clear": "모든 메모리 삭제(복구할 수 없음)",
+      "undo": "이번 메모리 정리 되돌리기"
+    },
+    "network": {
+      "reset-credentials": "이 컴퓨터의 연결 자격 증명을 백업하고 초기화",
+      "set-agent-net": {
+        "off": "Agent-Net 사용을 중지하고 이전 연결 방식으로 전환",
+        "on": "Agent-Net으로 기기 연결"
+      },
+      "set-only-encrypted": {
+        "off": "종단 간 암호화 없는 연결 허용",
+        "on": "종단 간 암호화 연결만 허용하고 미지원 기기는 연결 끊기"
+      }
+    },
+    "new-task": {
+      "update": "새 작업에 기본으로 전체 접근 권한 부여"
+    },
+    "official-bots": {
+      "disconnect": "공식 봇과 내 계정의 연결 해제",
+      "set-enabled": "이 공식 봇 켜기",
+      "slack-receive": "이 컴퓨터에서 이 Slack 워크스페이스의 메시지 수신",
+      "update": "모든 공식 봇의 기본 프로젝트 변경",
+      "update-project": "이 프로젝트에서 공식 봇의 권한 확대",
+      "use-this-device": "이 컴퓨터에서 Feishu 공식 봇의 메시지 처리"
+    },
+    "ollama": {
+      "cancel-download": "다운로드를 취소하고 받은 부분 삭제",
+      "delete-model": "이 컴퓨터에서 이 모델 삭제",
+      "install": "Ollama 다운로드 및 설치"
+    },
+    "original-sessions": {
+      "open": "이 대화를 Cindy에서 열고 새 메시지를 원래 엔진에 다시 기록"
+    },
+    "personal-bots": {
+      "connect": "이 컴퓨터에서 이 봇을 온라인으로 전환",
+      "disconnect": "이 봇의 연동을 해제하고 연결 정보 삭제",
+      "update": "이 봇의 기본 프로젝트 또는 WeChat 동기화 변경"
+    },
+    "pi-extensions": {
+      "install": "이 Pi 확장 설치",
+      "remove": "이 Pi 확장 제거",
+      "set-enabled": "이 Pi 확장 켜기",
+      "update": "이 Pi 확장 업데이트"
+    },
+    "plugin-engine": {
+      "remote-access": "다른 컴퓨터의 이 플러그인 엔진 사용 허용",
+      "update": "이 플러그인의 엔진 다시 켜기"
+    },
+    "plugin-markets": {
+      "add": "나중에 플러그인을 설치할 수 있도록 이 플러그인 마켓 추가",
+      "choose-folder": "플러그인 마켓으로 사용할 로컬 폴더 선택",
+      "remove": "이 플러그인 마켓 제거"
+    },
+    "plugins": {
+      "set-enabled": "이 플러그인 켜기"
+    },
+    "privacy": {
+      "send-snapshot": "현재 진단 상태를 Cindy 팀에 전송",
+      "set-crash-diagnostics": "크래시 및 오류 진단을 Cindy에 자동 전송",
+      "set-usage-statistics": "Cindy에 사용 통계 전송"
+    },
+    "project": {
+      "set-archived": "이 프로젝트의 작업 모두 보관"
+    },
+    "provider": {
+      "disconnect": "이 제공자 연결을 끊고 로그아웃하거나 키 삭제",
+      "remote-access": "다른 컴퓨터와 공유받은 사람의 이 제공자 사용 허용",
+      "run-location": "이 제공자의 새 작업을 다른 컴퓨터에서 실행하도록 변경"
+    },
+    "provider-import": {
+      "add": "이 제공자들을 가져오고 저장된 키 사용"
+    },
+    "received-share": {
+      "accept-invitation": "초대 수락(대화 내용이 상대방 컴퓨터를 거쳐 저장됨)",
+      "join": "상대방이 공유한 제공자 사용(대화 내용이 상대방 컴퓨터를 거쳐 저장됨)",
+      "leave": "공유받은 제공자 사용 중단",
+      "trust": "이 공유를 신뢰하고 작업이 키 등 민감한 정보를 읽기 전에 더 이상 묻지 않기"
+    },
+    "relay": {
+      "create-invite": "링크를 가진 사람이 참여를 신청할 수 있는 릴레이 서비스 초대 링크 만들기",
+      "decide": "이 기기의 내 릴레이 서비스 사용 승인",
+      "deploy": "이 서버에 릴레이 서비스 설치",
+      "forget": "이 컴퓨터에서 이 릴레이 기록 제거",
+      "host-on-this-computer": "이 컴퓨터를 릴레이 서비스로 사용",
+      "join": "다른 사람의 릴레이 서비스로 전환",
+      "join-from-my-device": "내 다른 기기의 릴레이 서비스로 전환",
+      "stop-sharing": "이 계정의 내 릴레이 서비스 사용 중단",
+      "uninstall": "서버에서 릴레이 서비스와 데이터 삭제",
+      "upgrade": "이 서버의 릴레이 서비스 업데이트",
+      "use-deployment": "내 서버의 릴레이 서비스로 전환",
+      "use-official": "공식 릴레이로 되돌리고 이 컴퓨터의 릴레이 서비스 중지"
+    },
+    "remote-control": {
+      "disconnect": "이 컴퓨터를 제어 중인 기기 연결 끊기",
+      "rejoin": "이 컴퓨터를 내 기기에 다시 참여시키기",
+      "set-enabled": {
+        "off": "원격 제어를 끄고 연결된 기기 연결 끊기",
+        "on": "내 다른 기기의 이 컴퓨터 제어 허용"
+      }
+    },
+    "remote-desktop": {
+      "disconnect": "사용 중인 원격 데스크톱 연결 끊기",
+      "set-enabled": {
+        "off": "원격 데스크톱을 끄고 진행 중인 연결 종료",
+        "on": "내 다른 기기의 이 컴퓨터 화면 보기 및 조작 허용"
+      }
+    },
+    "remote-power": {
+      "set-enabled": "내 다른 기기의 이 컴퓨터 절전, 재시작, 종료 허용"
+    },
+    "remote-terminal": {
+      "set-enabled": {
+        "off": "원격 터미널을 끄고 사용 중인 터미널 종료",
+        "on": "내 다른 기기의 이 컴퓨터 터미널 사용 허용"
+      }
+    },
+    "route": {
+      "alignment": {
+        "apply": "기존 작업이 사용하는 모델 소스 변경"
+      },
+      "credits": "할당량을 다 쓴 후에도 이 소스가 크레딧을 계속 사용하도록 허용"
+    },
+    "setup-migration": {
+      "apply": "이 설정, 플러그인, 제공자를 다른 컴퓨터에서 가져오기"
+    },
+    "share": {
+      "approve-request": "상대방의 이 제공자 사용 승인",
+      "create-link": "다른 사람이 이 제공자 사용을 신청할 수 있는 공유 링크 만들기",
+      "custody": {
+        "update": {
+          "off": "기업 콘솔의 이 제공자 위탁 관리 중지",
+          "on": "이 제공자를 기업 콘솔에 위탁 관리"
+        }
+      },
+      "decide-reshare": "상대방이 컴퓨터 그룹을 통해 내 제공자를 사용하도록 승인",
+      "member-limit": {
+        "update": "상대방의 사용량 한도 상향 또는 해제"
+      },
+      "own-limit": {
+        "update": "내 다른 컴퓨터의 사용량 한도 상향 또는 해제"
+      },
+      "remove-member": "상대방의 사용 권한을 없애고 실행 중인 작업 중지",
+      "run-limits": {
+        "reset": "원격 작업 수 제한을 기본값으로 복원",
+        "update": "이 컴퓨터의 원격 작업 수 제한 또는 데이터 보관 기간 변경"
+      }
+    },
+    "shared-task": {
+      "close": "공유를 중지하고 게스트 접근을 즉시 종료",
+      "create-invite": "받은 사람은 누구나 참여할 수 있는 공유 작업 초대 만들기",
+      "join": "다른 사람의 공유 작업에 참여",
+      "leave": "이 공유 작업에서 나가기",
+      "remove-member": "이 게스트를 공유 작업에서 내보내기",
+      "set-guest-delegation": "게스트가 내 다른 작업에 위임하도록 허용",
+      "start": "이 작업을 공유해 초대받은 사람이 전체 기록을 보고 메시지를 보낼 수 있게 하기"
+    },
+    "skills": {
+      "delete": "이 스킬을 제거하고 파일을 휴지통으로 이동",
+      "install": "이 스킬 설치",
+      "set-enabled": "이 스킬 켜기",
+      "update": "이 스킬 업데이트"
+    },
+    "ssh-access": {
+      "add-key": "이 키를 가진 사람의 이 컴퓨터 로그인 허용",
+      "end-sessions": "이 컴퓨터의 모든 SSH 연결 끊기",
+      "remove-device": "이 기기의 이 컴퓨터 SSH 로그인 및 원격 제어 더 이상 허용 안 함",
+      "remove-key": "이 SSH 로그인 키 제거",
+      "restore-default": "SSH 로그인 설정을 기본값으로 복원",
+      "set-enabled": {
+        "off": "SSH 로그인을 끄고 사용 중인 연결 끊기",
+        "on": "내 다른 기기의 SSH를 통한 이 컴퓨터 로그인 허용"
+      }
+    },
+    "ssh-host": {
+      "disconnect": "이 서버 연결을 끊고 서버의 작업 중단",
+      "install-agent": "이 서버에 이 엔진 설치 또는 업데이트",
+      "sync-codex-login": "이 컴퓨터의 Codex 로그인을 서버에 복사하고 기존 로그인 덮어쓰기",
+      "uninstall-agent": "이 서버에서 이 엔진 제거"
+    },
+    "storage": {
+      "clean": "사용하지 않는 이미지, 미디어 캐시, 임시 파일 삭제",
+      "clear-chat-attachments": "채팅 첨부 파일 폴더 비우기(이전 메시지의 첨부 파일이 열리지 않을 수 있으며 복구할 수 없음)",
+      "clear-legacy-images": "이 컴퓨터의 모든 계정에 영향을 주는 이전 버전 이미지 폴더 비우기(복구할 수 없음)"
+    },
+    "task": {
+      "move": "이 작업을 다른 컴퓨터로 옮겨 계속"
+    },
+    "telegram-bot": {
+      "update": "Telegram 봇의 공개 이름 또는 그룹 채팅 참여 방식 변경"
+    },
+    "themes": {
+      "remove-local": "이 로컬 테마 삭제"
+    },
+    "voice": {
+      "delete-voiceprint": "이 컴퓨터에 저장된 성문 삭제",
+      "update": "음성 입력 변경(음성이나 텍스트가 클라우드로 전송될 수 있음)"
+    },
+    "voice-call": {
+      "reset": "음성 대화 설정을 기본값으로 복원",
+      "select-model": "음성 대화에 사용하는 모델과 음색 변경",
+      "update": "음성 대화 설정 변경(비용이 늘 수 있음)"
+    },
+    "voice-dictionary": {
+      "remove": "음성 사전에서 이 단어들 삭제"
+    },
+    "voice-history": {
+      "delete": "음성 인식 기록 삭제",
+      "reset-usage": "음성 사용량 통계를 0으로 초기화"
+    },
+    "voice-service": {
+      "clear-key": "음성 인식 서비스 키 삭제",
+      "reset": "기본 음성 인식 서비스 복원 및 저장된 키 삭제",
+      "update": "음성 인식 서비스 변경(음성이 새 서비스로 전송됨)"
+    },
+    "wallpaper": {
+      "import": "이 컴퓨터의 파일을 사용자 지정 배경화면으로 설정",
+      "remove-custom": "사용자 지정 배경화면 삭제"
+    },
+    "wecom-notice": {
+      "clear": "WeCom 그룹 알림 설정 삭제",
+      "set-enabled": "WeCom 그룹 알림 켜기",
+      "test": "이 테스트 메시지를 WeCom 그룹에 전송"
+    },
+    "worktrees": {
+      "clean": "이 프로젝트의 유휴 worktree 삭제",
+      "recycle-retry": "이 worktree 삭제 다시 시도",
+      "remote-keep": "이 원격 worktree를 유지하고 여기서 계속 작업 생성 허용",
+      "update-policy": "유휴 worktree 자동 정리 허용"
+    }
   }
 }

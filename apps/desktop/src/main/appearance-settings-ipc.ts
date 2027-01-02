@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { parseCompanionWallpaperPatch, wallpaperRequests } from './companionWallpaperCommandsCore.js';
 import { onceWebContentsEvent, onWebContentsEvent } from './webContentsEventHubCore.js';
 import { app, BrowserWindow, ipcMain } from 'electron';
@@ -202,12 +203,14 @@ export function registerAppearanceSettingsIpc(): void {
     }, check);
   });
 
-  ipcMain.handle('appearance-settings:import-wallpaper', async (event) => {
+  ipcMain.handle('appearance-settings:import-wallpaper', async (event, file?: unknown) => {
     assertTrustedAppRendererEvent(event);
+    if (file !== undefined && (typeof file !== 'string' || !path.isAbsolute(file)))
+      throwIpcError('INVALID_PARAMS', 'Wallpaper file must be an absolute path');
     const parent = BrowserWindow.fromWebContents(event.sender);
     if (!parent) throwIpcError('INVALID_PARAMS', 'Wallpaper picker requires an application window');
     try {
-      if (!(await importCustomWallpaper(parent))) return null;
+      if (!(await importCustomWallpaper(parent, file))) return null;
       const settings = readAppearanceSettings();
       broadcast(settings);
       return settings;

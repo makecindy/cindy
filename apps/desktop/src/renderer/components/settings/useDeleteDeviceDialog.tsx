@@ -1,7 +1,6 @@
 import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
-import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
 import type { DeviceLinkSettings } from '@/hooks/useDeviceLinkSettings';
 
 type DeleteTarget = { deviceId: string; name: string };
@@ -23,10 +22,7 @@ export function useDeleteDeviceDialog(remove: DeviceLinkSettings['remove']) {
     deletePending.current = true;
     setDeleting(true);
     try {
-      if (await remove(deviceId)) {
-        revokedDevicesStore.clearRevoked(deviceId);
-        setDeleteTarget(null);
-      }
+      if (await remove(deviceId)) setDeleteTarget(null);
     } finally {
       deletePending.current = false;
       setDeleting(false);

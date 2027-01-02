@@ -17,6 +17,7 @@ import {
   registerComposerDraftIpc,
   resetDesktopComposerDraftCaches,
 } from './composerDraftSync.js';
+import { importTarget, takeConfirmedAppAction } from '../app-actions/confirmed.js';
 import { confirmInWindow } from '../mainConfirmation.js';
 import { withScheduledModelDispatch } from '../remote-agent/controller/scheduledModelDispatch.js';
 import { pluginEngineHarnessName } from '@cindy/maker-shared/branding';
@@ -10385,9 +10386,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       });
       return selected.canceled ? null : selected.filePaths[0] ?? null;
     },
-    confirmLocalProviderDestination: async (event, destination) => {
+    confirmLocalProviderDestination: async (event, destination, importId) => {
       const win = BrowserWindow.fromWebContents((event as IpcMainInvokeEvent).sender);
       if (!win || win.isDestroyed()) return false;
+      if (takeConfirmedAppAction('provider-import.add', importTarget(importId, destination))) return true;
       const url = new URL(destination);
       const message = t('settings.providers.import.local.confirmDestination');
       return confirmInWindow(win, {
@@ -10410,6 +10412,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       resolvePoolProvider: resolveSubscriptionPoolProviderRef,
       isCodexAccountProvider,
       codexAccountState,
+      isXaiAccountProvider: (providerId) => subscriptionAccountKind(providerId) === 'xai',
+      xaiAccountState: (providerId) => ({ authenticated: subscriptionAccountState(providerId).authenticated }),
+      refreshXaiAccountModels: refreshSubscriptionAccountModels,
       getScopeKey: () => getActiveAppSession().generation,
       refreshAgentLocalModels: (agent, options) => agent === 'codex'
         ? refreshCodexSourceModels(options, next => getMaker().refreshAgentLocalModels(agent, next))

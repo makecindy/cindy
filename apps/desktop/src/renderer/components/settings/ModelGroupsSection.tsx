@@ -82,6 +82,7 @@ import { providerDisplayName } from '@/lib/providerDisplayName';
 import { modelGroupsSettings } from './ModelGroupsSection.settings-search';
 import { ModelGroupsOverview, useModelGroupsOverviewData } from './ModelGroupsOverview';
 import { EditableRouteTitle, ReservePercentRow, RouteNoteRow, RouteTypeSection, RouteTypeSelect, RowIconButton, sourceRowClassName, sourceRowHint, SourceCreditsControl, SourcePoolCreditsNote, TierSelect, WeightInput, type RouteKind } from './ModelGroupRowControls';
+import { patchModelRoute, patchModelRouteCandidate, setModelRouteReserve } from '@/features/model-groups/routeSettingsPatch';
 import { ProviderLink, ProviderOpenerContext, RowDetailLink, type ProviderOpener } from './ProviderLink';
 import { orderByKeys, SortableSettingsRows } from './SortableSettingsRows';
 import { useSettingsSubpageBack } from './useSettingsEscape';
@@ -399,7 +400,7 @@ function ModelGroupsSectionBody({ hideAccounts, scrollRef, focusProvider, focusR
     }
   }, [target, t]);
   const updateRoute = (id: string, patch: (route: ModelGroupRoute) => ModelGroupRoute) =>
-    save((latest) => ({ ...latest, routes: latest.routes.map((route) => (route.id === id ? patch(route) : route)) }));
+    save((latest) => patchModelRoute(latest, id, patch));
 
   const strategyGroups = useMemo(() => routeStrategySelectGroups(MODEL_GROUP_STRATEGIES, t), [t]);
   const effortOptions = useMemo(
@@ -642,14 +643,8 @@ function ModelGroupsSectionBody({ hideAccounts, scrollRef, focusProvider, focusR
       candidates.splice(to, 0, item!);
       return { ...current, candidates };
     });
-    const patchCandidate = (key: string, patch: (candidate: ModelGroupCandidate) => ModelGroupCandidate | null) => updateRoute(route.id, (current) => ({
-      ...current,
-      candidates: current.candidates.flatMap((item) => {
-        if (modelGroupCandidateKey(item) !== key) return [item];
-        const next = patch(item);
-        return next ? [next] : [];
-      }),
-    }));
+    const patchCandidate = (key: string, patch: (candidate: ModelGroupCandidate) => ModelGroupCandidate | null) =>
+      save((latest) => patchModelRouteCandidate(latest, route.id, key, patch));
     const commitCandidateSelection = async (key: string | undefined, selected: ModelGroupCandidate) => {
       const selectedKey = modelGroupCandidateKey(selected);
       const outcome: { value: 'applied' | 'duplicate' | 'full' | 'unavailable' } = { value: 'unavailable' };
@@ -834,11 +829,7 @@ function ModelGroupsSectionBody({ hideAccounts, scrollRef, focusProvider, focusR
                 <ReservePercentRow
                   key={route.id}
                   value={route.reservePercent}
-                  onChange={(next) => updateRoute(route.id, (current) => {
-                    const { reservePercent: _was, ...rest } = current;
-                    void _was;
-                    return next !== undefined ? { ...rest, reservePercent: next } : rest;
-                  })}
+                  onChange={(next) => save((latest) => setModelRouteReserve(latest, route.id, next))}
                 />
               </SettingsCard>
             </SettingsSection>

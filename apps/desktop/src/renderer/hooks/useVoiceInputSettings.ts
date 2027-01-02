@@ -168,6 +168,34 @@ export type VoiceInputShortcutUpdateResult =
     conflict?: 'composer-voice-input';
   };
 
+export async function saveVoiceInputShortcut(
+  shortcut: VoiceInputShortcut | null,
+): Promise<VoiceInputShortcutUpdateResult> {
+  if (
+    findComposerVoiceInputConflict(
+      getComposerSendShortcutPreference(),
+      shortcut,
+      window.electronAPI?.platform,
+    )
+  ) {
+    return {
+      ok: false,
+      conflict: 'composer-voice-input',
+      error: 'Voice Input shortcut conflicts with the Composer send shortcut',
+    };
+  }
+
+  try {
+    const result = await window.electronAPI.voiceInput.updateShortcutSetting(shortcut);
+    if (!result.ok) log.warn('voice input shortcut setting update failed:', result.error);
+    return result;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    log.warn('voice input shortcut setting update failed:', message);
+    return { ok: false, error: message };
+  }
+}
+
 export async function suspendVoiceInputGlobalShortcut(): Promise<{ ok: boolean; error?: string }> {
   return syncVoiceInputGlobalShortcut(null, { suspend: true });
 }
@@ -465,31 +493,7 @@ export function useVoiceInputSettings(): {
   }, []);
 
   const setShortcut = useCallback(
-    async (shortcut: VoiceInputShortcut | null): Promise<VoiceInputShortcutUpdateResult> => {
-      if (
-        findComposerVoiceInputConflict(
-          getComposerSendShortcutPreference(),
-          shortcut,
-          window.electronAPI?.platform,
-        )
-      ) {
-        return {
-          ok: false,
-          conflict: 'composer-voice-input',
-          error: 'Voice Input shortcut conflicts with the Composer send shortcut',
-        };
-      }
-
-      try {
-        const result = await window.electronAPI.voiceInput.updateShortcutSetting(shortcut);
-        if (!result.ok) log.warn('voice input shortcut setting update failed:', result.error);
-        return result;
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        log.warn('voice input shortcut setting update failed:', message);
-        return { ok: false, error: message };
-      }
-    },
+    (shortcut: VoiceInputShortcut | null) => saveVoiceInputShortcut(shortcut),
     [],
   );
 

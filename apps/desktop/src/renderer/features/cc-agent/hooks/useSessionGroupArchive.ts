@@ -1,9 +1,4 @@
-import {
-  PROJECT_ARCHIVE_CHANNEL,
-  type ProjectArchiveMember,
-  type ProjectArchiveOperation,
-  type ProjectArchiveReceipt,
-} from '../../../../shared/projectArchive';
+import type { ProjectArchiveMember } from '../../../../shared/projectArchive';
 import { isTaskListSession } from '@/lib/orcaSessionIdentity';
 import { projectDisplayLabelWithMachine } from '../lib/remoteProjectIdentity';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
@@ -11,7 +6,6 @@ import {
   getDataOwnerGeneration,
   isDataOwnerGenerationCurrent,
 } from '@/contexts/dataOwnerGeneration';
-import { invalidateLocalSessionReadFlight } from '@/lib/localSessionReadFlight';
 import {
   buildLocalRestoreIdentity,
   showBulkArchiveUndoToast,
@@ -32,7 +26,7 @@ import { emitRefresh } from '@/lib/sessionsBus';
 import { toast } from '@/lib/toast';
 import { createLogger } from '@/lib/logger';
 import type { ProjectNode } from '../lib/projectGrouping';
-import { readBindingActionState, type BindingActionTarget } from '../lib/sessionBindingAction';
+import { applyProjectArchive, archiveBlockReason, requestProjectArchive } from '../lib/projectArchive';
 import { isDeviceLinkWriteBlocked } from '../lib/remoteSessionWriteGuard';
 import {
   projectBulkArchiveActionForStatus,
@@ -46,12 +40,6 @@ import {
 } from '../lib/automationSidebarGrouping';
 
 const log = createLogger('SessionGroupArchive');
-
-async function archiveBlockReason(session: BindingActionTarget & { id: string }): Promise<'attached' | 'unavailable' | 'running' | null> {
-  const binding = await readBindingActionState(session.id, session);
-  if (binding !== 'unbound') return binding;
-  return makerChatStore.getRunningSnapshot().get(session.id)?.isRunning ? 'running' : null;
-}
 
 type SessionGroupArchiveScope =
   | { kind: 'project'; project: ProjectNode; removal?: {
@@ -130,29 +118,17 @@ export function useSessionGroupArchive({
       const deviceId = scope.kind === 'project' ? scope.project.deviceLinkDeviceId : null;
       const project = scope.kind === 'project' ? scope.project : null;
       const checkProjectBinding = project && !deviceId && window.electronAPI?.hostClientMode;
-      const invokeProject = async (operation: ProjectArchiveOperation) => {
-        if (!project) throw new Error('Missing archive project');
-        const request = {
-          ...operation,
-          directory: project.workingDir,
-          action: removal ? 'archiveOnRemoval' as const : action,
-          remoteHostId: project.remoteHostId,
-        };
-        if (deviceId) {
-          return window.electronAPI.deviceLink.invoke(deviceId, PROJECT_ARCHIVE_CHANNEL, [request]);
-        }
-        if (operation.operation !== 'preview') invalidateLocalSessionReadFlight();
-        try {
-          return await window.electronAPI.localDb.sessions.projectArchive(request);
-        } finally {
-          if (operation.operation !== 'preview') invalidateLocalSessionReadFlight();
-        }
+      const archiveTarget = project && {
+        directory: project.workingDir,
+        remoteHostId: project.remoteHostId,
+        deviceId,
+        action: removal ? 'archiveOnRemoval' as const : action,
       };
       let projectMembers: ProjectArchiveMember[] = [];
       let unverifiedRemoteMembers = 0;
-      if (project) {
+      if (archiveTarget) {
         try {
-          const preview = await invokeProject({ operation: 'preview' });
+          const preview = await requestProjectArchive(archiveTarget, { operation: 'preview' });
           if (!Array.isArray(preview)) throw new Error('Invalid project preview');
           if (!isDataOwnerGenerationCurrent(owner)) return;
           const known = new Map((deviceId ? remoteProjectsStore.getDeviceSessions(deviceId) : sessions)
@@ -197,23 +173,9 @@ export function useSessionGroupArchive({
           return;
         }
       }
-      const applyProject = async (id: string): Promise<ProjectArchiveReceipt> => {
-        const receipt = await invokeProject({ operation: 'apply', sessionId: id });
-        if (receipt === 'updated' && isDataOwnerGenerationCurrent(owner)) {
-          const nextStatus = action === 'archive' ? 'archived' : 'active';
-          if (deviceId) {
-            remoteProjectsStore.applyPatch(deviceId, id, { status: nextStatus });
-          } else {
-            patchLocal(id, { status: nextStatus });
-            if (nextStatus === 'archived') {
-              makerChatStore.closeSessionQuery(id, undefined, { onlyIfIdle: true });
-              makerChatStore.purgeSession(id);
-            }
-          }
-          if (nextStatus === 'archived') invalidateSessionScrollBookmark(id, deviceId);
-        }
-        return receipt as ProjectArchiveReceipt;
-      };
+      const applyProject = (id: string) => archiveTarget
+        ? applyProjectArchive(archiveTarget, id, owner, patchLocal)
+        : Promise.reject(new Error('Missing archive project'));
 
       const selection = selectProjectBulkArchiveCandidates(
         project ? [] : sessions,

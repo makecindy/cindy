@@ -69,6 +69,20 @@ function notifyListeners(): void {
   listeners.forEach((fn) => fn());
 }
 
+export function setMediaPreviewOpenPreference(next: MediaPreviewOpenPreference): void {
+  memoryValue = next;
+  try {
+    if (next === MEDIA_PREVIEW_OPEN_DEFAULT) {
+      localStorage.removeItem(MEDIA_PREVIEW_OPEN_STORAGE_KEY);
+    } else {
+      localStorage.setItem(MEDIA_PREVIEW_OPEN_STORAGE_KEY, next);
+      markMediaPreviewSidebarTipShown();
+    }
+  } catch {
+  }
+  notifyListeners();
+}
+
 export function useMediaPreviewOpenPreference(): {
   preference: MediaPreviewOpenPreference;
   isCustomized: boolean;
@@ -77,18 +91,8 @@ export function useMediaPreviewOpenPreference(): {
   const [preference, setState] = useState<MediaPreviewOpenPreference>(getMediaPreviewOpenPreference);
 
   const setPreference = useCallback((next: MediaPreviewOpenPreference) => {
-    memoryValue = next;
+    setMediaPreviewOpenPreference(next);
     setState(next);
-    try {
-      if (next === MEDIA_PREVIEW_OPEN_DEFAULT) {
-        localStorage.removeItem(MEDIA_PREVIEW_OPEN_STORAGE_KEY);
-      } else {
-        localStorage.setItem(MEDIA_PREVIEW_OPEN_STORAGE_KEY, next);
-        markMediaPreviewSidebarTipShown();
-      }
-    } catch {
-    }
-    notifyListeners();
   }, []);
 
   useEffect(() => {

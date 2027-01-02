@@ -52,6 +52,7 @@ import { searchGhostRuntimeMemories } from '../cindy-brain/index.js';
 import { getPiKernelManager } from '../agent-binaries/index.js';
 import { PiKernelError } from '../agent-binaries/pi-kernel-manager.js';
 import { manageAppSettings } from '../app-settings/sections.js';
+import { manageAppActions } from '../app-actions/index.js';
 import { importThemePackageFromTask } from '../local-themes/agent.js';
 import { manageAppModels } from '../app-settings/models.js';
 import { runProviderReadRequest } from './providerReadTools.js';
@@ -2946,6 +2947,20 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
             await assertCurrent();
             if (input.operation === 'update' || input.operation === 'reset') await assertTaskActionCurrent();
           });
+        }),
+      },
+      appActions: {
+        call: ({ callerSessionId, sessionInstanceId, ...input }, signal) => withAccountDataAccess(callerSessionId, async (assertCurrent) => {
+          const current = async () => {
+            await assertCurrent();
+            if (input.operation !== 'run') return;
+            await assertTaskActionCurrent();
+            if (callerSessionId && !deps.isCurrentLocalSessionInstance?.(callerSessionId, sessionInstanceId)) throw new Error('Task instance changed');
+          };
+          return manageAppActions(input, { assertCurrent: current, ...(signal ? { signal } : {}), ...(callerSessionId ? {
+            confirm: (label: string, args: Record<string, unknown>) =>
+              confirmTaskAction(callerSessionId, 'run_app_action', args, { server: 'cindy_helper', label: t(label) }, signal),
+          } : {}) });
         }),
       },
       appModels: {

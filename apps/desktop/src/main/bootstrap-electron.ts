@@ -554,6 +554,7 @@ import {
 import { isHostProfileAdopted } from '@cindy/maker-core/handover-gate';
 import { enrollDesktopOutboxRootOnLockAcquired } from './cindy-media/outboxEnrollmentCore.js';
 import { describeErrorChain } from './utils/errorChain.js';
+import { takeConfirmedAppAction } from './app-actions/confirmed';
 import { clearLegacyImagesFromWindow, createStorageIpcHandlers } from './cindy-media/storageIpc';
 import { registerLocalAgentConfirmationIpc, cancelLocalAgentConfirmations } from './local-agent/confirmation.js';
 import {
@@ -11471,7 +11472,7 @@ const registerIpcHandlers = () => {
     ipcMain.handle('cindy-media:legacy-images-clear', (event) =>
       runFixedDirectoryIpcAction('legacy-images-clear', async () => {
         assertTrustedAppRendererEvent(event);
-        return clearLegacyImagesFromWindow(hostClientMode, () => confirmFixedDirectoryClear(event, {
+        return clearLegacyImagesFromWindow(hostClientMode, async () => takeConfirmedAppAction('storage.clear-legacy-images') || confirmFixedDirectoryClear(event, {
           title: t('settings.about.storage.legacyImagesClearConfirmTitle'),
           message: t('settings.about.storage.legacyImagesClearConfirmDescription'),
           confirmButton: t('settings.about.storage.legacyImagesClearConfirmButton'),
@@ -11486,7 +11487,7 @@ const registerIpcHandlers = () => {
       runFixedDirectoryIpcAction('chat-attachments-clear', async () => {
         assertTrustedAppRendererEvent(event);
         const ownerScope = captureActiveChatAttachmentRoot();
-        const confirmed = await confirmFixedDirectoryClear(event, {
+        const confirmed = takeConfirmedAppAction('storage.clear-chat-attachments') || await confirmFixedDirectoryClear(event, {
           title: t('settings.about.storage.chatAttachmentsClearConfirmTitle'),
           message: t('settings.about.storage.chatAttachmentsClearConfirmDescription'),
           confirmButton: t('settings.about.storage.chatAttachmentsClearConfirmButton'),

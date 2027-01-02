@@ -15,7 +15,6 @@ import {
   forgetPendingRemotePrecreatedWorktree,
   getRemoteWorktreeCleanupPendingMessage,
   isRemotePrecreatedWorktreeOwnerChangedError,
-  recoverSinglePendingRemotePrecreatedWorktree,
   type PendingRemotePrecreatedWorktree,
 } from '@/features/cc-agent/remotePrecreatedWorktree';
 import { deviceDisplayName } from '@/lib/deviceName';
@@ -24,6 +23,7 @@ import { onRepositoryTrusted } from '@/lib/repositoryTrust';
 import { useRecentWorkdirs } from '@/hooks/useRecentWorkdirs';
 import { useWorktreeStorageVisibility } from '@/hooks/useWorktreeStorageVisibility';
 import { readWorktreeOverview } from '@/lib/worktreeStorageReads';
+import { cleanSafeWorktrees, recoverRemoteWorktree } from '@/lib/worktreeStorageActions';
 import { useTranslation } from 'react-i18next';
 import { ChevronDown, Folder, RefreshCw } from 'lucide-react';
 import type { DeviceNameSource } from '@cindy/maker-shared/device-list';
@@ -37,11 +37,9 @@ import { formatBytes } from '@/features/cc-agent/workdir-browse/lib/fileMeta';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 import {
-  cleanupWorktreeBatches,
   selectWorktreeCleanupFailureToastKey,
 } from '@/lib/worktreeCleanupBatches';
 import { shouldShowOpenPathError } from '../../../shared/openPathResult';
-import { addReclaimedWorktreeBytes } from '../../../shared/worktreeWorkspaceClutter';
 import type { WorktreeRecycleStatus } from '../../../shared/worktreeRecycle';
 import {
   DEFAULT_WORKTREE_AUTO_CLEANUP_POLICY,
@@ -195,24 +193,8 @@ export function WorktreeRecycleCard() {
       if (typeof cleanFn !== 'function' || targets.length === 0 || cleaningRepo !== null) return;
       setCleaningRepo(lockKey);
       try {
-        let totalRemoved = 0;
-        let totalBytes: number | null = 0;
-        let totalFailed = 0;
-        let totalBusy = 0;
-        let totalLockedFile = 0;
-        for (const repo of targets) {
-          const res = await cleanupWorktreeBatches(cleanFn, {
-            baseRepo: repo.baseRepo,
-            paths: repo.safePaths,
-            allowUnpushed: false,
-            deleteMergedBranches: policy.deleteMergedBranches,
-          });
-          totalRemoved += res.removedCount;
-          totalBytes = addReclaimedWorktreeBytes(totalBytes, res.reclaimedBytes);
-          totalFailed += res.failedCount;
-          totalBusy += res.busyCount;
-          totalLockedFile += res.lockedFileCount;
-        }
+        const { removedCount: totalRemoved, reclaimedBytes: totalBytes, failedCount: totalFailed, busyCount: totalBusy,
+          lockedFileCount: totalLockedFile } = await cleanSafeWorktrees(targets, policy.deleteMergedBranches);
         const failureToastKey = selectWorktreeCleanupFailureToastKey({
           failedCount: totalFailed,
           busyCount: totalBusy,
@@ -389,19 +371,6 @@ export function WorktreeRecycleCard() {
     }
   };
 
-  const recoverRemoteRecord = async (
-    record: PendingRemotePrecreatedWorktree,
-    isCurrent: () => boolean,
-  ) => {
-    const invokeRemote = window.electronAPI?.deviceLink?.invoke;
-    if (!invokeRemote) return null;
-    return recoverSinglePendingRemotePrecreatedWorktree({
-      record,
-      invoke: (channel, args) => invokeRemote(record.deviceId, channel, args),
-      isCurrent,
-    });
-  };
-
   const retryRemote = async (record: PendingRemotePrecreatedWorktree) => {
     if (controlBusy.current) return;
     if (!window.electronAPI?.deviceLink?.invoke) {
@@ -413,7 +382,7 @@ export function WorktreeRecycleCard() {
     controlBusy.current = true;
     setBusy(`remote:${remoteRecordKey(record)}`);
     try {
-      const result = await recoverRemoteRecord(record, isCurrent);
+      const result = await recoverRemoteWorktree(record, isCurrent);
       if (result?.recovered) {
         toast.success(t('settings.worktreeRecycle.remote.retrySuccess'));
       } else if (result) {
@@ -525,7 +494,7 @@ export function WorktreeRecycleCard() {
       for (const record of remoteRecords) {
         if (!isCurrent()) break;
         try {
-          const result = await recoverRemoteRecord(record, isCurrent);
+          const result = await recoverRemoteWorktree(record, isCurrent);
           if (!result?.recovered) hadError = true;
         } catch (err) {
           if (!isRemotePrecreatedWorktreeOwnerChangedError(err)) hadError = true;

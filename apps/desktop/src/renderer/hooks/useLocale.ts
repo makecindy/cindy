@@ -65,6 +65,21 @@ export function bootstrapInitialLocale(): SupportedLocale {
   return effectiveLocale;
 }
 
+const classicalStyleListeners = new Set<(context: ClassicalReplyStyleContext, next: ClassicalReplyStyleId) => void>();
+
+export function readClassicalReplyStyle(): ClassicalReplyStyleId {
+  const locale = getEffectiveLocale();
+  return readStoredClassicalStyle(classicalReplyStyleContextOf(locale)) ?? defaultClassicalReplyStyleFor(locale);
+}
+
+export function saveClassicalReplyStyle(
+  next: ClassicalReplyStyleId,
+  context: ClassicalReplyStyleContext = classicalReplyStyleContextOf(getEffectiveLocale()),
+): void {
+  writeStoredClassicalStyle(context, next);
+  classicalStyleListeners.forEach((listener) => listener(context, next));
+}
+
 export function LocaleProvider({ children, syncHostOnMount = false }: { children: ReactNode; syncHostOnMount?: boolean }) {
   const [locale, setLocaleState] = useState<LocalePreference>(readStoredLocale);
   const [effectiveLocale, setEffectiveLocale] = useState<SupportedLocale>(getEffectiveLocale);
@@ -77,11 +92,17 @@ export function LocaleProvider({ children, syncHostOnMount = false }: { children
 
   const setClassicalStyle = useCallback(
     (next: ClassicalReplyStyleId) => {
-      setStoredStyles((prev) => ({ ...prev, [styleContext]: next }));
-      writeStoredClassicalStyle(styleContext, next);
+      saveClassicalReplyStyle(next, styleContext);
     },
     [styleContext],
   );
+
+  useEffect(() => {
+    const listener = (context: ClassicalReplyStyleContext, next: ClassicalReplyStyleId) =>
+      setStoredStyles((prev) => ({ ...prev, [context]: next }));
+    classicalStyleListeners.add(listener);
+    return () => { classicalStyleListeners.delete(listener); };
+  }, []);
 
   useEffect(() => {
     syncClassicalStyle(classicalStyle);

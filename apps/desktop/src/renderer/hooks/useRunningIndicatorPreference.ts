@@ -148,3 +148,5 @@ export function useMatrixColorPreference(): {
   const [color, setColor] = usePreference(matrixColorStore);
   return { color, setColor };
 }
+
+export const runningIndicatorPreference = { read: () => styleStore.read(), write: (next: RunningIndicatorStyle) => styleStore.write(next) };

@@ -31404,5 +31404,379 @@
     "close": "关闭",
     "message": "窗口因内存不足已自动恢复，正在运行的任务已保留。",
     "return": "返回原任务"
+  },
+  "appActions": {
+    "account": {
+      "sign-out": {
+        "off": "退出登录，正在运行的任务会中断",
+        "on": "退出登录，正在运行的任务会中断。这台设备正在通过设备共享为他人执行任务。继续操作会中断这些任务。"
+      },
+      "switch": {
+        "off": "切换账号，正在运行的任务会中断",
+        "on": "切换账号，正在运行的任务会中断。这台设备正在通过设备共享为他人执行任务。继续操作会中断这些任务。"
+      },
+      "reset-avatar": "恢复默认头像"
+    },
+    "android-control": {
+      "update": "让 Cindy 运行这个 ADB 程序"
+    },
+    "app": {
+      "restart": "重启 Cindy，正在运行的任务会中断"
+    },
+    "away": {
+      "clear-cover": "移除隐私锁屏的封面图片"
+    },
+    "background-service": {
+      "update": "下次启动时切换到 Cindy 后台服务，切换后不能退回旧版"
+    },
+    "beta": {
+      "set": "加入 Beta 测试渠道"
+    },
+    "browser-control": {
+      "update": "允许 AI 使用我的浏览器或登录状态"
+    },
+    "builtin-tools": {
+      "update": "允许 AI 使用这个内置工具"
+    },
+    "cindy-ai": {
+      "disconnect": "断开 Cindy AI，并清除这台电脑上的密钥",
+      "rotate-key": "更换 Cindy AI 密钥，旧密钥立即失效"
+    },
+    "cloud-computer": {
+      "reboot": "重启这台云主机，上面的任务会中断",
+      "reconnect": "让这台云主机重新连接到我的账号",
+      "start": "开启这台云主机",
+      "stop": "关闭这台云主机，上面的任务会中断"
+    },
+    "codex-reset": {
+      "auto-use": "允许自动使用 Codex 额度重置",
+      "use": "使用一次 Codex 额度重置，不能撤销"
+    },
+    "collaboration": {
+      "update": "修改协同设置，可能同时运行更多任务"
+    },
+    "controller": {
+      "restore": "重新允许这台设备控制这台电脑",
+      "revoke": "不再允许这台设备控制这台电脑"
+    },
+    "database": {
+      "cleanup": "重启 Cindy，并永久删除已删除和长期归档任务的消息"
+    },
+    "device": {
+      "delete": "从我的设备里删除这台离线设备",
+      "end-remote-desktop": "结束这台设备上的远程桌面",
+      "restart": "重启这台设备",
+      "set-control": "允许这台电脑控制这台设备",
+      "set-route": "固定使用这条连接线路",
+      "set-wake-proxy": "允许这台设备帮忙唤醒这台电脑",
+      "shutdown": "关闭这台设备",
+      "sleep": "让这台设备休眠"
+    },
+    "device-share": {
+      "create": "生成邀请，让别人使用这台电脑上的这些文件夹",
+      "join": "接受这份设备共享邀请",
+      "revoke": "结束这份设备共享",
+      "update": "修改别人可以使用的文件夹和权限"
+    },
+    "discord-bot": {
+      "update-access": "允许 Discord 机器人在这里工作或让成员使用"
+    },
+    "engines": {
+      "install": "安装这个引擎",
+      "uninstall": "从这台电脑卸载这个引擎",
+      "update": "更新这个引擎，可能会重启 Cindy 并中断任务"
+    },
+    "feishu-groups": {
+      "update": "让飞书机器人不被 @ 也能回复群消息"
+    },
+    "group": {
+      "accept-invite": "加入这个群聊，或提交入群申请",
+      "add-companion": "把这位伙伴拉进群聊",
+      "ban-member": "把这位成员移出群聊，并禁止再加入",
+      "create-invite": "生成入群链接，拿到链接的人可以加入或申请",
+      "decide-join-request": "同意或拉黑这条入群申请",
+      "delete-local": "删除这个群和它的消息，不能恢复",
+      "delete-message": "删除这条群消息",
+      "dissolve": "解散这个群聊，所有成员都会失去它",
+      "hide-everywhere": "从我的所有设备上移除这个群，不会退群",
+      "leave": "退出这个群聊",
+      "remove-member": "把这位成员移出群聊",
+      "set-archived": {
+        "off": "取消归档这个群",
+        "on": "归档这个群，所有成员都不能再发消息"
+      },
+      "set-cindy-computer": "让 Cindy 在本群使用这台电脑",
+      "set-project": "让本群使用这个文件夹或代码仓库",
+      "set-role": "把这位成员设为群管理员",
+      "stop-round": "停止群里正在进行的回复",
+      "transfer-owner": "把群主转让给这位成员",
+      "unban-member": "允许这位成员重新加入群聊",
+      "update-companion": "放宽群成员使用这位伙伴的权限",
+      "update-join-rules": "放宽谁能加入或邀请别人进群",
+      "resume-companion": "恢复让群成员使用这位伙伴"
+    },
+    "im-chats": {
+      "resume-members": "恢复让群成员使用机器人",
+      "update": "放宽这个群聊可以使用的权限"
+    },
+    "im-defaults": {
+      "reset": "把机器人的默认模型和权限恢复默认，默认权限为自动",
+      "update": "放宽机器人新建任务的默认权限"
+    },
+    "im-models": {
+      "change-all": "更换所有机器人和已有任务使用的模型"
+    },
+    "instructions": {
+      "update": "修改自定义指令，以后的任务都会按它执行"
+    },
+    "labs": {
+      "update": "把新消息发送给向量模型，用于语义搜索"
+    },
+    "llamacpp": {
+      "cancel": "取消安装或下载，并删除未完成的部分",
+      "install": "下载并安装 llama.cpp",
+      "restart": "重启 llama.cpp，正在生成的内容会中断",
+      "stop": "停止 llama.cpp，正在生成的内容会中断"
+    },
+    "local-app": {
+      "revoke": "不再允许这个本机应用使用 Cindy"
+    },
+    "logs": {
+      "upload": "把最近的运行日志上传给 Cindy 团队"
+    },
+    "mcp": {
+      "delete": "删除这个外部工具和它的密钥",
+      "disconnect": "断开这个外部工具的账号授权"
+    },
+    "memory-care": {
+      "clear": "清空全部记忆，不能恢复",
+      "undo": "撤销这次记忆整理"
+    },
+    "network": {
+      "reset-credentials": "备份并重置这台电脑的连接凭据",
+      "set-agent-net": {
+        "off": "停用 Agent-Net，改用旧版连接",
+        "on": "改用 Agent-Net 连接设备"
+      },
+      "set-only-encrypted": {
+        "off": "允许不使用端到端加密的连接",
+        "on": "只允许端到端加密连接，不支持的设备会断开"
+      }
+    },
+    "new-task": {
+      "update": "让新任务默认使用完全访问权限"
+    },
+    "official-bots": {
+      "disconnect": "解除官方机器人与我的账号的关联",
+      "set-enabled": "打开这个官方机器人",
+      "slack-receive": "让这台电脑接收这个 Slack 工作区的消息",
+      "update": "更改所有官方机器人的默认项目",
+      "update-project": "放宽官方机器人在这个项目里的权限",
+      "use-this-device": "让这台电脑处理飞书官方机器人的消息"
+    },
+    "ollama": {
+      "cancel-download": "取消下载，并删除已下载的部分",
+      "delete-model": "从这台电脑删除这个模型",
+      "install": "下载并安装 Ollama"
+    },
+    "original-sessions": {
+      "open": "在 Cindy 里打开这段对话，之后的消息会写回原引擎"
+    },
+    "personal-bots": {
+      "connect": "让这个机器人在这台电脑上线",
+      "disconnect": "解绑这个机器人，并删除连接信息",
+      "update": "更改这个机器人的默认项目或微信同步"
+    },
+    "pi-extensions": {
+      "install": "安装这个 Pi 扩展",
+      "remove": "卸载这个 Pi 扩展",
+      "set-enabled": "启用这个 Pi 扩展",
+      "update": "更新这个 Pi 扩展"
+    },
+    "plugin-engine": {
+      "remote-access": "允许其他电脑使用这个插件引擎",
+      "update": "重新启用这个插件提供的引擎"
+    },
+    "plugin-markets": {
+      "add": "添加这个插件市场，以后可以从里面安装插件",
+      "choose-folder": "选择一个本机文件夹作为插件市场",
+      "remove": "移除这个插件市场"
+    },
+    "plugins": {
+      "set-enabled": "启用这个插件"
+    },
+    "privacy": {
+      "send-snapshot": "把当前诊断状态发送给 Cindy 团队",
+      "set-crash-diagnostics": "自动向 Cindy 发送崩溃与异常诊断",
+      "set-usage-statistics": "向 Cindy 发送使用统计"
+    },
+    "project": {
+      "set-archived": "归档这个项目的全部任务"
+    },
+    "provider": {
+      "disconnect": "断开这个供应商，退出登录或清除密钥",
+      "remote-access": "允许其他电脑和被分享的人使用这个供应商",
+      "run-location": "改为在另一台电脑上运行这个供应商的新任务"
+    },
+    "provider-import": {
+      "add": "导入这些供应商，并使用它们已保存的密钥"
+    },
+    "received-share": {
+      "accept-invitation": "接受邀请，对话内容会经过并保存在对方电脑上",
+      "join": "使用对方分享的供应商，对话内容会经过并保存在对方电脑上",
+      "leave": "不再使用对方分享的供应商",
+      "trust": "信任这个分享，任务读取密钥等敏感信息时不再询问"
+    },
+    "relay": {
+      "create-invite": "生成中转服务的邀请链接，拿到链接的人可以申请加入",
+      "decide": "同意这台设备使用我的中转服务",
+      "deploy": "在这台服务器上安装中转服务",
+      "forget": "从这台电脑移除这条中转记录",
+      "host-on-this-computer": "把这台电脑用作中转服务",
+      "join": "改用别人的中转服务",
+      "join-from-my-device": "改用我另一台设备上的中转服务",
+      "stop-sharing": "不再让这个账号使用我的中转服务",
+      "uninstall": "从服务器删除中转服务和它的数据",
+      "upgrade": "更新这台服务器上的中转服务",
+      "use-deployment": "改用我服务器上的中转服务",
+      "use-official": "改回官方中转，并停用这台电脑上的中转服务"
+    },
+    "remote-control": {
+      "disconnect": "断开正在控制这台电脑的设备",
+      "rejoin": "让这台电脑重新加入我的设备",
+      "set-enabled": {
+        "off": "关闭远程控制，并断开正在连接的设备",
+        "on": "允许我的其他设备控制这台电脑"
+      }
+    },
+    "remote-desktop": {
+      "disconnect": "断开正在使用的远程桌面",
+      "set-enabled": {
+        "off": "关闭远程桌面，并结束正在进行的连接",
+        "on": "允许我的其他设备查看和操作这台电脑的屏幕"
+      }
+    },
+    "remote-power": {
+      "set-enabled": "允许我的其他设备让这台电脑休眠、重启和关机"
+    },
+    "remote-terminal": {
+      "set-enabled": {
+        "off": "关闭远程终端，并结束正在使用的终端",
+        "on": "允许我的其他设备在这台电脑上使用终端"
+      }
+    },
+    "route": {
+      "alignment": {
+        "apply": "调整现有任务使用的模型来源"
+      },
+      "credits": "允许这个来源在配额用完后继续消耗点数"
+    },
+    "setup-migration": {
+      "apply": "从另一台电脑搬来这些设置、插件和供应商"
+    },
+    "share": {
+      "approve-request": "同意对方使用这个供应商",
+      "create-link": "生成分享链接，让别人申请使用这个供应商",
+      "custody": {
+        "update": {
+          "off": "停止由企业后台托管这个供应商",
+          "on": "把这个供应商托管给企业后台"
+        }
+      },
+      "decide-reshare": "同意对方通过电脑组使用我的供应商",
+      "member-limit": {
+        "update": "提高或取消对方的用量上限"
+      },
+      "own-limit": {
+        "update": "提高或取消我的其他电脑的用量上限"
+      },
+      "remove-member": "不再让对方使用，并停止对方正在运行的任务",
+      "run-limits": {
+        "reset": "把远程任务上限恢复默认",
+        "update": "修改这台电脑的远程任务上限或数据保留时间"
+      }
+    },
+    "shared-task": {
+      "close": "取消共享，访客会立即失去访问",
+      "create-invite": "生成共享任务的邀请，拿到邀请的人都能加入",
+      "join": "加入别人的共享任务",
+      "leave": "退出这个共享任务",
+      "remove-member": "把这位访客移出共享任务",
+      "set-guest-delegation": "允许访客把工作委派到我的其他任务",
+      "start": "共享这个任务，受邀的人能看到完整历史并发消息"
+    },
+    "skills": {
+      "delete": "卸载这个技能，文件会移到回收站",
+      "install": "安装这个技能",
+      "set-enabled": "启用这个技能",
+      "update": "更新这个技能"
+    },
+    "ssh-access": {
+      "add-key": "允许持有这把密钥的人登录这台电脑",
+      "end-sessions": "断开这台电脑上的全部 SSH 连接",
+      "remove-device": "不再允许这台设备通过 SSH 登录或远程控制这台电脑",
+      "remove-key": "移除这把 SSH 登录密钥",
+      "restore-default": "把 SSH 登录恢复为默认设置",
+      "set-enabled": {
+        "off": "关闭 SSH 登录，并断开正在使用的连接",
+        "on": "允许我的其他设备通过 SSH 登录这台电脑"
+      }
+    },
+    "ssh-host": {
+      "disconnect": "断开这台服务器，上面的任务会中断",
+      "install-agent": "在这台服务器上安装或更新这个引擎",
+      "sync-codex-login": "把这台电脑的 Codex 登录复制到服务器，并覆盖原有登录",
+      "uninstall-agent": "从这台服务器卸载这个引擎"
+    },
+    "storage": {
+      "clean": "删除无用的图片、媒体缓存和临时文件",
+      "clear-chat-attachments": "清空消息附件，旧消息里的附件可能打不开，不能恢复",
+      "clear-legacy-images": "清空旧版图片文件夹，影响这台电脑上的所有账号，不能恢复"
+    },
+    "task": {
+      "move": "把这个任务移到另一台电脑继续"
+    },
+    "telegram-bot": {
+      "update": "修改 Telegram 机器人的公开名字或群聊参与方式"
+    },
+    "themes": {
+      "remove-local": "删除这个本机主题"
+    },
+    "voice": {
+      "delete-voiceprint": "删除这台电脑上保存的声纹",
+      "update": "修改语音输入，录音或文字可能会发送到云端处理"
+    },
+    "voice-call": {
+      "reset": "把语音对话设置恢复默认",
+      "select-model": "更换语音对话使用的模型和音色",
+      "update": "修改语音对话，可能增加费用"
+    },
+    "voice-dictionary": {
+      "remove": "从语音词典删除这些词"
+    },
+    "voice-history": {
+      "delete": "删除语音识别记录",
+      "reset-usage": "把语音用量统计清零"
+    },
+    "voice-service": {
+      "clear-key": "清除语音识别服务的密钥",
+      "reset": "恢复默认语音识别服务，并清除已保存的密钥",
+      "update": "更换语音识别服务，录音会发送到新的服务"
+    },
+    "wallpaper": {
+      "import": "把本机上的这个文件设为自定义壁纸",
+      "remove-custom": "删除自定义壁纸"
+    },
+    "wecom-notice": {
+      "clear": "删除企业微信群通知的设置",
+      "set-enabled": "打开企业微信群通知",
+      "test": "向企业微信群发送这条测试消息"
+    },
+    "worktrees": {
+      "clean": "删除这个项目里闲置的 worktree",
+      "recycle-retry": "重新删除这个 worktree",
+      "remote-keep": "保留这个远程 worktree，并继续在这里创建任务",
+      "update-policy": "允许自动清理闲置的 worktree"
+    }
   }
 }

@@ -9,6 +9,16 @@ const log = createLogger('voice-input-model-selection');
 type ModelSelectionResult = VoiceInputModelSelectionResultData;
 type ModelSelectionPatch = Parameters<typeof window.electronAPI.voiceInput.setModelSelection>[0];
 
+export const DEFAULT_VOICE_SERVICE_PATCH: ModelSelectionPatch = {
+  serviceMode: null,
+  asrProvider: null,
+  customAsr: null,
+  customAsrApiKey: null,
+  refinerProvider: null,
+  refinerModel: null,
+  refinerProviderChain: null,
+};
+
 export function useVoiceInputModelSelection(): {
   ready: boolean;
   selection: ModelSelectionResult['selection'] | null;
@@ -118,15 +128,7 @@ export function useVoiceInputModelSelection(): {
   }, [applyPatch]);
 
   const resetToDefault = useCallback(async () => {
-    await applyPatch({
-      serviceMode: null,
-      asrProvider: null,
-      customAsr: null,
-      customAsrApiKey: null,
-      refinerProvider: null,
-      refinerModel: null,
-      refinerProviderChain: null,
-    });
+    await applyPatch(DEFAULT_VOICE_SERVICE_PATCH);
   }, [applyPatch]);
 
   return {

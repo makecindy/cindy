@@ -115,9 +115,23 @@ export function AppPreferenceControl() {
   useEffect(() => {
     const bridge = window.electronAPI?.appPreferenceControl;
     if (!bridge) return;
+    const cancelled = new Set<string>();
     return bridge.onRequest(async request => {
+      if (request.operation === 'cancel') {
+        if (request.cancelRequestId) cancelled.add(request.cancelRequestId);
+        for (const stale of [...cancelled].slice(0, -64)) cancelled.delete(stale);
+        return;
+      }
       if (!isDataOwnerPushStampCurrent(request.ownerStamp) || Date.now() > request.expiresAt) {
         bridge.reply({ requestId: request.requestId, ok: false }); return;
+      }
+      if (request.operation === 'app-action') {
+        const actions = await import('@/appActions').catch(() => undefined);
+        if (!actions || cancelled.has(request.requestId) || !isDataOwnerPushStampCurrent(request.ownerStamp) || Date.now() > request.expiresAt) {
+          bridge.reply({ requestId: request.requestId, ok: false }); return;
+        }
+        bridge.reply({ requestId: request.requestId, ok: true,
+          appAction: await (request.appAction?.preview ? actions.previewAppAction : actions.runAppAction)(request.appAction) }); return;
       }
       try {
         if (request.operation === 'refresh-themes') {

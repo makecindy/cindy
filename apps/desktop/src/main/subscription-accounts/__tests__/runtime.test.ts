@@ -3890,6 +3890,7 @@ describe('pooled Codex model discovery', () => {
       const source = setup(sub, ['default', 'imported']);
       const rediscover = createSubscriptionModelRediscovery({
         resolvePoolProvider: resolveSubscriptionPoolProvider, isCodexAccountProvider: () => false,
+        isXaiAccountProvider: () => false, xaiAccountState: () => ({ authenticated: false }), refreshXaiAccountModels: async () => false,
         codexAccountState: () => ({ authenticated: true }), getScopeKey: () => h.owner,
         refreshAgentLocalModels: (_agent, options) => refreshCodexSourceModels(options, next => source.agent.refreshLocalModels(next)),
       });

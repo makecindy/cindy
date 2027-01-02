@@ -52,7 +52,8 @@ import {
   type ProviderSharePendingRequest,
 } from './providerShareFormat';
 import { ProviderUsageSection, type ProviderUsageStatus } from './ProviderUsageSection';
-import { presentProviderShareApproval, publishProviderShareOwnerState, removeProviderSharePendingRequest } from './providerShareStore';
+import { decideProviderShareRequest } from './decideProviderShareRequest';
+import { presentProviderShareApproval, publishProviderShareOwnerState } from './providerShareStore';
 import { ShareAvatar } from './ShareAvatar';
 import type { ProviderShareMemberActions } from './ShareMemberControls';
 import { useShareTimeFormat } from './useShareTimeFormat';
@@ -274,8 +275,7 @@ export function ProviderShareManagePage({
     (item: ProviderSharePendingRequest, action: 'approve' | 'reject') =>
       withBusy(item.request.requestId, async () => {
         try {
-          await providerShareManagementCommand({ action, requestId: item.request.requestId }, deviceId);
-          removeProviderSharePendingRequest(item.request.requestId);
+          await decideProviderShareRequest(action, item.request.requestId, deviceId);
           toast.success(
             action === 'approve'
               ? t('providerShare.toast.approved', { name: item.request.displayName, provider: providerName })

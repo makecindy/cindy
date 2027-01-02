@@ -12,13 +12,12 @@ import { ErrorNotice } from '@/components/ui/error-notice';
 import { Spinner } from '@/components/ui/spinner';
 import { GhostInstallConsentContent } from '@/cindy-brain/GhostInstallConsentHost';
 import { useDialogExit } from '@/hooks/useDialogExit';
-import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerIdCurrent } from '@/contexts/dataOwnerGeneration';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import {
   isDeviceLinkDirectoryStopped,
   isDeviceLinkPermissionDeniedError,
 } from '@/features/device-link/deviceLinkDirectoryGuard';
 import { closeFirstRunGuide, getFirstRunGuideState } from '@/features/first-run-guide/firstRunGuideStore';
-import { createCustomProvider } from '@/lib/customProviders';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 import { extractIpcError } from '@/utils/ipcError';
@@ -32,9 +31,8 @@ import {
   type SetupMigrationSecretRef,
   type SetupMigrationSource,
 } from '../../../shared/setupMigration';
-import { applyRendererItems } from './applyRendererItems';
+import { applySelectedSetup, previewSetup } from './applySetup';
 import { BUILTIN_KEY_NAMES, openChecklistRoute } from './checklistTargets';
-import { applyPortableRendererPrefs, resolveRendererPrefsItem } from './rendererPrefs';
 import {
   SetupMigrationChecklist,
   checklistItemTitle,
@@ -259,12 +257,9 @@ function SetupMigrationDialogBody({
       const seq = ++readSeqRef.current;
       setPhase('reading');
       setReadError(null);
-      (options?.forceRefresh ? api.preview(target, { forceRefresh: true }) : api.preview(target))
-        .then((next) => {
+      (options?.forceRefresh ? previewSetup(target, { forceRefresh: true }) : previewSetup(target))
+        .then((nextPlan) => {
           if (!mountedRef.current || readSeqRef.current !== seq) return;
-          const nextPlan: SetupMigrationPlan = next.rendererPrefs
-            ? { ...next, rendererPrefs: resolveRendererPrefsItem(next.rendererPrefs) }
-            : next;
           busyRef.current = false;
           setPlan(nextPlan);
           setSelected(new Set(defaultSelection(nextPlan)));
@@ -291,7 +286,7 @@ function SetupMigrationDialogBody({
           setPhase('source');
         });
     },
-    [api, initialDeviceId, initialSourceName, sources, loadSources],
+    [initialDeviceId, initialSourceName, sources, loadSources],
   );
 
   useEffect(() => {
@@ -428,72 +423,35 @@ function SetupMigrationDialogBody({
     setApplyError(null);
     setRetryError(null);
     const keys = options?.keysOverride ?? selectableKeys.filter((key) => selected.has(key));
-    const keySet = new Set(keys);
     setItemPhases(new Map(keys.map((key) => [key, 'pending' as ItemPhase])));
     const mark = (key: string, next: ItemPhase) =>
       setItemPhases((previous) => new Map(previous).set(key, next));
     let activeConfirmKey: string | null = null;
-    const stop = api.onProgress((progress) => {
-      if (progress.planId !== activePlan.planId) return;
-      if (progress.confirmCode) {
-        activeConfirmKey = progress.key;
-        mark(progress.key, progress.phase);
-        setConfirm({ key: progress.key, code: progress.confirmCode, deadlineAt: progress.confirmDeadlineAt });
-      } else if (progress.phase === 'running' && activeConfirmKey === progress.key) {
-        activeConfirmKey = null;
-        mark(progress.key, 'pending');
-        setConfirm((current) => (current?.key === progress.key ? null : current));
-      } else {
-        mark(progress.key, progress.phase);
-        if (activeConfirmKey === progress.key) activeConfirmKey = null;
-        setConfirm((current) => (current?.key === progress.key ? null : current));
-      }
-    });
-    const collected: SetupMigrationResult[] = [];
-    let nextChecklist = activePlan.checklist;
-    let handledKeys: ReadonlySet<string> = new Set();
-    const owner = getDataOwnerGeneration();
-    let planRejected: string | null = null;
     try {
-      const response = await api.apply({ planId: activePlan.planId, keys, approvedPluginKeys });
-      collected.push(...response.results);
-      nextChecklist = response.checklist;
-      handledKeys = new Set(response.handledKeys ?? []);
+      const applied = await applySelectedSetup(activePlan, keys, approvedPluginKeys, (progress) => {
+        if (progress.confirmCode) {
+          activeConfirmKey = progress.key;
+          mark(progress.key, progress.phase);
+          setConfirm({ key: progress.key, code: progress.confirmCode, deadlineAt: progress.confirmDeadlineAt });
+        } else if (progress.phase === 'running' && activeConfirmKey === progress.key) {
+          activeConfirmKey = null;
+          mark(progress.key, 'pending');
+          setConfirm((current) => (current?.key === progress.key ? null : current));
+        } else {
+          mark(progress.key, progress.phase);
+          if (activeConfirmKey === progress.key) activeConfirmKey = null;
+          setConfirm((current) => (current?.key === progress.key ? null : current));
+        }
+      }, () => setConfirm(null));
+      setResults(applied.results);
+      setPrefsChanged((prev) => prev || applied.prefsChanged);
+      setChecklist(applied.checklist);
     } catch (error) {
-      planRejected = extractIpcError(error)?.code ?? 'FAILED';
-      setApplyError(planRejected);
-    } finally {
-      stop();
-      setConfirm(null);
+      const code = extractIpcError(error)?.code ?? 'FAILED';
+      setApplyError(code);
+      setResults(keys.map((key) => ({ key, outcome: 'failed', code })));
+      setChecklist(activePlan.checklist);
     }
-    if (planRejected) {
-      for (const key of keys) collected.push({ key, outcome: 'failed', code: planRejected });
-      setResults(collected);
-      setChecklist(nextChecklist);
-      busyRef.current = false;
-      setPhase('done');
-      notifySetupMigrationStateChanged();
-      return;
-    }
-    const renderer = await applyRendererItems(
-      activePlan,
-      new Set([...keySet].filter((key) => !handledKeys.has(key))),
-      {
-        isCurrent: () => isDataOwnerIdCurrent(owner),
-        createProvider: (config) => createCustomProvider(config, {}),
-        createMcpServer: (config) => window.electronAPI.maker.createCustomMcpServer(config),
-        setBuiltinTool: (id, enabled) => window.electronAPI.maker.plugins.setEnabled(id, enabled),
-        setRemoteControl: (enabled) => window.electronAPI.deviceLink.setEnabled(enabled),
-        setKeepAwake: (enabled) => window.electronAPI.deviceLink.setKeepAwake(enabled),
-        applyPrefs: (values) => applyPortableRendererPrefs(values),
-      },
-      (progress) => mark(progress.key, progress.phase),
-      { completed: collected.length, total: keys.length },
-    );
-    collected.push(...renderer.results);
-    setResults(collected);
-    setPrefsChanged((prev) => prev || renderer.prefsChanged);
-    setChecklist(nextChecklist);
     busyRef.current = false;
     setPhase('done');
     notifySetupMigrationStateChanged();
@@ -602,11 +560,8 @@ function SetupMigrationDialogBody({
     setRetryingFailed(true);
     setRetryError(null);
     try {
-      const next = await api.preview(plan.source.deviceId, { forceRefresh: true });
+      const nextPlan = await previewSetup(plan.source.deviceId, { forceRefresh: true });
       if (!mountedRef.current) return;
-      const nextPlan: SetupMigrationPlan = next.rendererPrefs
-        ? { ...next, rendererPrefs: resolveRendererPrefsItem(next.rendererPrefs) }
-        : next;
       const readyKeys = new Set(defaultSelection(nextPlan));
       const retryKeys = new Set([...failedKeys].filter((key) => readyKeys.has(key)));
       const retryingSecrets = retryKeys.has(SETUP_MIGRATION_SECRETS_KEY);

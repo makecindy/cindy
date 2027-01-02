@@ -14,7 +14,6 @@ import { useLogout } from '@/hooks/useLogout';
 import { useSignInToCindy } from '@/hooks/useSignInToCindy';
 import { toast } from '@/lib/toast';
 import { DeviceIconEditorDialog, type DeviceIconEditorTarget } from '../DeviceIconEditorDialog';
-import { forgetDeviceCustomIcon } from '../deviceIconStore';
 import { forgetSeenDevice } from '../deviceSeenRegistry';
 import {
   closeDeviceStatusModal,
@@ -51,7 +50,6 @@ export function useStatusActions(sources: StatusActionSources): { actions: Statu
   const { requestDelete, dialog: deleteDialog } = useDeleteDeviceDialog(async (deviceId) => {
     const removed = await s.remove(deviceId);
     if (removed) {
-      forgetDeviceCustomIcon(deviceId);
       forgetSeenDevice(accountKey, deviceId);
       selectDeviceStatusPage('this-device');
       showDeviceStatusList();

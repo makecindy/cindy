@@ -102,6 +102,7 @@ const routeCandidate = z.union([
     agent: z.enum(['claude-code', 'codex', 'pi', 'acp']).describe('acp = 插件引擎（providerId 为 list_available_models.plugin_engines[].provider_id）。'),
     providerId: z.string().trim().min(1).max(256), model: z.string().trim().min(1).max(256).describe('型号 id；插件引擎可传 default 由引擎选择。'),
     agentDeviceId: sourceLocation.optional(), accountId: sourceAccount.optional(), ...candidateKnobs,
+    allowCredits: z.literal(true).optional().describe('get 返回时表示允许用额度；原样回传即可，保存时以现有设置为准，不能在这里开启或关闭。'),
   }),
   z.strictObject({
     mergedRouteId: routeId.describe('整个合并供应商在某个模型上的那一条：取 list_available_models.merged_provider_routes[].id 或 get 返回的 models[].mergedRouteId。'),

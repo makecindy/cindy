@@ -85,17 +85,45 @@ export async function readProjectsWithOwnModel(api: Api): Promise<string[]> {
   return projectsWithOwnModel([HOOK_CHAT_WORKSPACE_ALIAS, ...Object.keys(hook.workspaces)], prefs.prefs, entries);
 }
 
+export async function saveImProjectModel(api: Api, workspace: string, choice: ImModelChoice, assertCurrent?: () => void): Promise<void> {
+  assertCurrent?.();
+  await api.hookControl.setSharedProjectPrefs(workspace, {
+    agentKind: choice.agentKind, model: choice.model, effort: choice.effort,
+  });
+  assertCurrent?.();
+  await api.hookControl.setWorkspaceProviderSource({
+    channel: SHARED,
+    teamId: null,
+    workspace,
+    providerId: choice.providerId,
+    agentDeviceId: choice.agentDeviceId,
+    modelGroup: choice.modelGroup,
+  });
+}
+
 export async function changeAllImModels(
   api: Api,
   choice: ImModelChoice,
   bots: readonly ImBotTarget[],
   labels: { defaults: string; chat: string; tasks: string },
+  assertCurrent?: () => void,
 ): Promise<ImChangeAllResult> {
   const result: ImChangeAllResult = { failed: [], unsupported: [], tasks: 0 };
+  let accountChanged: unknown;
+  const ensureCurrent = assertCurrent && (() => {
+    try {
+      assertCurrent();
+    } catch (error) {
+      accountChanged = error;
+      throw error;
+    }
+  });
   const attempt = async (name: string, run: () => Promise<unknown>) => {
+    ensureCurrent?.();
     try {
       await run();
-    } catch {
+    } catch (error) {
+      if (accountChanged) throw accountChanged;
       result.failed.push(name);
     }
   };
@@ -111,6 +139,7 @@ export async function changeAllImModels(
           return;
         }
       }
+      ensureCurrent?.();
       await api.maker.imDefaultSettingsSet(patch, channel);
     });
   }
@@ -119,26 +148,18 @@ export async function changeAllImModels(
   await attempt(labels.chat, async () => { projects = await readProjectsWithOwnModel(api); });
   for (const workspace of projects) {
     await attempt(workspace === HOOK_CHAT_WORKSPACE_ALIAS ? labels.chat : workspace, async () => {
-      await api.hookControl.setSharedProjectPrefs(workspace, {
-        agentKind: choice.agentKind, model: choice.model, effort: choice.effort,
-      });
-      await api.hookControl.setWorkspaceProviderSource({
-        channel: SHARED,
-        teamId: null,
-        workspace,
-        providerId: choice.providerId,
-        agentDeviceId: choice.agentDeviceId,
-        modelGroup: choice.modelGroup,
-      });
+      await saveImProjectModel(api, workspace, choice, ensureCurrent);
     });
   }
   if (result.failed.length > 0) return result;
 
   await attempt(labels.tasks, async () => {
     const updated = new Set<string>(bots.filter(({ name }) => !result.unsupported.includes(name)).map(({ channel }) => channel));
+    ensureCurrent?.();
     const { tasks } = await api.maker.imExistingTasksList();
     const reached = tasks.filter((task) => !(task.personal && task.workspace === null) || updated.has(task.channel));
     const apart = reached.filter((task) => !task.followsDefault).map((task) => task.sessionId);
+    ensureCurrent?.();
     if (apart.length > 0) await api.maker.imExistingTasksFollowDefault(apart);
     result.tasks = reached.length;
   });

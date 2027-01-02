@@ -1460,7 +1460,7 @@ interface ElectronAPI {
     loadPluginFont?: (role: string) => Promise<{ family: string; bytes: ArrayBuffer }>;
     onWallpaperPlaylistChanged: (listener: () => void) => () => void;
     wallpaperPlaylist: (action: import('../shared/wallpaperPlaylist').PlaylistAction) => Promise<import('../shared/wallpaperPlaylist').WallpaperPlaylist>;
-    importWallpaper: () => Promise<import('../shared/appearanceSettings').AppearanceSettings | null>;
+    importWallpaper: (file?: string) => Promise<import('../shared/appearanceSettings').AppearanceSettings | null>;
     ensureWallpaperVideo?: (id: import('../shared/appearanceSettings').WallpaperId) => Promise<string | null>;
     ensureWallpaperImage?: (id: import('../shared/appearanceSettings').WallpaperId) => Promise<string | null>;
     onWallpaperDownloadProgress?: (callback: (progress: import('../shared/appearanceSettings').WallpaperDownloadProgress) => void) => () => void;

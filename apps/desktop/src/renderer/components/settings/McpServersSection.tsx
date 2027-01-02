@@ -12,6 +12,7 @@ import {
   type DataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
 import { createOwnerScopedLruCache } from '@/lib/ownerScopedCache';
+import { mcpEditRequest } from '@/lib/mcpEditRequest';
 import {
   authorizeCustomMcpServer,
   deleteCustomMcpServer,
@@ -251,6 +252,15 @@ export function McpServersSection() {
       off();
     };
   }, [refetch, owner]);
+
+  const editRequest = useSyncExternalStore(mcpEditRequest.subscribe, mcpEditRequest.read);
+  const loadedServers = state.owner === owner ? state.servers : null;
+  useEffect(() => {
+    if (!editRequest || loadedServers === null) return;
+    const config = dialog ? undefined : loadedServers.find((server) => server.id === editRequest.id);
+    if (config) setDialog({ mode: 'edit', config });
+    editRequest.settle(config !== undefined);
+  }, [dialog, editRequest, loadedServers]);
 
   const handleAuthorize = useCallback(
     async (config: CustomMcpConfig) => {

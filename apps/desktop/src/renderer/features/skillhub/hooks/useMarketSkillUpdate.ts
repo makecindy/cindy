@@ -3,10 +3,9 @@ import { useTranslation } from 'react-i18next';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { toast } from '@/lib/toast';
 import { marketLocalCopies } from '../lib/marketLocalCopies';
-import { invalidate as invalidateInfo } from '../lib/infoDedupe';
+import { installLocalSkillUpdate } from '../lib/localSkillUpdate';
 import { semverCompare } from '../versionUtils';
 import type { MarketSkill } from './useMarketList';
-import { invalidateHash } from './useSkillFolderHash';
 import { refresh } from './useSkillhub';
 import { useSkillhubTarget } from '../SkillhubTargetContext';
 
@@ -41,22 +40,10 @@ export function useMarketSkillUpdate() {
       if (!local?.registryEntry?.version
         || semverCompare(skill.latestVersion, local.registryEntry.version) <= 0) return;
 
-      const result = await window.electronAPI.skillhub.install({
-        name: skill.name,
-        version: skill.latestVersion,
-        catalogScope: skill.catalogScope,
-        installPath: local.absolutePath,
-        force: true,
-        skipBackup: false,
-      });
+      const result = await installLocalSkillUpdate(local.absolutePath, skill, () => isDataOwnerGenerationCurrent(owner));
       if (!isDataOwnerGenerationCurrent(owner)) return;
       if (result.success) {
-        invalidateHash(local.absolutePath);
-        invalidateInfo(skill.name, skill.catalogScope);
-        await refresh();
-        if (isDataOwnerGenerationCurrent(owner)) {
-          toast.success(t('skillhub.detail.updatedToast', { name: skill.name, version: result.version }));
-        }
+        toast.success(t('skillhub.detail.updatedToast', { name: skill.name, version: result.version }));
       } else if (result.errorCode !== 'CANCELLED') {
         toast.error(t('skillhub.marketCard.updateFailed'));
       }

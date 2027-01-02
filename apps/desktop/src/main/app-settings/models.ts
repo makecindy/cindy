@@ -1,6 +1,7 @@
 import { manageAppPreferences } from './preferences.js';
-import { isModelVisible } from '@cindy/model-providers';
+import { isModelVisible, type AgentKind } from '@cindy/model-providers';
 import type { AppModelsRequest } from '@cindy/mcps';
+import { isBuiltinRefreshableProviderId } from '../../shared/providerModelRefresh.js';
 import type { registerProviderHandlers } from '../maker-ipc/providerHandlers.js';
 import { manageProviderConnection, type RequestProviderSecret } from './connections.js';
 import { parseMediaInvocationGuide } from '../../shared/mediaInvocation.js';
@@ -207,6 +208,11 @@ export async function manageAppModels(input: AppModelsRequest, assertCurrent: ()
   if (input.operation === 'provider') {
     const change = input.change;
     await guard();
+    if (change.action === 'visibility' || change.action === 'resetVisibility') {
+      const known = (await api.list(false)).providers.some(provider => provider.id === change.providerId);
+      await guard();
+      if (!known) return { scope: 'local', ok: false, errorCode: 'PROVIDER_NOT_FOUND', message: '没有这个供应商，未做任何修改。请先用 list_model_providers 核对 providerId。' };
+    }
     switch (change.action) {
       case 'subscriptionAccounts': {
         const { parseSubscriptionAccountCommand } = await import('../subscription-accounts/commands.js');
@@ -222,9 +228,24 @@ export async function manageAppModels(input: AppModelsRequest, assertCurrent: ()
         disabled: change.disabled, ...(change.modelIds ? { modelIds: change.modelIds } : {}) }); break;
       case 'resetVisibility': await api.visibility({ providerId: change.providerId, kind: 'reset' }); break;
       case 'rediscover': {
+        const connection = isBuiltinRefreshableProviderId(change.providerId)
+          ? null : await api.connections.get(change.providerId);
+        await guard();
+        if (connection && !connection.auth?.native) {
+          const agents = Object.keys(connection.runtimes) as AgentKind[];
+          const connections: Array<Record<string, unknown>> = [];
+          for (const agent of agents) connections.push({ agent, ...await manageProviderConnection(
+            { action: 'refreshModels', providerId: change.providerId, agent }, api.connections, guard, async () => null) });
+          if (!connections.length || connections.some(result => result.ok !== true))
+            return { scope: 'local', ok: false, errorCode: 'MODEL_DISCOVERY_FAILED',
+              message: '型号没有全部刷新成功；请按 connections 中每个 Agent 的结果说明，不要当作已更新。', connections };
+          break;
+        }
         const result = await api.rediscover(change.providerId);
         await guard();
-        if (!result.ok) return { scope: 'local', ...result };
+        if (!result.ok) return { scope: 'local', ...('unsupported' in result
+          ? { errorCode: 'MODEL_DISCOVERY_UNSUPPORTED', message: '没有执行刷新：找不到这个供应商，或它没有可刷新的型号列表。请先核对 providerId。' }
+          : { errorCode: 'MODEL_DISCOVERY_FAILED', message: '没有取到新的型号列表；当前显示的仍是上次的结果。' }), ...result };
         break;
       }
     }

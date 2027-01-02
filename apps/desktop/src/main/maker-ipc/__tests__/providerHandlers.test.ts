@@ -407,7 +407,7 @@ describe('local API configuration import IPC', () => {
     await Promise.all([first, overlapping]);
     await expect(harness.invoke(MAKER_INVOKE.PROVIDER_IMPORT_CONFIRM, item.importId)).rejects.toThrow(/MUTATION_CANCELLED/);
     expect(approveDestination).toHaveBeenCalledTimes(1);
-    expect(approveDestination).toHaveBeenCalledWith(expect.anything(), baseUrl);
+    expect(approveDestination).toHaveBeenCalledWith(expect.anything(), baseUrl, item.importId);
     expect(deps.fetchModels).not.toHaveBeenCalled();
     expect(deps.storeCustomProviderHeaders).not.toHaveBeenCalled();
     expect(await listCustomProviders()).toHaveLength(0);
@@ -1247,8 +1247,12 @@ describe('provider:models-rediscover handler', () => {
       const harness = new IpcHarness();
       const codexAccountState = vi.fn((id: string) => ({ authenticated: id === 'extra-codex' }));
       const refreshAgentLocalModels = vi.fn(async () => true);
+      const refreshXaiAccountModels = vi.fn(async () => true);
       const deps = makeDeps({
         rediscoverModels: createSubscriptionModelRediscovery({
+          isXaiAccountProvider: (id) => id.endsWith('-xai'),
+          xaiAccountState: (id) => ({ authenticated: id === 'extra-xai' }),
+          refreshXaiAccountModels,
           resolvePoolProvider: (id) => id === 'claude-pool' ? { kind: 'anthropic' }
             : id === 'codex-pool' ? { kind: 'openai' } : null,
           isCodexAccountProvider: (id) => id.endsWith('-codex') || id === 'codex-pool',
@@ -1261,9 +1265,23 @@ describe('provider:models-rediscover handler', () => {
       return {
         rediscover: (id: string) => harness.invoke(MAKER_INVOKE.PROVIDER_MODELS_REDISCOVER, id),
         switchOwner: () => { generation++; },
-        refreshAgentLocalModels, codexAccountState, refreshBuiltinModels: deps.refreshBuiltinModels,
+        refreshAgentLocalModels, refreshXaiAccountModels, codexAccountState, refreshBuiltinModels: deps.refreshBuiltinModels,
       };
     }
+
+    it('queries the selected standalone xAI account and reports when nothing was refreshed', async () => {
+      const h = setup();
+      await expect(h.rediscover('extra-xai')).resolves.toEqual({ ok: true });
+      expect(h.refreshXaiAccountModels).toHaveBeenCalledExactlyOnceWith('extra-xai');
+      expect(h.refreshAgentLocalModels).not.toHaveBeenCalled();
+      h.refreshXaiAccountModels.mockResolvedValueOnce(false);
+      await expect(h.rediscover('extra-xai')).rejects.toThrow(/INTERNAL/);
+      h.refreshXaiAccountModels.mockImplementationOnce(async () => { h.switchOwner(); return true; });
+      await expect(h.rediscover('extra-xai')).rejects.toThrow(/INTERNAL/);
+      h.refreshXaiAccountModels.mockClear();
+      await expect(h.rediscover('offline-xai')).resolves.toMatchObject({ ok: false, failure: { kind: 'unauthorized' } });
+      expect(h.refreshXaiAccountModels).not.toHaveBeenCalled();
+    });
 
     it('queries the selected standalone Codex account even without a built-in login', async () => {
       const h = setup();
@@ -1302,7 +1320,7 @@ describe('provider:models-rediscover handler', () => {
 
     it('does not send unrelated custom providers to Codex', async () => {
       const h = setup();
-      await expect(h.rediscover('custom-api')).resolves.toEqual({ ok: true });
+      await expect(h.rediscover('custom-api')).resolves.toEqual({ ok: false, unsupported: true });
       expect(h.codexAccountState).not.toHaveBeenCalled();
       expect(h.refreshAgentLocalModels).not.toHaveBeenCalled();
     });

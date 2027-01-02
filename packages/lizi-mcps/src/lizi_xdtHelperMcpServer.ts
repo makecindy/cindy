@@ -24,6 +24,7 @@ import { registerProviderSharingTools, type ProviderSharingCallbacks } from './x
 import { registerProviderSettingsTools, type ProviderSettingsCallbacks } from './xdt-helper/provider_settings.js';
 import { registerSubscriptionUsageTools, type SubscriptionUsageCallbacks } from './xdt-helper/subscription_usage.js';
 import { registerAppSettingsTools, type AppSettingsCallbacks } from './xdt-helper/app_settings.js';
+import { registerAppActionTools, type AppActionsCallbacks } from './xdt-helper/app_actions.js';
 import { registerThemePackageTool, type ThemePackageCallbacks } from './xdt-helper/theme_packages.js';
 import { registerGithubTools, type GithubToolCallbacks } from './xdt-helper/github.js';
 import { registerMcpSetupTool, type McpSetupCallback } from './xdt-helper/mcp_setup.js';
@@ -623,6 +624,7 @@ export interface XdtHelperMcpDeps {
   botSkills?: BotSkillCallbacks;
   teammateProjects?: TeammateProjectsCallback;
   appSettings?: AppSettingsCallbacks;
+  appActions?: AppActionsCallbacks;
   themePackages?: ThemePackageCallbacks;
   piRuntime?: PiRuntimeCallbacks;
   modelSettings?: AppModelsCallbacks;
@@ -1068,6 +1070,7 @@ function createXdtHelperCore(
   }
   if (deps.sessionToolCatalog) registerSessionToolCatalogTools(registry, deps.sessionToolCatalog, () => resolveLiziMcpSessionContext(sessionCtx));
   if (deps.appSettings) registerAppSettingsTools(registry, deps.appSettings, () => resolveLiziMcpSessionContext(sessionCtx));
+  if (deps.appActions) registerAppActionTools(registry, deps.appActions, () => resolveLiziMcpSessionContext(sessionCtx));
   if (deps.themePackages) registerThemePackageTool(registry, deps.themePackages, () => resolveLiziMcpSessionContext(sessionCtx));
   if (deps.appModels && !sessionCtx.remoteHostId) registerAppDefaultModelTools(registry, {
     getSessionContext: () => resolveLiziMcpSessionContext(sessionCtx),

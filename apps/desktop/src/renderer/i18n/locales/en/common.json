@@ -31619,5 +31619,379 @@
     "close": "Close",
     "message": "The window recovered automatically after an out-of-memory error. Work in progress was kept.",
     "return": "Return to original work"
+  },
+  "appActions": {
+    "account": {
+      "sign-out": {
+        "off": "Sign out and interrupt running sessions",
+        "on": "Sign out and interrupt running sessions. Other users are running commands on this shared computer. Continuing will interrupt those commands."
+      },
+      "switch": {
+        "off": "Switch accounts and interrupt running sessions",
+        "on": "Switch accounts and interrupt running sessions. Other users are running commands on this shared computer. Continuing will interrupt those commands."
+      },
+      "reset-avatar": "Restore default avatar"
+    },
+    "android-control": {
+      "update": "Let Cindy run this ADB program"
+    },
+    "app": {
+      "restart": "Restart Cindy and interrupt running sessions"
+    },
+    "away": {
+      "clear-cover": "Remove the privacy lock cover image"
+    },
+    "background-service": {
+      "update": "Switch to the Cindy background service at next launch, with no way back to an older version"
+    },
+    "beta": {
+      "set": "Join the Beta channel"
+    },
+    "browser-control": {
+      "update": "Let AI use my browser or its signed-in accounts"
+    },
+    "builtin-tools": {
+      "update": "Let AI use this built-in tool"
+    },
+    "cindy-ai": {
+      "disconnect": "Disconnect Cindy AI and clear its key from this computer",
+      "rotate-key": "Replace the Cindy AI key and invalidate the old one immediately"
+    },
+    "cloud-computer": {
+      "reboot": "Restart this cloud computer and interrupt its sessions",
+      "reconnect": "Reconnect this cloud computer to my account",
+      "start": "Start this cloud computer",
+      "stop": "Shut down this cloud computer and interrupt its sessions"
+    },
+    "codex-reset": {
+      "auto-use": "Allow Codex limit resets to be used automatically",
+      "use": "Use one Codex limit reset, which cannot be undone"
+    },
+    "collaboration": {
+      "update": "Change collaboration settings, which may run more sessions at once"
+    },
+    "controller": {
+      "restore": "Let this device control this computer again",
+      "revoke": "Stop this device from controlling this computer"
+    },
+    "database": {
+      "cleanup": "Restart Cindy and permanently delete messages from deleted and long-archived sessions"
+    },
+    "device": {
+      "delete": "Delete this offline device from my devices",
+      "end-remote-desktop": "End the remote desktop on this device",
+      "restart": "Restart this device",
+      "set-control": "Let this computer control this device",
+      "set-route": "Always use this connection route",
+      "set-wake-proxy": "Let this device wake this computer",
+      "shutdown": "Shut down this device",
+      "sleep": "Put this device to sleep"
+    },
+    "device-share": {
+      "create": "Create an invitation that lets others use these folders on this computer",
+      "join": "Accept this device sharing invitation",
+      "revoke": "End this device sharing",
+      "update": "Change which folders and permissions others can use"
+    },
+    "discord-bot": {
+      "update-access": "Let the Discord bot work here or let members use it"
+    },
+    "engines": {
+      "install": "Install this engine",
+      "uninstall": "Uninstall this engine from this computer",
+      "update": "Update this engine, which may restart Cindy and interrupt sessions"
+    },
+    "feishu-groups": {
+      "update": "Let the Feishu bot reply in groups without being mentioned"
+    },
+    "group": {
+      "accept-invite": "Join this group or ask to join",
+      "add-companion": "Add this Buddy to the group",
+      "ban-member": "Remove this member and block them from rejoining",
+      "create-invite": "Create a group link that lets anyone with it join or ask to join",
+      "decide-join-request": "Approve this join request or block the person",
+      "delete-local": "Permanently delete this group and its messages",
+      "delete-message": "Delete this group message",
+      "dissolve": "Dissolve this group for everyone",
+      "hide-everywhere": "Remove this group from all my devices without leaving it",
+      "leave": "Leave this group",
+      "remove-member": "Remove this member from the group",
+      "set-archived": {
+        "off": "Unarchive this group",
+        "on": "Archive this group and stop everyone from sending messages"
+      },
+      "set-cindy-computer": "Let Cindy use this computer for this group",
+      "set-project": "Let this group use this folder or repository",
+      "set-role": "Make this member a group admin",
+      "stop-round": "Stop the replies in progress in this group",
+      "transfer-owner": "Transfer group ownership to this member",
+      "unban-member": "Let this member rejoin the group",
+      "update-companion": "Give group members broader access to this Buddy",
+      "update-join-rules": "Let more people join or invite others to this group",
+      "resume-companion": "Let group members use this Buddy again"
+    },
+    "im-chats": {
+      "resume-members": "Let group members use the bot again",
+      "update": "Give this group chat broader permissions"
+    },
+    "im-defaults": {
+      "reset": "Restore default models and permissions for bots, with permissions set to automatic",
+      "update": "Give sessions created by bots broader default permissions"
+    },
+    "im-models": {
+      "change-all": "Change the model used by all bots and chat sessions"
+    },
+    "instructions": {
+      "update": "Change the custom instructions that all future sessions follow"
+    },
+    "labs": {
+      "update": "Send new messages to an embedding model for semantic search"
+    },
+    "llamacpp": {
+      "cancel": "Cancel the installation or download and delete unfinished files",
+      "install": "Download and install llama.cpp",
+      "restart": "Restart llama.cpp and interrupt anything being generated",
+      "stop": "Stop llama.cpp and interrupt anything being generated"
+    },
+    "local-app": {
+      "revoke": "Stop this local app from using Cindy"
+    },
+    "logs": {
+      "upload": "Upload recent logs to the Cindy team"
+    },
+    "mcp": {
+      "delete": "Delete this external tool and its keys",
+      "disconnect": "Disconnect the account used by this external tool"
+    },
+    "memory-care": {
+      "clear": "Permanently clear all memories",
+      "undo": "Undo this memory cleanup"
+    },
+    "network": {
+      "reset-credentials": "Back up and reset this computer's connection credentials",
+      "set-agent-net": {
+        "off": "Stop using Agent-Net and return to the older connection",
+        "on": "Connect devices with Agent-Net"
+      },
+      "set-only-encrypted": {
+        "off": "Allow connections without end-to-end encryption",
+        "on": "Allow only end-to-end encrypted connections and disconnect devices that do not support them"
+      }
+    },
+    "new-task": {
+      "update": "Give new sessions full access by default"
+    },
+    "official-bots": {
+      "disconnect": "Unlink the official bot from my account",
+      "set-enabled": "Turn on this official bot",
+      "slack-receive": "Receive messages from this Slack workspace on this computer",
+      "update": "Change the default project for all official bots",
+      "update-project": "Give the official bot broader permissions in this project",
+      "use-this-device": "Handle messages for the official Feishu bot on this computer"
+    },
+    "ollama": {
+      "cancel-download": "Cancel the download and delete what has been downloaded",
+      "delete-model": "Delete this model from this computer",
+      "install": "Download and install Ollama"
+    },
+    "original-sessions": {
+      "open": "Open this conversation in Cindy and write new messages back to its original engine"
+    },
+    "personal-bots": {
+      "connect": "Bring this bot online on this computer",
+      "disconnect": "Disconnect this bot and delete its connection details",
+      "update": "Change this bot’s default project or WeChat sync"
+    },
+    "pi-extensions": {
+      "install": "Install this Pi extension",
+      "remove": "Uninstall this Pi extension",
+      "set-enabled": "Turn on this Pi extension",
+      "update": "Update this Pi extension"
+    },
+    "plugin-engine": {
+      "remote-access": "Let other computers use this plugin engine",
+      "update": "Turn this plugin’s engine back on"
+    },
+    "plugin-markets": {
+      "add": "Add this plugin market so plugins can be installed from it",
+      "choose-folder": "Choose a local folder to use as a plugin market",
+      "remove": "Remove this plugin market"
+    },
+    "plugins": {
+      "set-enabled": "Turn on this plugin"
+    },
+    "privacy": {
+      "send-snapshot": "Send the current diagnostic status to the Cindy team",
+      "set-crash-diagnostics": "Automatically send crash and error diagnostics to Cindy",
+      "set-usage-statistics": "Send usage statistics to Cindy"
+    },
+    "project": {
+      "set-archived": "Archive every session in this project"
+    },
+    "provider": {
+      "disconnect": "Disconnect this provider by signing out or clearing its key",
+      "remote-access": "Let other computers and people you share with use this provider",
+      "run-location": "Run new sessions for this provider on another computer"
+    },
+    "provider-import": {
+      "add": "Import these providers and use their saved keys"
+    },
+    "received-share": {
+      "accept-invitation": "Accept this invitation, with conversations passing through and stored on their computer",
+      "join": "Use this shared provider, with conversations passing through and stored on their computer",
+      "leave": "Stop using this shared provider",
+      "trust": "Trust this share and stop asking before sessions read keys and other sensitive information"
+    },
+    "relay": {
+      "create-invite": "Create a relay invitation link that lets anyone with it ask to join",
+      "decide": "Let this device use my relay service",
+      "deploy": "Install the relay service on this server",
+      "forget": "Remove this relay record from this computer",
+      "host-on-this-computer": "Use this computer as a relay service",
+      "join": "Use someone else's relay service",
+      "join-from-my-device": "Use the relay service on my other device",
+      "stop-sharing": "Stop this account from using my relay service",
+      "uninstall": "Delete the relay service and its data from the server",
+      "upgrade": "Update the relay service on this server",
+      "use-deployment": "Use the relay service on my server",
+      "use-official": "Return to the official relay and stop the relay service on this computer"
+    },
+    "remote-control": {
+      "disconnect": "Disconnect devices controlling this computer",
+      "rejoin": "Add this computer back to my devices",
+      "set-enabled": {
+        "off": "Turn off remote control and disconnect connected devices",
+        "on": "Let my other devices control this computer"
+      }
+    },
+    "remote-desktop": {
+      "disconnect": "Disconnect the current remote desktop",
+      "set-enabled": {
+        "off": "Turn off remote desktop and end open connections",
+        "on": "Let my other devices view and control this screen"
+      }
+    },
+    "remote-power": {
+      "set-enabled": "Let my other devices sleep, restart and shut down this computer"
+    },
+    "remote-terminal": {
+      "set-enabled": {
+        "off": "Turn off remote terminal and end open terminals",
+        "on": "Let my other devices use a terminal on this computer"
+      }
+    },
+    "route": {
+      "alignment": {
+        "apply": "Change the model source used by existing sessions"
+      },
+      "credits": "Allow this source to keep spending credits after its quota runs out"
+    },
+    "setup-migration": {
+      "apply": "Bring these settings, plugins and providers over from another computer"
+    },
+    "share": {
+      "approve-request": "Let this person use this provider",
+      "create-link": "Create a share link that lets others ask to use this provider",
+      "custody": {
+        "update": {
+          "off": "Stop your organization from hosting this provider",
+          "on": "Let your organization host this provider"
+        }
+      },
+      "decide-reshare": "Let this person use my provider through a provider group",
+      "member-limit": {
+        "update": "Raise or remove this person's usage limit"
+      },
+      "own-limit": {
+        "update": "Raise or remove the usage limit for my other computers"
+      },
+      "remove-member": "Remove this person's access and stop their running sessions",
+      "run-limits": {
+        "reset": "Restore default remote session limits",
+        "update": "Change remote session limits or data retention on this computer"
+      }
+    },
+    "shared-task": {
+      "close": "Stop sharing and end guest access immediately",
+      "create-invite": "Create a shared session invitation that lets anyone with it join",
+      "join": "Join someone else’s shared session",
+      "leave": "Leave this shared session",
+      "remove-member": "Remove this guest from the shared session",
+      "set-guest-delegation": "Let guests delegate work to my other sessions",
+      "start": "Share this session so invited people can read its full history and send messages"
+    },
+    "skills": {
+      "delete": "Uninstall this Skill and move its files to the Trash",
+      "install": "Install this Skill",
+      "set-enabled": "Turn on this Skill",
+      "update": "Update this Skill"
+    },
+    "ssh-access": {
+      "add-key": "Let anyone with this key sign in to this computer",
+      "end-sessions": "Disconnect all SSH connections to this computer",
+      "remove-device": "Stop this device from using SSH or remote control on this computer",
+      "remove-key": "Remove this SSH key",
+      "restore-default": "Restore the default SSH access setting",
+      "set-enabled": {
+        "off": "Turn off SSH access and disconnect open connections",
+        "on": "Let my other devices sign in to this computer over SSH"
+      }
+    },
+    "ssh-host": {
+      "disconnect": "Disconnect this server and interrupt its sessions",
+      "install-agent": "Install or update this engine on this server",
+      "sync-codex-login": "Copy this computer's Codex sign-in to the server and replace the existing one",
+      "uninstall-agent": "Uninstall this engine from this server"
+    },
+    "storage": {
+      "clean": "Delete unused images, cached media and temporary files",
+      "clear-chat-attachments": "Permanently clear chat attachments, so some files in old messages may no longer open",
+      "clear-legacy-images": "Permanently clear the legacy image folder for every account on this computer"
+    },
+    "task": {
+      "move": "Move this session to another computer and continue there"
+    },
+    "telegram-bot": {
+      "update": "Change the Telegram bot's public name or how it joins group chats"
+    },
+    "themes": {
+      "remove-local": "Delete this local theme"
+    },
+    "voice": {
+      "delete-voiceprint": "Delete the voiceprint saved on this computer",
+      "update": "Change voice input, which may send audio or text to the cloud"
+    },
+    "voice-call": {
+      "reset": "Restore default voice chat settings",
+      "select-model": "Change the model and voice used for voice chat",
+      "update": "Change voice chat settings, which may cost more"
+    },
+    "voice-dictionary": {
+      "remove": "Delete these words from the voice dictionary"
+    },
+    "voice-history": {
+      "delete": "Delete voice input history",
+      "reset-usage": "Reset voice usage statistics to zero"
+    },
+    "voice-service": {
+      "clear-key": "Clear the speech recognition service key",
+      "reset": "Restore the default speech recognition service and clear its saved key",
+      "update": "Change the speech recognition service, which will receive your audio"
+    },
+    "wallpaper": {
+      "import": "Use this file from this computer as the custom wallpaper",
+      "remove-custom": "Delete the custom wallpaper"
+    },
+    "wecom-notice": {
+      "clear": "Delete the WeCom group notification settings",
+      "set-enabled": "Turn on WeCom group notifications",
+      "test": "Send this test message to the WeCom group"
+    },
+    "worktrees": {
+      "clean": "Delete idle worktrees in this project",
+      "recycle-retry": "Try deleting this worktree again",
+      "remote-keep": "Keep this remote worktree and allow new sessions there",
+      "update-policy": "Allow idle worktrees to be cleaned up automatically"
+    }
   }
 }

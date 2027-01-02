@@ -236,3 +236,18 @@ export async function bootstrapChatEmbeddingFromMain(): Promise<void> {
 export const __testing = {
   normalizeSnapshot,
 };
+
+export async function saveChatEmbedding(next: boolean | null): Promise<'saved' | 'superseded'> {
+  const token = beginChatEmbeddingMutation(next ?? undefined);
+  const owner = { dataOwnerId: token.dataOwnerId, ownerGeneration: token.ownerGeneration };
+  try {
+    const settings = next === null
+      ? await window.electronAPI.maker.chatEmbeddingReset(owner)
+      : await window.electronAPI.maker.chatEmbeddingSet(next, owner);
+    return completeChatEmbeddingMutation(token, settings) ? 'saved' : 'superseded';
+  } catch (error) {
+    if (!rollbackChatEmbeddingMutation(token)) return 'superseded';
+    void refreshChatEmbeddingFromMain();
+    throw error;
+  }
+}

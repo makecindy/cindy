@@ -1389,7 +1389,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     onWallpaperPlaylistChanged: createIpcFanOut('appearance-settings:wallpaper-playlist-changed'),
     wallpaperPlaylist: (action: import('../shared/wallpaperPlaylist').PlaylistAction): Promise<import('../shared/wallpaperPlaylist').WallpaperPlaylist> =>
       ipcRenderer.invoke('appearance-settings:wallpaper-playlist', action),
-    importWallpaper: () => ipcRenderer.invoke('appearance-settings:import-wallpaper'),
+    importWallpaper: (file?: string) => ipcRenderer.invoke('appearance-settings:import-wallpaper', file),
     ...createWallpaperAssetsBridge(),
     removeWallpaper: () => ipcRenderer.invoke('appearance-settings:remove-wallpaper'),
     getSync: (): AppearanceSettings | null => appearanceSettingsInfo,

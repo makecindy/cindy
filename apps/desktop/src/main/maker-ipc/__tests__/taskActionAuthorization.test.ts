@@ -150,6 +150,23 @@ describe('Host task action authorization', () => {
     }
     expect(write).not.toHaveBeenCalled();
   });
+  it('keeps app actions, including private reads, to the person who owns the turn', async () => {
+    const actions = [['window.read', {}], ['window.update', { menuBar: true }], ['wallpaper.remove-custom', {}]] as const;
+    const request = (action: string, args: unknown) => ({ ...call('run_app_action'), args: { action, args } });
+    const guest = fixture();
+    const effect = vi.fn(async () => 'done');
+    for (const [action, args] of actions)
+      expect(await withToolCallAuthority(guest.authorize, request(action, args), effect), action).toMatchObject({ isError: true });
+    expect(effect).not.toHaveBeenCalled();
+    const owner = fixture(true);
+    for (const [action, args] of [...actions, ['window.updates', {}], ['window.update', { menuBars: true }]] as const)
+      expect(await withToolCallAuthority(owner.authorize, request(action, args), effect), action).toBe('done');
+    expect(owner.confirm.mock.calls).toEqual([
+      ['companion', 'run_app_action', { action: 'window.update', args: { menuBar: true } }],
+      ['companion', 'run_app_action', { action: 'window.updates', args: {} }],
+      ['companion', 'run_app_action', { action: 'window.update', args: { menuBars: true } }],
+    ]);
+  });
   it('admits workspace relocation mutations while keeping preview and status read-only', async () => {
     const h = fixture();
     for (const action of ['preview', 'status']) {
@@ -669,6 +686,22 @@ function scheduledFixture() {
 }
 
 describe('Owner-delegated scheduled task actions', () => {
+  it('lets an automation use app actions only within the permission of its own task, never for a shared-task guest', async () => {
+    const request = { ...call('run_app_action'), args: { action: 'voice-history.read', args: {} } };
+    const effect = vi.fn(async () => 'done');
+    const h = scheduledFixture();
+    h.activeInput.permission = { permissionMode: 'auto', planModeEnabled: false, isCurrent: () => true };
+    expect(await withToolCallAuthority(h.authorize, request, effect)).toBe('done');
+    h.activeInput.permission = { permissionMode: 'auto', planModeEnabled: true, isCurrent: () => true };
+    h.runtime.stablePlanModeState.enabled = true;
+    expect(await withToolCallAuthority(h.authorize, request, effect)).toMatchObject({ isError: true });
+    h.runtime.stablePlanModeState.enabled = false;
+    h.activeInput.permission = { permissionMode: 'auto', planModeEnabled: false, isCurrent: () => true };
+    h.caller.source = 'shared';
+    expect(await withToolCallAuthority(h.authorize, request, effect)).toMatchObject({ isError: true });
+    expect(effect).toHaveBeenCalledOnce();
+  });
+
   const scheduledSend = () => ({
     ...call('send_to_session'),
     args: { target_session_id: 'target', message: 'Dispatch the new PR feedback' },

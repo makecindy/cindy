@@ -31406,5 +31406,379 @@
     "close": "關之",
     "message": "視窗因記憶體不足已自動恢復，正在執行的工作已保留。",
     "return": "返回原差事"
+  },
+  "appActions": {
+    "account": {
+      "sign-out": {
+        "off": "辭出登入，方行之差事將中斷",
+        "on": "辭出登入，方行之差事將中斷。此機正為他人代行差事，若繼續，所行將止。"
+      },
+      "switch": {
+        "off": "易帳號，方行之差事將中斷",
+        "on": "易帳號，方行之差事將中斷。此機正為他人代行差事，若繼續，所行將止。"
+      },
+      "reset-avatar": "復預設頭像"
+    },
+    "android-control": {
+      "update": "令 Cindy 執行此 ADB 程式"
+    },
+    "app": {
+      "restart": "重啟 Cindy，方行之差事將中斷"
+    },
+    "away": {
+      "clear-cover": "移除隱私畫面之封面圖"
+    },
+    "background-service": {
+      "update": "下次啟時改用 Cindy 後臺服務，既改則不可返舊版"
+    },
+    "beta": {
+      "set": "入 Beta 試行之道"
+    },
+    "browser-control": {
+      "update": "許 AI 用我之瀏覽器或其登入之態"
+    },
+    "builtin-tools": {
+      "update": "許 AI 用此內置之器"
+    },
+    "cindy-ai": {
+      "disconnect": "斷 Cindy AI，並清此機之金鑰",
+      "rotate-key": "易 Cindy AI 金鑰，舊鑰即刻失效"
+    },
+    "cloud-computer": {
+      "reboot": "重啟此雲機，其上差事將中斷",
+      "reconnect": "令此雲機重連我之帳號",
+      "start": "啟此雲機",
+      "stop": "關此雲機，其上差事將中斷"
+    },
+    "codex-reset": {
+      "auto-use": "許自動用 Codex 限額重置",
+      "use": "用一次 Codex 限額重置，不可撤"
+    },
+    "collaboration": {
+      "update": "改協同之設，同時方行之差事或增"
+    },
+    "controller": {
+      "restore": "復許此裝置控此機",
+      "revoke": "不復許此裝置控此機"
+    },
+    "database": {
+      "cleanup": "重啟 Cindy，並永刪已刪及久封差事之訊"
+    },
+    "device": {
+      "delete": "自我之裝置中刪此離線裝置",
+      "end-remote-desktop": "終此裝置上之遠端桌面",
+      "restart": "重啟此裝置",
+      "set-control": "許此機控此裝置",
+      "set-route": "恆用此連線路線",
+      "set-wake-proxy": "許此裝置助喚醒此機",
+      "shutdown": "關此裝置",
+      "sleep": "令此裝置休眠"
+    },
+    "device-share": {
+      "create": "立邀請，許人用此機之此數目錄",
+      "join": "受此共用裝置之邀",
+      "revoke": "終此共用裝置",
+      "update": "改他人可用之目錄與權柄"
+    },
+    "discord-bot": {
+      "update-access": "許 Discord 機器人於此處事，或許成員用之"
+    },
+    "engines": {
+      "install": "裝此引擎",
+      "uninstall": "自此機卸除此引擎",
+      "update": "更此引擎，或將重啟 Cindy 而中斷差事"
+    },
+    "feishu-groups": {
+      "update": "令飛書機器人不待 @ 亦可答群訊"
+    },
+    "group": {
+      "accept-invite": "入此群議，或呈入群之請",
+      "add-companion": "引此同伴入群議",
+      "ban-member": "移此人出群議，並禁其復入",
+      "create-invite": "立入群之鏈，得鏈者可入或請入",
+      "decide-join-request": "准此入群之請，或禁其人",
+      "delete-local": "刪此群及其言談之錄，不可復原",
+      "delete-message": "刪此群訊",
+      "dissolve": "解散此群議，諸成員皆失之",
+      "hide-everywhere": "自我諸裝置移除此群，然不退群",
+      "leave": "退出此群議",
+      "remove-member": "移此人出群議",
+      "set-archived": {
+        "off": "解此群之封存",
+        "on": "封存此群，諸成員皆不復能發訊"
+      },
+      "set-cindy-computer": "令 Cindy 於本群用此機",
+      "set-project": "令本群用此目錄或程式碼倉庫",
+      "set-role": "立此人為執事",
+      "stop-round": "止群中方行之答覆",
+      "transfer-owner": "以群主讓渡予此人",
+      "unban-member": "許此人重入群議",
+      "update-companion": "寬群中成員用此同伴之權柄",
+      "update-join-rules": "寬入群及邀人入群之限",
+      "resume-companion": "復許群中成員用此同伴"
+    },
+    "im-chats": {
+      "resume-members": "復許群中成員用機器人",
+      "update": "寬此群議可用之權柄"
+    },
+    "im-defaults": {
+      "reset": "機器人之常例模型與權柄復歸原設，權柄為自動",
+      "update": "寬機器人新立差事之常例權柄"
+    },
+    "im-models": {
+      "change-all": "易諸機器人及言談差事所用之模型"
+    },
+    "instructions": {
+      "update": "改自訂指令，此後差事皆依之而行"
+    },
+    "labs": {
+      "update": "以新訊送向量模型，供語義檢索"
+    },
+    "llamacpp": {
+      "cancel": "罷裝設或取下，並刪未竟之部分",
+      "install": "取下並裝 llama.cpp",
+      "restart": "重啟 llama.cpp，方生成之內容將中斷",
+      "stop": "止 llama.cpp，方生成之內容將中斷"
+    },
+    "local-app": {
+      "revoke": "不復許此本機應用用 Cindy"
+    },
+    "logs": {
+      "upload": "上呈近日日誌於 Cindy 諸人"
+    },
+    "mcp": {
+      "delete": "刪此外器及其金鑰",
+      "disconnect": "斷此外器之帳號授權"
+    },
+    "memory-care": {
+      "clear": "盡清記憶，不可復原",
+      "undo": "復舊此番記憶之理輯"
+    },
+    "network": {
+      "reset-credentials": "備存而後重置此機之連線憑據",
+      "set-agent-net": {
+        "off": "罷用 Agent-Net，復用舊版連線",
+        "on": "改以 Agent-Net 連裝置"
+      },
+      "set-only-encrypted": {
+        "off": "許不用端對端加密之連線",
+        "on": "唯許端對端加密之連線，不支援之裝置將斷"
+      }
+    },
+    "new-task": {
+      "update": "令新差事常例授以全權"
+    },
+    "official-bots": {
+      "disconnect": "解官方機器人與我帳號之繫",
+      "set-enabled": "啟此官方機器人",
+      "slack-receive": "令此機收此 Slack 工作區之訊",
+      "update": "更諸官方機器人之預設之案",
+      "update-project": "寬官方機器人於此案之權柄",
+      "use-this-device": "令此機處飛書官方機器人之訊"
+    },
+    "ollama": {
+      "cancel-download": "罷取下，並刪已取之部分",
+      "delete-model": "自此機刪此模型",
+      "install": "取下並裝 Ollama"
+    },
+    "original-sessions": {
+      "open": "啟此對談於 Cindy，其後之言復書於原引擎"
+    },
+    "personal-bots": {
+      "connect": "令此機器人於此機上線",
+      "disconnect": "解繫此機器人，並刪其連線之訊",
+      "update": "更此機器人之預設之案或微信同步"
+    },
+    "pi-extensions": {
+      "install": "納此 Pi 擴充",
+      "remove": "卸此 Pi 擴充",
+      "set-enabled": "啟此 Pi 擴充",
+      "update": "更此 Pi 擴充"
+    },
+    "plugin-engine": {
+      "remote-access": "許他機用此法器引擎",
+      "update": "復啟此法器所供之引擎"
+    },
+    "plugin-markets": {
+      "add": "增此法器市集，日後可自其中納法器",
+      "choose-folder": "擇一本機目錄為法器市集",
+      "remove": "除此法器市集"
+    },
+    "plugins": {
+      "set-enabled": "啟此法器"
+    },
+    "privacy": {
+      "send-snapshot": "以今之診斷狀態送 Cindy 團隊",
+      "set-crash-diagnostics": "崩潰與異常之診斷自動送 Cindy",
+      "set-usage-statistics": "向 Cindy 送使用統計"
+    },
+    "project": {
+      "set-archived": "盡封存此專案之差事"
+    },
+    "provider": {
+      "disconnect": "斷此供方，辭出登入或清其金鑰",
+      "remote-access": "許他機及受分享者用此供方",
+      "run-location": "改令此供方之新差事行於他機"
+    },
+    "provider-import": {
+      "add": "引入諸供方，並用其所存金鑰"
+    },
+    "received-share": {
+      "accept-invitation": "受此邀請，言談將經對方之機並存於彼處",
+      "join": "用彼所分享之供方，言談將經其機並存於彼處",
+      "leave": "不復用彼所分享之供方",
+      "trust": "信此分享，差事讀金鑰等機要時不復問"
+    },
+    "relay": {
+      "create-invite": "立驛站邀請連結，得鏈者皆可請入",
+      "decide": "許此裝置用我之驛站",
+      "deploy": "於此伺服器裝設驛站",
+      "forget": "自此機除此驛站之錄",
+      "host-on-this-computer": "以此機為驛站",
+      "join": "改用他人之驛站",
+      "join-from-my-device": "改用我另一裝置之驛站",
+      "stop-sharing": "不復許此帳號用我之驛站",
+      "uninstall": "自伺服器刪驛站及其資料",
+      "upgrade": "更新此伺服器之驛站",
+      "use-deployment": "改用我伺服器上之驛站",
+      "use-official": "復用官驛，並罷此機之驛站"
+    },
+    "remote-control": {
+      "disconnect": "斷方控此機之裝置",
+      "rejoin": "令此機重入我之裝置",
+      "set-enabled": {
+        "off": "閉遠端控制，並斷方連之裝置",
+        "on": "許我他裝置控此機"
+      }
+    },
+    "remote-desktop": {
+      "disconnect": "斷方用之遠端桌面",
+      "set-enabled": {
+        "off": "閉遠端桌面，並終方行之連線",
+        "on": "許我他裝置觀而操此機之屏"
+      }
+    },
+    "remote-power": {
+      "set-enabled": "許我他裝置令此機休眠、重啟與關機"
+    },
+    "remote-terminal": {
+      "set-enabled": {
+        "off": "閉遠端終端，並終方用之終端",
+        "on": "許我他裝置用此機之終端"
+      }
+    },
+    "route": {
+      "alignment": {
+        "apply": "更現有差事所用之模型所出"
+      },
+      "credits": "許此源於限額既盡後續耗籌"
+    },
+    "setup-migration": {
+      "apply": "自他機遷來此諸設定、法器與供方"
+    },
+    "share": {
+      "approve-request": "許其用此供方",
+      "create-link": "立分享之鏈，許人請用此供方",
+      "custody": {
+        "update": {
+          "off": "罷企業臺署代管此供方",
+          "on": "以此供方託付企業臺署"
+        }
+      },
+      "decide-reshare": "許其經機組用我之供方",
+      "member-limit": {
+        "update": "增或除其耗用上限"
+      },
+      "own-limit": {
+        "update": "增或除我他機之耗用上限"
+      },
+      "remove-member": "不復許其用，並止其方行之差事",
+      "run-limits": {
+        "reset": "遠端差事上限復歸常例",
+        "update": "改此機遠端差事之上限或資料存留之期"
+      }
+    },
+    "shared-task": {
+      "close": "罷共享，賓即不得入",
+      "create-invite": "製共事之邀請，得之者皆可入",
+      "join": "入他人之共事",
+      "leave": "退此共事",
+      "remove-member": "移此賓出共事",
+      "set-guest-delegation": "許賓委事於我之他差事",
+      "start": "共享此差事，受邀者可覽全史並寄言"
+    },
+    "skills": {
+      "delete": "卸此技藝，其卷移入垃圾桶",
+      "install": "納此技藝",
+      "set-enabled": "啟此技藝",
+      "update": "更此技藝"
+    },
+    "ssh-access": {
+      "add-key": "許持此鑰者登入此機",
+      "end-sessions": "斷盡此機之 SSH 連線",
+      "remove-device": "不復許此裝置以 SSH 登入或遠端控制此機",
+      "remove-key": "除此 SSH 登入金鑰",
+      "restore-default": "SSH 登入復歸常例之設",
+      "set-enabled": {
+        "off": "閉 SSH 登入，並斷方用之連線",
+        "on": "許我他裝置以 SSH 登入此機"
+      }
+    },
+    "ssh-host": {
+      "disconnect": "斷此伺服器，其上差事將中斷",
+      "install-agent": "於此伺服器裝設或更新此引擎",
+      "sync-codex-login": "以此機之 Codex 登入複製於伺服器，並覆原有之登入",
+      "uninstall-agent": "自此伺服器卸除此引擎"
+    },
+    "storage": {
+      "clean": "刪無用之圖、媒體快取與臨時之卷",
+      "clear-chat-attachments": "盡清言談附件目錄，舊訊之附件或不能啟，不可復原",
+      "clear-legacy-images": "盡清舊版圖片目錄，此機諸帳號皆受其及，不可復原"
+    },
+    "task": {
+      "move": "移此差事於他機續之"
+    },
+    "telegram-bot": {
+      "update": "改 Telegram 機器人之公開名號或參與群議之法"
+    },
+    "themes": {
+      "remove-local": "刪此本機主題"
+    },
+    "voice": {
+      "delete-voiceprint": "刪此機所存之聲紋",
+      "update": "改語音輸入，錄音或文字或將送往雲端處置"
+    },
+    "voice-call": {
+      "reset": "語音對談之設復歸常例",
+      "select-model": "易語音對談所用之模型與音色",
+      "update": "改語音對談之設，資費或增"
+    },
+    "voice-dictionary": {
+      "remove": "自語音詞典刪此數詞"
+    },
+    "voice-history": {
+      "delete": "刪語音識別之錄",
+      "reset-usage": "語音耗用之統計歸零"
+    },
+    "voice-service": {
+      "clear-key": "清語音識別服務之金鑰",
+      "reset": "復常例語音識別服務，並清所存金鑰",
+      "update": "易語音識別服務，錄音將送往新服務"
+    },
+    "wallpaper": {
+      "import": "以此機之文為自訂桌布",
+      "remove-custom": "刪自訂桌布"
+    },
+    "wecom-notice": {
+      "clear": "刪企業微信群告之設",
+      "set-enabled": "啟企業微信群告",
+      "test": "向企業微信群發此試訊"
+    },
+    "worktrees": {
+      "clean": "刪此案中閒置之 worktree",
+      "recycle-retry": "再刪此 worktree",
+      "remote-keep": "留此遠端 worktree，仍許於此立差事",
+      "update-policy": "許自動清理閒置之 worktree"
+    }
   }
 }

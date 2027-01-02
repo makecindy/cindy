@@ -32022,5 +32022,379 @@
     "close": "Cerrar",
     "message": "La ventana se recuperó automáticamente después de quedarse sin memoria. Las tareas en curso se conservaron.",
     "return": "Volver a la tarea original"
+  },
+  "appActions": {
+    "account": {
+      "sign-out": {
+        "off": "Salir de la cuenta e interrumpir las tareas en curso",
+        "on": "Salir de la cuenta e interrumpir las tareas en curso. Este equipo está ejecutando tareas para otras personas mediante el uso compartido de dispositivos. Si continúas, se interrumpirán esas tareas."
+      },
+      "switch": {
+        "off": "Cambiar de cuenta e interrumpir las tareas en curso",
+        "on": "Cambiar de cuenta e interrumpir las tareas en curso. Este equipo está ejecutando tareas para otras personas mediante el uso compartido de dispositivos. Si continúas, se interrumpirán esas tareas."
+      },
+      "reset-avatar": "Restaurar avatar predeterminado"
+    },
+    "android-control": {
+      "update": "Permitir que Cindy ejecute este programa ADB"
+    },
+    "app": {
+      "restart": "Reiniciar Cindy e interrumpir las tareas en curso"
+    },
+    "away": {
+      "clear-cover": "Quitar la imagen de portada de la pantalla de privacidad"
+    },
+    "background-service": {
+      "update": "Cambiar al servicio en segundo plano de Cindy en el próximo inicio, sin poder volver a una versión anterior"
+    },
+    "beta": {
+      "set": "Unirse al canal beta"
+    },
+    "browser-control": {
+      "update": "Permitir que la IA use mi navegador o sus cuentas conectadas"
+    },
+    "builtin-tools": {
+      "update": "Permitir que la IA use esta herramienta integrada"
+    },
+    "cindy-ai": {
+      "disconnect": "Desconectar Cindy AI y borrar su clave de este equipo",
+      "rotate-key": "Reemplazar la clave de Cindy AI e invalidar la anterior de inmediato"
+    },
+    "cloud-computer": {
+      "reboot": "Reiniciar este equipo en la nube e interrumpir sus tareas",
+      "reconnect": "Volver a conectar este equipo en la nube a mi cuenta",
+      "start": "Encender este equipo en la nube",
+      "stop": "Apagar este equipo en la nube e interrumpir sus tareas"
+    },
+    "codex-reset": {
+      "auto-use": "Permitir el uso automático de restablecimientos de límite de Codex",
+      "use": "Usar un restablecimiento de límite de Codex, algo que no se puede deshacer"
+    },
+    "collaboration": {
+      "update": "Cambiar los ajustes de colaboración, lo que puede ejecutar más tareas a la vez"
+    },
+    "controller": {
+      "restore": "Permitir que este dispositivo vuelva a controlar este equipo",
+      "revoke": "Impedir que este dispositivo controle este equipo"
+    },
+    "database": {
+      "cleanup": "Reiniciar Cindy y borrar para siempre los mensajes de tareas eliminadas o archivadas hace tiempo"
+    },
+    "device": {
+      "delete": "Eliminar este dispositivo sin conexión de mis dispositivos",
+      "end-remote-desktop": "Finalizar el escritorio remoto en este dispositivo",
+      "restart": "Reiniciar este dispositivo",
+      "set-control": "Permitir que este equipo controle este dispositivo",
+      "set-route": "Usar siempre esta ruta de conexión",
+      "set-wake-proxy": "Permitir que este dispositivo active este equipo",
+      "shutdown": "Apagar este dispositivo",
+      "sleep": "Suspender este dispositivo"
+    },
+    "device-share": {
+      "create": "Crear una invitación para que otros usen estas carpetas de este equipo",
+      "join": "Aceptar esta invitación para compartir dispositivo",
+      "revoke": "Finalizar este uso compartido de dispositivo",
+      "update": "Cambiar las carpetas y permisos que otros pueden usar"
+    },
+    "discord-bot": {
+      "update-access": "Permitir que el bot de Discord trabaje aquí o que los miembros lo usen"
+    },
+    "engines": {
+      "install": "Instalar este motor",
+      "uninstall": "Desinstalar este motor de este equipo",
+      "update": "Actualizar este motor, lo que puede reiniciar Cindy e interrumpir tareas"
+    },
+    "feishu-groups": {
+      "update": "Permitir que el bot de Feishu responda en grupos sin que lo mencionen"
+    },
+    "group": {
+      "accept-invite": "Unirse a este grupo o pedir unirse",
+      "add-companion": "Añadir este amigo al grupo",
+      "ban-member": "Quitar a este miembro e impedir que vuelva a unirse",
+      "create-invite": "Crear un enlace de grupo para que cualquiera que lo tenga se una o pida unirse",
+      "decide-join-request": "Aprobar esta solicitud de ingreso o bloquear a la persona",
+      "delete-local": "Eliminar para siempre este grupo y sus mensajes",
+      "delete-message": "Eliminar este mensaje del grupo",
+      "dissolve": "Disolver este grupo para todos",
+      "hide-everywhere": "Quitar este grupo de todos mis dispositivos sin abandonarlo",
+      "leave": "Salir de este grupo",
+      "remove-member": "Quitar a este miembro del grupo",
+      "set-archived": {
+        "off": "Desarchivar este grupo",
+        "on": "Archivar este grupo e impedir que nadie envíe mensajes"
+      },
+      "set-cindy-computer": "Permitir que Cindy use este equipo para este grupo",
+      "set-project": "Permitir que este grupo use esta carpeta o repositorio",
+      "set-role": "Nombrar a este miembro administrador del grupo",
+      "stop-round": "Detener las respuestas en curso de este grupo",
+      "transfer-owner": "Transferir la propiedad del grupo a este miembro",
+      "unban-member": "Permitir que este miembro vuelva a unirse al grupo",
+      "update-companion": "Dar a los miembros del grupo un acceso más amplio a este amigo",
+      "update-join-rules": "Permitir que más personas se unan a este grupo o inviten a otras",
+      "resume-companion": "Permitir que los miembros del grupo vuelvan a usar a este amigo"
+    },
+    "im-chats": {
+      "resume-members": "Permitir que los miembros del grupo vuelvan a usar el bot",
+      "update": "Dar a este chat de grupo permisos más amplios"
+    },
+    "im-defaults": {
+      "reset": "Restaurar modelos y permisos predeterminados de los bots, con los permisos en automático",
+      "update": "Dar permisos predeterminados más amplios a las tareas creadas por bots"
+    },
+    "im-models": {
+      "change-all": "Cambiar el modelo que usan todos los bots y tareas de chat"
+    },
+    "instructions": {
+      "update": "Cambiar las instrucciones personalizadas que siguen todas las tareas futuras"
+    },
+    "labs": {
+      "update": "Enviar los mensajes nuevos a un modelo de embeddings para la búsqueda semántica"
+    },
+    "llamacpp": {
+      "cancel": "Cancelar la instalación o descarga y eliminar los archivos incompletos",
+      "install": "Descargar e instalar llama.cpp",
+      "restart": "Reiniciar llama.cpp e interrumpir lo que se esté generando",
+      "stop": "Detener llama.cpp e interrumpir lo que se esté generando"
+    },
+    "local-app": {
+      "revoke": "Impedir que esta aplicación local use Cindy"
+    },
+    "logs": {
+      "upload": "Enviar los registros recientes al equipo de Cindy"
+    },
+    "mcp": {
+      "delete": "Eliminar esta herramienta externa y sus claves",
+      "disconnect": "Desconectar la cuenta que usa esta herramienta externa"
+    },
+    "memory-care": {
+      "clear": "Borrar todos los recuerdos de forma permanente",
+      "undo": "Deshacer esta limpieza de memoria"
+    },
+    "network": {
+      "reset-credentials": "Hacer copia de seguridad y restablecer las credenciales de conexión de este equipo",
+      "set-agent-net": {
+        "off": "Dejar de usar Agent-Net y volver a la conexión anterior",
+        "on": "Conectar dispositivos con Agent-Net"
+      },
+      "set-only-encrypted": {
+        "off": "Permitir conexiones sin cifrado de extremo a extremo",
+        "on": "Permitir solo conexiones cifradas de extremo a extremo y desconectar los dispositivos incompatibles"
+      }
+    },
+    "new-task": {
+      "update": "Dar acceso completo de forma predeterminada a las tareas nuevas"
+    },
+    "official-bots": {
+      "disconnect": "Desvincular el bot oficial de mi cuenta",
+      "set-enabled": "Activar este bot oficial",
+      "slack-receive": "Recibir en este equipo los mensajes de este espacio de Slack",
+      "update": "Cambiar el proyecto predeterminado de todos los bots oficiales",
+      "update-project": "Dar al bot oficial permisos más amplios en este proyecto",
+      "use-this-device": "Atender en este equipo los mensajes del bot oficial de Feishu"
+    },
+    "ollama": {
+      "cancel-download": "Cancelar la descarga y eliminar lo ya descargado",
+      "delete-model": "Eliminar este modelo de este equipo",
+      "install": "Descargar e instalar Ollama"
+    },
+    "original-sessions": {
+      "open": "Abrir esta conversación en Cindy y guardar los mensajes nuevos en su motor original"
+    },
+    "personal-bots": {
+      "connect": "Poner este bot en línea en este equipo",
+      "disconnect": "Desvincular este bot y eliminar sus datos de conexión",
+      "update": "Cambiar el proyecto predeterminado o la sincronización con WeChat de este bot"
+    },
+    "pi-extensions": {
+      "install": "Instalar esta extensión de Pi",
+      "remove": "Desinstalar esta extensión de Pi",
+      "set-enabled": "Activar esta extensión de Pi",
+      "update": "Actualizar esta extensión de Pi"
+    },
+    "plugin-engine": {
+      "remote-access": "Permitir que otros equipos usen este motor de complemento",
+      "update": "Volver a activar el motor de este complemento"
+    },
+    "plugin-markets": {
+      "add": "Añadir este mercado para poder instalar complementos desde él",
+      "choose-folder": "Elegir una carpeta local como mercado de complementos",
+      "remove": "Quitar este mercado de complementos"
+    },
+    "plugins": {
+      "set-enabled": "Activar este complemento"
+    },
+    "privacy": {
+      "send-snapshot": "Enviar el estado de diagnóstico actual al equipo de Cindy",
+      "set-crash-diagnostics": "Enviar automáticamente a Cindy diagnósticos de fallos y errores",
+      "set-usage-statistics": "Enviar estadísticas de uso a Cindy"
+    },
+    "project": {
+      "set-archived": "Archivar todas las tareas de este proyecto"
+    },
+    "provider": {
+      "disconnect": "Desconectar este proveedor cerrando su acceso o borrando su clave",
+      "remote-access": "Permitir que otros equipos y personas con quienes compartes usen este proveedor",
+      "run-location": "Ejecutar las tareas nuevas de este proveedor en otro equipo"
+    },
+    "provider-import": {
+      "add": "Importar estos proveedores y usar sus claves guardadas"
+    },
+    "received-share": {
+      "accept-invitation": "Aceptar esta invitación, con las conversaciones pasando por su equipo y guardándose en él",
+      "join": "Usar este proveedor compartido, con las conversaciones pasando por su equipo y guardándose en él",
+      "leave": "Dejar de usar este proveedor compartido",
+      "trust": "Confiar en esta compartición y dejar que las tareas lean claves y otros datos sensibles sin preguntar"
+    },
+    "relay": {
+      "create-invite": "Crear un enlace de invitación a la retransmisión para que cualquiera que lo tenga pida unirse",
+      "decide": "Permitir que este dispositivo use mi servicio de retransmisión",
+      "deploy": "Instalar el servicio de retransmisión en este servidor",
+      "forget": "Quitar de este equipo este registro de retransmisión",
+      "host-on-this-computer": "Usar este equipo como servicio de retransmisión",
+      "join": "Usar el servicio de retransmisión de otra persona",
+      "join-from-my-device": "Usar el servicio de retransmisión de mi otro dispositivo",
+      "stop-sharing": "Impedir que esta cuenta use mi servicio de retransmisión",
+      "uninstall": "Eliminar del servidor el servicio de retransmisión y sus datos",
+      "upgrade": "Actualizar el servicio de retransmisión en este servidor",
+      "use-deployment": "Usar el servicio de retransmisión de mi servidor",
+      "use-official": "Volver a la retransmisión oficial y detener el servicio de retransmisión de este equipo"
+    },
+    "remote-control": {
+      "disconnect": "Desconectar los dispositivos que controlan este equipo",
+      "rejoin": "Volver a añadir este equipo a mis dispositivos",
+      "set-enabled": {
+        "off": "Desactivar el control remoto y desconectar los dispositivos conectados",
+        "on": "Permitir que mis otros dispositivos controlen este equipo"
+      }
+    },
+    "remote-desktop": {
+      "disconnect": "Desconectar el escritorio remoto activo",
+      "set-enabled": {
+        "off": "Desactivar el escritorio remoto y finalizar las conexiones activas",
+        "on": "Permitir que mis otros dispositivos vean y controlen esta pantalla"
+      }
+    },
+    "remote-power": {
+      "set-enabled": "Permitir que mis otros dispositivos suspendan, reinicien y apaguen este equipo"
+    },
+    "remote-terminal": {
+      "set-enabled": {
+        "off": "Desactivar el terminal remoto y finalizar los terminales activos",
+        "on": "Permitir que mis otros dispositivos usen un terminal en este equipo"
+      }
+    },
+    "route": {
+      "alignment": {
+        "apply": "Cambiar la fuente de modelos de las tareas existentes"
+      },
+      "credits": "Permitir que esta fuente siga gastando créditos al agotar su cuota"
+    },
+    "setup-migration": {
+      "apply": "Traer estos ajustes, complementos y proveedores desde otra computadora"
+    },
+    "share": {
+      "approve-request": "Permitir que esta persona use este proveedor",
+      "create-link": "Crear un enlace para que otros pidan usar este proveedor",
+      "custody": {
+        "update": {
+          "off": "Detener la gestión de este proveedor por tu organización",
+          "on": "Dejar que tu organización gestione este proveedor"
+        }
+      },
+      "decide-reshare": "Permitir que esta persona use mi proveedor mediante un grupo de equipos",
+      "member-limit": {
+        "update": "Aumentar o quitar el límite de uso de esta persona"
+      },
+      "own-limit": {
+        "update": "Aumentar o quitar el límite de uso de mis otros equipos"
+      },
+      "remove-member": "Quitar el acceso a esta persona y detener sus tareas en curso",
+      "run-limits": {
+        "reset": "Restaurar los límites predeterminados de tareas remotas",
+        "update": "Cambiar los límites de tareas remotas o la conservación de datos en este equipo"
+      }
+    },
+    "shared-task": {
+      "close": "Dejar de compartir y quitar el acceso a los invitados de inmediato",
+      "create-invite": "Crear una invitación a la tarea compartida con la que cualquiera puede unirse",
+      "join": "Unirse a la tarea compartida de otra persona",
+      "leave": "Salir de esta tarea compartida",
+      "remove-member": "Eliminar a este invitado de la tarea compartida",
+      "set-guest-delegation": "Permitir que los invitados deleguen trabajo a mis otras tareas",
+      "start": "Compartir esta tarea para que los invitados vean todo el historial y envíen mensajes"
+    },
+    "skills": {
+      "delete": "Desinstalar esta habilidad y mover sus archivos a la papelera",
+      "install": "Instalar esta habilidad",
+      "set-enabled": "Activar esta habilidad",
+      "update": "Actualizar esta habilidad"
+    },
+    "ssh-access": {
+      "add-key": "Permitir que cualquiera con esta clave acceda a este equipo",
+      "end-sessions": "Desconectar todas las conexiones SSH a este equipo",
+      "remove-device": "Impedir que este dispositivo use SSH o control remoto en este equipo",
+      "remove-key": "Quitar esta clave SSH",
+      "restore-default": "Restaurar el ajuste predeterminado de acceso SSH",
+      "set-enabled": {
+        "off": "Desactivar el acceso SSH y desconectar las conexiones activas",
+        "on": "Permitir que mis otros dispositivos accedan a este equipo por SSH"
+      }
+    },
+    "ssh-host": {
+      "disconnect": "Desconectar este servidor e interrumpir sus tareas",
+      "install-agent": "Instalar o actualizar este motor en este servidor",
+      "sync-codex-login": "Copiar el inicio de sesión de Codex de este equipo al servidor y reemplazar el existente",
+      "uninstall-agent": "Desinstalar este motor de este servidor"
+    },
+    "storage": {
+      "clean": "Eliminar imágenes sin usar, caché multimedia y archivos temporales",
+      "clear-chat-attachments": "Borrar para siempre los adjuntos del chat, por lo que algunos archivos de mensajes antiguos podrían no abrirse",
+      "clear-legacy-images": "Vaciar de forma permanente la carpeta de imágenes antigua de todas las cuentas de este equipo"
+    },
+    "task": {
+      "move": "Mover esta tarea a otra computadora y continuar allí"
+    },
+    "telegram-bot": {
+      "update": "Cambiar el nombre público del bot de Telegram o cómo participa en chats de grupo"
+    },
+    "themes": {
+      "remove-local": "Eliminar este tema local"
+    },
+    "voice": {
+      "delete-voiceprint": "Eliminar la huella de voz guardada en este equipo",
+      "update": "Cambiar la entrada de voz, que puede enviar audio o texto a la nube"
+    },
+    "voice-call": {
+      "reset": "Restaurar los ajustes predeterminados de conversación por voz",
+      "select-model": "Cambiar el modelo y la voz de las conversaciones por voz",
+      "update": "Cambiar los ajustes de conversación por voz, que puede costar más"
+    },
+    "voice-dictionary": {
+      "remove": "Eliminar estas palabras del diccionario de voz"
+    },
+    "voice-history": {
+      "delete": "Eliminar el historial de entrada de voz",
+      "reset-usage": "Poner a cero las estadísticas de uso de voz"
+    },
+    "voice-service": {
+      "clear-key": "Borrar la clave del servicio de reconocimiento de voz",
+      "reset": "Restaurar el servicio de reconocimiento de voz predeterminado y borrar su clave guardada",
+      "update": "Cambiar el servicio de reconocimiento de voz, que recibirá tu audio"
+    },
+    "wallpaper": {
+      "import": "Usar este archivo de este equipo como fondo de pantalla personalizado",
+      "remove-custom": "Eliminar el fondo de pantalla personalizado"
+    },
+    "wecom-notice": {
+      "clear": "Eliminar los ajustes de notificaciones de grupo de WeCom",
+      "set-enabled": "Activar las notificaciones de grupo de WeCom",
+      "test": "Enviar este mensaje de prueba al grupo de WeCom"
+    },
+    "worktrees": {
+      "clean": "Eliminar los worktrees inactivos de este proyecto",
+      "recycle-retry": "Volver a intentar eliminar este worktree",
+      "remote-keep": "Conservar este worktree remoto y permitir tareas nuevas en él",
+      "update-policy": "Permitir la limpieza automática de worktrees inactivos"
+    }
   }
 }

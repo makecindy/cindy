@@ -2350,6 +2350,40 @@ it.each(['default', 'bot-main'] as const)('discovers controls from the root and 
   }
 });
 
+it('leads a request for an interface-only feature to the action that performs it', async () => {
+  const call = vi.fn(async (input: { operation: string; action?: string }): Promise<Record<string, unknown>> => input.operation === 'list'
+    ? { scope: 'local', actions: [{ action: 'window.update' }] }
+    : input.action === 'window.update' ? { scope: 'local', action: 'window.update', result: { menuBar: true } }
+      : { ok: false, errorCode: 'USER_CANCELLED', message: '用户没有确认，未执行。' });
+  const connect = async (ctx: Record<string, unknown>) => {
+    const server = createXdtHelperMcpServer({ appActions: { call } }, { agentKind: 'codex', workingDir: '/fixture', ...ctx });
+    const [ct, st] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: 'app-actions', version: '1' });
+    await Promise.all([server.connect(st), client.connect(ct)]);
+    return { read: async (name: string, args = {}) => parsePayload(await client.callTool({ name, arguments: args })),
+      close: async () => { await client.close(); await server.close(); } };
+  };
+  const local = await connect({ sessionId: 'owner' });
+  const run = (action: string) => local.read('call_tool', { name: 'run_app_action', args: { action, args: { menuBar: true } } });
+  try {
+    for (const [query, key] of [['开机启动', 'application.window'], ['解散群', 'groups.settings'], ['账单', 'accounts.settings']]) {
+      const found = await local.read('list_tools', { query });
+      expect((found.items as Array<{ key: string; availability: string }>)[0], query).toMatchObject({ key, availability: 'available' });
+    }
+    expect(await run('window.update')).toMatchObject({ ok: true, result: { menuBar: true } });
+    expect(call).toHaveBeenLastCalledWith({ callerSessionId: 'owner', sessionInstanceId: undefined, operation: 'run', action: 'window.update', args: { menuBar: true } }, expect.any(AbortSignal));
+    expect(await run('groups.dissolve')).toMatchObject({ ok: false, errorCode: 'USER_CANCELLED' });
+    call.mockRejectedValueOnce(new Error('socket closed'));
+    expect(await run('window.update')).toMatchObject({ ok: false, errorCode: 'APP_ACTION_FAILED' });
+  } finally { await local.close(); }
+  call.mockClear();
+  const remote = await connect({ sessionId: 'owner', remoteHostId: 'build-box' });
+  try {
+    expect(await remote.read('call_tool', { name: 'run_app_action', args: { action: 'window.update' } })).toMatchObject({ ok: false, errorCode: 'CAPABILITY_NOT_AVAILABLE' });
+    expect(call).not.toHaveBeenCalled();
+  } finally { await remote.close(); }
+});
+
 it('在协同任务的静默操作摘要中保留最后一步和最终交付前恢复提醒的指引', async () => {
   const ctx = { agentKind: 'acp', workingDir: '/fixture', sessionId: 'lead' };
   const server = createXdtHelperMcpServer({

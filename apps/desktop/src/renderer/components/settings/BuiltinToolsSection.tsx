@@ -17,6 +17,7 @@ import {
   type DataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
 import { createOwnerScopedLruCache } from '@/lib/ownerScopedCache';
+import { announceBuiltinToolSwitch, saveBuiltinToolSwitch } from '@/lib/builtinToolSwitches';
 import { recentWorkdirsStore, type RecentWorkdirEntry } from '@/lib/recentWorkdirsStore';
 import { normalizeWorkingDirForProjectSettings } from '../../../shared/workingDir';
 import { Button } from '@/components/ui/button';
@@ -117,13 +118,9 @@ export function BuiltinToolsSection({ workingDir }: BuiltinToolsSectionProps) {
     async (id: string, next: boolean, label: string) => {
       setPendingIds((prev) => new Set(prev).add(id));
       try {
-        if (effectiveWorkingDir) {
-          await window.electronAPI.maker.plugins.setProjectEnabled(effectiveWorkingDir, id, next);
-        } else {
-          await window.electronAPI.maker.plugins.setEnabled(id, next);
-        }
+        await saveBuiltinToolSwitch(id, next, effectiveWorkingDir);
         await reload();
-        window.dispatchEvent(new Event('cindy:project-plugin-state-changed'));
+        announceBuiltinToolSwitch();
         toast.success(
           next
             ? t('settings.builtinTools.toast.enabled', { name: label })
@@ -152,13 +149,9 @@ export function BuiltinToolsSection({ workingDir }: BuiltinToolsSectionProps) {
     async (id: string, label: string) => {
       setPendingIds((prev) => new Set(prev).add(id));
       try {
-        if (effectiveWorkingDir) {
-          await window.electronAPI.maker.plugins.clearProjectEnabled(effectiveWorkingDir, id);
-        } else {
-          await window.electronAPI.maker.plugins.clearEnabled(id);
-        }
+        await saveBuiltinToolSwitch(id, null, effectiveWorkingDir);
         await reload();
-        window.dispatchEvent(new Event('cindy:project-plugin-state-changed'));
+        announceBuiltinToolSwitch();
         toast.success(t('settings.defaults.restored'));
       } catch (err) {
         log.warn(`plugins.clearEnabled(${id}) failed`, err);

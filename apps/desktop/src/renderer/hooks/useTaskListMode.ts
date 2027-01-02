@@ -6,7 +6,7 @@ const key = 'sidebar.taskListMode';
 let memory: TaskListMode | undefined;
 const listeners = new Set<() => void>();
 let storageListenerBound = false;
-function read(): TaskListMode {
+export function getTaskListMode(): TaskListMode {
   if (memory) return memory;
   try {
     const mode = localStorage.getItem(key) === 'inbox' ? 'inbox' : 'tasks';
@@ -26,11 +26,11 @@ function subscribe(listener: () => void) {
   }
   return () => { listeners.delete(listener); };
 }
-function setMode(mode: TaskListMode) {
+export function setTaskListMode(mode: TaskListMode) {
   memory = mode;
   try { localStorage.setItem(key, mode); } catch { }
   listeners.forEach(listener => listener());
 }
 export function useTaskListMode() {
-  return { mode: useSyncExternalStore(subscribe, read, () => 'tasks' as const), setMode };
+  return { mode: useSyncExternalStore(subscribe, getTaskListMode, () => 'tasks' as const), setMode: setTaskListMode };
 }

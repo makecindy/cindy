@@ -5,7 +5,6 @@ import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
 
 import {
-  useCallback,
   useEffect,
   useRef,
   useState,
@@ -56,7 +55,6 @@ import type { SshDeviceHostView } from '../../../shared/sshAccess';
 import { SshDeviceHostRow } from './SshDeviceHostRow';
 import type { PeerLinksState } from '@/features/remote-connection-v2/usePeerLinks';
 import { DeviceIcon } from '@/features/remote-device/DeviceIcon';
-import { forgetDeviceCustomIcon } from '@/features/remote-device/deviceIconStore';
 import {
   DeviceIconEditorDialog,
   type DeviceIconEditorTarget,
@@ -295,15 +293,7 @@ function MyDevicesPanelBody({
   const [editingName, setEditingName] = useState('');
   const [iconEditorTarget, setIconEditorTarget] = useState<DeviceIconEditorTarget | null>(null);
   const [updateDialogTarget, setUpdateDialogTarget] = useState<DeviceUpdateDialogTarget | null>(null);
-  const removeDevice = useCallback(
-    async (deviceId: string) => {
-      const removed = await s.remove(deviceId);
-      if (removed) forgetDeviceCustomIcon(deviceId);
-      return removed;
-    },
-    [s],
-  );
-  const { requestDelete, deleting, dialog } = useDeleteDeviceDialog(removeDevice);
+  const { requestDelete, deleting, dialog } = useDeleteDeviceDialog(s.remove);
   const revokedByPeer = useSyncExternalStore(
     revokedDevicesStore.subscribe,
     revokedDevicesStore.getSnapshot,

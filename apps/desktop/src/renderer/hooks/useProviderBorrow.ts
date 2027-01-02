@@ -1,14 +1,14 @@
 import { useRemoteProviderDisable } from '@/lib/remoteProviderDisable';
 import { useMemo } from 'react';
 
-import { sameRunLocationProvider, remoteInvocationModels, type ProviderView } from '@cindy/model-providers';
+import { remoteInvocationModels, type ProviderView } from '@cindy/model-providers';
 
 import { useControllableDevices } from '@/hooks/useControllableDevices';
 import { useDevicesProviders } from '@/hooks/useDevicesProviders';
 import {
   effectiveRunLocation,
   RUN_LOCATION_LOCAL,
-  type RunLocationCandidate,
+  runLocationCandidates,
 } from '@/lib/providerRunLocation';
 
 export interface BorrowedProviderCatalog {
@@ -24,16 +24,8 @@ export function useProviderBorrow(provider: ProviderView | null | undefined) {
     provider ? devices.map((device) => device.deviceId) : [],
     { retainDisplaySnapshot: true },
   );
-  const candidates: RunLocationCandidate[] = !provider || provider.suspended || provider.agents.length === 0
-    ? []
-    : devices.flatMap((device) => {
-      const offered = catalogs.get(device.deviceId)?.providers.find((entry) => entry.connected && !entry.suspended
-        && entry.remoteInvocationEnabled === true && !(entry as { group?: unknown }).group
-        && !visibility.isDisabled(device.deviceId, entry.id) && sameRunLocationProvider(provider, entry));
-      return offered?.connected && !offered.suspended && offered.remoteInvocationEnabled === true
-        ? [{ deviceId: device.deviceId, name: device.name, providerId: offered.id }]
-        : [];
-    });
+  const candidates = runLocationCandidates(provider, devices,
+    (deviceId) => catalogs.get(deviceId)?.providers, visibility.isDisabled);
   const location = provider
     ? effectiveRunLocation(provider as ProviderView & { runLocation?: string }, candidates)
     : RUN_LOCATION_LOCAL;

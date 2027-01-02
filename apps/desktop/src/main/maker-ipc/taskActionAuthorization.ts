@@ -8,6 +8,7 @@ import type { AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
 import { rewriteQueuedMessageText, sanitizeQueuedMessageForPersistence } from '../../shared/agentInputQueue.js';
 import { DEFAULT_LOCALE, modernLocaleOf, type SupportedLocale } from '../../shared/locale.js';
 import type { DispatchReceiptStatus } from './dispatchReceipt.js';
+import { appActionPolicy } from '../../shared/appActions/index.js';
 
 type Call = Parameters<ToolCallAuthorizer>[0];
 type Decision = Awaited<ReturnType<ToolCallAuthorizer>>;
@@ -28,6 +29,7 @@ export const TASK_ACTION_TOOLS: ReadonlySet<string> = new Set([
   'set_session_tool_catalog',
   'set_app_default_model',
   'update_app_settings',
+  'run_app_action',
   'import_theme_package',
   'set_model_configuration',
   'configure_model_provider',
@@ -476,6 +478,7 @@ export const SCHEDULER_TASK_ACTION_TOOLS: ReadonlySet<string> = new Set([
 
 export interface TaskActionConfirmation {
   server: string;
+  label?: string;
 }
 
 export function taskActionFingerprint(call: Pick<Call, 'tool' | 'args'>): string {
@@ -591,7 +594,8 @@ export function createTaskActionAuthorizer(deps: {
       if (taskActionFingerprint(call) !== fingerprint) return denied();
     } else if (scope && !scope.delegated) {
       if (!scope.ownerInput) return denied(undefined, scope.deniedReason);
-      if (!(await deps.confirm(call.sessionId, call.tool, structuredClone(call.args))))
+      const appActionDecides = call.tool === 'run_app_action' && appActionPolicy(call.args) !== 'change';
+      if (!appActionDecides && !(await deps.confirm(call.sessionId, call.tool, structuredClone(call.args))))
         return denied('USER_CANCELLED');
     }
     return scope ? admitTaskAction(call, scope, fingerprint) : { ok: true };

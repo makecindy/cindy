@@ -19,6 +19,7 @@ import {
   ProviderSharePairingCode,
 } from './ProviderShareDialog';
 import { sharesClaudeLoginEmail, type ProviderSharePendingRequest } from './providerShareFormat';
+import { decideProviderShareRequest } from './decideProviderShareRequest';
 import { removeProviderSharePendingRequest } from './providerShareStore';
 import { ShareAvatar } from './ShareAvatar';
 import { useShareTimeFormat } from './useShareTimeFormat';
@@ -70,8 +71,7 @@ export function ProviderShareApproveDialog({
     if (busy) return;
     setBusy(action);
     try {
-      await providerShareManagementCommand({ action, requestId: request.requestId }, hostDeviceId);
-      removeProviderSharePendingRequest(request.requestId);
+      await decideProviderShareRequest(action, request.requestId, hostDeviceId);
       toast.success(
         action === 'approve'
           ? t('providerShare.toast.approved', { name, provider })

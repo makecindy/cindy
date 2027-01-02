@@ -43,7 +43,6 @@ import {
   DEFAULT_GROUP_BOT_RUNTIME_STATE,
   DEFAULT_GROUP_BOT_SETTINGS,
   GROUP_BOT_SYSTEM_PROMPT_MAX_CHARS,
-  groupBotNeedsServerToolsGrant,
   type GroupBotGuestPermission,
   type GroupBotModelAgentKind,
   type GroupBotModelRouteOverride,
@@ -62,7 +61,7 @@ import { BotAvatar } from './BotAvatar';
 import { ChatBotAccessField } from './ChatBotAccessField';
 import { refreshBotGroups } from './botGroupStore';
 import { chatErrorKey } from './chatError';
-import { hostDeclaresBotSettings, invokeBotSettings, readBotSettingsCaps } from './remoteBotSettingsClient';
+import { groupBotSettingsClient, remoteGroupBotSettingsSupported, serverAccessForGuests } from './chatGroupActions';
 
 const K = 'bots.groupChat.server.settings.botControls';
 const PROJECT_FOLLOW = '__follow__';
@@ -342,12 +341,8 @@ export function ChatGroupBotControls({
       setLoading(false);
       return;
     }
-    const read = remoteDeviceId
-      ? () => invokeBotSettings<GroupBotSettingsView>(remoteDeviceId, 'groupSettings.get', botId, { groupId: group.id })
-      : typeof window.electronAPI.maker?.groupBotSettingsGet === 'function'
-        ? () => window.electronAPI.maker.groupBotSettingsGet({ groupId: group.id, botId })
-        : null;
-    if (!read) {
+    const client = groupBotSettingsClient(group.id, botId, remoteDeviceId);
+    if (!client) {
       setView(null);
       setLoading(false);
       return;
@@ -357,7 +352,7 @@ export function ChatGroupBotControls({
     setView(null);
     setLoading(true);
     setError('');
-    void read()
+    void client.read()
       .then((next) => {
         if (cancelled || !mounted.current || !isDataOwnerGenerationCurrent(owner)) return;
         setView(next);
@@ -393,14 +388,10 @@ export function ChatGroupBotControls({
 
   const saveLocal = useCallback(async (patch: GroupBotSettingsPatch): Promise<GroupBotSettingsView | null> => {
     if (!botId) return null;
-    const write = remoteDeviceId
-      ? () => invokeBotSettings<GroupBotSettingsView>(remoteDeviceId, 'groupSettings.set', botId, { groupId: group.id, patch })
-      : typeof window.electronAPI.maker?.groupBotSettingsSet === 'function'
-        ? () => window.electronAPI.maker.groupBotSettingsSet({ groupId: group.id, botId, patch })
-        : null;
-    if (!write) return null;
+    const client = groupBotSettingsClient(group.id, botId, remoteDeviceId);
+    if (!client) return null;
     const owner = getDataOwnerGeneration();
-    const next = await write();
+    const next = await client.write(patch);
     if (!mounted.current || !isDataOwnerGenerationCurrent(owner)) return null;
     setView(next);
     if (patch.systemPrompt !== undefined) setPromptDraft(next.settings.systemPrompt);
@@ -490,9 +481,7 @@ export function ChatGroupBotControls({
     void withBusy(async () => {
       const target: 'none' | 'chat' | 'tools' = !checked
         ? 'none'
-        : groupBotNeedsServerToolsGrant(settings.guestPermission)
-          ? 'tools'
-          : 'chat';
+        : serverAccessForGuests(settings.guestPermission);
       await syncServerAccess(target);
     });
   };
@@ -515,7 +504,7 @@ export function ChatGroupBotControls({
 
   const handleGuestPermissionChange = (nextPermission: GroupBotGuestPermission) => {
     if (nextPermission === settings.guestPermission && (
-      !guestEnabled || (groupBotNeedsServerToolsGrant(nextPermission) ? serverAccess === 'tools' : serverAccess === 'chat')
+      !guestEnabled || serverAccess === serverAccessForGuests(nextPermission)
     )) return;
     void withBusy(async () => {
       if (nextPermission === 'same-as-owner' || nextPermission === 'auto') {
@@ -532,7 +521,7 @@ export function ChatGroupBotControls({
       const saved = await saveLocal({ guestPermission: nextPermission });
       if (!saved) return;
       if (guestEnabled) {
-        const needed: 'chat' | 'tools' = groupBotNeedsServerToolsGrant(nextPermission) ? 'tools' : 'chat';
+        const needed = serverAccessForGuests(nextPermission);
         if (serverAccess !== needed) {
           await syncServerAccess(needed);
         }
@@ -556,15 +545,11 @@ export function ChatGroupBotControls({
 
   const handleResumeGuests = () => {
     if (!botId) return;
-    const resume = remoteDeviceId
-      ? () => invokeBotSettings<GroupBotSettingsView>(remoteDeviceId, 'groupSettings.resumeGuests', botId, { groupId: group.id })
-      : typeof window.electronAPI.maker?.groupBotSettingsResumeGuests === 'function'
-        ? () => window.electronAPI.maker.groupBotSettingsResumeGuests({ groupId: group.id, botId })
-        : null;
-    if (!resume) return;
+    const client = groupBotSettingsClient(group.id, botId, remoteDeviceId);
+    if (!client) return;
     void withBusy(async () => {
       const owner = getDataOwnerGeneration();
-      const next = await resume();
+      const next = await client.resumeGuests();
       if (!mounted.current || !isDataOwnerGenerationCurrent(owner)) return;
       setView(next);
       onSettingsChangedRef.current?.({ settings: next.settings, runtime: next.runtime });
@@ -1138,15 +1123,8 @@ export function RemoteGroupBotControls({
     setSupport('checking');
     void (async () => {
       try {
-        if (!(await hostDeclaresBotSettings(deviceId))) {
-          if (!cancelled && isDataOwnerGenerationCurrent(owner)) setSupport('unsupported');
-          return;
-        }
-        const caps = await readBotSettingsCaps(deviceId);
+        const supported = await remoteGroupBotSettingsSupported(deviceId);
         if (cancelled || !isDataOwnerGenerationCurrent(owner)) return;
-        const supported = caps.ops.includes('groupSettings.get')
-          && caps.ops.includes('groupSettings.set')
-          && caps.ops.includes('groupSettings.resumeGuests');
         setSupport(supported ? 'ready' : 'unsupported');
       } catch (err) {
         if (cancelled || !isDataOwnerGenerationCurrent(owner)) return;

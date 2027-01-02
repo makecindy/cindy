@@ -31530,5 +31530,379 @@
     "close": "Tutup",
     "message": "Jendela dipulihkan secara otomatis setelah kehabisan memori. Tugas yang sedang berjalan tetap dipertahankan.",
     "return": "Kembali ke tugas asli"
+  },
+  "appActions": {
+    "account": {
+      "sign-out": {
+        "off": "Keluar akun dan hentikan tugas yang sedang berjalan",
+        "on": "Keluar akun dan hentikan tugas yang sedang berjalan. Komputer ini sedang menjalankan tugas untuk pengguna lain melalui berbagi perangkat. Jika dilanjutkan, tugas tersebut akan terhenti."
+      },
+      "switch": {
+        "off": "Ganti akun dan hentikan tugas yang sedang berjalan",
+        "on": "Ganti akun dan hentikan tugas yang sedang berjalan. Komputer ini sedang menjalankan tugas untuk pengguna lain melalui berbagi perangkat. Jika dilanjutkan, tugas tersebut akan terhenti."
+      },
+      "reset-avatar": "Pulihkan avatar bawaan"
+    },
+    "android-control": {
+      "update": "Izinkan Cindy menjalankan program ADB ini"
+    },
+    "app": {
+      "restart": "Mulai ulang Cindy dan hentikan tugas yang sedang berjalan"
+    },
+    "away": {
+      "clear-cover": "Hapus gambar sampul layar privasi"
+    },
+    "background-service": {
+      "update": "Beralih ke layanan latar belakang Cindy saat dibuka berikutnya, tanpa bisa kembali ke versi lama"
+    },
+    "beta": {
+      "set": "Gabung ke saluran Beta"
+    },
+    "browser-control": {
+      "update": "Izinkan AI memakai browserku atau akun yang sudah masuk di sana"
+    },
+    "builtin-tools": {
+      "update": "Izinkan AI memakai alat bawaan ini"
+    },
+    "cindy-ai": {
+      "disconnect": "Putuskan Cindy AI dan hapus key-nya dari komputer ini",
+      "rotate-key": "Ganti key Cindy AI dan langsung batalkan key lama"
+    },
+    "cloud-computer": {
+      "reboot": "Mulai ulang komputer cloud ini dan hentikan tugas di dalamnya",
+      "reconnect": "Sambungkan lagi komputer cloud ini ke akunku",
+      "start": "Nyalakan komputer cloud ini",
+      "stop": "Matikan komputer cloud ini dan hentikan tugas di dalamnya"
+    },
+    "codex-reset": {
+      "auto-use": "Izinkan reset batas Codex dipakai otomatis",
+      "use": "Pakai satu reset batas Codex, tindakan ini tidak bisa dibatalkan"
+    },
+    "collaboration": {
+      "update": "Ubah pengaturan kolaborasi, yang mungkin menjalankan lebih banyak tugas sekaligus"
+    },
+    "controller": {
+      "restore": "Izinkan perangkat ini mengendalikan komputer ini lagi",
+      "revoke": "Cabut izin perangkat ini untuk mengendalikan komputer ini"
+    },
+    "database": {
+      "cleanup": "Mulai ulang Cindy dan hapus permanen pesan dari tugas yang dihapus atau lama diarsipkan"
+    },
+    "device": {
+      "delete": "Hapus perangkat offline ini dari perangkatku",
+      "end-remote-desktop": "Akhiri desktop jarak jauh di perangkat ini",
+      "restart": "Mulai ulang perangkat ini",
+      "set-control": "Izinkan komputer ini mengendalikan perangkat ini",
+      "set-route": "Selalu pakai rute koneksi ini",
+      "set-wake-proxy": "Izinkan perangkat ini membantu membangunkan komputer ini",
+      "shutdown": "Matikan perangkat ini",
+      "sleep": "Tidurkan perangkat ini"
+    },
+    "device-share": {
+      "create": "Buat undangan agar orang lain bisa memakai folder ini di komputer ini",
+      "join": "Terima undangan berbagi perangkat ini",
+      "revoke": "Akhiri berbagi perangkat ini",
+      "update": "Ubah folder dan izin yang bisa dipakai orang lain"
+    },
+    "discord-bot": {
+      "update-access": "Izinkan bot Discord bekerja di sini atau dipakai anggota"
+    },
+    "engines": {
+      "install": "Pasang engine ini",
+      "uninstall": "Copot engine ini dari komputer ini",
+      "update": "Perbarui engine ini, Cindy mungkin dimulai ulang dan tugas terhenti"
+    },
+    "feishu-groups": {
+      "update": "Izinkan bot Feishu membalas di grup tanpa di-@"
+    },
+    "group": {
+      "accept-invite": "Gabung ke grup ini atau minta bergabung",
+      "add-companion": "Tambahkan Rekan ini ke grup",
+      "ban-member": "Keluarkan anggota ini dan blokir agar tidak bisa bergabung lagi",
+      "create-invite": "Buat tautan grup yang bisa dipakai siapa pun untuk bergabung atau minta bergabung",
+      "decide-join-request": "Setujui permintaan bergabung ini atau blokir orangnya",
+      "delete-local": "Hapus grup ini beserta pesannya secara permanen",
+      "delete-message": "Hapus pesan grup ini",
+      "dissolve": "Bubarkan grup ini untuk semua anggota",
+      "hide-everywhere": "Hapus grup ini dari semua perangkatku tanpa keluar dari grup",
+      "leave": "Keluar dari grup ini",
+      "remove-member": "Keluarkan anggota ini dari grup",
+      "set-archived": {
+        "off": "Batalkan arsip grup ini",
+        "on": "Arsipkan grup ini dan hentikan semua anggota mengirim pesan"
+      },
+      "set-cindy-computer": "Izinkan Cindy memakai komputer ini untuk grup ini",
+      "set-project": "Izinkan grup ini memakai folder atau repositori ini",
+      "set-role": "Jadikan anggota ini admin grup",
+      "stop-round": "Hentikan balasan yang sedang berjalan di grup ini",
+      "transfer-owner": "Alihkan kepemilikan grup ke anggota ini",
+      "unban-member": "Izinkan anggota ini bergabung lagi ke grup",
+      "update-companion": "Perluas akses anggota grup ke Rekan ini",
+      "update-join-rules": "Longgarkan siapa yang bisa bergabung atau mengundang orang ke grup ini",
+      "resume-companion": "Izinkan lagi anggota grup memakai Rekan ini"
+    },
+    "im-chats": {
+      "resume-members": "Izinkan lagi anggota grup memakai bot",
+      "update": "Perluas izin untuk obrolan grup ini"
+    },
+    "im-defaults": {
+      "reset": "Pulihkan model dan izin default bot, dengan izin diatur ke otomatis",
+      "update": "Perluas izin default tugas yang dibuat oleh bot"
+    },
+    "im-models": {
+      "change-all": "Ganti model yang dipakai semua bot dan tugas obrolan"
+    },
+    "instructions": {
+      "update": "Ubah instruksi kustom yang diikuti semua tugas berikutnya"
+    },
+    "labs": {
+      "update": "Kirim pesan baru ke model embedding untuk pencarian semantik"
+    },
+    "llamacpp": {
+      "cancel": "Batalkan pemasangan atau unduhan dan hapus berkas yang belum selesai",
+      "install": "Unduh dan pasang llama.cpp",
+      "restart": "Mulai ulang llama.cpp dan hentikan apa pun yang sedang dihasilkan",
+      "stop": "Hentikan llama.cpp beserta apa pun yang sedang dihasilkan"
+    },
+    "local-app": {
+      "revoke": "Cabut izin aplikasi lokal ini untuk memakai Cindy"
+    },
+    "logs": {
+      "upload": "Unggah log terbaru ke tim Cindy"
+    },
+    "mcp": {
+      "delete": "Hapus alat eksternal ini beserta key-nya",
+      "disconnect": "Putuskan akun yang dipakai alat eksternal ini"
+    },
+    "memory-care": {
+      "clear": "Hapus semua memori secara permanen",
+      "undo": "Urungkan perapian memori ini"
+    },
+    "network": {
+      "reset-credentials": "Cadangkan dan reset kredensial koneksi komputer ini",
+      "set-agent-net": {
+        "off": "Berhenti memakai Agent-Net dan kembali ke koneksi lama",
+        "on": "Hubungkan perangkat dengan Agent-Net"
+      },
+      "set-only-encrypted": {
+        "off": "Izinkan koneksi tanpa enkripsi end-to-end",
+        "on": "Izinkan hanya koneksi terenkripsi end-to-end dan putuskan perangkat yang tidak mendukung"
+      }
+    },
+    "new-task": {
+      "update": "Beri tugas baru akses penuh secara default"
+    },
+    "official-bots": {
+      "disconnect": "Lepaskan tautan bot resmi dari akunku",
+      "set-enabled": "Aktifkan bot resmi ini",
+      "slack-receive": "Terima pesan workspace Slack ini di komputer ini",
+      "update": "Ubah proyek bawaan semua bot resmi",
+      "update-project": "Perluas izin bot resmi di proyek ini",
+      "use-this-device": "Tangani pesan bot resmi Feishu di komputer ini"
+    },
+    "ollama": {
+      "cancel-download": "Batalkan unduhan dan hapus bagian yang sudah terunduh",
+      "delete-model": "Hapus model ini dari komputer ini",
+      "install": "Unduh dan pasang Ollama"
+    },
+    "original-sessions": {
+      "open": "Buka percakapan ini di Cindy dan tulis pesan baru kembali ke engine asalnya"
+    },
+    "personal-bots": {
+      "connect": "Buat bot ini online di komputer ini",
+      "disconnect": "Lepas ikatan bot ini dan hapus detail koneksinya",
+      "update": "Ubah proyek bawaan atau sinkronisasi WeChat bot ini"
+    },
+    "pi-extensions": {
+      "install": "Pasang ekstensi Pi ini",
+      "remove": "Copot ekstensi Pi ini",
+      "set-enabled": "Aktifkan ekstensi Pi ini",
+      "update": "Perbarui ekstensi Pi ini"
+    },
+    "plugin-engine": {
+      "remote-access": "Izinkan komputer lain memakai engine plugin ini",
+      "update": "Aktifkan kembali mesin dari Plugin ini"
+    },
+    "plugin-markets": {
+      "add": "Tambahkan marketplace Plugin ini agar Plugin bisa dipasang darinya",
+      "choose-folder": "Pilih folder lokal untuk dipakai sebagai marketplace Plugin",
+      "remove": "Hapus marketplace Plugin ini"
+    },
+    "plugins": {
+      "set-enabled": "Aktifkan Plugin ini"
+    },
+    "privacy": {
+      "send-snapshot": "Kirim status diagnostik saat ini ke tim Cindy",
+      "set-crash-diagnostics": "Kirim diagnostik crash dan error ke Cindy secara otomatis",
+      "set-usage-statistics": "Kirim statistik penggunaan ke Cindy"
+    },
+    "project": {
+      "set-archived": "Arsipkan semua tugas dalam proyek ini"
+    },
+    "provider": {
+      "disconnect": "Putuskan penyedia ini dengan keluar akun atau menghapus key",
+      "remote-access": "Izinkan komputer lain dan orang yang kamu bagikan memakai penyedia ini",
+      "run-location": "Jalankan tugas baru penyedia ini di komputer lain"
+    },
+    "provider-import": {
+      "add": "Impor penyedia ini dan pakai key yang tersimpan"
+    },
+    "received-share": {
+      "accept-invitation": "Terima undangan ini, percakapan akan lewat dan tersimpan di komputer pengundang",
+      "join": "Pakai penyedia yang dibagikan ini, percakapan akan lewat dan tersimpan di komputer pemiliknya",
+      "leave": "Berhenti memakai penyedia yang dibagikan ini",
+      "trust": "Percayai berbagi ini dan jangan tanya lagi sebelum tugas membaca key dan info sensitif lain"
+    },
+    "relay": {
+      "create-invite": "Buat tautan undangan relay yang bisa dipakai siapa pun untuk minta bergabung",
+      "decide": "Izinkan perangkat ini memakai layanan relay milikku",
+      "deploy": "Pasang layanan relay di server ini",
+      "forget": "Hapus catatan relay ini dari komputer ini",
+      "host-on-this-computer": "Gunakan komputer ini sebagai layanan relay",
+      "join": "Beralih ke layanan relay milik orang lain",
+      "join-from-my-device": "Beralih ke layanan relay di perangkatku yang lain",
+      "stop-sharing": "Hentikan akun ini memakai layanan relay milikku",
+      "uninstall": "Hapus layanan relay beserta datanya dari server",
+      "upgrade": "Perbarui layanan relay di server ini",
+      "use-deployment": "Beralih ke layanan relay di serverku",
+      "use-official": "Kembali ke relay resmi dan hentikan layanan relay di komputer ini"
+    },
+    "remote-control": {
+      "disconnect": "Putuskan perangkat yang sedang mengendalikan komputer ini",
+      "rejoin": "Tambahkan kembali komputer ini ke perangkatku",
+      "set-enabled": {
+        "off": "Matikan kontrol jarak jauh dan putuskan perangkat yang terhubung",
+        "on": "Izinkan perangkatku yang lain mengendalikan komputer ini"
+      }
+    },
+    "remote-desktop": {
+      "disconnect": "Putuskan desktop jarak jauh yang sedang digunakan",
+      "set-enabled": {
+        "off": "Matikan desktop jarak jauh dan akhiri koneksi yang aktif",
+        "on": "Izinkan perangkatku yang lain melihat dan mengendalikan layar komputer ini"
+      }
+    },
+    "remote-power": {
+      "set-enabled": "Izinkan perangkatku yang lain menidurkan, memulai ulang, dan mematikan komputer ini"
+    },
+    "remote-terminal": {
+      "set-enabled": {
+        "off": "Matikan terminal jarak jauh dan akhiri terminal yang aktif",
+        "on": "Izinkan perangkatku yang lain memakai terminal di komputer ini"
+      }
+    },
+    "route": {
+      "alignment": {
+        "apply": "Ubah sumber model yang dipakai tugas yang ada"
+      },
+      "credits": "Izinkan sumber ini terus memakai kredit setelah kuotanya habis"
+    },
+    "setup-migration": {
+      "apply": "Pindahkan pengaturan, plugin, dan penyedia ini dari komputer lain"
+    },
+    "share": {
+      "approve-request": "Izinkan orang ini memakai penyedia ini",
+      "create-link": "Buat tautan berbagi agar orang lain bisa minta memakai penyedia ini",
+      "custody": {
+        "update": {
+          "off": "Hentikan pengelolaan penyedia ini oleh Konsol Perusahaan",
+          "on": "Serahkan pengelolaan penyedia ini ke Konsol Perusahaan"
+        }
+      },
+      "decide-reshare": "Izinkan orang ini memakai penyediaku lewat grup penyedia",
+      "member-limit": {
+        "update": "Naikkan atau hapus batas penggunaan orang ini"
+      },
+      "own-limit": {
+        "update": "Naikkan atau hapus batas penggunaan komputer saya yang lain"
+      },
+      "remove-member": "Cabut akses orang ini dan hentikan tugasnya yang sedang berjalan",
+      "run-limits": {
+        "reset": "Pulihkan batas tugas jarak jauh ke default",
+        "update": "Ubah batas tugas jarak jauh atau retensi data di komputer ini"
+      }
+    },
+    "shared-task": {
+      "close": "Hentikan berbagi dan segera cabut akses tamu",
+      "create-invite": "Buat undangan tugas bersama yang memungkinkan siapa pun yang memilikinya bergabung",
+      "join": "Gabung ke tugas bersama milik orang lain",
+      "leave": "Keluar dari tugas bersama ini",
+      "remove-member": "Hapus tamu ini dari tugas bersama",
+      "set-guest-delegation": "Izinkan tamu mendelegasikan pekerjaan ke tugas saya yang lain",
+      "start": "Bagikan tugas ini agar orang yang diundang dapat melihat seluruh riwayat dan mengirim pesan"
+    },
+    "skills": {
+      "delete": "Copot Skill ini dan pindahkan berkasnya ke keranjang sampah",
+      "install": "Pasang Skill ini",
+      "set-enabled": "Aktifkan Skill ini",
+      "update": "Perbarui Skill ini"
+    },
+    "ssh-access": {
+      "add-key": "Izinkan siapa pun yang punya kunci ini masuk ke komputer ini",
+      "end-sessions": "Putuskan semua koneksi SSH ke komputer ini",
+      "remove-device": "Cabut izin perangkat ini untuk memakai SSH atau kontrol jarak jauh di komputer ini",
+      "remove-key": "Hapus kunci SSH ini",
+      "restore-default": "Pulihkan pengaturan akses SSH ke default",
+      "set-enabled": {
+        "off": "Matikan akses SSH dan putuskan koneksi yang aktif",
+        "on": "Izinkan perangkatku yang lain masuk ke komputer ini lewat SSH"
+      }
+    },
+    "ssh-host": {
+      "disconnect": "Putuskan server ini dan hentikan tugas di dalamnya",
+      "install-agent": "Pasang atau perbarui engine ini di server ini",
+      "sync-codex-login": "Salin login Codex komputer ini ke server dan timpa login yang ada",
+      "uninstall-agent": "Copot engine ini dari server ini"
+    },
+    "storage": {
+      "clean": "Hapus gambar tak terpakai, cache media, dan berkas sementara",
+      "clear-chat-attachments": "Kosongkan folder lampiran obrolan, lampiran di pesan lama mungkin tak bisa dibuka dan tidak bisa dipulihkan",
+      "clear-legacy-images": "Kosongkan folder gambar lama untuk semua akun di komputer ini, tanpa bisa dipulihkan"
+    },
+    "task": {
+      "move": "Pindahkan tugas ini ke komputer lain dan lanjutkan di sana"
+    },
+    "telegram-bot": {
+      "update": "Ubah nama publik bot Telegram atau caranya ikut obrolan grup"
+    },
+    "themes": {
+      "remove-local": "Hapus tema lokal ini"
+    },
+    "voice": {
+      "delete-voiceprint": "Hapus sidik suara yang tersimpan di komputer ini",
+      "update": "Ubah input suara, yang mungkin mengirim audio atau teks ke cloud"
+    },
+    "voice-call": {
+      "reset": "Pulihkan pengaturan percakapan suara ke default",
+      "select-model": "Ganti model dan suara untuk percakapan suara",
+      "update": "Ubah pengaturan percakapan suara, yang bisa menambah biaya"
+    },
+    "voice-dictionary": {
+      "remove": "Hapus kata-kata ini dari kamus suara"
+    },
+    "voice-history": {
+      "delete": "Hapus riwayat pengenalan suara",
+      "reset-usage": "Reset statistik penggunaan suara ke nol"
+    },
+    "voice-service": {
+      "clear-key": "Hapus key layanan pengenalan suara",
+      "reset": "Pulihkan layanan pengenalan suara default dan hapus key yang tersimpan",
+      "update": "Ganti layanan pengenalan suara, yang akan menerima audiomu"
+    },
+    "wallpaper": {
+      "import": "Pakai file dari komputer ini sebagai wallpaper kustom",
+      "remove-custom": "Hapus wallpaper kustom"
+    },
+    "wecom-notice": {
+      "clear": "Hapus pengaturan notifikasi grup WeCom",
+      "set-enabled": "Aktifkan notifikasi grup WeCom",
+      "test": "Kirim pesan uji ini ke grup WeCom"
+    },
+    "worktrees": {
+      "clean": "Hapus worktree yang menganggur di proyek ini",
+      "recycle-retry": "Coba hapus worktree ini lagi",
+      "remote-keep": "Pertahankan worktree jarak jauh ini dan tetap izinkan tugas baru di sana",
+      "update-policy": "Izinkan pembersihan otomatis worktree yang menganggur"
+    }
   }
 }

@@ -163,7 +163,7 @@ export async function manageProviderConnection(
       authMethod: config.auth?.method ?? 'apiKey',
       runtimes: describeRuntimes(config.runtimes),
     };
-  if (config.auth?.method === 'oauth')
+  if (config.auth?.method === 'oauth' && (change.action !== 'refreshModels' || config.auth.native))
     throw new Error('Use subscription or OAuth connection tools');
   const baseline = JSON.stringify(config);
   const keepCurrent = (current: CustomProviderConfig) => {

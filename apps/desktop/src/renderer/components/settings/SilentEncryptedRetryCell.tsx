@@ -7,6 +7,7 @@ import { ShieldAlert } from 'lucide-react';
 import { SettingsRow } from '@/components/ui/settings-rows';
 import { Switch } from '@/components/ui/switch';
 import { useSilentEncryptedRetry } from '@/hooks/useSilentEncryptedRetry';
+import { saveSilentEncryptedRetry } from '@/lib/silentEncryptedRetryStore';
 import { createLogger } from '@/lib/logger';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
@@ -25,8 +26,7 @@ export function SilentEncryptedRetryCell() {
       setEnabled(next);
       setPending(true);
       try {
-        const settings = await window.electronAPI.maker.silentEncryptedRetrySet(next);
-        setEnabled(settings.enabled);
+        const settings = await saveSilentEncryptedRetry(next);
         setIsCustomized(settings.isCustomized);
         toast.success(
           t(
@@ -51,8 +51,7 @@ export function SilentEncryptedRetryCell() {
   const handleReset = useCallback(async () => {
     setPending(true);
     try {
-      const next = await window.electronAPI.maker.silentEncryptedRetryReset();
-      setEnabled(next.enabled);
+      const next = await saveSilentEncryptedRetry(null);
       setIsCustomized(next.isCustomized);
       toast.success(t('settings.defaults.restored'));
     } catch (err) {
@@ -61,7 +60,7 @@ export function SilentEncryptedRetryCell() {
     } finally {
       setPending(false);
     }
-  }, [setEnabled, setIsCustomized, t]);
+  }, [setIsCustomized, t]);
 
   return (
     <SilentEncryptedRetryCellView

@@ -32022,5 +32022,379 @@
     "close": "Fermer",
     "message": "La fenêtre a été restaurée automatiquement après un manque de mémoire. Les tâches en cours ont été conservées.",
     "return": "Revenir à la tâche d'origine"
+  },
+  "appActions": {
+    "account": {
+      "sign-out": {
+        "off": "Se déconnecter et interrompre les tâches en cours",
+        "on": "Se déconnecter et interrompre les tâches en cours. Cet ordinateur exécute des tâches pour d’autres personnes via le partage d’appareil. Si vous continuez, ces tâches seront interrompues."
+      },
+      "switch": {
+        "off": "Changer de compte et interrompre les tâches en cours",
+        "on": "Changer de compte et interrompre les tâches en cours. Cet ordinateur exécute des tâches pour d’autres personnes via le partage d’appareil. Si vous continuez, ces tâches seront interrompues."
+      },
+      "reset-avatar": "Rétablir l'avatar par défaut"
+    },
+    "android-control": {
+      "update": "Autoriser Cindy à exécuter ce programme ADB"
+    },
+    "app": {
+      "restart": "Redémarrer Cindy et interrompre les tâches en cours"
+    },
+    "away": {
+      "clear-cover": "Supprimer l’image de couverture de l’écran de confidentialité"
+    },
+    "background-service": {
+      "update": "Passer au service Cindy en arrière-plan au prochain lancement, sans retour possible à une ancienne version"
+    },
+    "beta": {
+      "set": "Rejoindre le canal bêta"
+    },
+    "browser-control": {
+      "update": "Autoriser l’IA à utiliser mon navigateur ou ses comptes connectés"
+    },
+    "builtin-tools": {
+      "update": "Autoriser l’IA à utiliser cet outil intégré"
+    },
+    "cindy-ai": {
+      "disconnect": "Déconnecter Cindy AI et effacer sa clé de cet ordinateur",
+      "rotate-key": "Remplacer la clé Cindy AI et invalider immédiatement l’ancienne"
+    },
+    "cloud-computer": {
+      "reboot": "Redémarrer cet hôte cloud et interrompre ses tâches",
+      "reconnect": "Reconnecter cet hôte cloud à mon compte",
+      "start": "Démarrer cet hôte cloud",
+      "stop": "Éteindre cet hôte cloud et interrompre ses tâches"
+    },
+    "codex-reset": {
+      "auto-use": "Autoriser l’utilisation automatique des réinitialisations de limite Codex",
+      "use": "Utiliser une réinitialisation de limite Codex, action irréversible"
+    },
+    "collaboration": {
+      "update": "Modifier les réglages de collaboration, ce qui peut lancer plus de tâches à la fois"
+    },
+    "controller": {
+      "restore": "Autoriser de nouveau cet appareil à contrôler cet ordinateur",
+      "revoke": "Empêcher cet appareil de contrôler cet ordinateur"
+    },
+    "database": {
+      "cleanup": "Redémarrer Cindy et effacer définitivement les messages des tâches supprimées ou archivées depuis longtemps"
+    },
+    "device": {
+      "delete": "Supprimer cet appareil hors ligne de mes appareils",
+      "end-remote-desktop": "Fermer le bureau à distance sur cet appareil",
+      "restart": "Redémarrer cet appareil",
+      "set-control": "Autoriser cet ordinateur à contrôler cet appareil",
+      "set-route": "Toujours utiliser cet itinéraire de connexion",
+      "set-wake-proxy": "Autoriser cet appareil à réveiller cet ordinateur",
+      "shutdown": "Éteindre cet appareil",
+      "sleep": "Mettre cet appareil en veille"
+    },
+    "device-share": {
+      "create": "Créer une invitation permettant à d’autres d’utiliser ces dossiers de cet ordinateur",
+      "join": "Accepter cette invitation au partage d’appareil",
+      "revoke": "Mettre fin à ce partage d’appareil",
+      "update": "Modifier les dossiers et autorisations accessibles aux autres"
+    },
+    "discord-bot": {
+      "update-access": "Autoriser le bot Discord à travailler ici ou les membres à l’utiliser"
+    },
+    "engines": {
+      "install": "Installer ce moteur",
+      "uninstall": "Désinstaller ce moteur de cet ordinateur",
+      "update": "Mettre à jour ce moteur, ce qui peut redémarrer Cindy et interrompre les tâches"
+    },
+    "feishu-groups": {
+      "update": "Autoriser le bot Feishu à répondre dans les groupes sans être mentionné"
+    },
+    "group": {
+      "accept-invite": "Rejoindre ce groupe ou demander à le faire",
+      "add-companion": "Ajouter cet ami au groupe",
+      "ban-member": "Retirer ce membre et l’empêcher de revenir",
+      "create-invite": "Créer un lien de groupe permettant à quiconque le possède de rejoindre ou de demander à le faire",
+      "decide-join-request": "Approuver cette demande d’adhésion ou bloquer la personne",
+      "delete-local": "Supprimer définitivement ce groupe et ses messages",
+      "delete-message": "Supprimer ce message de groupe",
+      "dissolve": "Dissoudre ce groupe pour tout le monde",
+      "hide-everywhere": "Retirer ce groupe de tous mes appareils sans le quitter",
+      "leave": "Quitter ce groupe",
+      "remove-member": "Retirer ce membre du groupe",
+      "set-archived": {
+        "off": "Désarchiver ce groupe",
+        "on": "Archiver ce groupe et empêcher tout le monde d’envoyer des messages"
+      },
+      "set-cindy-computer": "Autoriser Cindy à utiliser cet ordinateur pour ce groupe",
+      "set-project": "Autoriser ce groupe à utiliser ce dossier ou ce dépôt",
+      "set-role": "Nommer ce membre administrateur du groupe",
+      "stop-round": "Arrêter les réponses en cours dans ce groupe",
+      "transfer-owner": "Transférer la propriété du groupe à ce membre",
+      "unban-member": "Autoriser ce membre à rejoindre de nouveau le groupe",
+      "update-companion": "Donner aux membres du groupe un accès plus large à cet ami",
+      "update-join-rules": "Permettre à plus de personnes de rejoindre ce groupe ou d’y inviter d’autres",
+      "resume-companion": "Autoriser de nouveau les membres du groupe à utiliser cet ami"
+    },
+    "im-chats": {
+      "resume-members": "Autoriser de nouveau les membres du groupe à utiliser le bot",
+      "update": "Accorder à cette conversation de groupe des autorisations plus larges"
+    },
+    "im-defaults": {
+      "reset": "Rétablir les modèles et autorisations par défaut des bots, avec autorisations en mode automatique",
+      "update": "Donner des autorisations par défaut plus larges aux tâches créées par les bots"
+    },
+    "im-models": {
+      "change-all": "Changer le modèle utilisé par tous les bots et tâches de discussion"
+    },
+    "instructions": {
+      "update": "Modifier les instructions personnalisées suivies par toutes les futures tâches"
+    },
+    "labs": {
+      "update": "Envoyer les nouveaux messages à un modèle d’embedding pour la recherche sémantique"
+    },
+    "llamacpp": {
+      "cancel": "Annuler l’installation ou le téléchargement et supprimer les fichiers incomplets",
+      "install": "Télécharger et installer llama.cpp",
+      "restart": "Redémarrer llama.cpp et interrompre toute génération en cours",
+      "stop": "Arrêter llama.cpp et interrompre toute génération en cours"
+    },
+    "local-app": {
+      "revoke": "Empêcher cette application locale d’utiliser Cindy"
+    },
+    "logs": {
+      "upload": "Envoyer les journaux récents à l’équipe Cindy"
+    },
+    "mcp": {
+      "delete": "Supprimer cet outil externe et ses clés",
+      "disconnect": "Déconnecter le compte utilisé par cet outil externe"
+    },
+    "memory-care": {
+      "clear": "Effacer définitivement toutes les mémoires",
+      "undo": "Annuler ce nettoyage de la mémoire"
+    },
+    "network": {
+      "reset-credentials": "Sauvegarder et réinitialiser les identifiants de connexion de cet ordinateur",
+      "set-agent-net": {
+        "off": "Ne plus utiliser Agent-Net et revenir à l’ancienne connexion",
+        "on": "Connecter les appareils avec Agent-Net"
+      },
+      "set-only-encrypted": {
+        "off": "Autoriser les connexions sans chiffrement de bout en bout",
+        "on": "Autoriser uniquement les connexions chiffrées de bout en bout et déconnecter les appareils incompatibles"
+      }
+    },
+    "new-task": {
+      "update": "Donner par défaut un accès complet aux nouvelles tâches"
+    },
+    "official-bots": {
+      "disconnect": "Dissocier le bot officiel de mon compte",
+      "set-enabled": "Activer ce bot officiel",
+      "slack-receive": "Recevoir sur cet ordinateur les messages de cet espace Slack",
+      "update": "Modifier le projet par défaut de tous les bots officiels",
+      "update-project": "Accorder au bot officiel des autorisations plus larges dans ce projet",
+      "use-this-device": "Traiter sur cet ordinateur les messages du bot Feishu officiel"
+    },
+    "ollama": {
+      "cancel-download": "Annuler le téléchargement et supprimer les données déjà téléchargées",
+      "delete-model": "Supprimer ce modèle de cet ordinateur",
+      "install": "Télécharger et installer Ollama"
+    },
+    "original-sessions": {
+      "open": "Ouvrir cette conversation dans Cindy et enregistrer les nouveaux messages dans son moteur d’origine"
+    },
+    "personal-bots": {
+      "connect": "Mettre ce bot en ligne sur cet ordinateur",
+      "disconnect": "Dissocier ce bot et supprimer ses informations de connexion",
+      "update": "Modifier le projet par défaut ou la synchronisation WeChat de ce bot"
+    },
+    "pi-extensions": {
+      "install": "Installer cette extension Pi",
+      "remove": "Désinstaller cette extension Pi",
+      "set-enabled": "Activer cette extension Pi",
+      "update": "Mettre à jour cette extension Pi"
+    },
+    "plugin-engine": {
+      "remote-access": "Autoriser d’autres ordinateurs à utiliser ce moteur de plugin",
+      "update": "Réactiver le moteur de ce plugin"
+    },
+    "plugin-markets": {
+      "add": "Ajouter ce marketplace de plugins pour pouvoir y installer des plugins",
+      "choose-folder": "Choisir un dossier local à utiliser comme marketplace de plugins",
+      "remove": "Supprimer ce marketplace de plugins"
+    },
+    "plugins": {
+      "set-enabled": "Activer ce plugin"
+    },
+    "privacy": {
+      "send-snapshot": "Envoyer l’état de diagnostic actuel à l’équipe Cindy",
+      "set-crash-diagnostics": "Envoyer automatiquement à Cindy les diagnostics de plantage et d’erreur",
+      "set-usage-statistics": "Envoyer des statistiques d’utilisation à Cindy"
+    },
+    "project": {
+      "set-archived": "Archiver toutes les tâches de ce projet"
+    },
+    "provider": {
+      "disconnect": "Déconnecter ce fournisseur en fermant la connexion ou en effaçant sa clé",
+      "remote-access": "Autoriser d’autres ordinateurs et les personnes avec qui vous partagez à utiliser ce fournisseur",
+      "run-location": "Exécuter les nouvelles tâches de ce fournisseur sur un autre ordinateur"
+    },
+    "provider-import": {
+      "add": "Importer ces fournisseurs et utiliser leurs clés enregistrées"
+    },
+    "received-share": {
+      "accept-invitation": "Accepter cette invitation, les conversations passant par l’ordinateur de la personne et y étant stockées",
+      "join": "Utiliser ce fournisseur partagé, les conversations passant par l’ordinateur de la personne et y étant stockées",
+      "leave": "Ne plus utiliser ce fournisseur partagé",
+      "trust": "Approuver ce partage et laisser les tâches lire les clés et autres données sensibles sans demander"
+    },
+    "relay": {
+      "create-invite": "Créer un lien d’invitation au relais permettant à quiconque le possède de demander à rejoindre",
+      "decide": "Autoriser cet appareil à utiliser mon service relais",
+      "deploy": "Installer le service relais sur ce serveur",
+      "forget": "Retirer cet enregistrement de relais de cet ordinateur",
+      "host-on-this-computer": "Utiliser cet ordinateur comme service relais",
+      "join": "Utiliser le service relais d’une autre personne",
+      "join-from-my-device": "Utiliser le service relais de mon autre appareil",
+      "stop-sharing": "Empêcher ce compte d’utiliser mon service relais",
+      "uninstall": "Supprimer le service relais et ses données du serveur",
+      "upgrade": "Mettre à jour le service relais sur ce serveur",
+      "use-deployment": "Utiliser le service relais de mon serveur",
+      "use-official": "Revenir au relais officiel et arrêter le service relais sur cet ordinateur"
+    },
+    "remote-control": {
+      "disconnect": "Déconnecter les appareils qui contrôlent cet ordinateur",
+      "rejoin": "Rajouter cet ordinateur à mes appareils",
+      "set-enabled": {
+        "off": "Désactiver le contrôle à distance et déconnecter les appareils connectés",
+        "on": "Autoriser mes autres appareils à contrôler cet ordinateur"
+      }
+    },
+    "remote-desktop": {
+      "disconnect": "Déconnecter le bureau à distance actif",
+      "set-enabled": {
+        "off": "Désactiver le bureau à distance et fermer les connexions actives",
+        "on": "Autoriser mes autres appareils à voir et contrôler cet écran"
+      }
+    },
+    "remote-power": {
+      "set-enabled": "Autoriser mes autres appareils à mettre en veille, redémarrer et éteindre cet ordinateur"
+    },
+    "remote-terminal": {
+      "set-enabled": {
+        "off": "Désactiver le terminal à distance et fermer les terminaux actifs",
+        "on": "Autoriser mes autres appareils à utiliser un terminal sur cet ordinateur"
+      }
+    },
+    "route": {
+      "alignment": {
+        "apply": "Changer la source de modèle des tâches existantes"
+      },
+      "credits": "Autoriser cette source à consommer des crédits après épuisement de son quota"
+    },
+    "setup-migration": {
+      "apply": "Récupérer ces réglages, plugins et fournisseurs depuis un autre ordinateur"
+    },
+    "share": {
+      "approve-request": "Autoriser cette personne à utiliser ce fournisseur",
+      "create-link": "Créer un lien de partage permettant à d’autres de demander à utiliser ce fournisseur",
+      "custody": {
+        "update": {
+          "off": "Arrêter la gestion de ce fournisseur par votre organisation",
+          "on": "Confier la gestion de ce fournisseur à votre organisation"
+        }
+      },
+      "decide-reshare": "Autoriser cette personne à utiliser mon fournisseur via un groupe d’ordinateurs",
+      "member-limit": {
+        "update": "Augmenter ou supprimer la limite d’utilisation de cette personne"
+      },
+      "own-limit": {
+        "update": "Augmenter ou supprimer la limite d’utilisation de mes autres ordinateurs"
+      },
+      "remove-member": "Retirer l’accès à cette personne et arrêter ses tâches en cours",
+      "run-limits": {
+        "reset": "Rétablir les limites par défaut des tâches à distance",
+        "update": "Modifier les limites des tâches à distance ou la conservation des données sur cet ordinateur"
+      }
+    },
+    "shared-task": {
+      "close": "Arrêter le partage et retirer immédiatement l’accès aux invités",
+      "create-invite": "Créer une invitation à la tâche partagée qui permet à quiconque la possède de rejoindre",
+      "join": "Rejoindre la tâche partagée d’une autre personne",
+      "leave": "Quitter cette tâche partagée",
+      "remove-member": "Retirer cet invité de la tâche partagée",
+      "set-guest-delegation": "Autoriser les invités à déléguer du travail à mes autres tâches",
+      "start": "Partager cette tâche pour que les invités voient tout l’historique et envoient des messages"
+    },
+    "skills": {
+      "delete": "Désinstaller ce skill et placer ses fichiers dans la corbeille",
+      "install": "Installer ce skill",
+      "set-enabled": "Activer ce skill",
+      "update": "Mettre à jour ce skill"
+    },
+    "ssh-access": {
+      "add-key": "Autoriser toute personne détenant cette clé à se connecter à cet ordinateur",
+      "end-sessions": "Couper toutes les connexions SSH à cet ordinateur",
+      "remove-device": "Retirer à cet appareil l’accès SSH et le contrôle à distance de cet ordinateur",
+      "remove-key": "Supprimer cette clé SSH",
+      "restore-default": "Rétablir le réglage par défaut de l’accès SSH",
+      "set-enabled": {
+        "off": "Désactiver l’accès SSH et couper les connexions actives",
+        "on": "Autoriser mes autres appareils à se connecter à cet ordinateur en SSH"
+      }
+    },
+    "ssh-host": {
+      "disconnect": "Déconnecter ce serveur et interrompre ses tâches",
+      "install-agent": "Installer ou mettre à jour ce moteur sur ce serveur",
+      "sync-codex-login": "Copier la connexion Codex de cet ordinateur sur le serveur et remplacer celle qui existe",
+      "uninstall-agent": "Désinstaller ce moteur de ce serveur"
+    },
+    "storage": {
+      "clean": "Supprimer les images inutilisées, le cache des médias et les fichiers temporaires",
+      "clear-chat-attachments": "Effacer définitivement les pièces jointes, certains fichiers d’anciens messages pouvant ne plus s’ouvrir",
+      "clear-legacy-images": "Vider définitivement l’ancien dossier d’images de tous les comptes de cet ordinateur"
+    },
+    "task": {
+      "move": "Déplacer cette tâche sur un autre ordinateur et y continuer"
+    },
+    "telegram-bot": {
+      "update": "Modifier le nom public du bot Telegram ou sa façon de participer aux groupes"
+    },
+    "themes": {
+      "remove-local": "Supprimer ce thème local"
+    },
+    "voice": {
+      "delete-voiceprint": "Supprimer l’empreinte vocale enregistrée sur cet ordinateur",
+      "update": "Modifier la saisie vocale, qui peut envoyer l’audio ou le texte dans le cloud"
+    },
+    "voice-call": {
+      "reset": "Rétablir les réglages par défaut des conversations vocales",
+      "select-model": "Changer le modèle et la voix des conversations vocales",
+      "update": "Modifier les réglages de conversation vocale, ce qui peut coûter plus cher"
+    },
+    "voice-dictionary": {
+      "remove": "Supprimer ces mots du dictionnaire vocal"
+    },
+    "voice-history": {
+      "delete": "Supprimer l’historique de saisie vocale",
+      "reset-usage": "Remettre à zéro les statistiques d’utilisation vocale"
+    },
+    "voice-service": {
+      "clear-key": "Effacer la clé du service de reconnaissance vocale",
+      "reset": "Rétablir le service de reconnaissance vocale par défaut et effacer sa clé enregistrée",
+      "update": "Changer le service de reconnaissance vocale, qui recevra votre audio"
+    },
+    "wallpaper": {
+      "import": "Utiliser ce fichier de cet ordinateur comme fond d’écran personnalisé",
+      "remove-custom": "Supprimer le fond d’écran personnalisé"
+    },
+    "wecom-notice": {
+      "clear": "Supprimer les réglages de notification de groupe WeCom",
+      "set-enabled": "Activer les notifications de groupe WeCom",
+      "test": "Envoyer ce message de test au groupe WeCom"
+    },
+    "worktrees": {
+      "clean": "Supprimer les worktrees inactifs de ce projet",
+      "recycle-retry": "Réessayer de supprimer ce worktree",
+      "remote-keep": "Conserver ce worktree distant et y autoriser de nouvelles tâches",
+      "update-policy": "Autoriser le nettoyage automatique des worktrees inactifs"
+    }
   }
 }

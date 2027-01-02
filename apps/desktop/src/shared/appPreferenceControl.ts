@@ -32,16 +32,19 @@ export interface AppPreferenceRequest {
   requestId: string;
   ownerStamp: DataOwnerPushStamp;
   expiresAt: number;
-  operation: 'get' | 'update' | 'reset' | 'model-visibility' | 'refresh-themes' | 'model-engine' | 'user-prompt' | 'model-effort';
+  operation: 'get' | 'update' | 'reset' | 'model-visibility' | 'refresh-themes' | 'model-engine' | 'user-prompt' | 'model-effort' | 'app-action' | 'cancel';
   modelVisibility?: { target: { providerId: string; agent: 'claude-code' | 'codex' | 'pi'; modelId: string }; visible: boolean | null; defaultEnabled?: boolean };
   modelEngine?: { providerId: string; modelId: string; agent: 'cc' | 'codex' | 'pi' | null };
   userPrompt?: string;
   expectedUserPrompt?: string;
   modelEffort?: { agent: 'claude-code' | 'codex' | 'pi'; providerId: string; modelId: string; effort: string | null };
+  appAction?: { id: string; args: unknown; preview?: boolean };
+  cancelRequestId?: string;
   patch?: AppPreferencePatch;
   expected?: AppPreferencePatch;
 }
 export interface AppPreferenceReply {
+  appAction?: { ok: true; result?: unknown } | { ok: false; code: string; message?: string };
   requestId: string;
   ok: boolean;
   code?: 'CONFLICT';

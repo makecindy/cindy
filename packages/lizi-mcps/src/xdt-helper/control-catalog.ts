@@ -58,6 +58,7 @@ const nativeAliases: Record<string, readonly string[] | undefined> = {
     '排队消息', '队列明细', '待发送消息',
   ],
 };
+const APP_ACTION_TOOLS = ['list_app_actions', 'run_app_action'];
 export const CONTROL_CATALOG: readonly Control[] = [
   helper('models.available', 'models', '可用模型和常用情况', '按型号或来源查合并路由、混合组、直连、额度与重置时间。用 query 搜索，或传 overview=true 查看默认配置和近期用量。', ['list_available_models'], ['常用模型', '模型目录', '可用模型', '剩余额度', '重置时间', 'available models', 'model usage']),
   helper('models.provider-sharing', 'models', '供应商分享成员', '查询自己分享的成员、暂停恢复与成员模型范围；默认本机，可指定同账号已授权电脑。', ['list_provider_share_members', 'set_provider_share_member_status', 'get_provider_share_model_access', 'set_provider_share_model_access'], ['供应商分享成员', '供应商组', '分享', '成员', '暂停分享', 'provider', 'sharing']),
@@ -111,18 +112,18 @@ export const CONTROL_CATALOG: readonly Control[] = [
   helper('groups.messages', 'groups-and-sharing', '群聊消息与话题', GROUP_MESSAGE_GUIDE, ['list_groups', 'get_group', 'search_group_messages', 'read_group_messages', 'list_group_threads', 'send_group_message', 'reply_group_thread', 'set_group_reaction', 'set_group_avatar'], ['群头像', 'group avatar', '以伙伴身份发群消息', 'as_teammate', '群消息', '群聊', '查群', '搜群', '群历史', '群聊记录', '回复群', '引用回复', '群话题', '生成话题', '回复话题', '发图', '发图片', '发文件', '群附件', 'attachments', 'send image', 'send file', '点表情', '移除表情', 'emoji', 'reaction', 'thread', 'group message', 'group chat', 'group search', '群里发问', '等群回复', '跟进回复', 'follow_replies'], '仅当用户明确提到群聊/群消息或当前就在群内对话时使用；查个人历史任务、老对话或伙伴私聊记录请用 history 类（tasks.history）。'),
   helper('application.update', 'application', 'Cindy 应用更新', '更新 Cindy 用 install_app_update，由宿主确认后通过内置更新器安装；check_app_update 仅检查版本。', ['check_app_update', 'install_app_update'], ['cindy 更新', 'cindy 升级', '更新 cindy', '升级 cindy', 'update cindy', 'upgrade cindy', 'app update'], '没有可安装更新或不支持安装时说明返回原因，不自行下载替换当前宿主。工具不可用时，在运行 Cindy 的电脑上使用设置中的“检查更新”。'),
   helper('host.diagnostics', 'application', '宿主运行态与主日志诊断', '只读查看本机或同账号在线电脑的插件运行态（含启用/批准、引擎进程数、harnessSpawnBlocked 启动闸与活跃主日志路径）及脱敏后的主日志尾部（仅 main-*.log，不含会话原文与凭证）。', ['get_plugin_runtime_status', 'read_host_logs'], ['diagnostics', 'logs', 'host logs', 'main log', 'plugin status', '日志', '主日志', '插件状态', '运行态', '排障', '诊断', '卡死']),
-  ...[
-    ['application.window', 'application', '窗口行为与开机启动', '唤醒、菜单栏、关闭窗口和激活点击', '窗口 开机 菜单栏 wake startup'],
-    ['appearance.assets', 'appearance', '自定义壁纸导入', '自定义壁纸媒体的导入管理；主题包见 appearance.themes', '自定义壁纸 壁纸图片 custom wallpaper'],
-    ['groups.settings', 'groups-and-sharing', '群与共享设置', '群成员、分工、通知和共享权限', '群 群设置 群聊设置 共享 group sharing'],
-    ['devices.remote-settings', 'devices', '远程控制与中转配置', '远控开关、中转服务和设备管理', '远程控制 中转 relay'],
-    ['input.voice', 'media-and-input', '语音与输入设置', '麦克风、语言、词典、音效和配件', '语音 麦克风 词典 voice microphone'],
-    ['storage.management', 'runtimes-and-storage', '存储与回收设置', '缓存、清理、回收与存储告警', '缓存 清理 回收 storage'],
-    ['mobile.preferences', 'accounts-and-mobile', '手机本地设置', '发起请求的手机自身偏好，不是被控电脑的偏好', '手机 iphone android mobile'],
-    ['accounts.settings', 'accounts-and-mobile', '账号资料与连接', '账号设置与安全连接流程', '账号 登录 account login'],
-    ['tasks.thinking', 'tasks', '任务思考开关', '输入框的思考开关只作用于运行中的会话、不按任务保存，暂未开放给 AI；推理强度用 set_session_runtime 的 effort', '思考 思考开关 thinking'],
-    ['models.provider-exposure', 'models', '供应商远程调用与运行电脑', '「允许被远程调用」「在哪台电脑运行」改变供应商对其他电脑的暴露，需用户在设置页确认', '远程调用 运行电脑 run location remote access'],
-  ].map(([key, domain, title, summary, words]): Control => ({ key, domain, title, summary, aliases: words.split(' ') })),
+  helper('application.window', 'application', '窗口、开机启动、离开电脑与更新时段', '开机启动、菜单栏、关闭窗口行为、保持唤醒、隐私锁屏、灵动岛、键盘快捷键、布局、自动更新时段与定时重启。', APP_ACTION_TOOLS, '窗口 开机 菜单栏 唤醒 锁屏 灵动岛 快捷键 布局 定时重启 wake startup shortcut'.split(' '), '先用 list_app_actions 查操作与参数，再用 run_app_action 执行。query 可用 window、away、island、shortcuts、updates。'),
+  helper('appearance.assets', 'appearance', '自定义壁纸、轮播、气泡与聊天样式', '自定义壁纸导入与移除、壁纸轮播、本地主题、聊天宽度、气泡颜色与运行指示器；主题包见 appearance.themes。', APP_ACTION_TOOLS, '自定义壁纸 壁纸图片 壁纸轮播 气泡 聊天宽度 指示器 custom wallpaper playlist'.split(' '), '先用 list_app_actions 查操作与参数，再用 run_app_action 执行。query 可用 wallpaper、themes、chat-appearance。选图需要用户在电脑上挑文件。'),
+  helper('groups.settings', 'groups-and-sharing', '群设置与成员管理', '群资料、成员与角色、邀请与入群申请、通知、发言权限、伙伴权限、归档、退群和解散；群头像也可用 set_group_avatar。', APP_ACTION_TOOLS, '群 群设置 群聊设置 共享 群成员 邀请 解散 退群 group sharing'.split(' '), '先用 list_app_actions 查操作与参数，再用 run_app_action 执行。query 可用 group。改权限、移除成员、退群和解散需要用户在确认卡上同意。'),
+  helper('devices.remote-settings', 'devices', '远程控制、设备与中转配置', '远程控制、远程终端、远程电源、远程桌面、控制者、设备名称、中转与连接方式。', APP_ACTION_TOOLS, '远程控制 中转 设备 远程终端 relay remote'.split(' '), '先用 list_app_actions 查操作与参数，再用 run_app_action 执行。query 可用 device、remote。开放访问或会断开当前远程连接的操作需要用户确认。'),
+  helper('input.voice', 'media-and-input', '语音、词典与输入设备', '语音输入语言、麦克风、音效、词典、离线识别、语音通话、手柄与外接键盘。', APP_ACTION_TOOLS, '语音 麦克风 词典 语音输入 语音通话 手柄 voice microphone gamepad'.split(' '), '先用 list_app_actions 查操作与参数，再用 run_app_action 执行。query 可用 voice、dictionary。录制声纹和填写密钥由用户完成。'),
+  helper('storage.management', 'runtimes-and-storage', '存储、清理与回收', '占用扫描、缓存清理、工作目录回收、数据库告警与瘦身、默认目录。', APP_ACTION_TOOLS, '缓存 清理 回收 存储 空间 瘦身 storage cleanup'.split(' '), '先用 list_app_actions 查操作与参数，再用 run_app_action 执行。query 可用 storage、worktree。删除数据前会由用户确认。'),
+  helper('accounts.settings', 'accounts-and-mobile', '账号资料、切换与账单', '账号资料、头像、退出与切换账号，余额、套餐与订单查询。', APP_ACTION_TOOLS, '账号 登录 退出 余额 账单 套餐 account billing'.split(' '), '先用 list_app_actions 查操作与参数，再用 run_app_action 执行。query 可用 account、billing。付款、换绑手机邮箱、注销和新增账号由用户完成。'),
+  helper('tasks.thinking', 'tasks', '任务思考开关与界面操作', '运行中任务的思考开关、静音、未读标记、项目隐藏与归档、共享任务管理；推理强度用 set_session_runtime 的 effort。', APP_ACTION_TOOLS, '思考 思考开关 静音 未读 共享任务 thinking mute'.split(' '), '先用 list_app_actions 查操作与参数，再用 run_app_action 执行。query 可用 task、project、thinking。'),
+  helper('models.provider-exposure', 'models', '供应商远程调用、运行电脑与分享', '允许被远程调用、在哪台电脑运行、隐藏、断开、本地模型与供应商分享。', APP_ACTION_TOOLS, '远程调用 运行电脑 供应商分享 分享链接 断开供应商 run location remote access'.split(' '), '先用 list_app_actions 查操作与参数，再用 run_app_action 执行。query 可用 provider、share。向其他电脑或他人开放时需要用户确认；密钥由用户填写。'),
+  helper('application.setup-and-logs', 'application', '设备搬家、新手引导、引擎目录与日志', '从另一台电脑搬来设置、插件和供应商，重新打开新手引导，更换引擎下载目录，打开日志文件夹或上传日志，打开插件引擎的原会话。', APP_ACTION_TOOLS, '搬家 迁移 新手引导 上传日志 引擎目录 原会话 migrate guide logs'.split(' '), '先用 list_app_actions 查操作与参数，再用 run_app_action 执行。query 可用 setup-migration、guide、logs、engine-folder、original-sessions。搬家和上传日志由用户确认。'),
+  helper('tools.management', 'tools-and-extensions', '扩展启停、MCP、内建工具与聊天渠道开关', '插件与 Skill 的启停和移除、MCP 列表与删除、内建工具、电脑与浏览器控制、Pi 扩展、聊天渠道设置、数据上报开关。', APP_ACTION_TOOLS, '启用 停用 扩展 内建工具 电脑控制 浏览器控制 渠道 enable disable'.split(' '), '先用 list_app_actions 查操作与参数，再用 run_app_action 执行。query 可用 plugin、skill、mcp、tool、im。启用第三方内容或放宽权限需要用户确认。'),
+  { key: 'mobile.preferences', domain: 'accounts-and-mobile', title: '手机本地设置', summary: '发起请求的手机自身偏好，不是被控电脑的偏好；目前只能在手机上修改。', aliases: ['手机', 'iphone', 'android', 'mobile'] },
 ];
 
 const EXACT_KEY_SCORE = 1_000_000;
@@ -209,7 +210,7 @@ export function createControlReader(deps: Deps) {
     return { name, description: tool.description, ...(detail ? { inputSchema: z.toJSONSchema(z.strictObject(tool.inputShape)) } : {}) };
   }
   async function toolsFor(control: Control, detail: boolean, allowed: ReadonlySet<string>) {
-    if (deps.local?.() === false && (control.section || control.key === 'models.configuration' || control.key === 'models.custom-routes' || control.key === 'runtimes.pi' || control.key === 'appearance.themes'))
+    if (deps.local?.() === false && (control.section || control.tools === APP_ACTION_TOOLS || control.key === 'models.configuration' || control.key === 'models.custom-routes' || control.key === 'runtimes.pi' || control.key === 'appearance.themes'))
       return { tools: [] as ToolInfo[], reason: 'requires_local_task' };
     if (!control.server) return { tools: [] as ToolInfo[], reason: 'not_exposed' };
     if (control.server === 'cindy_helper') {

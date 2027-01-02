@@ -3,7 +3,12 @@ import { act, cleanup, render } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AppPreferenceRequest } from '../../../shared/appPreferenceControl';
 
-const state = vi.hoisted(() => ({ current: true, families: ['old-local'], refresh: vi.fn(), reply: vi.fn() }));
+const state = vi.hoisted(() => ({ current: true, families: ['old-local'], refresh: vi.fn(), reply: vi.fn(), runAction: vi.fn(), loadingAction: false, brokenAction: false }));
+vi.mock('@/appActions', () => {
+  if (state.loadingAction) state.current = false;
+  if (state.brokenAction) throw new Error('chunk failed');
+  return { runAppAction: state.runAction, previewAppAction: state.runAction };
+});
 vi.mock('@/contexts/dataOwnerGeneration', () => ({ isDataOwnerPushStampCurrent: () => state.current }));
 vi.mock('@/state/modelVisibilityPrefs', () => ({ setModelVisibility: vi.fn(), resetModelVisibilities: vi.fn(), isModelEnabled: vi.fn(), isModelVisibilityCustomized: vi.fn() }));
 vi.mock('@/hooks/useLocale', () => ({ useLocale: () => ({ locale: 'zh-CN' }) }));
@@ -38,6 +43,9 @@ beforeEach(() => {
   localStorage.setItem('theme.familyId', 'old-local');
   __resetLoginFirstLaunchLightGateForTest();
   state.current = true;
+  state.loadingAction = false;
+  state.brokenAction = false;
+  state.runAction.mockReset();
   state.families = ['old-local'];
   state.reply.mockReset();
   state.refresh.mockReset();
@@ -161,5 +169,31 @@ describe('theme refresh confirmation', () => {
     else vi.spyOn(Date, 'now').mockReturnValue(input.expiresAt + 1);
     await act(async () => { finish(payload()); await pending; });
     expect(state.reply).toHaveBeenCalledWith({ requestId: 'refresh', ok: false });
+  });
+});
+
+describe('an action loaded for another account', () => {
+  const action = (requestId: string) => ({ ...request(), requestId, operation: 'app-action' as const, appAction: { id: 'account.rename', args: {} } });
+
+  it('answers that nothing ran when the action code cannot be loaded', async () => {
+    state.brokenAction = true;
+    await act(async () => { await receive(action('broken')); });
+    expect(state.reply).toHaveBeenCalledExactlyOnceWith({ requestId: 'broken', ok: false });
+    expect(state.runAction).not.toHaveBeenCalled();
+  });
+
+  it('runs nothing when the account changed while the action code was loading', async () => {
+    state.loadingAction = true;
+    await act(async () => { await receive(action('action')); });
+    expect(state.reply).toHaveBeenCalledExactlyOnceWith({ requestId: 'action', ok: false });
+    expect(state.runAction).not.toHaveBeenCalled();
+  });
+
+  it('runs nothing once the task that asked for it was stopped', async () => {
+    await act(async () => { await receive({ ...request(), requestId: 'stop-note', operation: 'cancel', cancelRequestId: 'stopped' }); });
+    expect(state.reply).not.toHaveBeenCalled();
+    await act(async () => { await receive(action('stopped')); });
+    expect(state.reply).toHaveBeenCalledExactlyOnceWith({ requestId: 'stopped', ok: false });
+    expect(state.runAction).not.toHaveBeenCalled();
   });
 });

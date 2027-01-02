@@ -190,3 +190,9 @@ export function useChatLayoutPreference() {
     draftInputPosition, setDraftInputPosition, selectionMenuPlacement, setSelectionMenuPlacement,
   };
 }
+
+export const chatLayoutPreference = {
+  read: () => ({ layoutMode: getMode(), widthPercent: getSavedWidth(), draftInputPosition: getDraftInputPosition(),
+    selectionMenu: getSelectionMenuPlacement(), workerReports: getWorkerReports() }),
+  setMode, setWidth, setDraftInputPosition, setSelectionMenuPlacement, setWorkerReports,
+};

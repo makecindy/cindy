@@ -5,7 +5,7 @@ import { toast } from '@/lib/toast';
 import { usePersonalBotOwner } from './usePersonalBotOwner';
 import { createLogger } from '@/lib/logger';
 import { getDataOwnerGeneration, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
-import { setFeishuNotificationsEnabled } from '@/hooks/useFeishuNotificationSettings';
+import { unbindFeishuBot } from '@/lib/feishuBotUnbind';
 import { mapIpcErrorToI18nKey } from '@/utils/ipcError';
 import { isFeishuAppId } from '../../shared/feishuAppId';
 
@@ -331,8 +331,7 @@ export function useFeishuBot(): UseFeishuBotReturn {
     setIsClearing(true);
     const owner = getDataOwnerGeneration();
     try {
-      await window.electronAPI.feishuBot.clear();
-      if (!isCurrent(owner)) return;
+      if (!await unbindFeishuBot(() => isCurrent(owner))) return;
       editedRef.current = { appId: false, appSecret: false };
       unboundVersionRef.current += 1;
       setHasSavedCreds(false);
@@ -351,7 +350,6 @@ export function useFeishuBot(): UseFeishuBotReturn {
         ownerOpenId: null,
         lifecycleAnnouncement: cachedState?.lifecycleAnnouncement ?? true,
       };
-      setFeishuNotificationsEnabled(false);
       toast.success(t('logic.toasts.feishuBotCleared'));
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);

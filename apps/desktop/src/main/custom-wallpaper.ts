@@ -64,9 +64,9 @@ async function prepareWallpaperFile(file: string): Promise<{ buffer: Buffer; mim
   return { buffer, mimeType: isVideo ? 'video/mp4' : 'image/webp' };
 }
 
-export async function importCustomWallpaper(parent: BrowserWindow): Promise<boolean> {
+export async function importCustomWallpaper(parent: BrowserWindow, file?: string): Promise<boolean> {
   if (isHostClientMode()) throwIpcError('PRECONDITION_FAILED', 'Host owns custom wallpaper storage');
-  const prepared = await pickAndPrepareCustomWallpaper(parent);
+  const prepared = file === undefined ? await pickAndPrepareCustomWallpaper(parent) : await prepareWallpaperFile(file);
   if (!prepared) return false;
   return withClientWallpaperLock(async () => {
     const media = await ingestClientWallpaper(prepared);

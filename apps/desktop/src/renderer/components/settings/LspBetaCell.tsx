@@ -8,6 +8,7 @@ import { SettingsRow } from '@/components/ui/settings-rows';
 import { toast } from '@/lib/toast';
 import { createLogger } from '@/lib/logger';
 import { useLspMode } from '@/hooks/useLspMode';
+import { saveLspMode } from '@/lib/lspModeStore';
 import { withDefaultOverride, type DefaultOverrideReset } from './DefaultOverrideControls';
 
 const log = createLogger('LspBetaCell');
@@ -23,7 +24,7 @@ export function LspBetaCell() {
       setEnabled(next);
       setPending(true);
       try {
-        await window.electronAPI.maker.lspModeSet(next);
+        await saveLspMode(next);
         toast.success(
           next
             ? t('settings.lspMode.toast.enabled')

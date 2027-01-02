@@ -32,6 +32,12 @@ export function subscribeLspModeEnabled(cb: Subscriber): () => void {
   };
 }
 
+export async function saveLspMode(next: boolean) {
+  const result = await window.electronAPI.maker.lspModeSet(next);
+  setLspModeEnabled(next);
+  return result;
+}
+
 export async function bootstrapLspModeFromMain(): Promise<void> {
   try {
     const settings = await window.electronAPI.maker.lspModeGet();

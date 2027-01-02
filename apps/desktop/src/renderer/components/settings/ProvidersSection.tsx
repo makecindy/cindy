@@ -28,6 +28,7 @@ import { useNavigate } from 'react-router-dom';
 import { useSettingsSearchParams } from './settingsSearchContext';
 import { useTranslation } from 'react-i18next';
 import { isHostWeb, useProvidersPageSource, type ProvidersPageSourceApi } from './providersPageSource';
+import { disconnectProvider, supportsBuiltinConnectionManagement, type ProviderOwnerScope } from './providerDisconnect';
 import {
   ArrowLeft,
   Copy,
@@ -405,20 +406,9 @@ type WithdrawnModelsOwnedReview = WithdrawnModelsReview & {
   ownerGeneration: number | null;
 };
 
-type ProviderOwnerScope = { dataOwnerId: string | null; ownerGeneration: number };
 async function readProviderOwnerScope(pageApi: ProvidersPageSourceApi): Promise<ProviderOwnerScope> {
   const { dataOwnerId, ownerGeneration } = await pageApi.maker.listProviders();
   return { dataOwnerId, ownerGeneration };
-}
-function supportsBuiltinConnectionManagement(provider: ProviderView): boolean {
-  return (
-    provider.source === 'builtin' &&
-    provider.id !== 'xd' &&
-    !provider.subscriptionPool &&
-    (['openai', 'anthropic', 'xai', PI_GOOGLE_AI_ULTRA_PROVIDER].includes(provider.id) ||
-      (provider.auth.method === 'oauth' && !!provider.auth.oauth) ||
-      (provider.auth.method === 'apiKey' && isBuiltinApiKeyProviderId(provider.id)))
-  );
 }
 function useProviderChangeConfirmation() {
   const { t } = useTranslation();
@@ -447,34 +437,6 @@ function useProviderChangeConfirmation() {
     [confirm, t],
   );
 }
-async function disconnectProvider(
-  pageApi: ProvidersPageSourceApi,
-  provider: ProviderView,
-  { dataOwnerId, ownerGeneration }: ProviderOwnerScope,
-  options?: CustomProviderUpdateOptions,
-): Promise<CustomProviderUpdateResult | void> {
-  const scope = { dataOwnerId, ownerGeneration };
-  if (provider.source === 'builtin') {
-    if (!supportsBuiltinConnectionManagement(provider))
-      throw new Error('Provider connection management is unavailable');
-    await pageApi.maker.setProviderPresentation({
-      providerId: provider.id,
-      action: 'restore',
-      ...scope,
-    });
-    if (provider.id === 'openai') await pageApi.maker.auth.logout('codex', scope);
-    else if (provider.id === 'anthropic') await pageApi.maker.claudeOAuthLogout(scope);
-    else if (provider.id === 'xai') await pageApi.maker.xaiOAuthLogout(scope);
-    else if (provider.auth.method === 'oauth')
-      return pageApi.maker.providerOAuthLogout(provider.id, scope, options);
-    else await pageApi.builtinApiKeyRemove(provider.id, scope);
-  } else if (provider.auth.method === 'oauth') {
-    return pageApi.maker.providerOAuthLogout(provider.id, scope, options);
-  } else {
-    return pageApi.maker.disconnectCustomProvider(provider.id, scope, options);
-  }
-}
-
 function useProviderManagement(provider?: ProviderView) {
   const { api: pageApi, hooks: pageHooks, can } = useProvidersPageSource();
   const { t } = useTranslation();
@@ -3614,7 +3576,8 @@ export function ProvidersSection({ routing = false, onRoutingChange, routingFall
     async (p: ProviderView) => {
       setRediscovering(true);
       try {
-        await pageApi.maker.rediscoverModels(p.id);
+        const result = await pageApi.maker.rediscoverModels(p.id);
+        if (result?.ok === false) toast.error(t('settings.providers.models.refreshFailed'));
       } catch {
         toast.error(t('settings.providers.models.refreshFailed'));
         refetch();
