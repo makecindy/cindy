@@ -269,6 +269,24 @@ export function hostLocalProjectKeysOnly(keys: unknown): string[] {
   return normalizeSyncedProjectOrderList(keys).filter(isHostLocalProjectKey);
 }
 
+export function isNonHostLocalProjectKey(key: string): boolean {
+  const trimmed = key.trim();
+  return trimmed.length > 0 && !trimmed.startsWith(LOCAL_PREFIX) && !trimmed.startsWith(DEVICE_PREFIX);
+}
+
+export function isHostRepresentableProject(input: {
+  projectKey: string;
+  remoteHostId?: string | null;
+  hasRemoteHostSession?: boolean;
+}): boolean {
+  if (input.remoteHostId || input.hasRemoteHostSession) return false;
+  return !isNonHostLocalProjectKey(input.projectKey);
+}
+
+export function hasNonHostLocalProjectKeys(keys: readonly string[]): boolean {
+  return keys.some(isNonHostLocalProjectKey);
+}
+
 export type ProjectOrderWriteScope =
   | { kind: 'viewer' }
   | { kind: 'host'; deviceId: string | null };
@@ -282,6 +300,77 @@ export function resolveProjectOrderWriteScope(
   }
   const only = selection[0];
   return { kind: 'host', deviceId: only === localSentinel ? null : only };
+}
+
+export function resolveEffectiveProjectOrderScope(
+  selection: 'all' | readonly string[] | null | undefined,
+  localSentinel: string,
+  remoteDeviceIds: readonly string[],
+  hasUnrepresentableLocalKeys = false,
+): ProjectOrderWriteScope {
+  if (
+    (selection == null || selection === 'all')
+    && remoteDeviceIds.length === 0
+    && !hasUnrepresentableLocalKeys
+  ) {
+    return { kind: 'host', deviceId: null };
+  }
+  return resolveProjectOrderWriteScope(selection, localSentinel);
+}
+
+export function resolveMobileProjectOrderScope(
+  selectedDeviceId: string | null | undefined,
+  browsableDeviceIds: readonly string[],
+  reachableDeviceIds?: readonly string[],
+): ProjectOrderWriteScope {
+  if (selectedDeviceId) {
+    return { kind: 'host', deviceId: selectedDeviceId };
+  }
+  if (browsableDeviceIds.length === 1) {
+    const soleDeviceId = browsableDeviceIds[0]!;
+    if (reachableDeviceIds === undefined || reachableDeviceIds.includes(soleDeviceId)) {
+      return { kind: 'host', deviceId: soleDeviceId };
+    }
+  }
+  return { kind: 'viewer' };
+}
+
+export function resolveDeviceSectionProjectOrder(
+  deviceId: string | null,
+  hostSnapshot: SyncedProjectOrderSnapshot | undefined,
+  viewer: { projectOrder: SyncedProjectOrderMode; manualProjectOrder: readonly string[] },
+  hostManualProjectOrder: readonly string[],
+  scopeKind: ProjectOrderWriteScope['kind'] = 'viewer',
+  isHostReachable = true,
+): { projectOrder: SyncedProjectOrderMode; manualProjectOrder: readonly string[] } {
+  if (scopeKind === 'viewer' && (!isHostReachable || !hostSnapshot?.authoritative)) {
+    return {
+      projectOrder: viewer.projectOrder,
+      manualProjectOrder: [...viewer.manualProjectOrder],
+    };
+  }
+  return resolveDisplayedProjectOrder(
+    { kind: 'host', deviceId },
+    hostSnapshot,
+    viewer,
+    hostManualProjectOrder,
+  );
+}
+
+export function resolveDeviceSectionWriteScope(
+  baseScope: ProjectOrderWriteScope,
+  sectionDeviceId: string | null | undefined,
+  hostSnapshot: SyncedProjectOrderSnapshot | undefined,
+  isHostReachable = true,
+): ProjectOrderWriteScope {
+  if (sectionDeviceId === undefined) return baseScope;
+  if (baseScope.kind === 'host') {
+    return baseScope.deviceId === sectionDeviceId ? baseScope : { kind: 'viewer' };
+  }
+  if (isHostReachable && hostSnapshot?.authoritative) {
+    return { kind: 'host', deviceId: sectionDeviceId };
+  }
+  return baseScope;
 }
 
 export type ProjectOrderLedger = 'viewer' | 'host';

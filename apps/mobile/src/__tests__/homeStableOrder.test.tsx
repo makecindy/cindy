@@ -149,4 +149,16 @@ describe('Home display order during incremental loading', () => {
     expect(app.keys()).toEqual(keys('a', 'b'));
     expect(onCommit).toHaveBeenCalledTimes(1);
   });
+
+  it('immediately reflects a live host project order update when displayOrderScope changes', () => {
+    const app = setup({ scope: 'all|["activity",[]]', keys: keys('a', 'b') });
+    app.render({ scope: 'all|["activity",[]]', sections: projects('a', 'b') });
+    expect(app.keys()).toEqual(keys('a', 'b'));
+    app.render({
+      scope: 'all|["custom",["b","a"]]',
+      sections: projects('b', 'a'),
+      revision: 1,
+    });
+    expect(app.keys()).toEqual(keys('b', 'a'));
+  });
 });

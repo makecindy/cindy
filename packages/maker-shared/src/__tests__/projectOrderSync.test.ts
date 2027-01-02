@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
   createProjectOrderFetchFence,
+  hasNonHostLocalProjectKeys,
   hostLocalProjectKeysOnly,
   isHostProjectOrderChannelMissing,
   isHostProjectOrderReachable,
+  isHostRepresentableProject,
   localHostSeedOwnerKey,
   parseSyncedProjectOrderSnapshot,
   shouldAcceptHostProjectOrderPush,
@@ -13,7 +15,11 @@ import {
   remapControllerOrderToHost,
   remapHostOrderToController,
   remapHostProjectKeyToController,
+  resolveDeviceSectionProjectOrder,
+  resolveDeviceSectionWriteScope,
   resolveDisplayedProjectOrder,
+  resolveEffectiveProjectOrderScope,
+  resolveMobileProjectOrderScope,
   resolveProjectOrderWriteScope,
   shouldPersistViewerSortAfterHostActivity,
   reconcileManualProjectOrder,
@@ -319,5 +325,149 @@ describe('project order write routing', () => {
       manualProjectOrder: [],
       projectOrder: 'activity',
     })).toBe('host');
+  });
+
+  it('resolves desktop all-machines selection to local host when no remote computers or non-local SSH keys exist', () => {
+    expect(hasNonHostLocalProjectKeys(['local:/a', 'device:dev-b:/b', ''])).toBe(false);
+    expect(hasNonHostLocalProjectKeys(['local:/a', 'remote:ssh-host:/srv/app'])).toBe(true);
+    expect(isHostRepresentableProject({ projectKey: 'local:/a', remoteHostId: null, hasRemoteHostSession: false })).toBe(true);
+    expect(isHostRepresentableProject({ projectKey: 'device:dev-b:/a', remoteHostId: null, hasRemoteHostSession: false })).toBe(true);
+    expect(isHostRepresentableProject({ projectKey: 'remote:ssh-host:/srv', remoteHostId: 'ssh-host' })).toBe(false);
+    expect(isHostRepresentableProject({ projectKey: 'device:dev-b:/srv', remoteHostId: null, hasRemoteHostSession: true })).toBe(false);
+    expect(resolveEffectiveProjectOrderScope('all', 'local', [])).toEqual({
+      kind: 'host',
+      deviceId: null,
+    });
+    expect(resolveEffectiveProjectOrderScope('all', 'local', [], true)).toEqual({
+      kind: 'viewer',
+    });
+    expect(resolveEffectiveProjectOrderScope(['local'], 'local', [], true)).toEqual({
+      kind: 'host',
+      deviceId: null,
+    });
+    expect(resolveEffectiveProjectOrderScope('all', 'local', ['dev-b'])).toEqual({
+      kind: 'viewer',
+    });
+    expect(resolveEffectiveProjectOrderScope(['dev-b'], 'local', ['dev-b'])).toEqual({
+      kind: 'host',
+      deviceId: 'dev-b',
+    });
+  });
+
+  it('resolves mobile all-devices selection to the sole host only when that computer is reachable', () => {
+    expect(resolveMobileProjectOrderScope(null, ['dev-a'], ['dev-a'])).toEqual({
+      kind: 'host',
+      deviceId: 'dev-a',
+    });
+    expect(resolveMobileProjectOrderScope(null, ['dev-a'], [])).toEqual({
+      kind: 'viewer',
+    });
+    expect(resolveMobileProjectOrderScope(null, ['dev-a', 'dev-b'], ['dev-a'])).toEqual({
+      kind: 'viewer',
+    });
+    expect(resolveMobileProjectOrderScope('dev-b', ['dev-a', 'dev-b'], [])).toEqual({
+      kind: 'host',
+      deviceId: 'dev-b',
+    });
+  });
+
+  it('resolves per-device section project order from each host snapshot with unavailable fallback', () => {
+    const viewer = {
+      projectOrder: 'custom' as const,
+      manualProjectOrder: ['device:dev-a:/viewer-first', 'device:dev-a:/viewer-second'],
+    };
+    const hostCustom = {
+      authoritative: true,
+      available: true,
+      manualProjectOrder: ['local:/second', 'local:/first'],
+      projectOrder: 'custom' as const,
+    };
+    const unavailable = {
+      authoritative: false,
+      available: false,
+      manualProjectOrder: [],
+      projectOrder: 'activity' as const,
+    };
+    expect(
+      resolveDeviceSectionProjectOrder(
+        'dev-a',
+        hostCustom,
+        viewer,
+        ['device:dev-a:/second', 'device:dev-a:/first'],
+      ),
+    ).toEqual({
+      projectOrder: 'custom',
+      manualProjectOrder: ['device:dev-a:/second', 'device:dev-a:/first'],
+    });
+    expect(resolveDeviceSectionProjectOrder('dev-a', unavailable, viewer, [])).toEqual(viewer);
+    const nonAuthoritative = {
+      authoritative: false,
+      available: true,
+      manualProjectOrder: [],
+      projectOrder: 'activity' as const,
+    };
+    expect(resolveDeviceSectionProjectOrder('dev-a', nonAuthoritative, viewer, [], 'viewer')).toEqual(viewer);
+    expect(resolveDeviceSectionProjectOrder('dev-a', nonAuthoritative, viewer, [], 'host')).toEqual({
+      projectOrder: 'activity',
+      manualProjectOrder: [],
+    });
+    expect(
+      resolveDeviceSectionProjectOrder(
+        'dev-a',
+        hostCustom,
+        viewer,
+        ['device:dev-a:/second', 'device:dev-a:/first'],
+        'viewer',
+        false,
+      ),
+    ).toEqual(viewer);
+    expect(
+      resolveDeviceSectionProjectOrder(
+        'dev-a',
+        hostCustom,
+        viewer,
+        ['device:dev-a:/second', 'device:dev-a:/first'],
+        'host',
+        false,
+      ),
+    ).toEqual({
+      projectOrder: 'custom',
+      manualProjectOrder: ['device:dev-a:/second', 'device:dev-a:/first'],
+    });
+  });
+
+  it('requires live reachability and authority before promoting grouped writes to host scope', () => {
+    const authoritative = {
+      authoritative: true,
+      available: true,
+      manualProjectOrder: ['local:/a'],
+      projectOrder: 'custom' as const,
+    };
+    const nonAuthoritative = {
+      authoritative: false,
+      available: true,
+      manualProjectOrder: [],
+      projectOrder: 'activity' as const,
+    };
+    expect(resolveDeviceSectionWriteScope({ kind: 'viewer' }, 'dev-a', authoritative, true)).toEqual({
+      kind: 'host',
+      deviceId: 'dev-a',
+    });
+    expect(resolveDeviceSectionWriteScope({ kind: 'viewer' }, 'dev-a', authoritative, false)).toEqual({
+      kind: 'viewer',
+    });
+    expect(resolveDeviceSectionWriteScope({ kind: 'viewer' }, 'dev-a', nonAuthoritative, true)).toEqual({
+      kind: 'viewer',
+    });
+    expect(resolveDeviceSectionWriteScope({ kind: 'viewer' }, undefined, authoritative, true)).toEqual({
+      kind: 'viewer',
+    });
+    expect(resolveDeviceSectionWriteScope({ kind: 'host', deviceId: 'dev-a' }, 'dev-a', authoritative, false)).toEqual({
+      kind: 'host',
+      deviceId: 'dev-a',
+    });
+    expect(resolveDeviceSectionWriteScope({ kind: 'host', deviceId: null }, 'shared-peer', authoritative, true)).toEqual({
+      kind: 'viewer',
+    });
   });
 });

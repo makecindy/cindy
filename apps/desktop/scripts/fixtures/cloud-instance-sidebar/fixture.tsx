@@ -33,6 +33,10 @@ const props = new Proxy(
 ) as unknown as ProjectsSectionProps;
 
 const deviceLink = {
+  invoke: async (_deviceId: string, channel: string) => {
+    if (channel !== 'sidebar-settings:get-project-order') return forbid('deviceLink.invoke')();
+    return { authoritative: true, available: true, projectOrder: 'activity', manualProjectOrder: [] };
+  },
   listDevices: async () => ({ devices: [] }),
   getStatus: async () => null,
   onAccessRevoked: () => noop,
