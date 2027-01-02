@@ -30,6 +30,7 @@ interface World {
   targetOld: boolean;
   publicIp: string;
   reachableHosts: string[] | null;
+  otherSshHost?: string;
   controlDisabled: boolean;
   busy: number;
   hold: { promise: Promise<void>; release(): void } | null;
@@ -131,7 +132,11 @@ function makeController(): SshAccessController {
     peer: (deviceId) => (deviceId === TARGET && w.peerKnown ? { desktop: true, name: w.peerName } : null),
     controlDisabled: () => w.controlDisabled,
     invoke,
-    probeAddress: async (host) => { w.probedHosts.push(host); return w.reachableHosts?.includes(host) ?? true; },
+    probeAddress: async (host, _port, fingerprint) => {
+      w.probedHosts.push(host);
+      if (fingerprint !== undefined && (host === w.otherSshHost || fingerprint !== HOST_KEY_FP)) return false;
+      return w.reachableHosts?.includes(host) ?? true;
+    },
     hostAliases: async () => new Map([...w.hosts].map(([alias, host]) => [alias, host.managed ? host.spec?.hostKeyAlias ?? null : null])),
     hostIdentityFile: async (alias) => {
       const host = w.hosts.get(alias);
@@ -563,6 +568,74 @@ describe('SSH access controller: reaching a device whose addresses do not answer
     expect((await states())[0]).toMatchObject({ state: 'unavailable', reason: 'blocked', blocked: 'UNKNOWN', hostId: null });
     expect(w.tunnelPorts.size).toBe(0);
     expect(w.hosts.size).toBe(0);
+  });
+
+  it.each(['tunnel', 'direct', 'blocked'] as const)('rechecks a lost LAN route on same-revision reconnect and selects %s', async (route) => {
+    w.reachableHosts = ['10.0.0.5'];
+    w.targetNoTunnel = route === 'blocked';
+    await startReady();
+    expect(hostSpec()?.hostname).toBe('10.0.0.5');
+
+    const calls = w.invokes.length;
+    w.reachableHosts = route === 'direct' ? ['203.0.113.7'] : [];
+    target.peerOnline(w.self);
+    await flush();
+
+    if (route === 'blocked') {
+      expect((await states())[0]).toMatchObject({ state: 'unavailable', reason: 'blocked' });
+      expect(controller.deviceHostFor(ALIAS)?.available).toBe(false);
+    } else {
+      expect(hostSpec()).toMatchObject({
+        hostname: route === 'direct' ? '203.0.113.7' : '127.0.0.1',
+        port: route === 'direct' ? 22 : w.tunnelPorts.get(TARGET),
+        hostKeyAlias: `cindy-device-${TARGET}`,
+      });
+      expect(controller.deviceHostFor(ALIAS)?.available).toBe(true);
+    }
+    expect(w.tunnelPorts.size).toBe(route === 'tunnel' ? 1 : 0);
+    expect(w.invokes.slice(calls).map((request) => request.action)).toEqual(['status']);
+  });
+
+  it('keeps the working tunnel when another SSH server answers on the cached LAN address', async () => {
+    w.reachableHosts = [];
+    await startReady();
+    const port = w.tunnelPorts.get(TARGET);
+    const calls = w.invokes.length;
+    w.otherSshHost = '10.0.0.5';
+    w.reachableHosts = [w.otherSshHost];
+    target.peerOnline(w.self);
+    await flush();
+    expect(hostSpec()).toMatchObject({ hostname: '127.0.0.1', port });
+    expect(w.tunnelPorts.get(TARGET)).toBe(port);
+    expect(w.invokes).toHaveLength(calls);
+  });
+
+  it('skips a mismatched first candidate when selecting a direct route after a tunnel', async () => {
+    w.reachableHosts = [];
+    await startReady();
+    w.otherSshHost = '203.0.113.7';
+    w.reachableHosts = [w.otherSshHost, '10.0.0.5'];
+    target.peerOnline(w.self);
+    await flush();
+    expect(hostSpec()).toMatchObject({ hostname: '10.0.0.5', port: 22, hostKeyFingerprint: HOST_KEY_FP });
+    expect(w.tunnelPorts.size).toBe(0);
+  });
+
+  it('returns to LAN after same-revision reconnects away from home and back', async () => {
+    w.reachableHosts = ['10.0.0.5'];
+    await startReady();
+    expect(hostSpec()?.hostname).toBe('10.0.0.5');
+
+    w.reachableHosts = [];
+    target.peerOnline(w.self);
+    await flush();
+    expect(hostSpec()?.hostname).toBe('127.0.0.1');
+
+    w.reachableHosts = ['10.0.0.5'];
+    target.peerOnline(w.self);
+    await flush();
+    expect(hostSpec()).toMatchObject({ hostname: '10.0.0.5', port: 22 });
+    expect(w.tunnelPorts.size).toBe(0);
   });
 
   it('goes back to a direct address once one answers and stops listening for the tunnel', async () => {

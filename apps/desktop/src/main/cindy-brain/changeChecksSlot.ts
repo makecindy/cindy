@@ -42,12 +42,17 @@ interface Deps {
   ): Promise<unknown>;
 }
 interface Pending {
+  callerId: string;
   providerId: string;
   finish(state: ChangeCheckState): void;
 }
 
 export class GhostChangeChecksSlot {
   private readonly pending = new Map<string, Pending>();
+  private readonly activeProbes = new Map<
+    string,
+    { callerId: string; providerId: string; cancel(): void }
+  >();
   private readonly busy = new Set<string>();
   private readonly lastAttempt = new Map<string, number>();
 
@@ -198,7 +203,17 @@ export class GhostChangeChecksSlot {
         );
       };
       const controller = new AbortController();
+      const cancelled = Promise.withResolvers<'unknown'>();
+      const probeId = randomUUID();
       let timer: ReturnType<typeof setTimeout> | undefined;
+      this.activeProbes.set(probeId, {
+        callerId,
+        providerId: check.providerId,
+        cancel: () => {
+          controller.abort();
+          cancelled.resolve('unknown');
+        },
+      });
       try {
         const state = await Promise.race([
           probeExistingGoogleTools(
@@ -217,6 +232,7 @@ export class GhostChangeChecksSlot {
             },
             gmailTool,
           ),
+          cancelled.promise,
           new Promise<'unknown'>((resolve) => {
             timer = setTimeout(() => {
               controller.abort();
@@ -228,6 +244,7 @@ export class GhostChangeChecksSlot {
       } catch {
         return { ...check, state: 'unknown' };
       } finally {
+        this.activeProbes.delete(probeId);
         clearTimeout(timer);
         controller.abort();
       }
@@ -237,12 +254,20 @@ export class GhostChangeChecksSlot {
       check.source === 'cindy' &&
       this.deps.conversationChanges
     ) {
+      const cancelled = Promise.withResolvers<'unknown'>();
+      const probeId = randomUUID();
       let timer: ReturnType<typeof setTimeout> | undefined;
+      this.activeProbes.set(probeId, {
+        callerId,
+        providerId: check.providerId,
+        cancel: () => cancelled.resolve('unknown'),
+      });
       try {
         const state = await Promise.race([
           this.deps
             .conversationChanges(Date.parse(check.from), Date.parse(check.to))
             .then((changed) => (changed ? ('changed' as const) : ('unchanged' as const))),
+          cancelled.promise,
           new Promise<'unknown'>((resolve) => {
             timer = setTimeout(() => resolve('unknown'), this.deps.timeoutMs ?? 20_000);
           }),
@@ -254,6 +279,7 @@ export class GhostChangeChecksSlot {
       } catch {
         return { ...check, state: 'unknown' };
       } finally {
+        this.activeProbes.delete(probeId);
         clearTimeout(timer);
       }
     }
@@ -273,7 +299,7 @@ export class GhostChangeChecksSlot {
         resolve({ ...check, state: current() ? state : 'unknown' });
       };
       const timer = setTimeout(() => finish('unknown'), this.deps.timeoutMs ?? 20_000);
-      this.pending.set(requestId, { providerId: check.providerId, finish });
+      this.pending.set(requestId, { callerId, providerId: check.providerId, finish });
       void this.deps
         .wake(ghost)
         .then(() => {
@@ -304,8 +330,21 @@ export class GhostChangeChecksSlot {
     );
   }
 
+  cancelFor(pluginId: string): void {
+    for (const pending of [...this.pending.values()])
+      if (pending.callerId === pluginId || pending.providerId === pluginId)
+        pending.finish('unknown');
+    for (const [probeId, probe] of [...this.activeProbes])
+      if (probe.callerId === pluginId || probe.providerId === pluginId) {
+        this.activeProbes.delete(probeId);
+        probe.cancel();
+      }
+  }
+
   dispose(): void {
     for (const pending of [...this.pending.values()]) pending.finish('unknown');
+    for (const probe of [...this.activeProbes.values()]) probe.cancel();
+    this.activeProbes.clear();
     this.lastAttempt.clear();
   }
 }

@@ -35,7 +35,7 @@ const LISTENER_RESTART_BASE_DELAY_MS = 1_000;
 const LISTENER_RESTART_MAX_DELAY_MS = 5_000;
 const LISTENER_RESTART_STABLE_MS = 10_000;
 
-type ListenerTriggerPhase = 'tap' | 'start' | 'end';
+type ListenerTriggerPhase = 'tap' | 'start' | 'end' | 'cancel';
 
 type ListenerStartResult =
   | { ok: true }
@@ -406,7 +406,16 @@ export class MacModifierShortcutListener {
       return;
     }
 
-    if (this.triggered) return;
+    if (this.triggered) {
+      if (otherKeyDown) {
+        this.clearStartTimer();
+        this.triggered = false;
+        this.holdThresholdReached = false;
+        this.canceledUntilRelease = true;
+        this.options.onTrigger('cancel');
+      }
+      return;
+    }
     if (otherKeyDown) {
       this.canceledUntilRelease = true;
       this.clearStartTimer();

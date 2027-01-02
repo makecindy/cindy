@@ -155,6 +155,26 @@ export function buildFilePayload(title: string, sourcePath: string): Extract<Mes
   return buildSharedFilePayload(title, sourcePath, mobilePresentationLocalizer);
 }
 
+export function filePayloadPreviewName(title: string, sourcePath?: string): string {
+  if (attachmentPreviewKind(title) !== 'file' || !sourcePath) return title;
+  const sourceName = previewSourceName(toRemoteAttachmentUrl(sourcePath), '');
+  return sourceName && attachmentPreviewKind(sourceName) !== 'file' ? sourceName : title;
+}
+
+export function filePayloadPreviewKind(title: string, sourcePath?: string) {
+  return attachmentPreviewKind(filePayloadPreviewName(title, sourcePath));
+}
+
+export function imagePreviewPayloadForFile(entry: MessagePayload): MessagePayload {
+  if (entry.kind !== 'file' || !entry.sourcePath) return entry;
+  if (filePayloadPreviewKind(entry.title, entry.sourcePath) !== 'image') return entry;
+  const url = toRemoteAttachmentUrl(entry.sourcePath);
+  return buildMediaPayload(
+    { kind: 'image', url, previewable: isDirectPreviewableMediaUrl(url) },
+    entry.title || previewSourceName(url, ''),
+  );
+}
+
 export function buildMermaidPayload(source: string): Extract<MessagePayload, { kind: 'mermaid' }> {
   return buildSharedMermaidPayload(source, mobilePresentationLocalizer);
 }

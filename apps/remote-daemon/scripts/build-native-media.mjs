@@ -195,6 +195,53 @@ export function buildNativeMediaCargoEnv(
   return cargoEnv;
 }
 
+const OPENH264_ASSEMBLY_SYMBOLS = {
+  openh264_common: 'WelsCPUId',
+  openh264_encoder: 'WelsQuant4x4_sse2',
+};
+
+export function requiresOpenh264Assembly(platform = process.platform, arch = process.arch) {
+  return platform === 'linux' && arch === 'x64';
+}
+
+export function openh264BuildDir(cargoMessages) {
+  for (const line of cargoMessages.split('\n')) {
+    if (!line.startsWith('{')) continue;
+    const message = JSON.parse(line);
+    if (message.reason === 'build-script-executed' && message.package_id.includes('openh264-sys2'))
+      return message.out_dir;
+  }
+  throw new Error('Cargo did not report the openh264-sys2 build directory');
+}
+
+export function hasOpenh264Assembly(buildDir, readFile = fs.readFileSync) {
+  return Object.entries(OPENH264_ASSEMBLY_SYMBOLS).every(([library, symbol]) =>
+    readFile(path.join(buildDir, `lib${library}.a`)).includes(symbol));
+}
+
+export function buildMediaWithAssembly({
+  cargoExecutable,
+  mediaArgs,
+  cwd,
+  env,
+  run = execFileSync,
+  isAccelerated = hasOpenh264Assembly,
+}) {
+  try {
+    run('nasm', ['-v'], { env, stdio: 'ignore' });
+  } catch {
+    throw new Error('NASM is required to build OpenH264 with x86 assembly (Debian/Ubuntu: sudo apt-get install nasm)');
+  }
+  const build = () => openh264BuildDir(run(
+    cargoExecutable,
+    [...mediaArgs, '--message-format=json-render-diagnostics'],
+    { cwd, env, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'inherit'] },
+  ));
+  if (isAccelerated(build())) return;
+  run(cargoExecutable, ['clean', '--release', '-p', 'openh264-sys2'], { cwd, env, stdio: 'inherit' });
+  if (!isAccelerated(build())) throw new Error('OpenH264 was built without x86 assembly');
+}
+
 function isMainModule() {
   if (!process.argv[1]) return false;
   const entry = fileURLToPath(import.meta.url);
@@ -229,11 +276,15 @@ function main() {
   const cargoExecutable = resolveCargoExecutable();
   const cargoEnv = buildNativeMediaCargoEnv(process.platform, process.env);
 
-  execFileSync(cargoExecutable, plan.mediaArgs, {
-    cwd: nativeMediaDir,
-    env: cargoEnv,
-    stdio: 'inherit',
-  });
+  if (requiresOpenh264Assembly(process.platform, arch)) {
+    buildMediaWithAssembly({ cargoExecutable, mediaArgs: plan.mediaArgs, cwd: nativeMediaDir, env: cargoEnv });
+  } else {
+    execFileSync(cargoExecutable, plan.mediaArgs, {
+      cwd: nativeMediaDir,
+      env: cargoEnv,
+      stdio: 'inherit',
+    });
+  }
 
   const dest = path.join(outNativeDir, plan.exe);
   fs.copyFileSync(plan.mediaBuiltPath, dest);

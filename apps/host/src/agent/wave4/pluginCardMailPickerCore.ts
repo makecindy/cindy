@@ -69,6 +69,7 @@ export interface PluginCardMailPickerPorts {
   plugins(): HostPluginRuntime | null;
   pluginBaseUrl(): string;
   tempDir?(): string;
+  pendingAttachmentPaths?(runtime: HostPluginRuntime): ReadonlySet<string> | null;
   now?(): number;
   onCardActionAccepted?(event: {
     pluginId: string;
@@ -166,12 +167,15 @@ export function createPluginCardMailPickerCore(ports: PluginCardMailPickerPorts)
   const tempNonce = randomUUID();
   const tickets = new Map<string, MailPickTicket>();
   const createdTempDirs = new Set<string>();
+  const stagedFiles = new Map<string, HostPluginRuntime | undefined>();
 
-  function tempLayout() {
+  function tempLayout(runtime?: HostPluginRuntime & { mailAttachmentOwnerKey?: string; mailAttachmentProfileKey?: string }) {
     const base = ports.tempDir?.() ?? os.tmpdir();
     const uid = typeof process.getuid === 'function' ? process.getuid() : null;
-    const bucket = path.join(base, uid === null ? 'cindy-card-mail-attachments' : `cindy-card-mail-attachments-${uid}`);
-    return { base, bucket, root: path.join(bucket, `v1-${process.pid}-${tempNonce}`), uid };
+    const uidBucket = path.join(base, uid === null ? 'cindy-card-mail-attachments' : `cindy-card-mail-attachments-${uid}`);
+    const ownerBucket = path.join(uidBucket, runtime?.mailAttachmentOwnerKey ?? 'none');
+    const bucket = path.join(ownerBucket, runtime?.mailAttachmentProfileKey ?? 'none');
+    return { base, uidBucket, ownerBucket, bucket, root: path.join(bucket, `v1-${process.pid}-${tempNonce}`), uid };
   }
 
   async function ensurePrivateDir(dir: string, uid: number | null): Promise<void> {
@@ -190,9 +194,11 @@ export function createPluginCardMailPickerCore(ports: PluginCardMailPickerPorts)
     }
   }
 
-  async function ensureSessionDir(sessionId: string): Promise<{ root: string; sessionDir: string }> {
-    const { base, bucket, root, uid } = tempLayout();
+  async function ensureSessionDir(sessionId: string, runtime?: HostPluginRuntime): Promise<{ root: string; sessionDir: string }> {
+    const { base, uidBucket, ownerBucket, bucket, root, uid } = tempLayout(runtime as HostPluginRuntime & { mailAttachmentOwnerKey?: string; mailAttachmentProfileKey?: string });
     const realBase = await fs.realpath(base);
+    await ensurePrivateDir(uidBucket, uid);
+    await ensurePrivateDir(ownerBucket, uid);
     await ensurePrivateDir(bucket, uid);
     await ensurePrivateDir(root, uid);
     const sessionDir = path.join(root, sessionId);
@@ -521,13 +527,14 @@ export function createPluginCardMailPickerCore(ports: PluginCardMailPickerPorts)
     deny('Controlled mail attachment picker authorization required');
   }
 
-  async function stage(sessionId: string, bytes: Buffer, ext?: string): Promise<string> {
+  async function stage(sessionId: string, bytes: Buffer, ext?: string, runtime?: HostPluginRuntime): Promise<string> {
     assertSafeTempSessionId(sessionId);
     const safeExt = typeof ext === 'string' && /^\.[a-z0-9]{1,12}$/i.test(ext) ? ext : '';
-    const { root, sessionDir } = await ensureSessionDir(sessionId);
+    const { root, sessionDir } = await ensureSessionDir(sessionId, runtime);
     createdTempDirs.add(root);
     const filePath = path.join(sessionDir, `${randomUUID()}${safeExt}`);
     await fs.writeFile(filePath, bytes, { flag: 'wx', mode: 0o600 });
+    stagedFiles.set(filePath, runtime);
     return filePath;
   }
 
@@ -583,15 +590,45 @@ export function createPluginCardMailPickerCore(ports: PluginCardMailPickerPorts)
     }
   }
 
+  function stagedFileKey(file: string): string {
+    return path.normalize(file).toLowerCase();
+  }
+
+  function reapStagedFiles(fallback?: HostPluginRuntime): void {
+    const pendingByRuntime = new Map<HostPluginRuntime, ReadonlySet<string> | null>();
+    for (const [file, fileRuntime] of [...stagedFiles]) {
+      const runtime = fileRuntime ?? fallback ?? ports.plugins() ?? undefined;
+      if (!runtime) continue;
+      if (!pendingByRuntime.has(runtime)) {
+        try {
+          if (!ports.pendingAttachmentPaths) {
+            pendingByRuntime.set(runtime, new Set());
+          } else {
+            const paths = ports.pendingAttachmentPaths(runtime);
+            pendingByRuntime.set(runtime, paths === null ? null : new Set([...paths].map(stagedFileKey)));
+          }
+        } catch {
+          pendingByRuntime.set(runtime, null);
+        }
+      }
+      const pending = pendingByRuntime.get(runtime);
+      if (pending === null || pending?.has(stagedFileKey(file))) continue;
+      stagedFiles.delete(file);
+      void fs.rm(file, { force: true }).catch(() => undefined);
+    }
+    for (const dir of [...createdTempDirs]) {
+      if ([...stagedFiles.keys()].some(file => file.startsWith(dir + path.sep))) continue;
+      createdTempDirs.delete(dir);
+      void fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
+    }
+  }
+
   function disposeForRuntime(runtime: HostPluginRuntime): void {
     for (const entry of [...tickets.values()]) {
       if (entry.runtime === runtime) entry.dispose();
     }
     if (ports.plugins() === runtime || !ports.plugins()?.current()) {
-      for (const dir of [...createdTempDirs]) {
-        createdTempDirs.delete(dir);
-        void fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
-      }
+      reapStagedFiles(runtime);
     }
   }
 
@@ -600,10 +637,7 @@ export function createPluginCardMailPickerCore(ports: PluginCardMailPickerPorts)
       entry.dispose();
     }
     tickets.clear();
-    for (const dir of [...createdTempDirs]) {
-      createdTempDirs.delete(dir);
-      void fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
-    }
+    reapStagedFiles();
   }
 
   return {

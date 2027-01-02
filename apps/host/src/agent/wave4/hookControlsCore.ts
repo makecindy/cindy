@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import {
   HOOK_CONTROL_EVENT as event, HOOK_CONTROL_INVOKE as channel, HOOK_WORKSPACE_ALIAS_RE,
-  HOOK_WORKSPACE_PROVIDER_SOURCE_MAX_ENTRIES, type HookWorkspaceProviderSourceEntry,
+  HOOK_WORKSPACE_PROVIDER_SOURCE_MAX_ENTRIES, type HookWorkspacePrefs, type HookWorkspaceProviderSourceEntry,
 } from '../../../../desktop/src/shared/hookControlIpc.js';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
 import { getCurrentDbClientSnapshot } from '../../../../desktop/src/main/localDb/client/current.js';
@@ -21,10 +21,13 @@ import type { ImOwnerPorts, ImRequestScope } from './officialAndTeammateRuntime.
 
 const log = createLogger('host:hook-controls');
 
+const SHARED_PREFS_GET_V2 = `${channel.SHARED_PREFS_GET}:v2` as const;
+const SHARED_PREFS_SET_V2 = `${channel.SHARED_PREFS_SET}:v2` as const;
+
 export const hookControls = [
   channel.SET_LIFECYCLE_ANNOUNCEMENT, channel.SET_SLACK_COMMUNICATIONS, channel.SET_X_COMPANION,
-  channel.SHARED_PREFS_GET, channel.SHARED_PREFS_SET, channel.TELEGRAM_BEHAVIOR_SET,
-  channel.TELEGRAM_GROUP_ACTIVATION_SET, channel.WORKSPACE_PROVIDER_SOURCE_SET,
+  channel.SHARED_PREFS_GET, SHARED_PREFS_GET_V2, channel.SHARED_PREFS_SET, SHARED_PREFS_SET_V2,
+  channel.TELEGRAM_BEHAVIOR_SET, channel.TELEGRAM_GROUP_ACTIVATION_SET, channel.WORKSPACE_PROVIDER_SOURCE_SET,
 ] as const;
 type Name = typeof hookControls[number];
 type Check = () => void;
@@ -37,9 +40,21 @@ type Ports = {
 
 const workspace = z.string().regex(HOOK_WORKSPACE_ALIAS_RE);
 const field = z.string().max(128).nullish();
+const worktreeMode = z.enum(['on-demand', 'direct']).nullish();
 const shared = z.object({
   workspace, patch: z.object({ model: field, effort: field, agentKind: field, permissionMode: field }).strict(),
 }).strict();
+const sharedV2 = z.object({
+  workspace, patch: z.object({
+    model: field, effort: field, agentKind: field, permissionMode: field, worktreeMode,
+  }).strict(),
+}).strict();
+
+function legacySharedPrefs(rows: readonly HookWorkspacePrefs[]): HookWorkspacePrefs[] {
+  return rows
+    .filter((row) => row.model !== null || row.effort !== null || row.agentKind !== null || row.permissionMode !== null)
+    .map(({ worktreeMode: _ignored, ...rest }) => rest);
+}
 const source = z.object({
   workspace, channel: z.enum(['slack', 'telegram', 'x', 'feishu', 'shared']),
   teamId: z.string().min(1).max(64).nullish(), providerId: z.string().min(1).max(128).nullish(),
@@ -154,8 +169,14 @@ export function captureHookControl(
       publish(event.WORKSPACE_PROVIDER_SOURCE_CHANGED, entries);
       return { entries };
     }
-    if (name === channel.SHARED_PREFS_GET || name === channel.SHARED_PREFS_SET) {
-      const update = name === channel.SHARED_PREFS_SET ? parse(shared, payload) : null;
+    if (name === channel.SHARED_PREFS_GET || name === channel.SHARED_PREFS_SET ||
+        name === SHARED_PREFS_GET_V2 || name === SHARED_PREFS_SET_V2) {
+      const isV2 = name === SHARED_PREFS_GET_V2 || name === SHARED_PREFS_SET_V2;
+      const update = name === channel.SHARED_PREFS_SET
+        ? parse(shared, payload)
+        : name === SHARED_PREFS_SET_V2
+          ? parse(sharedV2, payload)
+          : null;
       if (getHostWorkspacePrefsStore().inspect().status !== 'ready' ||
           getHostWorkspaceProviderSourceStore().inspect().status !== 'ready') unavailable();
       admit();
@@ -172,7 +193,7 @@ export function captureHookControl(
           log.warn('Failed to sync shared workspace preferences to official channel after commit');
         }
       }
-      return { prefs: view };
+      return { prefs: isV2 ? view : { prefs: legacySharedPrefs(prefs) } };
     }
     try {
       const send = () => {

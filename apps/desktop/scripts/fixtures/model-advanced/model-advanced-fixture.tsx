@@ -235,7 +235,7 @@ void mountPage({
         open onOpenChange={()=>{}} pricePresentationOf={()=>null} onDisable={()=>{}}
         disabled={false} paymentRequired={false}/>;
     }
-    if (ctx.case === 'custom-reasoning') return <CustomReasoningDrawer />;
+    if (ctx.case === 'custom-reasoning' || ctx.case === 'ollama-context') return <CustomReasoningDrawer />;
     const id = ctx.case === 'sol' ? 'gpt-6.1-sol' : ctx.case === 'legacy-sol' ? 'gpt-6-sol' : 'gpt-6-astra';
     const models = Object.fromEntries((['codex', 'claude-code', 'pi'] as const).map(agent => {
       const meta = resolveModelMetadata(BUNDLED_CATALOG.modelRegistry, 'openai', id, undefined, undefined, agent);

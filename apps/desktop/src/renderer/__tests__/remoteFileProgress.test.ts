@@ -4,8 +4,9 @@ import { getToastSnapshot, toast } from '../lib/toast';
 import { getFileTransferToasts } from '../lib/fileTransferToasts';
 import messages from '../i18n/locales/en/common.json';
 import {
+  createDownloadProgressTracker,
   createFileTransferProgressValues,
-  observeFileTransferProgressText,
+  observeFileTransferProgress,
 } from '../lib/fileTransferProgress';
 
 vi.mock('@/i18n', () => ({
@@ -92,7 +93,7 @@ describe('remote file transfer toasts', () => {
   describe.each([origin, { kind: 'ssh' as const, remoteHostId: 'ssh-host' }])(
     'default application safety (%j)',
     (remote) => {
-      it.each(['/remote/file.js', '/remote/file.bat', 'C:\\remote\\file.PS1'])(
+      it.each(['/remote/file.js', '/remote/file.bat', 'C:\\remote\\file.PS1', '/remote/file.terminal', '/remote/file.webloc', '/remote/file.exe.'])(
         'downloads dangerous file %s without opening it',
         async (path) => {
           chatDownload.mockResolvedValue({ ok: true, path: '/downloads/file', stale: false, skipped: 0 });
@@ -144,17 +145,17 @@ describe('remote file transfer toasts', () => {
   it('preview observers ignore other requests and stop immediately on unmount', () => {
     const a = vi.fn();
     const b = vi.fn();
-    const first = observeFileTransferProgressText(a);
-    const second = observeFileTransferProgressText(b);
+    const first = observeFileTransferProgress(a);
+    const second = observeFileTransferProgress(b);
     emit(first.requestId, 1024);
-    expect(a).toHaveBeenLastCalledWith('Downloading… 25% · —');
+    expect(a).toHaveBeenLastCalledWith(expect.objectContaining({ received: 1024 }));
     expect(b).not.toHaveBeenCalled();
     first.dispose();
     first.dispose();
     emit(first.requestId, 2048);
     emit(second.requestId, 3072);
     expect(a).toHaveBeenCalledTimes(1);
-    expect(b).toHaveBeenLastCalledWith('Downloading… 75% · —');
+    expect(b).toHaveBeenLastCalledWith(expect.objectContaining({ received: 3072 }));
     second.dispose();
     expect(listeners.size).toBe(0);
   });
@@ -169,6 +170,33 @@ describe('remote file transfer toasts', () => {
     expect(sample({ received: 2500, total: 4096 }).speed).toBe('—');
     expect(sample({ received: 5000, total: 4096 }).percent).toBe(100);
     expect(sample({ received: 10, total: 0 }).percent).toBeUndefined();
+  });
+
+  it('measures only newly received bytes when a paused download resumes', () => {
+    const track = createDownloadProgressTracker();
+    expect(track({ received: 0, total: 10_000 })).toMatchObject({ phase: 'preparing', percent: 0 });
+    vi.advanceTimersByTime(1000);
+    expect(track({ received: 6000, total: 10_000 })).toMatchObject({
+      phase: 'downloading', percent: 60, speedBps: 0, etaSeconds: null,
+    });
+    vi.advanceTimersByTime(1000);
+    expect(track({ received: 7000, total: 10_000 })).toMatchObject({
+      loaded: 7000, percent: 70, speedBps: 1000, etaSeconds: 3,
+    });
+  });
+
+  it('keeps moving forward when a relayed file switches from upload to download', () => {
+    const track = createDownloadProgressTracker();
+    track({ received: 1000, total: 10_000, phase: 'upload' });
+    vi.advanceTimersByTime(1000);
+    expect(track({ received: 2000, total: 10_000, phase: 'upload' })).toMatchObject({
+      loaded: 1000, percent: 10, etaSeconds: 18,
+    });
+    expect(track({ received: 10_000, total: 10_000, phase: 'upload' }).percent).toBe(50);
+    expect(track({ received: 0, total: 10_000, phase: 'download' })).toMatchObject({
+      phase: 'downloading', loaded: 5000, percent: 50,
+    });
+    expect(track({ received: 5000, total: 10_000, phase: 'download' }).percent).toBe(75);
   });
 
   it('keeps cache hits silent and removes the progress subscription', async () => {
@@ -206,7 +234,7 @@ describe('remote file transfer toasts', () => {
     const pending = fetchChatFileWithToasts(origin, workdir, absPath);
     const { requestId } = chatFetch.mock.calls[0][0];
     const preview = vi.fn();
-    const observer = observeFileTransferProgressText(preview);
+    const observer = observeFileTransferProgress(preview);
     for (const id of [requestId, observer.requestId]) emit(id, 2048);
     await vi.advanceTimersByTimeAsync(600);
     expect(active()[0].message).toContain('50%');
@@ -216,11 +244,11 @@ describe('remote file transfer toasts', () => {
       variant: 'loading',
       message: messages.chat.remoteFile.fetching,
     });
-    expect(preview).toHaveBeenLastCalledWith(messages.chat.remoteFile.fetching);
+    expect(preview).toHaveBeenLastCalledWith(expect.objectContaining({ received: 0 }));
     expect(createFileTransferProgressValues()({ received: 0, total: 4096 }).preparing).toBe(true);
     for (const id of [requestId, observer.requestId]) emit(id, 1024);
     expect(active()[0].message).toContain('25%');
-    expect(preview.mock.lastCall?.[0]).toContain('25%');
+    expect(preview.mock.lastCall?.[0]).toMatchObject({ received: 1024 });
     observer.dispose();
     result.resolve(success);
     await pending;

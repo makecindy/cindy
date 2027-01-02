@@ -347,7 +347,7 @@ export function BotModelChainEditor({
         providerId: selection.providerId,
         model: selection.modelId || PLUGIN_ENGINE_DEFAULT_MODEL,
         effort: selection.effort ?? '',
-        fastMode: false,
+        fastMode: selection.fastMode ?? false,
         modelGroup,
       });
     };
@@ -386,8 +386,10 @@ export function BotModelChainEditor({
                   ...(route.agentDeviceId ? { deviceId: route.agentDeviceId } : {}),
                   modelId: route.model,
                   ...(isPluginEngineEffort(route.effort) ? { effort: route.effort } : {}),
+                  ...(route.fastMode ? { fastMode: route.fastMode } : {}),
                 }
               : null,
+            speedConfigurable: true,
             readCatalogue: readPluginEngineCatalogues,
             onSelect: (selection) => selectPluginModel(selection),
             onSelectMerged: selectPluginModel,

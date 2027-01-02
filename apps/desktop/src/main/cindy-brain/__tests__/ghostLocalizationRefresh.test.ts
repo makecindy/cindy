@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { PLUGIN_COLLECTION, REMOTE_RESOURCE_CHANGED_CHANNEL } from '@cindy/device-link';
 
 import { refreshGhostLocalizationIfChanged } from '../ghostLocalizationRefresh';
+import { withoutReconnectSuggestions } from '../ghostOauthReconnectHints.js';
 import { PluginRetirement } from '../pluginRetirement.js';
 import { GhostTaskEventIndex } from '../taskEventIndex.js';
 import { hasPluginHostToolGroupApproval } from '../taskCapability.js';
@@ -23,8 +24,9 @@ const refreshCallbacks = createGhostProductionCallbacks<{
   refreshGhostLocalization(locale: string): void;
   broadcastGhostsChanged(ghosts: InstalledGhost[]): void;
   republishGhostRoster(options: { projectionOnly: true }): void;
+  ghostListReply(event: unknown, result: { ghosts: InstalledGhost[] }): { ghosts: InstalledGhost[] };
   setGhostWorkdirDisabledAndNotify(dir: string, id: string, disabled: boolean): string[];
-}>({ functions: ['refreshGhostLocalization', 'broadcastGhostsChanged', 'withGhostRestartState', 'republishGhostRoster', 'setGhostWorkdirDisabledAndNotify'] });
+}>({ functions: ['refreshGhostLocalization', 'broadcastGhostsChanged', 'withGhostRestartState', 'republishGhostRoster', 'ghostListReply', 'setGhostWorkdirDisabledAndNotify'] });
 
 function routing(activeComputer = true, extra: Record<string, unknown> = {}) {
   const ghosts: InstalledGhost[] = [{ dir: '/fixture/plugin-a',
@@ -55,7 +57,7 @@ function routing(activeComputer = true, extra: Record<string, unknown> = {}) {
     isGhostDisabledForWorkdir: () => disabled,
     setGhostDisabledForWorkdir: (_dir: string, id: string, value: boolean) => { disabled = value; return value ? [id] : []; },
     normalizeWorkdirKey: () => '/project', getGhostSetupChangeBus: () => ({ emit: setupChanged }),
-    reconcilePluginHarnesses: harnesses,
+    reconcilePluginHarnesses: harnesses, withoutReconnectSuggestions,
     ...extra,
   });
   return { callbacks, ghosts, installation, push, remote, setupChanged, contextChanged, list, harnesses };
@@ -115,6 +117,33 @@ it('publishes restart status only to trusted windows for the current owner and a
   r.callbacks.republishGhostRoster({ projectionOnly: true });
   expect(r.push).toHaveBeenCalledWith('ghosts:changed', { ghosts: [first, other], rosterChanged: false });
   expect(gate.admit(first.manifest.id)).not.toBeNull();
+});
+
+it.each([false, true])('keeps reconnect suggestions out of untrusted windows with a pending restart = %s', restartRequired => {
+  const trusted = { isDestroyed: () => false };
+  const guest = { isDestroyed: () => false };
+  const send = vi.fn();
+  const r = routing(true, {
+    pluginRetirement: { hasFailed: () => restartRequired },
+    BrowserWindow: { getAllWindows: () => [trusted, guest] },
+    isTrustedAppRendererWindow: (window: unknown) => window === trusted,
+    isTrustedAppRendererEvent: (event: unknown) => event === trusted,
+    sendGhostWindowPush: send,
+  });
+  const plain = r.ghosts[0]!;
+  const suggested = { ...plain, oauthReauthorizationSuggested: { sourcePluginName: 'Source' } };
+  r.ghosts[0] = suggested;
+  const forTrusted = restartRequired ? { ...suggested, restartRequired: true } : suggested;
+
+  r.callbacks.republishGhostRoster({ projectionOnly: true });
+  expect(r.push).not.toHaveBeenCalled();
+  expect(send.mock.calls).toEqual([
+    [trusted, 'ghosts:changed', { ghosts: [forTrusted], rosterChanged: false }],
+    [guest, 'ghosts:changed', { ghosts: [plain], rosterChanged: false }],
+  ]);
+  expect(r.callbacks.ghostListReply(trusted, { ghosts: r.ghosts })).toEqual({ ghosts: [forTrusted] });
+  expect(r.callbacks.ghostListReply(guest, { ghosts: r.ghosts })).toEqual({ ghosts: [plain] });
+  expect(r.ghosts[0]).toBe(suggested);
 });
 
 it('skips computer approval reconciliation when no plugin has a live computer runtime', () => {

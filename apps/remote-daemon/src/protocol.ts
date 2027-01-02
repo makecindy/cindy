@@ -55,6 +55,7 @@ export interface DaemonEndpointRecord {
   installRoot: string;
   activeVersionDir: string | null;
   platform: NodeJS.Platform;
+  mutualAuth?: true;
 }
 
 export interface ActiveRemoteDesktopSummary {
@@ -252,6 +253,13 @@ export type UpstreamToDaemonMessage =
   | {
       type: 'ping';
       id: string;
+    }
+  | {
+      type: 'api-request';
+      id: string;
+      method: string;
+      path: string;
+      body?: Record<string, unknown>;
     };
 
 export type DaemonToUpstreamMessage =
@@ -346,6 +354,12 @@ export type DaemonToUpstreamMessage =
   | {
       type: 'pong';
       id: string;
+    }
+  | {
+      type: 'api-response';
+      id: string;
+      status: number;
+      body?: unknown;
     };
 
 export function isSupportedBridgeProtocol(version: unknown): version is number {

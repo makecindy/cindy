@@ -4,6 +4,8 @@ import path from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { configureUserDataDir } from '../../userDataPath.js';
+
 const h = vi.hoisted(() => ({
   userDataDir: '',
   addRemoteSshHost: vi.fn(),
@@ -35,6 +37,7 @@ function freshUserData(): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-setup-portable-stores-'));
   dirs.push(dir);
   h.userDataDir = dir;
+  configureUserDataDir(dir);
   return dir;
 }
 
@@ -44,6 +47,67 @@ afterEach(() => {
 });
 
 describe('portable store device-bound filters', () => {
+  it('migrates the remote Worker model as the only customized collaboration setting to a fresh profile', async () => {
+    freshUserData();
+    const { writeCollaborationSetting, collaborationPortableSettings, readCollaborationSettings } =
+      await import('../../maker-host/collaboration-settings-store.js');
+    const remoteWorkerModel = { agent: 'claude-code', model: 'qwen/qwen3.7-max', effort: 'medium' } as const;
+    writeCollaborationSetting('remoteWorkerModel', remoteWorkerModel);
+    const values = collaborationPortableSettings.readCustomized();
+    expect(values).toEqual({ remoteWorkerModel });
+
+    const target = freshUserData();
+    expect(collaborationPortableSettings.readCustomized()).toEqual({});
+    expect(await collaborationPortableSettings.applyPatch(() => values)).toBe(true);
+    expect(JSON.parse(fs.readFileSync(path.join(target, 'collaboration-settings.json'), 'utf8'))).toEqual(values);
+    expect(readCollaborationSettings().remoteWorkerModel).toEqual(remoteWorkerModel);
+  });
+
+  it.each([null, 'bad', { agent: 'codex', model: '', effort: 'high' }])(
+    'skips an invalid remote Worker model without creating a settings file: %j', async remoteWorkerModel => {
+      const target = freshUserData();
+      const { collaborationPortableSettings } = await import('../../maker-host/collaboration-settings-store.js');
+      const { splitSettingsValues } = await import('../plan.js');
+      expect(await collaborationPortableSettings.applyPatch(
+        here => splitSettingsValues({ remoteWorkerModel }, here).apply,
+      )).toBe(false);
+      expect(fs.existsSync(path.join(target, 'collaboration-settings.json'))).toBe(false);
+    },
+  );
+
+  it('keeps a custom remote Worker model when importing other collaboration settings', async () => {
+    freshUserData();
+    const { writeCollaborationSetting, collaborationPortableSettings, readCollaborationSettings } =
+      await import('../../maker-host/collaboration-settings-store.js');
+    const { splitSettingsValues } = await import('../plan.js');
+    const remoteWorkerModel = { agent: 'codex', model: 'target-model', effort: 'high' } as const;
+    writeCollaborationSetting('remoteWorkerModel', remoteWorkerModel);
+    const incoming = {
+      remoteWorkerModel: { agent: 'claude-code', model: 'source-model', effort: 'low' },
+      workerIdleReleaseMinutes: 45,
+    };
+    expect(await collaborationPortableSettings.applyPatch((here) => {
+      const { apply, kept } = splitSettingsValues(incoming, here);
+      expect(kept).toEqual(['remoteWorkerModel']);
+      return apply;
+    })).toBe(true);
+    expect(readCollaborationSettings()).toMatchObject({ remoteWorkerModel, workerIdleReleaseMinutes: 45 });
+    expect(collaborationPortableSettings.readCustomized()).toEqual({ remoteWorkerModel, workerIdleReleaseMinutes: 45 });
+  });
+
+  it('merges a remote Worker model into a profile that only changed the idle release time', async () => {
+    freshUserData();
+    const { writeCollaborationSetting, collaborationPortableSettings } =
+      await import('../../maker-host/collaboration-settings-store.js');
+    const { splitSettingsValues } = await import('../plan.js');
+    const remoteWorkerModel = { agent: 'codex', model: 'worker-model', effort: 'high' } as const;
+    writeCollaborationSetting('workerIdleReleaseMinutes', 45);
+    expect(await collaborationPortableSettings.applyPatch(
+      (here) => splitSettingsValues({ remoteWorkerModel }, here).apply,
+    )).toBe(true);
+    expect(collaborationPortableSettings.readCustomized()).toEqual({ workerIdleReleaseMinutes: 45, remoteWorkerModel });
+  });
+
   it('strips remote:* source ids from menubarPortableSettings while keeping local ids', async () => {
     freshUserData();
     const { writeMenubarSettings, menubarPortableSettings } = await import('../../menubar/settingsStore.js');

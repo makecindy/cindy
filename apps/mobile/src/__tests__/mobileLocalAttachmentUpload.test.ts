@@ -14,6 +14,7 @@ import {
   type PendingLocalAttachmentUpload,
 } from '@/session/mobileLocalAttachmentUpload';
 import type { RemoteSerializedAttachment } from '@/session/types';
+import { claimAdoptedInFlightUpload } from '@/session/inFlightUploadAdoption';
 
 beforeAll(async () => {
   await i18n.changeLanguage('zh-CN');
@@ -1049,6 +1050,26 @@ describe('in-flight 取消(abort 传递)', () => {
     gate.release('a.jpg'); await flush(); handoff.release(true); await flush();
     expect(uploaded).toHaveLength(0); expect(discarded).toHaveLength(1);
   });
+  it('does not hand off a discarded upload while retry is still waiting for a token', async () => {
+    const { deps, discarded } = makeDeps({
+      onUploaded: async () => { throw new Error('disk full'); },
+    });
+    const controller = createMobileLocalAttachmentUploadController(deps);
+    controller.enqueue([candidate('a.jpg')], { token: 't' });
+    expect((await controller.waitForIdle()).failedCount).toBe(1);
+    expect(discarded).toEqual([attachmentFor('a.jpg')]);
+
+    let refresh!: (token: string) => void;
+    const token = new Promise<string>(resolve => { refresh = resolve; });
+    controller.retry(controller.claimableTasks()[0]!.localId, { token });
+    const handoff = controller.beginHandoff();
+    expect(await handoff.prepare()).toHaveLength(1);
+    handoff.release(true, { adopt: () => ({ key: 'retry-slot', prefix: 'retry' }) });
+    refresh('fresh');
+    const adopted = claimAdoptedInFlightUpload('retry-slot');
+    expect(await adopted?.promise).toBeUndefined();
+  });
+
   it('clears the delivery flag and recycles OSS when local staging fails, allowing a later handoff', async () => {
     const { deps, discarded } = makeDeps();
     deps.onUploaded = async () => { throw new Error('disk full'); };

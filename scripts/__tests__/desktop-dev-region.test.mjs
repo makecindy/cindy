@@ -407,11 +407,8 @@ test("dev-local-env and dev-remote-env collapse duplicate -- before spawning ele
         "utf8",
       );
     } else {
-      fs.writeFileSync(
-        fakeForge,
-        `#!${process.execPath}\nprocess.stdout.write(JSON.stringify(process.argv.slice(2)));\n`,
-        { mode: 0o755 },
-      );
+      fs.writeFileSync(`${fakeForge}.cjs`, "process.stdout.write(JSON.stringify(process.argv.slice(2)));\n");
+      fs.writeFileSync(fakeForge, `#!/bin/sh\nexec '${process.execPath.replaceAll("'", "'\\''")}' "$0.cjs" "$@"\n`, { mode: 0o755 });
     }
 
     for (const mode of ["local", "remote"]) {

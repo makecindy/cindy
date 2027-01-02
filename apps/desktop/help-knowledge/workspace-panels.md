@@ -66,7 +66,7 @@ The **right sidebar** sits next to an open session. It holds tabs ("panels") tha
 - Drag tabs to reorder them. Right-click a tab for **Close**, **Close others**, **Close all**, **Move to …**, and **Open in a new window**.
 - **Move to left side / top / bottom / right sidebar** places the tab on another edge of the chat area. You can also drag a tab out of the tab strip to an edge, or onto another tab strip.
 - **Pop out:** **Open in a new window** (or drag a tab outside the Cindy window) opens just that tab in its own window. Use **Move to window:** to add a tab to a window you already popped out, or **Merge back into the sidebar** to return it.
-- Shortcuts: **Previous / Next right sidebar tab** — Cmd+Shift+[ / ] on macOS, Ctrl+PageUp / PageDown on Windows, or Ctrl+Shift+Tab / Ctrl+Tab. On macOS, Cmd+W closes the active tab while the sidebar has focus. Tab-switching and **Open terminal** shortcuts can be changed in **Settings > Keyboard Shortcuts**.
+- Shortcuts: **Previous / Next right sidebar tab** — Cmd+Shift+[ / ] on macOS, Ctrl+PageUp / PageDown on Windows, or Ctrl+Shift+Tab / Ctrl+Tab. **Reopen closed tab** — Cmd+Shift+T on macOS, Ctrl+Shift+T on Windows / Linux (restores recently closed browser, file, media preview, and review tabs for the current session in reverse order; in group chats, this shortcut still toggles the topic list). On macOS, Cmd+W closes the active tab while the sidebar has focus. Tab-switching, **Reopen closed tab**, and **Open terminal** shortcuts can be changed in **Settings > Keyboard Shortcuts**.
 - Panel positions and widths are saved; **Settings > Appearance > Restore default layout** resets them.
 
 **Activity Monitor:**

@@ -22,6 +22,7 @@ import type { DocumentRegistration } from '../../assembly/request-document.js';
 import type { HostWindowEndorsement } from '../../host-confirmations.js';
 import { captureSessionRequest, type SessionRequestScope } from './helpAskRuntime.js';
 import { createLocalAgentConsent } from './localAgentConsentCore.js';
+import { closeLocalAgent } from './localAgentOwnerCore.js';
 import { createLocalAgentReadOwner, type LocalAgentReadPorts } from './localAgentReadOwner.js';
 
 import { LOCAL_AGENT_CLIENT, type Maker } from '@cindy/maker-core';
@@ -122,7 +123,7 @@ export async function startHostLocalAgent(ports: LocalAgentHostPorts) {
   const stop = () => abort.abort();
   const closing = server.then(async active => {
     if (!signal.aborted) await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
-    await active.close();
+    await closeLocalAgent(active);
   }, () => {}).finally(unsubscribe);
   void closing.catch(() => environment.warn('LOCAL_AGENT_DRAIN_FAILED'));
   const active = await server;

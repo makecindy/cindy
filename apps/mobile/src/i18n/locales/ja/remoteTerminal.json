@@ -14,6 +14,7 @@
   "reconnect": "再接続",
   "restart": "再起動",
   "retry": "再試行",
+  "confirmMultiline": "複数行を送信しますか？コマンドがすぐに実行される場合があります。",
   "send": "送信",
   "inputPlaceholder": "コマンドまたは入力…",
   "ctrlArmedPlaceholder": "Ctrl 有効 — キーを入力（例: d, l, z）…",

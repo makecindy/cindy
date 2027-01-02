@@ -1,6 +1,7 @@
 import {
   parseProviderShareInvitationIntent,
   parseProviderShareLink,
+  type ProviderShareAcceptResult,
   type ProviderShareInvitationIntent,
   type ProviderShareLinkPreview,
   type ProviderShareRequestState,
@@ -174,6 +175,7 @@ const requests = createProviderShareGuestRequests({
     sendRequest: (invitation, card) => providerShareApi.sendRequest(invitation, card),
     getRequest: requestId => providerShareApi.getRequest(requestId),
     withdraw: requestId => providerShareApi.withdraw(requestId),
+    acceptInvitation: memberId => providerShareApi.acceptInvitation(memberId),
     leave: memberId => providerShareApi.leave(memberId),
   },
   identityCard: invitation => fetchIdentityCard('share-request', sha256Hex(invitation)),
@@ -215,6 +217,10 @@ export function getProviderShareRequest(requestId: string): Promise<ProviderShar
 
 export function withdrawProviderShareRequest(requestId: string): Promise<void> {
   return requests.withdraw(requestId);
+}
+
+export function acceptProviderShareInvitation(memberId: string): Promise<ProviderShareAcceptResult> {
+  return requests.acceptInvitation(memberId);
 }
 
 export function leaveProviderShare(memberId: string): Promise<void> {

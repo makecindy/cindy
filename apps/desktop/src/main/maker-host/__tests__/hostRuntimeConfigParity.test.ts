@@ -126,8 +126,8 @@ describe('Host runtime config parity with the desktop assembly', () => {
     const graph = createHostAgentGraph({
       userDataDir: app.getPath('userData'),
       gateway: { endpoint: 'https://gateway.test/v1', credential: 'fixture-key' },
-      binaryPath: path.join(root, 'claude'),
-      codexBinaryPath: path.join(root, 'codex'),
+      binaryPath: () => path.join(root, 'claude'),
+      codexBinaryPath: () => path.join(root, 'codex'),
       piBinaryPath: path.join(root, 'pi'),
       claudeProxy: { endpoint: () => PROXY_ENDPOINT, isReady: () => true, inboundSecret: () => 'fixture-secret',
         resolveAgentEndpoint: async () => PROXY_ENDPOINT,

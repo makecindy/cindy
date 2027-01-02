@@ -79,7 +79,10 @@ export async function recoverCloudModelBeforeStart(options: MakerSessionCreateOp
     expectedClearedAt: row.clearedAt, expectedSdkSessionId: resumeSessionId,
     restoredModelRoute: { from, to, agentKind: kind, model, providerId },
   });
-  assertTarget();
+  deps.assertCurrent();
+  if (deps.selfId() !== self || deps.readGeneration(id) !== generation) {
+    throw new Error('Model route changed while checking the restored computer');
+  }
   deps.setPending(id, handoff, generation);
   options.agentDeviceId = to;
   options.resumeSessionId = undefined;

@@ -1017,3 +1017,25 @@ test('a cold restoration that committed survives a late hold and refuses a late 
   assert.notEqual(late.status, 200);
   assert.deepEqual([late.calls, late.created], [2, 1]);
 });
+
+test('remote card fetch reads a card owned by a peer session that has no local session row', async t => {
+  const f = await fixture(t);
+  const a = await f.openWindow();
+  f.db.prepare('DELETE FROM sessions WHERE id=?').run(f.remoteSessionId);
+  const res = await a.invoke(chRemote, [peerId, f.remoteSessionId, f.remoteCardCallId]);
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.result.card.ghostId, 'inbox');
+  assert.match(body.result.card.html, /Remote card body/);
+});
+
+test('mail preview reads mail for a session hosted on an SSH remote host', async t => {
+  const f = await fixture(t);
+  const a = await f.openWindow();
+  f.db.prepare('UPDATE sessions SET remote_host_id=? WHERE id=?').run('ssh-host', f.localSessionId);
+  const res = await a.invoke(chMail, [f.localSessionId, mailUrl, true, true]);
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.result.supported, true);
+  assert.equal(body.result.message.subject, 'Quarterly Plan');
+});

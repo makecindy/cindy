@@ -111,7 +111,7 @@ describe('sharedTask settings command', () => {
     const invoke = (raw: unknown) => dispatchSharedTaskAccountCommand(raw, ports);
     for (const command of [
       { action: 'settings', guestDelegation: false }, { action: 'settings', guestDelegation: null },
-      { action: 'list', fresh: true }, { action: 'owned' }, { action: 'join' }, null,
+      { action: 'list', fresh: true }, { action: 'owned' }, { action: 'join' }, { action: 'retry' }, null,
     ]) {
       await expect(invoke(command)).rejects.toMatchObject({ code: 'DEVICE_LINK_STANDBY' });
     }
@@ -136,6 +136,18 @@ describe('sharedTask settings command', () => {
       writeGuestDelegation: vi.fn(async (enabled: boolean) => { value = enabled; }),
     };
   }
+
+  it('passes an early retry to the guest transport and reports none where it is not provided', async () => {
+    const retryGuest = vi.fn(async () => true);
+    const run = (raw: unknown, deps?: { retryGuest: typeof retryGuest }) =>
+      executeSharedTaskAccountCommand(raw, {} as Parameters<typeof executeSharedTaskAccountCommand>[1], 'account', deps);
+    await expect(run({ action: 'retry', sharedTaskId: 'share' }, { retryGuest })).resolves.toEqual({ retried: true });
+    await expect(run({ action: 'retry' }, { retryGuest })).resolves.toEqual({ retried: true });
+    expect(retryGuest.mock.calls).toEqual([['share'], [undefined]]);
+    await expect(run({ action: 'retry', sharedTaskId: 7 }, { retryGuest })).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+    expect(retryGuest).toHaveBeenCalledTimes(2);
+    await expect(run({ action: 'retry' })).resolves.toEqual({ retried: false });
+  });
 
   it('recognizes only the settings action', () => {
     expect(isSharedTaskSettingsCommand({ action: 'settings' })).toBe(true);

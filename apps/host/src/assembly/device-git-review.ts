@@ -78,6 +78,7 @@ export function registerDeviceGitReview(options: ReviewAccess & {
       if (target.sshId && !pool) return { ok: false, message: 'SSH workspace review is unavailable on the controlled device' };
       target.before();
       const handler = assembleDeviceGitReviewReads({
+        profileDir: deps.profileDir,
         getWorktree: () => deps.worktree,
         bindReviewRoot: target.bindDirectory,
         isOwnerCurrent(stamp) {

@@ -153,4 +153,27 @@ describe('bounded metadata continuity', () => {
     await f.reader.read({ ...scope, key: 'owner-a/realm/permission-1/source-2' }, 'catalog', request);
     expect(request).toHaveBeenCalledTimes(3);
   });
+
+  it('notifies onScopeChanged on the owning scope before joined waiters reject and ignores callback errors', async () => {
+    const f = fixture();
+    await f.reader.read(f.scope, 'catalog', async () => ['cached']);
+    let finish!: (value: string[]) => void;
+    const request = vi.fn(() => new Promise<string[]>(resolve => { finish = resolve; }));
+    const noted = new WeakSet<Error>();
+    const ownerScope = { ...f.scope, onScopeChanged: (error: Error) => { noted.add(error); } };
+    const joinedScope = { ...f.scope, current: () => true, waitForRefresh: true as const };
+    const owner = f.reader.read(ownerScope, 'catalog', request).catch((reason: unknown) => reason);
+    const joined = f.reader.read(joinedScope, 'catalog', request).catch((reason: unknown) => ({
+      reason,
+      notedAtRejection: reason instanceof Error && noted.has(reason),
+    }));
+    f.state.current = false;
+    finish(['fresh']);
+    const [ownerError, joinedOutcome] = await Promise.all([owner, joined]);
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(ownerError).toMatchObject({ message: 'Metadata scope changed' });
+    expect(joinedOutcome).toEqual({ reason: ownerError, notedAtRejection: true });
+    const throwingScope = { ...f.scope, onScopeChanged: () => { throw new Error('observer boom'); } };
+    await expect(f.reader.read(throwingScope, 'catalog', async () => ['unused'])).rejects.toThrow('Metadata scope changed');
+  });
 });

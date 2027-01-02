@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { createReadStream } from 'node:fs';
+import { chmodSync, createReadStream, lstatSync, readdirSync } from 'node:fs';
 import { copyFile, readdir, readFile, readlink, realpath, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
@@ -48,6 +49,33 @@ export async function writeChecksums(root: string, bundles = false) {
   return hashes;
 }
 
+function* closedToOtherUsers(root: string) {
+  if (process.platform === 'win32') return;
+  const pending = [root];
+  for (let file = pending.pop(); file !== undefined; file = pending.pop()) {
+    const stat = lstatSync(file);
+    if (stat.isSymbolicLink()) continue;
+    const mode = stat.mode & 0o7777;
+    const needed = stat.isDirectory() || mode & 0o100 ? 0o555 : 0o444;
+    if ((mode & needed) !== needed) yield { file, mode, needed };
+    if (stat.isDirectory()) for (const name of readdirSync(file)) pending.push(path.join(file, name));
+  }
+}
+
+export function openToOtherUsers(root: string) {
+  for (const { file, mode, needed } of closedToOtherUsers(root)) chmodSync(file, mode | needed);
+}
+
+export function assertOpenToOtherUsers(root: string) {
+  const blocked = Array.from(closedToOtherUsers(root), ({ file, mode }) => `${path.relative(root, file) || '.'} (${mode.toString(8)})`);
+  if (blocked.length) throw new Error(`Other users cannot open ${blocked.length} entries in ${root}: ${blocked.sort().slice(0, 20).join(', ')}`);
+}
+
+export function runBehindHostUntilItStops(app: string) {
+  for (const key of ['LSUIElement', 'LSExcludeFromLogoutTermination'])
+    execFileSync('/usr/bin/plutil', ['-replace', key, '-bool', 'YES', path.join(app, 'Contents/Info.plist')]);
+}
+
 export async function stageSqliteVec(source: string, target: string, override?: string) {
   if (!override) return copyFile(source, target);
   const original = await readFile(source);
@@ -57,4 +85,11 @@ export async function stageSqliteVec(source: string, target: string, override?: 
   assert.equal(createHash('sha256').update(bytes).digest('hex'), expected, 'Unexpected sqlite-vec binary');
   if (pointer) assert.equal(bytes.length, Number(pointer[2]));
   await writeFile(target, bytes);
+}
+
+export function renderHostLauncher(platform: NodeJS.Platform): string {
+  if (platform === 'win32') {
+    return '@echo off\r\nif "%NODE_USE_SYSTEM_CA%"=="0" goto :no_system_ca\r\n"%~dp0bin\\node.exe" --use-system-ca "%~dp0bin\\host.mjs" %*\r\nexit /b %ERRORLEVEL%\r\n:no_system_ca\r\n"%~dp0bin\\node.exe" "%~dp0bin\\host.mjs" %*\r\n';
+  }
+  return '#!/bin/sh\nset -eu\nHOST_ROOT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)\nif [ "${NODE_USE_SYSTEM_CA:-}" = "0" ]; then\n  exec "$HOST_ROOT/bin/node" "$HOST_ROOT/bin/host.mjs" "$@"\nfi\nexec "$HOST_ROOT/bin/node" --use-system-ca "$HOST_ROOT/bin/host.mjs" "$@"\n';
 }

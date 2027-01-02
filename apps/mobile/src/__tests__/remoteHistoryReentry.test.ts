@@ -1,7 +1,8 @@
 import { MAX_RECENT_TASKS, rememberRecentTask } from '@/session/recentTasks';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { projectHistoryView, type HistoryViewPage, type HistoryWorkSummary } from '@cindy/maker-shared/message-window';
+import { InvokeScheduler } from '@cindy/device-link';
+import { displayedHistorySnapshot, projectHistoryView, type HistoryViewPage, type HistoryWorkSummary } from '@cindy/maker-shared/message-window';
 import { setStructuredDiagnosticSink } from '../debug/structuredDiagnosticEvents';
 import { clearRemoteHistoryViews, countHeldHistoryMessages, countRemoteHistoryHolders, findRemoteHistoryView,
   getRemoteHistoryView, mountRemoteHistoryView } from '../session/remoteHistoryViews';
@@ -97,6 +98,8 @@ describe('history reentry', () => {
 
   it.each([
     ['[UNSUPPORTED_CAPABILITY] private words', 'unsupported_capability'],
+    ['[UNSUPPORTED_CAPABILITY] History view scan budget exceeded: private words', 'scan-budget'],
+    ['[UNSUPPORTED_CAPABILITY] History page would split tool context: private words', 'split-context'],
     ['[CHANNEL_NOT_ALLOWED] private words', 'channel_not_allowed'],
     ['No handler registered for private words', 'not_registered'],
   ])('reports a loaded window discarded on screen once: %s', async (message, action) => {
@@ -115,6 +118,60 @@ describe('history reentry', () => {
       code: 'MOBILE_HISTORY_FALLBACK', meta: { action, previousItemCount: 1 },
     });
     expect(JSON.stringify(sink.mock.calls)).not.toMatch(/private words|private-task/);
+  });
+
+  describe('a loaded window the computer stops serving', () => {
+    const raw = { id: 'raw', clientId: 'raw', sessionId: 's', role: 'assistant', content: 'plain message',
+      toolUseId: null, agentMeta: null, createdAt: '2026-09-08T00:01:00Z' } as RemoteMessage;
+    const refuse = async (message: string) => {
+      const source = reader();
+      const entry = getRemoteHistoryView('d', 's', source);
+      mount(entry, source);
+      await entry.view.refresh();
+      const loaded = entry.view.getSnapshot().items;
+      source.readHistoryView.mockRejectedValue(new Error(message));
+      await entry.view.refresh();
+      return { entry, source, loaded, shown: () => displayedHistorySnapshot(entry.view.getSnapshot()) };
+    };
+    beforeEach(() => remoteSessionStore.clear());
+    afterEach(() => remoteSessionStore.clear());
+
+    it.each([
+      '[UNSUPPORTED_CAPABILITY] History view scan budget exceeded',
+      '[UNSUPPORTED_CAPABILITY] History page would split tool context',
+      '[CHANNEL_NOT_ALLOWED] History view is unavailable',
+    ])('stays on screen until plain messages arrive: %s', async (message) => {
+      const { entry, loaded, shown } = await refuse(message);
+      expect(shown()).toMatchObject({ ready: true, stale: true, error: null });
+      expect(shown().items).toBe(loaded);
+      remoteSessionStore.hydrateMessagesIfEmpty('s', [raw]);
+      entry.view.setActive(false);
+      entry.view.setActive(true);
+      expect(shown().items).toBe(loaded);
+      remoteSessionStore.setLatestMessageWindow('s', [raw]);
+      expect(shown()).toMatchObject({ ready: false, items: [] });
+      expect(remoteSessionStore.getMessages('s').map(row => row.clientId)).toEqual(['raw']);
+    });
+
+    it('gives way to a full replacement and to a recovered window', async () => {
+      const replaced = await refuse('[UNSUPPORTED_CAPABILITY] budget');
+      remoteSessionStore.setMessages('s', [raw]);
+      expect(replaced.shown()).toMatchObject({ ready: false, items: [] });
+      clearRemoteHistoryViews();
+      const recovered = await refuse('[CHANNEL_NOT_ALLOWED] unavailable');
+      await recovered.entry.view.refresh();
+      expect(recovered.shown().items).toBe(recovered.loaded);
+      recovered.source.readHistoryView.mockResolvedValue(page('fresh answer'));
+      await recovered.entry.view.refresh();
+      expect(recovered.shown()).toBe(recovered.entry.view.getSnapshot());
+      expect(JSON.stringify(recovered.shown().items)).toContain('fresh answer');
+    });
+
+    it('never brings back messages the user deleted', async () => {
+      const { shown } = await refuse('[UNSUPPORTED_CAPABILITY] budget');
+      remoteSessionStore.removeMessages('s', ['a'], 'd');
+      expect(shown()).toMatchObject({ ready: false, items: [] });
+    });
   });
 
   it('stays silent when nothing was loaded, a read fails for now, or the user empties the task', async () => {
@@ -266,6 +323,38 @@ describe('history reentry', () => {
     await Promise.all([waiting, entry.view.refresh()]);
     expect(source.readHistoryView).toHaveBeenCalledTimes(2);
     expect(entry.view.getSnapshot()).toMatchObject({ ready: true, stale: false, error: null });
+  });
+
+  it.each(['leave', 'offline'])('withdraws a queued older page on %s before it reaches the host', async transition => {
+    const source = reader();
+    source.readHistoryView.mockResolvedValueOnce({ ...page(), hasMore: true, nextCursor: 'a' });
+    const entry = getRemoteHistoryView('d', 's', source);
+    const release = mount(entry, source);
+    await entry.view.refresh();
+    const scheduler = new InvokeScheduler();
+    const gate = Promise.withResolvers<void>();
+    const busy = Array.from({ length: 12 }, () => scheduler.run('d', 'foreground', 30_000, () => gate.promise));
+    const dispatch = vi.fn(async () => page());
+    source.readHistoryView.mockImplementationOnce((...args: [string?, string?, AbortSignal?]) =>
+      scheduler.run('d', 'foreground', 30_000, dispatch,
+        { channel: 'local-db:messages:view', source: 'mobile', request: 'older' }, args[2]));
+    const waiting = entry.view.loadOlder();
+    try {
+      expect(scheduler.snapshot('d').queued).toBe(1);
+      if (transition === 'leave') release();
+      else entry.view.setNetworkAvailable(false);
+      expect(scheduler.snapshot('d').queued).toBe(0);
+    } finally {
+      gate.resolve();
+      await Promise.all([...busy, waiting]);
+    }
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(entry.view.getSnapshot()).toMatchObject({ ready: true, loading: false, error: null, nextCursor: 'a' });
+    if (transition === 'leave') mount(entry, source);
+    else entry.view.setNetworkAvailable(true);
+    await entry.view.loadOlder();
+    expect(source.readHistoryView).toHaveBeenLastCalledWith('s', 'a', expect.any(AbortSignal));
+    expect(entry.view.getSnapshot()).toMatchObject({ ready: true, loading: false, error: null, hasMore: false });
   });
 
   it('does not let a pre-blur response overwrite cached content or the reactivated generation', async () => {

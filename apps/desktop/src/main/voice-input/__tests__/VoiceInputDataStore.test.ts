@@ -6,6 +6,7 @@ import path from 'node:path';
 const mocks = vi.hoisted(() => {
   const onHandlers = new Map<string, (...args: unknown[]) => unknown>();
   const invokeHandlers = new Map<string, (...args: unknown[]) => unknown>();
+  const quitDisposers: Array<{ name: string; fn: () => void | Promise<void>; phase?: string }> = [];
   const window = {
     isDestroyed: vi.fn(() => false),
     webContents: { send: vi.fn() },
@@ -13,14 +14,52 @@ const mocks = vi.hoisted(() => {
   return {
     dataDir: '',
     window,
-    onHandlers, invokeHandlers, generation: 0,
+    onHandlers, invokeHandlers, quitDisposers, generation: 0,
     appGetPath: vi.fn(() => mocks.dataDir),
+    onQuit: vi.fn((name: string, fn: () => void | Promise<void>, phase?: string) => {
+      quitDisposers.push({ name, fn, phase });
+    }),
   };
 });
+
+class MockMessagePort {
+  private peer: MockMessagePort | null = null;
+  private listeners = new Set<(event: { data: unknown }) => void>();
+  closed = false;
+  connect(peer: MockMessagePort) {
+    this.peer = peer;
+  }
+  once(_event: string, listener: (event: { data: unknown }) => void) {
+    const wrapped = (payload: { data: unknown }) => {
+      this.listeners.delete(wrapped);
+      listener(payload);
+    };
+    this.listeners.add(wrapped);
+  }
+  start() {}
+  postMessage(data: unknown) {
+    if (!this.peer) return;
+    for (const listener of [...this.peer.listeners]) {
+      listener({ data });
+    }
+  }
+  close() {
+    this.closed = true;
+    this.listeners.clear();
+  }
+}
 
 vi.mock('electron', () => ({
   app: { getPath: mocks.appGetPath },
   BrowserWindow: { getAllWindows: vi.fn(() => [mocks.window]) },
+  MessageChannelMain: class {
+    port1 = new MockMessagePort();
+    port2 = new MockMessagePort();
+    constructor() {
+      this.port1.connect(this.port2);
+      this.port2.connect(this.port1);
+    }
+  },
   ipcMain: {
     handle: vi.fn((channel: string, handler: (...args: unknown[]) => unknown) => {
       mocks.invokeHandlers.set(channel, handler);
@@ -34,6 +73,9 @@ vi.mock('electron', () => ({
 vi.mock('../../logger.js', () => ({
   createLogger: () => ({ warn: vi.fn(), info: vi.fn(), debug: vi.fn(), error: vi.fn() }),
 }));
+vi.mock('../../lifecycle.js', () => ({
+  onQuit: mocks.onQuit,
+}));
 vi.mock('../../security/trustedAppRenderer.js', () => ({
   assertTrustedAppRendererEvent: vi.fn(),
   isTrustedTopLevelCindyRendererEvent: (event: { trusted: boolean }) => event.trusted,
@@ -44,13 +86,18 @@ vi.mock('../../appSessionState.js', async (importOriginal) => {
 });
 
 import {
+  flushPendingVoiceInputRendererEdits,
   onVoiceInputDictionaryChanged,
   registerVoiceInputDataStoreIpc,
   voiceInputDataStore,
   VoiceInputDataStore,
 } from '../VoiceInputDataStore.js';
 import { companionVoicePreference, updateCompanionVoicePreference, updateSentencePlaybackPreference } from '../../voice-conversation/preferences.js';
-import { createVoiceInputHistoryEntry, getDefaultVoiceInputSettings } from '../../../shared/voiceInputData.js';
+import {
+  DEFAULT_VOICE_INPUT_REFINEMENT_INSTRUCTIONS,
+  createVoiceInputHistoryEntry,
+  getDefaultVoiceInputSettings,
+} from '../../../shared/voiceInputData.js';
 import type { WebContents } from 'electron';
 
 const isOverlaySender = (sender: WebContents) => Object.is(sender, mocks.window.webContents);
@@ -449,5 +496,50 @@ describe('VoiceInputDataStore persistence', () => {
       if (prevWayland === undefined) delete process.env.WAYLAND_DISPLAY;
       else process.env.WAYLAND_DISPLAY = prevWayland;
     }
+  });
+
+  it('registers an async quit disposer that flushes pending settings edits from live non-overlay renderers before exit', async () => {
+    registerVoiceInputDataStoreIpc(isOverlaySender);
+    const disposer = mocks.quitDisposers.find((item) => item.name === 'voice-input-pending-settings');
+    expect(disposer?.phase).toBe('async');
+
+    voiceInputDataStore.updateSettings({ refinementInstructions: '自定义要求' });
+
+    const destroyedListeners = new Set<() => void>();
+    const mainSender = {
+      isDestroyed: vi.fn(() => false),
+      once: vi.fn((event: string, listener: () => void) => {
+        if (event === 'destroyed') destroyedListeners.add(listener);
+      }),
+      removeListener: vi.fn((event: string, listener: () => void) => {
+        if (event === 'destroyed') destroyedListeners.delete(listener);
+      }),
+      postMessage: vi.fn((channel: string, _message: unknown, ports: MockMessagePort[]) => {
+        expect(channel).toBe('voice-input:flush-pending-settings');
+        mocks.invokeHandlers.get('voice-input:settings:update')?.({}, { refinementInstructions: '' });
+        ports[0]?.postMessage('done');
+      }),
+    };
+    const overlayEvent: { sender: unknown; returnValue?: unknown } = {
+      sender: mocks.window.webContents,
+    };
+    mocks.onHandlers.get('voice-input:data:get')?.(overlayEvent);
+
+    const mainEvent: { sender: unknown; returnValue?: unknown } = {
+      sender: mainSender,
+    };
+    mocks.onHandlers.get('voice-input:data:get')?.(mainEvent);
+
+    await flushPendingVoiceInputRendererEdits();
+
+    expect(mainSender.postMessage).toHaveBeenCalledTimes(1);
+    expect(voiceInputDataStore.getSettings().refinementInstructions).toBe(
+      DEFAULT_VOICE_INPUT_REFINEMENT_INSTRUCTIONS,
+    );
+
+    mainSender.isDestroyed.mockReturnValue(true);
+    for (const listener of [...destroyedListeners]) listener();
+    await flushPendingVoiceInputRendererEdits();
+    expect(mainSender.postMessage).toHaveBeenCalledTimes(1);
   });
 });

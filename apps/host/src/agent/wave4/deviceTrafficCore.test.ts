@@ -31,6 +31,7 @@ interface ReporterRecord {
   documentId: string;
   transport: CaptureTransport;
   windowMode: 'direct' | 'files';
+  windowKey?: string;
   reporter: string;
   generation: number;
   stream: string;
@@ -100,6 +101,7 @@ async function setup(context: TestContext) {
       documentId,
       transport,
       windowMode: options.windowMode ?? deviceTrafficWindowMode(transport),
+      windowKey: options.windowKey,
       reporter: options.reporter ?? `win-${documentId}`,
       generation: options.generation ?? 1,
       stream: options.stream ?? `stream-${transport}-${options.generation ?? 1}`,
@@ -123,6 +125,7 @@ async function setup(context: TestContext) {
       generation: record.generation,
       stream: record.stream,
       windowMode: record.windowMode,
+      ...(record.windowKey !== undefined ? { windowKey: record.windowKey } : {}),
       ...(record.connectionGeneration !== undefined ? { connectionGeneration: record.connectionGeneration } : {}),
       ...(record.streamDisconnectOnly !== undefined ? { wasStreamDisconnectOnly: () => record.streamDisconnectOnly === true } : {}),
       get retiring() {
@@ -1173,4 +1176,196 @@ test('stream disconnect rebinds same key only on strictly newer connectionGenera
     /PERMISSION_DENIED/,
   );
   assert.deepEqual(await f.readStore().read(), [[tick, 100, 106, 0, 0]]);
+});
+
+test('deviceTrafficCore scopes generations and detached slots per desktop windowKey and retires superseded keys', async (context: TestContext) => {
+  const f = await setup(context);
+  const now = Date.now();
+  const tick = Math.floor(now / 15_000);
+
+  const a1Doc = f.makeWindow('desktop-a-gen-1');
+  const a1 = f.registerReporter(a1Doc.documentId, 'direct-link', {
+    windowKey: 'desktop-key-a',
+    reporter: 'capture-direct:a-1',
+    generation: 1,
+    stream: 'dl-a-1',
+    connectionGeneration: 1,
+  });
+  await f.core.report(a1Doc.makeRequest(), a1Doc.grant, 'direct-link:host:traffic', {
+    source: captureReporterKey(a1), time: now, sequence: 1, sent: 10, received: 12,
+  });
+  a1.retiring = true;
+  await f.core.report(a1Doc.makeRequest(), a1Doc.grant, 'direct-link:host:traffic', {
+    source: captureReporterKey(a1), time: now, sequence: 1, sent: 10, received: 12, final: true,
+  });
+
+  const a2Doc = f.makeWindow('desktop-a-gen-2');
+  const a2 = f.registerReporter(a2Doc.documentId, 'direct-link', {
+    windowKey: 'desktop-key-a',
+    reporter: 'capture-direct:a-2',
+    generation: 2,
+    stream: 'dl-a-2',
+    connectionGeneration: 1,
+  });
+  await f.core.report(a2Doc.makeRequest(), a2Doc.grant, 'direct-link:host:traffic', {
+    source: captureReporterKey(a2), time: now, sequence: 1, sent: 20, received: 22,
+  });
+  a2.retiring = true;
+  await f.core.report(a2Doc.makeRequest(), a2Doc.grant, 'direct-link:host:traffic', {
+    source: captureReporterKey(a2), time: now, sequence: 1, sent: 20, received: 22, final: true,
+  });
+
+  const aStaleDoc = f.makeWindow('desktop-a-stale-gen-1');
+  const aStale = f.registerReporter(aStaleDoc.documentId, 'direct-link', {
+    windowKey: 'desktop-key-a',
+    reporter: 'capture-direct:a-stale',
+    generation: 1,
+    stream: 'dl-a-stale',
+    connectionGeneration: 1,
+  });
+  await assert.rejects(
+    f.core.report(aStaleDoc.makeRequest(), aStaleDoc.grant, 'direct-link:host:traffic', {
+      source: captureReporterKey(aStale), time: now, sequence: 1, sent: 5, received: 5,
+    }),
+    /PERMISSION_DENIED.*Stale capture traffic generation/,
+  );
+
+  const bReplayFinalDoc = f.makeWindow('desktop-b-replay-a2-final');
+  f.registerReporter(bReplayFinalDoc.documentId, 'direct-link', {
+    windowKey: 'desktop-key-b',
+    reporter: a2.reporter,
+    generation: a2.generation,
+    stream: a2.stream,
+    connectionGeneration: 2,
+    retiring: true,
+  });
+  await assert.rejects(
+    f.core.report(bReplayFinalDoc.makeRequest(), bReplayFinalDoc.grant, 'direct-link:host:traffic', {
+      source: captureReporterKey(a2), time: now, sequence: 1, sent: 20, received: 22, final: true,
+    }),
+    /PERMISSION_DENIED.*already retired/,
+  );
+
+  const b1Doc = f.makeWindow('desktop-b-gen-1');
+  const b1 = f.registerReporter(b1Doc.documentId, 'direct-link', {
+    windowKey: 'desktop-key-b',
+    reporter: 'capture-direct:b-1',
+    generation: 1,
+    stream: 'dl-b-1',
+    connectionGeneration: 1,
+  });
+  await f.core.report(b1Doc.makeRequest(), b1Doc.grant, 'direct-link:host:traffic', {
+    source: captureReporterKey(b1), time: now, sequence: 1, sent: 30, received: 33,
+  });
+  b1.retiring = true;
+  await f.core.report(b1Doc.makeRequest(), b1Doc.grant, 'direct-link:host:traffic', {
+    source: captureReporterKey(b1), time: now, sequence: 1, sent: 30, received: 33, final: true,
+  });
+
+  const aReturnDoc = f.makeWindow('desktop-a-return-gen-3');
+  const aReturn = f.registerReporter(aReturnDoc.documentId, 'direct-link', {
+    windowKey: 'desktop-key-a',
+    reporter: 'capture-direct:a-3',
+    generation: 3,
+    stream: 'dl-a-3',
+    connectionGeneration: 1,
+  });
+  await assert.rejects(
+    f.core.report(aReturnDoc.makeRequest(), aReturnDoc.grant, 'direct-link:host:traffic', {
+      source: captureReporterKey(aReturn), time: now, sequence: 1, sent: 5, received: 5,
+    }),
+    /PERMISSION_DENIED.*Stale capture traffic window key/,
+  );
+
+  const bZeroDoc = f.makeWindow('desktop-b-zero-gen-2');
+  const bZero = f.registerReporter(bZeroDoc.documentId, 'direct-link', {
+    windowKey: 'desktop-key-b',
+    reporter: 'capture-direct:b-2',
+    generation: 2,
+    stream: 'dl-b-2',
+    connectionGeneration: 1,
+    retiring: true,
+  });
+  await f.core.report(bZeroDoc.makeRequest(), bZeroDoc.grant, 'direct-link:host:traffic', {
+    source: captureReporterKey(bZero), final: true,
+  });
+
+  const bCrashDoc = f.makeWindow('desktop-b-crash-gen-3');
+  const bCrash = f.registerReporter(bCrashDoc.documentId, 'direct-link', {
+    windowKey: 'desktop-key-b',
+    reporter: 'capture-direct:b-3',
+    generation: 3,
+    stream: 'dl-b-3',
+    connectionGeneration: 1,
+    streamDisconnectOnly: true,
+  });
+  await f.core.report(bCrashDoc.makeRequest(), bCrashDoc.grant, 'direct-link:host:traffic', {
+    source: captureReporterKey(bCrash), time: now, sequence: 1, sent: 15, received: 16,
+  });
+  bCrash.alive = false;
+  bCrashDoc.abort.abort();
+
+  const cHijackDoc = f.makeWindow('desktop-c-hijack-b-detached');
+  f.registerReporter(cHijackDoc.documentId, 'direct-link', {
+    windowKey: 'desktop-key-c',
+    reporter: bCrash.reporter,
+    generation: bCrash.generation,
+    stream: bCrash.stream,
+    connectionGeneration: 2,
+  });
+  await assert.rejects(
+    f.core.report(cHijackDoc.makeRequest(), cHijackDoc.grant, 'direct-link:host:traffic', {
+      source: captureReporterKey(bCrash), time: now, sequence: 2, sent: 25, received: 26,
+    }),
+    /PERMISSION_DENIED.*rebind across connection/,
+  );
+
+  const bResumeDoc = f.makeWindow('desktop-b-resume-after-hijack');
+  const bResume = f.registerReporter(bResumeDoc.documentId, 'direct-link', {
+    windowKey: 'desktop-key-b',
+    reporter: bCrash.reporter,
+    generation: bCrash.generation,
+    stream: bCrash.stream,
+    connectionGeneration: 2,
+  });
+  await f.core.report(bResumeDoc.makeRequest(), bResumeDoc.grant, 'direct-link:host:traffic', {
+    source: captureReporterKey(bCrash), time: now, sequence: 2, sent: 19, received: 21,
+  });
+  bResume.retiring = true;
+  await f.core.report(bResumeDoc.makeRequest(), bResumeDoc.grant, 'direct-link:host:traffic', {
+    source: captureReporterKey(bCrash), time: now, sequence: 2, sent: 19, received: 21, final: true,
+  });
+
+  const c1Doc = f.makeWindow('desktop-c-gen-1');
+  const c1 = f.registerReporter(c1Doc.documentId, 'direct-link', {
+    windowKey: 'desktop-key-c',
+    reporter: 'capture-direct:c-1',
+    generation: 1,
+    stream: 'dl-c-1',
+    connectionGeneration: 1,
+    streamDisconnectOnly: true,
+  });
+  await f.core.report(c1Doc.makeRequest(), c1Doc.grant, 'direct-link:host:traffic', {
+    source: captureReporterKey(c1), time: now, sequence: 1, sent: 7, received: 9,
+  });
+  c1.alive = false;
+  c1Doc.abort.abort();
+
+  const d1Doc = f.makeWindow('desktop-d-gen-1-after-crash');
+  const d1 = f.registerReporter(d1Doc.documentId, 'direct-link', {
+    windowKey: 'desktop-key-d',
+    reporter: 'capture-direct:d-1',
+    generation: 1,
+    stream: 'dl-d-1',
+    connectionGeneration: 1,
+  });
+  await f.core.report(d1Doc.makeRequest(), d1Doc.grant, 'direct-link:host:traffic', {
+    source: captureReporterKey(d1), time: now, sequence: 1, sent: 8, received: 11,
+  });
+  d1.retiring = true;
+  await f.core.report(d1Doc.makeRequest(), d1Doc.grant, 'direct-link:host:traffic', {
+    source: captureReporterKey(d1), time: now, sequence: 1, sent: 8, received: 11, final: true,
+  });
+
+  assert.deepEqual(await f.readStore().read(), [[tick, 10 + 20 + 30 + 19 + 7 + 8, 12 + 22 + 33 + 21 + 9 + 11, 0, 0]]);
 });

@@ -114,3 +114,14 @@ internal fun widgetQuotaRows(
   val rows = pool.drop(index * capacity).take(capacity)
   return WidgetQuotaPage(rows, index, count)
 }
+
+internal fun describeQuotaSources(
+  title: String,
+  sources: List<WidgetSource>,
+  page: WidgetQuotaPage?,
+): String {
+  val visibleSources = if (page?.hasPager == true) page.rows else sources
+  return title + ": " + visibleSources.joinToString(", ") { source ->
+    listOfNotNull(source.name, source.value?.let { it + (source.unit ?: "") }).joinToString(" ")
+  }
+}

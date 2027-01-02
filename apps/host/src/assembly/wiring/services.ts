@@ -51,6 +51,7 @@ import { readHostDeviceName } from '../../platform/machine-status.js';
 import { hostAuthFetch } from '../../auth-fetch.mjs';
 import { hostOutbound } from '../../outbound.mjs';
 import { createHostSharedTaskNetworkPorts } from '../../agent/wave4/sharedTaskSelectionCore.js';
+import { readSharedTaskQueueItem } from '../../agent/sharedTaskInputCore.js';
 import { taskArrival } from '../../agent/wave4/taskArrivalCore.js';
 import { taskTurns } from '../../agent/wave4/taskWaitingCore.js';
 import { readAuthEndpoints } from '../../auth/endpoints.mjs';
@@ -59,6 +60,7 @@ import { readProfileSettings, resetAppearanceSettingsFields, updateAppearanceSet
 import { getHostThemeWallpaperUrls, setHostThemeAppearanceProjection } from '../../../../desktop/src/main/attachedAppearanceCore.js';
 import { captureHostTaskWriteAdmission } from '../../agent/provisional-session-commit.js';
 import { wireRemoteSsh } from './remote-ssh.js';
+import { canScheduleWorkspaceMaintenance } from './workspace-maintenance.js';
 import { MAKER_PUSH } from '../../../../desktop/src/main/maker-ipc/channels.js';
 import type { BotReadStateChanged } from '../../../../desktop/src/shared/botReadStateStorage.js';
 import { MakerMemoryManager, type McpProvider } from '@cindy/maker-core';
@@ -89,6 +91,7 @@ import type { AdmissionLease } from '@cindy/maker-core/handover-gate';
 import type { HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import type { createLogger } from '../../../../desktop/src/main/logger.js';
 import type { User as AccountUser } from '../../../../desktop/src/shared/authUser.js';
+import { createMainI18n } from '../../../../desktop/src/main/i18n.js';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
 import type { createInputQueue } from '../../agent/input-queue.mjs';
 import type { createOwnerBoundaryStop } from '../../agent/owner-boundary.ts';
@@ -106,7 +109,7 @@ import { assertNoSshSessionReferences, releasedSshLaunchFence } from '../ssh-loc
 import { hostSetupTransfer, type SetupTransferServices } from '../setup-transfer.js';
 import { hostSetupOwnerSettingsGroups } from '../setup-settings-groups.js';
 import type { MakerMemorySettingsDeps } from '../../ipc-bindings/maker-memory-settings.js';
-import { hostRefusesScriptCapabilities } from '../../agent/hostScriptCapabilitiesCore.js';
+import { hostScheduleGap, hostScheduleGapMessage } from '../../agent/hostScheduleGapCore.js';
 
 
 type LivePorts = ReturnType<typeof createLiveRuntimePorts>['ports'];
@@ -123,7 +126,7 @@ export interface SharedWiringServices extends LivePorts {
   captureDocument(context: HostIpcHandlerContext): RequestDocumentScope | null;
   readonly targetedConfirmations: Pick<
     ReturnType<typeof createHostConfirmations>,
-    'confirmDocument' | 'installDocument' | 'installDocumentOutcome' | 'captureDocument' | 'sendPromptToDocument' | 'documentConnectionId' | 'documentWindowRole' | 'selectPromptDocument' | 'sendToDocument'
+    'confirmDocument' | 'installDocument' | 'installDocumentOutcome' | 'captureDocument' | 'sendPromptToDocument' | 'documentConnectionId' | 'documentWindowRole' | 'selectPromptDocument' | 'selectMainPromptDocument' | 'sendToDocument'
     | 'sendPluginUiToDocument' | 'acceptsPluginUi'
   > & Partial<Pick<ReturnType<typeof createHostConfirmations>, 'assertEndorsed' | 'canSendToDocument' | 'captureDocuments' | 'captureWindowSet'>> | null;
   readonly maintenanceBridge?: import('../../agent/wave4/hostMaintenanceBootstrapCore.js').HostMaintenanceBridge;
@@ -136,6 +139,7 @@ export interface SharedWiringServices extends LivePorts {
   readonly pluginWindowPrompts?: HostPluginWindowPrompts | null;
   readonly modelAccessSync: Pick<ReturnType<typeof createHostModelAccess>['sync'], 'rotate'> | null;
   readonly gatewayMedia?: GatewayMediaServices;
+  readonly resolveFallbackDeviceId?: () => string;
   readonly account: { authenticated: boolean; realm: string | null };
   readonly accountUser: AccountUser | null;
   readonly admission: AdmissionLease | null;
@@ -265,7 +269,7 @@ export function createLiveRuntimePorts(source: {
       if (epoch === generation) binding = ready;
     };
   }
-  function capture<T>(read: () => T | null, authorize: Check) {
+  function capture<T>(read: () => T | null, authorize: Check, requireWritable = true) {
     const ready = binding;
     const epoch = generation;
     const lease = source.lease();
@@ -282,8 +286,10 @@ export function createLiveRuntimePorts(source: {
     const check = () => {
       deliver();
       if (source.holdGeneration() !== hold) throwIpcError('PRECONDITION_FAILED', 'Profile writer changed');
-      lease.assertCurrent();
-      source.assertWritable();
+      if (requireWritable) {
+        lease.assertCurrent();
+        source.assertWritable();
+      }
     };
     try { check(); } catch { return null; }
     return { instance, deliver, check, sameHold: () => source.holdGeneration() === hold };
@@ -325,6 +331,18 @@ export function createLiveRuntimePorts(source: {
       },
     };
   }
+  function captureOwnerDecrypt(authorize: Check): Pick<Credentials, 'decrypt'> | null {
+    const c = capture(() => binding?.credentials ?? null, authorize, false);
+    if (!c) return null;
+    return {
+      decrypt(value: string) {
+        c.check();
+        const result = c.instance.decrypt(value);
+        c.check();
+        return result;
+      },
+    };
+  }
   const captureLocalSshAccess: DeviceLink['captureLocalSshAccess'] = (request, scope, authority) => {
     const link = capture(source.device, scope.assertCurrent);
     if (!link?.instance.captureLocalSshAccess) return null;
@@ -343,6 +361,7 @@ export function createLiveRuntimePorts(source: {
       return { link: sshController, current: captured.deliver, sshDeviceControlDisabled, invokeRemoteWorker, onRemoteLinkClosed };
     },
     captureOwnerCredentials,
+    captureOwnerDecrypt,
     captureAccountSnapshot(authorize: Check) {
       const c = capture(() => binding?.accountSnapshot ?? null, authorize);
       return c && (() => { c.deliver(); const snapshot = c.instance(); c.deliver(); return snapshot; });
@@ -596,12 +615,12 @@ export function batchOneSources(s: BatchSource, source: {
       profileHoldReason: () => originalQueue.profileHoldReason() },
     publish,
     idleUpgrade: {
-      readSyncGlobalBusy: () =>
+      readSyncGlobalBusy: activityOnly =>
         isAppSessionBoundaryPending()
         || s.taskWriteAdmission.isOwnerBoundaryPending()
         || Boolean(s.hostWriteRefusal() || originalQueue.profileHoldReason())
-        || originalQueue.hasRunningTurns()
-        || Boolean(s.agentGraph?.maker.listActiveSessions().some(session => session.isTurnRunning())),
+        || (!activityOnly && (originalQueue.hasRunningTurns()
+          || Boolean(s.agentGraph?.maker.listActiveSessions().some(session => session.isTurnRunning())))),
     },
     ...(typeof builtinGhostsDir === 'string' ? { builtinGhostsDir } : {}),
     hostLog: s.hostLog,
@@ -612,6 +631,10 @@ export function batchOneSources(s: BatchSource, source: {
   const token = () => s.currentSessionToken;
   const ssh = wireRemoteSsh(s);
   const database = getCurrentDbClientSnapshot();
+  const nativeDiscovery = (source.config as {
+    nativeModelDiscovery?: Pick<import('../native-model-discovery.js').HostNativeModelDiscovery,
+      'noteClaudeModels' | 'noteCodexModels' | 'discoverAnthropicScoped'>;
+  } | undefined)?.nativeModelDiscovery;
   const discovery = (kind: keyof BatchModels['discovery']): BatchModels['discovery']['anthropic'] =>
     scope => (source.discovery?.[kind] ?? missing())(scope);
   const profilePorts = s.companionProfilePorts;
@@ -655,7 +678,8 @@ export function batchOneSources(s: BatchSource, source: {
   };
   let localDeviceId: string | undefined;
   const localIdentity = Object.freeze({
-    getSelfDeviceId: () => s.currentDeviceId ?? (localDeviceId ??= getOrCreateHostDeviceId(s.profileDir)),
+    getSelfDeviceId: () =>
+      s.currentDeviceId ?? (s.resolveFallbackDeviceId ? s.resolveFallbackDeviceId() : (localDeviceId ??= getOrCreateHostDeviceId(s.profileDir))),
   });
   const topicExecutor = Object.freeze({
     autoResumeHistory: () => ({
@@ -681,8 +705,10 @@ export function batchOneSources(s: BatchSource, source: {
     deviceLink: () => {
       if (!source.current()) return null;
       const link = source.deviceLink?.();
-      if (link && typeof link.getSelfDeviceId === 'function') return link as { getSelfDeviceId(): string | null };
-      return getActiveAppSession().mode === 'local' ? localIdentity : null;
+      if (link && typeof link.getSelfDeviceId === 'function' && link.getSelfDeviceId()) {
+        return link as { getSelfDeviceId(): string | null };
+      }
+      return localIdentity;
     },
     inboundDispatch: () => (source.current() ? source.deviceLink?.()?.inboundDispatch?.() ?? null : null),
   };
@@ -736,13 +762,24 @@ export function batchOneSources(s: BatchSource, source: {
       subscription: id => isClaudeSubscriptionProviderId(id) ? 'anthropic'
         : id === 'openai' || getActiveCatalog().providers.some(p => p.id === id && p.auth.native === 'codex') ? 'openai' : null,
       prepareCodexRediscovery: (id, admit) => prepareStandaloneCodexRediscovery(source.config, id, admit),
-      onClaudeModels: (id, models) => (source.onClaudeModels ?? missing())(id, models),
+      onClaudeModels: (id, models) => {
+        if (source.onClaudeModels) return source.onClaudeModels(id, models);
+        if (!nativeDiscovery) missing();
+        nativeDiscovery.noteClaudeModels(id, models);
+      },
       async prepareCodexModels(id, models) {
         if (id !== 'openai') missing();
+        if (nativeDiscovery) return () => { nativeDiscovery.noteCodexModels(models); };
         const mapped = mapCodexAppServerModelsToCatalog(models);
         return () => setDiscoveredCodexModels(mapped, { source: 'list' });
       },
-      discovery: { anthropic: discovery('anthropic'), xai: discovery('xai'), openaiMedia: discovery('openaiMedia'), xaiMedia: discovery('xaiMedia') },
+      discovery: {
+        anthropic: scope => source.discovery?.anthropic ? source.discovery.anthropic(scope)
+          : nativeDiscovery ? nativeDiscovery.discoverAnthropicScoped(scope) : missing(),
+        xai: discovery('xai'),
+        openaiMedia: discovery('openaiMedia'),
+        xaiMedia: discovery('xaiMedia'),
+      },
       async catalog(scope) {
         const result = await loadCatalogWithSource({
           baseUrl: readAuthEndpoints(realm(), s.layout.configDir).modelAccessApiBaseUrl,
@@ -771,6 +808,7 @@ export function batchOneSources(s: BatchSource, source: {
 }
 
 export function batchTwoSources(s: BatchSource & Pick<ImServices, 'telegram'> & SetupTransferServices & TaskBindingSources & {
+  readonly pendingHandoff?: { clear(sessionId: string): void };
   readonly hostSessionStop?: {
     readonly busy?: {
       readonly forArchive?: (sessionId: string) => boolean;
@@ -807,13 +845,18 @@ export function batchTwoSources(s: BatchSource & Pick<ImServices, 'telegram'> & 
     || !!getMaker().getSession(id)?.isTurnRunning();
   const engine: ReturnType<BatchTwoPorts['engine']> = graph && {
     getMaker,
-    assertWritable(session) {
+    assertWritable(session, id) {
       check();
       s.taskWriteAdmission.assertWritable();
-      if (busy(session.id) || getMaker().getSession(session.id) !== session) missing();
+      const live = getMaker().getSession(id);
+      if (queue.isTurnRunning(id) || live?.isTurnRunning() || queue.hasPendingQueuedWork(id) && !queue.isRewindActive(id))
+        throwIpcError('SESSION_RUNNING', 'Rewind requires an idle task');
+      if (live !== session && (live || session?.getStatus() !== 'closed')) missing();
     },
     drain: () => queue.drainHistories(),
     async publish(session, ids, deliver) {
+      s.pendingHandoff?.clear(session.id);
+      queue.pauseGoalForExplicitStop(session.id)?.catch(() => {});
       deliver();
       if (ids.length) publish({ type: 'message_deleted', sessionId: session.id, clientId: ids[0], clientIds: ids });
     },
@@ -934,11 +977,7 @@ export function batchTwoSources(s: BatchSource & Pick<ImServices, 'telegram'> & 
           credentials: authorize => s.captureOwnerCredentials?.('codec', authorize) ?? null,
           serverApi: s.serverApi,
         }),
-        queue: (sessionId, clientId) => {
-          const items = queue?.projection?.(sessionId)?.items;
-          const item = Array.isArray(items) ? items.find((entry: { clientId?: unknown }) => entry?.clientId === clientId) : undefined;
-          return item as ReturnType<NonNullable<NonNullable<BatchTwoPorts['taskSharing']>['sharedTasks']>['queue']>;
-        },
+        queue: (sessionId, clientId) => readSharedTaskQueueItem(queue?.projection?.(sessionId)?.pendingQueue, sessionId, clientId),
         interaction: requestId => {
           const match = s.interactionBroker?.findPending?.(requestId);
           if (!match) return undefined;
@@ -1088,6 +1127,7 @@ export function batchThreeSources(s: BatchSource, source: {
     inputQueue: () => s.inputQueue,
     background: source.background,
     companionAssembly: () => s.companionAssembly,
+    canScheduleWorkspaceMaintenance: () => canScheduleWorkspaceMaintenance(s),
     credentials: source.credentials,
     recycleMaintenance: source.recycleMaintenance,
     publishWorktreeChanged: () => {
@@ -1247,7 +1287,7 @@ export function batchThreeSources(s: BatchSource, source: {
       profileDir: s.profileDir, lockRoot: ownerScopedUserDataPath('project-operation-locks'),
       probeEntry: source.layout.sessionImportProbe, pinImport: sessionImportPin(s.profileDir, source.current, s.taskWriteAdmission.assertWritable),
       hostWriteRefusal: s.hostWriteRefusal, profileHoldReason: s.inputQueue.profileHoldReason,
-      profileHoldGeneration: s.inputQueue.profileHoldGeneration, listProviders,
+      profileHoldGeneration: s.inputQueue.profileHoldGeneration, listProviders, maker,
       codexAuthInjection: source.codexAuthInjection, sessionCreated: source.sessionCreated,
       sendProgress: (payload, ownerStamp) => s.eventHub.publish({ type: 'plugin_push', channel: SESSION_IMPORT_PROGRESS_CHANNEL, payload, ownerStamp }),
     },
@@ -1265,11 +1305,9 @@ export function batchThreeSources(s: BatchSource, source: {
           primaryModel: dir => ownTeammateProjectPrimaryModel(dir, config =>
             (s.companionAssembly?.local() ?? missing()).readEffectiveBotModelChain(config)),
         });
-        const plan = { ...input, ...inherited };
-        if (plan.agentDeviceId || plan.modelAgentDeviceId || plan.agentKind === 'acp' || plan.modelAgentKind === 'acp' ||
-            ((plan.targetSessionId || plan.persistentSession) && plan.modelAgentKind) || plan.preRunPlugin || plan.primaryHostKey ||
-            plan.prTrigger || plan.webhookTrigger || plan.notify?.feishu || plan.notify?.wecomGroup ||
-            hostRefusesScriptCapabilities(plan.scriptConfig?.capabilities)) missing();
+        const gap = hostScheduleGap({ ...input, ...inherited, source: 'project' }, { agentLocation: false, primaryHost: false });
+        if (gap) throwIpcError('INVALID_PARAMS', hostScheduleGapMessage(gap,
+          createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]).t));
       },
     },
     groupEntry: source.groupEntry,
@@ -1297,14 +1335,16 @@ export function batchThreeSources(s: BatchSource, source: {
         id: botProfiles.id, avatar: botProfiles.avatar, avatarColor: botProfiles.avatarColor, status: botProfiles.status,
         displayName: botProfiles.displayName, description: botProfiles.description,
       }).from(botProfiles).where(inArray(botProfiles.id, ids)).all() : []).map(row => [row.id, row]));
+      const capabilities = chatGroupCapabilities(me);
       const projection = createChatGroupProjection({
         localBot: id => profiles.get(botId(id) ?? ''),
+        supportsTopicRename: () => capabilities.supportsTopicRename === true,
         selfId: () => self, selfDeviceId: () => me.deviceId ?? null, assistantActorId: () => groupAssistantId(me),
         canChooseAssistantComputer: () => me.capabilities?.groupAssistantDevice === 1, botId,
         actorHome: id => directory.get(id)?.homeDeviceId, attachmentName: block => chatAttachmentName(block, untitledAttachment),
         attachment: (_room, mediaId, name) => attachmentPlaceholder(mediaId, name),
       });
-      return { self, projection, capabilities: chatGroupCapabilities(me), localBotId: botId };
+      return { self, projection, capabilities, localBotId: botId };
     },
     plugin: life => ({
       fetch: (url, init) => hostOutbound.outboundFetch(url, init), putDispatcher: hostOutbound.resolveOutboundDispatcher,

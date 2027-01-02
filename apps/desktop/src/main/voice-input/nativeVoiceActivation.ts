@@ -1,4 +1,4 @@
-export type NativeVoiceActivationPhase = 'start' | 'tap' | 'end';
+export type NativeVoiceActivationPhase = 'start' | 'tap' | 'end' | 'cancel';
 export type NativeVoiceActivationSource = 'shortcut' | 'hardware';
 
 export interface NativeVoiceActivationDecision {
@@ -12,13 +12,13 @@ export function resolveNativeVoiceActivation(
   source: NativeVoiceActivationSource,
   recording: boolean,
 ): NativeVoiceActivationDecision {
-  if (phase !== 'end' && recording) {
+  if (phase !== 'end' && phase !== 'cancel' && recording) {
     if (phase === 'start' && owner === source) {
       return { owner: null, deliver: false };
     }
     return { owner, deliver: false };
   }
-  if (phase === 'end') {
+  if (phase === 'end' || phase === 'cancel') {
     if (owner !== source) return { owner, deliver: false };
     return { owner: null, deliver: true };
   }

@@ -4,9 +4,10 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 const h = vi.hoisted(() => {
   vi.stubGlobal('require', (path: string) => { if (path.endsWith('.png')) return 1; throw new Error('Unexpected native asset'); });
-  return { remoteMedia: vi.fn<(media: unknown, deps: unknown, options: unknown) => Promise<{ url: string; previewable: boolean; mimeType: string }>>(async () => { throw new Error('Computer media only'); }), invoke: vi.fn(), avatars: new Map<string, string>(), store: false, saved: vi.fn(), failImage: null as null | (() => void),
+  return { cacheAvatar: vi.fn(), setAvatarOwner: vi.fn(), remoteMedia: vi.fn<(media: unknown, deps: unknown, options: unknown) => Promise<{ url: string; previewable: boolean; mimeType: string }>>(async () => { throw new Error('Computer media only'); }), invoke: vi.fn(), avatars: new Map<string, string>(), store: false, saved: vi.fn(), failImage: null as null | (() => void),
     auth: { user: { id: 'owner' }, accountGeneration: 1, apiFetch: vi.fn() } };
 });
+vi.mock('../../modules/cindy-notification-state', () => ({ default: { cacheAvatar: h.cacheAvatar, setAvatarOwner: h.setAvatarOwner } }));
 vi.mock('react-native', async () => {
   const { createElement } = await import('react');
   return { View: ({ children, style }: any) => createElement('div', { style: Object.assign({}, ...[style].flat(Infinity).filter(Boolean)) }, children),
@@ -38,14 +39,43 @@ vi.mock('@/device-link/peerFileCache', () => ({ createPeerFileCache: async (owne
 import { chatGroupView, chatRoomRow, type ChatSnapshot } from '@/chat/chatServerClient';
 import { BotGroupAvatar, BotGroupDuoAvatar, useBotGroupIdentities } from '@/session/BotGroupAvatars';
 import { ChatInviteAvatar } from '@/chat/ChatInviteAvatar';
+import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { RemoteCompanionAvatar, clearRemoteCompanionAvatarMemoryCache } from '@/components/RemoteCompanionAvatar';
 import { BotGroupListRow } from '@/session/BotGroupList';
 import { parseBotGroupChatData } from '@/session/botGroupRemote';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root | undefined;
-beforeEach(() => { clearRemoteCompanionAvatarMemoryCache(); h.avatars.clear(); h.store = false; h.auth.user.id = 'owner'; h.auth.accountGeneration = 1; h.remoteMedia.mockClear(); h.invoke.mockClear(); });
+beforeEach(() => { h.cacheAvatar.mockClear(); h.setAvatarOwner.mockClear(); clearRemoteCompanionAvatarMemoryCache(); h.avatars.clear(); h.store = false; h.auth.user.id = 'owner'; h.auth.accountGeneration = 1; h.remoteMedia.mockClear(); h.invoke.mockClear(); });
 afterEach(() => { act(() => root?.unmount()); root = undefined; vi.unstubAllGlobals(); });
+
+it('restores managed portraits offline without sharing them with a legacy notification bridge', async () => {
+  const host = document.createElement('div');
+  const avatar = { kind: 'media' as const, value: `cindy-media://blobs/${'a'.repeat(64)}.png`, fallbackText: 'A' };
+  const row = (online: boolean) => createElement(RemoteCompanionAvatar, { avatar, deviceId: 'host', name: 'Mika', online });
+  h.store = true;
+  h.remoteMedia.mockResolvedValueOnce({ url: 'data:image/png;base64,fixture', previewable: true, mimeType: 'image/png' });
+  setMobileAuthOwner('owner');
+  try {
+    root = createRoot(host);
+    await act(async () => root!.render(row(true)));
+    expect(host.querySelector('img')?.getAttribute('src')).toBe('file:///cached-avatar.png');
+    await act(async () => root!.render(null));
+    clearRemoteCompanionAvatarMemoryCache();
+    await act(async () => root!.render(row(false)));
+    expect(host.querySelector('img')?.getAttribute('src')).toBe('file:///cached-avatar.png');
+    await act(async () => root!.render(null));
+    h.avatars.clear();
+    await act(async () => root!.render(createElement(Fragment, null, row(false), row(false))));
+    expect(host.querySelectorAll('img')).toHaveLength(2);
+    expect(h.remoteMedia).toHaveBeenCalledTimes(1);
+    setMobileAuthOwner('other');
+  } finally {
+    setMobileAuthOwner(null);
+  }
+  expect(h.cacheAvatar).not.toHaveBeenCalled();
+  expect(h.setAvatarOwner).not.toHaveBeenCalled();
+});
 
 it.each(['image', 'emoji'])('loads a projected %s HTTPS companion avatar without contacting its offline Host', async (kind) => {
   const host = document.createElement('div'); root = createRoot(host);

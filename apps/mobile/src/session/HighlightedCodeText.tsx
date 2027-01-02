@@ -1,8 +1,10 @@
-import { memo, useMemo } from 'react';
-import type { StyleProp, TextStyle } from 'react-native';
+import { memo, useEffect, useMemo, useState } from 'react';
+import { Platform, type StyleProp, type TextStyle } from 'react-native';
 import { Text } from '@/components/AppText';
 import { MarkdownSelectableText } from './MarkdownSelectableText';
 import { tokenizeCode, type CodeTokenKind } from './codeHighlight';
+import { claimImmediateHighlight, queueHighlight } from './codeHighlightSchedule';
+import { SelectionHoldGuard, useSelectionHold } from './codeSelectionHold';
 
 type HighlightedCodeStyles = Record<
   'markdownCodeText' | 'syntaxKeyword' | 'syntaxString' | 'syntaxComment' | 'syntaxNumber' | 'syntaxFunction' | 'syntaxProperty',
@@ -39,13 +41,23 @@ export const HighlightedCodeText = memo(function HighlightedCodeText({
   text: string;
 }) {
   const tokens = useMemo(() => tokenizeCode(text, language), [language, text]);
-  return (
+  const [highlighted, setHighlighted] = useState(() => (
+    tokens.every((token) => token.kind === 'plain') || claimImmediateHighlight(tokens.length)
+  ));
+  const { handlers, held, release } = useSelectionHold();
+  const coloured = highlighted && !held;
+  useEffect(() => (
+    highlighted || held ? undefined : queueHighlight(tokens.length, () => setHighlighted(true))
+  ), [held, highlighted, tokens.length]);
+  const watchSelection = Platform.OS === 'android' && selectable && !coloured;
+  return (<>
     <MarkdownSelectableText
+      {...(watchSelection ? handlers : undefined)}
       allowIosUITextView={allowIosUITextView}
       selectable={selectable}
       style={styles.markdownCodeText}
     >
-      {tokens.map((token, index) =>
+      {!coloured ? text : tokens.map((token, index) =>
         token.kind === 'plain' ? token.text : (
           <SpanComponent key={index} style={syntaxStyleFor(styles, token.kind)}>
             {token.text}
@@ -53,5 +65,6 @@ export const HighlightedCodeText = memo(function HighlightedCodeText({
         ),
       )}
     </MarkdownSelectableText>
-  );
+    {held ? <SelectionHoldGuard onLost={release} selectable={selectable} /> : null}
+  </>);
 });

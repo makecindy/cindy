@@ -34,7 +34,7 @@ test('binds handoff receipts to the original document and checks hold again at q
     publish: unavailable, prepare: unavailable, submit: unavailable,
     admission: { submissions: new Map(), track: unavailable, assertWritableInstance: unavailable,
       getPreparedContribution: unavailable, assertPreparedInstallation: unavailable, assertPreparedContent: unavailable,
-      releasePreparedContribution: unavailable, safeCode: unavailable },
+      releasePreparedContribution: unavailable, safeCode: unavailable, reportUploadFailure: unavailable },
     contributionOwner: unavailable,
   });
   const [file] = await store.import('art', [{ name: 'a.txt', bytes: Buffer.from('a') }], () => {});

@@ -35,7 +35,7 @@ cli({
     const resp = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0' } });
     if (!resp.ok) throw new CliError('HTTP_ERROR', `northbound failed: HTTP ${resp.status}`);
     const data = await resp.json();
-    const key = (dir === 'south' || dir === 's') ? 's2n' : 'n2s';
+    const key = (dir === 'south' || dir === 's') ? 'n2s' : 's2n';
     /** @type {string[]} */
     const rows = Array.isArray(data?.data?.[key]) ? data.data[key] : [];
     if (rows.length === 0) throw new CliError('NO_DATA', `No ${key} data returned`);

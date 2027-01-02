@@ -57,7 +57,7 @@ import {
   type ThemeColors,
 } from "@/theme";
 import { radius, spacing } from "@/theme/tokens";
-import { usePaneEdgeInset } from './SessionPaneDivider';
+import { useHomeSwipeHitSlop } from './homeDrawerEdge';
 
 const BUTTON_SIZE = 56;
 const BUTTON_GAP = spacing.md;
@@ -152,8 +152,7 @@ function SwipeableSessionRowInner({
   const surfaceStyle = useMemo(() => ({ backgroundColor: rowSurface }), [rowSurface]);
 
   const methodsRef = useRef<SwipeableMethods | null>(null);
-  const edgeInset = usePaneEdgeInset();
-  const hitSlop = useMemo(() => ({ right: -edgeInset }), [edgeInset]);
+  const hitSlop = useHomeSwipeHitSlop();
   const translationRef = useRef<SharedValue<number> | null>(null);
   const leftFullSwipeCommitted = useSharedValue(false);
   const disclosureReleaseRef = useRef<(() => void) | null>(null);

@@ -1,4 +1,4 @@
-import { and, asc, eq, gte, inArray, isNull, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, inArray, isNull, sql } from 'drizzle-orm';
 import { messageUsageCostRows, type UsageCostMoney, type UsageCostRow } from '@cindy/maker-shared/usage-cost-details';
 import type { ModelRegistry } from '@cindy/model-providers';
 import {
@@ -11,10 +11,20 @@ import {
 import type { ModelPricingCatalog } from '../../shared/regionalMoney.js';
 import { usdToCnyRate } from '../../shared/usdCnyRate.js';
 import type { CurrentDbClientSnapshot } from '../localDb/client/current.js';
-import { dailySessionUsage, messages, orcaWorkerCreationReservations, sessions } from '../localDb/schema.js';
+import type { DbClient } from '../localDb/client/DbClient.js';
+import {
+  dailySessionUsage,
+  messages,
+  orcaTeams,
+  orcaWorkerCreationReservations,
+  orcaWorkers,
+  sessions,
+} from '../localDb/schema.js';
 import { getActiveCatalog } from '../maker-host/active-catalog.js';
 import type { workerCapacitySnapshot } from './orcaWorkerCreationService.js';
 import { PluginTaskError } from './pluginTaskError.js';
+import { isPluginTaskPermissionAllowed } from './pluginTaskService.js';
+import { pluginWorkerCompletedAt, pluginWorkerFailedAt } from './pluginWorkerCompletion.js';
 
 interface PluginTaskAccess {
   getCurrentDbClientSnapshot(): CurrentDbClientSnapshot | null;
@@ -335,6 +345,7 @@ function referenceMoneyForTurnTokenEntries(
   registry: ModelRegistry | null | undefined,
   at: Date,
   maxRequestInputTokens?: number,
+  requireStandardOnly = false,
 ): { rows: UsageCostMoney[]; unpriced: boolean } {
   const inputByModel = new Map<string, number>();
   for (const entry of entries) {
@@ -353,7 +364,18 @@ function referenceMoneyForTurnTokenEntries(
     const price = entry.model ? resolveCatalogModelReferencePrice(entry.model, registry, {
       at,
       aggregateInputTokens,
+      ...(requireStandardOnly ? { requireStandardOnly: true } : {}),
     }) : undefined;
+    if (
+      requireStandardOnly &&
+      price &&
+      entry.cacheCreate > 0 &&
+      price.cacheWrite1hPerMtok !== undefined &&
+      price.cacheWrite1hPerMtok !== price.cacheWritePerMtok
+    ) {
+      unpriced = true;
+      continue;
+    }
     const money = price
       ? computeReferencePriceTokensMoney(price, [entry.input, entry.output, entry.cacheRead, entry.cacheCreate])
       : undefined;
@@ -376,6 +398,7 @@ function fallbackReferenceMoneyForTurnDetails(
   registry: ModelRegistry | null | undefined,
   at: Date,
   sessionMaxRequestInputTokens?: number,
+  requireStandardOnly = false,
 ): { rows: UsageCostMoney[]; unpriced: boolean } {
   const { entries, complete } = extractTurnTokenEntries(details);
   const resolved = referenceMoneyForTurnTokenEntries(
@@ -384,6 +407,7 @@ function fallbackReferenceMoneyForTurnDetails(
     at,
     maxRequestInputTokensFromDetails(details)
       ?? (entries.length === 1 ? sessionMaxRequestInputTokens : undefined),
+    requireStandardOnly,
   );
   return { rows: resolved.rows, unpriced: !complete || resolved.unpriced };
 }
@@ -580,17 +604,23 @@ export function summarizePluginSessionMessages(
     const costRows = messageUsageCostRows(meta, row.role);
     const at = new Date(row.createdAt);
     let monies: UsageCostMoney[] = costRows.map(entry => entry.money);
-    if (monies.length === 0 && row.role === 'assistant' && details && turnTokens > 0) {
+    const hasExplicitUnpricedUsage = row.role === 'assistant' && details?.hasUnpricedUsage === true;
+    const recordedAgentKind = normalizeRecordedAgentKind(row.agentKind);
+    const isClaudeCodeRow = recordedAgentKind === 'cc';
+    const isAcpRow = recordedAgentKind === 'acp';
+    if (hasExplicitUnpricedUsage && (monies.length > 0 || turnTokens <= 0 || isClaudeCodeRow)) {
+      hasUnpricedTurn = true;
+    } else if (monies.length === 0 && row.role === 'assistant' && details && turnTokens > 0) {
+      const requireStandardOnly = hasExplicitUnpricedUsage && !isAcpRow;
       const fallback = fallbackReferenceMoneyForTurnDetails(
         details,
         registry,
         at,
-        sessionMaxRequestInputTokens,
+        requireStandardOnly ? undefined : sessionMaxRequestInputTokens,
+        requireStandardOnly,
       );
       monies = fallback.rows;
       if (fallback.unpriced) hasUnpricedTurn = true;
-    } else if (row.role === 'assistant' && details?.hasUnpricedUsage === true) {
-      hasUnpricedTurn = true;
     } else if (row.role === 'assistant' && costRows.length > 0) {
       const hasGatewayRow = isGatewayBilling(details) || costRows.some(entry => isGatewayBilling(entry));
       if (hasGatewayRow) monies = restoreGatewayRowDiscounts(costRows, details, gatewayPricing, catalogDiscounts);
@@ -921,5 +951,166 @@ export async function getPluginTaskTeam<Workspace extends WorkspaceView>(
     waitingForUser: !!live && live.getTurnControlSnapshot().pendingInteractionCount > 0,
     leadWorking: (!!live && (live.isTurnRunning() || live.getTurnControlSnapshot().pendingInteractionCount > 0)) ||
       deps.inputQueue.getQueueControlSnapshot(taskId).pendingQueue.length > 0,
+  };
+}
+
+export async function assertPluginTeamPlanUnstarted(
+  taskId: string,
+  deps: {
+    client: DbClient;
+    assertCurrent(): void;
+    drainPersistQueue(taskId: string): Promise<void>;
+    now?: () => number;
+  },
+): Promise<void> {
+  deps.assertCurrent();
+  await deps.drainPersistQueue(taskId);
+  deps.assertCurrent();
+  const [input] = await deps.client.drizzle
+    .select({ id: messages.id })
+    .from(messages)
+    .where(and(eq(messages.sessionId, taskId), eq(messages.role, 'user')))
+    .limit(1);
+  const [task] = await deps.client.drizzle
+    .select({ startedAt: sessions.activeTurnStartedAt, endedAt: sessions.lastTurnEndedAt })
+    .from(sessions)
+    .where(eq(sessions.id, taskId))
+    .limit(1);
+  deps.assertCurrent();
+  if (input || task?.startedAt != null || task?.endedAt != null) {
+    throw new PluginTaskError('TASK_BUSY', 'Register the team plan before sending input');
+  }
+  const workers = await deps.client.drizzle
+    .select({ id: orcaWorkers.id })
+    .from(orcaWorkers)
+    .innerJoin(orcaTeams, eq(orcaWorkers.teamId, orcaTeams.id))
+    .where(eq(orcaTeams.leadSessionId, taskId))
+    .limit(1);
+  const now = (deps.now ?? Date.now)();
+  const reservations = await deps.client.drizzle
+    .select({ id: orcaWorkerCreationReservations.id })
+    .from(orcaWorkerCreationReservations)
+    .innerJoin(orcaTeams, eq(orcaWorkerCreationReservations.teamId, orcaTeams.id))
+    .where(and(eq(orcaTeams.leadSessionId, taskId), gte(orcaWorkerCreationReservations.expiresAt, now)))
+    .limit(1);
+  deps.assertCurrent();
+  if (workers.length || reservations.length) {
+    throw new PluginTaskError('TASK_BUSY', 'Register the team plan before creating Workers');
+  }
+}
+
+export function assertPluginTaskWorkerAuthorized(params: {
+  authorized: boolean;
+  configuredPermissionMode?: string | null;
+  task: { status: string; permissionMode?: string; planModeEnabled?: boolean };
+}): void {
+  const { authorized, configuredPermissionMode, task } = params;
+  if (task.status !== 'active') {
+    throw new PluginTaskError('TASK_BUSY', 'Archived tasks cannot create Workers');
+  }
+  const mode = task.permissionMode;
+  if (
+    !authorized
+    || task.planModeEnabled
+    || (mode !== 'auto' && mode !== 'bypassPermissions')
+    || (configuredPermissionMode !== undefined && configuredPermissionMode !== null
+      && !isPluginTaskPermissionAllowed(mode, configuredPermissionMode))
+  ) {
+    throw new PluginTaskError('PERMISSION_DENIED', 'Authorize Auto or Full access for the plugin coordinator before creating Workers');
+  }
+}
+
+export async function readPluginWorkerCompletionFromDb(
+  deps: {
+    getCurrentDbClientSnapshot(): CurrentDbClientSnapshot | null;
+    getWorkerFlowStatus(sessionId: string): Promise<{
+      isWorking: boolean;
+      willQueue: boolean;
+      queuedCount: number;
+      queuePaused: boolean;
+    }>;
+  },
+  epoch: CurrentDbClientSnapshot,
+  sessionId: string,
+  status: string,
+) {
+  const [row] = await epoch.client.drizzle.select().from(sessions).where(eq(sessions.id, sessionId)).limit(1);
+  const safeMeta = sql`CASE WHEN json_valid(${messages.agentMeta}) THEN ${messages.agentMeta} ELSE '{}' END`;
+  const [anchor] = await epoch.client.drizzle
+    .select({
+      role: messages.role,
+      createdAt: messages.createdAt,
+      agentMeta: messages.agentMeta,
+      content: messages.content,
+      rowid: sql<number>`rowid`,
+    })
+    .from(messages)
+    .where(and(
+      eq(messages.sessionId, sessionId),
+      isNull(messages.rewindAt),
+      inArray(messages.role, ['user', 'assistant']),
+      sql`json_extract(${safeMeta}, '$.parentUuid') IS NULL`,
+    ))
+    .orderBy(desc(messages.createdAt), desc(sql`rowid`))
+    .limit(1);
+  const [taskInput] = anchor
+    ? await epoch.client.drizzle
+        .select({ createdAt: messages.createdAt, content: messages.content })
+        .from(messages)
+        .where(and(
+          eq(messages.sessionId, sessionId),
+          isNull(messages.rewindAt),
+          eq(messages.role, 'user'),
+          sql`json_extract(${safeMeta}, '$.parentUuid') IS NULL`,
+          sql`COALESCE(json_extract(${safeMeta}, '$.autoResume'), 0) != 1`,
+          sql`${messages.createdAt} > ${row?.clearedAt ?? 0}`,
+          sql`(${messages.createdAt} < ${anchor.createdAt} OR (${messages.createdAt} = ${anchor.createdAt} AND rowid < ${anchor.rowid}))`,
+        ))
+        .orderBy(desc(messages.createdAt), desc(sql`rowid`))
+        .limit(1)
+    : [];
+  const [errorAnchor] = ['error', 'done', 'idle'].includes(status) || row?.status === 'archived'
+    ? await epoch.client.drizzle
+        .select({
+          createdAt: messages.createdAt,
+          agentMeta: messages.agentMeta,
+          content: messages.content,
+          rowid: sql<number>`rowid`,
+        })
+        .from(messages)
+        .where(and(
+          eq(messages.sessionId, sessionId),
+          isNull(messages.rewindAt),
+          eq(messages.role, 'error'),
+          sql`json_extract(${safeMeta}, '$.parentUuid') IS NULL`,
+        ))
+        .orderBy(desc(messages.createdAt), desc(sql`rowid`))
+        .limit(1)
+    : [];
+  const flow = row?.status === 'archived'
+    ? { isWorking: false, willQueue: false, queuedCount: 0, queuePaused: false }
+    : await deps.getWorkerFlowStatus(sessionId);
+  if (epoch !== deps.getCurrentDbClientSnapshot()) {
+    throw new PluginTaskError('PERMISSION_DENIED', 'Account changed');
+  }
+  const evidence = {
+    status,
+    working: flow.isWorking,
+    queued: flow.queuedCount,
+    paused: flow.queuePaused,
+    startedAt: row?.activeTurnStartedAt ?? null,
+    endedAt: row?.lastTurnEndedAt ?? null,
+    clearedAt: row?.clearedAt,
+    anchor,
+    errorAnchor,
+    taskInput,
+  };
+  const completedAt = pluginWorkerCompletedAt(evidence);
+  const failedAt = completedAt === null ? pluginWorkerFailedAt(evidence) : null;
+  return {
+    row,
+    completedAt,
+    failedAt,
+    status: completedAt !== null ? 'done' : failedAt !== null ? 'error' : status === 'done' ? 'idle' : status,
   };
 }

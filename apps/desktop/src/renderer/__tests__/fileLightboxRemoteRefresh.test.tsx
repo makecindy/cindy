@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { useEffect, useState } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
-import { ChatSessionFileProvider } from '@/components/chat/ChatSessionFileContext';
+import { ChatSessionFileProvider, useChatSessionFile } from '@/components/chat/ChatSessionFileContext';
 import {
   FileChangedBadge,
   FilePreviewLightboxProvider,
@@ -38,6 +38,7 @@ const CACHE_PATH = '/tmp/cindy-cache/notes.txt';
 const chatFetch = vi.fn();
 const readFile = vi.fn();
 const openPath = vi.fn();
+const canRevealChatFile = vi.fn();
 const showItemInFolder = vi.fn();
 const openCindyFile = vi.fn();
 const inspectGhost = vi.fn();
@@ -75,9 +76,10 @@ function Harness() {
 
 function OpenPreview({ filePath }: { filePath: string }) {
   const previewHost = useFilePreviewLightbox();
+  const file = useChatSessionFile();
   useEffect(() => {
-    previewHost?.open({ kind: 'document', sessionId: SESSION_ID, filePath });
-  }, [previewHost, filePath]);
+    previewHost?.open({ kind: 'document', sessionId: SESSION_ID, filePath, file });
+  }, [previewHost, filePath, file]);
   return null;
 }
 
@@ -129,6 +131,7 @@ beforeEach(() => {
   chatFetch.mockReset();
   chatFetch.mockResolvedValue({ ok: true, cachePath: CACHE_PATH, size: 2, stale: false });
   openPath.mockReset();
+  canRevealChatFile.mockReset().mockResolvedValue(true);
   showItemInFolder.mockReset();
   showItemInFolder.mockResolvedValue({ success: true });
   openCindyFile.mockReset();
@@ -150,6 +153,7 @@ beforeEach(() => {
     value: {
       platform: 'darwin',
       openPath,
+      canRevealChatFile,
       showItemInFolder,
       cindyFiles: { open: openCindyFile },
       ghosts: {
@@ -159,6 +163,8 @@ beforeEach(() => {
       },
       fileBrowser: {
         chatFetch,
+        chatCancel: async () => {},
+        onTransferProgress: () => () => {},
         readFile,
         stat,
         onEvent: () => () => {},
@@ -209,15 +215,15 @@ it('closes the chat preview before installing a .cindy package in Cindy', async 
 it('closes the chat preview after the file opens successfully', async () => {
   readFile.mockResolvedValue({ ok: false, code: 'BINARY_FILE' });
   openPath.mockResolvedValue({ success: true });
-  render(<LocalPreview filePath="/workdir/report.docx" />);
+  render(<LocalPreview filePath="/workdir/report.zip" />);
   const openButton = await screen.findByRole('button', {
     name: i18n.t('ccAgent.workdirBrowse.unrenderable.openInSystem'),
   });
 
   await act(async () => fireEvent.click(openButton));
 
-  expect(openPath).toHaveBeenCalledWith('/workdir/report.docx');
-  expect(screen.queryByRole('dialog', { name: 'report.docx' })).toBeNull();
+  expect(openPath).toHaveBeenCalledWith('/workdir/report.zip');
+  expect(screen.queryByRole('dialog', { name: 'report.zip' })).toBeNull();
 });
 
 it.each([
@@ -226,15 +232,15 @@ it.each([
 ])('keeps the chat preview open when opening does not succeed (%j)', async (result) => {
   readFile.mockResolvedValue({ ok: false, code: 'BINARY_FILE' });
   openPath.mockResolvedValue(result);
-  render(<LocalPreview filePath="/workdir/report.docx" />);
+  render(<LocalPreview filePath="/workdir/report.zip" />);
   const openButton = await screen.findByRole('button', {
     name: i18n.t('ccAgent.workdirBrowse.unrenderable.openInSystem'),
   });
 
   await act(async () => fireEvent.click(openButton));
 
-  expect(openPath).toHaveBeenCalledWith('/workdir/report.docx');
-  expect(screen.getByRole('dialog', { name: 'report.docx' })).toBeTruthy();
+  expect(openPath).toHaveBeenCalledWith('/workdir/report.zip');
+  expect(screen.getByRole('dialog', { name: 'report.zip' })).toBeTruthy();
 });
 
 it('keeps a replacement preview open when the previous file finishes opening', async () => {
@@ -242,16 +248,16 @@ it('keeps a replacement preview open when the previous file finishes opening', a
   const opening = Promise.withResolvers<{ success: boolean }>();
   openPath.mockReturnValue(opening.promise);
   const label = i18n.t('ccAgent.workdirBrowse.unrenderable.openInSystem');
-  const { rerender } = render(<LocalPreview filePath="/workdir/report.docx" />);
+  const { rerender } = render(<LocalPreview filePath="/workdir/report.zip" />);
   fireEvent.click(await screen.findByRole('button', { name: label }));
 
-  rerender(<LocalPreview filePath="/workdir/other.docx" />);
-  await screen.findByRole('dialog', { name: 'other.docx' });
+  rerender(<LocalPreview filePath="/workdir/other.zip" />);
+  await screen.findByRole('dialog', { name: 'other.zip' });
   await screen.findByRole('button', { name: label });
   await act(async () => opening.resolve({ success: true }));
 
-  expect(openPath).toHaveBeenCalledWith('/workdir/report.docx');
-  expect(screen.getByRole('dialog', { name: 'other.docx' })).toBeTruthy();
+  expect(openPath).toHaveBeenCalledWith('/workdir/report.zip');
+  expect(screen.getByRole('dialog', { name: 'other.zip' })).toBeTruthy();
 });
 
 it('re-fetches the remote file when the preview is refreshed', async () => {
@@ -322,6 +328,56 @@ async function openMoreMenuAndFindRevealItem(): Promise<HTMLElement> {
   return screen.findByRole('menuitem', { name: i18n.t('chat.lightbox.openInExplorer') });
 }
 
+it.each([
+  '/work/remote-file-cache/archive.zip',
+  '/work/chat-attachment-cache/sub/archive.zip',
+  'C:\\work\\Remote-File-Cache\\archive.zip',
+])('reveals a local original under a same-named workspace folder exactly once: %s', async (filePath) => {
+  readFile.mockResolvedValue({ ok: false, code: 'BINARY_FILE' });
+  render(<LocalPreview filePath={filePath} />);
+  await screen.findByText(i18n.t('ccAgent.workdirBrowse.unrenderable.notSupported'));
+
+  const item = await openMoreMenuAndFindRevealItem();
+  await waitFor(() => expect(item.hasAttribute('data-disabled')).toBe(false));
+  await act(async () => fireEvent.click(item));
+
+  expect(canRevealChatFile).toHaveBeenCalledExactlyOnceWith(filePath);
+  expect(showItemInFolder).toHaveBeenCalledExactlyOnceWith({ filePath, chatFile: true });
+  expect(openPath).not.toHaveBeenCalled();
+});
+
+it('ignores a late reveal decision after switching to a cache copy', async () => {
+  const pending = Promise.withResolvers<boolean>();
+  canRevealChatFile.mockReturnValueOnce(pending.promise).mockResolvedValue(false);
+  const first = '/work/remote-file-cache/doc.pdf';
+  const second = '/profile/remote-file-cache/copy.pdf';
+  const { rerender } = render(<FileLightbox filePath={first} onClose={() => {}} />);
+  await screen.findByTestId('file-body');
+  const item = await openMoreMenuAndFindRevealItem();
+  expect(item.hasAttribute('data-disabled')).toBe(true);
+  rerender(<FileLightbox filePath={second} onClose={() => {}} />);
+  await waitFor(() => expect(canRevealChatFile).toHaveBeenLastCalledWith(second));
+  await act(async () => pending.resolve(true));
+  const replacement = screen.getByRole('menuitem', { name: i18n.t('chat.lightbox.openInExplorer') });
+  expect(replacement.hasAttribute('data-disabled')).toBe(true);
+  await act(async () => fireEvent.click(replacement));
+  expect(showItemInFolder).not.toHaveBeenCalled();
+});
+
+it('fails closed on a reveal check error and retries when the menu reopens', async () => {
+  canRevealChatFile.mockRejectedValueOnce(new Error('unavailable'));
+  render(<LocalPreview filePath="/work/doc.pdf" />);
+  await screen.findByTestId('file-body');
+  const item = await openMoreMenuAndFindRevealItem();
+  expect(item.hasAttribute('data-disabled')).toBe(true);
+  fireEvent.keyDown(item, { key: 'Escape' });
+  await waitFor(() => expect(item.isConnected).toBe(false));
+  const retry = await openMoreMenuAndFindRevealItem();
+  await waitFor(() => expect(retry.hasAttribute('data-disabled')).toBe(false));
+  expect(canRevealChatFile).toHaveBeenCalledTimes(2);
+  expect(showItemInFolder).not.toHaveBeenCalled();
+});
+
 it('allows revealing a local .dmg file in the file manager while keeping direct open blocked', async () => {
   readFile.mockResolvedValue({ ok: false, code: 'BINARY_FILE' });
   render(<LocalPreview filePath="/workdir/启动台+.dmg" />);
@@ -334,12 +390,12 @@ it('allows revealing a local .dmg file in the file manager while keeping direct 
   ).toBeNull();
 
   const revealItem = await openMoreMenuAndFindRevealItem();
-  expect(revealItem.getAttribute('aria-disabled')).not.toBe('true');
+  await waitFor(() => expect(revealItem.getAttribute('aria-disabled')).not.toBe('true'));
   expect(revealItem.hasAttribute('data-disabled')).toBe(false);
 
   await act(async () => fireEvent.click(revealItem));
 
-  expect(showItemInFolder).toHaveBeenCalledExactlyOnceWith({ filePath: '/workdir/启动台+.dmg' });
+  expect(showItemInFolder).toHaveBeenCalledExactlyOnceWith({ filePath: '/workdir/启动台+.dmg', chatFile: true });
 });
 
 it.each([
@@ -360,6 +416,7 @@ it.each([
   },
 ])('keeps open in file manager disabled for a local $label', async ({ filePath, fileName }) => {
   readFile.mockResolvedValue({ ok: false, code: 'BINARY_FILE' });
+  canRevealChatFile.mockResolvedValue(false);
   render(<FileLightbox filePath={filePath} fileName={fileName} onClose={() => {}} />);
   await screen.findByText(i18n.t('ccAgent.workdirBrowse.unrenderable.notSupported'));
 
@@ -369,6 +426,8 @@ it.each([
 
   await act(async () => fireEvent.click(revealItem));
 
+  if (filePath.endsWith('.bin')) expect(canRevealChatFile).not.toHaveBeenCalled();
+  else expect(canRevealChatFile).toHaveBeenCalledExactlyOnceWith(filePath);
   expect(showItemInFolder).not.toHaveBeenCalled();
 });
 
@@ -401,6 +460,25 @@ it.each(['/remote/workdir/启动台+.dmg', '/remote/workdir/archive.zip'])(
 
     await act(async () => fireEvent.click(revealItem));
 
+    expect(canRevealChatFile).not.toHaveBeenCalled();
     expect(showItemInFolder).not.toHaveBeenCalled();
   },
 );
+
+it.each([
+  ['/remote/workdir/image.iso', false],
+  ['/remote/workdir/archive.zip', true],
+])('offers the system app for remote %s: %s', async (remoteFilePath, offered) => {
+  readFile.mockResolvedValue({ ok: false, code: 'BINARY_FILE' });
+  render(
+    <ChatSessionFileProvider
+      value={{ sessionId: SESSION_ID, workingDir: WORKDIR, origin: { kind: 'device', deviceId: 'device-1' } }}
+    >
+      <FileLightbox filePath={remoteFilePath} onClose={() => {}} />
+    </ChatSessionFileProvider>,
+  );
+  await screen.findByText(i18n.t('ccAgent.workdirBrowse.unrenderable.notSupported'));
+  const openButton = screen.queryByRole('button', { name: i18n.t('ccAgent.workdirBrowse.unrenderable.openInSystem') });
+  expect(openButton !== null).toBe(offered);
+  expect(screen.getByRole('button', { name: i18n.t('chat.media.saveAs') })).toBeTruthy();
+});

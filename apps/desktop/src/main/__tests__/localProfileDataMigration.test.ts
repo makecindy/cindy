@@ -17,6 +17,7 @@ import {
   LOCAL_PROFILE_MIGRATION_LOCK_DB_SUFFIX,
   LOCAL_PROFILE_MIGRATION_MARKER_SUFFIX,
   LOCAL_PROFILE_MIGRATION_TMP_SUFFIX,
+  readLocalProfileDataOwner,
   recoverLocalProfileDatabasePublication,
   recoverPendingLocalProfileDataOwner,
   reserveCommittedLocalProfileDataOwner,
@@ -1171,6 +1172,38 @@ describe('adoptLocalProfileDatabase', () => {
     );
     expect(asideFiles).toHaveLength(1);
     expect(countNotes(path.join(root, asideFiles[0] ?? ''))).toBe(0);
+  });
+
+  it('keeps the Desktop empty target and existing claim when checkout validation rejects a tentative selection', async () => {
+    const { root } = await fixture();
+    const deps = createProductionLocalProfileDataMigrationDeps(root, 'cindy');
+    const source = path.join(root, 'cindy-local-v1.db');
+    const target = path.join(root, 'cindy-owner-a.db');
+    const checkout = path.join(root, 'guest', 'worktree');
+    const db = createBetterSqliteDatabase(source);
+    try {
+      db.exec("CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT, working_dir TEXT)");
+      db.prepare("INSERT INTO sessions VALUES ('linked-task', 'active', ?)").run(checkout);
+    } finally {
+      db.close();
+    }
+    await leaveDeletionOnlyInLog(target);
+    expect(reserveCommittedLocalProfileDataOwner('owner-a', root, 'cindy')).toBe('claimed');
+    const marker = path.join(root, `cindy-local-v1${LOCAL_PROFILE_MIGRATION_MARKER_SUFFIX}`);
+    const priorClaim = await fs.readFile(marker);
+    const confirmSelection = vi.fn();
+    const result = await adoptLocalProfileDatabase('owner-a', deps, {
+      selection: { tasks: true, projects: true, partners: true, schedules: true, customProviders: true },
+      workspaces: [{ source: path.dirname(checkout), target: path.join(root, 'cloud'), linkedCheckouts: [checkout] }],
+      replaceEmptyTarget: () => countNotes(target) === 0,
+      confirmSelection,
+    });
+    expect(result).toMatchObject({ status: 'failed', error: expect.stringContaining('unmigrated Git checkout') });
+    expect(confirmSelection).not.toHaveBeenCalled();
+    expect(countNotes(target)).toBe(0);
+    expect(await fs.readFile(marker)).toEqual(priorClaim);
+    expect(readLocalProfileDataOwner(deps)).toEqual({ status: 'claimed', ownerId: 'owner-a' });
+    expect((await fs.readdir(root)).filter((file) => file.includes('.before-guest-adoption-'))).toEqual([]);
   });
 
   it('never brings back rows an empty cloud database deleted when setting it aside fails', async () => {

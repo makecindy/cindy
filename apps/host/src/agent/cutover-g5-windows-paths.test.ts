@@ -6,7 +6,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test, { type TestContext } from 'node:test';
 import { AdmissionError } from '@cindy/maker-core/handover-gate';
-import { cutoverScope } from '../../../desktop/src/main/host-cutover-launch.js';
+import { recordedCutoverScope } from '../../../desktop/src/main/host-cutover-launch.js';
 import { checksumPin, coldStartVerifier, verifyHostRelease } from '../../../desktop/src/main/releaseHandoverCore.js';
 import type { WindowsPhysicalPathIo } from '../../../desktop/src/main/windowsPhysicalPathCore.js';
 import { writeChecksums } from '../../scripts/host-package-release.js';
@@ -386,7 +386,7 @@ test('G5 captureCutoverStartup accepts literal dev~1 directory, enforces case-ex
     const stat = fs.lstatSync(receipt, { bigint: true });
     rdb.exec('CREATE TABLE transport_close(id TEXT PRIMARY KEY, boot TEXT, scope TEXT, identity TEXT, owner TEXT, generation INTEGER)');
     rdb.prepare('INSERT INTO transport_close VALUES (?,?,?,?,?,?)')
-      .run(randomBytes(24).toString('hex'), boot, cutoverScope(profile), [stat.dev, stat.ino, stat.birthtimeNs].join('/'), 'alice', 1);
+      .run(randomBytes(24).toString('hex'), boot, recordedCutoverScope(profile), [stat.ino, stat.birthtimeNs].join('/'), 'alice', 1);
     rdb.close();
     const ports: WindowsCutoverPorts = {
       async boot() { return { boot, machine: '3'.repeat(64) }; },

@@ -9,7 +9,7 @@ import { readWorkingPhase } from '../../../shared/workingStatus';
 import type { BotGroupSummary } from '../../../shared/botGroupChat';
 import { liveCompanionActivity, type CompanionAvatarActivity } from './animated-avatar/companionAvatarState';
 import { isBotGroupLaneSession, withoutBotHiddenLanes } from './botGroupLane';
-import { canonicalBotSessionId, type BotProfile } from './botStore';
+import { canonicalBotSessionId, type BotProfile, type BotSessionProjection } from './botStore';
 import type { RemoteBot } from './remoteBotRoster';
 
 export function localBotActivitySessionIds(bots: readonly BotProfile[]): string[] {
@@ -20,6 +20,13 @@ export function localBotActivitySessionIds(bots: readonly BotProfile[]): string[
     for (const session of bot.sessions) ids.push(session.id);
   }
   return ids;
+}
+
+const COMPANION_SESSION_ROLES = new Set<BotSessionProjection['role']>(['canonical', 'thread', 'delegation']);
+
+export function isActiveCompanionSession(session: BotSessionProjection): boolean {
+  return COMPANION_SESSION_ROLES.has(session.role ?? (session.kind === 'chat' ? 'canonical' : undefined))
+    && session.status !== 'archived' && session.status !== 'deleted';
 }
 
 export function groupActivitySessionIds(groupId: string, bots: readonly BotProfile[]): string[] {
@@ -101,7 +108,14 @@ function remoteActivityAtMs(bot: RemoteBot): number | null {
   return candidates.length > 0 ? Math.max(...candidates) : null;
 }
 
-export function localTeammateStatus(bot: BotProfile, activities: ReadonlyMap<string, AgentIslandSessionActivity>, unread: boolean) {
+export function localTeammateStatus(
+  bot: BotProfile,
+  activities: ReadonlyMap<string, AgentIslandSessionActivity>,
+  unread: boolean,
+  waitingSessionIds?: ReadonlySet<string>,
+) {
+  if (bot.sessions.some(session => isActiveCompanionSession(session)
+    && (waitingSessionIds?.has(session.id) || activities.get(session.id)?.phase === 'needs-interaction'))) return 'awaiting';
   const canonical = activities.get(canonicalBotSessionId(bot) ?? '');
   return resolveTeammateStatus({ unread, failed: bot.needsAttention,
     activities: [canonical ?? (bot.lastMessageRole === 'assistant' ? { phase: 'completed' } : undefined),

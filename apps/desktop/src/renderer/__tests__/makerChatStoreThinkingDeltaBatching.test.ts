@@ -65,6 +65,22 @@ function installBridge(): void {
         onInteractionDismissed: () => vi.fn(),
         getPendingInteractions: vi.fn(async () => []),
         listActive: vi.fn(async () => []),
+        input: {
+          stop: vi.fn(async (sessionId: string) => ({
+            sessionId,
+            pendingQueue: [],
+            steeringQueueClientIds: [],
+            queuePaused: false,
+            queueExpanded: false,
+            queueInteractionLocks: [],
+            queueEditLocks: [],
+            queueAbortPending: false,
+            error: null,
+            recovery: null,
+            errorRetryText: null,
+            credentialSwitchWait: null,
+          })),
+        },
       },
       localDb: {
         messages: {
@@ -210,6 +226,179 @@ describe('makerChatStore thinking delta batching', () => {
       role: 'assistant',
       content: 'Answer body',
       isStreaming: true,
+    });
+  });
+
+  it('flushes buffered thinking deltas and clears thinking isStreaming when stopSession cancels an active turn', () => {
+    onEvent?.({
+      sessionId: SESSION_ID,
+      event: {
+        type: 'thinking',
+        source: 'claude-code',
+        data: { stage: 'start', blockId: 'think-stop', startedAt: 1000 },
+      },
+    });
+    onEvent?.({
+      sessionId: SESSION_ID,
+      event: {
+        type: 'thinking',
+        source: 'claude-code',
+        data: { stage: 'delta', blockId: 'think-stop', text: 'Checking ' },
+      },
+    });
+    onEvent?.({
+      sessionId: SESSION_ID,
+      event: {
+        type: 'thinking',
+        source: 'claude-code',
+        data: { stage: 'delta', blockId: 'think-stop', text: 'abort boundary' },
+      },
+    });
+
+    makerChatStore.stopSession(SESSION_ID);
+
+    const stopped = makerChatStore.getSnapshot(SESSION_ID);
+    expect(stopped.isStreaming).toBe(false);
+    expect(stopped.messages).toEqual([
+      expect.objectContaining({
+        clientId: 'think-stop',
+        role: 'thinking',
+        content: 'Checking abort boundary',
+        isStreaming: false,
+      }),
+    ]);
+
+    onEvent?.({
+      sessionId: SESSION_ID,
+      event: {
+        type: 'thinking',
+        source: 'claude-code',
+        data: { stage: 'delta', blockId: 'think-stop', text: ' late' },
+      },
+    });
+    vi.advanceTimersByTime(50);
+
+    expect(makerChatStore.getSnapshot(SESSION_ID).messages[0]).toMatchObject({
+      clientId: 'think-stop',
+      content: 'Checking abort boundary',
+      isStreaming: false,
+    });
+
+    onEvent?.({
+      sessionId: SESSION_ID,
+      event: {
+        type: 'thinking',
+        source: 'claude-code',
+        data: { stage: 'final', blockId: 'think-stop', text: 'Checking abort boundary', durationMs: 250 },
+      },
+    });
+
+    expect(makerChatStore.getSnapshot(SESSION_ID).messages[0]).toMatchObject({
+      clientId: 'think-stop',
+      content: 'Checking abort boundary',
+      isStreaming: false,
+      thinkingDurationMs: 250,
+    });
+  });
+
+  it('clears both thinking and assistant isStreaming when stopSession cancels mid-stream', () => {
+    onEvent?.({
+      sessionId: SESSION_ID,
+      event: {
+        type: 'thinking',
+        source: 'claude-code',
+        data: { stage: 'start', blockId: 'think-both', startedAt: 1000 },
+      },
+    });
+    onEvent?.({
+      sessionId: SESSION_ID,
+      event: {
+        type: 'thinking',
+        source: 'claude-code',
+        data: { stage: 'delta', blockId: 'think-both', text: 'thought' },
+      },
+    });
+    onEvent?.({
+      sessionId: SESSION_ID,
+      persistId: 'assistant-both',
+      event: {
+        type: 'text',
+        source: 'claude-code',
+        data: { text: 'partial reply', isFinal: false },
+      },
+    });
+
+    makerChatStore.stopSession(SESSION_ID);
+    vi.advanceTimersByTime(50);
+
+    expect(makerChatStore.getSnapshot(SESSION_ID).messages).toEqual([
+      expect.objectContaining({
+        clientId: 'think-both',
+        role: 'thinking',
+        content: 'thought',
+        isStreaming: false,
+      }),
+      expect.objectContaining({
+        clientId: 'assistant-both',
+        role: 'assistant',
+        content: 'partial reply',
+        isStreaming: false,
+      }),
+    ]);
+  });
+
+  it('clears thinking isStreaming on terminal stream error and ignores late deltas', () => {
+    onEvent?.({
+      sessionId: SESSION_ID,
+      event: {
+        type: 'thinking',
+        source: 'claude-code',
+        data: { stage: 'start', blockId: 'think-err', startedAt: 1000 },
+      },
+    });
+    onEvent?.({
+      sessionId: SESSION_ID,
+      event: {
+        type: 'thinking',
+        source: 'claude-code',
+        data: { stage: 'delta', blockId: 'think-err', text: 'Halfway through' },
+      },
+    });
+    onEvent?.({
+      sessionId: SESSION_ID,
+      event: {
+        type: 'error',
+        source: 'claude-code',
+        data: { message: 'Request was aborted', isTerminal: true },
+      },
+    });
+
+    const failed = makerChatStore.getSnapshot(SESSION_ID);
+    expect(failed.isStreaming).toBe(false);
+    expect(failed.error).toBe('Request was aborted');
+    expect(failed.messages).toEqual([
+      expect.objectContaining({
+        clientId: 'think-err',
+        role: 'thinking',
+        content: 'Halfway through',
+        isStreaming: false,
+      }),
+    ]);
+
+    onEvent?.({
+      sessionId: SESSION_ID,
+      event: {
+        type: 'thinking',
+        source: 'claude-code',
+        data: { stage: 'delta', blockId: 'think-err', text: ' stale' },
+      },
+    });
+    vi.advanceTimersByTime(50);
+
+    expect(makerChatStore.getSnapshot(SESSION_ID).messages[0]).toMatchObject({
+      clientId: 'think-err',
+      content: 'Halfway through',
+      isStreaming: false,
     });
   });
 });

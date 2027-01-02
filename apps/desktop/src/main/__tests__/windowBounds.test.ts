@@ -4,6 +4,7 @@ import {
   isPointInWindowBounds,
   isPointInsideAnyWindow,
   resolveSessionDragPreviewBounds,
+  resolveWindowBoundsBeside,
   resolveWindowBoundsNearPoint,
 } from '../windowBounds';
 
@@ -51,6 +52,47 @@ describe('window bounds', () => {
     expect(
       resolveWindowBoundsNearPoint(
         { x: -1200, y: 200 },
+        { width: 1600, height: 1000 },
+        { x: -1440, y: 0, width: 1440, height: 900 },
+      ),
+    ).toEqual({ x: -1440, y: 0, width: 1440, height: 900 });
+  });
+
+  it.each([
+    ['right', { x: 100, y: 60, width: 520, height: 760 }, { x: 632, y: 60 }],
+    ['left', { x: 1900, y: 60, width: 520, height: 760 }, { x: 528, y: 60 }],
+    ['below', { x: 1000, y: 40, width: 520, height: 300 }, { x: 1200, y: 352 }],
+    ['above', { x: 1000, y: 1100, width: 520, height: 300 }, { x: 1200, y: 228 }],
+  ])('opens %s of the neighboring window without covering it', (_side, neighbor, position) => {
+    expect(
+      resolveWindowBoundsBeside(neighbor, { width: 1360, height: 860 }, { x: 0, y: 25, width: 2560, height: 1415 }),
+    ).toEqual({ ...position, width: 1360, height: 860 });
+  });
+
+  it('stays on screen and leaves the top of the neighboring window visible when there is no room', () => {
+    expect(
+      resolveWindowBoundsBeside(
+        { x: 595, y: 112, width: 520, height: 760 },
+        { width: 1360, height: 860 },
+        { x: 0, y: 33, width: 1710, height: 1079 },
+      ),
+    ).toEqual({ x: 350, y: 252, width: 1360, height: 860 });
+  });
+
+  it('covers as little of the neighboring window as possible when it only partly fits beside it', () => {
+    expect(
+      resolveWindowBoundsBeside(
+        { x: 100, y: 112, width: 520, height: 760 },
+        { width: 1360, height: 860 },
+        { x: 0, y: 33, width: 1710, height: 1079 },
+      ),
+    ).toEqual({ x: 350, y: 252, width: 1360, height: 860 });
+  });
+
+  it('shrinks to a neighboring display that is smaller than the requested size', () => {
+    expect(
+      resolveWindowBoundsBeside(
+        { x: -1200, y: 100, width: 520, height: 600 },
         { width: 1600, height: 1000 },
         { x: -1440, y: 0, width: 1440, height: 900 },
       ),

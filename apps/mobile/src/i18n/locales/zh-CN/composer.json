@@ -16,6 +16,9 @@
     "cancelUpload": "取消上传 {{name}}",
     "uploadFailed": "{{name}} · 上传失败",
     "preparing": "准备中…",
+    "verifyingPercent": "准备中 · 已校验 {{percent}}%",
+    "stalled": "进度暂未更新，请继续等待",
+    "stalledCancelable": "进度暂未更新，可等待或点 × 取消",
     "uploadingPercent": "上传中 {{percent}}%",
     "uploadPercent": "{{percent}}%",
     "processing": "处理中…",
@@ -135,7 +138,9 @@
     "clearSearch": "清除搜索",
     "loadingDevices": "正在加载电脑列表…",
     "openFailedTitle": "未能接收分享",
-    "openFailedMessage": "请从原应用重新分享。"
+    "openFailedMessage": "请从原应用重新分享。",
+    "openFailedTooLargeMessage": "文件太大，Cindy 无法打开。请换一个较小的文件。",
+    "openFailedNoSpaceMessage": "手机存储空间不足，无法打开这个文件。清理一些空间后再试。"
   },
   "holdToTalk": {
     "releaseToSend": "松手 发送",

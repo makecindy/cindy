@@ -52,7 +52,7 @@ function isFenceClosing(text: string, state: FenceState): boolean {
 
 function scanFenceState(text: string, initialFence: FenceState | null): FenceState | null {
   let fence = initialFence;
-  for (const line of text.split('\n')) {
+  for (const line of text.split(/\r\n?|\n/)) {
     if (fence) {
       if (isFenceClosing(line, fence)) fence = null;
       continue;
@@ -62,15 +62,23 @@ function scanFenceState(text: string, initialFence: FenceState | null): FenceSta
   return fence;
 }
 
+function paragraphFenceText(paragraph: PMNode, to = paragraph.content.size): string {
+  return paragraph.textBetween(0, to, '\n', (node) => {
+    if (node.type.name === 'hardBreak') return '\n';
+    if (node.type.name === 'pastedTextChip') return String(node.attrs.text ?? '');
+    return ' ';
+  });
+}
+
 function paragraphOffsetIsInsideFence(paragraph: PMNode, offset: number): boolean {
-  return scanFenceState(paragraph.textBetween(0, offset, '\n', '\n'), null) !== null;
+  return scanFenceState(paragraphFenceText(paragraph, offset), null) !== null;
 }
 
 function documentFenceStateBefore(doc: PMNode, position: number): FenceState | null {
   let fence: FenceState | null = null;
   doc.forEach((node, nodeOffset) => {
     if (nodeOffset >= position || node.type.name !== 'paragraph') return;
-    fence = scanFenceState(node.textBetween(0, node.content.size, '\n', '\n'), fence);
+    fence = scanFenceState(paragraphFenceText(node), fence);
   });
   return fence;
 }
@@ -643,6 +651,33 @@ export function topLevelClipboardContent(slice: Slice): Fragment {
     content = item.content.append(rest);
   }
   return content;
+}
+
+function hasListItemAncestor($pos: EditorState['selection']['$from']): boolean {
+  for (let depth = $pos.depth; depth > 0; depth -= 1) {
+    if ($pos.node(depth).type.name === 'listItem') return true;
+  }
+  return false;
+}
+
+export function isSelectionInListOrCodeBlock(
+  view: EditorView,
+  serializedPrefix?: string,
+): boolean {
+  const { state } = view;
+  const { $from, $to } = state.selection;
+  if (hasListItemAncestor($from) || hasListItemAncestor($to)) return true;
+  if ($from.parent.type.spec.code || $to.parent.type.spec.code) return true;
+  if (serializedPrefix !== undefined) {
+    return scanFenceState(serializedPrefix, null) !== null;
+  }
+  if ($from.depth === 1 && $from.parent.type.name === 'paragraph') {
+    const prefix = paragraphFenceText($from.parent, $from.parentOffset);
+    if (scanFenceState(prefix, documentFenceStateBefore(state.doc, $from.before(1))) !== null) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export function handleComposerTextPaste(

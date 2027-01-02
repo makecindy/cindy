@@ -64,7 +64,7 @@ function selectionFromHostRoute(fields: {
         id: fields.pluginEngine.model,
         providerId: fields.pluginEngine.providerId,
         effort: fields.pluginEngine.effort ?? null,
-        fast: false,
+        fast: fields.pluginEngine.fast ?? false,
       },
       ...(fields.pluginEngine.modelGroup ? { modelGroup: fields.pluginEngine.modelGroup } : {}),
     };
@@ -190,6 +190,7 @@ export function orcaRoleRememberMutation(
             model: form.model.id,
             agentDeviceId: route.agentDeviceId,
             ...(form.model.effort ? { effort: form.model.effort } : {}),
+            ...(form.model.fast ? { fast: form.model.fast } : {}),
             ...(form.modelGroup ? { modelGroup: form.modelGroup.id } : {}),
           }
         : undefined;

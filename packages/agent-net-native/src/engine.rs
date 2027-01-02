@@ -9,6 +9,7 @@ const IO_SIZE: usize = 65_536;
 const PROLOGUE: &[u8] = b"cindy/agent-net/device-link/2";
 const MAX_PACKET_SIZE: usize = 1400;
 const SEND_PACKET_SIZE: usize = 1350 - udp_paths::UP_OVERHEAD;
+const WEBRTC_SEND_PACKET_SIZE: usize = 1100;
 const SEND_WINDOW: u32 = 8192;
 const SEND_BUFFER_BYTES: usize = 24 << 20;
 const MAX_REPORTED_STREAMS: usize = 40;
@@ -56,6 +57,9 @@ pub struct NativeEngine {
     relay_tags: BTreeMap<u32, [u8; 8]>,
     relay_links: BTreeMap<[u8; 8], u32>,
     rtc_links: BTreeSet<u32>,
+    rtc_requested_links: BTreeSet<u32>,
+    rtc_overlay_connections: BTreeSet<u32>,
+    rtc_restore_packet_sizes: BTreeMap<u32, usize>,
     relay_udp: Option<RelayUdp>,
     stun: Option<Stun>,
     local_streams: BTreeMap<u32, BTreeSet<u32>>,
@@ -107,7 +111,7 @@ impl NativeEngine {
             Some(Udp::with_sockets(socket, socket_v6, [0, 0]))
         } else { None };
         let wait_slot = Arc::new(RwLock::new(WaitSlot::from_udp(udp.as_ref())));
-        Ok(Self { crypto, device_id, enhanced_transport, endpoint, admitted, relay_tags: BTreeMap::new(), relay_links: BTreeMap::new(), rtc_links: BTreeSet::new(), relay_udp: None,
+        Ok(Self { crypto, device_id, enhanced_transport, endpoint, admitted, relay_tags: BTreeMap::new(), relay_links: BTreeMap::new(), rtc_links: BTreeSet::new(), rtc_requested_links: BTreeSet::new(), rtc_overlay_connections: BTreeSet::new(), rtc_restore_packet_sizes: BTreeMap::new(), relay_udp: None,
             stun: None, local_streams: BTreeMap::new(), udp, clock: Instant::now(), now: 0,
             streams: BTreeMap::new(), finishing: BTreeMap::new(), poisoned: false, outbox: Vec::new(), stash: None, blobs: Vec::new(),
             reported: String::new(), reported_hash: 0, media: Default::default(), media_http: None, wait_slot,
@@ -164,6 +168,7 @@ impl NativeEngine {
                 drop(admitted);
                 let id = self.endpoint.connect(self.now, self.crypto.clone(), Self::config(self.enhanced_transport), PROLOGUE,
                     &remote, &[], to).map_err(|_| "CONNECT_FAILED")?;
+                self.sync_rtc_connections();
                 self.send_now();
                 Ok(json!(id))
             },
@@ -220,6 +225,8 @@ impl NativeEngine {
                 self.local_streams.remove(&id);
                 self.prefer_relay.remove(&id);
                 self.direct_peers.remove(&id);
+                self.rtc_overlay_connections.remove(&id);
+                self.rtc_restore_packet_sizes.remove(&id);
                 Ok(json!(self.endpoint.close(id).is_some()))
             },
             "probe" => Ok(json!(self.endpoint.probe(self.now, number(command, "id")?, address(&command["address"])?))),
@@ -329,7 +336,7 @@ impl NativeEngine {
         *self.admitted.borrow_mut() = next;
         self.relay_tags = tags;
         self.relay_links = tagged;
-        self.rtc_links = rtc_links;
+        self.rtc_requested_links = rtc_links;
         for id in removed {
             self.endpoint.close(id);
             self.streams.remove(&id);
@@ -337,8 +344,42 @@ impl NativeEngine {
             self.local_streams.remove(&id);
             self.prefer_relay.remove(&id);
             self.direct_peers.remove(&id);
+            self.rtc_overlay_connections.remove(&id);
+            self.rtc_restore_packet_sizes.remove(&id);
         }
+        self.sync_rtc_connections();
         Ok(Value::Null)
+    }
+    fn sync_rtc_connections(&mut self) {
+        let now = self.now;
+        let ids: Vec<u32> = self.endpoint.ids().take(MAX_CONNECTIONS).collect();
+        for id in ids {
+            let path = self.endpoint.peer_addr(id);
+            let on_rtc = matches!(path, Some(Address::Link(link)) if self.rtc_requested_links.contains(&link));
+            let Some(conn) = self.endpoint.connection_mut(id) else { continue; };
+            if on_rtc {
+                if self.rtc_overlay_connections.insert(id) {
+                    self.rtc_restore_packet_sizes.entry(id).or_insert_with(|| conn.active_send_packet_size());
+                    conn.on_overlay_path_change(now);
+                }
+                if conn.active_send_packet_size() > WEBRTC_SEND_PACKET_SIZE {
+                    conn.try_set_send_packet_size(WEBRTC_SEND_PACKET_SIZE);
+                }
+            } else if let Some(&restore_size) = self.rtc_restore_packet_sizes.get(&id) {
+                if self.rtc_overlay_connections.remove(&id) && matches!(path, Some(Address::Link(_))) {
+                    conn.on_overlay_path_change(now);
+                }
+                let udp_validated = matches!(path, Some(Address::Udp(_)))
+                    && conn.active_send_packet_size() > WEBRTC_SEND_PACKET_SIZE;
+                if udp_validated || conn.try_set_send_packet_size(restore_size) {
+                    self.rtc_restore_packet_sizes.remove(&id);
+                }
+            }
+        }
+        self.rtc_links = self.rtc_requested_links.iter().copied().filter(|link| {
+            self.endpoint.ids().filter(|id| self.endpoint.peer_addr(*id) == Some(Address::Link(*link)))
+                .all(|id| self.endpoint.connection(id).is_some_and(|conn| conn.active_send_packet_size() <= WEBRTC_SEND_PACKET_SIZE))
+        }).collect();
     }
     fn udp_port(&self) -> Option<u16> {
         self.udp.as_ref().and_then(|s| s.socket().local_addr().ok()).map(|a| a.port())
@@ -608,6 +649,7 @@ impl NativeEngine {
         }
         if udp_alive_from_recv { self.note_udp_alive(now); }
         self.endpoint.tick(now);
+        self.sync_rtc_connections();
         self.transmit(&mut io);
         if self.udp.as_ref().is_some_and(Udp::take_send_error_trigger) {
             self.trigger_rebind("send-errors");
@@ -693,6 +735,7 @@ impl NativeEngine {
             }
             let stats = connection.stats();
             let security = connection.security_stats();
+            let send_stalled_ms = connection.send_progress(now).stalled_us / 1000;
             let mut retired = Vec::new();
             let buffered: Vec<Value> = self.local_streams.get(&id).into_iter().flatten()
                 .map(|stream| match connection.stream_progress(now, *stream) {
@@ -703,7 +746,7 @@ impl NativeEngine {
             connections.push(json!({"id":id,"established":connection.is_established(),"dead":connection.is_dead(),
                 "closedByPeer":connection.closed_by_peer(),"remoteKey":encoded(connection.remote_static()),
                 "unacked":connection.connection().has_unacked_data(),
-                "path":path,"events":events,"data":data,"rttUs":stats.srtt_us,"buffered":buffered,
+                "path":path,"events":events,"data":data,"rttUs":stats.srtt_us,"buffered":buffered,"sendStalledMs":send_stalled_ms,
                 "rotations":security.connection_id_rotations,"received":stats.wire_bytes_received,"sent":stats.wire_bytes_sent,
                 "probeRtts":probe_rtts}));
         }
@@ -714,6 +757,8 @@ impl NativeEngine {
         self.local_streams.retain(|id,_| live.contains(id));
         self.prefer_relay.retain(|id| live.contains(id));
         self.direct_peers.retain(|id,_| live.contains(id));
+        self.rtc_overlay_connections.retain(|id| live.contains(id));
+        self.rtc_restore_packet_sizes.retain(|id, _| live.contains(id));
         let mapped: Vec<Value> = self.stun.as_ref().map(Stun::mapped).unwrap_or_default().into_iter()
             .map(|address| json!({"address":address.ip().to_string(),"port":address.port()})).collect();
         let udp_port = self.udp_port();
@@ -819,5 +864,30 @@ impl Waiter {
         }
         let refs: Vec<&UdpSocket> = sockets.iter().map(Arc::as_ref).collect();
         crate::wait::readable(&refs, timeout_ms)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn udp_exit_restores_a_lingering_rtc_cap_and_respects_a_validated_udp_limit() {
+        let local = NativeCrypto::from_seed("rtc-exit", &[1; 32], false).unwrap();
+        let remote = NativeCrypto::from_seed("rtc-exit", &[2; 32], false).unwrap();
+        let mut engine = NativeEngine::new(local, "rtc-exit".into(), false, true).unwrap();
+        let udp = Address::Udp("127.0.0.1:9000".parse().unwrap());
+        let udp_limit = agent_net_core::SMALL_MTU_PROBE_LEN;
+        for (active, expected) in [(WEBRTC_SEND_PACKET_SIZE, SEND_PACKET_SIZE), (udp_limit, udp_limit)] {
+            let id = engine.endpoint.connect(0, engine.crypto.clone(), NativeEngine::config(true),
+                PROLOGUE, &remote.static_public(), &[], udp).unwrap();
+            engine.rtc_overlay_connections.insert(id);
+            engine.rtc_restore_packet_sizes.insert(id, SEND_PACKET_SIZE);
+            assert!(engine.endpoint.connection_mut(id).unwrap().try_set_send_packet_size(active));
+            engine.sync_rtc_connections();
+            assert_eq!(engine.endpoint.connection(id).unwrap().active_send_packet_size(), expected);
+            assert!(!engine.rtc_restore_packet_sizes.contains_key(&id));
+            assert!(!engine.rtc_overlay_connections.contains(&id));
+        }
     }
 }

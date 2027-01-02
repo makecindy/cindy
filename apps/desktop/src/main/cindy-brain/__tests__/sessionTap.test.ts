@@ -1,7 +1,9 @@
 import { createModelRequestIdentity, MODEL_REQUEST_SOURCE, MODEL_SUBAGENT_USAGE } from '@cindy/maker-core/tool-lifecycle';
 import { expect, it, vi } from 'vitest';
 import { captureModelResponse } from '../../maker-host/model-request-usage.js';
+import { createGhostSessionTapWith } from '../ghostTaskObserversCore.js';
 import { createGhostSessionTap } from '../index.js';
+import { pendingPrPublishFallback } from '../prPublishFallback.js';
 
 const { publish, eligibility } = vi.hoisted(() => ({
   publish: vi.fn(),
@@ -220,5 +222,535 @@ it.each(['pi', 'codex'] as const)('delivers a late %s child receipt stamped with
     expect(publish.mock.calls[1]![2].requests).toMatchObject([{ agentRole: 'subagent', includedInTurnTotal: false, inputTokens: 9 }]);
   } finally {
     tap.dispose();
+  }
+});
+
+function createDeferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+async function flushAsync(): Promise<void> {
+  await new Promise<void>(resolve => setImmediate(resolve));
+}
+
+function createPrTurnEvents(prNumber: number) {
+  return [
+    { type: 'status', source: 'codex', data: { isRunning: true } },
+    {
+      type: 'tool_use',
+      source: 'codex',
+      data: {
+        toolUseId: `tu-pr-${prNumber}`,
+        toolName: 'bash',
+        input: { command: `gh pr create --title "pr-${prNumber}"` },
+      },
+    },
+    {
+      type: 'tool_result',
+      source: 'codex',
+      data: {
+        toolUseId: `tu-pr-${prNumber}`,
+        fullText: `https://github.com/acme/demo/pull/${prNumber}`,
+      },
+    },
+    { type: 'done', source: 'codex', data: {} },
+  ] as const;
+}
+
+it.each([
+  ['async-reject', 'eligible'],
+  ['async-reject', 'pr-fallback-only'],
+  ['sync-throw', 'eligible'],
+  ['sync-throw', 'pr-fallback-only'],
+] as const)('recovers from %s eligibility error and replays queued events on %s resolution', async (failureMode, secondOutcome) => {
+  const unhandled: unknown[] = [];
+  const onUnhandledRejection = (reason: unknown) => { unhandled.push(reason); };
+  process.on('unhandledRejection', onUnhandledRejection);
+
+  const tapPublish = vi.fn();
+  const onUnhandledPrs = vi.fn();
+  const log = { debug: vi.fn(), warn: vi.fn() };
+  const firstDeferred = createDeferred<{ outcome: 'eligible'; agentKind?: string; workdir?: string }>();
+  const secondDeferred = createDeferred<
+    | { outcome: 'eligible'; agentKind?: string; workdir?: string }
+    | { outcome: 'ineligible'; agentKind?: string; prPublishFallbackEligible?: boolean }
+  >();
+  const isEligible = vi.fn()
+    .mockImplementationOnce(() => {
+      if (failureMode === 'sync-throw') throw new Error('sync eligibility failure');
+      return firstDeferred.promise;
+    })
+    .mockImplementationOnce(() => secondDeferred.promise);
+
+  const sessionId = `session-${failureMode}-${secondOutcome}`;
+  const tap = createGhostSessionTapWith({
+    gateway: () => ({ publish: tapPublish }),
+    isEligible,
+    observeTool: vi.fn(),
+    onUnhandledPrs,
+    log,
+  }, sessionId);
+
+  const [statusEv, toolUseEv, toolResultEv, doneEv] = createPrTurnEvents(42);
+  const identity = createModelRequestIdentity();
+  try {
+    if (failureMode === 'async-reject') {
+      tap.handleEvent(statusEv);
+      expect(captureModelResponse(sessionId, identity)).toBeDefined();
+      tap.handleEvent(toolUseEv);
+      tap.handleEvent(toolResultEv);
+      tap.handleEvent(doneEv);
+      expect(isEligible).toHaveBeenCalledTimes(1);
+      firstDeferred.reject(new Error('async eligibility failure'));
+      await flushAsync();
+      expect(unhandled).toEqual([]);
+      expect(log.warn).toHaveBeenCalledTimes(1);
+      expect(tapPublish).not.toHaveBeenCalled();
+      expect(onUnhandledPrs).not.toHaveBeenCalled();
+
+      tap.handleEvent({ type: 'status', source: 'codex', data: { isRunning: true } });
+      tap.handleEvent({ type: 'done', source: 'codex', data: {} });
+      expect(isEligible).toHaveBeenCalledTimes(2);
+    } else {
+      expect(() => tap.handleEvent(statusEv)).not.toThrow();
+      expect(isEligible).toHaveBeenCalledTimes(1);
+      expect(log.warn).toHaveBeenCalledTimes(1);
+      expect(captureModelResponse(sessionId, identity)).toBeDefined();
+      tap.handleEvent(toolUseEv);
+      expect(isEligible).toHaveBeenCalledTimes(2);
+      tap.handleEvent(toolResultEv);
+      tap.handleEvent(doneEv);
+    }
+
+    secondDeferred.resolve(
+      secondOutcome === 'eligible'
+        ? { outcome: 'eligible', agentKind: 'codex' }
+        : { outcome: 'ineligible', agentKind: 'codex', prPublishFallbackEligible: true },
+    );
+    await flushAsync();
+
+    expect(unhandled).toEqual([]);
+    expect(isEligible).toHaveBeenCalledTimes(2);
+    expect(onUnhandledPrs).toHaveBeenCalledTimes(1);
+    expect(onUnhandledPrs).toHaveBeenCalledWith(
+      sessionId,
+      [expect.objectContaining({ owner: 'acme', repo: 'demo', prNumber: 42 })],
+    );
+    if (secondOutcome === 'eligible') {
+      const expectedTurns = failureMode === 'async-reject'
+        ? ['did-turn-start', 'did-turn-end', 'did-turn-start', 'did-turn-end']
+        : ['did-turn-start', 'did-turn-end'];
+      expect(tapPublish.mock.calls.map(call => call[1])).toEqual(expectedTurns);
+    } else {
+      expect(tapPublish).not.toHaveBeenCalled();
+      expect(captureModelResponse(sessionId, identity)).toBeUndefined();
+    }
+  } finally {
+    tap.dispose();
+    process.off('unhandledRejection', onUnhandledRejection);
+  }
+});
+
+it('stays ineligible when dispose runs before a pending eligibility check rejects', async () => {
+  const unhandled: unknown[] = [];
+  const onUnhandledRejection = (reason: unknown) => { unhandled.push(reason); };
+  process.on('unhandledRejection', onUnhandledRejection);
+
+  const tapPublish = vi.fn();
+  const onUnhandledPrs = vi.fn();
+  const log = { debug: vi.fn(), warn: vi.fn() };
+  const pendingCheck = createDeferred<{ outcome: 'eligible'; agentKind?: string }>();
+  const isEligible = vi.fn(() => pendingCheck.promise);
+
+  const tap = createGhostSessionTapWith({
+    gateway: () => ({ publish: tapPublish }),
+    isEligible,
+    observeTool: vi.fn(),
+    onUnhandledPrs,
+    log,
+  }, 'session-dispose-race');
+
+  const identity = createModelRequestIdentity();
+  try {
+    tap.handleEvent({ type: 'status', source: 'codex', data: { isRunning: true } });
+    expect(isEligible).toHaveBeenCalledTimes(1);
+    tap.dispose();
+    pendingCheck.reject(new Error('late failure after dispose'));
+    await flushAsync();
+
+    tap.interactionObserver.onStart({ kind: 'permission', requestId: 'req-after-dispose' });
+    tap.handleEvent({ type: 'status', source: 'codex', data: { isRunning: true } });
+    tap.handleEvent({ type: 'done', source: 'codex', data: {} });
+    await flushAsync();
+
+    expect(unhandled).toEqual([]);
+    expect(isEligible).toHaveBeenCalledTimes(1);
+    expect(tapPublish).not.toHaveBeenCalled();
+    expect(onUnhandledPrs).not.toHaveBeenCalled();
+    expect(captureModelResponse('session-dispose-race', identity)).toBeUndefined();
+  } finally {
+    tap.dispose();
+    process.off('unhandledRejection', onUnhandledRejection);
+  }
+});
+
+it('enables and replays after 4 mixed failures when attempt 5 succeeds, and stops cleanly after 5 consecutive failures', async () => {
+  const unhandled: unknown[] = [];
+  const onUnhandledRejection = (reason: unknown) => { unhandled.push(reason); };
+  process.on('unhandledRejection', onUnhandledRejection);
+
+  const tapPublish = vi.fn();
+  const onUnhandledPrs = vi.fn();
+  const log = { debug: vi.fn(), warn: vi.fn() };
+  const isEligible = vi.fn()
+    .mockRejectedValueOnce(new Error('fail-1'))
+    .mockResolvedValueOnce({ outcome: 'retry' })
+    .mockImplementationOnce(() => { throw new Error('fail-3'); })
+    .mockRejectedValueOnce(new Error('fail-4'))
+    .mockResolvedValueOnce({ outcome: 'eligible', agentKind: 'codex' });
+
+  const tapSuccess = createGhostSessionTapWith({
+    gateway: () => ({ publish: tapPublish }),
+    isEligible,
+    observeTool: vi.fn(),
+    onUnhandledPrs,
+    log,
+  }, 'session-fifth-succeeds');
+
+  const [statusEv, toolUseEv, toolResultEv, doneEv] = createPrTurnEvents(77);
+  try {
+    tapSuccess.handleEvent(statusEv);
+    await flushAsync();
+    tapSuccess.handleEvent(toolUseEv);
+    await flushAsync();
+    tapSuccess.handleEvent(toolResultEv);
+    await flushAsync();
+    tapSuccess.handleEvent(doneEv);
+    await flushAsync();
+    expect(isEligible).toHaveBeenCalledTimes(4);
+    expect(tapPublish).not.toHaveBeenCalled();
+    expect(onUnhandledPrs).not.toHaveBeenCalled();
+
+    tapSuccess.interactionObserver.onStart({ kind: 'permission', requestId: 'req-5' });
+    await flushAsync();
+
+    expect(unhandled).toEqual([]);
+    expect(isEligible).toHaveBeenCalledTimes(5);
+    expect(log.warn).toHaveBeenCalledTimes(3);
+    expect(tapPublish.mock.calls.map(call => call[1])).toEqual([
+      'did-turn-start',
+      'did-turn-end',
+      'did-approval-start',
+    ]);
+    expect(onUnhandledPrs).toHaveBeenCalledWith(
+      'session-fifth-succeeds',
+      [expect.objectContaining({ owner: 'acme', repo: 'demo', prNumber: 77 })],
+    );
+  } finally {
+    tapSuccess.dispose();
+  }
+
+  const failPublish = vi.fn();
+  const failPrs = vi.fn();
+  const failLog = { debug: vi.fn(), warn: vi.fn() };
+  const failEligible = vi.fn()
+    .mockRejectedValueOnce(new Error('exhaust-1'))
+    .mockImplementationOnce(() => { throw new Error('exhaust-2'); })
+    .mockResolvedValueOnce({ outcome: 'retry' })
+    .mockRejectedValueOnce(new Error('exhaust-4'))
+    .mockRejectedValueOnce(new Error('exhaust-5'))
+    .mockResolvedValue({ outcome: 'eligible', agentKind: 'codex' });
+
+  const tapExhaust = createGhostSessionTapWith({
+    gateway: () => ({ publish: failPublish }),
+    isEligible: failEligible,
+    observeTool: vi.fn(),
+    onUnhandledPrs: failPrs,
+    log: failLog,
+  }, 'session-five-failures');
+
+  const identity = createModelRequestIdentity();
+  try {
+    tapExhaust.handleEvent(statusEv);
+    expect(captureModelResponse('session-five-failures', identity)).toBeDefined();
+    await flushAsync();
+    tapExhaust.handleEvent(toolUseEv);
+    await flushAsync();
+    tapExhaust.handleEvent(toolResultEv);
+    await flushAsync();
+    tapExhaust.handleEvent(doneEv);
+    await flushAsync();
+    tapExhaust.handleEvent({ type: 'status', source: 'codex', data: { isRunning: true } });
+    await flushAsync();
+
+    expect(failEligible).toHaveBeenCalledTimes(5);
+    expect(captureModelResponse('session-five-failures', identity)).toBeUndefined();
+    expect(failPublish).not.toHaveBeenCalled();
+    expect(failPrs).not.toHaveBeenCalled();
+
+    tapExhaust.handleEvent({ type: 'done', source: 'codex', data: {} });
+    tapExhaust.interactionObserver.onStart({ kind: 'permission', requestId: 'req-after-5' });
+    await flushAsync();
+
+    expect(unhandled).toEqual([]);
+    expect(failEligible).toHaveBeenCalledTimes(5);
+    expect(failLog.warn).toHaveBeenCalledTimes(4);
+    expect(failPublish).not.toHaveBeenCalled();
+    expect(failPrs).not.toHaveBeenCalled();
+  } finally {
+    tapExhaust.dispose();
+    process.off('unhandledRejection', onUnhandledRejection);
+  }
+});
+
+it.each(['sync-null-proto', 'async-null-proto'] as const)(
+  'converges state and retries when eligibility fails with %s',
+  async mode => {
+    const unhandled: unknown[] = [];
+    const onUnhandledRejection = (reason: unknown) => { unhandled.push(reason); };
+    process.on('unhandledRejection', onUnhandledRejection);
+
+    const tapPublish = vi.fn();
+    const onUnhandledPrs = vi.fn();
+    const log = { debug: vi.fn(), warn: vi.fn() };
+    const isEligible = vi.fn()
+      .mockImplementationOnce(() => {
+        const reason = Object.create(null);
+        if (mode === 'sync-null-proto') throw reason;
+        return Promise.reject(reason);
+      })
+      .mockResolvedValueOnce({ outcome: 'eligible', agentKind: 'codex' });
+
+    const sessionId = `session-${mode}`;
+    const tap = createGhostSessionTapWith({
+      gateway: () => ({ publish: tapPublish }),
+      isEligible,
+      observeTool: vi.fn(),
+      onUnhandledPrs,
+      log,
+    }, sessionId);
+
+    const [statusEv, toolUseEv, toolResultEv, doneEv] = createPrTurnEvents(91);
+    try {
+      expect(() => tap.handleEvent(statusEv)).not.toThrow();
+      await flushAsync();
+      expect(isEligible).toHaveBeenCalledTimes(1);
+      expect(log.warn).toHaveBeenCalledTimes(1);
+      expect(log.warn).toHaveBeenCalledWith('ghost session tap eligibility check failed', {
+        sessionId,
+        attempt: 1,
+        reason: 'object',
+      });
+      expect(unhandled).toEqual([]);
+
+      tap.handleEvent(toolUseEv);
+      tap.handleEvent(toolResultEv);
+      tap.handleEvent(doneEv);
+      await flushAsync();
+
+      expect(unhandled).toEqual([]);
+      expect(isEligible).toHaveBeenCalledTimes(2);
+      expect(tapPublish.mock.calls.map(call => call[1])).toEqual(['did-turn-start', 'did-turn-end']);
+      expect(onUnhandledPrs).toHaveBeenCalledWith(
+        sessionId,
+        [expect.objectContaining({ owner: 'acme', repo: 'demo', prNumber: 91 })],
+      );
+    } finally {
+      tap.dispose();
+      process.off('unhandledRejection', onUnhandledRejection);
+    }
+  },
+);
+
+it.each(['sync-throw', 'async-reject'] as const)(
+  'converges state and retries even when log.warn throws during %s failure handling',
+  async mode => {
+    const unhandled: unknown[] = [];
+    const onUnhandledRejection = (reason: unknown) => { unhandled.push(reason); };
+    process.on('unhandledRejection', onUnhandledRejection);
+
+    const tapPublish = vi.fn();
+    const onUnhandledPrs = vi.fn();
+    const log = {
+      debug: vi.fn(),
+      warn: vi.fn(() => { throw new Error('logger broken'); }),
+    };
+    const isEligible = vi.fn()
+      .mockImplementationOnce(() => {
+        if (mode === 'sync-throw') throw new Error('sync boom');
+        return Promise.reject(new Error('async boom'));
+      })
+      .mockResolvedValueOnce({ outcome: 'eligible', agentKind: 'codex' });
+
+    const sessionId = `session-warn-throws-${mode}`;
+    const tap = createGhostSessionTapWith({
+      gateway: () => ({ publish: tapPublish }),
+      isEligible,
+      observeTool: vi.fn(),
+      onUnhandledPrs,
+      log,
+    }, sessionId);
+
+    const [statusEv, toolUseEv, toolResultEv, doneEv] = createPrTurnEvents(92);
+    try {
+      expect(() => tap.handleEvent(statusEv)).not.toThrow();
+      await flushAsync();
+      expect(isEligible).toHaveBeenCalledTimes(1);
+      expect(log.warn).toHaveBeenCalledTimes(1);
+      expect(unhandled).toEqual([]);
+
+      tap.handleEvent(toolUseEv);
+      tap.handleEvent(toolResultEv);
+      tap.handleEvent(doneEv);
+      await flushAsync();
+
+      expect(unhandled).toEqual([]);
+      expect(isEligible).toHaveBeenCalledTimes(2);
+      expect(tapPublish.mock.calls.map(call => call[1])).toEqual(['did-turn-start', 'did-turn-end']);
+      expect(onUnhandledPrs).toHaveBeenCalledWith(
+        sessionId,
+        [expect.objectContaining({ owner: 'acme', repo: 'demo', prNumber: 92 })],
+      );
+    } finally {
+      tap.dispose();
+      process.off('unhandledRejection', onUnhandledRejection);
+    }
+  },
+);
+
+it('discards subscription and clears prPending on the 5th failure even with null-proto reason and throwing warn', async () => {
+  const unhandled: unknown[] = [];
+  const onUnhandledRejection = (reason: unknown) => { unhandled.push(reason); };
+  process.on('unhandledRejection', onUnhandledRejection);
+
+  const tapPublish = vi.fn();
+  const onUnhandledPrs = vi.fn();
+  const log = {
+    debug: vi.fn(),
+    warn: vi.fn(() => { throw new Error('logger broken on attempt 5'); }),
+  };
+  const isEligible = vi.fn()
+    .mockImplementationOnce(() => { throw Object.create(null); })
+    .mockImplementationOnce(() => Promise.reject(Object.create(null)))
+    .mockResolvedValueOnce({ outcome: 'retry' })
+    .mockRejectedValueOnce(new Error('fail-4'))
+    .mockImplementationOnce(() => Promise.reject(Object.create(null)))
+    .mockResolvedValue({ outcome: 'eligible', agentKind: 'codex' });
+
+  const sessionId = 'session-five-null-proto-warn-throw';
+  const tap = createGhostSessionTapWith({
+    gateway: () => ({ publish: tapPublish }),
+    isEligible,
+    observeTool: vi.fn(),
+    onUnhandledPrs,
+    log,
+  }, sessionId);
+
+  const [statusEv, toolUseEv, toolResultEv, doneEv] = createPrTurnEvents(93);
+  const identity = createModelRequestIdentity();
+  try {
+    expect(() => tap.handleEvent(statusEv)).not.toThrow();
+    expect(captureModelResponse(sessionId, identity)).toBeDefined();
+    await flushAsync();
+    tap.handleEvent(toolUseEv);
+    await flushAsync();
+    tap.handleEvent(toolResultEv);
+    await flushAsync();
+    tap.handleEvent(doneEv);
+    await flushAsync();
+    tap.handleEvent({ type: 'status', source: 'codex', data: { isRunning: true } });
+    await flushAsync();
+
+    expect(unhandled).toEqual([]);
+    expect(isEligible).toHaveBeenCalledTimes(5);
+    expect(captureModelResponse(sessionId, identity)).toBeUndefined();
+    expect(tapPublish).not.toHaveBeenCalled();
+    expect(onUnhandledPrs).not.toHaveBeenCalled();
+
+    tap.handleEvent({ type: 'done', source: 'codex', data: {} });
+    tap.interactionObserver.onStart({ kind: 'permission', requestId: 'req-after-5-null-proto' });
+    await flushAsync();
+
+    expect(unhandled).toEqual([]);
+    expect(isEligible).toHaveBeenCalledTimes(5);
+    expect(tapPublish).not.toHaveBeenCalled();
+    expect(onUnhandledPrs).not.toHaveBeenCalled();
+  } finally {
+    tap.dispose();
+    process.off('unhandledRejection', onUnhandledRejection);
+  }
+});
+
+it('tracks pendingPrPublishFallback while resolving, clears it on rejection, and re-tracks on retry', async () => {
+  const unhandled: unknown[] = [];
+  const onUnhandledRejection = (reason: unknown) => { unhandled.push(reason); };
+  process.on('unhandledRejection', onUnhandledRejection);
+
+  const first = Promise.withResolvers<{ outcome: 'eligible' | 'retry' | 'ineligible'; agentKind?: string; prPublishFallbackEligible?: boolean }>();
+  const second = Promise.withResolvers<{ outcome: 'eligible' | 'retry' | 'ineligible'; agentKind?: string; prPublishFallbackEligible?: boolean }>();
+  const tapPublish = vi.fn();
+  const onUnhandledPrs = vi.fn();
+  const log = { debug: vi.fn(), warn: vi.fn() };
+  const isEligible = vi.fn()
+    .mockImplementationOnce(() => first.promise)
+    .mockImplementationOnce(() => second.promise);
+
+  const sessionId = 'session-pending-pr-fallback-retry';
+  const tap = createGhostSessionTapWith({
+    gateway: () => ({ publish: tapPublish }),
+    isEligible,
+    observeTool: vi.fn(),
+    onUnhandledPrs,
+    log,
+  }, sessionId);
+
+  const [statusEv, toolUseEv, toolResultEv, doneEv] = createPrTurnEvents(94);
+  try {
+    expect(pendingPrPublishFallback(sessionId)).toBeUndefined();
+
+    tap.handleEvent(statusEv);
+    const pendingFirst = pendingPrPublishFallback(sessionId);
+    expect(pendingFirst).toBeDefined();
+    let firstSettled = false;
+    void pendingFirst!.then(() => { firstSettled = true; });
+    await Promise.resolve();
+    expect(firstSettled).toBe(false);
+
+    first.reject(new Error('eligibility-network-error'));
+    await pendingFirst;
+    await flushAsync();
+    expect(firstSettled).toBe(true);
+    expect(pendingPrPublishFallback(sessionId)).toBeUndefined();
+    expect(log.warn).toHaveBeenCalledWith(
+      'ghost session tap eligibility check failed',
+      expect.objectContaining({ sessionId, attempt: 1, reason: 'Error' }),
+    );
+
+    tap.handleEvent(toolUseEv);
+    const pendingSecond = pendingPrPublishFallback(sessionId);
+    expect(pendingSecond).toBeDefined();
+    tap.handleEvent(toolResultEv);
+    tap.handleEvent(doneEv);
+
+    second.resolve({ outcome: 'eligible', agentKind: 'codex' });
+    await pendingSecond;
+    await flushAsync();
+    expect(pendingPrPublishFallback(sessionId)).toBeUndefined();
+    expect(unhandled).toEqual([]);
+    expect(isEligible).toHaveBeenCalledTimes(2);
+    expect(onUnhandledPrs).toHaveBeenCalledTimes(1);
+    expect(onUnhandledPrs).toHaveBeenCalledWith(
+      sessionId,
+      [expect.objectContaining({ prNumber: 94 })],
+    );
+  } finally {
+    tap.dispose();
+    process.off('unhandledRejection', onUnhandledRejection);
   }
 });

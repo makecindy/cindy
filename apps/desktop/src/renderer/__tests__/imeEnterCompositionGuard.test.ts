@@ -128,3 +128,16 @@ describe('SessionRenameInput IME Enter guard', () => {
     expect(onCommit).toHaveBeenCalledWith('新标题');
   });
 });
+
+describe('SessionRenameInput IME Escape guard', () => {
+  it('keeps draft on composing Escape, then cancels once after composition ends', () => {
+    const onCancel = vi.fn();
+    const { container } = render(createElement(SessionRenameInput, { sessionId: 's1', value: '新标题', onValueChange: () => {}, onCommit: () => {}, onCancel }));
+    const input = container.querySelector<HTMLInputElement>('input')!;
+    fireEvent.compositionStart(input);
+    fireEvent.keyDown(input, { key: 'Escape', isComposing: true }); fireEvent.keyDown(input, { key: 'Escape', keyCode: 229 });
+    expect.soft(container.querySelector('input')).toBe(input); expect.soft(input.value).toBe('新标题'); expect.soft(onCancel).not.toHaveBeenCalled();
+    fireEvent.compositionEnd(input); fireEvent.keyDown(input, { key: 'Escape' });
+    expect(onCancel).toHaveBeenCalledTimes(1);
+  });
+});

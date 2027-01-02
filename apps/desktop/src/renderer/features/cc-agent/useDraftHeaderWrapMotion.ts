@@ -3,13 +3,13 @@ import { useLayoutEffect, type RefObject } from 'react';
 export function useDraftHeaderWrapMotion(
   rowRef: RefObject<HTMLElement | null>,
   chipsRef: RefObject<HTMLElement | null>,
-  contentRef: RefObject<HTMLElement | null>,
+  contentRef: RefObject<HTMLElement | null> | null,
   logoHeight: number,
 ): void {
   useLayoutEffect(() => {
     const row = rowRef.current;
     const chips = chipsRef.current;
-    const content = contentRef.current;
+    const content = contentRef?.current;
     if (!row || !chips || !content) return;
     const baseMargin = parseFloat(getComputedStyle(content).marginTop) || 0;
     const read = () => ({

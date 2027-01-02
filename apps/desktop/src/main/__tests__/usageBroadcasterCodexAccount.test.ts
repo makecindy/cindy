@@ -764,3 +764,63 @@ it('preserves the verified pool row when a legacy reader updates or clears its q
     expect([...rows.keys()]).toEqual(['codex:default']);
   } finally { mocks.pool.mockReturnValue(null); }
 });
+
+describe('records written with a login marker', () => {
+  const stored = () => legacyProjection(JSON.parse((mocks.exec.mock.calls.at(-1)![1] as string[])[1]));
+  const hydrate = (snapshot: object) => mocks.queryOne.mockResolvedValue({ snapshot: JSON.stringify({ legacySnapshot: snapshot }) });
+  const marked = { ...APP_SERVER_SNAPSHOT, webSnapshot: null, appServerBuckets: { codex: APP_SERVER_SNAPSHOT }, accountFingerprint: 'login-a' };
+  const writer = (fingerprint?: string, isCurrent = () => true) => ({ ...(fingerprint ? { fingerprint } : {}), isCurrent });
+
+  beforeEach(() => {
+    mocks.pool.mockReset().mockReturnValue(null);
+    mocks.queryOne.mockReset().mockResolvedValue(null);
+    mocks.exec.mockReset().mockResolvedValue(undefined);
+    mocks.getCurrentDbClientUserId.mockReturnValue(`marked-owner-${++testOwner}`);
+    mocks.broadcasts.length = 0;
+  });
+
+  it('keeps merging as before on the desktop, without passing the marker on or vouching for it', async () => {
+    hydrate(marked);
+    const usage = await import('../usageBroadcaster');
+    expect(await usage.readCodexAccountUsageSnapshot()).not.toHaveProperty('accountFingerprint');
+    await usage.recordCodexAccountUsageSnapshot({ limitId: 'codex', primary: { usedPercent: 90 }, source: 'codex-app-server' });
+    expect(stored()).toMatchObject({ primary: { usedPercent: 90 }, secondary: { usedPercent: 55 } });
+    expect(JSON.stringify([stored(), mocks.broadcasts])).not.toContain('login-a');
+  });
+
+  it('adds up limits of the same login and replaces everything else', async () => {
+    hydrate(marked);
+    const usage = await import('../usageBroadcaster');
+    await usage.recordCodexAccountUsageSnapshot({ limitId: 'other', primary: { usedPercent: 7 } }, undefined, writer('login-a'));
+    expect(stored().accountFingerprint).toBe('login-a');
+    expect(Object.keys(stored().appServerBuckets).sort()).toEqual(['codex', 'other']);
+    for (const next of ['login-b', undefined]) {
+      await usage.recordCodexAccountUsageSnapshot({ limitId: 'other', primary: { usedPercent: 3 } }, undefined, writer(next));
+      expect(stored().accountFingerprint).toBe(next);
+      expect(Object.keys(stored().appServerBuckets)).toEqual(['other']);
+    }
+    await usage.recordCodexAccountUsageSnapshot(WEB_SNAPSHOT);
+    await usage.recordCodexAccountUsageSnapshot({ limitId: 'other', primary: { usedPercent: 4 } }, undefined, writer('login-b'));
+    expect(stored().webSnapshot).toBeNull();
+    expect(JSON.stringify(mocks.broadcasts)).not.toContain('login-');
+  });
+
+  it('does not add an older login back when the first read of the file had failed', async () => {
+    mocks.queryOne.mockRejectedValueOnce(new Error('busy'));
+    const usage = await import('../usageBroadcaster');
+    await usage.recordCodexAccountUsageSnapshot({ limitId: 'other', primary: { usedPercent: 3 } }, undefined, writer('login-b'));
+    hydrate(marked);
+    expect(Object.keys((await usage.readCodexAccountUsageSnapshot())!.appServerBuckets!)).toEqual(['other']);
+  });
+
+  it('saves and clears nothing once the writer is no longer current, and reads the file again after forgetting', async () => {
+    hydrate(marked);
+    const usage = await import('../usageBroadcaster');
+    await usage.recordCodexAccountUsageSnapshot({ limitId: 'other', primary: { usedPercent: 3 } }, undefined, writer('login-b', () => false));
+    await usage.clearCodexAccountUsageSnapshot(undefined, () => false);
+    expect(mocks.exec).not.toHaveBeenCalled();
+    expect(await usage.readCodexAccountUsageSnapshot()).toBeNull();
+    usage.forgetCodexAccountUsageSnapshots();
+    expect(await usage.readAttributedCodexAccountUsage()).toMatchObject({ fingerprint: 'login-a', snapshot: { primary: { usedPercent: 82 } } });
+  });
+});

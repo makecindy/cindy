@@ -92,6 +92,23 @@ fn has(id: u32) -> bool {
     unsafe { IsClipboardFormatAvailable(id) != 0 }
 }
 
+fn allows_sharing(value: &[u8]) -> bool {
+    value.get(..4).is_some_and(|flag| flag.iter().any(|byte| *byte != 0))
+}
+
+fn concealed() -> Result<bool> {
+    if has(format("ExcludeClipboardContentFromMonitorProcessing")?) {
+        return Ok(true);
+    }
+    for name in ["CanIncludeInClipboardHistory", "CanUploadToCloudClipboard"] {
+        let id = format(name)?;
+        if has(id) && !allows_sharing(&data(id, 64).unwrap_or_default()) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn bitmap_format() -> Option<u32> {
     let mut id = 0;
     loop {
@@ -489,8 +506,12 @@ fn transfer() -> Result<Value> {
             _ => (),
         }
     }
-    if let Some(value) = selected.as_ref().or_else(|| request.get("content")) {
-        let blocks = prepare(value)?;
+    let blocks = match selected.as_ref().or_else(|| request.get("content")) {
+        Some(value) => Some(prepare(value)?),
+        None if request["clear"] == true => Some(Vec::new()),
+        None => None,
+    };
+    if let Some(blocks) = blocks {
         if !super::write_line("commit") {
             return Err(UNAVAILABLE);
         }
@@ -521,6 +542,9 @@ fn transfer() -> Result<Value> {
     let (mut value, image) = with_clipboard(|| {
         if version()? != current {
             return Err(CHANGED);
+        }
+        if request["sync"] == true && concealed()? {
+            return Err(INVALID);
         }
         let result = snapshot(text_only)?;
         if version()? != current {
@@ -565,6 +589,13 @@ mod tests {
         let value = "<b>\u{4e2d}\u{1f600}</b>";
         assert_eq!(fragment(html_block(value).as_bytes()).unwrap(), value);
         assert!(fragment(b"StartFragment:88\nEndFragment:99\n").is_err());
+    }
+    #[test]
+    fn sharing_needs_an_explicit_nonzero_flag() {
+        assert!(allows_sharing(&1u32.to_le_bytes()));
+        assert!(!allows_sharing(&0u32.to_le_bytes()));
+        assert!(!allows_sharing(&[1]));
+        assert!(!allows_sharing(&[]));
     }
     #[test]
     fn text_uses_windows_line_endings_once() {

@@ -140,6 +140,36 @@ describe('request size control', () => {
     await expect(controlRequestSize(raw, 'responses', policy, async () => { throw new Error('disk full'); })).rejects.toThrow('disk full');
   });
 
+  it('replaces audio from earlier user messages before touching the latest upload', async () => {
+    const audio = (value: number, size = 1800) => ({ type: 'input_audio', audio_url: `data:audio/wav;base64,${imageData(value, size)}` });
+    const turn = (value: number, size?: number) => ({ type: 'message', role: 'user', content: [
+      { type: 'input_text', text: `question ${value}` }, audio(value, size),
+    ] });
+    const answer = { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'ok' }] };
+    const run = async (input: unknown[], budget: { triggerBytes: number; targetBytes: number }) => {
+      const saved: number[] = [];
+      const result = await controlRequestSize(Buffer.from(JSON.stringify({ input })), 'responses', budget,
+        async bytes => { saved.push(bytes[0]); return `/tmp/${bytes[0]}.wav`; });
+      return { saved, input: (result!.parsedBody as { input: Array<{ content: Array<{ type: string; text?: string }> }> }).input };
+    };
+
+    const textOnly = await run([turn(1), answer, turn(2), answer, { role: 'user', content: 'continue' }],
+      { triggerBytes: 4000, targetBytes: 1500 });
+    expect(textOnly.saved).toEqual([1, 2]);
+    expect(textOnly.input[0].content).toEqual([
+      { type: 'input_text', text: 'question 1' },
+      { type: 'input_text', text: expect.stringContaining('/tmp/1.wav') },
+    ]);
+
+    const withUpload = await run([turn(1), answer, turn(2), answer, turn(3, 2400)], { triggerBytes: 5000, targetBytes: 1500 });
+    expect(withUpload.saved).toEqual([1, 2]);
+    expect(withUpload.input.at(-1)!.content).toEqual(turn(3, 2400).content);
+
+    const oversizedUpload = await run([turn(1), answer, turn(2, 6000)], { triggerBytes: 5000, targetBytes: 1500 });
+    expect(oversizedUpload.saved).toEqual([1, 2]);
+    expect(oversizedUpload.input.at(-1)!.content[1].text).toContain('/tmp/2.wav');
+  });
+
   it('does not use audio for image count, conversion or single-image limits', async () => {
     const audio = { type: 'input_audio', audio_url: `data:audio/mpeg;base64,${imageData(1, 900)}` };
     const image = { type: 'input_image', image_url: `data:image/png;base64,${imageData(2)}` };
@@ -155,11 +185,12 @@ describe('request size control', () => {
     expect(JSON.parse(result!.body.toString()).input[0].output[0]).toEqual(audio);
   });
 
-  it('ignores non-tool, remote, malformed and non-audio URLs when looking for recoverable audio', async () => {
+  it('ignores assistant, remote, malformed and non-audio URLs when looking for recoverable audio', async () => {
     const part = (audio_url: unknown) => ({ type: 'input_audio', audio_url });
     const valid = part(`data:audio/wav;base64,${imageData(1, 1200)}`);
     const raw = Buffer.from(JSON.stringify({ input: [
-      { role: 'user', content: [valid] },
+      { role: 'assistant', content: [valid] },
+      { role: 'user', output: [valid] },
       { type: 'message', output: [valid] },
       { type: 'function_call_output', output: [
         part('https://example.invalid/a.wav'), part('data:image/png;base64,AQID'), part('AQID'),

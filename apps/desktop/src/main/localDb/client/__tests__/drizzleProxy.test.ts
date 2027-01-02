@@ -4,6 +4,7 @@ import { drizzle } from 'drizzle-orm/better-sqlite3';
 import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import { count, eq } from 'drizzle-orm';
 
+import { getGhostCard, upsertReplyCard } from '../../../cindy-brain/cardStoreDb.js';
 import { createDbClient } from '../DbClient.js';
 import { patchMessageAgentMetaWithResultRow } from '../../messageMutations.js';
 import { messages, sessions } from '../../schema.js';
@@ -96,6 +97,25 @@ const DRIZZLE_PROXY_SCHEMA = [
 ];
 
 describe('drizzle proxy', () => {
+  it('writes a reply card through the worker only while its reply is not undone', async () => {
+    const client = await createDbClient({ useInlineWorker: true });
+    try {
+      await applyDrizzleProxySchema(client);
+      await client.exec(`CREATE TABLE ghost_cards (call_id TEXT PRIMARY KEY, ghost_id TEXT NOT NULL, session_id TEXT, html TEXT NOT NULL,
+        height INTEGER NOT NULL, v INTEGER NOT NULL DEFAULT 1, updated_at INTEGER NOT NULL)`);
+      await client.exec(`INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES ('m1', 'reply', 's1', 'assistant', 'Text', 1)`);
+      const card = (html: string) => ({ callId: 'reply', ghostId: 'g1', sessionId: 's1', html, height: 120, v: 1, updatedAt: 7 });
+      expect(await upsertReplyCard(card('first'), client.drizzle)).toBe(true);
+      expect(await upsertReplyCard(card('second'), client.drizzle)).toBe(true);
+      expect(await getGhostCard('reply', client.drizzle)).toEqual(card('second'));
+      await client.exec("UPDATE messages SET rewind_at = 5 WHERE id = 'm1'");
+      expect(await upsertReplyCard(card('late'), client.drizzle)).toBe(false);
+      expect((await getGhostCard('reply', client.drizzle))?.html).toBe('second');
+    } finally {
+      await client.dispose();
+    }
+  });
+
   it('merges simultaneous completion and cost updates through the worker', async () => {
     const client = await createDbClient({ useInlineWorker: true });
     try {

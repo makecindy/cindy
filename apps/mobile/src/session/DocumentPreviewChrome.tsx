@@ -19,6 +19,7 @@ export function DocumentPreviewChrome(p: DocumentPreviewChromeProps) {
         name={p.title}
         detail={p.meta}
         onClose={p.onClose}
+        onMenuOpenChange={p.onMenuOpenChange}
         actions={[
           ...(p.onToggleSource
             ? [
@@ -30,6 +31,16 @@ export function DocumentPreviewChrome(p: DocumentPreviewChromeProps) {
                       : "files.preview.browserShowSource",
                   ),
                   onPress: p.onToggleSource,
+                },
+              ]
+            : []),
+          ...(p.onSave
+            ? [
+                {
+                  key: "save",
+                  label: t("files.preview.saveToPhone"),
+                  onPress: p.onSave,
+                  disabled: p.busy || p.pending,
                 },
               ]
             : []),
@@ -69,6 +80,8 @@ export function DocumentPreviewChrome(p: DocumentPreviewChromeProps) {
         >
           {p.busy ? <ActivityIndicator color={colors.textSecondary} /> : null}
           <Text
+            testID="filePreview.notice"
+            accessibilityLiveRegion="polite"
             style={{
               flex: 1,
               color: colors.textSecondary,

@@ -1,8 +1,9 @@
 import { UPSTREAM_OVERLOAD_REASON } from '@cindy/maker-core';
-import { ACP_ACTION_REQUIRED_REASON, isProviderSafetyRefusalError } from '@cindy/maker-shared/error-redaction';
+import { ACP_ACTION_REQUIRED_REASON, ACP_POLICY_REFUSAL_REASON, isProviderSafetyRefusalError } from '@cindy/maker-shared/error-redaction';
 import {
   extractUsageLimitRecoveryHint,
   isBillingDepletionError,
+  isChineseRateLimitMessage,
   isClaudeUsageLimitMessage,
   type UsageLimitRecoveryParseOptions,
 } from '../../shared/usageLimitRecovery.js';
@@ -26,6 +27,7 @@ export function classifyTurnUsageLimit(data: unknown): boolean {
   const msg = typeof d.message === 'string' ? d.message : '';
   if (
     d.reason === ACP_ACTION_REQUIRED_REASON ||
+    d.reason === ACP_POLICY_REFUSAL_REASON ||
     d.codexErrorInfo === 'cyberPolicy' ||
     d.codexErrorInfo === 'misalignmentPolicyViolation' ||
     d.sdkError === 'content_filter' ||
@@ -40,7 +42,9 @@ export function classifyTurnUsageLimit(data: unknown): boolean {
   if (/\[1308\]\s*\[已达到\s*(?:5\s*小时|每周)的使用上限/.test(msg)) return true;
   if (d.usageLimit === true) return true;
   if (d.errorStatus === 429 || d.errorStatus === 529) return true;
-  return isClaudeUsageLimitMessage(msg) || /rate.?limit|usage.?limit|quota|too\s*many\s*requests/i.test(msg);
+  return isClaudeUsageLimitMessage(msg)
+    || isChineseRateLimitMessage(msg)
+    || /rate.?limit|usage.?limit|quota|too\s*many\s*requests/i.test(msg);
 }
 
 export function readStructuredUsageResetAt(data: unknown): number | null {
@@ -64,7 +68,7 @@ export function readTurnUsageResetAt(
 export function classifyTurnOverload(data: unknown): boolean {
   if (!data || typeof data !== 'object') return false;
   const d = data as { message?: unknown; errorStatus?: unknown; codexErrorInfo?: unknown; reason?: unknown };
-  if (d.reason === ACP_ACTION_REQUIRED_REASON || isBillingDepletionError(data)) return false;
+  if (d.reason === ACP_ACTION_REQUIRED_REASON || d.reason === ACP_POLICY_REFUSAL_REASON || isBillingDepletionError(data)) return false;
   if (d.codexErrorInfo === 'serverOverloaded') return true;
   if (d.reason === UPSTREAM_OVERLOAD_REASON || d.reason === 'acp-overloaded') return true;
   if (d.errorStatus === 529) return true;

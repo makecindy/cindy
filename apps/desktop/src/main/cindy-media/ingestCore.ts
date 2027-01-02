@@ -18,6 +18,7 @@ export interface IngestRef {
 
 export type IngestMediaParams = blobStore.BlobSource & {
   mimeType: string;
+  vector?: true;
   isCache?: boolean;
   refs: IngestRef[];
   assertStillValid?: () => void;

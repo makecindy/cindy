@@ -13,7 +13,7 @@ type Check = () => void;
 type Relay = RemoteAgentGroupRelayDeps;
 type Plan = Parameters<Relay['plan']>[0];
 
-export interface ShareGroupRelayPorts extends Pick<ProviderGroupGuestRelayDeps, 'now' | 'readGroup' | 'readResetAt'> {
+export interface ShareGroupRelayPorts extends Pick<ProviderGroupGuestRelayDeps, 'now' | 'readGroup' | 'readResetAt' | 'readLocalReservePercent'> {
   owner: Scope;
   capture(providerId: string): Check;
   admit(): void;
@@ -167,6 +167,7 @@ export function createProviderShareGroupRelayCore(ports: ShareGroupRelayPorts) {
     scope: () => planning.getStore() ?? owner,
     readGroup, connect, now: () => ports.now(),
     readResetAt: failure => ports.readResetAt?.(failure) ?? null,
+    readLocalReservePercent: providerId => ports.readLocalReservePercent(providerId),
     reshareAllows: (device, key) => !!key && ports.reshareAllows(device, key),
     reshareNeedsUpdate: device => ports.reshareNeedsUpdate(device),
     log: { warn() {} },

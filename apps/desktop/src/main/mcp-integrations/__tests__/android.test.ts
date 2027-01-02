@@ -3,7 +3,15 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { app } from 'electron';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const tempRoot = vi.hoisted(() => {
+  const { mkdtempSync } = process.getBuiltinModule('node:fs');
+  const { tmpdir } = process.getBuiltinModule('node:os');
+  return mkdtempSync(process.getBuiltinModule('node:path').join(tmpdir(), 'cindy-android-test-'));
+});
+
+afterAll(() => rmSync(tempRoot, { recursive: true, force: true }));
 
 const { existsSyncMock, outboundFetchMock, spawnMock, execFileMock } = vi.hoisted(() => ({
   existsSyncMock: vi.fn(),
@@ -42,7 +50,7 @@ vi.mock('node:net', () => {
 
 vi.mock('electron', () => ({
   app: {
-    getPath: (name: string) => (name === 'temp' ? '/tmp' : '/Users/tester'),
+    getPath: (name: string) => (name === 'temp' ? tempRoot : '/Users/tester'),
     getAppPath: vi.fn(() => '/repo/apps/desktop'),
   },
 }));

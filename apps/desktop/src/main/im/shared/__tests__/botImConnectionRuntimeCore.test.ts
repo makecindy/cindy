@@ -171,3 +171,32 @@ it('creates transports and starts them outside task action and device invocation
   expect(expired).toMatchObject({ ok: false, errorCode: 'TASK_ACTION_AUTHORIZATION_EXPIRED' });
   await runtime.stopBotImConnections(true);
 });
+
+it('keeps live instance registered until close settles on default release, and detaches first only on bestEffort', async () => {
+  const { runtime, dispose } = fixture();
+  const row = await addBotImConnectionRecord({ botId: 'fixture', channel: 'feishu' });
+  const live = runtime.instantiate(row, () => {});
+  const pending = Promise.withResolvers<void>();
+  dispose.mockImplementationOnce(() => pending.promise);
+  const stopping = runtime.stopBotImConnections(false);
+  expect(runtime.live(row.id)).toBe(live);
+  pending.resolve();
+  await stopping;
+  expect(runtime.live(row.id)).toBeUndefined();
+
+  const second = runtime.instantiate(row, () => {});
+  dispose.mockRejectedValueOnce(new Error('close failed'));
+  await expect(runtime.stopBotImConnections(true)).rejects.toThrow('IM_TRANSPORT_CLOSE_UNCONFIRMED');
+  expect(runtime.live(row.id)).toBe(second);
+  await runtime.stopBotImConnections(true);
+  expect(runtime.live(row.id)).toBeUndefined();
+
+  const third = runtime.instantiate(row, () => {});
+  const hung = Promise.withResolvers<void>();
+  dispose.mockImplementationOnce(() => hung.promise);
+  const releasing = runtime.releaseInstance(row.id, third, true);
+  expect(runtime.live(row.id)).toBeUndefined();
+  expect(third.orchestrator.unregister).toHaveBeenCalledTimes(1);
+  hung.resolve();
+  await releasing;
+});

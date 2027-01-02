@@ -234,6 +234,40 @@ it('refills both history directions in batches across many hidden finals', async
   }
 });
 
+it('uses the visible message index for every cold preview lookup past tool output and rewound replies', async () => {
+  const sqlite = new Database(':memory:');
+  const queries: Array<{ sql: string; params: unknown[] }> = [];
+  const db = drizzle(sqlite, {
+    logger: { logQuery: (query, params) => queries.push({ sql: query, params }) },
+  }) as unknown as DbClient['drizzle'];
+  try {
+    for (const table of [sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles, pluginTaskRequests]) {
+      sqlite.exec(`CREATE TABLE "${getTableName(table)}" (${Object.values(getTableColumns(table))
+        .map(column => `"${column.name}" ${column.getSQLType()}`).join(',')})`);
+    }
+    sqlite.exec(`
+      CREATE INDEX idx_messages_session_created ON messages(session_id, created_at);
+      CREATE INDEX idx_messages_session_visible ON messages(session_id, created_at)
+        WHERE role IN ('user', 'assistant') AND rewind_at IS NULL;
+      CREATE INDEX idx_messages_rewind_at ON messages(rewind_at) WHERE rewind_at IS NOT NULL;
+      INSERT INTO sessions(id, source, status, updated_at, list_message_count, im_channel)
+        VALUES ('s', 'desktop', 'active', 2, 503, '');
+      INSERT INTO messages(session_id, role, content, created_at, rewind_at) VALUES
+        ('s', 'assistant', '"previous"', 1, NULL), ('s', 'user', '"latest"', 1, NULL),
+        ('s', 'assistant', '"withdrawn"', 2, 3);
+      WITH RECURSIVE tail(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM tail WHERE n < 500)
+        INSERT INTO messages(session_id, role, content, created_at) SELECT 's', 'tool_result', '"output"', n+2 FROM tail;
+      ANALYZE;
+    `);
+    const rows = await selectOrdinarySessionListRows(db, { cap: 10, statusFilter: 'active' });
+    expect(rows).toMatchObject([{ latestMessageExtract: 'latest', latestMessageRole: 'user' }]);
+    const plans = queries.flatMap(({ sql, params }) =>
+      sqlite.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...params) as { detail: string }[]);
+    expect(plans.filter(row => row.detail.includes('idx_messages_session_visible'))).toHaveLength(3);
+    expect(plans.some(row => row.detail.includes('idx_messages_rewind_at'))).toBe(false);
+  } finally { sqlite.close(); }
+});
+
 it('evaluates the ordinary task bot visibility filter only once inside the picked CTE', async () => {
   const sqlite = new Database(':memory:');
   const queries: Array<{ sql: string; params: unknown[] }> = [];

@@ -97,6 +97,18 @@ export function readStoredModelGroupsConfig(): ModelGroupsConfig {
   });
 }
 
+export function requireStoredAutoReserves(): Readonly<Record<string, unknown>> {
+  store.invalidateIfChanged();
+  if (!store.readCachedOverrides()) store.readStrict();
+  const overrides = store.readCachedOverrides() ?? {};
+  if (Object.keys(overrides).length === 0 && store.inspect().status === 'unreadable') {
+    throw new Error('[RESERVE_SETTING_UNREADABLE] Saved smart routing settings are unreadable');
+  }
+  const reserves = overrides.autoReservePercent ?? {};
+  if (typeof reserves !== 'object' || Array.isArray(reserves)) throw new Error('[RESERVE_SETTING_UNREADABLE] Saved smart routing reserves are unreadable');
+  return reserves as Readonly<Record<string, unknown>>;
+}
+
 export function readModelGroupsConfig(): ModelGroupsConfig {
   const stored = readStoredModelGroupsConfig();
   const current = catalog?.scope === ownerScope() ? catalog.value : null;
@@ -242,12 +254,22 @@ export function writeModelGroupsConfig(
 ): ModelGroupsConfig {
   invalidateSyncBatchKey(MODEL_GROUPS_STORED_BATCH_KEY);
   invalidateSyncBatchKey(MODEL_GROUPS_SELECTED_BATCH_KEY);
+  store.refuseEditBuiltOnDefaults(config);
   store.writePatch(modelGroupsPatch(readStoredModelGroupsConfig(), config, keep, sourceRouteEdits));
   invalidateSyncBatchKey(MODEL_GROUPS_STORED_BATCH_KEY);
   invalidateSyncBatchKey(MODEL_GROUPS_SELECTED_BATCH_KEY);
   const saved = readModelGroupsConfig();
   logWritten(saved);
   return saved;
+}
+
+export function readLocalModelGroupsSnapshot(): ModelGroupsConfig {
+  const snapshot = store.inspect();
+  const config = effectiveModelGroupsConfig(
+    snapshot.status === 'ready' ? snapshot.value : MODEL_GROUPS_DEFAULTS,
+    catalog?.scope === ownerScope() ? catalog.value : null,
+  );
+  return { ...config, localRevision: snapshot.revision };
 }
 
 export function inspectModelGroupsRevision(): string | null {

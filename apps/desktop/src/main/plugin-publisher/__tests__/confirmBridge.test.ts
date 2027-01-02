@@ -75,7 +75,7 @@ describe('PluginPublisherConfirmBridge', () => {
     };
     const cases = [
       { audience: editable, confirmed: true, expected: { confirmed: true, visibilityAudience: chosen } },
-      { audience: editable, confirmed: false, expected: { confirmed: false } },
+      { audience: editable, confirmed: false, expected: { confirmed: false, cancelled: true } },
       { audience: { kind: 'locked' as const }, confirmed: true, expected: { confirmed: true } },
       { audience: { kind: 'denied' as const, reason: 'forbidden' as const }, confirmed: true, expected: { confirmed: true } },
     ];
@@ -119,7 +119,7 @@ it('recovers a task confirmation only for its owner and accepts the first decisi
   const [second] = bridge.mobileSnapshots('task', ownerStamp);
   expect(bridge.resolve(9, second.requestId, false)).toBe(true);
   expect(bridge.resolveMobile(second.requestId, confirm, ownerStamp)).toBe(false);
-  await expect(next).resolves.toEqual({ confirmed: false });
+  await expect(next).resolves.toEqual({ confirmed: false, cancelled: true });
   expect(closed).toBe(2);
 });
 

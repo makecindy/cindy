@@ -1,6 +1,6 @@
 import { youtubeVideo } from '../richAnswer';
 import { describe, expect, it } from 'vitest';
-import { RichAnswerStream, RichInteractionMemory, hasRichAnswer, splitRichAnswer, richDefaults, richEvaluate, richLabel, richResolvedValues, richChart, richCalculationUnavailable, richVisualStyle, richVector, richLinePlot, richMediaSource, type RichPalette, type RichValues } from '../richAnswer';
+import { RichAnswerStream, RichInteractionMemory, compactRichAnswer, hasDraftFrame, hasRichAnswer, parseDraftFrameAttrs, richAnswerText, splitRichAnswer, richDefaults, richEvaluate, richLabel, richResolvedValues, richChart, richCalculationUnavailable, richVisualStyle, richVector, richLinePlot, richMediaSource, type RichPalette, type RichValues } from '../richAnswer';
 const line = (seq: number, op: Record<string, unknown>) => JSON.stringify({ seq, ...op }) + '\n';
 describe('streaming answer documents', () => {
   it('counts physical lines and preserves safe identifiers without exposing rejected content', () => {
@@ -164,14 +164,21 @@ describe('streaming answer documents', () => {
 });
 it('restores persisted controls without overwriting input entered during a slow load', async () => {
   let release!: (value: string | null) => void;
-  let persisted = '';
+  let persisted = JSON.stringify({ version: 1, entries: [['owner/device/message', { months: 2, enabled: true }]] });
+  let firstRead = true;
   const memory = new RichInteractionMemory({
-    read: () => new Promise(resolve => { release = resolve; }),
+    read: () => {
+      if (firstRead) {
+        firstRead = false;
+        return new Promise(resolve => { release = resolve; });
+      }
+      return Promise.resolve(persisted);
+    },
     write: async value => { persisted = value; },
   });
   const loading = memory.load();
   memory.set('owner/device/message', { months: 9 });
-  release(JSON.stringify({ version: 1, entries: [['owner/device/message', { months: 2, enabled: true }]] }));
+  release(persisted);
   await loading;
   expect(memory.get('owner/device/message')).toEqual({ months: 9, enabled: true });
   await memory.flush();
@@ -329,6 +336,102 @@ it("ignores model backgrounds and color values and keeps borders on the host bor
   ).nodes.get("card")!;
   expect(richVisualStyle(card, palette)).toEqual({ padding: 20, borderWidth: 1, borderStyle: "solid", borderColor: "B" });
   expect(richVisualStyle(card)).toEqual({ padding: 20, borderWidth: 1 });
+});
+
+it("ignores Object.prototype keys in style without throwing", () => {
+  const rawSource =
+    '{"version":1,"seq":1,"op":"create","id":"styled","kind":"text","props":{"text":"Safe","style":{"constructor":"x","toString":"y","valueOf":"z","hasOwnProperty":"w","prototype":"p","__proto__":{"polluted":true},"textAlign":"center","fontWeight":600,"padding":12}}}\n' +
+    '{"seq":2,"op":"create","id":"topStyle","kind":"text","style":{"constructor":"x","toString":"y","__proto__":{"polluted":true},"flexDirection":"row"},"props":{"text":"Top"}}\n';
+  const doc = new RichAnswerStream().update(rawSource, true);
+  expect(doc.issues).toBe(0);
+  const styledVisual = richVisualStyle(doc.nodes.get("styled")!, palette);
+  expect(styledVisual).toEqual({ textAlign: "center", fontWeight: "600", padding: 12 });
+  expect(Object.getPrototypeOf(styledVisual)).toBe(Object.prototype);
+  expect(richVisualStyle(doc.nodes.get("topStyle")!, palette)).toEqual({ flexDirection: "row" });
+
+  const directStyle = JSON.parse(
+    '{"constructor":"x","toString":"y","valueOf":"z","hasOwnProperty":"w","__proto__":{"polluted":true},"borderStyle":"dashed"}',
+  ) as Record<string, unknown>;
+  const directVisual = richVisualStyle(
+    { id: "direct", kind: "text", props: { style: directStyle }, children: [] },
+    palette,
+  );
+  expect(directVisual).toEqual({ borderStyle: "dashed", borderWidth: 1, borderColor: "B" });
+  expect(Object.getPrototypeOf(directVisual)).toBe(Object.prototype);
+});
+
+it("strips prototype-reserved keys from props.style during parsing and layout", async () => {
+  const { richLaidOut } = await import("../richAnswer");
+  const rawSource =
+    '{"version":1,"seq":1,"op":"create","id":"styled","kind":"text","props":{"text":"Safe","style":{"constructor":"x","prototype":"p","__proto__":{"polluted":true},"padding":12}}}\n';
+  const doc = new RichAnswerStream().update(rawSource, true);
+  const parsedStyle = doc.nodes.get("styled")!.props.style as Record<string, unknown>;
+  expect(Object.hasOwn(parsedStyle, "__proto__")).toBe(false);
+  expect(Object.hasOwn(parsedStyle, "constructor")).toBe(false);
+  expect(Object.hasOwn(parsedStyle, "prototype")).toBe(false);
+  expect(parsedStyle).toEqual({ padding: 12 });
+
+  const dynamicStyle = JSON.parse(
+    '{"__proto__":{"polluted":true},"constructor":"x","prototype":"p","padding":{"op":"add","args":[4,8]}}',
+  ) as Record<string, unknown>;
+  const laidOut = richLaidOut(
+    { id: "dyn", kind: "stack", props: { style: dynamicStyle }, children: [] },
+    {},
+  );
+  const laidOutStyle = laidOut.props.style as Record<string, unknown>;
+  expect(Object.hasOwn(laidOutStyle, "__proto__")).toBe(false);
+  expect(Object.hasOwn(laidOutStyle, "constructor")).toBe(false);
+  expect(Object.hasOwn(laidOutStyle, "prototype")).toBe(false);
+  expect(Object.getPrototypeOf(laidOutStyle)).toBe(Object.prototype);
+  expect(richVisualStyle(laidOut, palette)).toEqual({ padding: 12 });
+});
+
+it("ignores non-primitive style and vector values without throwing", () => {
+  const brokenPrimitive = { toString: "x" };
+  const visual = richVisualStyle(
+    {
+      id: "obj",
+      kind: "text",
+      props: {
+        style: {
+          textAlign: brokenPrimitive,
+          fontWeight: brokenPrimitive,
+          padding: 8,
+        },
+      },
+      children: [],
+    },
+    palette,
+  );
+  expect(visual).toEqual({ padding: 8 });
+
+  const vector = richVector(
+    {
+      id: "vec",
+      kind: "svg",
+      props: {
+        viewBox: brokenPrimitive,
+        shapes: [
+          {
+            type: "text",
+            x: 10,
+            y: 20,
+            text: brokenPrimitive,
+            textAnchor: brokenPrimitive,
+            fontWeight: brokenPrimitive,
+            strokeLinecap: brokenPrimitive,
+            strokeLinejoin: brokenPrimitive,
+          },
+        ],
+      },
+      children: [],
+    },
+    palette,
+  );
+  expect(vector).toEqual({
+    viewBox: "0 0 640 360",
+    shapes: [{ type: "text", props: { x: 10, y: 20 }, text: "" }],
+  });
 });
 
 it('resolves only bounded message text and keeps local actions independent', async () => {
@@ -662,6 +765,46 @@ describe('plugin data, tables and call actions', () => {
     expect(richTableRows(table, {})).toEqual([{ [longest]: 1, '项目_id-1': 1 }]);
   });
 
+  it.each(['Unit price', '金额(元)', '完成率%', 'Q1/Q2', 'カタカナ', '프로젝트', 'Größe', 'Имя', 'عمر', '😀'])('keeps the %s column and its values', async (key) => {
+    const { richTableMarkdown } = await import('../richAnswer');
+    const doc = parse({ op: 'create', id: 't', kind: 'table', props: {
+      columns: [{ key }, { key: 'double', value: { op: 'mul', args: [{ ref: `row.${key}` }, 2] } }], rows: [{ [key]: 7 }],
+    } });
+    expect(richTableMarkdown(doc.nodes.get('t')!, richResolvedValues(doc))).toBe(`| ${key} | double |\n| --- | --- |\n| 7 | 14 |`);
+    expect(doc).toMatchObject({ issues: 0, rejectedLines: [], rejectedCount: 0 });
+  });
+
+  it('totals edited columns whose names contain spaces and symbols', async () => {
+    const doc = parse(
+      { op: 'create', id: 'items', kind: 'table', props: { bind: 'rows', columns: [
+        { key: 'Unit price', input: 'number' },
+        { key: '金额(元)', value: { op: 'mul', args: [{ ref: 'row.Unit price' }, 3] } },
+      ] } },
+      { op: 'create', id: 'total', kind: 'stat', props: { value: { op: 'sum', args: [{ ref: 'rows' }, '金额(元)'] } } },
+    );
+    const values = richResolvedValues(doc, { rows: [{ 'Unit price': 2 }, { 'Unit price': 5 }] });
+    expect(values.rows).toEqual([{ 'Unit price': 2, '金额(元)': 6 }, { 'Unit price': 5, '金额(元)': 15 }]);
+    expect(values.total).toBe(21);
+  });
+
+  it('records omitted table columns without marking the answer as malformed', () => {
+    const columns = [{ key: 'ok' }, { key: 'No.' }, { label: 'Missing key' }];
+    const doc = parse(
+      { op: 'create', id: 't', kind: 'table', props: { columns: [{ key: 'ok' }] } },
+      { op: 'patch', id: 't', props: { label: 'Unchanged columns' } },
+      { op: 'patch', id: 't', props: { columns } },
+      { op: 'create', id: 'box', kind: 'stack', props: { children: [{ id: 'inner', kind: 'table', props: { columns } }] } },
+      { op: 'create', id: 'other', kind: 'table', props: { columns } },
+    );
+    const omitted = { reason: 'invalid', field: 'columns[1].key, columns[2].key' };
+    expect(doc.rejectedLines).toEqual([
+      { line: 3, seq: 3, id: 't', ...omitted },
+      { line: 4, seq: 4, id: 'inner', ...omitted },
+      { line: 5, seq: 5, id: 'other', ...omitted },
+    ]);
+    expect(doc).toMatchObject({ issues: 0, rejectedCount: 3 });
+  });
+
   it('exports only own cells and link targets from dynamic rows', async () => {
     const { richTableMarkdown } = await import('../richAnswer');
     const doc = parse({ op: 'create', id: 't', kind: 'table', props: {
@@ -670,6 +813,27 @@ describe('plugin data, tables and call actions', () => {
     const inherited = { 项目: '隐藏', url: 'https://example.com' };
     const items = [Object.create(inherited), Object.assign(Object.create(inherited), { 项目: '校对' })];
     expect(richTableMarkdown(doc.nodes.get('t')!, { items })).toBe('| 项目 |\n| --- |\n|  |\n| 校对 |');
+  });
+
+  it('keeps backslashes and pipes in table headers and cells without shifting adjacent columns', async () => {
+    const { richTableMarkdown } = await import('../richAnswer');
+    const doc = parse({ op: 'create', id: 't', kind: 'table', props: {
+      columns: [
+        { key: 'first', label: '标题\\|列' },
+        { key: 'path', label: '路径\\文件' },
+        { key: 'last', label: '尾列' },
+        { key: 'plain', label: '普通文本' },
+      ],
+      rows: [
+        { first: 'A\\|B', path: 'folder\\item.txt', last: '右侧数据', plain: '普通' },
+        { first: 'C\\\\|D', path: 'line\rbreak', last: 'E\r\nF\nG', plain: 'root\\\\\\\\leaf' },
+      ],
+    } });
+
+    expect(richTableMarkdown(doc.nodes.get('t')!, {})).toBe(String.raw`| 标题\\\|列 | 路径\文件 | 尾列 | 普通文本 |
+| --- | --- | --- | --- |
+| A\\\|B | folder\item.txt | 右侧数据 | 普通 |
+| C\\\\\|D | line break | E F G | root\\\\leaf |`);
   });
 
   it('totals an editable table through calculated columns and ignores a blank new row', async () => {
@@ -767,6 +931,389 @@ describe('plugin data, tables and call actions', () => {
     const restored = new RichInteractionMemory(storage);
     await restored.load();
     expect(restored.get('s').receipt).toEqual({ id: 'PR-1', items: [1, 2] });
+  });
+
+  it('prevents repeat once calls and stale overwrites across two instances sharing storage', async () => {
+    const { RichCallController } = await import('../richAnswer');
+    let saved: string | null = null;
+    let writeCount = 0;
+    const storage = {
+      read: async () => saved,
+      readSync: () => saved,
+      write: async (v: string) => {
+        writeCount += 1;
+        saved = v;
+      },
+      writeSync: (v: string) => {
+        writeCount += 1;
+        saved = v;
+      },
+    };
+    const memoryA = new RichInteractionMemory(storage);
+    const memoryB = new RichInteractionMemory(storage);
+    const controllerA = new RichCallController(memoryA);
+    const controllerB = new RichCallController(memoryB);
+    await memoryA.load();
+    await memoryB.load();
+
+    const request = { plugin: 'p', tool: 'submit_request', args: { qty: 3 } };
+    let pluginCalls = 0;
+    const caller = async () => {
+      pluginCalls += 1;
+      return { ok: true as const, result: { id: `PR-${pluginCalls}` } };
+    };
+
+    await controllerA.call('task:call:run', { stateKey: 'task', result: 'receipt', once: true }, request, caller);
+    expect(pluginCalls).toBe(1);
+    expect(controllerA.state('task:call:run', request).status).toBe('done');
+    const writesAfterA = writeCount;
+
+    await memoryB.flush();
+    memoryB.flushSync();
+    expect(writeCount).toBe(writesAfterA);
+
+    await controllerB.call('task:call:run', { stateKey: 'task', result: 'receipt', once: true }, request, caller);
+    expect(pluginCalls).toBe(1);
+    expect(controllerB.state('task:call:run', request).status).toBe('done');
+    expect(memoryB.get('task').receipt).toEqual({ id: 'PR-1' });
+
+    const memoryC = new RichInteractionMemory(storage);
+    await memoryC.load();
+    memoryC.set('other-task', { note: 'from-c' });
+    await memoryC.flush();
+
+    const memoryD = new RichInteractionMemory(storage);
+    await memoryD.load();
+    memoryD.set('task', { note: 'same-entry-from-d' });
+    memoryD.flushSync();
+
+    const reopened = new RichInteractionMemory(storage);
+    await reopened.load();
+    const reopenedController = new RichCallController(reopened);
+    expect(reopenedController.state('task:call:run', request).status).toBe('done');
+    expect(reopened.get('task')).toEqual({ receipt: { id: 'PR-1' }, note: 'same-entry-from-d' });
+    expect(reopened.get('other-task')).toEqual({ note: 'from-c' });
+  });
+
+  it('executes a once button only once when clicked twice on a single instance', async () => {
+    const { RichCallController } = await import('../richAnswer');
+    let saved: string | null = null;
+    const storage = {
+      read: async () => saved,
+      write: async (v: string) => { saved = v; },
+    };
+    const memory = new RichInteractionMemory(storage);
+    const controller = new RichCallController(memory);
+    const request = { plugin: 'p', tool: 'submit_request', args: { qty: 1 } };
+    let pluginCalls = 0;
+    let markCalled!: () => void;
+    const called = new Promise<void>((resolve) => { markCalled = resolve; });
+    let release!: () => void;
+    const caller = () => {
+      pluginCalls += 1;
+      markCalled();
+      return new Promise<{ ok: true; result: { id: string } }>((resolve) => {
+        release = () => resolve({ ok: true, result: { id: 'PR-1' } });
+      });
+    };
+
+    const first = controller.call('single:call:run', { stateKey: 'single', once: true }, request, caller);
+    await called;
+    const second = controller.call('single:call:run', { stateKey: 'single', once: true }, request, caller);
+    release();
+    await Promise.all([first, second]);
+    await controller.call('single:call:run', { stateKey: 'single', once: true }, request, caller);
+    expect(pluginCalls).toBe(1);
+    expect(controller.state('single:call:run', request).status).toBe('done');
+  });
+
+  it('bounds dirty patches alongside evicted entries when persistence fails', async () => {
+    let saved: string | null = null;
+    let shouldFail = true;
+    let rejectInFlight: ((err: Error) => void) | undefined;
+    let markInFlight!: () => void;
+    const inFlightStarted = new Promise<void>((resolve) => { markInFlight = resolve; });
+    let holdNextWrite = false;
+    const storage = {
+      read: async () => saved,
+      readSync: () => saved,
+      write: async (value: string) => {
+        if (holdNextWrite) {
+          holdNextWrite = false;
+          markInFlight();
+          await new Promise<void>((_, reject) => { rejectInFlight = reject; });
+        }
+        if (shouldFail) throw new Error('quota exceeded');
+        saved = value;
+      },
+      writeSync: (value: string) => {
+        if (shouldFail) throw new Error('quota exceeded');
+        saved = value;
+      },
+    };
+    const memory = new RichInteractionMemory(storage);
+    for (let i = 0; i < 280; i += 1) {
+      memory.set(`entry-${i}`, { v: i });
+      if (i === 100 || i === 279) await memory.flush();
+    }
+    memory.flushSync();
+    const getDirty = () => (memory as unknown as { dirty: Map<string, RichValues> }).dirty;
+    expect(getDirty().size).toBe(256);
+    expect(getDirty().has('entry-0')).toBe(false);
+    expect(getDirty().has('entry-23')).toBe(false);
+    expect(getDirty().has('entry-24')).toBe(true);
+    expect(getDirty().has('entry-279')).toBe(true);
+
+    holdNextWrite = true;
+    const failingFlush = memory.flush();
+    await inFlightStarted;
+    for (let i = 280; i < 300; i += 1) {
+      memory.set(`entry-${i}`, { v: i });
+    }
+    rejectInFlight!(new Error('quota exceeded'));
+    await failingFlush;
+    expect(getDirty().size).toBe(256);
+    expect(getDirty().has('entry-43')).toBe(false);
+    expect(getDirty().has('entry-44')).toBe(true);
+    expect(getDirty().has('entry-299')).toBe(true);
+
+    shouldFail = false;
+    await memory.flush();
+    const restored = new RichInteractionMemory(storage);
+    await restored.load();
+    expect(restored.get('entry-43')).toEqual({});
+    expect(restored.get('entry-44')).toEqual({ v: 44 });
+    expect(restored.get('entry-299')).toEqual({ v: 299 });
+
+    shouldFail = true;
+    const largeMemory = new RichInteractionMemory(storage);
+    const chunk = 'x'.repeat(50_000);
+    for (let i = 0; i < 14; i += 1) {
+      largeMemory.set(`big-${i}`, { payload: chunk });
+    }
+    await largeMemory.flush();
+    const largeDirty = (largeMemory as unknown as { dirty: Map<string, RichValues> }).dirty;
+    expect(JSON.stringify({ version: 1, entries: [...largeDirty] }).length).toBeLessThanOrEqual(524288);
+    expect(largeDirty.has('big-0')).toBe(false);
+    expect(largeDirty.has('big-13')).toBe(true);
+  });
+
+  it('waits for a superseding reload snapshot before resolving load so a persisted send receipt is not resent', async () => {
+    const { RichCallController, RichSubmissionController } = await import('../richAnswer');
+    let persisted = JSON.stringify({
+      version: 1,
+      entries: [['owner:msg:sent', { text: 'Plan: Park' }]],
+    });
+    const pendingReads: Array<(value: string | null) => void> = [];
+    let deferredReads = 2;
+    const storage = {
+      read: () => {
+        if (deferredReads > 0) {
+          deferredReads -= 1;
+          return new Promise<string | null>((resolve) => { pendingReads.push(resolve); });
+        }
+        return Promise.resolve(persisted);
+      },
+      write: async (value: string) => { persisted = value; },
+    };
+    const memory = new RichInteractionMemory(storage);
+    const submissions = new RichSubmissionController(memory);
+    const calls = new RichCallController(memory);
+    let sentCount = 0;
+    const send = async () => {
+      sentCount += 1;
+      return true;
+    };
+
+    const initialLoad = memory.load();
+    const submitting = submissions.submit('owner:msg:sent', 'Plan: Park', send);
+    const calling = calls.call(
+      'owner:msg:call',
+      { stateKey: 'owner:msg', once: true },
+      { plugin: 'p', tool: 'run', args: {} },
+      async () => ({ ok: true, result: { ok: true } }),
+    );
+    expect(pendingReads).toHaveLength(2);
+
+    pendingReads[0](persisted);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(sentCount).toBe(0);
+
+    pendingReads[1](persisted);
+    await Promise.all([initialLoad, submitting, calling]);
+    expect(sentCount).toBe(0);
+    expect(submissions.status('owner:msg:sent', 'Plan: Park')).toBe('sent');
+  });
+
+  it('clears a stale local call failure when an external success receipt is synced while keeping unrelated and retry failures', async () => {
+    const { RichCallController } = await import('../richAnswer');
+    let saved: string | null = null;
+    const storage = {
+      read: async () => saved,
+      write: async (v: string) => { saved = v; },
+    };
+    const memoryA = new RichInteractionMemory(storage);
+    const memoryB = new RichInteractionMemory(storage);
+    const controllerA = new RichCallController(memoryA);
+    const controllerB = new RichCallController(memoryB);
+    await memoryA.load();
+    await memoryB.load();
+
+    const request = { plugin: 'p', tool: 'approve', args: { id: '1' } };
+    await controllerB.call(
+      'task:call:approve',
+      { stateKey: 'task', result: 'receipt', once: true },
+      request,
+      async () => ({ ok: false, message: 'Temporary error' }),
+    );
+    expect(controllerB.state('task:call:approve', request)).toEqual({
+      status: 'failed',
+      error: 'Temporary error',
+    });
+
+    memoryA.set('other-task', { note: 'unrelated' });
+    await memoryA.flush();
+    await memoryB.reload();
+    expect(controllerB.state('task:call:approve', request)).toEqual({
+      status: 'failed',
+      error: 'Temporary error',
+    });
+
+    await controllerA.call(
+      'task:call:approve',
+      { stateKey: 'task', result: 'receipt', once: true },
+      request,
+      async () => ({ ok: true, result: { id: 'APR-1' } }),
+    );
+    await memoryB.reload();
+    expect(controllerB.state('task:call:approve', request)).toEqual({ status: 'done' });
+    expect(memoryB.get('task').receipt).toEqual({ id: 'APR-1' });
+
+    const repeatReq = { plugin: 'p', tool: 'refresh', args: { id: '2' } };
+    await controllerB.call(
+      'task:call:refresh',
+      { stateKey: 'task', once: false },
+      repeatReq,
+      async () => ({ ok: true, result: { v: 1 } }),
+    );
+    expect(controllerB.state('task:call:refresh', repeatReq)).toEqual({ status: 'done' });
+    await controllerB.call(
+      'task:call:refresh',
+      { stateKey: 'task', once: false },
+      repeatReq,
+      async () => ({ ok: false, message: 'Retry failed' }),
+    );
+    expect(controllerB.state('task:call:refresh', repeatReq)).toEqual({
+      status: 'failed',
+      error: 'Retry failed',
+    });
+    memoryA.set('other-task', { note: 'unrelated-2' });
+    await memoryA.flush();
+    await memoryB.reload();
+    expect(controllerB.state('task:call:refresh', repeatReq)).toEqual({
+      status: 'failed',
+      error: 'Retry failed',
+    });
+  });
+
+  it('preserves form input, send receipt and later plugin patches when flushSync interleaves with an async flush read', async () => {
+    const { RichCallController, RichSubmissionController } = await import('../richAnswer');
+    let persisted: string | null = null;
+    const storage = {
+      async read() {
+        return persisted;
+      },
+      readSync() {
+        return persisted;
+      },
+      writeSync(value: string) {
+        persisted = value;
+      },
+      async write(value: string) {
+        persisted = value;
+      },
+    };
+    const memory = new RichInteractionMemory(storage);
+    const submissions = new RichSubmissionController(memory);
+    const calls = new RichCallController(memory);
+    await memory.load();
+
+    let resolveSend!: (accepted: boolean) => void;
+    let markSendStarted!: () => void;
+    const sendStarted = new Promise<void>((resolve) => { markSendStarted = resolve; });
+    let resolveCall!: (outcome: { ok: true; result: unknown }) => void;
+    let markCallStarted!: () => void;
+    const callStarted = new Promise<void>((resolve) => { markCallStarted = resolve; });
+
+    const request = { plugin: 'p', tool: 'approve', args: { id: '9' } };
+    const submitting = submissions.submit('task:sent:send', 'Confirm order', () => {
+      markSendStarted();
+      return new Promise<boolean>((resolve) => { resolveSend = resolve; });
+    });
+    const calling = calls.call(
+      'task:call:run',
+      { stateKey: 'task', result: 'receipt', once: true },
+      request,
+      () => {
+        markCallStarted();
+        return new Promise<{ ok: true; result: unknown }>((resolve) => { resolveCall = resolve; });
+      },
+    );
+    await Promise.all([sendStarted, callStarted]);
+
+    memory.set('task', { note: 'keep-me' });
+    const autoFlush = memory.flush();
+    resolveSend(true);
+    resolveCall({ ok: true, result: { id: 'R-9' } });
+    await Promise.all([autoFlush, submitting, calling]);
+
+    expect(memory.get('task')).toEqual({ note: 'keep-me', receipt: { id: 'R-9' } });
+    expect(submissions.status('task:sent:send', 'Confirm order')).toBe('sent');
+    expect(calls.state('task:call:run', request).status).toBe('done');
+
+    const reopened = new RichInteractionMemory(storage);
+    await reopened.load();
+    expect(reopened.get('task')).toEqual({ note: 'keep-me', receipt: { id: 'R-9' } });
+    expect(new RichSubmissionController(reopened).status('task:sent:send', 'Confirm order')).toBe('sent');
+    expect(new RichCallController(reopened).state('task:call:run', request).status).toBe('done');
+  });
+
+  it('bounds async flush retries when synchronous flushes keep intervening during read', async () => {
+    let persisted: string | null = null;
+    let readCount = 0;
+    let memory!: RichInteractionMemory;
+    const storage = {
+      async read() {
+        readCount += 1;
+        const snapshot = persisted;
+        await Promise.resolve();
+        memory.set('sync-task', { step: readCount });
+        memory.flushSync();
+        memory.set('async-task', { step: readCount });
+        return snapshot;
+      },
+      readSync() {
+        return persisted;
+      },
+      writeSync(value: string) {
+        persisted = value;
+      },
+      async write(value: string) {
+        persisted = value;
+      },
+    };
+    memory = new RichInteractionMemory(storage);
+    memory.set('async-task', { step: 0 });
+    await memory.flush();
+    expect(readCount).toBeLessThanOrEqual(4);
+    const reopened = new RichInteractionMemory({
+      read: async () => persisted,
+      write: async () => {},
+    });
+    await reopened.load();
+    expect(reopened.get('sync-task')).toEqual({ step: readCount });
+    expect(reopened.get('async-task')).toEqual({ step: readCount });
   });
 
   it('projects tables, steps and badges into readable text for channels without components', async () => {
@@ -981,10 +1528,14 @@ describe('rich answer delivery guide', () => {
     for (const [prompt, budget] of [[ANSWER_DELIVERY_PROMPT, 3353], [PI_ANSWER_DELIVERY_PROMPT, 3453], [RICH_ANSWER_GUIDE, 15449]] as const) {
       expect(new TextEncoder().encode(prompt).byteLength).toBeLessThan(budget);
       expect(prompt).toContain('last [客户端说明]');
+      expect(prompt).toContain('progress updates and concise results');
+      expect(prompt).toMatch(/plugin card or view already shows the status or data/i);
+      expect(prompt).toMatch(/do not duplicate it in cindy-ui/i);
     }
     for (const prompt of [ANSWER_DELIVERY_PROMPT, PI_ANSWER_DELIVERY_PROMPT]) {
       expect(prompt).toContain('button: {label,send}');
       expect(prompt).toContain('rich-answers');
+      expect(prompt).toContain('wrap plain prose in text/markdown');
       expect(prompt).not.toContain(RICH_ANSWER_GUIDE);
       expect(prompt.length).toBeLessThan(4_000);
     }
@@ -1083,5 +1634,116 @@ describe('richAnswerText external IM degradation', () => {
   ])('handles %s', async (_label, input, expected) => {
     const { richAnswerText } = await import('../richAnswer');
     expect(richAnswerText(input)).toBe(expected);
+  });
+});
+
+describe('draft frame blocks (cindy-draft)', () => {
+  it('streams unclosed single-paragraph growth progressively before newline or closing fence and preserves blank lines when closed', () => {
+    const prefix = '前言说明。\n\n```cindy-draft title="模拟稿" width=narrow align=justify\n';
+    const chunk1 = prefix + '第一段前半句';
+    const chunk2 = chunk1 + '，不换行继续增长';
+    const chunk3 = chunk2 + '，直到写完第一段。';
+    const full = chunk3 + '\n\n第二段正文，保留段间空行。\n```\n\n后记说明。';
+
+    const p1 = splitRichAnswer(chunk1);
+    expect(p1).toHaveLength(2);
+    expect(p1[0]).toMatchObject({ kind: 'markdown', source: '前言说明。\n\n', complete: true });
+    expect(p1[1]).toMatchObject({
+      kind: 'draft',
+      source: '第一段前半句',
+      complete: false,
+      draft: { title: '模拟稿', width: '52ch', align: 'justify' },
+    });
+
+    const p2 = splitRichAnswer(chunk2);
+    expect(p2[1]).toMatchObject({ kind: 'draft', source: '第一段前半句，不换行继续增长', complete: false });
+
+    const p3 = splitRichAnswer(chunk3);
+    expect(p3[1]).toMatchObject({ kind: 'draft', source: '第一段前半句，不换行继续增长，直到写完第一段。', complete: false });
+
+    const finalParts = splitRichAnswer(full);
+    expect(finalParts).toHaveLength(3);
+    expect(finalParts[0]).toMatchObject({ kind: 'markdown', source: '前言说明。\n\n', complete: true });
+    expect(finalParts[1]).toMatchObject({
+      kind: 'draft',
+      source: '第一段前半句，不换行继续增长，直到写完第一段。\n\n第二段正文，保留段间空行。',
+      complete: true,
+      draft: { title: '模拟稿', width: '52ch', align: 'justify' },
+    });
+    expect(finalParts[1]?.bodyStart).toBe(prefix.length);
+    expect(finalParts[2]).toMatchObject({ kind: 'markdown', source: '\n后记说明。', complete: false });
+
+    expect(hasDraftFrame(full)).toBe(true);
+    expect(hasRichAnswer(full)).toBe(false);
+  });
+
+  it('parses key=value and JSON header attributes safely and ignores unsafe CSS values', () => {
+    expect(parseDraftFrameAttrs('title="关于 \\"Q4\\" 计划" width=medium align=center')).toEqual({
+      title: '关于 "Q4" 计划',
+      width: '68ch',
+      align: 'center',
+    });
+    expect(parseDraftFrameAttrs("title='周报' width=60ch align=right")).toEqual({
+      title: '周报',
+      width: '60ch',
+      align: 'right',
+    });
+    expect(parseDraftFrameAttrs('{"title":"正式函件","width":"640px","align":"justify"}')).toEqual({
+      title: '正式函件',
+      width: '640px',
+      align: 'justify',
+    });
+    expect(parseDraftFrameAttrs('width=5ch align=LEFT')).toEqual({ width: '20ch', align: 'left' });
+    expect(parseDraftFrameAttrs('width=9999px')).toEqual({ width: '1200px' });
+    expect(parseDraftFrameAttrs('width=wide')).toEqual({ width: '82ch' });
+    expect(parseDraftFrameAttrs('width=calc(100vw) align=invalid title=""')).toEqual({});
+    expect(parseDraftFrameAttrs('width="url(https://evil.test)" align="start; color:red"')).toEqual({});
+  });
+
+  it('leaves ordinary code fences and quoted cindy-draft blocks untouched and supports 4-backtick outer draft fences', () => {
+    const ordinary = '```ts\nconst x = 1;\n```\n\n```cindy-draft-example\nnot a draft\n```';
+    expect(hasDraftFrame(ordinary)).toBe(false);
+    expect(splitRichAnswer(ordinary)).toEqual([{ kind: 'markdown', key: 0, source: ordinary, complete: false }]);
+
+    const quoted = '````markdown\n```cindy-draft title="x"\nhello\n```\n````';
+    expect(hasDraftFrame(quoted)).toBe(false);
+    expect(splitRichAnswer(quoted).every((part) => part.kind === 'markdown')).toBe(true);
+
+    const nestedCode = '````cindy-draft title="含代码片段"\n正文\n\n```ts\nconst ok = true;\n```\n````';
+    const parts = splitRichAnswer(nestedCode);
+    expect(parts).toHaveLength(1);
+    expect(parts[0]).toMatchObject({
+      kind: 'draft',
+      complete: true,
+      draft: { title: '含代码片段' },
+      source: '正文\n\n```ts\nconst ok = true;\n```',
+    });
+  });
+
+  it('projects draft body cleanly in richAnswerText and preserves draft fence verbatim in compactRichAnswer', () => {
+    const draftOnly = '前言\n\n```cindy-draft title="标题" width=narrow\n第一段\n\n第二段\n```\n\n后记';
+    expect(richAnswerText(draftOnly)).toBe('前言\n\n第一段\n\n第二段\n\n后记');
+
+    const mixed = draftOnly + '\n\n```cindy-ui\n' + line(1, { op: 'create', id: 'a', kind: 'text', props: { text: '组件' } }) + '```\n';
+    expect(compactRichAnswer(mixed)).toContain('```cindy-draft title="标题" width=narrow\n第一段\n\n第二段\n```');
+  });
+
+  it('ignores inline backtick code spans mentioning cindy-draft at line start without swallowing following blocks', () => {
+    const inlineOnly = '```cindy-draft title="x"``` is the draft syntax.\n\nNext paragraph.';
+    expect(hasDraftFrame(inlineOnly)).toBe(false);
+    expect(splitRichAnswer(inlineOnly)).toEqual([
+      { kind: 'markdown', key: 0, source: inlineOnly, complete: false },
+    ]);
+
+    const followedByReal = `${inlineOnly}\n\n\`\`\`cindy-draft title="Real"\nActual body\n\`\`\``;
+    const parts = splitRichAnswer(followedByReal);
+    expect(parts).toHaveLength(2);
+    expect(parts[0]).toMatchObject({ kind: 'markdown', source: `${inlineOnly}\n\n`, complete: true });
+    expect(parts[1]).toMatchObject({
+      kind: 'draft',
+      source: 'Actual body',
+      complete: true,
+      draft: { title: 'Real' },
+    });
   });
 });

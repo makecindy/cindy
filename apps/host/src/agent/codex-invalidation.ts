@@ -8,9 +8,12 @@ import {
   readInvalidatedSystemCodexAuthMarker,
   restoreInvalidationStateOnStartup,
   shouldSuppressLocalCodexAuth,
+  updateInvalidatedSystemCodexAuthMarkerCredentialScope,
   writeInvalidatedSystemCodexAuthMarker,
   writeUnprovenCodexAuthSuppressionMarker,
 } from '../../../desktop/src/main/maker-host/codex-auth-invalidation.js';
+import { createCodexRecoveryVerifier } from '../../../desktop/src/main/maker-host/codexRecoveryVerificationCore.js';
+import { haveSameStableFileIdentity } from '../../../desktop/src/main/maker-host/localCliCredentialShare.js';
 import { currentCodexCredentialGeneration, parseCodexCredentialGeneration } from '../../../desktop/src/main/maker-host/codexCredentialRead.js';
 import { isNativeProviderAuthBound, isNativeProviderAuthRevoked, unbindNativeProviderAuth } from '../../../desktop/src/main/maker-host/nativeProviderAuthBinding.js';
 import { getActiveAppSession } from '../../../desktop/src/main/appSessionState.js';
@@ -69,6 +72,46 @@ export function detachSuppressedLegacyCodexHardlink(codexHome: string, systemAut
 export function readHostCodexRecoveryRequirement(codexHome: string, systemAuthPath?: string | null): { reason: string; credentialScope: CredentialScope } | null {
   const restored = restoreInvalidationStateOnStartup(codexHome, markerSystemPath(codexHome, systemAuthPath), path.join(codexHome, 'auth.json'));
   return restored.recoveryRequiredReason ? { reason: restored.recoveryRequiredReason, credentialScope: restored.credentialScope ?? 'unknown' } : null;
+}
+
+export function finalizeHostCodexLoginRecoveryScope(codexHome: string, systemAuthPath?: string | null): boolean {
+  const marker = readInvalidatedSystemCodexAuthMarker(codexHome);
+  if (!marker || isDurableDisconnectMarker(marker)) return true;
+  let finalizedScope: CredentialScope = 'instance-isolated';
+  if (systemAuthPath) {
+    try {
+      const localAuth = path.join(codexHome, 'auth.json');
+      if (haveSameStableFileIdentity(fs.statSync(localAuth, { bigint: true }), fs.statSync(systemAuthPath, { bigint: true }))) {
+        finalizedScope = 'system-shared';
+      }
+    } catch {
+    }
+  }
+  if (marker.credentialScope === finalizedScope) return true;
+  const updated = updateInvalidatedSystemCodexAuthMarkerCredentialScope(codexHome, finalizedScope);
+  if (!updated) log.error('failed to persist finalized Codex recovery credential scope', { credentialScope: finalizedScope });
+  return updated;
+}
+
+export function createHostCodexRecoveryVerifier(options: {
+  codexHome: string;
+  systemAuthPath?: string | null;
+  isCurrent(): boolean;
+  isProfileHeld(): boolean;
+  loginInProgress(): boolean;
+  logoutInProgress(): boolean;
+}) {
+  return createCodexRecoveryVerifier({
+    codexHome: options.codexHome,
+    getSystemAuthPath: () => markerSystemPath(options.codexHome, options.systemAuthPath),
+    readPendingRecovery: () => readHostCodexRecoveryRequirement(options.codexHome, options.systemAuthPath),
+    isBlocked: () => !options.isCurrent()
+      || options.isProfileHeld()
+      || options.loginInProgress()
+      || options.logoutInProgress()
+      || !isNativeProviderAuthBound('openai'),
+    onError: (message, details) => log.error(message, details),
+  });
 }
 
 export async function invalidateHostCodexLogin(input: {

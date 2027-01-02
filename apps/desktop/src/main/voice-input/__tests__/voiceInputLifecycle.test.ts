@@ -28,8 +28,10 @@ const m = vi.hoisted(() => {
   }
   return {
     deferred, plan, plans, providers, Provider, owner: 'owner-a', boundary: false, muted: false,
-    offlineEnabled: false, offlineReady: false, cloud: true, serviceReady: true,
+    offlineEnabled: false, offlineAlwaysLocal: false, offlineReady: false, offlineSupported: true, cloud: true, serviceReady: true,
     localEngine: null as null | { warm: ReturnType<typeof vi.fn>; transcribe: ReturnType<typeof vi.fn> },
+    warmOffline: vi.fn(async () => {}),
+    refinerReadinessGate: null as null | { entered: ReturnType<typeof deferred>; release: ReturnType<typeof deferred> },
     cancelOfflineDownload: vi.fn(), releaseOfflineEngine: vi.fn(),
     settingsUpdated: null as null | ((before: { offlineAsrEnabled: boolean; offlineAsrAlwaysLocal: boolean }, after: { offlineAsrEnabled: boolean; offlineAsrAlwaysLocal: boolean }) => void),
     supportedContextFields: [] as string[],
@@ -38,6 +40,7 @@ const m = vi.hoisted(() => {
     gatewayKey: null as string | null,
     standaloneKey: null as string | null,
     providerKey: null as string | null,
+    providerUpstream: 'https://relay.example.invalid/v1',
     selectCustomAsr: false,
     customAsr: undefined as VoiceInputCustomAsrConfig | undefined,
     isOverlaySender: false,
@@ -77,7 +80,15 @@ vi.mock('../../utility-model/resolveAuxiliaryModelChain.js', () => ({ getEffecti
 vi.mock('../../utility-model/oneShotCandidates.js', () => ({ isProviderModelRouteDisabled: () => false,
   isUtilityRouteDisabled: () => false, isUtilityRoutePaymentRequired: () => false, requestUtilityText: vi.fn() }));
 vi.mock('../../maker-host/index.js', () => ({ getMaker: vi.fn() }));
-vi.mock('../../maker-host/auth-adapters.js', () => ({ desktopCodexAuthAdapter: {}, readOwnerScopedXdGatewayKey: () => m.gatewayKey }));
+vi.mock('../../maker-host/auth-adapters.js', () => ({ desktopCodexAuthAdapter: {
+  getState: async () => {
+    if (m.refinerReadinessGate) {
+      m.refinerReadinessGate.entered.resolve();
+      await m.refinerReadinessGate.release.promise;
+    }
+    return { authenticated: true };
+  },
+}, readOwnerScopedXdGatewayKey: () => m.gatewayKey }));
 vi.mock('../../maker-host/runtime-configs.js', () => ({ claudeUpstreamEndpoint: () => m.gatewayUrl }));
 vi.mock('../../appCapabilities.js', () => ({ getAppCapabilities: () => ({ canUseCindyAccountServices: m.cloud }) }));
 vi.mock('../../secrets/providerSecretStore.js', () => ({ getProviderSecretStore: () => ({ get: () => m.standaloneKey }), readCustomProviderKey: () => m.providerKey }));
@@ -90,7 +101,7 @@ vi.mock('../../maker-host/active-catalog.js', () => ({
       auth: { method: 'apiKey' },
       routing: {
         codex: {
-          upstream: 'https://relay.example.invalid/v1',
+          upstream: m.providerUpstream,
           wireProtocol: 'openai-responses',
           authStrategy: 'api-key-header',
         },
@@ -117,7 +128,7 @@ vi.mock('../CindyVoiceSessionClient.js', () => ({ CINDY_MANAGED_REFINER_PROVIDER
     supportsRefinementContextField(field: string) { return m.supportedContextFields.includes(field); }
   }, isCindyVoiceServiceReady: () => m.serviceReady }));
 vi.mock('../VoiceInputModelSelection.js', () => ({
-  getVoiceInputModelSelection: () => ({ asrProvider: m.selectCustomAsr ? 'custom-realtime-asr' : 'litellm-volcengine-sauc-asr', refinerProvider: 'codex-gpt-5.4-mini', serviceMode: 'cindy', customAsr: m.customAsr }),
+  getVoiceInputModelSelection: () => ({ asrProvider: m.selectCustomAsr ? 'custom-realtime-asr' : 'litellm-volcengine-sauc-asr', refinerProvider: 'codex-gpt-5.4-mini', refinerProviderChain: ['codex-gpt-5.4-mini'], serviceMode: 'cindy', customAsr: m.customAsr }),
   voiceInputModelSelectionSignature: () => 'fixed', effectiveVoiceInputServiceMode: () => m.cloud ? 'cindy' : 'byok',
   voiceInputAsrChainForServiceMode: () => m.selectCustomAsr
     ? ['custom-realtime-asr', 'litellm-batch'] : ['litellm-volcengine-sauc-asr'],
@@ -125,13 +136,14 @@ vi.mock('../VoiceInputModelSelection.js', () => ({
   setVoiceInputModelSelection: vi.fn(), validateVoiceInputCustomAsrConfig: vi.fn(),
 }));
 vi.mock('../VoiceInputDataStore.js', () => ({ registerVoiceInputDataStoreIpc: vi.fn(),
-  voiceInputDataStore: { getSettings: () => ({ speakerFilterEnabled: false, offlineAsrEnabled: m.offlineEnabled }), updateSettings: vi.fn(), onSettingsUpdated: (callback: typeof m.settingsUpdated) => { m.settingsUpdated = callback; } } }));
+  voiceInputDataStore: { getSettings: () => ({ speakerFilterEnabled: false, offlineAsrEnabled: m.offlineEnabled, offlineAsrAlwaysLocal: m.offlineAlwaysLocal }), updateSettings: vi.fn(), onSettingsUpdated: (callback: typeof m.settingsUpdated) => { m.settingsUpdated = callback; } } }));
 vi.mock('../speaker/index.js', () => ({ registerVoiceSpeakerFilterIpc: vi.fn(), getSpeakerFilterService: () => ({ createGate: () => undefined }) }));
 vi.mock('../local-asr/index.js', () => ({
   registerVoiceLocalAsrIpc: vi.fn(),
   getLocalAsrService: () => ({
-    supported: true,
-    isReady: () => m.offlineReady,
+    supported: m.offlineSupported,
+    isReady: () => m.offlineSupported && m.offlineReady,
+    warm: m.warmOffline,
     cancelDownload: m.cancelOfflineDownload,
     releaseEngine: m.releaseOfflineEngine,
     ...(m.localEngine ? { getEngine: () => m.localEngine } : {}),
@@ -181,6 +193,10 @@ vi.mock('../VoiceInputProviderHealth.js', () => ({ orderVoiceInputProvidersByHea
 
 import { canGlobalVoiceInputOverlayStartDictation, onVoiceInputReadinessChanged, prewarmVoiceInputProvider, registerVoiceInputIpc, transcribeVoiceInputAudioFile } from '../index.js';
 import { systemAudioMuteGuard } from '../SystemAudioMuteGuard.js';
+import { prewarmLiteLlmRefinerEndpoint } from '../LiteLlmTextModelClient.js';
+import { prewarmCodexResponsesEndpoint } from '../CodexResponsesTextModelClient.js';
+import { prewarmRealtimeAsrWebSocketSession } from '../RealtimeAsrWebSocketProvider.js';
+import { VOICE_INPUT_LOCAL_MODEL_UNAVAILABLE_MESSAGE } from '../../../shared/voiceInputErrors.js';
 
 let nextId = 100;
 let windows: ReturnType<typeof createWindowEvent>[];
@@ -206,8 +222,12 @@ beforeEach(() => {
   m.cloud = true;
   m.serviceReady = true;
   m.offlineEnabled = false;
+  m.offlineAlwaysLocal = false;
   m.offlineReady = false;
+  m.offlineSupported = true;
   m.localEngine = null;
+  m.warmOffline.mockClear();
+  m.refinerReadinessGate = null;
   m.cancelOfflineDownload.mockClear();
   m.releaseOfflineEngine.mockClear();
   m.supportedContextFields = [];
@@ -218,6 +238,7 @@ beforeEach(() => {
   m.standaloneKey = null;
   m.outboundFetch.mockReset();
   m.providerKey = null;
+  m.providerUpstream = 'https://relay.example.invalid/v1';
   m.isOverlaySender = false;
   m.isTrustedTopLevelSender = false;
   m.overlayTarget = null;
@@ -294,6 +315,36 @@ describe('registered main dictation lifecycle (#6656)', () => {
     expect(event.sender.send).toHaveBeenCalledWith('voice-input:event', expect.objectContaining({
       type: 'error', message: expect.stringContaining('gateway'),
     }));
+  });
+
+  it('keeps a reused provider base path that already has its own version prefix', async () => {
+    const event = windowEvent();
+    m.cloud = false;
+    m.selectCustomAsr = true;
+    m.providerUpstream = 'https://open.bigmodel.cn/api/paas/v4';
+    m.providerKey = 'provider-test-key';
+    m.customAsr = {
+      protocol: 'openai-http-batch',
+      websocketUrl: '',
+      model: 'glm-asr-2512',
+      providerId: 'configured-relay',
+    };
+    m.outboundFetch.mockImplementation(async () => Response.json({ text: 'spoken' }));
+
+    await expect(invoke('test-connection', event)).resolves.toMatchObject({ ok: true });
+    expect(m.outboundFetch).toHaveBeenLastCalledWith(
+      'https://open.bigmodel.cn/api/paas/v4/audio/transcriptions',
+      expect.objectContaining({ headers: { Authorization: 'Bearer provider-test-key' } }),
+    );
+
+    m.outboundFetch.mockClear();
+    await expect(start(event)).resolves.toMatchObject({ ok: true });
+    m.listeners.get('voice-input:audio')!(event, { pcm16k: new ArrayBuffer(320) });
+    await invoke('stop', event);
+    expect(m.outboundFetch).toHaveBeenCalledExactlyOnceWith(
+      'https://open.bigmodel.cn/api/paas/v4/audio/transcriptions',
+      expect.objectContaining({ headers: { Authorization: 'Bearer provider-test-key' } }),
+    );
   });
 
   it('uses the gateway credential for built-in HTTP transcription', async () => {
@@ -950,5 +1001,218 @@ describe('registered main dictation lifecycle (#6656)', () => {
     });
     expect(JSON.stringify(m.logWarn.mock.calls)).not.toContain('raw upstream socket error');
     await invoke('cancel', event);
+  });
+});
+
+describe('dictation that must stay on this computer', () => {
+  beforeEach(() => {
+    m.offlineEnabled = true;
+    m.offlineAlwaysLocal = true;
+    vi.mocked(prewarmLiteLlmRefinerEndpoint).mockClear();
+    vi.mocked(prewarmCodexResponsesEndpoint).mockClear();
+    vi.mocked(prewarmRealtimeAsrWebSocketSession).mockClear();
+  });
+
+  it.each([true, false])('refuses to start without the local model (cloud=%s)', async (cloud) => {
+    m.cloud = cloud;
+    m.selectCustomAsr = !cloud;
+    m.customAsr = cloud ? undefined : { protocol: 'openai-http-batch', websocketUrl: 'https://relay.example.invalid/v1', model: 'whisper-1' };
+    m.standaloneKey = 'standalone-test-key';
+    const event = windowEvent();
+    plan().connect.resolve();
+
+    await expect(invoke('start', event, { refinementEnabled: cloud })).resolves.toEqual({
+      ok: false,
+      error: VOICE_INPUT_LOCAL_MODEL_UNAVAILABLE_MESSAGE,
+      authErrorReason: undefined,
+    });
+    m.listeners.get('voice-input:audio')!(event, { pcm16k: new ArrayBuffer(320) });
+    await invoke('stop', event);
+    expect(m.providers).toHaveLength(0);
+    expect(m.outboundFetch).not.toHaveBeenCalled();
+    await expect(invoke('get-readiness', event)).resolves.toMatchObject({
+      ok: false, provider: 'local-sherpa-onnx', failureReason: 'local-asr-model-unavailable',
+    });
+  });
+
+  it.each([true, false])('opens no connection ahead of dictation without the local model (cloud=%s)', async (cloud) => {
+    m.cloud = cloud;
+    const event = windowEvent();
+    plan().connect.resolve();
+    await invoke('prewarm', event, { refinementEnabled: true });
+    await invoke('press-prewarm', event, { refinementEnabled: true });
+    await prewarmVoiceInputProvider({ pressTriggered: true });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(m.providers).toHaveLength(0);
+    expect(prewarmLiteLlmRefinerEndpoint).not.toHaveBeenCalled();
+    expect(prewarmCodexResponsesEndpoint).not.toHaveBeenCalled();
+    expect(prewarmRealtimeAsrWebSocketSession).not.toHaveBeenCalled();
+  });
+
+  it('stops before connecting when the model disappears after a ready check', async () => {
+    m.offlineReady = true;
+    const event = windowEvent();
+    await expect(invoke('get-readiness', event)).resolves.toMatchObject({ ok: true });
+    m.offlineReady = false;
+    plan().connect.resolve();
+    await expect(start(event)).resolves.toMatchObject({ ok: false, error: VOICE_INPUT_LOCAL_MODEL_UNAVAILABLE_MESSAGE });
+    expect(m.providers).toHaveLength(0);
+  });
+
+  it('explains a model that disappears during dictation and keeps the audio local', async () => {
+    m.offlineReady = true;
+    const event = windowEvent();
+    const local = plan();
+    local.connect.resolve();
+    local.disposed.resolve();
+    await expect(start(event)).resolves.toMatchObject({ ok: true });
+    expect(m.providers).toHaveLength(1);
+    expect(m.providers[0].candidates?.map(({ kind }) => kind)).toEqual(['local-sherpa-onnx']);
+    m.offlineReady = false;
+    m.providers[0].flushAudio.mockRejectedValueOnce(new Error('The offline voice model is not downloaded yet.'));
+    await invoke('stop', event);
+    expect(event.sender.send).toHaveBeenCalledWith('voice-input:event', expect.objectContaining({
+      type: 'error', message: VOICE_INPUT_LOCAL_MODEL_UNAVAILABLE_MESSAGE,
+    }));
+    expect(m.providers).toHaveLength(1);
+  });
+
+  it('keeps the original error when the local model is ready', async () => {
+    m.offlineReady = true;
+    const event = windowEvent();
+    const local = plan();
+    local.connect.resolve();
+    local.disposed.resolve();
+    await expect(start(event)).resolves.toMatchObject({ ok: true });
+    m.providers[0].flushAudio.mockRejectedValueOnce(new Error('local recognizer crashed'));
+    await invoke('stop', event);
+    expect(event.sender.send).toHaveBeenCalledWith('voice-input:event', expect.objectContaining({
+      type: 'error', message: 'local recognizer crashed',
+    }));
+  });
+
+  it('drops a cloud connection opened before the setting was switched on', async () => {
+    m.offlineAlwaysLocal = false;
+    const event = windowEvent();
+    const warmup = plan();
+    warmup.connect.resolve();
+    warmup.disposed.resolve();
+    await invoke('press-prewarm', event, { refinementEnabled: false });
+    await warmup.started.promise;
+    m.offlineAlwaysLocal = true;
+    m.settingsUpdated!({ offlineAsrEnabled: true, offlineAsrAlwaysLocal: false }, { offlineAsrEnabled: true, offlineAsrAlwaysLocal: true });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(m.providers[0].dispose).toHaveBeenCalledOnce();
+  });
+
+  it('does not open a cloud connection when the setting is switched on while a press resolves', async () => {
+    m.offlineAlwaysLocal = false;
+    plan().connect.resolve();
+    const pressing = invoke('press-prewarm', windowEvent(), { refinementEnabled: false });
+    m.offlineAlwaysLocal = true;
+    await pressing;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(m.providers).toHaveLength(0);
+  });
+
+  it('uses only this computer while the model is ready', async () => {
+    m.offlineReady = true;
+    m.warmOffline = vi.fn(async () => {});
+    const event = windowEvent();
+    const local = plan();
+    local.connect.resolve();
+    local.disposed.resolve();
+    await prewarmVoiceInputProvider({ pressTriggered: true });
+    expect(m.warmOffline).toHaveBeenCalledOnce();
+    expect(m.providers).toHaveLength(0);
+    await expect(start(event)).resolves.toMatchObject({ ok: true });
+    expect(m.providers[0].candidates?.map(({ kind }) => kind)).toEqual(['local-sherpa-onnx']);
+  });
+
+  it('keeps the cloud candidate in fallback mode while the local model is ready', async () => {
+    m.offlineAlwaysLocal = false;
+    m.offlineReady = true;
+    const cloud = plan();
+    cloud.connect.resolve();
+    cloud.disposed.resolve();
+    await expect(start(windowEvent())).resolves.toMatchObject({ ok: true });
+    expect(m.providers[0].candidates?.map(({ kind }) => kind)).toEqual([
+      'litellm-volcengine-sauc-asr',
+      'local-sherpa-onnx',
+    ]);
+  });
+
+  it.each([
+    ['off', false, false],
+    ['fallback', true, true],
+  ] as const)('stops if %s changes to always-local while providers are preparing', async (_name, offlineEnabled, offlineReady) => {
+    m.cloud = false;
+    m.gatewayKey = 'gateway-test-key';
+    m.offlineEnabled = offlineEnabled;
+    m.offlineAlwaysLocal = false;
+    m.offlineReady = offlineReady;
+    m.refinerReadinessGate = { entered: m.deferred(), release: m.deferred() };
+    const pending = invoke('start', windowEvent(), { refinementEnabled: true });
+    let entered = false;
+    await Promise.race([
+      m.refinerReadinessGate.entered.promise.then(() => { entered = true; }),
+      pending.then((result: unknown) => {
+        if (!entered) throw new Error(`start finished before provider readiness: ${JSON.stringify(result)}`);
+        return new Promise<never>(() => {});
+      }),
+    ]);
+    try {
+      m.offlineEnabled = true;
+      m.offlineAlwaysLocal = true;
+      m.offlineReady = true;
+      m.settingsUpdated!({ offlineAsrEnabled: offlineEnabled, offlineAsrAlwaysLocal: false }, { offlineAsrEnabled: true, offlineAsrAlwaysLocal: true });
+      m.refinerReadinessGate.release.resolve();
+      await expect(pending).resolves.toEqual({ ok: false, error: 'Voice input mode changed while starting.' });
+      expect(m.providers).toHaveLength(0);
+      expect(m.outboundFetch).not.toHaveBeenCalled();
+    } finally {
+      m.refinerReadinessGate.release.resolve();
+    }
+  });
+
+  it('stops with the local-model message if providers finish preparing after local-only becomes blocked', async () => {
+    m.cloud = false;
+    m.gatewayKey = 'gateway-test-key';
+    m.offlineEnabled = false;
+    m.offlineAlwaysLocal = false;
+    m.refinerReadinessGate = { entered: m.deferred(), release: m.deferred() };
+    const pending = invoke('start', windowEvent(), { refinementEnabled: true });
+    let entered = false;
+    await Promise.race([
+      m.refinerReadinessGate.entered.promise.then(() => { entered = true; }),
+      pending.then((result: unknown) => {
+        if (!entered) throw new Error(`start finished before provider readiness: ${JSON.stringify(result)}`);
+        return new Promise<never>(() => {});
+      }),
+    ]);
+    try {
+      m.offlineEnabled = true;
+      m.offlineAlwaysLocal = true;
+      m.offlineReady = false;
+      m.settingsUpdated!({ offlineAsrEnabled: false, offlineAsrAlwaysLocal: false }, { offlineAsrEnabled: true, offlineAsrAlwaysLocal: true });
+      m.refinerReadinessGate.release.resolve();
+      await expect(pending).resolves.toEqual({ ok: false, error: VOICE_INPUT_LOCAL_MODEL_UNAVAILABLE_MESSAGE });
+      expect(m.providers).toHaveLength(0);
+    } finally {
+      m.refinerReadinessGate.release.resolve();
+    }
+  });
+
+  it.each([
+    ['only offline recognition is on', () => { m.offlineAlwaysLocal = false; }],
+    ['offline recognition is off', () => { m.offlineEnabled = false; }],
+    ['this system has no offline recognition', () => { m.offlineSupported = false; }],
+  ])('keeps using the voice service when %s', async (_name, configure) => {
+    configure();
+    const cloud = plan();
+    cloud.connect.resolve();
+    cloud.disposed.resolve();
+    await expect(start(windowEvent())).resolves.toMatchObject({ ok: true });
+    expect(m.providers[0].candidates?.map(({ kind }) => kind)).toEqual(['litellm-volcengine-sauc-asr']);
   });
 });

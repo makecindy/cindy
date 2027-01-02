@@ -3,7 +3,16 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import type { HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
+import { getDeviceLinkInvokeContext } from '../../../../desktop/src/main/device-link/invoke-context.js';
 import { gitChildEnv, runGit } from '../../../../desktop/src/main/git-review/gitRunner.js';
+import {
+  assertNoSelectedRepoPath,
+  captureValidatedReviewRepoIdentity,
+  parseOptionalRepoPath,
+  revalidateSelectedReviewRepo,
+  runReadOnlyGitProbe,
+  type ValidatedReviewRepoIdentity,
+} from '../../../../desktop/src/main/git-review/multiRepoCore.js';
 import { parseSessionId } from '../../../../desktop/src/main/git-review/readCore.js';
 import type { ReviewScope } from '../../../../desktop/src/main/git-review/types.js';
 import {
@@ -18,10 +27,20 @@ import { holdError, type createHostWriteAdmission } from '../profile-hold.js';
 import { captureSessionControlLease, type SessionControlAdmission } from '../session-control-admission.js';
 
 export const GIT_REVIEW_SOURCE_WRITES = [
-  'git-review:discard-all', 'git-review:discard-file', 'git-review:discard-hunk', 'git-review:push',
+  'git-review:discard-all', 'git-review:discard-all:v3',
+  'git-review:discard-file', 'git-review:discard-file:v3',
+  'git-review:discard-hunk', 'git-review:discard-hunk:v2',
+  'git-review:push', 'git-review:push:v2',
 ] as const;
 
 export type GitReviewSourceWrite = (typeof GIT_REVIEW_SOURCE_WRITES)[number];
+
+const MULTI_REPO_SOURCE_WRITES: Readonly<Record<string, string>> = {
+  'git-review:discard-all:v3': 'git-review:discard-all',
+  'git-review:discard-file:v3': 'git-review:discard-file',
+  'git-review:discard-hunk:v2': 'git-review:discard-hunk',
+  'git-review:push:v2': 'git-review:push',
+};
 
 export interface GitReviewWriteSources {
   readonly sessionControl: SessionControlAdmission | undefined;
@@ -49,6 +68,8 @@ interface PreparedWrite {
   readonly db: CurrentDbClientSnapshot;
   readonly binding: SessionBinding;
   readonly managedWorktreePath: string | null;
+  readonly repoPath: string | null;
+  readonly repoIdentity: ValidatedReviewRepoIdentity | null;
   readonly scope: ReviewScope;
   readonly gitDir: string;
   readonly commonDir: string;
@@ -132,6 +153,16 @@ export function bindGitReviewWriteSource(sources: () => GitReviewWriteSources) {
     if (!live || live.remoteHostId !== null || !isDeepStrictEqual(live, entry.binding)) writerChanged();
     const managed = (await sources().getWorktree().getForSession(sessionId, entry.ownerStamp, entry.db))?.path ?? null;
     if (managed !== entry.managedWorktreePath) writerChanged();
+    if (entry.repoPath) {
+      if (!entry.repoIdentity) writerChanged();
+      await revalidateSelectedReviewRepo(sessionId, entry.repoPath, entry.repoIdentity, {
+        getSessionRow: async () => ({ id: sessionId, ...live }),
+        getManagedWorktreePath: () => managed,
+        resolveSessionDir: () => throwIpcError('INTERNAL', 'Unexpected session dir lookup'),
+        git: runReadOnlyGitProbe,
+        isDeviceLink: () => Boolean(getDeviceLinkInvokeContext()),
+      });
+    }
   });
   const review = createGitReviewReadOperation({
     getWorktree: () => sources().getWorktree(),
@@ -172,22 +203,23 @@ export function bindGitReviewWriteSource(sources: () => GitReviewWriteSources) {
     return { owner, lease, assertHold, assertRecipient };
   }
 
-  async function resolve(sessionId: string, push: boolean, ctx: HostIpcHandlerContext) {
+  async function resolve(sessionId: string, push: boolean, repoPath: string | null, ctx: HostIpcHandlerContext) {
     const db = getCurrentDbClientSnapshot();
     const bindingBefore = readSessionBinding(db, sessionId);
     if (!db || !bindingBefore || bindingBefore.remoteHostId !== null) {
       if (bindingBefore?.remoteHostId) throwIpcError('PRECONDITION_FAILED', 'SSH workspace review is view-only');
       writerChanged();
     }
-    const target = await review(ctx, 'git', () => ({ sessionId }), async (input, deps) => {
+    const target = await review(ctx, 'git', () => ({ sessionId, ...(repoPath ? { repoPath } : {}) }), async (input, deps) => {
       const scope = await deps.resolveScope(input.sessionId);
       if (scope.disabledReason || !scope.repoRoot) throwIpcError('PRECONDITION_FAILED', scope.disabledMessage ?? 'git review is unavailable');
       const repo = fs.realpathSync.native(scope.repoRoot);
       const [gitDir, commonDir] = (await runGit(['rev-parse', '--absolute-git-dir', '--git-common-dir'], { cwd: repo }))
         .stdout.split(/\r?\n/);
       if (!gitDir || !commonDir) throwIpcError('PRECONDITION_FAILED', 'Git review writer or repository changed');
+      const repoIdentity = repoPath ? await captureValidatedReviewRepoIdentity(repo, runGit) : null;
       return {
-        scope, repo, gitDir: fs.realpathSync.native(gitDir), commonDir: fs.realpathSync.native(path.resolve(repo, commonDir)),
+        scope, repo, repoIdentity, gitDir: fs.realpathSync.native(gitDir), commonDir: fs.realpathSync.native(path.resolve(repo, commonDir)),
       };
     }, 'SSH workspace review is view-only').then(async resolved => ({
       ...resolved, destination: push ? await resolveDestination(resolved.scope, resolved.repo) : undefined,
@@ -201,11 +233,11 @@ export function bindGitReviewWriteSource(sources: () => GitReviewWriteSources) {
     return { ...target, db, binding: bindingAfter, managedWorktreePath };
   }
 
-  async function run(channel: GitReviewSourceWrite, sessionId: string, payload: unknown, ctx: HostIpcHandlerContext,
+  async function run(baseChannel: string, sessionId: string, repoPath: string | null, payload: unknown, ctx: HostIpcHandlerContext,
     admission: ReturnType<typeof admit>) {
     admission.assertRecipient();
     admission.assertHold();
-    const target = await resolve(sessionId, channel === 'git-review:push', ctx);
+    const target = await resolve(sessionId, baseChannel === 'git-review:push', repoPath, ctx);
     admission.assertRecipient();
     admission.assertHold();
     if (prepared.has(sessionId)) writerChanged();
@@ -223,11 +255,13 @@ export function bindGitReviewWriteSource(sources: () => GitReviewWriteSources) {
     prepared.set(sessionId, {
       owner: admission.owner.dataOwnerId!, generation: admission.owner.ownerGeneration, ownerStamp: ctx.owner,
       db: target.db, binding: target.binding, managedWorktreePath: target.managedWorktreePath,
+      repoPath,
+      repoIdentity: target.repoIdentity,
       scope: target.scope, gitDir: target.gitDir, commonDir: target.commonDir, lease,
       ...(target.destination ? { destination: target.destination } : {}),
     });
     try {
-      const result = await writes.write(channel, payload);
+      const result = await writes.write(baseChannel, payload);
       admission.assertRecipient();
       return result;
     } finally {
@@ -236,13 +270,22 @@ export function bindGitReviewWriteSource(sources: () => GitReviewWriteSources) {
   }
 
   async function serialized(channel: GitReviewSourceWrite, payload: unknown, ctx: HostIpcHandlerContext) {
+    const baseChannel = MULTI_REPO_SOURCE_WRITES[channel] ?? channel;
+    const allowRepoPath = Object.hasOwn(MULTI_REPO_SOURCE_WRITES, channel);
+    if (!allowRepoPath) {
+      assertNoSelectedRepoPath(payload, 'INVALID_PARAMS', 'repoPath requires versioned channel');
+    }
+    const repoPath =
+      allowRepoPath && payload && typeof payload === 'object' && !Array.isArray(payload)
+        ? parseOptionalRepoPath(payload as Record<string, unknown>)
+        : null;
     const sessionId = parseSessionId(payload);
     const admission = admit(ctx);
     ctx.registerReplyCheck?.(() => {
       try { admission.assertRecipient(); return true; } catch { return false; }
     });
     const operation = (tails.get(sessionId) ?? Promise.resolve()).catch(() => undefined)
-      .then(() => run(channel, sessionId, payload, ctx, admission));
+      .then(() => run(baseChannel, sessionId, repoPath, payload, ctx, admission));
     const tail = operation.catch(() => undefined);
     tails.set(sessionId, tail);
     void tail.then(() => { if (tails.get(sessionId) === tail) tails.delete(sessionId); });
