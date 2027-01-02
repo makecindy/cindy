@@ -62,6 +62,9 @@ export default {
     'health-worktree-locked': {
       about: 'Paused worktree cleanup blocked by a Git lock file names the cause and recovery guidance',
     },
+    'health-missed-once': {
+      about: 'A missed one-time automation without a task offers run now, change time or skip at the top of the Inbox',
+    },
     'health-automation-quota': {
       about: 'Blocked automations surface shared subscription quota cause, earliest reset time, and one-click Resolve with AI action',
     },
@@ -167,6 +170,15 @@ export default {
         await page.locator('[data-inbox-scroller]').getAttribute('data-last-health-action'),
         '/settings?tab=storage',
       );
+      return;
+    }
+    if (ui.case === 'health-missed-once') {
+      const strip = page.getByTestId('inbox-environment-health');
+      await strip.waitFor();
+      for (const key of ['runNow', 'reschedule', 'drop']) {
+        assert.ok(await strip.getByRole('button', { name: await ui.t(`scheduler.missedOnce.${key}`), exact: true }).isVisible());
+      }
+      await ui.capture('health-missed-once');
       return;
     }
     if (ui.case === 'health-automation-quota') {

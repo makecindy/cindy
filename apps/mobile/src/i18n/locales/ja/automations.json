@@ -144,6 +144,7 @@
       "session": "タスク {{id}}",
       "unknownTime": "時刻不明",
       "status": {
+        "missed": "未実行",
         "running": "実行中",
         "success": "成功",
         "failed": "失敗",

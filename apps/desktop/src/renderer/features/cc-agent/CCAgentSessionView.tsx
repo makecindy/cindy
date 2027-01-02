@@ -32,7 +32,7 @@ import { formatSessionDuration } from '@/lib/sessionDurationFormat';
 import { shouldShowOpenPathError } from '../../../shared/openPathResult';
 import { remoteAppNotRunningI18nKey } from '../../../shared/remoteAppNotRunning';
 import { workingDirEquals } from '../../../shared/workingDir';
-import { shouldShowFailedScheduleNotice } from '@cindy/maker-shared/schedule-model';
+import { isMissedOnceRunId, shouldShowFailedScheduleNotice } from '@cindy/maker-shared/schedule-model';
 import { useQuestionDecisionInFlight } from '@/lib/questionDecisionsInFlight';
 import {
   hasBlockingQueueInteractionLock,
@@ -2919,11 +2919,17 @@ function CCAgentSessionContent({
         messages,
       );
 
-  const unreadFailedScheduleRunIds =
+  const allUnreadFailedScheduleRunIds =
     scheduleSessionInfo?.unreadFailedRunIds ?? EMPTY_UNREAD_FAILED_RUN_IDS;
+  const unreadFailedScheduleRunIds = useMemo(
+    () => allUnreadFailedScheduleRunIds.filter((id) => !isMissedOnceRunId(id)),
+    [allUnreadFailedScheduleRunIds],
+  );
   useReadFailedScheduleRuns(unreadFailedScheduleRunIds, viewVisible && historyLoaded, remoteDeviceId ?? undefined, sessionId);
-  const currentUnreadFailedRunId =
-    scheduleSessionInfo?.latestUnreadFailedRunId ?? unreadFailedScheduleRunIds[0];
+  const latestUnreadFailedRunId = scheduleSessionInfo?.latestUnreadFailedRunId;
+  const currentUnreadFailedRunId = isMissedOnceRunId(latestUnreadFailedRunId)
+    ? unreadFailedScheduleRunIds.at(-1)
+    : latestUnreadFailedRunId ?? unreadFailedScheduleRunIds[0];
   const markCurrentUnreadFailedScheduleRun = useCallback(async (): Promise<boolean> => {
     if (!currentUnreadFailedRunId) return true;
     const { failed, firstError, refreshResult } = await markScheduleRunsReadAndSync([currentUnreadFailedRunId], remoteDeviceId ?? undefined);
@@ -7436,6 +7442,7 @@ function CCAgentSessionContent({
                   sessionId={sessionId}
                   latestFailedRun={scheduleSessionInfo.latestFailedRun}
                   remote={rightSidebarDeviceLinkDeviceId !== null}
+                  deviceId={rightSidebarDeviceLinkDeviceId}
                   allowAiResolve={canDiagnoseError}
                   onDiagnose={canDiagnoseError ? handleDiagnoseError : undefined}
                   style={{ width: '100%' }}

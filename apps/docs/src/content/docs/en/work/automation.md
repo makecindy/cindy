@@ -39,6 +39,16 @@ Expand **Error Details** to see the original error. Select **Diagnose** to inclu
 
 If you see `MODULE_NOT_FOUND` or `Cannot find module`, compare the path in the error with the automation’s working directory. A missing file can stop the check even when another warning appears first. If several automations share a name, check each path and pause only the one you confirm points to a retired workspace.
 
+## A one-time automation missed its time
+
+An automation that runs only once does not move to next year when its time passes without a run. This usually happens because the computer was off or Cindy was not open. The next time you open Cindy, the linked session moves to **Pending** in the inbox and shows which run was missed.
+
+- **Run it now**: start the run right away. If the session is busy, it does not start; try again when the session is free.
+- **Change time**: pick a new date and time within the next year.
+- **Skip it**: cancel this run. The conversation in the session is not affected.
+
+On desktop, an automation without a linked session shows this at the top of **Pending**.
+
 ## Will an automation still run after I archive its task?
 
 Yes. Archiving hides the task. The linked automation restores it the next time it runs. If the run finishes quietly and you haven't interacted with the task, Cindy puts it back in the archive with its original archive time. To stop runs temporarily, pause the automation in Automations.

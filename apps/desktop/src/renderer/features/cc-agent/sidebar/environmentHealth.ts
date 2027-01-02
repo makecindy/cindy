@@ -2,7 +2,9 @@ import {
   activeScheduleFailures,
   readPrecheckContext,
   classifyScheduleFailureReason,
+  formatMissedOnceTime,
   formatSubscriptionResetTime,
+  isMissedOnceRunId,
   isScheduleFailureSupersededBySession,
   isScheduleModelOverloaded,
   type ScheduleFailureReasonCategory,
@@ -23,6 +25,7 @@ export type EnvironmentHealthAlertKind =
   | 'gitlab-auth'
   | 'auxiliary-model'
   | 'automation-stalled'
+  | 'automation-missed'
   | 'worktree-recycle';
 
 export type EnvironmentHealthSeverity = 'error' | 'warning';
@@ -30,7 +33,8 @@ export type EnvironmentHealthSeverity = 'error' | 'warning';
 export type EnvironmentHealthAction =
   | { type: 'open-github-connect' }
   | { type: 'navigate'; path: string }
-  | { type: 'resolve-automations-with-ai'; failures: readonly AutomationFailureContext[] };
+  | { type: 'resolve-automations-with-ai'; failures: readonly AutomationFailureContext[] }
+  | { type: 'answer-missed-run'; scheduleId: string; runId: string; plannedAt: number };
 
 export interface EnvironmentHealthReasonSegment {
   labelKey: string;
@@ -87,6 +91,7 @@ export interface AuxiliaryHealthInput {
 
 export interface EnvironmentHealthSessionInput extends ScheduleSessionProgress {
   id: string;
+  archived?: boolean;
 }
 
 export interface EnvironmentHealthInputs {
@@ -342,6 +347,23 @@ export function buildEnvironmentHealthAlerts(
       inputs.scheduleSessions && inputs.scheduleSessions.length > 0
         ? new Map(inputs.scheduleSessions.map((session) => [session.id, session]))
         : null;
+    for (const run of scheduleRuns) {
+      if (run.status !== 'failed' || !isMissedOnceRunId(run.runId)) continue;
+      if (run.sessionId && (!scheduleSessionById || scheduleSessionById.get(run.sessionId)?.archived === false)) continue;
+      const plannedAt = run.firedAt ?? 0;
+      alerts.push({
+        id: `automation-missed:${run.runId}`,
+        kind: 'automation-missed',
+        severity: 'warning',
+        fingerprint: `automation-missed:${run.runId}`,
+        titleKey: 'chat.unreadFailedScheduleBanner.missedOnce',
+        titleParams: { time: formatMissedOnceTime(plannedAt, inputs.locale) },
+        descriptionKey: 'scheduler.missedOnce.detail',
+        descriptionParams: { name: run.scheduleName },
+        actionLabelKey: 'scheduler.missedOnce.runNow',
+        action: { type: 'answer-missed-run', scheduleId: run.scheduleId, runId: run.runId, plannedAt },
+      });
+    }
     const brokenBySchedule = new Map<string, ScheduleSidebarIndexRun>();
     for (const run of scheduleRuns) {
       if (run.scheduleStatus !== 'active') continue;

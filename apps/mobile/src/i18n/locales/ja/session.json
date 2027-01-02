@@ -178,6 +178,12 @@
     "runAgain": "前回の実行は未確認です。もう一度実行すると重複する可能性があります。続けますか？"
   },
   "failedScheduleNotice": {
+    "missedOnce": "{{time}} の自動実行が行われませんでした",
+    "missedOnceDetail": "「{{name}}」は予定の時刻に実行されませんでした。Cindy が起動していなかった可能性があります。",
+    "missedOnceRun": "今すぐ実行",
+    "missedOnceReschedule": "日時を変更",
+    "missedOnceDrop": "実行しない",
+    "missedOnceBusy": "タスクが実行中のため、開始しませんでした。終わってからもう一度お試しください。",
     "modelCatalogUnconfirmed": "モデル一覧を確認できませんでした。選択したモデルは保持されています。モデル一覧を更新して再試行してください。",
     "actionScheduled": "この操作に対するタスクの許可が失効しました。次の実行は予定されています。",
     "actionExpired": "この操作に対するタスクの許可が失効しました。自動化の直近の実行結果を確認してください。",

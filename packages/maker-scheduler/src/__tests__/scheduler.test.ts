@@ -10058,6 +10058,338 @@ describe('interval phase preservation and pr-status watch concurrency guard', ()
     await local.scheduler.stop();
   });
 
+  describe('one-time schedules missed while the scheduler was away', () => {
+    const CST = 'Asia/Shanghai';
+    const at = (iso: string) => Date.parse(`${iso}+08:00`);
+    const planned = at('2026-12-29T15:05:00');
+    const nextYear = at('2027-12-29T15:05:00');
+    const seed = (storage: InMemoryStorage, over: Partial<Schedule> = {}) => {
+      const row: Schedule = {
+        id: 'once', name: 'Check numbers', prompt: 'p', kind: 'cron', cronExpr: '5 15 29 12 *', timezone: CST,
+        recurring: false, manual: false, agentKind: 'claude-code', workspaceKind: 'project', useWorktree: false,
+        notify: { desktop: false, feishu: false }, status: 'active', targetSessionId: 'bound-task',
+        createdAt: at('2026-12-28T15:05:10'), updatedAt: at('2026-12-28T15:05:10'), nextFireAt: planned, ...over,
+      };
+      storage.schedules.set(row.id, row);
+      return row;
+    };
+    const startAt = async (now: string | number, over?: Partial<Schedule>) => {
+      const storage = new InMemoryStorage();
+      const clock = new FakeClock();
+      clock.setTo(typeof now === 'string' ? at(now) : now);
+      seed(storage, over);
+      const local = makeHarness({ storage, clock });
+      await local.scheduler.start();
+      await local.scheduler.tick();
+      return { ...local, storage, clock };
+    };
+
+    it.each([
+      ['date, still holding its original time', {}, planned],
+      ['date, already moved to next year by an older version', { nextFireAt: nextYear }, planned],
+      ['date, moved to next year and renamed afterwards',
+        { nextFireAt: nextYear, updatedAt: at('2027-01-02T10:24:00') }, planned],
+      ['date, claimed by a process that died before the run was saved', { nextFireAt: undefined }, planned],
+      ['date, held back while its task was busy', { nextFireAt: planned + 60_000 }, planned],
+      ['daily time picked as "once"', { cronExpr: '5 15 * * *' }, planned],
+      ['countdown', { intervalMs: 86_400_000 - 10_000 }, planned],
+    ] as const)('ends and reports the run instead of moving it on: %s', async (_name, over, expectedAt) => {
+      const now = at('2027-01-02T12:00:00');
+      const { scheduler, storage, fireCalls } = await startAt(now, over);
+      expect(fireCalls).toHaveLength(0);
+      expect(await storage.get('once')).toMatchObject({ status: 'expired', nextFireAt: undefined });
+      const runs = await storage.listRuns('once');
+      expect(runs).toEqual([expect.objectContaining({
+        status: 'failed', firedAt: expectedAt, finishedAt: now, sessionId: 'bound-task',
+        errorMsg: expect.stringMatching(/^\[SCHEDULE_ONCE_MISSED\] /),
+      })]);
+      expect(runs[0]!.readAt).toBeUndefined();
+      await scheduler.stop();
+    });
+
+    it.each([
+      ['a date still ahead', { cronExpr: '0 10 9 1 *', nextFireAt: at('2027-01-09T10:00:00') }],
+      ['a date close to a year ahead, created after this year\'s date', {
+        nextFireAt: nextYear, createdAt: at('2026-12-30T09:00:00'), updatedAt: at('2026-12-30T09:00:00') }],
+      ['an old schedule whose date was changed to an upcoming one', {
+        cronExpr: '0 10 9 1 *', nextFireAt: at('2027-01-09T10:00:00'),
+        createdAt: at('2026-01-01T09:00:00'), updatedAt: at('2026-12-20T09:00:00') }],
+      ['a retry still waiting for its busy task', {
+        cronExpr: '0 12 2 1 *', nextFireAt: at('2027-01-02T12:01:00'),
+        createdAt: at('2027-01-01T09:00:00'), updatedAt: at('2027-01-01T09:00:00') }],
+    ] as const)('leaves %s alone', async (_name, over) => {
+      const { scheduler, storage } = await startAt('2027-01-02T12:00:30', over);
+      expect(await storage.get('once')).toMatchObject({ status: 'active', nextFireAt: over.nextFireAt });
+      expect(await storage.listRuns('once')).toEqual([]);
+      await scheduler.stop();
+    });
+
+    it('still runs a date or countdown that is only minutes late', async () => {
+      for (const over of [{}, { intervalMs: 86_400_000 - 10_000 }]) {
+        const { scheduler, storage, fireCalls } = await startAt(planned + 60_000, over);
+        await vi.waitFor(() => expect(fireCalls).toHaveLength(1));
+        expect((await storage.listRuns('once')).map(run => run.status)).toEqual(['success']);
+        await scheduler.stop();
+      }
+    });
+
+    it('reports the same miss once across instances and restarts', async () => {
+      const storage = new InMemoryStorage();
+      const clock = new FakeClock();
+      clock.setTo(at('2027-01-02T12:00:00'));
+      seed(storage);
+      const a = makeHarness({ storage, clock });
+      const b = makeHarness({ storage, clock });
+      await Promise.all([a.scheduler.start(), b.scheduler.start()]);
+      await Promise.all([a.scheduler.stop(), b.scheduler.stop()]);
+      const c = makeHarness({ storage, clock });
+      await c.scheduler.start();
+      expect(await storage.listRuns('once')).toHaveLength(1);
+      expect((await storage.get('once'))?.status).toBe('expired');
+      await c.scheduler.stop();
+    });
+
+    it('withdraws the report when the user picks a new time while it is being written', async () => {
+      const storage = new InMemoryStorage();
+      const clock = new FakeClock();
+      clock.setTo(at('2027-01-02T12:00:00'));
+      seed(storage);
+      const rescheduled = at('2027-01-09T10:00:00');
+      const insertRun = storage.insertRun.bind(storage);
+      vi.spyOn(storage, 'insertRun').mockImplementation(async (run) => {
+        const saved = await insertRun(run);
+        seed(storage, { cronExpr: '0 10 9 1 *', nextFireAt: rescheduled, updatedAt: clock.now() });
+        return saved;
+      });
+      const local = makeHarness({ storage, clock });
+      await local.scheduler.start();
+      expect(await storage.get('once')).toMatchObject({ status: 'active', nextFireAt: rescheduled });
+      expect(await storage.listRuns('once')).toEqual([]);
+      await local.scheduler.stop();
+    });
+
+    it('runs at a newly chosen time, including after a catch-up attempt failed', async () => {
+      let fail = true;
+      const storage = new InMemoryStorage();
+      const clock = new FakeClock();
+      clock.setTo(at('2027-01-02T12:00:00'));
+      seed(storage);
+      const local = makeHarness({ storage, clock, runnerImpl: async () => {
+        if (fail) throw new Error('model offline');
+        return { sessionId: 'bound-task' };
+      } });
+      await local.scheduler.start();
+      await local.scheduler.runNow('once');
+      expect((await storage.listRuns('once')).map(run => [run.status, run.errorMsg])).toEqual([
+        ['failed', 'model offline'],
+        ['skipped', expect.stringContaining('SCHEDULE_ONCE_MISSED')],
+      ]);
+      expect((await storage.get('once'))?.status).toBe('expired');
+
+      const nextFireAt = at('2027-01-03T09:00:00');
+      expect(await local.scheduler.update('once', { cronExpr: '0 9 3 1 *' }))
+        .toMatchObject({ status: 'active', nextFireAt });
+      await local.scheduler.stop();
+
+      fail = false;
+      const restarted = makeHarness({ storage, clock });
+      await restarted.scheduler.start();
+      expect(await storage.get('once')).toMatchObject({ status: 'active', nextFireAt });
+      clock.setTo(nextFireAt);
+      await restarted.scheduler.tick();
+      await vi.waitFor(() => expect(restarted.fireCalls).toHaveLength(1));
+      expect((await storage.get('once'))?.status).toBe('expired');
+      await restarted.scheduler.stop();
+    });
+
+    it('keeps a far-off date picked on a never-run schedule once older versions no longer move dates', async () => {
+      const { scheduler, storage, fireCalls } = await startAt('2027-01-06T12:00:00', {
+        cronExpr: '5 15 30 12 *', updatedAt: at('2027-01-05T09:00:00'), nextFireAt: at('2027-12-30T15:05:00'),
+      });
+      expect(fireCalls).toHaveLength(0);
+      expect(await storage.get('once')).toMatchObject({ status: 'active', nextFireAt: at('2027-12-30T15:05:00') });
+      expect(await storage.listRuns('once')).toEqual([]);
+      await scheduler.stop();
+    });
+
+    it('keeps a deliberate next-year choice after the miss was reported', async () => {
+      const { scheduler, storage, clock } = await startAt('2027-01-02T12:00:00');
+      await scheduler.update('once', { cronExpr: '0 9 3 1 *' });
+      clock.advance(60_000);
+      await scheduler.update('once', { cronExpr: '5 15 29 12 *' });
+      await scheduler.stop();
+      const restarted = makeHarness({ storage, clock });
+      await restarted.scheduler.start();
+      expect(await storage.get('once')).toMatchObject({ status: 'active', nextFireAt: nextYear });
+      await restarted.scheduler.stop();
+    });
+
+    it('keeps a date picked after the miss even when it falls just short of a year ahead', async () => {
+      const { scheduler, storage, clock } = await startAt('2027-01-02T12:00:00');
+      clock.advance(60_000);
+      await scheduler.update('once', { cronExpr: '5 15 30 12 *' });
+      await scheduler.stop();
+      const restarted = makeHarness({ storage, clock });
+      await restarted.scheduler.start();
+      await restarted.scheduler.tick();
+      expect(restarted.fireCalls).toHaveLength(0);
+      expect(await storage.get('once')).toMatchObject({
+        status: 'active', nextFireAt: at('2027-12-30T15:05:00'),
+      });
+      expect((await storage.listRuns('once')).map(run => run.firedAt)).toEqual([planned]);
+      await restarted.scheduler.stop();
+    });
+
+    it('keeps the same day next year when that is the new time picked', async () => {
+      const { scheduler, storage, clock } = await startAt('2027-01-02T12:00:00');
+      clock.advance(60_000);
+      const saved = await scheduler.update('once', {
+        cronExpr: '5 15 29 12 *', timezone: CST, recurring: false, manual: false, intervalMs: undefined,
+      });
+      expect(saved).toMatchObject({ status: 'active', nextFireAt: nextYear });
+      await scheduler.stop();
+      const restarted = makeHarness({ storage, clock });
+      await restarted.scheduler.start();
+      expect(await storage.get('once')).toMatchObject({ status: 'active', nextFireAt: nextYear });
+      expect((await storage.listRuns('once')).map(run => run.status)).toEqual(['skipped']);
+      await restarted.scheduler.stop();
+    });
+
+    it('keeps a date just short of a year ahead that was picked after the schedule had run', async () => {
+      const { scheduler, storage, clock, fireCalls } = await startAt(planned);
+      expect(fireCalls).toHaveLength(1);
+      clock.setTo(at('2027-01-02T12:00:00'));
+      await scheduler.update('once', { cronExpr: '5 15 30 12 *' });
+      await scheduler.stop();
+      const restarted = makeHarness({ storage, clock });
+      await restarted.scheduler.start();
+      expect(await storage.get('once')).toMatchObject({ status: 'active', nextFireAt: at('2027-12-30T15:05:00') });
+      expect((await storage.listRuns('once')).map(run => run.status)).toEqual(['success']);
+      await restarted.scheduler.stop();
+    });
+
+    it('reports a second miss that an older version moved on after the first was rescheduled', async () => {
+      const { scheduler, storage, clock } = await startAt('2027-01-02T12:00:00');
+      clock.advance(60_000);
+      await scheduler.update('once', { cronExpr: '30 9 4 1 *' });
+      await scheduler.stop();
+      await storage.update('once', { nextFireAt: at('2028-01-04T09:30:00') });
+      clock.setTo(at('2027-01-05T12:00:00'));
+      const restarted = makeHarness({ storage, clock });
+      await restarted.scheduler.start();
+      expect(await storage.get('once')).toMatchObject({ status: 'expired', nextFireAt: undefined });
+      expect((await storage.listRuns('once')).map(run => [run.firedAt, run.status])).toEqual([
+        [at('2027-01-04T09:30:00'), 'failed'], [planned, 'skipped'],
+      ]);
+      await restarted.scheduler.stop();
+    });
+
+    it('does not bring a missed date back when only the name is saved with the same timing', async () => {
+      const { scheduler, storage } = await startAt('2027-01-02T12:00:00');
+      const saved = await scheduler.update('once', { name: 'Renamed', cronExpr: '5 15 29 12 *', timezone: CST });
+      expect(saved).toMatchObject({ status: 'expired', nextFireAt: undefined });
+      expect((await storage.listRuns('once')).map(run => run.status)).toEqual(['failed']);
+      await scheduler.stop();
+    });
+
+    it('catches up on request without bringing the schedule back', async () => {
+      const { scheduler, storage, fireCalls } = await startAt('2027-01-02T12:00:00');
+      await scheduler.runNow('once');
+      expect(fireCalls).toHaveLength(1);
+      expect((await storage.listRuns('once')).map(run => run.status)).toEqual(['success', 'skipped']);
+      expect(await storage.get('once')).toMatchObject({ status: 'expired', nextFireAt: undefined });
+      await scheduler.stop();
+    });
+
+    it('stops asking as soon as the catch-up run starts, and keeps asking when the task was busy', async () => {
+      const storage = new InMemoryStorage();
+      const clock = new FakeClock();
+      clock.setTo(at('2027-01-02T12:00:00'));
+      seed(storage);
+      let busy = true;
+      const finish = Promise.withResolvers<void>();
+      const { scheduler } = makeHarness({ storage, clock, runnerImpl: async (_schedule, ctx) => {
+        if (busy) return { sessionId: '', deferred: true };
+        ctx.onTurnActive?.('bound-task');
+        await finish.promise;
+        return { sessionId: 'bound-task' };
+      } });
+      await scheduler.start();
+      const missed = async () => (await storage.listRuns('once')).find(run => run.firedAt === planned)?.status;
+
+      expect(await scheduler.runNow('once')).toMatchObject({ deferred: true });
+      expect(await missed()).toBe('failed');
+
+      busy = false;
+      const run = scheduler.runNow('once');
+      await vi.waitFor(async () => expect(await missed()).toBe('skipped'));
+      finish.resolve();
+      await run;
+      await scheduler.stop();
+    });
+
+    it('keeps asking when a detached catch-up run is deferred after it was accepted', async () => {
+      const storage = new InMemoryStorage();
+      const clock = new FakeClock();
+      clock.setTo(at('2027-01-02T12:00:00'));
+      seed(storage);
+      let attempts = 0;
+      const { scheduler } = makeHarness({ storage, clock, runnerImpl: async () => {
+        attempts += 1;
+        return { sessionId: '', deferred: true };
+      } });
+      await scheduler.start();
+      const missed = async () => (await storage.listRuns('once')).find(run => run.firedAt === planned)?.status;
+
+      const accepted = await scheduler.runNow('once', { returnOnAccept: true });
+      expect(accepted.runId).toBeTruthy();
+      await vi.waitFor(() => expect(attempts).toBe(1));
+      await vi.waitFor(async () => expect(await storage.listRuns('once')).toHaveLength(1));
+      expect(await missed()).toBe('failed');
+      await scheduler.stop();
+    });
+
+    it('settles the miss when a detached catch-up run finishes without reporting a turn', async () => {
+      const storage = new InMemoryStorage();
+      const clock = new FakeClock();
+      clock.setTo(at('2027-01-02T12:00:00'));
+      seed(storage);
+      const { scheduler } = makeHarness({ storage, clock, runnerImpl: async () => ({ sessionId: 'bound-task' }) });
+      await scheduler.start();
+      await scheduler.runNow('once', { returnOnAccept: true });
+      await vi.waitFor(async () => {
+        const run = (await storage.listRuns('once')).find(item => item.firedAt === planned);
+        expect(run?.status).toBe('skipped');
+      });
+      await scheduler.stop();
+    });
+
+    it('keeps the miss in the history, settled, once a new time is set', async () => {
+      const { scheduler, storage } = await startAt('2027-01-02T12:00:00');
+      const reported = (await storage.get('once'))!;
+      expect(reported.updatedAt).toBe(at('2027-01-02T12:00:00'));
+      await scheduler.update('once', { name: 'Renamed' });
+      expect((await storage.listRuns('once')).map(run => run.status)).toEqual(['failed']);
+      await scheduler.update('once', { cronExpr: '0 9 3 1 *' });
+      expect((await storage.listRuns('once')).map(run => [run.status, run.firedAt])).toEqual([['skipped', planned]]);
+      await scheduler.stop();
+    });
+
+    it('reports a date that passed while paused when it is resumed', async () => {
+      const { scheduler, storage } = await startAt('2027-01-02T12:00:00', { status: 'paused' });
+      expect(await storage.listRuns('once')).toEqual([]);
+      expect(await scheduler.resume('once')).toMatchObject({ status: 'expired', nextFireAt: undefined });
+      expect((await storage.listRuns('once')).map(run => run.firedAt)).toEqual([planned]);
+      await scheduler.stop();
+    });
+
+    it('resumes a paused time without a date at its next occurrence', async () => {
+      const { scheduler } = await startAt('2027-01-02T12:00:00', { status: 'paused', cronExpr: '5 15 * * *' });
+      expect(await scheduler.resume('once')).toMatchObject({ status: 'active', nextFireAt: at('2027-01-02T15:05:00') });
+      await scheduler.stop();
+    });
+  });
+
   it('startup misfire grace deduplicates catch-up across two instances sharing storage', async () => {
     const fireAt = Date.UTC(2026, 11, 2, 9, 0, 0);
     const storage = new InMemoryStorage();

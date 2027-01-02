@@ -178,6 +178,12 @@
     "runAgain": "前次未獲回執，再行或致重複。仍要執行乎？"
   },
   "failedScheduleNotice": {
+    "missedOnce": "{{time}} 之自運已誤",
+    "missedOnceDetail": "「{{name}}」屆時未行，多因彼時 Cindy 未啟。",
+    "missedOnceRun": "即補行",
+    "missedOnceReschedule": "易時",
+    "missedOnceDrop": "不復行",
+    "missedOnceBusy": "任務方忙，此番未補。俟其暇再試。",
     "modelCatalogUnconfirmed": "模型清單暫未能核實。已保留所選模型，可刷新清單後重試。",
     "actionScheduled": "這次操作的任務授權已失效。下一輪仍會按計畫執行。",
     "actionExpired": "這次操作的任務授權已失效。請查看自動化最近一次執行的結果。",

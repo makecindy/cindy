@@ -84,7 +84,8 @@ import { PaneChromeFrame, PaneContentSlide, PaneReadableWidth, useSessionPaneMot
 import { nativeComposerAvailable, nativeComposerEarlyEditsAvailable } from '@/session/ComposerNativeInput';
 import { getActiveMobileSessionRealm } from '@/config/env';
 import { FailedScheduleNotice } from '@/session/FailedScheduleNotice';
-import { shouldShowFailedScheduleNotice, type FailedScheduleRunSnapshot } from '@cindy/maker-shared/schedule-model';
+import { MissedOnceNotice } from '@/session/MissedOnceNotice';
+import { isMissedOnceRunId, shouldShowFailedScheduleNotice, type FailedScheduleRunSnapshot } from '@cindy/maker-shared/schedule-model';
 import {
   armSafetyRefusalAutoRetry,
   clearStagedSafetyRefusalInEpisode,
@@ -2885,6 +2886,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       }
       void withTransientRemoteRetry(() => markSessionScheduleRunsRead(maker, sessionId, deviceId, isActive, {
         archived: sessionArchivedForSchedule,
+        keepMissedUnread: true,
         onIndex: (index) => {
           const entry = index.get(sessionId);
           const run = entry?.latestFailedRun;
@@ -2909,6 +2911,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     });
     return () => { active = false; cancel(); };
   }, [appStateActive, connectionEpoch, deviceId, invoke, maker, remoteHistoryAvailable, scheduleEventSnapshot.sessionIndexVersion, scheduleNoticeSource, sessionArchivedForSchedule, sessionId, sessionSourceForSchedule]));
+  const handleMissedOnceAnswered = useCallback((runId: string) => {
+    setScheduleFailure((current) => current?.run?.runId === runId ? { source: current.source, run: undefined } : current);
+  }, []);
   useFocusEffect(useCallback(() => {
     if (!appStateActive || !remoteHistoryAvailable || !completedRunId || !deviceId || !sessionId) return;
     const owner = getMobileAuthOwner();
@@ -16026,7 +16031,13 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                           continuationPending: tailContinuationInFlight || sessionStarting,
                           error: !!inputProjection.error, credentialWait: !!inputProjection.credentialSwitchWait,
                           streaming: isSessionStreaming, running: remoteSessionRunning,
-                        }) && scheduleFailure?.run ? (
+                        }) && scheduleFailure?.run ? isMissedOnceRunId(scheduleFailure.run.runId) ? (
+                          <MissedOnceNotice key={`${scheduleNoticeSource}:${scheduleFailure.run.runId}`}
+                            run={scheduleFailure.run}
+                            schedule={deviceId && !isSharedTaskPeer(deviceId) && !isDeviceAccessRevoked && !sessionManagedByHost
+                              ? maker.schedule : undefined}
+                            onAnswered={handleMissedOnceAnswered} />
+                        ) : (
                           <FailedScheduleNotice key={scheduleNoticeSource}
                             source={scheduleNoticeSource} run={scheduleFailure.run}
                             onOpenAutomation={deviceId && !isSharedTaskPeer(deviceId) && !isDeviceAccessRevoked && !sessionManagedByHost

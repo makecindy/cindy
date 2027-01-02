@@ -181,6 +181,12 @@
     "runAgain": "La dernière exécution reste à confirmer. La relancer risque de créer un doublon. Continuer ?"
   },
   "failedScheduleNotice": {
+    "missedOnce": "Exécution automatique manquée : {{time}}",
+    "missedOnceDetail": "« {{name}} » ne s’est pas exécutée à l’heure, généralement parce que Cindy n’était pas ouvert.",
+    "missedOnceRun": "Exécuter maintenant",
+    "missedOnceReschedule": "Changer l’heure",
+    "missedOnceDrop": "Ne pas exécuter",
+    "missedOnceBusy": "La tâche est occupée, l’exécution n’a pas démarré. Réessayez quand elle sera disponible.",
     "modelCatalogUnconfirmed": "Impossible de confirmer la liste des modèles. Votre modèle sélectionné a été conservé. Actualisez la liste des modèles et réessayez.",
     "actionScheduled": "L’autorisation pour cette action a expiré. La prochaine exécution reste programmée.",
     "actionExpired": "L’autorisation de la tâche pour cette action a expiré. Consultez la dernière exécution de l’automatisation.",

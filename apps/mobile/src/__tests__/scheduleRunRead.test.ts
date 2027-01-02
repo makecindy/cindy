@@ -299,3 +299,21 @@ it('shares the cached index with the notice and ignores a late result after leav
   expect(onIndex.mock.calls[0][0].get('session-1')).toMatchObject({ latestFailedRun: { runId: 'r', firedAt: 1 } });
   expect(markRunRead).toHaveBeenCalledWith('r');
 });
+
+it('leaves a missed one-time run unread when a task is merely opened, but not when the user marks it read', async () => {
+  resetScheduleIndexThrottleForTesting();
+  resetMobileRemoteReadReplayForTests();
+  const missed = { id: 'once-missed-sched-1-5', scheduleId: 'sched-1', sessionId: 'session-1', status: 'failed', firedAt: 5 };
+  const mark = vi.fn(async () => undefined);
+  const maker = makerWith([missed, { ...missed, id: 'ordinary', firedAt: 1 }], mark);
+  const opened = await markSessionScheduleRunsRead(maker, 'session-1', 'dev-missed', () => true, { keepMissedUnread: true });
+  expect(opened).not.toContain(missed.id);
+  expect(mark).not.toHaveBeenCalledWith(missed.id);
+  expect(getOptimisticallyReadMobileRunIds('dev-missed').has(missed.id)).toBe(false);
+  await markSessionScheduleRunsRead(maker, 'session-1', 'dev-missed');
+  expect(mark).toHaveBeenCalledWith(missed.id);
+  const terminal = (runId: string) => projectScheduleEvent({
+    type: 'failed', scheduleId: 'sched-1', runId, sessionId: 'session-1',
+  } as never);
+  expect(unreadRunIdFromProjection(terminal(missed.id), 'session-1')).toBeNull();
+});

@@ -3,6 +3,7 @@ import { AlertTriangle, ChevronDown, ChevronRight, CircleAlert, Sparkles, X } fr
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { Tip } from '@/components/ui/tooltip';
+import { MissedOnceActions } from '@/features/scheduler/components/MissedOnceActions';
 import { cn } from '@/lib/utils';
 import type { EnvironmentHealthAction, EnvironmentHealthAlert } from './environmentHealth';
 
@@ -35,6 +36,17 @@ function AlertActionButtons({
   onAction: (action: EnvironmentHealthAction, alert: EnvironmentHealthAlert) => void;
 }) {
   const { t } = useTranslation();
+  if (alert.action.type === 'answer-missed-run') {
+    return (
+      <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+        <MissedOnceActions
+          scheduleId={alert.action.scheduleId}
+          runId={alert.action.runId}
+          plannedAt={alert.action.plannedAt}
+        />
+      </div>
+    );
+  }
   const isAiAction = alert.action.type === 'resolve-automations-with-ai';
   return (
     <div className="mt-1.5 flex flex-wrap items-center gap-1.5">

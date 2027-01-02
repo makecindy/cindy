@@ -178,6 +178,12 @@
     "runAgain": "上次运行尚未确认。再次运行可能会执行两次，仍要继续吗？"
   },
   "failedScheduleNotice": {
+    "missedOnce": "错过了 {{time}} 的自动运行",
+    "missedOnceDetail": "「{{name}}」到时间没有运行，通常是因为当时 Cindy 没有打开。",
+    "missedOnceRun": "现在补跑",
+    "missedOnceReschedule": "改时间",
+    "missedOnceDrop": "不跑了",
+    "missedOnceBusy": "任务正忙，这次没有补跑。等它空下来再试。",
     "modelCatalogUnconfirmed": "暂时无法确认模型列表。已保留你选择的模型，可刷新模型列表后重试。",
     "actionScheduled": "这次操作的任务授权已失效。下一轮仍会按计划运行。",
     "actionExpired": "这次操作的任务授权已失效。请查看自动化最近一次运行的结果。",

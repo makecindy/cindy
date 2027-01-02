@@ -10,6 +10,7 @@ import { ErrorNotice } from '@/components/ui/error-notice';
 import {
   classifyScheduleFailure,
   classifyScheduleFailureReason,
+  isMissedOnceRunId,
   isOneTimeModelRebuildFailure,
   isScheduleActionExpired,
   isScheduleModelAccessDenied,
@@ -40,6 +41,7 @@ import { confirmSessionOrigin } from '@/features/device-link/confirmSessionOrigi
 import { resolveSessionRoute } from '@/lib/orcaSessionIdentity';
 import { openAutomationAiResolve } from '../lib/automationAiResolve';
 import { AgentMark } from './AgentMark';
+import { MissedOnceActions } from './MissedOnceActions';
 import { AttentionDot } from '@/components/sidebar/AttentionDot';
 import { formatDuration, formatRunTimestamp, formatStartedAgo } from '../lib/formatters';
 import { formatCompactTokens, formatTurnCostMoney } from '@/lib/usageFormat';
@@ -65,7 +67,7 @@ const PLUGIN_ENGINE_RECOVERY_KEYS = new Map([
   ["An automation linked to a plugin engine task uses the task's own model; remove the model choice from the automation.", 'scheduler.runs.boundPluginEngineModelRecovery'],
 ]);
 
-function StatusChip({ status }: { status: RunStatus }) {
+function StatusChip({ status }: { status: RunStatus | 'missed' }) {
   const { t } = useTranslation();
   const label = t(`scheduler.runs.status.${status}`);
   const filled = status === 'success' || status === 'running';
@@ -250,12 +252,14 @@ export function RunHistoryCard({
     (run.status === 'failed' || run.status === 'aborted' || run.status === 'interrupted') &&
     !!run.errorMsg;
 
-  const metaText =
-    run.status === 'running'
+  const missedOnce = isMissedOnceRunId(run.id);
+  const metaText = missedOnce
+    ? t('scheduler.runs.notRun')
+    : run.status === 'running'
       ? formatStartedAgo(run.firedAt, Date.now(), t)
       : t('scheduler.runs.took', { duration: formatDuration(run.firedAt, run.finishedAt) });
   const costText = (() => {
-    if (run.status === 'running') return null;
+    if (run.status === 'running' || missedOnce) return null;
     if (run.costAttribution === 'legacy') {
       return t('scheduler.runs.legacyCostUnavailable');
     }
@@ -410,7 +414,7 @@ export function RunHistoryCard({
             {run.triggerSource === 'pr-check' && <> · {t('scheduler.editor.trigger.timed')}</>}
           </span>
         </div>
-        <StatusChip status={run.status} />
+        <StatusChip status={missedOnce ? 'missed' : run.status} />
       </header>
 
       <div className="flex items-center justify-between gap-2 text-12 text-[var(--cmd-palette-item-meta)]">
@@ -502,7 +506,20 @@ export function RunHistoryCard({
         </p>
       )}
 
-      {showError && (run.status === 'failed' ? (
+      {showError && (missedOnce ? (
+        <ErrorNotice
+          tone="warning"
+          message={failureMessage}
+          actions={(
+            <MissedOnceActions
+              scheduleId={run.scheduleId}
+              runId={run.id}
+              plannedAt={run.firedAt}
+              deviceId={deviceId}
+            />
+          )}
+        />
+      ) : run.status === 'failed' ? (
         <ErrorNotice
           message={failureMessage}
           description={description && <span className="whitespace-pre-line break-words">{description}</span>}

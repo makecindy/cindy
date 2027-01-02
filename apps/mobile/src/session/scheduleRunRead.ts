@@ -1,4 +1,5 @@
 import { isDeviceUnresponsiveRemoteError } from '@cindy/maker-shared/device-link-contract';
+import { isMissedOnceRunId } from '@cindy/maker-shared/schedule-model';
 import type { RemoteSessionScheduleInfo } from '@/session/sessionList';
 import type { ScheduleEventProjection } from '@cindy/maker-shared/schedule-events';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
@@ -29,6 +30,7 @@ export async function markSessionScheduleRunsRead(
     knownUnreadRunIds?: readonly string[];
     onIndex?: (index: Map<string, RemoteSessionScheduleInfo>) => void;
     queueTransientReplay?: boolean;
+    keepMissedUnread?: boolean;
   } = {},
 ): Promise<string[]> {
   if (!sessionId || !deviceId || !isActive()) return [];
@@ -41,7 +43,8 @@ export async function markSessionScheduleRunsRead(
   if (!isActive() || !isMobileAuthOwnerCurrent(owner)) return [];
   if (index) options.onIndex?.(index);
   const info = index?.get(sessionId);
-  const unreadRunIds = options.knownUnreadRunIds ?? info?.unreadRunIds ?? [];
+  const knownRunIds = options.knownUnreadRunIds ?? info?.unreadRunIds ?? [];
+  const unreadRunIds = options.keepMissedUnread ? knownRunIds.filter((id) => !isMissedOnceRunId(id)) : knownRunIds;
   if (unreadRunIds.length === 0) return [];
   markMobileScheduleRunsReadOptimistically(deviceId, sessionId, unreadRunIds);
   const results = await Promise.allSettled(
@@ -85,6 +88,6 @@ export function unreadRunIdFromProjection(
 ): string | null {
   if (!projection || !sessionId) return null;
   const patch = projection.runPatch;
-  if (patch.status !== 'terminal' || patch.sessionId !== sessionId) return null;
+  if (patch.status !== 'terminal' || patch.sessionId !== sessionId || isMissedOnceRunId(patch.runId)) return null;
   return patch.runId;
 }

@@ -10,11 +10,13 @@ import {
   SchedulePreRunHookUnsupportedError,
   applyTemplateToMobileScheduleDraft,
   buildMobileScheduleInput,
+  buildOnceScheduleTiming,
   createMobileScheduleDraft,
   createTemplateParamDefaults,
   deriveMobileScheduleSessionMode,
   MOBILE_SCHEDULE_PENDING_SESSION_ID,
   resolveMobileScheduleBinding,
+  suggestOnceRescheduleTime,
   updateDraftAgentKind,
   updateDraftBoundSessionId,
   updateDraftCronExpr,
@@ -856,5 +858,19 @@ describe('mobile schedule form properties from fix history', () => {
       const gaps = fires.map((minute, index) => (fires[index + 1] ?? fires[0] + 60) - minute);
       expect(new Set(gaps)).toEqual(new Set([minutes]));
     }), { seed: 0x6b02, numRuns: 120 });
+  });
+});
+
+describe('a new time for a missed one-time run', () => {
+  it('suggests the same time of day at its next occurrence', () => {
+    const planned = new Date(2026, 11, 29, 15, 5).getTime();
+    expect(suggestOnceRescheduleTime(planned, new Date(2027, 0, 2, 12, 0).getTime())).toEqual(new Date(2027, 0, 2, 15, 5));
+    expect(suggestOnceRescheduleTime(planned, new Date(2027, 0, 2, 15, 5).getTime())).toEqual(new Date(2027, 0, 3, 15, 5));
+    expect(suggestOnceRescheduleTime(planned, new Date(2026, 11, 31, 20, 0).getTime())).toEqual(new Date(2027, 0, 1, 15, 5));
+  });
+  it('turns the picked time into a one-time date and clears a countdown', () => {
+    expect(buildOnceScheduleTiming(new Date(2027, 0, 9, 10, 30), 'Asia/Shanghai')).toEqual({
+      cronExpr: '30 10 9 1 *', timezone: 'Asia/Shanghai', recurring: false, manual: false, intervalMs: null,
+    });
   });
 });

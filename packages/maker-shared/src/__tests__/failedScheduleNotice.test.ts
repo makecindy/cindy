@@ -16,7 +16,7 @@ import {
 } from '../scheduleModel';
 import { taskInboxSection } from '../liveTaskPriority';
 import { buildSessionScheduleIndex } from '../sessionList';
-import type { RemoteScheduleRun } from '../scheduleTypes';
+import type { RemoteSchedule, RemoteScheduleRun } from '../scheduleTypes';
 const run = { runId: 'b', firedAt: 10 };
 const visible = { latestFailedRun: run, readOnly: false, tailError: false, interrupted: false,
   continuationPending: false, error: false, credentialWait: false, streaming: false, running: false };
@@ -724,5 +724,58 @@ describe('historical schedule failure notice', () => {
       preRunHookResult: { decision: 'block' },
     };
     expect([...activeScheduleFailures([precheckFailure, endedRun, manualAfterEnd])]).toEqual(['manual-fail-after-end']);
+  });
+});
+
+describe('a one-time run that missed its time', () => {
+  const plannedAt = Date.parse('2026-12-29T15:05:00+08:00');
+  const missedId = `once-missed-once-${plannedAt}`;
+  const row = (patch: Partial<RemoteScheduleRun>) => ({
+    id: missedId, scheduleId: 'once', sessionId: 's', status: 'failed', firedAt: plannedAt,
+    finishedAt: plannedAt + 4 * 86_400_000, errorMsg: '[SCHEDULE_ONCE_MISSED] detail', ...patch,
+  }) as RemoteScheduleRun;
+  const schedules = [
+    { id: 'once', name: 'Check numbers', status: 'expired' },
+    { id: 'hourly', name: 'Hourly', status: 'active' },
+  ] as unknown as RemoteSchedule[];
+  const index = (...runs: RemoteScheduleRun[]) => buildSessionScheduleIndex(schedules, new Map([
+    ['once', runs.filter((r) => r.scheduleId === 'once')],
+    ['hourly', runs.filter((r) => r.scheduleId === 'hourly')],
+  ])).get('s');
+  const laterFailure = row({ id: 'later', scheduleId: 'hourly', firedAt: plannedAt + 86_400_000,
+    finishedAt: plannedAt + 86_400_001, errorMsg: 'provider error' });
+
+  it('names the missed automation, and a later failure or success in the task does not cover it', () => {
+    for (const other of [laterFailure, { ...laterFailure, status: 'success' as const, errorMsg: undefined }]) {
+      expect(index(row({}), other)?.latestFailedRun).toMatchObject({
+        runId: missedId, scheduleId: 'once', scheduleName: 'Check numbers',
+      });
+    }
+    expect(index(row({ status: 'skipped' }), laterFailure)?.latestFailedRun?.runId).toBe('later');
+  });
+
+  it('keeps asking after it was read, after new messages and next to another error, but not during a turn', () => {
+    const latestFailedRun = index(row({ readAt: plannedAt + 5 * 86_400_000 }))?.latestFailedRun;
+    const later = new Date(plannedAt + 6 * 86_400_000).toISOString();
+    const state = { ...visible, latestFailedRun, userSendAt: later, activeTurnStartedAt: later, lastTurnEndedAt: later };
+    expect(shouldShowFailedScheduleNotice(state)).toBe(true);
+    expect(shouldShowFailedScheduleNotice({ ...state, tailError: true, error: true })).toBe(true);
+    expect(isScheduleFailureSupersededBySession(latestFailedRun, { userSendAt: later, lastTurnEndedAt: later })).toBe(false);
+    for (const busy of ['readOnly', 'continuationPending', 'streaming', 'running'] as const) {
+      expect(shouldShowFailedScheduleNotice({ ...state, [busy]: true })).toBe(false);
+    }
+  });
+
+  it('says which time was missed, never the later moment it was noticed', () => {
+    const missed = index(row({}))!.latestFailedRun!;
+    expect(scheduleFailureMessageKey(missed)).toBe('missedOnce');
+    const { time } = scheduleFailureMessageParams(missed, 'en-US') as { time: string };
+    expect(time).toBe(new Date(plannedAt).toLocaleString('en-US', {
+      month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }));
+    const summary = summarizeRun(row({ sessionId: undefined }), plannedAt + 5 * 86_400_000);
+    expect(summary).toMatchObject({ title: '错过', canRestart: true });
+    expect(summary.subtitle).not.toContain(' - ');
+    expect(summary.detail).not.toContain('SCHEDULE_ONCE_MISSED');
+    expect(summarizeRun(row({ sessionId: undefined, status: 'skipped' }), plannedAt).canRestart).toBe(false);
   });
 });

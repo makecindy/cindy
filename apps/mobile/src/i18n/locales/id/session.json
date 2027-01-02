@@ -178,6 +178,12 @@
     "runAgain": "Eksekusi terakhir belum dikonfirmasi. Menjalankannya lagi bisa menggandakan tugas. Lanjutkan?"
   },
   "failedScheduleNotice": {
+    "missedOnce": "Eksekusi otomatis {{time}} terlewat",
+    "missedOnceDetail": "“{{name}}” tidak berjalan tepat waktu, biasanya karena Cindy tidak sedang dibuka.",
+    "missedOnceRun": "Jalankan sekarang",
+    "missedOnceReschedule": "Ubah waktu",
+    "missedOnceDrop": "Tidak perlu",
+    "missedOnceBusy": "Tugas sedang sibuk, jadi eksekusi belum dimulai. Coba lagi setelah selesai.",
     "modelCatalogUnconfirmed": "Daftar model tidak dapat dikonfirmasi. Model pilihan kamu tetap disimpan. Muat ulang daftar model lalu coba lagi.",
     "actionScheduled": "Otorisasi tugas untuk operasi ini telah kedaluwarsa. Putaran berikutnya tetap berjalan sesuai jadwal.",
     "actionExpired": "Otorisasi tugas untuk operasi ini telah kedaluwarsa. Lihat hasil eksekusi terakhir otomatisasi.",

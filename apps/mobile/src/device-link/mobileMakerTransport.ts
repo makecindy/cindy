@@ -781,7 +781,7 @@ export interface MobileMakerTransport {
       patch: Partial<RemoteScheduleWriteInput>,
     ): Promise<RemoteSchedule>;
     listRuns(id: string, limit?: number): Promise<RemoteScheduleRun[]>;
-    runNow(id: string): Promise<void>;
+    runNow(id: string): Promise<{ deferred?: boolean } | void>;
     pause(id: string): Promise<RemoteSchedule>;
     resume(id: string): Promise<RemoteSchedule>;
     delete(id: string): Promise<void>;

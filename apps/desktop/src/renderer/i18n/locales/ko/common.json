@@ -21295,6 +21295,7 @@
       "waitingNetworkToast": "이전에 중단된 작업 {{count}}개를 발견했습니다. 네트워크가 복구되면 자동으로 계속합니다"
     },
     "unreadFailedScheduleBanner": {
+      "missedOnce": "{{time}} 자동 실행을 놓쳤습니다",
       "modelCatalogUnconfirmed": "모델 목록을 확인할 수 없습니다. 선택한 모델은 유지됩니다. 모델 목록을 새로 고친 후 다시 시도하세요.",
       "actionScheduled": "이 동작에 대한 작업 권한이 만료되었습니다. 다음 실행은 예정대로 진행됩니다.",
       "actionExpired": "이 동작에 대한 작업 권한이 만료되었습니다. 자동화의 최근 실행 결과를 확인하세요.",
@@ -24315,6 +24316,15 @@
     }
   },
   "scheduler": {
+    "missedOnce": {
+      "detail": "“{{name}}” 자동화가 제시간에 실행되지 않았습니다. 대개 Cindy가 열려 있지 않았기 때문입니다.",
+      "runNow": "지금 실행",
+      "reschedule": "시간 변경",
+      "drop": "실행 안 함",
+      "busy": "작업이 진행 중이라 실행을 시작하지 않았습니다. 끝난 뒤 다시 시도하세요.",
+      "newTime": "새 실행 시간",
+      "save": "저장"
+    },
     "piModelSelection": {
       "smallerContextWindow": "Pi 모델 선택은 더 작은 컨텍스트 창 때문에 확인이 필요합니다",
       "highContextUsage": "Pi 모델 선택이 차단되었습니다. 이 작업이 이미 컨텍스트 창의 대부분을 사용하고 있습니다. 컨텍스트를 압축한 후 다시 시도하세요.",
@@ -24605,6 +24615,7 @@
       }
     },
     "runs": {
+      "notRun": "실행되지 않음",
       "boundPluginEngineRecovery": "플러그인 엔진으로 자동화를 실행할 수 없습니다. 오류 세부 정보를 열어 원인을 확인하세요.",
       "boundPluginEngineSshRecovery": "SSH 작업은 현재 엔진을 유지해야 합니다. 플러그인 엔진을 사용하려면 지원되는 비 SSH 작업에 자동화를 연결하세요.",
       "boundPluginEngineSelectionLocationRecovery": "선택한 플러그인 엔진 위치에서는 이 자동화를 실행할 수 없습니다. 자동화 모델 설정에서 지원되는 컴퓨터의 엔진을 선택하세요.",
@@ -24624,6 +24635,7 @@
         "attemptedDevice": "실행을 시도한 컴퓨터: {{id}}"
       },
       "status": {
+        "missed": "놓침",
         "running": "실행 중",
         "success": "성공",
         "failed": "실패",

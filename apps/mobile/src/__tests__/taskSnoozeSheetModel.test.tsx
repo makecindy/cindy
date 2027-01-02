@@ -8,12 +8,13 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root;
 let model: ReturnType<typeof useTaskSnoozeSheet>;
 const confirm = vi.fn();
-function Probe({ visible }: { visible: boolean }) {
-  model = useTaskSnoozeSheet({ visible, onConfirm: confirm, onClose() {}, onClosed() {} });
+type Reschedule = Parameters<typeof useTaskSnoozeSheet>[0]['reschedule'];
+function Probe({ visible, reschedule }: { visible: boolean; reschedule?: Reschedule }) {
+  model = useTaskSnoozeSheet({ visible, reschedule, onConfirm: confirm, onClose() {}, onClosed() {} });
   return null;
 }
-function render(visible: boolean) {
-  act(() => root.render(createElement(Probe, { visible })));
+function render(visible: boolean, reschedule?: Reschedule) {
+  act(() => root.render(createElement(Probe, { visible, reschedule })));
 }
 beforeEach(() => {
   vi.useFakeTimers();
@@ -32,7 +33,7 @@ it('saves exactly the time previewed when the menu opened, even after time passe
 });
 it('confirms indefinite deferral without selecting a date', () => {
   render(true);
-  act(() => model.chooseIndefinite());
+  act(() => model.chooseIndefinite!());
   expect(confirm).toHaveBeenCalledWith('9999-12-31T23:59:59.999Z');
 });
 it('rejects stale presets and invalid or over-one-year custom values without writing', () => {
@@ -51,4 +52,17 @@ it('omits an evening that has already passed', () => {
   vi.setSystemTime(new Date('2026-11-13T18:00:00'));
   render(true);
   expect(model.options.map(option => option.id)).toEqual(['oneHour', 'threeHours', 'tomorrow', 'nextWeek']);
+});
+it('picks a new time for an automation: whole minutes, its own limit and no "indefinitely"', () => {
+  render(true, { title: 'Change time', initial: () => new Date('2026-11-13T15:05:00'), maxAheadMs: 10 * 86_400_000 });
+  expect(model.title).toBe('Change time');
+  expect(model.date).toEqual(new Date('2026-11-13T15:05:00'));
+  expect(model.chooseIndefinite).toBeUndefined();
+  for (const value of [new Date('2026-11-13T10:00:59'), new Date('2026-11-24T10:00:00')]) {
+    act(() => model.choose(value));
+    expect(model.invalid).toBe(true);
+  }
+  expect(confirm).not.toHaveBeenCalled();
+  act(() => model.choose(new Date('2026-11-14T09:30:42')));
+  expect(confirm).toHaveBeenCalledExactlyOnceWith(new Date('2026-11-14T09:30:00').toISOString());
 });

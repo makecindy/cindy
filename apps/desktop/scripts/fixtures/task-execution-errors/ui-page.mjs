@@ -28,6 +28,8 @@ export default {
     'pr-dns': { about: 'Remote PR check DNS failure and actual probe time', viewport: { width: 320, height: 300 } },
     'pre-run-blocked': { about: '#10609: a confirmed startup check block explains that execution did not begin', viewport: { width: 320, height: 380 } },
     'embedded-schedule': { about: 'Embedded task failure keeps its warning without actions that replace the main route', viewport: { width: 320, height: 300 } },
+    'missed-once': { about: 'A missed one-time automation names its time and offers run now, change time or skip', viewport: { width: 640, height: 480 } },
+    'missed-once-narrow': { about: 'The same three answers at 320 px', viewport: { width: 320, height: 540 } },
     default: { about: 'Historical automatic execution failure' },
     narrow: { about: 'Automatic execution failure at 320 px', viewport: { width: 320, height: 540 } },
     history: { about: 'Historical task execution error' },
@@ -121,6 +123,26 @@ export default {
       assert.equal(await page.locator('[data-retry-count]').getAttribute('data-retry-count'), '1');
       await page.getByRole('button', { name: await ui.t('chat.errorBanner.networkShowRaw'), exact: true }).click();
       assert.ok(await page.getByText(/REHYDRATE_FAILED/).isVisible());
+      return;
+    }
+    if (ui.case.startsWith('missed-once')) {
+      const notice = page.getByTestId('missed-once-schedule-banner');
+      assert.match(await notice.innerText(), /每周数据检查/);
+      assert.equal(await notice.getByText(/raw detail/).count(), 0);
+      assert.equal(await notice.getByRole('button').count(), 3);
+      await ui.capture('missed-once');
+      await notice.getByRole('button', { name: await ui.t('scheduler.missedOnce.reschedule'), exact: true }).click();
+      const field = page.getByLabel(await ui.t('scheduler.missedOnce.newTime'));
+      const save = page.getByRole('button', { name: await ui.t('scheduler.missedOnce.save'), exact: true });
+      await field.fill('2020-01-01T09:00');
+      assert.ok(await save.isDisabled());
+      const next = new Date(Date.now() + 2 * 86_400_000);
+      const pad = (value) => String(value).padStart(2, '0');
+      await field.fill(`${next.getFullYear()}-${pad(next.getMonth() + 1)}-${pad(next.getDate())}T09:30`);
+      await ui.capture('missed-once-reschedule');
+      await save.click();
+      await page.waitForFunction((cron) => document.documentElement.dataset.missedAnswer === `fixture-once ${cron}`,
+        `30 9 ${next.getDate()} ${next.getMonth() + 1} *`);
       return;
     }
     if (ui.case === 'embedded-schedule') {

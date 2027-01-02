@@ -144,6 +144,7 @@
       "session": "Aufgabe {{id}}",
       "unknownTime": "Unbekannte Zeit",
       "status": {
+        "missed": "Verpasst",
         "running": "Wird ausgeführt",
         "success": "Erfolgreich",
         "failed": "Fehlgeschlagen",

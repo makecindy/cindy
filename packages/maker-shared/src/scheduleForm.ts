@@ -398,6 +398,29 @@ export function validateMobileScheduleDraft(
   return null;
 }
 
+export const ONCE_SCHEDULE_MAX_AHEAD_MS = 364 * 86_400_000;
+
+export function suggestOnceRescheduleTime(plannedAt: number, now: number): Date {
+  const planned = new Date(plannedAt);
+  const next = new Date(now);
+  next.setHours(planned.getHours(), planned.getMinutes(), 0, 0);
+  if (next.getTime() <= now) next.setDate(next.getDate() + 1);
+  return next;
+}
+
+export function buildOnceScheduleTiming(
+  at: Date,
+  timezone = Intl.DateTimeFormat().resolvedOptions().timeZone,
+): Required<Pick<RemoteScheduleWriteInput, 'cronExpr' | 'timezone' | 'recurring' | 'manual'>> & { intervalMs: null } {
+  return {
+    cronExpr: `${at.getMinutes()} ${at.getHours()} ${at.getDate()} ${at.getMonth() + 1} *`,
+    timezone,
+    recurring: false,
+    manual: false,
+    intervalMs: null,
+  };
+}
+
 export function buildMobileScheduleInput(draft: MobileScheduleDraft): RemoteScheduleWriteInput {
   const intervalMinutes = parseSupportedIntervalMinutes(draft.intervalMinutes);
   const recurring = draft.runMode === 'recurring';

@@ -21437,6 +21437,7 @@
       "waitingNetworkToast": "Found {{count}} interrupted session(s); will continue automatically when network returns"
     },
     "unreadFailedScheduleBanner": {
+      "missedOnce": "Missed the automatic run on {{time}}",
       "modelCatalogUnconfirmed": "The model list could not be confirmed. Your selected model has been kept. Refresh the model list and try again.",
       "actionScheduled": "Authorization expired for this action. The next run is still scheduled.",
       "actionExpired": "Session authorization expired for this action. Check the latest automation run.",
@@ -24493,6 +24494,15 @@
     }
   },
   "scheduler": {
+    "missedOnce": {
+      "detail": "“{{name}}” did not run on time, usually because Cindy was not open.",
+      "runNow": "Run it now",
+      "reschedule": "Change time",
+      "drop": "Skip it",
+      "busy": "The session is busy, so this run did not start. Try again when it is free.",
+      "newTime": "New run time",
+      "save": "Save"
+    },
     "piModelSelection": {
       "smallerContextWindow": "Pi model selection needs confirmation for its smaller context window",
       "highContextUsage": "Pi model selection was blocked because this session is already using most of its context window. Compact the session, then retry.",
@@ -24783,6 +24793,7 @@
       }
     },
     "runs": {
+      "notRun": "Did not run",
       "boundPluginEngineRecovery": "The automation could not run with the plugin engine. Open the error details to check the reason.",
       "boundPluginEngineSshRecovery": "SSH sessions must keep their current engine. To use a plugin engine, link the automation to a compatible session outside SSH.",
       "boundPluginEngineSelectionLocationRecovery": "The selected plugin engine location cannot run this automation. In the automation’s model settings, choose an engine on a supported computer.",
@@ -24802,6 +24813,7 @@
         "attemptedDevice": "Attempted execution device: {{id}}"
       },
       "status": {
+        "missed": "Missed",
         "running": "Running",
         "success": "Success",
         "failed": "Failed",

@@ -384,10 +384,24 @@ function PinnedInboxSpecimen() {
     </div>
   );
 }
-function HealthSpecimen({ mode }: { mode: 'single' | 'multi' | 'worktree' | 'worktree-missing' | 'worktree-locked' | 'automation-quota' }) {
+function HealthSpecimen({ mode }: { mode: 'single' | 'multi' | 'worktree' | 'worktree-missing' | 'worktree-locked' | 'automation-quota' | 'missed-once' }) {
   const { i18n } = useTranslation();
   const fixtureNow = 1_796_165_000_000;
-  const initialAlerts: EnvironmentHealthAlert[] = mode === 'automation-quota'
+  const initialAlerts: EnvironmentHealthAlert[] = mode === 'missed-once'
+    ? buildEnvironmentHealthAlerts({
+        now: fixtureNow,
+        locale: i18n.resolvedLanguage ?? i18n.language,
+        scheduleRuns: [{
+          runId: 'once-missed-fixture',
+          scheduleId: 'fixture-once',
+          scheduleName: '每周数据检查',
+          scheduleStatus: 'expired',
+          status: 'failed',
+          errorMsg: '[SCHEDULE_ONCE_MISSED] raw detail',
+          firedAt: new Date(2026, 11, 28, 23, 42).getTime(),
+        }],
+      })
+    : mode === 'automation-quota'
     ? buildEnvironmentHealthAlerts({
         now: fixtureNow,
         locale: i18n.resolvedLanguage ?? i18n.language,
@@ -646,6 +660,8 @@ void mountPage({
                       ? <HealthSpecimen mode="worktree-missing" />
                       : ctx.case === 'health-worktree-locked'
                         ? <HealthSpecimen mode="worktree-locked" />
+                        : ctx.case === 'health-missed-once'
+                          ? <HealthSpecimen mode="missed-once" />
                         : ctx.case === 'health-automation-quota'
                           ? <HealthSpecimen mode="automation-quota" />
                           : <Specimen />}

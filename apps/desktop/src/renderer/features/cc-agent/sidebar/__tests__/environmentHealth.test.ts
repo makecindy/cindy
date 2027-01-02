@@ -841,3 +841,32 @@ describe('automation failure cause copy', () => {
     expect(alert.reasonSegments!.reduce((sum, segment) => sum + segment.count, 0)).toBe(5);
   });
 });
+
+it('asks about a missed one-time run in the strip only when no task can show it', () => {
+  const missed = {
+    runId: 'once-missed-once-100', scheduleId: 'once', scheduleName: 'Check numbers', scheduleStatus: 'expired' as const,
+    status: 'failed' as const, firedAt: 100, finishedAt: 900, readAt: 901,
+  };
+  const [alert, ...rest] = buildEnvironmentHealthAlerts({ scheduleRuns: [missed] });
+  expect(rest).toEqual([]);
+  expect(alert).toMatchObject({
+    kind: 'automation-missed',
+    severity: 'warning',
+    titleKey: 'chat.unreadFailedScheduleBanner.missedOnce',
+    descriptionParams: { name: 'Check numbers' },
+    action: { type: 'answer-missed-run', scheduleId: 'once', runId: missed.runId, plannedAt: 100 },
+  });
+  expect(buildEnvironmentHealthAlerts({ scheduleRuns: [{ ...missed, sessionId: 'task' }], scheduleSessions: [] })).toEqual([]);
+  const openTask = [{ id: 'task', archived: false }];
+  expect(buildEnvironmentHealthAlerts({
+    scheduleRuns: [{ ...missed, sessionId: 'task' }], scheduleSessions: openTask,
+  })).toEqual([]);
+  expect(buildEnvironmentHealthAlerts({
+    scheduleRuns: [{ ...missed, sessionId: 'task' }],
+    scheduleSessions: [{ ...openTask[0]!, archived: true }],
+  })).toHaveLength(1);
+  expect(buildEnvironmentHealthAlerts({
+    scheduleRuns: [{ ...missed, sessionId: 'task' }], scheduleSessions: [{ id: 'other', archived: false }],
+  })).toHaveLength(1);
+  expect(buildEnvironmentHealthAlerts({ scheduleRuns: [{ ...missed, status: 'skipped' }] })).toEqual([]);
+});

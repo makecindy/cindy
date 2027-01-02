@@ -178,6 +178,12 @@
     "runAgain": "上次執行尚未確認。再次執行可能造成重複，仍要繼續嗎？"
   },
   "failedScheduleNotice": {
+    "missedOnce": "錯過了 {{time}} 的自動執行",
+    "missedOnceDetail": "「{{name}}」到時間沒有執行，通常是因為當時 Cindy 沒有開啟。",
+    "missedOnceRun": "現在補跑",
+    "missedOnceReschedule": "改時間",
+    "missedOnceDrop": "不跑了",
+    "missedOnceBusy": "任務正忙，這次沒有補跑。等它空下來再試。",
     "modelCatalogUnconfirmed": "暫時無法確認模型清單。已保留你選擇的模型，可重新整理模型清單後重試。",
     "actionScheduled": "這次操作的任務授權已失效。下一輪仍會按計畫執行。",
     "actionExpired": "這次操作的任務授權已失效。請查看自動化最近一次執行的結果。",

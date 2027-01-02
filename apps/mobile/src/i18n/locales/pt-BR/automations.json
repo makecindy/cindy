@@ -144,6 +144,7 @@
       "session": "Tarefa {{id}}",
       "unknownTime": "Horário desconhecido",
       "status": {
+        "missed": "Perdido",
         "running": "Em execução",
         "success": "Concluída",
         "failed": "Falhou",
