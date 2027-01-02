@@ -28,12 +28,15 @@ export function createHostProductTurn(deps: {
   log: { warn(message: string): void };
 }) {
   const workerTerminal = Symbol('worker terminal');
-  type OrcaTurnOwner = ProductTurnFailureOwner & { [workerTerminal]?: {
-    terminal: WorkerTerminalTurnParams;
-    settled: boolean;
-  } };
+  const skipPluginTasks = Symbol('skip plugin tasks');
+  type OrcaTurnOwner = ProductTurnFailureOwner & {
+    [workerTerminal]?: {
+      terminal: WorkerTerminalTurnParams;
+      settled: boolean;
+    };
+    [skipPluginTasks]?: boolean;
+  };
   const gate = createDeferredProductTurnFailureGate();
-  const skipPluginTasks = new WeakSet<ProductTurnFailureOwner>();
   const workerStartTails = new Map<string, Promise<void>>();
   const listActivity = new SessionListActivityTracker((sessionId, atMs) => {
     void deps.touchActivity?.(sessionId, atMs, true);
@@ -90,7 +93,7 @@ export function createHostProductTurn(deps: {
     isCurrentOwner,
     commitActivity: (sessionId) => listActivity.commit(sessionId),
     settlePluginTasks: (sessionId, execution, inputClientIds) => {
-      if (currentFinalizingOwner && skipPluginTasks.has(currentFinalizingOwner)) return;
+      if ((currentFinalizingOwner as OrcaTurnOwner | undefined)?.[skipPluginTasks]) return;
       deps.settlePluginTasks?.(
         sessionId,
         { instanceId: execution.instanceId, generation: execution.generation },
@@ -147,13 +150,15 @@ export function createHostProductTurn(deps: {
       if (state) state.settled = true;
     },
     defer(owner: ProductTurnFailureOwner, options?: { settlePluginTasks?: boolean }): void {
-      if (options?.settlePluginTasks === false) skipPluginTasks.add(owner);
-      else skipPluginTasks.delete(owner);
+      const tracked = owner as OrcaTurnOwner;
+      if (options?.settlePluginTasks === false) tracked[skipPluginTasks] = true;
+      else delete tracked[skipPluginTasks];
       gate.defer(owner);
     },
     interrupt(sessionId: string, owner: ProductTurnFailureOwner, options?: { settlePluginTasks?: boolean }): void {
-      if (options?.settlePluginTasks === false) skipPluginTasks.add(owner);
-      else skipPluginTasks.delete(owner);
+      const tracked = owner as OrcaTurnOwner;
+      if (options?.settlePluginTasks === false) tracked[skipPluginTasks] = true;
+      else delete tracked[skipPluginTasks];
       const prev = currentFinalizingOwner;
       currentFinalizingOwner = owner;
       let running: Promise<void>;

@@ -164,13 +164,17 @@ test('createTurnExecutor settles plugin terminal immediately on suppressed error
   }> = [];
   const deferredPluginSettleCalls: Array<unknown> = [];
 
+  let boundSession: Session = session as unknown as Session;
   const productTurn = createHostProductTurn({
-    getBoundSession: (id) => (id === session.id ? (session as unknown as Session) : undefined),
+    getBoundSession: (id) => (id === session.id ? boundSession : undefined),
     settlePluginTasks: (sessionId, execution, inputClientIds) => {
       deferredPluginSettleCalls.push({ sessionId, execution, inputClientIds });
     },
     log: { warn() {} },
   });
+
+  let resolveTerminal!: () => void;
+  const terminalSettled = new Promise<void>((resolve) => { resolveTerminal = resolve; });
 
   const executor = createTurnExecutor({
     getMaker: () => maker,
@@ -191,7 +195,9 @@ test('createTurnExecutor settles plugin terminal immediately on suppressed error
     hub: { publish() {} },
     persistMessage: async () => {},
     onPersistenceError: (error: unknown) => { throw error; },
-    onTerminal() {},
+    onTerminal() {
+      resolveTerminal();
+    },
     productTurn,
     isSessionErrorSuppressed: () => true,
     holdSuppressedError: () => true,
@@ -217,7 +223,7 @@ test('createTurnExecutor settles plugin terminal immediately on suppressed error
     type: 'error',
     data: { message: 'temporary upstream error', reason: 'rate_limit', isTerminal: true },
   });
-  await new Promise((resolve) => setTimeout(resolve, 20));
+  await terminalSettled;
 
   assert.equal(pluginTerminalCalls.length, 1);
   assert.deepEqual(pluginTerminalCalls[0], {
@@ -226,6 +232,9 @@ test('createTurnExecutor settles plugin terminal immediately on suppressed error
     error: 'temporary upstream error',
   });
 
+  const replacement = fakeSession(session.id);
+  boundSession = replacement;
+  productTurn.rebind(session.id, replacement);
   const settled = productTurn.settleDeferred(session.id, {
     data: { message: 'temporary upstream error', reason: 'rate_limit' },
   });
