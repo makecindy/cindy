@@ -40,7 +40,7 @@ export function registerSessionTagTools(
       category,
       description:
         description +
-        ' Scope: the owner database on the computer executing this tool. IDs from another computer are not accepted. Plugins must supply session_ids for task-specific operations. Only change tags when requested by the user.',
+        ' Scope: the signed-in account database on the computer executing this tool. IDs from another computer are not accepted. Plugins must supply session_ids for task-specific operations. Only change tags when requested by the user.',
       inputShape,
       handler: async (args) => {
         try {

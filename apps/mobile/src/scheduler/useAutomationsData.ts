@@ -53,6 +53,7 @@ import {
   automationItemKey,
   type AutomationHostTarget,
   type HostedAutomationItem,
+  type PendingAutomationStatuses,
 } from './automationsModel';
 import {
   activateAutomationsCacheScope,
@@ -302,6 +303,8 @@ export function useAutomationsData(focused: boolean) {
   );
   const [refreshing, setRefreshing] = useState(false);
   const [busyKeys, setBusyKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const [pendingStatuses, setPendingStatuses] = useState<PendingAutomationStatuses>(() => new Map());
+  const togglingKeysRef = useRef(new Set<string>());
   const [runsByKey, setRunsByKey] = useState<Record<string, AutomationRunsState>>(() =>
     initialDetailRunsRef.current ? { ...initialDetailRunsRef.current.runs } : {},
   );
@@ -929,7 +932,9 @@ export function useAutomationsData(focused: boolean) {
     ): Promise<PauseToggleResult> => {
       const { deviceId, schedule } = item;
       const key = item.key;
-      setKeyBusy(key, true);
+      if (togglingKeysRef.current.has(key)) return { status: 'done' };
+      togglingKeysRef.current.add(key);
+      setPendingStatuses((prev) => new Map(prev).set(key, nextActive ? 'active' : 'paused'));
       try {
         await openLink(deviceId);
         if (!isCurrent()) return { status: 'done' };
@@ -956,10 +961,17 @@ export function useAutomationsData(focused: boolean) {
         }
         return { status: 'done' };
       } finally {
-        if (isCurrent()) setKeyBusy(key, false);
+        togglingKeysRef.current.delete(key);
+        if (isCurrent()) {
+          setPendingStatuses((prev) => {
+            const next = new Map(prev);
+            next.delete(key);
+            return next;
+          });
+        }
       }
     },
-    [cacheFullSchedule, isCurrent, loadDeviceSchedules, makeTransport, openLink, setKeyBusy],
+    [cacheFullSchedule, isCurrent, loadDeviceSchedules, makeTransport, openLink],
   );
 
   const runNow = useCallback(
@@ -1312,6 +1324,7 @@ export function useAutomationsData(focused: boolean) {
     runsByKey,
     runningKeys,
     busyKeys,
+    pendingStatuses,
     initialLoading,
     isScopeInitialLoading,
     loadingDevices,

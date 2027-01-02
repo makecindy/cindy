@@ -394,6 +394,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
         onOpen: guard(handlers.onOpen), onClose: guard(handlers.onClose), onRequest: guard(handlers.onRequest),
         onPush: guard(handlers.onPush),
         onDrain: guard(handlers.onDrain),
+        onResultDropped: handlers.onResultDropped,
         onPresence: scope.role === 'both' ? guard((payload: unknown) => this.peerPresence(peer, payload)) : guard(handlers.onPresence),
         onBroken: (code) => {
           if (this.sessions.get(scope.key)?.session === session) this.sessions.delete(scope.key);
@@ -1685,7 +1686,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
       this.write(peer, item.frame, item.resend, item.wireGuard, item.handoffOnClose);
     }
     this.pending.delete(deviceId);
-    if (previous && !outbound && (peerRedialed || !previous.outbound)) {
+    if (previous && !outbound && (peerRedialed || !previous.outbound || previous.info)) {
       this.reportLostLinkOpen(deviceId, (connection) => connection === previous.connection);
     } else if (!previous) {
       this.reportLostLinkOpen(deviceId, (connection) => connection !== peer.connection);

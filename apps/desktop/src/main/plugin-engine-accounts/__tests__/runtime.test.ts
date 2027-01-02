@@ -1,4 +1,5 @@
 import { hostSessionIdFor } from '../../remote-agent/host/sessionIdentity.js';
+import { ADAPTIVE_QUOTA_TIERS } from '../../usage/adaptiveQuotaRefresh.js';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -79,6 +80,7 @@ vi.mock('../../maker-host/override-settings-file.js', async importOriginal => ({
       read,
       invalidateIfChanged() {},
       onChanged: () => () => {},
+      refuseEditBuiltOnDefaults() {},
       writePatch(patch: Partial<T>) {
         h.files.set(options.filePath(), options.normalize({ ...read(), ...patch }));
       },
@@ -7374,7 +7376,7 @@ it('withholds remote and shared usage when an in-flight read crosses STATUS_FRES
     );
     expect(sameResult).toMatchObject({ windows: [{ label: 'Weekly · Alice', remainingPercent: 88 }] });
 
-    now += 59_500;
+    now += ADAPTIVE_QUOTA_TIERS.pluginHarness.idleThrottleMs - 500;
     const sharedSwap = await runCrossing(
       A,
       { state: 'signed-in', identity: { email: 'bob@example.com' }, fingerprint: 'fp-bob' },

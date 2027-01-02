@@ -43,8 +43,10 @@ import { BUNDLED_CATALOG, providerModelRecord, modelWithInterface, type Provider
 import { invocationModelRecord, requiresNativeProviderAuth } from './pi-provider-transport.js';
 import { createClaudeProviderBridge } from './claude-provider-bridge.js';
 import { withCopilotModelForwardHeaders } from './copilot-account-url.js';
+import { copilotAutoDecision } from './copilot-auto.js';
 import {
   OWNER_BOUNDARY_PENDING_ERROR,
+  OwnerBoundaryPendingError,
   isOwnerBoundaryPendingError,
 } from './owner-boundary-error.js';
 import { getSessionEffort, getSessionFastMode } from './session-effort-store.js';
@@ -86,7 +88,9 @@ import {
   gatewayDefaultRouteDecision,
   getUserProviderIdForSession,
   getSessionRoutingDescriptor,
+  getProviderRouteCredentialRevision,
   inferProviderIdForModel,
+  isProviderRouteMutationInProgress,
   resolveImplicitLocalBridgeRouteResolution,
   oauthRefreshFailedDecision,
   resolveImplicitProviderOAuthRouteDecision,
@@ -176,6 +180,22 @@ const CLOSED_CLAUDE_REQUEST_SESSION_RETENTION_MS = 10 * 60_000;
 export function createAnthropicCompatProxyHost(ports: AnthropicCompatProxyHostPorts) {
 const imagePreprocessor = createInlineImagePreprocessor();
 const { createAttachmentRecovery, createRequestSizeController, outboundFetch, isOpenAiSubscriptionProviderId, createPiWebSocketRequestPreparer, resolvePiWebSocketUpstream, piWebSocketTransforms, isClaudeSubscriptionProviderId, isXaiSubscriptionProviderId, getPiNativeSubscriptionHandler, getResponsesBridgeHandler, subscriptionRequestAllowsFast, withSubscriptionFastRequestPolicy, resolveDesktopOutboundProxy, claudeUpstreamEndpoint, readSilentEncryptedRetrySettings } = ports;
+
+function piModelForward(
+  route: RoutingDecision | null,
+  routing: Parameters<typeof withCopilotModelForwardHeaders>[1],
+  ctx: RequestTransformCtx,
+  model: string,
+): RoutingDecision | null {
+  if (route && !route.localHandler && model === 'auto' && routing?.catalogPresetId === 'github-copilot' &&
+    routing.authStrategy === 'oauth-token' && !routing.requestPath && ctx.method === 'POST' &&
+    /\/(?:v1\/)?responses\/?$/.test(ctx.url.split('?')[0])) {
+    return copilotAutoDecision(route, outboundFetch, () => {
+      if (ownerBoundDispatchUnsafe(ctx)) throw new OwnerBoundaryPendingError();
+    });
+  }
+  return withCopilotModelForwardHeaders(route, routing, ctx);
+}
 
 const log = createMakerLogger('cc-proxy');
 
@@ -743,6 +763,8 @@ function createModelRoutingTransform(): RoutingTransform {
       return refuseGuestProviderRoute(403, 'shared_provider_only', SHARED_PROVIDER_SCOPE_DENIAL_MESSAGE);
     }
     const pooledPiModel = pooledPiRoute && isPlainObject(body) && typeof body.model === 'string' ? body.model : undefined;
+    const pooledCopilotCredentialRevision = pooledPiModel === 'auto' && piProviderId
+      ? getProviderRouteCredentialRevision(piProviderId) : undefined;
     const pooledPiDecision = pooledPiRoute && piProviderId && pooledPiModel
       ? await resolveProviderRouteDecision(piProviderId, 'pi', _readGatewayKey(), pooledPiModel, piSessionId ?? undefined).catch(() => null)
       : null;
@@ -786,10 +808,13 @@ function createModelRoutingTransform(): RoutingTransform {
         && poolAuthorizationProvider(piSessionId, piProviderId, pooledPiModel) === selectedPiProviderId
         && (authorizeHostedRoot?.(pooledPiModel) ?? !hasHostedSessionModelAccess(piSessionId));
       if (!poolIsCurrent()) return unavailablePiProviderRoute(piProviderId);
-      return {
+      return piModelForward({
         ...decision,
-        dispatchGenerationValid: () => poolIsCurrent() && decision.dispatchGenerationValid?.() !== false,
-      };
+        dispatchGenerationValid: () => poolIsCurrent() && decision.dispatchGenerationValid?.() !== false
+          && (pooledPiDecision?.routing.catalogPresetId !== 'github-copilot' || pooledCopilotCredentialRevision === undefined
+            || (!isProviderRouteMutationInProgress(piProviderId)
+              && getProviderRouteCredentialRevision(piProviderId) === pooledCopilotCredentialRevision)),
+      }, pooledPiDecision?.routing, ctx, pooledPiModel);
     }
     if (piSessionId && piProviderId && (isOpenAiSubscriptionProviderId(piProviderId) || isXaiSubscriptionProviderId(piProviderId))) {
       return {
@@ -926,11 +951,19 @@ function createModelRoutingTransform(): RoutingTransform {
     }
 
     if (piProviderId && piProviderId !== 'xd' && (subagentRoute || !selectedPiProviderId)) {
-      return resolveProviderRouteDecision(piProviderId, 'pi', gatewayKey, authorizeHostedChild ? wireModel : undefined)
+      const credentialRevision = getProviderRouteCredentialRevision(piProviderId);
+      return resolveProviderRouteDecision(piProviderId, 'pi', gatewayKey, authorizeHostedChild || wireModel === 'auto' ? wireModel : undefined)
         .then((resolved) => {
           if (authorizeHostedChild && !childRequestModels.every(authorizeHostedChild))
             return refuseGuestProviderRoute(403, 'remote_model_not_allowed', 'This model is not available for this remote task.');
-          return withCopilotModelForwardHeaders(resolved?.decision ?? null, wireModel ? resolved?.routing : undefined, ctx) ?? unavailablePiProviderRoute(piProviderId);
+          const decision = resolved?.decision;
+          const guarded = decision && wireModel === 'auto' && resolved.routing.catalogPresetId === 'github-copilot' ? {
+            ...decision,
+            dispatchGenerationValid: () => !piSignal?.aborted && !isProviderRouteMutationInProgress(piProviderId)
+              && getProviderRouteCredentialRevision(piProviderId) === credentialRevision
+              && decision.dispatchGenerationValid?.() !== false,
+          } : decision;
+          return piModelForward(guarded ?? null, wireModel ? resolved?.routing : undefined, ctx, wireModel) ?? unavailablePiProviderRoute(piProviderId);
         })
         .catch(() => unavailablePiProviderRoute(piProviderId));
     }
@@ -970,7 +1003,7 @@ function createModelRoutingTransform(): RoutingTransform {
         }
         if (requestAgent === 'pi' && wireModel) {
           const routing = getSessionRoutingDescriptor(sessionId, 'pi', wireModel);
-          route = withCopilotModelForwardHeaders(route, routing, ctx);
+          route = piModelForward(route, routing, ctx, wireModel);
         }
         return isPiGatewayRequest ? sanitizePiGatewayDecision(route, ctx.url) : route;
       };

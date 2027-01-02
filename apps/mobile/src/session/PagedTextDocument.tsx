@@ -47,6 +47,7 @@ export function PagedTextDocument({ pages, name, rendered, initialLine: requeste
     matches: TextPageMatch[];
     truncated: boolean;
     searching: boolean;
+    failed?: boolean;
   }>({ query: '', matches: [], truncated: false, searching: false });
   const [matchIndex, setMatchIndex] = useState(0);
   const [matchShown, setMatchShown] = useState(false);
@@ -119,7 +120,7 @@ export function PagedTextDocument({ pages, name, rendered, initialLine: requeste
       return;
     }
     const abort = new AbortController();
-    setSearchState(previous => ({ ...previous, searching: true }));
+    setSearchState(previous => ({ ...previous, searching: true, failed: false }));
     const timer = setTimeout(() => {
       void searchTextPages(pages, query, { signal: abort.signal }).then(
         result => {
@@ -130,7 +131,7 @@ export function PagedTextDocument({ pages, name, rendered, initialLine: requeste
         },
         () => {
           if (abort.signal.aborted) return;
-          setSearchState({ query, matches: [], truncated: false, searching: false });
+          setSearchState({ query, matches: [], truncated: false, searching: false, failed: true });
           setMatchIndex(0);
           setMatchShown(false);
         },
@@ -184,6 +185,7 @@ export function PagedTextDocument({ pages, name, rendered, initialLine: requeste
     current: activeMatch ? activeMatchIndex + 1 : 0,
     truncated: matches.length ? searchState.truncated : false,
     searching: searchState.searching,
+    failed: searchState.query === query && !!searchState.failed,
     activeRow,
     onToggle: () => setFindOpen(open => !open),
     onQueryChange: value => { setQuery(value); setMatchIndex(0); setMatchShown(false); },

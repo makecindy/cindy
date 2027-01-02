@@ -30,7 +30,7 @@ import { isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 import type { ImColdSettingsScope } from './imColdSettingsCore.js';
 import { isRegionalImClaimActive } from './wave4/imAccountBoundaryOwners.js';
 
-export type ImChatSettingsScope = Pick<ImColdSettingsScope, 'profileDir' | 'owner' | 'assertCurrent' | 'warn'>;
+export type ImChatSettingsScope = Pick<ImColdSettingsScope, 'profileDir' | 'owner' | 'assertCurrent' | 'warn' | 'readCompanionRoute'>;
 
 const MAX_NAME_LENGTH = 200;
 const sourceChecks = new WeakMap<ImChatSource, () => void>();
@@ -166,6 +166,7 @@ export function createImChatSettingsCore() {
       const connectionId = parseConnectionId(options.connectionId);
       const check = captureWriter(scope, channel, connectionId);
       const list = await listImChatSettingsForUi(channel, {
+        readCompanionRoute: scope.readCompanionRoute,
         refresh: options.refresh === true,
         summary: options.summary === true,
         ...(connectionId ? { connectionId } : {}),

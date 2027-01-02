@@ -1450,6 +1450,7 @@ interface ElectronAPI {
   pageZoomReset: () => Promise<{ ok: true; zoomFactor: number }>;
   accessibilitySupport: import('../shared/accessibilitySupport').AccessibilitySupportBridge;
   unsentWork?: import('../shared/unsentWork').UnsentWorkApi;
+  windowMemorySample?: import('../shared/rendererMemorySample').WindowMemorySampleApi;
   composerClipboard: import('../shared/composerClipboard').ComposerClipboardBridge;
   /** Device screens of another computer shown inside this window (sidebar tab). */
   liveScreenEmbed?: import('../shared/remoteDesktopViewer').LiveScreenEmbedBridge;
@@ -4736,10 +4737,11 @@ interface ElectronAPI {
     source(kind: 'claude-code' | 'codex', action: 'get' | 'choose' | 'reset'): Promise<{ path: string; invalid: boolean }>;
     managedCli?(
       kind: 'claude-code' | 'codex',
-      action: 'get' | 'uninstall' | 'install',
+      action: 'get' | 'uninstall' | 'install' | 'wait-install',
     ): Promise<{
       disabled: boolean;
       lockedByEnv: boolean;
+      installing?: boolean;
       cleanupIncomplete?: boolean;
       hasResidualFiles?: boolean;
     }>;
@@ -5013,6 +5015,7 @@ interface ElectronAPI {
   fetchReleaseNotesIndex: () => Promise<string[] | null>;
 
   // ── Device Link (设备互联/跨设备远程控制) ─────────────────────────────
+  prepareRemoteDesktop?: () => Promise<void>;
   openRemoteDesktop: (target: { deviceId: string; name: string; handoff?: string }) => Promise<void>;
   getActiveRemoteDesktopTargets?: () => Promise<string[]>;
   onActiveRemoteDesktopTargetsChanged?: (cb: (deviceIds: string[]) => void) => () => void;

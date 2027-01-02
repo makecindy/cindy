@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { createOverrideSettingsFile, setPreserveUnreadableSettingsFilesByDefault } from '../override-settings-file.js';
+import { createOverrideSettingsFile, setPreserveUnreadableSettingsFilesByDefault, type OverrideSettingsFile } from '../override-settings-file.js';
 
 interface TestSettings {
   enabled: boolean;
@@ -868,5 +868,292 @@ describe('locked settings publication', () => {
       expect(edit).not.toHaveBeenCalled();
       expect(fs.existsSync(file)).toBe(false);
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+});
+
+describe('a settings file that cannot be read right now', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    setPreserveUnreadableSettingsFilesByDefault(false);
+  });
+
+  type FailingCall = 'readFileSync' | 'statSync' | 'unlinkSync';
+
+  interface ListSettings { order: string[]; limit: number; enabled: boolean }
+
+  function createListStore() {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-list-settings-'));
+    const file = path.join(dir, 'settings.json');
+    const store = createOverrideSettingsFile<ListSettings>({
+      filePath: () => file,
+      defaults: { order: [], limit: 5, enabled: true },
+      normalize: raw => raw as ListSettings,
+      log: { info: vi.fn(), warn: vi.fn() },
+      label: 'list',
+    });
+    return { dir, file, store };
+  }
+
+  function failCallOnFile(file: string, method: FailingCall, code: string) {
+    const original = fs[method] as (...args: unknown[]) => unknown;
+    let failing = true;
+    const spy = vi.spyOn(fs, method as 'readFileSync').mockImplementation(((target: unknown, ...rest: unknown[]) => {
+      if (failing && target === file) throw Object.assign(new Error(`${code}: simulated`), { code });
+      return original(target, ...rest);
+    }) as never);
+    return { spy, recover: () => { failing = false; } };
+  }
+
+  const cases = (['readFileSync', 'statSync'] as const).flatMap(method =>
+    (['EBUSY', 'EPERM', 'EACCES', 'EMFILE'] as const).map(code => [method, code] as const));
+
+  it.each(cases)('keeps the file when %s fails with %s, and reports it as unreadable', (method, code) => {
+    const { dir, file, store } = createTempStore();
+    try {
+      const content = JSON.stringify({ limit: 9, enabled: false });
+      fs.writeFileSync(file, content, 'utf-8');
+      failCallOnFile(file, method, code);
+      expect(store.read()).toEqual(DEFAULTS);
+      expect(store.isUnreadable()).toBe(true);
+      vi.restoreAllMocks();
+      expect(fs.readFileSync(file, 'utf-8')).toBe(content);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.each([undefined, false, 'until-write'] as const)('re-reads before a write and refuses it while still unreadable (preserve: %s)', async preserveUnreadableFile => {
+    const { dir, file, store } = createTempStore(undefined, { preserveUnreadableFile });
+    try {
+      const content = JSON.stringify({ limit: 9 });
+      fs.writeFileSync(file, content, 'utf-8');
+      failCallOnFile(file, 'readFileSync', 'EBUSY');
+      expect(store.read()).toEqual(DEFAULTS);
+      expect(() => store.writePatch({ enabled: false })).toThrow(/unreadable/);
+      await expect(store.writePatchAtomic({ enabled: false })).rejects.toThrow(/unreadable/);
+      await expect(store.updateAtomic(() => ({ enabled: false }))).rejects.toThrow(/unreadable/);
+      vi.restoreAllMocks();
+      expect(fs.readFileSync(file, 'utf-8')).toBe(content);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('writes on top of the real content when the file is readable again at write time', () => {
+    const { dir, file, store } = createTempStore();
+    try {
+      fs.writeFileSync(file, JSON.stringify({ limit: 9 }), 'utf-8');
+      const failure = failCallOnFile(file, 'readFileSync', 'EPERM');
+      expect(store.read()).toEqual(DEFAULTS);
+      failure.recover();
+      store.writePatch({ enabled: false });
+      expect(JSON.parse(fs.readFileSync(file, 'utf-8'))).toEqual({ limit: 9, enabled: false });
+      expect(store.read()).toMatchObject({ limit: 9, enabled: false });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  describe.each([
+    ['writePatch', async (store: OverrideSettingsFile<ListSettings>, patch: Partial<ListSettings>) => { store.writePatch(patch); }],
+    ['writePatchAtomic', (store: OverrideSettingsFile<ListSettings>, patch: Partial<ListSettings>) => store.writePatchAtomic(patch)],
+  ] as const)('%s after a failed read', (_name, write) => {
+    it.each(['readFileSync', 'statSync'] as const)('refuses a list built on the defaults once, then saves one built on the real content (%s failed)', async method => {
+      const { dir, file, store } = createListStore();
+      const changed = vi.fn();
+      store.onChanged(changed);
+      try {
+        fs.writeFileSync(file, JSON.stringify({ order: ['a', 'b'] }), 'utf-8');
+        const failure = failCallOnFile(file, method, 'EBUSY');
+        const onDefaults = [...store.read().order, 'c'];
+        failure.recover();
+        await expect(write(store, { order: onDefaults })).rejects.toThrow(/refusing to replace/);
+        expect(JSON.parse(fs.readFileSync(file, 'utf-8'))).toEqual({ order: ['a', 'b'] });
+        expect(changed).toHaveBeenCalledOnce();
+        await write(store, { order: [...store.read().order, 'c'] });
+        expect(JSON.parse(fs.readFileSync(file, 'utf-8'))).toEqual({ order: ['a', 'b', 'c'] });
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it('refuses several values saved together, which may carry defaults the user never chose', async () => {
+      const { dir, file, store } = createListStore();
+      try {
+        fs.writeFileSync(file, JSON.stringify({ limit: 9 }), 'utf-8');
+        const failure = failCallOnFile(file, 'readFileSync', 'EPERM');
+        const { limit } = store.read();
+        failure.recover();
+        await expect(write(store, { limit, enabled: false })).rejects.toThrow(/refusing to replace/);
+        expect(JSON.parse(fs.readFileSync(file, 'utf-8'))).toEqual({ limit: 9 });
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it('saves a list when the file turns out to hold nothing the user changed', async () => {
+      const { dir, file, store } = createListStore();
+      try {
+        fs.writeFileSync(file, '{}', 'utf-8');
+        const failure = failCallOnFile(file, 'readFileSync', 'EACCES');
+        store.read();
+        failure.recover();
+        await write(store, { order: ['c'] });
+        expect(JSON.parse(fs.readFileSync(file, 'utf-8'))).toEqual({ order: ['c'] });
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  });
+
+  it.each([
+    ['reset', async (store: OverrideSettingsFile<ListSettings>) => store.reset()],
+    ['resetAtomic', (store: OverrideSettingsFile<ListSettings>) => store.resetAtomic()],
+  ] as const)('%s reports a busy file instead of treating it as absent, and later saves keep what is in it', async (_name, reset) => {
+    const { dir, file, store } = createListStore();
+    const saved = { order: ['a', 'b'], limit: 9 };
+    try {
+      fs.writeFileSync(file, JSON.stringify(saved), 'utf-8');
+      expect(store.read()).toMatchObject(saved);
+      const exists = fs.existsSync;
+      vi.spyOn(fs, 'existsSync').mockImplementation(target => target !== file && exists(target));
+      for (const method of ['statSync', 'readFileSync', 'unlinkSync'] as const) failCallOnFile(file, method, 'EBUSY');
+      await expect(reset(store)).rejects.toThrow('EBUSY');
+      expect(store.read()).toMatchObject(saved);
+      vi.restoreAllMocks();
+      expect(JSON.parse(fs.readFileSync(file, 'utf-8'))).toEqual(saved);
+      store.writePatch({ enabled: false });
+      expect(JSON.parse(fs.readFileSync(file, 'utf-8'))).toEqual({ ...saved, enabled: false });
+      await reset(store);
+      expect(fs.existsSync(file)).toBe(false);
+      expect(store.read()).toEqual({ order: [], limit: 5, enabled: true });
+      await expect(reset(store)).resolves.toEqual({ order: [], limit: 5, enabled: true });
+    } finally {
+      vi.restoreAllMocks();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('saves a list straight away once the real content has been read again', () => {
+    const { dir, file, store } = createListStore();
+    try {
+      fs.writeFileSync(file, JSON.stringify({ order: ['a'] }), 'utf-8');
+      const failure = failCallOnFile(file, 'statSync', 'EBUSY');
+      store.read();
+      failure.recover();
+      store.invalidateIfChanged();
+      store.writePatch({ order: [...store.read().order, 'b'] });
+      expect(JSON.parse(fs.readFileSync(file, 'utf-8'))).toEqual({ order: ['a', 'b'] });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  describe.each(['per file', 'per scope'] as const)('after another account signs in (%s)', (kept) => {
+    function accounts() {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-account-settings-'));
+      const file = (name: string) => path.join(dir, kept === 'per file' ? `${name}.json` : 'settings.json');
+      let account = 'first';
+      const store = createOverrideSettingsFile<ListSettings>({
+        filePath: () => file(account),
+        scopeKey: () => account,
+        defaults: { order: [], limit: 5, enabled: true },
+        normalize: raw => raw as ListSettings,
+        log: { info: vi.fn(), warn: vi.fn() },
+        label: 'list',
+      });
+      fs.writeFileSync(file('first'), JSON.stringify({ order: ['a'] }), 'utf-8');
+      const failure = failCallOnFile(file('first'), 'readFileSync', 'EBUSY');
+      store.read();
+      failure.recover();
+      fs.writeFileSync(file('second'), JSON.stringify({ order: ['x'] }), 'utf-8');
+      account = 'second';
+      return { dir, store, saved: () => JSON.parse(fs.readFileSync(file('second'), 'utf-8')) as unknown };
+    }
+
+    it.each([
+      ['writePatchAtomic', (store: OverrideSettingsFile<ListSettings>) => store.writePatchAtomic({ order: ['x', 'y'] })],
+      ['inspect, then writePatch', async (store: OverrideSettingsFile<ListSettings>) => { store.inspect(); store.writePatch({ order: ['x', 'y'] }); }],
+    ] as const)('saves its first change with %s', async (_name, save) => {
+      const { dir, store, saved } = accounts();
+      try {
+        await save(store);
+        expect(saved()).toEqual({ order: ['x', 'y'] });
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  });
+
+  it('lets an update that just read the real content save more while it runs', async () => {
+    const { dir, file, store } = createListStore();
+    try {
+      fs.writeFileSync(file, JSON.stringify({ order: ['a', 'b'] }), 'utf-8');
+      const failure = failCallOnFile(file, 'readFileSync', 'EBUSY');
+      store.read();
+      failure.recover();
+      await store.updateAtomic((current) => {
+        store.writePatch({ order: current.value.order.filter(item => item !== 'a') });
+        return null;
+      });
+      expect(JSON.parse(fs.readFileSync(file, 'utf-8'))).toEqual({ order: ['b'] });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('reads the file again on the next write instead of trusting the earlier failure', async () => {
+    const { dir, file, store } = createTempStore();
+    try {
+      fs.writeFileSync(file, JSON.stringify({ limit: 9 }), 'utf-8');
+      const failure = failCallOnFile(file, 'statSync', 'EACCES');
+      expect(store.read()).toEqual(DEFAULTS);
+      failure.recover();
+      await store.updateAtomic(() => ({ enabled: false }));
+      expect(JSON.parse(fs.readFileSync(file, 'utf-8'))).toEqual({ limit: 9, enabled: false });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('still deletes a file whose content is broken or too large', () => {
+    const broken = createTempStore();
+    const oversized = createTempStore(undefined, { maxBytes: 16 });
+    try {
+      fs.writeFileSync(broken.file, '{broken', 'utf-8');
+      expect(broken.store.read()).toEqual(DEFAULTS);
+      expect(fs.existsSync(broken.file)).toBe(false);
+      fs.writeFileSync(oversized.file, JSON.stringify({ limit: 9, padding: 'x'.repeat(64) }), 'utf-8');
+      expect(oversized.store.read()).toEqual(DEFAULTS);
+      expect(fs.existsSync(oversized.file)).toBe(false);
+    } finally {
+      fs.rmSync(broken.dir, { recursive: true, force: true });
+      fs.rmSync(oversized.dir, { recursive: true, force: true });
+    }
+  });
+
+  it('still deletes a file that fails with an error that is not a temporary one', () => {
+    const { dir, file, store } = createTempStore();
+    try {
+      fs.writeFileSync(file, JSON.stringify({ limit: 9 }), 'utf-8');
+      failCallOnFile(file, 'readFileSync', 'EINVAL');
+      expect(store.read()).toEqual(DEFAULTS);
+      vi.restoreAllMocks();
+      expect(fs.existsSync(file)).toBe(false);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('logs that the read failed and the file was kept', () => {
+    const { dir, file, store, log } = createTempStore();
+    try {
+      fs.writeFileSync(file, JSON.stringify({ limit: 9 }), 'utf-8');
+      failCallOnFile(file, 'readFileSync', 'EBUSY');
+      store.read();
+      expect(log.warn).toHaveBeenCalledWith('test settings read failed; falling back to defaults', expect.objectContaining({ path: file, transient: true }));
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

@@ -1,6 +1,7 @@
 import { i18n } from '@/i18n';
 import { nextFileTrace } from '@/debug/fileDiagnostics';
 import { mobileDebugEnabled, mobileDebugLog } from '@/debug/mobileDebugLog';
+import type { UploadFailurePoint } from '@/debug/uploadFailureEvidence';
 import type { RemoteSerializedAttachment } from '@/session/types';
 import type { MobileImagePreprocessInput, MobileImagePreprocessOutput } from '@/session/mobileImagePreprocess';
 import type { AnnotationStroke } from '@/session/imageAnnotationModel';
@@ -89,6 +90,7 @@ export interface MobileLocalAttachmentUploadDeps {
       onPreparationProgress?: (hashedBytes?: number) => void;
       onProgress?: (loaded: number, total: number) => void;
       restartProgress?: () => (loaded: number, total: number) => void;
+      at?: UploadFailurePoint;
     },
   ): Promise<RemoteSerializedAttachment>;
   discard(attachment: RemoteSerializedAttachment, token?: string | null): void;
@@ -101,7 +103,7 @@ export interface MobileLocalAttachmentUploadDeps {
     localUris: readonly string[],
     isActive: () => boolean,
   ): void | Promise<void>;
-  onFailed(error: unknown, localId: string, candidate: MobileLocalAttachmentUploadCandidate): void;
+  onFailed(error: unknown, localId: string, candidate: MobileLocalAttachmentUploadCandidate, at: UploadFailurePoint): void;
   isRetryableError?(error: unknown): boolean;
 }
 
@@ -168,6 +170,7 @@ interface UploadTask {
   abort: AbortController;
   localUris: Set<string>;
   prepared?: Promise<MobileLocalAttachmentUploadCandidate>;
+  preparePhase?: 'source' | 'preprocess';
   handoff?: { promise: Promise<void>; resolve(): void };
   uploadPromise?: Promise<RemoteSerializedAttachment>;
   uploadToken?: string | null;
@@ -294,6 +297,7 @@ export function createMobileLocalAttachmentUploadController(
     ]);
     preparation = (async () => {
     try {
+    task.preparePhase = 'source';
     let source = task.candidate;
     if (source.resolve) {
       source = { ...source, ...(await step(source.resolve(signal))) };
@@ -304,6 +308,7 @@ export function createMobileLocalAttachmentUploadController(
     const sourceSize = source.size > 0
       ? source.size
       : await step(deps.statSize(source.uri));
+    task.preparePhase = 'preprocess';
     const prepared = source.kind === 'image' && !source.skipPreprocess
       ? await step(deps.preprocess({
         uri: source.uri,
@@ -414,9 +419,11 @@ export function createMobileLocalAttachmentUploadController(
     };
     task.progress = undefined;
     task.uploaded = false;
+    let at: UploadFailurePoint | undefined = { phase: 'token' };
     try {
       if (signal.aborted) onAbort();
       const token = uploadToken = await step(task.token);
+      if (token) at = undefined;
       if (!token) {
         throw new Error(task.candidate.kind === 'image'
           ? i18n.t('composer.upload.sessionExpiredImage')
@@ -443,6 +450,7 @@ export function createMobileLocalAttachmentUploadController(
         task.hashPercent = percent;
         if (!task.claimed) notifyPending();
       };
+      at = { phase: 'upload' };
       const uploadPromise = deps.upload(
         { name: prepared.name, size, mimeType: prepared.mimeType || undefined, ...(source.sharedTaskId ? { sharedTaskId: source.sharedTaskId } : {}), ...(source.deviceId ? { deviceId: source.deviceId } : {}) },
         prepared.uri,
@@ -450,6 +458,7 @@ export function createMobileLocalAttachmentUploadController(
           token, signal, timing: task.timing, isAdopted: () => task.adopted === true,
           onProgress: progressReporter(progressSegment), restartProgress,
           onPreparationProgress: source.kind === 'file' ? onPreparationProgress : undefined,
+          at,
         },
       );
       task.uploadPromise = uploadPromise;
@@ -465,6 +474,7 @@ export function createMobileLocalAttachmentUploadController(
       }
       armTimeout();
       task.uploaded = true;
+      at = { phase: 'retain' };
       const resumed = markActivity();
       if (!disposed && !task.discarded && !task.claimed && (resumed || pendingUploadProgressPercent(task.progress) !== 100)) notifyPending();
       if (task.handoff) await task.handoff.promise;
@@ -495,6 +505,7 @@ export function createMobileLocalAttachmentUploadController(
         }
       }
     } catch (err) {
+      const failedAt: UploadFailurePoint = at ? { ...at } : { phase: task.preparePhase ?? 'source' };
       clearTimeout(noticeTimer);
       reportingProgress = false;
       task.progress = undefined;
@@ -504,7 +515,7 @@ export function createMobileLocalAttachmentUploadController(
         outcome = 'discarded';
       } else {
         task.retryableFailure = deps.isRetryableError?.(err) === true;
-        deps.onFailed(err, task.localId, task.candidate);
+        deps.onFailed(err, task.localId, task.candidate, failedAt);
         outcome = 'failed';
       }
     } finally {

@@ -14,6 +14,7 @@ import { useContextSheetDismissAction } from '@/session/ContextSheet';
 import type { ContextSheetMediaSelection } from '@/session/ContextSheetMediaSelection';
 import { fontWeight, iconSize, iconStroke, lineHeight, radius, spacing, typeScale, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import {
+  isContextSheetMediaAssetAvailable,
   useContextSheetMediaAssets,
   type ContextSheetMediaAsset,
 } from '@/session/useContextSheetMediaAssets';
@@ -48,7 +49,8 @@ export function RecentPhotosStrip({
 
   useEffect(() => {
     if (media.status === 'idle' || media.status === 'loading') return;
-    retainVisible?.(media.status === 'ready' ? media.assets : NO_VISIBLE_ASSETS);
+    if (media.status === 'ready') retainVisible?.(media.assets, isContextSheetMediaAssetAvailable);
+    else retainVisible?.(NO_VISIBLE_ASSETS);
   }, [media.assets, media.status, retainVisible]);
 
   if (media.status === 'unavailable') return null;

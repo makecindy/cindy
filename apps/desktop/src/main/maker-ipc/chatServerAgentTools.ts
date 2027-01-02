@@ -151,7 +151,7 @@ export interface ChatServerAgentToolsPorts {
   attachments?: GroupAttachmentResolverDeps & {
     prepareReplyFiles?: typeof prepareChatReplyFiles;
     prepareReplyImages: typeof prepareChatReplyImages;
-    translate?: (key: string) => string;
+    translate: (key: string) => string;
   };
 }
 
@@ -1158,8 +1158,6 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
         await input.beforeWrite?.();
         assertCurrent();
       };
-      const translateNotice = (key: string, fallback: string) =>
-        ports.attachments?.translate?.(key) ?? fallback;
 
       let contentText = rawText.trim().slice(0, 16_000);
       let uploadedMedia: ChatContentBlock[] = [];
@@ -1200,17 +1198,11 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
               new Map(),
             );
         if (prepared.omittedFiles > 0) {
-          const notice = translateNotice(
-            'bots.groupChat.assistant.filesOutsideWorkingDir',
-            '部分工作目录外的文件未随消息发送。',
-          );
+          const notice = ports.attachments.translate('bots.groupChat.assistant.filesOutsideWorkingDir');
           contentText = contentText.trim() ? `${notice}\n\n${contentText}` : notice;
         }
         if (omittedDuringUpload || prepared.unavailableFiles > 0 || prepared.unavailableMedia) {
-          const notice = translateNotice(
-            'bots.groupChat.assistant.filesUnavailable',
-            '部分附件无法上传，已跳过。',
-          );
+          const notice = ports.attachments.translate('bots.groupChat.assistant.filesUnavailable');
           contentText = contentText.trim() ? `${notice}\n\n${contentText}` : notice;
         }
         contentText = trimGroupReplyText(contentText.trim(), 16_000);

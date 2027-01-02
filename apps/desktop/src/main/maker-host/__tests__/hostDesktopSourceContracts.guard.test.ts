@@ -342,6 +342,7 @@ describe('Host main.ts wiring', () => {
     assert.ok(stopBoundary.includes('handoff:()=>beginHostOwnerHandoff()'));
     const prepare = call(stopBoundary, 'prepare:asyncerrors=>{');
     assert.ok(stop.indexOf('const remoteDesktopClosed = hostRemoteDesktop?.close(remoteDesktopCloseLimitMsForStop(owner));') < stop.indexOf('finishHostShutdown('));
+    assert.ok(stop.replace(/\s+/g, '').includes('hostRemoteDesktop?.unlockEnded()]);returnshutdownAfterUsage();'), 'the window stays connected until a running unlock has ended');
     assert.ok(prepare.includes('constsettled=awaitPromise.allSettled([startup,remoteDesktopClosed,'), 'a clean exit waits for remote desktop to finish writing');
     assert.ok(prepare.includes("errors.push(...settled.filter(result=>result.status==='rejected').map(result=>result.reason));"));
     const dispose = call(stopBoundary, 'dispose:async()=>{');

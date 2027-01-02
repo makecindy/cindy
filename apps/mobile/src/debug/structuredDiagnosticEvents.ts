@@ -14,6 +14,7 @@ import type { RuntimeHealthSignal } from './jsStallWatchdog';
 import type { LaunchJsCrashRecord, NativeCrashReason, NativeCrashRecord } from './nativeCrashDiagnostics';
 import type { HeapContext, JsStallContext } from './runtimePressure';
 import { classifySyncErrorCode as classifyMobileSyncError, isSyncErrorCode, isTransportRefusalCode } from './syncErrorCode';
+import { uploadFailureReason, type UploadFailurePoint } from './uploadFailureEvidence';
 import { crashEvidence, safeCrashClass, safeCrashId, safeCrashScene, safeProcessEvidence } from './androidCrashEvidence';
 import {
   JS_ERROR_NAMES,
@@ -346,6 +347,7 @@ export interface MediaUploadFailureDiagnosticInput {
   mimeType?: string | null;
   sizeBytes?: number | null;
   stage: 'composer' | 'outbox';
+  at?: UploadFailurePoint;
 }
 
 const MEDIA_TYPES = new Set(['image', 'video', 'audio', 'text', 'application']);
@@ -375,8 +377,10 @@ export function buildMediaUploadFailureDiagnostic(input: MediaUploadFailureDiagn
     meta: compactMeta({
       uploadKind: input.uploadKind,
       mediaType: mediaTypeOf(input.mimeType),
-      sizeBucket: sizeBytes === undefined ? undefined : bucketMediaSizeBytes(sizeBytes),
+      sizeBucket: sizeBytes ? bucketMediaSizeBytes(sizeBytes) : undefined,
       stage: input.stage,
+      phase: input.at?.phase ?? 'unknown',
+      reason: input.at?.reason ?? uploadFailureReason(input.error),
       httpStatus: httpStatusOf(input.error),
     }),
   };

@@ -720,6 +720,26 @@ it('waits for a newly signed-in phone to reach the account list instead of enrol
   } finally { socket.close(); stopMobileAgentNetRuntime(); }
 });
 
+it('does not enroll a newly signed-in phone while the account device list cannot be read', async () => {
+  fake.enabled = true; fake.joined = false;
+  const events = new EventEmitter();
+  const socket = Object.assign(events, { restrictPeers: vi.fn(), close: () => events.emit('close', 1000) });
+  fake.open.mockResolvedValue(socket);
+  fake.identity.mockResolvedValue({ api: { identity: { deviceId: 'phone' }, certificate: { expiresAt: Date.now() + 48 * 60 * 60_000 } },
+    signer: {}, newTransportEngine: async () => ({ destroy: vi.fn() }) });
+  const open = () => openMobileAgentNetSocket({ deviceId: 'phone', deviceName: 'Phone', getAccessToken: async () => 'unit-only' });
+  try {
+    fake.rawFetch.mockRejectedValue(new Error('AGENT_NET_NETWORK_ERROR'));
+    await expect(open()).rejects.toThrow('AGENT_NET_DEVICE_REGISTRATION_PENDING');
+    expect(fake.identity).not.toHaveBeenCalled();
+    expect(fake.open).not.toHaveBeenCalled();
+    expect(fake.setPreferences).not.toHaveBeenCalled();
+    expect(mobileAgentNetIdentityRefused()).toBe(false);
+    fake.rawFetch.mockResolvedValue({ devices: [{ deviceId: 'desktop' }, { deviceId: 'phone' }] });
+    await expect(open()).resolves.toBe(socket);
+  } finally { socket.close(); stopMobileAgentNetRuntime(); }
+});
+
 it('starts the official device-list check in parallel with identity setup and scopes remembered direct addresses to the same local route', async () => {
   fake.enabled = true;
   const phone = generateIdentity('phone'), desktop = generateIdentity('desktop-lan');

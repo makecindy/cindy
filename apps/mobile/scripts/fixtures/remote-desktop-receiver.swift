@@ -95,10 +95,22 @@ final class RTCDataChannel {
   enum State { case open, closed }
   weak var delegate: RTCDataChannelDelegate?
   var readyState = State.open
-  var bufferedAmount = 0
+  var beforeBufferRead: (() -> Void)?
+  var beforeSend: (() -> Void)?
+  var sendSucceeds = true
+  private var buffered = 0
+  var bufferedAmount: Int {
+    get { beforeBufferRead?(); return buffered }
+    set { buffered = newValue }
+  }
   var sent: [Data] = []
   var closes = 0
-  func sendData(_ data: RTCDataBuffer) -> Bool { sent.append(data.data); return true }
+  func sendData(_ data: RTCDataBuffer) -> Bool {
+    beforeSend?()
+    guard sendSucceeds else { return false }
+    sent.append(data.data)
+    return true
+  }
   func close() { closes += 1; readyState = .closed }
 }
 final class RTCIceCandidate {
@@ -144,20 +156,34 @@ final class RTCPeerConnection {
 }
 
 private extension RemoteDesktopReceiver {
+  func sendInputAndWait(_ message: [String: Any]) -> Bool {
+    var result: Bool?
+    sendInput(message) { sent in
+      assert(Thread.isMainThread && result == nil)
+      result = sent
+    }
+    ReceiverTests.until { result != nil }
+    return result!
+  }
   var pendingDeadline: Timer? { timer }
   var pendingFirstFrame: Timer? { firstFrameTimer }
 }
 
 @main
 struct ReceiverTests {
+  static func until(_ condition: () -> Bool) {
+    let deadline = Date().addingTimeInterval(2)
+    while !condition() && Date() < deadline { drain(0.002) }
+    assert(condition())
+  }
   static func drain(_ seconds: Double = 0.02) { RunLoop.main.run(until: Date().addingTimeInterval(seconds)) }
   static func main() {
     func message(_ receiver: RemoteDesktopReceiver, _ type: String, _ data: [String: Any] = [:]) -> [String: Any] {
       data.merging(["type": type, "epoch": receiver.epoch, "attemptId": receiver.attempt]) { _, value in value }
     }
-    func start(privacyActive: Bool = false) -> (RemoteDesktopReceiver, RTCPeerConnection) {
+    func start(privacyActive: Bool = false, disconnectedMs: Double = 30) -> (RemoteDesktopReceiver, RTCPeerConnection) {
       let receiver = RemoteDesktopReceiver(epoch: "lease", audio: false, trickle: true,
-                                           net: ["disconnectedMs": 30.0], privacyActive: privacyActive)
+                                           net: ["disconnectedMs": disconnectedMs], privacyActive: privacyActive)
       receiver.receive(message(receiver, "iceConfig"))
       return (receiver, RTCPeerConnectionFactory.latest)
     }
@@ -342,9 +368,9 @@ struct ReceiverTests {
     assert(next["after"] as? Int == 1)
     assert((next["candidates"] as? [[String: Any]])?.isEmpty == true)
     numericPeer.connectionState = .connected
-    assert(numeric.sendInput(["sequence": Double(1), "events": [["type": "move"]]]))
-    assert(!numeric.sendInput(["sequence": true, "events": [["type": "move"]]]))
-    assert(!numeric.sendInput(["sequence": 1.5, "events": [["type": "move"]]]))
+    assert(numeric.sendInputAndWait(["sequence": Double(1), "events": [["type": "move"]]]))
+    assert(!numeric.sendInputAndWait(["sequence": true, "events": [["type": "move"]]]))
+    assert(!numeric.sendInputAndWait(["sequence": 1.5, "events": [["type": "move"]]]))
     numeric.stop()
 
     let slowConfig = RemoteDesktopReceiver(epoch: "slow", audio: false, trickle: true, net: ["iceConfigMs": 8_000.0])
@@ -368,7 +394,7 @@ struct ReceiverTests {
       expired.stop()
     }
 
-    let (frames, framePeer) = start()
+    let (frames, framePeer) = start(disconnectedMs: 5000)
     let transceiver = RTCRtpTransceiver()
     let track = RTCVideoTrack()
     transceiver.receiver.track = track
@@ -387,9 +413,19 @@ struct ReceiverTests {
     frames.updateFirstFrameDeadline(active: true)
     assert(frames.pendingFirstFrame == nil && framePeer.closes == 0)
     assert(rendered == 1)
+    framePeer.connectionState = .disconnected
+    frames.peerConnection(framePeer, didChange: RTCPeerConnectionState.disconnected); drain()
+    sink.renderFrame(RTCVideoFrame()); drain()
+    assert(rendered == 1)
+    framePeer.connectionState = .connected
+    frames.peerConnection(framePeer, didChange: RTCPeerConnectionState.connected); drain()
+    let recoveryWait = frames.pendingFirstFrame!
+    assert(recoveryWait.isValid && framePeer.closes == 0)
+    sink.renderFrame(RTCVideoFrame()); drain()
+    assert(!recoveryWait.isValid && frames.pendingFirstFrame == nil && rendered == 2)
     sink.renderFrame(RTCVideoFrame())
     frames.stop(); drain()
-    assert(rendered == 1 && track.sink == nil)
+    assert(rendered == 2 && track.sink == nil)
 
     let (busy, busyPeer) = start()
     busy.peerConnection(busyPeer, didStartReceivingOn: transceiver); drain()
@@ -580,42 +616,124 @@ struct ReceiverTests {
     assert(pairDiag["relayProtocol"] as? String == "udp")
     filtered.stop()
 
+    let release: [String: Any] = ["sequence": 12, "events": [["kind": "release"]]]
+    let move: [String: Any] = ["sequence": 13, "events": [["kind": "move", "x": 0.3, "y": 0.5]]]
+    let request: [String: Any] = ["id": "check", "request": ["op": "heartbeat"]]
+    let (ordered, orderedPeer) = start()
+    orderedPeer.connectionState = .connected
+    let gate = DispatchSemaphore(value: 0)
+    var replies: [String] = []
+    orderedPeer.channel.beforeSend = {
+      assert(!Thread.isMainThread)
+      DispatchQueue.main.async {
+        assert(replies.isEmpty)
+        gate.signal()
+      }
+      assert(gate.wait(timeout: .now() + 2) == .success)
+    }
+    ordered.sendInput(release) { sent in
+      assert(Thread.isMainThread && sent)
+      replies.append("release")
+    }
+    ordered.sendInput(move) { sent in
+      assert(Thread.isMainThread && sent)
+      replies.append("move")
+    }
+    assert(replies.isEmpty)
+    until { replies.count == 2 }
+    assert(replies == ["release", "move"])
+    let orderedMove = try! JSONSerialization.jsonObject(with: orderedPeer.moveChannel.sent[0]) as! [String: Any]
+    assert(orderedMove["after"] as? Int == 12)
+    orderedPeer.channel.beforeSend = { assert(!Thread.isMainThread) }
+    orderedPeer.channel.sendSucceeds = false
+    assert(!ordered.sendInputAndWait(["sequence": 14, "events": [["kind": "release"]]]))
+    assert(ordered.sendInputAndWait(["sequence": 15, "events": [["kind": "move", "x": 1, "y": 1]]]))
+    let afterFailure = try! JSONSerialization.jsonObject(with: orderedPeer.moveChannel.sent[1]) as! [String: Any]
+    assert(afterFailure["after"] as? Int == 12)
+    orderedPeer.channel.sendSucceeds = true
+    ordered.sendRequest(request) { sent in
+      assert(Thread.isMainThread && sent)
+      replies.append("request")
+    }
+    until { replies.count == 3 }
+    let packet = try! JSONSerialization.jsonObject(with: orderedPeer.channel.sent[1]) as! [String: Any]
+    assert(packet["type"] as? String == "request" && packet["id"] as? String == "check")
+    ordered.stop()
+
+    for event in ["stop", "background", "presentation", "disconnect", "cancel"] {
+      let (pending, inputPeer) = start(disconnectedMs: 500)
+      inputPeer.connectionState = .connected
+      let resume = DispatchSemaphore(value: 0)
+      var results: [Bool] = []
+      inputPeer.channel.beforeBufferRead = {
+        assert(!Thread.isMainThread)
+        DispatchQueue.main.async {
+          assert(results.isEmpty)
+          switch event {
+          case "stop": pending.stop()
+          case "background": UIApplication.shared.applicationState = .background
+          case "presentation": pending.isPresenting = { true }
+          case "disconnect": pending.peerConnection(inputPeer, didChange: RTCPeerConnectionState.disconnected)
+          default: pending.cancelPendingSends()
+          }
+          resume.signal()
+        }
+        assert(resume.wait(timeout: .now() + 2) == .success)
+      }
+      pending.sendInput(release) { results.append($0) }
+      pending.sendInput(move) { results.append($0) }
+      until { results.count == 2 }
+      assert(results == [false, false])
+      assert(inputPeer.channel.sent.isEmpty && inputPeer.moveChannel.sent.isEmpty)
+      UIApplication.shared.applicationState = .active
+      inputPeer.channel.beforeBufferRead = nil
+      if event == "cancel" { assert(pending.sendInputAndWait(release)) }
+      pending.stop()
+    }
+
     let (fastMove, fastPeer) = start()
     fastPeer.connectionState = .connected
+    fastPeer.channel.beforeBufferRead = { assert(!Thread.isMainThread, "Buffer queries must not block the UI") }
+    fastPeer.moveChannel.beforeBufferRead = fastPeer.channel.beforeBufferRead
+    fastPeer.channel.beforeSend = { assert(!Thread.isMainThread, "Data channel writes must not block the UI") }
+    fastPeer.moveChannel.beforeSend = fastPeer.channel.beforeSend
     assert(fastPeer.lastMoveConfig?.isOrdered == false)
     assert(fastPeer.lastMoveConfig?.maxRetransmits == 0)
-    assert(fastMove.sendInput(["sequence": 1, "events": [["kind": "move", "x": 0.25, "y": 0.5]]]))
+    assert(fastMove.sendInputAndWait(["sequence": 1, "events": [["kind": "move", "x": 0.25, "y": 0.5]]]))
     assert(fastPeer.moveChannel.sent.count == 1 && fastPeer.channel.sent.isEmpty)
-    assert(fastMove.sendInput(["sequence": 2, "events": [["kind": "button", "button": 0, "down": true, "x": 0.25, "y": 0.5]]]))
+    assert(fastMove.sendInputAndWait(["sequence": 2, "events": [["kind": "button", "button": 0, "down": true, "x": 0.25, "y": 0.5]]]))
     assert(fastPeer.channel.sent.count == 1)
     fastPeer.moveChannel.readyState = .closed
-    assert(fastMove.sendInput(["sequence": 3, "events": [["kind": "move", "x": 0.3, "y": 0.5]]]))
+    assert(fastMove.sendInputAndWait(["sequence": 3, "events": [["kind": "move", "x": 0.3, "y": 0.5]]]))
     assert(fastPeer.channel.sent.count == 2)
     fastMove.stop()
     assert(fastPeer.moveChannel.closes == 1)
     let (resumed, resumedPeer) = start()
     resumedPeer.connectionState = .connected
     assert(resumed.epoch == fastMove.epoch)
-    assert(resumed.sendInput(["sequence": 4, "events": [["kind": "move", "x": 0.4, "y": 0.5]]]))
+    assert(resumed.sendInputAndWait(["sequence": 4, "events": [["kind": "move", "x": 0.4, "y": 0.5]]]))
     let firstMove = try! JSONSerialization.jsonObject(with: resumedPeer.moveChannel.sent[0]) as! [String: Any]
     assert(firstMove["sequence"] as? Int == 4 && firstMove["after"] as? Int == 0)
-    assert(resumed.sendInput(["sequence": 5, "events": [["kind": "release"]]]))
-    assert(resumed.sendInput(["sequence": 6, "events": [["kind": "move", "x": 0.5, "y": 0.5]]]))
+    assert(resumed.sendInputAndWait(["sequence": 5, "events": [["kind": "release"]]]))
+    assert(resumed.sendInputAndWait(["sequence": 6, "events": [["kind": "move", "x": 0.5, "y": 0.5]]]))
     let followingMove = try! JSONSerialization.jsonObject(with: resumedPeer.moveChannel.sent[1]) as! [String: Any]
     assert(followingMove["sequence"] as? Int == 6 && followingMove["after"] as? Int == 5)
     resumedPeer.channel.bufferedAmount = 16384
-    assert(!resumed.sendInput(["sequence": 7, "events": [["kind": "move", "x": 0.6, "y": 0.5]]]))
-    assert(!resumed.sendInput(["sequence": 8, "events": [["kind": "release"]]]))
-    assert(resumedPeer.moveChannel.sent.count == 2 && resumedPeer.channel.sent.count == 1)
+    assert(resumed.sendInputAndWait(["sequence": 7, "events": [["kind": "move", "x": 0.6, "y": 0.5]]]))
+    let congestedMove = try! JSONSerialization.jsonObject(with: resumedPeer.moveChannel.sent[2]) as! [String: Any]
+    assert(congestedMove["sequence"] as? Int == 7 && congestedMove["after"] as? Int == 5)
+    assert(!resumed.sendInputAndWait(["sequence": 8, "events": [["kind": "scroll", "dx": 0, "dy": 4]]]))
+    assert(!resumed.sendInputAndWait(["sequence": 8, "events": [["kind": "release"]]]))
+    assert(resumedPeer.moveChannel.sent.count == 3 && resumedPeer.channel.sent.count == 1)
     resumedPeer.moveChannel.bufferedAmount = 16384
-    assert(!resumed.sendInput(["sequence": 9, "events": [["kind": "move", "x": 0.7, "y": 0.5]]]))
+    assert(!resumed.sendInputAndWait(["sequence": 9, "events": [["kind": "move", "x": 0.7, "y": 0.5]]]))
     resumedPeer.channel.bufferedAmount = 0
     resumedPeer.moveChannel.bufferedAmount = 0
-    assert(resumed.sendInput(["sequence": 10, "events": [["kind": "button", "button": 0, "down": true, "x": 0.7, "y": 0.5]]]))
-    assert(resumed.sendInput(["sequence": 11, "events": [["kind": "move", "x": 0.8, "y": 0.5]]]))
-    let resumedMove = try! JSONSerialization.jsonObject(with: resumedPeer.moveChannel.sent[2]) as! [String: Any]
+    assert(resumed.sendInputAndWait(["sequence": 10, "events": [["kind": "button", "button": 0, "down": true, "x": 0.7, "y": 0.5]]]))
+    assert(resumed.sendInputAndWait(["sequence": 11, "events": [["kind": "move", "x": 0.8, "y": 0.5]]]))
+    let resumedMove = try! JSONSerialization.jsonObject(with: resumedPeer.moveChannel.sent[3]) as! [String: Any]
     assert(resumedMove["sequence"] as? Int == 11 && resumedMove["after"] as? Int == 10)
-    assert(resumedPeer.moveChannel.sent.count == 3 && resumedPeer.channel.sent.count == 2)
+    assert(resumedPeer.moveChannel.sent.count == 4 && resumedPeer.channel.sent.count == 2)
     resumed.stop()
     let hevcOrder = RemoteDesktopCodecPreference.hardwareFirst([
       RTCRtpCodecCapability("VP8"),

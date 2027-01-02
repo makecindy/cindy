@@ -397,8 +397,8 @@ function storedSubscriptionDisplayIdentity(account: SubscriptionAccountConfig, l
 
 export async function readDefaultSubscriptionPoolView(
   providerId: string,
-  { taskId, previewDefault = false, localView = false, readTask }: {
-    taskId?: string; previewDefault?: boolean; localView?: boolean;
+  { taskId, previewDefault = false, localView = false, cachedOnly = false, readTask }: {
+    taskId?: string; previewDefault?: boolean; localView?: boolean; cachedOnly?: boolean;
     readTask?: (id: string) => Promise<(Pick<SessionMeta, 'sdkSessionId' | 'agentDeviceId' | 'remoteHostId' | 'providerId'>
       & { agentKind: SessionMeta['agentKind'] | 'cc' }) | null | undefined> | undefined;
   } = {},
@@ -461,7 +461,8 @@ export async function readDefaultSubscriptionPoolView(
   const accounts: SubscriptionAccountView[] = await Promise.all(members.map(async (account) => {
     const label = readSubscriptionAccountName(ref.kind, account.id);
     const [stored, info] = await Promise.all([
-      readSubscriptionUsageSnapshot(ref.kind, account.id, assertCurrent), live?.read(ref.kind, account.id),
+      readSubscriptionUsageSnapshot(ref.kind, account.id, assertCurrent),
+      cachedOnly ? live?.known(ref.kind, account.id) : live?.read(ref.kind, account.id),
     ]);
     assertCurrent();
     const usage = liveAccountUsage(ref.kind, info) ?? storedUsageToAccountUsage(ref.kind, stored);
@@ -1163,7 +1164,13 @@ export function registerHostUsageAndPluginChannels(args: HostUsageAndPluginsRegi
       if (isPluginEngineProviderIdShape(command.providerId)) {
         const executePluginCommand = subPorts?.runPluginEngineAccountCommand ?? runPluginEngineAccountCommand;
         const canWrite = captureCanWrite();
-        if (readOnly) return await readRemoteSubscription(() => executePluginCommand(command, { canWrite }));
+        if (readOnly) {
+          const swr = command.action === 'read' && command.forceRefresh !== true;
+          return await readRemoteSubscription(() => executePluginCommand(
+            command,
+            swr ? { canWrite, staleWhileRevalidate: true } : { canWrite },
+          ));
+        }
         const result = await executePluginCommand(command, {
           canWrite,
           onSeparateProviderRetired: async (providerId, assertStillOwner) => {

@@ -124,6 +124,7 @@ import {
   getProviderShareHostCompleteSnapshot,
   getProviderShareHostLoadedSnapshot,
   getProviderShareHostSnapshot,
+  getProviderShareHostUnpreparedShares,
   getProviderShareQuietRequestIds,
   getProviderShareWatchedRequests,
   markProviderShareHostActive,
@@ -368,6 +369,33 @@ describe('delegated executor access', () => {
       await vi.advanceTimersByTimeAsync(1);
       expect(list).toHaveBeenCalledTimes(calls + 2);
     } finally { stopProviderShareHost(); vi.useRealTimers(); }
+  });
+  it('hands out a complete list that could not be prepared only until something newer is known', async () => {
+    state.owned = [];
+    const prepareSnapshot = vi.fn(async () => undefined);
+    const unprepared = async () => {
+      prepareSnapshot.mockRejectedValueOnce(new Error('storage unavailable'));
+      await refreshProviderShareHost('unprepared');
+      return getProviderShareHostUnpreparedShares();
+    };
+    startProviderShareHost({ ...events(), prepareSnapshot });
+    await refreshProviderShareHost('loaded');
+    expect(getProviderShareHostUnpreparedShares()).toBeNull();
+    expect(await unprepared()).toEqual([]);
+    expect(getProviderShareHostCompleteSnapshot()).toBeNull();
+    expect(getProviderShareHostUnpreparedShares(performance.now() + 1)).toBeNull();
+    publishProviderShareAuthorityObservation({ received: false, incomplete: true, shareIds: new Set(), isCurrent: () => true });
+    expect(getProviderShareHostUnpreparedShares()).toBeNull();
+    expect(await unprepared()).toEqual([]);
+    await refreshProviderShareHost('prepared');
+    expect(getProviderShareHostUnpreparedShares()).toBeNull();
+    vi.spyOn(providerShareApi, 'listOwned').mockResolvedValueOnce(Object.assign([], {
+      authorityCurrent: () => prepareSnapshot.mock.settledResults.at(-1)?.type !== 'rejected',
+    }));
+    expect(await unprepared()).toBeNull();
+    expect(await unprepared()).toEqual([]);
+    stopProviderShareHost();
+    expect(getProviderShareHostUnpreparedShares()).toBeNull();
   });
   it('keeps the original lease deadline after a renewal is rate limited', async () => {
     vi.useFakeTimers({ toFake: ['Date', 'performance'] });

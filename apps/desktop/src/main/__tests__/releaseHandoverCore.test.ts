@@ -395,6 +395,84 @@ describe.each([['single-thread', false], ['multi-thread', true]] as const)('veri
     expect(() => postCheck()).toThrow(/Invalid managed Host release/);
   });
 
+  describe('when a verified file changes afterwards', () => {
+    const SMALL = 'node_modules/pkg-0/file-0.js';
+    const BOUNDARY = 'resources/harnesses/boundary-512k.bin';
+    const CHUNKED = 'resources/harnesses/chunked-768k.bin';
+    const FIXED_TIME = 1_700_000_000;
+    const changeTimeOf = (file: string) => fs.lstatSync(file, { bigint: true }).ctimeNs;
+    const everythingElse = (file: string) => {
+      const { dev, ino, size, mtimeNs, mode, nlink } = fs.lstatSync(file, { bigint: true });
+      return { dev, ino, size, mtimeNs, mode, nlink };
+    };
+    const prepare = () => {
+      const fixture = createReleaseFixture({ extraSmallFiles: 48, includeLargeFiles: true });
+      const files = Object.fromEntries([SMALL, BOUNDARY, CHUNKED]
+        .map(name => [name, path.join(fixture.root, ...name.split('/'))]));
+      for (const file of Object.values(files)) fs.utimesSync(file, FIXED_TIME, FIXED_TIME);
+      return { fixture, files };
+    };
+    const changeOnlyChangeTime = (file: string, edit?: () => void) => {
+      const before = everythingElse(file);
+      const changedAt = changeTimeOf(file);
+      edit?.();
+      do fs.utimesSync(file, FIXED_TIME, FIXED_TIME);
+      while (changeTimeOf(file) === changedAt);
+      expect(everythingElse(file)).toEqual(before);
+    };
+
+    it('accepts a file whose change time alone moved, during verification and at the final check', async () => {
+      const { fixture, files } = prepare();
+      const check = await verifyWith(fs, fixture.root, fixture.target, fixture.pin, phase => {
+        if (phase === 'managed-release-metadata') changeOnlyChangeTime(files[CHUNKED]!);
+      });
+      changeOnlyChangeTime(files[SMALL]!);
+      expect(() => check()).not.toThrow();
+      expect(() => check()).not.toThrow();
+    });
+
+    it('rejects new content behind the original size and modification time', async () => {
+      const { fixture, files } = prepare();
+      const check = await verifyWith(fs, fixture.root, fixture.target, fixture.pin);
+      changeOnlyChangeTime(files[CHUNKED]!, () => {
+        const fd = fs.openSync(files[CHUNKED]!, 'r+');
+        fs.writeSync(fd, 'x', 700 * 1024);
+        fs.closeSync(fd);
+      });
+      expect(() => check()).toThrow(/Invalid managed Host release/);
+    });
+
+    it('rejects a permission change even when the content is intact', async () => {
+      const { fixture, files } = prepare();
+      const check = await verifyWith(fs, fixture.root, fixture.target, fixture.pin);
+      fs.chmodSync(files[SMALL]!, 0o444);
+      expect(() => check()).toThrow(/Invalid managed Host release/);
+      fs.chmodSync(files[SMALL]!, 0o644);
+    });
+
+    it('rejects a directory whose change time moved, since it has no content to compare', async () => {
+      const { fixture } = prepare();
+      const directory = path.join(fixture.root, 'node_modules', 'pkg-0');
+      fs.utimesSync(directory, FIXED_TIME, FIXED_TIME);
+      const check = await verifyWith(fs, fixture.root, fixture.target, fixture.pin);
+      changeOnlyChangeTime(directory);
+      expect(() => check()).toThrow(/Invalid managed Host release/);
+    });
+
+    it('rejects once the files to read again exceed the limit together', async () => {
+      const { fixture, files } = prepare();
+      const verify = () => verifyHostRelease(fs, fixture.root, fixture.target, fixture.pin, undefined, undefined,
+        threaded ? threadsOption(workerFile) : undefined, 1024n * 1024n);
+      const single = await verify();
+      changeOnlyChangeTime(files[CHUNKED]!);
+      expect(() => single()).not.toThrow();
+      const both = await verify();
+      changeOnlyChangeTime(files[CHUNKED]!);
+      changeOnlyChangeTime(files[BOUNDARY]!);
+      expect(() => both()).toThrow(/Invalid managed Host release/);
+    });
+  });
+
   it('rejects a subdirectory swapped to a symlink and restored mid-verification', async () => {
     const fixture = createReleaseFixture({
       extraSmallFiles: 48,

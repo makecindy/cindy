@@ -170,7 +170,7 @@ describe('task effort before the first companion send', () => {
       apply,
       pickModelGroup: async (groupId, _saved, options) => {
         const route = await source.pick(groupId, options);
-        return route && { route: { ...current, providerId: route.providerId, effort: route.effort ?? null }, commit: vi.fn() };
+        return route && { route: { ...current, model: route.model, providerId: route.providerId, effort: route.effort ?? null }, commit: vi.fn() };
       },
     });
     const reconcile = open();
@@ -224,6 +224,49 @@ describe('task effort before the first companion send', () => {
     await h.reconcile(h.id);
     expect(h.current.effort).toBe('high');
     expect(h.source.contexts).toStrictEqual([{ effort: 'low' }]);
+  });
+
+  it.each(['high', ''])('keeps the initial session level across a source change, then applies a change from "%s" after restart', async savedEffort => {
+    const chain = [saved(SOURCE, savedEffort)];
+    const h = conversation(false, FULL, null, chain);
+    h.current.providerId = 'b';
+    h.current.effort = 'low';
+    expect(await h.reconcile.preview(h.id)).toMatchObject({ providerId: 'a', effort: 'low' });
+    await h.reconcile(h.id);
+    expect(h.current).toMatchObject({ providerId: 'a', effort: 'low' });
+    chain[0]!.effort = 'medium';
+    const reopened = h.open();
+    expect((await reopened.preview(h.id))?.effort).toBe('medium');
+    await reopened(h.id);
+    expect(h.current.effort).toBe('medium');
+  });
+
+  it('uses the companion effort when the initial selection changes the model', async () => {
+    const h = conversation(false, FULL, null);
+    h.current.model = 'previous';
+    h.current.effort = 'low';
+    await h.reconcile(h.id);
+    expect(h.current).toMatchObject({ model: 'gpt', effort: 'high' });
+    expect(h.source.contexts).toEqual([{ effort: 'high' }]);
+  });
+
+  it.each(['applied', 'pending'] as const)('upgrades a legacy %s source selection without raising the session effort', async status => {
+    const chain = [saved(SOURCE, 'max')];
+    const h = conversation(false, FULL, status === 'pending' ? 'high' : null, chain);
+    h.current.effort = 'low';
+    const signature = botRoutes.botModelGroupsSignature(chain, h.source.config);
+    const key = JSON.stringify([[{ modelGroup: SOURCE }], false, signature]);
+    const applied = createBotRouteAppliedStore(() => owner.dir);
+    await applied.set(h.id, status === 'pending' ? 'task-effort:"low":' + key : key);
+    const reopened = h.open();
+    expect((await reopened.preview(h.id))?.effort).toBe('low');
+    await reopened(h.id);
+    expect(h.current.effort).toBe('low');
+    expect(h.apply).not.toHaveBeenCalled();
+    expect(await applied.get(h.id)).toBe(JSON.stringify([[{ modelGroup: SOURCE, effort: 'max' }], false, signature]));
+    chain[0]!.effort = 'medium';
+    await h.open()(h.id);
+    expect(h.current.effort).toBe(status === 'pending' ? 'high' : 'medium');
   });
 
   it('still switches away from a disabled source and respects the new source capabilities', async () => {
