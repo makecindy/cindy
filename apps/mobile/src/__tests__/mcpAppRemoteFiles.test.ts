@@ -220,3 +220,48 @@ it.each(['reject', 'invalid'] as const)(
     expect(active).toBe(0);
   },
 );
+
+it.each([
+  ['undefined', undefined],
+  ['error', new Error('FIRST_HIGH_OFFSET')],
+] as const)(
+  'waits for all in-flight rejections before refunding budget and allows retry when higher offset fails first with %s',
+  async (_label, firstReason) => {
+    const viewId = 'view-dual-reject';
+    const size = MCP_APP_FILE_BLOCK_BYTES * 5;
+    const tokenA = '30000000-0000-4000-8000-000000000001';
+    const tokenB = '30000000-0000-4000-8000-000000000002';
+    const data = () => 'A'.repeat(Math.ceil(MCP_APP_FILE_BLOCK_BYTES / 3) * 4);
+    const pending = new Map<number, (err: unknown) => void>();
+    let allowSuccess = false;
+    let callsAfterFirstFail = 0;
+    let firstFailed = false;
+
+    const read = vi.fn(async (fileToken: string, offset: number) => {
+      if (firstFailed && !allowSuccess && fileToken === tokenA) callsAfterFirstFail += 1;
+      if (!allowSuccess && fileToken === tokenA && (offset === MCP_APP_FILE_BLOCK_BYTES * 2 || offset === MCP_APP_FILE_BLOCK_BYTES * 3)) {
+        await new Promise<void>((_res, rej) => pending.set(offset, rej));
+      }
+      return { offset, size, mimeType: 'application/octet-stream', data: data() };
+    });
+
+    const files = new McpAppRemoteFiles(viewId, read);
+    const pA = files.resolve(link(`cindy-mcp-app://${viewId}-view/__cindy/files/${tokenA}`));
+    await vi.waitFor(() => expect(pending.size).toBe(2));
+
+    firstFailed = true;
+    pending.get(MCP_APP_FILE_BLOCK_BYTES * 3)!(firstReason);
+    await Promise.resolve();
+    pending.get(MCP_APP_FILE_BLOCK_BYTES * 2)!(new Error('LATER_LOW_OFFSET'));
+
+    const rA = await pA;
+    expect(fileOf(rA)['cindy/file']).toBeUndefined();
+    expect(callsAfterFirstFail).toBe(0);
+
+    allowSuccess = true;
+    const retryA = await files.resolve(link(`cindy-mcp-app://${viewId}-view/__cindy/files/${tokenA}`));
+    const rB = await files.resolve(link(`cindy-mcp-app://${viewId}-view/__cindy/files/${tokenB}`));
+    expect(fileOf(retryA)['cindy/file']?.url).toMatch(/^data:application\/octet-stream;base64,A+$/);
+    expect(fileOf(rB)['cindy/file']?.url).toMatch(/^data:application\/octet-stream;base64,A+$/);
+  },
+);

@@ -54,7 +54,7 @@ export class McpAppRemoteFiles {
   private async readBlock<T>(
     token: string,
     offset: number,
-    options?: { isCancelled?: () => boolean; parse?: (raw: unknown) => T; onFail?: () => void },
+    options?: { isCancelled?: () => boolean; parse?: (raw: unknown) => T; onFail?: (error: unknown) => void },
   ): Promise<T> {
     if (this.activeReads >= MCP_APP_REMOTE_FILE_CONCURRENCY || this.readQueue.length > 0) {
       await new Promise<void>((resolve) => this.readQueue.push(resolve));
@@ -69,7 +69,7 @@ export class McpAppRemoteFiles {
       const raw = await this.read(token, offset);
       return options?.parse ? options.parse(raw) : (raw as T);
     } catch (error) {
-      options?.onFail?.();
+      options?.onFail?.(error);
       throw error;
     } finally {
       this.releaseSlot();
@@ -115,6 +115,7 @@ export class McpAppRemoteFiles {
       chunks[1] = second.data;
       let nextIdx = 0;
       let failed = false;
+      let firstError: unknown;
       const workers = Array.from({ length: Math.min(MCP_APP_REMOTE_FILE_CONCURRENCY, offsets.length) }, async () => {
         while (!failed && nextIdx < offsets.length) {
           const idx = nextIdx++;
@@ -126,16 +127,18 @@ export class McpAppRemoteFiles {
               this.assertBlockLength(parsed.data, offset, size);
               return parsed;
             },
-            onFail: () => {
-              failed = true;
+            onFail: (error) => {
+              if (!failed) {
+                failed = true;
+                firstError = error;
+              }
             },
           });
           chunks[idx + 2] = block.data;
         }
       });
-      const settled = await Promise.allSettled(workers);
-      const rejected = settled.find((item): item is PromiseRejectedResult => item.status === 'rejected');
-      if (rejected) throw rejected.reason;
+      await Promise.allSettled(workers);
+      if (failed) throw firstError;
       return `data:${type};base64,${chunks.join('')}`;
     } catch (error) {
       this.reserved -= held;
