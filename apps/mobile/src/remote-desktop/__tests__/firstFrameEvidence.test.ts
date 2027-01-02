@@ -23,6 +23,27 @@ describe("first frame evidence", () => {
     expect(watch.read("a")).toEqual({ path: "relay", media });
   });
 
+  it("requires consecutive silent direct samples from the same attempt and no previous media", () => {
+    const watch = createFirstFrameWatch();
+    const silent = network({ transport: "direct", bytesPerSecond: 0 });
+    watch.observe(silent);
+    expect(watch.silentDirect("a")).toBe(false);
+    watch.observe(network({ transport: "direct", bytesPerSecond: null }));
+    watch.observe(silent);
+    expect(watch.silentDirect("a")).toBe(false);
+    watch.observe(silent);
+    expect(watch.silentDirect("a")).toBe(true);
+    expect(watch.silentDirect("b")).toBe(false);
+    watch.observe(network({ transport: "direct", bytesPerSecond: 100 }));
+    watch.observe(silent);
+    watch.observe(silent);
+    expect(watch.silentDirect("a")).toBe(false);
+    watch.observe({ ...silent, attemptId: "b" });
+    expect(watch.silentDirect("b")).toBe(false);
+    watch.observe({ ...silent, attemptId: "b", transport: "relay" });
+    expect(watch.silentDirect("b")).toBe(false);
+  });
+
   it("does not carry evidence into another attempt", () => {
     const watch = createFirstFrameWatch();
     watch.observe(network({ transport: "direct", bytesPerSecond: 900 }));

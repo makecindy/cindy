@@ -379,6 +379,27 @@ fn windows_frame_wait(
 }
 
 #[cfg(any(target_os = "windows", test))]
+fn windows_capture_update<T>(
+    last_sent: Option<u64>,
+    retry_until: Option<std::time::Instant>,
+    now: impl Fn() -> std::time::Instant,
+    mut capture: impl FnMut(u32) -> Result<Option<T>>,
+) -> Result<Option<T>> {
+    let deadline = retry_until
+        .filter(|_| last_sent.is_some_and(|id| id & 1 == 0))
+        .map(|end| end.min(now() + Duration::from_millis(16)));
+    let image = capture(2)?;
+    let Some(end) = deadline.filter(|_| image.is_none()) else {
+        return Ok(image);
+    };
+    let remaining = end.saturating_duration_since(now()).as_millis() as u32;
+    if remaining == 0 {
+        return Ok(None);
+    }
+    capture(remaining)
+}
+
+#[cfg(any(target_os = "windows", test))]
 async fn wait_for_windows_interaction(
     order: &Mutex<crate::input_order::InputOrder>,
     started: &tokio::sync::Notify,
@@ -394,6 +415,26 @@ async fn wait_for_windows_interaction(
     })
     .await
     .is_ok()
+}
+
+#[cfg(target_os = "windows")]
+fn wait_for_windows_capture(
+    order: &Mutex<crate::input_order::InputOrder>,
+    started: &tokio::sync::Notify,
+    wait: Option<&crate::windows_capture_wait::CaptureWait>,
+    deadline: std::time::Instant,
+) -> bool {
+    if let Some(wait) = wait {
+        while let Some(woken) = wait.wait_until(deadline) {
+            if !woken {
+                return false;
+            }
+            if order.blocking_lock().interacting(std::time::Instant::now()) {
+                return true;
+            }
+        }
+    }
+    tokio::runtime::Handle::current().block_on(wait_for_windows_interaction(order, started, deadline))
 }
 
 #[cfg(any(target_os = "windows", test))]
@@ -439,6 +480,12 @@ struct WindowsFrameDelivery {
 
 #[cfg(any(target_os = "windows", test))]
 impl WindowsFrameDelivery {
+    fn can_retry_capture(&self) -> bool {
+        self.pending
+            .as_ref()
+            .is_none_or(|write| write.task.is_finished())
+    }
+
     fn skip_id(&self, require_frame: bool) -> Option<u64> {
         if require_frame {
             None
@@ -994,6 +1041,7 @@ struct ActiveSession {
     settings: Arc<Mutex<VideoSettings>>,
     latest_cursor: Arc<Mutex<Option<Value>>>,
     h264_stdin: Arc<Mutex<Option<ChildStdin>>>,
+    previews: tokio::sync::broadcast::Sender<Vec<u8>>,
     h264_stop: Arc<tokio::sync::Notify>,
     h264_capture_task: Arc<Mutex<Option<JoinHandle<()>>>>,
     data_channel: Arc<Mutex<Option<Arc<RTCDataChannel>>>>,
@@ -1283,6 +1331,52 @@ impl MediaHost {
         }
     }
 
+    pub fn startup_preview(&self, id: String, lease: &str, attempt_id: &str) {
+        let tx = self.events_tx.clone();
+        let Some(session) = self.sessions.get(lease).filter(|s| {
+            s.attempt_id.as_deref() == Some(attempt_id)
+                && !s.stopped.load(Ordering::SeqCst)
+                && !s.viewer_hidden.load(Ordering::Relaxed)
+                && !s.background.load(Ordering::Relaxed)
+        }) else {
+            let _ = tx.send(HostEvent::Reply {
+                id,
+                ok: true,
+                value: Some(Value::Null),
+                error: None,
+            });
+            return;
+        };
+        let mut preview = session.previews.subscribe();
+        let input = session.h264_stdin.clone();
+        let stopped = session.stopped.clone();
+        let hidden = session.viewer_hidden.clone();
+        let background = session.background.clone();
+        tokio::spawn(async move {
+            let result = tokio::time::timeout(Duration::from_millis(160), async {
+                send_h264_child_cmd(&input, b"j").await;
+                preview.recv().await
+            })
+            .await;
+            let value = match result {
+                Ok(Ok(jpeg))
+                    if !stopped.load(Ordering::SeqCst)
+                        && !hidden.load(Ordering::Relaxed)
+                        && !background.load(Ordering::Relaxed) =>
+                {
+                    Value::String(base64::engine::general_purpose::STANDARD.encode(jpeg))
+                }
+                _ => Value::Null,
+            };
+            let _ = tx.send(HostEvent::Reply {
+                id,
+                ok: true,
+                value: Some(value),
+                error: None,
+            });
+        });
+    }
+
     pub async fn video_stats(&self, lease: &str) -> Value {
         let Some(session) = self.sessions.get(lease) else {
             return Value::Null;
@@ -1552,8 +1646,16 @@ impl MediaHost {
             transport.enable_pacing(target.clone());
         }
         let shared_settings = Arc::new(Mutex::new(settings.clone()));
-        let input_order = Arc::new(Mutex::new(crate::input_order::InputOrder::default()));
+        let mut order = crate::input_order::InputOrder::default();
+        if let Some(rate) = target_bitrate
+            .as_ref()
+            .filter(|_| settings.quality == "auto")
+        {
+            order.track_auto_rate(rate.clone(), settings.target_bitrate_bps(false));
+        }
+        let input_order = Arc::new(Mutex::new(order));
         let disconnect_task: Arc<Mutex<Option<JoinHandle<()>>>> = Arc::new(Mutex::new(None));
+        let path_changed = Arc::new(AtomicBool::new(false));
         let tasks: Arc<Mutex<Vec<JoinHandle<()>>>> = Arc::new(Mutex::new(Vec::new()));
 
         {
@@ -1561,6 +1663,7 @@ impl MediaHost {
             let confirmed = flight.clone();
             let feedback_bg = Arc::clone(&bg_flag);
             let feedback_hidden = Arc::clone(&viewer_hidden);
+            let path_changed = path_changed.clone();
             let encoder_ref = Arc::clone(&encoder);
             let h264_stdin_ref = Arc::clone(&h264_stdin);
             let keyframe_ref = Arc::clone(&keyframe_needed);
@@ -1588,6 +1691,16 @@ impl MediaHost {
                             match res {
                                 Ok((packets, _)) => {
                                     read_fut.set(rtp_sender.read_rtcp());
+                                    if path_changed.swap(false, Ordering::AcqRel) {
+                                        transport.reset_path();
+                                        if let Some(control) = &mut feedback {
+                                            control.reset_path(std::time::Instant::now());
+                                        }
+                                        if let Some(policy) = &mut playout_policy {
+                                            policy.last_report = None;
+                                            policy.clean_streak = 0;
+                                        }
+                                    }
                                     let mut needs_idr = false;
                                     for pkt in packets {
                                         let now = std::time::Instant::now();
@@ -1741,6 +1854,7 @@ impl MediaHost {
                 let keyframe_ref = Arc::clone(&keyframe_ref);
                 let h264_stdin_ref = Arc::clone(&h264_stdin_ref);
                 let disconnect_task = Arc::clone(&disconnect_task);
+                let path_changed = path_changed.clone();
                 Box::pin(async move {
                     if stopped_ref.load(Ordering::SeqCst) {
                         return;
@@ -1760,6 +1874,7 @@ impl MediaHost {
 
                     if state == RTCPeerConnectionState::Connected {
                         if let Some(handle) = disconnect_task.lock().await.take() {
+                            path_changed.store(true, Ordering::Release);
                             handle.abort();
                         }
                         request_video_keyframe(&encoder_ref, &keyframe_ref).await;
@@ -2194,6 +2309,7 @@ impl MediaHost {
         };
 
         let writes = Arc::new(VideoWrites::default());
+        let (previews, _) = tokio::sync::broadcast::channel(1);
         if let Some(source) = video_source {
             let written = Arc::clone(&writes);
             let pacing = transport.clone();
@@ -2392,6 +2508,7 @@ impl MediaHost {
                     }
                     let stopped_ref = Arc::clone(&stopped);
                     let h264_stop_ref = Arc::clone(&h264_stop);
+                    let preview_tx = previews.clone();
                     let hidden_ref = Arc::clone(&viewer_hidden);
                     let cursor_ref = Arc::clone(&latest_cursor);
                     let stdin_slot = Arc::clone(&h264_stdin);
@@ -2555,6 +2672,14 @@ impl MediaHost {
                                             break;
                                         };
                                         for pkt in packets {
+                                            if pkt.is_preview {
+                                                if pkt.payload.len() <= 180_000
+                                                    && pkt.payload.starts_with(&[0xff, 0xd8])
+                                                {
+                                                    let _ = preview_tx.send(pkt.payload);
+                                                }
+                                                continue;
+                                            }
                                             if pkt.is_audio {
                                                 if let Some(tx) = &audio_pcm_tx {
                                                     let _ = tx.try_send(pkt.payload);
@@ -2734,7 +2859,16 @@ impl MediaHost {
                                     };
                                 let mut deadline = std::time::Instant::now();
                                 let mut delivery = WindowsFrameDelivery::default();
-                                let interaction_started = input_order.blocking_lock().interaction_started.clone();
+                                let capture_wait = if target_fps == 30 && capture_settings.quality == "auto" {
+                                    crate::windows_capture_wait::CaptureWait::new().map(Arc::new)
+                                } else {
+                                    None
+                                };
+                                let interaction_started = {
+                                    let mut order = input_order.blocking_lock();
+                                    order.capture_wait = capture_wait.clone();
+                                    order.interaction_started.clone()
+                                };
                                 let mut consecutive_errors: u32 = 0;
                                 while !stopped_ref.load(Ordering::SeqCst) {
                                     let now = std::time::Instant::now();
@@ -2755,12 +2889,13 @@ impl MediaHost {
                                         continue;
                                     }
                                     let auto = capture_settings.quality == "auto";
+                                    let interactive = interacting && !is_bg && pacing.permits_boost(now);
                                     let (rate, encoder_rate) = windows_capture_rates(
                                         target_fps,
                                         auto,
                                         is_bg,
                                         hardware.available(),
-                                        interacting && pacing.permits_boost(now),
+                                        interactive,
                                     );
                                     let frame_dur = windows_frame_interval(rate, is_bg);
                                     let force_kf = kf_ref.swap(false, Ordering::SeqCst);
@@ -2776,15 +2911,29 @@ impl MediaHost {
                                         bitrate
                                     };
                                     let mut uhd_surface = false;
-                                    let captured = capturer.video_frame(skip_id, |surface| {
-                                        uhd_surface = matches!((surface.width, surface.height), (3840, 2160) | (2160, 3840));
-                                        hardware.encode(
-                                            Input::Surface(surface),
-                                            bitrate,
-                                            encoder_rate,
-                                            force_kf,
-                                        )
-                                    });
+                                    let retry_until = (interactive && delivery.can_retry_capture())
+                                        .then_some(deadline + frame_dur);
+                                    let capture = |timeout_ms| {
+                                        let frame = capturer.video_frame(skip_id, timeout_ms, |surface| {
+                                            uhd_surface = matches!((surface.width, surface.height), (3840, 2160) | (2160, 3840));
+                                            hardware.encode(
+                                                Input::Surface(surface),
+                                                bitrate,
+                                                encoder_rate,
+                                                force_kf,
+                                            )
+                                        })?;
+                                        if let Some(cursor) = frame.cursor {
+                                            *cursor_ref.blocking_lock() = Some(cursor);
+                                        }
+                                        Ok(frame.image)
+                                    };
+                                    let captured = windows_capture_update(
+                                        skip_id,
+                                        retry_until,
+                                        std::time::Instant::now,
+                                        capture,
+                                    );
                                     if delivery.pending.is_some() {
                                         match runtime.block_on(delivery.finish(&stop_capture, &kf_ref)) {
                                             Ok(true) => {}
@@ -2796,12 +2945,9 @@ impl MediaHost {
                                         }
                                     }
                                     match captured {
-                                        Ok(frame) => {
+                                        Ok(image) => {
                                             consecutive_errors = 0;
-                                            if let Some(cursor) = frame.cursor {
-                                                *cursor_ref.blocking_lock() = Some(cursor);
-                                            }
-                                            if let Some((id, image)) = frame.image {
+                                            if let Some((id, image)) = image {
                                                 let direct_uhd = uhd_surface && matches!(&image, VideoImage::Encoded(_));
                                                 let encoded = match image {
                                                     VideoImage::Encoded(bytes) => Some(bytes),
@@ -2878,9 +3024,12 @@ impl MediaHost {
                                         continue;
                                     }
                                     if rate < encoder_rate {
-                                        if runtime.block_on(wait_for_windows_interaction(
-                                            &input_order, &interaction_started, deadline,
-                                        )) {
+                                        if wait_for_windows_capture(
+                                            &input_order,
+                                            &interaction_started,
+                                            capture_wait.as_deref(),
+                                            deadline,
+                                        ) {
                                             deadline = std::time::Instant::now();
                                         }
                                     } else {
@@ -2918,6 +3067,7 @@ impl MediaHost {
             settings: shared_settings,
             latest_cursor,
             h264_stdin,
+            previews,
             h264_stop,
             h264_capture_task,
             data_channel,
@@ -3397,6 +3547,111 @@ mod tests {
         assert!(!wait_for_windows_interaction(&order, &started, now).await);
     }
 
+    #[cfg(target_os = "windows")]
+    #[tokio::test]
+    async fn windows_capture_wait_filters_stale_wakes_and_preserves_the_fallback() {
+        use std::time::Instant;
+        tokio::task::spawn_blocking(|| {
+            let precise = crate::windows_capture_wait::CaptureWait::new().expect("capture timer");
+            for timer in [Some(Arc::new(precise)), None] {
+                let mut order = crate::input_order::InputOrder::default();
+                order.capture_wait = timer.clone();
+                let started = order.interaction_started.clone();
+                let order = Mutex::new(order);
+                let wait = |budget| {
+                    wait_for_windows_capture(
+                        &order,
+                        &started,
+                        timer.as_deref(),
+                        Instant::now() + budget,
+                    )
+                };
+                order.blocking_lock().reliable(
+                    1,
+                    &[json!({"kind":"move"})],
+                    Instant::now() - Duration::from_secs(3),
+                );
+                assert!(!wait(Duration::from_millis(5)));
+                order.blocking_lock().reliable(2, &[json!({"kind":"button"})], Instant::now());
+                assert!(wait(Duration::from_secs(1)));
+                order.blocking_lock().reliable(3, &[json!({"kind":"move"})], Instant::now());
+                assert!(!wait(Duration::from_millis(5)));
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    #[test]
+    fn windows_capture_update_catches_delayed_presents_after_cursor_or_timeout() {
+        use std::cell::Cell;
+        use std::time::Instant;
+        let start = Instant::now();
+        for fps in [30, 60] {
+            let interval = windows_frame_interval(fps, false);
+            for cursor_first in [false, true] {
+                for delay in 3..=15 {
+                    let present = start + Duration::from_millis(delay);
+                    let clock = Cell::new(start);
+                    let mut polls = Vec::new();
+                    let frame = windows_capture_update(
+                        Some(2),
+                        Some(start + interval),
+                        || clock.get(),
+                        |timeout| {
+                            polls.push(timeout);
+                            if !cursor_first || polls.len() > 1 {
+                                let until = clock.get() + Duration::from_millis(timeout.into());
+                                clock.set(until.min(present));
+                            }
+                            Ok((clock.get() == present).then_some(4))
+                        },
+                    )
+                    .unwrap();
+                    assert_eq!(frame, Some(4));
+                    assert_eq!(clock.get(), present);
+                    assert_eq!(polls, [2, if cursor_first { 16 } else { 14 }]);
+                    let mut deadline = start;
+                    let wait = windows_frame_wait(&mut deadline, interval, clock.get());
+                    assert_eq!(clock.get() + wait, start + interval);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn windows_capture_update_limits_retries_to_unchanged_gpu_frames_with_time_left() {
+        use std::time::Instant;
+        let now = Instant::now();
+        let end = now + Duration::from_micros(6_900);
+        for (id, deadline, image, waits) in [
+            (None, Some(end), None, vec![2]),
+            (Some(3), Some(end), None, vec![2]),
+            (Some(2), None, None, vec![2]),
+            (Some(2), Some(now), None, vec![2]),
+            (Some(2), Some(end), Some(4), vec![2]),
+            (Some(2), Some(end), None, vec![2, 6]),
+        ] {
+            let mut polls = Vec::new();
+            let result = windows_capture_update(id, deadline, || now, |timeout| {
+                polls.push(timeout);
+                Ok(image)
+            });
+            assert_eq!(result.unwrap(), image);
+            assert_eq!(polls, waits);
+        }
+        for fail_at in [1, 2] {
+            let mut calls = 0;
+            let result = windows_capture_update::<u64>(Some(2), Some(end), || now, |_| {
+                calls += 1;
+                anyhow::ensure!(calls != fail_at, "capture failed");
+                Ok(None)
+            });
+            assert!(result.is_err());
+            assert_eq!(calls, fail_at);
+        }
+    }
+
     #[test]
     fn windows_capture_charges_work_against_each_frame_without_accumulating_debt() {
         let period = windows_frame_interval(30, false);
@@ -3469,12 +3724,14 @@ mod tests {
                 assert_eq!(clock.advance(t, frame), None);
                 (clock, FrameOutcome::Sent)
             });
+            assert!(!delivery.can_retry_capture());
             assert_eq!(delivery.skip_id(false), Some(7));
             assert_eq!(delivery.skip_id(true), None);
             assert_eq!(delivery.last_sent, None);
             prepared.send(()).unwrap();
             assert!(runtime.block_on(delivery.finish(&stop, &keyframe)).unwrap());
             assert_eq!(delivery.last_sent, Some(7));
+            assert!(delivery.can_retry_capture());
             delivery.start(8, false, move |mut clock| async move {
                 assert_eq!(clock.advance(t + frame * 3, frame), Some(frame * 2));
                 (clock, FrameOutcome::Sent)
@@ -5327,6 +5584,67 @@ a=rtpmap:111 opus/48000/2\r\na=fmtp:111 minptime=20;useinbandfec=1\r\n"
         let sdp = pc.local_description().await.unwrap().sdp;
         let _ = pc.close().await;
         sdp
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn startup_preview_uses_current_capture_and_never_crosses_attempts() {
+        let (events_tx, mut events) = mpsc::unbounded_channel();
+        let (failure_tx, _failures) = mpsc::unbounded_channel();
+        let mut host = MediaHost::new(events_tx, failure_tx);
+        let offer = build_loopback_video_offer().await;
+        host.handle_offer(
+            "preview".to_owned(),
+            Some("current".to_owned()),
+            offer,
+            vec![],
+            false,
+            VideoSettings::default(),
+            false,
+            false,
+            Some(VideoSourceConfig::H264Command {
+                executable: "bash".into(),
+                args: vec![
+                    "-c".into(),
+                    r#"while IFS= read -r -n 1 c; do
+                        if [ "$c" = j ]; then printf '\000\000\000\005\020\000\000\000\001\377\330\377\377\331'; fi
+                    done"#.into(),
+                ],
+            }),
+        )
+        .await
+        .unwrap();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while host.sessions["preview"].h264_stdin.lock().await.is_none() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        for (attempt, hidden, valid) in [
+            ("old", false, false),
+            ("current", true, false),
+            ("current", false, true),
+        ] {
+            host.set_viewer_hidden("preview", hidden).await;
+            host.startup_preview("get".into(), "preview", attempt);
+            let jpeg = tokio::time::timeout(Duration::from_secs(2), async {
+                loop {
+                    if let HostEvent::Reply { id, value, .. } = events.recv().await.unwrap() {
+                        assert_eq!(id, "get");
+                        break value.unwrap();
+                    }
+                }
+            })
+            .await
+            .unwrap();
+            if valid {
+                assert_eq!(jpeg, json!("/9j//9k="));
+            } else {
+                assert_eq!(jpeg, Value::Null);
+            }
+        }
+        host.stop(None, "test-done").await;
     }
 
     #[cfg(unix)]
