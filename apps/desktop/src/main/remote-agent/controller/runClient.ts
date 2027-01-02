@@ -833,7 +833,7 @@ export function remoteAgentLinkError(error: { code?: string; message?: string } 
   const context = target ? `\nrequestedTarget=${shortDeviceRef(target)}; channel=${REMOTE_AGENT_CHANNEL}` : '';
   const wrapped = new Error(
     keepRemoteError ? message : `[${displayCode ?? 'REMOTE_AGENT_UNAVAILABLE'}] ${diagnostic}${context}`,
-    error instanceof DeviceLinkError && error.inFlight === false ? { cause: error } : undefined,
+    error instanceof DeviceLinkError && typeof error.inFlight === 'boolean' ? { cause: error } : undefined,
   );
   const failure = remoteSendFailureOf(error);
   if (failure) noteRemoteSendFailure(wrapped, failure);
@@ -862,6 +862,11 @@ export function remoteAgentInvoker(
   invoke: (deviceId: string, channel: string, args: unknown[], options?: Parameters<RemoteAgentInvoke>[1]) => Promise<{ ok: boolean; result?: unknown; error?: { code?: string; message?: string } }>,
 ): RemoteAgentInvoke {
   return async (args, options) => {
+    const capabilityProbe = args.length === 1 && (args[0] as { op?: unknown } | null)?.op === 'caps';
+    const wrapLinkError = (error: unknown) => {
+      const wrapped = remoteAgentLinkError(error, deviceId);
+      return capabilityProbe ? Object.assign(wrapped, { remoteAgentCapabilityProbe: true }) : wrapped;
+    };
     let result: Awaited<ReturnType<typeof invoke>>;
     try {
       result = options ? await invoke(deviceId, REMOTE_AGENT_CHANNEL, args, options)
@@ -876,10 +881,10 @@ export function remoteAgentInvoker(
         }
         if ('code' in error && error.code === 'WORKER_STATE_CHANGED') throw error;
       }
-      throw remoteAgentLinkError(error, deviceId);
+      throw wrapLinkError(error);
     }
     if (result.ok) return result.result;
-    const error = remoteAgentLinkError(result.error ?? {}, deviceId);
+    const error = wrapLinkError(result.error ?? {});
     const request = args[0];
     if (result.error?.code === 'IPC_ERROR' && request && typeof request === 'object' && 'op' in request && request.op === 'open') {
       noteRemoteCapacityRejection(error);
