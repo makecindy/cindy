@@ -2,7 +2,11 @@ import { and, desc, eq, gt, inArray, isNull } from 'drizzle-orm';
 
 import type { SessionRecap, SessionRecapRequest, SessionRecapResult } from '../shared/sessionRecap.js';
 import { ownerScopedUserDataPath } from './appSessionState.js';
-import { latestVisiblePreviewRow, recentConversationMessages } from './localDb/latestMessageText.js';
+import {
+  firstUserMessageWithClearedAt,
+  latestVisiblePreviewRow,
+  recentConversationMessages,
+} from './localDb/latestMessageText.js';
 import { messages, sessions } from './localDb/schema.js';
 import { createLogger } from './logger.js';
 import {
@@ -161,6 +165,7 @@ export function createSessionRecapCore(ports: SessionRecapPorts): SessionRecapCo
     ]);
     const userTurns = recent.filter(item => item.role === 'user' && (item.createdAt ?? 0) > coveredUntil).length;
     if (!recent.length || !hasRealProgress({ usedTools: usedTool.length > 0, userTurns })) return NO_RECAP;
+    const opening = await firstUserMessageWithClearedAt(sessionId, position.clearedAt, undefined, true, scope.client);
 
     const failureKey = `${sessionId}\n${position.revision}`;
     const chain = ports.readAuxiliaryChain();
@@ -169,7 +174,8 @@ export function createSessionRecapCore(ports: SessionRecapPorts): SessionRecapCo
       const latest = await readPosition(scope, sessionId);
       return latest?.revision === position.revision && isCurrent(scope, chain.snapshot);
     };
-    const answer = await ports.requestUtilityText(buildRecapPrompt({ title: position.title, recent, pending: position.pending }), {
+    const prompt = buildRecapPrompt({ title: position.title, opening, recent, pending: position.pending });
+    const answer = await ports.requestUtilityText(prompt, {
       source: 'task-summary',
       sessionId,
       maxTokens: RECAP_MAX_TOKENS,

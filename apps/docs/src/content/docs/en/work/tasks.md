@@ -333,7 +333,7 @@ In a desktop task or a private conversation with a buddy, tick marks appear to t
 
 ## See where you left off in an earlier task
 
-When you reopen a desktop session that has been quiet for at least five minutes and has made real progress, a short **Where you left off** note appears above the input. It says what was done and what comes next, or what is waiting for your decision. An auxiliary model writes it automatically. The note is shown only on screen: it is never added to the conversation or sent to the Agent. A single simple question and answer doesn’t produce one.
+When you reopen a desktop session that has been quiet for at least five minutes and has made real progress, a short **Where you left off** note appears above the input. It briefly states what the task is for, then says what was done and what comes next, or what is waiting for your decision. An auxiliary model writes it automatically. The note is shown only on screen: it is never added to the conversation or sent to the Agent. A single simple question and answer doesn’t produce one.
 
 Select **×** on the card to close it; the same recap won’t come back. To turn recaps off, search Settings for **Show progress recap** and turn it off. Recaps currently cover ordinary sessions that run on this computer.
 
