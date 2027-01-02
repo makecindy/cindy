@@ -1,6 +1,6 @@
 import { requiresFullAccessConfirmation } from '@cindy/maker-shared/permission-mode';
 import * as Dialog from '@radix-ui/react-dialog';
-import { Archive, ArrowUp, Bot, ChevronDown, Clock3, Folder, GitBranch, MessageSquareText, Network, Plus, SquareTerminal, TriangleAlert, UserCheck, Users, X } from 'lucide-react';
+import { Activity, Archive, ArrowUp, Bot, ChevronDown, Clock3, Folder, GitBranch, MessageSquareText, Network, Plus, SquareTerminal, TriangleAlert, UserCheck, Users, X } from 'lucide-react';
 import { cloneElement, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ComponentType, type CSSProperties, type Dispatch, type ReactElement, type ReactNode, type Ref, type SetStateAction } from 'react';
 import { useTranslation } from 'react-i18next';
 import { permissionModeIcon } from '@/components/new-chat/permissionModeIcon';
@@ -21,6 +21,9 @@ import { useReducedMotion } from '@/hooks/useReducedMotion';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { useCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
 import { useExistingWorkerRuntime, type WorkerRuntimeAccess } from './useExistingWorkerRuntime';
+import { OrcaPeerBoardView } from './OrcaPeerBoardView';
+import { resolvePeerBoardEntryEligibility } from './orcaPeerBoardModel';
+import { useOrcaPeerBoardSettings } from './useOrcaPeerBoardSettings';
 import { useWorkerRuntimeFields } from './ExistingWorkerRuntimeFields';
 import { ExistingWorkerEditor } from './ExistingWorkerEditor';
 import { validateWorkerIdentityDraft, workerIdentityDraftFields, type SaveWorkerIdentity, type WorkerIdentityDraft } from './workerIdentityEdit';
@@ -250,12 +253,18 @@ export function WorkerTeamView({
   const localAddTriggerRef = useRef<HTMLButtonElement>(null);
   const [dialogContent, setDialogContent] = useState<HTMLDivElement | null>(null);
   const [autoAddPending, setAutoAddPending] = useState(false);
+  const [peerBoardOpen, setPeerBoardOpen] = useState(false);
+  const peerBoardEscapeRef = useRef<(() => boolean) | null>(null);
+  const savedTeamScrollTopRef = useRef(0);
   const settlingVoiceRef = useRef(false);
   const settlingDraftScope = useRef<(() => boolean) | undefined>(undefined);
   const voiceRef = useRef<WorkerTeamTaskVoice>(null);
   const openerRef = useRef<HTMLElement | null>(null);
   const progressRef = useRef<HTMLElement | null>(null);
   const showingProgress = Boolean(progress);
+  const peerBoardSettings = useOrcaPeerBoardSettings(
+    open && Boolean(existingTeamId && existingLeadSessionId && !showingProgress),
+  );
   const loadingDevices = !devicesReady && !showingProgress;
   const deviceScope = JSON.stringify([
     draftMemoryScope?.key ?? [getDataOwnerGeneration(), lead.name],
@@ -735,6 +744,29 @@ export function WorkerTeamView({
     && !draft.members.some(({ values }) => values.executionDeviceId !== null)
     && !existingDeviceIds.some((deviceId) => deviceId !== null);
   const displayedDeviceById = new Map(displayedDevices.map((device) => [device.deviceId, device]));
+  const selfDeviceId = authDeviceId?.trim()
+    || deviceDirectory?.find((device) => device.isSelf)?.deviceId.trim()
+    || null;
+  const peerBoardEntry = resolvePeerBoardEntryEligibility({
+    settings: peerBoardSettings.settings,
+    existingTeamId,
+    existingLeadSessionId,
+    existingMembersCount: existingMembers?.length ?? 0,
+    showingProgress,
+    leadComputerIsCurrent: lead.computer?.isCurrent,
+    existingMemberHostId,
+    selfDeviceId,
+  });
+  const canOpenPeerBoard = peerBoardEntry.status === 'eligible';
+  const showingPeerBoard = peerBoardOpen && Boolean(existingTeamId && existingLeadSessionId && !showingProgress);
+  useEffect(() => {
+    if (!open || showingProgress) {
+      setPeerBoardOpen(false);
+    }
+  }, [open, showingProgress]);
+  useEffect(() => {
+    setPeerBoardOpen(false);
+  }, [existingTeamId, existingLeadSessionId]);
   const addDevice = addDeviceId == null ? undefined : displayedDeviceById.get(addDeviceId);
   const canKeepAddOpen = canAdd && (addDeviceId === null || (
     addDeviceId !== undefined && visibleIds.has(addDeviceId) && addDevice?.online === true && addDevice.supported
@@ -1309,6 +1341,11 @@ export function WorkerTeamView({
               if (openerRef.current?.isConnected) openerRef.current.focus({ preventScroll: true });
             }}
             onEscapeKeyDown={(event) => {
+              if (showingPeerBoard && peerBoardEscapeRef.current) {
+                event.preventDefault();
+                peerBoardEscapeRef.current();
+                return;
+              }
               if (settlingVoiceRef.current || voiceIsBusy(voiceRef.current) || isComposing(event)) {
                 event.preventDefault();
               } else if (progress) {
@@ -1319,6 +1356,41 @@ export function WorkerTeamView({
             onPointerDownOutside={(event) => event.preventDefault()}
             style={WINDOW_NO_DRAG_STYLE}
           >
+            {showingPeerBoard && existingTeamId && existingLeadSessionId ? (
+              <>
+                <Dialog.Title className="sr-only">{t('orca.peerBoard.title')}</Dialog.Title>
+                <OrcaPeerBoardView
+                  open={open && showingPeerBoard}
+                  enabled={Boolean(peerBoardSettings.settings?.effectiveEnabled)}
+                  settingsLoading={peerBoardSettings.loading && peerBoardSettings.settings === null}
+                  teamId={existingTeamId}
+                  callerSessionId={existingLeadSessionId}
+                  callerRole="lead"
+                  leadSessionId={existingLeadSessionId}
+                  leadName={leadName}
+                  leadComputerName={lead.computer?.isCurrent === false ? leadLocation : localName}
+                  leadRemote={lead.computer?.isCurrent === false}
+                  existingMembers={existingMembers}
+                  localDeviceLabel={localName}
+                  resolveDeviceName={(deviceId) => displayedDeviceById.get(deviceId)?.name ?? null}
+                  onBack={() => {
+                    setPeerBoardOpen(false);
+                    requestAnimationFrame(() => {
+                      if (teamScrollRef.current) {
+                        teamScrollRef.current.scrollTop = savedTeamScrollTopRef.current;
+                      }
+                    });
+                  }}
+                  onClose={() => {
+                    setPeerBoardOpen(false);
+                    close();
+                  }}
+                  onEscapeInterceptorChange={(handler) => {
+                    peerBoardEscapeRef.current = handler;
+                  }}
+                />
+              </>
+            ) : <>
             <header className="flex h-[68px] shrink-0 min-w-0 items-center justify-between gap-3 border-b border-[var(--border-default)] px-5 py-3">
               <div className="min-w-0 flex-1">
                 <Dialog.Title className="truncate text-16 font-semibold">{title ?? t('orca.createWorker.enableCollabTitle')}</Dialog.Title>
@@ -1334,8 +1406,25 @@ export function WorkerTeamView({
                   </p>
                 )}
               </div>
+              {canOpenPeerBoard && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  className="shrink-0 gap-1.5"
+                  data-testid="worker-team-peer-board-button"
+                  disabled={savingExisting || archivingExistingMember}
+                  onClick={() => requestLeaveExisting(() => {
+                    savedTeamScrollTopRef.current = teamScrollRef.current?.scrollTop ?? 0;
+                    setPeerBoardOpen(true);
+                  })}
+                >
+                  <Activity size={14} aria-hidden />
+                  {t('orca.peerBoard.entryButton')}
+                </Button>
+              )}
               {headerControls && (
-                <div className="ml-auto flex shrink-0 items-center">
+                <div className={cn('flex shrink-0 items-center', !canOpenPeerBoard && 'ml-auto')}>
                   {headerControls(action => void afterVoiceSettles(() => action()))}
                 </div>
               )}
@@ -1691,6 +1780,7 @@ export function WorkerTeamView({
                 </DisabledTeamActionTip>}
               </div>}
             </footer>
+            </>}
           </Dialog.Content>
         </Dialog.Overlay>
       </Dialog.Portal>

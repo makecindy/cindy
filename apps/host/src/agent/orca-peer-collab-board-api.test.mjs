@@ -3409,3 +3409,127 @@ test('PR 5 Host assembly rechecks write admission across async awaits before com
     else process.env.CINDY_ORCA_PEER_COLLAB = prevEnv;
   }
 });
+
+test('7.04 Host assembly reverse-queries direct peer corrections across pages with visibility pushdown, invalidated masking, and zero writes', async () => {
+  const prevEnv = process.env.CINDY_ORCA_PEER_COLLAB;
+  process.env.CINDY_ORCA_PEER_COLLAB = '1';
+  const env = await openHostBoardEnv({ ownerId: 'host-704-owner' });
+  try {
+    const teamId = 'team-host-704';
+    const leadId = 'lead-host-704';
+    seedTeam(env.rawDb, teamId, leadId, [
+      { workerId: 'wh704-a', sessionId: 'sh704-a', label: 'A' },
+      { workerId: 'wh704-b', sessionId: 'sh704-b', label: 'B' },
+      { workerId: 'wh704-c', sessionId: 'sh704-c', label: 'C' },
+    ]);
+    await env.invoke('maker:orca-peer-collab:set-settings', [{ enabled: true }]);
+    await env.invoke('maker:orca-peer-collab:set-team-links', [{
+      teamId,
+      actor: 'user',
+      changes: [
+        { memberASessionId: 'sh704-a', memberBSessionId: 'sh704-b', action: 'connect' },
+        { memberASessionId: 'sh704-b', memberBSessionId: 'sh704-c', action: 'connect' },
+      ],
+    }]);
+
+    const orig = await env.orca.peerCollabHub.sendPeerMessage({
+      teamId,
+      senderSessionId: 'sh704-a',
+      recipientSessionId: 'sh704-b',
+      requestId: 'h704-orig',
+      body: 'HOST_ORIG_PAGE_2',
+    });
+    assert.equal(orig.ok, true);
+
+    const corrAB = await env.orca.peerCollabHub.sendPeerMessage({
+      teamId,
+      senderSessionId: 'sh704-a',
+      recipientSessionId: 'sh704-b',
+      requestId: 'h704-corr-ab',
+      messageKind: 'correction',
+      correctsMessageId: orig.message.id,
+      body: 'HOST_CORR_A_TO_B',
+    });
+    assert.equal(corrAB.ok, true);
+
+    const corrCBId = 'host-corr-704-c-to-b';
+    env.rawDb
+      .prepare(
+        `INSERT INTO orca_team_messages (id, team_id, sender_session_id, recipient_session_id, request_id, channel_kind, link_epoch, message_kind, expects_reply, references_json, body, delivery_mode, delivery_status, revision, change_seq, created_at, updated_at)
+         VALUES (?, ?, 'sh704-c', 'sh704-b', 'h704-corr-cb', 'peer', 1, 'correction', 0, ?, 'HOST_CORR_C_TO_B_HIDDEN_FROM_A', 'queue', 'accepted', 1, 99, ?, ?)`,
+      )
+      .run(
+        corrCBId,
+        teamId,
+        JSON.stringify({ correctsMessageId: orig.message.id }),
+        corrAB.message.createdAt + 1,
+        corrAB.message.createdAt + 1,
+      );
+
+    await env.setBusy('sh704-b', true);
+    const origCancelled = await env.orca.peerCollabHub.sendPeerMessage({
+      teamId,
+      senderSessionId: 'sh704-a',
+      recipientSessionId: 'sh704-b',
+      requestId: 'h704-orig-cancel',
+      body: 'HOST_CANCELLED_ORIG_SECRET',
+    });
+    assert.equal(origCancelled.ok, true);
+    const corrOnCancel = await env.orca.peerCollabHub.sendPeerMessage({
+      teamId,
+      senderSessionId: 'sh704-a',
+      recipientSessionId: 'sh704-b',
+      requestId: 'h704-corr-on-cancel',
+      messageKind: 'correction',
+      correctsMessageId: origCancelled.message.id,
+      body: 'HOST_CORR_ON_CANCELLED_ORIG',
+    });
+    assert.equal(corrOnCancel.ok, true);
+    const cancelledRes = await env.orca.peerCollabHub.cancelPeerQueuedMessage({
+      callerSessionId: 'sh704-a',
+      targetSessionId: 'sh704-b',
+      messageId: origCancelled.message.id,
+    });
+    assert.equal(cancelledRes.ok, true);
+
+    const changesBefore = env.rawDb.prepare('SELECT total_changes() AS c').get().c;
+    const leadRes = await env.invoke('maker:orca-peer-collab:get-message-detail', [{
+      teamId,
+      messageId: orig.message.id,
+      callerSessionId: leadId,
+      callerRole: 'lead',
+    }]);
+    assert.equal(leadRes.ok, true);
+    assert.deepEqual(leadRes.corrections.map((c) => c.id), [corrAB.message.id, corrCBId]);
+
+    const workerARes = await env.invoke('maker:orca-peer-collab:get-message-detail', [{
+      teamId,
+      messageId: orig.message.id,
+      callerSessionId: 'sh704-a',
+      callerRole: 'worker',
+    }]);
+    assert.equal(workerARes.ok, true);
+    assert.deepEqual(workerARes.corrections.map((c) => c.id), [corrAB.message.id]);
+    assert.equal(JSON.stringify(workerARes).includes('HOST_CORR_C_TO_B_HIDDEN_FROM_A'), false);
+
+    const invRes = await env.invoke('maker:orca-peer-collab:get-message-detail', [{
+      teamId,
+      messageId: origCancelled.message.id,
+      callerSessionId: 'sh704-a',
+      callerRole: 'worker',
+    }]);
+    assert.equal(invRes.ok, true);
+    assert.equal(invRes.message.deliveryStatus, 'cancelled');
+    assert.equal(invRes.message.body, '');
+    assert.equal(invRes.message.summary, '');
+    assert.equal(invRes.message.errorMessage, null);
+    assert.deepEqual(invRes.corrections.map((c) => c.id), [corrOnCancel.message.id]);
+
+    const changesAfter = env.rawDb.prepare('SELECT total_changes() AS c').get().c;
+    assert.equal(changesAfter, changesBefore);
+  } finally {
+    await env.close();
+    if (prevEnv === undefined) delete process.env.CINDY_ORCA_PEER_COLLAB;
+    else process.env.CINDY_ORCA_PEER_COLLAB = prevEnv;
+  }
+});
