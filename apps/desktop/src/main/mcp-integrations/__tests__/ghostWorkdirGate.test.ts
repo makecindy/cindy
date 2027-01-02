@@ -6018,6 +6018,19 @@ describe('SSH task plugin file handoff', async () => {
     saveDepositMock.mockImplementation(() => ({ ok: true, receipt: { token: 'save-ticket' } }));
   });
 
+  it.each(['ssh-1', null])('only requests a local receipt for a local task (remoteHostId=%s)', async remoteHostId => {
+    liveGrantStateMock.mockReturnValue({ permissionMode: 'ask', remoteHostId, isCurrent: () => true });
+    expect(await call(remoteHostId, { taskGhostCall: true, agentToolUseId: 'event', attachments: [image] })).toMatchObject({ ok: true });
+    expect(dispatchMock).toHaveBeenCalledOnce();
+    const dispatched = dispatchMock.mock.calls[0]![0];
+    if (remoteHostId) {
+      expect(confirmRequestMock).toHaveBeenCalledOnce();
+      expect(dispatched).not.toHaveProperty('record');
+    } else {
+      expect(dispatched.record).toMatchObject({ toolUseId: 'event' });
+    }
+  });
+
   it.each(handoffs)('does not hand over %s when the user denies the controller path', async (_lane, input) => {
     confirmRequestMock.mockResolvedValue({ confirmed: false, allowDirs: false, reason: 'cancelled' });
     expect(await call('ssh-1', input())).toMatchObject({ ok: false });

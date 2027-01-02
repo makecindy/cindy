@@ -1439,6 +1439,21 @@ describe('guest adoption snapshot', () => {
     ).toBe(false);
   });
 
+  it.each([true, false])('keeps plugin receipts only with their original tasks (tasks=%s)', async tasks => {
+    const file = freshDb();
+    seed(file);
+    const db = createBetterSqliteDatabase(file);
+    try {
+      db.exec(`INSERT INTO plugin_call_records
+        (session_id, call_id, ghost_id, logical_ghost_id, plugin_name, tool_name, status, boot_generation, created_at, updated_at)
+        VALUES ('s-visible', 'receipt', 'art', 'art', 'Art', 'draw', 'delivery_stopped', 'boot', 1, 1)`);
+    } finally {
+      db.close();
+    }
+    await pruneGuestAdoptionSnapshot(file, { ...NONE, tasks });
+    expect(ids(file, 'SELECT call_id FROM plugin_call_records')).toEqual(tasks ? ['receipt'] : []);
+  });
+
   it('classifies every business table in the migrated database for guest adoption review', () => {
     const reviewedTables = new Set<string>([
       ...GUEST_ADOPTION_NEVER_ADOPTED_TABLES,
@@ -1501,6 +1516,7 @@ describe('guest adoption snapshot', () => {
       'skill_usage_exposures',
       'plugin_usage_subjects',
       'plugin_usage_events',
+      'plugin_call_records',
       'device_link_ownership',
     ]);
     const db = createBetterSqliteDatabase(template, { readonly: true, fileMustExist: true });

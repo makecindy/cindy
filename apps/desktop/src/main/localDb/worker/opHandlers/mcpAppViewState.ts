@@ -66,12 +66,16 @@ export function saveMcpAppViewState(db: Database.Database, args: unknown): void 
 
 export function deleteDeletedSessionViewStates(db: Database.Database, sessionIds: string[]): void {
   if (!sessionIds.length) return;
+  const removeCalls = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='plugin_call_records'").get()
+    ? db.prepare(`DELETE FROM plugin_call_records WHERE session_id = ?
+      AND EXISTS (SELECT 1 FROM sessions WHERE id = ? AND status = 'deleted')`) : undefined;
   const remove = db.prepare(`DELETE FROM mcp_app_view_states WHERE session_id = ?
     AND EXISTS (SELECT 1 FROM sessions WHERE id = ? AND status = 'deleted')`);
   const isDeletedPage = db.prepare("SELECT 1 FROM sessions WHERE id = ? AND status = 'deleted' AND source = 'plugin-page'");
   let clearPageDisplay: Database.Statement | undefined;
   for (const sessionId of sessionIds) {
     remove.run(sessionId, sessionId);
+    removeCalls?.run(sessionId, sessionId);
     if (!isDeletedPage.get(sessionId)) continue;
     clearPageDisplay ??= db.prepare(`UPDATE plugin_task_requests SET payload = json_remove(payload, '$.hoverText', '$.phase')
       WHERE id = ? AND operation = 'createPage' AND json_valid(payload)`);

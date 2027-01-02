@@ -23,6 +23,7 @@ import { isSharedPermissionMode } from '@cindy/maker-shared/permission-mode';
 import { extractToolResultDiagnostics } from '@cindy/maker-shared/tool-result-compaction';
 import { compactToolCardResult } from '../../../../shared/toolResultPersistCap.js';
 import { runPluginUsageTransaction } from './pluginUsageTx.js';
+import { runPluginCallTransaction } from './pluginCallTx.js';
 import { runSessionImportTransaction } from './sessionImportTx.js';
 import { registerPluginPage, updatePluginPage } from './pluginPageRegistration.js';
 import { commitGoalEdit } from '../../../goal-host/goalEditCore.js';
@@ -191,6 +192,7 @@ function dispatchTransaction(db: Database.Database, args: unknown, assertCommit?
     case 'recentWorkdirs.removeWindowsIdentity':
       return recentWorkdirsRemoveWindowsIdentity(db, txArgs);
     case 'pluginUsage.execute': return runPluginUsageTransaction(db, txArgs);
+    case 'pluginCall.execute': return runPluginCallTransaction(db, txArgs);
     case 'sessionImport.execute': return runSessionImportTransaction(db, txArgs);
     case 'taskTags.execute':
       return runTaskTagsTransaction(db, txArgs);
@@ -1180,6 +1182,9 @@ function botsRestoreRotatedCanonicalSession(
     copyRotatedSessionPreferences(db, currentCanonicalSessionId, targetCanonicalSessionId);
 
     const hasMcpAppViewStates = hasSqliteTable(db, 'mcp_app_view_states');
+    const movePluginCalls = hasSqliteTable(db, 'plugin_call_records')
+      ? db.prepare('UPDATE plugin_call_records SET session_id = ? WHERE session_id = ?')
+      : undefined;
     const hasSubagentRuns = hasSqliteTable(db, 'subagent_runs');
     const hasMessageEmbeddings = hasSqliteTable(db, 'message_embeddings');
     const hasSchedules = hasSqliteTable(db, 'schedules');
@@ -1267,6 +1272,7 @@ function botsRestoreRotatedCanonicalSession(
         db.prepare("DELETE FROM messages WHERE session_id = ? AND role = 'context_rebuild'").run(
           transientId,
         );
+        movePluginCalls?.run(targetCanonicalSessionId, transientId);
         if (hasMcpAppViewStates) {
           db.prepare('UPDATE mcp_app_view_states SET session_id = ? WHERE session_id = ?').run(
             targetCanonicalSessionId,

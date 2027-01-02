@@ -1,3 +1,5 @@
+import { callRecordsRequest } from '../../../desktop/src/main/cindy-brain/pluginCallStore.js';
+import { assertHostTaskOwner, captureHostTaskWriteAdmission, type HostTaskWriteAdmissionDeps } from '../agent/provisional-session-commit.js';
 import { hostname } from 'node:os';
 import type { PluginBackgroundTask } from '../../../desktop/src/shared/pluginTasks.js';
 import type { PluginUsageSummary } from '../../../desktop/src/shared/pluginUsage.js';
@@ -20,6 +22,7 @@ import type { HostGhostsIpcService } from '../plugins/ghosts-ipc-service.js';
 import type { HostIpcBinding, HostIpcResultFields, ResultFields } from './index.js';
 
 export interface GhostsIpcDeps {
+  readonly localDbAdmission: HostTaskWriteAdmissionDeps;
   getGhostsIpcService(): HostGhostsIpcService | null;
 }
 
@@ -154,6 +157,10 @@ export const GHOSTS_RESULT_FIELDS: HostIpcResultFields = {
   'ghosts:background-tasks:reveal': {
     result: { ok: 'required' },
   },
+  'ghosts:call-records:stop': { result:{status:'required'} },
+  'ghosts:call-records:list': { result:{records:'required',next:'required'},'result.records[]':{
+callId:'required', sessionId:'required', ghostId:'required', logicalGhostId:'required', pluginName:'required', toolName:'required', toolUseId:'required', status:'required', executionId:'required', errorCode:'required', createdAt:'required', dispatchedAt:'required', acceptedAt:'required', cancelledAt:'required', settledAt:'required', updatedAt:'required'
+  }},
   'ghosts:usage-history': {
     'result[]': { subjectId: 'required', ghostId: 'required', displayName: 'required', sourceKind: 'required' } satisfies ResultFields<PluginUsageHistoryItem>,
   },
@@ -191,6 +198,18 @@ export function ghostsIpcBindings(deps: GhostsIpcDeps): Record<string, HostIpcBi
   };
 
   return {
+    'ghosts:call-records:list': ([input], caller) => callRecordsRequest(false, input, () => {
+      assertHostTaskOwner(deps.localDbAdmission, caller.owner);
+      caller.assertCallerAuthorized?.();
+    }),
+    'ghosts:call-records:stop': ([input], caller) => {
+      const admit = captureHostTaskWriteAdmission(deps.localDbAdmission, caller);
+      return callRecordsRequest(true, input, () => {
+        assertHostTaskOwner(deps.localDbAdmission, caller.owner);
+        caller.assertCallerAuthorized?.();
+        admit();
+      });
+    },
     'ghosts:activate-browser': async ([id], ctx) =>
       service().activateBrowser(id as string, ctx.owner, ctx.signal),
     'ghosts:card:report-height': async ([callId, height], ctx) =>

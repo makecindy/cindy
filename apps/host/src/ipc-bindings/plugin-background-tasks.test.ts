@@ -20,6 +20,7 @@ import { installedGhostPhysicalRelId, installedGhostStoragePart } from '../../..
 import type { InstalledGhost } from '../../../desktop/src/shared/ghost.js';
 import { createHostGhostManager } from '../plugins-installed.js';
 import { createHostGhostsIpcService, type HostGhostsIpcServiceDeps } from '../plugins/ghosts-ipc-service.js';
+import { testAssemblyContext } from '../test-support/assembly-context.mjs';
 import { ghostsIpcBindings } from './ghosts.js';
 import { createHostIpcRoute } from '../ipc-route.mjs';
 import { createHostServer } from '../server.mjs';
@@ -87,7 +88,7 @@ test('native background task list preserves instance ownership across SQL, runti
   });
   t.after(() => service.dispose());
   const token = 'fixture-token', instanceId = 'fixture-host';
-  const route = createHostIpcRoute({ entries: HOST_IPC_FAMILIES.ghosts, instanceId, bindings: ghostsIpcBindings({ getGhostsIpcService: () => service }),
+  const route = createHostIpcRoute({ entries: HOST_IPC_FAMILIES.ghosts, instanceId, bindings: ghostsIpcBindings(testAssemblyContext({ getGhostsIpcService: () => service })),
     unsupported: ['ghosts:task-archive-status'],
     readOwnerStamp: () => owner, assertWritable: assert.fail, captureReplyScope: () => () => true });
   const headers = { [HOST_INSTANCE_HEADER]: instanceId, [HOST_IPC_CONTRACT_HEADER]: hostIpcFingerprint(entry) };
@@ -256,7 +257,7 @@ test('native background task reveal enforces trusted window, write admission, ow
   t.after(() => service.dispose());
   const token = 'fixture-token', instanceId = 'fixture-host';
   const route = createHostIpcRoute({
-    entries: HOST_IPC_FAMILIES.ghosts, instanceId, bindings: ghostsIpcBindings({ getGhostsIpcService: () => service }),
+    entries: HOST_IPC_FAMILIES.ghosts, instanceId, bindings: ghostsIpcBindings(testAssemblyContext({ getGhostsIpcService: () => service })),
     unsupported: ['ghosts:task-archive-status'], readOwnerStamp: () => owner, assertWritable,
     captureReplyScope: () => () => true,
   });

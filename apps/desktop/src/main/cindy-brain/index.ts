@@ -981,6 +981,8 @@ import {
   readPluginSessionInstallationKey,
   resolvePluginSessionCleanupKey,
 } from './pluginSessionInstallationKey.js';
+import { currentCallStore, initializeCallStore, callRecordsRequest } from './pluginCallStore.js';
+import { onCurrentDbClientInstalled } from '../localDb/client/current.js';
 import { registerPluginUsageIpc } from '../plugin-usage/ipc.js';
 import {
   capturePluginUsageOperationReporter,
@@ -3168,6 +3170,7 @@ export function getPendingGhostCallSessionIds(pluginId: string, callId?: string)
 export function getGhostPipeDispatcher(): GhostPipeDispatcher {
   if (!dispatcherSingleton) {
     dispatcherSingleton = new GhostPipeDispatcher({
+      records:() => currentCallStore(),
       getGhost: findGhostForInstanceId,
       ownerScope: ghostOwnerScope,
       runtimeStateOf: (id) => getGhostRuntime().stateOf(id),
@@ -3603,6 +3606,7 @@ let cardServiceSingleton: GhostCardService | null = null;
 export function getGhostCardService(): GhostCardService {
   if (!cardServiceSingleton) {
     cardServiceSingleton = new GhostCardService({
+      accepted: (id, callId) => getGhostPipeDispatcher().acceptEvidence(id,callId),
       hasCardSlot: (ghostId) => {
         const g = findGhostForPhysicalStoragePart(ghostId);
         return !!g && g.enabled && g.manifest.card !== undefined;
@@ -11500,6 +11504,24 @@ export function registerGhostIpc(
       release();
     }
   });
+  onCurrentDbClientInstalled(initializeCallStore);
+  initializeCallStore();
+  const recordsHandler = (stop: boolean) => async (event: Electron.IpcMainInvokeEvent, input: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    const owner = getActiveDataOwnerPushStamp();
+    const valid = stop ? captureInteraction(event.sender) : undefined;
+    const check = () => {
+      assertTrustedAppRendererEvent(event);
+      valid?.();
+      const now = getActiveDataOwnerPushStamp();
+      if (owner.ownerGeneration !== now.ownerGeneration || owner.dataOwnerId !== now.dataOwnerId)
+        throwIpcError('OWNER_CHANGED','Plugin call owner changed');
+    };
+    try { return await callRecordsRequest(stop,input,check); }
+    catch { throwIpcError('PRECONDITION_FAILED','Plugin call unavailable'); }
+  };
+  ipcMain.handle('ghosts:call-records:list',recordsHandler(false));
+  ipcMain.handle('ghosts:call-records:stop',recordsHandler(true));
   registerPluginUsageIpc({
     ipcMain, assertTrusted: assertTrustedAppRendererEvent, service: currentPluginUsageService,
     lockId: id => findGhostForInstanceId(id)?.manifest.id ?? id,

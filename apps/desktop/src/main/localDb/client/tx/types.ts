@@ -1,3 +1,4 @@
+import type { PluginCallTx, CallDecision } from '../../worker/opHandlers/pluginCallTx.js';
 import type { ReviewStartReceipt, ReviewStartTransaction } from '../../worker/opHandlers/reviewStartReceiptTx.js';
 import type { OrcaPeerCollabTxArgs, OrcaPeerCollabTxResult } from '../../worker/opHandlers/orcaPeerCollabTx.js';
 import type { ProjectArchiveGuard } from '../../projectArchiveGuard.js';
@@ -20,6 +21,7 @@ export type DbTxName =
   | 'usage.writeVideoSettlement'
   | 'authorization.readProjection'
   | 'pluginUsage.execute'
+  | 'pluginCall.execute'
   | 'sessionImport.execute'
   | 'taskTags.execute'
   | 'rewind.commit'
@@ -1423,6 +1425,7 @@ export type DbTxArgsByName = {
   'recentWorkdirs.mergeWindowsIdentity': RecentWorkdirsMergeWindowsIdentityArgs;
   'recentWorkdirs.removeWindowsIdentity': RecentWorkdirsRemoveWindowsIdentityArgs;
   'pluginUsage.execute': PluginUsageTransaction;
+  'pluginCall.execute': PluginCallTx;
   'sessionImport.execute': SessionImportTransactionArgs;
   'chatCache.execute': ChatCacheTransaction;
   'taskTags.execute': TaskTagRequest & { newId?: string; toolCaller?: { sessionId?: string } };
@@ -1548,6 +1551,7 @@ export type DbTxResultByName = {
   'recentWorkdirs.mergeWindowsIdentity': undefined;
   'recentWorkdirs.removeWindowsIdentity': { changes: number };
   'pluginUsage.execute': PluginUsageHandle | null;
+  'pluginCall.execute': CallDecision;
   'sessionImport.execute': SessionImportTransactionResult;
   'chatCache.execute': ChatCacheResult;
   'taskTags.execute': TaskTagResult;

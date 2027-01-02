@@ -54,6 +54,29 @@ export const pluginUsageSubjects = sqliteTable('plugin_usage_subjects', {
   byBinding: index('plugin_usage_subjects_binding_idx').on(t.ghostId, t.bindingRevision),
 }));
 
+export const pluginCallRecords = sqliteTable('plugin_call_records', {
+  callId: text('call_id').primaryKey(),
+  sessionId: text('session_id').notNull().references((): AnySQLiteColumn => sessions.id, { onDelete: 'cascade' }),
+  toolUseId: text('tool_use_id'),
+  ghostId: text('ghost_id').notNull(),
+  logicalGhostId: text('logical_ghost_id').notNull(),
+  pluginName: text('plugin_name').notNull(),
+  toolName: text('tool_name').notNull(),
+  status: text('status').notNull(),
+  executionId: text('execution_id'),
+  errorCode: text('error_code'),
+  bootGeneration: text('boot_generation').notNull(),
+  createdAt: integer('created_at').notNull(),
+  dispatchedAt: integer('dispatched_at'),
+  acceptedAt: integer('accepted_at'),
+  cancelledAt: integer('cancelled_at'),
+  settledAt: integer('settled_at'),
+  updatedAt: integer('updated_at').notNull(),
+}, (t) => ({
+  byTool: index('plugin_call_records_tool_idx').on(t.sessionId, t.toolUseId),
+  byTask: index('plugin_call_records_task_idx').on(t.sessionId, t.createdAt, t.callId),
+}));
+
 export const pluginUsageEvents = sqliteTable('plugin_usage_events', {
   callId: text('call_id').primaryKey(),
   subjectId: text('subject_id').notNull().references(() => pluginUsageSubjects.id),

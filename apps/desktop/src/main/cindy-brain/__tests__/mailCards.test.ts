@@ -74,7 +74,8 @@ function fixture(options: {
   const persist = vi.fn(async (row: GhostCardRow) => { rows.set(row.callId, row); });
   const broadcast = vi.fn();
   const warn = vi.fn();
-  const cards = new GhostCardService({ hasCardSlot: () => false, sanitize: sanitizeGhostCardHtml, persist, broadcast });
+  const accepted = vi.fn();
+  const cards = new GhostCardService({ accepted, hasCardSlot: () => false, sanitize: sanitizeGhostCardHtml, persist, broadcast });
   const list = vi.fn(async (session: string) => [...rows.values()].filter(row => row.sessionId === session));
   const service = new MailCardService({
     cards,
@@ -91,7 +92,7 @@ function fixture(options: {
   const register = (id: string, ghostId = 'gmail', sessionId = 'session') => cards.registerCall(id, { ghostId, sessionId, toolUseId: null });
   const publish = (id: string, draft = snapshot(), sender = 'gmail') => service.handle(sender, { callId: id, draft }, () => true);
   return {
-    rows, cards, service, register, publish, broadcast, warn, list,
+    rows, cards, service, register, publish, broadcast, warn, list, accepted,
     kv: () => JSON.parse(JSON.stringify(kvData)) as Record<string, unknown>,
     recordDoc: (id = 'gmail') => recordDocs.get(id) ? JSON.parse(JSON.stringify(recordDocs.get(id))) as MailDraftRecordDocument : null,
     setFailKvWrite: (next: boolean) => { failKvWrite = next; },
@@ -125,9 +126,14 @@ it('rejects unknown/foreign calls and stale owners; a real tool can reopen its p
   expect((await f.publish('unknown')).ok).toBe(false);
   f.register('old'); await f.publish('old');
   expect((await f.publish('old', snapshot(), 'qq')).ok).toBe(false);
+  expect(f.accepted.mock.calls).toEqual([['gmail', 'old']]);
+  f.accepted.mockClear();
+  f.register('other', 'gmail', 'another-task');
+  expect((await f.service.handle('gmail', { callId: 'old', sourceCallId: 'other', draft: snapshot() }, () => true)).ok).toBe(false);
   f.register('source');
   expect((await f.service.handle('gmail', { callId: 'old', sourceCallId: 'source', draft: snapshot() }, () => false)).ok).toBe(false);
   expect((await f.service.handle('gmail', { callId: 'old', sourceCallId: 'source', draft: snapshot() }, () => true)).ok).toBe(true);
+  expect(f.accepted.mock.calls).toEqual([['gmail', 'source']]);
 });
 it('sent is terminal and cannot restore editing or a second send', async () => {
   const f = fixture(); f.register('old'); await f.publish('old');

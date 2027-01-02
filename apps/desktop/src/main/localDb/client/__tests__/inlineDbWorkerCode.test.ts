@@ -71,6 +71,7 @@ import {
   registerPluginPage,
   updatePluginPage,
 } from '../../worker/opHandlers/pluginPageRegistration.js';
+import { runPluginCallTransaction } from '../../worker/opHandlers/pluginCallTx.js';
 import { runPluginUsageTransaction } from '../../worker/opHandlers/pluginUsageTx.js';
 import { runReviewStartTransaction } from '../../worker/opHandlers/reviewStartReceiptTx.js';
 import { runSessionImportTransaction } from '../../worker/opHandlers/sessionImportTx.js';
@@ -132,6 +133,7 @@ const EMBEDDED_FUNCTIONS: ReadonlyArray<[string, (...args: never[]) => unknown]>
   ['batchAutoReviewProjection', batchAutoReviewProjection],
   ['assertSessionDeleteTarget', assertSessionDeleteTarget],
   ['activeRemoteWorkerArchiveError', activeRemoteWorkerArchiveError],
+  ['runPluginCallTransaction',runPluginCallTransaction],
   ['runPluginUsageTransaction', runPluginUsageTransaction],
   ['runSessionImportTransaction', runSessionImportTransaction],
   ['runTaskTagsTransaction', runTaskTagsTransaction],
@@ -360,7 +362,7 @@ describe('inlineDbWorkerCode lazy loading', () => {
   });
 
   it('produces identical cached worker source with all embedded handlers and valid syntax', () => {
-    expect(EMBEDDED_FUNCTIONS).toHaveLength(54);
+    expect(EMBEDDED_FUNCTIONS).toHaveLength(55);
     expect(EMBEDDED_JSON_CONSTANTS).toHaveLength(15);
 
     const code = inlineDbWorkerCode.getInlineDbWorkerCode();

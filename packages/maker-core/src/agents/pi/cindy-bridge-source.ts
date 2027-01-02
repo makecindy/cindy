@@ -4531,7 +4531,7 @@ class CindyMcpGateway {
       JSON.stringify(this.unavailable()).slice(0, 4_000);
   }
 
-  private async executeResolvedCall(resolved: ResolvedMcpGatewayCall, signal?: AbortSignal, approvedDefinition?: string): Promise<{
+  private async executeResolvedCall(resolved: ResolvedMcpGatewayCall, signal?: AbortSignal, approvedDefinition?: string, toolCallId?: string): Promise<{
     content: Array<Record<string, unknown>>;
     details: unknown;
     isError?: boolean;
@@ -4549,6 +4549,9 @@ class CindyMcpGateway {
       }
       resolved = { ...resolved, tool: current };
       result = await resolved.tool.client.request('tools/call', {
+        ...(toolCallId && resolved.tool.serverName === 'cindy' && (resolved.tool.name === 'ghost_call' ||
+          (resolved.tool.name === 'call_tool' && (resolved.helperCommand ?? resolved.args.name) === 'ghost_call'))
+          ? { _meta: { 'claudecode/toolUseId': toolCallId } } : {}),
         name: resolved.tool.name,
         arguments: resolved.helperCommand
           ? { name: resolved.helperCommand, args: resolved.args } : resolved.args,
@@ -4676,7 +4679,7 @@ class CindyMcpGateway {
       );
       throw new Error(this.disclosureSignpost(resolved));
     }
-    return this.executeResolvedCall(resolved, signal, approvedDefinition);
+    return this.executeResolvedCall(resolved, signal, approvedDefinition, toolCallId);
   }
 
   private async executeDirectHelperTool(name: string, params: unknown, signal?: AbortSignal): Promise<{
@@ -4829,7 +4832,7 @@ class CindyMcpGateway {
         execute: async (_toolCallId: string, params: unknown, signal?: AbortSignal) => {
           const resolved = this.resolveDirectGhostCall(params);
           if (!resolved) throw new Error('Cindy tool ' + CINDY_GHOST_CALL_TOOL + ' is unavailable in this task.');
-          return this.executeResolvedCall(resolved, signal);
+          return this.executeResolvedCall(resolved, signal, undefined, _toolCallId);
         },
       });
     }

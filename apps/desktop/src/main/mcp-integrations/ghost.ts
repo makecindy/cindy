@@ -3179,6 +3179,7 @@ function getCindyGhostsMcpDeps(
       dir,
       saveDir,
       agentToolUseId,
+      taskGhostCall,
       grantOnly,
       setupPlan,
       signal,
@@ -3685,6 +3686,16 @@ function getCindyGhostsMcpDeps(
       }
       const cardService = getGhostCardService();
       const callSessionContext = settingsCall?.context ?? resolveSessionContext();
+      const taskCall = taskGhostCall && !startupToolName && !pageCall && !settingsCall;
+      const tracked = taskCall && sessionContext?.remoteHostId == null;
+      if (taskCall && (!sessionIdForConfirm || callSessionContext?.sessionId !== sessionIdForConfirm ||
+          (callSessionContext.remoteHostId ?? null) !== (sessionContext?.remoteHostId ?? null) ||
+          (callSessionContext.sessionInstanceId ?? null) !== sessionInstanceIdForGrant)) {
+        try {
+          for (const file of handoffFiles) await getGhostHandoffStore().delete(instanceId,file.ref,handoffRoot);
+        } finally { releaseHandoff(); }
+        return {ok:false,errorCode:'INTERNAL',message:'Plugin task unavailable'};
+      }
       cardService.registerCall(callId, {
         ghostId: instanceId,
         logicalGhostId: pluginStoragePart(installedGhostLogicalIdentity(target)),
@@ -3717,13 +3728,14 @@ function getCindyGhostsMcpDeps(
         result = await getGhostPipeDispatcher().callGhostTool({
           ghostId: instanceId,
           agentCall: !pageCall && !settingsCall,
+          ...(tracked ? {record:{logicalGhostId:pluginStoragePart(installedGhostLogicalIdentity(target)),toolUseId:agentToolUseId}} : {}),
           ...(pageCall?.usageSource ? { usageSource: pageCall.usageSource } : pageCall ? { usagePurpose: 'unclassified' as const } : {}),
           tool,
           args: mergedArgs,
           callId,
           signal,
           sessionId: callSessionContext?.sessionId,
-          ...(startupTarget || settingsCall ? { isCurrent: grantTarget.isCurrent } : {}),
+          ...(taskCall || startupTarget || settingsCall ? { isCurrent: grantTarget.isCurrent } : {}),
           ...(settingsCall?.timeoutMs !== undefined ? { timeoutMs: settingsCall.timeoutMs } : {}),
           onProgress: pageCall?.onProgress,
         });

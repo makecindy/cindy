@@ -11,6 +11,7 @@ import { getActiveDataOwnerPushStamp } from '../../../desktop/src/main/appSessio
 import { installedGhostStoragePart, installedGhostPhysicalRelId } from '../../../desktop/src/shared/pluginIdentity.js';
 import { GhostOauthAccountManager } from '../../../desktop/src/main/cindy-brain/ghostOauthAccounts.js';
 import { createHostIpcRoute } from '../ipc-route.mjs';
+import { testAssemblyContext } from '../test-support/assembly-context.mjs';
 import { ghostsIpcBindings } from '../ipc-bindings/ghosts.js';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { createSnapshotProcess } from '../snapshot-process.mjs';
@@ -103,7 +104,7 @@ test('account reuse list reads approved installations without changes and revali
       getProvisionIdentity: () => null, getAuxiliaryModelLabel: () => null, getBuiltinGhostsDir: () => path.join(root, 'builtin') });
     const entry = findHostIpcEntry(channel)!;
     const route = createHostIpcRoute({ instanceId: 'test', entries: [entry], readOwnerStamp: getActiveDataOwnerPushStamp,
-      bindings: { [channel]: ghostsIpcBindings({ getGhostsIpcService: () => service })[channel] } });
+      bindings: { [channel]: ghostsIpcBindings(testAssemblyContext({ getGhostsIpcService: () => service }))[channel] } });
     const read = () => route.handle({ channel, caller: 'local-api:test', trustedNativeClient: true,
       headers: { 'x-cindy-host-instance': 'test', 'x-cindy-ipc-contract': hostIpcFingerprint(entry) },
       body: { args: [id], owner: getActiveDataOwnerPushStamp() } });

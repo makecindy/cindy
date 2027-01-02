@@ -323,6 +323,7 @@ describeMigrationReplay('existing side-chat teams', () => {
         '0184_orca_peer_collab_hub.sql',
         '0185_ghost_cards_session_index.sql',
         '0186_orca_peer_collab_board_sync.sql',
+        '0187_plugin_call_records.sql',
       ]);
       expect(columnNames(db, 'schedules')).toContain('model_group');
       expect(columnNames(db, 'schedules')).toContain('schedule_revision');
@@ -543,7 +544,7 @@ describeMigrationReplay('migration replay', () => {
         const result = runMigrationReplay(db, { drizzleDir: drizzleDir(), currentVersion: 124 });
         expect(result.applied.map((migration) => migration.seq)).toEqual([
           125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142,
-          143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 184, 185, 186,
+          143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 184, 185, 186, 187,
         ]);
         expect(columnNames(db, 'chat_cache_rooms')).toEqual(['namespace', 'room_id', 'state', 'version']);
         expect(columnNames(db, 'sessions')).toContain('scheduled_model_baseline');
@@ -715,7 +716,7 @@ describeMigrationReplay('migration replay', () => {
       db.exec(readFileSync(path.join(drizzleDir(), '0045_living_namor.sql'), 'utf-8'));
       const result = runMigrationReplay(db, { drizzleDir: drizzleDir(), currentVersion: 129 });
       expect(result.applied.map((migration) => migration.seq)).toEqual([
-        130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 184, 185, 186,
+        130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 184, 185, 186, 187,
       ]);
       expect(columnNames(db, 'sessions')).toContain('notifications_muted');
       expect(db.prepare('SELECT id, notifications_muted FROM sessions ORDER BY id').all()).toEqual([
@@ -876,6 +877,8 @@ describeMigrationReplay('migration replay', () => {
       expect(tableExists(db, 'wechat_inbox')).toBe(true);
       expect(tableExists(db, 'wechat_outbox')).toBe(true);
       expect(tableExists(db, 'wechat_file_attachments')).toBe(true);
+      expect(tableExists(db, 'plugin_call_records')).toBe(true);
+      expect(indexExists(db, 'plugin_call_records_task_idx')).toBe(true);
       expect(tableExists(db, 'schedule_session_latest_runs')).toBe(true);
       expect(tableExists(db, 'bot_groups')).toBe(true);
       expect(tableExists(db, 'bot_group_members')).toBe(true);
@@ -1220,7 +1223,7 @@ describeMigrationReplay('migration replay', () => {
         INSERT INTO daily_model_usage VALUES (12, 0.75${alreadyPresent ? ', 1' : ''});
       `);
       const replay = runMigrationReplay(db, { drizzleDir: drizzleDir(), currentVersion: 164 });
-      expect(replay.applied.map((migration) => migration.seq)).toEqual([165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 184, 185, 186]);
+      expect(replay.applied.map((migration) => migration.seq)).toEqual([165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 184, 185, 186, 187]);
       expect(columnNames(db, 'sessions')).toContain('title_source');
       expect(columnNames(db, 'session_goals')).toContain('network_first_failed_at');
       expect(columnNames(db, 'session_goals')).toContain('network_online_attempts');
@@ -1332,7 +1335,7 @@ describeMigrationReplay('migration replay', () => {
       insertMsg.run('m5', 'deleted-slack', 'user', JSON.stringify({ hookSource: { im: 'slack' } }), 10);
 
       const replay = runMigrationReplay(db, { drizzleDir: drizzleDir(), currentVersion: 171 });
-      expect(replay.applied.map((migration) => migration.seq)).toEqual([172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 184, 185, 186]);
+      expect(replay.applied.map((migration) => migration.seq)).toEqual([172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 184, 185, 186, 187]);
       expect(columnNames(db, 'sessions')).toContain('im_channel');
 
       const readChannels = () =>
@@ -1379,7 +1382,7 @@ describeMigrationReplay('migration replay', () => {
           db.exec("INSERT INTO sessions VALUES ('followed', 'active')");
         }
         const replay = runMigrationReplay(db, { drizzleDir: drizzleDir(), currentVersion: 174 });
-        expect(replay.applied.map((migration) => migration.seq)).toEqual([175, 176, 177, 178, 179, 180, 181, 182, 183, 184, 185, 186]);
+        expect(replay.applied.map((migration) => migration.seq)).toEqual([175, 176, 177, 178, 179, 180, 181, 182, 183, 184, 185, 186, 187]);
         expect(Object.fromEntries((db.prepare('SELECT id, inbox_handled_at FROM sessions ORDER BY id').all() as
           Array<{ id: string; inbox_handled_at: number | null }>).map(row => [row.id, row.inbox_handled_at])))
           .toEqual(full
@@ -1442,7 +1445,7 @@ describeMigrationReplay('migration replay', () => {
       `);
 
       const replay = runMigrationReplay(db, { drizzleDir: drizzleDir(), currentVersion: 184 });
-      expect(replay.applied.map(m => m.seq)).toEqual([185, 186]);
+      expect(replay.applied.map(m => m.seq)).toEqual([185, 186, 187]);
       expect(columnNames(db, 'orca_team_messages')).toContain('change_seq');
       expect(columnNames(db, 'orca_teams')).toContain('board_change_seq');
       expect(columnNames(db, 'orca_teams')).toContain('board_epoch');
@@ -1573,7 +1576,7 @@ describeMigrationReplay('migration replay', () => {
       ).toBeDefined();
 
       const replay = runMigrationReplay(db, { drizzleDir: drizzleDir(), currentVersion: 185 });
-      expect(replay.applied.map(m => m.seq)).toEqual([186]);
+      expect(replay.applied.map(m => m.seq)).toEqual([186, 187]);
       expect(columnNames(db, 'orca_team_messages')).toContain('change_seq');
       expect(columnNames(db, 'orca_teams')).toContain('board_change_seq');
       expect(columnNames(db, 'orca_teams')).toContain('board_epoch');
@@ -1662,7 +1665,7 @@ describeMigrationReplay('migration replay', () => {
     }
   });
 
-  it('verifies empty/v183/upstream-v185 upgrades to v186 with ghost_cards coexistence, monotonic cursor across clear+reopen, and refuses misidentifying isolated experimental v185', () => {
+  it('verifies empty/v183/upstream-v185 upgrades to v187 with ghost_cards coexistence, monotonic cursor across clear+reopen, and refuses misidentifying isolated experimental v185', () => {
     const srcDrizzle = drizzleDir();
     const listIndexes = (database: Database.Database) =>
       (database.prepare("SELECT name FROM sqlite_master WHERE type = 'index'").all() as Array<{ name: string }>).map(
@@ -1678,7 +1681,7 @@ describeMigrationReplay('migration replay', () => {
       try {
         db.pragma('foreign_keys = ON');
         const replay = runMigrationReplay(db, { drizzleDir: srcDrizzle });
-        expect(replay.finalVersion).toBe(186);
+        expect(replay.finalVersion).toBe(187);
         expect(listIndexes(db)).toContain('ghost_cards_session_id_idx');
         expect(listIndexes(db)).toContain('idx_orca_team_messages_team_created_id');
         expect(listIndexes(db)).toContain('idx_orca_team_messages_team_change_seq');
@@ -1716,7 +1719,7 @@ describeMigrationReplay('migration replay', () => {
           loadSqliteVec(reopened);
           const secondReplay = runMigrationReplay(reopened, { drizzleDir: srcDrizzle });
           expect(secondReplay.applied).toEqual([]);
-          expect(secondReplay.finalVersion).toBe(186);
+          expect(secondReplay.finalVersion).toBe(187);
           const teamRow = reopened
             .prepare('SELECT board_change_seq, board_epoch FROM orca_teams WHERE id = ?')
             .get('t-fresh') as { board_change_seq: number; board_epoch: number };
@@ -1758,8 +1761,8 @@ describeMigrationReplay('migration replay', () => {
         `);
 
         const upgraded = runMigrationReplay(db, { drizzleDir: srcDrizzle, currentVersion: 183 });
-        expect(upgraded.applied.map((m) => m.seq)).toEqual([184, 185, 186]);
-        expect(upgraded.finalVersion).toBe(186);
+        expect(upgraded.applied.map((m) => m.seq)).toEqual([184, 185, 186, 187]);
+        expect(upgraded.finalVersion).toBe(187);
         expect(listIndexes(db)).toContain('ghost_cards_session_id_idx');
         expect(listIndexes(db)).toContain('idx_orca_team_messages_team_created_id');
         expect(listIndexes(db)).toContain('idx_orca_team_messages_team_change_seq');
@@ -1846,8 +1849,8 @@ describeMigrationReplay('migration replay', () => {
           restoredDb.pragma('foreign_keys = ON');
           prepareMigrationRuntimeManifest(backupV184Path, srcDrizzle, readSchemaVersion(restoredDb));
           const recovered = runMigrationReplay(restoredDb, { drizzleDir: srcDrizzle });
-          expect(recovered.applied.map((m) => m.seq)).toEqual([185, 186]);
-          expect(recovered.finalVersion).toBe(186);
+          expect(recovered.applied.map((m) => m.seq)).toEqual([185, 186, 187]);
+          expect(recovered.finalVersion).toBe(187);
           expect(listIndexes(restoredDb)).toContain('ghost_cards_session_id_idx');
           expect(listIndexes(restoredDb)).toContain('idx_orca_team_messages_team_created_id');
           expect(listIndexes(restoredDb)).toContain('idx_orca_team_messages_team_change_seq');
