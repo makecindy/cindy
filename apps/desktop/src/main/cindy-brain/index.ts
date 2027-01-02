@@ -1040,6 +1040,7 @@ import {
 import { runGhostExternalLinkNavigation } from './ghostExternalLinkNavigation.js';
 import { runGhostPreviewNavigation } from './ghostPreviewNavigation.js';
 import { ownerScopedGhostPartitionForInstalledGhost, resolveGhostWebviewPartitionClaim } from './ghostWebviewPartition.js';
+import { pluginSurfaceEntryPaths, type LocalPluginSurfaceKind } from './pluginSurfacePolicy.js';
 import { createGhostResourceUsageReader } from './ghostResourceUsage.js';
 import { createPluginSelfUpdate, pluginSelfUpdateTarget } from './pluginSelfUpdateCore.js';
 import { openOrgImSettings, readOrgImStatus, readRegisteredOrgImLane } from './orgImHostRequestCore.js';
@@ -11863,6 +11864,7 @@ export function handleGhostExternalLinkNavigation(
 export function resolveGhostWebviewAttach(
   partitionClaim: unknown,
   src: unknown,
+  surface?: { surfaceKind: LocalPluginSurfaceKind },
 ): {
   ghost: InstalledGhost;
   partition: string;
@@ -11879,7 +11881,9 @@ export function resolveGhostWebviewAttach(
   if (resolvedPartition.ghostId !== installedGhostStoragePart(ghost)) return null;
   const partition = ownerScopedGhostPartitionForInstalledGhost(ghost, owner);
   if (!partition) return null;
-  const allowedPaths = ghostWebviewEntryPaths(ghost.manifest);
+  const allowedPaths = surface
+    ? pluginSurfaceEntryPaths(ghost.manifest, surface.surfaceKind)
+    : ghostWebviewEntryPaths(ghost.manifest);
   if (allowedPaths.length === 0) return null;
   let url: URL;
   try {

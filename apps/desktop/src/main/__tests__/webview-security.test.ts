@@ -29,9 +29,16 @@ import {
   LOGIN_CAPTCHA_CANCEL_HASH,
   LOGIN_CAPTCHA_PARTITION,
 } from '../../shared/webviewPartition';
+import {
+  applyGhostWebviewHardening,
+  authorizeGhostWebviewAttach,
+  extractGhostPanelSlotAttachMeta,
+} from '../cindy-brain/pluginSurfacePolicy.js';
 import { getEffectiveAppShortcuts } from '../../shared/appShortcuts';
 import { installNativeTrackpad } from '../nativeTrackpad';
 import { CURRENT_APP_ID } from '../../shared/brandRegion';
+import * as pluginRuntime from '../cindy-brain/index.js';
+import * as remoteSettings from '../cindy-brain/remotePluginSettingsController.js';
 import * as appSessionState from '../appSessionState';
 import * as appShortcuts from '../app-shortcuts/index';
 import { AppShortcutStore } from '../app-shortcuts/AppShortcutStore';
@@ -50,12 +57,9 @@ import {
   setRsbPopupOpenerReportSubscriber,
   RSB_BROWSER_POPUP_CHANNEL,
   RSB_BROWSER_COMMAND_CHANNEL,
-  applyGhostWebviewHardening,
   applyLoginCaptchaWebviewHardening,
   applyBrowserSessionUserAgent,
   applyWebviewHardening,
-  authorizeGhostWebviewAttach,
-  extractGhostPanelSlotAttachMeta,
   hardenLoginCaptchaSession,
   installGhostGuestNavigationHandlers,
   installGhostMediaHandoverSource,
@@ -109,6 +113,81 @@ it('defers sidebar browser session creation until the first browser attachment',
     if (installedListener) app.removeListener('web-contents-created', installedListener);
     appWithUserAgent.userAgentFallback = previousUserAgent;
     vi.restoreAllMocks();
+  }
+});
+
+it('strips the old local slot token before lookup and denies without falling through to the browser', () => {
+  const resolve = vi.spyOn(pluginRuntime, 'resolveGhostWebviewAttach').mockReturnValue(null);
+  const remote = vi.spyOn(remoteSettings, 'resolveRemoteSettingsAttach');
+  const fromPartition = vi.spyOn(session, 'fromPartition');
+  installWebviewHardener();
+  const listener = app.listeners('web-contents-created').at(-1)!;
+  try {
+    const host = new EventEmitter();
+    app.emit('web-contents-created', {}, host as unknown as WebContents);
+    const event = { preventDefault: vi.fn() };
+    const src = 'cindy-ghost://notes/task.html?session=one';
+    const params = { partition: 'cindy-ghost-notes', src: appendGhostPanelSlotToken(src, 'slot-one') };
+    const preferences = { preload: 'unchanged.js' };
+    host.emit('will-attach-webview', event, preferences, params);
+
+    expect(resolve).toHaveBeenCalledExactlyOnceWith(params.partition, src);
+    expect(resolve).toHaveBeenCalledBefore(event.preventDefault);
+    expect(event.preventDefault).toHaveBeenCalledOnce();
+    expect(params.src).toBe(src);
+    expect(preferences).toEqual({ preload: 'unchanged.js' });
+    expect(remote).not.toHaveBeenCalled();
+    expect(fromPartition).not.toHaveBeenCalled();
+  } finally {
+    app.removeListener('web-contents-created', listener as () => void);
+    fromPartition.mockRestore();
+    remote.mockRestore();
+    resolve.mockRestore();
+  }
+});
+
+it.each([false, true])('rechecks remote settings at did-attach after will-attach, expired=%s', expired => {
+  const partition = 'remote-plugin-settings:one';
+  const src = 'cindy-ghost://notes/settings.html';
+  const current = vi.fn();
+  const attach = vi.fn();
+  const resolve = vi.spyOn(remoteSettings, 'resolveRemoteSettingsAttach').mockReturnValue({
+    partition, current, attach,
+  } as unknown as ReturnType<typeof remoteSettings.resolveRemoteSettingsAttach>);
+  const local = vi.spyOn(pluginRuntime, 'resolveGhostWebviewAttach');
+  installWebviewHardener();
+  const listener = app.listeners('web-contents-created').at(-1)!;
+  try {
+    const host = new EventEmitter();
+    app.emit('web-contents-created', {}, host as unknown as WebContents);
+    const event = { preventDefault: vi.fn() };
+    const preferences = { preload: 'ghostPagePreload.js', enableBlinkFeatures: 'feature' };
+    host.emit('will-attach-webview', event, preferences, { partition, src });
+    expect(resolve).toHaveBeenCalledExactlyOnceWith(host, partition, src);
+    expect(local).not.toHaveBeenCalled();
+    expect(event.preventDefault).not.toHaveBeenCalled();
+    expect(preferences).toMatchObject({ partition, experimentalFeatures: false, navigateOnDragDrop: false });
+    expect(preferences).not.toHaveProperty('preload');
+    expect(preferences).not.toHaveProperty('enableBlinkFeatures');
+    expect(attach).not.toHaveBeenCalled();
+
+    if (expired) current.mockImplementation(() => { throw new Error('Disconnected'); });
+    const guest = { close: vi.fn() };
+    host.emit('did-attach-webview', {}, guest);
+
+    expect(current).toHaveBeenCalledOnce();
+    if (expired) {
+      expect(attach).not.toHaveBeenCalled();
+      expect(guest.close).toHaveBeenCalledOnce();
+    } else {
+      expect(current).toHaveBeenCalledBefore(attach);
+      expect(attach).toHaveBeenCalledExactlyOnceWith(guest);
+      expect(guest.close).not.toHaveBeenCalled();
+    }
+  } finally {
+    app.removeListener('web-contents-created', listener as () => void);
+    local.mockRestore();
+    resolve.mockRestore();
   }
 });
 

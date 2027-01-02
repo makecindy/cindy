@@ -18,8 +18,7 @@ import {
   LOGIN_CAPTCHA_PAGE_PATH,
   LOGIN_CAPTCHA_PARTITION,
 } from '../shared/webviewPartition';
-import { GHOST_PARTITION_PREFIX, ghostInstallApprovalToken, type GhostPanelMediaTarget } from '../shared/ghost';
-import { installedGhostStoragePart } from '../shared/pluginIdentity';
+import { GHOST_PARTITION_PREFIX, type GhostPanelMediaTarget } from '../shared/ghost';
 import { getActiveAppSession, type AppSessionMode } from './appSessionState.js';
 import {
   isCompanionShortcutId,
@@ -39,9 +38,11 @@ import {
   attachGhostPageModelPicker,
 } from './cindy-brain/index.js';
 import {
-  ghostPanelSlotScopeFromUrl,
-  stripGhostPanelSlotTokenFromUrl,
-} from '../shared/pluginIdentity.js';
+  attachRemotePluginSettings,
+  authorizeGhostWebviewAttach,
+  authorizeRemotePluginSettingsAttach,
+  extractGhostPanelSlotAttachMeta,
+} from './cindy-brain/pluginSurfacePolicy.js';
 import { classifyGhostPanelNavigation } from './cindy-brain/previewGate.js';
 import { ghostMediaHandoverDragScript, ghostMediaHandoverTargetTracker } from './cindy-brain/ghostMediaHandoverTargetTracker.js';
 import { registerGhostWebContents } from './cindy-brain/runtime/electronSandboxAdapter.js';
@@ -106,90 +107,6 @@ export function applyWebviewHardening(
   } else {
     delete webPreferences.preload;
   }
-}
-
-export function applyGhostWebviewHardening(
-  webPreferences: Record<string, unknown>,
-  params: Record<string, string>,
-): void {
-  delete params.disablewebsecurity;
-  delete params.webpreferences;
-  delete params.allowpopups;
-
-  webPreferences.sandbox = true;
-  webPreferences.devTools = true;
-  webPreferences.nodeIntegration = false;
-  webPreferences.nodeIntegrationInSubFrames = false;
-  webPreferences.nodeIntegrationInWorker = false;
-  webPreferences.contextIsolation = true;
-  webPreferences.webSecurity = true;
-  webPreferences.allowRunningInsecureContent = false;
-  webPreferences.webviewTag = false;
-  webPreferences.plugins = false;
-  delete webPreferences.preload;
-}
-
-type GhostWebviewAttachResolver = typeof resolveGhostWebviewAttach;
-
-export function extractGhostPanelSlotAttachMeta(params: Record<string, string>): {
-  scope: string | undefined;
-  slotToken: string | undefined;
-} {
-  if (typeof params.src !== 'string') {
-    return { scope: undefined, slotToken: undefined };
-  }
-  const { cleanUrl, token } = stripGhostPanelSlotTokenFromUrl(params.src);
-  if (cleanUrl !== params.src) {
-    params.src = cleanUrl;
-  }
-  return {
-    scope: ghostPanelSlotScopeFromUrl(params.src),
-    slotToken: token,
-  };
-}
-
-export function authorizeGhostWebviewAttach(
-  webPreferences: Record<string, unknown>,
-  params: Record<string, string>,
-  resolver: GhostWebviewAttachResolver = resolveGhostWebviewAttach,
-): { id: string; instanceId: string; owner: { mode: AppSessionMode; dataOwnerId: string }; isCurrent(): boolean } | null {
-  let resolved: ReturnType<GhostWebviewAttachResolver> = null;
-  try {
-    resolved = resolver(params.partition, params.src);
-  } catch {
-  }
-  if (!resolved) return null;
-
-  const partitionClaim = params.partition;
-  const entryUrl = params.src;
-  const generation = getActiveAppSession().generation;
-  const instanceId = installedGhostStoragePart(resolved.ghost);
-  const approval = ghostInstallApprovalToken(resolved.ghost.approval);
-  const directory = resolved.ghost.dir;
-  const version = resolved.ghost.manifest.version;
-  const owner = resolved.owner;
-
-  params.partition = resolved.partition;
-  webPreferences.partition = resolved.partition;
-  applyGhostWebviewHardening(webPreferences, params);
-  webPreferences.preload = path.join(__dirname, 'ghostPagePreload.js');
-  return {
-    id: resolved.ghost.manifest.id,
-    instanceId,
-    owner: resolved.owner,
-    isCurrent: () => {
-      const active = getActiveAppSession();
-      if (active.generation !== generation || active.mode !== owner.mode || active.dataOwnerId !== owner.dataOwnerId) return false;
-      try {
-        const current = resolver(partitionClaim, entryUrl);
-        return current !== null && current.owner.mode === owner.mode && current.owner.dataOwnerId === owner.dataOwnerId
-          && installedGhostStoragePart(current.ghost) === instanceId && current.ghost.dir === directory
-          && current.ghost.manifest.version === version && ghostInstallApprovalToken(current.ghost.approval) === approval;
-      } catch {
-        return false;
-      }
-    },
-  };
 }
 
 export function applyLoginCaptchaWebviewHardening(
@@ -851,7 +768,7 @@ export function installWebviewHardener(): void {
     let pendingGhostScope: string | undefined;
     let pendingGhostSlotToken: string | undefined;
     let pendingCaptchaAttach = false;
-    let pendingRemoteSettings: ReturnType<typeof resolveRemoteSettingsAttach> = null;
+    let pendingRemoteSettings: ReturnType<typeof authorizeRemotePluginSettingsAttach> = null;
     contents.on('will-attach-webview', (e, webPreferences, params) => {
       pendingCaptchaAttach = false;
       pendingRemoteSettings = null;
@@ -859,14 +776,13 @@ export function installWebviewHardener(): void {
       pendingGhostScope = undefined;
       pendingGhostSlotToken = undefined;
       if (typeof params.partition === 'string' && params.partition.startsWith(REMOTE_PLUGIN_SETTINGS_PARTITION)) {
-        const view = resolveRemoteSettingsAttach(contents, params.partition, params.src);
+        const view = authorizeRemotePluginSettingsAttach(
+          contents,
+          webPreferences as unknown as Record<string, unknown>,
+          params,
+          resolveRemoteSettingsAttach,
+        );
         if (!view) { e.preventDefault(); return; }
-        params.partition = view.partition;
-        webPreferences.partition = view.partition;
-        applyGhostWebviewHardening(webPreferences as unknown as Record<string, unknown>, params);
-        webPreferences.experimentalFeatures = false;
-        webPreferences.navigateOnDragDrop = false;
-        delete webPreferences.enableBlinkFeatures;
         pendingRemoteSettings = view;
         return;
       }
@@ -875,6 +791,7 @@ export function installWebviewHardener(): void {
         const authorized = authorizeGhostWebviewAttach(
           webPreferences as unknown as Record<string, unknown>,
           params,
+          resolveGhostWebviewAttach,
         );
         if (!authorized) {
           e.preventDefault();
@@ -920,7 +837,7 @@ export function installWebviewHardener(): void {
       if (pendingRemoteSettings) {
         const view = pendingRemoteSettings;
         pendingRemoteSettings = null;
-        try { view.current(); view.attach(guestContents); } catch { guestContents.close(); }
+        attachRemotePluginSettings(view, guestContents);
         return;
       }
       if (pendingCaptchaAttach) {

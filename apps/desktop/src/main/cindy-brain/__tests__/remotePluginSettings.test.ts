@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { WebContents } from 'electron';
 import { PLUGIN_OAUTH_CHANNEL, REMOTE_RESOURCE_INVOKE_CHANNEL } from '@cindy/device-link';
 import { MobilePluginPages } from '../mobilePageService.js';
+import { resolvePluginSurfacePolicy } from '../pluginSurfacePolicy.js';
 import { GhostModelPicker } from '../ghostModelPicker.js';
 import { AuthenticatedOauthHost, OauthHostIdentity } from '../../plugin-oauth/authentication.js';
 import { getRemoteOauthContext, withRemoteOauthContext } from '../../plugin-oauth/context.js';
@@ -341,6 +342,29 @@ describe('original remote plugin settings', () => {
     } finally {
       clock.mockRestore();
     }
+  });
+
+  it('admits a remote settings view through the policy with one guest attachment', async () => {
+    const f = fixture();
+    const { view } = await f.open();
+    const local = vi.fn(() => null);
+    const policy = resolvePluginSurfacePolicy({
+      surfaceKind: 'settingsRemote', host: f.host, partition: view.partition, src: view.src,
+    }, { local, remote: resolveRemoteSettingsAttach });
+    if (policy?.surfaceKind !== 'settingsRemote') throw new Error('Expected remote settings policy');
+
+    expect(policy.partition).toBe(view.partition);
+    expect(policy.webPreferences).not.toHaveProperty('preload');
+    expect(local).not.toHaveBeenCalled();
+    const guest = Object.assign(new EventEmitter(), {
+      id: 42, isDestroyed: () => false, setWindowOpenHandler: vi.fn(), close: vi.fn(),
+    });
+    policy.attach(guest as unknown as WebContents);
+    expect(guest.setWindowOpenHandler).toHaveBeenCalledOnce();
+    const duplicate = { close: vi.fn() };
+    policy.attach(duplicate as unknown as WebContents);
+    expect(duplicate.close).toHaveBeenCalledOnce();
+    expect(guest.close).not.toHaveBeenCalled();
   });
 
   it('keeps a view after one failed keepalive and reports a sustained interruption', async () => {
