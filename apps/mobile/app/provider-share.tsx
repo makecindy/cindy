@@ -84,7 +84,7 @@ function Invitation({ link, sequence, relay, focused }: { link: string; sequence
   const statusText = view.kind === 'loading' || view.kind === 'preview' || view.kind === 'accepting' || view.kind === 'choose'
     ? undefined
     : view.kind === 'approved' || view.kind === 'member'
-      ? t('providerShare.link.approved', { device: view.computer.name })
+      ? t(`providerShare.link.${view.kind}`, { device: view.computer.name })
       : view.kind === 'pending' ? t('providerShare.link.pending', { code: view.code })
       : view.kind === 'failed' ? t('providerShare.manage.loadFailed')
       : t(`providerShare.link.${view.kind}`);

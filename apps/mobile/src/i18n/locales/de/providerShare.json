@@ -18,6 +18,8 @@
     "invalid": "Der Link ist ungültig oder abgelaufen. Bitte um einen neuen Link.",
     "self": "Dies ist dein eigener Anbieter. Du hast bereits Zugriff.",
     "approved": "Freigabe angenommen. Wähle den Anbieter in der Modellliste auf {{device}}.",
+    "member": "Du hast diese Freigabe bereits. Prüfe in der Modellliste auf {{device}}, ob sie verfügbar ist.",
+    "paused": "Diese Freigabe wurde pausiert. Du kannst sie wieder nutzen, sobald sie fortgesetzt wird.",
     "pending": "Warten auf Zustimmung. Dein Kopplungscode ist {{code}}.",
     "uncertain": "Annahme unbestätigt. Prüfe zuerst die Modellliste auf deinem Computer.",
     "note": "Freigabelinks laufen 24 Stunden nach der Erstellung ab und funktionieren nur einmal.",
