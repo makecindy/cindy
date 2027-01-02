@@ -706,6 +706,69 @@ describe('createOverrideSettingsFile', () => {
     }
   });
 
+  it.each([
+    ['clearing the last override', { limit: DEFAULTS.limit }],
+    ['keeping another override', { enabled: false }],
+  ] as const)('refuses a synchronous writePatch on a warm cache after the file becomes unreadable (%s)', (_name, patch) => {
+    const { dir, file, store } = createTempStore();
+    let chmodApplied = false;
+    try {
+      store.writePatch({ limit: 8 });
+      expect(store.read().limit).toBe(8);
+      const before = fs.readFileSync(file, 'utf-8');
+
+      let realChmodBlocksRead = false;
+      if (process.platform !== 'win32') {
+        try {
+          fs.chmodSync(file, 0o000);
+          chmodApplied = true;
+          try {
+            fs.readFileSync(file, 'utf-8');
+          } catch {
+            realChmodBlocksRead = true;
+          }
+        } catch {
+          realChmodBlocksRead = false;
+        }
+      }
+
+      if (realChmodBlocksRead) {
+        expect(() => store.writePatch(patch)).toThrow(/unreadable/);
+        fs.chmodSync(file, 0o600);
+        chmodApplied = false;
+      } else {
+        if (chmodApplied) {
+          fs.chmodSync(file, 0o600);
+          chmodApplied = false;
+        }
+        const origAccess = fs.accessSync.bind(fs);
+        const origRead = fs.readFileSync.bind(fs);
+        const eacces = () => Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+        const accessSpy = vi.spyOn(fs, 'accessSync').mockImplementation((target, mode) => {
+          if (target === file) throw eacces();
+          return origAccess(target, mode);
+        });
+        const readSpy = vi.spyOn(fs, 'readFileSync').mockImplementation(((target: fs.PathOrFileDescriptor, opts?: unknown) => {
+          if (target === file) throw eacces();
+          return origRead(target, opts as never);
+        }) as typeof fs.readFileSync);
+        try {
+          expect(() => store.writePatch(patch)).toThrow(/unreadable/);
+        } finally {
+          accessSpy.mockRestore();
+          readSpy.mockRestore();
+        }
+      }
+      expect(fs.existsSync(file)).toBe(true);
+      expect(fs.readFileSync(file, 'utf-8')).toBe(before);
+    } finally {
+      if (chmodApplied) {
+        try { fs.chmodSync(file, 0o600); } catch { }
+      }
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('persists changes to own __proto__ keys instead of treating them as no-op writes', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xdt-override-proto-'));
     const file = path.join(dir, 'proto.json');

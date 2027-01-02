@@ -520,7 +520,8 @@
       "titleFileRead": "파일 읽기를 허용할까요?",
       "titleFileWrite": "파일 변경을 허용할까요?",
       "titleBrowser": "이 브라우저 작업을 허용할까요?",
-      "titlePlugin": "{{plugin}} 플러그인 사용을 허용할까요?"
+      "titlePlugin": "{{plugin}} 플러그인 사용을 허용할까요?",
+      "titlePluginRemote": "{{device}}에서 {{plugin}} 플러그인 사용을 허용할까요?"
     },
     "ask": {
       "progress": "질문 {{current}}/{{total}}",

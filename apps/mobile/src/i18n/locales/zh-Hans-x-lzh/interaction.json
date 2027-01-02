@@ -520,7 +520,8 @@
       "titleFileRead": "许读卷乎？",
       "titleFileWrite": "许改卷乎？",
       "titleBrowser": "许浏览器行此步乎？",
-      "titlePlugin": "许用法器「{{plugin}}」乎？"
+      "titlePlugin": "许用法器「{{plugin}}」乎？",
+      "titlePluginRemote": "许于「{{device}}」用法器「{{plugin}}」？"
     },
     "ask": {
       "progress": "第 {{current}}/{{total}} 问",
