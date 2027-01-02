@@ -638,3 +638,15 @@ it.each(['signedIn', 'upgraded'] as const)('prioritizes not-in-applications ahea
   expect(run.unsent).not.toHaveBeenCalled();
   expect(run.retire).not.toHaveBeenCalled();
 });
+
+it('shows not-in-applications on signedIn even when unconverted V1 routines exist, without later showing ROUTINES_WAITING', async () => {
+  await save([{ id: 'r1', botId: 'ada' }]);
+  const run = gate();
+  run.notInApplications.mockReturnValue(true);
+  await run.signedIn();
+  await run.upgraded();
+  expect(run.postpone).toHaveBeenCalledExactlyOnceWith('not-in-applications');
+  expect(run.hinted).toHaveBeenCalledExactlyOnceWith('not-in-applications');
+  expect(run.tell).not.toHaveBeenCalled();
+  expect(run.notify).not.toHaveBeenCalled();
+});

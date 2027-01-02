@@ -269,3 +269,24 @@ it('shows the move-to-Applications notice first when postponed at startup or dur
   expect(mocks.postpone).not.toHaveBeenCalled();
   expect(mocks.notice).not.toHaveBeenCalled();
 });
+
+it('shows the move-to-Applications notice only once across repeated signedIn and upgraded calls', async () => {
+  mocks.managed.mockReturnValue(false);
+  mocks.postponedReason.mockReturnValue('not-in-applications');
+  mocks.outsideApplications.mockReturnValue(true);
+  mocks.sharing.mockResolvedValue('sharing');
+  mocks.selfHostedRelay.mockReturnValue('active');
+  mocks.unsent.mockResolvedValue(['draft']);
+  const gate = createDesktopRoutineHandover(() => null, () => ({ ...idle, anySessionInTurn: () => true }), () => false);
+  await gate.signedIn();
+  await gate.signedIn();
+  await gate.upgraded();
+  expect(mocks.postpone).toHaveBeenCalledExactlyOnceWith('not-in-applications');
+  expect(mocks.notice).toHaveBeenCalledExactlyOnceWith(null, 'profileHandover.SWITCH_POSTPONED_NOT_IN_APPLICATIONS');
+  expect(mocks.sharing).not.toHaveBeenCalled();
+  expect(mocks.selfHostedRelay).not.toHaveBeenCalled();
+  expect(mocks.unsent).not.toHaveBeenCalled();
+  expect(mocks.check).not.toHaveBeenCalled();
+  expect(mocks.retire).not.toHaveBeenCalled();
+  expect(mocks.app.quit).not.toHaveBeenCalled();
+});

@@ -169,6 +169,7 @@ export function createRoutineHandoverGate(ports: {
     async signedIn(): Promise<void> {
       if (settled()) return;
       const root = ports.ownerRoot();
+      if (stayForNotInApplications(root)) return;
       if (!await mayHaveUnconvertedRoutines(root) && !settled() && ports.ownerRoot() === root) await handOver(root);
     },
     async upgraded(): Promise<void> {

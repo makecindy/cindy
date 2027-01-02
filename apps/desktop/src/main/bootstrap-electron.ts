@@ -11,6 +11,7 @@ import {
   hasManagedRetirement,
   hasStaleMacLoginSessionNotice,
   managedSwitchPostponed,
+  managedSwitchPostponedReason,
   pendingManagedRetirement,
 } from './profileHandoverLauncher.js';
 import { installedHandoverSwitch } from './hostHandoverSwitchCore.js';
@@ -8714,7 +8715,7 @@ const registerIpcHandlers = () => {
         .finally(() => { if (!hostClientMode) authCredentialRecovery.request(); });
       const markAuthMilestone = (s: authManager.AuthState) => {
         if (s.isAuthenticated) markStartupMilestone('auth-initialized');
-        if (!hostClientMode && s.canEnterApp && s.dataOwnerId && hasManagedRetirement()) {
+        if (!hostClientMode && s.canEnterApp && s.dataOwnerId && (hasManagedRetirement() || managedSwitchPostponedReason() === 'not-in-applications')) {
           setImmediate(() => {
             if (!s.ownerBoundaryPending && getActiveAppSession().dataOwnerId === s.dataOwnerId) void routineHandover.signedIn();
           });
