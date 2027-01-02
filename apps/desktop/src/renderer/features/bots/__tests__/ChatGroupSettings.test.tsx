@@ -1918,6 +1918,7 @@ it('does not leak stale effort when picking a remote model group without an expl
 });
 
 it('recovers remote group bot controls when effectiveBotId resolves from actor id to external bot id', async () => {
+  const failedActorReads: string[] = [];
   const invoke = vi.fn(async (_deviceId: string, channel: string, args: unknown[]) => {
     if (channel === REMOTE_RESOURCE_MANIFEST_CHANNEL) {
       return { collections: [{ id: 'teammates', actions: [{ id: BOT_SETTINGS_ACTION_ID }] }] };
@@ -1928,6 +1929,7 @@ it('recovers remote group bot controls when effectiveBotId resolves from actor i
     }
     if (req.input?.op === 'groupSettings.get') {
       if (req.resourceRef?.id === 'filo-actor') {
+        failedActorReads.push('filo-actor');
         throw new Error('NOT_FOUND');
       }
       return {
@@ -1959,13 +1961,11 @@ it('recovers remote group bot controls when effectiveBotId resolves from actor i
   };
   const view = renderAt(data, 'companion:filo-actor');
   await screen.findByTestId('remote-group-bot-controls-fallback');
+  expect(failedActorReads).toEqual(['filo-actor']);
   mocks.cloudActors = [{ id: 'filo-actor', externalId: 'filo', homeDeviceId: 'mac-studio', online: true, name: 'Filo' }];
-  view.rerender(
-    <MemoryRouter initialEntries={['/groups/g1/settings?section=companion:filo-actor']}>
-      <ChatGroupSettings group={data} />
-    </MemoryRouter>,
-  );
+  view.update(data);
   await screen.findByTestId('chat-group-bot-controls');
+  expect(failedActorReads).toEqual(['filo-actor']);
   expect(invoke).toHaveBeenCalledWith(
     'mac-studio',
     REMOTE_RESOURCE_INVOKE_CHANNEL,
@@ -1974,4 +1974,60 @@ it('recovers remote group bot controls when effectiveBotId resolves from actor i
       input: expect.objectContaining({ op: 'groupSettings.get' }),
     })],
   );
+});
+
+it('does not read remote group bot settings again until the capability re-probe finishes after retry', async () => {
+  let capsCalls = 0;
+  let settingsReads = 0;
+  let releaseSecondProbe!: () => void;
+  const secondProbe = new Promise<void>((resolve) => { releaseSecondProbe = resolve; });
+  const invoke = vi.fn(async (_deviceId: string, channel: string, args: unknown[]) => {
+    if (channel === REMOTE_RESOURCE_MANIFEST_CHANNEL) {
+      return { collections: [{ id: 'teammates', actions: [{ id: BOT_SETTINGS_ACTION_ID }] }] };
+    }
+    const req = args[0] as { input?: { op?: string } };
+    if (req.input?.op === 'caps') {
+      capsCalls += 1;
+      if (capsCalls === 2) await secondProbe;
+      return { result: { ok: true, value: { version: 1, ops: ['caps', 'groupSettings.get', 'groupSettings.set', 'groupSettings.resumeGuests'] } } };
+    }
+    if (req.input?.op === 'groupSettings.get') {
+      settingsReads += 1;
+      if (settingsReads === 1) throw new Error('temporary read failure');
+      return {
+        result: {
+          ok: true,
+          value: {
+            settings: {
+              projectMode: 'follow', projectDir: null, modelRoute: null, systemPrompt: '',
+              allowGuestMemory: false, whoCanAsk: 'all', trustedMemberIds: [],
+              guestPermission: 'chat', idleGuestLimitEnabled: false, idleGuestLimitMax: 5,
+            },
+            runtime: { consecutiveGuestReplies: 0, guestPaused: false, lastOwnerSeq: null },
+            effectiveProjectDir: null,
+            availableProjects: [],
+          },
+        },
+      };
+    }
+    throw new Error(`unexpected ${channel}`);
+  });
+  window.electronAPI.deviceLink = { invoke } as unknown as typeof window.electronAPI.deviceLink;
+  mocks.deviceList = [{ deviceId: 'win-b', name: 'Studio Win', online: true, remoteControlEnabled: true, isSelf: false }];
+  const data = group(true);
+  data.members[1]!.homeDeviceId = 'win-b';
+
+  renderAt(data, 'companion:bot');
+  const retry = await screen.findByRole('button', { name: 'bots.groupChat.server.settings.botControls.remoteRetry' });
+  expect(settingsReads).toBe(1);
+
+  fireEvent.click(retry);
+  await screen.findByTestId('remote-group-bot-controls-loading');
+  await waitFor(() => expect(capsCalls).toBe(2));
+  expect(settingsReads).toBe(1);
+
+  releaseSecondProbe();
+  await screen.findByTestId('chat-group-bot-controls');
+  await waitFor(() => expect(settingsReads).toBe(2));
+  expect(settingsReads).toBe(2);
 });

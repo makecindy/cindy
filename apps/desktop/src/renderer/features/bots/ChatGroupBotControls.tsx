@@ -1220,10 +1220,7 @@ export function RemoteGroupBotControls({
           <Button
             variant="secondary"
             size="xs"
-            onClick={() => {
-              setReadFailedBotId(null);
-              setAttempt((value) => value + 1);
-            }}
+            onClick={() => setAttempt((value) => value + 1)}
           >
             {t(`${K}.remoteRetry`)}
           </Button>
