@@ -1804,8 +1804,8 @@ function removeSessionRuntimeState(sessionId: string): void {
   sessionInteractionSources.delete(sessionId);
   protectedQuestions.delete(sessionId);
   visibleInteractionCache.delete(sessionId);
-  void clearHistoryDisk(undefined, sessionId);
   clearRemoteHistoryViews(undefined, sessionId);
+  void clearHistoryDisk(undefined, sessionId);
   invalidateSessionMessageWindowState(sessionId, false);
   emptySessionMessageStructureTokens.delete(sessionId);
   deletePendingInteractionState(sessionId);
@@ -4507,8 +4507,8 @@ function cleanupRemovedSession(deviceId: string, sessionId: string): void {
   prunePluginPublishDrafts(sessionId);
   protectedQuestions.delete(sessionId);
   visibleInteractionCache.delete(sessionId);
-  void clearHistoryDisk(deviceId, sessionId);
   clearRemoteHistoryViews(deviceId, sessionId);
+  void clearHistoryDisk(deviceId, sessionId);
   deleteSessionLiveActivity(sessionId);
   if (sessionRunning.delete(sessionId)) {
     bumpHomeStatusVersion();
@@ -7552,8 +7552,8 @@ export const remoteSessionStore = {
   },
 
   removeDevice(deviceId: string): void {
-    void clearHistoryDisk(deviceId);
     clearRemoteHistoryViews(deviceId);
+    void clearHistoryDisk(deviceId);
     bumpDeviceSessionListMutationEpoch(deviceId);
     bumpDeviceSessionListMembershipEpoch(deviceId);
     const hadShard = shards.delete(deviceId);
