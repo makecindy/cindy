@@ -342,23 +342,24 @@ function ScrollableTabs({
     const Icon = left ? ChevronLeft : ChevronRight;
     const label = left ? t('rightSidebar.tabs.scrollLeft') : t('rightSidebar.tabs.scrollRight');
     return (
-      <button
-        type="button"
-        aria-label={label}
-        title={label}
-        disabled={left ? !edgeFade.left : !edgeFade.right}
-        className="inline-flex h-7 w-5 shrink-0 items-center justify-center rounded text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] disabled:text-[var(--text-tertiary)] disabled:hover:bg-transparent"
-        onClick={() => {
-          const el = tabsScrollRef.current;
-          if (!el) return;
-          el.scrollBy({
-            left: (left ? -1 : 1) * Math.max(48, el.clientWidth * 0.8),
-            behavior: reducedMotion ? 'instant' : 'smooth',
-          });
-        }}
-      >
-        <Icon size={14} />
-      </button>
+      <Tip text={label} side="bottom">
+        <button
+          type="button"
+          aria-label={label}
+          disabled={left ? !edgeFade.left : !edgeFade.right}
+          className="inline-flex h-7 w-5 shrink-0 items-center justify-center rounded text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] disabled:text-[var(--text-tertiary)] disabled:hover:bg-transparent"
+          onClick={() => {
+            const el = tabsScrollRef.current;
+            if (!el) return;
+            el.scrollBy({
+              left: (left ? -1 : 1) * Math.max(48, el.clientWidth * 0.8),
+              behavior: reducedMotion ? 'instant' : 'smooth',
+            });
+          }}
+        >
+          <Icon size={14} />
+        </button>
+      </Tip>
     );
   }
 
