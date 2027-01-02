@@ -890,6 +890,13 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     }, 'maxBytes', { get: () => uploads.get(connectionId)?.maxBytes }) as AttachmentUpload
     : undefined;
   const sendFns = new Map<string, (m: HookMessage) => boolean>();
+  const sendAborts = new Map<string, AbortController>();
+  const resetSendAbort = (cid?: string): void => {
+    if (cid === undefined) { sendAborts.forEach(a => a.abort()); sendAborts.clear(); }
+    else { sendAborts.get(cid)?.abort(); sendAborts.delete(cid); }
+  };
+  const sendSignal = (cid: string): AbortSignal =>
+    (sendAborts.get(cid) ?? sendAborts.set(cid, new AbortController()).get(cid)!).signal;
   const xMediaRelay = createXMediaRelay();
   const recoveryDeliveries = new Map<string, (delivered: boolean) => void>();
   const clearRecoveryDeliveries = (): void => {
@@ -926,8 +933,9 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
   const queues = new Map<string, PendingTask[]>();
   const runningByRequest = new Map<string, {
     sessionId: string; connectionId: string; observing?: boolean; relayAbort?: AbortController; cancelAbort?: AbortController; relayInFlight?: boolean;
-    unsentCards?: Map<string, () => boolean>;
+    unsentCards?: Map<string, () => boolean>; questionAbort?: AbortController;
   }>();
+  const drainingQuestions = new Map<string, { connectionId: string; questionAbort: AbortController }>();
   const pendingGroupAdmissions = new Map<
     string,
     { task: PendingTask; accepted: boolean; cancelled: boolean }
@@ -951,7 +959,10 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     connectionId: string; requestId: string; generation: number;
     click(button: string, text?: string): Promise<boolean>;
   }>();
+  let questionLifetime = new AbortController();
   const closeTelegramTurnOps = (): void => {
+    questionLifetime.abort();
+    questionLifetime = new AbortController();
     for (const carrier of [...activeTurnCarriers]) carrier.close();
     activeTurnCarriers.clear();
     for (const publisher of [...activeCardPublishers]) publisher.dispose();
@@ -1770,7 +1781,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     dropContinuation(sessionId, { silent: false, remember: false });
     const runningEntry = {
       sessionId, connectionId: task.connectionId, observing: true, relayAbort: new AbortController(), cancelAbort: new AbortController(), relayInFlight: false,
-      unsentCards: new Map<string, () => boolean>() as Map<string, () => boolean> | undefined,
+      unsentCards: new Map<string, () => boolean>() as Map<string, () => boolean> | undefined, questionAbort: new AbortController(),
     };
     runningByRequest.set(requestKey, runningEntry);
     const messageLifecycle = telegramLegacyLifecycle(
@@ -1845,6 +1856,8 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
           ownerName: groupOwnerName,
           ...(getLocale ? { locale: getLocale() } : {}),
           router: telegramOpRouter,
+          signals: () => [sendSignal(task.connectionId), runningEntry.cancelAbort.signal],
+          log,
           register: (id, click) => {
             questionActions.set(id, { connectionId: task.connectionId,
               requestId: task.requestId, generation: task.accountGeneration, click });
@@ -1861,6 +1874,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
         && serverFeatures.get(task.connectionId)?.includes(HOOK_FEATURE_IM_QUESTIONS))
         ? createHookQuestionPublisher({ requestId: task.requestId,
             sequential: task.run.source?.im === 'feishu' || task.run.source?.im === 'lark',
+            signals: () => [runningEntry.cancelAbort.signal, runningEntry.questionAbort.signal, questionLifetime.signal],
             log,
             register: (id, click) => {
               questionActions.set(id, { connectionId: task.connectionId, requestId: task.requestId,
@@ -1874,10 +1888,14 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
               return sendForGeneration(task.connectionId, task.accountGeneration)?.(frame) ?? false;
             },
           }) : null;
+    const heldQuestions = new Map<string, () => Promise<void> | undefined>();
+    let questionAsked = false;
     const openQuestion: NonNullable<HookRunRequest['onQuestion']> = async (request, controls) => {
+      questionAsked = true;
       const held = sendFns.has(task.connectionId) ? undefined : runningEntry.unsentCards;
       if (!held) return notices?.open(request, controls);
       held.set(request.requestId, () => { void openQuestion(request, controls).catch(() => undefined); return true; });
+      if (request.delivery === 'async') heldQuestions.set(request.requestId, () => notices?.open(request, controls));
       const drop = (): void => { held.delete(request.requestId); };
       void controls.settled.then(drop, drop);
     };
@@ -2058,6 +2076,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       );
     }
     const wasCancelled = cancelRequested.delete(requestKey);
+    drainingQuestions.set(requestKey, runningEntry);
     let closedByArchiveOrDelete = false;
     if (
       !wasCancelled &&
@@ -2094,14 +2113,26 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       ...(outcome.xMediaIds?.length ? { xMediaIds: outcome.xMediaIds } : {}),
     };
     const finalIntent = messageLifecycle?.beginFinal() ?? null;
-    await notices?.drain();
+    if (status === 'cancelled') runningEntry.cancelAbort.abort();
+    else if (!runningEntry.questionAbort.signal.aborted) for (const [id, open] of heldQuestions) {
+      if (runningEntry.unsentCards?.delete(id)) void open()?.catch(() => undefined);
+    }
     const terminalRecord = {
       connectionId: task.connectionId,
       requestId: task.requestId,
       ack: task.ack,
     };
-    let persistedBeforePublish = false;
     const publishingKey = ackKey(task.connectionId, task.requestId);
+    const persistPendingFinal = (): boolean => persistTerminal({
+      ...terminalRecord,
+      turnEnd: durableTurnEnd(turnEnd, task.run.source?.im),
+      delivery: 'pending',
+    });
+    const persistedBeforeDrain = questionAsked && isCurrentGeneration(task.accountGeneration) && persistPendingFinal();
+    if (persistedBeforeDrain) publishingClientFinals.add(publishingKey);
+    await notices?.drain();
+    drainingQuestions.delete(requestKey);
+    let persistedBeforePublish = false;
     if (turnCarrier) {
       const clientFinal = await turnCarrier.publishFinal(
         {
@@ -2111,11 +2142,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
           ...(outcome.process ? { process: outcome.process } : {}),
         },
         () => {
-          persistedBeforePublish = persistTerminal({
-            ...terminalRecord,
-            turnEnd: durableTurnEnd(turnEnd, task.run.source?.im),
-            delivery: 'pending',
-          });
+          persistedBeforePublish = persistedBeforeDrain || persistPendingFinal();
           const durable = persistedBeforePublish || !terminalLedger;
           if (durable) publishingClientFinals.add(publishingKey);
           return durable;
@@ -2850,6 +2877,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       ...(source === undefined ? {} : { source }),
       prompt: composeXPrompt(payload.source, payload.prompt),
     };
+    if (sendFns.get(connectionId) !== send) resetSendAbort(connectionId);
     sendFns.set(connectionId, send);
 
     const rKey = ackKey(connectionId, payload.requestId);
@@ -3254,6 +3282,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       queues.clear();
       uploads.clear();
       sendFns.clear();
+      resetSendAbort();
       pendingTurnEnds.clear();
       for (const key of [...pendingDeliveryTurnEnds.keys()]) clearPendingDelivery(key);
       serverFeatures.clear();
@@ -3543,6 +3572,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
         }
         return;
       }
+      drainingQuestions.get(requestKey)?.questionAbort.abort();
       const admission = inflightAdmissions.get(requestKey);
       if (admission !== undefined && admission.connectionId === connectionId) {
         admission.cancelled = true;
@@ -3561,6 +3591,9 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
         if (entry.connectionId === connectionId && entry.relayInFlight) entry.relayAbort?.abort();
         if (entry.connectionId === connectionId && retired) entry.unsentCards = undefined;
       }
+      if (retired) for (const entry of [...runningByRequest.values(), ...drainingQuestions.values()]) {
+        if (entry.connectionId === connectionId) entry.questionAbort?.abort();
+      }
       telegramOpRouter.failConnection(connectionId);
       for (const pending of pendingDeliveryTurnEnds.values()) {
         if (pending.connectionId !== connectionId || pending.timer === null) continue;
@@ -3573,6 +3606,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
         }
       }
       serverFeatures.delete(connectionId);
+      resetSendAbort(connectionId);
     },
     dispose() {
       mediaDisposed = true;
@@ -3605,6 +3639,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       }
       uploads.clear();
       sendFns.clear();
+      resetSendAbort();
       pendingTurnEnds.clear();
       for (const key of [...pendingDeliveryTurnEnds.keys()]) clearPendingDelivery(key);
     },
@@ -3624,6 +3659,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       if (upload) uploads.set(connectionId, upload);
       else uploads.delete(connectionId);
       serverFeatures.set(connectionId, features ? [...features] : []);
+      if (sendFns.get(connectionId) !== send) resetSendAbort(connectionId);
       sendFns.set(connectionId, send);
       if (telegramCommandMenus && features?.includes(HOOK_FEATURE_TELEGRAM_COMMANDS)) {
         try {

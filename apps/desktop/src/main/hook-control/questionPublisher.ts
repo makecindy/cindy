@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { makeInteractionRequest, makeInteractionCancel, type HookMessage } from '@cindy/slack-hook-protocol';
 import type { InteractionDecision } from '@cindy/maker-core';
 import type { QuestionControls } from '../maker-ipc/interactionRouter';
-import { createQuestionCard, needsQuestionSubmitButton, type QuestionCardLook, type QuestionRequest } from '../im/shared/questionCard';
+import { createQuestionCard, needsQuestionSubmitButton, retryQuestionSend, type QuestionCardLook, type QuestionRequest } from '../im/shared/questionCard';
 import { imText } from '../im/shared/imText';
 
 type Question = QuestionRequest['questions'][number];
@@ -11,9 +11,11 @@ export function createHookQuestionPublisher(deps: {
   requestId: string; send(frame: HookMessage): boolean;
   register(id: string, answer: (button: string, text?: string) => Promise<boolean>): () => void;
   sequential?: boolean;
+  signals?: () => readonly (AbortSignal | undefined)[];
   log?: { info(msg: string): void; warn(msg: string): void };
 }) {
   const pending = new Set<Promise<void>>();
+  const drainAbort = new AbortController();
   let accepting = true;
 
   const openCard = async (
@@ -21,9 +23,13 @@ export function createHookQuestionPublisher(deps: {
     controls: QuestionControls,
     hint: (code: string) => string,
     look?: QuestionCardLook,
+    stepLabel?: string,
   ): Promise<void> => {
     const interactionId = randomUUID();
     const code = `Q${randomBytes(8).toString('hex')}`;
+    const retrySignals = [...(deps.signals?.() ?? []), request.delivery === 'async' ? undefined : drainAbort.signal];
+    let cardSettled = false;
+    void controls.settled.then(() => { cardSettled = true; }, () => { cardSettled = true; });
     let shownTitle: string | undefined;
     const card = createQuestionCard(request, controls, async (spec, closed) => {
       const title = spec.title || '❓';
@@ -34,7 +40,9 @@ export function createHookQuestionPublisher(deps: {
         buttons: (spec.buttons ?? []).map(b => ({ id: b.id, label: b.label, style: 'default' as const })),
       }));
       if (!closed) {
-        if (!show()) throw new Error('question connection unavailable');
+        const sent = shownTitle === undefined ? await retryQuestionSend(show, (ok, d) => (ok ? undefined : d),
+          () => !cardSettled, controls.settled, retrySignals) : show();
+        if (!sent) throw new Error('question connection unavailable');
         shownTitle = title;
         return;
       }
@@ -46,11 +54,13 @@ export function createHookQuestionPublisher(deps: {
     const off = deps.register(interactionId, (button, text) => button === 'question:reply' && text !== undefined
       ? card.replyText(text) : card.click(button));
     void controls.settled.then(off, off);
-    if (request.delivery !== 'async') {
-      pending.add(card.completed);
-      void card.completed.then(() => pending.delete(card.completed));
+    const pendingDelivery = request.delivery === 'async' ? card.ready : card.completed;
+    pending.add(pendingDelivery);
+    const remove = () => pending.delete(pendingDelivery);
+    void pendingDelivery.then(remove, remove);
+    try { await card.ready; } catch (error) {
+      off(); if (!cardSettled) deps.log?.warn(`hook question ${deps.requestId}${stepLabel ? ` ${stepLabel}` : ''} could not be shown`); throw error;
     }
-    try { await card.ready; } catch (error) { off(); throw error; }
   };
 
   const nextLabel = (last: boolean): string =>
@@ -95,16 +105,13 @@ export function createHookQuestionPublisher(deps: {
             return;
           }
           if (!accepting) return;
-          void openStep(index + 1).catch((error: unknown) => {
-            deps.log?.warn(`hook question ${deps.requestId} step ${index + 2}/${total} could not be shown: ${
-              error instanceof Error ? error.message : 'unknown error'}`);
-          });
+          void openStep(index + 1).catch(() => undefined);
         },
         settled: Promise.race([stepDone, controls.settled]),
       };
       await openCard({ ...request, questions: [question] }, step, code => stepHint(question, code, last), {
         single: true, title: stepTitle(question, index, total), submitLabel: nextLabel(last), muted,
-      });
+      }, `step ${index + 1}/${total}`);
       deps.log?.info(`hook question ${deps.requestId} step ${index + 1}/${total} shown`);
     };
     await openStep(0);
@@ -124,6 +131,7 @@ export function createHookQuestionPublisher(deps: {
     },
     async drain() {
       accepting = false;
+      drainAbort.abort();
       await Promise.allSettled([...pending]);
     },
   };
