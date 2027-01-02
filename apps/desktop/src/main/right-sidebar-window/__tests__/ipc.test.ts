@@ -83,6 +83,16 @@ describe('right-sidebar-window IPC', () => {
     for (const patch of [{ sessionId: 'wrong-task' }, { resourceViewId: '../bad' }, { resourceInput: [] }])
       await expect(handler({ sender: mainWebContents }, { command: { ...command, ...patch }, allowOpen: true })).rejects.toThrow();
   });
+  it('preserves explicit navigation in a detached global plugin view command', async () => {
+    const controller = makeController();
+    const { handler, mainWebContents } = registerController(controller);
+    const command = { type: 'open-plugin-view', instanceId: 'planner', resourceViewId: 'board', navigate: true };
+    await handler({ sender: mainWebContents }, { command, allowOpen: true, userInitiated: false });
+    expect(controller.routeCommand).toHaveBeenCalledWith({
+      command, allowOpen: true, userInitiated: false,
+    });
+    await expect(handler({ sender: mainWebContents }, { command: { ...command, navigate: 'yes' }, allowOpen: true })).rejects.toThrow();
+  });
   it('preserves a named plugin resource in the original window command', async () => {
     const controller = makeController();
     const { handler, mainWebContents } = registerController(controller);
@@ -90,6 +100,14 @@ describe('right-sidebar-window IPC', () => {
     await handler({ sender: mainWebContents }, { command, allowOpen: true });
     expect(controller.routeCommand).toHaveBeenCalledWith({ command, allowOpen: true });
     await expect(handler({ sender: mainWebContents }, { command: { ...command, resourceInput: [] }, allowOpen: true })).rejects.toThrow();
+  });
+  it('preserves explicit navigation intent through the detached plugin task parser', async () => {
+    const controller = makeController();
+    const { handler, mainWebContents } = registerController(controller);
+    const command = { type: 'open-plugin-task', sessionId: 's1', instanceId: 'planner', navigate: true };
+    await handler({ sender: mainWebContents }, { command, allowOpen: true });
+    expect(controller.routeCommand).toHaveBeenCalledWith({ command, allowOpen: true });
+    await expect(handler({ sender: mainWebContents }, { command: { ...command, navigate: 'yes' }, allowOpen: true })).rejects.toThrow();
   });
   it('preserves embedded plugin task and device together through the detached-window parser', async () => {
     const controller = makeController();
@@ -640,17 +658,19 @@ describe('right-sidebar-window IPC', () => {
     open(mainEvent, undefined);
     open(mainEvent, {});
     open(mainEvent, { userInitiated: false });
-    open(mainEvent, { userInitiated: false, sessionId: 'agent-session' });
+    open(mainEvent, { userInitiated: false, navigate: true, sessionId: 'agent-session' });
 
     expect(controller.open).toHaveBeenNthCalledWith(1, { userInitiated: true });
     expect(controller.open).toHaveBeenNthCalledWith(2, { userInitiated: true });
     expect(controller.open).toHaveBeenNthCalledWith(3, { userInitiated: false });
     expect(controller.open).toHaveBeenNthCalledWith(4, {
       userInitiated: false,
+      navigate: true,
       sessionId: 'agent-session',
     });
 
     expect(() => open(mainEvent, { userInitiated: 1 })).toThrow(/options.userInitiated/);
+    expect(() => open(mainEvent, { navigate: 1 })).toThrow(/options.navigate/);
     expect(() => open(mainEvent, { sessionId: '' })).toThrow(/options.sessionId/);
     expect(() => open(mainEvent, { sessionId: 'x'.repeat(129) })).toThrow(/1–128/);
 

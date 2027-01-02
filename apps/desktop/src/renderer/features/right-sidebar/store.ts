@@ -1003,7 +1003,7 @@ export async function closeAllTabs(sessionId: string): Promise<void> {
 export async function setActiveTab(
   sessionId: string,
   tabId: string | null,
-  options?: { userInitiated?: boolean },
+  options?: { userInitiated?: boolean; navigate?: boolean },
   onRollback?: () => void,
 ): Promise<void> {
   const prev = getBucket(sessionId);

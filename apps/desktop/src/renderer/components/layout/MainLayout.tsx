@@ -219,6 +219,10 @@ import { cloudRemoteBots } from '@/features/bots/companionCloudPresentation';
 import { companionWallpaperKeyFromLocation } from '@/features/bots/companionWallpaperKey';
 import { useSetRouteCompanionWallpaper } from '@/hooks/useWallpaperSettings';
 import { botRouteForOwnedSession, createSessionEntryNavigator, findBotProfileForSession, remoteBotRouteForSession, resolveBotRouteForSessionEntry } from '@/features/bots/botSessionOwners';
+import { createPassiveRevealMarker } from '@/layout/passiveRevealMarker';
+import { createUserRevealMarker } from '@/layout/userRevealMarker';
+import { rightSidebarExpansionReady, rightSidebarRetractOnUnready } from '@/layout/rightSidebarReadiness';
+import { isTaskSessionHandoffRoute, isTaskSessionRoute, isTasklessPageRoute, keepsRevealMarkerOnEmptySession, navigatesToBackgroundSession, passiveRevealOnBackgroundOpen, rewritesRevealSource } from '@/layout/sidebarPresentation';
 import { readRemoteBots } from '@/features/bots/useRemoteBots';
 import { useSessionEntryLocationCommits } from '@/features/bots/useSessionEntryLocationCommits';
 import { islandEntryRouteState, requestIslandEntryAlertDisposal } from '@/features/bots/islandEntryAlert';
@@ -559,6 +563,9 @@ function MainLayoutContent() {
     mode === 'card',
   );
   const [isRightSidebarCollapsed, setIsRightSidebarCollapsed] = useState(getInitialRightCollapsed);
+  const [rightTabsUserToggle, setRightTabsUserToggle] = useState(false);
+  const [rightTabsRestored, setRightTabsRestored] = useState(false);
+  const [rightTabsPassiveReveal, setRightTabsPassiveReveal] = useState(false);
   const rsbWindow = useRightSidebarWindowState();
   const rsbDetached = !isSecondaryWindow() && rsbWindow.loaded && rsbWindow.detached;
   const [rightSidebarAvailable, setRightSidebarAvailable] = useState(false);
@@ -578,8 +585,11 @@ function MainLayoutContent() {
   const detachedHostSessionIdRef = useRef<string | null>(null);
   const isRightSidebarCollapsedRef = useRef(isRightSidebarCollapsed);
   isRightSidebarCollapsedRef.current = isRightSidebarCollapsed;
+  const isRightSidebarPaneShownRef = useRef(false);
   const rsbDetachedRef = useRef(rsbDetached);
   rsbDetachedRef.current = rsbDetached;
+  const userReveal = useMemo(() => createUserRevealMarker(), []);
+  const programReveal = useMemo(() => createPassiveRevealMarker(), []);
   const pendingRevealSessionIdsRef = useRef(new Set<string>());
   const latestRightSidebarDeclarationRef = useRef<{
     sessionId: string;
@@ -591,18 +601,26 @@ function MainLayoutContent() {
       const pendingReveal = pendingRevealSessionIdsRef.current.delete(sessionId);
       const hasInitialCollapsed = typeof opts.initialCollapsed === 'boolean';
       if (pendingReveal) {
+        setRightTabsUserToggle(userReveal.consume(sessionId));
+        setRightTabsPassiveReveal(true);
         setIsRightSidebarCollapsed(false);
         writeCollapsedFor(sessionId, false, opts.partnerScope);
+        setRightTabsRestored(true);
       } else {
         const nextCollapsed = hasInitialCollapsed
           ? opts.initialCollapsed === true
           : readCollapsedFor(sessionId, opts.partnerScope);
+        setRightTabsUserToggle(userReveal.consume(sessionId));
+        const programOpened = programReveal.consume(sessionId);
+        setRightTabsPassiveReveal(
+          nextCollapsed === false && (programOpened || hasInitialCollapsed),
+        );
         setIsRightSidebarCollapsed(nextCollapsed);
+        setRightTabsRestored(true);
         if (hasInitialCollapsed && opts.writeInitialCollapsedRecord === true) {
           writeCollapsedFor(sessionId, nextCollapsed, opts.partnerScope);
         }
       }
-
       if (isSecondaryWindow() && consumePendingSecondaryWindowRightSidebarClaim()) {
         const claim = window.electronAPI?.maker?.claimSecondaryWindowRightSidebar;
         if (claim) {
@@ -612,8 +630,11 @@ function MainLayoutContent() {
                 currentSessionId: rightSidebarSessionIdRef.current,
                 importTabSnapshot,
                 revealCurrentSessionSidebar: (targetSessionId) => {
+                  setRightTabsUserToggle(false);
+                  setRightTabsPassiveReveal(true);
                   writeCollapsedFor(targetSessionId, false);
                   setIsRightSidebarCollapsed(false);
+                  setRightTabsRestored(true);
                 },
                 rememberPendingReveal: (targetSessionId) => {
                   pendingRevealSessionIdsRef.current.add(targetSessionId);
@@ -1233,6 +1254,8 @@ function MainLayoutContent() {
       false,
       declaredPartnerScopeFor(rightSidebarSessionId),
     );
+    setRightTabsUserToggle(true);
+    setRightTabsPassiveReveal(false);
     setIsRightSidebarCollapsed(false);
   });
 
@@ -1246,6 +1269,8 @@ function MainLayoutContent() {
       true,
       declaredPartnerScopeFor(rightSidebarSessionId),
     );
+    setRightTabsUserToggle(true);
+    setRightTabsPassiveReveal(false);
     setIsRightSidebarCollapsed(true);
   });
 
@@ -1276,11 +1301,11 @@ function MainLayoutContent() {
 
   const handleRightSidebarEmptied = useStableCallback(() => {
     if (rsbDetached) return;
-    const sessionId = rightSidebarSessionIdRef.current;
-    if (sessionId == null) return;
     rightSidebarRef.current?.requestAnimateNextChange();
+    setRightTabsUserToggle(false);
     setIsRightSidebarCollapsed(true);
-    writeCollapsedFor(sessionId, true, declaredPartnerScopeFor(sessionId));
+    const sessionId = rightSidebarSessionIdRef.current;
+    if (sessionId != null) writeCollapsedFor(sessionId, true, declaredPartnerScopeFor(sessionId));
   });
 
   useEffect(() => {
@@ -1291,12 +1316,22 @@ function MainLayoutContent() {
   }, []);
 
   useLayoutEffect(() => {
-    if (!rsbWindow.loaded || !rightSidebarSessionId || rsbDetached) return;
+    if (!rightSidebarSessionId) {
+      if (!keepsRevealMarkerOnEmptySession(location.pathname, location.search)) userReveal.cancel();
+      return;
+    }
+    const revealTarget = userReveal.target();
+    if (revealTarget && revealTarget !== rightSidebarSessionId) userReveal.cancel();
+  }, [location.pathname, location.search, rightSidebarSessionId, userReveal]);
+
+  useLayoutEffect(() => {
+    if (!rightSidebarSessionId || !rsbWindow.loaded || rsbDetached) return;
     const declared =
       latestRightSidebarDeclarationRef.current?.sessionId === rightSidebarSessionId
         ? latestRightSidebarDeclarationRef.current.opts
         : {};
     applyDeclaredRightSidebarState(rightSidebarSessionId, declared);
+    setRightTabsRestored(true);
   }, [applyDeclaredRightSidebarState, rightSidebarSessionId, rsbDetached, rsbWindow.loaded]);
 
   useEffect(() => {
@@ -1319,6 +1354,7 @@ function MainLayoutContent() {
           void window.electronAPI.rightSidebarWindow
             .open({
               userInitiated: opts.userInitiated !== false,
+              ...(opts.navigate === true ? { navigate: true } : {}),
               sessionId: targetSessionId,
             })
             .catch(() => undefined);
@@ -1328,6 +1364,15 @@ function MainLayoutContent() {
         return;
       }
       if (targetSessionId === currentSessionId) {
+        const userInitiated = opts.userInitiated !== false;
+        if (rewritesRevealSource({
+          visibility,
+          userInitiated,
+          collapsed: isRightSidebarCollapsedRef.current || !isRightSidebarPaneShownRef.current,
+        })) {
+          setRightTabsUserToggle(userInitiated);
+          if (visibility === 'open') setRightTabsPassiveReveal(!userInitiated);
+        }
         writeCollapsedFor(targetSessionId, targetCollapsed, opts.partnerScope);
         setIsRightSidebarCollapsed((prev) => {
           if (prev === targetCollapsed) return prev;
@@ -1337,9 +1382,27 @@ function MainLayoutContent() {
           return targetCollapsed;
         });
       } else if (targetSessionId) {
+        const wasCollapsed = readCollapsedFor(targetSessionId, opts.partnerScope);
         writeCollapsedFor(targetSessionId, targetCollapsed, opts.partnerScope);
-        if (visibility === 'open' && opts.userInitiated !== false) {
+        if (navigatesToBackgroundSession({
+          visibility,
+          userInitiated: opts.userInitiated !== false,
+          navigate: opts.navigate,
+        })) {
+          programReveal.drop(targetSessionId);
+          if (opts.userInitiated !== false) userReveal.mark(targetSessionId);
+          else programReveal.mark(targetSessionId);
           navigateToSessionRef.current?.(targetSessionId);
+        } else if (
+          passiveRevealOnBackgroundOpen({
+            visibility,
+            userInitiated: opts.userInitiated !== false,
+            wasCollapsed,
+          })
+        ) {
+          programReveal.mark(targetSessionId);
+        } else if (visibility === 'close') {
+          programReveal.drop(targetSessionId);
         }
       }
     });
@@ -1358,7 +1421,7 @@ function MainLayoutContent() {
   }, [rsbWindow]);
 
   const [isRightSidebarMaximized, setIsRightSidebarMaximized] = useState(false);
-  const globalRightViewAvailable = useTabGroupPanes({
+  const { namedGlobalPage: globalRightViewAvailable, lastNamedGlobalPageClosed } = useTabGroupPanes({
     sessionId: rightSidebarSessionId,
     enabled: rsbWindow.loaded && !rsbDetached && !isSettingsRoute,
     onChatRoute: rightSidebarAvailable,
@@ -1397,6 +1460,7 @@ function MainLayoutContent() {
       loaded: rsbWindow.loaded,
       detached: rsbDetached,
     });
+  isRightSidebarPaneShownRef.current = rightSidebarMounted && !rightSidebarForceCollapsed;
   const {
     onActiveTabChange: rememberRightSidebarActiveTab,
     onUserCollapse: onUserCollapseRightSidebar,
@@ -1439,6 +1503,7 @@ function MainLayoutContent() {
         markTerminalPtyDetached: markPtyDetached,
         ensurePersistedExpanded: (sessionId) => writeCollapsedFor(sessionId, false),
         exitMaximize: () => setIsRightSidebarMaximized(false),
+        releaseUserToggle: () => setRightTabsUserToggle(false),
         collapseSidebarVisually: () => {
           setIsRightSidebarCollapsed(true);
         },
@@ -1519,6 +1584,7 @@ function MainLayoutContent() {
           });
         });
         writeCollapsedFor(sessionId, false);
+        setRightTabsUserToggle(true);
         setIsRightSidebarCollapsed(false);
       }
     };
@@ -1636,6 +1702,7 @@ function MainLayoutContent() {
         }
         if (isRightSidebarCollapsedRef.current && !rsbDetachedRef.current) {
           writeCollapsedFor(rightSidebarSessionIdRef.current, false);
+          setRightTabsUserToggle(reason === 'merge');
           setIsRightSidebarCollapsed(false);
         }
         return;
@@ -1671,6 +1738,7 @@ function MainLayoutContent() {
           });
           if (isRightSidebarCollapsedRef.current && !rsbDetachedRef.current) {
             writeCollapsedFor(sessionId, false);
+            setRightTabsUserToggle(reason === 'merge');
             setIsRightSidebarCollapsed(false);
           }
         });
@@ -2553,7 +2621,25 @@ function MainLayoutContent() {
             <LayoutRoot
               onInstalledGhostsChange={handleInstalledGhostsChange}
               suppressNonChatPanels={isSettingsRoute}
-              sidebarExpansionReady={rightSidebarPaneAvailable && rsbWindow.loaded && !rsbDetached}
+              sidebarExpansionReady={rightSidebarExpansionReady({
+                windowLoaded: rsbWindow.loaded,
+                detached: rsbDetached,
+                taskSidebarAvailable: rightSidebarAvailable,
+                tabsRestored: rightTabsRestored,
+                globalViewAvailable: globalRightViewAvailable,
+              })}
+              rightTabsUserToggle={rightTabsUserToggle}
+              rightTabsPassiveReveal={rightTabsPassiveReveal}
+              rightTabsSessionKey={rightSidebarSessionId ?? ''}
+              rightTabsRetractOnUnready={rightSidebarRetractOnUnready({
+                settingsRoute: isSettingsRoute,
+                detached: rsbDetached,
+                collapsed: isRightSidebarCollapsed,
+                lastNamedGlobalPageClosed,
+                taskSessionRoute: isTaskSessionRoute(location.pathname, location.search)
+                  || isTaskSessionHandoffRoute(location.pathname, location.search),
+              })}
+              rightTabsTasklessRoute={isTasklessPageRoute(location.pathname, location.search)}
               rightTabsCollapsed={
                 !rightSidebarMounted || isRightSidebarCollapsed || rightSidebarForceCollapsed
               }

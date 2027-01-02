@@ -39,6 +39,7 @@ export type SidebarTabWindowFocusResult = boolean | 'preview-slot-conflict';
 
 export interface SidebarTabWindowFocusOptions {
   userInitiated?: boolean;
+  navigate?: boolean;
   statePatch?: SidebarTabWindowFocusPatch;
 }
 

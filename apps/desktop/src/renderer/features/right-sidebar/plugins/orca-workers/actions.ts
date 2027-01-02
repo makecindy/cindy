@@ -53,6 +53,7 @@ export interface OrcaWorkersTabOptions {
   searchJump?: ConversationSearchJump | null;
   focusTab?: boolean;
   animate?: boolean;
+  userInitiated?: boolean;
 }
 
 function withWorkerOpenIntent(
@@ -96,7 +97,7 @@ async function routeDetachedOrcaWorkersCommand(
     command.focusWorkerSessionId = opts.focusWorkerSessionId;
   }
   if (opts.searchJump !== undefined) command.searchJump = opts.searchJump;
-  return routeSidebarCommand(command, { allowOpen });
+  return routeSidebarCommand(command, { allowOpen, userInitiated: opts.userInitiated });
 }
 
 async function ensureOrcaWorkersTabLocal(
@@ -146,6 +147,7 @@ export async function revealOrcaWorkersTab(
   requestRightSidebarVisibility('open', {
     sessionId: leadSessionId,
     ...(opts.animate === false ? { animate: false } : {}),
+    ...(opts.userInitiated === false ? { userInitiated: false } : {}),
   });
   return routeResult;
 }

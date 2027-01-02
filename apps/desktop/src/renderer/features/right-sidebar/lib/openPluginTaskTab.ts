@@ -14,6 +14,7 @@ export async function openPluginTaskTab(
   instanceId: string,
   options: {
     userInitiated?: boolean;
+    navigate?: boolean;
     resourceViewId?: string;
     resourceInput?: Record<string, unknown>;
     resourceWorkingDir?: string;
@@ -34,7 +35,8 @@ export async function openPluginTaskTab(
     ...(targetSessionId ? { targetSessionId, targetDeviceId } : {}),
   };
   const route = await routeSidebarCommand(
-    { type: 'open-plugin-task', sessionId: hostSessionId, instanceId, ...resource, ...(usageActivation ? { usageActivation } : {}) },
+    { type: 'open-plugin-task', sessionId: hostSessionId, instanceId, ...resource, ...(usageActivation ? { usageActivation } : {}),
+      ...(options.navigate === true ? { navigate: true } : {}) },
     { userInitiated },
   );
   if (route === 'attached') {
@@ -58,13 +60,13 @@ export async function openPluginTaskTab(
           ...(targetSessionId ? { targetSessionId, targetDeviceId } : {}),
         }));
       }
-      await setActiveTab(hostSessionId, existing.id, { userInitiated });
+      await setActiveTab(hostSessionId, existing.id, { userInitiated, ...(options.navigate === true ? { navigate: true } : {}) });
     } else {
       tabId = (await addTab(hostSessionId, 'plugin-task', { instanceId, ...resource } satisfies PluginTaskTabState))
         .id;
     }
     if (tabId) {
-      if (userInitiated && !isTabPoppedOut(tabId)) {
+      if ((userInitiated || options.navigate === true) && !isTabPoppedOut(tabId)) {
         const groupId = getTabGroup(tabId);
         setGroupActiveTabId(groupId, hostSessionId, tabId);
         const globalTabId = getActiveGlobalTabId();
@@ -80,6 +82,6 @@ export async function openPluginTaskTab(
     }
   }
   if (route === 'attached' || route === 'routed') {
-    requestRightSidebarVisibility('open', { sessionId: hostSessionId, userInitiated });
+    requestRightSidebarVisibility('open', { sessionId: hostSessionId, userInitiated, ...(options.navigate === true ? { navigate: true } : {}) });
   }
 }

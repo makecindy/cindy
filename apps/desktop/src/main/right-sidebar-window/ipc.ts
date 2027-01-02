@@ -134,7 +134,13 @@ function parseCommand(raw: unknown): RsbWindowCommand {
   if (r.type === 'open-plugin-view') {
     if (r.sessionId !== undefined || r.resourceViewId === undefined)
       throwIpcError('INVALID_PARAMS', 'Global plugin views require a resource and no task');
-    return { type: 'open-plugin-view', ...parsePluginResource(r), resourceViewId: r.resourceViewId as string };
+    if (r.userInitiated !== undefined && typeof r.userInitiated !== 'boolean')
+      throwIpcError('INVALID_PARAMS', 'command.userInitiated must be boolean');
+    if (r.navigate !== undefined && typeof r.navigate !== 'boolean')
+      throwIpcError('INVALID_PARAMS', 'command.navigate must be boolean');
+    return { type: 'open-plugin-view', ...parsePluginResource(r), resourceViewId: r.resourceViewId as string,
+      ...(r.userInitiated === true ? { userInitiated: true } : {}),
+      ...(r.navigate === true ? { navigate: true } : {}) };
   }
   if (
     typeof r.sessionId !== 'string' ||
@@ -215,6 +221,8 @@ function parseCommand(raw: unknown): RsbWindowCommand {
         (typeof r.targetDeviceId !== 'string' || !r.targetDeviceId || r.targetDeviceId.length > 512)))) {
       throwIpcError('INVALID_PARAMS', 'Invalid embedded plugin task target');
     }
+    if (r.navigate !== undefined && typeof r.navigate !== 'boolean')
+      throwIpcError('INVALID_PARAMS', 'command.navigate must be boolean');
     const activation = parsePluginViewUsageActivation(r.usageActivation);
     const owner = getActiveDataOwnerPushStamp();
     const acceptedActivation = activation?.kind === 'task-view' && activation.instanceId === resource.instanceId &&
@@ -223,7 +231,8 @@ function parseCommand(raw: unknown): RsbWindowCommand {
     return { type: 'open-plugin-task', sessionId: r.sessionId, ...resource,
       ...(path === undefined ? {} : { resourceWorkingDir: path }),
       ...(hasTarget ? { targetSessionId: r.targetSessionId as string, targetDeviceId: r.targetDeviceId as string | null } : {}),
-      ...(acceptedActivation ? { usageActivation: acceptedActivation } : {}) };
+      ...(acceptedActivation ? { usageActivation: acceptedActivation } : {}),
+      ...(r.navigate === true ? { navigate: true } : {}) };
   }
   if (r.type === 'open-background-tasks-tab') {
     const hasFocusTaskId =
@@ -407,11 +416,14 @@ function parseCommandRouteRequest(raw: unknown): RsbWindowCommandRouteRequest {
   };
 }
 
-function parseOpenOptions(raw: unknown): { userInitiated: boolean; sessionId?: string } {
+function parseOpenOptions(raw: unknown): { userInitiated: boolean; navigate?: boolean; sessionId?: string } {
   if (raw === undefined || raw === null) return { userInitiated: true };
   const r = requireObject(raw, 'options');
   if (r.userInitiated !== undefined && typeof r.userInitiated !== 'boolean') {
     throwIpcError('INVALID_PARAMS', 'options.userInitiated must be boolean');
+  }
+  if (r.navigate !== undefined && typeof r.navigate !== 'boolean') {
+    throwIpcError('INVALID_PARAMS', 'options.navigate must be boolean');
   }
   if (
     r.sessionId !== undefined &&
@@ -421,6 +433,7 @@ function parseOpenOptions(raw: unknown): { userInitiated: boolean; sessionId?: s
   }
   return {
     userInitiated: r.userInitiated !== false,
+    ...(r.navigate === true ? { navigate: true } : {}),
     ...(typeof r.sessionId === 'string' ? { sessionId: r.sessionId } : {}),
   };
 }

@@ -51,7 +51,14 @@ export interface RsbWindowContext {
 }
 
 export type RsbWindowCommand =
-  | { type: 'open-plugin-view'; instanceId: string; resourceViewId: string; resourceInput?: Record<string, unknown> }
+  | {
+      type: 'open-plugin-view';
+      instanceId: string;
+      resourceViewId: string;
+      resourceInput?: Record<string, unknown>;
+      userInitiated?: boolean;
+      navigate?: boolean;
+    }
   | {
       type: 'open-plugin-task';
       sessionId: string;
@@ -63,6 +70,7 @@ export type RsbWindowCommand =
       targetDeviceId?: string | null;
       usageActivation?: PluginViewUsageActivation;
       userInitiated?: boolean;
+      navigate?: boolean;
     }
   | { type: 'open-terminal'; sessionId: string }
   | { type: 'toggle-review-tab'; sessionId: string }

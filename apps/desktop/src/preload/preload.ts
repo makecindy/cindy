@@ -1360,6 +1360,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   appDisplayVersionDetail: appDisplayVersionInfo.detail,
   getDeviceId: (): Promise<string> => ipcRenderer.invoke('get-device-id'),
   windowSidebarExpansion: (width: number, shrink?: number, adopt?: boolean, scope?: 'default' | 'partner' | 'group', scopeOnly?: boolean): Promise<number> => ipcRenderer.invoke('window-sidebar-expansion', width, shrink, adopt, scope, scopeOnly),
+  windowSidebarSettle: (): Promise<void> => ipcRenderer.invoke('window-sidebar-settle'),
   onSidebarWindowUserResize: (callback: () => void) => {
     const listener = () => callback();
     ipcRenderer.on('window-sidebar-user-resize', listener);
@@ -2344,7 +2345,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       open: boolean;
       hostSessionId?: string | null;
     }> => ipcRenderer.invoke('maker:rsb-window:get-state'),
-    open: (options?: { userInitiated?: boolean; sessionId?: string }): Promise<void> =>
+    open: (options?: { userInitiated?: boolean; navigate?: boolean; sessionId?: string }): Promise<void> =>
       ipcRenderer.invoke('maker:rsb-window:open', options),
     close: (): Promise<void> => ipcRenderer.invoke('maker:rsb-window:close'),
     setDetached: (

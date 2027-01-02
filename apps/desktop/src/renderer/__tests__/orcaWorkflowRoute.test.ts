@@ -410,9 +410,8 @@ describe('OrcaWorkflowRoute source invariants', () => {
     expect(mainLayoutSource).toContain('const windowState = getRsbWindowUiState();');
     expect(mainLayoutSource).toContain('const currentSessionId = rightSidebarSessionIdRef.current;');
     expect(mainLayoutSource).toContain('sessionId: targetSessionId');
-    expect(mainLayoutSource).toContain(
-      "if (visibility === 'open' && opts.userInitiated !== false)",
-    );
+    expect(mainLayoutSource).toContain('navigatesToBackgroundSession({');
+    expect(mainLayoutSource).toContain("if (opts.userInitiated !== false) userReveal.mark(targetSessionId);");
     expect(mainLayoutSource).toContain('navigateToSessionRef.current?.(targetSessionId)');
   });
 
@@ -457,7 +456,7 @@ describe('OrcaWorkflowRoute source invariants', () => {
     );
     const sidebarGuard = edgeEffect.indexOf('if (!edge || isCompactRail) return;');
     const revealEdge = edgeEffect.indexOf("if (edge === 'enabled') {");
-    const revealCall = edgeEffect.indexOf('revealOrcaWorkersTab(collabSessionId)');
+    const revealCall = edgeEffect.indexOf('revealOrcaWorkersTab(collabSessionId, { userInitiated: false })');
     const closeEdge = edgeEffect.indexOf("if (edge === 'disabled') {");
     const closeCall = edgeEffect.indexOf('closeOrcaWorkersTabAfterTeamEnd(collabSessionId)');
 

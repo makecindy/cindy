@@ -468,6 +468,13 @@ describe('Bot entry after deletion', () => {
     expect(screen.getByTestId('connect-provider-card')).toBeTruthy();
   });
 
+  it('keeps the inline empty roster instead of redirecting /bots to the modal route', () => {
+    mocks.params = {};
+    render(<BotsHomeView />);
+    expect(screen.getByRole('textbox')).toBeTruthy();
+    expect(mocks.navigate).not.toHaveBeenCalledWith('/bots/roster', { replace: true });
+  });
+
   it('only shows creation once the loaded roster is empty', () => {
     mocks.params = { botId: 'deleted' };
     render(<BotsHomeView />);

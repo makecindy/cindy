@@ -236,6 +236,9 @@ export function registerSidebarTabWindowIpc(opts: {
     if (opts.userInitiated !== undefined && typeof opts.userInitiated !== 'boolean') {
       throwIpcError('INVALID_PARAMS', 'userInitiated must be a boolean');
     }
+    if (opts.navigate !== undefined && typeof opts.navigate !== 'boolean') {
+      throwIpcError('INVALID_PARAMS', 'navigate must be a boolean');
+    }
     const statePatch = parseOptionalStatePatch(opts.statePatch, 'options.statePatch');
     if (statePatch?.selectedRunId) {
       if (!isMainWindowSender(event.sender)) throwIpcError('PERMISSION_DENIED', 'Main window required');
@@ -250,6 +253,7 @@ export function registerSidebarTabWindowIpc(opts: {
     }
     const delivered = controller.focus(id, {
       userInitiated: !navigation && opts.userInitiated !== false,
+      ...(opts.navigate === true ? { navigate: true } : {}),
       ...(statePatch ? { statePatch } : {}),
     });
     if (navigation) return delivered;

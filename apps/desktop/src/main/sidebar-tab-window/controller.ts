@@ -275,9 +275,10 @@ export class SidebarTabWindowsController {
       }
       return true;
     }
-    if (!slot.visible && options.userInitiated === false) return false;
+    const reveal = options.userInitiated !== false || options.navigate === true;
+    if (!slot.visible && !reveal) return false;
     this.deliverAssignment(slot, tabId, options.statePatch);
-    if (options.userInitiated === false) return true;
+    if (!reveal) return true;
     if (slot.win.isMinimized()) slot.win.restore();
     slot.win.show();
     broadcastWindowHiddenState(slot.win);

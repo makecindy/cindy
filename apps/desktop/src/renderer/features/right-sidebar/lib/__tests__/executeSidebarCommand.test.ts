@@ -67,6 +67,12 @@ describe('executeSidebarCommand', () => {
     expect(openPluginUiView).toHaveBeenCalledWith('sim', 'board', null, { selected: 'one' });
     expect(ensureHydrated).not.toHaveBeenCalled();
   });
+  it('keeps explicit navigation through the detached global view command', async () => {
+    await executeSidebarCommand({ type: 'open-plugin-view', instanceId: 'sim', resourceViewId: 'board',
+      userInitiated: false, navigate: true });
+    expect(openPluginUiView).toHaveBeenCalledWith('sim', 'board', null, undefined, undefined,
+      { userInitiated: false, navigate: true });
+  });
 
   it('hands the selected frame to the detached sidebar without routing it back', async () => {
     const preview = { kind: 'video' as const, name: 'clip.mp4', src: 'cindy-media://blobs/clip.mp4', time: 2.5 };
@@ -77,6 +83,10 @@ describe('executeSidebarCommand', () => {
   it.each([true, false, undefined])('preserves plugin task intent, defaulting old commands to passive: %s', async (userInitiated) => {
     await executeSidebarCommand({ type: 'open-plugin-task', sessionId: 's1', instanceId: 'sim', userInitiated });
     expect(openPluginTaskTab).toHaveBeenCalledWith('s1', 'sim', { userInitiated: userInitiated === true });
+  });
+  it('forwards explicit navigation through the detached plugin task command', async () => {
+    await executeSidebarCommand({ type: 'open-plugin-task', sessionId: 's1', instanceId: 'sim', userInitiated: false, navigate: true });
+    expect(openPluginTaskTab).toHaveBeenCalledWith('s1', 'sim', { userInitiated: false, navigate: true });
   });
   it('passes the original usage event into task-tab acceptance', async () => {
     const usageActivation = { eventId: '78b1bb39-21ef-46fd-b525-5c38ab3ea4dc', instanceId: 'sim',

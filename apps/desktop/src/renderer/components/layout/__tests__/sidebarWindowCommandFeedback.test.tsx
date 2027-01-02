@@ -9,6 +9,7 @@ import { i18n, i18nReady } from '@/i18n';
 import { LOCAL_FILE_ORIGIN } from '@/lib/sessionFileOrigin';
 import { getToastSnapshot, toast } from '@/lib/toast';
 import { openBackgroundTasksTab } from '@/features/right-sidebar/lib/openBackgroundTasksTab';
+import { openPluginTaskTab } from '@/features/right-sidebar/lib/openPluginTaskTab';
 import { openSubagentsTab } from '@/features/right-sidebar/lib/openSubagentsTab';
 import { createIpcError } from '../../../../shared/ipc-errors';
 import type { RsbWindowCommand } from '../../../../shared/rightSidebarWindow';
@@ -195,6 +196,25 @@ describe('detached sidebar window command feedback', () => {
     const alert = await screen.findByRole('alert');
     expect(alert.textContent).toMatch(/标签.*上限/);
     expect(alert.textContent).toMatch(/关闭/);
+  });
+
+  it('shows the tab limit alert for an explicit detached plugin-task navigation', async () => {
+    vi.mocked(openPluginTaskTab).mockRejectedValueOnce(
+      createIpcError('RIGHT_SIDEBAR_TOO_MANY_TABS', 'session pdf-task already has 20 tabs'),
+    );
+    window.history.replaceState(null, '', '/?sidebarWindow=1');
+    const { captured } = installDetachedWindowApi(limitTabs());
+    render(<SidebarWindowLayout />);
+    await waitFor(() => expect(captured.command).toBeTypeOf('function'));
+
+    await act(async () => {
+      captured.command!({ type: 'open-plugin-task', sessionId, instanceId: 'sim', userInitiated: false, navigate: true });
+    });
+
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toMatch(/标签.*上限/);
+    expect(alert.textContent).toMatch(/关闭/);
+    expect(captured.command).toBeTypeOf('function');
   });
 
   it('keeps background sidebar commands silent when they hit the tab limit', async () => {

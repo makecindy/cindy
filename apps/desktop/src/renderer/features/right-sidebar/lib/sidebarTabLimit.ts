@@ -21,7 +21,7 @@ function isUserInitiatedSidebarCommand(command: RsbWindowCommand): boolean {
     case 'open-turn-review':
       return true;
     case 'open-plugin-task':
-      return command.userInitiated === true;
+      return command.userInitiated === true || command.navigate === true;
     case 'open-subagents-tab':
       return command.focusTab !== false || command.revealSidebar !== false;
     case 'ensure-orca-workers-tab':

@@ -151,11 +151,12 @@ export class RsbWindowController {
     }
   }
 
-  open(opts: { userInitiated?: boolean; sessionId?: string } = {}): void {
+  open(opts: { userInitiated?: boolean; navigate?: boolean; sessionId?: string } = {}): void {
     if (this.disposed) return;
     const userInitiated = opts.userInitiated !== false;
+    const reveal = userInitiated || opts.navigate === true;
     const revealSessionId = typeof opts.sessionId === 'string' ? opts.sessionId.trim() : '';
-    if (userInitiated) {
+    if (reveal) {
       const currentHost = this.lastContext?.available ? this.lastContext.sessionId : '';
       const targetHost = revealSessionId || currentHost;
       if (this.pinnedSessionId && targetHost && this.pinnedSessionId !== targetHost) {
@@ -164,7 +165,7 @@ export class RsbWindowController {
     }
     if (
       revealSessionId &&
-      (userInitiated === false || this.lastContext?.sessionId !== revealSessionId)
+      (!reveal || this.lastContext?.sessionId !== revealSessionId)
     ) {
       void this.waitForHostSession(revealSessionId).catch(() => {
       });
@@ -176,20 +177,20 @@ export class RsbWindowController {
 
     if (this.winRef && !this.winRef.isDestroyed()) {
       if (this.visible && this.winRef.isVisible()) {
-        if (userInitiated) {
+        if (reveal) {
           this.pendingOpenShouldFocus = true;
           this.winRef.focus();
         }
         return;
       }
       if (this.presentationReady) {
-        this.showWindow(this.winRef, userInitiated);
+        this.showWindow(this.winRef, reveal);
         return;
       }
       this.winRef.webContents.setBackgroundThrottling(false);
       this.pendingOpenShouldFocus = this.pendingOpen
-        ? this.pendingOpenShouldFocus || userInitiated
-        : userInitiated;
+        ? this.pendingOpenShouldFocus || reveal
+        : reveal;
       this.pendingOpen = true;
       this.scheduleOpenFallback(this.winRef);
       this.broadcast();
@@ -197,7 +198,7 @@ export class RsbWindowController {
     }
 
     this.pendingOpen = true;
-    this.pendingOpenShouldFocus = userInitiated;
+    this.pendingOpenShouldFocus = reveal;
     const win = this.ensureWindow();
     if (!win) {
       this.pendingOpen = false;
@@ -205,7 +206,7 @@ export class RsbWindowController {
       return;
     }
     if (this.presentationReady) {
-      this.showWindow(win, userInitiated);
+      this.showWindow(win, reveal);
       return;
     }
     this.scheduleOpenFallback(win);
@@ -317,10 +318,11 @@ export class RsbWindowController {
     this.destroyWindow();
   }
 
-  async ensureOpenForAutomation(opts: { userInitiated?: boolean; sessionId?: string } = {}): Promise<void> {
+  async ensureOpenForAutomation(opts: { userInitiated?: boolean; navigate?: boolean; sessionId?: string } = {}): Promise<void> {
     if (!this.deps.settings.read().detached) return;
     this.open({
       userInitiated: opts.userInitiated === true,
+      ...(opts.navigate === true ? { navigate: true } : {}),
       ...(opts.sessionId ? { sessionId: opts.sessionId } : {}),
     });
     if (!this.presentationReady) {
@@ -378,11 +380,15 @@ export class RsbWindowController {
     const { allowOpen } = request;
     const command: RsbWindowCommand = request.command.type === 'open-plugin-task'
       ? { ...request.command, userInitiated: request.userInitiated === true }
-      : request.command;
+      : request.command.type === 'open-plugin-view'
+        ? { ...request.command, userInitiated: request.userInitiated === true }
+        : request.command;
     const userInitiated = request.userInitiated !== false;
+    const navigate = (command.type === 'open-plugin-task' || command.type === 'open-plugin-view')
+      && command.navigate === true;
     if (!this.deps.settings.read().detached) return 'attached';
     if (command.type === 'open-plugin-view') {
-      if (allowOpen) await this.ensureOpenForAutomation({ userInitiated });
+      if (allowOpen) await this.ensureOpenForAutomation({ userInitiated, navigate });
       if (!this.deps.settings.read().detached) return 'attached';
       const win = this.winRef;
       if (!win || win.isDestroyed() || !this.presentationReady || !this.visible) return 'stale-context';
@@ -432,6 +438,7 @@ export class RsbWindowController {
         if (!this.isOpen() || !this.presentationReady) {
           this.open({
             userInitiated,
+            ...(navigate ? { navigate: true } : {}),
             sessionId: hostSessionId,
           });
         } else {
@@ -451,7 +458,7 @@ export class RsbWindowController {
         this.pinnedSessionId !== hostSessionId;
       if (holdPin) this.pinnedSessionId = hostSessionId;
       try {
-        await this.ensureOpenForAutomation({ userInitiated });
+        await this.ensureOpenForAutomation({ userInitiated, ...(navigate ? { navigate: true } : {}) });
       } catch (err) {
         if (holdPin && this.pinnedSessionId === hostSessionId) this.clearPinnedSession();
         if (!this.deps.settings.read().detached) return 'attached';
