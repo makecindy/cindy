@@ -999,6 +999,32 @@ it.each([
   else expect(confirm).toThrow('[CONFLICT]');
 });
 
+it.each([
+  { deferredFastMode: undefined, pendingFastMode: true, matches: false },
+  { deferredFastMode: undefined, pendingFastMode: 'ultrafast', matches: false },
+  { deferredFastMode: true, pendingFastMode: false, matches: false },
+  { deferredFastMode: false, pendingFastMode: false, matches: true },
+] as const)('rejects confirming staged fastMode=false when pending readback still has Fast enabled or omits deferredFastMode: %j', ({ deferredFastMode, pendingFastMode, matches }) => {
+  const read = baseline();
+  const group = { type: 'route' as const, id: 'demo-group' };
+  const selection = { ...read.effective, group, effort: 'high', fastMode: false as const };
+  const confirm = () => confirmWorkerRuntimeWrite({
+    ...read,
+    effective: { ...read.effective, fastMode: true },
+    pending: { ...selection, fastMode: pendingFastMode },
+    binding: {
+      selection: group,
+      routeName: 'Example',
+      autoSwitch: false,
+      pendingSwitch: true,
+      deferredEffort: 'high',
+      ...(deferredFastMode !== undefined ? { deferredFastMode } : {}),
+    },
+  }, { decision: 'deferred', selection, stagedGroup: { effort: 'high', fastMode: false } });
+  if (matches) expect(confirm()).toBe('deferred');
+  else expect(confirm).toThrow('[CONFLICT]');
+});
+
 it('preserves a staged group’s Fast choice when only its effort is edited after readback', async () => {
   const hostTeam = { ...team, leadDeviceId: null };
   const group = { type: 'route' as const, id: 'demo-group' };

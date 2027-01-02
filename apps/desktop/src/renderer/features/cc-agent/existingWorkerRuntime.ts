@@ -285,8 +285,11 @@ export function confirmWorkerRuntimeWrite(
     const matchesOptions = (candidateEffort: string | null | undefined, candidateFastMode: WorkerRuntimeSelection['fastMode']) =>
       (effort === undefined || candidateEffort === effort) && (fastMode === undefined || candidateFastMode === fastMode);
     if (read.binding?.pendingSwitch) {
+      const confirmedFastMode = fastMode === false
+        ? (read.binding.deferredFastMode ?? read.pending?.fastMode ?? read.effective.fastMode)
+        : (read.binding.deferredFastMode ?? false);
       if (sameWorkerModelGroup(read.binding.selection, selection.group)
-        && matchesOptions(read.binding.deferredEffort, read.binding.deferredFastMode ?? false)) return 'deferred';
+        && matchesOptions(read.binding.deferredEffort, confirmedFastMode)) return 'deferred';
       throw new Error('[CONFLICT]');
     }
     const candidate = read.pending ?? read.effective;
