@@ -9681,6 +9681,52 @@ describe('offline waiting hold release on interaction settlement', () => {
     expect(remoteSessionStore.getOfflineInboxSignals().get('worker-mirrored-dismiss')).toBeUndefined();
   });
 
+  it('preserves mirrored worker interaction provenance across repeated offline sweeps and clears the mirrored flag even after activity releases the offline hold first', () => {
+    const question = { request: { kind: 'ask_user_question', requestId: 'req-repeat' } };
+    remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [
+      session('lead-repeat', { orcaRole: 'lead' }),
+      session('worker-repeat', {
+        orcaRole: 'worker',
+        orcaLeadSessionId: 'lead-repeat',
+        orcaHasPendingQuestion: true,
+      }),
+      session('worker-early-release', {
+        orcaRole: 'worker',
+        orcaLeadSessionId: 'lead-repeat',
+        orcaHasPendingQuestion: true,
+      }),
+    ]);
+    remoteSessionStore.setPendingInteractions('worker-repeat', [question], { deviceId: 'dev-1' });
+    remoteSessionStore.setPendingInteractions('worker-early-release', [question], { deviceId: 'dev-1' });
+
+    remoteSessionStore.markDevicesOffline(['dev-1']);
+    remoteSessionStore.markDevicesOffline(['dev-1']);
+    expect(remoteSessionStore.getOfflineInboxSignals().get('worker-repeat')).toEqual({ asking: true });
+    expect(remoteSessionStore.getOfflineInboxSignals().get('worker-early-release')).toEqual({ asking: true });
+
+    remoteSessionStore.applySessionActivity('dev-1', {
+      sessionId: 'worker-early-release',
+      phase: 'running',
+      attention: false,
+    });
+    expect(remoteSessionStore.getOfflineInboxSignals().get('worker-early-release')).toBeUndefined();
+
+    remoteSessionStore.setPendingInteractions('worker-repeat', [], { deviceId: 'dev-1' });
+    remoteSessionStore.setPendingInteractions('worker-early-release', [], { deviceId: 'dev-1' });
+
+    expect(remoteSessionStore.getOfflineInboxSignals().get('worker-repeat')).toBeUndefined();
+    expect(projectOrcaQuestionRows(
+      remoteSessionStore.getSessions(),
+      remoteSessionStore,
+      undefined,
+      true,
+    ).pendingCounts.get('lead-repeat')).toBeUndefined();
+
+    remoteSessionStore.markDevicesOffline(['dev-1']);
+    expect(remoteSessionStore.getOfflineInboxSignals().get('worker-repeat')).toBeUndefined();
+    expect(remoteSessionStore.getOfflineInboxSignals().get('worker-early-release')?.asking).toBeUndefined();
+  });
+
   it('releases interaction-only worker offline asking when an authoritative snapshot only keeps a permission request, while regular tasks stay waiting', () => {
     const question = { request: { kind: 'ask_user_question', requestId: 'req-q1' } };
     const permission = { request: { kind: 'permission', requestId: 'req-p1' } };

@@ -83,6 +83,7 @@ export function readWorkerInboxSignalHold(
   worker: RemoteSession,
   lead: RemoteSession | undefined,
   live: OrcaQuestionSignals & OrcaWorkerRunStateReader,
+  options?: { readonly mirroredQuestionFlag?: boolean },
 ): { signals: OfflineInboxSignals | undefined; interactionWaitingOnly: boolean } {
   const signals = readWorkerInboxSignals(worker, lead, live);
   if (!signals?.asking || !lead) return { signals, interactionWaitingOnly: false };
@@ -91,7 +92,10 @@ export function readWorkerInboxSignalHold(
     .some(item => item.request.kind === 'ask_user_question');
   const activity = live.getSessionLiveActivity(worker.id, deviceId);
   const nonInteractionActivity = activity?.phase === 'error' || activity?.phase === 'needs-interaction';
-  return { signals, interactionWaitingOnly: hasPendingQuestion && !nonInteractionActivity };
+  return {
+    signals,
+    interactionWaitingOnly: (hasPendingQuestion || Boolean(options?.mirroredQuestionFlag)) && !nonInteractionActivity,
+  };
 }
 
 export function parseOfflineInboxSignals(raw: unknown): OfflineInboxSignals | undefined {

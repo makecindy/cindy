@@ -1492,6 +1492,8 @@ function sessionById(sessionId: string): RemoteSession | undefined {
   return mergedSessionById.get(sessionId);
 }
 
+const mirroredWorkerPendingQuestions = new Set<string>();
+
 function readLiveInboxSignalHold(
   sessionId: string,
   deviceId: string,
@@ -1499,7 +1501,16 @@ function readLiveInboxSignalHold(
   const session = sessionById(sessionId);
   if (session && !isTaskListSession(session)) {
     const leadId = session.orcaRemoteLead?.leadSessionId ?? session.orcaLeadSessionId;
-    return readWorkerInboxSignalHold(session, leadId ? sessionById(leadId) : undefined, remoteSessionStore);
+    const hold = readWorkerInboxSignalHold(
+      session,
+      leadId ? sessionById(leadId) : undefined,
+      remoteSessionStore,
+      { mirroredQuestionFlag: mirroredWorkerPendingQuestions.has(sessionId) },
+    );
+    if (hold.interactionWaitingOnly && session.orcaHasPendingQuestion === true) {
+      mirroredWorkerPendingQuestions.add(sessionId);
+    }
+    return hold;
   }
   const starting = startingSessions.has(sessionId);
   return readTaskInboxSignalHold({
@@ -1562,15 +1573,21 @@ function releaseInboxWaitingSignals(
   remaining: readonly PendingInteraction[],
 ): boolean {
   const hasQuestion = remaining.some((item) => item.request.kind === 'ask_user_question');
+  if (hasQuestion && sessionById(sessionId)?.orcaHasPendingQuestion === true) {
+    mirroredWorkerPendingQuestions.add(sessionId);
+  }
   const released = offlineInboxHold.releaseInteractionWaiting(sessionId, {
     hasAny: remaining.length > 0,
     hasQuestion,
   });
-  if (released && !hasQuestion) {
-    clearMirroredWorkerPendingQuestion(sessionId);
+  const clearedMirrored = !hasQuestion
+    && (released || mirroredWorkerPendingQuestions.has(sessionId))
+    && clearMirroredWorkerPendingQuestion(sessionId);
+  if (!hasQuestion && (released || clearedMirrored)) {
+    mirroredWorkerPendingQuestions.delete(sessionId);
   }
-  if (released) bumpHomeStatusVersion();
-  return released;
+  if (released || clearedMirrored) bumpHomeStatusVersion();
+  return released || clearedMirrored;
 }
 
 function releaseInboxSignalsWhere(matches: (sessionId: string, deviceId: string) => boolean): boolean {
@@ -5538,6 +5555,9 @@ export const remoteSessionStore = {
       if ('effort' in patch) {
         noteModelEffortSnapshot(patched, currentSession, sessionPendingWrites.pendingFields(sessionId));
       }
+      if (patched.orcaHasPendingQuestion !== currentSession.orcaHasPendingQuestion) {
+        mirroredWorkerPendingQuestions.delete(sessionId);
+      }
       if (patched.orcaHasPendingQuestion === true && currentSession.orcaHasPendingQuestion !== true
         && sessionStateReadAllowed(sessionId, deviceId, sessionInteractionSources)
         && knownEmptyPendingInteractions.delete(sessionId)) bumpHomeStatusVersion();
@@ -7741,6 +7761,7 @@ export const remoteSessionStore = {
     livePlanSnapshots.clear();
     protectedQuestions.clear();
     visibleInteractionCache.clear();
+    mirroredWorkerPendingQuestions.clear();
     if (pendingInteractions.size > 0) {
       pendingInteractions.clear();
       bumpHomeStatusVersion();
