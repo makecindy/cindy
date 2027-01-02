@@ -10,6 +10,9 @@ import {
 
 export const DESKTOP_TYPECHECK_SHARDS = Object.freeze([
   'tsconfig.renderer.json',
+  'tsconfig.renderer-tests.json',
+  'tsconfig.renderer-tests-b.json',
+  'tsconfig.renderer-tests-c.json',
   'tsconfig.main.json',
   'tsconfig.main-tests.json',
   'tsconfig.main-tests-b.json',

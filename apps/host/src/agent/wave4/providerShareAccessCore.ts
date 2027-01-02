@@ -1,6 +1,6 @@
 import type { ProviderShareOwned } from '@cindy/device-link';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
-import type { HostShareDirectory, ShareGuestAccess } from '../provider-share-directory.js';
+import type { HostShareDirectory, ShareGuestAccess, ShareReadGuard } from '../provider-share-directory.js';
 import type { HostProviderShareGuest, HostReceivedShareState } from '../provider-share-received.js';
 
 type Unsubscribe = () => void;
@@ -10,7 +10,7 @@ export interface ScopedShareRuntime {
   receivedShares: Pick<HostProviderShareGuest, 'list' | 'accessEpoch' | 'onChanged' | 'requests' | 'snapshot' | 'reads' | 'removed'>
     & Partial<Pick<HostProviderShareGuest, 'notifyCatalogChanged' | 'onCatalogChanged' | 'confirmedIds'>>
     & { state(): HostReceivedShareState };
-  shareDirectory: Pick<HostShareDirectory, 'readCatalog' | 'captureShareGuestAccess'>;
+  shareDirectory: HostShareDirectoryAccess;
   owned: { complete?(): readonly ProviderShareOwned[] | null; loaded(): readonly ProviderShareOwned[] | null; onChanged(listener: () => void): Unsubscribe };
 }
 
@@ -31,7 +31,7 @@ export interface HostReceivedShareAccess {
   onCatalogChanged?(listener: (agentDeviceId: string) => void): Unsubscribe;
 }
 
-export type HostShareDirectoryAccess = Pick<HostShareDirectory, 'readCatalog' | 'captureShareGuestAccess'>;
+export type HostShareDirectoryAccess = Pick<HostShareDirectory, 'readCatalog' | 'readModelSource' | 'captureShareGuestAccess'>;
 
 function expired(): never {
   throwIpcError('PRECONDITION_FAILED', 'Provider share scope changed');
@@ -94,11 +94,17 @@ export function createHostShareAccess(sources: HostShareAccessSources) {
       const access = directory.captureShareGuestAccess(shareId);
       return { ...access, assertCurrent() { check(); access.assertCurrent(); } };
     };
+    const pinGuard = (guard: ShareReadGuard): ShareReadGuard =>
+      ({ ...guard, assertCurrent() { check(); guard.assertCurrent(); } });
     return {
       captureShareGuestAccess: capture,
       readCatalog(shareId, args, guard) {
         check();
-        return directory.readCatalog(shareId, args, { ...guard, assertCurrent() { check(); guard.assertCurrent(); } });
+        return directory.readCatalog(shareId, args, pinGuard(guard));
+      },
+      readModelSource(shareId, channel, args, guard) {
+        check();
+        return directory.readModelSource(shareId, channel, args, pinGuard(guard));
       },
     };
   }

@@ -7,7 +7,7 @@ import type { ImportLocalParams, importLocalSkill, inspectLocalSkill } from '../
 import type { ScanResult, Skill } from '../skillhub/scanner.js';
 import type { SetupWriter } from './setupExecutionCore.js';
 import type { SetupTransferApplyDeps } from './transferApply.js';
-import { requestSetupTransfer } from './transfer.js';
+import { negotiateSetupTransfer, requestSetupTransfer } from './transfer.js';
 
 type Identity = { userId: string | null; dataOwnerId: string | null };
 export type SetupPreviewSkill = Pick<SetupSnapshotSkill, 'name' | 'catalogScope' | 'enabled'> & {
@@ -135,6 +135,17 @@ export function setupSkillEnabledSetter(ports: {
       if (held) release();
     }
   };
+}
+
+export function setupTransferNegotiator(deviceId: string, call: (target: string, request: unknown) => Promise<RemoteReply>):
+  NonNullable<SetupTransferApplyDeps['negotiateTransfer']> {
+  return (input) => negotiateSetupTransfer({
+    invoke: async (target, request) => {
+      const reply = await call(target, request);
+      if (reply.ok) return reply.result;
+      throw Object.assign(new Error(reply.error.message), { code: reply.error.code });
+    },
+  }, { deviceId, ...input });
 }
 
 export function setupTransferClient(deviceId: string, call: (target: string, request: unknown) => Promise<RemoteReply>):

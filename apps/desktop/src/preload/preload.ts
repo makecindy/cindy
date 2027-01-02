@@ -356,6 +356,7 @@ import type {
   ReviewCommitResult,
   ReviewData,
   ReviewDirtySummary,
+  ReviewReposResult,
   FileDiff,
   ReviewFileDiffData,
   ReviewFileDiffRequest,
@@ -4395,7 +4396,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
         | { type: 'chat-invite'; token: string }
         | { type: 'chat-invite-malformed' }
         | { type: 'public-group'; address: string }
-        | { type: 'settings-navigation'; target: SettingsNavigationTarget; orgImConnect?: 'wecom' | 'dingtalk' }
+        | { type: 'settings-navigation'; target: SettingsNavigationTarget; orgImConnect?: 'wecom' | 'dingtalk'; ownerStamp?: DataOwnerPushStamp }
         | { type: 'plugin-engine-settings'; engineKey: string }
         | { type: 'device-management' }
         | { type: 'settings'; tab: 'voice-input' | 'providers' | 'remote-control' | 'builtin-tools' | 'im-bot'; focusDeviceId?: string; connect?: string; imGroup?: 'cindy' | 'personal'; imApp?: 'wechat' | 'feishu' | 'telegram' | 'slack' | 'discord' | 'wecom' | 'dingtalk' | 'x' },
@@ -4407,6 +4408,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
         type?: unknown;
         target?: unknown;
         orgImConnect?: unknown;
+        ownerStamp?: unknown;
         engineKey?: unknown;
         id?: unknown;
         workingDir?: unknown;
@@ -4478,11 +4480,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
           ...(typeof p.threadRootId === 'string' ? { threadRootId: p.threadRootId } : {}) });
       } else if (p.type === 'settings-navigation') {
         const target = parseSettingsNavigationTarget(p.target);
+        if (p.ownerStamp !== undefined && !isDataOwnerPushStamp(p.ownerStamp)) return;
         if (target) {
           callback({
             type: 'settings-navigation',
             target,
             ...(p.orgImConnect === 'wecom' || p.orgImConnect === 'dingtalk' ? { orgImConnect: p.orgImConnect } : {}),
+            ...(p.ownerStamp !== undefined ? { ownerStamp: p.ownerStamp } : {}),
           });
         }
       } else if (
@@ -4571,7 +4575,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     | { type: 'chat-invite'; token: string }
     | { type: 'chat-invite-malformed' }
     | { type: 'public-group'; address: string }
-    | { type: 'settings-navigation'; target: SettingsNavigationTarget; orgImConnect?: 'wecom' | 'dingtalk' }
+    | { type: 'settings-navigation'; target: SettingsNavigationTarget; orgImConnect?: 'wecom' | 'dingtalk'; ownerStamp?: DataOwnerPushStamp }
     | { type: 'plugin-engine-settings'; engineKey: string }
     | { type: 'device-management' }
     | { type: 'settings'; tab: 'voice-input' | 'providers' | 'remote-control' | 'builtin-tools' | 'im-bot'; focusDeviceId?: string; connect?: string; imGroup?: 'cindy' | 'personal'; imApp?: 'wechat' | 'feishu' | 'telegram' | 'slack' | 'discord' | 'wecom' | 'dingtalk' | 'x' }
@@ -5076,10 +5080,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('engine-root:source', kind, action),
     managedCli: (
       kind: 'claude-code' | 'codex',
-      action: 'get' | 'uninstall' | 'install',
+      action: 'get' | 'uninstall' | 'install' | 'wait-install',
     ): Promise<{
       disabled: boolean;
       lockedByEnv: boolean;
+      installing?: boolean;
       cleanupIncomplete?: boolean;
       hasResidualFiles?: boolean;
     }> =>
@@ -6140,49 +6145,58 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
 
   gitReview: {
-    get: (params: { sessionId: string; ignoreWhitespace?: boolean }): Promise<ReviewData> =>
+    repos: (params: { sessionId: string }): Promise<ReviewReposResult> =>
+      ipcRenderer.invoke('git-review:repos', params),
+    get: (params: { sessionId: string; ignoreWhitespace?: boolean; repoPath?: string | null }): Promise<ReviewData> =>
       ipcRenderer.invoke('git-review:get', params),
-    summary: (params: { sessionId: string }): Promise<ReviewDirtySummary> =>
+    summary: (params: { sessionId: string; repoPath?: string | null }): Promise<ReviewDirtySummary> =>
       ipcRenderer.invoke('git-review:summary', params),
     commits: (params: {
       sessionId: string;
       baseRef?: string | null;
+      repoPath?: string | null;
     }): Promise<ReviewCommitListData> => ipcRenderer.invoke('git-review:commits', params),
     commitDiff: (params: {
       sessionId: string;
       oid: string;
       ignoreWhitespace?: boolean;
+      repoPath?: string | null;
     }): Promise<ReviewCommitDiffData> => ipcRenderer.invoke('git-review:commit-diff', params),
     branchDiff: (params: {
       sessionId: string;
       baseRef?: string | null;
       ignoreWhitespace?: boolean;
+      repoPath?: string | null;
     }): Promise<ReviewBranchDiffData> => ipcRenderer.invoke('git-review:branch-diff', params),
     fileDiff: (
-      params: { sessionId: string } & ReviewFileDiffRequest,
+      params: { sessionId: string; repoPath?: string | null } & ReviewFileDiffRequest,
     ): Promise<ReviewFileDiffData> => ipcRenderer.invoke('git-review:file-diff', params),
     imagePreview: (params: {
       sessionId: string;
       diff: FileDiff;
       commitOid?: string | null;
       branchBaseRef?: string | null;
+      repoPath?: string | null;
     }): Promise<ReviewImagePreviewData> => ipcRenderer.invoke('git-review:image-preview', params),
     markdownPreview: (params: {
       sessionId: string;
       diff: FileDiff;
       commitOid?: string | null;
       branchBaseRef?: string | null;
+      repoPath?: string | null;
     }): Promise<ReviewMarkdownPreviewData> =>
       ipcRenderer.invoke('git-review:markdown-preview', params),
-    openFile: (params: { sessionId: string; path: string }): Promise<void> =>
+    openFile: (params: { sessionId: string; path: string; repoPath?: string | null }): Promise<void> =>
       ipcRenderer.invoke('git-review:open-file', params),
     stageFile: (params: {
       sessionId: string;
       targets: ReviewFileTarget[];
+      repoPath?: string | null;
     }): Promise<ReviewStageOperationResult> => ipcRenderer.invoke('git-review:stage-file', params),
     unstageFile: (params: {
       sessionId: string;
       targets: ReviewFileTarget[];
+      repoPath?: string | null;
     }): Promise<ReviewStageOperationResult> =>
       ipcRenderer.invoke('git-review:unstage-file', params),
     discardFile: (params: {
@@ -6190,6 +6204,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       targets: ReviewFileTarget[];
       expectedRepoRoot?: string | null;
       ignoreWhitespace?: boolean;
+      repoPath?: string | null;
     }): Promise<ReviewStageOperationResult> =>
       ipcRenderer.invoke('git-review:discard-file', params),
     stageHunk: (params: ReviewHunkOperationRequest): Promise<ReviewStageOperationResult> =>
@@ -6201,16 +6216,19 @@ contextBridge.exposeInMainWorld('electronAPI', {
     stageAll: (params: {
       sessionId: string;
       targets: ReviewFileTarget[];
+      repoPath?: string | null;
     }): Promise<ReviewStageOperationResult> => ipcRenderer.invoke('git-review:stage-all', params),
     unstageAll: (params: {
       sessionId: string;
       targets: ReviewFileTarget[];
+      repoPath?: string | null;
     }): Promise<ReviewStageOperationResult> => ipcRenderer.invoke('git-review:unstage-all', params),
     discardAll: (params: {
       sessionId: string;
       targets: ReviewFileTarget[];
       expectedRepoRoot?: string | null;
       ignoreWhitespace?: boolean;
+      repoPath?: string | null;
     }): Promise<ReviewStageOperationResult> => ipcRenderer.invoke('git-review:discard-all', params),
     commit: (params: ReviewCommitRequest): Promise<ReviewCommitResult> =>
       ipcRenderer.invoke('git-review:commit', params),
@@ -6222,6 +6240,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       sessionId: string;
       confirmForce?: ReviewPushConfirmForce;
       syncBeforePush?: boolean;
+      repoPath?: string | null;
     }): Promise<ReviewPushResult> => ipcRenderer.invoke('git-review:push', params),
   },
 

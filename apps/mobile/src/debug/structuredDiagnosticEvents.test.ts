@@ -296,7 +296,7 @@ describe('structured diagnostic events', () => {
       category: 'media-error',
       code: 'UPLOAD_TIMEOUT',
       message: 'media upload failed',
-      meta: { uploadKind: 'file', mediaType: 'video', sizeBucket: '>100MB', stage: 'outbox' },
+      meta: { uploadKind: 'file', mediaType: 'video', sizeBucket: '>100MB', stage: 'outbox', phase: 'unknown', reason: 'FILE_PEER_TIMEOUT' },
     });
     expect(buildMediaUploadFailureDiagnostic({ error: 'x', uploadKind: 'image', mimeType: 'weird/thing', stage: 'composer' }).meta)
       .toMatchObject({ mediaType: 'other' });
@@ -647,26 +647,28 @@ it('queues only the largest additional phase for the same interval within both s
     ...stallContext, foregroundElapsedMs: 9000, longTaskMs: 2040, frameHandleMs: 200, messageBuildMs: 400, cryptoMs: 20,
     home_restore: 10, home_build: 400, store_notify: 100, code_lex: 220, history_fit: 330, history_json: 760.6,
     history_fs: 20, history_compare: 0, react_render: 0, phase: 'private', unrelatedMs: 9999,
+    longestCallMs: { history_json: 700.4, react_render: 2900, frameHandleMs: 30 },
   };
   const common = {
     appState: 'active', foregroundElapsedMs: 9000, heapMiBTotal: 1572,
     longTaskMs: 2040, messageBuildMs: 400, cryptoMs: 20,
-    phase: 'history_json', phaseMs: 761,
+    phase: 'history_json', phaseMs: 761, phaseLongestMs: 700,
   };
   recordMobileHealth({ ...context, code: 'JS_STALL_BURST', stallCount: 3, durationMs: 2200 }, 0);
-  expect(queued(sink.mock.calls[0]![0])?.meta).toEqual({ ...common, stallCount: 3, durationMs: 2200, unclassifiedMs: 0 });
+  expect(queued(sink.mock.calls[0]![0])?.meta).toEqual({ ...common, durationMs: 2200, unclassifiedMs: 0 });
   expect(queued(buildJsStallDiagnostic(6000, context))?.meta).toEqual({
-    ...common, storeSubscriberCount: 24, durationMs: 6000, unclassifiedMs: 3539,
+    ...common, durationMs: 6000, unclassifiedMs: 3539,
   });
   expect(queued(buildJsStallDiagnostic(6000, { ...context, react_render: 3000.4 }))?.meta).toMatchObject({
-    phase: 'react_render', phaseMs: 3000, unclassifiedMs: 539,
+    phase: 'react_render', phaseMs: 3000, phaseLongestMs: 2900, unclassifiedMs: 539,
   });
   expect(queued(buildJsStallDiagnostic(6000, { ...context, frameHandleMs: 900 }))?.meta).toMatchObject({
-    phase: 'frame_handle', phaseMs: 900, unclassifiedMs: 2839,
+    phase: 'frame_handle', phaseMs: 900, phaseLongestMs: 30, unclassifiedMs: 2839,
   });
   const partial = queued(buildJsStallDiagnostic(6000, { ...context, history_fs: NaN, longTaskMs: undefined }));
   expect(partial?.meta).not.toHaveProperty('phase');
   expect(partial?.meta).not.toHaveProperty('phaseMs');
+  expect(partial?.meta).not.toHaveProperty('phaseLongestMs');
   expect(partial?.meta).not.toHaveProperty('unclassifiedMs');
   expect(partial?.meta).not.toHaveProperty('longTaskMs');
 });

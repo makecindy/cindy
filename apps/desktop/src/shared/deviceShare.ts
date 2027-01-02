@@ -36,10 +36,16 @@ export interface DeviceShareView {
   online: boolean;
   running?: number;
 }
+export type DeviceShareUnread = true | string[];
+export interface DeviceShareList<T = DeviceShareView> {
+  shares: T[];
+  unread?: string[];
+}
 export interface DeviceShareSnapshot {
   owned: DeviceShareView[];
   received: DeviceShareView[];
   platform: string;
+  unread?: { owned?: DeviceShareUnread; received?: DeviceShareUnread };
 }
 export const deviceShareCommandSchema = z.discriminatedUnion('op', [
   z.object({ op: z.literal('list') }).strict(),
@@ -53,7 +59,7 @@ export const deviceShareCommandSchema = z.discriminatedUnion('op', [
 export type DeviceShareCommand = z.infer<typeof deviceShareCommandSchema>;
 export interface DeviceShareApi {
   list(): Promise<DeviceShareSnapshot>;
-  received(): Promise<DeviceShareView[]>;
+  received(): Promise<DeviceShareList>;
   create(policy: DeviceSharePolicy): Promise<{ invitation: string }>;
   join(invitation: string): Promise<void>;
   update(shareId: string, policy: DeviceSharePolicy): Promise<void>;

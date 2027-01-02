@@ -236,15 +236,35 @@ export class InvokeDeltaBases {
     this.entries.set(key, slot);
     this.chars += slotCharCount(slot);
     const prefix = `${src}\u0000`;
-    const own = [...this.entries].filter(([entry]) => entry.startsWith(prefix));
-    let ownChars = own.reduce((sum, [, entry]) => sum + slotCharCount(entry), 0);
-    for (let i = 0; i < own.length - 1 && (own.length - i > MAX_BASE_ENTRIES_PER_PEER || ownChars > MAX_BASE_CHARS_PER_PEER); i++) {
-      ownChars -= slotCharCount(own[i]![1]);
-      this.delete(own[i]![0]);
+    this.reclaim([...this.entries.keys()].filter((entry) => entry.startsWith(prefix)), MAX_BASE_ENTRIES_PER_PEER, MAX_BASE_CHARS_PER_PEER);
+    this.reclaim([...this.entries.keys()], MAX_BASE_ENTRIES, MAX_BASE_CHARS);
+  }
+
+  private reclaim(oldestFirst: string[], maxEntries: number, maxChars: number): void {
+    const excessEntries = Math.max(0, oldestFirst.length - maxEntries);
+    for (const key of oldestFirst.slice(0, excessEntries)) this.delete(key);
+    const kept = oldestFirst.slice(excessEntries);
+    let chars = kept.reduce((sum, key) => sum + slotCharCount(this.entries.get(key)!), 0);
+    for (const snapshot of ['previous', 'confirmed'] as const) {
+      for (const key of kept) {
+        if (chars <= maxChars) return;
+        chars -= this.dropSnapshot(key, snapshot);
+      }
     }
-    while (this.entries.size > MAX_BASE_ENTRIES || this.chars > MAX_BASE_CHARS) {
-      this.delete(this.entries.keys().next().value!);
+    for (const key of kept.slice(0, -1)) {
+      if (chars <= maxChars) return;
+      chars -= slotCharCount(this.entries.get(key)!);
+      this.delete(key);
     }
+  }
+
+  private dropSnapshot(key: string, snapshot: 'previous' | 'confirmed'): number {
+    const slot = this.entries.get(key)!;
+    const before = slotCharCount(slot);
+    delete slot[snapshot];
+    const freed = before - slotCharCount(slot);
+    this.chars -= freed;
+    return freed;
   }
 
   private delete(key: string): void {

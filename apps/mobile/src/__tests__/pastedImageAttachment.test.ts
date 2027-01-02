@@ -153,7 +153,7 @@ describe('粘贴接线源码断言(防重构掉线)', () => {
     expect(source).toContain('optionsRef.current.attachmentScopeKey !== candidateScopeKey');
     expect(source).toContain('candidate.attachmentScopeGeneration !== attachmentScopeGenerationRef.current');
     expect(source).toContain('discardMobileUploadedAttachment(attachment');
-    expect(source).toContain('onFailed: (err, localId, candidate) => {');
+    expect(source).toContain('onFailed: (err, localId, candidate, at) => {');
     expect(source).toContain('if (!isAttachmentScopeActive()) return { failedCount: 0 };');
     expect(source).toContain('if (!isAttachmentScopeActive()) return [];');
     const sessionSource = read('app/sessions/[sessionId].tsx');

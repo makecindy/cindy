@@ -241,6 +241,10 @@
       "value": "停止"
     },
     {
+      "name": "stopping",
+      "value": "停止中…"
+    },
+    {
       "name": "resume",
       "value": "キューを再開"
     },
@@ -2506,6 +2510,14 @@
     {
       "name": "feedback_send_receipt",
       "value": "配信確認を待機中"
+    },
+    {
+      "name": "feedback_stop_not_delivered",
+      "value": "停止リクエストをコンピューターに送信できませんでした。タスクはまだ実行中の可能性があります。"
+    },
+    {
+      "name": "feedback_request_closed",
+      "value": "このリクエストは期限切れか、別のデバイスで処理されました"
     },
     {
       "name": "feedback_send_not_received",
