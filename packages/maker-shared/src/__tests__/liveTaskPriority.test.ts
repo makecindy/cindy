@@ -334,4 +334,34 @@ describe('automatic runs on a task with an earlier result', () => {
     expect(section(true, { ...task, snoozedUntil: at(120 * minute), snoozedAt: at(minute) })).toBe('snoozed');
     expect(section(true, { ...task, status: 'archived' })).toBe('archived');
   });
+
+  it('keeps silent, muted, or handled tasks in Working whenever running is true', () => {
+    expect(section(true, { ...task })).toBe('working');
+    expect(section(true, { ...task, lastTurnInboxPolicy: 'silent' }, { turnInboxPolicy: 'silent' })).toBe('working');
+    expect(
+      section(
+        true,
+        {
+          status: 'active',
+          userSendAt: at(0),
+          lastActivityAt: at(0),
+          inboxHandledAt: null,
+          lastTurnInboxPolicy: 'silent',
+        },
+        { turnInboxPolicy: 'silent', projectMuted: true },
+      ),
+    ).toBe('working');
+    expect(
+      section(
+        true,
+        {
+          status: 'active',
+          lastActivityAt: at(0),
+          inboxHandledAt: at(minute),
+          lastTurnInboxPolicy: 'silent',
+        },
+        { turnInboxPolicy: 'silent' },
+      ),
+    ).toBe('working');
+  });
 });

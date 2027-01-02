@@ -6,6 +6,7 @@ import {
 } from '@/lib/sessionBackgroundActivityStore';
 import { useStartingSessionIds } from '@/lib/sessionStartingStore';
 import { useCindyMakeRunningSessionIds } from '@/lib/cindyMakeState';
+import { useOrcaLeadRemoteWorkerRunningIds } from './useOrcaLeadRemoteWorkerRunningIds';
 import { useOrcaLeadWorkerMap } from './useOrcaLeadWorkerMap';
 
 export function useSessionDisplayRunningState(
@@ -13,6 +14,7 @@ export function useSessionDisplayRunningState(
   runningSessionIds: ReadonlySet<string>,
 ) {
   const orcaLeadWorkerMap = useOrcaLeadWorkerMap(sessions);
+  const orcaLeadRemoteWorkerRunningIds = useOrcaLeadRemoteWorkerRunningIds(sessions);
   const backgroundModelActivitySessionIds = useBackgroundActivitySessionIds();
   const backgroundCommandWorkSessionIds = useBackgroundCommandWorkSessionIds();
   const backgroundActivitySessionIds = useMemo(() => {
@@ -26,8 +28,9 @@ export function useSessionDisplayRunningState(
     for (const [leadSessionId, workerSessionIds] of orcaLeadWorkerMap) {
       if ([...workerSessionIds].some((id) => runningSessionIds.has(id))) next.add(leadSessionId);
     }
+    for (const leadSessionId of orcaLeadRemoteWorkerRunningIds) next.add(leadSessionId);
     return next;
-  }, [orcaLeadWorkerMap, runningSessionIds]);
+  }, [orcaLeadWorkerMap, orcaLeadRemoteWorkerRunningIds, runningSessionIds]);
   const displayRunningSessionIds = useMemo(() => {
     if (
       backgroundActivitySessionIds.size === 0 &&
