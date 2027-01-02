@@ -90,6 +90,20 @@ const WECHAT_MIRROR_SAFE_CODES = new Set([
   'ERR_INVALID_STATE',
 ]);
 
+const WECHAT_MIRROR_SQLITE_PREFIXES = [
+  'SQLITE_BUSY_',
+  'SQLITE_LOCKED_',
+  'SQLITE_CORRUPT_',
+  'SQLITE_FULL_',
+  'SQLITE_IOERR_',
+  'SQLITE_READONLY_',
+  'SQLITE_CANTOPEN_',
+  'SQLITE_CONSTRAINT_',
+  'SQLITE_ERROR_',
+  'SQLITE_ABORT_',
+  'SQLITE_PROTOCOL_',
+] as const;
+
 function wechatMirrorFailureCode(error: unknown): string {
   const candidates: unknown[] = [
     (error as { code?: unknown } | null | undefined)?.code,
@@ -98,7 +112,13 @@ function wechatMirrorFailureCode(error: unknown): string {
   for (const candidate of candidates) {
     if (typeof candidate === 'string') {
       const upper = candidate.trim().toUpperCase();
-      if (WECHAT_MIRROR_SAFE_CODES.has(upper)) return upper;
+      if (
+        WECHAT_MIRROR_SAFE_CODES.has(upper) ||
+        (/^SQLITE_[A-Z0-9_]{1,48}$/.test(upper) &&
+          WECHAT_MIRROR_SQLITE_PREFIXES.some((prefix) => upper.startsWith(prefix)))
+      ) {
+        return upper;
+      }
     }
   }
   return 'UNKNOWN_ERROR';
