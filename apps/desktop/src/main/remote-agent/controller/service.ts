@@ -49,7 +49,7 @@ import { credentialGrantFor } from '../executor/credentialGrants';
 import type { ExecutorCaptureHooks, ExecutorTaskMedia } from '../executor/executor';
 import type { PdfTextExtractor } from '../executor/files';
 import type { GuardedFetch } from '../executor/webFetch';
-import { RemoteConnectionPool } from './connectionPool';
+import { isRemoteCapacityRejection, RemoteConnectionPool } from './connectionPool';
 import { createDirectStatusBatcher } from './directStatusBatch.js';
 import { clearAgentNetStandbyPlacement, readAgentNetStandbyPlacement, rememberAgentNetStandbyPlacement, type AgentNetStandbyPlacement } from './agentNetStandbyPlacement.js';
 import { readAgentNetPoolPlacement, rememberAgentNetPoolPlacement } from './agentNetPoolPlacement.js';
@@ -80,6 +80,7 @@ export interface DeviceAgentServiceDeps {
   attachmentStorageRoots?(sessionId: string): Record<string, string>;
   readImageDeliveryEpoch?(sessionId: string): Promise<number>;
   remoteInvoke(deviceId: string, channel: string, args: unknown[], options?: Parameters<RemoteAgentInvoke>[1]): Promise<{ ok: boolean; result?: unknown; error?: { code?: string; message?: string } }>;
+  canCheckBeforeSend?(): boolean;
   renewSharedProviderLink?(peer: string): Promise<unknown>;
   rgPath(): string;
   codexPath?(): string | undefined;
@@ -161,6 +162,7 @@ interface DirectGuestSession {
 
 const liveDirectGuestSessions = new Map<string, DirectGuestSession & {
   identity: object;
+  usesGrant?(ownerRoute: string, target: string, model: string): boolean;
   failedStartCleanup?(): void;
 }>();
 const DIRECT_GRANT_ID = /^[0-9a-f-]{36}$/;
@@ -412,7 +414,7 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
       await clearAgentNetStandbyPlacement(placement, sessionId, assertSameOwner)
         .catch(error => log.warn('could not clear unused standby task location', { error: String(error) }));
     };
-    const releaseFailedDirectAllocation = async (generation: string | undefined): Promise<void> => {
+    const releaseFailedDirectAllocation = async (generation: string | undefined, keepGrant = false): Promise<void> => {
       if (!sessionId || !generation) return;
       forgetSharedTaskAuthorization(input.deviceId, sessionId, generation);
       if (selectedDirectRoute?.standby) return;
@@ -420,6 +422,7 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
         await reportShareAvailabilityStatus(shareId, sessionId, generation, false).catch(() => undefined);
         return;
       }
+      if (keepGrant) return;
       try {
         await remoteAgentInvoker(input.deviceId, deps.remoteInvoke)([{
           op: 'direct-release', sessionId, generation,
@@ -824,6 +827,11 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
         identity: directIdentity,
         ownerRoute: input.deviceId,
         target,
+        usesGrant: (ownerRoute, executor, model) => ownerRoute === input.deviceId && executor === target && model === opts.model
+          && Date.now() < wallDeadline && performance.now() < leaseDeadline
+          && activeOwnerScopeKey() === ownerScope && !isAppSessionBoundaryPending()
+          && findReceivedShareForExecution(shareId, { existingLease: true })?.status === 'active'
+          && providerShareAccessEpoch(shareId) === initialAccessEpoch,
         async requestSwitch() {
           const result = await remoteAgentInvoker(input.deviceId, deps.remoteInvoke)([{ op: 'direct-switch', sessionId }]);
           const token = result && typeof result === 'object' ? (result as { token?: unknown }).token : undefined;
@@ -1324,6 +1332,10 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
       let changingModel = false;
       let renewing = false;
       let stopped = false;
+      let closedForNavigation = false;
+      const reopenedTaskNeedsGrant = (model: string): boolean => closedForNavigation
+        && (captureSharedTaskAuthorizationCheck(input.deviceId, sessionId, agentKind, model, target) !== null
+          || liveDirectGuestSessions.get(sessionId)?.usesGrant?.(input.deviceId, target, model) === true);
       let rescheduleRenewal: () => void = () => {};
       const clearLiveTarget = trackLiveSharedTaskTarget(sessionId, input.deviceId, target,
         () => !stopped && permissionCurrent() && Date.now() < Math.min(authorizedUntil, wallDeadline) && performance.now() < leaseDeadline);
@@ -1334,7 +1346,7 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
         authorizationTurn = result.then(() => undefined, () => undefined);
         return result;
       };
-      const applyAuthorization = async (model: string, isCurrent: () => boolean = () => true): Promise<void> => {
+      const applyAuthorization = async (model: string, isCurrent: () => boolean = () => true, beforeWrite?: () => void): Promise<void> => {
         assertLeaseAlive();
         if (stopped || !isCurrent() || performance.now() >= leaseDeadline || !targetDeviceId || !deps.renewSharedProviderLink) {
           throw new Error('[REMOTE_AGENT_UNAVAILABLE] shared executor authorization cannot be renewed');
@@ -1343,13 +1355,20 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
         const allocationStartedMonotonic = performance.now();
         const allocationAccessEpoch = providerShareAccessEpoch(shareId);
         const requestedLinkedExecutor = !selectedDirectRoute?.availability && hasLinkedProviderShareGuest(shareId);
+        let written = false;
+        const writeCheck = beforeWrite && deps.canCheckBeforeSend?.() === true ? {
+          preSend: () => { if (!written) beforeWrite(); },
+          onRequestWritten: () => { written = true; },
+        } : undefined;
         const value = selectedDirectRoute?.availability
-          ? await allocateShareAvailability(shareId, sessionId, agentKind, model)
+          ? await (beforeWrite
+            ? allocateShareAvailability(shareId, sessionId, agentKind, model, { beforeWrite })
+            : allocateShareAvailability(shareId, sessionId, agentKind, model))
           : await remoteAgentInvoker(input.deviceId, deps.remoteInvoke)([{
             op: 'allocate', agentKind: agentKind, model, sessionId,
             preferredExecutorDeviceId: targetDeviceId,
             ...(requestedLinkedExecutor ? { linkedShareExecutor: true as const } : {}),
-          }]);
+          }], writeCheck);
         const row = value && typeof value === 'object'
           ? value as { deviceId?: unknown; generation?: unknown; standby?: unknown; directStatusBatch?: unknown; linkedShareExecutor?: unknown } : null;
         if (row?.deviceId !== targetDeviceId) {
@@ -1358,7 +1377,7 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
         }
         const releaseStoppedGrant = async (): Promise<never> => {
           const generation = typeof row.generation === 'string' && DIRECT_GRANT_ID.test(row.generation) ? row.generation : undefined;
-          await releaseFailedDirectAllocation(generation);
+          await releaseFailedDirectAllocation(generation, reopenedTaskNeedsGrant(model));
           throw new Error('[REMOTE_AGENT_UNAVAILABLE] shared task has closed');
         };
         if (stopped || !isCurrent() || performance.now() >= leaseDeadline
@@ -1530,6 +1549,7 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
         if (stopped || !grantRenewable || changingModel || renewing || Date.now() < nextRenewAt || !canRenew()) return;
         renewing = true;
         let attempted = false;
+        let withdrawn = false;
         await serializeGrant(async () => {
           if (stopped || changingModel || !grantRenewable || !canRenew() || Date.now() < nextRenewAt) return;
           if (reusedHistory && !openingDirectRoute?.standby) {
@@ -1537,12 +1557,16 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
             if (!authorized) return;
             attempted = true;
             await applyAuthorization(authorizedModel, () => authorized() && permissionCurrent() && grantRenewable
-              && liveDirectGuestSessions.get(sessionId)?.identity === directIdentity && Date.now() < wallDeadline);
+              && liveDirectGuestSessions.get(sessionId)?.identity === directIdentity && Date.now() < wallDeadline, () => {
+              withdrawn = hasActiveTurn?.() !== true;
+              if (withdrawn) throw new DOMException('The turn ended before the renewal was sent.', 'AbortError');
+            });
           } else {
             attempted = true;
             await applyAuthorization(authorizedModel);
           }
         }).catch((error: unknown) => {
+          if (withdrawn) { attempted = false; return; }
           log.warn('shared provider direct authorization renewal failed', { error: String(error) });
         }).finally(() => {
           renewing = false;
@@ -1659,6 +1683,7 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
         if (options?.reason !== 'navigation' && liveDirectGuestSessions.get(sessionId)?.identity === directIdentity) {
           directTasks.delete(taskKey); forgetSharedTaskAuthorization(input.deviceId, sessionId);
         }
+        if (options?.reason === 'navigation') closedForNavigation = true;
         stop(); await close(options);
       };
       if (permissionCurrent() && (!preparedAdmission || authorizedModel !== opts.model)) rememberSharedTaskAuthorization(input.deviceId, sessionId, agentKind, authorizedModel,
@@ -1771,6 +1796,9 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
       if (error instanceof Error && 'code' in error && error.code === 'CHANNEL_NOT_ALLOWED'
         && !isLegacyRemoteChannelDenial(error.code, error.message)) {
         error.message = error.message.replace(/^\[REMOTE_AGENT_UNAVAILABLE\]/, '[REMOTE_AGENT_ACCESS_DENIED]');
+      }
+      if (input.agentKind !== 'acp' && input.options.vendorOptions?.orcaRole === 'worker' && isRemoteCapacityRejection(error)) {
+        throw new AgentStartupResourcesReleasedError(error);
       }
       if (confirmedStoppedStartup(error) || error instanceof ProviderGroupUsageLimitError) {
         throw new AgentStartupStoppedError(error);

@@ -66,6 +66,7 @@ import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore'
 import { unresponsiveDevicesStore } from '@/features/device-link/unresponsiveDevicesStore';
 import { SubagentsBody } from '../SubagentsBody';
 import { prefillErrorDiagnosisDraft } from '@/lib/errorDiagnosisPrompt';
+import { resetPendingStopsForTest } from '@/lib/pendingStops';
 import { toast } from '@/lib/toast';
 
 vi.mock('@/lib/toast', () => ({ toast: { warning: vi.fn() } }));
@@ -201,13 +202,17 @@ describe('SubagentsBody', () => {
 
   afterEach(() => {
     cleanup();
+    resetPendingStopsForTest();
     dataOwnerTesting.reset();
     Reflect.deleteProperty(window, 'electronAPI');
   });
 
-  it('renders an ACP conversation in a detached window without a parent router', async () => {
+  it.each([
+    { effort: 'high', expected: 'ACP · gpt-5 · effortLevels.high' },
+    { effort: 'unsupported', expected: 'ACP · gpt-5' },
+  ])('renders an ACP conversation in a detached window with effort $effort', async ({ effort, expected }) => {
     currentDetail = {
-      ...detail(''), provider: 'acp', status: 'completed',
+      ...detail(''), provider: 'acp', status: 'completed', model: 'gpt-5', reasoningEffort: effort,
       capabilities: { ...detail('').capabilities, viewFullTranscript: true },
     };
     loadTranscript.mockResolvedValue({
@@ -225,6 +230,7 @@ describe('SubagentsBody', () => {
       }} />);
     expect(await screen.findByText('Count the records')).toBeTruthy();
     expect(screen.getByText('17 records')).toBeTruthy();
+    expect(screen.getByText(/ACP · gpt-5/).textContent).toBe(`chat.agentTask.status.completed · ${expected}`);
     expect(screen.queryByLabelText('rightSidebar.subagents.sendDirection')).toBeNull();
   });
 
@@ -2524,6 +2530,7 @@ describe('SubagentsBody', () => {
 
     afterEach(() => {
       cleanup();
+      resetPendingStopsForTest();
       vi.restoreAllMocks();
       vi.useRealTimers();
       unresponsiveDevicesStore.clearAll();

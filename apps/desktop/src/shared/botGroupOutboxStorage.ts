@@ -17,6 +17,7 @@ export interface BotGroupOutboxStoredEntry {
   editSource?: BotGroupOutboxEditSource;
   mediaCleanupPending?: true;
   deliveryPending?: true;
+  unsubmitted?: true;
   enqueueSource?: BotGroupOutboxEditSource;
   [key: string]: unknown;
 }

@@ -4,6 +4,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  collectPreReadyGpuPolicyDirs,
   configureGpuRenderingPolicy,
   createGpuCrashTracker,
   GPU_RENDERING_POLICY_FILE,
@@ -12,6 +13,10 @@ import {
   recordGpuCrashLoopFallback,
   resetActiveGpuRenderingPolicyForTest,
 } from '../gpuRenderingPolicy.js';
+import {
+  peekAttachedClientDataRoot,
+  prepareAttachedClientDataDir,
+} from '../attachedClientDataCore.js';
 import { resolveVibrancyConfig } from '../vibrancyConfig.js';
 import {
   createGpuFallbackArgument,
@@ -404,5 +409,200 @@ describe('gpuRenderingPolicy', () => {
       spy.mockRestore();
       Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true });
     }
+  });
+
+  it('evaluates primary and attached client policy dirs before ready without creating directories', () => {
+    const appData = mkTempDir();
+    const profileDir = path.join(appData, 'CindyGlobal');
+    fs.mkdirSync(profileDir, { recursive: true });
+
+    expect(
+      peekAttachedClientDataRoot({
+        appDataDir: appData,
+        profileDir,
+        region: 'global',
+        platform: 'darwin',
+        sameDirectoryCutover: true,
+      }),
+    ).toBeNull();
+    expect(fs.existsSync(path.join(appData, 'CindyClient'))).toBe(false);
+
+    const layout = prepareAttachedClientDataDir({
+      appDataDir: appData,
+      profileDir,
+      region: 'global',
+      platform: 'darwin',
+      sameDirectoryCutover: true,
+    });
+    expect(layout).not.toBeNull();
+
+    const peeked = peekAttachedClientDataRoot({
+      appDataDir: appData,
+      profileDir,
+      region: 'global',
+      platform: 'darwin',
+      sameDirectoryCutover: true,
+    });
+    expect(peeked).toBe(layout!.root);
+
+    const dirs = collectPreReadyGpuPolicyDirs({
+      sourceDir: profileDir,
+      peekAttachedRoot: (dir, unattendedService) => peekAttachedClientDataRoot({
+        appDataDir: appData,
+        profileDir: dir,
+        region: 'global',
+        platform: 'darwin',
+        sameDirectoryCutover: !unattendedService,
+        ...(unattendedService ? { unattendedService: true as const } : {}),
+      }),
+    });
+    expect(dirs).toEqual([profileDir, layout!.root]);
+
+    const noneCli = createFakeCommandLine();
+    const noneDisable = vi.fn();
+    expect(
+      configureGpuRenderingPolicy({
+        platform: 'darwin',
+        env: {},
+        commandLine: noneCli.commandLine,
+        disableHardwareAcceleration: noneDisable,
+        repairBackup: false,
+        userDataDirs: dirs,
+        appVersion: '2.0.0',
+      }),
+    ).toEqual({
+      hardwareAccelerationDisabled: false,
+      fallbackReason: null,
+      skiaGraphiteDisabled: true,
+    });
+    expect(noneDisable).not.toHaveBeenCalled();
+    expect(noneCli.switches.get('disable-features')).toBe('SkiaGraphite');
+
+    fs.writeFileSync(
+      path.join(layout!.root, GPU_RENDERING_POLICY_FILE),
+      JSON.stringify({
+        version: 1,
+        disableHardwareAcceleration: true,
+        reason: 'user',
+        updatedAt: '2026-12-31T00:00:00.000Z',
+      }),
+      'utf8',
+    );
+    const attachedOnlyDisable = vi.fn();
+    expect(
+      configureGpuRenderingPolicy({
+        platform: 'darwin',
+        env: {},
+        commandLine: createFakeCommandLine().commandLine,
+        disableHardwareAcceleration: attachedOnlyDisable,
+        repairBackup: false,
+        userDataDirs: dirs,
+        appVersion: '2.0.0',
+      }),
+    ).toMatchObject({
+      hardwareAccelerationDisabled: true,
+      fallbackReason: 'user',
+      skiaGraphiteDisabled: false,
+    });
+    expect(attachedOnlyDisable).toHaveBeenCalledTimes(1);
+
+    fs.rmSync(path.join(layout!.root, GPU_RENDERING_POLICY_FILE), { force: true });
+    expect(
+      recordGpuCrashLoopFallback({ userDataDir: profileDir, appVersion: '2.0.0', crashCount: 3 }),
+    ).toBe(true);
+    const primaryOnlyDisable = vi.fn();
+    expect(
+      configureGpuRenderingPolicy({
+        platform: 'darwin',
+        env: {},
+        commandLine: createFakeCommandLine().commandLine,
+        disableHardwareAcceleration: primaryOnlyDisable,
+        repairBackup: false,
+        userDataDirs: dirs,
+        appVersion: '2.0.0',
+      }),
+    ).toMatchObject({
+      hardwareAccelerationDisabled: true,
+      fallbackReason: 'gpu-crash-loop',
+      skiaGraphiteDisabled: false,
+    });
+    expect(primaryOnlyDisable).toHaveBeenCalledTimes(1);
+
+    fs.writeFileSync(
+      path.join(layout!.root, GPU_RENDERING_POLICY_FILE),
+      JSON.stringify({
+        version: 1,
+        disableHardwareAcceleration: true,
+        reason: 'user',
+        updatedAt: '2026-12-31T00:00:00.000Z',
+      }),
+      'utf8',
+    );
+    const userWinsDisable = vi.fn();
+    expect(
+      configureGpuRenderingPolicy({
+        platform: 'darwin',
+        env: {},
+        commandLine: createFakeCommandLine().commandLine,
+        disableHardwareAcceleration: userWinsDisable,
+        repairBackup: false,
+        userDataDirs: dirs,
+        appVersion: '2.0.0',
+      }),
+    ).toMatchObject({
+      hardwareAccelerationDisabled: true,
+      fallbackReason: 'user',
+    });
+    expect(userWinsDisable).toHaveBeenCalledTimes(1);
+  });
+
+  it('treats corrupt or unreadable policy files across candidate dirs as unset', () => {
+    const primaryDir = mkTempDir();
+    const attachedDir = mkTempDir();
+    fs.writeFileSync(path.join(primaryDir, GPU_RENDERING_POLICY_FILE), '{not-valid-json', 'utf8');
+    fs.mkdirSync(path.join(attachedDir, GPU_RENDERING_POLICY_FILE));
+
+    const cli = createFakeCommandLine();
+    const disableHa = vi.fn();
+    expect(
+      configureGpuRenderingPolicy({
+        platform: 'darwin',
+        env: {},
+        commandLine: cli.commandLine,
+        disableHardwareAcceleration: disableHa,
+        repairBackup: false,
+        userDataDirs: [primaryDir, attachedDir],
+        appVersion: '2.0.0',
+      }),
+    ).toEqual({
+      hardwareAccelerationDisabled: false,
+      fallbackReason: null,
+      skiaGraphiteDisabled: true,
+    });
+    expect(disableHa).not.toHaveBeenCalled();
+    expect(cli.switches.get('disable-features')).toBe('SkiaGraphite');
+  });
+
+  it('ignores symlinked CindyClient root when peeking attached client dir', () => {
+    const appData = mkTempDir();
+    const profileDir = path.join(appData, 'CindyGlobal');
+    const outside = mkTempDir();
+    fs.mkdirSync(profileDir, { recursive: true });
+    fs.symlinkSync(
+      outside,
+      path.join(appData, 'CindyClient'),
+      process.platform === 'win32' ? 'junction' : undefined,
+    );
+
+    expect(
+      peekAttachedClientDataRoot({
+        appDataDir: appData,
+        profileDir,
+        region: 'global',
+        platform: process.platform,
+        sameDirectoryCutover: process.platform !== 'linux',
+        ...(process.platform === 'linux' ? { unattendedService: true as const } : {}),
+      }),
+    ).toBeNull();
   });
 });

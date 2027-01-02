@@ -2,9 +2,17 @@ import type { ChildProcess } from 'node:child_process';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
+import {
+  isDesktopProcessAbsent,
+  isLaterProcessThan,
+  readDesktopProcessIdentity,
+  type DesktopProcessIdentity,
+} from '../../desktop/src/main/desktopProcessIdentity.js';
 import { withCrossProcessLock } from '../../desktop/src/main/device-link/crossProcessLock.js';
 import { stageExclusiveFileSync } from '../../desktop/src/main/utils/atomicWriteFile.js';
 import { readBoundedFileNoFollow } from '../../desktop/src/main/utils/readBoundedFile.js';
+
+const WINDOWS_CLAIM_START_TOLERANCE_MS = 50;
 
 const identity = z.object({ instanceId: z.string().min(1).max(256), pid: z.number().int().positive(), startedAtMs: z.number().positive() });
 export type LaunchIdentity = z.infer<typeof identity>;
@@ -13,6 +21,47 @@ export interface LaunchContext {
   profile: string;
   inspect(): Promise<Endpoint | null>;
   timeoutMs: number;
+}
+
+export interface LaunchClaimExitDeps {
+  readonly currentPid?: number;
+  readonly platform?: NodeJS.Platform;
+  readonly isAlive?: (pid: number) => boolean;
+  readonly readIdentity?: (pid: number) => Promise<DesktopProcessIdentity | null>;
+  readonly isAbsent?: (pid: number) => boolean;
+}
+
+function isProcessAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== 'ESRCH';
+  }
+}
+
+export async function hasLaunchClaimExited(
+  host: LaunchIdentity,
+  deps: LaunchClaimExitDeps = {},
+): Promise<boolean> {
+  const currentPid = deps.currentPid ?? process.pid;
+  if (host.pid === currentPid) return true;
+  const isAlive = deps.isAlive ?? isProcessAlive;
+  if (!isAlive(host.pid)) return true;
+  const platform = deps.platform ?? process.platform;
+  const readIdentity = deps.readIdentity ?? readDesktopProcessIdentity;
+  const current = await readIdentity(host.pid);
+  if (!current) {
+    if (!isAlive(host.pid)) return true;
+    const isAbsent = deps.isAbsent ?? ((pid: number) => isDesktopProcessAbsent(pid, platform));
+    return isAbsent(host.pid);
+  }
+  if (platform === 'win32') {
+    return Number.isFinite(current.startedAtMs)
+      && current.startedAtMs > 0
+      && current.startedAtMs > host.startedAtMs + WINDOWS_CLAIM_START_TOLERANCE_MS;
+  }
+  return isLaterProcessThan({ startedAtMs: host.startedAtMs }, current, platform);
 }
 
 async function readClaim(file: string) {

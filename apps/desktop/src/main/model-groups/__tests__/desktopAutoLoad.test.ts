@@ -1981,3 +1981,25 @@ it('preserves short session classification when windowMinutes is 0 while keeping
     ['monthly', 0],
   ]);
 });
+
+it('reads remote plugin engines for admission unless the read is a background refresh', async () => {
+  const { readRemotePluginEngines } = await import('../../remote-agent/controller/deviceCatalog.desktop.js');
+  const { desktopModelGroupRuntime } = await import('../desktopResolver.js');
+  const agentDeviceId = 'background-peer';
+  host.locations = [{ agentDeviceId }];
+  const read = vi.mocked(readRemotePluginEngines);
+  const optionsFor = () => read.mock.calls.filter(([id]) => id === agentDeviceId).map(([, options]) => options);
+  let clock = Date.now() + 10 * 60_000;
+  const now = vi.spyOn(Date, 'now').mockImplementation(() => clock);
+  try {
+    desktopModelGroupRuntime.invalidateRemoteCatalogs();
+    await desktopModelGroupRuntime.refreshAutoModelGroupRoutes({ waitRemote: true });
+    expect(optionsFor()).toEqual([expect.objectContaining({ catalog: true, forAdmission: true, live: true })]);
+    clock += 61_000;
+    await desktopModelGroupRuntime.refreshAutoModelGroupRoutes();
+    await vi.waitFor(() => expect(optionsFor()).toHaveLength(2));
+    expect(optionsFor()[1]).toEqual({ catalog: true });
+  } finally {
+    now.mockRestore();
+  }
+});

@@ -2,10 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { findAskQuestionContextTarget } from '@cindy/maker-shared/interaction';
 import { toAskQuestionContextMessages } from '@/components/chat/AskUserQuestionBubble';
 import {
-  getRemoteLiveGeneration,
   getRemoteSessionActivity,
   useRemoteSessionActivityRevision,
 } from '@/features/device-link/remoteSessionActivityStore';
+import { useRemoteDevices } from '@/features/device-link/remoteProjectsStore';
 import type { Session } from '@/lib/ccAgent.types';
 import { makerChatStore, type ChatMessage, type PendingAskUser, type PendingInteractionContent } from '@/lib/makerChatStore';
 import type { AgentIslandSessionActivity } from '../../../shared/agentIsland';
@@ -14,11 +14,12 @@ import type { BotFailureReason } from '../../../shared/botFailureReason';
 import { canonicalBotSessionId, useBotProfiles, type BotProfile } from './botStore';
 import { taskCreatorFilterKey } from './cindyDeviceRoster';
 import { useCompanionCloud } from './companionCloudStore';
-import { sessionRunsOn } from './companionDecisionActions';
+import { isDecisionSourceOffline, sessionRunsOn } from './companionDecisionActions';
 import {
   claimDecisionSubmissions,
   getCompanionDecisionRevision,
   getDecisionFocusVersion,
+  hasPendingDecisionSubmission,
   isDecisionSettling,
   releaseDecisionChecks,
   releaseDecisionSubmissions,
@@ -302,7 +303,9 @@ export function useCompanionDecisions(
   const storeRevision = useSyncExternalStore(
     subscribeCompanionDecisionStore, getCompanionDecisionRevision, getCompanionDecisionRevision);
   const focusVersion = useSyncExternalStore(subscribeDecisionFocus, getDecisionFocusVersion, getDecisionFocusVersion);
-  useRemoteSessionActivityRevision();
+  const remoteRevision = useRemoteSessionActivityRevision();
+  const devices = useRemoteDevices();
+  const previousChecks = useRef<{ companionKey: string; sources: readonly DecisionSource[] } | null>(null);
 
   const snapshot = JSON.stringify(collectDecisionSources({
     bots: ownBots, remoteBots: ownRemoteBots, activities, summary, workersByLead, waitingSessionIds, mainSessionId,
@@ -313,20 +316,33 @@ export function useCompanionDecisions(
   const contentOf = useDecisionContents(contentSources);
 
   useEffect(() => {
-    syncDecisionChecks(owner, sources.map((source) => ({
+    const checkSources = new Map(sources.map((source) => [decisionSourceKey(source), source]));
+    if (previousChecks.current?.companionKey === companionKey) {
+      for (const source of previousChecks.current.sources) {
+        const key = decisionSourceKey(source);
+        if (!checkSources.has(key) && hasPendingDecisionSubmission(key)) {
+          checkSources.set(key, { ...source, waiting: false });
+        }
+      }
+    }
+    previousChecks.current = { companionKey, sources: [...checkSources.values()] };
+    syncDecisionChecks(owner, previousChecks.current.sources.map((source) => ({
       key: decisionSourceKey(source),
       sessionId: source.contentSessionId,
       waiting: source.waiting,
       hasContent: hasDecisionContent(contentOf(source)),
-      remote: source.deviceId !== null,
-      reachable: canReadContent(source),
-      generation: `${source.deviceId ? getRemoteLiveGeneration(source.deviceId) : 0}|${focusVersion}`,
+      deviceId: source.deviceId,
+      reachable: canReadContent(source) && !isDecisionSourceOffline(source.deviceId),
+      generation: `${focusVersion}`,
     })));
+  }, [owner, companionKey, sources, contentOf, focusVersion, remoteRevision, devices, storeRevision]);
+
+  useEffect(() => {
     for (const source of sources) {
       const content = contentOf(source);
       if (content?.pendingAskUser && !content.historyLoaded) makerChatStore.ensureInitialMessages(source.contentSessionId);
     }
-  }, [owner, sources, contentOf, focusVersion]);
+  }, [sources, contentOf, focusVersion]);
 
   const state = useMemo(() => {
     void storeRevision;

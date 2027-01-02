@@ -93,7 +93,7 @@ export function BotGroupTopicImageShare({ messages, allIds, members = [], identi
   const { t } = useTranslation(); const { colors, mode } = useTheme(); const dimensions = useWindowDimensions();
   const { colors: ownUserBubble } = useUserBubbleAppearance();
   const [busy, setBusy] = useState(false);
-  const [prepared, setPrepared] = useState<ConversationShareMessage[] | null>(null);
+  const [prepared, setPrepared] = useState<{ messages: ConversationShareMessage[]; width: number } | null>(null);
   const selectionActive = useShareSelectionActive(selectionScope);
   const svg = useRef<ConversationShareSvgHandle>(null);
   const job = useRef<{ controller: AbortController; owner: ReturnType<typeof getMobileAuthOwner>; handedOff: boolean } | null>(null);
@@ -157,6 +157,7 @@ export function BotGroupTopicImageShare({ messages, allIds, members = [], identi
           attachments,
         });
       }
+      const contentWidth = buildConversationShareContentWidth(dimensions);
       const result = await prepareConversationShareImages(projected, async url => {
         if (!valid()) return null;
         const media = authorized.get(url);
@@ -185,8 +186,8 @@ export function BotGroupTopicImageShare({ messages, allIds, members = [], identi
           }
         }
         return null;
-      }, { allShareableIds: allIds }, valid);
-      if (valid()) setPrepared(result);
+      }, { allShareableIds: allIds, contentWidth }, valid);
+      if (valid()) setPrepared({ messages: result, width: contentWidth });
     } catch {
       if (valid()) { stop(); setBusy(false); presentNativeInformationalAlert(t('session.screen.shareFailedTitle'), t('session.screen.shareImageFailed')); }
     }
@@ -214,6 +215,6 @@ export function BotGroupTopicImageShare({ messages, allIds, members = [], identi
   }, [prepared]);
   return <>
     {selectionActive ? <ShareSelectionBar busy={busy} count={messages.length} onCancel={() => { stop(); shareSelectionStore.exit(); }} onShare={() => void start()} /> : null}
-    {prepared ? <ConversationShareSvg ref={svg} allShareableIds={allIds} messages={prepared} colors={palette} width={buildConversationShareContentWidth(dimensions)} /> : null}
+    {prepared ? <ConversationShareSvg ref={svg} allShareableIds={allIds} messages={prepared.messages} colors={palette} width={prepared.width} /> : null}
   </>;
 }

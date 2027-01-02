@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import path from 'node:path';
+import { extractToolResultDiagnostics } from '@cindy/maker-shared/tool-result-compaction';
 
 import { Session, markSessionSendTerminal } from './session.js';
 import {
@@ -1796,6 +1797,45 @@ describe('Session per-turn origin 打标', () => {
         }
       ).raw.items[0]!.message,
     ).toBe('Authorization: [REDACTED]');
+  });
+
+  it('retains only validated diagnostic codes when redaction breaks a structured tool error', async () => {
+    const { handle, emit } = createControllableHandle();
+    const session = makeSession(handle);
+    const seen: string[] = [];
+    session.onEvent(event => {
+      if (event.type === 'tool_result_full') seen.push((event.data as { fullText: string }).fullText);
+    });
+    await session.send('go');
+    const error = JSON.stringify({
+      ok: false, errorCode: 'INVALID_ARGS', data: {
+        message: 'Unrecognized key: "active"', token: 'fake-private-value',
+        schema: { properties: { key: { type: 'string' } } },
+      },
+    });
+    const wrapped = (text: string) => `<tool_use_error>${text}</tool_use_error>`;
+    const reminder = "\n\nThis tool's input schema was not in your prompt when you called it. The input schema is: "
+      + '{"type":"object","properties":{"key":{"type":"string"}}}'
+      + '\nIf your input does not match this schema, correct it and call the tool again. If it matches, the error above has another cause. If the corrected call fails the same way, call ToolSearch with query "select:mcp__cindy_browser__call_tool" to load the tool, then call it again.';
+    const screenshot = JSON.stringify({
+      ok: false, action: 'screenshot', errorCode: 'BROWSER_RUNTIME_ACTION_FAILED',
+      data: { error: 'CHROME_OPERATION_FAILED', cause: 'FRAME_NOT_READY', password: 'fake-private-value' },
+    });
+    const replies = [error, wrapped(error), wrapped(error + reminder), screenshot, error + ' invalid trailer', error.replace('INVALID_ARGS', 'OTHER')];
+    for (const fullText of replies) {
+      await emit({ type: 'tool_result_full', data: { toolUseId: 'args', fullText, isError: true } });
+    }
+    expect(seen).toHaveLength(replies.length);
+    expect(seen.join('')).not.toContain('fake-private-value');
+    expect(seen.map(text => extractToolResultDiagnostics(text.includes('<tool_use_error>') ? text : wrapped(text)))).toEqual([
+      { isError: true, ok: false, errorCode: 'INVALID_ARGS' },
+      { isError: true, ok: false, errorCode: 'INVALID_ARGS' },
+      { isError: true, ok: false, errorCode: 'INVALID_ARGS' },
+      { isError: true, ok: false, errorCode: 'BROWSER_RUNTIME_ACTION_FAILED',
+        browserError: 'CHROME_OPERATION_FAILED', browserCause: 'FRAME_NOT_READY' },
+      { isError: true },
+      { isError: true },
+    ]);
   });
 
   it('redacts failed tool result full text before listener fan-out', async () => {

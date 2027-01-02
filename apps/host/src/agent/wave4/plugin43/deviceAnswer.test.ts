@@ -290,7 +290,7 @@ function register(t: TestContext, port: DeviceAnswerPort) {
     current: () => state.connected, assertCurrent: () => assert.ok(state.connected, 'offline'),
     refuseWhileHeld: () => { if (state.held) throw new Error('held'); },
     isProfileHeld: () => state.held, isControllerAuthorized: () => true, emitScoped: unexpected,
-    defaultCatalogLocations: unexpected, defaultCatalogInvoke: unexpected,
+    computerLocations: unexpected, readComputer: unexpected,
     setRemoteSubscriptionUsageReaders() {},
   });
   t.after(route.dispose);

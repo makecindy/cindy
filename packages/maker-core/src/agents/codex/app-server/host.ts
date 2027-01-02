@@ -1,11 +1,11 @@
 import { randomUUID } from 'node:crypto';
 
 import type { Logger } from '../../../interfaces/logger.js';
-import type { CodexNativeRequestCatalog, CodexSessionMcpConfigInput, CodexSubagentRoutingProfile } from '../../base-agent.js';
+import type { CodexCommandGateBinding, CodexNativeRequestCatalog, CodexSessionMcpConfigInput, CodexSubagentRoutingProfile } from '../../base-agent.js';
 import { AppServerClient, AppServerResponseError, type OversizedNotification, type RequestProgressDeadline } from './client.js';
 import { CODEX_EXTERNAL_AUTH_REFRESH, CodexExternalAuthSession, assertCodexEphemeralAuth, type CodexExternalAuth } from './external-auth.js';
 import type { CodexResponseTiming } from './response-timing.js';
-import type { Transport } from './transport.js';
+import type { RequestDelivery, Transport } from './transport.js';
 import {
   Method,
   type ClientInfo,
@@ -234,6 +234,7 @@ export interface AppServerHostOptions {
   codexSubagentRoutingProfile?: CodexSubagentRoutingProfile;
   onRetired?: () => void | Promise<void>;
   onProcessExitConfirmed?: () => void;
+  commandGate?: Pick<CodexCommandGateBinding, 'commandStarted' | 'commandEnded'>;
 }
 
 interface BufferedNotification {
@@ -581,6 +582,14 @@ export class AppServerHost {
     }
   }
 
+  private reportCommandProgress(method: string, params: unknown): void {
+    if (!this.opts.commandGate || (method !== 'item/started' && method !== 'item/completed')) return;
+    const item = (params as { item?: { type?: unknown; id?: unknown } } | null)?.item;
+    if (item?.type !== 'commandExecution' || typeof item.id !== 'string') return;
+    if (method === 'item/started') this.opts.commandGate.commandStarted(item.id);
+    else this.opts.commandGate.commandEnded(item.id);
+  }
+
   private async bootstrap(
     capabilities?: InitializeCapabilities,
     nativeAttempt = 0,
@@ -632,6 +641,7 @@ export class AppServerHost {
     for (const method of SUBSCRIBED_METHODS) {
       client.onNotification(method, (params) => {
         if (extractThreadId(method, params)) this.writerCandidates.add(client);
+        this.reportCommandProgress(method, params);
         this.routeNotification(method, params);
       });
     }
@@ -853,7 +863,7 @@ export class AppServerHost {
   async request<R = unknown>(
     method: string,
     params?: unknown,
-    opts?: { timeoutMs?: number; beforeDispatch?: (process: object) => void; existingProcess?: object; extendWhileProgress?: RequestProgressDeadline; threadOwner?: object },
+    opts?: { timeoutMs?: number; beforeDispatch?: (process: object) => void; existingProcess?: object; extendWhileProgress?: RequestProgressDeadline; delivery?: RequestDelivery; threadOwner?: object },
   ): Promise<R> {
     this.inFlightRequests += 1;
     try {
@@ -866,7 +876,7 @@ export class AppServerHost {
   private async executeRequest<R = unknown>(
     method: string,
     params?: unknown,
-    opts?: { timeoutMs?: number; beforeDispatch?: (process: object) => void; existingProcess?: object; extendWhileProgress?: RequestProgressDeadline; threadOwner?: object },
+    opts?: { timeoutMs?: number; beforeDispatch?: (process: object) => void; existingProcess?: object; extendWhileProgress?: RequestProgressDeadline; delivery?: RequestDelivery; threadOwner?: object },
   ): Promise<R> {
     const threadId = method === Method.ThreadResume ? (params as { threadId?: unknown } | undefined)?.threadId : undefined;
     if (typeof threadId !== 'string') {
@@ -941,7 +951,7 @@ export class AppServerHost {
 
   private async dispatchRequest<R>(
     method: string, params?: unknown,
-    opts?: { timeoutMs?: number; beforeDispatch?: (process: object) => void; existingProcess?: object; extendWhileProgress?: RequestProgressDeadline },
+    opts?: { timeoutMs?: number; beforeDispatch?: (process: object) => void; existingProcess?: object; extendWhileProgress?: RequestProgressDeadline; delivery?: RequestDelivery },
   ): Promise<R> {
     if (opts?.existingProcess) {
       const client = this.client;
@@ -1767,6 +1777,7 @@ export class AppServerHost {
 
   private handleOversizedNotification(notification: OversizedNotification): boolean {
     const { method, threadId, turnId, itemId, itemType, itemStatus, turn } = notification;
+    this.reportCommandProgress(method, { item: { type: itemType, id: itemId } });
     switch (method) {
       case 'turn/completed': {
         const status = turn?.status;

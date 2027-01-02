@@ -49,7 +49,7 @@ import { makerBotGroupOutboxIpcBindings } from '../ipc-bindings/maker-bot-group-
 import { groupMessageEditFamily } from '../assembly/group-message-edit.ts';
 import { testAssemblyContext } from '../test-support/assembly-context.mjs';
 import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.ts';
-import { getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.ts';
+import { beginAppSessionBoundary, getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.ts';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.ts';
 import { findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
 import { createHostGroupToolAuthority } from './group-execution-local.ts';
@@ -125,6 +125,7 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
   const messages = [];
   const requests = [];
   const emitted = [];
+  const hooks = {};
   const failures = [];
   const waiting = new Set();
   const sockets = [];
@@ -453,6 +454,7 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
       taskActions: { input: id => queue.taskActionInput(id) },
     });
     bound = createHostGroupEntry({
+      translate: key => key,
       changed: native?.changed,
       endpoint: () => endpoint, token: () => 'test-account-token', profileHeld: () => profileHeld,
       profileHoldGeneration() {
@@ -479,7 +481,11 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
             companionCanClaim: id => actors.some(a => a.externalId === id && a.homeDeviceId === hostId),
             readPrimaryRoute: async () => ({ harness: 'claude', model: 'stored-model', providerId: 'xd' }),
             openDefaults: async () => ({ agentKind: 'cc', model: 'stored-model', providerId: 'xd' }),
-            sessionCreated: () => {}, sessionPatched: () => {}, pendingInteraction: id => waiting.has(id), translate: key => key,
+            sessionCreated: () => {}, pendingInteraction: id => waiting.has(id), translate: key => key,
+            sessionPatched: (sessionId, patch, ownerStamp) => {
+              emitted.push({ type: 'session_changed', sessionId, patch, ownerStamp });
+              hooks.onSessionPatched?.();
+            },
             async readLocalActivity(id) {
               const gate = pausedCardActivity;
               if (gate?.id === id) {
@@ -535,7 +541,7 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
       await advance();
     }
   } else await get();
-  return { scope, rooms, human, botActor, actor, assistantId, guest, peerActor, actors, database, requests, sockets, messages, members, failures, executions, plans, waiting, chatEndpoint: endpoint,
+  return { emitted, hooks, scope, rooms, human, botActor, actor, assistantId, guest, peerActor, actors, database, requests, sockets, messages, members, failures, executions, plans, waiting, chatEndpoint: endpoint,
     get, act, send, say, enqueue, notice, push, advance, tools, launch,
     listScheduleGroupRooms: () => bound.listScheduleGroupRooms(),
     listReadOnlyGroups: () => bound.list(context, { client: client(false), collectionId: BOT_GROUP_REMOTE_COLLECTION_ID }),
@@ -796,6 +802,7 @@ test('Host group lists keep the last spoken message behind the snapshot and the 
   for (let i = 0; i < 21; i++) f.say(f.human, 'Member joined', { origin: 'system', createdAt });
   for (let i = 0; i < 100; i++) f.say(f.human, 'Topic reply', { threadRootId: spoken.id, createdAt });
   const entry = createHostGroupEntry({
+    translate: key => key,
     profileHoldGeneration: () => 0,
     profileHeld: () => false,
     captureAccess: () => () => {},
@@ -2327,6 +2334,7 @@ test('host agentTools prioritizes visible groups over personally hidden groups d
   let listStateReads = 0;
   const clock = 1_000;
   const entry = createHostGroupEntry({
+    translate: key => key,
     profileHoldGeneration: () => 0,
     profileHeld: () => false,
     now: () => clock,
@@ -2661,4 +2669,104 @@ test('native group stop losing its lease during validation preserves an edit rer
   patch.resolve({ id: message, revision: 2 });
   assert.equal(live, false);
   assert.equal((await editing).rerun, 'restarted');
+});
+
+const archivedNotices = f => f.emitted.filter(event => event.type === 'session_changed' && event.patch?.status === 'archived');
+const taskStatus = (f, id) => f.sqlite.prepare('SELECT status FROM sessions WHERE id = ?').get(id).status;
+
+async function finishedCompanionLane(f) {
+  await f.send('Please draft this', [f.botActor]);
+  await f.advance();
+  const session = await until(() => f.maker().listActiveSessions().find(routeActor), 'the companion lane');
+  done(session);
+  await until(() => [...f.executions.values()][0].status === 'succeeded', 'the execution receipt');
+  assert.equal(await dbLaneCount(session.id), 1);
+  return session.id;
+}
+
+function cloneLane(f, sourceId, routeKey) {
+  const id = randomUUID();
+  f.sqlite.prepare('CREATE TEMP TABLE task_clone AS SELECT * FROM sessions WHERE id = ?').run(sourceId);
+  f.sqlite.prepare('UPDATE task_clone SET id = ?').run(id);
+  f.sqlite.prepare('CREATE TEMP TABLE link_clone AS SELECT * FROM bot_session_links WHERE session_id = ?').run(sourceId);
+  f.sqlite.prepare('UPDATE link_clone SET id = ?, session_id = ?, route_key = ?').run(randomUUID(), id, routeKey);
+  f.sqlite.exec(`INSERT INTO sessions SELECT * FROM task_clone; INSERT INTO bot_session_links SELECT * FROM link_clone;
+    DROP TABLE task_clone; DROP TABLE link_clone`);
+  return id;
+}
+
+test('tells task lists when a removed owner’s finished companion lane is archived', async t => {
+  const f = await fixture(t, { extraRooms: 1 });
+  const lane = await finishedCompanionLane(f);
+  await f.send('@Cindy Check the proposal', [f.assistantId]);
+  await f.advance();
+  const cindy = await until(() => f.maker().listActiveSessions().find(session => session.id !== lane && routeActor(session)), 'the group Cindy task');
+  done(cindy);
+  await until(() => [...f.executions.values()].every(row => row.status === 'succeeded'), 'the group Cindy receipt');
+  const otherRoomLane = cloneLane(f, lane, `group:${f.rooms[1].id}:access:owner:1`);
+  await f.restart();
+  assert.equal(f.maker().listActiveSessions().some(session => session.id === lane), false);
+  f.scope.state = 'left';
+  assert.equal((await f.groupEntry().listDesktopGroups()).ok, true);
+  await until(() => taskStatus(f, lane) === 'archived', 'the archived lane row');
+  await until(() => archivedNotices(f).length, 'the archived task notice');
+  assert.deepEqual(archivedNotices(f).map(({ sessionId, patch, ownerStamp }) => ({ sessionId, patch, ownerStamp })),
+    [{ sessionId: lane, patch: { status: 'archived' }, ownerStamp: getActiveDataOwnerPushStamp() }]);
+  assert.equal(taskStatus(f, otherRoomLane), 'active');
+  assert.equal(taskStatus(f, cindy.id), 'active');
+  await f.groupEntry().cleanupDetachedRoom(f.scope.id);
+  assert.equal(archivedNotices(f).length, 1);
+});
+
+for (const [change, mutate] of [
+  ['was restored', (f, id) => { f.sqlite.prepare("UPDATE sessions SET status = 'active' WHERE id = ?").run(id); }],
+  ['was deleted', (f, id) => { f.sqlite.prepare("UPDATE sessions SET status = 'deleted' WHERE id = ?").run(id); }],
+  ['belongs to a retiring account', () => beginAppSessionBoundary()],
+]) test(`does not announce an archived lane that ${change} before the notice`, async t => {
+  const f = await fixture(t);
+  const lane = await finishedCompanionLane(f);
+  const { client } = getCurrentDbClientSnapshot();
+  const transact = client.tx;
+  let archived = false, release;
+  t.mock.method(client, 'tx', async (name, args) => {
+    const result = await transact.call(client, name, args);
+    if (name === 'botGroups.archiveLanes' && result.archivedSessionIds.includes(lane)) {
+      archived = true;
+      release = mutate(f, lane);
+    }
+    return result;
+  });
+  try { await f.groupEntry().cleanupDetachedRoom(f.scope.id); }
+  finally { release?.(); }
+  assert.equal(archived, true);
+  assert.deepEqual(archivedNotices(f), []);
+});
+
+test('stops announcing lanes once the account starts switching', async t => {
+  const f = await fixture(t);
+  const lane = await finishedCompanionLane(f);
+  cloneLane(f, lane, `group:${f.scope.id}:access:chat:1`);
+  let release;
+  f.hooks.onSessionPatched = () => { release ??= beginAppSessionBoundary(); };
+  try { await f.groupEntry().cleanupDetachedRoom(f.scope.id); }
+  finally { release?.(); }
+  assert.equal(archivedNotices(f).length, 1);
+});
+
+test('keeps closing lanes and refreshing the group when an archive notice fails', async t => {
+  const refreshed = [];
+  const f = await fixture(t, { native: { changed: id => refreshed.push(id) } });
+  const lane = await finishedCompanionLane(f);
+  const second = cloneLane(f, lane, `group:${f.scope.id}:access:chat:1`);
+  let failed = false;
+  f.hooks.onSessionPatched = () => {
+    if (failed) return;
+    failed = true;
+    throw new Error('LISTENER_FAILED');
+  };
+  const before = refreshed.length;
+  await f.groupEntry().cleanupDetachedRoom(f.scope.id);
+  assert.deepEqual(archivedNotices(f).map(event => event.sessionId).sort(), [lane, second].sort());
+  await until(() => !f.maker().listActiveSessions().some(session => session.id === lane), 'the lane runtime close');
+  assert.ok(refreshed.slice(before).includes(f.scope.id));
 });

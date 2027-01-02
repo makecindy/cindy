@@ -4,6 +4,7 @@ import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGe
 import { getActiveMobileSessionRealm } from '@/config/env';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
 import {
+  createHistoryEntrySizes,
   HistoryDiskStore,
   HISTORY_DISK_DOCUMENT_BUDGET_BYTES,
   HISTORY_DISK_ITEM_BYTES,
@@ -359,6 +360,7 @@ export function fitsHistoryDisk(snapshot: HistoryViewSnapshot<RemoteMessage>): b
 }
 const HISTORY_DISK_SNAPSHOT_LIMIT = HISTORY_DISK_ITEM_BYTES - 1024;
 const HISTORY_DISK_ENVELOPE_OVERHEAD = 512;
+const entrySizes = createHistoryEntrySizes();
 
 function firstItemSourceId(item: HistoryViewItem<RemoteMessage> | undefined): string | null {
   const id = item?.type === 'work' ? item.summary.firstMessageId : item?.messages[0]?.id;
@@ -373,9 +375,9 @@ const shrinkHistorySnapshotForDisk = timedStallWork('history_fit', function (sna
   const limit = HISTORY_DISK_SNAPSHOT_LIMIT;
   if (snapshot.earlier) {
     const loaded = [snapshot.items, snapshot.details, snapshot.expanded, snapshot.nextCursor, snapshot.earlier.windows];
-    if (historyValueBytes(loaded, limit) <= limit) return { snapshot, stage: 'none', droppedDetails: 0 };
+    if (historyValueBytes(loaded, limit, 0, entrySizes) <= limit) return { snapshot, stage: 'none', droppedDetails: 0 };
     const withoutDetails = { ...snapshot, details: new Map(), expanded: new Set<string>() };
-    if (historyValueBytes([snapshot.items, snapshot.nextCursor, snapshot.earlier.windows], limit) <= limit) {
+    if (historyValueBytes([snapshot.items, snapshot.nextCursor, snapshot.earlier.windows], limit, 0, entrySizes) <= limit) {
       return { snapshot: withoutDetails, stage: 'drop-details', droppedDetails: snapshot.details.size };
     }
     const latest = shrinkHistorySnapshotForDisk({ ...snapshot, earlier: undefined });
@@ -383,14 +385,14 @@ const shrinkHistorySnapshotForDisk = timedStallWork('history_fit', function (sna
   }
   const fields = [snapshot.items, snapshot.details, snapshot.expanded, snapshot.nextCursor];
   const full = { snapshot, stage: 'none' as const, droppedDetails: 0 };
-  if (historyUpperBoundBytes(fields, limit) <= limit) return full;
+  if (historyUpperBoundBytes(fields, limit, 0, entrySizes) <= limit) return full;
 
   let itemBytes = 0;
   let bestStart = -1;
   for (let i = snapshot.items.length - 1; i >= 0; i -= 1) {
     const item = snapshot.items[i]!;
     const remaining = limit - itemBytes - 16;
-    const size = historyExactValueBytes(item, remaining, 2);
+    const size = historyExactValueBytes(item, remaining, 2, entrySizes);
     if (size > remaining) {
       itemBytes = Infinity;
       break;
@@ -405,7 +407,7 @@ const shrinkHistorySnapshotForDisk = timedStallWork('history_fit', function (sna
   const folded: HistoryViewSnapshot<RemoteMessage> = { ...snapshot, details: new Map(), expanded: new Set() };
   const metadataLimit = limit - itemBytes;
   const fitsMetadata = (candidate: HistoryViewSnapshot<RemoteMessage>) =>
-    historyValueBytes([[], candidate.details, candidate.expanded, candidate.nextCursor], metadataLimit) <= metadataLimit;
+    historyValueBytes([[], candidate.details, candidate.expanded, candidate.nextCursor], metadataLimit, 0, entrySizes) <= metadataLimit;
   if (metadataLimit > 0) {
     if (fitsMetadata(snapshot)) return full;
     if (snapshot.details.size > 0) {

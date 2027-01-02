@@ -23,6 +23,17 @@ export function workspaceEntryIdentity(info: BigIntStats): string {
   return `${info.dev}:${info.ino}:${info.birthtimeNs}`;
 }
 
+export function samePersistedWorkspaceIdentity(live: string, recorded: string | undefined): boolean {
+  if (!recorded) return false;
+  if (live === recorded) return true;
+  if (process.platform === 'win32') return false;
+  const liveParts = live.split(':');
+  const recParts = recorded.split(':');
+  if (liveParts.length !== 3 || recParts.length !== 3) return false;
+  return /^\d+$/.test(recParts[0]!) && /^[1-9]\d*$/.test(liveParts[1]!) &&
+    liveParts[1] === recParts[1] && liveParts[2] === recParts[2];
+}
+
 export async function directoryIdentity(dir: string): Promise<string> {
   const info = await entry(dir);
   if (!info?.isDirectory() || info.isSymbolicLink()) throw new Error('DIRECTORY_CHANGED');

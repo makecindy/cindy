@@ -494,7 +494,7 @@ describe('independent V2 relay', () => {
     await f.restart();
     expect((await f.client.request<{ delegations: unknown[] }>('GET', '/directory')).delegations).toHaveLength(accepted);
   });
-  it.each(['shared-task', 'provider-share'] as const)('persists %s membership and immediately fences revoked transport credentials', async kind => {
+  it.each(['shared-task', 'provider-share', 'device-share'] as const)('persists %s membership and immediately fences revoked transport credentials', async kind => {
     let at = Date.now();
     const actors = { 'Bearer unit-owner': { accountId: 'owner-account', deviceId: 'owner' },
       'Bearer unit-guest': { accountId: 'guest-account', deviceId: 'external-visitor' } };
@@ -527,6 +527,22 @@ describe('independent V2 relay', () => {
       const invite = await call('/shared-tasks/' + resourceId + '/invites', 'POST', {}, true);
       const joined = await call('/shared-tasks/join', 'POST', { invitation: invite.body.invitation, displayName: 'Unit guest' });
       expect(joined.body.status).toBe('joined'); memberId = joined.body.memberId;
+    } else if (kind === 'device-share') {
+      expect((await call('/device-shares', 'POST', { deviceName: 'Host' }, true, false)).status).toBe(401);
+      const created = await call('/device-shares', 'POST', { deviceName: 'Host' }, true);
+      expect(created.status).toBe(200);
+      resourceId = created.body.shareId;
+      const input = { invitation: created.body.invitation };
+      expect((await call('/device-shares/join', 'POST', input, true)).status).toBe(404);
+      const attempts = await Promise.all([call('/device-shares/join', 'POST', input), call('/device-shares/join', 'POST', input)]);
+      expect(attempts.map(a => a.status).sort()).toEqual([200, 404]);
+      const joined = attempts.find(a => a.status === 200)!.body;
+      expect(joined).toMatchObject({ shareId: resourceId, hostDeviceId: 'owner', guestSubject: 'guest-account', memberVersion: 1 });
+      memberId = joined.memberId;
+      expect((await call('/device-shares', 'GET', undefined, true)).body).toEqual({ shares: [joined] });
+      expect((await call('/device-shares/received', 'GET', undefined)).body).toEqual({ shares: [joined] });
+      expect((await call('/device-shares/' + resourceId + '/revoke', 'POST', {})).status).toBe(401);
+      expect((await call('/device-shares/received', 'GET', undefined, true)).body).toEqual({ shares: [] });
     } else {
       const revokedLink = await call('/provider-shares/links', 'POST', { providerId: 'unit-provider', providerLabel: 'Provider',
         deviceName: 'Host', identityCard: 'unit-verified-card' }, true);
@@ -565,15 +581,18 @@ describe('independent V2 relay', () => {
     const uplink = await guest.connect(); f.uplinks.push(uplink);
     const closed = once(uplink, 'close');
     const revoked = kind === 'shared-task' ? await call('/shared-tasks/' + resourceId + '/members/' + memberId + '/remove', 'POST', {}, true)
+      : kind === 'device-share' ? await call('/device-shares/' + resourceId + '/revoke', 'POST', {}, true)
       : await call('/provider-shares/members/' + memberId + '/pause', 'POST', {}, true);
     expect(revoked.status).toBe(200); expect(await closed).toEqual([4410, expect.any(String), undefined]);
     await expect(guest.directory()).rejects.toMatchObject({ code: 'GRANT_INVALID' });
     expect((await f.client.directory()).some(view => view.certificate.deviceId === 'owner')).toBe(true);
     await f.restart();
-    const rows = kind === 'shared-task' ? await call('/shared-tasks/' + resourceId, 'GET', undefined, true)
+    const rows = kind === 'device-share' ? await call('/device-shares/received', 'GET', undefined)
+      : kind === 'shared-task' ? await call('/shared-tasks/' + resourceId, 'GET', undefined, true)
       : await call('/provider-shares/received', 'GET', undefined);
     expect(rows.status).toBe(200);
     if (kind === 'shared-task') expect(rows.body.guests).toHaveLength(0);
+    else if (kind === 'device-share') expect(rows.body.shares).toEqual([]);
     else expect(rows.body.shares[0].status).toBe('paused');
     await expect(f.client.request('POST', '/grants', { delegation })).rejects.toMatchObject({ code: 'GRANT_INVALID' });
   });
@@ -1844,7 +1863,9 @@ describe('independent V2 relay', () => {
     cleanups.push(() => { ws.terminate(); });
     const messages = on(ws, 'message', { signal: AbortSignal.timeout(3_000) });
     try {
-      const { value: [hello] } = await messages.next();
+      const first = await messages.next();
+      if (first.done) throw new Error('Relay closed before hello');
+      const [hello] = first.value;
       expect(JSON.parse(hello.toString())).toMatchObject({ type: 'hello', relayProbe: true });
       ws.send('{"type":"relay-probe"}');
       for await (const [data] of messages) {

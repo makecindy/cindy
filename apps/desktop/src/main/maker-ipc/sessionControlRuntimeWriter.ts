@@ -16,7 +16,7 @@ import type {
 import { captureSessionRuntimeControlOwnerEpoch, getSessionRuntimeControlSnapshot,
   mergeSessionRuntimeProfilePatch, resolveSessionRuntimeAxes, type SessionRuntimeProfile } from './sessionRuntimeControl.js';
 import type { ReadUsableAgentDeviceProviders } from './sessionRuntimeAxisSettings.js';
-import { setSessionRuntimeHarness, stagedSelectionProfile } from './sessionRuntimeHarnessSelection.js';
+import { pendingHarnessRuntimeMutation, setSessionRuntimeHarness, stagedSelectionProfile } from './sessionRuntimeHarnessSelection.js';
 import type { ApplySessionRuntimeSelection, SessionRuntimeSelectionPorts } from './sessionRuntimeSelectionApply.js';
 import type { createReadSessionRuntimeProfiles } from './sessionRuntimeSelectionLanding.js';
 
@@ -141,7 +141,7 @@ export function createSessionControlRuntimeWriter<Kind extends EngineKind = Agen
       }
       return result;
     };
-    const runHarnessSwitch = async (switchPatch: typeof normalizedPatch) => keepAsTaskChoice(await setSessionRuntimeHarness<AgentKind | Kind>({
+    const runHarnessSwitch = async (switchPatch: typeof normalizedPatch, revisesSshSelection = false) => keepAsTaskChoice(await setSessionRuntimeHarness<AgentKind | Kind>({
       withSessionLock: withSendToSessionLock,
       ownerEpoch: captureSessionRuntimeControlOwnerEpoch,
       generation: (id) => getSessionRuntimeControlSnapshot(id).generation,
@@ -151,6 +151,7 @@ export function createSessionControlRuntimeWriter<Kind extends EngineKind = Agen
         ?? (builtinSourceOnly ? null : (await readAcpSessionRuntimeProfiles?.(id))?.effective)
         ?? null,
       resolve: async (profile, explicit) => {
+        if (revisesSshSelection) return profile;
         if (profile.agentKind === 'acp') {
           if (builtinSourceOnly) {
             throwIpcError('UNSUPPORTED_CAPABILITY', 'Plugin engines are unavailable for this built-in runtime control.');
@@ -172,11 +173,15 @@ export function createSessionControlRuntimeWriter<Kind extends EngineKind = Agen
                 ? await agentSwitchDeps.admitPluginEngineTarget(target)
                 : throwIpcError('UNSUPPORTED_CAPABILITY', 'Plugin engines are unavailable on this host'));
           if (explicit.fast) assertStandardSpeedHonored(profile.fastMode, admitted.fastMode);
+          const admittedEffort = isPluginEngineEffort(admitted.effort) ? (admitted.effort as Effort) : null;
+          if (explicit.effort && profile.effort !== null && admittedEffort !== profile.effort) {
+            throwIpcError('INVALID_PARAMS', 'target model runtime axes unavailable: effort-unavailable');
+          }
           return {
             ...profile,
             model: admitted.model,
             providerId: profile.providerId,
-            effort: isPluginEngineEffort(admitted.effort) ? (admitted.effort as Effort) : null,
+            effort: admittedEffort,
             fastMode: admitted.fastMode,
           };
         }
@@ -208,6 +213,43 @@ export function createSessionControlRuntimeWriter<Kind extends EngineKind = Agen
         const preserveBinding = Boolean(pickedKey) || (!changesRoute && (source === 'user' || previous)
           ? previous?.preserveModelGroupBinding === true
           : keepModelGroupBinding);
+        if (revisesSshSelection) {
+          const staged = agentSwitchPending.get(id);
+          const retainedThinking = staged?.model === profile.model && (staged.providerId ?? null) === profile.providerId
+            ? staged.thinking : undefined;
+          const response = await applySessionRuntimeSelection(
+            id,
+            profile.model,
+            profile.providerId,
+            {
+              effort: profile.effort, fastMode: profile.fastMode,
+              ...(retainedThinking !== undefined ? { thinking: retainedThinking } : {}),
+            },
+            {
+              source: 'user',
+              ...(source === 'user' ? {} : { runtimeSource: 'agent' as const }),
+              useStoredRoute: true,
+              sessionLockHeld: true,
+              deferWhileRunning: true,
+              beforeMutation,
+              assertSelectionCurrent,
+              effortExplicit: normalizedPatch.effort !== undefined,
+              fastExplicit: normalizedPatch.fastMode !== undefined,
+              ...(preserveBinding ? { preserveModelGroupBinding: true } : {}),
+              ...(pickedKey ? { modelGroupPickedKey: pickedKey } : {}),
+              routeChangeAttribution: { by: source === 'user' ? 'user' : 'agent', reason: 'explicit' },
+            },
+          );
+          if (response.superseded) return { sameEngineSuperseded: true };
+          if (runtimeSelectionRequiresModelWindowConfirmation(response)) {
+            throwIpcError('PRECONDITION_FAILED', 'model-window confirmation is required; runtime selection was not changed');
+          }
+          if (response.deferred) {
+            return { deferred: true, pendingMutation: response.pendingUntilSend ? null : getSessionRuntimeControlSnapshot(id).pending };
+          }
+          const effectiveProfile = (await readSessionRuntimeProfiles(id))?.effective;
+          return effectiveProfile ? { applied: true, effectiveProfile } : { sameEngineSuperseded: true };
+        }
         const switchResult = await performSessionAgentSwitch(agentSwitchDeps, {
           sessionId: id, targetAgentKind: profile.agentKind, model: profile.model,
           providerId: profile.providerId, effort: profile.effort, fastMode: profile.fastMode,
@@ -254,7 +296,8 @@ export function createSessionControlRuntimeWriter<Kind extends EngineKind = Agen
     const revisesStagedSelection = normalizedPatch.harness === undefined && normalizedPatch.agentDeviceId === undefined &&
       stagedSelectionProfile(agentSwitchPending.get(targetSessionId)) !== null;
     if (normalizedPatch.harness !== undefined || normalizedPatch.agentDeviceId !== undefined || revisesStagedSelection) {
-      return runHarnessSwitch(normalizedPatch);
+      return runHarnessSwitch(normalizedPatch, revisesStagedSelection &&
+        Boolean((await agentSwitchDeps.getSessionRow(targetSessionId))?.remoteHostId));
     }
     const profiles = await readSessionRuntimeProfiles(targetSessionId);
     if (beforeMutation) await beforeMutation();
@@ -334,7 +377,7 @@ export function createSessionControlRuntimeWriter<Kind extends EngineKind = Agen
           errorCode: 'CONFLICT',
           message: generationChanged
             ? 'session runtime generation changed; read it again before retrying'
-            : 'the task did not take this change: it is archived or deleted, or another runtime selection is already waiting for its next message; read it again before retrying',
+            : 'the task did not take this change: it is deleted, or another runtime selection is already waiting for its next message; read it again before retrying',
         };
       }
       await keepAsTaskChoice({ ok: true });
@@ -421,7 +464,7 @@ export function createSessionControlRuntimeWriter<Kind extends EngineKind = Agen
         errorCode: 'CONFLICT',
         message: generationChanged
           ? `session runtime generation changed; read it again before retrying`
-          : `the task did not take this change: it is archived or deleted, or another runtime selection is already waiting for its next message; read it again before retrying`,
+          : `the task did not take this change: it is deleted, or another runtime selection is already waiting for its next message; read it again before retrying`,
       };
     }
     if (runtimeSelectionRequiresModelWindowConfirmation(response)) {
@@ -440,7 +483,11 @@ export function createSessionControlRuntimeWriter<Kind extends EngineKind = Agen
       ...(response.deferred && response.pendingUntilSend ? { effectiveBoundary: 'next_send' as const } : {}),
       generation: response.generation ?? control.generation,
       effectiveProfile: control.effectiveOverride ?? profiles.effective,
-      pendingMutation: control.pending as SessionRuntimePendingProjection<AgentKind | Kind> | null,
+      pendingMutation: (control.pending ?? (response.pendingUntilSend
+        ? pendingHarnessRuntimeMutation(
+            agentSwitchPending.get(targetSessionId), control.generation, profiles.effective.agentDeviceId,
+          )
+        : null)) as SessionRuntimePendingProjection<AgentKind | Kind> | null,
     };
   };
   return async (input) => {

@@ -1,14 +1,18 @@
 // @vitest-environment jsdom
-import { useEffect } from 'react';
+import { Fragment as ReactFragment, StrictMode, cloneElement, forwardRef, useEffect } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { createMemoryRouter, MemoryRouter, Route, RouterProvider, Routes, useOutletContext } from 'react-router-dom';
+import { createMemoryRouter, MemoryRouter, Route, RouterProvider, Routes, useNavigate, useOutletContext } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createDefaultLayout, type Layout } from '../../../../shared/layoutTree';
+import type { InstalledGhost } from '../../../../shared/ghost';
+import { installedGhostStoragePart } from '../../../../shared/pluginIdentity';
 import type { SidebarTabWindowOpenRequest } from '../../../../shared/sidebarTabWindow';
+import type { TerminalExitEvent } from '../../../../shared/terminal-bridge';
 
 const noopUnsubscribe = () => () => {};
 const emptyArray: never[] = [];
+const sharedTasks = vi.hoisted(() => ({ enabled: false }));
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
@@ -16,7 +20,9 @@ vi.mock('react-i18next', () => ({
 }));
 
 vi.mock('@/components/ui/tooltip', () => ({
-  Tip: ({ children }: React.PropsWithChildren) => children,
+  Tip: forwardRef<HTMLElement, { children: React.ReactElement; text?: string; side?: string }>(
+    ({ children, text: _text, side: _side, ...props }, ref) => cloneElement(children, { ...props, ref } as React.Attributes),
+  ),
 }));
 
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({
@@ -24,7 +30,11 @@ vi.mock('@/components/ui/confirm-dialog-provider', () => ({
 }));
 
 vi.mock('@/components/sidebar/Sidebar', () => ({ Sidebar: () => null }));
-vi.mock('@/components/layout/ChromeActions', () => ({ ChromeActions: () => null }));
+vi.mock('@/components/layout/ChromeActions', async importOriginal => {
+  const actual = await importOriginal<typeof import('@/components/layout/ChromeActions')>();
+  return { ...actual, ChromeActions: (props: React.ComponentProps<typeof actual.ChromeActions>) =>
+    sharedTasks.enabled ? <actual.ChromeActions {...props} /> : null };
+});
 vi.mock('@/components/layout/BrowserWebviewPool', () => ({ BrowserWebviewPool: () => null }));
 vi.mock('@/components/layout/GlobalDropImportListener', () => ({ GlobalDropImportListener: () => null }));
 vi.mock('@/components/layout/CredentialStoreBanner', () => ({ CredentialStoreBanner: () => null }));
@@ -46,6 +56,7 @@ vi.mock('@/cindy-brain/PluginUiContributions', () => ({
 }));
 vi.mock('@/cindy-brain/useInstalledGhosts', () => ({
   readInstalledGhostsSnapshot: () => emptyArray,
+  useInstalledGhosts: () => terminalHarness.ghosts,
 }));
 vi.mock('@/layout/PanelDragController', () => ({ PanelDragController: () => null }));
 vi.mock('@/features/right-sidebar/TabDragController', () => ({
@@ -56,7 +67,12 @@ vi.mock('@/features/right-sidebar/TabDragController', () => ({
     ? <button type="button" onClick={() => onPopOut?.('preview-tab', { x: 30, y: 40 })}>Pop out preview</button>
     : null,
 }));
-vi.mock('@/features/right-sidebar/RightSidebarShell', () => ({ RightSidebarShell: () => null }));
+const terminalHarness = vi.hoisted(() => ({ enabled: false, focus: vi.fn(), ghosts: [] as InstalledGhost[] }));
+vi.mock('@/features/right-sidebar/RightSidebarShell', async (original) => {
+  const actual = await original<typeof import('@/features/right-sidebar/RightSidebarShell')>();
+  return { ...actual, RightSidebarShell: (props: React.ComponentProps<typeof actual.RightSidebarShell>) =>
+    terminalHarness.enabled ? <actual.RightSidebarShell {...props} /> : null };
+});
 vi.mock('@/features/right-sidebar/tabGroupPanes', () => ({ useTabGroupPanes: () => false }));
 vi.mock('@/features/right-sidebar/plugins/orca-workers/OrcaWorkersAttentionIcon', () => ({
   getOrcaWorkersAttentionLabelKey: () => 'orca.attention',
@@ -180,10 +196,14 @@ vi.mock('@/hooks/useCCSessions', async importOriginal => ({
   useCCSessionsAllStatuses: () => [{ id: 'task', title: 'Background task', source: 'desktop' }],
 }));
 vi.mock('@/hooks/useCloseWindowShortcut', () => ({ useCloseShortcutShellOwner: () => {} }));
-vi.mock('@/hooks/useAppShortcut', () => ({
-  useAppShortcut: () => {},
-  useAppShortcutDisplay: () => undefined,
-}));
+vi.mock('@/hooks/useAppShortcut', async (original) => {
+  const actual = await original<typeof import('@/hooks/useAppShortcut')>();
+  return {
+    useAppShortcut: (id: Parameters<typeof actual.useAppShortcut>[0], callback: Parameters<typeof actual.useAppShortcut>[1], options?: Parameters<typeof actual.useAppShortcut>[2]) =>
+      actual.useAppShortcut(id, (event) => terminalHarness.enabled && id === 'open-terminal' ? callback(event) : false, options),
+    useAppShortcutDisplay: () => undefined,
+  };
+});
 vi.mock('@/hooks/useHorizontalSwipeNavigation', () => ({
   useHorizontalSwipeNavigation: () => null,
 }));
@@ -192,6 +212,7 @@ vi.mock('@/hooks/useWallpaperSettings', () => ({
 }));
 vi.mock('@/contexts/AuthContext', () => ({
   useAuth: () => ({
+    isAuthenticated: sharedTasks.enabled,
     dataOwnerId: 'test-owner',
     dataOwnerRecoveryEpoch: 0,
     dataOwnerGeneration: 1,
@@ -216,9 +237,42 @@ vi.mock('@/layout/LayoutRoot', async () => {
 
 import { makerChatStore, type SessionStatusInfo } from '@/lib/makerChatStore';
 import { MainLayout } from '../MainLayout';
+import '@/features/right-sidebar/plugins/terminal';
+import { __resetGlobalTabsForTest, addGlobalPluginTab, getActiveGlobalTabId, requestRevealSessionTab, setActiveGlobalTabId, subscribeRevealSessionTab } from '@/features/right-sidebar/globalTabs';
+import { getGroupActiveTabId, setGroupActiveTabId, setTabGroup } from '@/features/right-sidebar/tabGroups';
+import { xtermEntries } from '@/features/right-sidebar/plugins/terminal/lib/xtermEntries';
+
+vi.mock('@xterm/xterm', () => ({
+  Terminal: class {
+    element?: HTMLElement;
+    textarea?: HTMLTextAreaElement;
+    cols = 80;
+    rows = 24;
+    constructor(public options: Record<string, unknown>) {}
+    loadAddon() {}
+    attachCustomKeyEventHandler() {}
+    open(slot: HTMLElement) {
+      this.element = document.createElement('div');
+      this.textarea = document.createElement('textarea');
+      this.textarea.setAttribute('aria-label', 'terminal input');
+      this.element.append(this.textarea);
+      slot.append(this.element);
+    }
+    focus() { terminalHarness.focus(); this.textarea?.focus(); }
+    onData() { return { dispose() {} }; }
+    write(_text: string, done?: () => void) { done?.(); }
+    buffer = { active: { viewportY: 0 } };
+    dispose() { this.element?.remove(); }
+  },
+}));
+vi.mock('@xterm/addon-fit', () => ({ FitAddon: class { fit() {} } }));
+vi.mock('@xterm/addon-web-links', () => ({ WebLinksAddon: class {} }));
+vi.mock('@xterm/addon-serialize', () => ({ SerializeAddon: class { serialize() { return ''; } } }));
 import { InvisibleWindowDragStrip } from '../windowDrag';
 import { _resetRsbWindowStateForTests } from '@/lib/rightSidebarWindowState';
 import { sharedTaskHostPeer } from '@cindy/device-link';
+import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { __resetRsbFractionMigrationForTests } from '@/hooks/useRightSidebarResize';
 import { _resetStore, ensureHydrated, getBucket, patchTabState } from '@/features/right-sidebar/store';
 import { toast } from '@/lib/toast';
@@ -241,8 +295,8 @@ function DraftNewChatScene({ deviceLinkDeviceId, sessionId }: { deviceLinkDevice
   useEffect(() => {
     setRightSidebarAvailable(true);
     if (sessionId) setRightSidebarSessionId(sessionId);
-    if (deviceLinkDeviceId) {
-      setRightSidebarWorkdir('/workspace/demo', null, deviceLinkDeviceId);
+    if (deviceLinkDeviceId || terminalHarness.enabled) {
+      setRightSidebarWorkdir('/workspace/demo', null, deviceLinkDeviceId ?? null);
     }
     return () => {
       setRightSidebarAvailable(false);
@@ -253,6 +307,7 @@ function DraftNewChatScene({ deviceLinkDeviceId, sessionId }: { deviceLinkDevice
     <div data-testid="draft-new-chat-shell" className="relative flex h-full w-full flex-col">
       <InvisibleWindowDragStrip />
       <main data-testid="create-agent-main">New chat content</main>
+      {terminalHarness.enabled && <><textarea aria-label="chat draft" /><button type="button">Other control</button></>}
     </div>
   );
 }
@@ -302,6 +357,13 @@ function installElectronApi(platform: 'win32' | 'darwin', layout: Layout = creat
   let currentLayout = layout;
   const stub = {
     platform,
+    terminal: {
+      create: vi.fn(async () => ({ shellId: 'zsh', shellDisplayName: 'zsh', pid: 1 })),
+      resize: vi.fn(async () => {}),
+      write: vi.fn(async () => {}),
+      onData: vi.fn(noopUnsubscribe),
+      onExit: vi.fn((_listener: (event: TerminalExitEvent) => void) => noopUnsubscribe()),
+    },
     getDeviceId: vi.fn(async () => 'local-device-id'),
     getFullscreenState: vi.fn(async () => false),
     getCrashDiagnosis: vi.fn(async () => null),
@@ -310,6 +372,7 @@ function installElectronApi(platform: 'win32' | 'darwin', layout: Layout = creat
     onDeepLinkNavigate: vi.fn(noopUnsubscribe),
     takePendingDeepLink: vi.fn(async () => null),
     onApplicationMenuCommand: vi.fn(noopUnsubscribe),
+    onRsbBrowserCommand: vi.fn(noopUnsubscribe),
     layout: {
       getStateSync: () => ({ layout: currentLayout }),
       onChanged: vi.fn(noopUnsubscribe),
@@ -356,24 +419,32 @@ async function mountDraftRoute(opts: {
   sessionId?: string;
 }) {
   const api = installElectronApi(opts.platform, opts.layout);
-  const view = render(
-    <MemoryRouter initialEntries={['/cc-agent/new']}>
+  const Wrapper = terminalHarness.enabled ? StrictMode : ReactFragment;
+  const route = (sessionId = opts.sessionId) => (
+    <Wrapper><MemoryRouter initialEntries={['/cc-agent/new']}>
       <Routes>
         <Route element={<MainLayout />}>
           <Route
             path="/cc-agent/new"
-            element={<DraftNewChatScene deviceLinkDeviceId={opts.deviceLinkDeviceId} sessionId={opts.sessionId} />}
+            element={<DraftNewChatScene deviceLinkDeviceId={opts.deviceLinkDeviceId} sessionId={sessionId} />}
           />
         </Route>
       </Routes>
-    </MemoryRouter>,
+    </MemoryRouter></Wrapper>
   );
+  const view = render(route());
   const trigger = await screen.findByTestId('right-sidebar-fixed-trigger');
-  return { view, trigger, api };
+  return { view, trigger, api, switchTask: (id: string) => view.rerender(route(id)) };
 }
 
 afterEach(() => {
   cleanup();
+  if (terminalHarness.enabled) Reflect.deleteProperty(HTMLElement.prototype, 'scrollTo');
+  terminalHarness.enabled = false;
+  terminalHarness.ghosts = [];
+  __resetGlobalTabsForTest();
+  xtermEntries.clear();
+  vi.restoreAllMocks();
   _resetStore();
   _resetRsbWindowStateForTests();
   __resetRsbFractionMigrationForTests();
@@ -727,6 +798,93 @@ describe('MainLayout session notifications across settings routes', () => {
   });
 });
 
+describe('MainLayout shared task reads across settings routes', () => {
+  const task = { sharedTaskId: 'share', sessionId: 'shared-session', ownerAccountId: 'host', hostDeviceId: 'host-device', title: 'Shared task', revision: 1 };
+  const peer = sharedTaskHostPeer(task.sharedTaskId, task.hostDeviceId);
+
+  afterEach(() => {
+    cleanup();
+    sharedTasks.enabled = false;
+    vi.useRealTimers();
+  });
+
+  async function openLayout() {
+    vi.useFakeTimers();
+    sharedTasks.enabled = true;
+    setDataOwnerGeneration('test-owner');
+    let offline = false;
+    let hostSession: ((state: { deviceId: string; connected: boolean }) => void) | undefined;
+    const lists = vi.fn();
+    const openLink = vi.fn(async (_peer: string) => { if (offline) throw new Error('[DEVICE_LINK_DEVICE_OFFLINE] DEVICE_OFFLINE'); });
+    const read = vi.fn(async (_peer: string, _channel: string, _args: unknown[]) => {
+      if (offline) throw new Error('[DEVICE_LINK_DEVICE_OFFLINE] DEVICE_OFFLINE');
+      return { id: task.sessionId, source: 'desktop' };
+    });
+    const deviceLink = {
+      openLink, invoke: read,
+      closeLink: vi.fn(async () => {}), subscribe: vi.fn(async () => {}), unsubscribe: vi.fn(async () => {}),
+      listDevices: vi.fn(async () => []), getStatus: vi.fn(async () => ({ status: 'online' })),
+      onStatusChanged: noopUnsubscribe, onPresenceChanged: noopUnsubscribe,
+      onPeerLinkReset: noopUnsubscribe, onPeerLinkReopened: noopUnsubscribe,
+      onSharedTaskHostSession: (listener: typeof hostSession) => { hostSession = listener; return () => { hostSession = undefined; }; },
+    };
+    Object.assign(installElectronApi('darwin'), {
+      deviceLink,
+      sharedTask: { account: vi.fn(async ({ action }: { action: string }) => {
+        if (action !== 'list') return [];
+        lists();
+        return [task];
+      }) },
+    });
+    let navigate!: ReturnType<typeof useNavigate>;
+    function Page() { navigate = useNavigate(); return null; }
+    render(
+      <MemoryRouter initialEntries={['/cc-agent/new']}>
+        <Routes><Route element={<MainLayout />}><Route path="*" element={<Page />} /></Route></Routes>
+      </MemoryRouter>,
+    );
+    const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+    await advance(0);
+    return {
+      lists, openLink, read, advance,
+      requests: () => openLink.mock.calls.length + read.mock.calls.length,
+      visit: (url: string) => act(async () => { navigate(url); await vi.advanceTimersByTimeAsync(0); }),
+      setHost: (connected: boolean) => act(async () => {
+        offline = !connected;
+        hostSession?.({ deviceId: peer, connected });
+        await vi.advanceTimersByTimeAsync(0);
+      }),
+    };
+  }
+
+  it('keeps backing off an offline host after a visit to settings', async () => {
+    const { lists, openLink, read, requests, advance, visit, setHost } = await openLayout();
+    expect([lists, openLink, read].map(call => call.mock.calls.length)).toEqual([1, 1, 1]);
+    await setHost(false);
+    await advance(10 * 60_000);
+    expect(read).toHaveBeenCalledTimes(5);
+    const before = requests();
+    await visit('/settings');
+    await advance(1_000);
+    await visit('/cc-agent/new');
+    await advance(10 * 60_000);
+    expect(requests() - before).toBe(2);
+    expect(openLink).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows a host that came back during settings without waiting for the backoff', async () => {
+    const { advance, visit, setHost } = await openLayout();
+    await setHost(false);
+    await advance(10 * 60_000);
+    await visit('/settings');
+    await setHost(true);
+    await visit('/cc-agent/new');
+    expect(remoteProjectsStore.getMergedRemoteSessions()).toEqual([
+      expect.objectContaining({ id: task.sessionId, deviceLinkConnectionStatus: 'connected' }),
+    ]);
+  });
+});
+
 it('surfaces the tab limit when a returned sidebar command cannot add a file tab in the main window', async () => {
   const sessionId = 'limit-task';
   const { api } = await mountDraftRoute({ platform: 'win32', sessionId });
@@ -765,4 +923,286 @@ it('surfaces the tab limit when a returned sidebar command cannot add a file tab
   expect(String(errorSpy.mock.calls[0][0])).toMatch(/RIGHT_SIDEBAR_TOO_MANY_TABS|tab limit|标签/);
   expect(getBucket(sessionId).tabs).toEqual(tabs);
   expect(getBucket(sessionId).activeTabId).toBe('follow-up');
+});
+
+async function mountTerminalShortcut() {
+  terminalHarness.enabled = true;
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  vi.stubGlobal('requestIdleCallback', (callback: IdleRequestCallback) => setTimeout(() => callback({ didTimeout: false, timeRemaining: () => 50 }), 0));
+  vi.stubGlobal('cancelIdleCallback', (id: number) => clearTimeout(id));
+  Object.defineProperty(HTMLElement.prototype, 'scrollTo', { configurable: true, value: vi.fn() });
+  vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(600);
+  vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(400);
+  const sessionId = 'terminal-shortcut-task';
+  const mounted = await mountDraftRoute({ platform: 'darwin', sessionId });
+  const chat = screen.getByRole('textbox', { name: 'chat draft' });
+  const shortcut = () => fireEvent.keyDown(document.activeElement!, { key: '`', code: 'Backquote', ctrlKey: true });
+  chat.focus();
+  return { ...mounted, chat, shortcut, sessionId };
+}
+
+it('refocuses the existing terminal once under StrictMode', async () => {
+  const { api, chat, shortcut, sessionId } = await mountTerminalShortcut();
+  await act(async () => { shortcut(); });
+  const terminal = await screen.findByRole('textbox', { name: 'terminal input' });
+  await waitFor(() => expect(document.activeElement).toBe(terminal));
+
+  chat.focus();
+  terminalHarness.focus.mockClear();
+  await act(async () => { shortcut(); });
+  await waitFor(() => expect(document.activeElement).toBe(terminal));
+  expect(terminalHarness.focus).toHaveBeenCalledOnce();
+  expect(api.terminal.create).toHaveBeenCalledOnce();
+  expect(getBucket(sessionId).tabs.filter((tab) => tab.kind === 'terminal')).toHaveLength(1);
+  expect(api.terminal.write).not.toHaveBeenCalled();
+});
+
+async function coverTerminalWithPinnedTab() {
+  const ghost: InstalledGhost = {
+    dir: '/fixture/pinned', enabled: true, approval: { state: 'legacy-unapproved' },
+    manifest: { schemaVersion: 2, id: 'terminal-pinned', name: 'Pinned panel', version: '1.0.0', kind: 'chip', entry: 'index.js', mainView: { html: 'index.html' } },
+  };
+  terminalHarness.ghosts = [ghost];
+  let pinnedId = '';
+  await act(async () => {
+    pinnedId = addGlobalPluginTab(installedGhostStoragePart(ghost), { groupId: 'right', ghost })!.id;
+    setActiveGlobalTabId(pinnedId);
+  });
+  expect(getActiveGlobalTabId()).toBe(pinnedId);
+  return pinnedId;
+}
+
+it('reveals the terminal in its own group before the shortcut frame checks visibility', async () => {
+  const { chat, shortcut, sessionId } = await mountTerminalShortcut();
+  await act(async () => { shortcut(); });
+  const terminal = await screen.findByRole('textbox', { name: 'terminal input' });
+  await waitFor(() => expect(document.activeElement).toBe(terminal));
+  const terminalId = getBucket(sessionId).activeTabId!;
+  const pinnedId = await coverTerminalWithPinnedTab();
+  await act(async () => { setGroupActiveTabId('left', sessionId, 'other-group-tab'); });
+  const isFocusable = () => xtermEntries.get(terminalId)?.terminal.element?.parentElement?.dataset.terminalShortcut === terminalId;
+  expect(isFocusable()).toBe(false);
+  const visibleAtReveal = vi.fn(() => isFocusable());
+  const unsubscribe = subscribeRevealSessionTab(visibleAtReveal);
+  try {
+    chat.focus();
+    await act(async () => { shortcut(); });
+    expect(visibleAtReveal).toHaveBeenCalledExactlyOnceWith(sessionId, terminalId);
+    expect(visibleAtReveal).toHaveReturnedWith(false);
+    await waitFor(() => expect(document.activeElement).toBe(terminal));
+    expect(getActiveGlobalTabId()).toBeNull();
+    expect(getGroupActiveTabId('right', sessionId)).toBe(terminalId);
+    expect(getGroupActiveTabId('left', sessionId)).toBe('other-group-tab');
+  } finally {
+    unsubscribe();
+  }
+});
+
+it.each(['waiting for the route', 'retrying a busy route'])(
+  'keeps the pin and user focus when clicking elsewhere while %s',
+  async mode => {
+    const { api, chat, shortcut, sessionId } = await mountTerminalShortcut();
+    await act(async () => { shortcut(); });
+    const terminal = await screen.findByRole('textbox', { name: 'terminal input' });
+    await waitFor(() => expect(document.activeElement).toBe(terminal));
+    const terminalId = getBucket(sessionId).activeTabId!;
+    const pinnedId = await coverTerminalWithPinnedTab();
+    chat.focus();
+    terminalHarness.focus.mockClear();
+    api.rightSidebarWindow.sendCommand.mockClear();
+    const route = Promise.withResolvers<string>();
+    if (mode === 'retrying a busy route') api.rightSidebarWindow.sendCommand.mockResolvedValueOnce('busy');
+    api.rightSidebarWindow.sendCommand.mockReturnValueOnce(route.promise);
+
+    await act(async () => { shortcut(); });
+    expect(api.rightSidebarWindow.sendCommand).toHaveBeenCalledOnce();
+    const other = screen.getByRole('button', { name: 'Other control' });
+    fireEvent.pointerDown(other);
+    other.focus();
+    fireEvent.click(other);
+    expect(document.activeElement).toBe(other);
+    await act(async () => { route.resolve('attached'); });
+    await waitFor(() => expect(api.rightSidebarWindow.sendCommand).toHaveBeenCalledTimes(mode === 'retrying a busy route' ? 2 : 1));
+    for (let frame = 0; frame < 3; frame++) {
+      await act(async () => { await new Promise<void>((resolve) => requestAnimationFrame(() => resolve())); });
+    }
+
+    expect(getActiveGlobalTabId()).toBe(pinnedId);
+    expect(document.activeElement).toBe(other);
+    expect(terminalHarness.focus).not.toHaveBeenCalled();
+    expect(api.terminal.create).toHaveBeenCalledOnce();
+    expect(getBucket(sessionId).tabs.filter(tab => tab.kind === 'terminal').map(tab => tab.id)).toEqual([terminalId]);
+  },
+);
+
+it('ignores generic reveal notifications and retains the restart control after exit', async () => {
+  const { api, chat, shortcut, sessionId } = await mountTerminalShortcut();
+  await act(async () => { shortcut(); });
+  const terminal = await screen.findByRole('textbox', { name: 'terminal input' });
+  await waitFor(() => expect(document.activeElement).toBe(terminal));
+  const terminalId = getBucket(sessionId).activeTabId!;
+  chat.focus();
+  await act(async () => { requestRevealSessionTab(sessionId, terminalId); });
+  expect(document.activeElement).toBe(chat);
+  expect(api.terminal.onExit).toHaveBeenCalled();
+
+  await act(async () => {
+    for (const [onExit] of api.terminal.onExit.mock.calls) {
+      onExit({ id: terminalId, exit: { code: 1, signal: null } });
+    }
+  });
+  const restart = await screen.findByRole('button', { name: 'rightSidebar.terminal.restart' });
+  expect(restart).toBeTruthy();
+  terminalHarness.focus.mockClear();
+  await act(async () => { shortcut(); });
+  await act(async () => { await new Promise<void>((resolve) => requestAnimationFrame(() => resolve())); });
+  expect(document.activeElement).toBe(chat);
+  expect(terminalHarness.focus).not.toHaveBeenCalled();
+});
+
+it('cancels late focus after a click, a task switch or a newer shortcut and leaves detached routing to its window', async () => {
+  const { api, chat, shortcut, sessionId, switchTask, view } = await mountTerminalShortcut();
+  await act(async () => { shortcut(); });
+  const terminal = await screen.findByRole('textbox', { name: 'terminal input' });
+  await waitFor(() => expect(document.activeElement).toBe(terminal));
+  const frame = async () => { await act(async () => { await new Promise<void>((resolve) => requestAnimationFrame(() => resolve())); }); };
+  chat.focus();
+  terminalHarness.focus.mockClear();
+  const first = Promise.withResolvers<string>();
+  api.rightSidebarWindow.sendCommand.mockReturnValueOnce(first.promise);
+  await act(async () => { shortcut(); });
+  const other = screen.getByRole('button', { name: 'Other control' });
+  fireEvent.pointerDown(other);
+  other.focus();
+  await act(async () => { first.resolve('attached'); });
+  await frame();
+  expect(document.activeElement).toBe(other);
+  expect(terminalHarness.focus).not.toHaveBeenCalled();
+
+  const old = Promise.withResolvers<string>();
+  api.rightSidebarWindow.sendCommand.mockReturnValueOnce(old.promise);
+  chat.focus();
+  await act(async () => { shortcut(); });
+  await act(async () => { shortcut(); });
+  await frame();
+  expect(terminalHarness.focus).toHaveBeenCalledOnce();
+  await act(async () => { old.resolve('attached'); });
+  await frame();
+  expect(terminalHarness.focus).toHaveBeenCalledOnce();
+
+  const waiting = Promise.withResolvers<string>();
+  api.rightSidebarWindow.sendCommand.mockReturnValueOnce(waiting.promise);
+  chat.focus();
+  await act(async () => { shortcut(); });
+  await act(async () => { switchTask('another-task'); });
+  await act(async () => { waiting.resolve('attached'); });
+  await frame();
+  expect(terminalHarness.focus).toHaveBeenCalledOnce();
+  expect(getBucket(sessionId).tabs.filter((tab) => tab.kind === 'terminal')).toHaveLength(1);
+  expect(getBucket('another-task').tabs).toHaveLength(0);
+
+  api.rightSidebarWindow.sendCommand.mockResolvedValueOnce('routed');
+  await act(async () => { shortcut(); });
+  await frame();
+  expect(api.rightSidebarWindow.sendCommand).toHaveBeenLastCalledWith({ command: { type: 'open-terminal', sessionId: 'another-task' }, allowOpen: true, userInitiated: true });
+  expect(getBucket('another-task').tabs).toHaveLength(0);
+  expect(api.rightSidebarWindow.open).not.toHaveBeenCalled();
+  view.unmount();
+  await frame();
+  expect(terminalHarness.focus).toHaveBeenCalledOnce();
+});
+
+it('reopens a collapsed terminal once and invalidates pending focus on pointer interaction or unmount', async () => {
+  const { api, trigger, chat, shortcut, view } = await mountTerminalShortcut();
+  await act(async () => { shortcut(); });
+  const terminal = await screen.findByRole('textbox', { name: 'terminal input' });
+  await waitFor(() => expect(document.activeElement).toBe(terminal));
+  fireEvent.click(trigger.querySelector('button')!);
+  await waitFor(() => expect(trigger.querySelector('button')?.getAttribute('aria-expanded')).toBe('false'));
+  chat.focus();
+  terminalHarness.focus.mockClear();
+  await act(async () => { shortcut(); });
+  await waitFor(() => expect(trigger.querySelector('button')?.getAttribute('aria-expanded')).toBe('true'));
+  await act(async () => { await new Promise<void>((resolve) => requestAnimationFrame(() => resolve())); });
+  expect(document.activeElement).toBe(chat);
+  expect(terminalHarness.focus).not.toHaveBeenCalled();
+  expect(api.terminal.create).toHaveBeenCalledOnce();
+
+  const frames = new Map<number, FrameRequestCallback>();
+  let id = 0;
+  vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+    frames.set(++id, callback);
+    return id;
+  });
+  vi.stubGlobal('cancelAnimationFrame', (frame: number) => frames.delete(frame));
+  chat.focus();
+  terminalHarness.focus.mockClear();
+  await act(async () => { shortcut(); });
+  const pending = id;
+  expect(frames.has(pending)).toBe(true);
+  const other = screen.getByRole('button', { name: 'Other control' });
+  fireEvent.pointerDown(other);
+  other.focus();
+  await act(async () => { frames.get(pending)?.(performance.now()); });
+  frames.delete(pending);
+  expect(document.activeElement).toBe(other);
+
+  chat.focus();
+  await act(async () => { shortcut(); });
+  expect(frames.has(id)).toBe(true);
+  view.unmount();
+  expect(frames.has(id)).toBe(false);
+  expect(terminalHarness.focus).not.toHaveBeenCalled();
+});
+
+it.each(['waiting for the route', 'retrying a busy route'])(
+  'still opens one terminal after a pointer interaction while %s',
+  async (mode) => {
+    const { api, shortcut, sessionId, trigger } = await mountTerminalShortcut();
+    const pending = Promise.withResolvers<string>();
+    api.rightSidebarWindow.sendCommand.mockReturnValueOnce(mode === 'retrying a busy route' ? Promise.resolve('busy') : pending.promise);
+    await act(async () => { shortcut(); });
+    const other = screen.getByRole('button', { name: 'Other control' });
+    fireEvent.pointerDown(other);
+    other.focus();
+    await act(async () => { pending.resolve('attached'); });
+    await waitFor(() => expect(trigger.querySelector('button')?.getAttribute('aria-expanded')).toBe('true'));
+    await waitFor(() => expect(api.terminal.create).toHaveBeenCalledOnce());
+    expect(getBucket(sessionId).tabs.filter((tab) => tab.kind === 'terminal')).toHaveLength(1);
+    expect(api.rightSidebarWindow.sendCommand).toHaveBeenCalledTimes(mode === 'retrying a busy route' ? 2 : 1);
+  },
+);
+
+it('focuses a new terminal from the add menu after the menu restores focus to its trigger', async () => {
+  const { api, shortcut } = await mountTerminalShortcut();
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 200, 40));
+  await act(async () => { shortcut(); });
+  const original = await screen.findByRole('textbox', { name: 'terminal input' });
+  await waitFor(() => expect(document.activeElement).toBe(original));
+
+  const add = screen.getByRole('button', { name: 'rightSidebar.tabs.addAria' });
+  fireEvent.pointerDown(add, { button: 0, ctrlKey: false, pointerType: 'mouse' });
+  const item = await screen.findByRole('menuitem', { name: 'rightSidebar.tabs.kinds.terminal' });
+  const frames = new Map<number, FrameRequestCallback>();
+  let frameId = 0;
+  vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+    frames.set(++frameId, callback);
+    return frameId;
+  });
+  vi.stubGlobal('cancelAnimationFrame', (id: number) => frames.delete(id));
+
+  await act(async () => {
+    item.focus();
+    fireEvent.click(item);
+  });
+  await waitFor(() => expect(api.terminal.create).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(document.activeElement).toBe(add));
+  const terminal = screen.getByRole('textbox', { name: 'terminal input' });
+  expect(terminal).not.toBe(original);
+  await act(async () => {
+    for (const [id, callback] of [...frames]) {
+      if (frames.delete(id)) callback(performance.now());
+    }
+  });
+  expect(document.activeElement).toBe(terminal);
 });

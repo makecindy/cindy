@@ -47,7 +47,7 @@ import type { chatServerWorkspaces } from './chatServerWorkspaces.js';
 import { downloadTaskAttachments as readTaskAttachments, settleBounded, settledValues, TURN_DOWNLOAD_CONCURRENCY } from './chatTaskAttachments.js';
 import { createGroupAssistantTasks, formatGroupRequest, GroupAssistantTaskStartError } from './groupAssistantTask.js';
 import { GROUP_TEAMMATE_HANDOFF_GUIDANCE } from './groupCollaborationSkillContent.js';
-import { requestRepository, type GroupProjectFolders } from './groupProjectFolder.js';
+import { requestRepositories, type GroupProjectFolders } from './groupProjectFolder.js';
 import { createGroupTaskCards, type GroupTaskCardsDeps } from './groupTaskCards.js';
 import { formatGroupTaskName } from './groupTaskNaming.js';
 import { createChatExecutionPlans } from './chatExecutionPlans.js';
@@ -794,11 +794,14 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       .catch(() => [] as Message[]);
     const otherMessages = thread.filter(m => m.threadRootId === rootId && m.id !== source.id && !m.deleted && m.origin === 'user'
       && m.author.kind === 'human' && m.authorId !== ports.selfId && (card.threadSeenSeq === undefined || BigInt(m.seq) > BigInt(card.threadSeenSeq)));
-    const others = contextLines(s, otherMessages, TASK_CONTEXT_MESSAGES, agentTaskContextOptions(TASK_CONTEXT_TOTAL_CHARS));
-    const visibleOthers = contextLines(s, otherMessages, TASK_CONTEXT_MESSAGES);
     const quote = readBotGroupQuote(source.content);
     const quoted = quote ? await readMessage(s.room.id, quote.messageId).catch(() => undefined) : undefined;
     const original = availableQuotedOriginal(quoted, source);
+    const agentQuoteLine = original ? quotedLine(original, { full: true }) : undefined;
+    const agentOtherMessages = original ? otherMessages.filter(m => m.id !== original.id) : otherMessages;
+    const othersBudget = Math.max(0, TASK_CONTEXT_TOTAL_CHARS - (agentQuoteLine?.length ?? 0));
+    const others = contextLines(s, agentOtherMessages, TASK_CONTEXT_MESSAGES, agentTaskContextOptions(othersBudget));
+    const visibleOthers = contextLines(s, otherMessages, TASK_CONTEXT_MESSAGES);
     const legacyAttachment = !source.replyToId && !original && quoted?.threadRootId === null
       ? availableQuotedOriginal(quoted, { ...source, threadRootId: null }) : undefined;
     const attachmentSource = original ?? legacyAttachment;
@@ -815,9 +818,8 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       others.lines.push(capabilityLine);
       visibleOthers.lines.push(capabilityLine);
     }
-    if (original) {
-      const includedFull = others.included.some(m => m.id === original.id) && !others.truncatedIds.has(original.id);
-      others.lines.unshift(quotedLine(original, { full: !includedFull }));
+    if (original && agentQuoteLine) {
+      others.lines.unshift(agentQuoteLine);
       visibleOthers.lines.unshift(quotedLine(original));
     }
     const message = formatGroupRequest({ words, heading: t('bots.groupChat.task.othersSaid'), background: others.lines });
@@ -915,7 +917,8 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     targetThreadRootId: execution.target_thread_root_id,
   });
   async function assistantRequestBackground(s: Snapshot, source: Message, sessionId: string, delivered: string | undefined,
-    quotes: ReturnType<typeof executionQuotes>, threadRootId: string | null) {
+    quotes: ReturnType<typeof executionQuotes>, threadRootId: string | null,
+    quoteReserve?: { excludedMessageId?: string; reservedChars: number }) {
     const isTopicRoot = threadRootId !== null && threadRootId === source.id;
     const page = isTopicRoot ? [] : await api<Message[]>(`/conversations/${s.room.id}/messages?${threadRootId ? `threadRootId=${id.parse(threadRootId)}&` : ''}limit=50&before=${BigInt(source.seq)}`);
     const ownAnswer = (m: Message) => m.content.some(block => {
@@ -926,9 +929,13 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       && !m.deleted && m.origin !== 'system' && (delivered === undefined || BigInt(m.seq) > BigInt(delivered)) && !ownAnswer(m));
     const root = threadRootId && !isTopicRoot && delivered === undefined ? await readMessage(s.room.id, threadRootId) : undefined;
     const rootList = root && !root.deleted && root.origin !== 'system' ? [root] : [];
-    const rootContext = contextLines(s, rootList, 1, agentTaskContextOptions(TASK_CONTEXT_TOTAL_CHARS));
-    const repliesBudget = Math.max(0, TASK_CONTEXT_TOTAL_CHARS - rootContext.usedChars);
-    const replies = contextLines(s, messages, TASK_CONTEXT_MESSAGES - rootContext.lines.length, agentTaskContextOptions(repliesBudget));
+    const excludedId = quoteReserve?.excludedMessageId;
+    const agentRootList = excludedId ? rootList.filter(m => m.id !== excludedId) : rootList;
+    const agentMessages = excludedId ? messages.filter(m => m.id !== excludedId) : messages;
+    const totalBudget = Math.max(0, TASK_CONTEXT_TOTAL_CHARS - (quoteReserve?.reservedChars ?? 0));
+    const rootContext = contextLines(s, agentRootList, 1, agentTaskContextOptions(totalBudget));
+    const repliesBudget = Math.max(0, totalBudget - rootContext.usedChars);
+    const replies = contextLines(s, agentMessages, TASK_CONTEXT_MESSAGES - rootContext.lines.length, agentTaskContextOptions(repliesBudget));
     const visibleRoot = contextLines(s, rootList, 1);
     const visibleReplies = contextLines(s, messages, TASK_CONTEXT_MESSAGES - visibleRoot.lines.length);
     const quote = readBotGroupQuote(source.content);
@@ -938,17 +945,12 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     const visibleMessages = [...visibleRoot.included, ...visibleReplies.included];
     const omitted = replies.omitted ? [t('bots.groupChat.assistant.earlierOmitted')] : [];
     const visibleOmitted = visibleReplies.omitted ? [t('bots.groupChat.assistant.earlierOmitted')] : [];
-    const truncatedIds = new Set([...rootContext.truncatedIds, ...replies.truncatedIds]);
-    const fullMessageIds = new Set(
-      [...rootContext.included, ...replies.included].filter(m => !truncatedIds.has(m.id)).map(m => m.id),
-    );
     return {
       rootTitleText: await quotes.titleSubject(root),
       attachmentSources: [...visibleRoot.included, ...[...visibleReplies.included].reverse()].filter(m => m.id !== quote?.messageId),
       visibleBackground: [...visibleOmitted, ...visibleLines.filter((_, i) => visibleMessages[i].id !== quote?.messageId)],
       heading: t(`bots.groupChat.assistant.${threadRootId ? first ? 'threadRecent' : 'threadNew' : first ? 'groupRecent' : 'groupNew'}`),
       background: [...omitted, ...recentLines],
-      fullMessageIds,
     };
   }
   function mentionableTeammates(snapshot: Snapshot, speakerId: string) {
@@ -1030,20 +1032,30 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       if (!live() || run.settlement) throw new Error('STALE_EXECUTOR');
       const threadRootId = effectiveThreadRootId(s.room, execution, source) ?? undefined;
       const task = await assistantTasks.forRequest(s.room, () => running.get(execution.id) === run && !run.settlement, threadRootId,
-        source.authorId === ports.selfId && !source.maskAttribution ? requestRepository(bodyText(source)) : null, titleSubject);
+        source.authorId === ports.selfId && !source.maskAttribution ? requestRepositories(bodyText(source)) : null, titleSubject);
       if (!live()) throw new Error('STALE_EXECUTOR');
       if (task.sessionChanged) changed(roomId);
       const sessionId = task.sessionId;
       const scope = threadRootId ?? 'main';
-      const { heading, background, visibleBackground, attachmentSources, rootTitleText, fullMessageIds } = await assistantRequestBackground(s, source, sessionId, task.delivered[scope], quotes, threadRootId ?? null);
       const quote = readBotGroupQuote(source.content);
       const quotedMessage = quote ? availableQuotedOriginal((await quotes.read(quote.messageId)).message, source) : undefined;
       if (!live() || run.settlement) throw new Error('STALE_EXECUTOR');
-      if (quotedMessage) {
-        background.unshift(quotedLine(quotedMessage, { full: !fullMessageIds.has(quotedMessage.id) }));
-      } else if (!source.threadRootId && quote?.excerpt) {
-        background.unshift(t('bots.groupChat.assistant.replyingTo').replaceAll('{{name}}', () => quote.authorName).replaceAll('{{text}}', () => quote.excerpt));
-      }
+      const agentQuoteLine = quotedMessage
+        ? quotedLine(quotedMessage, { full: true })
+        : (!source.threadRootId && quote?.excerpt)
+          ? t('bots.groupChat.assistant.replyingTo').replaceAll('{{name}}', () => quote.authorName).replaceAll('{{text}}', () => quote.excerpt)
+          : undefined;
+      const { heading, background, visibleBackground, attachmentSources, rootTitleText } = await assistantRequestBackground(
+        s,
+        source,
+        sessionId,
+        task.delivered[scope],
+        quotes,
+        threadRootId ?? null,
+        agentQuoteLine ? { excludedMessageId: quotedMessage?.id, reservedChars: agentQuoteLine.length } : undefined,
+      );
+      if (!live() || run.settlement) throw new Error('STALE_EXECUTOR');
+      if (agentQuoteLine) background.unshift(agentQuoteLine);
       selectReplyQuote(run, s.members, source, quotedMessage, [], threadRootId ?? null, activeRoster(s));
       const explicitAttachments = [source, ...(quotedMessage ? [quotedMessage] : [])];
       const { attachments, explicitDownloadFailed, explicitLimitReached } = await downloadTaskAttachments(
@@ -1231,7 +1243,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         const followsProject = !localBotSettings || localBotSettings.projectMode === 'follow';
         const folder = followsProject
           ? await projectFolders.forWork(s.room, { botId: bot.id,
-            request: source && source.authorId === ports.selfId && !source.maskAttribution ? requestRepository(bodyText(source)) : null,
+            request: source && source.authorId === ports.selfId && !source.maskAttribution ? requestRepositories(bodyText(source)) : null,
             isCurrent: () => current() && running.get(execution.id) === run })
           : { dir: null, continueConversation: false };
         let projectDir = folder.dir;

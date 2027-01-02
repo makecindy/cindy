@@ -12,6 +12,7 @@ import {
 import { Button } from '@/components/ui/button';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerIdCurrent } from '@/contexts/dataOwnerGeneration';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import { watchScreenLock } from '@/hooks/screenLock';
 import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
 import {
   canProbeModelCatalogTransport,
@@ -52,13 +53,18 @@ export function SharedProviderGroupStatus({
     let queuedTransportRecovery = false;
     let needsTransportRecovery = false;
     let requestRevision = 0;
+    let refreshOwed = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const owner = getDataOwnerGeneration();
     const transportDeviceId = modelCatalogTransportDeviceId(deviceId);
     const primaryTransport = requiresPrimaryDeviceLink(deviceId);
     const current = () => !cancelled && isDataOwnerIdCurrent(owner);
+    const lock = watchScreenLock(() => {
+      if (refreshOwed) void reload();
+    });
     const handleRevoked = () => {
       requestRevision += 1;
+      refreshOwed = false;
       needsTransportRecovery = true;
       queuedReload = false;
       queuedTransportRecovery = false;
@@ -81,6 +87,7 @@ export function SharedProviderGroupStatus({
     const reload = async () => {
       if (!current() || pending || !isVisible()) return;
       clearTimeout(timer);
+      refreshOwed = false;
       queuedReload = false;
       queuedTransportRecovery = false;
       const rev = ++requestRevision;
@@ -137,7 +144,10 @@ export function SharedProviderGroupStatus({
           } else {
             setLoading(false);
             if (!compact && isVisible() && (!primaryTransport || !needsTransportRecovery)) {
-              timer = setTimeout(() => void reload(), REFRESH_MS);
+              timer = setTimeout(() => {
+                if (lock.locked()) refreshOwed = true;
+                else void reload();
+              }, REFRESH_MS);
             }
           }
         }
@@ -207,6 +217,7 @@ export function SharedProviderGroupStatus({
     return () => {
       cancelled = true;
       clearTimeout(timer);
+      lock.stop();
       offStatus?.();
       offReopened?.();
       offControl?.();

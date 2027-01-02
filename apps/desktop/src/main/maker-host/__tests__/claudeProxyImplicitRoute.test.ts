@@ -35,6 +35,7 @@ import {
   createModelRoutingTransform,
   setClaudeProxyGatewayKeyReader,
   setClaudeProxySessionIdResolver,
+  trackClaudeRequestSession,
 } from '../anthropic-compat-proxy-host';
 import {
   setCustomProviderKeyReader,
@@ -49,6 +50,8 @@ import { BUNDLED_CATALOG, buildRegistry, buildUserProvider, mergeDiscoveredRunti
 import { clearSessionProvider, setSessionProvider } from '../session-provider-store';
 import { buildPiNativeProvidersFromConfigs } from '../pi-native-catalog';
 import { registerPiProxySession } from '../pi-proxy-session-auth';
+import { withCopilotAutoModel } from '../copilot-account-url.js';
+import { bindPoolExecutionRoute } from '../../subscription-accounts/session.js';
 import {
   readClaudeSessionRoute,
   resetClaudeSessionRouteRegistryForTest,
@@ -101,6 +104,55 @@ describe('cc routingTransform — ①.5 隐式来源路由 (智谱 glm-5.3 裸 i
     setProviderViewsReader(async () => []);
     clearSessionProvider('sess-race');
     resetClaudeSessionRouteRegistryForTest();
+  });
+
+  it.each([false, true])('routes saved Pi Copilot Auto and fixed models (pooled = %s)', async pooled => {
+    const session = 'fixture-copilot-auto';
+    const upstream = 'https://api.business.githubcopilot.com';
+    const catalog = { data: [{ id: 'fixture-copilot-fixed', auto: true,
+      capabilities: { type: 'chat', limits: { max_context_window_tokens: 32_000, max_output_tokens: 4096 } },
+      supported_endpoints: ['/responses'] }] };
+    const models = withCopilotAutoModel(parseModelsListResponse(catalog, upstream + '/models')!, catalog);
+    const config: CustomProviderConfig = {
+      id: session, name: 'Copilot', auth: { method: 'oauth', oauth: providerPresetOAuth('github-copilot')! },
+      runtimes: { pi: { baseUrl: upstream, catalogPresetId: 'github-copilot', wireProtocol: 'openai-chat',
+        models: mergeDiscoveredRuntimeModels([], models) } },
+    };
+    const provider = buildUserProvider(config);
+    setCustomProviders([provider]);
+    setOAuthTokenReader(() => 'fixture-account');
+    const selected = pooled ? 'fixture-pool' : provider.id;
+    setSessionProvider(session, selected);
+    const unregister = registerPiProxySession(session, 'fixture-secret', () => provider.id);
+    const unbind = pooled ? bindPoolExecutionRoute(session, {
+      providerId: selected, connectionId: provider.id, assertCurrent() {},
+      logicalModel: wireModel => wireModel, captureTurnRejection: () => undefined,
+    }) : undefined;
+    try {
+      const loopback = 'http://127.0.0.1:12345';
+      const { providers } = buildPiNativeProvidersFromConfigs([config], () => null, undefined, undefined,
+        { ...BUNDLED_CATALOG, providers: [provider] }, loopback);
+      expect(providers[0].models.find(model => model.id === 'auto')).toMatchObject({
+        api: 'openai-responses', baseUrl: loopback, contextWindow: 32_000, maxTokens: 4096,
+      });
+      const ctx = ctxWith({ 'x-cindy-pi-session-id': session, 'x-cindy-pi-session-token': 'fixture-secret',
+        'x-cindy-pi-provider-id': provider.id }, '/responses');
+      const decision = await transform({ model: 'auto', input: 'hello' }, ctx);
+      expect(decision?.localHandler).toBeTypeOf('function');
+      const fixed = await transform({ model: 'fixture-copilot-fixed', input: 'hello' }, ctx);
+      expect(fixed?.localHandler).toBeUndefined();
+      expect(fixed?.upstreamOverride).toBe(upstream);
+      expect(outbound).not.toHaveBeenCalled();
+      expect(decision?.dispatchGenerationValid?.()).toBe(true);
+      const finish = providerRoute.beginProviderRouteMutation(provider.id);
+      finish.commit();
+      finish();
+      expect(decision?.dispatchGenerationValid?.()).toBe(false);
+    } finally {
+      unbind?.();
+      unregister();
+      clearSessionProvider(session);
+    }
   });
 
   it.each(['openai-chat', 'openai-responses', 'google-generative-ai'] as const)('selects the Claude translation handler for a saved %s connection', wireProtocol => {
@@ -457,6 +509,44 @@ describe('cc routingTransform — ①.5 隐式来源路由 (智谱 glm-5.3 裸 i
       expect(retry).toMatchObject({ upstreamOverride: ZHIPU_UPSTREAM });
     },
   );
+
+  it('refuses a request from a closed task instead of picking a provider by model name', async () => {
+    const send = (sdkSessionId: string) => transform({ model: 'glm-5.3' }, ctxWith({ 'x-claude-code-session-id': sdkSessionId, 'x-api-key': 'sk-gw' }));
+    const refusal = async (sdkSessionId: string) => {
+      const writeHead = vi.fn();
+      const end = vi.fn();
+      await (await send(sdkSessionId))?.localHandler?.({ res: { writeHead, end } } as never);
+      return [writeHead.mock.calls[0]?.[0], end.mock.calls[0] && JSON.parse(end.mock.calls[0][0]).error.code];
+    };
+    const first = trackClaudeRequestSession('sdk-closed');
+    const second = trackClaudeRequestSession('sdk-closed');
+    first();
+    first();
+    expect(await send('sdk-closed')).toMatchObject({ upstreamOverride: ZHIPU_UPSTREAM });
+    second();
+    expect(await refusal('sdk-closed')).toEqual([403, 'task_closed']);
+    expect(await send('sdk-started-by-a-script')).toMatchObject({ upstreamOverride: ZHIPU_UPSTREAM });
+
+    const reopened = trackClaudeRequestSession('sdk-closed');
+    expect(await send('sdk-closed')).toMatchObject({ upstreamOverride: ZHIPU_UPSTREAM });
+    reopened();
+    setSessionProvider('sess-race', 'zhipu-plan');
+    setClaudeProxySessionIdResolver(() => 'sess-race');
+    expect(await send('sdk-closed')).toMatchObject({ upstreamOverride: ZHIPU_UPSTREAM });
+  });
+
+  it('keeps refusing closed tasks however many close, and forgets them once their process is long gone', async () => {
+    const start = Date.now();
+    const now = vi.spyOn(Date, 'now').mockReturnValue(start);
+    const refused = async (sdkSessionId: string) => Boolean((await transform({ model: 'glm-5.3' },
+      ctxWith({ 'x-claude-code-session-id': sdkSessionId, 'x-api-key': 'sk-gw' })))?.localHandler);
+    for (let i = 0; i < 3_000; i++) trackClaudeRequestSession(`sdk-many-${i}`)();
+    expect(await refused('sdk-many-0')).toBe(true);
+    now.mockReturnValue(start + 10 * 60_000);
+    trackClaudeRequestSession('sdk-later')();
+    expect(await refused('sdk-many-0')).toBe(false);
+    expect(await refused('sdk-later')).toBe(true);
+  });
 
   it('session resolver failure is not an unbound request and cannot borrow gateway credentials (#3631)', async () => {
     setClaudeProxySessionIdResolver(() => { throw new Error('session lookup unavailable'); });

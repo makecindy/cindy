@@ -12,6 +12,7 @@ import { useTranslation } from 'react-i18next';
 import { Text } from '@/components/AppText';
 import { MainWindowOptionButton, StatusDot } from '@/components/MobilePrimitives';
 import { mobileInteractionStyles } from '@/components/mobileInteractionStyles';
+import { deviceInformationCardBorder } from '@/device-link/deviceInformationStyles';
 import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import {
   fontWeight,
@@ -471,9 +472,5 @@ const makeStyles = (colors: ThemeColors) =>
     disabledItem: {
       opacity: 0.5,
     },
-    standaloneCardChrome: {
-      borderColor: colors.border,
-      borderRadius: radius.container,
-      borderWidth: StyleSheet.hairlineWidth,
-    },
+    standaloneCardChrome: deviceInformationCardBorder(colors),
   });

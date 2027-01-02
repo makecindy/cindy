@@ -1,4 +1,4 @@
-import { TELEGRAM_DEFAULT_BEHAVIOR, type DiscordIM, type TelegramIM } from '@cindy/im';
+import { isDiscordLaneAdmitted, TELEGRAM_DEFAULT_BEHAVIOR, type DiscordIM, type TelegramIM } from '@cindy/im';
 import type { BotImConnectionRecord } from '../../../shared/botImConnection.js';
 import { IM_DEFAULT_EFFORT_OVERRIDES, IM_DEFAULT_SETTINGS } from '../../../shared/imDefaultSettings.js';
 import type { createBotImTransports } from '../hostCore.js';
@@ -30,7 +30,10 @@ export const WECOM_CONFIG: ImOrchestratorConfig = {
 };
 
 type Bind<T> = (im: T, config: ImOrchestratorConfig, options: {
-  instanceKey: string; companionBotId: string; inboundSource: 'teammate';
+  instanceKey: string;
+  companionBotId: string;
+  inboundSource: 'teammate';
+  guestFallbackAllowed?: (botContextId: string, chatId: string) => boolean;
 }) => ImOrchestrator;
 
 export function createBotImTransport(record: BotImConnectionRecord, bots: ReturnType<typeof createBotImTransports>, adapters: {
@@ -55,7 +58,14 @@ export function createBotImTransport(record: BotImConnectionRecord, bots: Return
           return { ...TELEGRAM_DEFAULT_BEHAVIOR, ...(groupActivation ? { groupActivation } : {}) };
         },
       });
-      return { kind: channel, im, orchestrator: adapters.telegram(im, TELEGRAM_ORCHESTRATOR_CONFIG, options) };
+      return {
+        kind: channel,
+        im,
+        orchestrator: adapters.telegram(im, TELEGRAM_ORCHESTRATOR_CONFIG, {
+          ...options,
+          guestFallbackAllowed: (_botId, chatId) => im.groupApprovalOf(chatId) === 'approved',
+        }),
+      };
     }
     case 'feishu': {
       const im = bots.createBotFeishuIM(prefix, id);
@@ -64,7 +74,7 @@ export function createBotImTransport(record: BotImConnectionRecord, bots: Return
       }) };
     }
     case 'wecom': {
-      const im = bots.createBotWecomIM(prefix);
+      const im = bots.createBotWecomIM(prefix, id);
       return { kind: channel, im, orchestrator: wireWecomOrchestrator(im, WECOM_CONFIG, options) };
     }
     case 'dingtalk': {
@@ -73,9 +83,24 @@ export function createBotImTransport(record: BotImConnectionRecord, bots: Return
     }
     case 'discord': {
       const im = bots.createBotDiscordIM(prefix, {
+        connectionId: id,
         channelAccess: { read: () => read()?.discordChannelAccess ?? { channels: [] } },
       });
-      return { kind: channel, im, orchestrator: adapters.discord(im, DISCORD_ORCHESTRATOR_CONFIG, options) };
+      return {
+        kind: channel,
+        im,
+        orchestrator: adapters.discord(im, DISCORD_ORCHESTRATOR_CONFIG, {
+          ...options,
+          guestFallbackAllowed: (_botId, chatId) => {
+            const [guildId, channelId] = chatId.split('/');
+            return Boolean(
+              guildId
+              && channelId
+              && isDiscordLaneAdmitted(read()?.discordChannelAccess ?? { channels: [] }, { guildId, channelId, threadId: '' }, false),
+            );
+          },
+        }),
+      };
     }
   }
 }

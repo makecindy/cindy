@@ -9,7 +9,7 @@ import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { acquireHostAdmission } from '@cindy/maker-core/handover-gate';
 import { commitVolatileAppSession, getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../../../../desktop/src/main/appSessionState.js';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
-import { configureUserDataDir } from '../../../../desktop/src/main/userDataPath.js';
+import { configureAppDataDir, configureUserDataDir } from '../../../../desktop/src/main/userDataPath.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../../desktop/src/main/localDb/client/current.js';
 import { createDbClientForHandle } from '../../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import * as schema from '../../../../desktop/src/main/localDb/schema.js';
@@ -38,6 +38,7 @@ async function fixture(t: TestContext, options: {
 } = {}) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'm8-action-')));
   configureUserDataDir(root);
+  configureAppDataDir(root);
   commitVolatileAppSession('cloud', 'A', true);
   const home = botProfileDir(ownerScopedUserDataPath(), 'bot');
   const workspace = path.join(home, 'workspace');
@@ -287,7 +288,7 @@ test('deletion cancels only the pending workspace move of the committed companio
   assert.equal(fs.existsSync(target), false);
 });
 
-test('an offline delete removes only its project schedules and finishes the environment inside that project lock', async t => {
+test('an offline delete removes the workspace schedules and finishes the environment inside that project lock', async t => {
   const f = await fixture(t, { scheduler: 'started' });
   f.addSchedules();
   let guarded = 0, waited = false;
@@ -295,7 +296,7 @@ test('an offline delete removes only its project schedules and finishes the envi
   f.state.finish = async check => {
     check();
     guarded++;
-    assert.deepEqual(f.schedules().map(row => row.id), ['manual', 'peer'], 'finishes after its project schedules are gone');
+    assert.deepEqual(f.schedules().map(row => row.id), ['peer'], 'finishes after the workspace schedules are gone');
     concurrent = f.host.deleteCompanionProjectSchedules(f.workspace).finally(() => { waited = true; });
     for (let turn = 0; turn < 20; turn++) await new Promise(resolve => setImmediate(resolve));
     assert.equal(waited, false, 'another change to this project waits for the finish');
@@ -303,7 +304,7 @@ test('an offline delete removes only its project schedules and finishes the envi
   assert.equal((await f.run()).status, 'deleted');
   await concurrent;
   assert.equal(guarded, 1);
-  assert.deepEqual(f.schedules(), [{ id: 'manual', dir: f.workspace }, { id: 'peer', dir: f.other }]);
+  assert.deepEqual(f.schedules(), [{ id: 'peer', dir: f.other }]);
   assert.deepEqual(f.effects.slice(5), ['tasks-deleted', 'finish-s:deleted', 'retire-bot', 'environment', 'memory', 'recent', 'wallpaper', 'delete', 'notify-bot']);
   assert.equal(fs.existsSync(f.workspace), false);
 });
@@ -365,7 +366,7 @@ test('a failed environment finish after its schedules are removed is reported as
   const result = await f.run();
   assert.equal(result.status, 'deleted');
   assert.ok(result.warnings?.includes('IMPORTED_ENVIRONMENT_CLEANUP_PENDING'), JSON.stringify(result));
-  assert.deepEqual(f.schedules().map(row => row.id), ['manual', 'peer']);
+  assert.deepEqual(f.schedules(), [{ id: 'peer', dir: f.other }]);
   assert.deepEqual(f.effects.slice(5), ['tasks-deleted', 'finish-s:deleted', 'retire-bot', 'memory', 'recent', 'wallpaper', 'delete', 'notify-bot']);
 });
 
@@ -469,13 +470,13 @@ test('an active companion whose project cannot carry a personal schedule stays a
   assert.equal((await f.run('pause')).status, 'paused');
 });
 
-test('deleting without keeping after that refusal removes the files as chosen and hides nothing elsewhere', async t => {
+test('deleting without keeping after that refusal removes the workspace files and schedules', async t => {
   const f = await keepingProject(t, [['a-project', 'project'], ['b-personal', 'user', 'plugin-account']]);
   await assert.rejects(f.run('delete', { keepLocalProject: true }), /SCHEDULE_UNSUPPORTED:plugin-account/);
   assert.equal((await f.run()).status, 'deleted');
   assert.equal(fs.existsSync(f.home), false);
   assert.equal(fs.existsSync(f.retained), false);
-  assert.deepEqual(f.placed(), [['b-personal', 'workspace']]);
+  assert.deepEqual(f.placed(), []);
 });
 
 function officialSettings(root: string, onAdmit: () => void = () => {}) {

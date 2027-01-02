@@ -9,6 +9,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { readHostEndpoint, requestHostStop } from '../control.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
+import type { runFeishuProbe } from '../test-support/real-host-feishu-mcp-probe.js';
 import { esmImportSpecifier } from '../test-support/esm-import-specifier.js';
 import {
   LOCAL_OWNER,
@@ -25,7 +26,7 @@ const probeLoader = fileURLToPath(
   new URL('../test-support/real-host-im-mcp-probe-loader.ts', import.meta.url),
 );
 
-test('real apps/host/src/main.ts serve mounts cindy_wechat, cindy_discord, cindy_telegram_bot, exposes wechat toolset, and executes tool list/call against fake channels', { timeout: 240_000 }, async (context) => {
+test('real apps/host/src/main.ts serve mounts the WeChat, Discord, Telegram, Feishu and group history tools and runs them against fake channels', { timeout: 240_000 }, async (context) => {
   const t = lifoCleanup(context);
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-real-host-im-mcps-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -148,7 +149,7 @@ test('real apps/host/src/main.ts serve mounts cindy_wechat, cindy_discord, cindy
     pickDialog: async () => ({ canceled: true, filePaths: [] }),
   });
 
-  for (const serverName of ['cindy_wechat', 'cindy_discord', 'cindy_telegram_bot']) {
+  for (const serverName of ['cindy_wechat', 'cindy_discord', 'cindy_telegram_bot', 'cindy_feishu_bot', 'cindy_group_history']) {
     const res = await client.invoke('maker:mcp:custom:update', [{
       id: serverName,
       name: serverName,
@@ -197,6 +198,7 @@ test('real apps/host/src/main.ts serve mounts cindy_wechat, cindy_discord, cindy
     providerNames: string[];
     wechat: { tools: string[]; sendOk: { isError: boolean }; guestDenied: { isError: boolean }; sent: Array<{ peerId: string; text: string }> };
     discord: { tools: string[]; listInnerOk: boolean; sendOk: { isError: boolean }; editDenied: { isError: boolean; body: { errorCode?: string } }; postsCount: number };
+    feishu: Awaited<ReturnType<typeof runFeishuProbe>>;
     telegram: { enabledForTelegram: boolean; enabledForDesktop: boolean; tools: string[]; chatOk: { isError: boolean }; sendOk: { isError: boolean }; pinDenied: { isError: boolean; body: { errorCode?: string } }; calls: Array<{ method: string }> };
   };
   assert.equal(probe.ok, true, JSON.stringify(probe));
@@ -227,6 +229,37 @@ test('real apps/host/src/main.ts serve mounts cindy_wechat, cindy_discord, cindy
   assert.equal(probe.telegram.pinDenied.isError, true);
   assert.equal(probe.telegram.pinDenied.body.errorCode, 'PERMISSION_DENIED');
   assert.deepEqual(probe.telegram.calls.map((c) => c.method), ['getChat', 'sendMessage']);
+
+  const { feishu } = probe;
+  assert.ok(feishu.mounted, JSON.stringify(feishu));
+  assert.equal(feishu.verdict, 'connected');
+  assert.deepEqual([feishu.enabledBefore, feishu.enabledAfter], [true, true]);
+  for (const name of ['call_api', 'get_chat', 'get_message', 'interactive_card', 'send_file', 'send_markdown', 'send_text', 'set_reaction']) {
+    assert.ok(feishu.toolNames.includes(name), name);
+  }
+  for (const call of [feishu.reply, feishu.file, feishu.reaction, feishu.api, feishu.notice, feishu.found]) {
+    assert.equal(call.isError, false, call.raw);
+  }
+  assert.deepEqual(feishu.beforeLane, []);
+  assert.deepEqual(feishu.lane.map(({ method, path: route }) => `${method} ${route}`), [
+    'POST /open-apis/im/v1/messages/om_trigger/reply',
+    'POST /open-apis/im/v1/files',
+    'POST /open-apis/im/v1/messages',
+    'POST /open-apis/im/v1/messages/om_trigger/reactions',
+    'GET /open-apis/im/v1/chats/oc_group',
+  ]);
+  assert.match(feishu.lane[0].body, /real-host-feishu-reply/);
+  assert.match(feishu.lane[1].body, /fixture report/);
+  assert.equal(feishu.fileDenied.body.errorCode, 'PERMISSION_DENIED');
+  assert.equal(feishu.afterTurn.body.errorCode, 'NO_ACTIVE_FEISHU_SCOPE');
+  assert.deepEqual(feishu.noticeRequests.map(({ path: route }) => route), ['/open-apis/im/v1/messages']);
+  assert.match(feishu.noticeRequests[0].body, /ou_owner[\s\S]*real-host-feishu-notice|real-host-feishu-notice[\s\S]*ou_owner/);
+  assert.deepEqual(feishu.linked, [{ sessionId: 'real-host-im-probe-session' }]);
+  assert.equal(feishu.noAccess.body.errorCode, 'NO_ACTIVE_IM_SCOPE');
+  assert.match(feishu.found.raw, /in this group/);
+  assert.doesNotMatch(feishu.found.raw, /another group/);
+  assert.match(feishu.otherGroup.raw, /PERMISSION_DENIED/);
+  assert.equal(feishu.image.body.imageCount, 1, feishu.image.raw);
 
   await client.close();
   await requestHostStop(profileDir);

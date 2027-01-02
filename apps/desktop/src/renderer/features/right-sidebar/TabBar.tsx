@@ -694,6 +694,7 @@ function TabPill({
     >
       <button
         type="button"
+        data-browser-shortcut-tab={active && tab.kind === 'web-browser' ? tab.id : undefined}
         onClick={onActivate}
         className="flex items-center gap-1.5 max-w-[160px]"
       >

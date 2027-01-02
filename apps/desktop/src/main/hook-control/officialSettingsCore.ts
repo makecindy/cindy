@@ -35,6 +35,7 @@ const NEUTRAL_PROVIDER_DISPLAY_NAMES: Record<NeutralHookProvider, string> = {
   discord: 'Discord',
   wecom: 'WeCom',
   dingtalk: 'DingTalk',
+  taptap: 'TapTap',
 };
 
 export function requireNeutralProvider(payload: unknown): NeutralHookProvider {
@@ -43,7 +44,7 @@ export function requireNeutralProvider(payload: unknown): NeutralHookProvider {
     typeof p.provider !== 'string' ||
     !Object.prototype.hasOwnProperty.call(NEUTRAL_PROVIDER_DISPLAY_NAMES, p.provider)
   ) {
-    throwIpcError('INVALID_PARAMS', 'provider must be telegram, x, feishu, discord, wecom or dingtalk');
+    throwIpcError('INVALID_PARAMS', 'provider must be telegram, x, feishu, discord, wecom, dingtalk or taptap');
   }
   return p.provider as NeutralHookProvider;
 }

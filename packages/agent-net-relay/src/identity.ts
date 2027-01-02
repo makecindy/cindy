@@ -161,7 +161,7 @@ export function createDelegation(
     issuerCertificate,
     ...(input.scope ? { scope: input.scope } : {}),
   };
-  if (input.scope && !delegationScopeValid(input.scope)) throw new Error('INVALID_DELEGATION_SCOPE');
+  if ((input.kind === 'device-share' || input.scope !== undefined) && !delegationScopeValid(input.scope)) throw new Error('INVALID_DELEGATION_SCOPE');
   return { ...unsigned, signature: signature(identity.signingPrivateKey, delegationPayload(unsigned)) };
 }
 export function verifyDelegation(root: string, value: unknown, now = Date.now()): value is Delegation {

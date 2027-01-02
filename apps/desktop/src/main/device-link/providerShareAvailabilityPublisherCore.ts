@@ -14,12 +14,15 @@ import type { ResolvedProviderGroupMember as ProviderGroupResolvedMember } from 
 import {
   classifyStandbySyncFailure,
   clearStandbyDisabledConvergence,
+  clearStandbyOwnerQuotaReadFailure,
   clearStandbyPublishedPolicy,
   expectedErrorsForStandbyProbe,
   getStandbyPublishedPolicy,
   isStandbyDisabledConverged,
   markStandbyDisabledConverged,
+  recordStandbyOwnerQuotaReadFailure,
   setStandbyPublishedPolicy,
+  standbyOwnerQuotaKey,
   standbyPublishBackoff,
 } from './providerShareAvailabilityBackoff.js';
 import { isShareAvailabilityNotFoundError } from './providerShareAvailabilityErrorsCore.js';
@@ -80,14 +83,38 @@ const MODEL_METADATA_FIELDS = ['supportsToolCalls', 'reasoningRequired', 'suppor
   'thinkingToggle', 'effortsUnknown', 'defaultEnabled', 'group', 'mode', 'family', 'icon', 'status', 'modalities',
   'contextWindowMax', 'contextWindowVerified'] as const;
 
+function ownerQuotaErrorCode(error: unknown): string {
+  if (!error || typeof error !== 'object') return 'UNKNOWN';
+  const code = (error as { code?: unknown }).code;
+  return typeof code === 'string' && /^[A-Z0-9_]{1,64}$/.test(code) ? code : 'UNKNOWN';
+}
+
 export function createShareAvailabilityPublisher(ports: ShareAvailabilityPublisherPorts): (shares: readonly ProviderShareOwned[]) => Promise<void> {
   function approvals(share: ProviderShareOwned) {
     return ports.reshares().filter(record => record.shareId === share.shareId && record.state === 'approved');
   }
 
-  function grantsFor(share: ProviderShareOwned, source: ProviderView) {
+  function ownerQuotaAllows(providerId: string, publishKey: string, shareId: string): boolean {
+    const quotaKey = standbyOwnerQuotaKey(publishKey, shareId, providerId);
+    try {
+      const allowed = ports.ownerQuotaAllows(providerId);
+      clearStandbyOwnerQuotaReadFailure(quotaKey);
+      return allowed;
+    } catch (error) {
+      if (error instanceof ProviderShareScopeChangedError) throw error;
+      if (recordStandbyOwnerQuotaReadFailure(quotaKey)) {
+        ports.log.warn('shared standby owner quota unreadable', {
+          providerId,
+          code: ownerQuotaErrorCode(error),
+        });
+      }
+      return false;
+    }
+  }
+
+  function grantsFor(share: ProviderShareOwned, source: ProviderView, publishKey: string) {
     const approved = approvals(share);
-    if (!approved.length || !source.connected || !ports.ownerQuotaAllows(share.providerId)) return [];
+    if (!approved.length || !source.connected || !ownerQuotaAllows(share.providerId, publishKey, share.shareId)) return [];
     const models = remoteInvocationModels(source).models;
     const ids = [...new Set((['claude-code', 'codex', 'pi'] as const).flatMap(kind =>
       (models[kind] ?? []).filter(model => !model.disabled && model.availability !== 'requires_payment').map(model => model.id)))];
@@ -237,7 +264,7 @@ export function createShareAvailabilityPublisher(ports: ShareAvailabilityPublish
           if (reshareSupported) {
             policy.reshareExecutors = policy.executors.filter(target => target.reshare);
             policy.executors = policy.executors.filter(target => !target.reshare);
-            policy.reshareGrants = grantsFor(share, source);
+            policy.reshareGrants = grantsFor(share, source, key);
           }
           policy.members = share.members.flatMap(member => {
             if (member.status !== 'active') return [];

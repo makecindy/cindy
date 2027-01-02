@@ -2,10 +2,11 @@ import { codexAccountState } from '../../maker-host/codex-account-auth.desktop.j
 vi.mock('../../maker-host/codex-account-auth.desktop.js', () => ({ codexAccountState: vi.fn() }));
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-const poolState = vi.hoisted(() => ({ models: null as null | [], connected: false }));
+const poolState = vi.hoisted(() => ({ models: null as null | [], connected: false, retained: false }));
 vi.mock('../../subscription-accounts/runtime.js', () => ({
   readSubscriptionPoolCodexModels: () => poolState.models,
-  hasConnectedSubscriptionPool: () => poolState.connected,
+  hasConnectedSubscriptionPool: (_id: string, options?: { retainUnreachable?: boolean }) =>
+    poolState.connected || (options?.retainUnreachable === true && poolState.retained),
 }));
 import type { Provider } from '@cindy/model-providers';
 
@@ -23,7 +24,7 @@ import { hasGrokOAuthLogin } from '../../maker-host/grok-oauth-login.desktop.js'
 import { effectiveXdGatewayBaseUrl } from '../../model-access/effectiveEndpoint.js';
 import { readCustomProviderKey } from '../../secrets/providerSecretStore.js';
 
-import { hasOneshotProviderCredential } from '../oneshotProviderUsability';
+import { hasAuxiliaryRoutingCredential, hasOneshotProviderCredential } from '../oneshotProviderUsability';
 
 function provider(over: Partial<Provider> & { id: string }): Provider {
   return {
@@ -40,6 +41,7 @@ function provider(over: Partial<Provider> & { id: string }): Provider {
 beforeEach(() => {
   poolState.models = null;
   poolState.connected = false;
+  poolState.retained = false;
   vi.mocked(readClaudeApiKey).mockReset();
   vi.mocked(hasChatgptOneshotReadiness).mockReset();
   vi.mocked(readCachedGenericOAuthAccessToken).mockReset();
@@ -57,6 +59,15 @@ describe('hasOneshotProviderCredential · 内置四家', () => {
     poolState.connected = false;
     vi.mocked(hasChatgptOneshotReadiness).mockReturnValue(true);
     expect(hasOneshotProviderCredential(p, 'codex')).toBe(false);
+  });
+  it('keeps an unreachable subscription usable for auxiliary routing only', () => {
+    const p = provider({ id: 'pool-a', subscriptionPool: 'openai', auth: { method: 'oauth' } });
+    poolState.models = [];
+    poolState.retained = true;
+    expect(hasOneshotProviderCredential(p, 'codex')).toBe(false);
+    expect(hasAuxiliaryRoutingCredential(p, 'codex')).toBe(true);
+    poolState.retained = false;
+    expect(hasAuxiliaryRoutingCredential(p, 'codex')).toBe(false);
   });
   it('xd:key 与端点都要在', () => {
     vi.mocked(readClaudeApiKey).mockReturnValue('k');

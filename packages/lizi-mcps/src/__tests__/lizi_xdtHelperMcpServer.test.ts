@@ -2383,7 +2383,13 @@ it('keeps the control directory compact and reports gaps and invalid continuatio
     expect((root.domains as unknown[]).length).toBe(13);
     expect(JSON.stringify(root).length).toBeLessThan(2500);
     expect(await read({ key: 'mobile.preferences' })).toMatchObject({ control: { availability: 'not_exposed', operations: [] } });
-    expect(await read({ key: 'teammates.profile' })).toMatchObject({ control: { availability: 'unavailable_in_context', operations: [] } });
+    const buddySettings = await read({ toolQuery: '伙伴性格与工作规则' });
+    expect((buddySettings.items as Array<{ key: string }>)[0]?.key).toBe('teammates.profile');
+    expect(await read({ key: 'teammates.profile' })).toMatchObject({ control: {
+      availability: 'unavailable_in_context', operations: [], notes: expect.stringMatching(
+        /桌面端：.*右上角「设置」→「性格与说话习惯」。iOS \/ Android：.*「伙伴设置」→「资料与性格」.*鸿蒙端.*没有直接编辑 AGENTS\.md.*勿提供应用级「个性化」链接/,
+      ),
+    } });
     expect(await read({ key: 'native.set_current_session_title' })).toMatchObject({ control: { operations: [expect.objectContaining({ name: 'set_current_session_title' })] } });
     const entries = await client.listTools();
     expect(entries.tools.find(tool => tool.name === 'list_tools')?.description).not.toContain('send_to_session');
@@ -2740,6 +2746,24 @@ describe('cindy_helper groups progressive tools', () => {
       expect(described.tool?.name).toBe('search_group_messages');
       expect(described.tool?.inputSchema).toMatchObject({ type: 'object' });
 
+      for (const toolName of ['send_group_message', 'reply_group_thread']) {
+        const attachmentTool = parsePayload(
+          await client.callTool({ name: 'list_tools', arguments: { name: toolName } }),
+        ) as {
+          ok: boolean;
+          tool?: {
+            name: string;
+            description?: string;
+            inputSchema?: { properties?: { attachments?: { description?: string } } };
+          };
+        };
+        expect(attachmentTool.ok).toBe(true);
+        expect(attachmentTool.tool?.description).toContain('用户在私聊里发的文件可直接传它的本机路径');
+        expect(attachmentTool.tool?.inputSchema?.properties?.attachments?.description).toContain(
+          '用户在私聊里发的文件本机路径',
+        );
+      }
+
       const call = async (name: string, args: Record<string, unknown>) =>
         parsePayload(await client.callTool({ name: 'call_tool', arguments: { name, args } }));
       const image = 'cindy-media://blobs/' + 'a'.repeat(64) + '.png';
@@ -2819,6 +2843,46 @@ describe('cindy_helper groups progressive tools', () => {
       const pluginId = 'c' + 'a'.repeat(24);
       expect(await call('send_group_message', { group_id: SAMPLE_GROUP_ID, plugin_id: pluginId, as_teammate: true }))
         .toMatchObject({ ok: true, echoed: { groupId: SAMPLE_GROUP_ID, pluginId, text: '', asTeammate: true } });
+      expect(
+        await call('send_group_message', {
+          group_id: SAMPLE_GROUP_ID,
+          attachments: ['charts/report.png', 'cindy-media://blobs/' + 'a'.repeat(64) + '.png'],
+          as_teammate: true,
+        }),
+      ).toMatchObject({
+        ok: true,
+        echoed: {
+          callerSessionId: 'session-alpha',
+          groupId: SAMPLE_GROUP_ID,
+          text: '',
+          attachments: ['charts/report.png', 'cindy-media://blobs/' + 'a'.repeat(64) + '.png'],
+          asTeammate: true,
+        },
+      });
+      expect(
+        await call('reply_group_thread', {
+          target_message_id: SAMPLE_MSG_ID,
+          attachments: ['summary.pdf'],
+          as_teammate: true,
+        }),
+      ).toMatchObject({
+        ok: true,
+        echoed: {
+          callerSessionId: 'session-alpha',
+          targetMessageId: SAMPLE_MSG_ID,
+          text: '',
+          attachments: ['summary.pdf'],
+          asTeammate: true,
+        },
+      });
+      expect(await call('send_group_message', { group_id: SAMPLE_GROUP_ID })).toMatchObject({
+        ok: false,
+        errorCode: 'INVALID_PARAMS',
+      });
+      expect(await call('reply_group_thread', { target_message_id: SAMPLE_MSG_ID })).toMatchObject({
+        ok: false,
+        errorCode: 'INVALID_PARAMS',
+      });
       expect(await call('reply_group_thread', { target_message_id: SAMPLE_MSG_ID, plugin_id: pluginId, text: '试试这个', as_teammate: true }))
         .toMatchObject({ ok: true, echoed: { targetMessageId: SAMPLE_MSG_ID, pluginId, text: '试试这个', asTeammate: true } });
       expect(

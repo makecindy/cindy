@@ -79,6 +79,7 @@ export interface RegionScreenshotSessionDeps {
   windows: readonly SnapshotWindow[];
   lastRegions: ReadonlyMap<number, RegionRect>;
   topInsets?: ReadonlyMap<number, number>;
+  onBeforeResultClose?: (action: RegionScreenshotAction) => void;
   onResult: (result: RegionScreenshotResult) => void;
   openEditor?: (image: RegionScreenshotBitmap, display: Display, selection: RegionRect) => boolean;
   openRecording?: (bytes: Uint8Array<ArrayBuffer>, format: RegionRecordingFormat, display: Display) => boolean;
@@ -790,6 +791,7 @@ export class RegionScreenshotSession {
       ? resolveScreenshotTranslationLanguage(readScreenshotTranslationPreference(), getResolvedMainLocale()) : undefined;
     this.exporting = true;
     log.info('screenshot exported', { action, width: bitmap.width, height: bitmap.height });
+    this.deps.onBeforeResultClose?.(action);
     this.close();
     this.deps.onResult({ action, image, display, selection, ...(target ? { translationLanguage: target } : {}) });
     return true;

@@ -1,9 +1,11 @@
 import { requestDrainFailure, type HostRequestDrain } from './agent/hostStopCore.ts';
 import { runOwnerBoundary, type OwnerBoundaryStop } from './agent/owner-boundary.ts';
 
+export const MAC_SHUTDOWN_CUT_REQUESTS_MS = 500;
+
 export async function finishHostShutdown(boundary: OwnerBoundaryStop,
   server: {
-    stopAccepting(handoff: Promise<void>, options?: { readonly requestGraceMs?: number }): Promise<HostRequestDrain>;
+    stopAccepting(handoff: Promise<void>, options?: { readonly requestGraceMs?: number; readonly cutRequestsAfterMs?: number }): Promise<HostRequestDrain>;
     closeAllConnections(): void;
   },
   ports: {
@@ -14,13 +16,14 @@ export async function finishHostShutdown(boundary: OwnerBoundaryStop,
     closeResources(): void;
     releaseService(): void;
     requestGraceMs?: number;
+    cutRequestsAfterMs?: number;
   },
 ) {
   const errors: unknown[] = [];
   try {
     const result = await runOwnerBoundary(boundary, {
       beforeDispose: async () => {
-        const stopOptions = ports.requestGraceMs !== undefined ? { requestGraceMs: ports.requestGraceMs } : undefined;
+        const stopOptions = { requestGraceMs: ports.requestGraceMs, cutRequestsAfterMs: ports.cutRequestsAfterMs };
         const requests = server.stopAccepting(ports.handoff(), stopOptions);
         const [drain, prepared] = await Promise.allSettled([requests, ports.prepare(errors)]);
         const undrained = drain.status === 'rejected' ? drain.reason : requestDrainFailure(drain.value);

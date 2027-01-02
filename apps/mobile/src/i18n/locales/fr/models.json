@@ -193,6 +193,7 @@
       "limitedUntil": "Quota épuisé jusqu'au {{reset}}",
       "belowReserve": "Réserve minimale de quota atteinte",
       "belowReservePercent": "Réserve minimale de quota de {{percent}}% atteinte",
+      "quotaUnreadable": "Quota de ce modèle illisible pour le moment ; rien n’a été envoyé afin de protéger la réserve minimale de quota. Réessayez plus tard",
       "tight": "Son quota de 5 heures est presque plein : ignorée pour l'instant",
       "noVision": "Le message contient des images et cette source ne peut pas les voir",
       "expiringQuota": "Il lui reste {{left}} % de quota, réinitialisé le {{reset}} : elle passe en premier",

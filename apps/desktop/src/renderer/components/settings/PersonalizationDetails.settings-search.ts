@@ -105,7 +105,12 @@ export const personalizationDetailsSettings = defineSettings({
     titleKey: 'settings.memory.tidy.label',
     sectionKey: 'settings.sections.memory',
     descriptionKey: 'settings.memory.tidy.description',
-    keywordKeys: ['settings.memory.tidy.cadenceLabel', 'settings.memory.tidy.history.title'],
+    keywordKeys: [
+      'settings.memory.tidy.cadenceLabel',
+      'settings.memory.tidy.history.title',
+      'settings.memory.tidy.history.undoConfirm.title',
+      'settings.memory.tidy.history.undoConfirm.description',
+    ],
     options: [
       { value: 'weekly', labelKey: 'settings.memory.tidy.cadences.weekly' },
       { value: 'biweekly', labelKey: 'settings.memory.tidy.cadences.biweekly' },

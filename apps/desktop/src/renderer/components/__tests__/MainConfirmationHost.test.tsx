@@ -15,6 +15,7 @@ vi.mock('../ui/confirm-dialog-provider', () => ({
   }),
 }));
 
+import { getToastSnapshot } from '@/lib/toast';
 import { MainConfirmationHost } from '../MainConfirmationHost';
 
 let onRequestListener: ((request: MainConfirmationRequest) => void) | null = null;
@@ -55,6 +56,20 @@ afterEach(() => {
 });
 
 describe('MainConfirmationHost', () => {
+  it('shows a notice that goes away by itself without opening a dialog or answering', async () => {
+    vi.useFakeTimers();
+    render(<MainConfirmationHost />);
+    act(() => onRequestListener!({ requestId: 'req-notice', title: 'Not switched this time', notice: true }));
+    expect(getToastSnapshot()).toEqual([expect.objectContaining({ variant: 'info', message: 'Not switched this time' })]);
+    act(() => vi.advanceTimersByTime(5_000));
+    expect(getToastSnapshot()).toHaveLength(1);
+    act(() => vi.advanceTimersByTime(6_000));
+    expect(getToastSnapshot()).toEqual([]);
+    expect(dialogMock.confirm).not.toHaveBeenCalled();
+    expect(answerSpy).not.toHaveBeenCalled();
+    vi.useRealTimers();
+  });
+
   it('routes two-button confirmations with cancel focus and deduplicates identical title/message', async () => {
     dialogMock.confirm.mockResolvedValueOnce(true);
     render(<MainConfirmationHost />);

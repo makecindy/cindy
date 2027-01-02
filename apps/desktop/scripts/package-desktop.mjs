@@ -48,6 +48,7 @@ import {
   buildWindowsAuthenticodeAuditCommand,
   createWindowsHotfixZip,
   MANAGED_HOST_UNVERIFIED,
+  shouldRunStartupInPackageDesktop,
 } from './ci/package-lib.mjs';
 import { PLUGIN_PAGE_MANUAL_SKILL_PATH } from '../src/shared/pluginPageManual.mjs';
 import { applyMacSigningConfigToEnv, applyReleaseCdnBaseUrlToEnv } from './ci/release-regions.mjs';
@@ -306,6 +307,7 @@ async function finishDarwin({
   noSign,
   macSigningIdentity,
   webAuthnProvisioningProfile,
+  managedHost,
 }) {
   const packagedDir = path.join(DESKTOP_ROOT, 'out', `${appName}-darwin-${arch}`);
   const appPath = path.join(packagedDir, `${appName}.app`);
@@ -333,6 +335,7 @@ async function finishDarwin({
       baseName,
       identity: macSigningIdentity ?? { ...resolveAppleIdentity(), applePassword },
       webAuthnProvisioningProfile,
+      managedHost,
     });
     return { files, signing: { mode: 'developer-id+notarized' } };
   }
@@ -412,8 +415,13 @@ async function main() {
     loadDotenv(undefined, { refreshReleaseConfig: false });
   }
   const buildStage = args.stage === 'build';
-  const mustStart = versionSpec !== null && !ciArtifact && !buildStage;
-  const startsHere = mustStart && !args.managedHost;
+  const { mustStart, managedHostUnverified, startsHere } = shouldRunStartupInPackageDesktop({
+    versionSpec,
+    ciArtifact,
+    stage: args.stage,
+    managedHost: args.managedHost,
+    platform,
+  });
   process.env.CINDY_AUTH_REGION = region;
   if (platform === 'darwin' && !noSign && !buildStage) applyMacSigningConfigToEnv(region);
 
@@ -520,7 +528,8 @@ async function main() {
     cleanOutDir();
     runForgeMake({
       managedHost: args.managedHost && JSON.stringify({
-        root: args.managedHost, publicKey: args.managedHostKey, commit: meta.commitSha,
+        root: args.managedHost, publicKey: args.managedHostKey, commit: meta.commitSha, sha256: args.managedHostSha256,
+        handover: args.managedHostSwitch,
       }),
       platform,
       arch,
@@ -552,7 +561,7 @@ async function main() {
     if (skipSmoke) {
       console.log('==> Skipping packaged smoke test (--skip-smoke)');
     } else if (!versionless) {
-      if (args.managedHost) console.warn(`WARN: ${MANAGED_HOST_UNVERIFIED}`);
+      if (managedHostUnverified) console.warn(`WARN: ${MANAGED_HOST_UNVERIFIED}`);
       else console.log(buildStage
         ? '==> 启动检查在签名后进行:release:sign 完成后执行 release:verify-startup'
         : '==> 启动检查将在签名和生成安装包之后,用最终包进行');
@@ -576,6 +585,7 @@ async function main() {
         macSigningIdentity,
         webAuthnProvisioningProfile,
         webAuthnAppleTeamId,
+        managedHost: { sha256: args.managedHostSha256, version, region, commit: meta.commitSha },
       });
 
       const buildInfo = buildBuildInfo({
@@ -593,6 +603,7 @@ async function main() {
         mcpAppsManual,
         vendors,
         managedHost: Boolean(args.managedHost),
+        managedHostSwitch: args.managedHostSwitch,
         awaitingStartup: mustStart,
       });
       if (ciArtifact) buildInfo.purpose = 'ci-functional';
@@ -614,7 +625,7 @@ async function main() {
     }
     console.log(`Build info: ${r.buildInfoPath}`);
   }
-  if (args.managedHost) console.warn(`WARN: ${MANAGED_HOST_UNVERIFIED}`);
+  if (managedHostUnverified) console.warn(`WARN: ${MANAGED_HOST_UNVERIFIED}`);
   if (versionless) {
     console.log('注意: 版本无关包(0.0.0)不参与热更新,仅供本地/社区使用,不能作为发布产物。');
   }

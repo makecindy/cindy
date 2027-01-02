@@ -1,3 +1,5 @@
+import type { OneShotPart } from '@cindy/maker-core';
+import { normalizeOneshotImages, parseOneshotParts } from './oneshotPromptCore.js';
 import { isStrictBase64Chars, parseBase64DataUrl } from '@cindy/maker-shared';
 import type { DecisionModelExecution } from '../../shared/decisionModels.js';
 import type { PluginMediaRequestContext } from '../model-access/pluginMediaRequest.js';
@@ -142,6 +144,7 @@ export interface CindySlotDeps {
   isModelAccessReady?(): boolean;
   isModelAccessTransientlyUnavailable?(): boolean;
   oneshotText?(params: {
+    parts?: OneShotPart[];
     prompt: string;
     maxTokens?: number;
     timeoutMs: number;
@@ -1275,10 +1278,15 @@ export class GhostCindySlot {
       maxTokens?: unknown;
       callId?: unknown;
     };
-    if (typeof p.prompt !== 'string' || p.prompt.trim().length === 0) {
+    const parts = Array.isArray(p.prompt) ? parseOneshotParts(p.prompt) : undefined;
+    if (parts === null) {
+      return { ok: false, message: '图文 prompt 需要文字和内嵌 PNG/JPEG，最多 64 段、16 张图片、32 MiB', errorCode: 'INVALID_PARAMS' };
+    }
+    const textPrompt = parts ? parts.map(part => part.type === 'text' ? part.text : '').join('') : p.prompt;
+    if (typeof textPrompt !== 'string' || textPrompt.trim().length === 0) {
       return { ok: false, message: 'prompt 不能为空', errorCode: 'INVALID_PARAMS' };
     }
-    if (p.prompt.length > GHOST_ONESHOT_TEXT_MAX_PROMPT_CHARS) {
+    if (textPrompt.length > GHOST_ONESHOT_TEXT_MAX_PROMPT_CHARS) {
       return {
         ok: false,
         message: `prompt 过长(上限 ${GHOST_ONESHOT_TEXT_MAX_PROMPT_CHARS} 字符)`,
@@ -1323,9 +1331,24 @@ export class GhostCindySlot {
     try {
       this.deps.log?.info('ghost cindy-request oneshot_text start', { ghostId, callId });
       const expectJson = p.expectJson === true;
-      const prompt = expectJson
-        ? `${p.prompt}\n\n(只输出 JSON 本体,不要任何解释、前后缀或代码围栏)`
-        : p.prompt;
+      const suffix = expectJson ? '\n\n(只输出 JSON 本体,不要任何解释、前后缀或代码围栏)' : '';
+      const prompt = textPrompt + suffix;
+      const started = performance.now();
+      if (parts) {
+        const owner = this.deps.getOwnerScopeKey();
+        const current = () => {
+          const live = this.deps.getGhost(ghostId);
+          return !signal?.aborted && !this.deps.isOwnerBoundaryPending() && this.deps.getOwnerScopeKey() === owner
+            && !!live?.enabled && live.instanceKey === ghost.instanceKey && live.dir === ghost.dir
+            && live.approval?.state === 'approved' && ghost.approval?.state === 'approved'
+            && live.approval.revision === ghost.approval.revision
+            && live.manifest.cindy?.text?.includes('oneshot') === true;
+        };
+        const valid = await normalizeOneshotImages(parts, current).catch(() => false);
+        if (!current()) return cancelled();
+        if (!valid) return { ok: false, message: '图片无效或超出大小限制', errorCode: 'INVALID_PARAMS' };
+        if (suffix) parts.push({ type: 'text', text: suffix });
+      }
       const selected = this.deps.getOneshotModelSelection?.(ghostId) ?? null;
       let route: OneshotRoute | undefined;
       if (selected) {
@@ -1336,10 +1359,13 @@ export class GhostCindySlot {
         if (resolved) route = { kind: 'catalog', ...resolved };
       }
       const transientAtStart = this.isModelAccessTransient();
+      const timeoutMs = GHOST_ONESHOT_TEXT_TIMEOUT_MS - (parts ? Math.ceil(performance.now() - started) : 0);
+      if (timeoutMs <= 0) return { ok: false, message: '快问快答超时', errorCode: 'TIMEOUT' };
       const outcome = await oneshot({
         prompt,
+        ...(parts ? { parts } : {}),
         maxTokens: p.maxTokens as number | undefined,
-        timeoutMs: GHOST_ONESHOT_TEXT_TIMEOUT_MS,
+        timeoutMs,
         route,
         ...(signal ? { signal } : {}),
       });
@@ -1368,7 +1394,7 @@ export class GhostCindySlot {
             : outcome.reason === 'timeout'
               ? 'TIMEOUT'
               : 'INTERNAL';
-        return { ok: false, message: outcome.message, errorCode };
+        return { ok: false, message: parts && errorCode === 'NO_CANDIDATE' ? '没有可用的图片输入模型' : outcome.message, errorCode };
       }
       let text = outcome.text;
       if (expectJson) {
@@ -1385,7 +1411,7 @@ export class GhostCindySlot {
           return {
             ok: false,
             errorCode: 'BAD_MODEL_OUTPUT',
-            message: `模型未按 JSON 输出(原始输出开头:${text.slice(0, 200)})`,
+            message: parts ? '模型未按 JSON 输出' : `模型未按 JSON 输出(原始输出开头:${text.slice(0, 200)})`,
           };
         }
       }

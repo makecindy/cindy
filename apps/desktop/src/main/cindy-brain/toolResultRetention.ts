@@ -1,5 +1,5 @@
-import { closeSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { randomBytes } from 'node:crypto';
+import { closeSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative } from 'node:path';
 import { lifecyclePayloadForPlugin, canRewriteToolResult, TOOL_LIFECYCLE_FRAME_LIMIT, TOOL_LIFECYCLE_PAYLOAD_LIMIT, type ToolLifecycleControl, type ToolLifecycleEvent } from '@cindy/maker-core/tool-lifecycle';
@@ -8,10 +8,27 @@ import { activeOwnerScopeKey } from '../appSessionState.js';
 export const TOOL_RESULT_RETENTION_MAX_ENTRIES = 256;
 export const TOOL_RESULT_RETENTION_MAX_BYTES = 512 * 1024 * 1024;
 export const TOOL_RESULT_READ_PAGE_CHARS = 20_000;
+export const RETAINED_VERIFY_MAX_CHECKS = 512;
+export const RETAINED_VERIFY_MAX_UNCACHED_BYTES = 32 * 1024 * 1024;
+const HASH_CHUNK_BYTES = 64 * 1024;
+const MAX_COMPANION_ALIASES_PER_PLUGIN = 16;
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
 const NATIVE_PREVIEW_CHARS = 4_000;
 const STALE_RETENTION_MS = 24 * 60 * 60 * 1000;
 
 export type RetainedPayloadPoint = 'did-tool-result' | 'will-model-request';
+
+export type RetainedVerifyStatus = 'match' | 'mismatch' | 'unavailable' | 'deferred';
+
+export interface RetainedVerifyResult {
+  status: RetainedVerifyStatus;
+  chars: number;
+}
+
+export interface RetainedVerifyBudget {
+  uncachedBytes: number;
+  maxUncachedBytes: number;
+}
 
 export interface RetainedToolResult {
   sessionId: string;
@@ -28,11 +45,21 @@ export interface RetainedToolResultPage {
   chars: number;
 }
 
-interface CompanionReader {
+export interface CompanionReader {
   token: string;
   pluginId: string;
   grant: string;
   isCurrent(): Promise<boolean>;
+  isGrantCurrent?(): boolean;
+}
+
+export function isCompanionGrantCurrent(reader: Pick<CompanionReader, 'isGrantCurrent'> | undefined): boolean {
+  if (!reader?.isGrantCurrent) return true;
+  try {
+    return reader.isGrantCurrent();
+  } catch {
+    return false;
+  }
 }
 
 export interface ToolResultRetention {
@@ -47,6 +74,12 @@ export interface ToolResultRetention {
   companionReader(alias: string): CompanionReader | undefined;
   read(token: string, offset?: number, limit?: number, ownerId?: string): RetainedToolResultPage;
   readFull(token: string, ownerId?: string): string | undefined;
+  verify(
+    token: string,
+    expectedSha256: string,
+    ownerId?: string,
+    budget?: RetainedVerifyBudget,
+  ): RetainedVerifyResult;
   pruneSessionPoint(
     sessionId: string,
     point: RetainedPayloadPoint,
@@ -59,6 +92,83 @@ export interface ToolResultRetention {
 }
 
 const EMPTY: RetainedToolResultPage = { text: '', nextOffset: null, chars: 0 };
+
+function readExactBytes(fd: number, buf: Buffer, want: number, pos: number): number {
+  let filled = 0;
+  while (filled < want) {
+    const read = readSync(fd, buf, filled, want - filled, pos + filled);
+    if (read <= 0) break;
+    filled += read;
+  }
+  return filled;
+}
+
+interface CachedDigest {
+  digest: Buffer;
+  dev: bigint;
+  ino: bigint;
+  size: bigint;
+  mtimeNs: bigint;
+  ctimeNs: bigint;
+}
+
+function matchesCachedStat(
+  cached: CachedDigest,
+  st: { isFile(): boolean; dev: bigint; ino: bigint; size: bigint; mtimeNs: bigint; ctimeNs: bigint },
+  expectedBytes: bigint,
+): boolean {
+  return st.isFile() && st.size === expectedBytes && cached.dev === st.dev && cached.ino === st.ino
+    && cached.size === st.size && cached.mtimeNs === st.mtimeNs && cached.ctimeNs === st.ctimeNs;
+}
+
+function hashUtf16LeFileSha256(file: string, expectedChars: number): CachedDigest | undefined {
+  if (!Number.isSafeInteger(expectedChars) || expectedChars <= 0) return undefined;
+  const expectedBytes = expectedChars * 2;
+  if (!Number.isSafeInteger(expectedBytes) || expectedBytes <= 0) return undefined;
+  let fd: number | null = null;
+  try {
+    fd = openSync(file, 'r');
+    const st = fstatSync(fd, { bigint: true });
+    if (!st.isFile() || st.size !== BigInt(expectedBytes)) return undefined;
+    const hash = createHash('sha256');
+    const buf = Buffer.allocUnsafe(HASH_CHUNK_BYTES);
+    let offset = 0;
+    while (offset < expectedBytes) {
+      const want = Math.min(HASH_CHUNK_BYTES, expectedBytes - offset);
+      const read = readExactBytes(fd, buf, want, offset);
+      if (read !== want || read % 2 !== 0) return undefined;
+      let consume = read;
+      if (offset + consume < expectedBytes && consume >= 2) {
+        const lastUnit = buf.readUInt16LE(consume - 2);
+        if (lastUnit >= 0xd800 && lastUnit <= 0xdbff) {
+          consume -= 2;
+        }
+      }
+      if (consume === 0) {
+        const pairWant = Math.min(4, expectedBytes - offset);
+        const pairRead = readExactBytes(fd, buf, pairWant, offset);
+        if (pairRead !== pairWant || pairRead % 2 !== 0) return undefined;
+        hash.update(buf.toString('utf16le', 0, pairRead), 'utf8');
+        offset += pairRead;
+        continue;
+      }
+      hash.update(buf.toString('utf16le', 0, consume), 'utf8');
+      offset += consume;
+    }
+    return {
+      digest: hash.digest(),
+      dev: st.dev,
+      ino: st.ino,
+      size: st.size,
+      mtimeNs: st.mtimeNs,
+      ctimeNs: st.ctimeNs,
+    };
+  } catch {
+    return undefined;
+  } finally {
+    if (fd !== null) closeSync(fd);
+  }
+}
 
 function readPage(entry: RetainedToolResult, start: number, want: number, pageChars: number): RetainedToolResultPage {
   const total = entry.chars;
@@ -96,8 +206,9 @@ export function createToolResultRetention(
   const maxTotalBytes = opts.maxTotalBytes ?? TOOL_RESULT_RETENTION_MAX_BYTES;
   const pageChars = opts.pageChars ?? TOOL_RESULT_READ_PAGE_CHARS;
   const entries = new Map<string, RetainedToolResult>();
+  const digests = new WeakMap<RetainedToolResult, CachedDigest>();
   const companionReaders = new Map<string, CompanionReader>();
-  const companionAliases = new WeakMap<RetainedToolResult, Map<string, string>>();
+  const companionAliases = new WeakMap<RetainedToolResult, Map<string, Set<string>>>();
   const sessionToolResults = new Map<string, Set<string>>();
   const sessionModelRequests = new Map<string, Set<string>>();
   let chars = 0;
@@ -119,7 +230,9 @@ export function createToolResultRetention(
     const entry = entries.get(token);
     if (!entry) return false;
     entries.delete(token);
-    for (const alias of companionAliases.get(entry)?.values() ?? []) companionReaders.delete(alias);
+    for (const group of companionAliases.get(entry)?.values() ?? []) {
+      for (const alias of group) companionReaders.delete(alias);
+    }
     removeFromBucket(token, entry);
     chars -= entry.chars;
     totalBytes -= entry.chars * 2;
@@ -223,15 +336,33 @@ export function createToolResultRetention(
         aliases = new Map();
         companionAliases.set(entry, aliases);
       }
-      const previous = aliases.get(reader.pluginId);
-      if (previous && companionReaders.get(previous)?.grant === reader.grant) {
-        companionReaders.set(previous, { ...reader, token });
-        return previous;
+      let group = aliases.get(reader.pluginId);
+      if (group) {
+        for (const alias of [...group]) {
+          const existing = companionReaders.get(alias);
+          if (!existing || !isCompanionGrantCurrent(existing) || existing.grant !== reader.grant) {
+            companionReaders.delete(alias);
+            group.delete(alias);
+          } else if (existing.isCurrent === reader.isCurrent) {
+            companionReaders.set(alias, { ...reader, token });
+            group.delete(alias);
+            group.add(alias);
+            return alias;
+          }
+        }
+      } else {
+        group = new Set();
+        aliases.set(reader.pluginId, group);
       }
-      if (previous) companionReaders.delete(previous);
+      while (group.size >= MAX_COMPANION_ALIASES_PER_PLUGIN) {
+        const oldest = group.values().next().value;
+        if (oldest === undefined) break;
+        group.delete(oldest);
+        companionReaders.delete(oldest);
+      }
       let alias: string;
       do { alias = randomBytes(8).toString('hex'); } while (entries.has(alias) || companionReaders.has(alias));
-      aliases.set(reader.pluginId, alias);
+      group.add(alias);
       companionReaders.set(alias, { ...reader, token });
       return alias;
     },
@@ -251,6 +382,43 @@ export function createToolResultRetention(
       } catch {
         return undefined;
       }
+    },
+    verify(token, expectedSha256, ownerId, budget) {
+      if (!SHA256_HEX_RE.test(expectedSha256)) return { status: 'unavailable', chars: 0 };
+      const entry = entries.get(token);
+      if (!entry || !ownerMatches(entry, ownerId)) return { status: 'unavailable', chars: 0 };
+      const entryBytes = entry.chars * 2;
+      if (!Number.isSafeInteger(entryBytes) || entryBytes <= 0) return { status: 'unavailable', chars: 0 };
+      const expectedBytes = BigInt(entryBytes);
+      let cached = digests.get(entry);
+      if (cached) {
+        try {
+          const st = statSync(entry.file, { bigint: true });
+          if (!st.isFile() || st.size !== expectedBytes) {
+            digests.delete(entry);
+            return { status: 'unavailable', chars: 0 };
+          }
+          if (!matchesCachedStat(cached, st, expectedBytes)) {
+            digests.delete(entry);
+            cached = undefined;
+          }
+        } catch {
+          digests.delete(entry);
+          return { status: 'unavailable', chars: 0 };
+        }
+      }
+      if (!cached) {
+        if (budget && budget.uncachedBytes > 0 && budget.uncachedBytes + entryBytes > budget.maxUncachedBytes) {
+          return { status: 'deferred', chars: entry.chars };
+        }
+        cached = hashUtf16LeFileSha256(entry.file, entry.chars);
+        if (budget) budget.uncachedBytes += entryBytes;
+        if (!cached) return { status: 'unavailable', chars: 0 };
+        digests.set(entry, cached);
+      }
+      const expected = Buffer.from(expectedSha256, 'hex');
+      const matched = cached.digest.length === expected.length && timingSafeEqual(cached.digest, expected);
+      return { status: matched ? 'match' : 'mismatch', chars: entry.chars };
     },
     pruneSessionPoint,
     dropSession(sessionId) {
@@ -278,7 +446,7 @@ export function isTrustedRetentionFile(file: string, token: string, rootDir: str
   if (!isAbsolute(file) || !/^[0-9a-f]{16}$/.test(token)) return false;
   if (basename(file) !== `${token}.txt`) return false;
   try {
-    const lst = lstatSync(file);
+    const lst = lstatSync(file, { bigint: true });
     if (!lst.isFile() || lst.isSymbolicLink()) return false;
     const realFile = realpathSync(file);
     const parent = dirname(realFile);
@@ -288,7 +456,7 @@ export function isTrustedRetentionFile(file: string, token: string, rootDir: str
       const rel = relative(realRoot, realFile);
       if (rel && !rel.startsWith('..') && !isAbsolute(rel)) return true;
     } catch { }
-    const parentLst = lstatSync(dirname(file));
+    const parentLst = lstatSync(dirname(file), { bigint: true });
     if (parentLst.isSymbolicLink() || !parentLst.isDirectory()) return false;
     return basename(parent) === 'tool-retention';
   } catch {
@@ -427,7 +595,7 @@ export function pruneStaleRetentionDirs(
   isPidAlive: (pid: number) => boolean = isProcessAlive,
 ): void {
   const currentName = currentDir ? basename(currentDir) : undefined;
-  const selfUid = typeof process.getuid === 'function' ? process.getuid() : undefined;
+  const selfUid = typeof process.getuid === 'function' ? BigInt(process.getuid()) : undefined;
   let entries: string[];
   try {
     entries = readdirSync(baseDir);
@@ -438,7 +606,7 @@ export function pruneStaleRetentionDirs(
     if (!name.startsWith(RETENTION_DIR_PREFIX) || name === currentName) continue;
     const candidate = join(baseDir, name);
     try {
-      const lst = lstatSync(candidate);
+      const lst = lstatSync(candidate, { bigint: true });
       if (lst.isSymbolicLink() || !lst.isDirectory()) continue;
       if (selfUid !== undefined && lst.uid !== selfUid) continue;
       const pidMatch = RETENTION_DIR_PID_RE.exec(name);
@@ -446,7 +614,7 @@ export function pruneStaleRetentionDirs(
         const pid = Number(pidMatch[1]);
         if (pid === process.pid || isPidAlive(pid)) continue;
       }
-      let latestMtimeMs = lst.mtimeMs;
+      let latestMtimeMs = Number(lst.mtimeMs);
       let children: string[];
       try {
         children = readdirSync(candidate);
@@ -456,8 +624,9 @@ export function pruneStaleRetentionDirs(
       let inspectFailed = false;
       for (const child of children) {
         try {
-          const childStat = lstatSync(join(candidate, child));
-          if (childStat.mtimeMs > latestMtimeMs) latestMtimeMs = childStat.mtimeMs;
+          const childStat = lstatSync(join(candidate, child), { bigint: true });
+          const childMtimeMs = Number(childStat.mtimeMs);
+          if (childMtimeMs > latestMtimeMs) latestMtimeMs = childMtimeMs;
         } catch {
           inspectFailed = true;
           break;
@@ -506,7 +675,7 @@ function pruneStaleLatest(dir: string): void {
   for (const name of readdirSync(dir)) {
     const path = join(dir, name);
     try {
-      if (now - statSync(path).mtimeMs > STALE_RETENTION_MS) rmSync(path, { force: true });
+      if (now - Number(statSync(path, { bigint: true }).mtimeMs) > STALE_RETENTION_MS) rmSync(path, { force: true });
     } catch {
     }
   }
@@ -531,7 +700,7 @@ export function withRetainedToolResults(
         return base.run(sessionId, retainLocally(sessionId, event, retention, rootDir, ownerId), signal);
       }
       let chars = transfer.retained.chars;
-      try { chars = statSync(transfer.file).size / 2; } catch { }
+      try { chars = Number(statSync(transfer.file, { bigint: true }).size) / 2; } catch { }
       const stored = retention.put(transfer.retained.token, {
         sessionId,
         toolUseId: event.toolCallId,

@@ -44,7 +44,9 @@ import {
   openMainWindowVoiceSettings,
   openMainWindowSession,
   openMainWindowPluginEngineSettings,
+  openMainWindowSettingsNavigation,
   openMainWindowDeviceManagement,
+  sendMainWindowMessage,
   sendWindowDeepLink,
   setDeepLinkMainWindow,
   takePendingDeepLink,
@@ -254,6 +256,32 @@ describe('chat invitation handoff', () => {
     redactConsumedDeepLinkInArgv(argv);
     expect(argv).toEqual(['cindy.exe', 'cindy://consumed', 'cindy://consumed']);
     setDeepLinkMainWindow(null);
+  });
+});
+
+describe('shared device invitation handoff', () => {
+  it('validates the receipt kind, notifies a running window, and redacts buffered links', () => {
+    const receipt = { v: 2, kind: 'device-share', invitation: 'A'.repeat(43), networkId: 'network', rootPublicKey: 'B'.repeat(42) + 'A',
+      resourceId: 'device-share-id', hostDeviceId: 'host', region: 'cn' };
+    const token = 'an2.' + Buffer.from(JSON.stringify(receipt)).toString('base64url');
+    const link = 'cindy://device-share/join?invitation=' + token + '&server=https%3A%2F%2Frelay.example.test';
+    const send = vi.fn();
+    setDeepLinkMainWindow({ isDestroyed: () => false, isVisible: () => true, isMinimized: () => false,
+      show: vi.fn(), focus: vi.fn(), moveTop: vi.fn(), setAlwaysOnTop: vi.fn(), webContents: { isLoading: () => false, send } } as never);
+    try {
+      handleIncomingDeepLink(link, 'test');
+      expect(send).toHaveBeenCalledWith('deep-link:navigate', { type: 'device-share-join', link });
+      expect(takePendingDeepLink()).toEqual({ type: 'device-share-join', link });
+      expect(takePendingDeepLink()).toBeNull();
+      expect(parseDeepLink(link.replace('device-share/', 'shared-task/'))).toBeNull();
+      expect(parseDeepLink(link + '&server=https://invalid.example')).toBeNull();
+      expect(JSON.stringify(Object.values(logs).map(log => log.mock.calls))).not.toContain(token);
+      const argv = ['cindy.exe', link, 'cindy://device-share/join?invitation=bad'];
+      redactConsumedDeepLinkInArgv(argv, link);
+      expect(argv).toEqual(['cindy.exe', 'cindy://consumed', 'cindy://consumed']);
+    } finally {
+      setDeepLinkMainWindow(null);
+    }
   });
 });
 
@@ -1482,5 +1510,118 @@ describe('topic reply links', () => {
     setDeepLinkMainWindow(null);
     openMcpAppCindyLink(link!, 'other');
     expect(takePendingDeepLink()).toEqual({ type: 'session', id: 'topic', messageClientId: 'second', deviceId: 'desk' });
+  });
+});
+
+describe('sendMainWindowMessage', () => {
+  afterEach(() => {
+    setDeepLinkMainWindow(null);
+  });
+
+  it('sends while only a subframe is loading and defers when the main frame is loading', () => {
+    const send = vi.fn();
+    let mainLoading = false;
+    const win = {
+      isDestroyed: () => false,
+      webContents: {
+        isDestroyed: () => false,
+        isLoading: () => true,
+        isLoadingMainFrame: () => mainLoading,
+        send,
+      },
+    } as unknown as BrowserWindow;
+    setDeepLinkMainWindow(win);
+
+    expect(sendMainWindowMessage('region-screenshot:compose-wake', null)).toBe(true);
+    expect(send).toHaveBeenCalledExactlyOnceWith('region-screenshot:compose-wake', null);
+
+    mainLoading = true;
+    expect(sendMainWindowMessage('region-screenshot:compose-wake', null)).toBe(false);
+    expect(send).toHaveBeenCalledOnce();
+  });
+
+  it('falls back to isLoading and rejects missing or destroyed main windows', () => {
+    expect(sendMainWindowMessage('region-screenshot:compose-wake', null)).toBe(false);
+
+    const send = vi.fn();
+    let loading = false;
+    let contentsDestroyed = false;
+    const win = {
+      isDestroyed: () => false,
+      webContents: {
+        isDestroyed: () => contentsDestroyed,
+        isLoading: () => loading,
+        send,
+      },
+    } as unknown as BrowserWindow;
+    setDeepLinkMainWindow(win);
+
+    expect(sendMainWindowMessage('test:channel', { ok: true })).toBe(true);
+    expect(send).toHaveBeenCalledExactlyOnceWith('test:channel', { ok: true });
+
+    loading = true;
+    expect(sendMainWindowMessage('test:channel', { ok: true })).toBe(false);
+
+    loading = false;
+    contentsDestroyed = true;
+    expect(sendMainWindowMessage('test:channel', { ok: true })).toBe(false);
+  });
+
+  it.each(['wecom', 'dingtalk'] as const)('stamps %s settings-navigation with ownerStamp and drops stale-owner live dispatches', (provider) => {
+    const send = vi.fn();
+    const focus = vi.fn();
+    const win = {
+      isDestroyed: () => false,
+      isVisible: () => true,
+      isMinimized: () => false,
+      show: vi.fn(),
+      focus,
+      restore: vi.fn(),
+      moveTop: vi.fn(),
+      setAlwaysOnTop: vi.fn(),
+      webContents: { isLoading: () => false, send },
+    } as unknown as BrowserWindow;
+    setDeepLinkMainWindow(win);
+    const target = { deviceId: 'dev-1', tab: 'im-bot' as const, section: provider };
+    try {
+      owner.generation = 5;
+      openMainWindowSettingsNavigation(
+        target,
+        { ownerScopeKey: '4', ownerStamp: { dataOwnerId: 'owner-old', ownerGeneration: 4 } },
+        { orgImConnect: provider },
+      );
+      expect(send).not.toHaveBeenCalled();
+      expect(focus).not.toHaveBeenCalled();
+      expect(takePendingDeepLink()).toBeNull();
+
+      const stamp = { dataOwnerId: 'owner-cur', ownerGeneration: 5 };
+      openMainWindowSettingsNavigation(
+        target,
+        { ownerScopeKey: '5', ownerStamp: stamp },
+        { orgImConnect: provider },
+      );
+      expect(send).toHaveBeenCalledWith('deep-link:navigate', {
+        type: 'settings-navigation',
+        target,
+        orgImConnect: provider,
+        ownerStamp: stamp,
+      });
+
+      setDeepLinkMainWindow(null);
+      openMainWindowSettingsNavigation(
+        target,
+        { ownerScopeKey: '5', ownerStamp: stamp },
+        { orgImConnect: provider },
+      );
+      expect(takePendingDeepLink()).toEqual({
+        type: 'settings-navigation',
+        target,
+        orgImConnect: provider,
+        ownerStamp: stamp,
+      });
+    } finally {
+      setDeepLinkMainWindow(null);
+      owner.generation = 1;
+    }
   });
 });

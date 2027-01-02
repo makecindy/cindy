@@ -40,6 +40,7 @@ sources:
   - "apps/desktop/src/renderer/features/bots/CompanionShadowBanner.tsx"
   - "apps/desktop/src/renderer/features/bots/CloudCompanionOfflineView.tsx"
   - "apps/desktop/src/main/companion-cloud/runtime.ts"
+  - "apps/desktop/src/main/maker-ipc/contextOverflowRollover.ts"
 verified: 2026-12-29
 verifiedRevision: 02b3a2549530582f4da611e1c3deebbef7179afc
 ---
@@ -52,10 +53,12 @@ Copy the code from the message and search this site, or open the [error code ref
 - **Too many relayed sessions on a shared model.** Your devices share one relay allowance for each invitation. If too many sessions are running, close any you no longer need. If you started too many sessions in a short time, try again later. You can keep using existing sessions. Update Cindy so new sessions can connect directly to the computer running them.
 - **This computer has no usable buddy model after a handover.** Open settings from the prompt and set the default buddy model under **Providers → Smart routing**. Cindy will retry automatically.
 - **A task stops because shared model access changed.** Check any files, commits, or messages the task already produced to avoid repeating completed actions. Wait for access to return or switch to an available model in the same task, then select **Retry** in the error banner. With a smart model or smart provider, if your message has not reached the other computer yet, Cindy switches to another available source. If there is none, it waits and sends the message when the share is available again.
+- **A Codex task says the message may already have run.** Cindy handed the message to Codex but never got a reply, so it does not send it again and does not offer **Retry**. Check your files or commits for changes first. To run it again, copy the original message and send it as a new one, adding any attachments again.
 - **Pi or a plugin engine reports that the selected model is unavailable at startup.** If **Choose another model** appears on desktop, select an available model for this task, then click **Retry** to send the original queued message. Opening the picker leaves the message in the queue.
 - If Codex shows “This request exceeds the available budget.”, try again after the budget is adjusted or resets, or manually select a model connection with available budget.
 - **Codex says your account does not have access to this model.** Check which account the task uses. Verify model access with the provider or switch to a model that account can use and retry. HTTP 403 alone cannot tell you whether the provider has removed a model.
 - **A Pi buddy hits the local request size limit after reading images.** On the computer running the buddy, open the original conversation and select **Compact and resume buddy**. Cindy compacts the context or rebuilds it from text if needed. You keep the same buddy and queued messages. If the request is still too large, shorten your message or remove large attachments before trying again.
+- **The engine couldn’t read a file or media in the conversation.** On the computer running the session, send a text-only message such as “Summarize the work so far.” If the error persists, start a new session and check that the file opens before attaching it again.
 - **Model returned HTTP 400** — Note the model and provider used in the task. Check the endpoint, protocol and model ID in the connection settings. Try a short text-only message in a new task. The provider's response may identify an unsupported input or invalid parameter.
 - **Phone cannot find computer** — Check the account, edition, computer status and same-account control permission. [Connect a phone](/docs/en/devices/mobile/)
 - **SSH key agent unavailable** — Open the remote machine's key manager and check the agent holding the selected key. [Connect an SSH host](/docs/en/devices/ssh/)
@@ -76,11 +79,11 @@ If a teammate you mentioned hits a remote task limit, open the failure notice be
 **Online** reflects the last status received by the device list. **Direct** describes the connection path. The task list may still show previously loaded data.
 
 1. Note the time of the failure, the target device and both versions under **Settings → About**. Check the device and connection under **Settings → Remote Connection**. Mark anything you cannot verify on the other computer as unknown.
-2. Check whether the main Cindy app is running or updating on the target. [Cindy Remote Desktop](/docs/en/devices/remote-desktop/) in the Windows system tray can wait for connections independently. Ordinary task reads still need the main app. Restarting or turning off Remote Desktop interrupts the current session. Check who is connected before deciding to proceed.
+2. If you see “Cindy isn’t running on that computer. Open it there.”, open Cindy on the target computer. Otherwise, check whether the main Cindy app is running or updating on the target. [Cindy Remote Desktop](/docs/en/devices/remote-desktop/) in the Windows system tray can wait for connections independently. Ordinary task reads still need the main app. Restarting or turning off Remote Desktop interrupts the current session. Check who is connected before deciding to proceed.
 3. Start with the log directory under **Settings → About** on the controlling computer. Match the task read and connection records by device and time. For that read, `CINDY_UPSTREAM_DISCONNECTED` indicates a lost connection to the main app and `CINDY_APP_UPGRADING` indicates an app update. A timeout alone leaves the cause unknown.
 4. Once the main app reconnects, load tasks from that device again. Confirm recovery with a successful new read. A disappearing banner, an offline device or a change after a restart cannot establish recovery or the cause.
 
-When asking AI for help, use `list_machines` to check device responsiveness. With authorization, `read_host_logs` returns the redacted tail of the main log on this computer or an online computer on the same account. It does not provide a complete record of the independent standby service. Share only relevant timestamps and error codes. Remove credentials, account details, paths and task content.
+When asking AI for help, use `list_machines` to check device responsiveness and tell an app that isn’t running apart from other connection failures. With authorization, `read_host_logs` returns the redacted tail of the main log on this computer or an online computer on the same account. It does not provide a complete record of the independent standby service. Share only relevant timestamps and error codes. Remove credentials, account details, paths and task content.
 
 ## Cindy exited unexpectedly on Windows
 

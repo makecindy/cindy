@@ -1121,7 +1121,7 @@ for (const state of ['pooled', 'signed out']) {
     const { win, pool, calls, read } = await codexFixture(t, state !== 'signed out', true);
     if (state === 'pooled') pool();
     assert.deepEqual(await win.run(auto, ['model-selector-open']), { ok: true });
-    assert.deepEqual(calls, []);
+    assert.deepEqual(calls, state === 'pooled' ? [undefined] : [], 'a pooled account is refreshed as part of the main ChatGPT connection');
     assert.deepEqual(await read(), ['old-model']);
   });
 }
@@ -1312,7 +1312,11 @@ test('PLAN observe disabled provider and manual refresh', async t => {
 async function eligibilityFixture(t) {
   const f = await codexFixture(t, true, true);
   const queries = [];
-  f.rpc.list = async ({ cursor }) => { queries.push(cursor); return { data: [f.item('fresh')] }; };
+  f.rpc.list = async ({ cursor }, account) => {
+    if (account !== f.id) return { data: [] };
+    queries.push(cursor);
+    return { data: [f.item('fresh')] };
+  };
   t.after(() => { afterViews = undefined; });
   const marker = path.join(f.f.providerConfig.codexAccounts.codexAccountHome(f.id), 'disconnected');
   const states = {
@@ -1342,7 +1346,7 @@ for (const state of ['suspended', 'pooled', 'disconnected']) {
       else f.rpc.start = once;
       assert.deepEqual(await f.open(), { ok: true });
       assert.ok(applied);
-      assert.equal(f.calls.length, when === 'while the account host starts' ? 1 : 0);
+      assert.equal(f.calls.filter(account => account === f.id).length, when === 'while the account host starts' ? 1 : 0);
       assert.deepEqual(f.queries, []);
       assert.deepEqual(await f.read(), ['old-model']);
       afterViews = undefined;
@@ -1432,7 +1436,8 @@ for (const state of ['suspended', 'pooled']) {
       const accounts = f.f.providerConfig.codexAccounts, readState = accounts.codexAccountState;
       t.after(() => { accounts.codexAccountState = readState; });
       let checks = 0;
-      f.rpc.list = async ({ cursor }) => {
+      f.rpc.list = async ({ cursor }, account) => {
+        if (account !== f.id) return { data: [] };
         f.queries.push(cursor);
         if (f.queries.length > 1) return { data: [f.item('fresh')] };
         if (when === 'before the reply') apply();

@@ -54,6 +54,11 @@ import {
   CloudAuxiliarySettings,
   CloudSubagentSettings,
 } from './CloudModelSettings';
+import {
+  agentResourcePresets,
+  matchAgentResourcePreset,
+  type AgentResourceLimits,
+} from '../../../shared/agentResourcePresets';
 import type { BrowserBackendKind } from '../../../shared/browserBackend';
 import type { AvailableShell, ShellId } from '../../../shared/terminal-bridge';
 import { CLOUD_SETTINGS_LOCALES } from '../../../shared/settingsEditableCatalog';
@@ -186,19 +191,8 @@ function Resource({
       maxDelegationDepth: Number.isFinite(defaultDepth) ? defaultDepth : 4,
     },
   } as ComponentProps<typeof AgentResourceSectionView>['settings'];
-  const presets = {
-    full: { maxConcurrentCommands: 0, processPriority: 'normal', capToolchainThreads: false },
-    balanced: {
-      maxConcurrentCommands: Math.min(64, Math.max(2, Math.ceil((cpuCount ?? 2) / 2))),
-      processPriority: 'low',
-      capToolchainThreads: true,
-    },
-    background: { maxConcurrentCommands: 2, processPriority: 'lowest', capToolchainThreads: true },
-  } as const;
-  const activePreset =
-    (Object.keys(presets) as (keyof typeof presets)[]).find((key) =>
-      Object.entries(presets[key]).every(([field, value]) => state.value?.[field] === value),
-    ) ?? null;
+  const presets = agentResourcePresets(state.defaults as Partial<AgentResourceLimits> | undefined, cpuCount ?? 2);
+  const activePreset = matchAgentResourcePreset(settings, presets);
   const commit = async (set: Record<string, unknown>, clear?: string[]) => {
     try {
       await save(state, set, clear);
@@ -218,13 +212,13 @@ function Resource({
       setDepthDraft={setDepthDraft}
       persist={(key, value) => void commit({ [key]: value })}
       applyPreset={async (id) => {
-        if (id === 'balanced' && !cpuCount) {
+        if (id === 'balanced' && !cpuCount && !state.defaults?.maxConcurrentCommands) {
           toast.error(t('cloudSettings.readFailed'));
           return;
         }
         setMaxDraft(null);
         setDepthDraft(null);
-        await commit(presets[id]);
+        await commit({ ...presets[id] });
       }}
       reset={() => void commit({}, Object.keys(state.defaults ?? {}))}
     />

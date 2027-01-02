@@ -3,7 +3,7 @@ import { app, ipcMain } from 'electron';
 import { TASK_MIGRATION_LOCAL_CHANNEL, type TaskMigrationView } from '@cindy/device-link';
 import { upsertRecentWorkdir } from '../localDb/ipc/recentWorkdirs';
 import { emitSessionCreated } from '../localDb/ipc/sessionCreatedBroadcast';
-import { getSelfDeviceId, remoteInvoke } from '../device-link';
+import { getSelfDeviceId, remoteBackgroundInvoke, remoteInvoke } from '../device-link';
 import { readDeviceLinkSettings } from '../device-link/settings-store.desktop';
 import { taskCopyPeerPartLimit, tryUploadPeerAttachment } from '../device-link/filePeer';
 import { uploadLocalFile, removeRemote, MAX_MEDIA_BYTES } from '../device-link/mediaTransfer.desktop';
@@ -22,7 +22,10 @@ import {
 } from '../session-share/sessionShareImport';
 import { getMakerIfReady } from '../maker-host';
 import { getDesktopProviderService } from '../maker-host/createDesktopProviderService';
+import { readDeviceProviderViews } from '../remote-agent/controller/deviceCatalog';
+import { readRemotePluginEngines } from '../remote-agent/controller/deviceCatalog.desktop';
 import { setTaskMoveRunningProbe } from './moveFence';
+import { createDeviceModelCheck } from './moveRouteCore';
 import {
   createWorktree,
   getForSession as getWorktreeForSession,
@@ -54,6 +57,14 @@ const migration = createTaskMigrationService({
   cancelShareDraft: (...args) => cancelShareDraft(...args),
   getMakerIfReady: () => getMakerIfReady(),
   getProviderService: () => getDesktopProviderService(),
+  deviceOffersModel: createDeviceModelCheck({
+    providers: (deviceId, preSend) =>
+      readDeviceProviderViews(
+        (id, channel, args, options) => remoteBackgroundInvoke(id, channel, args, { ...options, preSend }),
+        deviceId,
+      ),
+    engines: (deviceId, preSend) => readRemotePluginEngines(deviceId, { forAdmission: true, preSend }),
+  }),
   createWorktree: (...args) => createWorktree(...args),
   getWorktreeForSession: (...args) => getWorktreeForSession(...args),
   removeWorktreeForSession: (...args) => removeWorktreeForSession(...args),

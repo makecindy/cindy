@@ -1075,7 +1075,13 @@ export async function verifyWorktreeRecycleRetry(record: WorktreeRecycleRecord, 
 }) {
   ports.assertCurrent();
   const identity = await readDirectoryIdentity(record.meta.path, ports.physicalFs);
-  if (!record.directoryIdentity || !identity || identity !== record.directoryIdentity)
+  const sameDirectory = Boolean(
+    record.directoryIdentity && identity && (
+      identity === record.directoryIdentity
+      || (process.platform !== 'win32' && await isSameDirectoryIdentity(record.directoryIdentity, identity, record.meta.baseRepo))
+    ),
+  );
+  if (!sameDirectory)
     throwIpcError('PRECONDITION_FAILED', 'Worktree directory changed');
   ports.assertCurrent();
   const diagnostics = await loadWorktreeReferenceDiagnostics(registry);

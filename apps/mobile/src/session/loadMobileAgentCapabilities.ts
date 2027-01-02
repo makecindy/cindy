@@ -3,8 +3,8 @@ import {
   formatRemoteError,
   isDeviceUnresponsiveRemoteError,
   isTransientRemoteError,
-  withTransientRemoteRetry,
 } from '@cindy/maker-shared/device-link-contract';
+import { withTransientRemoteRetry } from '@/device-link/remoteRetry';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { getSelfHostedRelayRouteGeneration } from '@/device-link/selfHostedRelayRouting';
 import { normalizeMobileAgentCapabilities, type MobileAgentCapabilities } from '@/session/agentCapabilities';

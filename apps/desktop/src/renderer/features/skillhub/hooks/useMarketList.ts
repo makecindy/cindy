@@ -494,6 +494,7 @@ export function useMarketList(
           { items: nextItems, nextCursor, resolvedScope: params.scope, resolvedMine: params.mine },
           owner,
         );
+        requestIdRef.current++;
         setState({
           queryKey,
           items: nextItems,

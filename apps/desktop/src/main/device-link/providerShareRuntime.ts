@@ -14,6 +14,7 @@ import {
   type ProviderShareManagementPorts,
 } from './providerShareManagementRuntimeCore.js';
 import { flushStandbyUsage, importStandbyUsage } from './providerShareAvailabilityUsage.js';
+import { openProviderShare, recordOpenProviderShareLinks } from './providerShareActivity.js';
 import { prepareShareAvailability, publishShareAvailability, refreshStandbyGuests } from './providerShareAvailability.js';
 import { revokeStandbyReshares } from './providerShareDelegatedAccess.js';
 import {
@@ -494,7 +495,7 @@ export function startProviderShareRuntime(broadcast: Broadcast, options: { invok
       if (!sharedIds.has(knownId)) pluginCatalogSnapshots.delete(knownId);
     }
     if (sharedIds.size === 0) return;
-    const viewsByProvider = new Map(listPluginEngineViews().map((view) => [view.providerId, view]));
+    const viewsByProvider = new Map(listPluginEngineViews({ allowStaleModels: true }).map((view) => [view.providerId, view]));
     for (const providerId of sharedIds) {
       const next = JSON.stringify(viewsByProvider.get(providerId) ?? null);
       const previous = pluginCatalogSnapshots.get(providerId);
@@ -640,6 +641,7 @@ export function startProviderShareRuntime(broadcast: Broadcast, options: { invok
       }, member.joinedAt);
     },
     changed() {
+      recordOpenProviderShareLinks();
       const currentShares = [...getProviderShareHostSnapshot()]
         .sort((a, b) => (a.shareId ?? '').localeCompare(b.shareId ?? ''));
       const nextByShare = new Map<string, string>();
@@ -923,7 +925,7 @@ const createLinkPorts: ProviderShareCreateLinkPorts = {
   remoteControlEnabled: () => readDeviceLinkSettings().remoteControlEnabled,
   remoteInvocationAllowed: providerId => isProviderShareInvocationAllowed(providerId, () => newProviderShareSource()),
   pluginEngineOffered: providerId => isPluginEngineOfferedToGuests(providerId),
-  pluginEngineView: providerId => listPluginEngineViews().find((item) => item.providerId === providerId),
+  pluginEngineView: providerId => listPluginEngineViews({ allowStaleModels: true }).find((item) => item.providerId === providerId),
   listProviders: () => getDesktopProviderService().listProviders({ allowSideEffects: false }),
   deviceId: () => getDeviceId(),
   forceV1ForProvider: (providerId, assertCurrent) => custodyService.shouldForceV1(providerId, assertCurrent),
@@ -952,13 +954,14 @@ async function createLink(
 
 const ownerWritePorts: ProviderShareOwnerWritePorts = {
   requireRunning: () => requireRunning(),
-  createLink: (providerId, assertCurrent) => createLink(providerId, assertCurrent),
+  createLink: (providerId, assertCurrent) => openProviderShare(() => createLink(providerId, assertCurrent)),
   clearRequestQuiet: providerId => clearProviderShareRequestQuiet(providerId),
   issued: (link, expiresAt) => rememberIssuedClipboardText(link, expiresAt),
   revokeLink: linkId => providerShareApi.revokeLink(linkId),
-  approve: requestId => providerShareApi.approve(requestId),
+  approve: requestId => openProviderShare(() => providerShareApi.approve(requestId)),
   reject: requestId => providerShareApi.reject(requestId),
-  setMember: (memberId, status) => providerShareApi.setMember(memberId, status),
+  setMember: (memberId, status) => status === 'resume'
+    ? openProviderShare(() => providerShareApi.setMember(memberId, status)) : providerShareApi.setMember(memberId, status),
   applyLinkRevocation: linkId => applyLocalLinkRevocation(linkId),
   applyRequestDecision: requestId => applyLocalRequestDecision(requestId),
   applyMemberChange: (memberId, status, proof) => applyLocalMemberChange(memberId, status, proof),
@@ -1045,7 +1048,7 @@ const memberTokenLimitPorts = {
   providerName: async (providerId: string) => {
     const fallback = getProviderShareHostSnapshot().find(share => share.providerId === providerId)?.providerLabel;
     if (pluginEngineKeyFromProviderId(providerId)) {
-      return listPluginEngineViews().find(entry => entry.providerId === providerId)?.name ?? fallback;
+      return listPluginEngineViews({ allowStaleModels: true }).find(entry => entry.providerId === providerId)?.name ?? fallback;
     }
     const providers = await getDesktopProviderService().listProviders({ allowSideEffects: false });
     return providers.find(entry => entry.id === providerId)?.name ?? fallback;
@@ -1235,7 +1238,7 @@ export async function executeProviderShareManagementCommand(command: ProviderSha
       if (!found) throwIpcError('NOT_FOUND', 'The share request or member is no longer on this computer');
     }
     if (command.action === 'create-link') {
-      const created = await createLink(command.providerId, assertCurrent, true);
+      const created = await openProviderShare(() => createLink(command.providerId, assertCurrent, true));
       assertCurrent();
       await quietProviderShareRequests(command.providerId, created.linkId);
       assertCurrent();
@@ -1350,7 +1353,7 @@ export function registerProviderShareIpc(options: { hostClientMode?: boolean; le
     },
     refreshPluginEngine: (providerId) => {
       if (!isPluginEngineOfferedToGuests(providerId)) return;
-      const view = listPluginEngineViews().find((entry) => entry.providerId === providerId);
+      const view = listPluginEngineViews({ allowStaleModels: true }).find((entry) => entry.providerId === providerId);
       if (view) requestPluginHarnessRefresh(Date.now(), view.ghostId);
     },
     insights,
@@ -1374,7 +1377,10 @@ export function registerProviderShareIpc(options: { hostClientMode?: boolean; le
   ipcMain.handle(PROVIDER_SHARE_IPC.COMMAND, async (event, raw: unknown) => {
     if (getDeviceLinkInvokeContext()) throwIpcError('PERMISSION_DENIED', 'Provider sharing is local only');
     assertTrustedAppRendererEvent(event);
-    return execute(parseProviderShareCommand(raw), captureProviderManagementScope(() => activeOwnerScopeKey() + ':' + getActiveAuthRealm()));
+    const command = parseProviderShareCommand(raw);
+    const result = await execute(command, captureProviderManagementScope(() => activeOwnerScopeKey() + ':' + getActiveAuthRealm()));
+    return options.hostClientMode && command.action === 'owned' && !(result as ProviderShareOwnerState).ready
+      ? { ...result as ProviderShareOwnerState, unsupported: true } satisfies ProviderShareOwnerState : result;
   });
 }
 

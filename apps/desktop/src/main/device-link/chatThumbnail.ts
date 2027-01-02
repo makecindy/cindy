@@ -2,6 +2,7 @@ import path from 'node:path';
 import { hdrTransferOf, readIccCicp } from '../hdrAvatarToSdr.js';
 import { createLogger } from '../logger.js';
 import { getSharp, type SharpModule } from '../utils/lazySharp.js';
+import { scheduleUnrefDeadline } from '../utils/scheduleDeadline';
 
 const log = createLogger('device-link:chatThumbnail');
 
@@ -127,11 +128,11 @@ export function createImagePreviewCache(
   const maxEntries = options.maxEntries ?? PREVIEW_CACHE_MAX_ENTRIES;
   const maxBytes = options.maxBytes ?? PREVIEW_CACHE_MAX_BYTES;
   const ttlMs = options.ttlMs ?? PREVIEW_CACHE_TTL_MS;
-  const now = options.now ?? Date.now;
+  const now = options.now ?? (() => performance.now());
 
   const entries = new Map<string, PreviewCacheEntry>();
   let totalBytes = 0;
-  let expiryTimer: ReturnType<typeof setTimeout> | undefined;
+  let expiryTimer: (() => void) | undefined;
 
   const deleteKey = (key: string) => {
     const existing = entries.get(key);
@@ -150,7 +151,7 @@ export function createImagePreviewCache(
 
   const scheduleExpiry = () => {
     if (expiryTimer !== undefined) {
-      clearTimeout(expiryTimer);
+      expiryTimer();
       expiryTimer = undefined;
     }
     if (entries.size === 0) return;
@@ -160,12 +161,11 @@ export function createImagePreviewCache(
       if (expiresAt < nextExpiry) nextExpiry = expiresAt;
     }
     if (!Number.isFinite(nextExpiry)) return;
-    expiryTimer = setTimeout(() => {
+    expiryTimer = scheduleUnrefDeadline(() => {
       expiryTimer = undefined;
       pruneExpired();
       scheduleExpiry();
-    }, Math.max(0, nextExpiry - now()));
-    expiryTimer.unref?.();
+    }, nextExpiry, now);
   };
 
   return {
@@ -208,7 +208,7 @@ export function createImagePreviewCache(
       entries.clear();
       totalBytes = 0;
       if (expiryTimer !== undefined) {
-        clearTimeout(expiryTimer);
+        expiryTimer();
         expiryTimer = undefined;
       }
     },

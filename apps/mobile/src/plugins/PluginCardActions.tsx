@@ -24,6 +24,7 @@ import type { MailBodyValidationError } from "@cindy/maker-shared/mail-text-edit
 import {
   AccessibilityInfo,
   ActivityIndicator,
+  Alert,
   Animated,
   AppState,
   Linking,
@@ -101,6 +102,14 @@ import {
 } from '@cindy/maker-shared/ghost-card-action';
 
 const MINIMIZED_KEEPALIVE_MS = 30_000;
+
+function isComputerLocalCardLink(url: URL): boolean {
+  const host = url.hostname.toLowerCase().replace(/\.$/, "");
+  return host === "localhost" || host.endsWith(".localhost") ||
+    host === "0.0.0.0" || /^127(?:\.\d{1,3}){3}$/.test(host) ||
+    host === "[::]" || host === "[::1]" ||
+    /^\[::ffff:7f[\da-f]{2}:[\da-f]{1,4}\]$/.test(host);
+}
 
 interface Action extends StructuredAction {
   id: string;
@@ -869,6 +878,10 @@ function CardControls({
       }
       if (!["http:", "https:"].includes(url.protocol)) return;
       setActionFailed(false);
+      if (isComputerLocalCardLink(url)) {
+        Alert.alert(t("plugins.settingsComputerLink"));
+        return;
+      }
       void Linking.openURL(url.href).catch(() => { if (current()) setActionFailed(true); });
     } else if (action.prompt !== undefined) {
       setPrompt(action);

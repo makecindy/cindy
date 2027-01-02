@@ -20,6 +20,7 @@ import { createOwnerScopedImSecretStore } from '../../../../desktop/src/main/im/
 import { blueBubblesStateStorage } from '../../../../desktop/src/main/im/imessage/storage.js';
 import { listTelegramKnownGroups } from '../../../../desktop/src/main/im/telegram/groupWindow.js';
 import { wireTelegramOrchestrator, type WireTelegramOrchestratorOptions } from '../../../../desktop/src/main/im/telegram/index.js';
+import { feishuToolsHint } from '../../../../desktop/src/main/im/feishu/adapterCore.js';
 import { createFeishuUiText } from '../../../../desktop/src/main/im/feishu/uiTextCore.js';
 import { feishuWorkingDirectory } from '../../../../desktop/src/main/im/feishu/workingDirectory.js';
 import { createDiscordFinalTextStorage } from '../../../../desktop/src/main/im/discord/finalTextStorageCore.js';
@@ -226,7 +227,7 @@ export function createImTeammateTransportBridge(ports: ImTeammateTransportPorts)
       telegram: (im, config, options) => wireTelegramOrchestrator(im, config, {
         ...options,
         supportsChannelTools: true,
-        historyMediaToolsAvailable: false,
+        historyMediaToolsAvailable: true,
         ambientReplyJudge: ports.ambientReplyJudge,
       }),
       discord: (im, config, options) => wireDiscordOrchestrator(im, config, {
@@ -251,7 +252,8 @@ export function createImTeammateTransportBridge(ports: ImTeammateTransportPorts)
         ui: createFeishuUiText((key, vars) => imText(`imBot.text.feishu.${key}`, vars), translate),
         log, contextFailureDetail: () => 'The platform request failed.',
         reportDeliveryFailure(id, text) { check(); return ports.reportDeliveryFailure(id, text, check); },
-        historyMediaToolsAvailable: false,
+        historyMediaToolsAvailable: true,
+        channelToolsHint: feishuToolsHint,
       },
     });
     inbound.adoptOrchestrator(instance.orchestrator);

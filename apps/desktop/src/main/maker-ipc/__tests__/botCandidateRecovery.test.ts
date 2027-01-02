@@ -7,7 +7,7 @@ import { newCodexRuntimeState, translateErrorNotification } from '../../../../..
 import { createPiTranslateContext, disposePiTranslateContext, translatePiEvent } from '../../../../../../packages/maker-core/src/agents/pi/translator.js';
 import {
   canResumeAfterRuntimeFallback, isBotCandidateUnavailable, isConnectionUnreachableError, isModelGroupConnectionOutOfCredit,
-  isRemoteLocationUnavailableError, modelGroupFailureCooldown, modelGroupFailureScope, modelGroupSwitchCause,
+  isRemoteDeviceOffline, isRemoteLocationUnavailableError, modelGroupStartupSignals, modelGroupFailureCooldown, modelGroupFailureScope, modelGroupSwitchCause,
 } from '../botCandidateRecovery';
 import {
   ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON,
@@ -521,6 +521,30 @@ describe('Bot candidate recovery', () => {
     if (signals.reason !== 'remote_agent_restarted') {
       expect(modelGroupFailureScope(signals)).toBeNull();
     }
+  });
+
+  it.each([
+    new Error('target device offline'),
+    new Error('[DEVICE_OFFLINE] unavailable'),
+    new Error('LAZY_CREATE_FAILED: target device offline'),
+    Object.assign(new Error('unavailable'), { code: 'DEVICE_OFFLINE' }),
+    Object.assign(new Error('unavailable'), { code: 'DEVICE_LINK_DEVICE_OFFLINE' }),
+  ])('recognizes a confirmed offline device during startup (%s)', error => {
+    const signals = modelGroupStartupSignals(error);
+    if (!signals) throw new Error('missing startup failure signals');
+    expect(isRemoteDeviceOffline(error)).toBe(true);
+    expect(modelGroupFailureScope(signals)).toBe('connection');
+    expect(isRemoteLocationUnavailableError(signals)).toBe(true);
+    expect(modelGroupFailureCooldown(signals)).toEqual({ kind: 'device' });
+    expect(modelGroupSwitchCause(signals, 'connection')).toBe('unavailable');
+  });
+
+  it.each([
+    new Error('provider reported target device offline briefly'),
+    new Error('[REMOTE_AGENT_TIMEOUT] target device offline'),
+    Object.assign(new Error('target device offline'), { code: 'DEVICE_OFFLINE', inFlight: true }),
+  ])('does not infer device failure from ambiguous messages (%s)', error => {
+    expect(isRemoteDeviceOffline(error)).toBe(false);
   });
 
   it('classifies offline/denied/paused remote agent errors as connection+locationUnavailable and allows Bot fallback', () => {

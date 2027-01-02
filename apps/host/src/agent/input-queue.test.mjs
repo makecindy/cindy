@@ -14,7 +14,7 @@ import { assertSharedGuestMemoryAllowed, isSharedGuestMemoryConfirmedForTurn } f
 import { test, after } from 'node:test';
 import { createInterface } from 'node:readline';
 import assert from 'node:assert/strict';
-import { sharedTaskGuestPeer, sharedTaskHostPeer } from '@cindy/device-link';
+import { DeviceLinkError, sharedTaskGuestPeer, sharedTaskHostPeer } from '@cindy/device-link';
 import { findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
 import { CONTINUE_AFTER_APP_EXIT_PROMPT, CONTINUE_AFTER_ERROR_PROMPT, INTERRUPTED_TOOL_RESULT_GUIDANCE } from '@cindy/maker-shared/synthetic-trigger';
 import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.ts';
@@ -140,6 +140,8 @@ import { beginSessionTurnEndedSuppression, getRecoveryContextSnapshot, hasAssist
 import { acquireSendToSessionLock, isSendToSessionLockHeldByCurrentCall, sendToSessionLocks, withSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
 import { AgentStartupStoppedError, Maker, PiByomRouteAbsentError, TurnDispatchRejectedError, TurnDispatchUnconfirmedError, TurnPermissionPolicyUnsupportedError } from '@cindy/maker-core';
 import { RemoteAgentRemoteError } from '../../../desktop/src/main/remote-agent/controller/runClient.ts';
+import { createRemoteAgentHandle } from '../../../desktop/src/main/remote-agent/controller/proxyHandle.ts';
+import { readSwitchOptionsAgentDeviceId } from '../../../desktop/src/main/maker-ipc/sessionAgentSwitchHandler.ts';
 import { createHostSessionMovePorts } from './session-move.ts';
 import { createEventHub } from '../events.mjs';
 import { createHostService } from '../service.mjs';
@@ -2001,6 +2003,70 @@ test('a shared task message records its member and runs under member limits', as
   assert.equal(isSharedGuestTurnActive(id), false);
   assert.doesNotThrow(() => assertSharedGuestMemoryAllowed(id));
   assert.equal(h.persisted.find(message => message.clientId === 'owner-again').agentMeta?.sharedTaskAuthor, undefined);
+});
+
+test('shared task guest inputs reject reserved question-reply prefixes except live answered replies', async t => {
+  t = lifoCleanup(t);
+  const h = createHarness(); t.after(() => h.queue.dispose());
+  const id = 'shared-question-prefix';
+  const guest = sharedTaskMember(id, 'guest');
+  await enqueue(h, id, { clientId: 'owner-init', text: 'owner request' });
+  const session = h.maker.getSession(id);
+  session.emit({ type: 'done' });
+  await settleUntil(() => !h.queue.projection(id).turnInProgress, 'initial owner turn settled');
+
+  for (const clientId of [
+    'question-reply:followup:q1:1',
+    'question-reply:answered:q1:1',
+    'question-reply:q1:1',
+  ]) {
+    await assert.rejects(
+      () => guest.as('maker:input:enqueue', () => h.queue.enqueue(id, { clientId, text: 'guest' }, undefined, {})),
+      /PERMISSION_DENIED/,
+    );
+    await assert.rejects(
+      () => guest.as('maker:input:enqueue', () => h.queue.enqueue(id, { clientId: 'guest-plain-bad', text: 'guest', chatMessage: { clientId, content: 'guest' } }, undefined, {})),
+      /PERMISSION_DENIED/,
+    );
+    await assert.rejects(
+      async () => guest.as('maker:input:steer', () => h.queue.steer(id, { clientId, text: 'guest' }, undefined, {})),
+      /PERMISSION_DENIED/,
+    );
+  }
+  await assert.rejects(
+    () => guest.as('maker:resolve-interaction', () => h.queue.enqueue(id, { clientId: 'question-reply:followup:q1:1', text: 'guest' }, undefined, {})),
+    /PERMISSION_DENIED/,
+  );
+  await assert.rejects(
+    () => guest.as('maker:resolve-interaction', () => h.queue.enqueue(id, { clientId: 'question-reply:answered:q1:1', text: 'guest', chatMessage: { clientId: 'question-reply:followup:q1:1', content: 'guest' } }, undefined, {})),
+    /PERMISSION_DENIED/,
+  );
+
+  await guest.as('maker:input:enqueue', () => h.queue.enqueue(id, { clientId: 'guest-plain', text: 'ordinary guest message' }, undefined, {}));
+  await waitFor(() => session.sent.length === 2);
+  assert.deepEqual(h.persisted.find(row => row.clientId === 'guest-plain')?.agentMeta?.sharedTaskAuthor, guest.author);
+  session.emit({ type: 'done' });
+  await settleUntil(() => !h.queue.projection(id).turnInProgress, 'ordinary guest turn settled');
+
+  const answeredId = 'question-reply:answered:q1:deadbeef';
+  await guest.as('maker:resolve-interaction', () => h.queue.enqueue(id, {
+    clientId: answeredId,
+    text: 'guest live answer',
+    chatMessage: { content: 'guest live answer' },
+  }, undefined, {}));
+  await waitFor(() => session.sent.length === 3);
+  assert.deepEqual(h.persisted.find(row => row.clientId === answeredId)?.agentMeta?.sharedTaskAuthor, guest.author);
+
+  const steeredAnswerId = 'question-reply:answered:q2:cafebabe';
+  const steered = await guest.as('maker:resolve-interaction', () => h.queue.steer(id, {
+    clientId: steeredAnswerId,
+    text: 'guest live steered answer',
+    chatMessage: { content: 'guest live steered answer' },
+  }, undefined, {}));
+  assert.equal(steered, true);
+  assert.deepEqual(h.persisted.find(row => row.clientId === steeredAnswerId)?.agentMeta?.sharedTaskAuthor, guest.author);
+  session.emit({ type: 'done' });
+  await settleUntil(() => !h.queue.projection(id).turnInProgress, 'live question answer turn settled');
 });
 
 test('a shared task message attaches the member permission policy when the engine supports it', async t => {
@@ -4288,6 +4354,136 @@ test('a queued-row steer retried after its row was delivered reports the deliver
   await h.queue.dispose();
 });
 
+function steerDedupeHost(t, id) {
+  t = lifoCleanup(t);
+  const root = mkdtempSync(path.join(os.tmpdir(), 'cindy-host-steer-dedupe-'));
+  const delivered = [];
+  let sqlite;
+  const close = () => { clearCurrentDbClient(); sqlite?.close(); };
+  t.after(() => { close(); rmSync(root, { recursive: true, force: true }); });
+  const start = async runningId => {
+    close();
+    sqlite = new Database(path.join(root, 'queue.sqlite'));
+    sqlite.exec(`CREATE TABLE IF NOT EXISTS messages(client_id TEXT, session_id TEXT,
+      PRIMARY KEY(session_id, client_id));
+      CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, active_turn_started_at INTEGER, last_turn_ended_at INTEGER,
+      provider_id TEXT)`);
+    sqlite.prepare('INSERT OR IGNORE INTO sessions(id) VALUES (?)').run(id);
+    setCurrentDbClient({ drizzle: drizzle(sqlite) }, 'isolated-test');
+    const h = createHarness({
+      getPersistedClientIds: getPersistedInputClientIds,
+      persistMessage: async (sessionId, row) => {
+        if (row.role !== 'user') return;
+        sqlite.prepare('INSERT OR IGNORE INTO messages(session_id,client_id) VALUES (?,?)').run(sessionId, row.clientId);
+      },
+    });
+    t.after(() => h.queue.dispose());
+    await enqueue(h, id, { clientId: runningId, text: 'long job' });
+    h.maker.getSession(id).steer = async message => { delivered.push(message.content); return { accepted: true }; };
+    return { steer: text => h.queue.steer(id, { clientId: text, text }, undefined, { touchUserSend: true }),
+      dispose: () => h.queue.dispose() };
+  };
+  return { delivered, start };
+}
+
+test('a steer sent again by another window is delivered once, however many steers came between', { timeout: 30_000 }, async t => {
+  const { delivered, start } = steerDedupeHost(t, 'steer-two-windows');
+  const host = await start('running');
+  assert.deepEqual(await Promise.all([host.steer('guide'), host.steer('guide')]), [true, true]);
+  assert.deepEqual(delivered, ['guide']);
+  const later = Array.from({ length: 33 }, (_, index) => `later-${index}`);
+  for (const text of later) assert.equal(await host.steer(text), true);
+  assert.equal(await host.steer('guide'), true);
+  assert.deepEqual(delivered, ['guide', ...later]);
+});
+
+test('a delivered steer sent again after the Host restarts is not delivered twice, and a new one still is', { timeout: 30_000 }, async t => {
+  const { delivered, start } = steerDedupeHost(t, 'steer-restart');
+  const first = await start('running-before');
+  assert.equal(await first.steer('guide'), true);
+  await first.dispose();
+  const restarted = await start('running-after');
+  assert.equal(await restarted.steer('guide'), true);
+  assert.deepEqual(delivered, ['guide']);
+  assert.equal(await restarted.steer('unsent guide'), true);
+  assert.deepEqual(delivered, ['guide', 'unsent guide']);
+});
+
+async function steerLookupHost(t, id, overrides) {
+  const lookup = { calls: 0, read: async () => new Set() };
+  const h = createHarness({ ...overrides,
+    getPersistedClientIds: async (_id, clientIds) => { lookup.calls++; return lookup.read(clientIds); } });
+  t.after(() => h.queue.dispose());
+  await enqueue(h, id, { clientId: 'running', text: 'long job' });
+  const delivered = [];
+  h.maker.getSession(id).steer = async message => { delivered.push(message.content); return { accepted: true }; };
+  lookup.calls = 0;
+  return { h, lookup, delivered, steer: (item, control) => h.queue.steer(id, item, control) };
+}
+const unreadableRecord = async () => { throw new Error('SQLITE_BUSY: select client_id from messages'); };
+
+test('a steer whose delivery record cannot be read is refused without database details, and is delivered once after', async t => {
+  const { lookup, delivered, steer } = await steerLookupHost(t, 'steer-unreadable');
+  lookup.read = unreadableRecord;
+  await assert.rejects(steer({ clientId: 'guide', text: 'guide' }), error => {
+    assert.equal(error.code, 'INTERNAL');
+    assert.equal(error.message, '[INTERNAL] REMOTE_OPTIMISTIC_SESSION_STATE_UNAVAILABLE: input dedupe state unavailable');
+    assert.equal(error.cause, undefined);
+    return true;
+  });
+  assert.deepEqual(delivered, []);
+  lookup.read = async () => new Set();
+  assert.equal(await steer({ clientId: 'guide', text: 'guide' }), true);
+  assert.equal(await steer({ clientId: 'guide', text: 'guide' }), true);
+  assert.deepEqual(delivered, ['guide']);
+});
+
+test('a steer this Host still remembers is answered while the delivery record cannot be read', async t => {
+  const { lookup, delivered, steer } = await steerLookupHost(t, 'steer-remembered');
+  assert.equal(await steer({ clientId: 'guide', text: 'guide' }), true);
+  lookup.calls = 0;
+  lookup.read = unreadableRecord;
+  assert.equal(await steer({ clientId: 'guide', text: 'guide' }), true);
+  assert.equal(lookup.calls, 0);
+  assert.deepEqual(delivered, ['guide']);
+});
+
+test('a repeated steer whose first delivery is uncertain is neither confirmed nor sent again', async t => {
+  const id = 'steer-uncertain';
+  const row = { clientId: 'parked', text: 'parked', persistedContent: 'parked', hostAcceptedAtMs: Date.now(), deliveryUncertain: true,
+    chatMessage: { clientId: 'parked', role: 'user', content: 'parked' }, createOpts: startupRow };
+  const { h, lookup, delivered, steer } = await steerLookupHost(t, id, { loadQueueSnapshot: async () => [structuredClone(row)] });
+  assert.equal(h.queue.projection(id).pendingQueue.find(item => item.clientId === 'parked')?.deliveryUncertain, true);
+  for (const saved of [[], ['parked']]) {
+    lookup.read = async () => new Set(saved);
+    assert.equal(await steer({ clientId: 'parked', text: 'parked' }), false);
+  }
+  assert.deepEqual(delivered, []);
+});
+
+test('a steer without a usable clientId is refused before the delivery record is read', async t => {
+  const { lookup, delivered, steer } = await steerLookupHost(t, 'steer-no-client-id');
+  for (const clientId of [undefined, null, 7, '', '  ']) {
+    await assert.rejects(steer({ clientId, text: 'guide' }), { code: 'INVALID_PARAMS' });
+  }
+  assert.equal(lookup.calls, 0);
+  assert.deepEqual(delivered, []);
+});
+
+test('a repeated steer is not confirmed once its authority is lost', async t => {
+  const id = 'steer-authority-lost';
+  const { h, lookup, delivered, steer } = await steerLookupHost(t, id);
+  const expired = { beforeMutation: async () => { throw new Error('authority revoked'); } };
+  const guest = sharedTaskMember(id, 'guest');
+  lookup.read = async () => new Set(['saved']);
+  await assert.rejects(steer({ clientId: 'saved', text: 'saved' }, expired), /authority revoked/);
+  await assert.rejects(steer({ clientId: 'running', text: 'long job' }, expired), /authority revoked/);
+  lookup.read = async () => { guest.access.revoked = true; return new Set(['saved']); };
+  await assert.rejects(guest.as('maker:input:steer', () =>
+    h.queue.steer(id, { clientId: 'saved', text: 'saved' })), /PERMISSION_DENIED/);
+  assert.deepEqual(delivered, []);
+});
+
 test('remote queue edit unlocks are scoped to the device and edit attempt', async t => {
   const h = createHarness();
   t.after(() => h.queue.dispose());
@@ -5923,7 +6119,7 @@ const SWITCH_WINDOWS = { big: 200_000, small: 100_000, 'big-alternate': 300_000,
 const switchModel = id => ({ id, efforts: [], defaultEffort: null, supportsFastMode: false });
 const switchViews = agent => [{ id: 'prov-a', connected: true, agents: [agent], source: 'user',
   routing: { [agent]: {} }, models: { [agent]: ['big', 'small'].map(switchModel) } }];
-async function modelChangeRuntime(t, { agent = 'claude-code', queue = {}, log = {}, modelGroups, agentLocation, describeAgentDevice, readProviderGroupBinding = () => null } = {}) {
+async function modelChangeRuntime(t, { agent = 'claude-code', queue = {}, log = {}, modelGroups, agentLocation, describeAgentDevice, readProviderGroupBinding = () => null, clearProviderGroupBinding } = {}) {
   t = lifoCleanup(t);
   const SWITCH_VIEWS = switchViews(agent);
   const db = await recoveryDatabase(t);
@@ -5965,6 +6161,7 @@ async function modelChangeRuntime(t, { agent = 'claude-code', queue = {}, log = 
     agentLocation,
     describeAgentDevice,
     readProviderGroupBinding,
+    clearProviderGroupBinding,
     log: { debug() {}, info() {}, warn() {}, error() {}, ...log },
   });
   selection = createSelection();
@@ -6004,6 +6201,186 @@ async function modelChangeRuntime(t, { agent = 'claude-code', queue = {}, log = 
     selection = createSelection();
   };
   return { db, h, handoffs, get selection() { return selection; }, restart, invoke, row, createTask, runTurn, rebuilds, userRows, withdraw, restoreModels, rename, landings, views, budgets, selectFromPhone };
+}
+
+async function releasedSharedCodexRetry(t, scenario) {
+  const sharedDevice = 'share:synthetic';
+  const { supersedeRetriedUserTurn } = createHostMessageRecovery({ getOwner: getCurrentDbClientSnapshot, publish() {} });
+  const r = await modelChangeRuntime(t, {
+    agent: 'codex',
+    queue: {
+      supportsDeviceAgent: true,
+      renewSharedModelTask: async (_route, turn) => { turn.check(); return false; },
+      supersedeRetriedUserTurn,
+    },
+  });
+  const id = 'shared-retry-' + scenario;
+  const failedId = 'failed-input';
+  const sameTextId = 'independent-input';
+  const text = 'inspect the yellow square';
+  const imageName = 'failed-image.png';
+  const imagePath = path.join(r.db.root, imageName);
+  const refusalMessage = '[REMOTE_AGENT_INVALID] this conversation cannot be resumed on this computer';
+  const refusal = () => new RemoteAgentRemoteError({ code: 'REMOTE_AGENT_INVALID', message: refusalMessage }, 'start');
+  const records = [];
+  let refuseOldSession = false;
+  let reopenAttempts = 0;
+  let linkStarts = 0;
+  let unconfirmedWrites = 0;
+  const createSession = r.h.maker.createSession.bind(r.h.maker);
+  const prepareSend = async (session, options) => {
+    options.onTurnReserved?.(++session.generation);
+    await options.beforeProviderStart?.();
+    await options.onAccepted?.(options.signal);
+    await options.resolveAutoReviewUserIntent?.();
+    options.onDispatching?.();
+    options.onProviderDispatch?.();
+  };
+  r.h.maker.createSession = async opts => {
+    if (refuseOldSession && opts.agentDeviceId === sharedDevice && opts.resumeSessionId) {
+      reopenAttempts++;
+      throw refusal();
+    }
+    const session = Object.assign(await createSession(opts), { agentDeviceId: opts.agentDeviceId, sdkSessionId: opts.resumeSessionId });
+    if (opts.agentKind !== 'claude-code') return session;
+    const send = session.send.bind(session);
+    session.send = async (message, options) => {
+      records.push(typeof message === 'string' ? message : message.content);
+      if (scenario !== 'rejected' && scenario !== 'thrown') return send(message, options);
+      await prepareSend(session, options);
+      if (scenario === 'thrown') throw new Error('synthetic retry send failed');
+      options.onProviderDispatchRejected?.('synthetic retry was refused before dispatch');
+      return { accepted: false, reason: 'provider-rejected-before-dispatch' };
+    };
+    return session;
+  };
+  await r.createTask(id);
+  r.db.db.prepare('UPDATE sessions SET agent_device_id = ? WHERE id = ?').run(sharedDevice, id);
+  r.views.current.push({ ...switchViews('claude-code')[0], id: 'prov-b' });
+  const existing = await r.runTurn(id, 'successful-turn');
+  existing.sdkSessionId = 'native-successful-turn';
+  await r.db.persistMessage(id, { role: 'user', clientId: sameTextId, content: text });
+  await r.db.persistMessage(id, { role: 'assistant', clientId: 'completed-answer', content: 'Previous answer to retain' });
+  const remote = createRemoteAgentHandle({
+    started: { agentKind: 'codex', state: {} },
+    workspace: { workingDir: r.db.root, mapTextForAgent: value => value },
+    link: {
+      begin: () => () => {}, live: async () => null, close: async () => {},
+      async ensure() {
+        assert.equal(++linkStarts, 1);
+        if (scenario !== 'unknown') throw refusal();
+        return { async callWithId(_id, method, _args, _signal, onWrite) {
+          assert.equal(method, 'send');
+          onWrite();
+          unconfirmedWrites++;
+          const error = new DeviceLinkError('INVOKE_TIMEOUT', 'synthetic provider acknowledgement missing');
+          error.inFlight = true;
+          throw error;
+        } };
+      },
+    },
+    readImage: async file => readFileSync(file),
+    recordApproval: () => assert.fail('unexpected approval'),
+    newId: () => 'synthetic-call',
+    dispose: async () => {},
+  });
+  existing.send = async (message, options) => {
+    await prepareSend(existing, options);
+    return remote.handle.send(typeof message === 'string' ? { type: 'user', content: message } : message, options);
+  };
+  const invoke = createHostService({
+    input: r.h.queue,
+    switchSessionAgent: (sessionId, targetAgentKind, model, providerId, effort, fastMode, options) =>
+      r.selection.switchAgent({ sessionId, targetAgentKind, model, providerId, effort, fastMode,
+        agentDeviceId: readSwitchOptionsAgentDeviceId(options) }),
+  });
+  const inputText = scenario === 'image-only' ? '' : text;
+  writeFileSync(imagePath, attachmentPng);
+  refuseOldSession = true;
+  await invoke('/api/input/enqueue', {
+    sessionId: id,
+    item: {
+      clientId: failedId,
+      text: inputText,
+      files: [{ path: imagePath, name: imageName, category: 'image', ext: '.png' }],
+      chatMessage: { clientId: failedId, role: 'user', content: inputText },
+      persistedContent: JSON.stringify({ text: inputText, images: [{ url: imagePath, originalName: imageName }], files: [] }),
+    },
+  });
+  await settleUntil(() => r.h.queue.projection(id).recovery?.kind === 'active-turn' && !r.h.queue.isTurnRunning(id),
+    'persisted shared input did not reach active-turn recovery');
+  const projection = () => r.h.queue.projection(id);
+  assert.equal(projection().recovery.item.clientId, failedId);
+  const row = clientId => r.db.db.prepare('SELECT content, rewind_at FROM messages WHERE session_id = ? AND client_id = ?').get(id, clientId);
+  assert.ok(row(failedId));
+  return { r, id, invoke, projection, records, row, text, imageName, inputText, failedId, sameTextId,
+    reopenAttempts, unconfirmedWrites, refusalMessage };
+}
+
+for (const scenario of ['image-and-text', 'image-only', 'fresh', 'stop', 'unknown', 'rejected', 'thrown']) {
+  test(`Host shared Codex manual reroute: ${scenario}`, async t => {
+    const f = await releasedSharedCodexRetry(t, scenario);
+    const { r, id, invoke, projection, records, row, text, imageName, inputText, failedId, sameTextId } = f;
+    if (scenario === 'unknown') {
+      assert.equal(f.unconfirmedWrites, 1);
+      assert.equal(f.reopenAttempts, 0);
+      assert.match(projection().error, /acknowledgement missing/);
+      assert.equal(Boolean(projection().autoResumePending), false);
+      assert.equal(row(failedId).rewind_at, null);
+      assert.equal(records.length, 0);
+      return;
+    }
+
+    assert.match(projection().error, /REMOTE_AGENT_INVALID/);
+    assert.ok(projection().error.includes(f.refusalMessage));
+    assert.equal(f.reopenAttempts, 1);
+    const staged = await invoke('/api/sessions/switch-agent', {
+      sessionId: id, targetAgentKind: 'claude-code', model: 'small', providerId: 'prov-b', options: { agentDeviceId: null },
+    });
+    assert.equal(staged.body.deferred, true);
+    assert.equal(r.selection.projectIntent(id)?.targetAgentKind, 'claude-code');
+    assert.equal(records.length, 0);
+    if (scenario === 'stop') {
+      assert.equal((await invoke('/api/input/stop', { sessionId: id })).status, 200);
+      assert.equal(projection().recovery, null);
+      assert.equal(records.length, 0);
+      return;
+    }
+
+    const fresh = scenario === 'fresh';
+    const freshId = 'fresh-input';
+    const action = fresh
+      ? await invoke('/api/input/enqueue', { sessionId: id, item: { clientId: freshId, text } })
+      : await invoke('/api/input/retry-last-error', { sessionId: id, ownerConfirmed: true, confirmedRecoveryClientId: failedId });
+    assert.equal(action.status, 200);
+    const failedAgain = scenario === 'rejected' || scenario === 'thrown';
+    await settleUntil(() => failedAgain ? projection().recovery?.kind === 'active-turn' && projection().recovery.item.clientId !== failedId
+      : r.h.maker.getSession(id)?.sent.length === 1, 'rerouted input did not settle');
+    assert.equal(records.length, 1);
+    const live = r.h.maker.getSession(id);
+    assert.equal(live.agentKind, 'claude-code');
+    assert.equal(live.sent.length, failedAgain ? 0 : 1);
+    const blocks = typeof records[0] === 'string' ? [{ type: 'text', text: records[0] }] : records[0];
+    const combined = blocks.filter(block => block.type === 'text').map(block => block.text).join('\n');
+    assert.equal(combined.split(text).length - 1, fresh ? 3 : inputText ? 2 : 1, 'only the replayed row is omitted');
+    assert.equal(combined.includes(imageName), fresh, 'the failed image reference belongs only to full history');
+    assert.match(combined, /work successful-turn/);
+    assert.equal(blocks.filter(block => block.type === 'image').length, fresh ? 0 : 1);
+    assert.equal(row(sameTextId).content, text);
+    assert.equal(row(sameTextId).rewind_at, null);
+    if (failedAgain) {
+      const retry = projection().recovery.item;
+      assert.notEqual(retry.clientId, failedId);
+      assert.equal(retry.retrySourceClientId, failedId);
+      assert.equal(retry.supersedesUserClientId, failedId);
+      assert.ok(row(retry.clientId));
+      assert.equal(row(failedId).rewind_at === null, scenario === 'rejected');
+    } else {
+      if (fresh) assert.equal(row(freshId).content, text);
+      live.emit({ type: 'done', data: {}, sessionTurnGeneration: live.generation, sessionInstanceId: live.instanceId });
+      await settleUntil(() => !r.h.queue.isTurnRunning(id), 'rerouted turn did not finish');
+    }
+  });
 }
 
 for (const readFirst of [true, false]) {
@@ -16773,6 +17150,58 @@ test('provider group: a claimed send uses the executor route instead of the Host
   assert.deepEqual(session.sent, ['route me']);
   assert.equal(session.options.providerId, 'xd-member');
   assert.deepEqual(order, ['execute:first', 'before:xd-member']);
+});
+
+for (const agentDeviceId of ['device-b', 'share:abc']) {
+  test(`provider group: a claimed task last run on ${agentDeviceId} is sent by the executor on the member it reserved, not directly`, async t => {
+    t = lifoCleanup(t);
+    const order = [], reserved = [], row = { ...groupRow('group-remote'), source: 'desktop', agentDeviceId };
+    let inside = false;
+    const h = createHarness({
+      providerGroupSend: groupSend(groupRouteExecutor([{ providerId: 'member', agentDeviceId, memberKey: 'remote' }], order, row), {
+        readRow: async () => ({ agentKind: 'claude-code', model: 'stored-model', providerId: 'xd', agentDeviceId, remoteHostId: null, sdkSessionId: null }),
+        async runReserved(id, run) {
+          reserved.push(id);
+          inside = true;
+          try { return await run(); } finally { inside = false; }
+        },
+      }),
+      supportsDeviceAgent: true,
+      groupDeviceMember: id => id === 'group-remote',
+      admitsGroupDevice: (id, device) => inside && id === 'group-remote' && device === agentDeviceId,
+      readSession: async () => ({ ...row }),
+      admitLocalRoute: async () => assert.fail('another computer is not a local route'),
+      renewSharedModelTask: async () => assert.fail('the group renews the places of its own turns'),
+      assertProviderExecutionSupported: GROUP_REFUSAL,
+    });
+    t.after(() => h.queue.dispose());
+    const realCreate = h.maker.createSession.bind(h.maker);
+    h.maker.createSession = async (opts, ...rest) => Object.assign(await realCreate(opts, ...rest), { agentDeviceId: opts.agentDeviceId });
+    await enqueue(h, 'group-remote', { clientId: 'one', text: 'route me' });
+    const session = h.maker.getSession('group-remote');
+    assert.deepEqual([session.sent, session.options.agentDeviceId], [['route me'], agentDeviceId]);
+    assert.deepEqual([order, reserved], [['execute:first', 'before:member'], ['group-remote']]);
+  });
+}
+
+test('provider group: picking another computer for a grouped task takes it out of the group', { timeout: 30_000 }, async t => {
+  const bound = new Set(['grouped']);
+  const cleared = [];
+  const r = await modelChangeRuntime(t, {
+    queue: { supportsDeviceAgent: true },
+    readProviderGroupBinding: id => bound.has(id) ? { providerId: 'anthropic', memberKey: 'member', at: 1 } : null,
+    clearProviderGroupBinding: async id => { cleared.push(id); bound.delete(id); },
+    agentLocation: {
+      captureAccess: () => () => {},
+      prepareAccess: async () => () => {},
+      readRuntimeCatalog: async () => ({ stale: false, views: [{ id: 'remote-provider', connected: true, agents: ['claude-code'], source: 'user',
+        remoteInvocationEnabled: true, routing: { 'claude-code': {} }, models: { 'claude-code': [switchModel('remote-model')] } }] }),
+    },
+  });
+  await r.createTask('grouped');
+  await r.selection.switchAgent({ sessionId: 'grouped', targetAgentKind: 'claude-code', model: 'remote-model', providerId: 'remote-provider', agentDeviceId: 'device-b' });
+  await r.selection.applyPendingAgentSwitch('grouped');
+  assert.deepEqual([cleared, bound.size, r.row('grouped').agent_device_id, r.row('grouped').provider_id], [['grouped'], 0, 'device-b', 'remote-provider']);
 });
 
 test('provider group: without an executor the session keeps the Host group refusal', async t => {

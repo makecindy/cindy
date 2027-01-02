@@ -31,6 +31,7 @@ import {
   redactSensitiveText,
 } from '@cindy/maker-shared/error-redaction';
 import type { SessionGracefulStopState } from '@cindy/maker-shared/session-activity';
+import { extractToolResultDiagnostics } from '@cindy/maker-shared/tool-result-compaction';
 import type { CodexAccountReadRetryIdentity } from './interfaces/auth-adapter.js';
 export type { SessionGracefulStopState } from '@cindy/maker-shared/session-activity';
 import type {
@@ -46,6 +47,7 @@ import type {
   ManualCompactResult,
   NavigateSessionTreeOptions,
   NavigateSessionTreeResult,
+  ActiveNativeTurn,
   SessionTreeSnapshot,
 } from './types/capabilities.js';
 import { NotSupportedError } from './types/capabilities.js';
@@ -176,6 +178,18 @@ export interface SessionOptions {
   toolLoopReviewer?: ToolLoopReviewer;
 }
 
+function redactFailedToolResult(text: string): string {
+  const redacted = redactSensitiveText(text);
+  if (redacted === text || text.length > 1024 * 1024) return redacted;
+  const diagnostics = (value: string) => extractToolResultDiagnostics(
+    value.trimStart().startsWith('<tool_use_error>') ? value : `<tool_use_error>${value}</tool_use_error>`,
+  );
+  if (diagnostics(redacted)?.errorCode) return redacted;
+  const original = diagnostics(text);
+  if (original?.ok !== false || !original.errorCode) return redacted;
+  return JSON.stringify({ type: 'tool_result_redacted', ...original, isError: true, message: redacted });
+}
+
 function redactEventForListeners(event: AgentEvent): AgentEvent {
   if (!event.data || typeof event.data !== 'object') return event;
 
@@ -194,10 +208,10 @@ function redactEventForListeners(event: AgentEvent): AgentEvent {
       ensureSafeData().usageLimit = true;
     }
   }
-  const redactField = (key: string): void => {
+  const redactField = (key: string, redact = redactSensitiveText): void => {
     const value = data[key];
     if (typeof value !== 'string') return;
-    const redacted = redactSensitiveText(value);
+    const redacted = redact(value);
     if (redacted !== value) {
       ensureSafeData()[key] = redacted;
     }
@@ -206,7 +220,7 @@ function redactEventForListeners(event: AgentEvent): AgentEvent {
   redactField('sdkError');
   redactField('summary');
   if (event.type === 'tool_result_full' && data.isError === true) {
-    redactField('fullText');
+    redactField('fullText', redactFailedToolResult);
   }
 
   if (
@@ -1541,6 +1555,14 @@ export class Session {
     return this.handle.canResumeAfterClose?.() ?? this.agentKind !== 'acp';
   }
 
+  isRuntimeRefreshRequested(): boolean {
+    return this.handle.isRuntimeRefreshRequested?.() ?? false;
+  }
+
+  onRuntimeRefreshRequest(listener: () => void): () => void {
+    return this.handle.onRuntimeRefreshRequest?.(listener) ?? (() => {});
+  }
+
   async hasLiveBackgroundWork(): Promise<boolean> {
     if (this.status === 'closed' || this.status === 'error') return false;
     const probe = this.handle.hasLiveBackgroundWork;
@@ -1992,6 +2014,16 @@ export class Session {
     return this.handle.model;
   }
 
+  getProviderId(): string | null | undefined {
+    return this.handle.getProviderId?.();
+  }
+
+  onModelRouteReconciled(
+    listener: (route: { model: string; providerId: string | null }) => void,
+  ): () => void {
+    return this.handle.onModelRouteReconciled?.(listener) ?? (() => {});
+  }
+
   get codexHostKey(): string | undefined {
     return this.handle.codexHostKey;
   }
@@ -2330,6 +2362,22 @@ export class Session {
     return this.handle.compactSession(instructions, beforeDispatch, reading);
   }
 
+  async getActiveBranchUserEntryIds(): Promise<string[]> {
+    this.ensureActive();
+    if (!this.handle.getActiveBranchUserEntryIds) {
+      throw new NotSupportedError('activeBranchUserEntryIds', { supported: false, reason: 'not-implemented' });
+    }
+    return this.handle.getActiveBranchUserEntryIds();
+  }
+
+  async getActiveNativeTurns(): Promise<ActiveNativeTurn[]> {
+    this.ensureActive();
+    if (!this.handle.getActiveNativeTurns) {
+      throw new NotSupportedError('activeNativeTurns', { supported: false, reason: 'not-implemented' });
+    }
+    return this.handle.getActiveNativeTurns();
+  }
+
   async getSessionTree(): Promise<SessionTreeSnapshot> {
     this.ensureActive();
     const status = this.capabilities.sessionTree ?? { supported: false as const, reason: 'not-implemented' as const };
@@ -2457,14 +2505,23 @@ export class Session {
     return this.getStatus() === 'active' && this.handle.hasReclaimedSharedRun?.() === true;
   }
 
-  isTurnRunning(options?: { excludePreparingSend?: boolean }): boolean {
+  isTurnRunning(options?: {
+    excludePreparingSend?: boolean;
+    excludeSendReservation?: boolean;
+  }): boolean {
     return (
-      (this.sendReservation !== null && !(options?.excludePreparingSend && this.isPreDispatchReservation())) ||
+      (this.sendReservation !== null &&
+        !options?.excludeSendReservation &&
+        !(options?.excludePreparingSend && this.isPreDispatchReservation())) ||
       this.eventStreamHoldFence ||
       this.hostTurnLeases.size > 0 ||
       this.permissionModeChangesInFlight > 0 ||
       this.isHandleTurnRunning()
     );
+  }
+
+  isCompacting(): boolean {
+    return this.handle.isCompacting?.() === true;
   }
 
   hasRecyclableProjectResourceDrift(): boolean {

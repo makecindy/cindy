@@ -1064,6 +1064,14 @@ describe('Bot canonical Session lifecycle', () => {
     } finally { vi.mocked(control.validateTaskModel).mockResolvedValue(true); }
   });
 
+  async function installModelGroup(id: string) {
+    const { readModelGroupsConfig, writeModelGroupsConfig } = await import('../../../model-groups/store.js');
+    const previous = readModelGroupsConfig();
+    writeModelGroupsConfig({ ...previous, routes: [...previous.routes, { id, name: id, strategy: 'order',
+      candidates: [{ agentKind: 'pi', providerId: 'xd', model: 'live-group-model' }] }] });
+    return () => writeModelGroupsConfig(previous);
+  }
+
   it('allows following a global default model group when the group is usable despite a stale saved fallback', async () => {
     await invoke('local-db:bots:create', { id: 'filo-group-follow', name: 'Filo' });
     const control = await import('../../../maker-ipc/appDefaultModelControl.js');
@@ -1075,6 +1083,7 @@ describe('Bot canonical Session lifecycle', () => {
     const livePick: BotModelRoute = {
       harness: 'pi', providerId: 'xd', model: 'live-group-model', effort: 'high', fastMode: false, modelGroup: 'buddy-default-group',
     };
+    const restore = await installModelGroup('buddy-default-group');
     try {
       await invoke('local-db:bots:model-chain-settings-set', { modelChain: [staleDefault] });
       h.providers[0]!.connected = false;
@@ -1090,6 +1099,7 @@ describe('Bot canonical Session lifecycle', () => {
         capabilities: { modelChainOverride: [staleDefault] },
       })).rejects.toThrow('Model route unavailable');
     } finally {
+      restore();
       real.configureTaskModelGroupPreview(null);
       vi.mocked(control.validateTaskModel).mockResolvedValue(true);
       await invoke('local-db:bots:model-chain-settings-reset', undefined);
@@ -2234,14 +2244,16 @@ describe('Bot canonical Session lifecycle', () => {
     } finally { queued.mockRestore(); }
   });
 
-  it('publishes an explicitly selected black cat after a failed cloud avatar download', async () => {
+  it.each([true, false])('publishes a rename when black cat support is %s', async supportsBlackCat => {
     const { readCompanionActorProfile, publishCompanionActorProfile } = await import('../../../companion-cloud/actorProfile');
     const { restoreCloudAvatar } = await import('../../../companion-cloud/avatarRestore');
     const imageFetch = await import('../../../im/publicImageFetch');
     const download = vi.spyOn(imageFetch, 'fetchPublicImageBytes').mockRejectedValue(new Error('remote image request failed: HTTP 404'));
     try {
-      const actor = { id: 'cloud-actor', name: 'Restored buddy', avatar: 'https://cdn.example/old.png', avatarSource: 'old-image' };
-      const restored = await restoreCloudAvatar(actor.avatar);
+      const cloudAvatar = 'https://cdn.example/old.png';
+      const cloudSource = 'a'.repeat(64);
+      const actor = { id: 'cloud-actor', name: 'Restored buddy', avatar: cloudAvatar, avatarSource: cloudSource };
+      const restored = await restoreCloudAvatar(cloudAvatar);
       expect(restored).toEqual({ portable: '🤖', fallback: true });
       if (!('portable' in restored)) throw new Error('Expected a portable fallback');
       const bot = await createBotProfile({ name: actor.name, avatar: restored.portable }, { avatarFallback: restored.fallback });
@@ -2249,19 +2261,37 @@ describe('Bot canonical Session lifecycle', () => {
       await invoke('local-db:bots:update', { id: bot.id, avatar: cat, expectedAvatar: '🦊' });
       expect(await readCompanionActorProfile(bot.id)).toMatchObject({ keepCloudAvatar: true, profile: { avatar: '🤖' } });
 
-      await invoke('local-db:bots:update', { id: bot.id, avatar: cat });
+      await invoke('local-db:bots:update', { id: bot.id, avatar: cat, name: 'Renamed buddy' });
       const { api, calls } = fakeApi(() => ({}));
       const saved = await readCompanionActorProfile(bot.id);
-      await publishCompanionActorProfile({
-        actor, ...saved, api, assertCurrent() {}, readAvatar: vi.fn(), uploadAvatar: vi.fn(),
-      });
-      expect(calls).toContainEqual({
+      expect(saved).toMatchObject({ keepCloudAvatar: false, profile: { avatar: cat } });
+      const publishInput = {
+        actor, ...saved, api, supportsLiveBlackCat: supportsBlackCat, assertCurrent() {}, readAvatar: vi.fn(), uploadAvatar: vi.fn(),
+      };
+      await publishCompanionActorProfile(publishInput);
+      await publishCompanionActorProfile(publishInput);
+      expect(calls).toEqual([{
         route: '/actors/cloud-actor/profile', method: 'POST',
-        data: { name: actor.name, avatar: cat, avatarSource: null }, actorId: undefined,
-      });
-      await expect(restoreCloudAvatar(actor.avatar)).resolves.toEqual({ portable: cat });
+        data: { name: 'Renamed buddy', avatar: supportsBlackCat ? cat : cloudAvatar, avatarSource: supportsBlackCat ? null : cloudSource },
+        actorId: undefined,
+      }]);
+      expect(actor).toMatchObject({ name: 'Renamed buddy', avatar: supportsBlackCat ? cat : cloudAvatar });
+      if (supportsBlackCat) await expect(restoreCloudAvatar(actor.avatar)).resolves.toEqual({ portable: cat });
       expect(download).toHaveBeenCalledTimes(1);
     } finally { download.mockRestore(); }
+  });
+
+  it('does not retry an unrelated companion profile rejection with the old avatar', async () => {
+    const { publishCompanionActorProfile } = await import('../../../companion-cloud/actorProfile');
+    const actor = { id: 'cloud-actor', name: 'Previous name', avatar: 'https://cdn.example/old.png' };
+    const error = Object.assign(new Error('INVALID_INPUT'), { status: 400, details: [{ path: ['name'], code: 'too_big' }] });
+    const { api, calls } = fakeApi(() => { throw error; });
+    await expect(publishCompanionActorProfile({
+      actor, profile: { id: 'bot-1', displayName: 'New name', avatar: 'cindy://avatar/live/blackcat' }, keepCloudAvatar: false,
+      api, supportsLiveBlackCat: true, assertCurrent() {}, readAvatar: vi.fn(), uploadAvatar: vi.fn(),
+    })).rejects.toBe(error);
+    expect(actor.name).toBe('Previous name');
+    expect(calls).toHaveLength(1);
   });
 
   it('preserves cloud fallback provenance across ordinary edits and releases it on image selection', async () => {
@@ -2809,7 +2839,8 @@ describe('Bot canonical Session lifecycle', () => {
     expect(reopened.session.permissionMode).toBe('ask');
   });
 
-  it('keeps an unconfigured profile but rejects a model-less canonical task', async () => {
+  it.each([true, false])('recovers a blank legacy profile when a default is available (%s)', async connected => {
+    if (!connected) h.providers = [];
     await invoke('local-db:bots:create', {
       id: 'bot-pi-default',
       name: 'Pi Default Bot',
@@ -2822,11 +2853,18 @@ describe('Bot canonical Session lifecycle', () => {
       },
     });
 
-    await expect(invoke('local-db:bots:create-canonical-session', {
+    const creating = invoke('local-db:bots:create-canonical-session', {
       botId: 'bot-pi-default',
       expectedCanonicalSessionId: null,
       expectedProfileVersion: 1,
-    })).rejects.toThrow('请先连接模型供应商或选择伙伴模型');
+    });
+    if (!connected) {
+      await expect(creating).rejects.toThrow('请先连接模型供应商或选择伙伴模型');
+      return;
+    }
+    const result = await creating;
+    expect(h.sqlite!.prepare('SELECT agent_kind, model, provider_id FROM sessions WHERE id = ?').get(result.canonicalSessionId))
+      .toMatchObject({ agent_kind: 'pi', model: 'auto', provider_id: 'xd' });
   });
 
   it('repairs a physically missing canonical task using the persisted pointer as its CAS', async () => {
@@ -3156,6 +3194,7 @@ describe('Bot canonical Session lifecycle', () => {
       fastMode: true,
       agentDeviceId: 'share:studio',
     };
+    const restore = await installModelGroup('smart-auto');
     const preview = vi.fn(async (): Promise<BotModelRoute | null> => resolved);
     modelSettings.setBotModelGroupPreview(preview);
     try {
@@ -3195,6 +3234,7 @@ describe('Bot canonical Session lifecycle', () => {
         status: 'active',
       });
     } finally {
+      restore();
       modelSettings.setBotModelGroupPreview(null);
     }
   });
@@ -4788,6 +4828,27 @@ describe('Bot canonical Session lifecycle', () => {
     h.validateCapabilityAdditions.mockImplementation(service.validateAdditions);
     await expect(invoke('local-db:bots:update', { id: 'bot-1', capabilities: { mcpServers: ['shared-docs'] }, capabilityBaseline: { mcpServers: [] } })).rejects.toBeTruthy();
     expect(h.sqlite!.prepare('SELECT COUNT(*) FROM bot_profile_versions WHERE bot_id = ?').pluck().get('bot-1')).toBe(1);
+  });
+
+  it('applies a companion source change after the input waiting for its Codex account settles', async () => {
+    const chain: BotModelRoute[] = [{ harness: 'claude', model: 'claude-x', providerId: null, effort: '', fastMode: false }];
+    const current = { agentKind: 'codex' as const, model: 'codex-x', providerId: 'openai', effort: null, fastMode: false };
+    const apply = vi.fn(async () => {});
+    let awaiting = true;
+    const applied = { get: vi.fn(async () => undefined), set: vi.fn(async () => {}) };
+    const isAwaitingCodexAccount = vi.fn(() => awaiting);
+    const reconcile = createBotModelRouteReconciler({
+      ownerEpoch: () => h.ownerScopeKey, read: async () => ({ chain, current, hasRuntimeOverride: false }), apply, applied, isAwaitingCodexAccount,
+    });
+    reconcile.invalidate('waiting-companion');
+    await reconcile('waiting-companion');
+    expect(isAwaitingCodexAccount).toHaveBeenCalledWith('waiting-companion', current);
+    expect(apply).not.toHaveBeenCalled();
+    expect(applied.set).not.toHaveBeenCalled();
+    awaiting = false;
+    await reconcile('waiting-companion');
+    expect(apply).toHaveBeenCalledExactlyOnceWith('waiting-companion', expect.objectContaining({ agentKind: 'claude-code' }), current);
+    expect(applied.set).toHaveBeenCalledOnce();
   });
 
   it('validates model-side grants against the next configured route while the old turn is running', async () => {

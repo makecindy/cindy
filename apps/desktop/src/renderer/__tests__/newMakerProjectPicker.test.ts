@@ -489,12 +489,12 @@ describe('Shared create project picker', () => {
     expect(newMakerDraftRouteSource).not.toContain("t('ccAgent.draft.piRemoteUnsupported')");
   });
 
-  it('wires the device switcher pill and keeps it invisible without paired devices', () => {
+  it('wires the device switcher pill and hides it when no paired or shared device is available', () => {
     expect(newMakerDraftRouteSource).toContain(
       'const { devices: selectableDevices, loaded: selectableDevicesLoaded } = useSelectableDevices();',
     );
     expect(newMakerDraftRouteSource).toContain('<DeviceSwitcherPill');
-    expect(deviceSwitcherPillSource).toContain('if (devices.length === 0) return null');
+    expect(deviceSwitcherPillSource).toContain('if (devices.length === 0 && !shared.length && !selectedShare) return null');
     expect(deviceSwitcherPillSource).toContain('disabled={!device.online}');
     expect(newMakerDraftRouteSource).toContain('const handleDeviceChange = useCallback(');
     expect(newMakerDraftRouteSource).toContain('resolveDeviceSwitchWorkspace(');
@@ -973,7 +973,7 @@ describe('Shared create project picker', () => {
 
   it('routes every draft-target transition through the single action', () => {
     const calls = newMakerDraftRouteSource.match(/applyDraftTarget\(\{/g) ?? [];
-    expect(calls.length).toBe(11);
+    expect(calls.length).toBe(12);
     expect(newMakerDraftRouteSource).not.toContain('deviceLinkDeviceId: deviceId,');
     expect(newMakerDraftRouteSource).not.toContain('deviceLinkDeviceId: target.deviceId,');
     expect(newMakerDraftRouteSource).not.toContain('deviceLinkDeviceId: null,');
@@ -1103,7 +1103,7 @@ describe('Shared create project picker', () => {
 
   it('hides the reference-directory picker on remote drafts', () => {
     expect(newMakerDraftRouteSource).toContain(
-      'onExtraDirsChange={isDeviceLinkDraft ? undefined : handleExtraDirsChange}',
+      'onExtraDirsChange={sharedDraft || isDeviceLinkDraft ? undefined : handleExtraDirsChange}',
     );
     expect(chatInputSource).toMatch(
       /onWritableDirsChange\s*&&\s*writableGrantScope\s*&&\s*!remoteHostId\s*&&\s*deviceLinkDeviceId === null/,
@@ -1130,7 +1130,7 @@ describe('Shared create project picker', () => {
 
   it('hides remote add while preserving capability-gated writable grant revocation', () => {
     expect(newMakerDraftRouteSource).toContain(
-      'isDeviceLinkDraft || isRemoteProjectDraft\n                        ? undefined\n                        : handleWritableDirsChange',
+      'sharedDraft || isDeviceLinkDraft || isRemoteProjectDraft\n                        ? undefined\n                        : handleWritableDirsChange',
     );
     expect(agentCapabilitiesHookSource).toContain('writableDirs?: CapabilityStatus;');
     expect(ccAgentSessionViewSource).toContain(

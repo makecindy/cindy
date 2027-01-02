@@ -556,17 +556,108 @@ describe('durable chat history', () => {
   it('refreshes snapshot-only reaction aggregates on the next snapshot read', async () => {
     const f = fixture(); let reactions: unknown[] = [];
     const original = f.api.getMockImplementation()!;
-    f.api.mockImplementation(async route => route.endsWith('/snapshot')
-      ? { room: { id: 'room' }, cursor: '10', messages: [{ ...f.message('9'), reactions }] }
-      : original(route));
+    f.api.mockImplementation(async route => {
+      if (route.endsWith('/snapshot')) return { room: { id: 'room' }, cursor: '10', messages: [{ ...f.message('9'), reactions }] };
+      return route.endsWith('/messages?limit=1&before=10') ? [{ ...f.message('9'), reactions }] : original(route);
+    });
     const cache = f.open(); await cache.snapshot('room');
     await cache.receive('room', { cursor: '11', changes: [{ type: 'reaction.changed', entityId: '9', data: { message: f.message('9') } }] }, '10');
     reactions = [{ emoji: 'like', count: 2 }]; f.api.mockClear();
     expect(await cache.snapshot('room')).toMatchObject({ messages: [{ id: '9', reactions }] });
-    expect(f.api.mock.calls.map(([route]) => route)).toEqual([
-      '/changes?scope=conversation:room&after=11&limit=100',
-      '/conversations/room/snapshot',
-    ]);
+    expect(f.api.mock.calls.map(([route]) => route)).toEqual(['/conversations/room/messages?limit=1&before=10']);
+    f.api.mockClear();
+    expect(await cache.snapshot('room')).toMatchObject({ messages: [{ id: '9', reactions }] });
+    expect(f.api).not.toHaveBeenCalled();
+  });
+
+  function reactionFixture(ids: string[]) {
+    const f = fixture();
+    const counts = new Map<string, number>();
+    const row = (id: string) => ({ ...f.message(id), reactions: counts.has(id) ? [{ emoji: 'like', count: counts.get(id)!, me: false }] : [] });
+    let cursor = 20;
+    f.api.mockImplementation(async route => {
+      if (route.endsWith('/snapshot')) return { room: { id: 'room', kind: 'group' }, cursor: String(cursor), messages: ids.map(row) };
+      if (route.startsWith('/changes?')) return { cursor: String(cursor), changes: [] };
+      const query = new URLSearchParams(route.split('?')[1]);
+      const before = Number(query.get('before') ?? Number.MAX_SAFE_INTEGER);
+      return ids.filter(id => Number(id) < before).slice(0, Number(query.get('limit'))).map(row);
+    });
+    const react = async (cache: ReturnType<typeof f.open>, id: string) => {
+      counts.set(id, (counts.get(id) ?? 0) + 1);
+      const after = String(cursor); cursor += 1;
+      await cache.receive('room', { cursor: String(cursor), changes: [{ type: 'reaction.changed', entityId: id, data: { message: f.message(id) } }] }, after);
+      f.api.mockClear();
+    };
+    return { ...f, react, routes: () => f.api.mock.calls.map(([route]) => route) };
+  }
+
+  it('keeps metadata reads free of requests after a reaction and still refreshes the badge for the next display read', async () => {
+    const f = reactionFixture(['9', '8']); const cache = f.open();
+    await cache.snapshot('room');
+    await f.react(cache, '9');
+    expect((await cache.metadataSnapshot('room')).messages.map(m => m.id)).toEqual(['9', '8']);
+    expect(f.routes()).toEqual([]);
+    f.api.mockRejectedValueOnce(new Error('REQUEST_TIMEOUT'));
+    await expect(cache.snapshot('room')).rejects.toThrow('REQUEST_TIMEOUT');
+    const shown = await cache.snapshot('room');
+    expect(shown.messages[0]?.reactions).toEqual([{ emoji: 'like', count: 1, me: false }]);
+    expect(f.routes().some(route => route.endsWith('/snapshot'))).toBe(false);
+  });
+
+  it('reads one full snapshot instead of many single messages when reactions pile up', async () => {
+    const ids = ['9', '8', '7']; const f = reactionFixture(ids); const cache = f.open();
+    await cache.snapshot('room');
+    for (const id of ids) await f.react(cache, id);
+    const shown = await cache.snapshot('room');
+    expect(shown.messages.map(m => m.reactions?.[0]?.count)).toEqual([1, 1, 1]);
+    expect(f.routes()).toEqual(['/conversations/room/snapshot']);
+  });
+
+  it('keeps a message that arrives on the server while piled up reactions are refreshed', async () => {
+    const ids = ['9', '8', '7']; const f = reactionFixture(ids); const cache = f.open();
+    await cache.snapshot('room');
+    for (const id of ids) await f.react(cache, id);
+    const behind = cache.cursor('room')!;
+    const respond = f.api.getMockImplementation()!;
+    const ahead = String(Number(behind) + 1);
+    ids.unshift('10');
+    f.api.mockImplementation(async route => {
+      if (route === `/changes?scope=conversation:room&after=${behind}&limit=100`)
+        return { cursor: ahead, changes: [{ type: 'message.created', entityId: '10', data: { message: f.message('10') } }] };
+      const reply = await respond(route);
+      return route.endsWith('/snapshot') ? { ...reply as object, cursor: ahead } : reply;
+    });
+    const shown = await cache.snapshot('room');
+    expect(shown.messages.map(m => m.id)).toEqual(['10', '9', '8', '7']);
+    expect(shown.messages.slice(1).map(m => m.reactions?.[0]?.count)).toEqual([1, 1, 1]);
+    expect(shown.cursor).toBe(ahead);
+    expect((await cache.page('room', new URLSearchParams('limit=100'))).map(m => m.id)).toEqual(['10', '9', '8', '7']);
+  });
+
+  it('refreshes a pending reaction after the room is released and restored with stale pages', async () => {
+    const f = reactionFixture(['9', '8']); const cache = f.open();
+    await cache.page('room', new URLSearchParams('limit=100'));
+    await f.react(cache, '9');
+    cache.releaseIdle();
+    expect((await cache.snapshot('room')).messages[0]?.reactions).toEqual([{ emoji: 'like', count: 1, me: false }]);
+  });
+
+  it('skips /changes for an idle room only when the listed head equals the cached cursor and nothing is marked stale', async () => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    const f = reactionFixture(['9']); const cache = f.open();
+    await cache.snapshot('room');
+    clock.mockReturnValue(1_070_000); f.api.mockClear();
+    await cache.metadataSnapshot('room', '20');
+    expect(f.routes()).toEqual([]);
+    await cache.metadataSnapshot('room', '19');
+    expect(f.routes()).toEqual(['/changes?scope=conversation:room&after=20&limit=100']);
+    f.api.mockClear(); cache.invalidate('room');
+    await cache.metadataSnapshot('room', '20');
+    expect(f.routes()).toEqual(['/changes?scope=conversation:room&after=20&limit=100']);
+    f.api.mockClear(); cache.invalidate('room', true);
+    await cache.metadataSnapshot('room', '20');
+    expect(f.routes()).toEqual(['/conversations/room/snapshot']);
+    clock.mockRestore();
   });
 
   it('does not advance a durable cursor when saving an event fails, and replays it on restart', async () => {
@@ -1101,6 +1192,9 @@ describe('durable chat history', () => {
       if (route === '/conversations/room/messages?limit=100') {
         return [{ ...root, replyCount: 1, reactions: [] }];
       }
+      if (route === `/conversations/room/messages?limit=1&before=10&threadRootId=${root.id}`) {
+        return [{ ...reply, reactions: snapshotReactions }];
+      }
       if (route.startsWith('/changes?')) {
         return { cursor: snapshotCursor, changes: [] };
       }
@@ -1125,7 +1219,9 @@ describe('durable chat history', () => {
     await cache.receive('room', { cursor: '11', changes: [{ type: 'reaction.changed', entityId: reply.id, data: { message: reply } }] }, '10');
     snapshotCursor = '11';
     snapshotReactions = [];
+    f.api.mockClear();
     const refreshed = await cache.snapshot('room');
+    expect(f.api.mock.calls.map(([route]) => route)).toEqual([`/conversations/room/messages?limit=1&before=10&threadRootId=${root.id}`]);
     expect(refreshed.messages.find(message => message.id === reply.id)?.reactions).toEqual([]);
   });
 

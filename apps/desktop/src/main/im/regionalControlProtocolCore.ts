@@ -2,6 +2,7 @@ import { createHash, type KeyObject } from 'node:crypto';
 import path from 'node:path';
 import type { RegionalReceipt } from './regionalOwnershipCore.js';
 import type { WechatChannelSettingsState } from '../savedSettingsProjections.js';
+import { CROSS_PROCESS_CLOCK_SKEW_MS } from '../maker-ipc/writableDirectoryPickerGrant.js';
 
 const hash = (...parts: string[]) => createHash('sha256').update(JSON.stringify(parts), 'utf8').digest('hex');
 export function regionalDesktopId(instance: string, key: KeyObject) {
@@ -101,7 +102,7 @@ function writeResult(op: string, r: unknown, now: number): boolean {
     case 'wx.begin': return exact(r, 'started') && r.started === true;
     case 'wx.ack': case 'wx.cancel': return exact(r, 'ok') && r.ok === true;
     case 'wx.pick': return exact(r, 'pickId expiresAt') && uuid(r.pickId) && count(r.expiresAt)
-      && r.expiresAt > now && r.expiresAt <= now + 120_000;
+      && r.expiresAt > now && r.expiresAt <= now + 120_000 + CROSS_PROCESS_CLOCK_SKEW_MS;
     case 'wx.commit': case 'wx.discard': return exact(r, 'canceled state') && r.canceled === (op === 'wx.discard') && settings(r.state);
     default: return false;
   }
@@ -115,7 +116,8 @@ function wechatResult(b: RegionalRequest, r: unknown, now: number) {
     case 'wx.next': {
       if (exact(r, 'seq kind')) return count(r.seq) && ['waiting', 'done', 'failed'].some(k => k === r.kind);
       if (!exact(r, 'seq kind openId url expiresAt') || r.kind !== 'open' || !uuid(r.openId)
-        || !count(r.seq) || r.seq <= b.payload[1] || !count(r.expiresAt) || r.expiresAt <= now || r.expiresAt > now + 30_000
+        || !count(r.seq) || r.seq <= b.payload[1] || !count(r.expiresAt)
+        || r.expiresAt <= now || r.expiresAt > now + 30_000 + CROSS_PROCESS_CLOCK_SKEW_MS
         || typeof r.url !== 'string' || !URL.canParse(r.url)) return false;
       const u = new URL(r.url);
       return u.protocol === 'https:' && !u.username && !u.password && /(^|\.)weixin\.qq\.com$/.test(u.hostname);
@@ -142,11 +144,29 @@ export function validRegionalReply(f: RegionalFrame, b: RegionalRequest, reply: 
     && ((r.source === b.peerInstance && r.target === f.instanceId) || (r.target === b.peerInstance && r.source === f.instanceId));
 }
 
-export function decodeRegionalResponse(f: RegionalFrame, b: RegionalRequest, body: unknown): RegionalReply {
+function clampWechatResult(operation: RegionalRequest['operation'], r: Result, now: number): Result {
+  if (!r || typeof r !== 'object') return r;
+  if (operation === 'wx.pick' && 'pickId' in r && 'expiresAt' in r) {
+    return { ...r, expiresAt: Math.min(r.expiresAt, now + 120_000) };
+  }
+  if (operation === 'wx.next' && 'kind' in r && r.kind === 'open') {
+    return { ...r, expiresAt: Math.min(r.expiresAt, now + 30_000) };
+  }
+  if (operation === 'wx.query' && 'status' in r && r.status === 'committed' && r.result && 'pickId' in r.result && 'expiresAt' in r.result) {
+    return { ...r, result: { ...r.result, expiresAt: Math.min(r.result.expiresAt, now + 120_000) } };
+  }
+  return r;
+}
+
+export function decodeRegionalResponse(f: RegionalFrame, b: RegionalRequest, body: unknown, now = Date.now()): RegionalReply {
   if (body && typeof body === 'object' && !Array.isArray(body)) {
     const { instance, document, operationId, requestId, epoch, ...reply } = body as Fields;
     if (instance === f.instanceId && document === f.documentId && operationId === b.operationId
-      && requestId === b.requestId && epoch === b.epoch && validRegionalReply(f, b, reply)) return reply;
+      && requestId === b.requestId && epoch === b.epoch && validRegionalReply(f, b, reply, now)) {
+      return b.operation.startsWith('wx.')
+        ? { ...reply, result: clampWechatResult(b.operation, reply.result, now) }
+        : reply;
+    }
   }
   throw new Error('Regional control response mismatch');
 }

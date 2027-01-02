@@ -67,6 +67,8 @@ config.serializer.getPolyfills = (ctx) => [
 ];
 
 const defaultResolveRequest = config.resolver.resolveRequest;
+const productionRenderer = '../implementations/ReactFabric-prod';
+const timedProductionRenderer = path.join(__dirname, 'src/debug/timedReactFabric.js');
 const rnDevToolsSettingsManager = '../../src/private/devsupport/rndevtools/ReactDevToolsSettingsManager';
 
 function isWorkspaceTsSourcePackage(originModulePath) {
@@ -116,6 +118,10 @@ config.resolver.resolveRequest = (context, moduleName, platform) => {
     (moduleName === visualMockModuleSpecifier || moduleName === `${visualMockModuleSpecifier}.ts`)
   ) {
     return { type: 'sourceFile', filePath: visualMockStub };
+  }
+
+  if (moduleName === productionRenderer) {
+    return { type: 'sourceFile', filePath: timedProductionRenderer };
   }
 
   if (moduleName === rnDevToolsSettingsManager) {

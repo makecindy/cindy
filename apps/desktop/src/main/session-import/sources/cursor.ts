@@ -103,6 +103,7 @@ function extractBubbleMessages(bubble: Record<string, unknown>, key: string, fal
 
 async function list(ctx: ScanContext, decode: (name: string) => Promise<string | null>): Promise<SourceListResult> {
   const byId = new Map<string, SourceSession>();
+  const unlocated = new Set<string>();
   const files = await walkFiles(cursorRoot(ctx.homeDir), (name, full) => name.endsWith('.jsonl') && full.includes(`${path.sep}agent-transcripts${path.sep}`), { maxDepth: 5 });
   let internalCount = 0;
   let unreadableCount = 0;
@@ -129,11 +130,19 @@ async function list(ctx: ScanContext, decode: (name: string) => Promise<string |
       }
     }
     if (!title) continue;
+    let cwd: string | null;
+    try {
+      cwd = project === 'empty-window' ? null : await decode(project);
+    } catch {
+      unlocated.add(id);
+      unreadableCount += 1;
+      continue;
+    }
     byId.set(id, {
       source: 'cursor',
       sourceSessionId: id,
       title,
-      cwd: project === 'empty-window' ? null : await decode(project),
+      cwd,
       createdAt: firstAt || Math.floor(f.mtimeMs),
       updatedAt: Math.floor(f.mtimeMs),
       archived: false,
@@ -186,6 +195,7 @@ async function list(ctx: ScanContext, decode: (name: string) => Promise<string |
 
           const cliPrev = byId.get(composerId);
           const cwd = composerWorkspaceCwd(doc) ?? cliPrev?.cwd ?? null;
+          if (!cwd && unlocated.has(composerId)) continue;
           const createdAt = toMs(doc.createdAt) || cliPrev?.createdAt || Date.now();
           const updatedAt = Math.max(toMs(doc.lastUpdatedAt ?? doc.updatedAt), cliPrev?.updatedAt ?? 0, createdAt);
           const estimatedSize = Math.max(rawStr.length, headers.length * 1024, cliPrev?.sizeBytes ?? 0);

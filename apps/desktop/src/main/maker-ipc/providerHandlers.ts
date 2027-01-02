@@ -224,6 +224,7 @@ export interface ProviderHandlerDeps extends ProviderMutationDeps {
   assertTrustedSender?(event: unknown): void;
   isTrustedSender?(event: unknown): boolean;
   isRemoteContextRead?(): boolean;
+  isSilentSwitchPreviewSettled?(providerId: string, agent: AgentKind, modelId: string): boolean;
   oauthLogin(
     providerId: string,
     isCurrent: () => boolean,
@@ -590,7 +591,12 @@ export function registerProviderHandlers(
               models: Object.fromEntries(
                 Object.entries(safe.models).map(([agent, models]) => [
                   agent,
-                  models?.map((model) => ({ ...model, effortsUnknown: model.effortsUnknown === true })),
+                  models?.map((model) => ({
+                    ...model,
+                    ...(invokeContext && !safe.suspended && deps.isSilentSwitchPreviewSettled?.(safe.id, agent as AgentKind, model.id)
+                      ? { silentSwitch: true as const } : {}),
+                    effortsUnknown: model.effortsUnknown === true,
+                  })),
                 ]),
               ),
             } : {}),

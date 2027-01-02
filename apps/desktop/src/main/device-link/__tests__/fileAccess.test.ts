@@ -292,6 +292,56 @@ describe('desktop shared file access', () => {
     ]);
   });
 
+  it('reuses only a confirmed capability and authorizes each file again after revocation or rejection', async () => {
+    const device = 'preview-peer';
+    const operations: string[] = [];
+    const invoke = vi.fn(async (_device, _channel, [request]) => {
+      operations.push(request.op ?? 'read');
+      if (request.op === 'caps') return { ok: true, result: { fileRead: true } };
+      if (request.op === 'fileUrl') return { ok: true, result: request.relPath === 'denied'
+        ? { ok: false, message: 'DENIED' }
+        : { ok: true, url: 'xdt-file://open?path=/p/' + request.relPath } };
+      expect(request).not.toHaveProperty('metadataOnly');
+      return { ok: true, result: { size: 1, mimeType: 'text/plain', ossKey: '', inlineBase64: 'YQ==' } };
+    });
+    const fallback = vi.fn();
+    const read = (relPath: string) => readRemoteDeviceFile(device, relPath, invoke, {
+      workdir: '/p', relPath, cacheFirst: false, maxBytes: 1, fallback,
+    });
+    await read('one');
+    await expect(read('denied')).rejects.toThrow('DENIED');
+    await read('two');
+    invalidateFilePeerScopes(device);
+    await read('three');
+    expect(operations).toEqual(['caps', 'fileUrl', 'read', 'fileUrl', 'caps', 'fileUrl', 'read', 'caps', 'fileUrl', 'read']);
+    expect(fallback).not.toHaveBeenCalled();
+  });
+
+  it('requests inline image bytes on a cold read and only metadata on revalidation', async () => {
+    const image = { size: 100_000, version: 'a'.repeat(64), mimeType: 'image/png', ossKey: '' };
+    const inline = { ...image, inlineBase64: Buffer.alloc(image.size, 1).toString('base64') };
+    const prepare: unknown[] = [];
+    const invoke = vi.fn(async (_device, _channel, [request]) => {
+      if (request.op === 'caps') return { ok: true, result: { fileRead: true } };
+      if (request.op === 'fileUrl') return { ok: true, result: { ok: true, url: 'xdt-file://open?path=/p/a.png' } };
+      prepare.push(request);
+      return { ok: true, result: request.mediaStart ? inline : { ...image, transferRequired: true } };
+    });
+    const read = () => readRemoteDeviceFile('inline-peer', 'a.png', invoke, {
+      workdir: '/p', relPath: 'a.png', cacheFirst: false, maxBytes: image.size, fallback: vi.fn(),
+    });
+    expect(await read()).toEqual(inline);
+    expect(cache.put).toHaveBeenCalledWith(Buffer.alloc(image.size, 1));
+    expect(peer).not.toHaveBeenCalled();
+    peer.mockResolvedValueOnce({ ...image, path: '/cached', dispose: vi.fn() });
+    await read();
+    expect(prepare).toHaveLength(2);
+    expect(prepare[0]).toMatchObject({ prepareOnly: true, metadataOnly: true, mediaStart: 'image' });
+    expect(prepare[1]).toMatchObject({ prepareOnly: true, metadataOnly: true });
+    expect(prepare[1]).not.toHaveProperty('mediaStart');
+    expect(peer).toHaveBeenCalledOnce();
+  });
+
   it('keeps old hosts on two-stage export without synchronous media upload', async () => {
     const invoke = vi.fn(async () => ({ ok: true, result: { ok: true, gzip: true } }));
     const fallback = vi.fn(async () => ({

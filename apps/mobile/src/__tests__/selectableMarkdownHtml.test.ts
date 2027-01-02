@@ -292,4 +292,13 @@ describe('buildSelectableMarkdownHtml carousel & interactive images', () => {
     expect(html).not.toContain('__cindyUpdateMarkdownImage');
     expect(html).toContain('<span class="xdt-image-chip">secret</span>');
   });
+
+  it('renders <br> inside table cells as real line breaks while keeping inline code and raw HTML escaped', () => {
+    const html = buildSelectableMarkdownHtml(
+      '| 列<br>头 | 示例 |\n| --- | --- |\n| 第一行<br />第二行 | `<br>`<br><b>x</b> |',
+    );
+    expect(html).toContain('<th>列<br>头</th>');
+    expect(html).toContain('<td>第一行<br>第二行</td>');
+    expect(html).toContain('<td><code>&lt;br&gt;</code><br>&lt;b&gt;x&lt;/b&gt;</td>');
+  });
 });

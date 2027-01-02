@@ -15,6 +15,7 @@ import { botProfiles, botSessionLinks, schedules, sessions } from '../localDb/sc
 import { createLogger } from '../logger.js';
 import { isSharedGuestTurnActive } from '../maker-host/sharedGuestTurnRegistry.js';
 import type { GroupChatAgentService } from '../maker-ipc/chatServerAgentTools.js';
+import type { ScheduledGroupTurnContext } from '../maker-ipc/chatServerGroupAttachmentsCore.js';
 import {
   advanceGroupGrantFingerprint,
   groupDeliveryFingerprint,
@@ -528,7 +529,11 @@ export async function beginScheduledCindyGroupDelivery(
         persistedTarget = next.targetSessionId;
       }
     },
-    async finish(text: string, silent = false): Promise<string | { needsConfirmation: true } | undefined> {
+    async finish(
+      text: string,
+      silent = false,
+      turn?: ScheduledGroupTurnContext,
+    ): Promise<string | { needsConfirmation: true } | undefined> {
       if (!route && !prepareError) return undefined;
       if (silent || isBotGroupNoReplyText(text)) {
         report.text = 'SILENT';
@@ -564,6 +569,7 @@ export async function beginScheduledCindyGroupDelivery(
             ...(resolved.botId ? { botId: resolved.botId } : {}),
             text,
             operationId: 'schedule-group:' + runId,
+            ...(turn ? { turn } : {}),
             beforeWrite: async () => { await checkRoute(); },
             assertWriteCurrent: assertConsentCurrent,
           });

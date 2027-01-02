@@ -138,6 +138,7 @@
     "sourcePeerUnnamed": "Cindy 메시지",
     "turnChanges": {
       "title": "파일 {{count}}개 변경",
+      "single": "{{name}} 변경",
       "partial": "정확히 캡처된 변경 사항만 표시됩니다"
     },
     "sourceLocalApp": "로컬 앱 “{{name}}”에서 전송",
@@ -198,6 +199,7 @@
       "wechat": "WeChat",
       "wecom": "WeCom",
       "dingtalk": "DingTalk",
+      "taptap": "TapTap",
       "imessage": "iMessage"
     },
     "copyStateCopying": "복사 중",
@@ -466,6 +468,8 @@
     "taskMove": {
       "moved": "{{from}}에서 {{to}}(으)로 옮김",
       "modelChanged": "여기서는 {{from}}을(를) 사용할 수 없어 {{to}}(으)로 계속합니다",
+      "modelHost": "모델은 계속 {{host}}에서 제공합니다. 해당 컴퓨터를 켜 두고 온라인 상태로 유지하세요.",
+      "needsModel": "여기에는 이 작업에 사용할 모델이 없습니다. 모델을 선택해 계속하세요.",
       "anotherComputer": "다른 컴퓨터"
     },
     "pluginModelRoute": {
@@ -746,6 +750,7 @@
     "lineNumbers": "줄 번호",
     "copyCurrentPage": "현재 페이지 복사",
     "copyCurrentPageDone": "현재 페이지 복사됨 ({{page}} / {{count}} 페이지)",
+    "findFailed": "찾기 실패",
     "rendered": "문서 보기"
   },
   "modelMismatch": {

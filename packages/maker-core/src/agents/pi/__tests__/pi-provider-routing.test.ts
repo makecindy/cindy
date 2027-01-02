@@ -8987,6 +8987,65 @@ describe("Pi provider-aware model routing", () => {
     await handle.close();
   });
 
+  it("keeps preserved armed selection out of execution plan mode during explicit normal retries", async () => {
+    installPlanModeExtension();
+    let persistedEnabled = false;
+    captured.requestHandler = async (command) => {
+      if (command.type === "get_state") {
+        return {
+          success: true,
+          data: {
+            sessionFile: "/mock/s.jsonl",
+            model: { contextWindow: 200_000 },
+          },
+        };
+      }
+      if (command.type === "get_entries") {
+        return {
+          success: true,
+          data: {
+            entries: [
+              { customType: "plan-mode", data: { enabled: persistedEnabled } },
+            ],
+          },
+        };
+      }
+      if (command.type === "prompt" && command.message === "/plan") {
+        persistedEnabled = !persistedEnabled;
+      }
+      return { success: true, data: {} };
+    };
+    const agent = new PiAgent(
+      byomDeps(async () => ({ providers: [], env: {} })),
+    );
+    const handle = await agent.startSession({
+      sessionId: "plan-preserve-exec-snapshot",
+      workingDir: cwd,
+      model: "local-model",
+    });
+
+    await handle.setPlanMode!(true);
+    expect(handle.getPlanMode!()).toBe(true);
+    expect(handle.getExecutionPlanMode!()).toBe(true);
+
+    await handle.send(
+      { type: "user", content: "retried normal message" },
+      { planMode: false, preservePlanMode: true },
+    );
+    expect(handle.getPlanMode!()).toBe(true);
+    expect(handle.getExecutionPlanMode!()).toBe(false);
+
+    captured.onEvent?.({ type: "agent_end", messages: [] });
+    await handle.send(
+      { type: "user", content: "retried plan message" },
+      { planMode: true, preservePlanMode: true },
+    );
+    expect(handle.getPlanMode!()).toBe(true);
+    expect(handle.getExecutionPlanMode!()).toBe(true);
+
+    await handle.close();
+  });
+
   it("does not fail closed for a gateway/subscription route when native resolution throws", async () => {
     const agent = new PiAgent(
       byomDeps(async () => {
@@ -10169,6 +10228,134 @@ describe("Pi provider-aware model routing", () => {
     expect(captured.requests.length).toBe(requestsBefore);
     expect(resolveParent?.()).toBe("openai");
     await handle.close();
+  });
+
+  it("reapplies the switched provider and model when branch navigation reverts live Pi state", async () => {
+    let navigated = false;
+    captured.requestHandler = async (command) => {
+      if (command.type === "get_state") {
+        return {
+          success: true,
+          data: {
+            sessionFile: "/mock/branch-route.jsonl",
+            model: { contextWindow: 200_000 },
+          },
+        };
+      }
+      if (command.type === "get_tree") {
+        return {
+          success: true,
+          data: {
+            leafId: navigated ? "prior" : "failed",
+            tree: [
+              {
+                entry: { id: "prior", type: "message", message: { role: "assistant" } },
+                children: [
+                  {
+                    entry: { id: "accepted", parentId: "prior", type: "message", message: { role: "user" } },
+                    children: [
+                      {
+                        entry: {
+                          id: "failed",
+                          parentId: "accepted",
+                          type: "message",
+                          message: { role: "assistant", stopReason: "error", content: [] },
+                        },
+                        children: [],
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+        };
+      }
+      if (command.type === "prompt" && String(command.message).startsWith("/cindy-branch-switch ")) {
+        navigated = true;
+        captured.runtimeProvider = "native-a";
+        captured.runtimeModel = "model-a";
+        return { success: true, data: {} };
+      }
+      return { success: true, data: {} };
+    };
+    const deps = byomDeps(async () => ({
+      providers: [
+        {
+          id: "native-a",
+          sourceProviderId: "prov-a",
+          name: "Provider A",
+          baseUrl: "http://a.test",
+          api: "openai-responses",
+          models: [{ id: "model-a", contextWindow: 200_000 }],
+        },
+        {
+          id: "native-b",
+          sourceProviderId: "prov-b",
+          name: "Provider B",
+          baseUrl: "http://b.test",
+          api: "openai-responses",
+          models: [{ id: "model-b", contextWindow: 200_000 }],
+        },
+      ],
+      env: {},
+    }));
+    const handle = await new PiAgent(deps).startSession({
+      sessionId: "branch-route-reapply",
+      workingDir: cwd,
+      model: "model-a",
+      providerId: "prov-a",
+    });
+    try {
+      await handle.setModel!("model-b", { providerId: "prov-b" });
+      expect(captured.runtimeProvider).toBe("native-b");
+      expect(captured.runtimeModel).toBe("model-b");
+
+      const retryStart = captured.requests.length;
+      await handle.send({ type: "user", content: "retry prompt" }, { retryTranscriptUserEntryId: "accepted" });
+      expect(captured.requests.slice(retryStart)).toContainEqual({
+        type: "set_model",
+        provider: "native-b",
+        modelId: "model-b",
+      });
+      expect(captured.runtimeProvider).toBe("native-b");
+      expect(captured.runtimeModel).toBe("model-b");
+
+      const navStart = captured.requests.length;
+      await handle.navigateSessionTree!("prior", { summarize: false });
+      expect(captured.requests.slice(navStart)).toContainEqual({
+        type: "set_model",
+        provider: "native-b",
+        modelId: "model-b",
+      });
+      expect(captured.runtimeProvider).toBe("native-b");
+      expect(captured.runtimeModel).toBe("model-b");
+
+      await handle.send({ type: "user", content: "turn to stop" });
+      captured.onEvent?.({ type: "agent_start" });
+      await handle.abort();
+      captured.runtimeProvider = "native-a";
+      captured.runtimeModel = "model-a";
+      captured.onEvent?.({
+        type: "message_end",
+        message: { role: "assistant", content: [], stopReason: "aborted", provider: "native-a", model: "model-a" },
+      });
+      captured.onEvent?.({ type: "agent_settled" });
+      expect(handle.model).toBe("model-b");
+      expect(handle.getProviderId?.()).toBe("prov-b");
+
+      const afterStopStart = captured.requests.length;
+      await handle.send({ type: "user", content: "continue after stop" });
+      expect(captured.requests.slice(afterStopStart)).toContainEqual({
+        type: "set_model",
+        provider: "native-b",
+        modelId: "model-b",
+      });
+      expect(captured.runtimeProvider).toBe("native-b");
+      expect(captured.runtimeModel).toBe("model-b");
+    } finally {
+      await handle.close();
+    }
   });
 
 });

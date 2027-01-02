@@ -16,6 +16,8 @@ import { contrastRatio, compositeColor, compositeFill, hexToRgb } from './wallpa
 const theme = vi.hoisted(() => ({
   mode: 'dark' as ThemeMode,
   os: 'android',
+  isPad: false,
+  sidebarWidth: 0,
   localTopInset: 0,
   windowY: 0,
   pressed: false,
@@ -44,7 +46,10 @@ vi.mock('@/platform/AdaptiveWindowContext', () => ({
   PaneViewportProvider: ({ children }: { children: ReactNode }) => children,
 }));
 vi.mock('@/session/ResidentHomeList', () => ({
-  useSessionPaneLayout: () => ({ persistent: false, detail: { x: 0, y: 0, width: 390, height: 844 } }),
+  useSessionPaneLayout: () => ({
+    persistent: theme.isPad, sidebarWidth: theme.sidebarWidth,
+    detail: { x: theme.sidebarWidth, y: 0, width: 390 - theme.sidebarWidth, height: 844 },
+  }),
 }));
 vi.mock('@/session/RecentMessageHistories', () => ({ MessageHistoryOverlay: () => null }));
 vi.mock('@/session/SessionListDrawer', () => ({ SessionListDrawer: () => null }));
@@ -53,7 +58,7 @@ vi.mock('react-native', () => ({
     const styles = typeof style === 'function' ? style({ pressed: theme.pressed }) : style;
     return <button data-color={Object.assign({}, ...[styles].flat(2)).backgroundColor}>{typeof children === 'function' ? children({ pressed: theme.pressed }) : children}</button>;
   },
-  Platform: { get OS() { return theme.os; } },
+  Platform: { get OS() { return theme.os; }, get isPad() { return theme.isPad; } },
   StyleSheet: { absoluteFill: {}, create: (styles: object) => styles }, Image: () => <div data-image="rn" />,
   View: ({ ref, style, children, onLayout, testID, accessible, accessibilityElementsHidden, importantForAccessibility, pointerEvents }: any) => {
     const layoutWidth = theme.layout?.width ?? null;
@@ -69,6 +74,8 @@ vi.mock('react-native', () => ({
       <div
         data-testid={testID}
         data-height={props.height}
+        data-width={props.width}
+        data-gradient={props.experimental_backgroundImage}
         data-color={props.backgroundColor}
         data-opacity={props.opacity}
         data-accessible={accessible === undefined ? undefined : String(accessible)}
@@ -224,6 +231,63 @@ it.each(['dark', 'light'] as const)('protects only the status-bar overlap of the
   } finally {
     theme.localTopInset = 0;
     view.unmount();
+  }
+});
+
+it.each([
+  { device: 'iPhone', os: 'ios', mode: 'light' },
+  { device: 'iPhone', os: 'ios', mode: 'dark' },
+  { device: 'iPad', os: 'ios', mode: 'dark' },
+  { device: 'Android', os: 'android', mode: 'light' },
+] as const)('keeps the $device new task wallpaper continuous and status icons readable in $mode mode', ({ device, os, mode }) => {
+  theme.os = os;
+  theme.isPad = device === 'iPad';
+  theme.mode = mode;
+  theme.localTopInset = 28;
+  const surface = palettes[mode].surface;
+  const icon = mode === 'dark' ? '#ffffff' : '#000000';
+  const task = (visibility: number | null) => <NewTask choice={{
+    selected: 'custom', custom: photo, dynamic: false, appearance: { visibility, blur: 0 },
+  }} />;
+  const view = render(task(null));
+  try {
+    expect(view.queryByTestId('wallpaper.statusBar')).toBeNull();
+    for (const visibility of [35, 50, 100]) {
+      view.rerender(task(visibility));
+      const bar = view.queryByTestId('wallpaper.statusBar');
+      const open = compositeColor(icon, surface, visibility / 100);
+      if (contrastRatio(icon, open) >= 4.5) {
+        expect(bar).toBeNull();
+      } else {
+        expect(bar?.dataset.height).toBe('56');
+        const gradient = bar?.dataset.gradient;
+        const fill = gradient?.match(/(#[0-9a-f]{8}) 50%/i)?.[1];
+        expect(gradient).toContain(`${surface}00 100%`);
+        expect(contrastRatio(icon, compositeFill(fill, open))).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+  } finally {
+    view.unmount(); theme.os = 'android'; theme.isPad = false; theme.localTopInset = 0;
+  }
+});
+
+it('matches the new task sidebar reading surface only above the visible list', () => {
+  theme.os = 'ios'; theme.isPad = true; theme.mode = 'light';
+  theme.sidebarWidth = 280; theme.localTopInset = 76; theme.windowY = 16;
+  const choice: WallpaperChoice = { selected: 'cindy-whisper', custom: null, dynamic: false };
+  const view = render(<NewTask choice={choice} />);
+  try {
+    const sidebar = view.getByTestId('newSession.sidebarStatusBar');
+    expect(sidebar.dataset.width).toBe('280');
+    expect(sidebar.dataset.height).toBe('12');
+    expect(sidebar.dataset.color).toBe(wallpaperReadingFill(palettes.light.surface, 'light'));
+    expect(view.queryByTestId('wallpaper.statusBar')).toBeNull();
+    theme.sidebarWidth = 0;
+    view.rerender(<NewTask choice={choice} />);
+    expect(view.queryByTestId('newSession.sidebarStatusBar')).toBeNull();
+  } finally {
+    view.unmount(); theme.os = 'android'; theme.isPad = false; theme.sidebarWidth = 0;
+    theme.localTopInset = 0; theme.windowY = 0;
   }
 });
 

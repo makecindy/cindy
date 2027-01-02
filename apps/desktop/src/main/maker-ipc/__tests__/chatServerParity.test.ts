@@ -690,6 +690,7 @@ describe('server group feature parity', () => {
     fixture.handle.mockImplementation(requests);
     const hostWrite = vi.fn();
     const host = createHostGroupEntry({
+      translate: key => key,
       captureAccess: () => () => {}, profileHoldGeneration: () => 0, profileHeld: () => false,
       async request<T>(route: string, _signal: AbortSignal, method?: string, body?: unknown) {
         if (method === 'POST') hostWrite(route, body);

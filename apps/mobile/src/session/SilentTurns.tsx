@@ -84,8 +84,9 @@ export function SilentTurns({ item, gate, revealKey, hostDeviceId, headerStyle, 
   for (const { turnId, items } of item.turns) {
     const last = segments.at(-1);
     if (arrivals.has(turnId)) segments.push({ key: turnId, arriving: true, items });
-    else if (last && !last.arriving) last.items.push(...items);
-    else segments.push({ key: `settled-${segments.length}`, arriving: false, items: [...items] });
+    else if (last && !last.arriving) {
+      for (const child of items) last.items.push(child);
+    } else segments.push({ key: `settled-${segments.length}`, arriving: false, items: [...items] });
   }
   const segmentHeights = useRef(new Map<string, number>()).current;
   const headerRef = useRef<ViewInstance | null>(null);

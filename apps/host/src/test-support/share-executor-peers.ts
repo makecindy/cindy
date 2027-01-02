@@ -48,6 +48,7 @@ export function sharePeers(t: TestContext, options: { executorDevice: string; ex
     releases: [] as { sessionId: string; generation: string }[],
     allocateHook: null as null | ((request: { sessionId: string }) => Promise<void>),
     allocateFails: 0,
+    ownerRuns: false,
     locations: new Map<string, string>(),
     located: [] as string[],
     locateHook: null as null | (() => Promise<void>),
@@ -72,6 +73,7 @@ export function sharePeers(t: TestContext, options: { executorDevice: string; ex
         ledger.allocateFails--;
         throw new Error('[REMOTE_AGENT_UNAVAILABLE] the owner is busy');
       }
+      if (ledger.ownerRuns) return null;
       const row = { generation: randomUUID(), deviceId: ledger.movedTo ?? ledger.locations.get(request.sessionId) ?? ledger.executorFor };
       if (options.locates) ledger.locations.set(request.sessionId, row.deviceId);
       const slot = ledger.slots.get(request.sessionId) ?? { latest: row.generation, active: [] };
@@ -89,8 +91,8 @@ export function sharePeers(t: TestContext, options: { executorDevice: string; ex
       ledger.slots.delete(request.sessionId);
     },
     async switch() { return {}; },
-    sessionAllowed: (_controller: string, sessionId: string) =>
-      ledger.slots.get(sessionId)?.active.some(row => row.deviceId === deviceId) === true,
+    sessionAllowed: (_controller: string, sessionId: string) => (ledger.ownerRuns && deviceId === OWNER_DEVICE)
+      || ledger.slots.get(sessionId)?.active.some(row => row.deviceId === deviceId) === true,
     sessionDelegated: () => false,
     usage() {},
     async delegate() { return false; },

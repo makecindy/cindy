@@ -37,6 +37,7 @@ import { PLUGIN_ENGINES_INVOKE, parseOfferedPluginEngines } from '../../shared/p
 import { currentOauthIdentityScope, trustOauthPeer } from '../plugin-oauth/desktopIdentity.js';
 import { RemotePluginOauthUnsupportedError, resolveOauthPeerIdentity } from '../plugin-oauth/identityResolver.js';
 import { deviceRejoinHints } from './rejoinHints.js';
+import { MemberPolicyPublishedError } from './memberWriteFence.js';
 import { getDeviceId } from '../authManager.js';
 import { markStartupMilestone } from '../startupTimeline.js';
 import { copyPrivateDeviceCode } from '../plugin-oauth/deviceCodeClipboard.js';
@@ -130,6 +131,7 @@ import {
   rejoinThisDevice,
   openRemoteLink,
   closeRemoteLink,
+  deviceShareCommand,
   remoteInvoke,
   providerShareHostInvoke,
   remoteSubscribe,
@@ -153,8 +155,10 @@ import {
   readDesktopWolPeerLinkIdentity,
   requestRemoteControlConsent,
 } from './index';
+import { deviceShareFailureReason } from './deviceShareManagementCore';
 import { getActiveControllers } from './dispatch.desktop';
 import { rewriteOutboundMedia, withPeerAttachmentUpload } from './outboundMedia';
+import { withoutLocalSourceMissing } from '../../shared/attachmentSafety';
 import { createDraftAttachmentUploads, readDraftAttachmentRequest, reportInterruptedAdd } from './draftAttachmentUploads.js';
 import { createSentImageRetainer } from './remoteMediaPersistentCache';
 import { withOutboundReviewConfirmation } from '../maker-ipc/reviewOutboundInput.js';
@@ -509,7 +513,16 @@ export async function handleSetEnabled(
   if (typeof enabled !== 'boolean') {
     throwIpcError('INVALID_PARAMS', 'enabled must be a boolean');
   }
-  const id = await deps.setEnabled(enabled);
+  let id: void | string;
+  try {
+    id = await deps.setEnabled(enabled);
+  } catch (error) {
+    if (error instanceof MemberPolicyPublishedError) {
+      invalidateDeviceListCoalescing();
+    }
+    throw error;
+  }
+  invalidateDeviceListCoalescing();
   return id ? { remoteControlEnabled: enabled, pending: true, confirmationId: id } : { remoteControlEnabled: enabled };
 }
 
@@ -664,7 +677,16 @@ export async function handleSetDeviceControlEnabled(
     throwIpcError('INVALID_PARAMS', 'enabled must be a boolean');
   }
   const normalizedDeviceId = deviceId.trim();
-  const disabledControlDeviceIds = await deps.setDeviceControlEnabled(normalizedDeviceId, enabled);
+  let disabledControlDeviceIds: string[];
+  try {
+    disabledControlDeviceIds = await deps.setDeviceControlEnabled(normalizedDeviceId, enabled);
+  } catch (error) {
+    if (error instanceof MemberPolicyPublishedError) {
+      invalidateDeviceListCoalescing();
+    }
+    throw error;
+  }
+  invalidateDeviceListCoalescing();
   if (!enabled) {
     resetSubscriptionRefcountForDevice(normalizedDeviceId);
     deps.clearDeviceResponsiveness?.(normalizedDeviceId);
@@ -1399,7 +1421,7 @@ export async function handleInvoke(
         && 'requireStructuredHistoryMiss' in scheduling && scheduling.requireStructuredHistoryMiss === true) {
       throwIpcError('INTERNAL', result.error.message);
     }
-    throw new Error(result.error.message);
+    throw new Error(withoutLocalSourceMissing(result.error.message));
   }
   if (channel === 'local-db:messages:around-client-id' && result.error.code === 'NOT_FOUND') {
     throwIpcError('NOT_FOUND', result.error.message.replace(/^\[NOT_FOUND\]\s*/, ''));
@@ -2326,6 +2348,20 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps(), v
     try { return await deviceCodes.handle(scope, raw); }
     catch { throwIpcError('PRECONDITION_FAILED', 'Authorization code unavailable; retry from the current card'); }
   });
+  const manageDeviceShare = async (event: import('electron').IpcMainInvokeEvent, raw: unknown) => {
+    const scope = deviceCodeScope(event);
+    try {
+      if (scope !== deviceCodeScope(event)) throw new Error('DEVICE_SHARE_OWNER_CHANGED');
+      const result = await deviceShareCommand(raw, remoteInvoke);
+      if (scope !== deviceCodeScope(event)) throw new Error('DEVICE_SHARE_OWNER_CHANGED');
+      return result;
+    } catch (error) {
+      log.warn(`device share command failed: ${deviceShareFailureReason(error)}`);
+      throwIpcError('PRECONDITION_FAILED', 'Device sharing unavailable');
+    }
+  };
+  ipcMain.handle('device-share:manage', manageDeviceShare);
+  ipcMain.handle('device-share:prepare-project', manageDeviceShare);
   const skillConfirmations = new Set<number>();
   ipcMain.handle('device-link:confirm-skill-mutation', async (event, raw: unknown) => {
     assertTrustedAppRendererEvent(event);
@@ -2551,7 +2587,10 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps(), v
     assertTrustedAppRendererEvent(e);
     if (enabled === 'confirm-published') {
       requireDeviceLinkCapability();
-      return confirmMemberSettings(id).then(status => ({ pending: Boolean(status) }));
+      return confirmMemberSettings(id).then(status => {
+        if (!status) invalidateDeviceListCoalescing();
+        return { pending: Boolean(status) };
+      });
     }
     return gated(handleSetEnabled)(deps, enabled);
   });

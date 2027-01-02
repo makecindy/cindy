@@ -54,9 +54,17 @@ async function seedDesktopLocalProfile(profileDir: string): Promise<void> {
     const now = Date.now();
     opened.db
       .prepare(
-        `INSERT OR REPLACE INTO sessions (id, title, created_at, updated_at) VALUES (?, ?, ?, ?)`,
+        `INSERT OR REPLACE INTO sessions (id, title, user_send_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?)`,
       )
-      .run('sess-local-handoff-1', 'Local Mode Task Before Cloud Login', now, now);
+      .run('sess-local-handoff-1', 'Local Mode Task Before Cloud Login', now, now, now);
+    opened.db
+      .prepare(`INSERT OR REPLACE INTO recent_workdirs (path, last_used_at) VALUES (?, ?)`)
+      .run('/tmp/local-handoff-project', now);
+    opened.db
+      .prepare(
+        `INSERT OR REPLACE INTO bot_profiles (id, display_name, created_at, updated_at) VALUES (?, ?, ?, ?)`,
+      )
+      .run('bot-local-1', 'LocalBuddy', now, now);
   } finally {
     opened.db.close();
   }
@@ -345,6 +353,34 @@ test('real Host boots local mode, adopts local DB + owner files on cloud login, 
     action: { type: 'verify-code', kind: 'email', identifier: 'local-handoff@example.test', code: '123456' },
   });
   assert.equal(verified.status, 200, JSON.stringify(verified.body));
+
+  const offer = await postJson(firstHost, '/api/local-db/ensure-ready', { userId: cloudOwnerId });
+  assert.equal(offer.status, 200, JSON.stringify(offer.body));
+  assert.equal(offer.body.ready, false, JSON.stringify(offer.body));
+  const counts = (offer.body.guestAdoption as { counts?: Record<string, number> } | undefined)?.counts;
+  assert.ok(counts && counts.tasks >= 1 && counts.memory >= 1 && counts.partners >= 1, JSON.stringify(offer.body));
+  assert.equal(
+    fs.existsSync(path.join(profileDir, `cindy-${LOCAL_PROFILE_DATA_OWNER_ID}${LOCAL_PROFILE_MIGRATION_MARKER_SUFFIX}`)),
+    false,
+  );
+
+  const accepted = await postJson(firstHost, '/api/local-db/ensure-ready', {
+    userId: cloudOwnerId,
+    guestAdoption: {
+      accept: true,
+      selection: {
+        tasks: true,
+        projects: true,
+        schedules: true,
+        memory: true,
+        partners: true,
+        customProviders: true,
+        nativeSubscriptions: true,
+      },
+    },
+  });
+  assert.equal(accepted.status, 200, JSON.stringify(accepted.body));
+  assert.deepEqual(accepted.body, { ready: true });
 
   await waitForReadyOwner(profileDir, firstHost.instanceId, cloudOwnerId, firstHost.getLogs);
 

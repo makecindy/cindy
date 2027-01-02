@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { ChevronDown, ChevronRight, Crown, FileText, Plus } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import type { SharedTaskOwnedItem } from '@cindy/device-link';
+import { parseSharedTaskPeer, type SharedTaskOwnedItem } from '@cindy/device-link';
 import { SessionCard } from '@/features/cc-agent/sidebar/SessionCard';
 import { SessionItem, type SessionClickHandler } from '@/features/cc-agent/sidebar/SessionItem';
 import { isRemoteSessionWriteBlocked } from '@/features/cc-agent/lib/remoteSessionWriteGuard';
@@ -24,6 +24,7 @@ import { cn } from '@/lib/utils';
 import { useRemoteProjectSessions, remoteProjectsStore } from './remoteProjectsStore';
 import { JoinSharedTaskDialog } from './JoinSharedTaskDialog';
 import { sharedTaskErrorKey } from './sharedTaskCompatibility';
+import { retrySharedTaskHost } from './retrySharedTaskHost';
 import { useSharedTaskRows, type SharedTaskRow } from './useSharedTaskRows';
 
 const EMPTY_IDS: ReadonlySet<string> = new Set();
@@ -119,8 +120,10 @@ export function SharedTasksSection({ scrollAnchor, activeSessionId, localSession
     if (row.role === 'joined') {
       const session = row.session;
       if (!session) return null;
+      const sharedTaskId = parseSharedTaskPeer(session.deviceLinkDeviceId ?? '')?.sharedTaskId;
       return renderTask(session,
         (_id, modifiers) => {
+          if (sharedTaskId) void retrySharedTaskHost(sharedTaskId);
           if (modifiers && isSidebarNewWindowActivation(modifiers)) {
             if (isRemoteSessionWriteBlocked(session)) {
               toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));

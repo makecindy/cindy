@@ -233,6 +233,7 @@ export interface RunResult {
   exitCode: number | null;
   timedOut: boolean;
   aborted: boolean;
+  droppedBytes?: number;
 }
 
 class OutputBuffer {
@@ -353,7 +354,13 @@ export function runOnce(script: string, opts: RunOptions): Promise<RunResult> {
         child.stdout?.off('data', onChunk);
         child.stderr?.off('data', onChunk);
         void file.cleanup();
-        resolve({ output: buffer.toBuffer(), exitCode: code, timedOut, aborted });
+        resolve({
+          output: buffer.toBuffer(),
+          exitCode: code,
+          timedOut,
+          aborted,
+          ...(buffer.dropped > 0 ? { droppedBytes: buffer.dropped } : {}),
+        });
       };
       const stopChild = (): void => {
         if (stopping || settled) return;
@@ -411,14 +418,92 @@ export function runOnce(script: string, opts: RunOptions): Promise<RunResult> {
   });
 }
 
-export function truncateOutput(text: string, max = CC_BASH_MAX_OUTPUT_CHARS): string {
-  if (text.length <= max) return text;
-  const half = Math.floor(max / 2);
-  const head = text.slice(0, half);
-  const tail = text.slice(text.length - half);
-  const omitted = text.slice(half, text.length - half);
-  const omittedLines = omitted.split('\n').length - 1;
-  return `${head}\n\n... [${omittedLines} lines truncated] ...\n\n${tail}`;
+export function collapseCarriageReturnProgress(text: string): string {
+  if (!/\r(?!\n)/.test(text)) return text;
+  const lines = text.split('\n');
+  const lastIndex = lines.length - 1;
+  return lines.map((line, index) => {
+    const crlf = index < lastIndex && line.endsWith('\r');
+    const body = crlf ? line.slice(0, -1) : line;
+    if (!body.includes('\r')) return line;
+    const parts = body.split('\r');
+    let latest = '';
+    for (let i = parts.length - 1; i >= 0; i -= 1) {
+      if (parts[i].length > 0) {
+        latest = parts[i];
+        break;
+      }
+    }
+    return crlf ? `${latest}\r` : latest;
+  }).join('\n');
+}
+
+function isHighSurrogate(code: number): boolean {
+  return code >= 0xd800 && code <= 0xdbff;
+}
+
+function isLowSurrogate(code: number): boolean {
+  return code >= 0xdc00 && code <= 0xdfff;
+}
+
+function clampHeadEnd(text: string, end: number): number {
+  let clamped = Math.max(0, Math.min(end, text.length));
+  if (clamped > 0 && clamped < text.length
+    && isHighSurrogate(text.charCodeAt(clamped - 1))
+    && isLowSurrogate(text.charCodeAt(clamped))) {
+    clamped -= 1;
+  }
+  return clamped;
+}
+
+function clampTailStart(text: string, start: number): number {
+  let clamped = Math.max(0, Math.min(start, text.length));
+  if (clamped > 0 && clamped < text.length
+    && isLowSurrogate(text.charCodeAt(clamped))
+    && isHighSurrogate(text.charCodeAt(clamped - 1))) {
+    clamped += 1;
+  }
+  return clamped;
+}
+
+export function truncateOutput(
+  text: string,
+  max = CC_BASH_MAX_OUTPUT_CHARS,
+  fullOutputPath?: string,
+  outputDropped = false,
+): string {
+  const cleaned = collapseCarriageReturnProgress(text);
+  if (cleaned.length <= max) return cleaned;
+  const headBudget = Math.floor(max / 3);
+  const tailBudget = max - headBudget;
+  let headEnd = clampHeadEnd(cleaned, headBudget);
+  const headNewline = cleaned.lastIndexOf('\n', headEnd);
+  if (headNewline >= Math.floor(headBudget / 2)) headEnd = headNewline;
+  let tailStart = clampTailStart(cleaned, cleaned.length - tailBudget);
+  const tailNewline = cleaned.indexOf('\n', tailStart);
+  if (tailNewline !== -1 && cleaned.length - (tailNewline + 1) >= Math.floor(tailBudget / 2)) {
+    tailStart = tailNewline + 1;
+  }
+  if (tailStart <= headEnd) {
+    headEnd = clampHeadEnd(cleaned, headBudget);
+    tailStart = clampTailStart(cleaned, Math.max(headEnd, cleaned.length - tailBudget));
+  }
+  const head = cleaned.slice(0, headEnd);
+  const tail = cleaned.slice(tailStart);
+  let omittedLines = 0;
+  for (let pos = cleaned.indexOf('\n', headEnd); pos !== -1 && pos < tailStart; pos = cleaned.indexOf('\n', pos + 1)) {
+    omittedLines += 1;
+  }
+  const omittedChars = tailStart - headEnd;
+  const countLabel = omittedLines > 0
+    ? `${omittedLines} lines truncated`
+    : `${omittedChars} chars truncated`;
+  const savedNote = fullOutputPath
+    ? outputDropped
+      ? `; retained tail output saved to: ${fullOutputPath} (earlier output exceeded 8 MiB capture limit)`
+      : `; full output saved to: ${fullOutputPath}`
+    : '';
+  return `${head}\n\n... [${countLabel}${savedNote}] ...\n\n${tail}`;
 }
 
 function formatDuration(ms: number): string {
@@ -529,9 +614,14 @@ export function normalizeShellCwd(cwd: string): string {
   return drive ? path.win32.normalize(drive[1].toUpperCase() + ':/' + cwd.slice(drive[0].length)) : cwd;
 }
 
+const MAX_FOREGROUND_OUTPUT_FILES = 32;
+
 export class ShellSession {
   private cwd: string;
   private readonly jobs = new Map<string, BackgroundJob>();
+  private readonly foregroundOutputFiles: string[] = [];
+  private foregroundOutputPersistFailureKey: string | null = null;
+  private foregroundOutputPersistSuppressed = 0;
   private readonly foregroundAbort = new AbortController();
   private readonly tempDir: string;
   private closed = false;
@@ -588,7 +678,12 @@ export class ShellSession {
     } finally {
       await fsp.rm(cwdFile, { force: true });
     }
-    const output = truncateOutput(result.output.toString('utf8').replace(/\s+$/, ''));
+    const cleaned = collapseCarriageReturnProgress(result.output.toString('utf8')).replace(/\s+$/, '');
+    const outputDropped = (result.droppedBytes ?? 0) > 0;
+    const fullOutputPath = cleaned.length > CC_BASH_MAX_OUTPUT_CHARS
+      ? await this.persistFullForegroundOutput(cleaned)
+      : undefined;
+    const output = truncateOutput(cleaned, CC_BASH_MAX_OUTPUT_CHARS, fullOutputPath, outputDropped);
     if (result.aborted) {
       return { text: `${output}\n[Command was interrupted]`.trim(), isError: true };
     }
@@ -607,6 +702,7 @@ export class ShellSession {
     startedEpochOverride?: number,
     timeoutMs?: number,
     label?: string,
+    onSettled?: () => void,
   ): Promise<ShellCommandResult> {
     if (this.closed) return { text: 'The shell session has ended.', isError: true };
     const startedEpoch = startedEpochOverride ?? (this.opts.backgroundNotificationEpoch?.() ?? 0);
@@ -712,6 +808,7 @@ export class ShellSession {
       job.exitCode = exitCode;
       job.errored = errored;
       job.done = true;
+      onSettled?.();
       if (job.timedOut && workTimeoutMs !== undefined) {
         try {
           fs.appendFileSync(
@@ -764,13 +861,26 @@ export class ShellSession {
     this.emitBackgroundTaskUpdate(job, 'running');
     const stillCurrentEpoch = this.opts.backgroundNotificationEpoch === undefined
       || this.opts.backgroundNotificationEpoch() === startedEpoch;
-    const autoNotifyHint = notifyOnExit && stillCurrentEpoch
-      ? ' You will be notified automatically when it finishes; no need to poll or set a timer.'
+    const autoNotifyHint = this.opts.onBackgroundJobExit !== undefined && stillCurrentEpoch
+      ? this.describeExitNotification(job)
       : '';
     return {
       text: `Command running in background with ID: ${id}. Output is being written to: ${outputPath}. Use BashOutput with this ID to read new output, and KillShell to stop it.${autoNotifyHint}`,
       isError: false,
     };
+  }
+
+  private describeExitNotification(job: BackgroundJob): string {
+    const others = [...this.jobs.values()].filter(other => other !== job && !other.killed);
+    if (job.notifyOnExit) {
+      return others.some(other => !other.done)
+        ? ' Other background commands are still running, so you will only be notified after all of them finish. If you need this result, check it with BashOutput before ending your turn; do not start it again or poll in a loop.'
+        : ' You will be notified automatically when it finishes; no need to poll or set a timer.';
+    }
+    const unreported = others.some(other => other.notifyOnExit && !other.completedObserved && other.startedEpoch === job.startedEpoch);
+    return unreported
+      ? ' While this keeps running, you will not be notified when other background commands finish. If you need their results, check them with BashOutput before ending your turn; do not poll in a loop.'
+      : '';
   }
 
   private resolveBackgroundWorkTimeoutMs(requestedMs?: number): number | undefined {
@@ -1002,6 +1112,73 @@ export class ShellSession {
       await removeBackgroundOutput(job);
     }));
     this.jobs.clear();
+    await Promise.all(
+      this.foregroundOutputFiles.splice(0).map((file) => fsp.rm(file, { force: true }).catch(() => {})),
+    );
+  }
+
+  private recordForegroundOutputPersistFailure(stage: 'mkdir' | 'open' | 'write' | 'close', error: unknown): void {
+    const rawCode = (error as NodeJS.ErrnoException | null)?.code;
+    const code = rawCode && OUTPUT_OPEN_CODES.has(rawCode) ? rawCode : 'UNKNOWN';
+    const key = `${stage}:${code}`;
+    if (this.foregroundOutputPersistFailureKey === key) {
+      this.foregroundOutputPersistSuppressed += 1;
+      return;
+    }
+    const previousSuppressed = this.foregroundOutputPersistSuppressed;
+    this.foregroundOutputPersistFailureKey = key;
+    this.foregroundOutputPersistSuppressed = 0;
+    createLogger('remote-agent-executor').warn('Foreground output persistence failed', {
+      stage,
+      code,
+      ...(previousSuppressed > 0 ? { previousSuppressed } : {}),
+    });
+  }
+
+  private async persistFullForegroundOutput(content: string): Promise<string | undefined> {
+    if (this.closed) return undefined;
+    const outputPath = path.join(this.tempDir, `output-${randomUUID()}.log`);
+    let handle: fsp.FileHandle;
+    let stage: 'mkdir' | 'open' | 'write' | 'close' = 'mkdir';
+    try {
+      await fsp.mkdir(this.tempDir, { recursive: true });
+      stage = 'open';
+      handle = await fsp.open(outputPath, 'wx', 0o600);
+    } catch (error) {
+      this.recordForegroundOutputPersistFailure(stage, error);
+      return undefined;
+    }
+    let closedHandle = false;
+    try {
+      stage = 'write';
+      await handle.writeFile(content, 'utf8');
+      stage = 'close';
+      await handle.close();
+      closedHandle = true;
+    } catch (error) {
+      if (!closedHandle) await handle.close().catch(() => {});
+      await fsp.rm(outputPath, { force: true }).catch(() => {});
+      this.recordForegroundOutputPersistFailure(stage, error);
+      return undefined;
+    }
+    if (this.closed) {
+      await fsp.rm(outputPath, { force: true }).catch(() => {});
+      return undefined;
+    }
+    if (this.foregroundOutputPersistFailureKey !== null) {
+      const suppressed = this.foregroundOutputPersistSuppressed;
+      this.foregroundOutputPersistFailureKey = null;
+      this.foregroundOutputPersistSuppressed = 0;
+      createLogger('remote-agent-executor').info('Foreground output persistence recovered', {
+        ...(suppressed > 0 ? { suppressed } : {}),
+      });
+    }
+    this.foregroundOutputFiles.push(outputPath);
+    while (this.foregroundOutputFiles.length > MAX_FOREGROUND_OUTPUT_FILES) {
+      const oldest = this.foregroundOutputFiles.shift();
+      if (oldest) void fsp.rm(oldest, { force: true }).catch(() => {});
+    }
+    return outputPath;
   }
 
   private pruneJobs(): void {

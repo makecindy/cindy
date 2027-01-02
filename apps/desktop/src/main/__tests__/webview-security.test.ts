@@ -1628,6 +1628,10 @@ describe('resolveGuestShortcutAction', () => {
       kind: 'command',
       command: 'right-tab-next',
     });
+    expect(resolveGuestShortcutAction(key('KeyT', { meta: true, shift: true }), getCombos)).toEqual({
+      kind: 'command',
+      command: 'reopen-closed-tab',
+    });
   });
 
   it('matches darwin bracket tab cycling in webview input even when code is unreliable', () => {
@@ -1685,6 +1689,12 @@ describe('resolveGuestShortcutAction', () => {
     expect(resolveGuestShortcutAction(key('Tab', { control: true }), combosFor('win32'))).toEqual({
       kind: 'command',
       command: 'right-tab-next',
+    });
+    expect(
+      resolveGuestShortcutAction(key('KeyT', { control: true, shift: true }), combosFor('win32')),
+    ).toEqual({
+      kind: 'command',
+      command: 'reopen-closed-tab',
     });
   });
 

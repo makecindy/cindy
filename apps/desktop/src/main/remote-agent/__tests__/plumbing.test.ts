@@ -1393,6 +1393,23 @@ describe('wire payloads', () => {
     const plainDecoded = await decodeSendOptions({ cindy: { autoReviewUserIntent: '仅查看' } }, callbacks);
     expect(plainDecoded[AUTO_REVIEW_USER_INTENT]).toBe('仅查看');
   });
+
+  it('roundtrips preservePlanMode alongside planMode through remote-agent send option codecs', async () => {
+    const callbacks = { onTranscriptUserEntry: async () => {}, onInteractionStateChange() {}, writeAttachment: async () => '' };
+    const encodedPlan = await encodeSendOptions({ planMode: true, preservePlanMode: true }, async () => Buffer.alloc(0));
+    expect(encodedPlan.wire).toMatchObject({ planMode: true, preservePlanMode: true });
+    const decodedPlan = await decodeSendOptions(JSON.parse(JSON.stringify(encodedPlan.wire)), callbacks);
+    expect(decodedPlan).toMatchObject({ planMode: true, preservePlanMode: true });
+
+    const encodedNormal = await encodeSendOptions({ planMode: false, preservePlanMode: true }, async () => Buffer.alloc(0));
+    expect(encodedNormal.wire).toMatchObject({ planMode: false, preservePlanMode: true });
+    const decodedNormal = await decodeSendOptions(JSON.parse(JSON.stringify(encodedNormal.wire)), callbacks);
+    expect(decodedNormal).toMatchObject({ planMode: false, preservePlanMode: true });
+
+    const invalidDecoded = await decodeSendOptions({ planMode: true, preservePlanMode: 'yes' }, callbacks);
+    expect(invalidDecoded.planMode).toBe(true);
+    expect(invalidDecoded.preservePlanMode).toBeUndefined();
+  });
 });
 
 describe('event mapping and project files', () => {

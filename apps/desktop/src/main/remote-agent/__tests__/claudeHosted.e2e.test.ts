@@ -979,8 +979,12 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
       if (event === RELAY_SWITCH_LOG_EVENT) switchRows.push(fields);
     };
     const assertSafeSwitchLogs = () => {
+      const openTimingKeys = ['firstChunkReceivedMs', 'lastChunkReceivedMs', 'uploadBytes', 'uploadChunks', 'openReceivedMs'];
       for (const row of switchRows) {
-        expect(Object.keys(row).every(key =>
+        const timing = Object.entries(row).filter(([key]) => openTimingKeys.includes(key));
+        if (row.role !== 'host' || row.stage !== 'redemption') expect(timing).toEqual([]);
+        for (const [, value] of timing) expect(Number.isSafeInteger(value) && Number(value) >= 0).toBe(true);
+        expect(Object.keys(row).filter(key => !openTimingKeys.includes(key)).every(key =>
           ['role', 'stage', 'reason', 'outcome', 'target', 'elapsedMs', 'runRef', 'previousRunRef', 'downstreamRunRef'].includes(key),
         )).toBe(true);
         expect(row.role).toMatch(/^(visitor|host)$/);

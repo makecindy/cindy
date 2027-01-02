@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { scheduleUnrefTimeout } from '../utils/scheduleDeadline';
 import path from 'node:path';
 import { createPrivateKey, randomUUID } from 'node:crypto';
 import { app } from 'electron';
@@ -159,7 +160,7 @@ const scopedSockets = new Set<AgentNetAppSocket>();
 const MAX_HOST_SHARING_DIAGNOSTICS = 512;
 function sharingDelegationApprover(api: AgentNetClient, assertCurrent: () => void) {
   const diagnostics = new Map<string, ReturnType<typeof createAgentNetSharingDiagnostics>>();
-  const diagnosticFor = (request: { kind: 'provider-share' | 'shared-task'; resourceId: string }) => {
+  const diagnosticFor = (request: { kind: 'provider-share' | 'shared-task' | 'device-share'; resourceId: string }) => {
     const key = `${request.kind}:${request.resourceId}`;
     let emit = diagnostics.get(key);
     if (emit) {
@@ -1111,10 +1112,10 @@ export async function createAgentNetAppSocket(identityConflict?: AgentNetIdentit
   const live = liveMembers();
   if (live) socket.restrictPeers?.(live.rule());
   if (sessionConfig) socket.useSessions?.(sessionConfigFor(socket, sessionConfig, false));
-  let renewal: ReturnType<typeof setTimeout> | undefined;
+  let renewal: (() => void) | undefined;
   let activeCertificate = api.certificate.signature;
   const scheduleRenewal = (expiresAt: number, retry = false) => {
-    renewal = setTimeout(() => {
+    renewal = scheduleUnrefTimeout(() => {
       if (current !== socket) return;
       try { assertOwner(); if (activeSelfHostedRelay() || !isAgentNetActive()) return; }
       catch { return; }
@@ -1128,9 +1129,8 @@ export async function createAgentNetAppSocket(identityConflict?: AgentNetIdentit
         scheduleRenewal(next.certificate.expiresAt);
       }).catch(() => { if (current === socket) scheduleRenewal(expiresAt, true); });
     }, retry ? 60_000 : Math.max(60_000, expiresAt - Date.now() - 24 * 60 * 60_000));
-    renewal.unref();
   };
   if (!relay) scheduleRenewal(api.certificate.expiresAt);
-  socket.once('close', () => { if (renewal) clearTimeout(renewal); if (current === socket) { previousSocket = socket; current = null; relayChanged(); delegationsChanged(null); } });
+  socket.once('close', () => { renewal?.(); renewal = undefined; if (current === socket) { previousSocket = socket; current = null; relayChanged(); delegationsChanged(null); } });
   return socket;
 }

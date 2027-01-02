@@ -44,12 +44,13 @@ afterEach(() => {
   disk.downloads.length = 0;
 });
 
-function computer(options: { presignFails?: boolean; device?: string; offline?: boolean; mimeType?: string } = {}) {
+function computer(options: { presignFails?: boolean; device?: string; offline?: boolean; notRunning?: boolean; mimeType?: string } = {}) {
   const uploads = vi.fn();
   const removed = vi.fn();
   let polls = 0;
   const invoke = vi.fn(async (_device: string, _channel: string, [args]: any[]) => {
     if (options.offline) throw new Error('DEVICE_OFFLINE');
+    if (options.notRunning) throw new Error('CINDY_UPSTREAM_DISCONNECTED');
     if (args.op === 'caps') return { fileRead: true };
     if (args.op === 'fileUrl') return { ok: true, url: request.url };
     if (args.op === 'exportFileStart') { uploads(); return { ok: true, transferId: 't', size: SIZE }; }
@@ -145,6 +146,21 @@ it('shares the phone copy while the computer is unreachable, except for a shared
   await expect(save(shared.open().queue, 'revoked.mp4')).rejects.toThrow('DEVICE_OFFLINE');
 });
 
+it('falls back to the phone copy after two retries while the app on the computer is not running', async () => {
+  const own = computer();
+  await save(own.open().queue, 'online.mp4');
+  own.options.notRunning = true;
+  own.invoke.mockClear();
+  vi.useFakeTimers();
+  try {
+    const saved = save(own.open().queue, 'closed.mp4');
+    await vi.advanceTimersByTimeAsync(1_750);
+    await vi.advanceTimersByTimeAsync(100);
+    await expect(saved).resolves.toBe(SIZE);
+    expect(own.invoke).toHaveBeenCalledTimes(3);
+  } finally { vi.useRealTimers(); }
+});
+
 it('shares the changed file from the file manager and reuses an unchanged one', async () => {
   const { shareFromFiles, uploads } = computer();
   await shareFromFiles();
@@ -199,6 +215,24 @@ it('keeps a recently opened image while many others are opened, and drops it onc
     vi.setSystemTime(Date.now() + 61_000);
     await files.resolve(photo(18));
     expect(first.isAvailable?.()).toBe(false);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('keeps the displayed copy of an image available when revalidating it with latest: true after idle', async () => {
+  const photo = (index: number) => ({ kind: 'image' as const, url: `xdt-file://open?path=/out/lightbox-${index}.png&v=1`, previewable: false });
+  const { browse } = computer({ mimeType: 'image/png' });
+  const files = browse();
+  vi.useFakeTimers({ toFake: ['Date'] });
+  try {
+    const displayed = await files.resolve(photo(0));
+    for (let index = 1; index <= 16; index++) await files.resolve(photo(index));
+    vi.setSystemTime(Date.now() + 61_000);
+    const latest = await files.resolve(photo(0), { latest: true });
+    expect(latest.isAvailable?.()).toBe(true);
+    expect(displayed.isAvailable?.()).toBe(true);
+    expect(disk.files.has(displayed.url)).toBe(true);
   } finally {
     vi.useRealTimers();
   }

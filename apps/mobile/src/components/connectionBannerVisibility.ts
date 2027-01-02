@@ -1,8 +1,10 @@
 import { isSharedTaskPeer, type DeviceLinkConnectionIssue } from '@cindy/device-link';
 import {
   isDeviceUnresponsiveRemoteError,
+  isPeerAppNotRunningError,
   isTransientRemoteError,
 } from '@cindy/maker-shared/device-link-contract';
+import type { HomeDeviceConnectionState } from '@/session/homeDeviceSync';
 import { isExpoAndroidDnsFailure } from '@/api/expoAndroidDnsFailure';
 
 export function isBlockingConnectionIssue(
@@ -20,6 +22,10 @@ export function isOptimisticConnectionError(error: string | null | undefined): b
     || isExpoAndroidDnsFailure(error)
     || isTransientRemoteError(error)
     || isDeviceUnresponsiveRemoteError(error);
+}
+
+function isVisibleConnectionError(error: string): boolean {
+  return isPeerAppNotRunningError(error) || !isOptimisticConnectionError(error);
 }
 
 export function resolveConnectionBannerVisibility(input: {
@@ -83,6 +89,15 @@ export function resolveHomeConnectionFeedback(
   };
 }
 
+export function resolveHomeAppNotRunningDeviceId(
+  deviceIds: readonly string[],
+  connectionStates: Readonly<Record<string, HomeDeviceConnectionState>>,
+  unresponsiveDeviceIds: ReadonlySet<string>,
+): string | null {
+  const allClosed = deviceIds.every((id) => connectionStates[id] === 'appNotRunning' && !unresponsiveDeviceIds.has(id));
+  return allClosed ? deviceIds[0] ?? null : null;
+}
+
 export function resolveEffectiveConnectionError(
   error: string | null,
   deviceUnresponsive: boolean,
@@ -96,6 +111,5 @@ export function resolveVisibleConnectionError(
   deviceUnresponsive: boolean,
 ): string | null {
   const effective = resolveEffectiveConnectionError(error, deviceUnresponsive);
-  if (!effective || isOptimisticConnectionError(effective)) return null;
-  return effective;
+  return effective && isVisibleConnectionError(effective) ? effective : null;
 }

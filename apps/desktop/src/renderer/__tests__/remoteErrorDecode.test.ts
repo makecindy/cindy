@@ -1,9 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
-import { pluginPoolUnavailableMessage } from '@cindy/maker-shared/error-redaction';
+import { parseAgentErrorCode, pluginPoolUnavailableMessage } from '@cindy/maker-shared/error-redaction';
 
 import { decodeRemoteErrorMessage, remoteErrorMessageForBanner, makerChatStore } from '@/lib/makerChatStore';
 import { sharedTaskRecoveryError, sharedTaskRecoveryFor } from '../../shared/sharedTaskRecovery';
 import { remoteAgentLimitErrorKey } from '../../shared/remoteAgentLimits';
+import { chatRemoteErrorGuidanceKey } from '@/lib/autoReviewUnavailableGuidance';
+import { mapIpcErrorToI18nKey } from '@/utils/ipcError';
 import { i18n } from '@/i18n';
 
 describe('decodeRemoteErrorMessage', () => {
@@ -226,5 +228,30 @@ describe('a send refused while a desktop app uses the Host data', () => {
     'plain failure text',
   ])('passes other errors through as before: %s', raw => {
     expect(remoteErrorMessageForBanner(raw)).toBe(raw);
+  });
+});
+
+describe('a computer whose Cindy is not running', () => {
+  const DIRECT = '这台电脑上的 Cindy 没有运行，请在那台电脑上打开。';
+  const AGENT = '运行 Agent 的电脑上的 Cindy 没有运行，请在那台电脑上打开。';
+  it.each([
+    ['CINDY_UPSTREAM_DISCONNECTED', DIRECT],
+    ['[IPC_ERROR] CINDY_UPSTREAM_DISCONNECTED', DIRECT],
+    ["Error invoking remote method 'device-link:invoke': Error: CINDY_UPSTREAM_DISCONNECTED", DIRECT],
+    ['[REMOTE_AGENT_UNAVAILABLE] CINDY_UPSTREAM_DISCONNECTED\nrequestedTarget=abc; channel=maker:remote-agent:v1', AGENT],
+  ])('explains %s', async (raw, text) => {
+    await i18n.changeLanguage('zh-CN');
+    expect(decodeRemoteErrorMessage(raw)).toBe(text);
+    expect(i18n.t(mapIpcErrorToI18nKey(new Error(raw), { namespace: 'settings.any', fallback: 'settings.any.failed' }))).toBe(text);
+    expect(i18n.t(chatRemoteErrorGuidanceKey(parseAgentErrorCode(raw)?.code, null, raw)!)).toBe(text);
+  });
+
+  it.each([
+    'CINDY_APP_UPGRADING',
+    "Error invoking remote method 'device-link:invoke': Error: [DEVICE_LINK_DEVICE_OFFLINE] offline",
+    "Error invoking remote method 'device-link:invoke': Error: [DEVICE_LINK_TIMEOUT] timed out",
+  ])('does not claim so for %s', (raw) => {
+    expect(decodeRemoteErrorMessage(raw)).not.toContain('没有运行');
+    expect(mapIpcErrorToI18nKey(new Error(raw), { fallback: 'x' })).not.toContain('NotRunning');
   });
 });

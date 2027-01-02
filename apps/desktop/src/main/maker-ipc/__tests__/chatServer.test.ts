@@ -2407,6 +2407,64 @@ describe('Chat Server result delivery and refresh', () => {
 
   });
 
+  it('ignores ordinary web links and GitHub non-repo links when routing companion lanes', async () => {
+    deps.findProjectDirsForRepos = vi.fn(async (repos: readonly groupChatContract.GroupRepository[]) => new Map<string, string[]>(repos.map((repo): [string, string[]] => {
+      if (repo.kind === 'github' && repo.repo === 'makecindy/cindy') return ['github.com/makecindy/cindy', ['/projects/cindy']];
+      if (repo.kind === 'git' && repo.host === 'gitlab.example.com' && repo.path === 'team/app') return ['gitlab.example.com/team/app', ['/projects/app']];
+      return [repo.kind === 'github' ? `github.com/${repo.repo}`.toLowerCase() : `${repo.host}/${repo.path}`.toLowerCase(), []];
+    })));
+    deps.validateProjectDir = vi.fn(async (dir: string) => ({ ok: true as const, dir }));
+    const messages = new Map<string, string>([
+      ['50000000-0000-4000-8000-000000000011', '看一下 https://github.com/makecindy/cindy/pull/42 参考 https://docs.google.com/document/d/abc/edit 和 https://example.feishu.cn/docx/doc2/xyz'],
+      ['50000000-0000-4000-8000-000000000012', '按这个改 https://github.com/events/universe 和 https://example.feishu.cn/docx/AbCdEf123/xyz'],
+      ['50000000-0000-4000-8000-000000000013', '检查 https://github.com/settings/tokens'],
+      ['50000000-0000-4000-8000-000000000014', '改看自建仓 https://gitlab.example.com/team/app/-/merge_requests/12'],
+    ]);
+    const queue = [...messages.keys()].map((sourceMessageId, index) => ({
+      ...execution,
+      id: `20000000-0000-4000-8000-00000000001${index + 1}`,
+      source_message_id: sourceMessageId,
+      context_seq: String(index + 1),
+      access_mode: 'owner',
+    }));
+    fixture.profiles = [{ id: 'local-bot', displayName: 'Bot', avatar: null, status: 'active' }];
+    fixture.handle.mockImplementation(route => {
+      if (route === '/me') return { body: { actor: { id: selfId }, capabilities: { groupProject: 1 } } };
+      if (route === '/executions/claim') return { body: { execution: queue.shift() ?? null } };
+      if (route.endsWith('/snapshot')) return { body: { room: room(roomId), members: [], messages: [], cursor: '1' } };
+      const msgMatch = /\/messages\/([^/]+)$/.exec(route);
+      if (msgMatch && messages.has(msgMatch[1]!)) {
+        return {
+          body: {
+            id: msgMatch[1]!, seq: '1', authorId: selfId,
+            author: { kind: 'human', name: 'Me' },
+            content: [{ type: 'text', text: messages.get(msgMatch[1]!)! }],
+            deleted: false, threadRootId: null,
+          },
+        };
+      }
+      return response(route);
+    });
+    for (let i = 0; i < 4; i++) {
+      await vi.advanceTimersByTimeAsync(2000);
+      const latest = vi.mocked(deps.dispatch).mock.calls.at(-1)?.[0];
+      if (latest) {
+        await service.settleLaneTurn({ ...terminal, sessionId: latest.targetSessionId, activeInputClientId: latest.clientId ?? null, resultText: 'Done' });
+      }
+    }
+    const calls = vi.mocked(deps.ensureLane).mock.calls.map(([arg]) => arg);
+    expect(calls).toHaveLength(4);
+    expect(calls[0]).toMatchObject({ projectDir: '/projects/cindy' });
+    expect(calls[0]?.continueConversation).toBeUndefined();
+    expect(calls[1]?.projectDir).toBeUndefined();
+    expect(calls[1]?.continueConversation).toBe(true);
+    expect(calls[2]?.projectDir).toBeUndefined();
+    expect(calls[2]?.continueConversation).toBe(true);
+    expect(calls[3]).toMatchObject({ projectDir: '/projects/app' });
+    expect(calls[3]?.continueConversation).toBeUndefined();
+    expect(deps.findProjectDirsForRepos).toHaveBeenCalledTimes(3);
+  });
+
   it('names main-group companion tasks from the first request, falls back to quote/room, and preserves title on reuse', async () => {
     deps.refineTopicTitle = vi.fn();
     const catMember = {
@@ -4362,6 +4420,58 @@ describe('Chat Server result delivery and refresh', () => {
       expect(deliveries()[0][2]).toMatchObject({ mentions: [teammateId] });
     });
 
+    it('deduplicates a quoted long message and counts it against the total group context budget', async () => {
+      const quotedMarker = 'QUOTED_LONG_MARKER_A027';
+      const quotedBody = `${quotedMarker}_${'q'.repeat(6_000)}`;
+      const quotedMsg = message(1, peerId, quotedBody);
+      history.push(quotedMsg);
+      for (let seq = 2; seq <= 7; seq += 1) {
+        history.push(message(seq, peerId, `OTHER_MSG_${seq}_${'x'.repeat(5_500)}`));
+      }
+      const quote = buildBotGroupQuoteCard({
+        messageId: quotedMsg.id,
+        authorName: 'Ann',
+        authorKind: 'user',
+        excerpt: quotedBody.slice(0, 80),
+        sequence: 1,
+        attachmentCount: 0,
+        attachmentName: null,
+      });
+      history.push(message(8, selfId, '', { content: [quote, { type: 'text', text: '@Cindy summarize this' }] }));
+      queue.push(request(8));
+      await vi.advanceTimersByTimeAsync(12_000);
+
+      const [input] = dispatched();
+      expect(input).toBeDefined();
+      expect(input!.message.split(quotedMarker)).toHaveLength(2);
+      expect(input!.message.length).toBeLessThanOrEqual(33_000);
+    });
+
+    it('omits a quoted message from background history even when it fits within the history budget', async () => {
+      const quotedBody = 'QUOTED_IN_BUDGET_FULL_BODY_A027_UNIQUE_PAYLOAD';
+      const quotedMsg = message(1, peerId, quotedBody);
+      history.push(quotedMsg);
+      history.push(message(2, peerId, 'Neighbor context line'));
+      const quote = buildBotGroupQuoteCard({
+        messageId: quotedMsg.id,
+        authorName: 'Ann',
+        authorKind: 'user',
+        excerpt: 'short excerpt',
+        sequence: 1,
+        attachmentCount: 0,
+        attachmentName: null,
+      });
+      history.push(message(3, selfId, '', { content: [quote, { type: 'text', text: '@Cindy check this' }] }));
+      queue.push(request(3));
+      await vi.advanceTimersByTimeAsync(12_000);
+
+      const [input] = dispatched();
+      expect(input).toBeDefined();
+      expect(input!.message).toContain(quotedBody);
+      expect(input!.message).toContain('Neighbor context line');
+      expect(input!.message.split(quotedBody)).toHaveLength(2);
+    });
+
     it('stops the exact public Cindy task input when another device requests a stop', async () => {
       await ask(5, 'Wait until stopped');
       const [input] = dispatched();
@@ -4702,6 +4812,45 @@ describe('Chat Server result delivery and refresh', () => {
       await ask(5, 'Where are the docs?');
       expect(deps.ensureGroupAssistantSession).toHaveBeenLastCalledWith({ title: 'Group chat·Cindy · Where are the docs?', projectDir: '/buddy/cindy' });
       expect(deps.executorProject).toHaveBeenCalledWith('cindy-default');
+    });
+
+    it('keeps the group assistant project across web links and finds a PR repo alongside a doc link', async () => {
+      project = null;
+      deps.findProjectDirsForRepo = vi.fn(async repo => {
+        if (repo.kind === 'github' && repo.repo === 'makecindy/cindy') return ['/projects/cindy'];
+        if (repo.kind === 'git' && repo.host === 'gitlab.example.com' && repo.path === 'team/app') return ['/projects/app'];
+        return [];
+      });
+      deps.validateProjectDir = vi.fn(async (dir: string) => ({ ok: true as const, dir }));
+      deps.executorProject = vi.fn(async () => null);
+
+      const send = async (n: number, text: string) => {
+        await ask(n, text);
+        const input = dispatched().at(-1)!;
+        await service.settleLaneTurn({ ...terminal, sessionId: input.targetSessionId, activeInputClientId: input.clientId, resultText: 'Done' });
+        return input;
+      };
+
+      const first = await send(2, '看一下 https://github.com/makecindy/cindy/pull/42 按这个改 https://docs.google.com/document/d/abc/edit');
+      expect(first.targetSessionId).toBe('group-task-1');
+      expect(deps.ensureGroupAssistantSession).toHaveBeenLastCalledWith({ title: expect.any(String), projectDir: '/projects/cindy' });
+
+      const withGoogleDoc = await send(3, '补充下 https://docs.google.com/document/d/def/edit');
+      expect(withGoogleDoc.targetSessionId).toBe('group-task-1');
+      expect(deps.ensureGroupAssistantSession).toHaveBeenLastCalledWith({ sessionId: 'group-task-1', title: expect.any(String), projectDir: '/projects/cindy' });
+
+      const withFeishuDoc = await send(4, '看飞书 https://example.feishu.cn/docx/AbCdEf123/xyz');
+      expect(withFeishuDoc.targetSessionId).toBe('group-task-1');
+
+      const withGithubSettings = await send(5, '检查 https://github.com/settings/tokens');
+      expect(withGithubSettings.targetSessionId).toBe('group-task-1');
+
+      const continued = await send(6, '继续');
+      expect(continued.targetSessionId).toBe('group-task-1');
+
+      const switchedGitlab = await send(7, '换看 https://gitlab.example.com/team/app/-/merge_requests/12');
+      expect(switchedGitlab.targetSessionId).toBe('group-task-2');
+      expect(deps.ensureGroupAssistantSession).toHaveBeenLastCalledWith({ title: expect.any(String), projectDir: '/projects/app' });
     });
 
     it('keeps the request when a heartbeat does not get through while its task is prepared', async () => {
@@ -11528,6 +11677,67 @@ describe('Chat Server result delivery and refresh', () => {
       expect(await service.chatServer!.manage({ groupId: roomId, action: { type: 'lockTopic', messageId: rootMsgId, locked: false } })).toEqual({ ok: true });
       const lockCall = fixture.handle.mock.calls.find(([r, m]) => r === `/conversations/${roomId}/messages/${rootMsgId}/lock` && m === 'PATCH');
       expect(lockCall?.[2]).toMatchObject({ locked: false });
+    });
+
+    it('excludes integration/group-notice/local-history standalone roots, hydrates followed zero-reply roots, and emits explicit locked: false', async () => {
+      const members = [makeMember(selfId, 'human', 'AdminSelf', 'admin'), makeMember(peerId, 'human', 'Peer', 'member')];
+      const topicRoom = { ...room(roomId), chat_mode: 'topic' };
+      const unlockedRootId = '00000000-0000-4000-8000-00000000a031';
+      const integrationId = '00000000-0000-4000-8000-00000000a032';
+      const noticeId = '00000000-0000-4000-8000-00000000a033';
+      const localHistoryId = '00000000-0000-4000-8000-00000000a034';
+      const filler = Array.from({ length: 100 }, (_, i) =>
+        makeMessage(`00000000-0000-4000-8000-${String(i + 1).padStart(12, '0')}`, i + 1, peerId, {
+          content: [{ type: 'text', text: `filler ${i + 1}` }],
+        }),
+      );
+      const unlockedRoot = makeMessage(unlockedRootId, 101, peerId, { title: 'Unlocked Topic', locked: false, replyCount: 0 });
+      const integrationMsg = makeMessage(integrationId, 102, peerId, { origin: 'integration', replyCount: 0 });
+      const noticeMsg = makeMessage(noticeId, 103, peerId, {
+        replyCount: 0,
+        content: [{ type: 'card', namespace: 'cindy.group-notice', schemaRevision: 1, data: { code: 'TEST' } }],
+      });
+      const localHistoryMsg = makeMessage(localHistoryId, 104, peerId, {
+        replyCount: 0,
+        content: [{ type: 'card', namespace: 'cindy.local-history', schemaRevision: 1, data: {} }],
+      });
+      const hydratedReply = makeMessage('00000000-0000-4000-8000-00000000a035', 105, peerId, {
+        threadRootId: unlockedRootId,
+        content: [{ type: 'text', text: 'Hydrated reply' }],
+      });
+      const snapshotMessages = [localHistoryMsg, noticeMsg, integrationMsg, unlockedRoot, ...filler.reverse()];
+      fixture.handle.mockImplementation((route) => {
+        if (route === '/me') return { body: { actor: { id: selfId, kind: 'human' }, capabilities: { groupTopicMode: 1, groupTopicLock: 1 } } };
+        if (route === '/conversations?limit=100') return { body: [topicRoom] };
+        if (route.endsWith('/snapshot')) {
+          return {
+            body: {
+              room: topicRoom,
+              members,
+              messages: snapshotMessages,
+              cursor: '104',
+              reads: [{ thread_key: unlockedRootId, read_seq: '101', following: true }],
+            },
+          };
+        }
+        if (route.startsWith(`/conversations/${roomId}/messages?threadRootId=${unlockedRootId}`)) {
+          return { body: [hydratedReply] };
+        }
+        if (route.startsWith(`/conversations/${roomId}/messages?limit=`)) return { body: snapshotMessages };
+        return response(route);
+      });
+
+      await service.chatServer!.refreshProfile();
+      await service.getGroup(roomId, { includeHistoricalThreads: true });
+      await vi.waitFor(async () => {
+        const detail = await service.getGroup(roomId, { includeHistoricalThreads: true });
+        if (!detail.ok) throw new Error('Expected group detail');
+        const byRoot = new Map((detail.group.threads ?? []).map(t => [t.rootId, t]));
+        expect(byRoot.has(integrationId)).toBe(false);
+        expect(byRoot.has(noticeId)).toBe(false);
+        expect(byRoot.has(localHistoryId)).toBe(false);
+        expect(byRoot.get(unlockedRootId)).toMatchObject({ locked: false, replyCount: 1 });
+      });
     });
 
     it('blocks slowmode update and lockTopic when server lacks groupSlowmode/groupTopicLock capabilities', async () => {

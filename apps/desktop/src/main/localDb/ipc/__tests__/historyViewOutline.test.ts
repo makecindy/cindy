@@ -200,6 +200,18 @@ describe('SQLite history outline', () => {
     expect(outline('tool_use', '{broken', null, true)).toBe('{broken');
     expect(() => outline('tool_use', { toolName: 'file_change', input: { changes: ['malformed'] } })).not.toThrow();
   });
+  it('finds exact artifact markers after multibyte text and applies receipt limits in characters', () => {
+    const prefix = '结果😀'.repeat(3000);
+    expect(outline('tool_result', `${prefix} xdt cindy xdtfile cindy_process`)).toBe('');
+    for (const marker of ['xdt_card_id', 'xdt-file:///work/file', 'cindy-media://blobs/file']) {
+      const output = `${prefix}\0${marker}`;
+      expect(outline('tool_result', output)).toBe(output);
+    }
+    const receipt = 'cindy_process_media'.padStart(16382, '中');
+    expect(outline('tool_result', receipt)).toBe(receipt);
+    expect(outline('tool_result', receipt + '中')).toBe('');
+    expect(outline('tool_result', `${prefix}<tool_use_error>`)).toBe('<tool_use_error>');
+  });
   it('retains command file candidates without sending command bodies in the summary', () => {
     const content = outline('tool_use', { toolName: 'Bash', input: { command: 'echo done > /work/report.txt' } });
     const result = withHistoryArtifacts({ id: '1', clientId: '1', role: 'tool_use', content, createdAt: '2026-09-25T00:00:00Z' });
@@ -215,6 +227,25 @@ describe('SQLite history outline', () => {
     expect(content.input.command).toBe(command);
     const empty = outline('tool_use', { toolName, input: null });
     expect(() => withHistoryArtifacts({ id: '2', clientId: '2', role: 'tool_use', content: empty, createdAt: '' })).not.toThrow();
+  });
+  it('distinguishes plain output from escaped, indented and embedded failures', () => {
+    const body = '工具结果：完成\n'.repeat(4096);
+    expect(outline('tool_result', body)).toBe('');
+    expect(outline('tool_result', body, { toolResultIsError: true })).toBe('<tool_use_error>');
+    expect(outline('tool_result', body, { toolResultIsError: false })).toBe('');
+    expect(outline('tool_result', body + '17:10:00 finished')).toBe('');
+    expect(outline('tool_result', body + 'xdt-file:///work/final.pdf')).toBe(body + 'xdt-file:///work/final.pdf');
+    expect(outline('tool_result', body + 'cindy-media://blobs/file.png')).toBe(body + 'cindy-media://blobs/file.png');
+    const malformed = '"saved xdt-file:///work/report.pdf';
+    expect(outline('tool_result', malformed, null, true)).toBe(malformed);
+    expect(outline('tool_result', malformed + body, null, true)).toBe('');
+    expect(outline('tool_result', '"saved xdt-file:broken', null, true)).toBe('');
+    for (const prefix of ['', ' ', '\r\n', '\t']) {
+      expect(outline('tool_result', prefix + '{"ok":false}')).toBe('<tool_use_error>');
+    }
+    expect(outline('tool_result', '"\\u007b\\"ok\\"\\u003afalse}"', null, true)).toBe('<tool_use_error>');
+    expect(outline('tool_result', { status: 'error' })).toBe('<tool_use_error>');
+    expect(outline('tool_result', body + '<tool_use_error>')).toBe('<tool_use_error>');
   });
   it('retains structured failures and rejects malformed file changes', () => {
     for (const result of [{ ok: false }, { success: false }, { status: 'FAILED' }]) {

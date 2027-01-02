@@ -10,6 +10,8 @@ vi.mock('../../mcp-integrations/ghost.desktop.js', () => ({ isAgentPluginToolAva
 vi.mock('../../maker-ipc/botAuthorizationHost.js', () => ({ isBotAuthorizationSession: async () => false }));
 
 const proxyUpstream = vi.hoisted(() => ({ url: '' }));
+const PRODUCT_MESSAGE = { type: 'message', role: 'developer', content: [{ type: 'input_text', text: 'PRODUCT_PROMPT' }] };
+const withProduct = (input: unknown) => [PRODUCT_MESSAGE, ...(Array.isArray(input) ? input : [])];
 const agnesBase = 'https://apihub.agnes-ai.com/v1';
 vi.mock('node:https', async (importOriginal) => ({
   ...await importOriginal<typeof import('node:https')>(),
@@ -165,23 +167,23 @@ describe('Codex historic tool audio recovery (#11278)', () => {
       registerComposed('session-other', 'thread-other', 'PRODUCT_PROMPT');
       expect((await postReplay(AUDIO_HISTORY)).status).toBe(200);
       expect(sent).toHaveLength(2);
-      expect(sent[0]!.input).toEqual(AUDIO_HISTORY.input);
+      expect(sent[0]!.input).toEqual(withProduct(AUDIO_HISTORY.input));
       const expected = structuredClone(AUDIO_HISTORY.input);
       expected[1]!.output![1] = { type: 'input_text', text: '[Audio omitted: this model does not accept audio input.]' };
-      expect(sent[1]!.input).toEqual(expected);
+      expect(sent[1]!.input).toEqual(withProduct(expected));
       expect(JSON.stringify(AUDIO_HISTORY)).toBe(original);
 
       const nextTurn = { role: 'user', content: 'Summarize the result.' };
       expect((await postReplay({ ...AUDIO_HISTORY, input: [...AUDIO_HISTORY.input, nextTurn] })).status).toBe(200);
       expect(sent).toHaveLength(3);
-      expect(sent[2]!.input).toEqual([...expected, nextTurn]);
+      expect(sent[2]!.input).toEqual(withProduct([...expected, nextTurn]));
       acceptsAudio = true;
       await postReplay(AUDIO_HISTORY, 'thread-other');
-      expect(sent.at(-1)!.input).toEqual(AUDIO_HISTORY.input);
+      expect(sent.at(-1)!.input).toEqual(withProduct(AUDIO_HISTORY.input));
       await postReplay({ ...AUDIO_HISTORY, model: 'gpt-audio' });
-      expect(sent.at(-1)!.input).toEqual(AUDIO_HISTORY.input);
+      expect(sent.at(-1)!.input).toEqual(withProduct(AUDIO_HISTORY.input));
       await postReplay(AUDIO_HISTORY);
-      expect(sent.at(-1)!.input).toEqual(AUDIO_HISTORY.input);
+      expect(sent.at(-1)!.input).toEqual(withProduct(AUDIO_HISTORY.input));
 
       acceptsAudio = false;
       await postReplay(AUDIO_HISTORY);
@@ -190,14 +192,14 @@ describe('Codex historic tool audio recovery (#11278)', () => {
       registerComposed('session-audio', 'thread-audio', 'PRODUCT_PROMPT');
       acceptsAudio = true;
       await postReplay(AUDIO_HISTORY);
-      expect(sent.at(-1)!.input).toEqual(AUDIO_HISTORY.input);
+      expect(sent.at(-1)!.input).toEqual(withProduct(AUDIO_HISTORY.input));
 
       acceptsAudio = false;
       await postReplay(AUDIO_HISTORY);
       acceptsAudio = true;
       proxyUpstream.url += '/alternate';
       await postReplay(AUDIO_HISTORY);
-      expect(sent.at(-1)!.input).toEqual(AUDIO_HISTORY.input);
+      expect(sent.at(-1)!.input).toEqual(withProduct(AUDIO_HISTORY.input));
 
       acceptsAudio = false;
       await postReplay(AUDIO_HISTORY);
@@ -205,7 +207,7 @@ describe('Codex historic tool audio recovery (#11278)', () => {
       registerComposed('session-audio', 'thread-audio', 'PRODUCT_PROMPT');
       acceptsAudio = true;
       await postReplay(AUDIO_HISTORY);
-      expect(sent.at(-1)!.input).toEqual(AUDIO_HISTORY.input);
+      expect(sent.at(-1)!.input).toEqual(withProduct(AUDIO_HISTORY.input));
     } finally {
       upstream.closeAllConnections();
       await new Promise<void>(resolve => upstream.close(() => resolve()));
@@ -233,7 +235,7 @@ describe('Codex historic tool audio recovery (#11278)', () => {
       error = { error: { ...CODEX_AUDIO_ERROR.error, message: 'Audio output is not supported for this request.' } };
       expect((await postReplay(AUDIO_HISTORY)).status).toBe(400);
       expect(sent).toHaveLength(2);
-      expect(sent[1]).toMatchObject({ input: AUDIO_HISTORY.input });
+      expect(sent[1]).toMatchObject({ input: withProduct(AUDIO_HISTORY.input) });
       error = rejection;
       status = 500;
       expect((await postReplay(AUDIO_HISTORY)).status).toBe(500);
@@ -323,10 +325,10 @@ describe('Codex cumulative tool audio recovery (#22104)', () => {
         const start = sent.length;
         const result = await postReplay(body(input));
         expect.soft(result.status).toBe(200);
-        expect.soft(sent.slice(start).map(item => item.input)).toEqual([input, withOmitted(input, cutoff)]);
+        expect.soft(sent.slice(start).map(item => item.input)).toEqual([withProduct(input), withProduct(withOmitted(input, cutoff))]);
       };
       expect((await postReplay(body(old))).status).toBe(200);
-      expect(sent.map(item => item.input)).toEqual([old]);
+      expect(sent.map(item => item.input)).toEqual([withProduct(old)]);
       await verifyReplay(history, old.length);
       await verifyReplay(pureText, history.length);
       await verifyReplay(pureText, history.length);
@@ -339,7 +341,7 @@ describe('Codex cumulative tool audio recovery (#22104)', () => {
       proxyUpstream.url += '/alternate';
       expect((await postReplay(body(newAudio))).status).toBe(200);
       expect((await postReplay(body(newAudio), 'thread-other')).status).toBe(200);
-      expect(sent.slice(start).map(item => item.input)).toEqual([newAudio, newAudio, newAudio]);
+      expect(sent.slice(start).map(item => item.input)).toEqual([withProduct(newAudio), withProduct(newAudio), withProduct(newAudio)]);
       acceptsAudio = false;
       await verifyReplay(newAudio, history.length);
     } finally {
@@ -381,7 +383,7 @@ describe('Codex cumulative tool audio recovery (#22104)', () => {
         .toBe('responses_cumulative_audio');
       const replay = await postReplay(body(history));
       expect(replay.status).toBe(200);
-      expect(sent).toEqual([history, withOmitted(history, old.length)]);
+      expect(sent).toEqual([withProduct(history), withProduct(withOmitted(history, old.length))]);
     } finally {
       client?.terminate();
       for (const ws of wss.clients) ws.terminate();
@@ -414,18 +416,18 @@ describe('Codex cumulative tool audio recovery (#22104)', () => {
         expect(JSON.parse(result.body)).toEqual(error);
         expect(sent.slice(start)).toEqual(expected);
       };
-      await verifyRejected(body(old), [old]);
+      await verifyRejected(body(old), [withProduct(old)]);
       const noUser = [...exchange(1), ...exchange(2), ...exchange(3)];
-      await verifyRejected(body(noUser), [noUser]);
+      await verifyRejected(body(noUser), [withProduct(noUser)]);
       const ambiguous = [...old, { role: 'user', content: [] }, ...exchange(3)];
-      await verifyRejected(body(ambiguous), [ambiguous]);
+      await verifyRejected(body(ambiguous), [withProduct(ambiguous)]);
       error = { error: { ...rejection.error, message: 'Invalid audio format.' } };
-      await verifyRejected(body(history), [history]);
+      await verifyRejected(body(history), [withProduct(history)]);
       error = rejection;
       status = 500;
-      await verifyRejected(body(history), [history]);
+      await verifyRejected(body(history), [withProduct(history)]);
       status = 400;
-      await verifyRejected(body(history), [history, withOmitted(history, old.length)]);
+      await verifyRejected(body(history), [withProduct(history), withProduct(withOmitted(history, old.length))]);
     } finally {
       upstream.closeAllConnections();
       await new Promise<void>(resolve => upstream.close(() => resolve()));
@@ -487,7 +489,7 @@ describe('codex body recovery after WebSocket → HTTP fallback', () => {
         for (let i = 0; i < 2; i++) {
           expect((await postReplay(history, 'thread-switched')).body).toContain('response.completed');
         }
-        expect(httpBodies.map(body => JSON.parse(body).input)).toEqual([history.input, history.input]);
+        expect(httpBodies.map(body => JSON.parse(body).input)).toEqual([withProduct(history.input), withProduct(history.input)]);
         return;
       }
 
@@ -504,12 +506,13 @@ describe('codex body recovery after WebSocket → HTTP fallback', () => {
       expect(httpBodies).toHaveLength(1);
       const sent = JSON.parse(httpBodies[0]!) as { input: Array<Record<string, unknown>> };
       expect(JSON.stringify(sent.input)).not.toContain(rejectedField);
+      expect(sent.input[0]).toEqual(PRODUCT_MESSAGE);
       if (reason === 'responses_tool_audio') {
-        expect(sent.input[1]).toMatchObject({ id: 'ctco_audio', call_id: 'call_audio' });
-        expect(sent.input[2]).toEqual(AUDIO_HISTORY.input[2]);
-        expect(sent.input[3]).toEqual(AUDIO_HISTORY.input[3]);
+        expect(sent.input[2]).toMatchObject({ id: 'ctco_audio', call_id: 'call_audio' });
+        expect(sent.input[3]).toEqual(AUDIO_HISTORY.input[2]);
+        expect(sent.input[4]).toEqual(AUDIO_HISTORY.input[3]);
       }
-      expect(sent.input.filter((item) => item.type === 'message')).toEqual(
+      expect(sent.input.slice(1).filter((item) => item.type === 'message')).toEqual(
         history.input.filter((item) => item.type === 'message'),
       );
     } finally {
@@ -664,11 +667,11 @@ it.each([true, false])('handles DeepSeek reasoning replay with silent encrypted 
       message: 'The encrypted content for item rs_deepseek_sealed could not be verified. Reason: Encrypted content could not be decrypted or parsed.',
     },
   };
-  const replay = { model: 'gpt-6.2-sol', store: false, input: [stale, sealed, message] };
+  const replay = { model: 'gpt-6.2-sol', store: false, instructions: 'TURN_ONLY', input: [stale, sealed, message] };
   const forwarded: unknown[] = [];
   const upstream = createServer(async (req, res) => {
-    const { input } = JSON.parse(await readBody(req)) as { input: Array<{ id?: string }> };
-    forwarded.push(input);
+    const { input, instructions } = JSON.parse(await readBody(req)) as { input: Array<{ id?: string }>; instructions: string };
+    forwarded.push({ input, instructions });
     const hasStale = input.some((item) => item.id === stale.id);
     const hasSealed = input.some((item) => item.id === sealed.id);
     res.writeHead(hasStale ? 404 : hasSealed ? 400 : 200, { 'content-type': 'application/json' });
@@ -717,9 +720,10 @@ it.each([true, false])('handles DeepSeek reasoning replay with silent encrypted 
     expect(result).toEqual(enabled
       ? { status: 200, body: JSON.stringify({ output: [] }) }
       : { status: 400, body: JSON.stringify(invalidEncrypted) });
-    expect(forwarded).toEqual(enabled
+    const attempts = enabled
       ? [[stale, sealed, message], [sealed, message], [message]]
-      : [[stale, sealed, message], [sealed, message]]);
+      : [[stale, sealed, message], [sealed, message]];
+    expect(forwarded).toEqual(attempts.map(input => ({ instructions: 'TURN_ONLY', input: [PRODUCT_MESSAGE, ...input] })));
   } finally {
     silentEncryptedRetry.enabled = true;
     for (const client of clients) client.terminate();
@@ -927,6 +931,7 @@ it('recovers a Responses replay poisoned by a newline-only assistant reply after
     expect(wrappedFirst.status).toBe(200);
     expect(receivedBodies).toHaveLength(2);
     expect(receivedBodies[1]?.input).toEqual([
+      PRODUCT_MESSAGE,
       { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'start team' }] },
       { type: 'message', role: 'user', content: [{ type: 'input_text', text: '<subagent_notification>done</subagent_notification>' }] },
     ]);
@@ -940,6 +945,7 @@ it('recovers a Responses replay poisoned by a newline-only assistant reply after
     expect(opaqueFirst.status).toBe(200);
     expect(receivedBodies).toHaveLength(5);
     expect(receivedBodies[4]?.input).toEqual([
+      PRODUCT_MESSAGE,
       { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'start team' }] },
       { type: 'message', role: 'user', content: [{ type: 'input_text', text: '<subagent_notification>done</subagent_notification>' }] },
     ]);

@@ -73,6 +73,7 @@ async function topicFixture(t: TestContext, rename = false) {
     throw new Error(`Unexpected route: ${route}`);
   };
   const entry = createHostGroupEntry({
+    translate: key => key,
     endpoint: () => endpoint, now: () => 1_000, captureAccess: () => () => {},
     profileHoldGeneration: () => 0, profileHeld: () => false,
     request: (route: string, _signal: AbortSignal, method?: string, body?: unknown, actorId?: string) =>

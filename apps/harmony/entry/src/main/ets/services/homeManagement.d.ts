@@ -116,6 +116,7 @@ export class ManagementView {
   schedule(id: string): Promise<ScheduleFields>;
   writeSchedule(id: string, fields: ScheduleFields): Promise<void>;
   scheduleAction(action: string, id: string): Promise<ManageRow[]>;
+  scheduleRowsAfter(rows: ManageRow[], action: string, id: string): ManageRow[];
   plugin(action: string, id: string, confirm: (message: string) => Promise<boolean>): Promise<void>;
   pluginDetail(id: string): Promise<PluginDetailInfo>;
   pluginReadme(pluginId: string): Promise<string>;

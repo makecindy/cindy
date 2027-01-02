@@ -11,6 +11,7 @@ import { createUtilityTransportTrace, type UtilityTransportTrace } from '../util
 import { parseAutoPermissionReviewDecision, type AutoReviewTextFailure } from './auto-permission-reviewer.js';
 
 export const AUTO_REVIEW_CANDIDATE_TIMEOUT_MS = 12_000;
+export const AUTO_REVIEW_HANDOFF_TIMEOUT_MS = 6_000;
 export const AUTO_REVIEW_CHAIN_TIMEOUT_MS =
   DEDICATED_AUTO_REVIEW_CANDIDATES.length * AUTO_REVIEW_CANDIDATE_TIMEOUT_MS + 4_000;
 export const AUTO_REVIEW_AUXILIARY_TIMEOUT_MS = 40_000;
@@ -184,7 +185,10 @@ export function createAutoReviewModelRouter(
         const transportTrace = createUtilityTransportTrace();
         let result: UtilityTextResult;
         try {
-          const timeoutMs = Math.min(AUTO_REVIEW_CANDIDATE_TIMEOUT_MS, remainingMs);
+          const timeoutMs = Math.min(
+            queue.length > 0 ? AUTO_REVIEW_HANDOFF_TIMEOUT_MS : AUTO_REVIEW_CANDIDATE_TIMEOUT_MS,
+            remainingMs,
+          );
           result = await requestUtilityTextWithinTimeout(
             (signal) => requestCandidate(prompt, candidate, { timeoutMs, signal, sessionId, transportTrace }),
             timeoutMs,
@@ -243,7 +247,9 @@ export function createAutoReviewModelRouter(
         const retriable = attempt < AUTO_REVIEW_TRANSIENT_RETRY_ATTEMPTS
           && transientCandidateFailure(result)
           && !controller.signal.aborted;
-        const retryInPlace = retriable && deadlineAt - now() >= (
+        const retryInPlace = retriable
+          && !(failureReason === 'timeout' && pendingAttempts > 0)
+          && deadlineAt - now() >= (
           AUTO_REVIEW_CANDIDATE_TIMEOUT_MS
           + AUTO_REVIEW_TRANSIENT_RETRY_BACKOFF_MS
           + pendingAttempts * AUTO_REVIEW_CANDIDATE_TIMEOUT_MS

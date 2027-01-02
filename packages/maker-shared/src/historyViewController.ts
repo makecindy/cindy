@@ -72,6 +72,34 @@ export interface HistoryViewTransport<T extends HistoryMessageSource> {
   expanded(refs: readonly HistoryWorkReference[]): Promise<void>;
   diagnostic?(event: HistoryViewDiagnostic): void;
   expansionLoop?(event: HistoryViewExpansionLoop): void;
+  isUnchanged?(cached: unknown, item: unknown): boolean;
+}
+
+export function hasSameHistoryContent(left: unknown, right: unknown): boolean {
+  if (left === right) return true;
+  if (left === null || right === null || typeof left !== 'object' || typeof right !== 'object') return false;
+  if ('toJSON' in left || 'toJSON' in right) return false;
+  if (Array.isArray(left)) {
+    if (!Array.isArray(right) || left.length !== right.length) return false;
+    for (let i = 0; i < left.length; i++) if (!hasSameHistoryContent(left[i], right[i])) return false;
+    return true;
+  }
+  if (Array.isArray(right)) return false;
+  if (Object.getPrototypeOf(left) !== Object.prototype || Object.getPrototypeOf(right) !== Object.prototype) return false;
+  const a = left as Record<string, unknown>;
+  const b = right as Record<string, unknown>;
+  const keys = Object.keys(a);
+  const other = Object.keys(b);
+  let j = 0;
+  for (const key of keys) {
+    const value = a[key];
+    if (value === undefined) continue;
+    while (j < other.length && b[other[j]] === undefined) j++;
+    if (key !== other[j] || !hasSameHistoryContent(value, b[key])) return false;
+    j++;
+  }
+  while (j < other.length && b[other[j]] === undefined) j++;
+  return j === other.length;
 }
 
 export interface HistoryViewExpansionLoop {
@@ -222,6 +250,9 @@ export class HistoryViewController<T extends HistoryMessageSource> {
     private readonly transport: HistoryViewTransport<T>,
     private readonly intentQueue = { tail: Promise.resolve() as Promise<void> },
   ) {}
+  private isUnchanged(cached: unknown, item: unknown): boolean {
+    return (this.transport.isUnchanged ?? hasSameHistoryContent)(cached, item);
+  }
   private clearFreshCommit(): void {
     this.lastCommittedFreshKey = null;
   }
@@ -409,7 +440,7 @@ export class HistoryViewController<T extends HistoryMessageSource> {
     const previous = new Map(this.state.items.map((item) => [item.key, item]));
     const items = snapshot.items.map((item) => {
       const cached = previous.get(item.key);
-      return cached && JSON.stringify(cached) === JSON.stringify(item) ? cached : item;
+      return cached && this.isUnchanged(cached, item) ? cached : item;
     });
     const stableItems = items.length === this.state.items.length
       && items.every((item, index) => item === this.state.items[index]) ? this.state.items : items;
@@ -765,7 +796,7 @@ export class HistoryViewController<T extends HistoryMessageSource> {
       items = items.map((item) => {
         const cached = previous.get(item.key) ?? priorByKey?.get(item.key);
         if (cached === item) return item;
-        return cached && JSON.stringify(cached) === JSON.stringify(item) ? cached : item;
+        return cached && this.isUnchanged(cached, item) ? cached : item;
       });
       const stableItems = items.length === this.state.items.length
         && items.every((item, index) => item === this.state.items[index]) ? this.state.items : items;
@@ -866,7 +897,7 @@ export class HistoryViewController<T extends HistoryMessageSource> {
       if (current) return current;
       const cached = priorByKey.get(item.key);
       if (cached === item) return item;
-      return cached && JSON.stringify(cached) === JSON.stringify(item) ? cached : item;
+      return cached && this.isUnchanged(cached, item) ? cached : item;
     });
     const stableItems = items.length === this.state.items.length
       && items.every((item, index) => item === this.state.items[index]) ? this.state.items : items;

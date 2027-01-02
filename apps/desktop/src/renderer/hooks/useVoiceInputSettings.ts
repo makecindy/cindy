@@ -172,7 +172,28 @@ export async function suspendVoiceInputGlobalShortcut(): Promise<{ ok: boolean; 
   return syncVoiceInputGlobalShortcut(null, { suspend: true });
 }
 
+const FAILED_SHORTCUT_RETRY_MS = 10 * 60_000;
+let lastShortcutSync: { key: string; ok: boolean; at: number } | null = null;
+
+function ensureVoiceInputGlobalShortcut(shortcut: VoiceInputShortcut | null): void {
+  const last = lastShortcutSync;
+  if (last?.key === serializeVoiceInputShortcut(shortcut)
+    && (last.ok || Date.now() - last.at < FAILED_SHORTCUT_RETRY_MS)) return;
+  void syncVoiceInputGlobalShortcut(shortcut);
+}
+
 export async function syncVoiceInputGlobalShortcut(
+  shortcut: VoiceInputShortcut | null,
+  options?: { suspend?: true },
+): Promise<{ ok: boolean; error?: string; errorCode?: VoiceInputGlobalErrorCode }> {
+  const attempt = options?.suspend ? null : { key: serializeVoiceInputShortcut(shortcut), ok: true, at: Date.now() };
+  lastShortcutSync = attempt;
+  const result = await requestVoiceInputGlobalShortcut(shortcut, options);
+  if (attempt) attempt.ok = result.ok;
+  return result;
+}
+
+async function requestVoiceInputGlobalShortcut(
   shortcut: VoiceInputShortcut | null,
   options?: { suspend?: true },
 ): Promise<{ ok: boolean; error?: string; errorCode?: VoiceInputGlobalErrorCode }> {
@@ -476,7 +497,7 @@ export function useVoiceInputSettings(): {
   const shortcutRef = useRef(settings.shortcut);
   shortcutRef.current = settings.shortcut;
   useEffect(() => {
-    void syncVoiceInputGlobalShortcut(shortcutRef.current);
+    ensureVoiceInputGlobalShortcut(shortcutRef.current);
   }, [shortcutKey]);
 
   useEffect(() => subscribeVoiceInputSettings(setSettings), []);

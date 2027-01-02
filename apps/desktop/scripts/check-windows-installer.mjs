@@ -256,6 +256,170 @@ async function main() {
     'PASS: directory access, locked/read-only files, cancellation, child exit and identity/scope preservation',
   );
 
+  const normRoot = path.join(root, 'normalize-cases');
+  const normFresh = path.join(normRoot, 'fresh', 'CindyInstallerProbe');
+  const normEmpty = path.join(normRoot, 'empty', 'CindyInstallerProbe');
+  const normExistingExe = path.join(normRoot, 'existing-exe', 'CindyInstallerProbe');
+  const normExistingUninst = path.join(normRoot, 'existing-uninst', 'CindyInstallerProbe');
+  const normUserOwned = path.join(normRoot, 'user-owned', 'cindyinstallerprobe');
+  const normParentContains = path.join(normRoot, 'Users', 'cindyinstallerprobe', 'Documents');
+  const normSubstring = path.join(normRoot, 'MyCindyInstallerProbe');
+  const normAppsDir = path.join(normRoot, 'Apps');
+  const normNestedParent = path.join(normRoot, 'nested-collision');
+  const normNestedChild = path.join(normNestedParent, 'CindyInstallerProbe');
+  const normFileParent = path.join(normRoot, 'file-collision');
+  const normFileChild = path.join(normFileParent, 'CindyInstallerProbe');
+  const normMultiRoot = path.join(normRoot, 'multi-collision');
+  const normMultiL1 = path.join(normMultiRoot, 'CindyInstallerProbe');
+  const normMultiL2 = path.join(normMultiL1, 'CindyInstallerProbe');
+  const normMultiL3 = path.join(normMultiL2, 'CindyInstallerProbe');
+  const normMultiL4 = path.join(normMultiL3, 'CindyInstallerProbe');
+  const normUpdatedCustom = path.join(normRoot, 'custom-upgrade-dir');
+
+  await fs.mkdir(normEmpty, { recursive: true });
+  await fs.mkdir(normExistingExe, { recursive: true });
+  await fs.writeFile(path.join(normExistingExe, 'CindyInstallerProbe.exe'), 'exe fixture');
+  await fs.writeFile(path.join(normExistingExe, 'extra.txt'), 'extra');
+  await fs.mkdir(normExistingUninst, { recursive: true });
+  await fs.writeFile(
+    path.join(normExistingUninst, 'Uninstall CindyInstallerProbe.exe'),
+    'uninstaller fixture',
+  );
+  await fs.mkdir(normUserOwned, { recursive: true });
+  await fs.writeFile(path.join(normUserOwned, 'photo.jpg'), 'user file');
+  await fs.mkdir(normParentContains, { recursive: true });
+  await fs.mkdir(normSubstring, { recursive: true });
+  await fs.mkdir(normAppsDir, { recursive: true });
+  await fs.mkdir(normNestedChild, { recursive: true });
+  await fs.writeFile(path.join(normNestedChild, 'notes.txt'), 'user notes');
+  await fs.mkdir(normFileParent, { recursive: true });
+  await fs.writeFile(normFileChild, 'file colliding with app folder name');
+  await fs.mkdir(normMultiL3, { recursive: true });
+  await fs.writeFile(path.join(normMultiL1, 'u1.txt'), 'user 1');
+  await fs.writeFile(path.join(normMultiL2, 'u2.txt'), 'user 2');
+  await fs.writeFile(path.join(normMultiL3, 'u3.txt'), 'user 3');
+  await fs.mkdir(normUpdatedCustom, { recursive: true });
+  await fs.writeFile(path.join(normUpdatedCustom, 'existing.txt'), 'existing');
+
+  const normalizeAssertions = [
+    [normFresh, normFresh],
+    [normFresh.replaceAll('\\', '/'), normFresh],
+    [normEmpty, normEmpty],
+    [normEmpty.replaceAll('\\', '/'), normEmpty],
+    [`${normEmpty}\\`, normEmpty],
+    [`${normEmpty}/`, normEmpty],
+    [normExistingExe, normExistingExe],
+    [normExistingUninst, normExistingUninst],
+    [normUserOwned, path.join(normUserOwned, 'CindyInstallerProbe')],
+    [normUserOwned.replaceAll('\\', '/'), path.join(normUserOwned, 'CindyInstallerProbe')],
+    [`${normUserOwned}\\`, path.join(normUserOwned, 'CindyInstallerProbe')],
+    [normParentContains, path.join(normParentContains, 'CindyInstallerProbe')],
+    [normSubstring, path.join(normSubstring, 'CindyInstallerProbe')],
+    [`${normAppsDir}\\`, path.join(normAppsDir, 'CindyInstallerProbe')],
+    [`${normAppsDir}/`, path.join(normAppsDir, 'CindyInstallerProbe')],
+    [normAppsDir.replaceAll('\\', '/'), path.join(normAppsDir, 'CindyInstallerProbe')],
+    [normNestedParent, path.join(normNestedChild, 'CindyInstallerProbe')],
+    [normNestedChild, path.join(normNestedChild, 'CindyInstallerProbe')],
+    [normMultiRoot, normMultiL4],
+    ['C:\\', 'C:\\CindyInstallerProbe'],
+    ['C:/', 'C:\\CindyInstallerProbe'],
+  ];
+  for (const [inputDir, expectedDir] of normalizeAssertions) {
+    const normalized = await runCase('normalize', { directory: inputDir });
+    assert.equal(normalized.failed, '0', `normalize failed for ${inputDir}`);
+    assert.equal(normalized.directory, expectedDir, `normalize mismatch for ${inputDir}`);
+    const repeated = await runCase('normalize', { directory: expectedDir });
+    assert.equal(repeated.failed, '0', `repeated normalize failed for ${expectedDir}`);
+    assert.equal(repeated.directory, expectedDir, `repeated normalize drifted for ${expectedDir}`);
+  }
+
+  for (const fileCollisionInput of [normFileParent, normFileChild]) {
+    const fileResult = await runCase('normalize', { directory: fileCollisionInput });
+    assert.equal(fileResult.failed, '1', `file collision must fail for ${fileCollisionInput}`);
+    assert.equal(fileResult.error, '267', `file collision error code for ${fileCollisionInput}`);
+  }
+
+  await fs.mkdir(normMultiL4, { recursive: true });
+  await fs.writeFile(path.join(normMultiL4, 'u4.txt'), 'user 4');
+  const exhaustedNorm = await runCase('normalize', { directory: normMultiRoot });
+  assert.equal(exhaustedNorm.failed, '1');
+  assert.equal(exhaustedNorm.error, '183');
+  assert.equal(exhaustedNorm.directory, normMultiRoot);
+  const exhaustedBeforeInstall = await runCase('before-install', { directory: normMultiRoot });
+  assert.equal(exhaustedBeforeInstall.exit, 5);
+
+  const normNestedSafeTarget = path.join(normNestedChild, 'CindyInstallerProbe');
+  for (const stableDir of [normEmpty, normExistingExe, normNestedSafeTarget]) {
+    const firstPass = await runCase('before-install', { directory: stableDir });
+    assert.equal(firstPass.exit, 0);
+    assert.equal(firstPass.failed, '0');
+    assert.equal(firstPass.directory, stableDir);
+    const secondPass = await runCase('before-install', { directory: stableDir });
+    assert.equal(secondPass.exit, 0);
+    assert.equal(secondPass.failed, '0');
+    assert.equal(secondPass.directory, stableDir);
+  }
+  assert.deepEqual(await fs.readdir(normEmpty), []);
+  await assert.rejects(fs.stat(normNestedSafeTarget), { code: 'ENOENT' });
+
+  const driveRootDir = path.join(root, 'drive-root');
+  const driveRootCollision = path.join(driveRootDir, 'CindyInstallerProbe');
+  await fs.mkdir(driveRootCollision, { recursive: true });
+  await fs.writeFile(path.join(driveRootCollision, 'drive-user.txt'), 'drive root user file');
+  let mappedDrive = null;
+  for (const letter of ['Z', 'Y', 'X', 'W', 'V', 'U', 'T', 'S', 'R', 'Q', 'P', 'O', 'N', 'M']) {
+    const driveExists = await fs.access(`${letter}:\\`).then(
+      () => true,
+      () => false,
+    );
+    if (driveExists) continue;
+    const mapped = spawnSync('subst.exe', [`${letter}:`, driveRootDir], {
+      windowsHide: true,
+      encoding: 'utf8',
+      timeout: 15_000,
+    });
+    if (mapped.status === 0) {
+      mappedDrive = letter;
+      break;
+    }
+  }
+  assert.ok(mappedDrive, 'Expected an available drive letter for subst.exe drive-root check');
+  try {
+    const expectedDriveTarget = `${mappedDrive}:\\CindyInstallerProbe\\CindyInstallerProbe`;
+    for (const rootInput of [`${mappedDrive}:\\`, `${mappedDrive}:/`]) {
+      const driveResult = await runCase('normalize', { directory: rootInput });
+      assert.equal(driveResult.failed, '0', `drive-root normalize failed for ${rootInput}`);
+      assert.equal(
+        driveResult.directory,
+        expectedDriveTarget,
+        `drive-root normalize mismatch for ${rootInput}`,
+      );
+    }
+    const repeatedDrive = await runCase('normalize', { directory: expectedDriveTarget });
+    assert.equal(repeatedDrive.failed, '0');
+    assert.equal(repeatedDrive.directory, expectedDriveTarget);
+  } finally {
+    const unmapped = spawnSync('subst.exe', [`${mappedDrive}:`, '/D'], {
+      windowsHide: true,
+      encoding: 'utf8',
+      timeout: 15_000,
+    });
+    assert.equal(
+      unmapped.status,
+      0,
+      unmapped.error?.message ?? unmapped.stdout + unmapped.stderr,
+    );
+  }
+
+  const updatedCustomResult = await runCase('before-install-updated', {
+    directory: normUpdatedCustom,
+  });
+  assert.equal(updatedCustomResult.failed, '0');
+  assert.equal(updatedCustomResult.directory, normUpdatedCustom);
+  console.log(
+    'PASS: directory normalization protects user folders while preserving default, empty, existing, and --updated paths',
+  );
+
   const { getBinFromUrl } = require('app-builder-lib/out/binDownload');
   const nsisResources = await getBinFromUrl(
     'nsis-resources',

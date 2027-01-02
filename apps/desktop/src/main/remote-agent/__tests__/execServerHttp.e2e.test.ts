@@ -1,3 +1,4 @@
+import type { ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import { createServer, type IncomingHttpHeaders, type Server, type ServerResponse } from 'node:http';
@@ -128,6 +129,23 @@ describe.skipIf(!fs.existsSync(CODEX))('native exec-server HTTP requests', () =>
     send({ method: 'initialized', params: {} });
     return { relay, call, http, deltas, messages, confirm };
   }
+
+  it('leaves no process behind after reading the configuration', { timeout: 30_000 }, async () => {
+    const children: ChildProcess[] = [];
+    const warn = vi.fn();
+    try {
+      for (let index = 0; index < 5; index += 1) {
+        expect(await httpServersForTask({ sessionId: randomUUID() }, {
+          codexPath: CODEX, cwd: project, onLocalProcess: (child) => { children.push(child); }, log: { warn },
+        })).toHaveLength(2);
+      }
+      expect(warn).not.toHaveBeenCalled();
+      expect(children).toHaveLength(5);
+      await expect.poll(() => children.filter((child) => child.exitCode === null && child.signalCode === null), { timeout: 3_000 }).toHaveLength(0);
+    } finally {
+      for (const child of children) child.kill('SIGKILL');
+    }
+  });
 
   it.each(MODES)('reaches only the configured MCP addresses in %s mode', { timeout: 30_000 }, async (mode) => {
     const { http, messages, confirm } = await connect(mode);

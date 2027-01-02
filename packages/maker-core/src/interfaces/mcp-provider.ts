@@ -4,6 +4,7 @@ export type McpCallerKind = 'root' | 'descendant' | 'unknown';
 
 export interface McpProviderContext {
   agentKind: AgentKind;
+  providerId?: string;
   claudeToolSearch?: string;
   workingDir: string;
   memoryScopeKey?: string;

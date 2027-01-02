@@ -163,7 +163,7 @@ function schedulerFixture(f: Awaited<ReturnType<typeof fixture>>, localProjects 
   return { host, changes };
 }
 
-test('offline companion cleanup deletes only project schedules for the captured directory', async t => {
+test('offline companion cleanup deletes both project and user schedules for the captured directory', async t => {
   const f = await fixture(t);
   const { host } = schedulerFixture(f, true);
   const lease = { assertCurrent() {} };
@@ -188,15 +188,15 @@ test('offline companion cleanup deletes only project schedules for the captured 
       assertCurrent: lease.assertCurrent,
       async finish(check) {
         check();
-        assert.deepEqual(remaining(), ['manual', 'peer']);
+        assert.deepEqual(remaining(), ['peer']);
         finishes++;
       },
     });
     assert.equal(finishes, 1);
-    assert.deepEqual(remaining(), ['manual', 'peer']);
+    assert.deepEqual(remaining(), ['peer']);
     host.beginStop();
     await assert.rejects(schedules.remove(other, { assertCurrent() {}, finish: async () => assert.fail() }), /Scheduler retired/);
-    assert.deepEqual(remaining(), ['manual', 'peer']);
+    assert.deepEqual(remaining(), ['peer']);
   } finally { await services.retire(); await host.stop(); }
 });
 

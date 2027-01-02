@@ -30,6 +30,8 @@ import { downloadRemoteMediaShareTemp } from "./remoteMediaDiskCacheExpo";
 import { HtmlFileReader } from '@/session/HtmlFileReader';
 import { MarkdownFileReader } from '@/session/MarkdownFileReader';
 import { withDownloadedRemoteMediaFile } from '@/session/remoteMediaDiskCacheExpo';
+import { nativeFileSave } from './nativeFileSave';
+import { saveMediaUrlToPhone } from './saveFileToPhone';
 import { iconSize, radius, spacing, textStyles, useTheme } from '@/theme';
 
 const NO_EXTERNAL_IMAGES: ReadonlyMap<string, { uri: string }> = new Map();
@@ -80,6 +82,8 @@ export function BotGroupTextAttachmentPreview({ attachmentId, fileName, kind, re
   const previewChrome = usePreviewChromeFrame();
   const [source, setSource] = useState(false);
   const [sharing, setSharing] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const saveAvailable = !!nativeFileSave();
   const shareInFlight = useRef(false);
   const [state, setState] = useState<PreviewState>({ status: 'loading' });
   const controller = useRef<AbortController | null>(null);
@@ -210,6 +214,24 @@ export function BotGroupTextAttachmentPreview({ attachmentId, fileName, kind, re
     }
   };
 
+  const save = async () => {
+    if (shareInFlight.current || !nativeFileSave()) return;
+    shareInFlight.current = true;
+    setSaving(true);
+    const request = controller.current;
+    try {
+      const attachment = await authorizedRef.current(request?.signal);
+      if (request?.signal.aborted) return;
+      await saveMediaUrlToPhone(attachment.url, attachment.mimeType, fileName, request?.signal);
+    } catch (error) {
+      if (!request?.signal.aborted && !(error instanceof Error && error.message === 'FILE_SAVE_CANCELLED'))
+        presentNativeInformationalAlert(t('files.preview.saveFailed'));
+    } finally {
+      shareInFlight.current = false;
+      if (!controller.current?.signal.aborted) setSaving(false);
+    }
+  };
+
   const canvas = state.status === 'ready' && !source && kind === 'diagram';
   const content = (
         <SafeAreaView
@@ -235,10 +257,18 @@ export function BotGroupTextAttachmentPreview({ attachmentId, fileName, kind, re
                     },
                   ]
                 : []),
+              ...(saveAvailable ? [{
+                key: "save",
+                label: t("files.preview.saveToPhone"),
+                disabled: sharing || saving,
+                onPress: () => {
+                  void save();
+                },
+              }] : []),
               {
                 key: "share",
                 label: t("message.attachmentPreview.share"),
-                disabled: sharing,
+                disabled: sharing || saving,
                 onPress: () => {
                   void share();
                 },

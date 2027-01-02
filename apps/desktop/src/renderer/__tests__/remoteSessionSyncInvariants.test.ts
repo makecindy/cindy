@@ -90,7 +90,7 @@ describe('CCAgentSessionView 接线不变式', () => {
     expect(sessionViewSrc).toContain('if (!remoteDeviceId && !recoveringBaseline && !deferVendorAuthGate) {');
     expect(sessionViewSrc).not.toContain('beforeEnqueue: checkVendorReady');
     expect(sessionViewSrc).toContain(
-      "disabled={readOnly || remoteHandoffPreparing || session?.source === 'review'}",
+      "disabled={readOnly || remoteHandoffPreparing || session?.source === 'review' || queueComposerEditSaving}",
     );
   });
   it('补选目录后的续发保持 delivery mode，并按本地/远端策略清理原 composer', () => {

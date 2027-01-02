@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "maker:memory:tidy-run-detail",
+  "row": "| `maker:memory:tidy-run-detail` | invoke | contract | — | 0 | `maker-ipc/register.ts` 等 2 个文件 |",
+  "retiredDebt": false
+}

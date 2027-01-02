@@ -60,6 +60,7 @@ import { readProfileSettings, resetAppearanceSettingsFields, updateAppearanceSet
 import { getHostThemeWallpaperUrls, setHostThemeAppearanceProjection } from '../../../../desktop/src/main/attachedAppearanceCore.js';
 import { captureHostTaskWriteAdmission } from '../../agent/provisional-session-commit.js';
 import { wireRemoteSsh } from './remote-ssh.js';
+import { canScheduleWorkspaceMaintenance } from './workspace-maintenance.js';
 import { MAKER_PUSH } from '../../../../desktop/src/main/maker-ipc/channels.js';
 import type { BotReadStateChanged } from '../../../../desktop/src/shared/botReadStateStorage.js';
 import { MakerMemoryManager, type McpProvider } from '@cindy/maker-core';
@@ -630,6 +631,10 @@ export function batchOneSources(s: BatchSource, source: {
   const token = () => s.currentSessionToken;
   const ssh = wireRemoteSsh(s);
   const database = getCurrentDbClientSnapshot();
+  const nativeDiscovery = (source.config as {
+    nativeModelDiscovery?: Pick<import('../native-model-discovery.js').HostNativeModelDiscovery,
+      'noteClaudeModels' | 'noteCodexModels' | 'discoverAnthropicScoped'>;
+  } | undefined)?.nativeModelDiscovery;
   const discovery = (kind: keyof BatchModels['discovery']): BatchModels['discovery']['anthropic'] =>
     scope => (source.discovery?.[kind] ?? missing())(scope);
   const profilePorts = s.companionProfilePorts;
@@ -757,13 +762,24 @@ export function batchOneSources(s: BatchSource, source: {
       subscription: id => isClaudeSubscriptionProviderId(id) ? 'anthropic'
         : id === 'openai' || getActiveCatalog().providers.some(p => p.id === id && p.auth.native === 'codex') ? 'openai' : null,
       prepareCodexRediscovery: (id, admit) => prepareStandaloneCodexRediscovery(source.config, id, admit),
-      onClaudeModels: (id, models) => (source.onClaudeModels ?? missing())(id, models),
+      onClaudeModels: (id, models) => {
+        if (source.onClaudeModels) return source.onClaudeModels(id, models);
+        if (!nativeDiscovery) missing();
+        nativeDiscovery.noteClaudeModels(id, models);
+      },
       async prepareCodexModels(id, models) {
         if (id !== 'openai') missing();
+        if (nativeDiscovery) return () => { nativeDiscovery.noteCodexModels(models); };
         const mapped = mapCodexAppServerModelsToCatalog(models);
         return () => setDiscoveredCodexModels(mapped, { source: 'list' });
       },
-      discovery: { anthropic: discovery('anthropic'), xai: discovery('xai'), openaiMedia: discovery('openaiMedia'), xaiMedia: discovery('xaiMedia') },
+      discovery: {
+        anthropic: scope => source.discovery?.anthropic ? source.discovery.anthropic(scope)
+          : nativeDiscovery ? nativeDiscovery.discoverAnthropicScoped(scope) : missing(),
+        xai: discovery('xai'),
+        openaiMedia: discovery('openaiMedia'),
+        xaiMedia: discovery('xaiMedia'),
+      },
       async catalog(scope) {
         const result = await loadCatalogWithSource({
           baseUrl: readAuthEndpoints(realm(), s.layout.configDir).modelAccessApiBaseUrl,
@@ -1111,6 +1127,7 @@ export function batchThreeSources(s: BatchSource, source: {
     inputQueue: () => s.inputQueue,
     background: source.background,
     companionAssembly: () => s.companionAssembly,
+    canScheduleWorkspaceMaintenance: () => canScheduleWorkspaceMaintenance(s),
     credentials: source.credentials,
     recycleMaintenance: source.recycleMaintenance,
     publishWorktreeChanged: () => {

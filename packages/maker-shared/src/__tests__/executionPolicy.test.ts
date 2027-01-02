@@ -3,6 +3,7 @@ import {
   ExecutionPolicyIntegrityError,
   adaptAutoReviewToExecutionSubject,
   adaptCloudGroupToExecutionSubject,
+  adaptDeviceShareToExecutionSubject,
   adaptImBotToExecutionSubject,
   adaptImHookToExecutionSubject,
   adaptPeerInboxToExecutionSubject,
@@ -21,7 +22,9 @@ import {
   evaluateTurnExecutionPolicy,
   isExternalAutoReviewRequester,
   isSealedExecutionSubject,
+  requiresUnattachedExternalMemoryGuard,
   resolveHostExecutionSubject,
+  resolveImTurnEffectivePermissionMode,
   type ExecutionCapability,
   type ExecutionSubject,
   type ImBotAdapterChannel,
@@ -219,6 +222,24 @@ describe('Self Zone equality across all outlets and permission modes', () => {
         isReceiptReply: true,
       }),
     ).toEqual({ verdict: 'allow-receipt-route' });
+  });
+});
+
+describe('External Zone Golden Compatibility Matrix for shared devices', () => {
+  it.each([
+    ['plan', 'plan', 'deny'], ['plan', 'ask', 'deny'], ['plan', 'bypassPermissions', 'deny'],
+    ['ask', 'plan', 'deny'], ['ask', 'ask', 'ask'], ['ask', 'bypassPermissions', 'ask'],
+    ['bypassPermissions', 'plan', 'deny'], ['bypassPermissions', 'ask', 'deny'],
+    ['bypassPermissions', 'bypassPermissions', 'allow'],
+  ] as const)('limits %s to the grant %s', (mode, maximum, expected) => {
+    const subject = adaptDeviceShareToExecutionSubject({ mode, maximum });
+    expect(subject).toMatchObject({
+      zone: 'external', surface: 'device-share-guest',
+      policy: { tier: expected === 'allow' ? 'trusted' : expected === 'ask' ? 'ask-guest' : 'read-only' },
+    });
+    for (const capability of ALL_CAPABILITIES) {
+      expect(evaluateCapabilityPolicy(subject, capability).verdict).toBe(capability === 'workspaceWrite' ? expected : 'deny');
+    }
   });
 });
 
@@ -785,5 +806,109 @@ describe('External Zone Golden Compatibility Matrix across all 7 legacy adapters
     });
     expect(() => deriveExecutionActor({ zone: 'self', outlet: 'desktop' } as unknown as ExecutionSubject))
       .toThrow(ExecutionPolicyIntegrityError);
+  });
+
+  it('supports memberPermission all with group permission matching while keeping memory and cross-task boundaries', () => {
+    for (const channel of ['feishu', 'telegram', 'discord', 'wecom', 'dingtalk', 'imessage'] as const) {
+      const subject = adaptImBotToExecutionSubject({
+        channel,
+        isOwner: false,
+        chatKind: 'group',
+        companion: true,
+        guestCapped: true,
+        memberPermission: 'all',
+      });
+      expect(subject.zone).toBe('external');
+      expect(deriveExecutionActor(subject)).toEqual({ version: 1, kind: 'guest', surface: 'im-bot' });
+      expect(evaluateCapabilityPolicy(subject, 'workspaceWrite').verdict).toBe('allow');
+      expect(evaluateCapabilityPolicy(subject, 'plugins').verdict).toBe('allow');
+      expect(evaluateCapabilityPolicy(subject, 'memory').verdict).toBe('ask');
+      expect(evaluateCapabilityPolicy(subject, 'taskActions').verdict).toBe('deny');
+      expect(evaluateCapabilityPolicy(subject, 'crossSession').verdict).toBe('deny');
+      expect(evaluateCapabilityPolicy(subject, 'outboundIm').verdict).toBe('deny');
+
+      const autoEval = evaluateTurnExecutionPolicy(subject, { taskPermissionMode: 'auto', guestCapped: true });
+      expect(autoEval).toMatchObject({
+        zone: 'external',
+        attachTurnPolicy: true,
+        forceConfirmProfile: 'guest-memory-only',
+        hardDenyDestructive: false,
+      });
+      expect(autoEval.autoReviewContext).toBeUndefined();
+      expect(autoEval.permissionModeCap).toBeUndefined();
+      expect(requiresUnattachedExternalMemoryGuard(subject, autoEval)).toBe(false);
+
+      const bypassEval = evaluateTurnExecutionPolicy(subject, {
+        taskPermissionMode: 'bypassPermissions',
+        guestCapped: true,
+      });
+      expect(bypassEval).toMatchObject({
+        zone: 'external',
+        attachTurnPolicy: false,
+        forceConfirmProfile: 'none',
+        hardDenyDestructive: false,
+      });
+      expect(bypassEval.permissionModeCap).toBeUndefined();
+      expect(requiresUnattachedExternalMemoryGuard(subject, bypassEval)).toBe(true);
+    }
+  });
+
+  it('resolves effective IM turn permission mode for widening, tightening, and default vs all member policies', () => {
+    const ownerWidened = adaptImBotToExecutionSubject({
+      channel: 'feishu',
+      isOwner: true,
+      chatKind: 'group',
+      companion: true,
+      configuredPermissionMode: 'bypassPermissions',
+    });
+    expect(resolveImTurnEffectivePermissionMode(ownerWidened, {
+      basePermissionMode: 'ask',
+      configuredPermissionMode: 'bypassPermissions',
+    })).toBe('bypassPermissions');
+
+    const guestDefaultWidened = adaptImBotToExecutionSubject({
+      channel: 'feishu',
+      isOwner: false,
+      chatKind: 'group',
+      companion: true,
+      guestCapped: true,
+      configuredPermissionMode: 'bypassPermissions',
+      memberPermission: 'default',
+    });
+    expect(resolveImTurnEffectivePermissionMode(guestDefaultWidened, {
+      basePermissionMode: 'ask',
+      configuredPermissionMode: 'bypassPermissions',
+      guestCapped: true,
+    })).toBe('auto');
+
+    const guestAllWidened = adaptImBotToExecutionSubject({
+      channel: 'feishu',
+      isOwner: false,
+      chatKind: 'group',
+      companion: true,
+      guestCapped: true,
+      configuredPermissionMode: 'bypassPermissions',
+      memberPermission: 'all',
+    });
+    expect(resolveImTurnEffectivePermissionMode(guestAllWidened, {
+      basePermissionMode: 'ask',
+      configuredPermissionMode: 'bypassPermissions',
+      guestCapped: true,
+    })).toBe('bypassPermissions');
+
+    const guestAllTightened = adaptImBotToExecutionSubject({
+      channel: 'feishu',
+      isOwner: false,
+      chatKind: 'group',
+      companion: true,
+      guestCapped: true,
+      configuredPermissionMode: 'ask',
+      memberPermission: 'all',
+    });
+    expect(resolveImTurnEffectivePermissionMode(guestAllTightened, {
+      basePermissionMode: 'bypassPermissions',
+      configuredPermissionMode: 'ask',
+      guestCapped: true,
+    })).toBe('ask');
   });
 });

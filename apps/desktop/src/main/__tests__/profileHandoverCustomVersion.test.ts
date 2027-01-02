@@ -32,9 +32,9 @@ import {
   requestManagedRetirement,
 } from '../profileHandoverLauncher.js';
 
+const readableKey = { read: () => Buffer.alloc(16, 7), readOrCreate: async () => Buffer.alloc(16, 7) };
 const tempDirs: string[] = [];
-const bootId = (platform: NodeJS.Platform) =>
-  platform === 'win32' ? `win32:v2:${randomUUID()}` : `${platform}:${randomUUID()}`;
+const bootId = (platform: NodeJS.Platform) => `${platform}:${randomUUID()}`;
 
 function createTempDir(prefix: string) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)));
@@ -219,7 +219,7 @@ describe('custom version handover routing and preparation', () => {
     const savedExecPath = process.execPath;
     Object.defineProperty(process, 'execPath', { value: desktop, configurable: true, writable: true });
     try {
-      expect(await enterManagedDesktop(f.install, resources, async () => () => {})).toBe('retire');
+      expect(await enterManagedDesktop(f.install, resources, async () => () => {}, undefined, undefined, readableKey)).toBe('retire');
       expect(hasManagedRetirement()).toBe(true);
 
       const launchId = randomUUID();
@@ -231,7 +231,7 @@ describe('custom version handover routing and preparation', () => {
       expect(hasManagedRetirement()).toBe(false);
 
       rmSync(join(f.source, 'cindy-versions', 'pending.json'));
-      expect(await enterManagedDesktop(f.install, resources, async () => () => {})).toBe('retire');
+      expect(await enterManagedDesktop(f.install, resources, async () => () => {}, undefined, undefined, readableKey)).toBe('retire');
       expect(requestManagedRetirement({ dataOwnerId: 'owner-1', generation: 1 })).toBe(true);
 
       const proceed = pendingManagedRetirement(f.source, { dataOwnerId: 'owner-1', generation: 1 });
@@ -384,7 +384,7 @@ describe('custom version handover routing and preparation', () => {
     const savedExecPath = process.execPath;
     Object.defineProperty(process, 'execPath', { value: desktop, configurable: true, writable: true });
     try {
-      expect(await enterManagedDesktop(abortFixture.install, resources, async () => () => {})).toBe('retire');
+      expect(await enterManagedDesktop(abortFixture.install, resources, async () => () => {}, undefined, undefined, readableKey)).toBe('retire');
       expect(requestManagedRetirement({ dataOwnerId: 'owner-abort', generation: 1 })).toBe(true);
       const proceed = pendingManagedRetirement(abortFixture.source, { dataOwnerId: 'owner-abort', generation: 1 });
       expect(proceed).toBeDefined();

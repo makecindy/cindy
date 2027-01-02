@@ -31,7 +31,7 @@ export interface ProviderGroupInputLink {
 export interface ProviderGroupOwnerServices {
   readonly usage: Pick<HostUsageService, 'readClaudeSubscription' | 'readAccount' | 'readCodexRateLimits'> | null;
   readonly providerConfig: { readKey(providerId: string, agent: AgentKind): string | null } | null;
-  readonly codexRuntime: { readonly fastPolicies: { notifySubscriptionFastPolicyChanged(): Promise<void> } } | null;
+  readonly fastPolicies: { notifySubscriptionFastPolicyChanged(): Promise<void> };
   readonly confirmations: { readonly captureDocument: Command['captureDocument'] } | null;
   readonly agentGraph: {
     readonly maker: {
@@ -87,7 +87,7 @@ export function createProviderGroupHostInputs(sources: ProviderGroupHostInputSou
   return {
     generation() {
       const owner = sources.owner();
-      return [owner.usage, owner.providerConfig, owner.codexRuntime, owner.confirmations, owner.agentGraph];
+      return [owner.usage, owner.providerConfig, owner.fastPolicies, owner.confirmations, owner.agentGraph];
     },
     open({ live, stamp, link, moves }) {
       const owner = sources.owner();
@@ -137,7 +137,7 @@ export function createProviderGroupHostInputs(sources: ProviderGroupHostInputSou
           selfDeviceId,
           async notifyFastPolicyChanged() {
             check();
-            await owner.codexRuntime?.fastPolicies.notifySubscriptionFastPolicyChanged();
+            await owner.fastPolicies.notifySubscriptionFastPolicyChanged();
           },
         },
         accounts: {

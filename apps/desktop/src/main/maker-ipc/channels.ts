@@ -172,6 +172,8 @@ export const MAKER_INVOKE = {
   MEMORY_TIDY_STATUS: 'maker:memory:tidy-status',
   MEMORY_TIDY_SET_CADENCE: 'maker:memory:tidy-set-cadence',
   MEMORY_TIDY_RUN: 'maker:memory:tidy-run',
+  MEMORY_TIDY_RUN_DETAIL: 'maker:memory:tidy-run-detail',
+  MEMORY_TIDY_RUN_UNDO: 'maker:memory:tidy-run-undo',
   IM_DEFAULT_SETTINGS_GET: 'maker:im-default-settings:get',
   IM_DEFAULT_SETTINGS_SET: 'maker:im-default-settings:set',
   IM_DEFAULT_SETTINGS_RESET: 'maker:im-default-settings:reset',

@@ -167,7 +167,7 @@ beforeAll(async () => {
   const graph = createHostAgentGraph({
     userDataDir: h.userDataDir, harnessRoot,
     gateway: { endpoint: 'https://gateway.test', get credential() { return h.gatewayKey; } },
-    binaryPath: path.join(root, 'claude'), codexBinaryPath: path.join(root, 'codex'), piBinaryPath: h.piBinary,
+    binaryPath: () => path.join(root, 'claude'), codexBinaryPath: () => path.join(root, 'codex'), piBinaryPath: h.piBinary,
     mcpRuntime: createHostMcpRuntime({ appServerIds: () => [], getRemoteMcpBridgeToken: () => null }), mcpProviders: [], storage: {},
     claudeProxy: {
       endpoint: () => 'http://127.0.0.1:18765', isReady: () => h.proxyReady, inboundSecret: () => 'fixture-inbound',
@@ -437,7 +437,7 @@ describe('Host and desktop Pi native providers', () => {
   });
 
   it('ignores stale pinned supportsReasoning=false once discovery clears it and manual efforts are set', async () => {
-    const model = 'deepseek-v4.1-flash-1214';
+    const model = 'unlisted-bailian-reasoning-model';
     const initialCfg = {
       id: 'token-plan-stale-pin', name: 'Token Plan', auth: { method: 'none' as const },
       runtimes: { pi: {
@@ -547,7 +547,7 @@ describe('Host and desktop Pi native providers', () => {
   });
 
   it('ignores stale pinned reasoning metadata without reasoningOverride on discovery refresh and user config edits', async () => {
-    const model = 'deepseek-v4.1-flash-1214';
+    const model = 'unlisted-bailian-reasoning-model';
     const baseCfg = {
       id: 'token-plan-stale-auto', name: 'Token Plan', auth: { method: 'none' as const },
       runtimes: { pi: {

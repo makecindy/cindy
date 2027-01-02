@@ -136,6 +136,7 @@
   "renderer": {
     "turnChanges": {
       "title": "File yang diubah ({{count}})",
+      "single": "{{name}} diubah",
       "partial": "Hanya perubahan yang tercatat dengan tepat yang ditampilkan"
     },
     "sourcePeer": "Dari Cindy milik {{name}}",
@@ -198,6 +199,7 @@
       "wechat": "WeChat",
       "wecom": "WeCom",
       "dingtalk": "DingTalk",
+      "taptap": "TapTap",
       "imessage": "iMessage"
     },
     "copyStateCopying": "Menyalin",
@@ -536,6 +538,8 @@
     "taskMove": {
       "moved": "Dipindahkan dari {{from}} ke {{to}}",
       "modelChanged": "{{from}} tidak tersedia di sini, jadi dilanjutkan dengan {{to}}",
+      "modelHost": "Model tetap disediakan oleh {{host}}. Pastikan komputer itu tetap menyala dan online.",
+      "needsModel": "Tidak ada model untuk tugas ini di sini. Pilih model untuk melanjutkan.",
       "anotherComputer": "komputer lain"
     }
   },
@@ -746,6 +750,7 @@
     "lineNumbers": "Nomor baris",
     "copyCurrentPage": "Salin halaman saat ini",
     "copyCurrentPageDone": "Halaman saat ini disalin ({{page}} dari {{count}})",
+    "findFailed": "Pencarian gagal",
     "rendered": "Lihat dokumen"
   },
   "modelMismatch": {

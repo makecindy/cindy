@@ -29,7 +29,7 @@ export function createHostScheduleAgentStarter(deps: {
   readProviderGroupBinding: StartRemoteAgentDeps['readProviderGroupBinding'];
   isGroupAssigned?(sessionId: string): boolean;
   rgPath(): string;
-  codexPath?: string;
+  codexPath?: () => string | undefined;
   mcpProviders: McpProvider[];
   prepareMcpBridge(providers: McpProvider[],
     context: PiExtraSpawnConfigContext): Promise<PiExtraSpawnConfig | null>;
@@ -62,7 +62,11 @@ export function createHostScheduleAgentStarter(deps: {
     const link = deps.link();
     if (!link) throw new Error('[REMOTE_AGENT_UNAVAILABLE] The Host Device Link is unavailable.');
     if (agentKind === 'acp') throw new Error('[REMOTE_AGENT_UNSUPPORTED] Scheduled plugin engines are unavailable.');
-    if (agentKind === 'codex' && !deps.codexPath) {
+    const resolveCodexPath = () => {
+      try { return deps.codexPath?.(); }
+      catch { return undefined; }
+    };
+    if (agentKind === 'codex' && !resolveCodexPath()) {
       throw new Error('[REMOTE_AGENT_UNSUPPORTED] The Host Codex workspace executor is unavailable.');
     }
     let peer = peers.get(deviceId);
@@ -91,7 +95,7 @@ export function createHostScheduleAgentStarter(deps: {
       poller,
       pool,
       rgPath: deps.rgPath(),
-      codexPath: () => deps.codexPath,
+      codexPath: resolveCodexPath,
       nativeHistoryBackup: true,
       fetchMcp: (url, init) => hostOutbound.outboundFetch(url, init),
       prepareMcp: async ({ kind, opts: startOpts, vendorOptions }) => {

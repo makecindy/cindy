@@ -166,7 +166,14 @@ test('runInit acquires shared .lock, releases on 0-module or git HEAD errors, an
   const orphanBefore = readFileSync(orphanPath);
   writeFileSync(lockedPaths.lockPath, 'held-by-peer\n', { flag: 'wx' });
 
-  await assert.rejects(() => runInit({ cwd: locked.cwd, prune: true }), /lock held/);
+  const lockSuffix = path.relative(path.dirname(locked.cwd), lockedPaths.lockPath);
+  await assert.rejects(
+    () => runInit({ cwd: locked.cwd, prune: true }),
+    ({ message }: Error) =>
+      message.includes('lock held') &&
+      message.includes('delete the lock file manually: ') &&
+      message.includes(lockSuffix),
+  );
   assert.equal(existsSync(lockedPaths.lockPath), true);
   assert.equal(readFileSync(lockedPaths.lockPath, 'utf8'), 'held-by-peer\n');
   assert.equal(existsSync(orphanPath), true);

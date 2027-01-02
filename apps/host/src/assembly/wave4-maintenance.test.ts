@@ -55,8 +55,11 @@ import { wireWave4Maintenance } from './wiring/wave4-maintenance.js';
 
 const cadence = 'maker:memory:tidy-set-cadence';
 const tidyRun = 'maker:memory:tidy-run';
+const tidyRunDetail = 'maker:memory:tidy-run-detail';
+const tidyRunUndo = 'maker:memory:tidy-run-undo';
 const status = 'maker:memory:tidy-status';
 const statusWithRuns = 'maker:memory:tidy-status:v2';
+const statusWithChanges = 'maker:memory:tidy-status:v3';
 const policy = 'worktree:get-auto-cleanup-policy';
 const setPolicy = 'worktree:set-auto-cleanup-policy';
 const apply = 'maker:turn-change-set:apply';
@@ -135,7 +138,7 @@ async function fixture(t: TestContext) {
   const layout = hostRuntimeLayout();
   const opened = await openOwnerDatabase({
     userDataDir: profile, ownerId: 'owner', isPackaged: false,
-    drizzleDir: layout.drizzleDir, sqliteVecExtPath: layout.sqliteVecPath,
+    drizzleDir: layout.drizzleDir, sqliteVecExtPath: process.env.CINDY_HOST_SQLITE_VEC_PATH?.trim() || layout.sqliteVecPath,
   });
   const client = createDbClientForHandle(opened);
   setCurrentDbClient(client, 'owner');
@@ -310,7 +313,10 @@ async function fixture(t: TestContext) {
         const targetUrl = String(target);
         if (state.legacyClient && targetUrl.endsWith('/control/ipc-manifest')) {
           const manifest = await (await fetch(target, init)).json() as { entries: Array<{ channel: string }> };
-          return Response.json({ ...manifest, entries: manifest.entries.filter(entry => entry.channel !== statusWithRuns) });
+          return Response.json({
+            ...manifest,
+            entries: manifest.entries.filter(entry => entry.channel !== statusWithRuns && entry.channel !== statusWithChanges),
+          });
         }
         if (state.dropStream && targetUrl.endsWith(encodeURIComponent(state.dropStream))) {
           const reqHeaders = new Headers(init?.headers);
@@ -513,15 +519,16 @@ test('maintenance contracts enforce native-only local rules and reject missing s
   const id = await f.seed();
   const a = f.openWindow('main');
   const commands: Array<[string, unknown[]]> = [
-    [cadence, ['off']], [tidyRun, []], [setPolicy, [patch]], [apply, ['task', id, 'undo']], [policy, []], [status, []],
+    [cadence, ['off']], [tidyRun, []], [tidyRunDetail, ['tidy-1-abc']], [tidyRunUndo, ['tidy-1-abc']],
+    [setPolicy, [patch]], [apply, ['task', id, 'undo']], [policy, []], [status, []],
     [recycleList, []], [recycleControl, [{ id: 'a'.repeat(64), generation: 'gen-1', action: 'keep' }]],
   ];
   const entries = HOST_IPC_FAMILIES['wave4-maintenance'];
   const allChannels = [
-    cadence, tidyRun, status, statusWithRuns, policy, setPolicy, apply,
+    cadence, tidyRun, tidyRunDetail, tidyRunUndo, status, statusWithRuns, statusWithChanges, policy, setPolicy, apply,
     recycleList, recycleControl, cleanupIdle, lastResult, migrationStatus, migrationCancel,
   ].sort();
-  const writeChannels = new Set([cadence, tidyRun, setPolicy, apply, recycleControl, cleanupIdle, migrationCancel]);
+  const writeChannels = new Set([cadence, tidyRun, tidyRunUndo, setPolicy, apply, recycleControl, cleanupIdle, migrationCancel]);
   assert.deepEqual(entries.map(e => e.channel), allChannels);
   for (const entry of entries) {
     assert.equal(entry.nativeOnly, true);
@@ -533,7 +540,7 @@ test('maintenance contracts enforce native-only local rules and reject missing s
   }
   await a.send(status);
   for (const [key, args] of commands) {
-    f.state.dropStream = key === status ? statusWithRuns : key;
+    f.state.dropStream = key === status ? statusWithChanges : key;
     f.state.deniedStatus = null;
     await assert.rejects(a.send(key, args), key);
     assert.equal(f.state.deniedStatus, 403, key);
@@ -603,6 +610,26 @@ test('maker:memory:tidy-run executes over HTTP with durable baseline readback an
   const afterStatus = await secondary.send<{ running: boolean; cadence: string }>(status);
   assert.equal(afterStatus.running, false);
   assert.equal(afterStatus.cadence, 'weekly');
+});
+
+test('maker:memory:tidy-status:v3, tidy-run-detail, and tidy-run-undo expose change metadata over HTTP while v2 strips it', async t => {
+  const f = await fixture(t);
+  const main = f.openWindow('main');
+  const runId = 'tidy-100-http';
+  const v3Runs = [{
+    id: runId, trigger: 'manual', startedAt: 100, finishedAt: 200, outcome: 'updated',
+    changeStatus: 'recorded', changedFileCount: 1, undoableFileCount: 1,
+  }];
+  await fs.mkdir(path.dirname(f.tidyFile), { recursive: true });
+  await fs.writeFile(f.tidyFile, JSON.stringify({ version: 1, recentRuns: v3Runs }));
+
+  const v3Result = await main.send<{ recentRuns: unknown }>(statusWithChanges);
+  assert.deepEqual(v3Result.recentRuns, v3Runs);
+  const v2Result = await main.send<{ recentRuns: unknown }>(statusWithRuns);
+  assert.deepEqual(v2Result.recentRuns, [{ trigger: 'manual', startedAt: 100, finishedAt: 200, outcome: 'updated' }]);
+  assert.equal(await main.send<unknown>(tidyRunDetail, [runId]), null);
+  const undoMissing = await main.send<{ status: string }>(tidyRunUndo, [runId]);
+  assert.equal(undoMissing.status, 'not-found');
 });
 
 for (const fault of ['owner', 'generation', 'release', 'navigation', 'stream', 'abort']) {

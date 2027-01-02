@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process';
-import { createInterface } from 'node:readline';
+import { createInterface, type Interface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
 
 import { isBotMcpServerAllowed, isolatedBotProfile, LOCAL_AGENT_CLIENT, type StartSessionOptions } from '@cindy/maker-core';
@@ -13,7 +13,7 @@ type HttpServersTask = Pick<StartSessionOptions,
   'sessionId' | 'readOnlyTools' | 'reviewMode' | 'botRuntimeProfile' | typeof LOCAL_AGENT_CLIENT>;
 
 interface HttpServersInput {
-  codexPath: string;
+  codexPath: string | (() => string | undefined);
   cwd: string;
   onLocalProcess?(child: ChildProcess): void;
   log?: { warn(message: string, meta?: Record<string, unknown>): void };
@@ -38,8 +38,17 @@ export function httpServersRequest(id: string, cwd: string): Record<string, unkn
 }
 
 function startExecServer({ codexPath, cwd }: HttpServersInput) {
+  let binary: string | undefined;
   try {
-    return spawn(codexPath, ['exec-server', '--listen', 'stdio://'], {
+    binary = typeof codexPath === 'function' ? codexPath() : codexPath;
+  } catch {
+    throw new HttpServersReadError('start', 'start-failed');
+  }
+  if (!binary) {
+    throw new HttpServersReadError('start', 'start-failed');
+  }
+  try {
+    return spawn(binary, ['exec-server', '--listen', 'stdio://'], {
       cwd, env: process.env, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true,
     });
   } catch {
@@ -49,21 +58,34 @@ function startExecServer({ codexPath, cwd }: HttpServersInput) {
 
 async function readHttpServers(input: HttpServersInput): Promise<ConfiguredHttpServer[]> {
   const child = startExecServer(input);
-  input.onLocalProcess?.(child);
   return new Promise((resolve, reject) => {
     let stage: ReadStage = 'initialize';
+    let finished = false;
+    let lines: Interface | undefined;
     const send = (message: Record<string, unknown>) => child.stdin.write(`${JSON.stringify(message)}\n`);
     const finish = (settle: () => void) => {
+      if (finished) return;
+      finished = true;
       clearTimeout(timer);
-      child.kill();
+      lines?.close();
+      child.stdin?.destroy();
+      child.kill('SIGKILL');
       settle();
     };
     const fail = (code: ReadFailureCode, failedStage = stage) => finish(() => reject(new HttpServersReadError(failedStage, code)));
     const timer = setTimeout(() => fail('timeout'), READ_TIMEOUT_MS);
     child.on('error', () => fail('start-failed', 'start'));
     child.on('close', () => fail('exited'));
+    if (!child.stdin || !child.stdout) {
+      fail('start-failed', 'start');
+      return;
+    }
     child.stdin.on('error', () => fail('exited'));
-    createInterface({ input: child.stdout }).on('line', (line) => {
+    child.stdout.on('error', () => fail('unreadable'));
+    lines = createInterface({ input: child.stdout });
+    lines.on('error', () => fail('unreadable'));
+    lines.on('line', (line) => {
+      if (finished) return;
       try {
         const reply = JSON.parse(line) as { id?: unknown; result?: unknown; error?: unknown };
         if (reply.id !== 'initialize' && reply.id !== 'servers') return;
@@ -81,6 +103,12 @@ async function readHttpServers(input: HttpServersInput): Promise<ConfiguredHttpS
         fail('unreadable');
       }
     });
+    try {
+      input.onLocalProcess?.(child);
+    } catch (error) {
+      finish(() => reject(error));
+      return;
+    }
     send({ id: 'initialize', method: 'initialize', params: { clientName: 'cindy', clientVersion: '1' } });
   });
 }

@@ -100,6 +100,7 @@ import {
   stopFilePeers,
   tryPeerInvoke,
   tryPeerFile,
+  tryPeerFileRange,
   tryUploadPeerAttachment,
   releaseUploadedPeerAttachment,
 } from '../filePeer';
@@ -576,6 +577,36 @@ describe('authorized file peer source', () => {
       expect(invoke.mock.calls.length).toBe(calls);
     } finally { vi.useRealTimers(); }
   });
+  it('delivers a validated cache hit while another file owns the peer connection', async () => {
+    mock.userData = await mkdtemp(path.join(os.tmpdir(), 'peer-busy-cache-'));
+    const metadata = { version: 'a'.repeat(64), size: 5, mimeType: 'text/plain' };
+    const invoke = receiveInvoke(metadata.version);
+    const peer = 'cache-while-busy';
+    const finish = async () => {
+      await mock.handlers.get('file-peer:host:write')!({}, mock.receiving!.sink, 0, Buffer.from('hello').toString('base64'));
+      mock.receiving!.reply();
+    };
+    try {
+      const original = tryPeerFile(peer, 'cached', invoke, undefined, undefined, metadata);
+      await vi.waitFor(() => expect(mock.receiving).toBeDefined());
+      await finish();
+      await (await original)?.dispose();
+      mock.receiving = undefined;
+      const large = tryPeerFile(peer, 'large', invoke);
+      await vi.waitFor(() => expect(mock.receiving).toBeDefined());
+      const calls = invoke.mock.calls.length;
+      const hit = await tryPeerFile(peer, 'cached', invoke, undefined, undefined, metadata);
+      expect(await readFile(hit!.path, 'utf8')).toBe('hello');
+      expect(invoke).toHaveBeenCalledTimes(calls);
+      await hit!.dispose();
+      await finish();
+      await (await large)?.dispose();
+    } finally {
+      await rm(mock.userData, { recursive: true, force: true });
+      mock.userData = '';
+    }
+  });
+
   it('keeps verified copies after consumer disposal, revalidates versions and isolates devices', async () => {
     mock.userData = await mkdtemp(path.join(os.tmpdir(), 'peer-file-cache-'));
     const version = 'a'.repeat(64), changed = 'b'.repeat(64);
@@ -917,16 +948,15 @@ describe('authorized file peer source', () => {
       try { return { ok: true, result: await requestFilePeer('device-ctl', args[0], hostInvoke) }; }
       catch (error) { return { ok: false, error: { code: 'IPC_ERROR', message: String(error) } }; }
     });
+    const now = vi.spyOn(performance, 'now').mockReturnValue(1_000);
     setFilePeerStreamTransport(() => true, () => routePath, () => rtt);
     try {
       const transfer = tryPeerFile(`device-pipe-${routePath}`, 'xdt-file://local/?path=/test', invoke);
       await vi.waitFor(() => expect(pendingReads.length).toBe(expectedMaxInFlight));
       await new Promise<void>((resolve) => setImmediate(resolve));
       expect(pendingReads.length).toBe(expectedMaxInFlight);
-      if (rtt === 320) {
-        pendingReads.shift()!();
-        await vi.waitFor(() => expect(pendingReads.length).toBe(6));
-      }
+      pendingReads.shift()!();
+      await vi.waitFor(() => expect(pendingReads.length).toBe(6));
       gateOpen = true;
       for (const release of pendingReads.splice(0)) release();
       const received = await transfer;
@@ -942,6 +972,7 @@ describe('authorized file peer source', () => {
         expect(reads.at(-1)).toMatchObject({ offset: big.length, maxBytes: 1 });
       }
     } finally {
+      now.mockRestore();
       gateOpen = true;
       for (const release of pendingReads.splice(0)) release();
       setFilePeerStreamTransport(() => false);
@@ -1063,6 +1094,79 @@ describe('authorized file peer source', () => {
       stopFilePeers();
     }
   });
+
+  it.each(['session-closed', 'revoked'] as const)(
+    'avoids peer cooldown only when a staged stream transfer stops on session close (%s)',
+    async mode => {
+      const MB = 1024 * 1024;
+      const big = Buffer.alloc(3 * MB);
+      for (let i = 0; i < 3; i++) big.fill(i + 1, i * MB, (i + 1) * MB);
+      await writeFile(file, big);
+      mock.resolve.mockResolvedValue({ absPath: file, mimeType: 'application/zip', maxBytes: 8 * MB });
+      const peer = 'session-drop-' + mode;
+      const hostInvoke = async (channel: string, args: unknown[]): Promise<unknown> => {
+        if (channel !== 'device-link:file-peer') throw new Error('unexpected channel');
+        return { ok: true, result: await requestFilePeer('device-ctl', args[0], hostInvoke) };
+      };
+      let sessionOnline = true;
+      let dropped = false;
+      let written = 0;
+      const invoke = vi.fn(async (_peer: string, _channel: string, args: unknown[]) => {
+        const req = args[0] as { action: string; offset: number };
+        if (req.action === 'stream-read' && written >= MB && !dropped) {
+          dropped = true;
+          if (mode === 'session-closed') {
+            stopFilePeerStreams(peer);
+            sessionOnline = false;
+            throw Object.assign(new Error('session closed'), { code: 'DEVICE_OFFLINE' });
+          }
+          throw Object.assign(new Error('access revoked'), { code: 'ACCESS_REVOKED' });
+        }
+        return { ok: true, result: await requestFilePeer('device-ctl', args[0], hostInvoke) };
+      });
+      setFilePeerStreamTransport(() => sessionOnline, () => 'direct', () => 5);
+      try {
+        let kept: { received: number; version?: string } | undefined;
+        const keep = vi.fn(async (_staged: string, received: number, source: { version?: string }) => {
+          kept = { received, version: source.version };
+        });
+        const first = await tryPeerFile(
+          peer,
+          'xdt-file://local/?path=/big',
+          invoke,
+          undefined,
+          received => { written = received; },
+          undefined,
+          undefined,
+          { keep },
+        );
+        expect(first).toBeNull();
+        expect(keep).toHaveBeenCalledOnce();
+        expect(kept!.received).toBeGreaterThanOrEqual(MB);
+        sessionOnline = true;
+        const rangeEnd = Math.min(big.length - 1, kept!.received + MB - 1);
+        const tail = await tryPeerFileRange(
+          peer,
+          'xdt-file://local/?path=/big',
+          invoke,
+          { start: kept!.received, end: rangeEnd, version: kept!.version! },
+        );
+        if (mode === 'session-closed') {
+          expect(tail?.size).toBe(rangeEnd - kept!.received + 1);
+          expect((await readFile(tail!.path)).equals(big.subarray(kept!.received, rangeEnd + 1))).toBe(true);
+          await tail?.dispose();
+          const next = await tryPeerFile(peer, 'xdt-file://local/?path=/big', invoke);
+          expect(next?.size).toBe(big.length);
+          await next?.dispose();
+        } else {
+          expect(tail).toBeNull();
+        }
+      } finally {
+        setFilePeerStreamTransport(() => false);
+        stopFilePeers();
+      }
+    },
+  );
 
   it('adjusts desktop stream-read pipelining dynamically when route switches between direct and relay', async () => {
     const block = 256 * 1024;

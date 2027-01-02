@@ -14,6 +14,8 @@ import { createAuthService } from './lib/authService';
 import { createLogger } from './lib/logger';
 import { installScrollbarAutoHide } from './lib/scrollbarAutoHide';
 import { installIpcErrorToastText } from './lib/ipcErrorToastText';
+import { installUnsentWorkResponder } from './lib/unsentWork';
+import { installRendererMemorySampleResponder } from './lib/rendererMemorySample';
 import { installNetworkFileKeyTransferFilter } from './lib/networkFileKeyTransfer';
 import { bootstrapMemorySettingsFromMain } from './lib/memorySettingsStore';
 import {
@@ -41,6 +43,7 @@ import {
 import { installRenderLoopWatchdog } from './lib/renderLoopWatchdog';
 import { installStructuredDiagnosticsCapture } from './lib/structuredDiagnostics';
 import { installHiddenAnimationGate } from './lib/hiddenAnimationGate';
+import { installPowerSavingMotion } from './lib/powerSavingMotion';
 import { installInteractionJankProbe } from './lib/interactionJankProbe';
 import { installSwallowActivationClick } from './lib/swallowActivationClick';
 import { installEarlyKeyDownCapture } from './lib/earlyKeyDownCapture';
@@ -53,11 +56,18 @@ import './styles/sortable.css';
 const disposeEarlyKeyDownCapture = installEarlyKeyDownCapture();
 installScrollbarAutoHide();
 installIpcErrorToastText();
+const disposeUnsentWorkResponder = installUnsentWorkResponder();
+import.meta.hot?.dispose(disposeUnsentWorkResponder);
+const disposeRendererMemorySampleResponder = isSecondaryWindow()
+  ? () => {}
+  : installRendererMemorySampleResponder();
+import.meta.hot?.dispose(disposeRendererMemorySampleResponder);
 const disposeNetworkFileKeyTransferFilter = installNetworkFileKeyTransferFilter();
 import.meta.hot?.dispose(disposeNetworkFileKeyTransferFilter);
 const disposeForegroundRecoveryDiagnostics = installForegroundRecoveryDiagnostics();
 const disposeRenderLoopWatchdog = installRenderLoopWatchdog();
 const disposeHiddenAnimationGate = installHiddenAnimationGate();
+import.meta.hot?.dispose(installPowerSavingMotion(window.electronAPI?.agentPowerNotice));
 const disposeStructuredDiagnosticsCapture = installStructuredDiagnosticsCapture();
 import.meta.hot?.dispose(disposeStructuredDiagnosticsCapture);
 

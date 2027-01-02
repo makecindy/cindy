@@ -1,4 +1,5 @@
 import { ACP_ACTION_REQUIRED_REASON, readAcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
+import { CODEX_LOCAL_REQUEST_BODY_LIMIT_REASON } from '@cindy/maker-shared/context-overflow-error';
 import {
   persistAnnotationMarks,
   readPersistedAnnotationMarks,
@@ -142,7 +143,7 @@ export interface MessagePersistencePorts {
 }
 
 type TurnErrorData = Partial<Record<
-  | 'message' | 'reason' | 'sdkError' | 'toolLoop' | 'outputLimit' | 'reconnectHandoff' | 'errorInstanceId' | 'providerId' | 'usageResetAt' | 'actionRequired'
+  | 'message' | 'reason' | 'sdkError' | 'toolLoop' | 'outputLimit' | 'reconnectHandoff' | 'errorInstanceId' | 'providerId' | 'usageResetAt' | 'actionRequired' | 'codexBodyLimitInputClientId'
   | keyof TurnStallDiagnostics,
   unknown
 >>;
@@ -2180,8 +2181,10 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
           createdAt = clampAfterToolUse(sessionId, id, buffered.createdAt, createdAtMap);
           usedBufferedContent = true;
         }
-        bufferedIsError = buffered.isError;
         bufferedHasOutput = buffered.hasOutput;
+      }
+      if (buffered?.isError !== undefined) {
+        bufferedIsError = bufferedIsError === true || buffered.isError;
       }
       pending.delete(id);
     }
@@ -2205,12 +2208,16 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       const prev = contentMap.get(existing);
       const prevMeta = toolResultMetaByContentMap.get(contentMap)?.get(existing);
       const prevStatus = prevMeta?.isError;
-      const statusChanged = bufferedIsError !== undefined && bufferedIsError !== prevStatus;
-      const nextStatus = bufferedIsError ?? prevStatus;
-      if (statusChanged && bufferedIsError !== undefined) {
-        updateToolResultExplicitIsError(contentMap, existing, bufferedIsError);
+      const nextStatus = isSingleTool
+        ? (bufferedIsError ?? prevStatus)
+        : (prevStatus === true || bufferedIsError === true
+          ? true
+          : bufferedIsError ?? prevStatus);
+      const statusChanged = nextStatus !== undefined && nextStatus !== prevStatus;
+      if (statusChanged) {
+        updateToolResultExplicitIsError(contentMap, existing, nextStatus);
         enqueueWrite(sessionId, `tool_result_status:${sessionId}:${existing}`, () =>
-          patchMessageAgentMetaWithResult(sessionId, existing!, { toolResultIsError: bufferedIsError }),
+          patchMessageAgentMetaWithResult(sessionId, existing!, { toolResultIsError: nextStatus }),
         );
       }
       const statusField = nextStatus !== undefined ? { toolResultIsError: nextStatus } : {};
@@ -2236,7 +2243,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       }
       const cappedPrev = prevMeta?.capped ?? capToolResultTextForPersist(prev!);
       const capped = persistableToolResultContent(sessionId, content);
-      storeToolResultContent(contentMap, existing, content, capped, bufferedIsError, bufferedHasOutput);
+      storeToolResultContent(contentMap, existing, content, capped, nextStatus, bufferedHasOutput);
       if (capped !== cappedPrev) {
         enqueueWrite(sessionId, `tool_result_update:${sessionId}:${existing}`, () =>
           updateDbMessageContent(
@@ -3506,6 +3513,9 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
   ): Record<string, unknown> {
     const content: Record<string, unknown> = { message };
     if (typeof data?.reason === 'string' && data.reason) content.reason = data.reason;
+    if (data?.reason === CODEX_LOCAL_REQUEST_BODY_LIMIT_REASON && typeof data.codexBodyLimitInputClientId === 'string') {
+      content.codexBodyLimitInputClientId = data.codexBodyLimitInputClientId;
+    }
     if (data?.reason === ACP_ACTION_REQUIRED_REASON) {
       content.actionRequired = readAcpActionRequiredDetails(data.actionRequired);
     }

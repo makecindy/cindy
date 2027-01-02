@@ -76,6 +76,7 @@ export default defineConfig({
     setupFiles: [
       './src/test/vitest/user-data-dir-setup.ts',
       './src/test/vitest/event-loop-yield-setup.ts',
+      './src/test/vitest/jsdom-abort-signal-setup.ts',
       './src/test/vitest/jsdom-range-geometry-setup.ts',
       './src/test/vitest/jsdom-teardown-setup.ts',
     ],

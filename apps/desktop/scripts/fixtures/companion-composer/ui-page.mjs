@@ -62,6 +62,9 @@ export const useAgentCapabilities = () => ({ capabilities: window.__uiPage.ctx.d
       about: 'Empty composer hints, native mouse selection during hold, and button hold/click release semantics',
       viewport: { width: 360, height: 400 },
     },
+    'voice-click-focus': {
+      about: 'Clicking the microphone while focus is elsewhere brings it back to the composer, so Enter and Cmd/Ctrl+Enter finish dictation and send',
+    },
     'voice-speaker-filtered': {
       about: 'Recording explains above the composer that the voiceprint filter ignored someone else',
     },
@@ -475,6 +478,30 @@ export const useAgentCapabilities = () => ({ capabilities: window.__uiPage.ctx.d
       await page.mouse.up();
       await page.waitForFunction(() => document.querySelector('.ProseMirror')?.textContent === 'Dictated message');
       assert.equal(await notice.count(), 0);
+      return;
+    }
+    if (ui.case === 'voice-click-focus') {
+      const platform = await page.evaluate(() => window.electronAPI.platform);
+      const editor = page.locator('.ProseMirror');
+      const elsewhere = page.getByTestId('attachment');
+      const sent = page.getByTestId('sent');
+      const mic = page.getByRole('button', { name: await ui.t('newChat.chatInput.voiceInput.start'), exact: true });
+      const stop = page.getByRole('button', { name: await ui.t('newChat.chatInput.voiceInput.stop'), exact: true });
+      const focusIsElsewhere = () => elsewhere.evaluate((node) => node === document.activeElement);
+      for (const key of ['Enter', platform === 'darwin' ? 'Meta+Enter' : 'Control+Enter']) {
+        await editor.fill('Draft');
+        await elsewhere.focus();
+        assert.equal(await focusIsElsewhere(), true);
+        await mic.click();
+        await stop.waitFor();
+        assert.equal(await focusIsElsewhere(), false, 'Clicking the microphone takes focus away from the previous control');
+        if (platform === 'darwin')
+          assert.equal(await editor.evaluate((node) => node === document.activeElement), true, 'The composer holds focus while dictating');
+        await ui.capture(`listening-${key.replace('+', '-').toLowerCase()}`);
+        await page.keyboard.press(key);
+        await page.waitForFunction(() => document.querySelector('.ProseMirror[contenteditable="true"]')?.editor.isEmpty);
+        assert.equal(await sent.textContent(), 'Dictated message');
+      }
       return;
     }
     if (ui.case === 'voice-hold') {

@@ -29,6 +29,12 @@ it.each([true, false, undefined, 'false'])('parses the optional live capacity hi
     .toBe(typeof value === 'boolean' ? value : undefined);
 });
 
+it.each([true, false, undefined, 'true', 1])('accepts shared workspace support only for literal true (%s)', value => {
+  const caps = { version: 1, maxRuns: 16, uploadChunkBytes: 1024, maxPayloadBytes: 8192 };
+  expect(parseRemoteAgentCaps({ ...caps, deviceShareWorkspace: value }).deviceShareWorkspace)
+    .toBe(value === true ? true : undefined);
+});
+
 describe('shared image request', () => {
   const request = {
     op: 'shared-image', action: 'start', requestId: runId, providerId: 'openai',
@@ -586,6 +592,30 @@ describe('remote agent channel', () => {
     expect(parseRemoteAgentCaps({ version: 1, agents: [{ kind: 'pi', available: true }, { kind: 'x' }], maxRuns: 16, uploadChunkBytes: 1024, maxPayloadBytes: 10 }))
       .toEqual({ version: 1, agents: [{ kind: 'pi', available: true }], maxRuns: 16, uploadChunkBytes: 1024, maxPayloadBytes: 10 });
     expect(remoteAgentErrorCode('[REMOTE_AGENT_BUSY] x')).toBe('REMOTE_AGENT_BUSY');
+    expect(remoteAgentErrorCode('[REMOTE_AGENT_CACHE_MISS] expired')).toBe('REMOTE_AGENT_CACHE_MISS');
+    const validSha = 'a'.repeat(64);
+    expect(parseRemoteAgentCaps({
+      version: 1,
+      agents: [],
+      maxRuns: 16,
+      uploadChunkBytes: 1024,
+      maxPayloadBytes: 2048,
+      personalFileCache: {
+        digests: {
+          '.agents/skills/alpha': validSha,
+          '../escape/alpha': validSha,
+          '.agents/skills/too/deep': validSha,
+          '.agents/skills/badhash': 'short',
+        },
+        managedDigests: {
+          'cindy:pr': validSha,
+          'invalid': validSha,
+        },
+      },
+    }).personalFileCache).toEqual({
+      digests: { '.agents/skills/alpha': validSha },
+      managedDigests: { 'cindy:pr': validSha },
+    });
     expect(remoteAgentErrorCode('[REMOTE_AGENT_PEER_TOO_OLD] update')).toBe('REMOTE_AGENT_PEER_TOO_OLD');
     expect(remoteAgentErrorCode('[REMOTE_AGENT_SOMETHING] x')).toBeNull();
   });

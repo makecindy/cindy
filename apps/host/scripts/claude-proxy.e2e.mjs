@@ -155,7 +155,7 @@ try {
     const target = String(url instanceof Request ? url.url : url);
     return realFetch(target.startsWith('https://chatgpt.com/') ? `${endpoint}/chatgpt/${target.slice('https://chatgpt.com/'.length)}` : url, ...rest);
   };
-  codexRuntime = createHostCodexRuntime({ profileDir: profile, binaryPath: path.join(root, 'no-codex-binary'), config, modelAccess, mcp,
+  codexRuntime = createHostCodexRuntime({ profileDir: profile, binaryPath: () => path.join(root, 'no-codex-binary'), config, modelAccess, mcp,
     groupStorage: createHostGroupStorage(() => null), publish: () => {} });
   proxy = createHostClaudeProxyRuntime({ profileDir: profile, gateway: () => modelAccess.gateway,
     fastRequestPolicy: codexRuntime.fastRequestPolicy, subscriptions: codexRuntime.subscriptions,
@@ -164,7 +164,7 @@ try {
   await proxy.ready();
   assert.equal(new URL(proxy.endpoint()).hostname, '127.0.0.1');
   graph = createHostAgentGraph({ userDataDir: profile, providerConfig: config, gateway: modelAccess.gateway,
-    binaryPath: binary, claudeProxy: proxy, codexRuntime, mcpRuntime: mcp, mcpProviders: [],
+    binaryPath: () => binary, claudeProxy: proxy, codexRuntime, mcpRuntime: mcp, mcpProviders: [],
     storage: new OwnerSessionStorage({ db: () => database }) });
 
   const runTurn = async ({ sessionId, providerId, model }) => {

@@ -238,7 +238,7 @@ function bundleNativeDeps(buildPath: string, targetPlatform: string, targetArch:
     parcelWatcherPlatformPkg(targetPlatform, targetArch),
     ...sharpPlatformPkgs(targetPlatform, targetArch),
     ...reviewPdfRuntimePackages(targetPlatform, targetArch),
-    ...(targetPlatform === 'win32' ? ['koffi', `@koromix/koffi-win32-${targetArch}`] : []),
+    ...(['win32', 'darwin'].includes(targetPlatform) ? ['koffi', `@koromix/koffi-${targetPlatform}-${targetArch}`] : []),
     ...sherpaOnnxRuntimePackages(targetPlatform, targetArch),
   ];
   const nodePtyDir = resolvePackageDir('node-pty');
@@ -1871,7 +1871,7 @@ const config: ForgeConfig = {
   packagerConfig: {
     asar: {
       unpack:
-        '**/{@img/{sharp-libvips-*,sharp-win32-*},@koromix/koffi-win32-*,native/sqlite-vec,node-pty,sherpa-onnx-{darwin,win,linux}-*}/**',
+        '**/{@img/{sharp-libvips-*,sharp-win32-*},@koromix/koffi-{win32,darwin}-*,native/sqlite-vec,node-pty,sherpa-onnx-{darwin,win,linux}-*}/**',
     },
     name: CINDY_EXE,
     executableName: CINDY_EXE,
@@ -2193,6 +2193,11 @@ const config: ForgeConfig = {
           target: 'preload',
         },
         {
+          entry: 'src/main/releaseVerifyWorker.ts',
+          config: 'vite.node-worker.config.ts',
+          target: 'preload',
+        },
+        {
           entry: 'src/main/maker-host/claudeCliStatusWorker.ts',
           config: 'vite.node-worker.config.ts',
           target: 'preload',
@@ -2238,6 +2243,11 @@ const config: ForgeConfig = {
           target: 'preload',
         },
         {
+          entry: 'src/main/docxPreviewUtilityProcess.ts',
+          config: 'vite.node-worker.config.ts',
+          target: 'preload',
+        },
+        {
           entry: 'src/main/windowsBadgeRenderProcess.ts',
           config: 'vite.windows-badge-process.config.ts',
           target: 'preload',
@@ -2248,8 +2258,18 @@ const config: ForgeConfig = {
           target: 'preload',
         },
         {
+          entry: 'src/main/doc-tools/readSheetUtilityProcess.ts',
+          config: 'vite.preload.config.ts',
+          target: 'preload',
+        },
+        {
           entry: 'src/main/skillhub/customizationScanProcess.ts',
           config: 'vite.node-worker.config.ts',
+          target: 'preload',
+        },
+        {
+          entry: 'src/main/path-watch-host/pathWatchProcess.ts',
+          config: 'vite.preload.config.ts',
           target: 'preload',
         },
         {

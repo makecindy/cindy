@@ -10,6 +10,7 @@ import { AnimationVisibilityProvider } from '@/hooks/useLoopingAnimation';
 import { motionDuration } from '@/theme/tokens';
 import { GestureDetector } from '@/platform/gestureHandler';
 import { RemoteSessionStoreSubscriptionGate } from './remoteSessionStore';
+import { HomeDrawerPreviewHost } from './HomeDrawerPreview';
 import { sessionPaneLayout } from './sessionPaneLayout';
 import { isPaneDetailRoute } from './taskListNavigationPolicy';
 import { SIDEBAR_COLLAPSE_THRESHOLD } from './taskListWidth';
@@ -285,6 +286,7 @@ export function ResidentHomeListProvider({ children }: { children: ReactNode }) 
     <PaneEdgeInsetProvider value={rowInset}>
     <GestureDetector gesture={divider.gesture}>
     <View ref={host} collapsable={false} style={styles.root}>
+      <HomeDrawerPreviewHost visible={homeShown}>
       {children}
       {entry ? <Animated.View collapsable={false} pointerEvents={visible ? 'box-none' : 'none'}
         accessibilityElementsHidden={!visible}
@@ -298,6 +300,7 @@ export function ResidentHomeListProvider({ children }: { children: ReactNode }) 
         </PaneColumnClip> : homeListHost}
       </Animated.View> : null}
       {divider.edge}
+      </HomeDrawerPreviewHost>
     </View>
     </GestureDetector>
     </PaneEdgeInsetProvider>

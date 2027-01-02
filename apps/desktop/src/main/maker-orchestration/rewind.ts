@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { and, asc, desc, eq, gt, gte, isNull, lt, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, gte, isNull, lt, or, sql, type SQL } from 'drizzle-orm';
 import { createId } from '@paralleldrive/cuid2';
 
 import { getDbClient } from '../localDb/client/current';
@@ -24,12 +24,20 @@ import { buildHandoff, extractPlainText } from '../maker-ipc/agentHandoff.js';
 import { readGitSafetySettings } from '../maker-host/git-safety-settings-store.js';
 import { ownerScopedUserDataPath } from '../appSessionState';
 import type { Session } from '../../renderer/lib/ccAgent.types';
-import type { Maker, RewindFilesResult } from '@cindy/maker-core';
+import { NotSupportedError, type ActiveNativeTurn, type Maker, type RewindFilesResult, type SessionTreeNode, type SessionTreeSnapshot } from '@cindy/maker-core';
+import { hasSubagentParent } from '@cindy/maker-shared/message-render';
 
+import { parseAgentMetaRecord } from '../localDb/messageMutations.js';
 import { isEditableVisibleUserRow } from '../../shared/interruptedTurn.js';
 import { createLogger } from '../logger';
 import { recomputePrRefsForSession } from '../git-context/prRefsStore.js';
-import { isCodexNativeThreadStart, resolveCodexForkEventTimestamp, resolveCodexTurnAnchor } from './fork';
+import {
+  isCodexNativeThreadStart,
+  isSyntheticAssistantRow,
+  readQueuedBatchHead,
+  resolveCodexForkEventTimestamp,
+  resolveCodexTurnAnchor,
+} from './fork';
 import type { CodexFileRestorePlan, CodexRewindPlan, CodexRewindUserMessage } from '../git-snapshot/codexFileRewindPlanner';
 import { buildSessionRewindPlan, collectRestoreAffectedPaths, executeSessionRewindPlan } from './sessionRewindWorkspaceCore.js';
 import { enqueueGitRepoWrite } from '../git-snapshot/gitRepoWriteQueue';
@@ -76,6 +84,693 @@ function rewindError(code: RewindErrorCode, message: string): Error {
 
 function activeSdkSessionId(value: string | undefined): string | undefined {
   return value && value !== '<pending>' ? value : undefined;
+}
+
+export function isIntactNativeRelocationBoundary(row: { role: string; content: string }): boolean {
+  if (row.role !== 'agent_switch') return false;
+  try {
+    const parsed = JSON.parse(row.content) as { nativeHistory?: unknown; resumed?: unknown } | null;
+    return parsed?.nativeHistory === 'restored' && parsed.resumed === true;
+  } catch {
+    return false;
+  }
+}
+
+export function isIntactParkedReturnBoundary(row: { role: string; content: string }): boolean {
+  if (row.role !== 'agent_switch') return false;
+  try {
+    const parsed = JSON.parse(row.content) as {
+      resumed?: unknown;
+      nativeHistory?: unknown;
+      handoff?: unknown;
+      handoffChars?: unknown;
+      parkedReplayWatermark?: unknown;
+      consumed?: unknown;
+    } | null;
+    if (!parsed || parsed.resumed !== true) return false;
+    if (typeof parsed.nativeHistory === 'string' && parsed.nativeHistory.length > 0) return false;
+    if (typeof parsed.handoff === 'string' && parsed.handoff.length > 0) return false;
+    if (typeof parsed.handoffChars === 'number' && parsed.handoffChars > 0) return false;
+    if (parsed.parkedReplayWatermark !== undefined && parsed.parkedReplayWatermark !== null) return false;
+    return parsed.consumed !== false;
+  } catch {
+    return false;
+  }
+}
+
+export function isMainThreadUserRow(row: { agentMeta: string | null }): boolean {
+  const meta = parseAgentMetaRecord(row.agentMeta);
+  return !(meta && hasSubagentParent({ agentMeta: meta }));
+}
+
+export function readLinkedPiUserEntryId(row: { agentMeta: string | null }): string | null {
+  const meta = parseAgentMetaRecord(row.agentMeta);
+  return typeof meta?.piEntryId === 'string' && meta.piEntryId.length > 0 ? meta.piEntryId : null;
+}
+
+export function hasLinkedPiUserEntry(row: { agentMeta: string | null }): boolean {
+  return readLinkedPiUserEntryId(row) !== null;
+}
+
+export function extractPiActiveBranchUserEntryIds(tree: SessionTreeSnapshot): string[] {
+  const byId = new Map<string, SessionTreeNode>();
+  const stack = [...tree.roots];
+  while (stack.length > 0) {
+    const node = stack.pop()!;
+    byId.set(node.id, node);
+    for (const child of node.children) {
+      stack.push(child);
+    }
+  }
+  const userIds: string[] = [];
+  for (const id of tree.activePathIds) {
+    const node = byId.get(id);
+    if (node?.kind === 'message' && node.role === 'user') {
+      userIds.push(node.id);
+    }
+  }
+  return userIds;
+}
+
+export type PiActiveBranchUserEntryProbe =
+  | { status: 'ok'; entryIds: string[] }
+  | { status: 'unsupported' }
+  | { status: 'failed'; error: unknown };
+
+function isNotSupportedError(error: unknown): boolean {
+  return error instanceof NotSupportedError || (error instanceof Error && error.name === 'NotSupportedError');
+}
+
+export async function readPiActiveBranchUserEntryIds(
+  session:
+    | {
+        getActiveBranchUserEntryIds?: () => Promise<string[]>;
+        getSessionTree?: () => Promise<SessionTreeSnapshot>;
+      }
+    | undefined,
+): Promise<PiActiveBranchUserEntryProbe> {
+  if (typeof session?.getActiveBranchUserEntryIds === 'function') {
+    try {
+      return { status: 'ok', entryIds: await session.getActiveBranchUserEntryIds() };
+    } catch (error) {
+      if (!isNotSupportedError(error)) {
+        return { status: 'failed', error };
+      }
+    }
+  }
+  if (typeof session?.getSessionTree === 'function') {
+    try {
+      const tree = await session.getSessionTree();
+      return { status: 'ok', entryIds: extractPiActiveBranchUserEntryIds(tree) };
+    } catch (error) {
+      if (isNotSupportedError(error)) {
+        return { status: 'unsupported' };
+      }
+      return { status: 'failed', error };
+    }
+  }
+  return { status: 'unsupported' };
+}
+
+export function hasRetainedPiNativeUserBeforeTail(
+  activeUserEntryIds: readonly string[] | null | undefined,
+  tailTurnsToDrop: number,
+  targetAgentMeta: string | null,
+): boolean {
+  if (!activeUserEntryIds || tailTurnsToDrop <= 0 || activeUserEntryIds.length <= tailTurnsToDrop) {
+    return false;
+  }
+  const targetPiEntryId = readLinkedPiUserEntryId({ agentMeta: targetAgentMeta });
+  if (targetPiEntryId) {
+    const targetIndex = activeUserEntryIds.indexOf(targetPiEntryId);
+    if (targetIndex >= 0) {
+      return targetIndex > 0;
+    }
+  }
+  return true;
+}
+
+export type CodexActiveNativeTurnsProbe =
+  | { status: 'ok'; turns: ActiveNativeTurn[] }
+  | { status: 'unsupported' }
+  | { status: 'failed'; error: unknown };
+
+export async function readCodexActiveNativeTurns(
+  session:
+    | {
+        getActiveNativeTurns?: () => Promise<ActiveNativeTurn[]>;
+      }
+    | undefined,
+): Promise<CodexActiveNativeTurnsProbe> {
+  if (typeof session?.getActiveNativeTurns === 'function') {
+    try {
+      return { status: 'ok', turns: await session.getActiveNativeTurns() };
+    } catch (error) {
+      if (isNotSupportedError(error)) {
+        return { status: 'unsupported' };
+      }
+      return { status: 'failed', error };
+    }
+  }
+  return { status: 'unsupported' };
+}
+
+export function readLiveCodexFailedSamplingTurnId(
+  row: { role: string; content: string; agentMeta: string | null },
+  liveSdkSessionId?: string,
+): string | null {
+  if (!liveSdkSessionId || row.role !== 'assistant' || isSyntheticAssistantRow(row)) {
+    return null;
+  }
+  const meta = parseAgentMetaRecord(row.agentMeta);
+  if (!meta || hasSubagentParent({ agentMeta: meta })) return null;
+  const failed = meta.failedSamplingAttempt;
+  if (!failed || typeof failed !== 'object' || Array.isArray(failed)) {
+    return null;
+  }
+  const record = failed as { threadId?: unknown; turnId?: unknown };
+  if (
+    record.threadId === liveSdkSessionId &&
+    typeof record.turnId === 'string' &&
+    record.turnId.length > 0
+  ) {
+    return record.turnId;
+  }
+  return null;
+}
+
+export function collectCodexRowTurnIds(
+  rows: ReadonlyArray<{ role: string; content: string; agentMeta: string | null }>,
+  liveSdkSessionId: string,
+): Set<string> {
+  const turnIds = new Set<string>();
+  for (const row of rows) {
+    const failedTurnId = readLiveCodexFailedSamplingTurnId(row, liveSdkSessionId);
+    if (failedTurnId) {
+      turnIds.add(failedTurnId);
+    }
+    if (row.role !== 'assistant' || isSyntheticAssistantRow(row)) continue;
+    const meta = parseAgentMetaRecord(row.agentMeta);
+    if (!meta || hasSubagentParent({ agentMeta: meta })) continue;
+    const anchor = meta.nativeForkAnchor;
+    if (!anchor || typeof anchor !== 'object' || Array.isArray(anchor)) continue;
+    const candidate = anchor as {
+      agentKind?: unknown;
+      kind?: unknown;
+      sdkSessionId?: unknown;
+      id?: unknown;
+    };
+    if (
+      candidate.agentKind === 'codex' &&
+      candidate.kind === 'turn' &&
+      candidate.sdkSessionId === liveSdkSessionId &&
+      typeof candidate.id === 'string' &&
+      candidate.id.length > 0
+    ) {
+      turnIds.add(candidate.id);
+    }
+  }
+  return turnIds;
+}
+
+export interface CodexRetainedTurnResolution {
+  status: 'retained' | 'none' | 'ambiguous';
+  lastTurnId?: string;
+  tailTurnsToDrop?: number;
+}
+
+export function resolveRetainedCodexTurnBeforeTarget(
+  nativeTurns: readonly ActiveNativeTurn[],
+  targetCreatedAt: number,
+  options?: {
+    tailKnownTurnIds?: ReadonlySet<string>;
+    minRetainedStartedAtSec?: number;
+    excludeMinRetainedSecond?: boolean;
+  },
+): CodexRetainedTurnResolution {
+  if (nativeTurns.length === 0) {
+    return { status: 'none' };
+  }
+  let tailStartIndex = nativeTurns.length;
+  if (options?.tailKnownTurnIds && options.tailKnownTurnIds.size > 0) {
+    for (let i = 0; i < nativeTurns.length; i += 1) {
+      if (options.tailKnownTurnIds.has(nativeTurns[i]!.id)) {
+        tailStartIndex = i;
+        break;
+      }
+    }
+  }
+  if (tailStartIndex === 0) {
+    return { status: 'none' };
+  }
+  if (!Number.isFinite(targetCreatedAt) || targetCreatedAt <= 0) {
+    return { status: 'ambiguous' };
+  }
+  const targetSecond = Math.floor(targetCreatedAt / 1000);
+  for (let i = tailStartIndex; i < nativeTurns.length; i += 1) {
+    const startedAt = nativeTurns[i]!.startedAt;
+    if (typeof startedAt === 'number' && Number.isFinite(startedAt) && startedAt < targetSecond) {
+      return { status: 'ambiguous' };
+    }
+  }
+  const candidates = nativeTurns.slice(0, tailStartIndex);
+  const minSec = options?.minRetainedStartedAtSec;
+  const excludeMin = options?.excludeMinRetainedSecond === true;
+  let lastStrictlyBeforeIndex = -1;
+  let hasAmbiguousTargetSecond = false;
+  let hasAmbiguousBoundarySecond = false;
+  let prevStartedAt: number | undefined;
+  for (let i = 0; i < candidates.length; i += 1) {
+    const startedAt = candidates[i]!.startedAt;
+    if (typeof startedAt !== 'number' || !Number.isFinite(startedAt)) {
+      return { status: 'ambiguous' };
+    }
+    if (prevStartedAt !== undefined && startedAt < prevStartedAt) {
+      return { status: 'ambiguous' };
+    }
+    prevStartedAt = startedAt;
+    if (startedAt < targetSecond) {
+      if (minSec === undefined) {
+        lastStrictlyBeforeIndex = i;
+      } else if (excludeMin ? startedAt > minSec : startedAt >= minSec) {
+        lastStrictlyBeforeIndex = i;
+      } else if (excludeMin && startedAt === minSec) {
+        hasAmbiguousBoundarySecond = true;
+      }
+    } else if (startedAt === targetSecond) {
+      hasAmbiguousTargetSecond = true;
+    }
+  }
+  if (hasAmbiguousTargetSecond) {
+    return { status: 'ambiguous' };
+  }
+  if (lastStrictlyBeforeIndex >= 0) {
+    const nativeTailTurnsToDrop = nativeTurns.length - (lastStrictlyBeforeIndex + 1);
+    if (nativeTailTurnsToDrop <= 0) {
+      return { status: 'ambiguous' };
+    }
+    return {
+      status: 'retained',
+      lastTurnId: candidates[lastStrictlyBeforeIndex]!.id,
+      tailTurnsToDrop: nativeTailTurnsToDrop,
+    };
+  }
+  if (hasAmbiguousBoundarySecond) {
+    return { status: 'ambiguous' };
+  }
+  return { status: 'none' };
+}
+
+export function isCompletedMainThreadAssistantRow(row: {
+  role: string;
+  content: string;
+  agentMeta: string | null;
+}): boolean {
+  if (row.role !== 'assistant' || isSyntheticAssistantRow(row)) return false;
+  const meta = parseAgentMetaRecord(row.agentMeta);
+  if (meta && hasSubagentParent({ agentMeta: meta })) return false;
+  const pending = meta?.samplingAttemptPending;
+  return !(meta?.failedSamplingAttempt || (pending !== undefined && pending !== false));
+}
+
+export function isUnattributedReplayAssistantRow(row: {
+  role: string;
+  content: string;
+  agentMeta: string | null;
+}): boolean {
+  if (row.role !== 'assistant' || isSyntheticAssistantRow(row)) return false;
+  const meta = parseAgentMetaRecord(row.agentMeta);
+  if (!meta || hasSubagentParent({ agentMeta: meta })) return false;
+  const pending = meta.samplingAttemptPending;
+  return Boolean(meta.failedSamplingAttempt || (pending !== undefined && pending !== false));
+}
+
+export function isNativeTurnOutputRow(
+  row: { role: string; content: string; agentMeta: string | null },
+  liveSdkSessionId?: string,
+): boolean {
+  if (
+    row.role !== 'assistant' &&
+    row.role !== 'tool_use' &&
+    row.role !== 'tool_result' &&
+    row.role !== 'thinking'
+  ) {
+    return false;
+  }
+  const meta = parseAgentMetaRecord(row.agentMeta);
+  if (meta && hasSubagentParent({ agentMeta: meta })) return false;
+  if (row.role === 'assistant') {
+    if (isSyntheticAssistantRow(row)) return false;
+    const pending = meta?.samplingAttemptPending;
+    if (meta?.failedSamplingAttempt || (pending !== undefined && pending !== false)) return false;
+    const anchor = meta?.nativeForkAnchor;
+    if (
+      liveSdkSessionId &&
+      anchor &&
+      typeof anchor === 'object' &&
+      !Array.isArray(anchor) &&
+      typeof (anchor as { sdkSessionId?: unknown }).sdkSessionId === 'string' &&
+      (anchor as { sdkSessionId: string }).sdkSessionId !== liveSdkSessionId
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+interface NativeBoundaryRewindCheck {
+  rebuild: boolean;
+  retainedCodexAnchor?: { sdkSessionId: string; lastTurnId: string; tailTurnsToDrop?: number };
+}
+
+async function rewindsFirstVisibleUserAfterNativeBoundary(
+  sessionId: string,
+  target: { createdAt: number; rowid: number; agentMeta: string | null },
+  boundaryRole: SQL | undefined,
+  agentKind: 'codex' | 'pi',
+  liveSdkSessionId: string | undefined,
+  makerSession:
+    | {
+        getActiveBranchUserEntryIds?: () => Promise<string[]>;
+        getActiveNativeTurns?: () => Promise<ActiveNativeTurn[]>;
+        getSessionTree?: () => Promise<SessionTreeSnapshot>;
+      }
+    | undefined,
+): Promise<NativeBoundaryRewindCheck> {
+  const db = getDbClient().drizzle;
+  const clearedAt = await rereadSessionClearedAt(sessionId);
+  if (clearedAt !== null && target.createdAt <= clearedAt) {
+    return { rebuild: false };
+  }
+  const afterClear = clearedAt === null ? undefined : gt(messages.createdAt, clearedAt);
+  const notIntactNativeRelocation = sql`CASE WHEN ${messages.role} = 'agent_switch'
+    AND json_valid(${messages.content})
+    AND COALESCE(json_extract(${messages.content}, '$.nativeHistory'), '') = 'restored'
+    AND COALESCE(json_type(${messages.content}, '$.resumed'), '') = 'true'
+    THEN 0 ELSE 1 END = 1`;
+  const [latestBoundary] = await db
+    .select({
+      rowid: messageRowid,
+      role: messages.role,
+      createdAt: messages.createdAt,
+      intactParkedReturn: sql<number>`CASE WHEN ${messages.role} = 'agent_switch'
+        AND json_valid(${messages.content})
+        AND COALESCE(json_type(${messages.content}, '$.resumed'), '') = 'true'
+        AND COALESCE(json_extract(${messages.content}, '$.nativeHistory'), '') = ''
+        AND COALESCE(json_extract(${messages.content}, '$.handoff'), '') = ''
+        AND COALESCE(json_extract(${messages.content}, '$.handoffChars'), 0) = 0
+        AND COALESCE(json_type(${messages.content}, '$.parkedReplayWatermark'), 'null') = 'null'
+        AND COALESCE(json_type(${messages.content}, '$.consumed'), '') != 'false'
+        THEN 1 ELSE 0 END`,
+      boundaryResumed: sql<number>`CASE WHEN ${messages.role} = 'agent_switch' AND json_valid(${messages.content}) AND json_type(${messages.content}, '$.resumed') = 'true' THEN 1 ELSE 0 END`,
+      consumed: sql<number>`CASE WHEN ${messages.role} IN ('agent_switch', 'context_rebuild') AND json_valid(${messages.content}) AND json_type(${messages.content}, '$.consumed') = 'true' THEN 1 ELSE 0 END`,
+      sourceUserClientId: sql<string | null>`CASE WHEN ${messages.role} IN ('agent_switch', 'context_rebuild') AND json_valid(${messages.content}) AND json_type(${messages.content}, '$.sourceUserClientId') = 'text' THEN json_extract(${messages.content}, '$.sourceUserClientId') ELSE NULL END`,
+      boundaryReason: sql<string | null>`CASE WHEN ${messages.role} = 'context_rebuild' AND json_valid(${messages.content}) AND json_type(${messages.content}, '$.reason') = 'text' THEN json_extract(${messages.content}, '$.reason') ELSE NULL END`,
+      fallbackNativeHistory: sql<number>`CASE WHEN ${messages.role} = 'agent_switch' AND json_valid(${messages.content}) AND COALESCE(json_extract(${messages.content}, '$.nativeHistory'), '') = 'fallback' THEN 1 ELSE 0 END`,
+      hasSwitchReplayMeta: sql<number>`CASE WHEN ${messages.role} = 'agent_switch' AND json_valid(${messages.content}) AND (
+        (json_type(${messages.content}, '$.refusedTurnClientId') = 'text' AND length(json_extract(${messages.content}, '$.refusedTurnClientId')) > 0)
+        OR json_type(${messages.content}, '$.accountReplay') = 'object'
+        OR COALESCE(json_extract(${messages.content}, '$.switchReason'), '') = 'quota-rebalance'
+      ) THEN 1 ELSE 0 END`,
+    })
+    .from(messages)
+    .where(
+      and(
+        eq(messages.sessionId, sessionId),
+        boundaryRole,
+        notIntactNativeRelocation,
+        afterClear,
+        or(
+          lt(messages.createdAt, target.createdAt),
+          and(eq(messages.createdAt, target.createdAt), lt(messageRowid, target.rowid)),
+        ),
+      ),
+    )
+    .orderBy(desc(messages.createdAt), desc(messageRowid))
+    .limit(1);
+  if (!latestBoundary || latestBoundary.intactParkedReturn === 1) {
+    return { rebuild: false };
+  }
+
+  const usersAfterBoundary = await db
+    .select({
+      rowid: messageRowid,
+      createdAt: messages.createdAt,
+      clientId: messages.clientId,
+      content: messages.content,
+      agentMeta: messages.agentMeta,
+    })
+    .from(messages)
+    .where(
+      and(
+        eq(messages.sessionId, sessionId),
+        eq(messages.role, 'user'),
+        isNull(messages.rewindAt),
+        or(
+          gt(messages.createdAt, latestBoundary.createdAt),
+          and(eq(messages.createdAt, latestBoundary.createdAt), gt(messageRowid, latestBoundary.rowid)),
+        ),
+        or(
+          lt(messages.createdAt, target.createdAt),
+          and(eq(messages.createdAt, target.createdAt), lt(messageRowid, target.rowid)),
+        ),
+      ),
+    )
+    .orderBy(asc(messages.createdAt), asc(messageRowid));
+  if (
+    usersAfterBoundary.some((row) =>
+      isEditableVisibleUserRow({
+        role: 'user',
+        clientId: row.clientId,
+        content: row.content,
+        agentMeta: row.agentMeta,
+      }),
+    )
+  ) {
+    return { rebuild: false };
+  }
+
+  if (
+    agentKind === 'pi' &&
+    latestBoundary.consumed === 1 &&
+    usersAfterBoundary.some((row) => isMainThreadUserRow(row) && hasLinkedPiUserEntry(row))
+  ) {
+    return { rebuild: false };
+  }
+
+  const earliestHiddenMainThreadUser = usersAfterBoundary.find((row) => isMainThreadUserRow(row));
+  const hasExplicitSourceReplay =
+    latestBoundary.consumed === 1 &&
+    ((typeof latestBoundary.sourceUserClientId === 'string' && latestBoundary.sourceUserClientId.length > 0) ||
+      (latestBoundary.role === 'context_rebuild' && latestBoundary.boundaryReason === 'native-session-recovery') ||
+      (latestBoundary.role === 'agent_switch' && latestBoundary.hasSwitchReplayMeta === 1));
+  const hasConsumedHiddenUser = latestBoundary.consumed === 1 && Boolean(earliestHiddenMainThreadUser);
+  let hasUnattributedReplayAssistantAfterBoundary = false;
+  if (latestBoundary.consumed === 1) {
+    const replayOutputs = await db
+      .select({
+        rowid: messageRowid,
+        createdAt: messages.createdAt,
+        role: messages.role,
+        content: sql<string>`CASE WHEN ${messages.role} = 'assistant' THEN ${messages.content} ELSE '' END`,
+        agentMeta: messages.agentMeta,
+      })
+      .from(messages)
+      .where(
+        and(
+          eq(messages.sessionId, sessionId),
+          isNull(messages.rewindAt),
+          sql`${messages.role} IN ('assistant', 'tool_use', 'tool_result', 'thinking')`,
+          or(
+            gt(messages.createdAt, latestBoundary.createdAt),
+            and(eq(messages.createdAt, latestBoundary.createdAt), gt(messageRowid, latestBoundary.rowid)),
+          ),
+          or(
+            lt(messages.createdAt, target.createdAt),
+            and(eq(messages.createdAt, target.createdAt), lt(messageRowid, target.rowid)),
+          ),
+        ),
+      )
+      .orderBy(asc(messages.createdAt), asc(messageRowid));
+    if (replayOutputs.some((row) => isNativeTurnOutputRow(row, liveSdkSessionId))) {
+      return { rebuild: false };
+    }
+    if (agentKind === 'codex' && liveSdkSessionId) {
+      const lastUserAfterBoundary = usersAfterBoundary.at(-1);
+      for (let i = replayOutputs.length - 1; i >= 0; i -= 1) {
+        const row = replayOutputs[i]!;
+        const failedTurnId = readLiveCodexFailedSamplingTurnId(row, liveSdkSessionId);
+        if (!failedTurnId) continue;
+        const hasLaterUser = Boolean(
+          lastUserAfterBoundary &&
+            (lastUserAfterBoundary.createdAt > row.createdAt ||
+              (lastUserAfterBoundary.createdAt === row.createdAt &&
+                lastUserAfterBoundary.rowid > row.rowid)),
+        );
+        return hasLaterUser
+          ? { rebuild: false }
+          : {
+              rebuild: false,
+              retainedCodexAnchor: { sdkSessionId: liveSdkSessionId, lastTurnId: failedTurnId },
+            };
+      }
+    }
+    hasUnattributedReplayAssistantAfterBoundary = replayOutputs.some((row) =>
+      isUnattributedReplayAssistantRow(row),
+    );
+  }
+
+  const priorUsers = await db
+    .select({
+      rowid: messageRowid,
+      createdAt: messages.createdAt,
+      agentMeta: messages.agentMeta,
+    })
+    .from(messages)
+    .where(
+      and(
+        eq(messages.sessionId, sessionId),
+        eq(messages.role, 'user'),
+        isNull(messages.rewindAt),
+        afterClear,
+        or(
+          lt(messages.createdAt, latestBoundary.createdAt),
+          and(eq(messages.createdAt, latestBoundary.createdAt), lt(messageRowid, latestBoundary.rowid)),
+        ),
+      ),
+    )
+    .orderBy(desc(messages.createdAt), desc(messageRowid))
+    .limit(latestBoundary.consumed === 1 && latestBoundary.fallbackNativeHistory === 1 ? 20 : 1);
+  if (priorUsers.length === 0) {
+    return { rebuild: false };
+  }
+
+  let hasFallbackSwitchSourceReplay = false;
+  if (
+    latestBoundary.consumed === 1 &&
+    latestBoundary.fallbackNativeHistory === 1 &&
+    !hasExplicitSourceReplay &&
+    !hasConsumedHiddenUser &&
+    !hasUnattributedReplayAssistantAfterBoundary
+  ) {
+    const latestPriorMainUser = priorUsers.find((row) => isMainThreadUserRow(row));
+    if (latestPriorMainUser) {
+      const priorAssistants = await db
+        .select({
+          role: messages.role,
+          content: messages.content,
+          agentMeta: messages.agentMeta,
+        })
+        .from(messages)
+        .where(
+          and(
+            eq(messages.sessionId, sessionId),
+            eq(messages.role, 'assistant'),
+            isNull(messages.rewindAt),
+            or(
+              gt(messages.createdAt, latestPriorMainUser.createdAt),
+              and(
+                eq(messages.createdAt, latestPriorMainUser.createdAt),
+                gt(messageRowid, latestPriorMainUser.rowid),
+              ),
+            ),
+            or(
+              lt(messages.createdAt, latestBoundary.createdAt),
+              and(
+                eq(messages.createdAt, latestBoundary.createdAt),
+                lt(messageRowid, latestBoundary.rowid),
+              ),
+            ),
+          ),
+        );
+      hasFallbackSwitchSourceReplay = !priorAssistants.some((row) =>
+        isCompletedMainThreadAssistantRow(row),
+      );
+    }
+  }
+
+  const hasConsumedSourceReplay =
+    hasExplicitSourceReplay ||
+    hasUnattributedReplayAssistantAfterBoundary ||
+    hasFallbackSwitchSourceReplay;
+
+  if (
+    (agentKind === 'pi' || agentKind === 'codex') &&
+    (hasConsumedSourceReplay || hasConsumedHiddenUser) &&
+    liveSdkSessionId
+  ) {
+    if (agentKind === 'pi') {
+      const probe = await readPiActiveBranchUserEntryIds(makerSession);
+      if (probe.status !== 'ok') {
+        throw rewindError(
+          'REWIND_UNSUPPORTED_HISTORY',
+          'Unable to inspect live Pi session history before rewind',
+        );
+      }
+      if (probe.entryIds.length > 0) {
+        const tailTurns = await loadTailUserTurns(sessionId, target);
+        if (hasRetainedPiNativeUserBeforeTail(probe.entryIds, tailTurns.length, target.agentMeta)) {
+          return { rebuild: false };
+        }
+      }
+    } else {
+      const probe = await readCodexActiveNativeTurns(makerSession);
+      if (probe.status !== 'ok') {
+        throw rewindError(
+          'REWIND_UNSUPPORTED_HISTORY',
+          'Unable to inspect live Codex session history before rewind',
+        );
+      }
+      const tailRows = await db
+        .select({
+          role: messages.role,
+          content: sql<string>`CASE WHEN ${messages.role} = 'assistant' THEN ${messages.content} ELSE '' END`,
+          agentMeta: messages.agentMeta,
+        })
+        .from(messages)
+        .where(
+          and(
+            eq(messages.sessionId, sessionId),
+            isNull(messages.rewindAt),
+            sql`${messages.role} IN ('assistant', 'tool_use', 'tool_result', 'thinking')`,
+            or(
+              gt(messages.createdAt, target.createdAt),
+              and(eq(messages.createdAt, target.createdAt), gte(messageRowid, target.rowid)),
+            ),
+          ),
+        );
+      const tailKnownTurnIds = collectCodexRowTurnIds(tailRows, liveSdkSessionId);
+      const resolution = resolveRetainedCodexTurnBeforeTarget(probe.turns, target.createdAt, {
+        tailKnownTurnIds,
+        ...(latestBoundary.boundaryResumed === 1
+          ? {
+              minRetainedStartedAtSec: Math.floor(latestBoundary.createdAt / 1000),
+              excludeMinRetainedSecond: true,
+            }
+          : {}),
+      });
+      if (resolution.status === 'ambiguous') {
+        throw rewindError(
+          'REWIND_UNSUPPORTED_HISTORY',
+          'Unable to determine Codex native turn cutoff before rewind',
+        );
+      }
+      if (resolution.status === 'retained' && resolution.lastTurnId) {
+        return {
+          rebuild: false,
+          retainedCodexAnchor: {
+            sdkSessionId: liveSdkSessionId,
+            lastTurnId: resolution.lastTurnId,
+            ...(resolution.tailTurnsToDrop !== undefined
+              ? { tailTurnsToDrop: resolution.tailTurnsToDrop }
+              : {}),
+          },
+        };
+      }
+    }
+  }
+
+  return { rebuild: true };
 }
 
 async function targetHasNewerVisibleUserMessage(
@@ -138,6 +833,7 @@ interface RewindContext {
   assistantUuid?: string;
   userUuid?: string;
   tailTurnsToDrop?: number;
+  retainedCodexAnchor?: { sdkSessionId: string; lastTurnId: string; tailTurnsToDrop?: number };
   queuedBatchMessages?: RewindBatchMessage[];
   codexUserMessages?: CodexRewindUserMessage[];
   preserveMessageUuid?: string;
@@ -151,13 +847,6 @@ export interface RewindBatchMessage {
   content: string;
 }
 export type RewindPreviewResult = RewindFilesResult & { queuedBatchMessages?: RewindBatchMessage[] };
-
-function readQueuedBatchHead(agentMeta: string | null): string | undefined {
-  try {
-    const value: unknown = JSON.parse(agentMeta ?? 'null')?.queuedBatchHeadClientId;
-    return typeof value === 'string' && value.length > 0 ? value : undefined;
-  } catch { return undefined; }
-}
 
 function batchVisibleContent(content: string): string {
   try { return extractPlainText(JSON.parse(content)); }
@@ -336,7 +1025,20 @@ export async function loadRewindContext(
     )
     .limit(1);
 
-  if (agentKind === 'acp' || detachedResetEngine || boundaryAfterTarget) {
+  const boundaryCheck: NativeBoundaryRewindCheck =
+    !detachedResetEngine && !boundaryAfterTarget && (agentKind === 'codex' || agentKind === 'pi')
+      ? await rewindsFirstVisibleUserAfterNativeBoundary(
+          sessionId,
+          target,
+          boundaryRole,
+          agentKind,
+          activeSdkSessionId(makerSession?.sdkSessionId),
+          makerSession,
+        )
+      : { rebuild: false };
+  const rewindsAfterNativeBoundary = boundaryCheck.rebuild;
+
+  if (agentKind === 'acp' || detachedResetEngine || boundaryAfterTarget || rewindsAfterNativeBoundary) {
     const tailTurns = await loadTailUserTurns(sessionId, target);
     const targetStillVisible = tailTurns.some((row) => row.rowid === target.rowid);
     if (!targetStillVisible) {
@@ -344,7 +1046,7 @@ export async function loadRewindContext(
     }
     const codexUserMessages = tailTurns.map((row) => ({ clientId: row.clientId, createdAt: row.createdAt }));
     log.debug(
-      `[rewind] native context rebuild agent=${agentKind} sessionId=${sessionId.slice(0, 8)} clientId=${clientId} target.createdAt=${target.createdAt} tailTurns=${tailTurns.length} crossesNativeBoundary=${Boolean(boundaryAfterTarget)} detached=${detached}`,
+      `[rewind] native context rebuild agent=${agentKind} sessionId=${sessionId.slice(0, 8)} clientId=${clientId} target.createdAt=${target.createdAt} tailTurns=${tailTurns.length} crossesNativeBoundary=${Boolean(boundaryAfterTarget)} rewindsAfterNativeBoundary=${rewindsAfterNativeBoundary} detached=${detached}`,
     );
     return {
       targetCreatedAt: target.createdAt,
@@ -378,7 +1080,8 @@ export async function loadRewindContext(
       targetClientId: target.clientId,
       ...(queuedBatchMessages ? { queuedBatchMessages } : {}),
       agentKind,
-      tailTurnsToDrop: tailTurns.length,
+      tailTurnsToDrop: boundaryCheck.retainedCodexAnchor?.tailTurnsToDrop ?? tailTurns.length,
+      ...(boundaryCheck.retainedCodexAnchor ? { retainedCodexAnchor: boundaryCheck.retainedCodexAnchor } : {}),
       codexUserMessages,
     };
   }
@@ -654,7 +1357,7 @@ async function assertClearGenerationUnchanged(
 async function loadCodexRewindNativeBoundary(
   ports: RewindOrchestrationPorts,
   sessionId: string,
-  ctx: Pick<RewindContext, 'targetCreatedAt' | 'targetRowid'>,
+  ctx: Pick<RewindContext, 'targetCreatedAt' | 'targetRowid' | 'retainedCodexAnchor'>,
   liveSdkSessionId: string | undefined,
 ): Promise<{
   sdkSessionId?: string;
@@ -692,7 +1395,9 @@ async function loadCodexRewindNativeBoundary(
     .orderBy(desc(messages.createdAt), desc(messageRowid))
     .limit(200);
   const rows = [...recent].reverse();
-  const lastTurnId = resolveCodexTurnAnchor(rows, sdkSessionId);
+  const retainedLastTurnId =
+    ctx.retainedCodexAnchor?.sdkSessionId === sdkSessionId ? ctx.retainedCodexAnchor.lastTurnId : undefined;
+  const lastTurnId = resolveCodexTurnAnchor(rows, sdkSessionId) ?? retainedLastTurnId;
   if (lastTurnId) return { sdkSessionId, lastTurnId, expectedClearedAt: clearedAt };
   const forkAtTimestampMs = resolveCodexForkEventTimestamp(rows);
   if (forkAtTimestampMs !== undefined) return { sdkSessionId, forkAtTimestampMs, expectedClearedAt: clearedAt };

@@ -209,24 +209,30 @@ class HistoryCollector {
           if (data.stage === 'final' && text.trim()) this.messages.push({ role: 'thinking', text });
           break;
         case 'tool_use': {
+          const isPatch = data.acpInputPatch === true;
+          const isSnapshot = data.runtimeActivity === 'snapshot';
           const { acpInputPatch: _patch, runtimeActivity: _activity, ...content } = data;
           const toolUseId = String(data.toolUseId);
-          const known = this.toolUses.get(toolUseId);
+          const known = (isPatch || isSnapshot) ? this.toolUses.get(toolUseId) : undefined;
           if (known) {
             known.content = content;
             break;
           }
+          if (isPatch) break;
           const message = { role: 'tool_use' as const, toolUseId, content };
           this.toolUses.set(toolUseId, message);
           this.messages.push(message);
           break;
         }
-        case 'tool_result_full':
+        case 'tool_result_full': {
+          const toolUseId = String(data.toolUseId);
+          this.toolUses.delete(toolUseId);
           this.messages.push({
-            role: 'tool_result', toolUseId: String(data.toolUseId),
+            role: 'tool_result', toolUseId,
             text: typeof data.fullText === 'string' ? data.fullText : '', isError: data.isError === true,
           });
           break;
+        }
         default:
       }
     }

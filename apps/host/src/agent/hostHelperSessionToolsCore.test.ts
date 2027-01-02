@@ -366,7 +366,7 @@ async function setupSessionToolsFixture(context: test.TestContext, options?: { w
     };
   };
 
-  return { sqlite, projectA, projectB, state, openRuntime };
+  return { sqlite, projectA, projectB, state, openRuntime, worktreeLifecycle };
 }
 
 test('cindy_helper session lifecycle tools rename, archive, complete, pin, snooze, delete, move, tag, and create worktree', async context => {
@@ -604,6 +604,10 @@ test('enforces guest, profileHold, account-switch, and unwired rejections for se
   })).ok, false);
   assert.equal((await guestCall('archive_sessions', { session_ids: ['idle-task'] })).ok, false);
   assert.equal((await guestCall('delete_session', { session_id: 'idle-task' })).ok, false);
+  const guestWorktree = await guestCall('create_task_worktree', { repo_dir: f.projectA });
+  assert.equal(guestWorktree.ok, false, JSON.stringify(guestWorktree));
+  assert.equal(guestWorktree.errorCode, 'PERMISSION_DENIED');
+  assert.equal(f.state.worktreeChanges.length, 0);
   assert.equal((await guestCall('create_task_tag', { name: 'GuestTag', color: 'blue' })).ok, false);
   assert.equal((await guestCall('list_task_tags', {})).ok, false);
 
@@ -673,4 +677,151 @@ test('create_task_worktree forwards sparse_profile, returns it in the receipt, a
 
   const mismatch = await call('create_task_worktree', { repo_dir: f.projectA, sparse_profile: 'server' });
   assert.equal(mismatch.ok, false, JSON.stringify(mismatch));
+});
+
+test('create_task_worktree isolates concurrent base_ref and repo_dir mismatches while deduplicating identical normalized requests', async context => {
+  const f = await setupSessionToolsFixture(context);
+  execFileSync('git', ['-C', f.projectA, 'checkout', '-qb', 'qa-base-alpha'], { stdio: 'ignore' });
+  fs.writeFileSync(path.join(f.projectA, 'alpha-marker.txt'), 'alpha\n');
+  execFileSync('git', ['-C', f.projectA, 'add', '.'], { stdio: 'ignore' });
+  execFileSync('git', ['-C', f.projectA, '-c', 'user.email=t@example.invalid', '-c', 'user.name=T', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'alpha'], { stdio: 'ignore' });
+  execFileSync('git', ['-C', f.projectA, 'checkout', '-q', 'main'], { stdio: 'ignore' });
+
+  execFileSync('git', ['init', '-b', 'main'], { cwd: f.projectB, stdio: 'ignore' });
+  execFileSync('git', ['config', 'user.email', 'test@example.invalid'], { cwd: f.projectB, stdio: 'ignore' });
+  execFileSync('git', ['config', 'user.name', 'Test'], { cwd: f.projectB, stdio: 'ignore' });
+  fs.writeFileSync(path.join(f.projectB, 'repo-b-marker.txt'), 'beta\n');
+  execFileSync('git', ['add', '.'], { cwd: f.projectB, stdio: 'ignore' });
+  execFileSync('git', ['commit', '-m', 'init-b'], { cwd: f.projectB, stdio: 'ignore' });
+
+  const callerCall = f.openRuntime('caller-task');
+  const [defaultBase, alphaBase] = await Promise.all([
+    callerCall('create_task_worktree', { repo_dir: f.projectA }),
+    callerCall('create_task_worktree', { repo_dir: f.projectA, base_ref: 'qa-base-alpha' }),
+  ]);
+  assert.equal(defaultBase.ok, true, JSON.stringify(defaultBase));
+  assert.equal(defaultBase.created, true);
+  assert.equal(defaultBase.source_branch, 'main');
+  assert.equal(alphaBase.ok, false, JSON.stringify(alphaBase));
+  assert.equal(alphaBase.errorCode, 'WORKTREE_UNAVAILABLE');
+
+  const sequentialMismatchBase = await callerCall('create_task_worktree', { repo_dir: f.projectA, base_ref: 'qa-base-alpha' });
+  assert.equal(sequentialMismatchBase.ok, false, JSON.stringify(sequentialMismatchBase));
+  assert.equal(sequentialMismatchBase.errorCode, 'WORKTREE_UNAVAILABLE');
+
+  const sequentialReuse = await callerCall('create_task_worktree', { repo_dir: f.projectA });
+  assert.equal(sequentialReuse.ok, true, JSON.stringify(sequentialReuse));
+  assert.equal(sequentialReuse.created, false);
+  assert.equal(sequentialReuse.worktree_path, defaultBase.worktree_path);
+
+  const idleCall = f.openRuntime('idle-task');
+  const [repoA, repoB, duplicateA] = await Promise.all([
+    idleCall('create_task_worktree', { repo_dir: f.projectA }),
+    idleCall('create_task_worktree', { repo_dir: f.projectB }),
+    idleCall('create_task_worktree', { repo_dir: f.projectA }),
+  ]);
+  assert.equal(repoA.ok, true, JSON.stringify(repoA));
+  assert.equal(repoA.created, true);
+  assert.equal(repoA.base_repo, f.projectA);
+  assert.equal(repoB.ok, false, JSON.stringify(repoB));
+  assert.equal(repoB.errorCode, 'WORKTREE_UNAVAILABLE');
+  assert.deepEqual(duplicateA, repoA);
+
+  const sequentialMismatchRepo = await idleCall('create_task_worktree', { repo_dir: f.projectB });
+  assert.equal(sequentialMismatchRepo.ok, false, JSON.stringify(sequentialMismatchRepo));
+  assert.equal(sequentialMismatchRepo.errorCode, 'WORKTREE_UNAVAILABLE');
+
+  const bound = await idleCall('create_task_worktree', { repo_dir: f.projectA });
+  assert.equal(bound.ok, true, JSON.stringify(bound));
+  assert.equal(bound.created, false);
+  assert.equal(bound.worktree_path, repoA.worktree_path);
+  assert.deepEqual(f.state.worktreeChanges.filter(id => id === 'idle-task'), ['idle-task']);
+
+  const pinnedCall = f.openRuntime('pinned-task');
+  const [sameFirst, sameSecond] = await Promise.all([
+    pinnedCall('create_task_worktree', { repo_dir: f.projectA, base_ref: 'qa-base-alpha' }),
+    pinnedCall('create_task_worktree', { repo_dir: `${f.projectA}${path.sep}`, base_ref: ' qa-base-alpha ' }),
+  ]);
+  assert.equal(sameFirst.ok, true, JSON.stringify(sameFirst));
+  assert.equal(sameSecond.ok, true, JSON.stringify(sameSecond));
+  assert.equal(sameSecond.worktree_path, sameFirst.worktree_path);
+  assert.equal(sameFirst.source_branch, 'qa-base-alpha');
+  assert.equal(fs.existsSync(path.join(sameFirst.worktree_path, 'alpha-marker.txt')), true);
+
+  const busyCall = f.openRuntime('busy-task');
+  const waitingCall = f.openRuntime('waiting-task');
+  const [busyAlpha, waitingB] = await Promise.all([
+    busyCall('create_task_worktree', { repo_dir: f.projectA, base_ref: 'qa-base-alpha' }),
+    waitingCall('create_task_worktree', { repo_dir: f.projectB }),
+  ]);
+  assert.equal(busyAlpha.ok, true, JSON.stringify(busyAlpha));
+  assert.equal(busyAlpha.source_branch, 'qa-base-alpha');
+  assert.equal(fs.existsSync(path.join(busyAlpha.worktree_path, 'alpha-marker.txt')), true);
+  assert.equal(waitingB.ok, true, JSON.stringify(waitingB));
+  assert.equal(fs.existsSync(path.join(waitingB.worktree_path, 'repo-b-marker.txt')), true);
+  assert.notEqual(busyAlpha.worktree_path, waitingB.worktree_path);
+});
+
+test('create_task_worktree reuses concurrent implicit and explicit requests targeting the same default repo', async t => {
+  const f = await setupSessionToolsFixture(t);
+
+  const call1 = f.openRuntime('idle-task');
+  const [implicitFirst, explicitSecond] = await Promise.all([
+    call1('create_task_worktree', {}),
+    call1('create_task_worktree', { repo_dir: f.projectA }),
+  ]);
+  assert.equal(implicitFirst.ok, true, JSON.stringify(implicitFirst));
+  assert.equal(explicitSecond.ok, true, JSON.stringify(explicitSecond));
+  assert.equal(explicitSecond.worktree_path, implicitFirst.worktree_path);
+  assert.deepEqual(f.state.worktreeChanges.filter(id => id === 'idle-task'), ['idle-task']);
+
+  const call2 = f.openRuntime('pinned-task');
+  const [explicitFirst, implicitSecond] = await Promise.all([
+    call2('create_task_worktree', { repo_dir: f.projectA }),
+    call2('create_task_worktree', {}),
+  ]);
+  assert.equal(explicitFirst.ok, true, JSON.stringify(explicitFirst));
+  assert.equal(implicitSecond.ok, true, JSON.stringify(implicitSecond));
+  assert.equal(implicitSecond.worktree_path, explicitFirst.worktree_path);
+  assert.deepEqual(f.state.worktreeChanges.filter(id => id === 'pinned-task'), ['pinned-task']);
+
+  const call3 = f.openRuntime('busy-task');
+  const [implicitA, explicitB] = await Promise.all([
+    call3('create_task_worktree', {}),
+    call3('create_task_worktree', { repo_dir: f.projectB }),
+  ]);
+  assert.equal(implicitA.ok, true, JSON.stringify(implicitA));
+  assert.equal(explicitB.ok, false, JSON.stringify(explicitB));
+  assert.equal(explicitB.errorCode, 'WORKTREE_UNAVAILABLE');
+
+  const call4 = f.openRuntime('waiting-task');
+  const [implicitOk, unknownDir, sparseReq] = await Promise.all([
+    call4('create_task_worktree', {}),
+    call4('create_task_worktree', { repo_dir: path.join(f.projectA, '..__missing_repo__') }),
+    call4('create_task_worktree', { repo_dir: f.projectA, sparse_profile: 'docs-only' }),
+  ]);
+  assert.equal(implicitOk.ok, true, JSON.stringify(implicitOk));
+  assert.equal(unknownDir.ok, false, JSON.stringify(unknownDir));
+  assert.equal(unknownDir.errorCode, 'WORKTREE_UNAVAILABLE');
+  assert.equal(sparseReq.ok, false, JSON.stringify(sparseReq));
+  assert.equal(sparseReq.errorCode, 'WORKTREE_UNAVAILABLE');
+});
+
+test('create_task_worktree returns structured error when concurrent reuse detect throws', async t => {
+  const f = await setupSessionToolsFixture(t);
+  let detectCalls = 0;
+  const origDetect = f.worktreeLifecycle.detect.bind(f.worktreeLifecycle);
+  f.worktreeLifecycle.detect = async (cwd: string) => {
+    detectCalls += 1;
+    if (detectCalls === 2) throw new Error('network drive timeout');
+    return origDetect(cwd);
+  };
+  const call = f.openRuntime('idle-task');
+  const [first, second] = await Promise.all([
+    call('create_task_worktree', {}),
+    call('create_task_worktree', { repo_dir: f.projectA }),
+  ]);
+  assert.equal(first.ok, true, JSON.stringify(first));
+  assert.equal(second.ok, false, JSON.stringify(second));
+  assert.equal(typeof second.errorCode, 'string');
 });

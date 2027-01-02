@@ -11,6 +11,7 @@ import {
   mobileAgentNetSharedTaskTransportBlocker,
   mobileAgentNetSharedTaskTransportPolicy,
   requestMobileAgentNetSharedTask,
+  retryMobileAgentNetSharedTask,
 } from './agentNetSharing';
 import { endSharedTaskAccess } from './remoteAccessTargets';
 
@@ -45,6 +46,7 @@ export function useSharedTaskApi() {
       transportPolicy: MOBILE_VISUAL_MOCK_ENABLED
         ? undefined
         : mobileAgentNetSharedTaskTransportPolicy,
+      retryHost: MOBILE_VISUAL_MOCK_ENABLED ? undefined : retryMobileAgentNetSharedTask,
       async leave(sharedTaskId: string) {
         const left = await api.leave(sharedTaskId);
         endSharedTaskAccess(sharedTaskId);

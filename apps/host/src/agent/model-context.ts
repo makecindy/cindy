@@ -1,4 +1,4 @@
-import type { Catalog } from '@cindy/model-providers';
+import type { Catalog, CatalogModel } from '@cindy/model-providers';
 
 import { getActiveCatalog, getActiveCatalogWithCodexModels, getActiveCatalogWithClaudeModels } from '../../../desktop/src/main/maker-host/active-catalog.js';
 import { filterLegacyGptContextProfiles } from '../../../desktop/src/main/maker-host/legacy-context-profiles.js';
@@ -23,6 +23,8 @@ export function createHostModelContext(ports: {
   hasCodexOAuthLogin(): boolean;
   codexAccountState(providerId: string): { authenticated: boolean };
   projectCatalog?(catalog: Catalog): Catalog;
+  readSubscriptionPoolCodexModels?: (providerId?: string, options?: { includeBoundAccounts?: boolean; includeLastConfirmed?: boolean }) => readonly CatalogModel[] | null;
+  readSubscriptionPoolClaudeModels?: (providerId?: string, options?: { includeBoundAccounts?: boolean; includeLastConfirmed?: boolean }) => readonly CatalogModel[] | null;
   check?(): void;
 }): HostModelContext {
   const check = ports.check ?? (() => {});
@@ -34,7 +36,8 @@ export function createHostModelContext(ports: {
     });
     const catalog = projectSubscriptionPoolCatalog(base, { readPool, codexAccountState: ports.codexAccountState,
       getActiveCatalogWithCodexModels, getActiveCatalogWithClaudeModels, readMergedProviderAccount, accountProviderId, readProviderBoundAccountIds,
-      readSubscriptionPoolCodexModels: () => null, readSubscriptionPoolClaudeModels: () => null }, routing);
+      readSubscriptionPoolCodexModels: ports.readSubscriptionPoolCodexModels ?? (() => null),
+      readSubscriptionPoolClaudeModels: ports.readSubscriptionPoolClaudeModels ?? (() => null) }, routing);
     return routing ? catalog : filterLegacyGptContextProfiles(catalog);
   };
   setGuestProviderModelCatalogReader(() => readCatalog(true));

@@ -139,7 +139,7 @@ export async function checkSshDirectoryLocation(
       throw new SshDirectoryWriteUnavailableError('unavailable');
     }
     const local = platform === 'win32' ? await prepareWindowsVolumeCheck(initial)
-      : (chains: LocationChains) => directoryChainsAreLocal(chains, platform);
+      : (chains: LocationChains) => directoryChainsAreLocal(chains, platform, { isolateFirstChain: sshDirExists });
     const verify = (chains: LocationChains) => {
       const [ssh, profile, state] = chains;
       if (!local(chains) || (sshDirExists && [state, profile].some(chain => chain.some(dir => sameDirectory(dir, ssh[0]))))) {

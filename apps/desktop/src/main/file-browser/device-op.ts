@@ -37,6 +37,7 @@ import { openSharedTaskPathScope } from '../device-link/sharedTaskPathScope.js';
 import { getSafeDataOwnerPushStamp } from '../device-link/broadcast-tap.js';
 import * as subscriptions from '../device-link/subscriptions.js';
 import { getRipgrepBinaryPath } from '../maker-host/runtime-configs.js';
+import { watchPath } from '../pathWatch.js';
 import { getRemoteFileBrowser } from './remote-deps.js';
 import {
   admitGuestFileOp,
@@ -509,7 +510,7 @@ async function onFsWatchSubscribedInner(workdir: string, token: symbol): Promise
         if (!fsWatchDesired.has(workdir)) return;
         const payload = watchDir === workdir ? event : { ...event, workdir };
         pushToTopicSubscribers(FILE_BROWSER_EVENT_CHANNEL, payload, ownerStamp);
-      });
+      }, watchPath);
       localWatch = { manager, watchDir, ownerStamp };
       localWatchHandles.set(workdir, localWatch);
     }
@@ -532,6 +533,7 @@ async function onFsWatchSubscribedInner(workdir: string, token: symbol): Promise
       log.info('device fs-watch started (local)', { workdir: activeLocalWatch.watchDir });
     } catch (err) {
       localWatchWorkdirs.delete(workdir);
+      activeLocalWatch.manager.stop(activeLocalWatch.watchDir);
       if (localWatchHandles.get(workdir) === activeLocalWatch) {
         localWatchHandles.delete(workdir);
       }
@@ -626,11 +628,9 @@ async function onFsWatchSubscribedInner(workdir: string, token: symbol): Promise
 function onFsWatchReleased(workdir: string): void {
   fsWatchDesired.delete(workdir);
   const localWatch = localWatchHandles.get(workdir);
-  if (localWatchWorkdirs.has(workdir) || !fsWatchStarting.has(workdir)) {
-    if (localWatch) {
-      localWatchHandles.delete(workdir);
-      localWatch.manager.stop(localWatch.watchDir);
-    }
+  if (localWatch) {
+    localWatchHandles.delete(workdir);
+    localWatch.manager.stop(localWatch.watchDir);
   }
   if (localWatchWorkdirs.delete(workdir)) {
     log.info('device fs-watch stopped (local)', { workdir });

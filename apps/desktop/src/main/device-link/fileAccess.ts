@@ -33,6 +33,8 @@ type Invoke = Parameters<typeof tryPeerFile>[2];
 type LocalFileResult = DeviceFileResult & { path: string; preview?: boolean; dispose(): Promise<void> };
 const latestFiles = new Map<string, { url: string; metadata: DeviceFileResult }>();
 const playbackStreams = new Map<string, PeerStreamFileResult>();
+const fileReadPeers = new Map<string, { expiresAt: number; current(): boolean }>();
+const FILE_READ_CAPABILITY_TTL_MS = 30_000;
 let latestOwner = '';
 export function readRemoteDeviceFile(
   device: string,
@@ -56,6 +58,8 @@ export function readRemoteDeviceFile(
     fallback?: () => Promise<DeviceFileResult>;
     assertCacheCurrent?: () => void;
     yieldsToReads?: boolean;
+    scheduleRevalidation?: (revalidate: () => Promise<void>) => void;
+    beforeRetainDownload?: () => void;
   } = {},
 ) {
   const normalizedPreview = options.preview ? parseFilePeerPreview(options.preview) : undefined;
@@ -63,7 +67,7 @@ export function readRemoteDeviceFile(
   const assertCacheCurrent = options.assertCacheCurrent ?? captureRemoteMediaCacheValidity();
   const isCurrent = captureFilePeerScope(device);
   const scope = activeOwnerScopeKey();
-  if (latestOwner !== scope) { latestFiles.clear(); playbackStreams.clear(); latestOwner = scope; }
+  if (latestOwner !== scope) { latestFiles.clear(); playbackStreams.clear(); fileReadPeers.clear(); latestOwner = scope; }
   const checkVideo = () => {
     if (!isCurrent() || options.signal?.aborted) throw new Error('FILE_PEER_CANCELLED');
     assertCacheCurrent();
@@ -105,13 +109,14 @@ export function readRemoteDeviceFile(
       throw new Error('FILE_PEER_CANCELLED');
     return rawInvoke(target, channel, args);
   };
-  const fetch = async (prepareOnly: boolean, metadataOnly = false, thumbnail = false): Promise<DeviceFileResult> => {
+  const fetch = async (prepareOnly: boolean, metadataOnly = false, thumbnail = false, startImage = false): Promise<DeviceFileResult> => {
     const response = await invoke(device, DL_MEDIA_FETCH_CHANNEL, [
       {
         url,
         prepareOnly,
         ...(metadataOnly && !isSharedTaskPeer(device) ? { metadataOnly: true } : {}),
         ...(thumbnail ? { thumbnail: true } : {}),
+        ...(startImage ? { mediaStart: 'image' } : {}),
         ...(options.skipCache ? { skipCache: true } : {}),
       },
     ]);
@@ -120,6 +125,12 @@ export function readRemoteDeviceFile(
       throw new Error(`${error?.code ?? 'FILE_READ_FAILED'}: ${error?.message ?? ''}`);
     }
     return response.result as DeviceFileResult;
+  };
+  const storeInline = async (result: DeviceFileResult) => {
+    const { remoteFileVersionCache } = await import('./remoteFileVersionCache');
+    if (options.signal?.aborted || !isCurrent()) return;
+    await remoteFileVersionCache(device, url, { ...result, assertCacheCurrent })
+      ?.put(Buffer.from(result.inlineBase64!, 'base64'));
   };
   const fallback = !isSharedTaskPeer(device) && options.fallback
     ? options.fallback
@@ -151,6 +162,7 @@ export function readRemoteDeviceFile(
           const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-file-peer-'));
           try {
             const file = path.join(directory, 'file');
+            options.beforeRetainDownload?.();
             await downloadToFile(result.ossKey, file, undefined, undefined, options.signal);
             if (!isCurrent() || options.signal?.aborted) return;
             if ((await fs.stat(file)).size !== result.size) return;
@@ -160,6 +172,7 @@ export function readRemoteDeviceFile(
         }
         remember(result);
       },
+      scheduleRevalidation: options.scheduleRevalidation,
     },
     inline: () => fetch(true),
     revalidate: () => fetch(true, true),
@@ -178,12 +191,7 @@ export function readRemoteDeviceFile(
         return { ossKey: '', size: bytes.length, mimeType: metadata.mimeType,
           version: metadata.version, inlineBase64: bytes.toString('base64') };
       },
-      store: async (result) => {
-        const { remoteFileVersionCache } = await import('./remoteFileVersionCache');
-        if (options.signal?.aborted || !isCurrent()) return;
-        await remoteFileVersionCache(device, url, { ...result, assertCacheCurrent })
-          ?.put(Buffer.from(result.inlineBase64!, 'base64'));
-      },
+      store: storeInline,
     },
     stream: options.stream,
     peerStream: options.playback && !isSharedTaskPeer(device) ? async metadata => {
@@ -220,25 +228,44 @@ export function readRemoteDeviceFile(
     },
     prepare: async () => {
       if (options.workdir && options.fallback) {
-        const caps = await invoke(device, 'file-browser:remote-op', [
-          { op: 'caps', workdir: options.workdir },
-        ]);
-        if (options.signal?.aborted || !isCurrent())
-          throw new Error('FILE_PEER_CANCELLED');
-        if (!caps.ok) throw new Error('FILE_CAPABILITY_FAILED');
-        if (!(caps.result as { fileRead?: boolean })?.fileRead) return fallback();
+        const ordinaryRead = options.cacheFirst === false && !options.skipCache && !normalizedPreview &&
+          !options.stream && !isScopedPeer(device) && !isSharedTaskPeer(device);
+        const known = ordinaryRead && fileReadPeers.get(device);
+        const probe = !known || known.expiresAt <= Date.now() || !known.current();
+        if (probe) {
+          const caps = await invoke(device, 'file-browser:remote-op', [
+            { op: 'caps', workdir: options.workdir },
+          ]);
+          if (options.signal?.aborted || !isCurrent()) throw new Error('FILE_PEER_CANCELLED');
+          if (!caps.ok) throw new Error('FILE_CAPABILITY_FAILED');
+          if (!(caps.result as { fileRead?: boolean })?.fileRead) return fallback();
+        }
         const reference = await invoke(device, 'file-browser:remote-op', [
           { op: 'fileUrl', workdir: options.workdir, relPath: options.relPath },
         ]);
         const file = reference.result as { ok?: boolean; url?: string; message?: string };
-        if (!reference.ok || !file?.ok || !file.url)
+        if (!reference.ok || !file?.ok || !file.url) {
+          if (known && fileReadPeers.get(device) === known) fileReadPeers.delete(device);
           throw new Error(file?.message ?? 'FILE_READ_FAILED');
+        }
+        if (ordinaryRead && probe && isCurrent()) {
+          fileReadPeers.set(device, { expiresAt: Date.now() + FILE_READ_CAPABILITY_TTL_MS, current: isCurrent });
+        }
         url = file.url;
         if (options.maxBytes !== undefined || options.previewBaseDir) {
           const bounded = new URL(url);
           if (options.previewBaseDir) bounded.searchParams.set('baseDir', options.previewBaseDir);
           if (options.maxBytes !== undefined) bounded.searchParams.set('maxBytes', String(options.maxBytes));
           url = bounded.toString();
+        }
+        if (ordinaryRead && options.maxBytes !== undefined && !latestFiles.has(cacheKey)) {
+          if (options.maxBytes <= FILE_INLINE_MAX_BYTES) return fetch(true);
+          if (options.maxBytes <= 512 * 1024 && /\.(png|jpe?g|webp|gif|avif|heic)$/i.test(options.relPath ?? '')) {
+            const image = await fetch(true, true, false, true);
+            if (image.size > FILE_INLINE_MAX_BYTES && validFileVersion(image.version) && typeof image.inlineBase64 === 'string')
+              await storeInline(image).catch(() => undefined);
+            return image;
+          }
         }
       }
       return fetch(true, true);

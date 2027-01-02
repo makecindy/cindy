@@ -151,6 +151,7 @@ interface RoomMessageFixture {
   createdAt: string;
   deleted: boolean;
   threadRootId: string | null;
+  mentions?: string[];
   replyCount?: number;
   revision?: number;
   reactions?: Array<{ emoji: string; count: number; me: boolean }>;
@@ -1108,6 +1109,206 @@ describe('Chat Server room subscription limits, pacing, error rollback, and fall
     await demoteOverflowRoom();
     await vi.advanceTimersByTimeAsync(4_500);
     expect(await readRoomRevision()).toBe(afterSwapRevision);
+  });
+
+  describe('requests for a change in a busy group', () => {
+    let muted = false;
+    async function connectLiveRooms(count: number) {
+      muted = false;
+      setupRooms(count);
+      const respond = fixture.handle.getMockImplementation()!;
+      fixture.handle.mockImplementation((route, method, body) => {
+        const reply = respond(route, method, body);
+        if (route.endsWith('/snapshot')) {
+          const snapshot = reply.body as { room: Record<string, unknown>; reads: Array<{ muted: boolean }> };
+          snapshot.room.default_notification_scope = 'mentions';
+          snapshot.reads[0]!.muted = muted;
+        }
+        return reply;
+      });
+      deps.chatHistoryStore = createMemoryHistoryStore();
+      service = withChatServer({ dispose: vi.fn() } as unknown as BotGroupChatService, deps);
+      expect((await service.listGroups()).ok).toBe(true);
+      await vi.advanceTimersByTimeAsync(2_000);
+      const socket = fixture.sockets[0]!;
+      const server = attachStrictServer(socket);
+      await vi.advanceTimersByTimeAsync(9_000);
+      fixture.handle.mockClear();
+      return { server, socket };
+    }
+    const requests = (part: string) => fixture.handle.mock.calls.map(([route]) => route).filter(route => route.includes(part));
+
+    it('does not reread the group for a message that raises no notification', async () => {
+      const { server } = await connectLiveRooms(3);
+      const room = roomsMap.get(makeRoomId(3))!;
+      appendIncomingMessage(room, 'Not for you');
+      server.pushRoomMessage(room);
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(requests('/snapshot')).toEqual([]);
+      expect(notify).not.toHaveBeenCalled();
+    });
+
+    it('confirms a mention with one read before notifying, and stays quiet when the group was muted elsewhere', async () => {
+      const { server } = await connectLiveRooms(3);
+      const room = roomsMap.get(makeRoomId(3))!;
+      const mention = () => {
+        appendIncomingMessage(room, 'For you').mentions = [SELF_ID];
+        server.pushRoomMessage(room);
+      };
+      mention();
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(notify).toHaveBeenCalledOnce();
+      expect(requests('/snapshot')).toHaveLength(1);
+      muted = true;
+      mention();
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(notify).toHaveBeenCalledOnce();
+    });
+
+    it('still notifies a mention once when catch-up reads fail but the group itself can be read', async () => {
+      const { server, socket } = await connectLiveRooms(3);
+      for (let beat = 0; beat < 2; beat += 1) {
+        await vi.advanceTimersByTimeAsync(20_000);
+        socket.emit('ping');
+      }
+      const respond = fixture.handle.getMockImplementation()!;
+      fixture.handle.mockImplementation((route, method, body) => route.startsWith('/changes?')
+        ? { status: 503, body: { error: { code: 'SERVICE_UNAVAILABLE' } } } : respond(route, method, body));
+      const room = roomsMap.get(makeRoomId(3))!;
+      appendIncomingMessage(room, 'For you').mentions = [SELF_ID];
+      server.pushRoomMessage(room);
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(notify).toHaveBeenCalledOnce();
+    });
+
+    const mentionTwice = async (server: ReturnType<typeof attachStrictServer>, room: RoomFixture) => {
+      const ids: string[] = [];
+      for (const text of ['First for you', 'Second for you']) {
+        const message = appendIncomingMessage(room, text);
+        message.mentions = [SELF_ID];
+        ids.push(message.id);
+        server.pushRoomMessage(room);
+        await vi.advanceTimersByTimeAsync(3_000);
+      }
+      return ids;
+    };
+    const expectNoRereadForOrdinaryMessage = async (server: ReturnType<typeof attachStrictServer>, room: RoomFixture) => {
+      fixture.handle.mockClear();
+      appendIncomingMessage(room, 'Not for you');
+      server.pushRoomMessage(room);
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(requests('/snapshot')).toEqual([]);
+    };
+    const rateLimit = (limited: (route: string) => boolean) => {
+      const respond = fixture.handle.getMockImplementation()!;
+      fixture.handle.mockImplementation((route, method, body) => limited(route)
+        ? { status: 429, headers: { 'retry-after': '60' }, body: { error: { code: 'RATE_LIMITED' } } } : respond(route, method, body));
+    };
+
+    it('notifies the second mention after a reconnect whose background refresh was rate limited', async () => {
+      const { socket } = await connectLiveRooms(3);
+      const room = roomsMap.get(makeRoomId(3))!;
+      rateLimit(route => route.startsWith('/conversations?'));
+      socket.close();
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(fixture.sockets).toHaveLength(2);
+      const server = attachStrictServer(fixture.sockets[1]!);
+      await vi.advanceTimersByTimeAsync(9_000);
+      expect((await service.chatServer!.thread({ groupId: room.id, rootId: room.messages[0]!.id })).ok).toBe(true);
+      const [, second] = await mentionTwice(server, room);
+      expect(notify.mock.calls.map(([event]) => event.messageId)).toEqual([second]);
+      await expectNoRereadForOrdinaryMessage(server, room);
+    });
+
+    it('notifies the second mention in a group joined while its first refresh was rate limited', async () => {
+      const { server, socket } = await connectLiveRooms(3);
+      const room = createRooms(4).get(makeRoomId(4))!;
+      roomsMap.set(room.id, room);
+      rateLimit(route => route === `/conversations/${room.id}/executions`);
+      socket.emit('message', JSON.stringify({ type: 'changes', scope: `actor:${SELF_ID}`, cursor: '1',
+        changes: [{ type: 'membership.changed', entityId: room.id, data: { actorId: SELF_ID, state: 'joined' } }] }));
+      await vi.advanceTimersByTimeAsync(1_000);
+      await service.listGroups();
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(server.activeScopes.has(`conversation:${room.id}`)).toBe(true);
+      const [, second] = await mentionTwice(server, room);
+      expect(notify.mock.calls.map(([event]) => event.messageId)).toEqual([second]);
+      await expectNoRereadForOrdinaryMessage(server, room);
+    });
+
+    it('notifies replies in a topic as soon as another device follows it, without rereading for unfollowed ones', async () => {
+      const { server, socket } = await connectLiveRooms(3);
+      const room = roomsMap.get(makeRoomId(3))!;
+      const rootId = room.messages[0]!.id;
+      const reads = [{ thread_key: 'main', read_seq: '0', following: false, muted: false, notification_scope: 'all' }];
+      const respond = fixture.handle.getMockImplementation()!;
+      fixture.handle.mockImplementation((route, method, body) => {
+        const reply = respond(route, method, body);
+        if (route.endsWith('/snapshot')) (reply.body as { reads: unknown }).reads = reads;
+        return reply;
+      });
+      const readChanged = async (cursor: string, data: Record<string, unknown>) => {
+        socket.emit('message', JSON.stringify({ type: 'changes', scope: `actor:${SELF_ID}`, cursor,
+          changes: [{ type: 'read.changed', entityId: room.id, data: { readSeq: '0', muted: false, markedUnread: false, ...data } }] }));
+        await vi.advanceTimersByTimeAsync(1_000);
+      };
+      const reply = async () => {
+        const message = appendIncomingMessage(room, 'Reply', undefined, { threadRootId: rootId });
+        server.pushRoomMessage(room);
+        await vi.advanceTimersByTimeAsync(3_000);
+        return message.id;
+      };
+      await readChanged('1', { threadRootId: null, following: false, notificationScope: 'all' });
+      fixture.handle.mockClear();
+      await reply();
+      expect(notify).not.toHaveBeenCalled();
+      expect(requests('/snapshot')).toEqual([]);
+      reads.push({ thread_key: rootId, read_seq: '0', following: true, muted: false, notification_scope: 'all' });
+      await readChanged('2', { threadRootId: rootId, following: true, notificationScope: null });
+      const followed = await reply();
+      expect(notify.mock.calls.map(([event]) => event.messageId)).toEqual([followed]);
+    });
+
+    it('refreshes only the reacted message and shows the new badge', async () => {
+      const { socket } = await connectLiveRooms(3);
+      const room = roomsMap.get(makeRoomId(3))!;
+      expect((await service.getGroup(room.id)).ok).toBe(true);
+      await vi.advanceTimersByTimeAsync(3_000);
+      fixture.handle.mockClear();
+      const message = room.messages[0]!;
+      const { reactions: _omitted, ...pushed } = message;
+      message.reactions = [{ emoji: '👍', count: 1, me: false }];
+      room.cursor += 1;
+      const change = { type: 'reaction.changed', entityId: message.id, data: { emoji: '👍', present: true, message: pushed } };
+      room.changeLog.push({ cursor: room.cursor, ...change });
+      socket.emit('message', JSON.stringify({ type: 'changes', scope: `conversation:${room.id}`, cursor: String(room.cursor), changes: [change] }));
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect((await service.listGroups()).ok).toBe(true);
+      expect(requests('/messages?')).toEqual([]);
+      const opened = await service.getGroup(room.id);
+      if (!opened.ok) throw new Error(opened.errorCode);
+      expect(opened.group.messages[0]?.reactions).toEqual([{ emoji: '👍', count: 1, me: false }]);
+      expect(requests('/snapshot')).toEqual([]);
+      expect(requests('/messages?')).toEqual([`/conversations/${room.id}/messages?limit=1&before=2`]);
+    });
+
+    it('lists idle groups without asking each unchanged group for changes', async () => {
+      const { server, socket } = await connectLiveRooms(7);
+      for (let beat = 0; beat < 4; beat += 1) {
+        await vi.advanceTimersByTimeAsync(20_000);
+        socket.emit('ping');
+      }
+      expect(fixture.sockets).toHaveLength(1);
+      const room = roomsMap.get(makeRoomId(7))!;
+      appendIncomingMessage(room, 'Only this one moved');
+      server.pushRoomMessage(room);
+      await vi.advanceTimersByTimeAsync(700);
+      fixture.handle.mockClear();
+      const listed = await service.listGroups();
+      expect(listed.ok && listed.groups).toHaveLength(7);
+      expect(requests('/changes?')).toEqual([]);
+      expect(requests('/snapshot')).toEqual([]);
+    });
   });
 });
 

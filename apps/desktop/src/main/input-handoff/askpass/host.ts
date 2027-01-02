@@ -34,7 +34,7 @@ export function askpassHelperScript(socketPath: string): string {
   const quoted = `'${socketPath.replace(/'/g, `'\\''`)}'`;
   return [
     '#!/bin/sh',
-    '# Cindy input handoff: asks the owner for the password this program needs.',
+    '# Cindy input handoff: asks the user for the password this program needs.',
     `sock=${quoted}`,
     `route="\${${INPUT_HANDOFF_ROUTE_ENV}:-}"`,
     '[ -n "$route" ] && [ -S "$sock" ] || exit 1',

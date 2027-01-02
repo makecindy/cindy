@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { REMOTE_TEXT_INPUT_CHARS } from '@cindy/device-link';
 import {
   VoiceCallContext,
   buildCompactActiveTasksSummary,
@@ -25,6 +26,7 @@ import {
 import { isContextOverflowErrorMessage } from '@cindy/maker-shared/context-overflow-error';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
+import { probeRemoteText, requestRemoteText } from '../utility-model/remoteText.js';
 import { remoteVisibleSessionSql } from '../localDb/ipc/botRemoteVisibility.js';
 import {
   createMessage,
@@ -69,6 +71,20 @@ import type { ForwardedRequestSource } from '../../shared/forwardedRequest.js';
 import { UI_ACTION_TRIGGER_PREFIX } from '@cindy/maker-shared/synthetic-trigger';
 
 const log = createLogger('voice-conversation');
+const PROBE_WARNING_INTERVAL_MS = 60_000;
+const lastProbeWarnings = new Map<string, number>();
+
+function warnRemoteSpeechProbe(error: unknown): void {
+  const message = error instanceof Error ? error.message : undefined;
+  const code = message === 'REMOTE_TEXT_TIMEOUT' || message === 'REMOTE_TEXT_UNSUPPORTED' ||
+    message === 'REMOTE_TEXT_UNAVAILABLE' ? message : 'REMOTE_TEXT_UNKNOWN';
+  const now = Date.now();
+  const last = lastProbeWarnings.get(code);
+  if (last !== undefined && now >= last && now - last < PROBE_WARNING_INTERVAL_MS) return;
+  lastProbeWarnings.set(code, now);
+  log.warn('remote speech probe failed', { code });
+}
+
 const DEFAULT_POLL_MS = 600;
 const WAKEUP_POLL_MS = 50;
 const CHAT_SYNC_DEBOUNCE_MS = 150;
@@ -77,6 +93,52 @@ const ACTIVE_TASKS_SYNC_MIN_INTERVAL_MS = 5_000;
 const PROGRESS_INITIAL_DELAY_MS = 18_000;
 const PROGRESS_MIN_INTERVAL_MS = 60_000;
 const PROGRESS_MAX_UPDATES = 4;
+const POLL_OUTCOME_PAGE_SIZE = 200;
+const POLL_PROGRESS_LIMIT = 60;
+
+type PollMessageRow = {
+  rowid: number;
+  clientId: string | null;
+  role: string;
+  content: string;
+  meta: string | null;
+};
+
+type ParsedPollRow = {
+  row: PollMessageRow;
+  meta: Record<string, unknown> | null;
+};
+
+function parsePollMessageMeta(raw: string | null): Record<string, unknown> | null {
+  try {
+    const parsed = JSON.parse(raw ?? '{}');
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function isDeliverableAssistantRow(
+  row: { role: string; content: string },
+  meta: Record<string, unknown> | null,
+): boolean {
+  if (row.role !== 'assistant' || !meta) return false;
+  if (meta.turnCompleted !== true || meta.voiceCall || meta.assistantPhase === 'commentary') {
+    return false;
+  }
+  return extractStoredMessageText(row.content, row.role).trim().length > 0;
+}
+
+function pickEarliestCandidate(
+  firstAssistant: ParsedPollRow | null,
+  firstError: ParsedPollRow | null,
+): ParsedPollRow | null {
+  if (!firstAssistant) return firstError;
+  if (!firstError) return firstAssistant;
+  return firstAssistant.row.rowid <= firstError.row.rowid ? firstAssistant : firstError;
+}
 
 const READ_TIMEOUT_SENTINEL = Symbol('voice-read-timeout');
 
@@ -377,11 +439,69 @@ function formatMainChatTurnTime(
   }
 }
 
+function remoteSpeechPrompt(prompt: string): string {
+  if (prompt.length <= REMOTE_TEXT_INPUT_CHARS) return prompt;
+  const context: {
+    reference: string;
+    conversation: { role: string; text: string }[];
+    handoffs: { result?: string }[];
+    taskResult?: string;
+  } = JSON.parse(prompt);
+  let size = prompt.length;
+  const repeated = context.handoffs.findLast(item => item.result === context.taskResult);
+  if (repeated && context.taskResult !== undefined) {
+    size -= JSON.stringify(context.taskResult).length + ',"result":'.length;
+    delete repeated.result;
+  }
+  for (const handoff of context.handoffs) {
+    if (size <= REMOTE_TEXT_INPUT_CHARS) break;
+    if (handoff.result === undefined) continue;
+    size -= JSON.stringify(handoff.result).length + ',"result":'.length;
+    delete handoff.result;
+  }
+  if (size > REMOTE_TEXT_INPUT_CHARS) {
+    size -= JSON.stringify(context.reference).length - 2;
+    context.reference = '';
+  }
+  while (size > REMOTE_TEXT_INPUT_CHARS && context.conversation.length > 1) {
+    size -= JSON.stringify(context.conversation.shift()).length + 1;
+  }
+  while (size > REMOTE_TEXT_INPUT_CHARS && context.handoffs.length) {
+    size -= JSON.stringify(context.handoffs.shift()).length + (context.handoffs.length ? 1 : 0);
+  }
+  const shorten = (text: string) => {
+    const chars = Array.from(text);
+    return chars.slice(Math.ceil(chars.length / 2)).join('');
+  };
+  let bounded = JSON.stringify(context);
+  while (bounded.length > REMOTE_TEXT_INPUT_CHARS) {
+    const latest = context.conversation.at(-1);
+    if (context.taskResult && context.taskResult.length > (latest?.text.length ?? 0)) {
+      context.taskResult = shorten(context.taskResult);
+    } else if (latest?.text) {
+      latest.text = shorten(latest.text);
+    } else {
+      throw new Error('call_response_failed');
+    }
+    bounded = JSON.stringify(context);
+  }
+  return bounded;
+}
+
+type VoiceRoute = NonNullable<Awaited<ReturnType<typeof readVoiceCompanionRoute>>>;
+
+function sameVoiceRoute(route: VoiceRoute, latest: VoiceRoute | null): boolean {
+  return latest?.providerId === route.providerId && latest.agentDeviceId === route.agentDeviceId &&
+    latest.agentKind === route.agentKind && latest.model === route.model;
+}
+
 export class CompanionSpeechUnsupportedError extends Error {
-  constructor(reason: 'remote' | 'acp' = 'acp') {
+  constructor(reason: 'remote' | 'subscription' | 'acp' = 'acp') {
     super(reason === 'remote'
       ? 'The model is on another computer. Speech synthesis is not supported yet.'
-      : 'This companion does not support speech synthesis calls.');
+      : reason === 'subscription'
+        ? 'This subscription model is on another computer. Speech synthesis is not supported. Try realtime voice instead.'
+        : 'This companion does not support speech synthesis calls.');
   }
 }
 
@@ -453,7 +573,7 @@ export class CompanionCallDialogue {
 
   private async readActiveRoute() {
     if (this.input.botId) {
-      return readVoiceCompanionRoute(this.input.botId, this.input.sessionId);
+      return readVoiceCompanionRoute(this.input.botId, this.input.sessionId, this.input.mode ?? 'speech');
     }
     if (typeof readVoiceSessionRoute === 'function') {
       return readVoiceSessionRoute(this.input.sessionId);
@@ -466,7 +586,7 @@ export class CompanionCallDialogue {
       if (typeof isVoiceCompanionBindingValid === 'function') {
         return isVoiceCompanionBindingValid(this.input.botId, this.input.sessionId);
       }
-      return Boolean(await readVoiceCompanionRoute(this.input.botId, this.input.sessionId));
+      return Boolean(await readVoiceCompanionRoute(this.input.botId, this.input.sessionId, this.input.mode ?? 'speech'));
     }
     if (typeof isVoiceSessionBindingValid === 'function') {
       return isVoiceSessionBindingValid(this.input.sessionId, this.input.allowProviderShare);
@@ -690,11 +810,23 @@ export class CompanionCallDialogue {
     const isCompanion = Boolean(this.input.botId);
     if (!this.db) throw new Error('call_model_unavailable');
     if (this.input.botId) {
-      const binding = await readVoiceCompanionCallBinding(this.input.botId, this.input.sessionId);
+      const binding = await readVoiceCompanionCallBinding(this.input.botId, this.input.sessionId, this.input.mode ?? 'speech');
       this.assertActive();
       if (!binding) throw new Error('call_model_unavailable');
       if (typeof binding === 'string' && this.input.mode !== 'realtime') {
         throw new CompanionSpeechUnsupportedError(binding);
+      }
+      if (typeof binding !== 'string' && binding.agentDeviceId) {
+        try {
+          await probeRemoteText(binding.agentDeviceId);
+        } catch (error) {
+          warnRemoteSpeechProbe(error);
+          throw new Error('call_model_unavailable');
+        }
+        this.assertActive();
+        const latest = await this.readActiveRoute();
+        this.assertActive();
+        if (!sameVoiceRoute(binding, latest)) throw new Error('call_model_unavailable');
       }
     } else if (!(await this.hasValidTargetBinding())) {
       throw new Error('call_model_unavailable');
@@ -912,9 +1044,7 @@ export class CompanionCallDialogue {
         this.assertActive();
         if (signal.aborted) throw new Error('call_response_failed');
         if (route) {
-          const result = await requestExplicitUtilityText(prompt, {
-            source: 'voice-dialogue',
-            sessionId: this.input.sessionId,
+          const options = {
             ...route,
             systemPrompt,
             signal,
@@ -925,13 +1055,16 @@ export class CompanionCallDialogue {
             beforeDispatch: async () => {
               if (signal.aborted || !this.current() || this.ended) return false;
               const latest = await this.readActiveRoute();
-              return (
-                !signal.aborted && this.current() && !this.ended &&
-                latest?.providerId === route.providerId &&
-                latest.agentKind === route.agentKind &&
-                latest.model === route.model
-              );
+              return !signal.aborted && this.current() && !this.ended && sameVoiceRoute(route, latest);
             },
+          };
+          if (route.agentDeviceId) {
+            return requestRemoteText(remoteSpeechPrompt(prompt), { ...options, agentDeviceId: route.agentDeviceId });
+          }
+          const result = await requestExplicitUtilityText(prompt, {
+            source: 'voice-dialogue',
+            sessionId: this.input.sessionId,
+            ...options,
           });
           if (!result.ok) throw new Error('call_response_failed');
           return result.text;
@@ -1808,7 +1941,7 @@ export class CompanionCallDialogue {
     if (forceHandoff) return result;
     if (reportUnsupportedSpeech && this.input.botId && this.input.mode !== 'realtime') {
       const binding = await withReadTimeout(
-        readVoiceCompanionCallBinding(this.input.botId, this.input.sessionId),
+        readVoiceCompanionCallBinding(this.input.botId, this.input.sessionId, this.input.mode ?? 'speech'),
         LIVE_CONTEXT_READ_TIMEOUT_MS,
       ).catch(() => null);
       if (typeof binding === 'string' && !this.ended && this.current())
@@ -1958,52 +2091,62 @@ export class CompanionCallDialogue {
     return true;
   }
 
-  private async poll(): Promise<void> {
-    this.polling = true;
-    try {
-      if (!this.current() || this.ended || !this.context || !this.db) return;
-      const progressCandidates: Array<{
-        taskId: string;
-        rows: Array<{ row: { role: string; content: string; meta: string | null }; meta: Record<string, unknown> | null }>;
-      }> = [];
-      for (const task of this.context.record.handoffs.filter((item) => item.state === 'accepted')) {
-        if (task.state !== 'accepted') continue;
-        const rows = await this.db.client.query<{
-          rowid: number;
-          clientId: string | null;
-          role: string;
-          content: string;
-          meta: string | null;
-        }>(
-          `SELECT m.rowid, m.client_id AS clientId, m.role, m.content, m.agent_meta AS meta FROM messages m
-            WHERE m.session_id = ? AND m.rewind_at IS NULL AND m.rowid >
-              (SELECT rowid FROM messages WHERE session_id = ? AND client_id = ?)
-            ORDER BY m.rowid LIMIT 200`,
-          [this.input.sessionId, this.input.sessionId, task.id],
-        );
-        if (!this.current() || this.ended) return;
-        const parsed = rows.map((row) => {
-          let meta: Record<string, unknown> | null = null;
-          try {
-            meta = JSON.parse(row.meta ?? '{}') as Record<string, unknown>;
-          } catch {
-            meta = null;
-          }
-          return { row, meta };
-        });
+  private async scanTaskOutcome(
+    taskId: string,
+    anchorRowId: number,
+  ): Promise<{
+    candidate: ParsedPollRow | null;
+    linkedClientIds: Set<string>;
+    firstUnrelatedUserRowId: number | null;
+  } | null> {
+    if (!this.db) return null;
+    const linkedClientIds = this.handoffTurnClientIds(taskId);
+    let seenUnrelatedUser = false;
+    let fallbackStopped = false;
+    let firstUnrelatedUserRowId: number | null = null;
+    let firstMatchedAssistant: ParsedPollRow | null = null;
+    let firstMatchedError: ParsedPollRow | null = null;
+    let firstFallbackAssistant: ParsedPollRow | null = null;
+    let firstFallbackError: ParsedPollRow | null = null;
 
-        const linkedClientIds = this.handoffTurnClientIds(task.id);
-        let latestLinkedResumeIndex = -1;
-        let seenUnrelatedUser = false;
-        for (let i = 0; i < parsed.length; i += 1) {
-          const item = parsed[i]!;
-          if (item.row.role !== 'user') continue;
-          if (item.meta?.autoResume === true) {
+    let cursorRowId = anchorRowId;
+    while (true) {
+      const page = await this.db.client.query<PollMessageRow>(
+        `SELECT m.rowid, m.client_id AS clientId, m.role, m.content, m.agent_meta AS meta
+          FROM messages m
+          WHERE m.session_id = ?
+            AND m.rewind_at IS NULL
+            AND m.rowid > ?
+            AND (
+              m.role IN ('user', 'error')
+              OR (
+                m.role = 'assistant'
+                AND CASE WHEN json_valid(m.agent_meta)
+                  THEN json_extract(m.agent_meta, '$.turnCompleted') = 1
+                    AND COALESCE(json_extract(m.agent_meta, '$.assistantPhase'), '') != 'commentary'
+                    AND (
+                      json_extract(m.agent_meta, '$.voiceCall') IS NULL
+                      OR json_extract(m.agent_meta, '$.voiceCall') IN (0, '')
+                    )
+                  END
+              )
+            )
+          ORDER BY m.rowid
+          LIMIT ?`,
+        [this.input.sessionId, cursorRowId, POLL_OUTCOME_PAGE_SIZE],
+      );
+      if (!this.current() || this.ended) return null;
+      if (page.length === 0) break;
+
+      for (const row of page) {
+        const meta = parsePollMessageMeta(row.meta);
+        if (row.role === 'user') {
+          if (meta?.autoResume === true) {
             const checkpoint =
-              item.meta.recoveryCheckpoint &&
-              typeof item.meta.recoveryCheckpoint === 'object' &&
-              !Array.isArray(item.meta.recoveryCheckpoint)
-                ? (item.meta.recoveryCheckpoint as Record<string, unknown>)
+              meta.recoveryCheckpoint &&
+              typeof meta.recoveryCheckpoint === 'object' &&
+              !Array.isArray(meta.recoveryCheckpoint)
+                ? (meta.recoveryCheckpoint as Record<string, unknown>)
                 : null;
             const rootId =
               typeof checkpoint?.rootUserClientId === 'string' ? checkpoint.rootUserClientId : '';
@@ -2016,61 +2159,192 @@ export class CompanionCallDialogue {
                 ? linkedClientIds.has(rootId) || linkedClientIds.has(failedId)
                 : !seenUnrelatedUser;
             if (linked) {
-              if (typeof item.row.clientId === 'string' && item.row.clientId) {
-                linkedClientIds.add(item.row.clientId);
+              if (typeof row.clientId === 'string' && row.clientId) {
+                linkedClientIds.add(row.clientId);
+              } else {
+                fallbackStopped = true;
               }
-              latestLinkedResumeIndex = i;
+              firstMatchedError = null;
+              firstFallbackError = null;
               continue;
             }
           }
-          if (item.row.clientId && linkedClientIds.has(item.row.clientId)) continue;
+          if (row.clientId && linkedClientIds.has(row.clientId)) continue;
           seenUnrelatedUser = true;
-        }
-
-        let delivered = false;
-        const matchedReplyRows: Array<{
-          row: { role: string; content: string; meta: string | null };
-          meta: Record<string, unknown> | null;
-        }> = [];
-        for (let i = 0; i < parsed.length; i += 1) {
-          const item = parsed[i]!;
-          const replyTo = item.meta?.replyToClientId;
-          if (typeof replyTo !== 'string' || !linkedClientIds.has(replyTo)) continue;
-          matchedReplyRows.push(item);
-          if (item.row.role === 'error' && i < latestLinkedResumeIndex) continue;
-          if (this.tryDeliverCandidateRow(task.id, item.row, item.meta)) {
-            delivered = true;
-            break;
+          fallbackStopped = true;
+          if (firstUnrelatedUserRowId === null) {
+            firstUnrelatedUserRowId = row.rowid;
           }
-        }
-        if (delivered) {
-          this.progressStates.delete(task.id);
           continue;
         }
 
-        const fallbackRows: Array<{
-          row: { role: string; content: string; meta: string | null };
-          meta: Record<string, unknown> | null;
-        }> = [];
-        for (let i = 0; i < parsed.length; i += 1) {
-          const item = parsed[i]!;
-          if (item.row.role === 'user') {
-            if (item.row.clientId && linkedClientIds.has(item.row.clientId)) continue;
-            break;
-          }
-          if (
-            typeof item.meta?.replyToClientId === 'string' &&
-            !linkedClientIds.has(item.meta.replyToClientId)
-          )
-            continue;
-          fallbackRows.push(item);
-          if (item.row.role === 'error' && i < latestLinkedResumeIndex) continue;
-          if (this.tryDeliverCandidateRow(task.id, item.row, item.meta)) {
-            delivered = true;
-            break;
+        const replyTo = meta?.replyToClientId;
+        if (typeof replyTo === 'string' && linkedClientIds.has(replyTo)) {
+          if (row.role === 'error') {
+            if (!firstMatchedError) firstMatchedError = { row, meta };
+          } else if (!firstMatchedAssistant && isDeliverableAssistantRow(row, meta)) {
+            firstMatchedAssistant = { row, meta };
           }
         }
-        if (delivered) {
+
+        if (!fallbackStopped) {
+          if (typeof replyTo === 'string' && !linkedClientIds.has(replyTo)) {
+            continue;
+          }
+          if (row.role === 'error') {
+            if (!firstFallbackError) firstFallbackError = { row, meta };
+          } else if (!firstFallbackAssistant && isDeliverableAssistantRow(row, meta)) {
+            firstFallbackAssistant = { row, meta };
+          }
+        }
+      }
+
+      cursorRowId = page.at(-1)!.rowid;
+      if (page.length < POLL_OUTCOME_PAGE_SIZE) break;
+    }
+
+    const candidate =
+      pickEarliestCandidate(firstMatchedAssistant, firstMatchedError) ??
+      pickEarliestCandidate(firstFallbackAssistant, firstFallbackError);
+    return {
+      candidate,
+      linkedClientIds,
+      firstUnrelatedUserRowId,
+    };
+  }
+
+  private canEmitTaskProgress(taskId: string): boolean {
+    if (!this.input.nativeProgress) return false;
+    const now = (this.input.now ?? Date.now)();
+    let state = this.progressStates.get(taskId);
+    if (!state) {
+      state = { acceptedAt: now, lastSentAt: 0, lastKey: '', sentCount: 0 };
+      this.progressStates.set(taskId, state);
+    }
+    const elapsedMs = now - state.acceptedAt;
+    if (elapsedMs < PROGRESS_INITIAL_DELAY_MS) return false;
+    if (state.sentCount >= PROGRESS_MAX_UPDATES) return false;
+    if (state.lastSentAt > 0 && now - state.lastSentAt < PROGRESS_MIN_INTERVAL_MS) return false;
+    return true;
+  }
+
+  private async loadTaskProgressRows(
+    anchorRowId: number,
+    linkedClientIds: ReadonlySet<string>,
+    firstUnrelatedUserRowId: number | null,
+  ): Promise<ParsedPollRow[]> {
+    if (!this.db) return [];
+    if (linkedClientIds.size > 0) {
+      const matched = await this.db.client.query<PollMessageRow>(
+        `SELECT m.rowid, m.client_id AS clientId, m.role, m.content, m.agent_meta AS meta
+          FROM messages m
+          WHERE m.session_id = ?
+            AND m.rewind_at IS NULL
+            AND m.rowid > ?
+            AND m.role IN ('tool_use', 'assistant')
+            AND CASE WHEN json_valid(m.agent_meta)
+              THEN json_extract(m.agent_meta, '$.replyToClientId') IN (SELECT value FROM json_each(?))
+                AND (
+                  m.role = 'tool_use'
+                  OR (
+                    COALESCE(json_extract(m.agent_meta, '$.turnCompleted'), 0) != 1
+                    AND (
+                      json_extract(m.agent_meta, '$.voiceCall') IS NULL
+                      OR json_extract(m.agent_meta, '$.voiceCall') IN (0, '')
+                    )
+                  )
+                )
+              END
+          ORDER BY m.rowid DESC
+          LIMIT ?`,
+        [
+          this.input.sessionId,
+          anchorRowId,
+          JSON.stringify([...linkedClientIds]),
+          POLL_PROGRESS_LIMIT,
+        ],
+      );
+      if (!this.current() || this.ended) return [];
+      if (matched.length > 0) {
+        return matched.reverse().map((row) => ({ row, meta: parsePollMessageMeta(row.meta) }));
+      }
+    }
+
+    const fallback = await this.db.client.query<PollMessageRow>(
+      `SELECT m.rowid, m.client_id AS clientId, m.role, m.content, m.agent_meta AS meta
+        FROM messages m
+        WHERE m.session_id = ?
+          AND m.rewind_at IS NULL
+          AND m.rowid > ?
+          AND (? IS NULL OR m.rowid < ?)
+          AND m.role IN ('tool_use', 'assistant')
+          AND CASE WHEN json_valid(m.agent_meta)
+            THEN json_type(m.agent_meta, '$.replyToClientId') IS NOT 'text'
+              AND (
+                m.role = 'tool_use'
+                OR (
+                  COALESCE(json_extract(m.agent_meta, '$.turnCompleted'), 0) != 1
+                  AND (
+                    json_extract(m.agent_meta, '$.voiceCall') IS NULL
+                    OR json_extract(m.agent_meta, '$.voiceCall') IN (0, '')
+                  )
+                )
+              )
+            ELSE 1
+            END
+        ORDER BY m.rowid DESC
+        LIMIT ?`,
+      [
+        this.input.sessionId,
+        anchorRowId,
+        firstUnrelatedUserRowId,
+        firstUnrelatedUserRowId,
+        POLL_PROGRESS_LIMIT,
+      ],
+    );
+    if (!this.current() || this.ended) return [];
+    return fallback.reverse().map((row) => ({ row, meta: parsePollMessageMeta(row.meta) }));
+  }
+
+  private async poll(): Promise<void> {
+    this.polling = true;
+    try {
+      if (!this.current() || this.ended || !this.context || !this.db) return;
+      const progressCandidates: Array<{
+        taskId: string;
+        anchorRowId: number | null;
+        linkedClientIds: ReadonlySet<string>;
+        firstUnrelatedUserRowId: number | null;
+      }> = [];
+      for (const task of this.context.record.handoffs.filter((item) => item.state === 'accepted')) {
+        if (task.state !== 'accepted') continue;
+        const anchor = await this.db.client.queryOne<{ rowid: number }>(
+          `SELECT rowid FROM messages WHERE session_id = ? AND client_id = ? AND rewind_at IS NULL`,
+          [this.input.sessionId, task.id],
+        );
+        if (!this.current() || this.ended) return;
+        if (task.state !== 'accepted') continue;
+        if (!anchor || typeof anchor.rowid !== 'number') {
+          const siblings = this.acceptedTurnSiblings(this.handoffTurnRoot(task.id));
+          if (siblings.at(-1)?.id === task.id) {
+            progressCandidates.push({
+              taskId: task.id,
+              anchorRowId: null,
+              linkedClientIds: this.handoffTurnClientIds(task.id),
+              firstUnrelatedUserRowId: null,
+            });
+          }
+          continue;
+        }
+
+        const outcome = await this.scanTaskOutcome(task.id, anchor.rowid);
+        if (!outcome || !this.current() || this.ended) return;
+        if (task.state !== 'accepted') continue;
+
+        if (
+          outcome.candidate &&
+          this.tryDeliverCandidateRow(task.id, outcome.candidate.row, outcome.candidate.meta)
+        ) {
           this.progressStates.delete(task.id);
           continue;
         }
@@ -2079,7 +2353,9 @@ export class CompanionCallDialogue {
         if (siblings.at(-1)?.id === task.id) {
           progressCandidates.push({
             taskId: task.id,
-            rows: matchedReplyRows.length > 0 ? matchedReplyRows : fallbackRows,
+            anchorRowId: anchor.rowid,
+            linkedClientIds: outcome.linkedClientIds,
+            firstUnrelatedUserRowId: outcome.firstUnrelatedUserRowId,
           });
         }
       }
@@ -2087,8 +2363,24 @@ export class CompanionCallDialogue {
         await this.refreshLiveState();
         if (this.ended || !this.current()) return;
         if (!this.maybeEmitWaitingInteractionProgress(progressCandidates.at(-1)!.taskId)) {
-          for (const { taskId, rows } of progressCandidates) {
-            this.maybeEmitTaskProgress(taskId, rows);
+          for (const candidate of progressCandidates) {
+            if (candidate.anchorRowId === null || !this.canEmitTaskProgress(candidate.taskId)) {
+              continue;
+            }
+            const rows = await this.loadTaskProgressRows(
+              candidate.anchorRowId,
+              candidate.linkedClientIds,
+              candidate.firstUnrelatedUserRowId,
+            );
+            if (this.ended || !this.current()) return;
+            if (
+              !this.context?.record.handoffs.some(
+                (item) => item.id === candidate.taskId && item.state === 'accepted',
+              )
+            ) {
+              continue;
+            }
+            this.maybeEmitTaskProgress(candidate.taskId, rows);
           }
         }
       }
