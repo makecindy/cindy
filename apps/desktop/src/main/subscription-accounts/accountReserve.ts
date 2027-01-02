@@ -12,7 +12,6 @@ export function accountReserveOf(
 ): QuotaReserve {
   if (isReserveGranted(taskId)) return NO_RESERVE;
   const own = account?.reservePercent !== undefined;
-  // Without its own percent an account follows the provider-wide one as a standing floor.
   const inherited = own ? 0 : readInheritedAutoReservePercent(providerId);
   return combineReserve(account, inherited, Math.max(requested, inherited));
 }

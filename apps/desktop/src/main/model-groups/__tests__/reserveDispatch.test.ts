@@ -165,6 +165,7 @@ describe('readModelGroupReservePolicyForDispatch with dynamic same-account remot
     expect(await readModelGroupReservePolicyForDispatch('direct', 'anthropic', 'claude-sonnet-5')).toEqual({ percent: 5, autoSwitch: true });
     expect(await readModelGroupReservePolicyForDispatch('direct', 'anthropic', 'claude-sonnet-5', 'studio')).toBeUndefined();
     expect(await readModelGroupReservePolicyForDispatch('direct', 'openai', 'gpt-6.2-sol')).toEqual({ percent: 15, autoSwitch: true });
+    expect(await readModelGroupReserveForDispatch('direct', 'openai', 'gpt-6.2-sol')).toBeUndefined();
     expect(await readModelGroupReservePolicyForDispatch('direct', 'openai', 'gpt-6.2-sol', 'studio')).toBeUndefined();
     expect(await readModelGroupReservePolicyForDispatch('direct', 'my-api-key', 'gpt-6.2-sol')).toBeUndefined();
     writeModelGroupsConfig({ routes: [], autoReservePercent: { 'auto:openai': 15 } });
