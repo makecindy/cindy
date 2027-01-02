@@ -387,6 +387,7 @@ export function createImDefaultSettingsStore(settingsFilePath: () => string, pre
     return readImDefaultSettingsState(channel);
   }
   return {
+    isImDefaultSettingsUnreadable: () => store.isUnreadable(),
     readImDefaultSettings,
     readImDefaultSettingsState,
     writeImDefaultSettingsPatch,

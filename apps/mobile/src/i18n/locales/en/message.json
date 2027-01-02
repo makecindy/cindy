@@ -750,6 +750,7 @@
     "lineNumbers": "Line numbers",
     "copyCurrentPage": "Copy current page",
     "copyCurrentPageDone": "Copied current page ({{page}} of {{count}})",
+    "findFailed": "Search failed",
     "rendered": "View document"
   },
   "modelMismatch": {

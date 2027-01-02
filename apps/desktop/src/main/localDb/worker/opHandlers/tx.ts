@@ -35,6 +35,7 @@ import { planGatewayVideoSettlementWrite } from '../../../usage/gatewayVideoSett
 import { writeVideoSettlement, updateVideoSettlementTurn, videoSettlementFromRow, type VideoSettlementWriteArgs } from './videoSettlementTx.js';
 import { writeModelUsage, type ModelUsageWrite } from './modelUsageTx.js';
 import { recordPiUsage } from './piUsageTx.js';
+import { timeMessageInsert } from '../slowWriteTiming.js';
 import { batchAutoReviewProjection, readAutoReviewProjectionTransaction } from '../../autoReviewProjection.js';
 import { CLOSE_SHARED_TASKS_FOR_SESSION_SQL } from '../../sharedTaskClosureSql.js';
 import { IDLE_ARCHIVE_GUARD_SQL } from '../../../task-management/eligibility.js';
@@ -2508,7 +2509,7 @@ function messageInsert(db: Database.Database, args: unknown): { changes: number 
     payload.expectedClearBoundaryMs === undefined || payload.expectedClearBoundaryMs === null
       ? null
       : expectNumber(payload.expectedClearBoundaryMs, 'expectedClearBoundaryMs');
-  const transaction = db.transaction(() => {
+  const writeRow = () => {
     let changes = 0;
     if (payload.requireNoUserMessage === true && (!payload.publication || payload.publication === 'publish')) {
       const userRows = db
@@ -2598,8 +2599,9 @@ function messageInsert(db: Database.Database, args: unknown): { changes: number 
       }
     }
     return { changes };
-  });
-  return transaction();
+  };
+  const startsWithWrite = !payload.publication && payload.requireNoUserMessage !== true;
+  return timeMessageInsert(db, content.length, startsWithWrite, writeRow);
 }
 
 function messageUpdateContent(db: Database.Database, args: unknown): { changes: number } {

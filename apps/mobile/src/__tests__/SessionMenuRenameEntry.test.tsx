@@ -380,6 +380,21 @@ it('opens my questions within the task sheet, returns to the menu and hides entr
   }
 });
 
+it.each([
+  ['the question index failed to load', { hasOlder: false, loadError: 'unavailable' as const }, 'session.myQuestions.loadError'],
+  ['earlier history has not been read yet', { hasOlder: true, loadError: null }, 'session.myQuestions.loadEarlier'],
+])('keeps my questions reachable with no question loaded when %s', async (_case, state, reachable) => {
+  const model = { questions: [], current: () => undefined, loadingEarlier: false, onLoadEarlier: vi.fn(), onJump: vi.fn(), ...state };
+  const { host, root, click } = await renderSheet(baseProps({ initialView: 'menu', myQuestions: model }));
+  try {
+    expect(host.querySelector('[data-testid="session.myQuestions.entry"]')).not.toBeNull();
+    await click('session.myQuestions.entry');
+    expect(host.querySelector(`[data-testid="${reachable}"]`)).not.toBeNull();
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
 it('filters mixed questions and restores the selection after a single-source task', async () => {
   const own = { clientId: 'own', rowKey: 'message-own', preview: 'own question', isOwn: true };
   const other = { clientId: 'other', rowKey: 'message-other', preview: 'worker question', isOwn: false };

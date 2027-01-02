@@ -83,6 +83,36 @@ function inferDiscount(
   return gaps.every((gap) => Math.abs(gap - gaps[0]) < 1e-9) ? gaps[0] : undefined;
 }
 
+function isZeroOptionalPrice(value: number | undefined): boolean {
+  return value === undefined || value === 0;
+}
+
+function isZeroTariff(tariff: {
+  inputPerMtok?: number;
+  outputPerMtok?: number;
+  cacheReadPerMtok?: number;
+  cacheCreatePerMtok?: number;
+  cacheCreate1hPerMtok?: number;
+}): boolean {
+  return (
+    isZeroOptionalPrice(tariff.inputPerMtok) &&
+    isZeroOptionalPrice(tariff.outputPerMtok) &&
+    isZeroOptionalPrice(tariff.cacheReadPerMtok) &&
+    isZeroOptionalPrice(tariff.cacheCreatePerMtok) &&
+    isZeroOptionalPrice(tariff.cacheCreate1hPerMtok)
+  );
+}
+
+function isZeroPriceQuote(quote: ModelPriceQuote): boolean {
+  return (
+    quote.inputPerMtok === 0 &&
+    quote.outputPerMtok === 0 &&
+    isZeroTariff(quote) &&
+    (quote.inputTokenPriceBands?.every(isZeroTariff) ?? true) &&
+    (quote.timeOfUse === undefined || isZeroTariff(quote.timeOfUse.offPeak))
+  );
+}
+
 export function modelPricePresentation(
   quote: ModelPriceQuote | null | undefined,
   effectiveCost: EffectiveModelCost | null | undefined,
@@ -97,16 +127,17 @@ export function modelPricePresentation(
     hasEffectiveCost &&
     input === 0 &&
     output === 0 &&
-    (quote === null ||
-      (quote.inputPerMtok === 0 &&
-        quote.outputPerMtok === 0 &&
-        (!quote.cacheReadPerMtok || quote.cacheReadPerMtok === 0) &&
-        (!quote.cacheCreatePerMtok || quote.cacheCreatePerMtok === 0)))
+    (quote === null || isZeroPriceQuote(quote))
   ) {
     return { kind: 'free' };
   }
   if (quote === null) return null;
-  if (!hasEffectiveCost) return { kind: 'priced', current: quote };
+  if (!hasEffectiveCost) {
+    if (quote.source !== 'user-override' && isZeroPriceQuote(quote)) {
+      return { kind: 'free' };
+    }
+    return { kind: 'priced', current: quote };
+  }
 
   const cacheRead = effectiveCost?.cacheRead;
   const cacheWrite = effectiveCost?.cacheWrite;

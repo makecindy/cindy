@@ -10,6 +10,7 @@ import {
   buildTextPayload,
   extractPayloadToolResultMedia,
   extractPayloadTurnEndCardIds,
+  extractTurnFiles,
   formatDiffPayload,
   formatDiffPayloadRows,
   formatDiffPayloadView,
@@ -664,6 +665,38 @@ describe('payloadSummary', () => {
       expect(parseToolResultPayload(text)).toBeNull();
       expect(extractPayloadTurnEndCardIds(text)).toEqual([]);
     }
+  });
+
+  it('strips only the leading URI slash before Windows drives in extractTurnFiles while preserving POSIX paths and rejecting UNC', () => {
+    const payload = JSON.stringify({
+      ok: true,
+      xdt_delivered_files: [
+        { url: 'xdt-file:///C:/work/report.pdf' },
+        { url: 'xdt-file:///c:/work/report%20%E4%B8%AD%E6%96%87%231.pdf' },
+        { url: 'xdt-file:///C:/work/report#1.pdf' },
+        { url: 'xdt-file://open?path=C%3A%5Cwork%5Creport.pdf' },
+        { url: 'xdt-file:///Users/me/report.pdf' },
+        { url: 'xdt-file:////server/share/report.pdf' },
+        { url: 'xdt-file:///\\\\server\\share\\report.pdf' },
+        { url: 'xdt-file:////C:/work/report.pdf' },
+        { url: 'xdt-file:///%2FC:/work/report.pdf' },
+      ],
+    });
+    const delivered = extractTurnFiles('mcp__cindy__deliver_files', payload);
+    expect(delivered.map((file) => [file.path, file.name])).toEqual([
+      ['C:/work/report.pdf', 'report.pdf'],
+      ['c:/work/report 中文#1.pdf', 'report 中文#1.pdf'],
+      ['C:/work/report#1.pdf', 'report#1.pdf'],
+      ['C:\\work\\report.pdf', 'report.pdf'],
+      ['/Users/me/report.pdf', 'report.pdf'],
+    ]);
+    const saved = extractTurnFiles('mcp__cindy__ghost_call', JSON.stringify({
+      ok: true,
+      xdt_saved_files: [{ url: 'xdt-file:///C:/downloads/receipt.pdf' }],
+    }));
+    expect(saved.map((file) => [file.path, file.name])).toEqual([
+      ['C:/downloads/receipt.pdf', 'receipt.pdf'],
+    ]);
   });
 });
 

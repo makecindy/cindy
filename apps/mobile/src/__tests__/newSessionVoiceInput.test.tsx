@@ -40,13 +40,16 @@ vi.mock('react-native', () => ({
 }));
 vi.mock('@/components/AppText', async () => {
   const { forwardRef } = await import('react');
-  return { TextInput: forwardRef<HTMLTextAreaElement, TextInputProps>((props, ref) => {
-    native.props = props;
-    return createElement('textarea', {
-      ref, value: props.value, readOnly: true,
-      onMouseDown: () => props.onPressIn?.({} as never),
-    });
-  }) };
+  return {
+    Text: ({ children }: { children?: ReactNode }) => createElement('span', null, children),
+    TextInput: forwardRef<HTMLTextAreaElement, TextInputProps>((props, ref) => {
+      native.props = props;
+      return createElement('textarea', {
+        ref, value: props.value, readOnly: true,
+        onMouseDown: () => props.onPressIn?.({} as never),
+      });
+    }),
+  };
 });
 vi.mock('react-native-reanimated', () => ({
   default: { View: ({ children }: { children: ReactNode }) => createElement('div', null, children) },
@@ -294,7 +297,7 @@ function mountInput(onKeyboardVoice?: (event: ComposerVoiceShortcutEvent) => voi
   const ref = createRef<HTMLTextAreaElement>();
   const finishVoiceRecording = vi.fn();
   root = createRoot(container);
-  function render(listening: boolean, draft: string, selection = { start: draft.length, end: draft.length }) {
+  function render(listening: boolean, draft: string, selection = { start: draft.length, end: draft.length }, draftMovedToBubble = false) {
     const colors = palettes[native.mode];
     act(() => root!.render(createElement(MobileComposerInputRow, {
       onKeyboardVoice, keyboardVoiceEnabled: true,
@@ -303,6 +306,7 @@ function mountInput(onKeyboardVoice?: (event: ComposerVoiceShortcutEvent) => voi
       onChangeText: vi.fn(), onPasteImages: vi.fn(),
       ...newSessionVoiceComposerProps({ platform: native.platform, voiceIsListening: listening,
         firstMessage: draft, firstMessageSelection: selection,
+        draftMovedToBubble,
         finishVoiceRecording, composerPlaceholder: 'Draft',
         voiceStopGestureSelectionGuardRef: { current: false },
         voicePendingSelectionEchoesRef: { current: [] } }),
@@ -384,5 +388,19 @@ describe.each(['light', 'dark'] as const)('new-session dictation input (%s)', (m
     expect(native.props.selection).toEqual({ start: 4, end: 4 });
     input.render(false, '甲新词乙', { start: 4, end: 4 });
     expect(native.props.selection).toEqual({ start: 4, end: 4 });
+  });
+
+  it('hides draft text and disables editing while the voice send bubble owns the message', () => {
+    native.platform = 'ios';
+    native.mode = mode;
+    const input = mountInput();
+    input.render(false, '整理周报并附上结果', { start: 9, end: 9 }, true);
+    expect(native.props.value).toBe('');
+    expect(native.props.editable).toBe(false);
+    expect(native.props.selection).toBeUndefined();
+    input.render(false, '整理周报并附上结果', { start: 9, end: 9 }, false);
+    expect(native.props.value).toBe('整理周报并附上结果');
+    expect(native.props.editable).toBe(true);
+    expect(native.props.selection).toEqual({ start: 9, end: 9 });
   });
 });

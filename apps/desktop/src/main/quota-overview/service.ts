@@ -212,8 +212,14 @@ export class QuotaOverviewService {
   }
 
   updateSettings(patch: MenubarSettingsPatch): MenubarSettings {
-    this.currentSettings = writeMenubarSettings(patch);
-    this.scheduleRebuild(0);
+    try {
+      this.currentSettings = writeMenubarSettings(patch);
+    } catch (error) {
+      this.currentSettings = readMenubarSettings();
+      throw error;
+    } finally {
+      this.scheduleRebuild(0);
+    }
     return this.currentSettings;
   }
 
@@ -666,10 +672,10 @@ export class QuotaOverviewService {
       nowMs,
       now: Date.now,
       listProviders: () => listQuotaProviders(background && !force, resetReads?.providers),
-      listPluginEngines: () => listPluginEngineViews(),
-      readPluginEnginePool: (providerId) => readPluginEnginePoolView(
-        providerId, undefined, forceProvider(providerId) || (background ? 'background' : false),
-      ),
+      listPluginEngines: () => listPluginEngineViews(background && !force ? { allowStaleModels: true } : undefined),
+      readPluginEnginePool: (providerId) => forceProvider(providerId)
+        ? readPluginEnginePoolView(providerId, undefined, true)
+        : readPluginEnginePoolView(providerId, undefined, background ? { background: true } : false),
       readLocalPluginAccountQuotaModels,
       readSubscriptionCapacity: readMenubarCapacityEstimates,
       readPluginEngineUsage: (key, providerId) => this.readPluginUsage(key, forceProvider(providerId), nowMs),

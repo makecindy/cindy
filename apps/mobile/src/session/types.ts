@@ -296,6 +296,7 @@ export interface InputProjection {
   queueReceipt?: QueueProjectionSource & { clientIds: readonly string[] };
   sessionId: string;
   pendingQueue: QueuedRemoteMessage[];
+  compactQueued?: true;
   unsentInputs?: UnsentInput<QueuedRemoteMessage>[];
   withdrawnQueueClientIds?: string[];
   steerUnsupported?: boolean;

@@ -54,6 +54,20 @@ function uniqueBotModelRoutes(routes: readonly BotModelRoute[]): BotModelRoute[]
   });
 }
 
+export function projectedBotModelOverride(config: Record<string, unknown>, effective: readonly BotModelRoute[]): BotModelRoute[] | null {
+  const explicit = readExplicitBotModelChain(config);
+  if (!explicit || !effective.length || explicit[0]?.modelGroup !== effective[0]?.modelGroup) return null;
+  return [...effective];
+}
+
+export function readExplicitBotModelChain(config: Record<string, unknown>): BotModelRoute[] | null {
+  const override = normalizeBotModelChain(config.modelChainOverride);
+  if (override.length) return override;
+  if (config.modelChainOverride === null || config.modelOverride === null) return null;
+  const legacy = normalizeBotModelChain(config.modelChain, config);
+  return legacy.length ? legacy : null;
+}
+
 export function primaryBotModelRoute(
   value: unknown,
   legacy?: Record<string, unknown> | null,

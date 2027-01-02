@@ -8,7 +8,7 @@ export function liveContentWithHistoryOrder<T extends HistoryMessageSource>(live
 
 export function historyViewEndMs<T extends HistoryMessageSource>(snapshot: Pick<HistoryViewSnapshot<T>, 'items'>): number {
   let endMs = 0;
-  for (const item of historyViewLeaves(snapshot.items)) {
+  for (const item of historyViewLeaves(historyLoadedItems(snapshot))) {
     if (item.type !== 'messages') continue;
     for (const row of item.messages) {
       const ms = Date.parse(row.createdAt);
@@ -55,18 +55,23 @@ export class HistoryViewHandoff<T extends HistoryMessageSource> {
   reconcile(snapshot: HistoryViewSnapshot<T>, raw: readonly T[]) {
     if (this.ready && !snapshot.ready) { this.pending.clear(); this.tail.clear(); }
     this.ready = snapshot.ready;
-    const available = historyViewLeaves(historyLoadedItems(snapshot)).flatMap((item) => item.type === 'messages' ? item.messages : []);
-    for (const detail of snapshot.details.values()) {
-      for (const message of detail.messages) available.push(message);
+    const history = new Map<string, T>();
+    for (const item of historyViewLeaves(historyLoadedItems(snapshot))) {
+      if (item.type === 'messages') for (const row of item.messages) history.set(row.clientId, row);
     }
-    const history = new Map(available.map(row => [row.clientId, row]));
+    for (const detail of snapshot.details.values()) {
+      for (const row of detail.messages) history.set(row.clientId, row);
+    }
     const receivedAfterRead = (row: T) => historyCacheReceiptFollows(row.cacheReceipt, snapshot.readReceipt, snapshot.stale);
     const cleared = snapshot.ready && !snapshot.stale && !snapshot.hasMore && snapshot.items.length === 0;
     const supersededByEmptyRead = (row: T) => cleared
       && isHistoryCacheReceipt(row.cacheReceipt) && isHistoryCacheReceipt(snapshot.readReceipt)
       && !receivedAfterRead(row);
-    const current = new Set(raw.map(row => row.clientId));
-    for (const id of this.pending) if (!current.has(id)) this.pending.delete(id);
+    const rawById = new Map<string, T>();
+    if (this.pending.size || this.tail.size) {
+      for (const row of raw) rawById.set(row.clientId, row);
+      for (const id of this.pending) if (!rawById.has(id)) this.pending.delete(id);
+    }
     for (const row of raw) {
       if (row.role !== 'assistant') continue;
       if (supersededByEmptyRead(row)) this.pending.delete(row.clientId);
@@ -84,7 +89,6 @@ export class HistoryViewHandoff<T extends HistoryMessageSource> {
       const known = history.get(row.clientId);
       history.set(row.clientId, known ? liveContentWithHistoryOrder(row, known) : row);
     }
-    const rawById = new Map(raw.map(row => [row.clientId, row]));
     for (const id of this.tail) {
       const row = rawById.get(id);
       if (!row || supersededByEmptyRead(row)
@@ -108,7 +112,9 @@ export class HistoryViewHandoff<T extends HistoryMessageSource> {
       if (this.tail.has(row.clientId)) history.set(row.clientId, row);
     }
     const tail = this.tail.size ? new Set(this.tail) : EMPTY;
-    const messages = [...history.values()].sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt) || (a.rowid ?? 0) - (b.rowid ?? 0));
+    const messages = Array.from(history.values(), row => ({ row, time: Date.parse(row.createdAt) }))
+      .sort((a, b) => a.time - b.time || (a.row.rowid ?? 0) - (b.row.rowid ?? 0))
+      .map(entry => entry.row);
     return { messages, pending, tail };
   }
 }
