@@ -1036,11 +1036,11 @@ import {
 } from './device-link';
 import { findReceivedShare, getReceivedShares, wakeReceivedShareRefresh } from './device-link/providerShareGuest.js';
 import { getPeerAccessRevision, isAccessRevokedByPeer, getSelfDeviceId, getPeerControlState, hasOfflineDirectPath } from './device-link/index.js';
-import { observeDesktopDeviceControl, onDeviceLinkSettingChanged, readDeviceLinkSettings, writeDeviceLinkSetting } from './device-link/settings-store.desktop.js';
+import { observeDesktopDeviceControl, onDeviceLinkSettingChanged, readDeviceLinkSettings, setRemoteDesktopStopGuard, writeDeviceLinkSetting } from './device-link/settings-store.desktop.js';
 import { createDesktopSettingsObservationSource } from './device-link/settingsObservationSourceCore.js';
 import { agentNetIdentityRefused, agentNetReenrollmentApprovalRequired, agentNetSelectionKey } from './device-link/agentNetRuntime.js';
 import { createDesktopTurnProvisioner } from './remote-daemon-bridge/desktopTurn.js';
-import { consumeDesktopStop, startDesktopStandby } from './remote-daemon-bridge/standby.js';
+import { consumeDesktopStop, hasPendingDesktopStop, startDesktopStandby } from './remote-daemon-bridge/standby.js';
 import {
   ensureAndAttachIndependentRemoteDaemon,
   isIndependentRemoteDaemonOptIn,
@@ -12800,6 +12800,7 @@ async function initializeReadyDesktop(): Promise<void> {
   const desktopServiceProfile = () => resolveAttachedServiceProfile(app.getPath('userData'));
   if (!hostClientMode && app.isPackaged && !getInstanceConfig()) {
     await consumeDesktopStop(desktopServiceProfile(), disableDesktop).catch((error) => {
+      setRemoteDesktopStopGuard(() => hasPendingDesktopStop(desktopServiceProfile()));
       const code = typeof (error as { code?: unknown } | null)?.code === 'string'
         ? (error as { code: string }).code
         : (error instanceof Error ? error.name : typeof error);

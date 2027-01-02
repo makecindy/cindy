@@ -425,11 +425,19 @@ function projectRemoteControlAccount(current: DeviceLinkSettings, account: strin
 }
 
 let lastReadAccount: string | null | false | undefined;
+let remoteDesktopStopGuard: (() => boolean) | null = null;
+function setRemoteDesktopStopGuard(guard: (() => boolean) | null): void {
+  remoteDesktopStopGuard = guard;
+}
 function readDeviceLinkSettings(forceRead: boolean | 'published' = false, maxAgeMs = 0): DeviceLinkSettings {
   const account = remoteControlAccount();
   const accountChanged = lastReadAccount !== account;
   lastReadAccount = account;
-  return projectRemoteControlAccount(readStoredSettings(forceRead || accountChanged, maxAgeMs), account);
+  const projected = projectRemoteControlAccount(readStoredSettings(forceRead || accountChanged, maxAgeMs), account);
+  if (projected.remoteDesktopEnabled && remoteDesktopStopGuard?.()) {
+    return { ...projected, remoteDesktopEnabled: false };
+  }
+  return projected;
 }
 
 function readStoredSettings(forceRead: boolean | 'published' = false, maxAgeMs = 0): DeviceLinkSettings {
@@ -897,5 +905,5 @@ async function setPeerPathPreference(
 }
 
 const __testing = { normalize };
-return { activateRemoteControlAccount, inspectDeviceLinkSettings, readDeviceLinkSettings, onDeviceLinkSettingChanged, updateDeviceLinkSetting, writeDeviceLinkSetting, readLastKnownDeviceNames, writeLastKnownDeviceNames, setDeviceControlEnabled, setPeerPathPreference, rememberLastKnownDeviceName, forgetLastKnownDeviceName, normalizeCachedDeviceName, isPlaceholderDeviceName, __testing };
+return { activateRemoteControlAccount, inspectDeviceLinkSettings, readDeviceLinkSettings, setRemoteDesktopStopGuard, onDeviceLinkSettingChanged, updateDeviceLinkSetting, writeDeviceLinkSetting, readLastKnownDeviceNames, writeLastKnownDeviceNames, setDeviceControlEnabled, setPeerPathPreference, rememberLastKnownDeviceName, forgetLastKnownDeviceName, normalizeCachedDeviceName, isPlaceholderDeviceName, __testing };
 }

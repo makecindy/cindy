@@ -6,12 +6,13 @@ import {
   applyAttachedClientElectronPaths, prepareAttachedClientDataDir, resetAttachedClientDataForTest, resolveAttachedServiceProfile,
 } from '../../attachedClientDataCore.js';
 import { markDeviceRemoved, readGrant, stopRequestPath } from '../../../../../remote-daemon/src/credentials/recovery.js';
-import { consumeDesktopStop, startDesktopStandby } from '../standby.js';
+import { consumeDesktopStop, hasPendingDesktopStop, startDesktopStandby } from '../standby.js';
+import { createDeviceLinkSettingsStore } from '../../device-link/settings-store.js';
 
 const hooks = vi.hoisted(() => ({
   migrate: vi.fn(), busy: false, matches: false, taskRemoved: vi.fn(), attach: vi.fn(), uninstall: vi.fn(), revoke: vi.fn(), send: vi.fn(), attached: false,
 }));
-vi.mock('../../logger.js', () => ({ createLogger: () => ({ warn: vi.fn() }) }));
+vi.mock('../../logger.js', () => ({ createLogger: () => ({ info: vi.fn(), warn: vi.fn(), debug: vi.fn(), error: vi.fn() }) }));
 vi.mock('../../../../../remote-daemon/src/service/serviceManager.js', () => ({
   uninstallPlatformService: hooks.uninstall, runServiceCommand: vi.fn(),
 }));
@@ -37,14 +38,24 @@ it('retains a menu stop across a failed settings write until the desktop switch 
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'menu-stop-'));
   const file = stopRequestPath(path.join(profile, 'remote-desktop-service'));
   const disable = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValue(undefined);
+  const store = createDeviceLinkSettingsStore({
+    getUserDataDir: () => profile,
+    withAvailabilityPolicyMutation: async (_providerId, work) => work(),
+    preserveUnreadable: false,
+  });
   try {
+    await store.writeDeviceLinkSetting('remoteDesktopEnabled', true);
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, 'stopped');
     await expect(consumeDesktopStop(profile, disable)).rejects.toThrow('offline');
+    store.setRemoteDesktopStopGuard(() => hasPendingDesktopStop(profile));
+    expect(hasPendingDesktopStop(profile)).toBe(true);
+    expect(store.readDeviceLinkSettings().remoteDesktopEnabled).toBe(false);
     expect(fs.existsSync(file)).toBe(true);
     await consumeDesktopStop(profile, disable);
     await consumeDesktopStop(profile, disable);
     expect(disable).toHaveBeenCalledTimes(2);
+    expect(hasPendingDesktopStop(profile)).toBe(false);
     expect(fs.existsSync(file)).toBe(false);
   } finally {
     fs.rmSync(profile, { recursive: true, force: true });

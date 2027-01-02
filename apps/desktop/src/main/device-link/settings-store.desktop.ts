@@ -11,7 +11,7 @@ preserveUnreadable: false,
 getRemoteControlAccount: () => getRemoteControlAccountForSession(),
 });
 
-export const { activateRemoteControlAccount, inspectDeviceLinkSettings, readDeviceLinkSettings, onDeviceLinkSettingChanged, updateDeviceLinkSetting, writeDeviceLinkSetting, readLastKnownDeviceNames, writeLastKnownDeviceNames, setDeviceControlEnabled, setPeerPathPreference, rememberLastKnownDeviceName, forgetLastKnownDeviceName, normalizeCachedDeviceName, isPlaceholderDeviceName, __testing } = desktopSettings;
+export const { activateRemoteControlAccount, inspectDeviceLinkSettings, readDeviceLinkSettings, setRemoteDesktopStopGuard, onDeviceLinkSettingChanged, updateDeviceLinkSetting, writeDeviceLinkSetting, readLastKnownDeviceNames, writeLastKnownDeviceNames, setDeviceControlEnabled, setPeerPathPreference, rememberLastKnownDeviceName, forgetLastKnownDeviceName, normalizeCachedDeviceName, isPlaceholderDeviceName, __testing } = desktopSettings;
 
 export function observeDesktopDeviceControl(profile: string) {
   return observeDesktopControlSettings(desktopSettings, profile);
