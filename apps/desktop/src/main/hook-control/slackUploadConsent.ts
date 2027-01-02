@@ -109,6 +109,7 @@ export class SlackUploadAuthorizer {
               bind?.state === 'pending' &&
               bind.purpose === 'communications' &&
               bind.teamId === teamId &&
+              bind.intent !== 'rebind' &&
               authorizeAddress(bind.authorizeUrl, teamId)
             ) {
               manager.cancelPendingBind();
