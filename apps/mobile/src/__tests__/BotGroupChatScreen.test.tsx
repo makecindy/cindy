@@ -14084,4 +14084,28 @@ describe('group entry and send motion stability', () => {
     const text = byId('botGroup.composer.slowmode')?.textContent ?? '';
     expect(text).toMatch(/4:5|29\d/);
   });
+
+  it('excludes topic-era self roots from standard-mode thread reply slowmode cooldown', async () => {
+    const now = Date.now();
+    const standardGroup = group({
+      serverBacked: true,
+      chatMode: 'standard',
+      chatModeChangedSeq: '3',
+      supportsSlowmode: true,
+      slowmodeSeconds: 300,
+      members: [
+        { botId: 'u-self', actorId: 'u-self', actorKind: 'human', role: 'member', isSelf: true, name: '我', avatar: '', avatarColor: '', status: 'active' },
+        { botId: 'u-peer', actorId: 'u-peer', actorKind: 'human', role: 'owner', name: 'Leo', avatar: '', avatarColor: '', status: 'active' },
+      ],
+      messages: [
+        message('topic-era-root', 2, { serverSequence: '2', entryMode: 'topic', authorKind: 'user', authorBotId: 'u-self', isSelf: true, authorName: '我', content: '话题时代发的主帖', replyCount: 0, createdAt: now - 5_000 }),
+        message('std-root', 3, { serverSequence: '3', authorKind: 'user', authorBotId: 'u-peer', authorName: 'Leo', content: '标准模式主消息', replyCount: 0, createdAt: now - 600_000 }),
+      ],
+    });
+
+    await render(standardGroup, 'ready', 'std-root', '');
+    const text = byId('botGroup.composer.slowmode')?.textContent ?? '';
+    expect(text).toContain('slowmodeActive');
+    expect(text).not.toContain('slowmodeCooldown');
+  });
 });

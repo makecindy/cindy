@@ -1587,7 +1587,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
   }) : 0;
   const composerSlowmodeSelfLastSentAt = useMemo(() => {
     if (!group || composerSlowmodeSeconds <= 0) return null;
-    const timelineEntryModes = composerSlowmodeScope === 'topic_post' || (!threadRootId && !direct)
+    const timelineEntryModes = !direct
       ? resolveBotGroupTimelineEntryModes(group.messages, {
           roomChatMode: group.chatMode,
           chatModeChangedSeq: group.chatModeChangedSeq,
