@@ -1,8 +1,14 @@
+import { promises as fsp } from 'node:fs';
 import { appendFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const loggerWarn = vi.hoisted(() => vi.fn());
+vi.mock('../../logger.js', () => ({
+  createLogger: () => ({ trace() {}, debug() {}, info() {}, warn: loggerWarn, error() {}, fatal() {} }),
+}));
 
 import { defaultClassifyEnv } from '../classify';
 import { mergeScannedSessions } from '../scan';
@@ -26,6 +32,13 @@ const record = (type: 'user' | 'assistant', content: unknown, sessionId = SESSIO
 const image = (base64Bytes: number) => ({ type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'A'.repeat(base64Bytes) } });
 const screenshot = (base64Bytes: number) => record('user', [image(base64Bytes), { type: 'text', text: PROMPT }]);
 const reply = record.bind(null, 'assistant');
+const titleRecord = (type: 'custom-title' | 'ai-title', value: string) => JSON.stringify(
+  type === 'custom-title' ? { type, customTitle: value, sessionId: SESSION } : { type, aiTitle: value, sessionId: SESSION },
+);
+const rawLine = (bytes: number) => {
+  const base = record('assistant', '');
+  return `${base}${' '.repeat(bytes - Buffer.byteLength(base) - 1)}\n`;
+};
 const followUp = () => [reply([{ type: 'text', text: 'the button overlaps' }]), record('user', 'please fix it')];
 const put = (lines: string[], tail = '\n') => writeFile(file, lines.join('\n') + tail);
 
@@ -49,6 +62,7 @@ beforeAll(async () => {
 });
 
 beforeEach(async () => {
+  loggerWarn.mockClear();
   const project = path.join(root, 'claude', 'projects', '-work');
   await rm(path.join(root, 'claude'), { recursive: true, force: true });
   await mkdir(project, { recursive: true });
@@ -76,6 +90,53 @@ describe('Claude Code import with a large first message', () => {
   it('keeps the title written after the first reply, like a small task', async () => {
     await put([screenshot(1_500_000), ...followUp(), JSON.stringify({ type: 'ai-title', aiTitle: 'Button overlap', sessionId: SESSION })]);
     expect(await listed()).toMatchObject({ title: 'Button overlap', cwd });
+  });
+
+  it('keeps a title at the end of a transcript beyond 400 lines', async () => {
+    await put([
+      record('user', PROMPT),
+      ...Array.from({ length: 401 }, () => reply([{ type: 'text', text: 'ok' }])),
+      titleRecord('custom-title', '旧标题'),
+      titleRecord('custom-title', '最新标题'),
+    ]);
+    expect(await listed()).toMatchObject({ title: '最新标题' });
+  });
+
+  it('keeps a title after the first 384KB', async () => {
+    await put([record('user', PROMPT), reply([{ type: 'text', text: 'x'.repeat(400_000) }]), titleRecord('custom-title', '改名后的会话')]);
+    expect(await listed()).toMatchObject({ title: '改名后的会话' });
+  });
+
+  it('keeps a title at the end of a transcript larger than 16MB', async () => {
+    await put([record('user', PROMPT), reply([{ type: 'text', text: 'x'.repeat(17 * MB) }]), titleRecord('custom-title', '超过十六兆')]);
+    expect(await listed()).toMatchObject({ title: '超过十六兆' });
+  });
+
+  it('keeps a head custom title when only an ai title is in the tail', async () => {
+    await put([
+      titleRecord('custom-title', '手动命名'),
+      record('user', PROMPT),
+      reply([{ type: 'text', text: 'x'.repeat(400_000) }]),
+      titleRecord('ai-title', 'AI 命名'),
+    ]);
+    expect(await listed()).toMatchObject({ title: '手动命名' });
+  });
+
+  it('trims only a partial first tail line at the window boundary', async () => {
+    const first = `${record('user', PROMPT)}\r\n`;
+    const prefix = 400 * 1024;
+    const boundaryTitle = `${titleRecord('custom-title', '边界标题')}\r\n`;
+    await writeFile(file, first + rawLine(prefix - Buffer.byteLength(first)) + boundaryTitle
+      + rawLine(256 * 1024 - Buffer.byteLength(boundaryTitle)));
+    expect(await listed()).toMatchObject({ title: '边界标题' });
+
+    const headTitle = `${titleRecord('custom-title', '头部标题')}\r\n`;
+    const head = `${headTitle}${first}`;
+    const boundaryAt = 500 * 1024;
+    const fake = titleRecord('custom-title', '残行标题');
+    await writeFile(file, `${head}${'x'.repeat(boundaryAt - Buffer.byteLength(head))}${fake}\r\n`
+      + rawLine(256 * 1024 - Buffer.byteLength(`${fake}\r\n`)));
+    expect(await listed()).toMatchObject({ title: '头部标题' });
   });
 
   it('leaves out a task whose first message exceeds the read limit', async () => {
@@ -173,5 +234,38 @@ describe('Claude Code import with a large first message', () => {
     const session = (await listed())!;
     expect(session.title).toBe(text.slice(0, 120));
     expect((await read(session))[0]!.content).toBe(text);
+  });
+
+  it('logs at most one warning when transcript tail reads fail with EIO and none for ENOENT', async () => {
+    const second = '22222222-3333-4444-8555-666666666666';
+    const secondFile = path.join(path.dirname(file), `${second}.jsonl`);
+    await put([record('user', PROMPT), reply([{ type: 'text', text: 'x'.repeat(400_000) }])]);
+    await writeFile(
+      secondFile,
+      [record('user', PROMPT, second), reply([{ type: 'text', text: 'x'.repeat(400_000) }], second)].join('\n') + '\n',
+    );
+    const failOpen = (code: string) => vi.spyOn(fsp, 'open').mockImplementation(async () => {
+      throw Object.assign(new Error(`${code}: open '${file}'`), { code });
+    });
+    const eio = failOpen('EIO');
+    try {
+      const result = await claudeAdapter.list({ homeDir: root, cindyUserDataDir: null });
+      expect(result.sessions.map((session) => [session.sourceSessionId, session.title])).toEqual(
+        expect.arrayContaining([[SESSION, PROMPT], [second, PROMPT]]),
+      );
+      expect(loggerWarn).toHaveBeenCalledTimes(1);
+      expect(loggerWarn).toHaveBeenCalledWith('failed to read Claude Code transcript tail', { code: 'EIO' });
+      expect(JSON.stringify(loggerWarn.mock.calls)).not.toContain(root);
+    } finally {
+      eio.mockRestore();
+    }
+    loggerWarn.mockClear();
+    const enoent = failOpen('ENOENT');
+    try {
+      await expect(listed()).resolves.toMatchObject({ title: PROMPT });
+      expect(loggerWarn).not.toHaveBeenCalled();
+    } finally {
+      enoent.mockRestore();
+    }
   });
 });
