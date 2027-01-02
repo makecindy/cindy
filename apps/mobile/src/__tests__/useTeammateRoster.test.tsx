@@ -759,6 +759,87 @@ it('pauses recovery deadlines during inactive intervals and resumes cleanly on a
   expect(result.isHostPending(host)).toBe(false);
 });
 
+it('re-probes a previously validated host if a provisional directory omits it before a later complete directory includes it again', async () => {
+  vi.useFakeTimers();
+  h.list.isOnline.mockReturnValue(false);
+  h.list.isHostPending.mockReturnValue(false);
+  h.link.readDeviceList
+    .mockResolvedValueOnce({
+      devices: [{ device: { deviceId: 'host-a', name: 'Host A' }, canOpen: true, state: 'online' }],
+      partial: true,
+    })
+    .mockResolvedValueOnce({ devices: [], partial: true })
+    .mockResolvedValue({
+      devices: [{ device: { deviceId: 'host-a', name: 'Host A' }, canOpen: true, state: 'online' }],
+    });
+  h.link.invoke.mockResolvedValue({
+    protocolVersion: 1,
+    collections: [{ id: 'teammates', title: 'Buddies', resourceKind: 'bot', placement: 'home-scope' }],
+  });
+
+  await render();
+  expect(result.targets.map(target => target.deviceId)).toEqual(['host-a']);
+
+  await act(async () => vi.advanceTimersByTimeAsync(1_000));
+  expect(result.targets).toEqual([]);
+
+  await act(async () => vi.advanceTimersByTimeAsync(2_000));
+  expect(result.targets.map(target => target.deviceId)).toEqual(['host-a']);
+  expect(h.link.invoke.mock.calls.filter(([device]) => device === 'host-a')).toHaveLength(2);
+});
+
+it('hands an expired host over to list.isHostPending as soon as its manifest succeeds even while another host is still retrying', async () => {
+  vi.useFakeTimers();
+  const hostA = { deviceId: 'host-a', deviceName: 'Host A' };
+  const hostB = { deviceId: 'host-b', deviceName: 'Host B' };
+  const listPendingHosts = new Set<string>();
+  const listOnlineHosts = new Set<string>();
+  h.list.isOnline.mockImplementation((host) => Boolean(host && listOnlineHosts.has(host.deviceId)));
+  h.list.isHostPending.mockImplementation((host) => Boolean(host && listPendingHosts.has(host.deviceId)));
+  h.link.readDeviceList.mockResolvedValue({
+    devices: [
+      { device: { deviceId: 'host-a', name: 'Host A' }, canOpen: true, state: 'online' },
+      { device: { deviceId: 'host-b', name: 'Host B' }, canOpen: true, state: 'online' },
+    ],
+  });
+  h.link.invoke.mockRejectedValue(new Error('[DEVICE_UNRESPONSIVE] fast fail'));
+
+  await render();
+  expect(result.isHostPending(hostA)).toBe(true);
+  expect(result.isHostPending(hostB)).toBe(true);
+
+  await act(async () => vi.advanceTimersByTimeAsync(REMOTE_RESOURCE_RECOVERY_PENDING_MS));
+  expect(result.isHostPending(hostA)).toBe(false);
+  expect(result.isHostPending(hostB)).toBe(false);
+
+  listPendingHosts.add('host-a');
+  let resolveHostB!: (value: unknown) => void;
+  h.link.invoke.mockImplementation((device) => {
+    if (device === 'host-a') {
+      return Promise.resolve({
+        protocolVersion: 1,
+        collections: [{ id: 'teammates', title: 'Buddies', resourceKind: 'bot', placement: 'home-scope' }],
+      });
+    }
+    return new Promise(resolve => { resolveHostB = resolve; });
+  });
+
+  await act(async () => vi.advanceTimersByTimeAsync(8_000));
+  expect(result.targets.map(target => target.deviceId)).toEqual(['host-a']);
+  expect(result.isHostPending(hostA)).toBe(true);
+  expect(result.isHostPending(hostB)).toBe(false);
+
+  listPendingHosts.delete('host-a');
+  listOnlineHosts.add('host-a');
+  await render();
+  expect(result.isOnline(hostA)).toBe(true);
+  expect(result.isHostPending(hostA)).toBe(false);
+
+  await act(async () => resolveHostB({ protocolVersion: 1, collections: [] }));
+  expect(result.isOnline(hostA)).toBe(true);
+  expect(result.isHostPending(hostB)).toBe(false);
+});
+
 it('does not re-probe a host with a non-retryable manifest error while another host auto-retries', async () => {
   vi.useFakeTimers();
   h.list.isOnline.mockReturnValue(false);

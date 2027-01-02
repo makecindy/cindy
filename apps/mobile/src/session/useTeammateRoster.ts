@@ -132,6 +132,9 @@ export function useTeammateRoster(enabled = true) {
         loadingHosts: answeredDeviceId && old.loadingHosts?.has(answeredDeviceId)
           ? new Set([...old.loadingHosts].filter(id => id !== answeredDeviceId))
           : old.loadingHosts,
+        recoveringHosts: answeredDeviceId && old.recoveringHosts.has(answeredDeviceId)
+          ? new Set([...old.recoveringHosts].filter(id => id !== answeredDeviceId))
+          : old.recoveringHosts,
         settled: old.binding === binding && old.settled,
         createTargets: capabilities?.createTargets ?? (old.binding === binding ? old.createTargets : NO_TARGETS),
         groupTargets: capabilities && (old.binding !== binding || JSON.stringify(old.groupTargets) !== JSON.stringify(capabilities.groupTargets))
@@ -169,8 +172,11 @@ export function useTeammateRoster(enabled = true) {
         deviceId: row.device.deviceId, name: row.device.name, canOpen: row.canOpen, state: row.state,
       }));
       const targets = remoteResourceDiscoveryTargets(devices, collections);
+      const activeTargetIds = new Set(targets.map((target) => target.deviceId));
+      for (const deviceId of [...validatedHosts.current.at.keys()]) {
+        if (!activeTargetIds.has(deviceId)) validatedHosts.current.at.delete(deviceId);
+      }
       if (!directoryProvisional) {
-        const activeTargetIds = new Set(targets.map((target) => target.deviceId));
         for (const deviceId of [...nonRetryableHosts.current.epochs.keys()]) {
           if (!activeTargetIds.has(deviceId)) nonRetryableHosts.current.epochs.delete(deviceId);
         }
@@ -222,8 +228,24 @@ export function useTeammateRoster(enabled = true) {
             if (isAutoRecoveringRemoteError(cause)) {
               nonRetryableHosts.current.epochs.delete(deviceId);
               failedHosts.current.add(deviceId);
-            } else if (nonRetryableHosts.current.key === baseDiscoveryKey) {
-              nonRetryableHosts.current.epochs.set(deviceId, hostEpoch(deviceId));
+            } else {
+              if (nonRetryableHosts.current.key === baseDiscoveryKey) {
+                nonRetryableHosts.current.epochs.set(deviceId, hostEpoch(deviceId));
+              }
+              setDiscovery((old) => {
+                const hasLoading = old.loadingHosts?.has(deviceId) ?? false;
+                const hasRecovering = old.recoveringHosts.has(deviceId);
+                if (!hasLoading && !hasRecovering) return old;
+                return {
+                  ...old,
+                  loadingHosts: hasLoading
+                    ? new Set([...old.loadingHosts!].filter(id => id !== deviceId))
+                    : old.loadingHosts,
+                  recoveringHosts: hasRecovering
+                    ? new Set([...old.recoveringHosts].filter(id => id !== deviceId))
+                    : old.recoveringHosts,
+                };
+              });
             }
           }
           throw cause;
