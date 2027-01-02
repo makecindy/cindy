@@ -27202,7 +27202,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           holdTimer = setTimeout(() => {
             const worker = providerGroupHeldTerminals.has(sessionId, holdId);
             releaseProviderGroupHeld(sessionId, holdId);
-            if (worker) providerGroupService?.noteUserAction(sessionId);
+            if (worker) providerGroupService?.noteUserAction(sessionId, undefined, { preserveModelUnavailable: true });
           }, PROVIDER_GROUP_SWITCH_HOLD_MAX_MS);
         };
         const recoveryOwner = activeOwnerScopeKey();
@@ -27565,6 +27565,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     noteSessionClearBoundary,
     onUserAction: (sessionId) => {
       cancelCoveredStartupContinuation(sessionId);
+      providerGroupService?.resetUserSendExclusions(sessionId);
       usageLimitAutoResume.noteUserAction(sessionId);
       networkRecoveryAutoResume.noteUserAction(sessionId);
       turnNotificationRegistry.onUserAction(sessionId);
@@ -27633,7 +27634,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       contextOverflowRolloverHolder?.cancelRecovery(sessionId);
       if (providerGroupService && item?.origin?.kind === 'orca' && !preserveLiveQuota
         && !inputCoordinator.isSharedReconnectPending(sessionId)) {
-        providerGroupService.noteUserAction(sessionId);
+        providerGroupService.noteUserAction(sessionId, undefined, { preserveModelUnavailable: true });
       }
       autoResumeBookkeeping.supersedeUnclaimedErrorForUserIntervention(sessionId);
       failPendingSchedulerAutoResume(sessionId);

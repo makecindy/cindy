@@ -9,6 +9,7 @@ describe('user message durable write', () => {
   function fixture(createDbMessage = vi.fn(async () => ({ id: 'row' }))) {
     const calls: string[] = [];
     const labels: string[] = [];
+    const providerGroupOptions: Array<{ preserveModelUnavailable?: boolean } | undefined> = [];
     const ports = {
       autoResumeBookkeeping: {
         registerPendingOutcome: vi.fn((_s: string, token: number, clientId: string) => { calls.push(`register:${token}:${clientId}`); }),
@@ -21,20 +22,24 @@ describe('user message durable write', () => {
       },
       usageLimitAutoResume: { noteUserAction: vi.fn(() => { calls.push('usage'); }) },
       startFallbackTurn: vi.fn(() => { calls.push('turn'); }),
-      getProviderGroupService: () => ({ noteUserAction: () => { calls.push('group'); } }),
+      getProviderGroupService: () => ({ noteUserAction: (_sessionId: string, _signal?: AbortSignal, options?: { preserveModelUnavailable?: boolean }) => {
+        calls.push('group');
+        providerGroupOptions.push(options);
+      } }),
       enqueueDurableWrite: vi.fn(async <T>(label: string, write: (owner: unknown) => Promise<T>) => { labels.push(label); return write('owner'); }),
       getLastAssistantTranscriptUuid: () => 'anchor',
       getSessionDbAgentKind: () => 'codex' as const,
       createDbMessage,
     };
     const write = createUserMessageDurableWrite(ports as never);
-    return { write, calls, labels, createDbMessage };
+    return { write, calls, labels, providerGroupOptions, createDbMessage };
   }
 
   it('charges every budget for a person\'s message and writes the stamped, anchored row through the FIFO', async () => {
     const f = fixture();
     await f.write('s1', { clientId: 'c1', role: 'user', content: 'hi' } as never);
     expect(f.calls).toEqual(['turn', 'silent', 'interrupted', 'usage', 'group']);
+    expect(f.providerGroupOptions).toEqual([{ preserveModelUnavailable: true }]);
     expect(f.labels).toEqual(['user:s1:c1']);
     expect(f.createDbMessage).toHaveBeenCalledWith('s1',
       expect.objectContaining({ clientId: 'c1', agentKind: 'codex', agentMeta: { transcriptParentUuid: 'anchor' } }),
