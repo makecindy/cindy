@@ -34,7 +34,7 @@ const openPluginUiView = async (instanceId: string, viewId: string, sessionId: s
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 
 export type PluginUiEntry = { deviceId?: string; ghost: InstalledGhost; instanceId: string; contribution: GhostHostUiContribution; inlineComposerAction?: true;
-  item?: PluginUiControlItem; itemState?: PluginUiControlState };
+  globalView?: true; item?: PluginUiControlItem; itemState?: PluginUiControlState };
 type Directory = ReadonlyMap<GhostHostUiPosition, readonly PluginUiEntry[]>;
 const EMPTY: Directory = new Map();
 const NO_ENTRIES: readonly PluginUiEntry[] = [];
@@ -90,6 +90,8 @@ export function usePluginUiHas(position: GhostHostUiPosition, remote = false) {
   const entries = useContext(DirectoryContext).get(position);
   return remote ? !!entries?.some(entry => allowsRemotePluginStatus(entry.ghost, entry.contribution)) : !!entries?.length;
 }
+export const usePluginUiHasGlobalView = (position: GhostHostUiPosition) =>
+  useContext(DirectoryContext).get(position)?.some(entry => entry.globalView) === true;
 
 export interface PluginUiMessageCandidates {
   messageBody: boolean;
@@ -155,8 +157,11 @@ function compileDirectory(ghosts: readonly InstalledGhost[]) {
         if (!isHostUiPosition(contribution.position)) continue;
         let values = entries.get(contribution.position);
         if (!values) { values = []; entries.set(contribution.position, values); }
+        const view = contribution.view ? host?.views?.find(item => item.id === contribution.view) : undefined;
+        const globalView = !!view && view.scope !== 'task' && !isDynamicComposerContribution(contribution);
         values.push({ ghost, instanceId, contribution,
-          ...(isInlineComposerAction(contribution, host?.views) ? { inlineComposerAction: true } : {}) });
+          ...(isInlineComposerAction(contribution, host?.views) ? { inlineComposerAction: true } : {}),
+          ...(globalView ? { globalView: true } : {}) });
       }
     }
     return { pet, entries: entries.size ? entries : EMPTY, launchers, settings: settings.length ? settings : NO_SETTINGS, active,
@@ -188,13 +193,15 @@ export function usePluginUiWindowCandidates() {
 }
 export function usePluginUiComposerCandidates(allowInline = false) {
   const directory = useContext(DirectoryContext);
-  const hasControls = (position: 'composer.header' | 'composer.toolbar') =>
-    directory.get(position)?.some(entry => allowInline || !entry.inlineComposerAction && !isDynamicComposerContribution(entry.contribution)) === true;
+  const headerEntries = directory.get('composer.header') ?? NO_ENTRIES;
   const toolbarEntries = directory.get('composer.toolbar') ?? NO_ENTRIES;
-  return { header: hasControls('composer.header'),
+  return {
+    header: headerEntries.some(entry => allowInline || !entry.inlineComposerAction && !isDynamicComposerContribution(entry.contribution)),
+    remoteHeader: headerEntries.some(entry => entry.globalView),
     toolbar: toolbarEntries.some(entry => !entry.inlineComposerAction),
     inlineToolbar: allowInline && toolbarEntries.some(entry => entry.inlineComposerAction),
-    completion: directory.get('composer.completion') ?? NO_ENTRIES };
+    completion: directory.get('composer.completion') ?? NO_ENTRIES,
+  };
 }
 
 export function PluginUiProvider({ children, host: hostNode, enabled = true }: { children: ReactNode; host?: ReactNode; enabled?: boolean }) {
@@ -213,6 +220,7 @@ export function PluginUiProvider({ children, host: hostNode, enabled = true }: {
 interface Target {
   deviceId?: string;
   disabled?: boolean;
+  globalOnly?: boolean;
   sessionId?: string | null;
   clientId?: string;
   role?: 'user' | 'assistant';
@@ -225,17 +233,22 @@ function useEntries(position: GhostHostUiPosition, target: Target): readonly Plu
   const entries = directory.get(position);
   const origin = getStickySessionDeviceId(target.sessionId);
   const deviceId = target.deviceId;
-  const disabled = !!target.disabled || !!origin && origin !== deviceId || !!deviceId && !target.sessionId ||
-    !!deviceId && isScopedPeer(deviceId);
+  const remoteGlobalOnly = position === 'composer.header' && !deviceId &&
+    (target.globalOnly === true || Boolean(origin && !isScopedPeer(origin)));
+  const disabled = !!target.disabled ||
+    Boolean(origin && origin !== deviceId && (!remoteGlobalOnly || isScopedPeer(origin))) ||
+    !!deviceId && (!target.sessionId || isScopedPeer(deviceId));
   const { role, tool, plugin } = target;
-  return useMemo(() => !entries || disabled ? NO_ENTRIES : entries.filter(({ ghost, contribution }) => {
+  return useMemo(() => !entries || disabled ? NO_ENTRIES : entries.filter(entry => {
+    if (remoteGlobalOnly && !entry.globalView) return false;
+    const { ghost, contribution } = entry;
     const { match } = contribution;
     if (contribution.messageAccess && role !== 'assistant') return false;
     return (!deviceId || allowsRemotePluginStatus(ghost, contribution)) &&
       (!match?.roles || !!role && match.roles.includes(role)) &&
       (!match?.tools || !!tool && match.tools.includes(tool)) &&
       (!match?.plugins || !!plugin && match.plugins.includes(plugin));
-  }).map(entry => deviceId ? { ...entry, deviceId } : entry), [entries, disabled, deviceId, role, tool, plugin]);
+  }).map(entry => deviceId ? { ...entry, deviceId } : entry), [entries, disabled, remoteGlobalOnly, deviceId, role, tool, plugin]);
 }
 
 export const usePluginUiMessageMenuEntries = (target: Target) => useEntries('message.menu', target);
@@ -774,7 +787,7 @@ function ComposerHeaderControls({ entries, sessionId, clientId }: Parameters<typ
   const entryKey = (entry: PluginUiEntry) => `${entry.instanceId}:${entry.contribution.id}${entry.item ? `:${JSON.stringify(entry.item.id)}` : ''}`;
   useEffect(() => {
     const element = row.current;
-    if (element) return observeSlotVisibility(element.closest('[data-chat-input-root], [data-plugin-ui-task]')
+    if (element) return observeSlotVisibility(element.closest('[data-chat-input-root], [data-plugin-ui-task], [data-composer-status-row]')
       ?? element.parentElement ?? element, setActive);
   }, []);
   useLayoutEffect(() => {
