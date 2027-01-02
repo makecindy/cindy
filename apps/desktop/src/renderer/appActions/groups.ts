@@ -87,10 +87,13 @@ async function loadManaged(groupId: string): Promise<BotGroupDetail> {
 }
 
 async function settled(groupId: string, applied: (group: BotGroupDetail) => boolean): Promise<BotGroupDetail> {
+  const sameAccount = pinAccount();
   for (let attempt = 0; ; attempt += 1) {
+    sameAccount();
     const group = await load(groupId);
     if (applied(group)) return group;
     if (attempt >= 3) throw new AppActionError('NOT_CONFIRMED', '服务器已接受，但重新读取时还没有看到变化，请稍后用 group.read 确认。');
+    sameAccount();
     await new Promise(resolve => setTimeout(resolve, 500));
   }
 }
@@ -119,9 +122,13 @@ async function manage(group: BotGroupSummary, action: ChatGroupAction) {
 }
 
 async function updateLocal(input: Parameters<ReturnType<typeof maker>['updateBotGroup']>[0]): Promise<Extract<BotGroupMutationResult, { ok: true }>> {
+  const sameAccount = pinAccount();
   const generation = getDataOwnerGeneration();
+  sameAccount();
   const result = await maker().updateBotGroup(input);
+  sameAccount();
   const done = accepted(isDataOwnerGenerationCurrent(generation) ? result : null);
+  sameAccount();
   refreshBotGroups();
   return done;
 }
@@ -170,11 +177,15 @@ async function readGroup(groupId: string) {
 }
 
 async function save(group: BotGroupDetail, change: GroupChange) {
+  const sameAccount = pinAccount();
+  sameAccount();
   await manage(group, {
     type: 'update', name: group.name, topic: group.topic ?? '', description: group.description ?? '',
     responseMode: group.replyMode, speakingMode: group.speakingMode, ...change, expectedRevision: revisionOf(group),
   });
+  sameAccount();
   return view(await settled(group.id, next => {
+    sameAccount();
     const seen: Record<string, unknown> = {
       ...next, ...joinPolicy(next), topic: next.topic ?? '', description: next.description ?? '', responseMode: next.replyMode,
       assistant: next.assistantEnabled === true, disablePublicAddress: !next.publicAddress,
@@ -219,7 +230,9 @@ function companionView(member: BotGroupMemberView, { settings, runtime, effectiv
 }
 
 async function setGuestAccess(group: BotGroupSummary, member: BotGroupMemberView, access: 'none' | 'chat' | 'tools') {
+  const sameAccount = pinAccount();
   if (!member.actorId || member.accessRevision === undefined) unavailable('伙伴在本群的权限还没有同步完成，请稍后再试。');
+  sameAccount();
   await manage(group, { type: 'botAccess', actorId: member.actorId!, access, expectedRevision: member.accessRevision! });
 }
 
@@ -286,7 +299,11 @@ export const groupsHandlers: AppActionHandlers<typeof groupsActions> = {
     sameAccount();
     const group = await load(groupId);
     sameAccount();
-    if (group.serverBacked) return save(await loadManaged(groupId), change);
+    if (group.serverBacked) {
+      const managed = await loadManaged(groupId);
+      sameAccount();
+      return save(managed, change);
+    }
     if (change.topic !== undefined || change.description !== undefined) unavailable('旧群只能修改名称。');
     sameAccount();
     await updateLocal({ groupId, name: change.name });

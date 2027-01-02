@@ -82,9 +82,13 @@ async function requireKnownController(deviceId: string) {
 }
 
 async function setControllerAllowed(deviceId: string, allowed: boolean) {
+  const sameAccount = pinAccount();
+  sameAccount();
   await requireKnownController(deviceId);
+  sameAccount();
   const result = await (allowed ? link().restore(deviceId) : link().revoke(deviceId));
   if (!result.ok) return pendingOf(result.confirmationId);
+  sameAccount();
   const state = await readRemoteControl();
   requireApplied(state.revokedControllers.includes(deviceId) !== allowed);
   return state;
@@ -133,20 +137,27 @@ async function listDevices() {
 }
 
 async function deleteDevice(deviceId: string) {
+  const sameAccount = pinAccount();
+  sameAccount();
   const device = await requireDevice(deviceId);
   if (device.isSelf) throw new AppActionError('NOT_ALLOWED', '不能删除本机。');
   if (device.online) throw new AppActionError('DEVICE_ONLINE', '设备离线后才能删除。');
   const { dataOwnerId } = getDataOwnerGeneration();
+  sameAccount();
   const cloud = await readCloudComputers();
   if (cloud?.machines.some(machine => machine.deviceId === deviceId))
     throw new AppActionError('NOT_ALLOWED', '这是云主机，不能从设备列表删除。');
+  sameAccount();
   requireApplied(await deleteLinkedDevice(deviceId));
+  sameAccount();
   forgetSeenDevice(dataOwnerId, deviceId);
   return listDevices();
 }
 
 async function wakeDevice(deviceId: string, proxyDeviceId: string | undefined) {
+  const sameAccount = pinAccount();
   const wake = link().wakeDevice ?? unavailable();
+  sameAccount();
   const result = await wake(deviceId, proxyDeviceId);
   if (!result.ok) throw new AppActionError(result.errorCode ?? 'WAKE_FAILED', result.message);
   return result.alreadyOnline ? { status: 'already-online' }
@@ -154,7 +165,9 @@ async function wakeDevice(deviceId: string, proxyDeviceId: string | undefined) {
 }
 
 async function powerDevice(deviceId: string, action: DeviceLinkWolPowerAction) {
+  const sameAccount = pinAccount();
   const power = link().remotePowerDevice ?? unavailable();
+  sameAccount();
   const result = await power(deviceId, action);
   if (!result.ok) throw new AppActionError(result.errorCode ?? 'POWER_FAILED', result.message);
   return { status: 'command-accepted', note: '设备已收到指令，还不能确定已经完成；稍后用 device.list 查看状态。' };
@@ -175,8 +188,11 @@ async function askRemoteDesktop<T>(deviceId: string, request: object, parse: (re
 async function endDeviceDesktop({ deviceId, peerDeviceId, lockScreen }: {
   deviceId: string; peerDeviceId?: string; lockScreen?: boolean;
 }) {
+  const sameAccount = pinAccount();
+  sameAccount();
   const reply = await askRemoteDesktop(deviceId, { op: 'forceStop',
     ...(peerDeviceId ? { peerDeviceId } : {}), ...(lockScreen ? { lockScreen: true } : {}) }, parseRemoteDesktopForceStopReply);
+  sameAccount();
   const remaining = await askRemoteDesktop(deviceId, { op: 'sessions' }, parseRemoteDesktopSessionsReply).catch(() => null);
   return { stopped: reply.stopped, ...(lockScreen ? { locked: reply.locked ?? 'unknown' } : {}),
     remainingSessions: remaining?.sessions.length ?? 'unknown' };
@@ -225,14 +241,20 @@ export async function readSshHost(hostId: string) {
 }
 
 async function connectSshHost(hostId: string) {
+  const sameAccount = pinAccount();
+  sameAccount();
   await readSshHost(hostId);
+  sameAccount();
   await api().remoteSsh.connect(hostId);
   return readSshHost(hostId);
 }
 
 async function syncCodexLogin(hostId: string) {
+  const sameAccount = pinAccount();
+  sameAccount();
   const status = await api().remoteSsh.checkCodexAuth(hostId);
   if (!status.localExists) throw new AppActionError('NOT_SIGNED_IN', '本机还没有登录 Codex，无法同步。');
+  sameAccount();
   const { daemonRestart } = await api().remoteSsh.syncCodexAuth(hostId);
   return { synced: true, replacedExistingLogin: status.remoteExists,
     codexRestart: !daemonRestart.ok ? 'failed' : daemonRestart.deferred ? 'after-current-tasks' : 'done' };
@@ -249,7 +271,9 @@ export async function listShares() {
 }
 
 async function writeShare<T>(write: () => Promise<T>): Promise<T> {
+  const sameAccount = pinAccount();
   try {
+    sameAccount();
     return await write();
   } finally {
     notifyDeviceSharesChanged();
@@ -257,17 +281,24 @@ async function writeShare<T>(write: () => Promise<T>): Promise<T> {
 }
 
 async function updateShare(shareId: string, policy: DeviceSharePolicy) {
+  const sameAccount = pinAccount();
+  sameAccount();
   if (!(await listShares()).owned.some(share => share.shareId === shareId))
     throw new AppActionError('NOT_FOUND', '没有找到我创建的这项共享。');
+  sameAccount();
   await writeShare(() => api().deviceShare.update(shareId, policy));
   return listShares();
 }
 
 async function revokeShare(shareId: string) {
+  const sameAccount = pinAccount();
   const exists = ({ owned, received }: Awaited<ReturnType<typeof listShares>>) =>
     [...owned, ...received].some(share => share.shareId === shareId);
+  sameAccount();
   if (!exists(await listShares())) throw new AppActionError('NOT_FOUND', '没有找到这项共享。');
+  sameAccount();
   await writeShare(() => api().deviceShare.revoke(shareId));
+  sameAccount();
   const shares = await listShares();
   requireApplied(!exists(shares));
   return shares;
@@ -295,15 +326,21 @@ export async function findCloudComputer(computerId: string) {
 }
 
 async function powerCloudComputer(computerId: string, action: CloudComputerPowerAction) {
+  const sameAccount = pinAccount();
+  sameAccount();
   const machine = await findCloudComputer(computerId);
   if (!machine.power) unavailable('这台云主机现在不能开关机。');
+  sameAccount();
   const { status } = await link().cloudComputerPower({
     computerId, action, operationId: createOperationId(), revision: machine.power.revision });
   return { status: 'requested', operationStatus: status, note: '请求已提交，还没有完成；稍后用 cloud-computer.list 查看状态。' };
 }
 
 async function reconnectCloudComputer(computerId: string) {
+  const sameAccount = pinAccount();
+  sameAccount();
   await findCloudComputer(computerId);
+  sameAccount();
   const { expiresAt } = await link().cloudComputerReconnect(computerId);
   return { status: 'waiting-for-computer', expiresAt };
 }
@@ -326,6 +363,8 @@ export async function runRelay(command: SelfHostedRelayCommand) {
 const relayState = async (command: SelfHostedRelayCommand) => relayView((await runRelay(command)).state);
 
 async function startRelayJob(command: SelfHostedRelayCommand) {
+  const sameAccount = pinAccount();
+  sameAccount();
   const state = await relayState(command);
   if (state.deployJob?.status === 'failed')
     throw new AppActionError(state.deployJob.error ?? 'DEPLOY_FAILED', state.deployJob.detail ?? '中转部署操作没有完成。');
@@ -339,6 +378,8 @@ async function requireDeployment(relayId: string) {
 }
 
 async function joinRelay(command: SelfHostedRelayCommand) {
+  const sameAccount = pinAccount();
+  sameAccount();
   const { join, relay, mode } = await relayState(command);
   if (join.status === 'failed') throw new AppActionError(join.error, '没有加入这个中转。');
   return { join, relay, mode, ...(join.status === 'waiting' || join.status === 'connecting'
@@ -346,6 +387,8 @@ async function joinRelay(command: SelfHostedRelayCommand) {
 }
 
 async function createRelayInvite(fresh: boolean) {
+  const sameAccount = pinAccount();
+  sameAccount();
   const { state } = await runRelay({ type: 'create-join-link', fresh });
   return state.joinLink ?? (() => { throw new AppActionError('NOT_APPLIED', '没有生成邀请链接。'); })();
 }

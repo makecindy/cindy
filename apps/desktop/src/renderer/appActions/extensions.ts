@@ -313,19 +313,32 @@ async function requirePersonalBot(channel: PersonalBot) {
 }
 
 async function connectPersonalBot(channel: Exclude<PersonalBot, 'wechat'>): Promise<string> {
+  const sameAccount = pinAccount();
+  sameAccount();
   if (channel === 'feishu') return (await api().feishuBot.reconnect()).verdict;
+  sameAccount();
   if (channel === 'telegram') return (await api().telegramBot.setOnline({ online: true })).status.kind;
+  sameAccount();
   if (channel === 'discord') return (await api().discordBot.reconnect()).status.kind;
+  sameAccount();
   if (channel === 'dingtalk') return (await api().dingtalkBot.reconnect()).status.kind;
+  sameAccount();
   return (await api().wecomBot.reconnect()).status.kind;
 }
 
 async function disconnectPersonalBot(channel: PersonalBot): Promise<void> {
+  const sameAccount = pinAccount();
+  sameAccount();
   if (channel === 'feishu') { await unbindFeishuBot(stillSameAccount()); return; }
+  sameAccount();
   if (channel === 'telegram') { requireApplied((await api().telegramBot.disconnect()).status.kind !== 'error'); return; }
+  sameAccount();
   if (channel === 'discord') { await api().discordBot.disconnect(); return; }
+  sameAccount();
   if (channel === 'dingtalk') { await api().dingtalkBot.clear(); return; }
+  sameAccount();
   if (channel === 'wecom') { await api().wecomBot.disconnect(); return; }
+  sameAccount();
   await api().wechatBot.unbind();
 }
 

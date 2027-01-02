@@ -124,11 +124,16 @@ async function readState(task: Session) {
 }
 
 async function setMuted({ taskId, muted }: Args<'task.set-muted'>) {
+  const sameAccount = pinAccount();
+  sameAccount();
   const task = await findOwnTask(taskId);
   if (task.deviceLinkDeviceId) unavailable('只能静音这台电脑上的任务，请在任务所在的电脑上操作。');
   if (task.status === 'archived' || isEmptyDraftSession(task)) unavailable('已归档或还没开始的任务不能静音。');
+  sameAccount();
   if (await mutedByProject(task)) throw new AppActionError('MUTED_BY_PROJECT', '整个项目已静音，要先恢复项目的通知。');
+  sameAccount();
   await setSessionNotificationsMuted(task, muted);
+  sameAccount();
   const next = await sessionService.get(task.id);
   requireApplied((next.notificationsMuted === true) === muted);
   return readState(next);
@@ -142,9 +147,12 @@ function isBusy(task: Session): boolean {
 }
 
 async function setUnread({ taskId, unread }: Args<'task.set-unread'>) {
+  const sameAccount = pinAccount();
+  sameAccount();
   const task = await findTask(taskId);
   const deviceId = task.deviceLinkDeviceId ?? undefined;
   if (!unread) {
+    sameAccount();
     const result = await markSessionsReadAndSync([task.id], deviceId);
     if (result.status === 'stale') accountChanged();
     if (result.failure) throw new AppActionError('NOT_APPLIED', '部分提醒没能标为已读。');
@@ -152,11 +160,13 @@ async function setUnread({ taskId, unread }: Args<'task.set-unread'>) {
   }
   if (isGuest(task) || task.source === 'plugin-page' || task.status === 'archived' || isEmptyDraftSession(task))
     unavailable('这个任务不能标为未读。');
+  sameAccount();
   if (getSessionAttentionKind(task.id, deviceId)) return { ...await readState(task), alreadyUnread: true };
   if (isBusy(task) || hasPendingSessionInterruption(task))
     throw new AppActionError('TASK_BUSY', '任务正在运行或等待处理，现在不能标为未读。');
   requireApplied(markSessionUnread(task.id, { deviceId }));
   if (deviceId) return { taskId: task.id, status: 'requested', note: '已请求那台电脑标为未读，还没有收到确认。' };
+  sameAccount();
   await new Promise(resolve => setTimeout(resolve, SETTLE_MS));
   requireApplied(getSessionAttentionKind(task.id) !== undefined);
   return readState(task);
@@ -184,7 +194,10 @@ function requireMovable(task: Session): void {
 }
 
 async function moveTargets(task: Session, current: () => boolean) {
+  const sameAccount = pinAccount();
+  sameAccount();
   const listed = await listTaskMoveTargets(task, current).catch(moveFailure) ?? accountChanged();
+  sameAccount();
   const wakeable = await readWakeableComputers(listed.targets.map(({ device }) => device));
   return { ...listed, wakeable };
 }
@@ -214,31 +227,42 @@ async function listMoveTargets({ taskId }: Args<'task.list-move-targets'>) {
 }
 
 async function wakeMoveTarget({ deviceId, name }: TaskMoveTarget['device']) {
+  const sameAccount = pinAccount();
+  sameAccount();
   const outcome = await wakeComputer(deviceId, new AbortController().signal);
   if (outcome === 'online') return;
+  sameAccount();
   throw new AppActionError('WAKE_FAILED', outcome === 'cancelled' ? `没有唤醒「${name}」。` : wakeFailureText(i18n.t, outcome, name));
 }
 
 async function moveTask({ taskId, targetDeviceId, targetProject, autoContinue, whenRunning }: Args<'task.move'>) {
+  const sameAccount = pinAccount();
   const { current } = signedInOwner();
+  sameAccount();
   const task = await findOwnTask(taskId);
   requireMovable(task);
+  sameAccount();
   const { targets, sourceIsHost, wakeable } = await moveTargets(task, current);
   const listed = targets.find(item => item.device.deviceId === targetDeviceId) ?? unavailable('没有找到这台电脑，或任务本来就在那里。');
   const asleep = listed.unavailable === 'offline' && wakeable.has(targetDeviceId);
+  sameAccount();
   if (asleep) await wakeMoveTarget(listed.device);
+  sameAccount();
   const target = await checkTaskMoveTarget(task, asleep ? { ...listed.device, online: true } : listed.device);
+  sameAccount();
   const { moveInfo } = await requestTaskMove(task, { action: 'move-info', sessionId: task.id }).catch(moveFailure);
   const reason = moveBlock(task, target, moveInfo ?? null, sourceIsHost);
   if (reason) throw new AppActionError('TARGET_NOT_AVAILABLE', `这台电脑现在不能接收任务（${reason}）。`);
   if (targetProject && !target.projects.includes(targetProject)) throw new AppActionError('PROJECT_NOT_FOUND', '目标电脑上没有这个项目。');
   if (moveInfo?.blocked) moveFailure(new Error(moveInfo.blocked));
   if (!current()) accountChanged();
+  sameAccount();
   await startTaskMove(task, targetDeviceId, targetProject ?? null, {
     autoContinue: autoContinue ?? readTaskMoveAutoContinue(),
     ...(moveInfo?.running ? { whenRunning: moveInfo.queued ? 'wait' : whenRunning ?? 'wait' } : {}),
   }, current).catch(moveFailure);
   if (!current()) accountChanged();
+  sameAccount();
   const view = await readMove(task);
   if (view.state === 'failed' && view.error) throw new AppActionError(view.error.code, view.error.message);
   if (view.state === 'none') throw new AppActionError('NOT_CONFIRMED', '还没能确认移动已经开始，请用 task.read-move 再查一次。');
@@ -246,12 +270,16 @@ async function moveTask({ taskId, targetDeviceId, targetProject, autoContinue, w
 }
 
 async function changeMove(taskId: string, action: 'retry' | 'cancel') {
+  const sameAccount = pinAccount();
+  sameAccount();
   const task = await findOwnTask(taskId);
+  sameAccount();
   const { state, cancellable } = await readMove(task);
   const stuck = state === 'confirming' || state === 'interrupted';
   if (action === 'retry' && !stuck) throw new AppActionError('NOT_AVAILABLE', '没有中断的移动；已经失败的请用 task.move 重新移动。');
   if (action === 'cancel' && !stuck && state !== 'waiting' && !(state === 'moving' && cancellable))
     throw new AppActionError('NOT_AVAILABLE', '现在没有可以取消的移动。');
+  sameAccount();
   await requestTaskMove(task, { action, sessionId: task.id }).catch(moveFailure);
   return readMove(task);
 }
@@ -292,8 +320,10 @@ async function previewArchive(args: Args<'project.preview-archive'>) {
 }
 
 async function setProjectArchived(args: Args<'project.set-archived'>) {
+  const sameAccount = pinAccount();
   const { generation, current } = signedInOwner();
   const target = archiveTarget(args);
+  sameAccount();
   const { ready, skipped } = await archiveMembers(target, current);
   const changedTaskIds: string[] = [];
   const failedTaskIds: string[] = [];
@@ -301,6 +331,7 @@ async function setProjectArchived(args: Args<'project.set-archived'>) {
   for (const { id } of ready) {
     if (!current()) accountChanged();
     try {
+      sameAccount();
       const receipt = await applyProjectArchive(target, id, generation, patchLocal);
       if (receipt === 'updated') changedTaskIds.push(id);
       else if (receipt === 'changed') failedTaskIds.push(id);
@@ -309,6 +340,7 @@ async function setProjectArchived(args: Args<'project.set-archived'>) {
       failedTaskIds.push(id);
     }
   }
+  sameAccount();
   emitRefresh();
   if (!changedTaskIds.length) throw new AppActionError('NOT_APPLIED', `没有任务被${args.archived ? '归档' : '恢复'}：${ready.length} 个可处理，${failedTaskIds.length} 个失败。`);
   return { complete: failedTaskIds.length === 0, changedTaskIds, failedTaskIds, skipped };
@@ -361,11 +393,13 @@ async function resolveProjects(projects: string[]): Promise<string[]> {
 }
 
 async function updateTaskList({ view = getTaskListMode(), ...changes }: Args<'task-list.update'>) {
+  const sameAccount = pinAccount();
   const { current } = signedInOwner();
   const owner = ownerId();
   const { projects } = changes;
   const harnesses = Array.isArray(changes.harnesses) ? [...new Set(changes.harnesses)] : changes.harnesses;
   const taskInfo = changes.taskInfo && [...new Set(changes.taskInfo)];
+  sameAccount();
   const selected = projects && projects !== 'all' ? await resolveProjects(projects) : projects;
   const missing = harnesses && harnesses !== 'all' ? harnesses.find(key => !knownHarnesses().includes(key)) : undefined;
   if (missing) throw new AppActionError('HARNESS_NOT_FOUND', `没有找到引擎：${missing}`);
@@ -376,26 +410,47 @@ async function updateTaskList({ view = getTaskListMode(), ...changes }: Args<'ta
     persist(value);
     notifyFilterChanged(key);
   };
+  sameAccount();
   save(changes.status, filters.STATUS_KEY, filters.persistStatus);
+  sameAccount();
   save(selected, ownerKey(filters.PROJECTS_KEY), value => filters.persistProjects(value, owner, view));
+  sameAccount();
   save(harnesses, sidebarModeKey(filters.VENDOR_KEY, view), value => filters.persistVendor(value, view));
+  sameAccount();
   save(changes.lastActivity, sidebarModeKey(filters.LAST_ACTIVITY_KEY, view), value => filters.persistLastActivity(value, view));
+  sameAccount();
   save(changes.teammateTasks, ownerKey(filters.CREATORS_KEY), value => filters.persistCreators(value === 'show' ? 'all' : 'none', owner, view));
+  sameAccount();
   save(changes.pluginTasks, filters.pluginSourcesStorageKey(owner, view), value => filters.persistPluginSources(owner, view, value));
+  sameAccount();
   save(changes.hideAutomations, filters.HIDE_AUTOMATIONS_KEYS[view], value => filters.persistHideAutomations(value, view));
+  sameAccount();
   save(changes.hideChatApps, filters.HIDE_IM_KEYS[view], value => filters.persistHideIm(value, view));
+  sameAccount();
   save(changes.hideTaskCreated, filters.HIDE_TASK_CREATED_KEYS[view], value => filters.persistHideTaskCreated(value, view));
+  sameAccount();
   save(changes.hideGroupChat, filters.HIDE_GROUP_CHAT_KEYS[view], value => filters.persistHideGroupChat(value, view));
+  sameAccount();
   save(changes.hideEmptyProjects, sidebarModeKey(filters.HIDE_EMPTY_PROJECTS_KEY, view), value => filters.persistHideEmptyProjects(value, view));
+  sameAccount();
   save(changes.groupBy, filters.GROUP_BY_KEY, filters.persistGroupBy);
+  sameAccount();
   save(changes.groupDialogue, filters.GROUP_DIALOGUE_KEY, filters.persistGroupDialogue);
+  sameAccount();
   save(changes.groupAutomations, filters.GROUP_AUTOMATION_KEY, filters.persistGroupAutomation);
+  sameAccount();
   save(changes.groupChatApps, filters.GROUP_IM_KEY, filters.persistGroupIm);
+  sameAccount();
   save(changes.groupPlugins, filters.GROUP_PLUGIN_KEY, filters.persistGroupPlugin);
+  sameAccount();
   save(changes.groupComputers, filters.GROUP_DEVICE_KEY, filters.persistGroupDevice);
+  sameAccount();
   save(changes.sortBy, filters.SORT_BY_KEY, filters.persistSortBy);
+  sameAccount();
   save(changes.pinnedSortBy, filters.PINNED_SORT_BY_KEY, filters.persistPinnedSortBy);
+  sameAccount();
   save(changes.projectOrder, filters.PROJECT_ORDER_KEY, filters.persistProjectOrder);
+  sameAccount();
   save(taskInfo, sidebarModeKey(filters.TASK_INFO_KEY, view), value => filters.persistTaskInfoFields(value, view));
   const next = taskList(owner, view);
   const wanted: Record<string, unknown> = { ...changes, projects: selected, harnesses, taskInfo };
@@ -471,17 +526,22 @@ async function hostShare<T>(deviceId: string | null | undefined, command: Parame
 }
 
 async function startShare({ taskId }: Args<'shared-task.start'>) {
+  const sameAccount = pinAccount();
   const { current } = signedInOwner();
+  sameAccount();
   const task = await findOwnTask(taskId);
   if (task.status !== 'active') unavailable('已归档的任务不能共享。');
   const deviceId = task.deviceLinkDeviceId;
   const state = () => hostShare<SharedTaskHostState>(deviceId, { action: 'state', sessionId: task.id });
+  sameAccount();
   const before = await state();
   if (!before.available) unavailable('任务所在的电脑不支持共享，请先更新那台电脑上的 Cindy。');
   if (before.detail?.status === 'active') return { alreadyShared: true, ...shareDetail(before.detail) };
   if (!current()) accountChanged();
+  sameAccount();
   await hostShare(deviceId, { action: 'open', sessionId: task.id });
   announceSharedTasksChanged();
+  sameAccount();
   const { detail } = await state();
   if (detail?.status !== 'active') throw new AppActionError('NOT_CONFIRMED', '还没能确认共享已经开启，请稍后再查。');
   return { alreadyShared: false, ...shareDetail(detail) };
@@ -507,7 +567,9 @@ async function closeShares({ sharedTaskIds }: Args<'shared-task.close'>) {
 }
 
 async function joinShare({ invitation }: Args<'shared-task.join'>) {
+  const sameAccount = pinAccount();
   const { current } = signedInOwner();
+  sameAccount();
   const joined = await joinSharedTask(invitation, sharedTaskAccountName(getAccountActions()?.user?.name), current).catch(shareFailure('join'));
   if (!joined) accountChanged();
   if (!joined.visible) throw new AppActionError('INVITATION_UNAVAILABLE', i18n.t('sharedTask.invitationUnavailable'));
@@ -531,13 +593,19 @@ async function guestDelegation(allowed?: boolean) {
 }
 
 async function setImportFolder({ taskId, directory }: Args<'session-import.set-folder'>) {
+  const sameAccount = pinAccount();
   const { current } = signedInOwner();
+  sameAccount();
   const task = await findOwnTask(taskId);
   if (task.deviceLinkDeviceId) unavailable('只能处理导入到这台电脑的任务。');
+  sameAccount();
   await askRepositoryTrust(directory);
   if (!current()) accountChanged();
+  sameAccount();
   await api().localDb.sessionImport.relocate(task.id, directory);
+  sameAccount();
   emitRefresh();
+  sameAccount();
   const next = await sessionService.get(task.id);
   return { taskId: next.id, title: next.title, directory: next.workingDir };
 }
