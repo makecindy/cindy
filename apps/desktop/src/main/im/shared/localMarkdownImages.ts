@@ -69,9 +69,8 @@ export async function materializeLocalMarkdownImages(
       const rawTarget = match.url;
       const local = localTaskImagePath(rawTarget);
       if (local) {
-        if (isUnsafeLocalTaskImagePath(local)) continue;
         let skipped = params.skipAbsPath(local, rawTarget);
-        if (!skipped) {
+        if (!skipped && !isUnsafeLocalTaskImagePath(local)) {
           const resolved = await resolveRealpathWithPercentFallback(local, {
             validateFallback: (candidate) => !isUnsafeLocalTaskImagePath(candidate),
             realpathFn: deps.realpath,

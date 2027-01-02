@@ -277,26 +277,28 @@ describe('materializeLocalMarkdownImages', () => {
 
     const result = await materializeLocalMarkdownImages(
       {
-        text: `![enc](${encodedDelivered})\n![net](//attacker.invalid/share/a.png)\n![new](${fresh})`,
+        text: `![enc](${encodedDelivered})\n![sentNet](//delivered.invalid/share/ok.png)\n![net](//attacker.invalid/share/a.png)\n![new](${fresh})`,
         workingDir,
         sessionId: 's',
         maxImages: 1,
         separateUnsentCount: true,
-        skipAbsPath: (absPath) => absPath === delivered || absPath === deliveredReal,
+        skipAbsPath: (absPath) =>
+          absPath === delivered || absPath === deliveredReal || absPath === '//delivered.invalid/share/ok.png',
       },
       deps,
     );
 
     expect(result).toEqual({
       absPaths: [await fs.realpath(freshBlob)],
-      text: 'enc\nnet\nnew',
+      text: 'enc\nsentNet\nnet\nnew',
       unsentImages: 1,
     });
     expect(deps.materialize).toHaveBeenCalledWith(
       's',
-      `enc\n![net](//attacker.invalid/share/a.png)\n![new](${fresh})`,
+      `enc\nsentNet\n![net](//attacker.invalid/share/a.png)\n![new](${fresh})`,
     );
     expect(realpath).not.toHaveBeenCalledWith('//attacker.invalid/share/a.png');
+    expect(realpath).not.toHaveBeenCalledWith('//delivered.invalid/share/ok.png');
   });
 });
 
