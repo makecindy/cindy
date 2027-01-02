@@ -191,25 +191,52 @@ function toolResultSignature(block: JsonObject): string {
   return `${block.is_error === true ? '1' : '0'}\0${encoded}`;
 }
 
+function pickFromExhaustedGroup(
+  group: readonly ToolUseCall[],
+  ordinal: number,
+  countInLine: number,
+  isValidationError: boolean,
+  resultSig: string,
+  allowOrdinal: boolean,
+): ToolUseCall | undefined {
+  const sigMatches = group.filter((call) => call.resultSignatures?.has(resultSig));
+  if (sigMatches.length === 1) return sigMatches[0];
+  if (!isValidationError) {
+    const valid = group.find((call) => !call.unparsed);
+    if (valid) return valid;
+  }
+  if (allowOrdinal && group.length === countInLine && ordinal < group.length) {
+    return group[ordinal];
+  }
+  return group.find((call) => !call.unparsed) ?? group[group.length - 1];
+}
+
 function pickFromCallGroup(
   group: readonly ToolUseCall[],
   consumedCalls: ReadonlySet<ToolUseCall>,
   ordinal: number,
   countInLine: number,
+  remainingNonValidationInLine: number,
   isValidationError: boolean,
   resultSig: string,
 ): ToolUseCall | undefined {
   if (group.length === 0) return undefined;
-  if (group.length === countInLine && ordinal < group.length) {
-    return group[ordinal];
-  }
   const unconsumed = group.filter((call) => !consumedCalls.has(call));
   if (unconsumed.length === 0) {
-    return group.find((call) => call.resultSignatures?.has(resultSig)) ?? group[group.length - 1];
+    return pickFromExhaustedGroup(group, ordinal, countInLine, isValidationError, resultSig, true);
   }
   if (!isValidationError) {
     const valid = unconsumed.find((call) => !call.unparsed);
     if (valid) return valid;
+  } else if (remainingNonValidationInLine > 0) {
+    const unconsumedValidCount = unconsumed.reduce((count, call) => count + (call.unparsed ? 0 : 1), 0);
+    if (unconsumedValidCount <= remainingNonValidationInLine) {
+      const unparsed = unconsumed.find((call) => call.unparsed);
+      if (unparsed) return unparsed;
+    }
+  }
+  if (group.length === countInLine && ordinal < group.length && !consumedCalls.has(group[ordinal])) {
+    return group[ordinal];
   }
   return unconsumed[0];
 }
@@ -224,33 +251,56 @@ function resolveToolUseCall(
   remainingResultsBeforeNextCall: number,
   ordinal: number,
   countInLine: number,
+  remainingNonValidationInLine: number,
   isValidationError: boolean,
   resultSig: string,
 ): ToolUseCall | undefined {
   if (!calls || calls.length === 0) return undefined;
   if (sourceAssistantUuid !== undefined) {
     const matched = calls.filter((call) => call.assistantUuid === sourceAssistantUuid);
-    return pickFromCallGroup(matched, consumedCalls, ordinal, countInLine, isValidationError, resultSig);
+    return pickFromCallGroup(
+      matched,
+      consumedCalls,
+      ordinal,
+      countInLine,
+      remainingNonValidationInLine,
+      isValidationError,
+      resultSig,
+    );
   }
   const preceding = calls.filter((call) => call.lineIndex < lineIndex);
   if (preceding.length === 0) return undefined;
   if (parentUuid !== undefined) {
     const directParent = preceding.filter((call) => call.assistantUuid === parentUuid);
     if (directParent.length > 0) {
-      return pickFromCallGroup(directParent, consumedCalls, ordinal, countInLine, isValidationError, resultSig);
+      return pickFromCallGroup(
+        directParent,
+        consumedCalls,
+        ordinal,
+        countInLine,
+        remainingNonValidationInLine,
+        isValidationError,
+        resultSig,
+      );
     }
   }
   const scoped = preceding.filter((call) => call.parentToolUseId === parentToolUseId);
   if (scoped.length === 0) return undefined;
   const unconsumed = scoped.filter((call) => !consumedCalls.has(call));
   if (unconsumed.length === 0) {
-    return scoped.find((call) => call.resultSignatures?.has(resultSig)) ?? scoped[scoped.length - 1];
+    return pickFromExhaustedGroup(scoped, ordinal, countInLine, isValidationError, resultSig, false);
   }
   const orphanCount = Math.max(0, unconsumed.length - Math.max(1, remainingResultsBeforeNextCall));
   const window = unconsumed.slice(orphanCount);
   if (!isValidationError) {
     const validInWindow = window.find((call) => !call.unparsed);
     if (validInWindow) return validInWindow;
+  } else if (remainingNonValidationInLine > 0) {
+    const windowValidCount = window.reduce((count, call) => count + (call.unparsed ? 0 : 1), 0);
+    if (windowValidCount <= remainingNonValidationInLine) {
+      const unparsed = window.find((call) => call.unparsed);
+      if (unparsed) return unparsed;
+    }
   }
   return window[0];
 }
@@ -343,10 +393,17 @@ function planEntryCleanup(
     const parentToolUseId = nonEmptyString(entry.parent_tool_use_id);
     const scopeKey = parentToolUseId ?? '';
     const countById = new Map<string, number>();
+    const nonValidationRemainingById = new Map<string, number>();
     const ordinalById = new Map<string, number>();
     for (const block of blocks) {
       if (isToolResultBlock(block)) {
         countById.set(block.tool_use_id, (countById.get(block.tool_use_id) ?? 0) + 1);
+        if (!isUnparsedValidationResultBlock(block, unparsedIds)) {
+          nonValidationRemainingById.set(
+            block.tool_use_id,
+            (nonValidationRemainingById.get(block.tool_use_id) ?? 0) + 1,
+          );
+        }
       }
     }
     const lineRecorded = new Map<string, Array<ToolUseCall | undefined>>();
@@ -354,6 +411,10 @@ function planEntryCleanup(
       if (!isToolResultBlock(block)) return;
       const toolUseId = block.tool_use_id;
       const isValidationError = isUnparsedValidationResultBlock(block, unparsedIds);
+      const remainingNonValidationInLine = nonValidationRemainingById.get(toolUseId) ?? 0;
+      if (!isValidationError && remainingNonValidationInLine > 0) {
+        nonValidationRemainingById.set(toolUseId, remainingNonValidationInLine - 1);
+      }
       const resultSig = toolResultSignature(block);
       const ordinal = ordinalById.get(toolUseId) ?? 0;
       ordinalById.set(toolUseId, ordinal + 1);
@@ -385,6 +446,7 @@ function planEntryCleanup(
           remainingResultsBeforeNextCall,
           ordinal,
           countInLine,
+          remainingNonValidationInLine,
           isValidationError,
           resultSig,
         );

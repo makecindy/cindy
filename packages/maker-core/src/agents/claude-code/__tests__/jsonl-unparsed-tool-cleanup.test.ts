@@ -497,6 +497,58 @@ describe('cleanupClaudeJsonlUnparsedToolBlocksText', () => {
     expect(entries.map((entry) => entry.uuid)).toEqual(['a_sig', 'u_sig_ok']);
     expect(contentOf(entries[1]!)).toEqual([success]);
   });
+
+  it('honors valid-result preference and established signatures for reversed complete result batches', () => {
+    const success = { type: 'tool_result', tool_use_id: 'toolu_rev', is_error: false, content: 'ok' };
+    const text = [
+      assistantLine('a_rev', [unparsedToolUse('toolu_rev'), validToolUse('toolu_rev')], { parentUuid: 'u0' }),
+      userLine('u_rev_first', [success, parseFailureResult('toolu_rev')], {
+        parentUuid: 'a_rev',
+        sourceToolAssistantUUID: 'a_rev',
+      }),
+      userLine('u_rev_copy', [success, parseFailureResult('toolu_rev')], {
+        parentUuid: 'a_rev',
+        sourceToolAssistantUUID: 'a_rev',
+      }),
+    ].join('\n') + '\n';
+
+    const result = cleanupClaudeJsonlUnparsedToolBlocksText(text);
+    expect(result.changed).toBe(true);
+    expect(result.removedToolUseCount).toBe(1);
+    expect(result.removedToolResultCount).toBe(2);
+    const entries = parseLines(result.text);
+    expect(entries.map((entry) => entry.uuid)).toEqual(['a_rev', 'u_rev_first', 'u_rev_copy']);
+    expect(contentOf(entries[0]!)).toEqual([validToolUse('toolu_rev')]);
+    expect(contentOf(entries[1]!)).toEqual([success]);
+    expect(contentOf(entries[2]!)).toEqual([success]);
+  });
+
+  it('preserves an ambiguous new-UUID error copy when both unparsed and valid calls emitted identical signatures', () => {
+    const identicalErr = parseFailureResult('toolu_ambig');
+    const text = [
+      assistantLine('a_ambig', [unparsedToolUse('toolu_ambig'), validToolUse('toolu_ambig')], { parentUuid: 'u0' }),
+      userLine('u_ambig_1', [identicalErr], {
+        parentUuid: 'a_ambig',
+        sourceToolAssistantUUID: 'a_ambig',
+      }),
+      userLine('u_ambig_2', [identicalErr], {
+        parentUuid: 'a_ambig',
+        sourceToolAssistantUUID: 'a_ambig',
+      }),
+      userLine('u_ambig_copy', [identicalErr], {
+        parentUuid: 'a_ambig',
+        sourceToolAssistantUUID: 'a_ambig',
+      }),
+    ].join('\n') + '\n';
+
+    const result = cleanupClaudeJsonlUnparsedToolBlocksText(text);
+    expect(result.changed).toBe(true);
+    expect(result.removedToolUseCount).toBe(1);
+    expect(result.removedToolResultCount).toBe(1);
+    const entries = parseLines(result.text);
+    expect(entries.map((entry) => entry.uuid)).toEqual(['a_ambig', 'u_ambig_2', 'u_ambig_copy']);
+    expect(contentOf(entries[2]!)).toEqual([identicalErr]);
+  });
 });
 
 describe('cleanupClaudeSessionJsonlUnparsedToolBlocks', () => {
