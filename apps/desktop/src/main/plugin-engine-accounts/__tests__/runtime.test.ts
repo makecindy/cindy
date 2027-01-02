@@ -1770,6 +1770,21 @@ describe('plugin engine account pool', () => {
     expect(hasCachedPluginAccountModels(`${ENGINE}|${A}`)).toBe(false);
     expect(hasCachedPluginAccountModels(`${ENGINE}|${C}`)).toBe(false);
     expect(hasCachedPluginAccountModels(`${ENGINE}|${B}`)).toBe(true);
+
+    const originalReadFileSync = nodeFs.default.readFileSync;
+    const readAccountsSpy = vi.spyOn(nodeFs.default, 'readFileSync').mockImplementation((target, ...rest) => {
+      if (String(target).includes('plugin-engine-accounts.json')) {
+        throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
+      }
+      return originalReadFileSync(target, ...(rest as [never]));
+    });
+    try {
+      await warmPluginEnginePoolAccounts(PROVIDER);
+    } finally {
+      readAccountsSpy.mockRestore();
+    }
+    resetPluginHarnessModelCacheForTests();
+    expect(hasCachedPluginAccountModels(`${ENGINE}|${B}`)).toBe(true);
   });
 
   it('still removes plugin account private directories when uninstall model-cache persistence fails and allows retry', async () => {

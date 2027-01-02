@@ -444,10 +444,13 @@ export async function warmPluginEnginePoolAccounts(providerId: string): Promise<
   if (!ref || !pluginEngineHasAccountPool(ref.engineKey)) return;
   const state = currentRuntime();
   if (runtime !== state || state.owner !== activeOwnerScopeKey() || isAppSessionBoundaryPending()) return;
-  const pool = effectivePluginEnginePool(ref.engineKey);
-  try {
-    prunePluginEngineAccountModels(ref.engineKey, new Set(pool.accounts.map(account => account.id)));
-  } catch {
+  const savedPool = readPluginEnginePool(ref.engineKey);
+  const pool = savedPool ?? effectivePluginEnginePool(ref.engineKey);
+  if (savedPool) {
+    try {
+      prunePluginEngineAccountModels(ref.engineKey, new Set(savedPool.accounts.map(account => account.id)));
+    } catch {
+    }
   }
   const now = Date.now();
   const reportsUsage = Boolean(liveEngine(ref.engineKey)?.reportsUsage);
@@ -3030,10 +3033,11 @@ export async function runPluginEngineAccountCommand(
       return readPluginEnginePoolView(command.target);
     }
     case 'remove-provider': {
-      const pool = effectivePluginEnginePool(ref.engineKey);
+      const savedPool = readPluginEnginePool(ref.engineKey);
+      const pool = savedPool ?? effectivePluginEnginePool(ref.engineKey);
       if (ref.suffix === null) throw new Error('Account not found');
       if (!pool.providers?.[ref.suffix]) {
-        if (prunePluginEngineAccountModels(ref.engineKey, new Set(pool.accounts.map(account => account.id)))) {
+        if (savedPool && prunePluginEngineAccountModels(ref.engineKey, new Set(savedPool.accounts.map(account => account.id)))) {
           return readPluginEnginePoolView(pluginEngineProviderId(ref.engineKey));
         }
         throw new Error('Account not found');
