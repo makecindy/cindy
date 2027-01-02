@@ -426,8 +426,23 @@ export function createHostServer(input) {
     for (const stream of documentStreams.values()) stream.checkWindowKey?.();
   });
   const log = deps.serverLog ?? createLogger('host-server');
+  const preAdmissionWarnNow = deps.now ?? Date.now;
+  const preAdmissionWarnWindowMs = deps.preAdmissionWarnWindowMs ?? 30_000;
+  const preAdmissionWarnState = new Map();
   const logPreAdmissionRefusal = (stage, reason) => {
-    log.warn('request rejected before admission', { stage, reason });
+    const key = `${stage}:${reason}`;
+    const now = preAdmissionWarnNow();
+    const state = preAdmissionWarnState.get(key);
+    if (state && now - state.lastAt < preAdmissionWarnWindowMs) {
+      state.suppressed += 1;
+      return;
+    }
+    const suppressed = state?.suppressed ?? 0;
+    if (!state && preAdmissionWarnState.size >= 64) {
+      preAdmissionWarnState.delete(preAdmissionWarnState.keys().next().value);
+    }
+    preAdmissionWarnState.set(key, { lastAt: now, suppressed: 0 });
+    log.warn('request rejected before admission', { stage, reason, ...(suppressed > 0 ? { suppressed } : {}) });
   };
   let replyFinalizerWarnAt = 0;
   let replyFinalizerSuppressed = 0;

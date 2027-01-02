@@ -892,6 +892,44 @@ test('owner runtime refusals before admission log fixed stage and reason codes',
   assert.equal((await pending).status, 200);
 });
 
+test('pre-admission refusal warnings are rate-limited per stage and reason with suppressed count', async t => {
+  const warnings = [];
+  let nowMs = 1_000_000;
+  const serverLog = { warn: (message, fields) => warnings.push({ message, fields }), info() {}, debug() {}, error() {} };
+  const server = createHostServer({
+    token: TOKEN,
+    instanceId: 'fixture-host',
+    probe: () => ({}),
+    serverLog,
+    isOwnerReady: () => false,
+    now: () => nowMs,
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const call = pathname => fetch(base + pathname, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${TOKEN}`, 'x-cindy-host-instance': 'fixture-host', 'content-type': 'application/json' },
+    body: '{}',
+  });
+
+  assert.equal((await call('/api/ipc/maker:session:enable-orca')).status, 409);
+  assert.equal((await call('/api/ipc/maker:session:enable-orca')).status, 409);
+  assert.equal((await call('/api/ipc/maker:session:enable-orca')).status, 409);
+  assert.equal((await call('/api/relaunch/status')).status, 409);
+  assert.deepEqual(warnings, [
+    { message: 'request rejected before admission', fields: { stage: 'owner_admission', reason: 'OWNER_NOT_READY' } },
+    { message: 'request rejected before admission', fields: { stage: 'owner_admission', reason: 'HOST_RUNTIME_TRANSITIONING' } },
+  ]);
+
+  nowMs += 30_000;
+  assert.equal((await call('/api/ipc/maker:session:enable-orca')).status, 409);
+  assert.deepEqual(warnings.at(-1), {
+    message: 'request rejected before admission',
+    fields: { stage: 'owner_admission', reason: 'OWNER_NOT_READY', suppressed: 2 },
+  });
+});
+
 test('private Host pushes are native-only in live SSE and both replay modes', async t => {
   const instanceId = 'fixture-host';
   const events = createEventHub();
