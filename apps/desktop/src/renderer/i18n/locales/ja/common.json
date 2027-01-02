@@ -27019,6 +27019,7 @@
       "waitForLead": "初期タスクのないメンバーは、Lead からの指示を待ちます。",
       "closeAddMember": "メンバー追加を閉じる",
       "addMemberHint": "役割を選んでメンバーを追加し、右側で設定を調整します。",
+      "remoteLeadWorkerOnlyHint": "メインタスクがリモートコンピューターで実行されている場合、現在は Worker の追加のみ対応しており、既存のメンバーは選択できません。",
       "favorites": {
         "title": "保存済みチーム",
         "navigation": "保存済みチームとテンプレート",

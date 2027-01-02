@@ -2864,6 +2864,7 @@ function CreateWorkerPopoverForm({
           roles={listedRoles}
           removeRole={rolesEditable ? (role) => removeRole(role, false) : undefined}
           companions={eligibleCompanions}
+          companionUnavailableHint={leadDeviceId && !sshRemote ? t('orca.teamView.remoteLeadWorkerOnlyHint') : undefined}
           progress={teamProgress}
           limits={appendTeamLimits === undefined ? teamLimits : appendTeamLimits}
           onOpenLimitSettings={leadDeviceId || isSidebarWindow() ? undefined : (runId) => {

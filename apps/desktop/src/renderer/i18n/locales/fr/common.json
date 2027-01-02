@@ -27541,6 +27541,7 @@
       "waitForLead": "Les membres sans instructions initiales attendent les consignes de Lead.",
       "closeAddMember": "Fermer l’ajout de membres",
       "addMemberHint": "Choisissez un rôle pour ajouter un membre, puis ajustez ses réglages à droite.",
+      "remoteLeadWorkerOnlyHint": "Lorsque la tâche principale s’exécute sur un ordinateur distant, seuls des Workers peuvent être ajoutés pour le moment. Les assistants existants ne sont pas encore pris en charge.",
       "favorites": {
         "title": "Équipes enregistrées",
         "navigation": "Équipes enregistrées et modèles",
