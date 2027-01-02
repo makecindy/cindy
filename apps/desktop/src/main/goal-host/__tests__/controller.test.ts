@@ -16,6 +16,7 @@ import {
 import { buildContinuationDirective, buildFirstTurnDirective } from '../directive';
 import { MAX_CONSECUTIVE_OVERLOAD_TURNS } from '../usageLimit';
 import { onUiSessionIntervention, publishUiSessionIntervention, resetUiContinuationListenersForTest } from '../../maker-ipc/uiContinuationSignal';
+import { createChannelTurnObserver, onChannelTurn } from '../../maker-ipc/channelTurnSignal';
 import { createMakerSteerTransaction, type MakerSteerTransactionDeps } from '../../maker-ipc/makerSteerTransaction';
 import { createWireNoteMemory } from '../../maker-ipc/wireNoteMemory';
 import { DEFAULT_CLASSICAL_REPLY_STYLE } from '@cindy/maker-shared/classical-reply';
@@ -7423,5 +7424,29 @@ describe('goal usage of a Host silent-stop segment', () => {
       events: [[idle('claude-code', 17)], [claudeDone(), 'segment'], 'continue', [idle('claude-code', 5, 2)], [claudeDone(2)]] },
   ])('counts $name once', async ({ tokens, events }) => {
     expect(await run(events)).toEqual({ tokens, status: 'active', writes: 1 });
+  });
+
+  it('reserves local-only channel turn source on goal dispatches', async () => {
+    const h = makeController();
+    const observer = createChannelTurnObserver(h.session as unknown as Parameters<typeof createChannelTurnObserver>[0]);
+    const observedSources: Array<string | undefined> = [];
+    const unsubscribe = onChannelTurn((_session, phase, source) => {
+      if (phase === 'starting') observedSources.push(source);
+    });
+    vi.spyOn(h.session, 'send').mockImplementation(async (message, rawOpts) => {
+      const opts = rawOpts as { onTurnReserved?: (generation: number) => void } | undefined;
+      h.session.sends.push({ content: typeof message === 'string' ? message : message.content });
+      observer.onTurnReserved();
+      opts?.onTurnReserved?.(1);
+      await observer.beforeProviderStart();
+      return { accepted: true };
+    });
+    try {
+      await startGoal(h);
+      expect(observedSources).toEqual(['local-only']);
+    } finally {
+      unsubscribe();
+      await h.controller.dispose();
+    }
   });
 });

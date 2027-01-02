@@ -14,6 +14,7 @@ import {
   isLegacyOwnerNamespaceClaimOwnedBy,
   isLegacyOwnerNamespaceClaimedByOtherOwner,
 } from './ownerNamespaceMigration.js';
+import { isHostClientMode } from './host-client-mode.js';
 import { resumeInputDeviceTaskSlots } from './input-devices/registry.js';
 import {
   assertTrustedAppRendererEvent,
@@ -39,7 +40,7 @@ export {
 } from './sidebarSettingsStoreCore.js';
 
 configureSidebarSettingsPlatform({
-  legacyRoot: () => app.getPath('userData'),
+  legacyRoot: () => isHostClientMode() ? null : app.getPath('userData'),
   hasExclusiveSharedLegacyUserDataAccess: () => hasExclusiveSharedLegacyUserDataAccess(),
   isLegacyOwnerNamespaceClaimOwnedBy: (owner) => isLegacyOwnerNamespaceClaimOwnedBy(owner),
   isLegacyOwnerNamespaceClaimedByOtherOwner: (owner) =>
@@ -55,6 +56,12 @@ configureSidebarSettingsPlatform({
   },
 });
 
+function hasExclusiveRendererStorageAccess(): boolean {
+  return isHostClientMode()
+    ? process.env.XDT_PASSIVE_SHARED_USER_DATA !== '1'
+    : hasExclusiveSharedLegacyUserDataAccess();
+}
+
 export function registerSidebarSettingsIpc(): void {
   ipcMain.on('sidebar-settings:claim-renderer-legacy-owner-sync', (event) => {
     if (
@@ -66,7 +73,10 @@ export function registerSidebarSettingsIpc(): void {
       event.returnValue = null;
       return;
     }
-    event.returnValue = claimLegacyRendererSidebarOwner();
+    event.returnValue = claimLegacyRendererSidebarOwner(
+      app.getPath('userData'),
+      hasExclusiveRendererStorageAccess,
+    );
   });
   ipcMain.on('sidebar-settings:load-snapshot-sync', (event) => {
     if (!guardTrustedAppRendererIpcOnEvent(event, 'sidebar-settings:load-snapshot-sync')) {

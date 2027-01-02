@@ -302,4 +302,56 @@ describe('short tool output followed by a status label', () => {
     expect(createdToolResults().map((row) => row.content)).toEqual(['main', 'ok', '3']);
     expect(vi.mocked(updateMessageContent).mock.calls.map((call) => call[2])).toEqual([summary]);
   });
+
+  it('preserves explicit buffered isError when early output is empty or shorter than a multi-tool summary', async () => {
+    const emptyErrSummary = 'Command exited with status 1 (no output recorded)';
+    full('empty-err', '', true);
+    expect(label(['empty-err'], emptyErrSummary)).toMatchObject({
+      content: emptyErrSummary,
+      toolResultIsError: true,
+    });
+
+    full('empty-ok', '', false);
+    expect(label(['empty-ok'], 'Exit 0')).toMatchObject({
+      content: 'Exit 0',
+      toolResultIsError: false,
+    });
+
+    const multiSummary = 'Combined multi-tool execution summary with detailed failure context';
+    full('multi-err', 'err', true);
+    full('multi-ok', 'ok', false);
+    expect(label(['multi-err', 'multi-ok'], multiSummary)).toMatchObject({
+      content: multiSummary,
+      toolResultIsError: true,
+    });
+
+    await drainPersistQueue();
+    expect(createdToolResults()).toEqual([
+      expect.objectContaining({
+        content: emptyErrSummary,
+        agentMeta: expect.objectContaining({ toolResultIsError: true }),
+      }),
+      expect.objectContaining({
+        content: 'Exit 0',
+        agentMeta: expect.objectContaining({ toolResultIsError: false }),
+      }),
+      expect.objectContaining({
+        content: multiSummary,
+        agentMeta: expect.objectContaining({ toolResultIsError: true }),
+      }),
+    ]);
+  });
+
+  it('does not let a buffered sibling success clear an already persisted multi-tool failure', async () => {
+    use('fail-first');
+    full('fail-first', 'boom failed', true);
+    full('ok-sibling', 'ok', false);
+    const mergedSummary = 'Merged summary after first tool failed and sibling succeeded';
+    expect(label(['fail-first', 'ok-sibling'], mergedSummary)).toMatchObject({
+      content: mergedSummary,
+      toolResultIsError: true,
+    });
+    await drainPersistQueue();
+    expect(patchMessageAgentMetaWithResult).not.toHaveBeenCalled();
+  });
 });

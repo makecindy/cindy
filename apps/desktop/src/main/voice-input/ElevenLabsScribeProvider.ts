@@ -300,9 +300,7 @@ export class ElevenLabsScribeProvider implements AsrProvider {
       return;
     }
 
-    for (const chunk of [...this.uncommittedAudio]) {
-      await this.enqueueAudioChunk(chunk.pcm, false);
-    }
+    await Promise.all(this.uncommittedAudio.map((chunk) => this.enqueueAudioChunk(chunk.pcm, false)));
 
     log.info('recover: ElevenLabs Scribe replay complete', {
       replayChunks: this.uncommittedAudio.length,
@@ -348,6 +346,10 @@ export class ElevenLabsScribeProvider implements AsrProvider {
     const sendJob = this.sendTail.then(
       () =>
         new Promise<void>((resolve, reject) => {
+          if (socket.readyState !== WebSocket.OPEN) {
+            resolve();
+            return;
+          }
           socket.send(text, (error) => (error ? reject(error) : resolve()));
         }),
     );

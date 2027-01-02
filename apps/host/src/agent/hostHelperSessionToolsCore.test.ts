@@ -366,7 +366,7 @@ async function setupSessionToolsFixture(context: test.TestContext, options?: { w
     };
   };
 
-  return { sqlite, projectA, projectB, state, openRuntime };
+  return { sqlite, projectA, projectB, state, openRuntime, worktreeLifecycle };
 }
 
 test('cindy_helper session lifecycle tools rename, archive, complete, pin, snooze, delete, move, tag, and create worktree', async context => {
@@ -760,4 +760,68 @@ test('create_task_worktree isolates concurrent base_ref and repo_dir mismatches 
   assert.equal(waitingB.ok, true, JSON.stringify(waitingB));
   assert.equal(fs.existsSync(path.join(waitingB.worktree_path, 'repo-b-marker.txt')), true);
   assert.notEqual(busyAlpha.worktree_path, waitingB.worktree_path);
+});
+
+test('create_task_worktree reuses concurrent implicit and explicit requests targeting the same default repo', async t => {
+  const f = await setupSessionToolsFixture(t);
+
+  const call1 = f.openRuntime('idle-task');
+  const [implicitFirst, explicitSecond] = await Promise.all([
+    call1('create_task_worktree', {}),
+    call1('create_task_worktree', { repo_dir: f.projectA }),
+  ]);
+  assert.equal(implicitFirst.ok, true, JSON.stringify(implicitFirst));
+  assert.equal(explicitSecond.ok, true, JSON.stringify(explicitSecond));
+  assert.equal(explicitSecond.worktree_path, implicitFirst.worktree_path);
+  assert.deepEqual(f.state.worktreeChanges.filter(id => id === 'idle-task'), ['idle-task']);
+
+  const call2 = f.openRuntime('pinned-task');
+  const [explicitFirst, implicitSecond] = await Promise.all([
+    call2('create_task_worktree', { repo_dir: f.projectA }),
+    call2('create_task_worktree', {}),
+  ]);
+  assert.equal(explicitFirst.ok, true, JSON.stringify(explicitFirst));
+  assert.equal(implicitSecond.ok, true, JSON.stringify(implicitSecond));
+  assert.equal(implicitSecond.worktree_path, explicitFirst.worktree_path);
+  assert.deepEqual(f.state.worktreeChanges.filter(id => id === 'pinned-task'), ['pinned-task']);
+
+  const call3 = f.openRuntime('busy-task');
+  const [implicitA, explicitB] = await Promise.all([
+    call3('create_task_worktree', {}),
+    call3('create_task_worktree', { repo_dir: f.projectB }),
+  ]);
+  assert.equal(implicitA.ok, true, JSON.stringify(implicitA));
+  assert.equal(explicitB.ok, false, JSON.stringify(explicitB));
+  assert.equal(explicitB.errorCode, 'WORKTREE_UNAVAILABLE');
+
+  const call4 = f.openRuntime('waiting-task');
+  const [implicitOk, unknownDir, sparseReq] = await Promise.all([
+    call4('create_task_worktree', {}),
+    call4('create_task_worktree', { repo_dir: path.join(f.projectA, '..__missing_repo__') }),
+    call4('create_task_worktree', { repo_dir: f.projectA, sparse_profile: 'docs-only' }),
+  ]);
+  assert.equal(implicitOk.ok, true, JSON.stringify(implicitOk));
+  assert.equal(unknownDir.ok, false, JSON.stringify(unknownDir));
+  assert.equal(unknownDir.errorCode, 'WORKTREE_UNAVAILABLE');
+  assert.equal(sparseReq.ok, false, JSON.stringify(sparseReq));
+  assert.equal(sparseReq.errorCode, 'WORKTREE_UNAVAILABLE');
+});
+
+test('create_task_worktree returns structured error when concurrent reuse detect throws', async t => {
+  const f = await setupSessionToolsFixture(t);
+  let detectCalls = 0;
+  const origDetect = f.worktreeLifecycle.detect.bind(f.worktreeLifecycle);
+  f.worktreeLifecycle.detect = async (cwd: string) => {
+    detectCalls += 1;
+    if (detectCalls === 2) throw new Error('network drive timeout');
+    return origDetect(cwd);
+  };
+  const call = f.openRuntime('idle-task');
+  const [first, second] = await Promise.all([
+    call('create_task_worktree', {}),
+    call('create_task_worktree', { repo_dir: f.projectA }),
+  ]);
+  assert.equal(first.ok, true, JSON.stringify(first));
+  assert.equal(second.ok, false, JSON.stringify(second));
+  assert.equal(typeof second.errorCode, 'string');
 });

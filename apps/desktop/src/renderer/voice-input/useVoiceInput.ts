@@ -60,7 +60,7 @@ import {
 import { prewarmVoiceInputAudio } from './audioContextPool';
 import { createVoiceInputAudioProfile } from './audioProfile';
 import { startVoiceInputCaptureSession } from './captureSession';
-import { captureEventDiagnostic } from './captureDiagnostics';
+import { captureEventDebugDetails, captureEventDiagnostic } from './captureDiagnostics';
 import { trackPendingVoiceInputRun, type PendingVoiceInputRun } from './pendingVoiceInputRun';
 import { streamRetainedAudioToMain } from './failedAudioReplay';
 import {
@@ -1963,7 +1963,7 @@ export function useVoiceInput(
         if (diagnostic) {
           log.warn('microphone capture failed', diagnostic);
         } else {
-          log.debug('microphone engine', event, details);
+          log.debug('microphone engine', event, captureEventDebugDetails(details));
         }
       },
       getFallbackMessage: formatMicrophoneFallbackMessage,

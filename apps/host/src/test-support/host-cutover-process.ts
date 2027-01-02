@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
 import * as nodeModule from 'node:module';
@@ -285,12 +286,21 @@ export function load(url: string, context: LoadHookContext, next: NextLoad): Loa
   };
 }
 
-export async function acquireDesktopStartupBarrier() {
+export async function acquireDesktopStartupBarrier(profile: string) {
   const lifetime = new AbortController();
+  const { observeProfileSingleton } = await import('../agent/profile-coexistence.js');
+  const holder = spawn(process.execPath, ['--eval', "process.once('disconnect', () => {})"],
+    { stdio: ['ignore', 'ignore', 'inherit', 'ipc'], env: { PATH: process.env.PATH } });
+  holder.unref();
+  holder.channel!.unref();
+  observeProfileSingleton(profile, holder, lifetime.signal, () => true);
   return {
     signal: lifetime.signal,
     assertCurrent() { if (lifetime.signal.aborted) throw new Error('Startup barrier released'); },
-    async release() { lifetime.abort(); },
+    async release() {
+      lifetime.abort();
+      if (holder.connected) holder.disconnect();
+    },
   };
 }
 

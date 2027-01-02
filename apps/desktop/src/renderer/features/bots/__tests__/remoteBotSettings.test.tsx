@@ -168,6 +168,35 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
+it('shows the linked project warning before choosing a project and again beside its toggle', async () => {
+  const warning = 'Auto-review may block writes even if the parent is writable.';
+  const id = 'settings:bot/projects';
+  const project = 'a'.repeat(64);
+  const { ref, ...base } = resource();
+  const list = (page: string, title: string, entryId: string, resourceId: string, text: string) => ({
+    ...base, ref: { ...ref, id: page }, actions: [],
+    blocks: [{ id: 'projects', primitive: 'list', fallbackMarkdown: text, data: { entries: [{ id: entryId, title, resourceId }] } }],
+  });
+  h.invoke.mockResolvedValueOnce(list('bot', 'Linked Projects', 'projects', id, ''))
+    .mockResolvedValueOnce(list(id, 'Example', project, `${id}/${project}`, warning))
+    .mockResolvedValueOnce({
+      ...base, ref: { ...ref, id: `${id}/${project}` },
+      blocks: [{ id: 'project', title: 'Linked Projects', primitive: 'form', fallbackMarkdown: warning,
+        data: { actionId: 'project', values: { linked: false } } }],
+      actions: [{ id: 'project', label: 'Linked Projects', fields: [{ id: 'linked', label: 'Link This Project', kind: 'toggle' }] }],
+    });
+  render(<RemoteBotSettings bot={bot} beforeCloseRef={close} onDeleted={vi.fn()} />);
+  const projects = await screen.findByRole('button', { name: 'Linked Projects' });
+  expect(projects.parentElement?.querySelector('p')).toBeNull();
+  fireEvent.click(projects);
+  const entry = await screen.findByRole('button', { name: 'Example' });
+  expect.soft(screen.queryByText(warning)).toBeTruthy();
+  fireEvent.click(entry);
+  fireEvent.click(await screen.findByRole('button', { name: 'Linked Projects' }));
+  expect(await screen.findByText('Link This Project')).toBeTruthy();
+  expect(screen.getByText(warning)).toBeTruthy();
+});
+
 async function open() {
   const view = render(<RemoteBotSettings bot={bot} beforeCloseRef={close} onDeleted={vi.fn()} />);
   await waitFor(() => expect(screen.getByRole('button', { name: 'Models' })).toBeTruthy());

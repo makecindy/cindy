@@ -160,7 +160,6 @@ describe('Ollama catalog download errors', () => {
 describe('Ollama failure reasons reported before a generic rejection', () => {
   const retry = 'settings.providers.local.retryDownload';
   const conflict = 'settings.providers.local.conflict';
-  const generic = 'settings.providers.local.pullError.generic';
   const diskFull = 'bots.import.diskFull';
   const notReady = () => new Error('[PRECONDITION_FAILED] LOCAL_OLLAMA_NOT_READY');
   const failed = (error: string, name = model.libraryName): LocalModelPullProgress => ({
@@ -207,7 +206,7 @@ describe('Ollama failure reasons reported before a generic rejection', () => {
     act(() => { for (const event of events) onProgress(event); });
     await act(async () => attempt.reject(notReady()));
     expect(toasts()).toEqual([conflict]);
-    expect(screen.getByText(generic)).toBeTruthy();
+    expect(screen.getByText(conflict)).toBeTruthy();
   });
 
   it.each([
@@ -225,7 +224,7 @@ describe('Ollama failure reasons reported before a generic rejection', () => {
     });
     await act(async () => attempt.reject(notReady()));
     expect(toasts()).toEqual([conflict]);
-    expect(screen.getByText(generic)).toBeTruthy();
+    expect(screen.getByText(conflict)).toBeTruthy();
   });
 
   it.each([
@@ -261,6 +260,7 @@ describe('Ollama failure reasons reported before a generic rejection', () => {
     });
     await act(async () => attempt.reject(new Error('[PRECONDITION_FAILED] managed provider id conflict')));
     expect(toasts()).toEqual([conflict]);
+    expect(screen.getByText(conflict)).toBeTruthy();
     expect(screen.queryByText(diskFull)).toBeNull();
   });
 

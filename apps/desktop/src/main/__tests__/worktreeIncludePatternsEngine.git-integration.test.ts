@@ -960,3 +960,34 @@ describe('includePatternsEngine directory pruning and streaming comparison', () 
     }
   });
 });
+
+describe('non-ASCII tracked files via git ls-files -z', () => {
+  it('protects non-ASCII tracked files in the base index and avoids false dest-only entries', async () => {
+    const gitRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'xdt-wt-include-nonascii-'));
+    const repo = path.join(gitRoot, 'repo');
+    const worktree = path.join(gitRoot, 'worktree');
+    fs.mkdirSync(repo, { recursive: true });
+    try {
+      git(repo, 'init');
+      git(repo, 'config', 'user.name', 'XDMaker Test');
+      git(repo, 'config', 'user.email', 'test@xdmaker.local');
+      fs.writeFileSync(path.join(repo, '.worktreeinclude'), '说明.txt\n配置.txt\n');
+      git(repo, 'add', '.worktreeinclude');
+      git(repo, 'commit', '-m', 'init');
+      git(repo, 'worktree', 'add', '-b', 'feature', worktree);
+      fs.writeFileSync(path.join(worktree, '说明.txt'), 'BRANCH_CN\n');
+      git(worktree, 'add', '说明.txt');
+      git(worktree, 'commit', '-m', 'track non-ascii file on branch');
+      fs.writeFileSync(path.join(repo, '配置.txt'), 'BASE_STAGED_CN\n');
+      git(repo, 'add', '配置.txt');
+
+      await expect(applyWorktreeIncludeFile(repo, worktree)).resolves.toEqual([
+        { relpath: '配置.txt', status: 'skipped-tracked' },
+      ]);
+      expect(fs.existsSync(path.join(worktree, '配置.txt'))).toBe(false);
+      await expect(listChangedWorktreeIncludeFiles(repo, worktree)).resolves.toEqual([]);
+    } finally {
+      fs.rmSync(gitRoot, { recursive: true, force: true });
+    }
+  });
+});

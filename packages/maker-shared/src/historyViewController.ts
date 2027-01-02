@@ -75,8 +75,31 @@ export interface HistoryViewTransport<T extends HistoryMessageSource> {
   isUnchanged?(cached: unknown, item: unknown): boolean;
 }
 
-export function hasSameHistoryContent(cached: unknown, item: unknown): boolean {
-  return JSON.stringify(cached) === JSON.stringify(item);
+export function hasSameHistoryContent(left: unknown, right: unknown): boolean {
+  if (left === right) return true;
+  if (left === null || right === null || typeof left !== 'object' || typeof right !== 'object') return false;
+  if ('toJSON' in left || 'toJSON' in right) return false;
+  if (Array.isArray(left)) {
+    if (!Array.isArray(right) || left.length !== right.length) return false;
+    for (let i = 0; i < left.length; i++) if (!hasSameHistoryContent(left[i], right[i])) return false;
+    return true;
+  }
+  if (Array.isArray(right)) return false;
+  if (Object.getPrototypeOf(left) !== Object.prototype || Object.getPrototypeOf(right) !== Object.prototype) return false;
+  const a = left as Record<string, unknown>;
+  const b = right as Record<string, unknown>;
+  const keys = Object.keys(a);
+  const other = Object.keys(b);
+  let j = 0;
+  for (const key of keys) {
+    const value = a[key];
+    if (value === undefined) continue;
+    while (j < other.length && b[other[j]] === undefined) j++;
+    if (key !== other[j] || !hasSameHistoryContent(value, b[key])) return false;
+    j++;
+  }
+  while (j < other.length && b[other[j]] === undefined) j++;
+  return j === other.length;
 }
 
 export interface HistoryViewExpansionLoop {
@@ -1159,6 +1182,7 @@ export class HistoryViewController<T extends HistoryMessageSource> {
     const current = () => this.active && generation === this.generation
       && this.detailRuns.get(summary.key) === token
       && (allowCollapsed || this.state.expanded.has(summary.key));
+    const previousRows = new Map(existing?.messages.map((row) => [row.clientId, row]));
     let collected: T[] = [];
     const update = (patch: Partial<HistoryWorkDetailState<T>>) => {
       const completed = this.state.details.get(summary.key);
@@ -1180,7 +1204,10 @@ export class HistoryViewController<T extends HistoryMessageSource> {
           isCurrent: current,
           onPage: (rows) => {
             const incoming = new Set(rows.map((row) => row.clientId));
-            collected = [...collected.filter((row) => !incoming.has(row.clientId)), ...rows];
+            collected = [...collected.filter((row) => !incoming.has(row.clientId)), ...rows.map((row) => {
+              const cached = previousRows.get(row.clientId);
+              return cached && this.isUnchanged(cached, row) ? cached : row;
+            })];
             update({});
           },
         });

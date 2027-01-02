@@ -11,8 +11,10 @@ vi.mock('react-i18next', () => {
 });
 vi.mock('@/hooks/useMemorySettings', () => ({ useMemorySettings: () => ({ makerEnabled: true }) }));
 vi.mock('@/components/memory/MemoryEntriesView', () => ({
-  MemoryEntriesView: ({ source, listHeader }: { source: { key: string }; listHeader: React.ReactNode }) => (
-    <div>view:{source.key}{listHeader}</div>
+  MemoryEntriesView: (
+    { source, listHeader, initialFilename }: { source: { key: string }; listHeader: React.ReactNode; initialFilename?: string | null },
+  ) => (
+    <div>view:{source.key}{initialFilename ? `:entry:${initialFilename}` : ''}{listHeader}</div>
   ),
 }));
 vi.mock('@/components/ui/select', () => ({
@@ -26,9 +28,14 @@ const scope = (scopeKey: string, name: string) => ({ scopeKey, kind: 'project', 
 beforeEach(() => { __testing.reset(); });
 afterEach(cleanup);
 
-function mount() {
+function mount(initialEntry?: string) {
   return render(
-    <MemoryEntriesPanel onBack={vi.fn()} backRef={createRef() as never} leaveRef={createRef() as never} />,
+    <MemoryEntriesPanel
+      initialEntry={initialEntry}
+      onBack={vi.fn()}
+      backRef={createRef() as never}
+      leaveRef={createRef() as never}
+    />,
   );
 }
 
@@ -46,4 +53,17 @@ it('drops the previous owner scopes and reloads for the new owner without remoun
   await screen.findByText('ProjectB');
   await screen.findByText('view:b');
   expect(scopes).toHaveBeenCalledTimes(2);
+});
+
+it('selects the deep-linked entry when the scopes come from the cache', async () => {
+  const scopes = vi.fn().mockResolvedValue({ scopes: [scope('a', 'ProjectA')], taskScopeKey: null });
+  Object.defineProperty(window, 'electronAPI', { configurable: true, value: { maker: { memoryEntries: { scopes } } } });
+  setDataOwnerGeneration('owner-cached', 1);
+  mount().unmount();
+  await waitFor(() => expect(scopes).toHaveBeenCalledTimes(1));
+
+  mount('note.md');
+  await screen.findByText('view:a:entry:note.md');
+  await waitFor(() => expect(scopes).toHaveBeenCalledTimes(2));
+  expect(screen.getByText('view:a:entry:note.md')).toBeTruthy();
 });

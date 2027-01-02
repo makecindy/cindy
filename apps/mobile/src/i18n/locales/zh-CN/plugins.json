@@ -274,6 +274,8 @@
       "codeDetail": "在独立沙箱中运行，无法访问你的文件与网络。",
       "resident": "常驻运行（启用后即启动，不调用也保持后台进程）",
       "residentDetail": "空闲时也占用少量内存；停用或卸载后进程立即关闭。",
+      "selfUpdate": "可以从 GitHub 发布页更新自己",
+      "selfUpdateDetail": "只从 {{repository}} 下载更新的正式版，核对文件后再安装。新版要更多权限时，仍会等你确认。",
       "subscribeTopics": "旁听你的任务动态（每轮往来与任务事件，不含消息内容）",
       "subscribeActivity": "旁听 AI 何时在思考、何时在等你",
       "subscribeActivityDetail": "只知道时机：思考何时开始与结束，以及 AI 何时在等你批准或等你回答。看不到思考内容、待批准的操作、涉及的命令与文件、计划正文、问题与你的答案，也无法代你批准。",

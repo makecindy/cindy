@@ -6,7 +6,7 @@ import type { BotGroupThreadSummary } from '../../shared/botGroupChat.js';
 
 const MAX_BYTES = 1024 * 1024;
 const MAX_MEMORY_ROOMS = 24;
-export const THREAD_INDEX_CACHE_VERSION = 2;
+export const THREAD_INDEX_CACHE_VERSION = 3;
 export const THREAD_INDEX_CACHE_MAX_ENTRIES = 120;
 export const THREAD_INDEX_CACHE_MAX_DELETED_ROOTS = 200;
 const WRITE_DELAY_MS = 400;

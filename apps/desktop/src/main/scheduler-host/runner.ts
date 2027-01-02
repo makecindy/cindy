@@ -2046,6 +2046,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
         savedDefinition.executionMode !== 'script') {
       preparedDelivery = true;
       let matched: 'personal' | 'official' | undefined;
+      let deliveryPromise: ReturnType<NonNullable<SchedulerRunnerRuntime['beginFeishuDelivery']>> | undefined;
       try {
         const row = boundTarget ?? (savedDefinition.source === 'bot'
           ? await awaitWithAbort(
@@ -2056,14 +2057,18 @@ export class MakerScheduleRunner implements ScheduleRunner {
           : null);
         matched = this.runtime.scheduledFeishuTarget?.(savedDefinition, row);
         if (matched) {
+          deliveryPromise = this.runtime.beginFeishuDelivery(savedDefinition, ctx.runId, ctx.signal,
+            () => this.scheduler!.get(savedDefinition.id), matched);
           holder.feishuDelivery = await awaitWithAbort(
-            this.runtime.beginFeishuDelivery(savedDefinition, ctx.runId, ctx.signal,
-              () => this.scheduler!.get(savedDefinition.id), matched),
+            deliveryPromise,
             ctx.signal,
             'delivery preparation',
           );
         }
       } catch (error) {
+        if (deliveryPromise) {
+          void deliveryPromise.then((h) => h?.release(), () => {});
+        }
         if (ctx.signal.aborted) throw error;
         this.deps.logger.warn?.('[runner] could not prepare scheduled Feishu delivery');
         if (matched) holder.feishuDelivery = { release() {}, finish: async () => this.runtime.feishuDeliveryUnavailable?.() ?? 'Feishu delivery unavailable' };

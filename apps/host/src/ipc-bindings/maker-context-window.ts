@@ -249,6 +249,8 @@ export async function readHostSessionContextWindowRoute(
   providerId: string | null;
   modelId: string;
   bounds: SessionContextWindowBounds | null;
+  storedBudget: number | null;
+  storedBudgetCustomized: boolean;
   compactionPercent: number | null;
   settledElsewhere: boolean;
 } | null> {
@@ -294,6 +296,8 @@ export async function readHostSessionContextWindowRoute(
       providerId,
       modelId,
       bounds,
+      storedBudget: budget,
+      storedBudgetCustomized: budgetCustomized,
       settledElsewhere: true,
       compactionPercent: resolveSessionContextWindowCompactionPercent({
         agentDeviceId: row?.agentDeviceId,
@@ -318,6 +322,8 @@ export async function readHostSessionContextWindowRoute(
     providerId,
     modelId,
     bounds,
+    storedBudget: budget,
+    storedBudgetCustomized: budgetCustomized,
     settledElsewhere: false,
     compactionPercent: resolveSessionContextWindowCompactionPercent({
       agentDeviceId: row?.agentDeviceId,

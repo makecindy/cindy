@@ -130,6 +130,10 @@ test('host-request routes control-points, org-im-status and resource-usage and f
     },
   );
   assert.deepEqual(
+    await page.send('send', { type: 'host-request', kind: 'self-update' }),
+    { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' },
+  );
+  assert.deepEqual(
     await page.send('send', { type: 'host-request', kind: 'org-im-status', provider: 'unknown' }),
     { ok: false, errorCode: 'INVALID_REQUEST' },
   );
@@ -1115,8 +1119,10 @@ test('targets-request settles a note cut by a same-owner hold at acceptance as f
       f.runtime.pauseForDesktop(HOLD_MESSAGE);
     };
     f.state.onReceiptRead = owner === 'revoked' ? () => {
-      f.db.prepare(`UPDATE plugin_task_requests SET payload = json_set(payload, '$.approvalRevision', 'retired')
-        WHERE operation = 'target' AND request_key = 'old'`).run();
+      queueMicrotask(() => {
+        f.db.prepare(`UPDATE plugin_task_requests SET payload = json_set(payload, '$.approvalRevision', 'retired')
+          WHERE operation = 'target' AND request_key = 'old'`).run();
+      });
     } : hold;
     live.emit({ type: 'done', data: { status: 'completed' } });
     await waitUntil(async () => (await f.queue.getProjection(f.taskId)).error === 'Plugin target delivery is no longer authorized',
@@ -1164,6 +1170,29 @@ test('targets-request settles a note cut by a same-owner hold at acceptance as f
     assert.deepEqual([delivered(), terminal()], [['First note', 'Old note'], cut]);
   }
   assertSlowFsObserved(t);
+});
+
+test('targets-request preserves storage errors during queued acceptance instead of misclassifying them as unauthorized', async t => {
+  const f = await boundTargetQueue(t);
+  const page = f.pages.get('query-full')!;
+  const target = { kind: 'task', id: f.taskId };
+  const call = (body: object) => page.send('send', { type: 'targets-request', ...body }) as Promise<{ ok: boolean; data: any }>;
+  const sent: Array<string | undefined> = [];
+  f.maker.onSent((id: string) => { sent.push(f.maker.getSession(id)?.sent.at(-1)); });
+  assert.equal((await call({ kind: 'send', requestKey: 'first', target, text: 'First note' })).ok, true);
+  await waitUntil(() => sent.length === 1, 'the first note must start a turn');
+  const live = f.maker.getSession(f.taskId)!;
+  assert.equal((await call({ kind: 'send', requestKey: 'second', target, text: 'Second note' })).data.delivery, 'queue');
+  f.state.onReceiptRead = () => {
+    throw Object.assign(new Error('SQLITE_BUSY: database is locked'), { code: 'SQLITE_BUSY' });
+  };
+  live.emit({ type: 'done', data: { status: 'completed' } });
+  await waitUntil(async () => (await f.queue.getProjection(f.taskId)).error !== null, 'storage error must surface on projection');
+  const error = (await f.queue.getProjection(f.taskId)).error;
+  assert.equal(error, 'SQLITE_BUSY: database is locked');
+  assert.notEqual(error, 'Plugin target delivery is no longer authorized');
+  await waitUntil(() => !f.queue.isTurnRunning(f.taskId), 'task must go idle after acceptance failure');
+  await f.queue.dispose();
 });
 
 async function heldCutDelivery(t: TestContext) {
