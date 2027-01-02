@@ -3,6 +3,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../../globalTabs', () => ({
+  captureSidebarSelection: vi.fn(() => () => true),
+  getActiveGlobalTabId: vi.fn(() => null),
   requestRevealSessionTab: vi.fn(),
 }));
 vi.mock('../../store', () => ({
@@ -40,7 +42,7 @@ vi.mock('../../plugins/orca-workers/actions', () => ({
   closeOrcaWorkersTabAfterTeamEnd: vi.fn(async () => undefined),
 }));
 
-import { requestRevealSessionTab } from '../../globalTabs';
+import { captureSidebarSelection, getActiveGlobalTabId, requestRevealSessionTab } from '../../globalTabs';
 import { addOrFocusSingletonTab, closeTab, ensureHydrated, getBucket } from '../../store';
 import {
   closeOrcaWorkersTabAfterTeamEnd,
@@ -177,6 +179,26 @@ describe('executeSidebarCommand', () => {
       revealSidebar: true,
       userInitiated: false,
     });
+  });
+
+  it('reveals Review over the restored global selection in its group', async () => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' });
+    vi.mocked(getActiveGlobalTabId).mockReturnValueOnce('global-1');
+    await executeSidebarCommand({ type: 'toggle-review-tab', sessionId: 's1' });
+    expect(closeTab).not.toHaveBeenCalled();
+    expect(requestRevealSessionTab).toHaveBeenCalledWith('s1', 'review-1');
+  });
+
+  it('honors a newer selection while the terminal opens in the same session', async () => {
+    let current = true;
+    vi.mocked(captureSidebarSelection).mockReturnValueOnce(() => current);
+    vi.mocked(addOrFocusSingletonTab).mockImplementationOnce(async () => {
+      current = false;
+      return { id: 'terminal-1', kind: 'terminal', state: null };
+    });
+    await executeSidebarCommand({ type: 'open-terminal', sessionId: 's1' }, undefined, () => true);
+    expect(addOrFocusSingletonTab).toHaveBeenCalledWith('s1', 'terminal');
+    expect(requestRevealSessionTab).not.toHaveBeenCalled();
   });
 
   it('keeps Review when the detached host is still hidden', async () => {

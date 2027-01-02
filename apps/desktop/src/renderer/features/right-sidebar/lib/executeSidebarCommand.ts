@@ -4,7 +4,8 @@ import { openMailPreview, openMailCard } from './mailPreview';
 import { openMediaPreview } from './openMediaPreview';
 
 import type { RsbWindowCommand, RsbWindowContext } from '../../../../shared/rightSidebarWindow';
-import { requestRevealSessionTab } from '../globalTabs';
+import { captureSidebarSelection, getActiveGlobalTabId, requestRevealSessionTab } from '../globalTabs';
+import { getTabGroup } from '../tabGroups';
 import { addOrFocusSingletonTab, closeTab, ensureHydrated, getBucket } from '../store';
 import {
   closeOrcaWorkersTabAfterTeamEnd,
@@ -112,23 +113,28 @@ export async function executeSidebarCommand(
     });
     return;
   }
+  const selectionCurrent = captureSidebarSelection();
+  const canReveal = () => selectionCurrent() && (isTargetCurrent?.(command.sessionId) ?? true);
   if (command.type === 'toggle-review-tab') {
     const context = attachedContext ?? await window.electronAPI.rightSidebarWindow.getContext();
     if (context?.sessionId !== command.sessionId || context.deviceLinkDeviceId === undefined) return;
     await ensureHydrated(command.sessionId);
+    if (!canReveal()) return;
     const bucket = getBucket(command.sessionId);
     const reviewTab = bucket.tabs.find((tab) => tab.kind === 'review');
     const hostAlreadyVisible = typeof document === 'undefined' || document.visibilityState === 'visible';
-    if (reviewTab && bucket.activeTabId === reviewTab.id && hostAlreadyVisible) {
+    const globalId = getActiveGlobalTabId();
+    if (reviewTab && bucket.activeTabId === reviewTab.id && hostAlreadyVisible
+      && (!globalId || getTabGroup(globalId) !== getTabGroup(reviewTab.id))) {
       await closeTab(command.sessionId, reviewTab.id);
       return;
     }
-    await addOrFocusSingletonTab(command.sessionId, 'review', null);
+    const tab = await addOrFocusSingletonTab(command.sessionId, 'review', null);
+    if (canReveal()) requestRevealSessionTab(command.sessionId, tab.id);
     return;
   }
   await ensureHydrated(command.sessionId);
-  if (isTargetCurrent && !isTargetCurrent(command.sessionId)) return;
+  if (!canReveal()) return;
   const tab = await addOrFocusSingletonTab(command.sessionId, 'terminal');
-  if (isTargetCurrent && !isTargetCurrent(command.sessionId)) return;
-  requestRevealSessionTab(command.sessionId, tab.id);
+  if (canReveal()) requestRevealSessionTab(command.sessionId, tab.id);
 }
