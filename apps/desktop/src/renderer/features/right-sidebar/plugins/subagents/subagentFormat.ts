@@ -97,6 +97,8 @@ export function metadata(run: SubagentRun, t: TFunction, includeThinking = false
     providerLabel(run.provider),
     ...(run.model ? [run.model] : []),
     ...(includeThinking && run.provider === 'pi' ? [piThinkingLabel(run.observedThinking, t)] : []),
+    ...(includeThinking && run.provider === 'acp' && run.reasoningEffort
+      ? [t(`effortLevels.${run.reasoningEffort}`)] : []),
     ...usageMetadata(run.usage, t, { includeCost: run.provider === 'pi' }),
   ];
 }

@@ -32,6 +32,49 @@ describe('AcpSubagents', () => {
     vi.useRealTimers();
   });
 
+  it('reports child configuration and counts distinct tools across active intervals', () => {
+    vi.useFakeTimers({ toFake: ['performance'] });
+    const { events, subagents } = create();
+    const latestUpdate = () => normalizeAgentTaskUpdate(
+      events.findLast((event) => event.type === 'agent_task_update')!.data,
+    );
+    const advance = (ms: number) => vi.advanceTimersByTime(ms);
+    const startTool = { sessionUpdate: 'tool_call', toolCallId: 'tool-1', title: 'Read', status: 'in_progress' };
+    const finishTool = { sessionUpdate: 'tool_call_update', toolCallId: 'tool-1', status: 'completed' };
+    subagents.handle('root', 'root', running);
+    subagents.handle('root', 'child-1', {
+      sessionUpdate: 'config_option_update',
+      configOptions: [
+        { id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: 'gpt-5' },
+        {
+          id: 'effort', name: 'Effort', category: 'thought_level', type: 'select', currentValue: 'high',
+          options: [{ value: 'high', name: 'High' }],
+        },
+      ],
+    });
+    expect(latestUpdate()).toMatchObject({ model: 'gpt-5', reasoningEffort: 'high' });
+    subagents.handle('root', 'child-1', startTool);
+    advance(100);
+    subagents.handle('root', 'root', { ...running, state: { state: 'requires_action' } });
+    subagents.handle('root', 'child-1', finishTool);
+    subagents.handle('root', 'child-1', { sessionUpdate: 'plan', entries: [{ content: 'Read', status: 'completed' }] });
+    subagents.handle('root', 'child-1', { sessionUpdate: 'usage_update', used: 4000, size: 10000 });
+    advance(100);
+    subagents.handle('root', 'root', idle);
+    expect(buildAgentTaskCardModel({ toolName: 'acp:subagent', update: latestUpdate()! }))
+      .toMatchObject({ toolUses: 1, durationMs: 200 });
+    expect(latestUpdate()?.usage).not.toHaveProperty('totalTokens');
+
+    advance(5000);
+    subagents.handle('root', 'root', running);
+    subagents.handle('root', 'child-1', { ...startTool, toolCallId: 'tool-2' });
+    advance(50);
+    subagents.close();
+    expect(latestUpdate()).toMatchObject({
+      model: 'gpt-5', reasoningEffort: 'high', usage: { toolUses: 2, durationMs: 250 },
+    });
+  });
+
   it('does not reuse a previous run reply when a subagent reruns without new text', () => {
     const { events, subagents } = create();
     subagents.announce('root', 'root', running);

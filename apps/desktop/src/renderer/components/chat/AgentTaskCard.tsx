@@ -328,7 +328,9 @@ export const AgentTaskCard = memo(function AgentTaskCard({
   );
   const isPiSubagent = isPiDurableSubagent || toolCall?.toolName === PI_SUBAGENT_TOOL_NAME
     || update?.provider === 'pi' && update.observedThinking !== undefined;
-  const effortRaw = readInputString(toolCall?.toolInput, ['reasoningEffort']);
+  const effortRaw = update?.provider === 'acp'
+    ? update.reasoningEffort
+    : readInputString(toolCall?.toolInput, ['reasoningEffort']);
   const effortLabel = isPiSubagent
     ? piThinkingLabel(update?.observedThinking === undefined ? toolCall?.observedThinking : update.observedThinking, t)
     : effortRaw && EFFORT_BADGE_LEVELS.has(effortRaw) ? t(`effortLevels.${effortRaw}`) : undefined;
