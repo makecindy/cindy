@@ -2273,16 +2273,17 @@ export function useSyncedComposerDraft(
             }
             return;
           }
-          if (res.revision < revisionRef.current) return;
+          const stale = res.revision < revisionRef.current;
           if (!res.applied) {
-            if (res.clearedAt !== undefined && !record?.attachments.some(item => item.id === attachment.id)) {
-              const current = optionsRef.current.getCurrentAttachments();
-              if (current.includes(attachment)) {
-                optionsRef.current.onApplyRemoteAttachments(current.filter(item => item !== attachment));
-              }
+            if (res.clearedAt === undefined || record?.attachments.some(item => item.id === attachment.id)) return;
+            if (stale && syncedAttachmentIdsRef.current.has(attachment.id)) return;
+            const current = optionsRef.current.getCurrentAttachments();
+            if (current.includes(attachment)) {
+              optionsRef.current.onApplyRemoteAttachments(current.filter(item => item !== attachment));
             }
             return;
           }
+          if (stale) return;
           if (record) {
             cachedHostAttachmentsRef.current = record.attachments.map((item) => ({ ...item }));
             syncedAttachmentIdsRef.current = new Set(record.attachments.map((item) => item.id));

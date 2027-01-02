@@ -1020,6 +1020,49 @@ describe('session file send draft sync', () => {
     expect(host.calls.map(call => call.op).filter(Boolean)).toEqual(['addAttachment', 'removeAttachment']);
   });
 
+  it.each([false, true])('settles a delayed clear rejection after a newer upload without replaying it (desktop re-added=%s)', async (readded) => {
+    const host = createHostDraftBackend();
+    await uploadWhileAway(host, uploadedFile('plan'));
+    const gate = Promise.withResolvers<void>();
+    const session = await mountSyncedSession('a', host, {}, true, {
+      invoke: async <T,>(device: string, channel: string, args?: unknown[]) => {
+        const mutation = args?.[0] as ComposerDraftMutation;
+        if (mutation?.op !== 'addAttachment' || mutation.attachment.id !== 'plan') {
+          return host.invoke<T>(device, channel, args);
+        }
+        const cleared = await host.invoke<{ revision: number; clearedAt: number }>(device, channel, [
+          { op: 'clear', sessionKey: mutation.sessionKey },
+        ]);
+        if (readded) host.seedDesktopDraft('a', '', [{ ...mutation.attachment, addedAt: Date.now() }]);
+        await gate.promise;
+        return { ...cleared, applied: false, draft: null } as T;
+      },
+    });
+    const next = uploadedFile('notes');
+    files.upload.mockResolvedValueOnce(next);
+    await act(async () => {
+      session.current().local.enqueueUploads([
+        { kind: 'file', name: next.name, uri: 'file:///cache/notes.pdf', size: next.size },
+      ], { token: 'token' });
+      await session.current().local.waitForPendingUploads();
+    });
+    await settleAsync();
+    const expected = readded ? ['plan', 'notes'] : ['notes'];
+    expect(session.current().attachments.map(item => item.id)).toEqual(['plan', 'notes']);
+    expect(host.drafts.get('a')?.attachments.map(item => item.id)).toEqual(expected);
+    gate.resolve();
+    await settleAsync();
+    const settled = session.current().attachments.map(item => item.id);
+    expect(readSyncedComposerDraftSync(session.deviceId, 'a')?.attachments.map(item => item.id)).toEqual(expected);
+    act(() => session.current().leave());
+    session.unmount();
+    const back = await mountSyncedSession('a', host);
+    expect(host.calls.filter(call => call.op === 'addAttachment')).toHaveLength(1);
+    expect(settled).toEqual(expected);
+    expect(back.current().attachments.map(item => item.id)).toEqual(expected);
+    expect(host.drafts.get('a')?.attachments.map(item => item.id)).toEqual(expected);
+  });
+
   it('retries with the original timestamp and retires an upload rejected by a newer clear', async () => {
     const host = createHostDraftBackend();
     await uploadWhileAway(host, uploadedFile('plan'));
