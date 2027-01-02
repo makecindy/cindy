@@ -3655,9 +3655,20 @@ describe('plugin engine account pool', () => {
     replaceCache!.observeModels([{ id: 'hydrogen', displayName: 'Hydrogen' }]);
     replaceCache!.release();
 
+    const session = { sessionId: 'cold-edit', nativeSessionId: 'native-cold-edit' };
+    expect(await needsPluginAccountModelHandoff(PROVIDER, A, 'argon', session)).toBe(true);
+    expect(await preparePluginEngineModelSwitch('cold-edit', {
+      status: 'active', providerId: PROVIDER, agentKind: 'acp', model: 'krypton', sdkSessionId: 'native-cold-edit',
+    }, 'neon', {
+      isRunning: () => false, rebuild, assertSelectionCurrent: () => {},
+    })).toBe(false);
+    expect(rebuild).not.toHaveBeenCalled();
+    expect(readPluginEngineBinding(ENGINE, 'task:cold-edit')).toMatchObject({ accountId: A, verifiedModel: 'neon' });
+
     const startsBeforeRejects = starts;
     h.status.set(A, { state: 'signed-in', identity: { email: 'a@example.com' }, models: ['hydrogen'] });
     await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER, retryStatus: A });
+    expect(await needsPluginAccountModelHandoff(PROVIDER, A, 'neon', session)).toBe(true);
     await expect(agent.startSession({
       providerId: PROVIDER, sessionId: 'cold-edit', resumeSessionId: 'native-cold-edit', model: 'krypton', workingDir: '/w',
     } as StartSessionOptions)).rejects.toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
@@ -5289,6 +5300,30 @@ describe('plugin engine account pool', () => {
     h.status.set(B, { state: 'signed-in', identity: { email: 'other@example.com' } });
     await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER, retryStatus: B });
     expect(await checkLocalPluginEngineCandidateAvailable(PROVIDER, 'neon', B)).toBe(false);
+  });
+
+  it('warms expired reports with only verified native models after the shared catalog is cleared', async () => {
+    h.harnesses = [{ ...h.harnesses[0], models: [{ id: 'hydrogen', name: 'Hydrogen' }] }];
+    h.status.set(A, { state: 'signed-in', identity: { email: 'a@example.com' }, fingerprint: 'fp-a' });
+    const lease = await acquirePluginEngineAccount(PROVIDER, 'hydrogen', [], { routedAccountId: A });
+    await lease!.bind(['task:warm', 'native:warm'], PROVIDER, undefined, false, 'neon');
+    lease!.release();
+    const sibling = await acquirePluginEngineAccount(PROVIDER, 'hydrogen', [], { routedAccountId: A });
+    sibling!.observeModels([]);
+    sibling!.release();
+    const source = () => listPluginEnginePoolSources(PROVIDER)?.find(entry => entry.id === A);
+    expect(source()?.continuingModelIds).toContain('neon');
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 11 * 60_000);
+    try {
+      expect(source()?.continuingModelIds).toBeUndefined();
+      expect(source()?.needsModelRefresh).toBe(true);
+      await warmPluginEnginePoolAccounts(PROVIDER, { statusOnly: true });
+      expect(source()?.needsModelRefresh).toBeUndefined();
+      expect(source()?.continuingModelIds).toContain('neon');
+      expect(source()?.declaredModelIds?.has('neon')).toBe(false);
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it('retains passive session-discovered models in declaredModelIds after 60s and refreshes expired reports via statusOnly warm', async () => {

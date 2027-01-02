@@ -413,11 +413,12 @@ export function listPluginEnginePoolSources(
       : [];
     const inherited = !models && declaredModelIds && catalogSessionModels.length > 0
       ? new Set([...declaredModelIds, ...catalogSessionModels.map(entry => entry.id)]) : declaredModelIds;
-    const continuingModelIds = !models && !catalogSupported && declaredModelIds
-      && catalogReport && !account.paused && !loggingIn && snapshot && !snapshot.failed
+    const continuingEvidence = declaredModelIds && snapshot?.status?.models === undefined
+      && !account.paused && !loggingIn && snapshot && !snapshot.failed
       && signedInFor(snapshot, account) && !needsVerification(snapshot) && snapshot.catalogKey
       ? accountContinuingModelIds(state, ref.engineKey, account.id, snapshot, declaredModelIds)
       : undefined;
+    const continuingModelIds = catalogReport ? continuingEvidence : undefined;
     const hasCachedSessionModels = Boolean(
       state.modelCatalogs.get(key)?.pending
       || hasCachedPluginAccountModels(key)
@@ -425,7 +426,7 @@ export function listPluginEnginePoolSources(
     );
     const needsModelRefresh = Boolean(
       !fresh && !loggingIn && harness?.availability.state === 'available'
-      && (hasCachedSessionModels || (declaredModelIds && snapshot?.status?.models !== undefined)),
+      && (hasCachedSessionModels || continuingEvidence || (declaredModelIds && snapshot?.status?.models !== undefined)),
     );
     const admissible = !account.paused && !loggingIn && admissibleFor(snapshot, account)
       && accountOffersModelForSession(
@@ -1562,17 +1563,12 @@ export async function needsPluginAccountModelHandoff(
   const latestAccount = providerAccounts(latestPool, ref.suffix).find(entry => entry.id === accountId);
   const snapshot = state.status.get(accountKey(ref.engineKey, accountId));
   const requireReport = pluginAccountModelSource(ref.engineKey, model) === 'reported';
-  const liveSupport = session && latestAccount
-    ? inspectLiveSessionModelSupport(state, ref.engineKey, accountId, snapshot, model, session)
-    : 'none';
-  const failedNativeValidation = liveSupport !== 'supported'
-    && failedSessionNativeModelValidation(state, ref.engineKey, accountId, snapshot, session?.nativeSessionId, model, requireReport);
-  if (!failedNativeValidation && accountOffersSwitchModel(providerId, accountId, model, 'bound')) return false;
-  if (!session) return true;
   if (!latestAccount || latestAccount.paused || hasActiveLogin(state, ref.engineKey, accountId)) return true;
   if (!admissibleFor(snapshot, latestAccount)) return true;
-  if (liveSupport !== 'supported') return true;
-  return !offersModel(snapshot, model, requireReport, Date.now(), { engineKey: ref.engineKey, pool: latestPool, account: latestAccount }, model);
+  return !accountOffersModelForSession(
+    state, ref.engineKey, latestPool, latestAccount, snapshot, model, requireReport, Date.now(),
+    { session, allowClosedRevalidation: false },
+  );
 }
 
 interface SessionModelContext {
@@ -1809,6 +1805,7 @@ function accountOffersModelForSession(
     binding?: AccountBlockedBinding;
     session?: PluginEngineSessionLookup;
     verifySessionOwnership?: boolean;
+    allowClosedRevalidation?: boolean;
   },
 ): boolean {
   const context: SessionModelContext = { engineKey, pool, account };
@@ -1832,7 +1829,8 @@ function accountOffersModelForSession(
     && ownsNativeSession
     && failedSessionNativeModelValidation(view, engineKey, account.id, snapshot, session?.nativeSessionId, model, requireReport);
   if (failedNativeValidation) return false;
-  const canRevalidate = liveSupport === 'none'
+  const canRevalidate = options?.allowClosedRevalidation !== false
+    && liveSupport === 'none'
     && requireReport
     && !provisional
     && ownsNativeSession
