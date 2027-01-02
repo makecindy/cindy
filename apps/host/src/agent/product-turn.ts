@@ -146,7 +146,11 @@ export function createHostProductTurn(deps: {
       const state = (owner as OrcaTurnOwner)[workerTerminal];
       if (state) state.settled = true;
     },
-    defer: (owner: ProductTurnFailureOwner) => gate.defer(owner),
+    defer(owner: ProductTurnFailureOwner, options?: { settlePluginTasks?: boolean }): void {
+      if (options?.settlePluginTasks === false) skipPluginTasks.add(owner);
+      else skipPluginTasks.delete(owner);
+      gate.defer(owner);
+    },
     interrupt(sessionId: string, owner: ProductTurnFailureOwner, options?: { settlePluginTasks?: boolean }): void {
       if (options?.settlePluginTasks === false) skipPluginTasks.add(owner);
       else skipPluginTasks.delete(owner);
@@ -163,7 +167,6 @@ export function createHostProductTurn(deps: {
     },
     settleDeferred(sessionId: string, receipt?: ProductTurnFailureReceipt): boolean {
       return gate.settle(sessionId, isCurrentOwner, (owner) => {
-        skipPluginTasks.delete(owner);
         const prev = currentFinalizingOwner;
         currentFinalizingOwner = owner;
         let running: Promise<void>;

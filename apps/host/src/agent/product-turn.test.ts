@@ -1,12 +1,19 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 import type { AgentEvent, Session } from '@cindy/maker-core';
+import { commitVolatileAppSession } from '../../../desktop/src/main/appSessionState.js';
 import {
   clearOrcaManualInterruptTestingState,
   markKnownOrcaWorkerSession,
 } from '../../../desktop/src/main/maker-ipc/orcaManualInterrupt.js';
 import type { OrcaTeamService, WorkerTerminalTurnParams } from '../../../desktop/src/main/maker-ipc/orcaTeamService.js';
+import { configureHostOwner } from './claude-auth.mjs';
 import { createHostProductTurn } from './product-turn.js';
+import { createTurnExecutor } from './turn-executor.mjs';
+import { createFakeMaker } from '../test-support/input-queue-maker.mjs';
 
 function fakeSession(id: string): Session {
   return {
@@ -135,4 +142,96 @@ test('createHostProductTurn passes only instanceId and generation to settlePlugi
   assert.deepEqual(Object.keys(settledCalls[0]!.execution).sort(), ['generation', 'instanceId']);
   assert.deepEqual(settledCalls[0]?.execution, { instanceId: 'plugin-recovery-session-inst', generation: 1 });
   assert.deepEqual(settledCalls[0]?.inputClientIds, ['plugin-target:req-1']);
+});
+
+test('createTurnExecutor settles plugin terminal immediately on suppressed errors without double-settling on deferred failure', async (t) => {
+  const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-product-turn-suppressed-'));
+  t.after(() => fs.rm(profile, { recursive: true, force: true }));
+  configureHostOwner({ userDataDir: profile, ownerId: null });
+  commitVolatileAppSession('local', null, true);
+
+  const maker = createFakeMaker();
+  const session = await maker.createSession({
+    id: 'suppressed-task-run',
+    agentKind: 'claude-code',
+    workingDir: profile,
+  });
+
+  const pluginTerminalCalls: Array<{
+    sessionId: string;
+    execution: { instanceId: string; generation: number };
+    error: unknown;
+  }> = [];
+  const deferredPluginSettleCalls: Array<unknown> = [];
+
+  const productTurn = createHostProductTurn({
+    getBoundSession: (id) => (id === session.id ? (session as unknown as Session) : undefined),
+    settlePluginTasks: (sessionId, execution, inputClientIds) => {
+      deferredPluginSettleCalls.push({ sessionId, execution, inputClientIds });
+    },
+    log: { warn() {} },
+  });
+
+  const executor = createTurnExecutor({
+    getMaker: () => maker,
+    assertCurrent() {},
+    isCurrent: () => true,
+    isStoppingRuntime: () => false,
+    statDirectory: async () => ({ isDirectory: () => true }),
+    admitLocalRoute: async () => {},
+    readSession: async () => ({
+      id: session.id,
+      status: 'active',
+      agentKind: 'claude-code',
+      workingDir: profile,
+      providerId: null,
+      permissionMode: 'ask',
+      planModeEnabled: false,
+    }),
+    hub: { publish() {} },
+    persistMessage: async () => {},
+    onPersistenceError: (error: unknown) => { throw error; },
+    onTerminal() {},
+    productTurn,
+    isSessionErrorSuppressed: () => true,
+    holdSuppressedError: () => true,
+    onPluginTerminal: (
+      sessionId: string,
+      execution: { instanceId: string; generation: number },
+      _event: unknown,
+      error: unknown,
+    ) => {
+      pluginTerminalCalls.push({ sessionId, execution, error });
+    },
+  });
+
+  const sendResult = await executor.send(
+    session.id,
+    { type: 'user', content: 'run plugin task' },
+    { id: session.id, agentKind: 'claude-code', workingDir: profile },
+    { clientId: 'plugin-task:run-1' },
+  );
+  assert.equal((sendResult as { dispatched?: boolean })?.dispatched, true, JSON.stringify(sendResult));
+
+  session.emit({
+    type: 'error',
+    data: { message: 'temporary upstream error', reason: 'rate_limit', isTerminal: true },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+
+  assert.equal(pluginTerminalCalls.length, 1);
+  assert.deepEqual(pluginTerminalCalls[0], {
+    sessionId: session.id,
+    execution: { instanceId: session.instanceId, generation: session.getTurnGeneration() },
+    error: 'temporary upstream error',
+  });
+
+  const settled = productTurn.settleDeferred(session.id, {
+    data: { message: 'temporary upstream error', reason: 'rate_limit' },
+  });
+  assert.equal(settled, true);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(deferredPluginSettleCalls.length, 0);
+
+  await executor.close(session.id);
 });

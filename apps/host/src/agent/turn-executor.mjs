@@ -534,7 +534,7 @@ export function createTurnExecutor(deps) {
             readOnlyEngineUnsupported: isReadOnlyEngineUnsupportedError(failure) } : {}),
         } : undefined;
         if (turn.session?.instanceId && typeof turn.generation === 'number' && deps.isCurrent()
-          && !recoveryOwnsError && !suppressedError && !turn.interruptedByShutdown && (event || turn.abortRequested)) {
+          && !recoveryOwnsError && !turn.interruptedByShutdown && (event || turn.abortRequested)) {
           const settledTargetIds = [...new Set([
             ...(pluginTargetInputIds ?? []),
             ...(turn.pluginTargetInputIds ?? []),
@@ -725,7 +725,7 @@ export function createTurnExecutor(deps) {
     const productTurn = deps.productTurn;
     const suppressed = deps.isSessionErrorSuppressed?.(sessionId, event) === true;
     const recoveryOwns = claim !== 'idle';
-    if (suppressed) productTurn.defer(owner);
+    if (suppressed && !recoveryOwns) productTurn.defer(owner, { settlePluginTasks: false });
     listActivityInTurn.delete(sessionId);
     const resumeHeld = deps.isAutoResumeHeld?.(sessionId) === true;
     if (event.turnOrigin?.kind !== 'goal') {
