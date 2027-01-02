@@ -31,6 +31,7 @@ export interface SettingsSearchContext extends ImBotIdentity {
   wallpaperMotionAvailable?: boolean;
   canAccessCloudInstances?: boolean;
   managedCloudInstance?: boolean;
+  orcaPeerCollabAvailable?: boolean;
 }
 
 export interface SettingsSearchEntry {

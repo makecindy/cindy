@@ -210,6 +210,23 @@ function SettingsViewContent() {
   const agentIslandLiveActivity = useSyncExternalStore(subscribeAgentIslandSettings, getAgentIslandLiveActivity);
   const agentIslandSupported = isAgentIslandSupported();
   const [agentIslandLiveActivitySupported, setAgentIslandLiveActivitySupported] = useState(false);
+  const [orcaPeerCollabAvailable, setOrcaPeerCollabAvailable] = useState(false);
+  useEffect(() => {
+    const api = window.electronAPI?.orcaPeerCollab;
+    if (!api?.getSettings) {
+      setOrcaPeerCollabAvailable(false);
+      return;
+    }
+    let cancelled = false;
+    void api.getSettings().then((view) => {
+      if (!cancelled) setOrcaPeerCollabAvailable(view?.envMode === 'on');
+    }).catch(() => {
+      if (!cancelled) setOrcaPeerCollabAvailable(false);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
   useEffect(() => {
     if (!agentIslandSupported) return;
     let cancelled = false;
@@ -603,7 +620,8 @@ function SettingsViewContent() {
     } : undefined,
     canAccessCloudInstances,
     managedCloudInstance,
-  }), [locale, wallpaperMotionAvailable, mode, user?.membershipKind, officialWecomVisible, officialDingtalkVisible, officialTaptapVisible, linuxTrayCard.available, waylandGlobalShortcuts.isWayland, waylandGlobalShortcuts.portalAvailable, waylandGlobalShortcuts.unavailableReason, waylandGlobalShortcuts.isHyprland, voiceModelSelection.ready, voiceModelSelection.selection, voiceRefinementEnabled, speakerFilterStatus?.supported, speakerFilterStatus?.enrolled, agentIslandEnabled, agentIslandSupported, agentIslandSoundEnabled, agentIslandLiveActivitySupported, agentIslandLiveActivity, canAccessCloudInstances]);
+    orcaPeerCollabAvailable,
+  }), [locale, wallpaperMotionAvailable, mode, user?.membershipKind, officialWecomVisible, officialDingtalkVisible, officialTaptapVisible, linuxTrayCard.available, waylandGlobalShortcuts.isWayland, waylandGlobalShortcuts.portalAvailable, waylandGlobalShortcuts.unavailableReason, waylandGlobalShortcuts.isHyprland, voiceModelSelection.ready, voiceModelSelection.selection, voiceRefinementEnabled, speakerFilterStatus?.supported, speakerFilterStatus?.enrolled, agentIslandEnabled, agentIslandSupported, agentIslandSoundEnabled, agentIslandLiveActivitySupported, agentIslandLiveActivity, canAccessCloudInstances, managedCloudInstance, orcaPeerCollabAvailable]);
   const requestedEntry = selectedPluginPage
     ? pluginSearchDocuments.find(document => document.page.id === selectedPluginPage.id && document.entry.id === rawSection)?.entry ?? null
     : resolveSettingsSearchEntry(activeTab, searchParams.get('section'));

@@ -492,10 +492,16 @@ describe('OrcaWorkerPanel worker on another computer', () => {
     expect(mocks.createProps.executionDevicesEnabled).toBe(true);
     rerender(<OrcaWorkerPanel leadSessionId="lead-1" deviceId={null} agentDeviceId={null} sshRemote viewVisible />);
     expect(mocks.createProps.executionDevicesEnabled).toBe(false);
+    expect(mocks.createProps.sshRemote).toBe(true);
+    expect(mocks.createProps.deviceId).toBeUndefined();
     rerender(<OrcaWorkerPanel leadSessionId="lead-1" deviceId="dev-1" agentDeviceId={null} viewVisible />);
     expect(mocks.createProps.executionDevicesEnabled).toBe(true);
+    expect(mocks.createProps.deviceId).toBe('dev-1');
+    expect(mocks.createProps.sshRemote).toBeUndefined();
     rerender(<OrcaWorkerPanel leadSessionId="lead-1" deviceId="dev-1" agentDeviceId={null} sshRemote viewVisible />);
     expect(mocks.createProps.executionDevicesEnabled).toBe(false);
+    expect(mocks.createProps.deviceId).toBe('dev-1');
+    expect(mocks.createProps.sshRemote).toBe(true);
     rerender(<OrcaWorkerPanel leadSessionId="lead-1" deviceId={sharedTaskHostPeer('st-1', 'dev-1')} viewVisible />);
     expect(mocks.createProps.executionDevicesEnabled).toBe(false);
     rerender(<OrcaWorkerPanel leadSessionId="lead-1" deviceId={null} agentDeviceId="agent-pc" viewVisible />);

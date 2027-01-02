@@ -1,6 +1,6 @@
 import { requiresFullAccessConfirmation } from '@cindy/maker-shared/permission-mode';
 import * as Dialog from '@radix-ui/react-dialog';
-import { Archive, ArrowUp, Bot, ChevronDown, Clock3, Folder, GitBranch, MessageSquareText, Network, Plus, SquareTerminal, TriangleAlert, UserCheck, Users, X } from 'lucide-react';
+import { Archive, ArrowUp, Bot, ChevronDown, Clock3, Folder, GitBranch, MessageSquareText, Network, Plus, SquareTerminal, TriangleAlert, UserCheck, Users, Waypoints, X } from 'lucide-react';
 import { cloneElement, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ComponentType, type CSSProperties, type Dispatch, type ReactElement, type ReactNode, type Ref, type SetStateAction } from 'react';
 import { useTranslation } from 'react-i18next';
 import { permissionModeIcon } from '@/components/new-chat/permissionModeIcon';
@@ -21,6 +21,9 @@ import { useReducedMotion } from '@/hooks/useReducedMotion';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { useCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
 import { useExistingWorkerRuntime, type WorkerRuntimeAccess } from './useExistingWorkerRuntime';
+import { useOrcaPeerCollabSettings } from './useOrcaPeerCollabSettings';
+import { buildPeerLinkMembers, resolvePeerOrchestrationEntryEligibility } from './orcaPeerLinkDraft';
+import { OrcaPeerLinkOrchestrator } from './OrcaPeerLinkOrchestrator';
 import { useWorkerRuntimeFields } from './ExistingWorkerRuntimeFields';
 import { ExistingWorkerEditor } from './ExistingWorkerEditor';
 import { validateWorkerIdentityDraft, workerIdentityDraftFields, type SaveWorkerIdentity, type WorkerIdentityDraft } from './workerIdentityEdit';
@@ -123,6 +126,7 @@ export interface WorkerTeamViewProps {
   archivingExistingMember?: boolean;
   existingMemberHostId?: string;
   existingLeadSessionId?: string;
+  sshRemote?: boolean;
   onOpenExistingMemberSession?: (workerId: string) => void;
   draftMemoryScope?: WorkerTeamDraftScope | null;
   onDraftChange: Dispatch<SetStateAction<WorkerTeamDraft>>;
@@ -212,7 +216,7 @@ function AppendTeamSubtitle({ lead, existing, pending }: { lead: string; existin
 }
 
 export function WorkerTeamView({
-  open, onClose, lead, draft, existingMembers, existingTeamId, onSaveExistingMember, existingMemberRuntime, identityReadOnlyReason, occupiedLabels = [], existingMemberHostId, existingLeadSessionId, onOpenExistingMemberSession, draftMemoryScope = null, onDraftChange, devices, devicesReady = true, roles, removeRole, companions, limits, onOpenLimitSettings,
+  open, onClose, lead, draft, existingMembers, existingTeamId, onSaveExistingMember, existingMemberRuntime, identityReadOnlyReason, occupiedLabels = [], existingMemberHostId, existingLeadSessionId, sshRemote, onOpenExistingMemberSession, draftMemoryScope = null, onDraftChange, devices, devicesReady = true, roles, removeRole, companions, limits, onOpenLimitSettings,
   restoreMember, changeRole, validateMember, memberWarning, memberNeedsGoal, memberError, memberNotice, modelLabel, projectName, worktreeBranch, engineName, memberPermission, Editor, favoritesContext, onSubmit, title, headerControls,
   onArchiveExistingMember, archivingExistingMember = false, prepareAllMembers = false, submitLabel, submitHint, onCancelEmpty, autoOpenAddMember = false, activeCreationDeviceIds, memberStatus, progress,
 }: WorkerTeamViewProps) {
@@ -250,12 +254,52 @@ export function WorkerTeamView({
   const localAddTriggerRef = useRef<HTMLButtonElement>(null);
   const [dialogContent, setDialogContent] = useState<HTMLDivElement | null>(null);
   const [autoAddPending, setAutoAddPending] = useState(false);
+  const [peerOrchestrationOpen, setPeerOrchestrationOpen] = useState(false);
+  const openedPeerTeamIdentityRef = useRef<string | null>(null);
+  const peerLinkEscapeRef = useRef<(() => boolean) | null>(null);
+  const peerLinkCloseGuardRef = useRef<((afterLeave: () => void) => void) | null>(null);
+  const savedTeamScrollTopRef = useRef(0);
   const settlingVoiceRef = useRef(false);
   const settlingDraftScope = useRef<(() => boolean) | undefined>(undefined);
   const voiceRef = useRef<WorkerTeamTaskVoice>(null);
   const openerRef = useRef<HTMLElement | null>(null);
   const progressRef = useRef<HTMLElement | null>(null);
   const showingProgress = Boolean(progress);
+  const deviceDirectory = useDeviceLinkDeviceList();
+  const authDeviceId = useCurrentAuthDeviceId();
+  const localLabel = t('orca.createWorker.thisComputer');
+  const leadLocation = lead.computer?.isCurrent === false ? lead.computer.name : localLabel;
+  const peerCollab = useOrcaPeerCollabSettings(
+    Boolean(open && existingTeamId && existingLeadSessionId && !showingProgress),
+  );
+  const peerOrchestrationEntry = resolvePeerOrchestrationEntryEligibility({
+    peerCollabEffectiveEnabled: Boolean(peerCollab.settings?.effectiveEnabled),
+    existingTeamId,
+    existingLeadSessionId,
+    showingProgress,
+    existingMemberCount: existingMembers?.length ?? 0,
+    existingMemberHostId,
+    leadComputerIsCurrent: lead.computer?.isCurrent,
+    leadComputerName: lead.computer?.name || leadLocation,
+    authDeviceId,
+    deviceDirectory,
+    devicesReady,
+    sshRemote: sshRemote === true || favoritesContext?.sshRemote === true,
+  });
+  const currentPeerTeamIdentity = existingTeamId && existingLeadSessionId
+    ? JSON.stringify([existingTeamId, existingLeadSessionId, existingMemberHostId ?? null])
+    : null;
+  const canOpenPeerOrchestration = peerOrchestrationEntry.status === 'allowed';
+  const keepPeerOrchestrationMounted = Boolean(
+    peerOrchestrationOpen
+    && currentPeerTeamIdentity !== null
+    && openedPeerTeamIdentityRef.current === currentPeerTeamIdentity
+    && (peerOrchestrationEntry.status === 'allowed' || peerOrchestrationEntry.status === 'resolving'),
+  );
+  const showPeerOrchestrationMemberSlot =
+    peerOrchestrationEntry.status === 'allowed'
+    || peerOrchestrationEntry.status === 'remote_lead'
+    || peerOrchestrationEntry.status === 'unsupported_ssh';
   const loadingDevices = !devicesReady && !showingProgress;
   const deviceScope = JSON.stringify([
     draftMemoryScope?.key ?? [getDataOwnerGeneration(), lead.name],
@@ -283,8 +327,16 @@ export function WorkerTeamView({
       setFavoriteRemoval(null);
       setAddDeviceId(undefined);
       setAutoAddPending(false);
+      openedPeerTeamIdentityRef.current = null;
+      setPeerOrchestrationOpen(false);
     }
   }, [open]);
+  useEffect(() => {
+    if (peerOrchestrationOpen && !keepPeerOrchestrationMounted) {
+      openedPeerTeamIdentityRef.current = null;
+      setPeerOrchestrationOpen(false);
+    }
+  }, [keepPeerOrchestrationMounted, peerOrchestrationOpen]);
   const roleChoices = [...new Set([...roles, ...draft.customRoles])];
   const builtinRoleName = (role: string) => t(`orca.createWorker.templates.${role}.name`);
   const roleLabel = (role: string) => BUILTIN_WORKER_ROLES.includes(role) ? builtinRoleName(role) : role;
@@ -709,21 +761,17 @@ export function WorkerTeamView({
       && (companion.key === currentKey || !selectedCompanionKeys.has(companion.key)));
   };
 
-  const deviceDirectory = useDeviceLinkDeviceList();
-  const authDeviceId = useCurrentAuthDeviceId();
   const currentComputer = lead.computer?.isCurrent === true
     ? deviceDirectory?.find(device => device.isSelf)
       ?? deviceDirectory?.find(device => device.deviceId === authDeviceId)
     : undefined;
   const currentComputerName = currentComputer && (currentComputer.name.trim() || currentComputer.selfName?.trim())
     ? selfDeviceName(currentComputer) : undefined;
-  const localLabel = t('orca.createWorker.thisComputer');
   const localName = currentComputerName || lead.computer?.name || localLabel;
   const localPlatform = currentComputer?.platform ?? lead.computer?.platform ?? null;
   const localDescription = lead.computer?.isCurrent === false
     ? t('orca.createWorker.leadComputer')
     : t('orca.teamView.localComputerDescription');
-  const leadLocation = lead.computer?.isCurrent === false ? lead.computer.name : localLabel;
   const leadSubtitle = [lead.modelLabel, leadLocation].filter(Boolean).join(' · ');
   const usedDeviceIds = new Set(draft.members.map(({ values }) => values.executionDeviceId));
   const existingDeviceIds = existingMembers?.map(({ executionDeviceId }) => executionDeviceId) ?? [];
@@ -847,6 +895,13 @@ export function WorkerTeamView({
       return;
     }
     if (settlingVoiceRef.current) return;
+    if (peerOrchestrationOpen && peerLinkCloseGuardRef.current) {
+      peerLinkCloseGuardRef.current(() => {
+        setPeerOrchestrationOpen(false);
+        onClose();
+      });
+      return;
+    }
     requestLeaveExisting(() => {
       if (voiceIsBusy(voiceRef.current)) void voiceRef.current?.cancel();
       onClose();
@@ -1314,11 +1369,55 @@ export function WorkerTeamView({
               } else if (progress) {
                 event.preventDefault();
                 progress.onEscape();
+              } else if (peerOrchestrationOpen && peerLinkEscapeRef.current?.()) {
+                event.preventDefault();
               }
             }}
             onPointerDownOutside={(event) => event.preventDefault()}
             style={WINDOW_NO_DRAG_STYLE}
           >
+            {keepPeerOrchestrationMounted && existingTeamId && existingLeadSessionId ? (
+              <>
+                <Dialog.Title className="sr-only">{t('orca.peerLink.title')}</Dialog.Title>
+                <OrcaPeerLinkOrchestrator
+                  teamId={existingTeamId}
+                  leadSessionId={existingLeadSessionId}
+                  leadName={leadName}
+                  leadModelLabel={lead.modelLabel}
+                  leadDeviceName={leadLocation}
+                  members={buildPeerLinkMembers({
+                    existingMembers: existingMembers ?? [],
+                    existingNames,
+                    devices: visibleDevices,
+                    localDeviceName: localName,
+                    localPlatform,
+                    unknownDeviceName: t('orca.rolePill.unknownDevice'),
+                  })}
+                  localDeviceName={localName}
+                  localPlatform={localPlatform}
+                  onReturnToTeam={() => {
+                    openedPeerTeamIdentityRef.current = null;
+                    setPeerOrchestrationOpen(false);
+                    requestAnimationFrame(() => {
+                      if (teamScrollRef.current) {
+                        teamScrollRef.current.scrollTop = savedTeamScrollTopRef.current;
+                      }
+                    });
+                  }}
+                  onCloseDialog={() => {
+                    openedPeerTeamIdentityRef.current = null;
+                    setPeerOrchestrationOpen(false);
+                    onClose();
+                  }}
+                  onEscapeInterceptorChange={(handler) => {
+                    peerLinkEscapeRef.current = handler;
+                  }}
+                  onCloseGuardChange={(handler) => {
+                    peerLinkCloseGuardRef.current = handler;
+                  }}
+                />
+              </>
+            ) : <>
             <header className="flex h-[68px] shrink-0 min-w-0 items-center justify-between gap-3 border-b border-[var(--border-default)] px-5 py-3">
               <div className="min-w-0 flex-1">
                 <Dialog.Title className="truncate text-16 font-semibold">{title ?? t('orca.createWorker.enableCollabTitle')}</Dialog.Title>
@@ -1444,7 +1543,7 @@ export function WorkerTeamView({
                       data-local-columns={computerCount === 1 && !showDevicePicker ? memberColumns(memberCount) : undefined}
                       className="worker-team-members w-full min-w-0 rounded-xl border border-dashed border-[var(--text-tertiary)] px-4 py-4"
                     >
-                      <div className="mb-4 flex flex-wrap items-center gap-x-2 gap-y-1 text-12">
+                      <div className="mb-4 flex flex-wrap items-center gap-x-2 gap-y-2 text-12">
                         <h2 className="font-semibold">{t('orca.teamView.members')}</h2>
                         <span className="text-[var(--text-secondary)]">
                           <span>{t('orca.teamView.computerCount', { count: computerCount })}</span> ·{' '}
@@ -1454,6 +1553,58 @@ export function WorkerTeamView({
                           <span className="ml-auto flex items-center gap-1 text-[var(--status-info)]">
                             <TeamCreationSpinner size={10} />{t('orca.teamProgress.creatingTeam')}
                           </span>
+                        )}
+                        {!creatingTeam && showPeerOrchestrationMemberSlot && (
+                          <div className="ml-auto flex shrink-0 items-center" data-team-action>
+                            {canOpenPeerOrchestration && (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="secondary"
+                                className="shrink-0 gap-1.5"
+                                data-testid="worker-team-peer-orchestration-button"
+                                disabled={savingExisting || archivingExistingMember}
+                                onClick={() => requestLeaveExisting(() => {
+                                  savedTeamScrollTopRef.current = teamScrollRef.current?.scrollTop ?? 0;
+                                  openedPeerTeamIdentityRef.current = currentPeerTeamIdentity;
+                                  setPeerOrchestrationOpen(true);
+                                })}
+                              >
+                                <Waypoints size={14} aria-hidden />
+                                {t('orca.peerLink.entryButton')}
+                              </Button>
+                            )}
+                            {peerOrchestrationEntry.status === 'remote_lead' && (
+                              <Tip
+                                text={t('orca.peerLink.remoteLeadEntryHint', { device: peerOrchestrationEntry.leadComputerName })}
+                                side="bottom"
+                              >
+                                <span
+                                  tabIndex={0}
+                                  data-testid="worker-team-peer-orchestration-remote-hint"
+                                  className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[var(--border-default)] bg-[var(--surface-elevated)] px-2.5 py-1 text-12 text-[var(--text-secondary)]"
+                                >
+                                  <Waypoints size={13} aria-hidden />
+                                  {t('orca.peerLink.remoteLeadEntryBadge')}
+                                </span>
+                              </Tip>
+                            )}
+                            {peerOrchestrationEntry.status === 'unsupported_ssh' && (
+                              <Tip
+                                text={t('orca.peerLink.sshProjectEntryHint')}
+                                side="bottom"
+                              >
+                                <span
+                                  tabIndex={0}
+                                  data-testid="worker-team-peer-orchestration-ssh-hint"
+                                  className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[var(--border-default)] bg-[var(--surface-elevated)] px-2.5 py-1 text-12 text-[var(--text-secondary)]"
+                                >
+                                  <Waypoints size={13} aria-hidden />
+                                  {t('orca.peerLink.sshProjectEntryBadge')}
+                                </span>
+                              </Tip>
+                            )}
+                          </div>
                         )}
                       </div>
                       <div className="worker-team-device-grid" ref={deviceGrid} aria-busy={loadingDevices}>
@@ -1691,6 +1842,7 @@ export function WorkerTeamView({
                 </DisabledTeamActionTip>}
               </div>}
             </footer>
+            </>}
           </Dialog.Content>
         </Dialog.Overlay>
       </Dialog.Portal>

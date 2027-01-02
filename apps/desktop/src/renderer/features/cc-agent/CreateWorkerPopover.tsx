@@ -2663,7 +2663,7 @@ function CreateWorkerPopoverForm({
       name: teamLeadName || leadComputerLabel,
       nameIsFallback: !teamLeadName,
       platform: teamLeadComputer?.platform ?? (!leadDeviceId ? window.electronAPI?.platform ?? null : null),
-      isCurrent: !leadDeviceId || leadDeviceId === controllerDeviceId,
+      isCurrent: !leadDeviceId || leadDeviceId === controllerDeviceId || leadComputer?.isSelf === true,
     },
   };
   const teamEditorContext: TeamEditorContext | null = showTeam ? {
@@ -2856,6 +2856,7 @@ function CreateWorkerPopoverForm({
           archivingExistingMember={appendMemberArchive?.pending}
           existingMemberHostId={leadDeviceId ?? undefined}
           existingLeadSessionId={appendTeam ? leadSessionId : undefined}
+          sshRemote={sshRemote === true || favoritesContext?.sshRemote === true}
           onOpenExistingMemberSession={appendTeam ? appendMemberOpenSession : undefined}
           draftMemoryScope={teamDraftScope}
           onDraftChange={setTeamDraft}

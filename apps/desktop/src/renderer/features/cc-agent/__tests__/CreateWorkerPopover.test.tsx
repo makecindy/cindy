@@ -11978,4 +11978,64 @@ describe('CreateWorkerPopover Lead default & full-route memory', () => {
     expect(readWorkerTeamDraftMemory(scope).draft).toBeUndefined();
     expect(readWorkerTeamDraftMemory(scope).confirmedDraft).toBeUndefined();
   });
+
+  it('passes sshRemote from CreateWorkerPopover to WorkerTeamView so a local SSH Lead shows the SSH hint instead of remote-Lead hint', async () => {
+    vi.stubEnv('DEV', true);
+    vi.stubEnv('VITE_CINDY_ORCA_TEAM_MODE', '1');
+    const getBoardSnapshot = vi.fn();
+    const prevElectronApi = window.electronAPI;
+    window.electronAPI = {
+      ...prevElectronApi,
+      orcaPeerCollab: {
+        getSettings: vi.fn(async () => ({
+          envMode: 'on',
+          enabled: true,
+          effectiveEnabled: true,
+          isCustomized: true,
+          defaults: { enabled: false },
+        })),
+        onBoardChanged: vi.fn(() => () => undefined),
+        getBoardSnapshot,
+      },
+    } as unknown as typeof window.electronAPI;
+    try {
+      render(
+        <Tooltip.Provider>
+          <CreateWorkerPopover
+            open
+            sshRemote
+            leadSessionId="lead-ssh-local"
+            forceInitialTeamMode
+            onClose={vi.fn()}
+            onCreate={vi.fn()}
+            appendTeam={{
+              id: 'team-ssh-1',
+              occupiedLabels: ['reviewer'],
+              existingMembers: [
+                {
+                  id: 'w-1',
+                  sessionId: 'sess-w1',
+                  name: 'reviewer',
+                  executionDeviceId: null,
+                  isRemoteExecution: false,
+                },
+              ],
+            }}
+            teamEnable={{
+              leadName: 'SSH Lead',
+              onSubmit: vi.fn(() => true),
+            }}
+          />
+        </Tooltip.Provider>,
+      );
+
+      expect(await screen.findByTestId('worker-team-peer-orchestration-ssh-hint')).toBeTruthy();
+      expect(screen.queryByTestId('worker-team-peer-orchestration-remote-hint')).toBeNull();
+      expect(screen.queryByTestId('worker-team-peer-orchestration-button')).toBeNull();
+      expect(getBoardSnapshot).not.toHaveBeenCalled();
+      expect(screen.getByTestId('worker-team-canvas')).toBeTruthy();
+    } finally {
+      window.electronAPI = prevElectronApi;
+    }
+  });
 });

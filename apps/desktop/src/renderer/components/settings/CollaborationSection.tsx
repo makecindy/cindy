@@ -9,6 +9,8 @@ import { RemoteWorkerModelField } from './RemoteWorkerModelField';
 import { toast } from '@/lib/toast';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { SettingsCard, SettingsRow, SettingsSection } from '@/components/ui/settings-rows';
+import { Switch } from '@/components/ui/switch';
+import { useOrcaPeerCollabSettings } from '@/features/cc-agent/useOrcaPeerCollabSettings';
 import { DefaultOverrideControls } from './DefaultOverrideControls';
 import { SettingsTextInput } from './SettingsTextInput';
 
@@ -76,6 +78,15 @@ export function CollaborationSection() {
   translate.current = t;
   const [settings, setSettings] = useState<CollaborationSettings | null>(null);
   const [rotationDraft, setRotationDraft] = useState<RotationDraft>({});
+  const peerCollab = useOrcaPeerCollabSettings(true);
+  const peerCollabVisible = peerCollab.settings?.envMode === 'on';
+  const peerCollabRefresh = peerCollab.refresh;
+  useEffect(() => {
+    if (!peerCollabVisible) return;
+    const onFocus = () => { void peerCollabRefresh(); };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [peerCollabVisible, peerCollabRefresh]);
   const revision = useRef(0);
   const mounted = useRef(false);
   const latestKeyRequest = useRef<Partial<Record<CollaborationSettingKey | 'remoteWorkerModel' | 'botRotation', number>>>({});
@@ -183,10 +194,32 @@ export function CollaborationSection() {
     );
   }
 
+  const effectiveSettings: CollaborationSettings = peerCollabVisible && peerCollab.settings?.isCustomized
+    ? { ...settings, isCustomized: true }
+    : settings;
+
   return (
     <CollaborationSectionView
-      settings={settings}
+      settings={effectiveSettings}
       persist={persist}
+      peerCollabField={peerCollabVisible && peerCollab.settings ? (
+        <Switch
+          data-setting-id={collaborationSettings.peerCollab.id}
+          aria-label={t(collaborationSettings.peerCollab.titleKey)}
+          checked={peerCollab.settings.effectiveEnabled}
+          disabled={peerCollab.saving}
+          onCheckedChange={(checked) => {
+            const owner = getDataOwnerGeneration();
+            void peerCollab.setEnabled(checked).then((result) => {
+              if (!isDataOwnerGenerationCurrent(owner)) return;
+              if (!result.ok) {
+                toast.error(translate.current('localAgent.saveFailed'));
+                void peerCollab.refresh();
+              }
+            });
+          }}
+        />
+      ) : undefined}
       rotationField={
         <BotRotationSettingsCard draft={rotationDraft} setDraft={setRotationDraft} value={settings.botRotation} save={async (limits) => {
           const { request, owner, fail } = beginSave('botRotation');
@@ -222,11 +255,19 @@ export function CollaborationSection() {
         lastResetRequest.current = request;
         unreportedFailures.current.clear();
         const owner = getDataOwnerGeneration();
-        void window.electronAPI.localDb.orcaWorkflows
-          .resetCollaborationSettings?.()
-          .then((next) => {
+        const shouldResetPeerCollab = Boolean(peerCollabVisible && peerCollab.settings?.effectiveEnabled);
+        void Promise.all([
+          window.electronAPI.localDb.orcaWorkflows.resetCollaborationSettings?.(),
+          shouldResetPeerCollab ? peerCollab.setEnabled(false) : Promise.resolve({ ok: true as const }),
+        ])
+          .then(([next, peerResult]) => {
             if (!isDataOwnerGenerationCurrent(owner)) return;
-            confirm(request, next as CollaborationSettings);
+            if (next) confirm(request, next as CollaborationSettings);
+            if (shouldResetPeerCollab && !peerResult.ok) {
+              toast.error(translate.current('settings.defaults.restoreFailed'));
+              void peerCollab.refresh();
+              return;
+            }
             if ((latestKeyRequest.current.botRotation ?? 0) > request) return;
             setRotationDraft(current => {
               const remaining = { ...current };
@@ -258,6 +299,7 @@ export function CollaborationSectionView({
   headingStatus,
   rotationField,
   modelField,
+  peerCollabField,
 }: {
   settings: CollaborationSettings;
   persist: (key: CollaborationSettingKey, value: number) => void;
@@ -265,6 +307,7 @@ export function CollaborationSectionView({
   headingStatus?: React.ReactNode;
   rotationField?: React.ReactNode;
   modelField?: React.ReactNode;
+  peerCollabField?: React.ReactNode;
 }) {
   const { t } = useTranslation();
   const idPrefix = useId();
@@ -284,6 +327,11 @@ export function CollaborationSectionView({
       }
     >
       <SettingsCard>
+        {peerCollabField && <SettingsRow
+          title={<span id={collaborationSettings.peerCollab.targetId}>{t(collaborationSettings.peerCollab.titleKey)}</span>}
+          hint={t(collaborationSettings.peerCollab.descriptionKey)}
+          trailing={peerCollabField}
+        />}
         {modelField && <SettingsRow
           title={<span id={collaborationSettings.remoteWorkerModel.targetId}>{t(collaborationSettings.remoteWorkerModel.titleKey)}</span>}
           hint={t(collaborationSettings.remoteWorkerModel.descriptionKey)}
