@@ -2217,8 +2217,20 @@ export function createCindyGhostsMcpServer(
 
   if (deps.progressiveDisclosure === true) {
     const categories = ['plugins', 'market', 'media', 'forge', 'contribution'] as const;
+    const coerceJsonObjectArg = (value: unknown): unknown => {
+      if (value === null) return {};
+      if (typeof value !== 'string') return value;
+      try {
+        return JSON.parse(value);
+      } catch {
+        return value;
+      }
+    };
     const listInput = z.strictObject({ category: z.enum(categories).optional(), query: z.string().optional(), name: z.string().optional() });
-    const callInput = z.strictObject({ name: z.string().min(1), args: z.record(z.string(), z.unknown()).optional() });
+    const callInput = z.strictObject({
+      name: z.string().min(1),
+      args: z.preprocess(coerceJsonObjectArg, z.record(z.string(), z.unknown())).optional(),
+    });
     const schemaFor = (schema: z.ZodType | undefined) => schema ? z.toJSONSchema(schema, { io: 'input' }) : undefined;
     const findTool = (name: string) => ghostToolDefinitions.find((tool) => tool.name === name);
     server.registerTool('list_tools', { description: 'List available Cindy tools by category, query, or exact name.', inputSchema: listInput, annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } }, async ({ category, query, name }) => {

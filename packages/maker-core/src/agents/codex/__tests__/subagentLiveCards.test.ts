@@ -73,6 +73,9 @@ describe('readCodexSubagentSpawnRegistration', () => {
 describe('Cindy call_tool live cards', () => {
   it.each([
     [{ name: 'ghost_call', args: { ghost_id: 'cindy-github' } }, 'mcp:cindy:ghost_call'],
+    [{ name: 'ghost_call', args: JSON.stringify({ ghost_id: 'cindy-github' }) }, 'mcp:cindy:ghost_call'],
+    [{ name: 'ghost_list', args: null }, 'mcp:cindy:ghost_list'],
+    [{ name: 'ghost_call', args: '{bad' }, 'mcp:cindy:call_tool'],
     [{ name: ' ghost_call', args: {} }, 'mcp:cindy:call_tool'],
     [{ name: 'ghost_call', args: {}, extra: true }, 'mcp:cindy:call_tool'],
   ] as const)('unwraps only strict envelopes', (arguments_, expectedName) => {
@@ -86,6 +89,8 @@ describe('Cindy call_tool live cards', () => {
 
   it.each([
     [{ name: 'send_to_worker', args: { target_session_id: 'w-1', message: 'hi' } }, 'mcp:cindy_orca:send_to_worker'],
+    [{ name: 'send_to_worker', args: JSON.stringify({ target_session_id: 'w-1' }) }, 'mcp:cindy_orca:call_tool'],
+    [{ name: 'list_workers', args: null }, 'mcp:cindy_orca:call_tool'],
     [{ name: ' send_to_worker', args: {} }, 'mcp:cindy_orca:call_tool'],
     [{ name: 'send_to_worker', args: {}, extra: true }, 'mcp:cindy_orca:call_tool'],
   ] as const)('unwraps only strict cindy_orca call_tool envelopes', (arguments_, expectedName) => {
