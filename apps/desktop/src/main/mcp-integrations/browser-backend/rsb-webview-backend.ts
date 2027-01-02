@@ -1055,16 +1055,58 @@ export class RsbWebviewBackend implements BrowserBackend {
         await this.tryObservePageSignals(wc, tabId);
         let captured: { value: unknown; downloads: BrowserArtifact[] };
         try {
-          captured = this.artifacts
-            ? await this.artifacts.capture(
-              wc,
-              {
-                sessionId: this.resolveSessionId(requestWithInnerTarget) ?? 'rsb',
-                timeoutMs: inner.timeoutMs ?? req.timeoutMs,
-              },
-              () => this.automation.evaluate(tabId, wc, automationRequest),
-            )
-            : { value: await this.automation.evaluate(tabId, wc, automationRequest), downloads: [] };
+          if (this.artifacts) {
+            let pageMayStartDownload: boolean | undefined;
+            let navigationObserved = false;
+            const wcWithEvents = wc as unknown as {
+              on?: (event: string, listener: (...args: unknown[]) => void) => void;
+              removeListener?: (event: string, listener: (...args: unknown[]) => void) => void;
+              isLoading?: () => boolean;
+            };
+            const wasLoading = Boolean(wcWithEvents.isLoading?.());
+            const networkSeqBefore = this.network.activitySeq(wc);
+            const onNavigation = () => {
+              navigationObserved = true;
+            };
+            const navEvents = [
+              'will-navigate',
+              'did-start-navigation',
+              'did-start-loading',
+              'did-frame-navigate',
+            ];
+            if (typeof wcWithEvents.on === 'function' && typeof wcWithEvents.removeListener === 'function') {
+              for (const eventName of navEvents) wcWithEvents.on(eventName, onNavigation);
+            }
+            try {
+              captured = await this.artifacts.capture(
+                wc,
+                {
+                  sessionId: this.resolveSessionId(requestWithInnerTarget) ?? 'rsb',
+                  timeoutMs: inner.timeoutMs ?? req.timeoutMs,
+                  shouldWaitGrace: () => (
+                    pageMayStartDownload !== false
+                    || navigationObserved
+                    || (!wasLoading && Boolean(wcWithEvents.isLoading?.()))
+                    || this.network.hasDownloadCapableActivitySince(wc, networkSeqBefore)
+                  ),
+                },
+                () => this.automation.evaluate(tabId, wc, automationRequest, {
+                  onDownloadActivity: (mayStartDownload) => {
+                    pageMayStartDownload = mayStartDownload;
+                  },
+                }),
+              );
+            } finally {
+              if (typeof wcWithEvents.on === 'function' && typeof wcWithEvents.removeListener === 'function') {
+                for (const eventName of navEvents) wcWithEvents.removeListener(eventName, onNavigation);
+              }
+            }
+          } else {
+            captured = {
+              value: await this.automation.evaluate(tabId, wc, automationRequest),
+              downloads: [],
+            };
+          }
         } catch (err) {
           return actionFailed(
             req.action,

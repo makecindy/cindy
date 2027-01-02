@@ -38,6 +38,279 @@ export function resolveCursorCoordinateScale(
   return guestZoom / ownerZoom;
 }
 
+const EVALUATE_DOWNLOAD_ENVELOPE_KEY = '__cindyEvaluateDownloadEnvelope_v1';
+
+function buildEvaluateDownloadProbeBody(invokeExpr: string): string {
+  return `
+    var mayStartDownload = false;
+    var mark = function() { mayStartDownload = true; };
+    var restores = [];
+    var cleaned = false;
+    var cleanup = function() {
+      if (cleaned) return;
+      cleaned = true;
+      for (var i = restores.length - 1; i >= 0; i -= 1) {
+        try { restores[i](); } catch (_) {}
+      }
+    };
+    var patch = function(obj, key, wrap) {
+      if (!obj) return;
+      try {
+        var orig = obj[key];
+        if (typeof orig !== "function") return;
+        var hasOwn = Object.prototype.hasOwnProperty.call(obj, key);
+        var desc = hasOwn ? Object.getOwnPropertyDescriptor(obj, key) : null;
+        if (desc && desc.writable === false && desc.configurable === false) {
+          mark();
+          return;
+        }
+        var wrapped = wrap(orig);
+        obj[key] = wrapped;
+        if (obj[key] !== wrapped) {
+          mark();
+          return;
+        }
+        restores.push(function() {
+          try {
+            if (hasOwn) obj[key] = orig;
+            else delete obj[key];
+          } catch (_) {}
+        });
+      } catch (_) {
+        mark();
+      }
+    };
+    var markAndForward = function(orig) {
+      return function() {
+        mark();
+        return orig.apply(this, arguments);
+      };
+    };
+    var host = typeof window !== "undefined" ? window : (typeof globalThis !== "undefined" ? globalThis : null);
+    var pendingTimeouts = new Set();
+    var pendingIntervals = new Set();
+    var pendingRafs = new Set();
+    var pendingRequests = 0;
+    if (typeof HTMLElement !== "undefined") patch(HTMLElement.prototype, "click", markAndForward);
+    if (typeof HTMLAnchorElement !== "undefined" && Object.prototype.hasOwnProperty.call(HTMLAnchorElement.prototype, "click")) {
+      patch(HTMLAnchorElement.prototype, "click", markAndForward);
+    }
+    if (typeof EventTarget !== "undefined") {
+      patch(EventTarget.prototype, "dispatchEvent", function(orig) {
+        return function(ev) {
+          if (ev && (ev.type === "click" || ev.type === "auxclick" || ev.type === "submit")) mark();
+          return orig.apply(this, arguments);
+        };
+      });
+    }
+    if (typeof HTMLFormElement !== "undefined") {
+      patch(HTMLFormElement.prototype, "submit", markAndForward);
+      patch(HTMLFormElement.prototype, "requestSubmit", markAndForward);
+    }
+    if (host) {
+      patch(host, "open", markAndForward);
+      patch(host, "setTimeout", function(orig) {
+        return function() {
+          var args = Array.prototype.slice.call(arguments);
+          var cb = args[0];
+          if (typeof cb !== "function") {
+            mark();
+            return orig.apply(this, args);
+          }
+          var done = false;
+          var id;
+          args[0] = function() {
+            done = true;
+            pendingTimeouts.delete(id);
+            return cb.apply(this, arguments);
+          };
+          id = orig.apply(this, args);
+          if (!done) pendingTimeouts.add(id);
+          return id;
+        };
+      });
+      patch(host, "clearTimeout", function(orig) {
+        return function(id) {
+          pendingTimeouts.delete(id);
+          return orig.apply(this, arguments);
+        };
+      });
+      patch(host, "setInterval", function(orig) {
+        return function() {
+          var id = orig.apply(this, arguments);
+          pendingIntervals.add(id);
+          return id;
+        };
+      });
+      patch(host, "clearInterval", function(orig) {
+        return function(id) {
+          pendingIntervals.delete(id);
+          return orig.apply(this, arguments);
+        };
+      });
+      patch(host, "requestAnimationFrame", function(orig) {
+        return function(cb) {
+          if (typeof cb !== "function") {
+            mark();
+            return orig.apply(this, arguments);
+          }
+          var done = false;
+          var id;
+          id = orig.call(this, function() {
+            done = true;
+            pendingRafs.delete(id);
+            return cb.apply(this, arguments);
+          });
+          if (!done) pendingRafs.add(id);
+          return id;
+        };
+      });
+      patch(host, "cancelAnimationFrame", function(orig) {
+        return function(id) {
+          pendingRafs.delete(id);
+          return orig.apply(this, arguments);
+        };
+      });
+      patch(host, "fetch", function(orig) {
+        return function() {
+          var ret = orig.apply(this, arguments);
+          if (ret && typeof ret.then === "function") {
+            pendingRequests += 1;
+            var dec = function() { pendingRequests = Math.max(0, pendingRequests - 1); };
+            ret.then(dec, dec);
+          }
+          return ret;
+        };
+      });
+    }
+    if (typeof URL !== "undefined") patch(URL, "createObjectURL", markAndForward);
+    if (typeof XMLHttpRequest !== "undefined") {
+      patch(XMLHttpRequest.prototype, "send", function(orig) {
+        return function() {
+          pendingRequests += 1;
+          var settled = false;
+          var done = function() {
+            if (settled) return;
+            settled = true;
+            pendingRequests = Math.max(0, pendingRequests - 1);
+          };
+          try {
+            if (this && typeof this.addEventListener === "function") {
+              this.addEventListener("loadend", done, { once: true });
+            } else {
+              mark();
+              done();
+            }
+            return orig.apply(this, arguments);
+          } catch (err) {
+            done();
+            throw err;
+          }
+        };
+      });
+    }
+    if (typeof window !== "undefined") {
+      if (window.navigation && typeof window.navigation.addEventListener === "function") {
+        try {
+          window.navigation.addEventListener("navigate", mark);
+          restores.push(function() { window.navigation.removeEventListener("navigate", mark); });
+        } catch (_) {
+          mark();
+        }
+      }
+      if (typeof window.addEventListener === "function") {
+        try {
+          window.addEventListener("beforeunload", mark);
+          restores.push(function() { window.removeEventListener("beforeunload", mark); });
+        } catch (_) {}
+      }
+    }
+    var inspectMutations = function(records) {
+      if (!records) return;
+      for (var i = 0; i < records.length; i += 1) {
+        var rec = records[i];
+        if (rec.type === "attributes") {
+          var t = rec.target && rec.target.tagName;
+          if (t === "IFRAME" || t === "OBJECT" || t === "EMBED") {
+            mark();
+            return;
+          }
+        } else if (rec.type === "childList" && rec.addedNodes) {
+          for (var j = 0; j < rec.addedNodes.length; j += 1) {
+            var n = rec.addedNodes[j];
+            if (!n || n.nodeType !== 1) continue;
+            var tag = n.tagName;
+            if (tag === "IFRAME" || tag === "OBJECT" || tag === "EMBED" || tag === "META") {
+              mark();
+              return;
+            }
+            if (typeof n.querySelector === "function" && n.querySelector("iframe,object,embed,meta[http-equiv]")) {
+              mark();
+              return;
+            }
+          }
+        }
+      }
+    };
+    var observer = null;
+    if (typeof MutationObserver === "function" && typeof document !== "undefined" && document.documentElement) {
+      try {
+        observer = new MutationObserver(inspectMutations);
+        observer.observe(document.documentElement, {
+          childList: true,
+          subtree: true,
+          attributes: true,
+          attributeFilter: ["src"],
+        });
+        restores.push(function() { observer.disconnect(); });
+      } catch (_) {
+        mark();
+      }
+    }
+    return Promise.resolve().then(function() {
+      return ${invokeExpr};
+    }).then(function(result) {
+      return Promise.resolve().then(function() {
+        if (observer) inspectMutations(observer.takeRecords());
+        if (
+          pendingTimeouts.size > 0
+          || pendingIntervals.size > 0
+          || pendingRafs.size > 0
+          || pendingRequests > 0
+        ) {
+          mark();
+        }
+        cleanup();
+        return { ${EVALUATE_DOWNLOAD_ENVELOPE_KEY}: true, value: result, mayStartDownload: mayStartDownload };
+      });
+    }, function(err) {
+      cleanup();
+      throw err;
+    });
+  `;
+}
+
+function buildProbedEvaluateExpression(fnSource: string): string {
+  return `(() => {
+    var candidate = eval("(" + ${JSON.stringify(fnSource)} + ")");
+    if (typeof candidate !== "function") {
+      throw new Error("evaluate source did not produce a function");
+    }
+    ${buildEvaluateDownloadProbeBody('candidate()')}
+  })()`;
+}
+
+function buildProbedCallFunctionOnDeclaration(): string {
+  return `function(fnSource) {
+    var candidate = eval("(" + fnSource + ")");
+    if (typeof candidate !== "function") {
+      throw new Error("evaluate source did not produce a function");
+    }
+    var target = this;
+    ${buildEvaluateDownloadProbeBody('candidate(target)')}
+  }`;
+}
+
 export interface RsbAutomationCursorSignal {
   x: number;
   y: number;
@@ -2287,11 +2560,14 @@ export class RsbWebviewAutomation {
     tabId: string,
     wc: WebContents,
     request: Pick<BrowserActRequest, 'fn' | 'ref' | 'timeoutMs'>,
+    options?: { onDownloadActivity?: (mayStartDownload: boolean) => void },
   ): Promise<unknown> {
     if (typeof request.fn !== 'string' || request.fn === '') {
       throw new Error('evaluate.fn (JS expression source) required');
     }
+    const fnSource = request.fn;
     const timeoutMs = positiveInt(request.timeoutMs, DEFAULT_WAIT_TIMEOUT_MS, MAX_WAIT_TIMEOUT_MS);
+    const trackDownloadActivity = typeof options?.onDownloadActivity === 'function';
     return this.withDebugger(wc, async (send) => {
       let response: {
         result?: { value?: unknown };
@@ -2306,14 +2582,16 @@ export class RsbWebviewAutomation {
         try {
           response = (await send('Runtime.callFunctionOn', {
             objectId: target.objectId,
-            functionDeclaration: `function(fnSource) {
+            functionDeclaration: trackDownloadActivity
+              ? buildProbedCallFunctionOnDeclaration()
+              : `function(fnSource) {
               var candidate = eval("(" + fnSource + ")");
               if (typeof candidate !== "function") {
                 throw new Error("evaluate source did not produce a function");
               }
               return Promise.resolve(candidate(this));
             }`,
-            arguments: [{ value: request.fn }],
+            arguments: [{ value: fnSource }],
             awaitPromise: true,
             returnByValue: true,
             timeout: timeoutMs,
@@ -2323,8 +2601,10 @@ export class RsbWebviewAutomation {
         }
       } else {
         response = (await send('Runtime.evaluate', {
-          expression: `(() => {
-            var candidate = eval("(" + ${JSON.stringify(request.fn)} + ")");
+          expression: trackDownloadActivity
+            ? buildProbedEvaluateExpression(fnSource)
+            : `(() => {
+            var candidate = eval("(" + ${JSON.stringify(fnSource)} + ")");
             if (typeof candidate !== "function") {
               throw new Error("evaluate source did not produce a function");
             }
@@ -2342,7 +2622,21 @@ export class RsbWebviewAutomation {
             'evaluate failed',
         );
       }
-      return response.result?.value;
+      const rawValue = response.result?.value;
+      if (trackDownloadActivity) {
+        if (
+          rawValue
+          && typeof rawValue === 'object'
+          && Object.prototype.hasOwnProperty.call(rawValue, EVALUATE_DOWNLOAD_ENVELOPE_KEY)
+          && typeof (rawValue as { mayStartDownload?: unknown }).mayStartDownload === 'boolean'
+        ) {
+          const envelope = rawValue as { value?: unknown; mayStartDownload: boolean };
+          options.onDownloadActivity?.(envelope.mayStartDownload);
+          return envelope.value;
+        }
+        options.onDownloadActivity?.(true);
+      }
+      return rawValue;
     });
   }
 

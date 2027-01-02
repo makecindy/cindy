@@ -478,4 +478,45 @@ describe('RsbWebviewNetwork', () => {
       vi.useRealTimers();
     }
   });
+
+  it('tracks download-capable network activity since a sequence point without flagging pre-existing or completed fetches', async () => {
+    const harness = networkHarness();
+    const network = new RsbWebviewNetwork({ warn: vi.fn() });
+    await network.observe(harness.wc);
+
+    harness.emit('message', 'Network.requestWillBeSent', {
+      requestId: 'pre-existing-sse',
+      type: 'Fetch',
+      request: { method: 'GET', url: 'https://example.test/events' },
+    });
+
+    const beforeCompletedFetch = network.activitySeq(harness.wc);
+    harness.emit('message', 'Network.requestWillBeSent', {
+      requestId: 'done-fetch',
+      type: 'Fetch',
+      request: { method: 'GET', url: 'https://example.test/api/data' },
+    });
+    harness.emit('message', 'Network.loadingFinished', { requestId: 'done-fetch' });
+    expect(network.hasDownloadCapableActivitySince(harness.wc, beforeCompletedFetch)).toBe(false);
+
+    const beforeInFlightFetch = network.activitySeq(harness.wc);
+    harness.emit('message', 'Network.requestWillBeSent', {
+      requestId: 'in-flight-fetch',
+      type: 'Fetch',
+      request: { method: 'GET', url: 'https://example.test/api/export' },
+    });
+    expect(network.hasDownloadCapableActivitySince(harness.wc, beforeInFlightFetch)).toBe(true);
+    harness.emit('message', 'Network.loadingFinished', { requestId: 'in-flight-fetch' });
+    expect(network.hasDownloadCapableActivitySince(harness.wc, beforeInFlightFetch)).toBe(false);
+
+    const beforeDocument = network.activitySeq(harness.wc);
+    harness.emit('message', 'Network.requestWillBeSent', {
+      requestId: 'doc-nav',
+      type: 'Document',
+      request: { method: 'GET', url: 'https://example.test/report.csv' },
+    });
+    harness.emit('message', 'Network.loadingFinished', { requestId: 'doc-nav' });
+    expect(network.hasDownloadCapableActivitySince(harness.wc, beforeDocument)).toBe(true);
+    network.dispose();
+  });
 });

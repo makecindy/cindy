@@ -40,6 +40,9 @@ interface MonitorState {
   byRequestId: Map<string, RequestRecord>;
   responses: Map<string, ResponseRecord>;
   inFlight: Set<string>;
+  inFlightSeq: Map<string, number>;
+  requestSeq: number;
+  lastDocumentRequestSeq: number;
   lastActivityAt: number;
   messageHandler: (...args: unknown[]) => void;
   detachHandler: (...args: unknown[]) => void;
@@ -258,6 +261,20 @@ export class RsbWebviewNetwork {
     return { observedTabs: this.states.size, bufferedRequests };
   }
 
+  activitySeq(wc: WebContents): number {
+    return this.states.get(wc)?.requestSeq ?? 0;
+  }
+
+  hasDownloadCapableActivitySince(wc: WebContents, seq: number): boolean {
+    const state = this.states.get(wc);
+    if (!state) return false;
+    if (state.lastDocumentRequestSeq > seq) return true;
+    for (const startedSeq of state.inFlightSeq.values()) {
+      if (startedSeq > seq) return true;
+    }
+    return false;
+  }
+
   dispose(): void {
     this.disposed = true;
     for (const wc of [...this.states.keys()]) this.release(wc);
@@ -273,6 +290,9 @@ export class RsbWebviewNetwork {
       byRequestId: new Map(),
       responses: new Map(),
       inFlight: new Set(),
+      inFlightSeq: new Map(),
+      requestSeq: 0,
+      lastDocumentRequestSeq: 0,
       lastActivityAt: Date.now(),
       messageHandler: () => {},
       detachHandler: () => {},
@@ -294,6 +314,7 @@ export class RsbWebviewNetwork {
       state.enabled = false;
       state.ownedAttachment = false;
       state.inFlight.clear();
+      state.inFlightSeq.clear();
     };
     state.destroyedHandler = () => this.release(wc);
     electronDebugger.on('message', state.messageHandler);
@@ -337,7 +358,12 @@ export class RsbWebviewNetwork {
       };
       state.requests.push(record);
       state.byRequestId.set(requestId, record);
+      state.requestSeq += 1;
       state.inFlight.add(requestId);
+      state.inFlightSeq.set(requestId, state.requestSeq);
+      if (record.resourceType === 'document' || record.resourceType === 'other') {
+        state.lastDocumentRequestSeq = state.requestSeq;
+      }
       state.lastActivityAt = Date.now();
       if (state.requests.length > MAX_REQUESTS) {
         const removed = state.requests.splice(0, state.requests.length - MAX_REQUESTS);
@@ -384,6 +410,7 @@ export class RsbWebviewNetwork {
         state.responses.set(requestId, response);
       }
       state.inFlight.delete(requestId);
+      state.inFlightSeq.delete(requestId);
       state.lastActivityAt = Date.now();
       return;
     }
@@ -395,6 +422,7 @@ export class RsbWebviewNetwork {
       }
       state.responses.delete(requestId);
       state.inFlight.delete(requestId);
+      state.inFlightSeq.delete(requestId);
       state.lastActivityAt = Date.now();
     }
   }

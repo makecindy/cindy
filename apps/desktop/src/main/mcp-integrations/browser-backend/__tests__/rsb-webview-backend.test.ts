@@ -2758,6 +2758,230 @@ describe('RsbWebviewBackend — uploads and page dialogs', () => {
     }
   });
 
+  it('skips the 2s download grace wait for non-download evaluate scripts while preserving delayed downloads when scripts trigger download-capable actions', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-browser-evaluate-grace-'));
+    vi.useFakeTimers();
+    try {
+      const session = new EventEmitter();
+      const debuggerListeners = new Map<string, Set<(...args: unknown[]) => void>>();
+      let attached = false;
+      let onEvalStart: (() => void) | undefined;
+      let onEvalDone: (() => void) | undefined;
+      const wc = Object.assign(new EventEmitter(), {
+        id: 101,
+        session,
+        getURL: () => 'https://example.test',
+        getTitle: () => 'Example',
+        isDestroyed: () => false,
+        isLoading: () => false,
+        debugger: {
+          isAttached: () => attached,
+          attach: vi.fn(() => {
+            attached = true;
+          }),
+          detach: vi.fn(() => {
+            attached = false;
+          }),
+          on: (event: string, listener: (...args: unknown[]) => void) => {
+            const group = debuggerListeners.get(event) ?? new Set();
+            group.add(listener);
+            debuggerListeners.set(event, group);
+          },
+          removeListener: (event: string, listener: (...args: unknown[]) => void) => {
+            debuggerListeners.get(event)?.delete(listener);
+          },
+          sendCommand: vi.fn(async (method: string, params?: Record<string, unknown>) => {
+            if (method === 'Runtime.evaluate' && typeof params?.expression === 'string') {
+              const promise = (0, eval)(params.expression);
+              onEvalStart?.();
+              const value = await promise;
+              onEvalDone?.();
+              return { result: { value } };
+            }
+            return {};
+          }),
+        },
+      }) as unknown as WebContents & EventEmitter;
+      const waitEvalStart = () => new Promise<void>((resolve) => {
+        onEvalStart = () => {
+          onEvalStart = undefined;
+          resolve();
+        };
+      });
+      const waitEvalDone = () => new Promise<void>((resolve) => {
+        onEvalDone = () => {
+          onEvalDone = undefined;
+          resolve();
+        };
+      });
+      const emitDownload = (url: string) => {
+        let doneListener: ((...args: unknown[]) => void) | undefined;
+        const item = {
+          getFilename: () => 'report.csv',
+          getURL: () => url,
+          getMimeType: () => 'text/csv',
+          getTotalBytes: () => 4,
+          getReceivedBytes: () => 4,
+          setSavePath: vi.fn((filePath: string) => writeFileSync(filePath, 'a,b\n')),
+          cancel: vi.fn(),
+          on: vi.fn(),
+          once: (event: string, listener: (...args: unknown[]) => void) => {
+            if (event === 'done') doneListener = listener;
+          },
+        };
+        session.emit('will-download', { preventDefault: vi.fn() }, item, wc);
+        doneListener?.({}, 'completed');
+      };
+      const registry = fakeRegistry(
+        [{ sessionId: 's1', tabId: 't1', webContentsId: 101 }],
+        new Map([['t1', wc]]),
+      );
+      const backend = new RsbWebviewBackend({
+        registry,
+        getActiveSessionId: () => 's1',
+        artifactRoot: () => root,
+        bridge: { getHostWebContents: () => null, logger: logger() },
+        logger: logger(),
+      });
+
+      const originalSetTimeout = globalThis.setTimeout;
+      const plainResult = await backend.call({
+        action: 'act',
+        targetId: 't1',
+        request: { kind: 'evaluate', fn: '() => ({ title: "hello", sum: 1 + 2 })' },
+      } as never);
+      expect(plainResult).toMatchObject({
+        ok: true,
+        data: { kind: 'evaluate', result: { title: 'hello', sum: 3 } },
+      });
+      expect(globalThis.setTimeout).toBe(originalSetTimeout);
+
+      const awaitedTimerStart = waitEvalStart();
+      const awaitedTimerDone = waitEvalDone();
+      const awaitedTimerCall = backend.call({
+        action: 'act',
+        targetId: 't1',
+        request: {
+          kind: 'evaluate',
+          fn: 'async () => { await new Promise((r) => setTimeout(r, 10)); return "done"; }',
+        },
+      } as never);
+      await awaitedTimerStart;
+      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(10);
+      await awaitedTimerDone;
+      await expect(awaitedTimerCall).resolves.toMatchObject({
+        ok: true,
+        data: { kind: 'evaluate', result: 'done' },
+      });
+
+      let delayedSettled = false;
+      const delayedEvalDone = waitEvalDone();
+      const delayedDownloadCall = backend.call({
+        action: 'act',
+        targetId: 't1',
+        request: {
+          kind: 'evaluate',
+          fn: '() => { setTimeout(() => {}, 50); return "scheduled"; }',
+        },
+      } as never).then((res) => {
+        delayedSettled = true;
+        return res;
+      });
+      await delayedEvalDone;
+      await vi.advanceTimersByTimeAsync(400);
+      expect(delayedSettled).toBe(false);
+      emitDownload('https://example.test/delayed.csv');
+      await vi.advanceTimersByTimeAsync(1_600);
+      await expect(delayedDownloadCall).resolves.toMatchObject({
+        ok: true,
+        data: {
+          kind: 'evaluate',
+          result: 'scheduled',
+          downloads: [{ fileName: 'report.csv', state: 'completed' }],
+        },
+      });
+      expect(delayedSettled).toBe(true);
+
+      let navSettled = false;
+      const navEvalStart = waitEvalStart();
+      const navEvalDone = waitEvalDone();
+      const navDownloadCall = backend.call({
+        action: 'act',
+        targetId: 't1',
+        request: { kind: 'evaluate', fn: '() => "nav"' },
+      } as never).then((res) => {
+        navSettled = true;
+        return res;
+      });
+      await navEvalStart;
+      wc.emit('did-start-navigation');
+      await navEvalDone;
+      await vi.advanceTimersByTimeAsync(500);
+      expect(navSettled).toBe(false);
+      emitDownload('https://example.test/nav.csv');
+      await vi.advanceTimersByTimeAsync(1_500);
+      await expect(navDownloadCall).resolves.toMatchObject({
+        ok: true,
+        data: {
+          kind: 'evaluate',
+          result: 'nav',
+          downloads: [{ fileName: 'report.csv', state: 'completed' }],
+        },
+      });
+      expect(navSettled).toBe(true);
+
+      const originalCreateObjectURL = URL.createObjectURL;
+      const mockCreateObjectURL = vi.fn(() => 'blob:https://example.test/1');
+      Object.defineProperty(URL, 'createObjectURL', {
+        value: mockCreateObjectURL,
+        writable: true,
+        configurable: true,
+      });
+      try {
+        let blobSettled = false;
+        const blobEvalDone = waitEvalDone();
+        const blobDownloadCall = backend.call({
+          action: 'act',
+          targetId: 't1',
+          request: {
+            kind: 'evaluate',
+            fn: '() => URL.createObjectURL(new Blob(["hi"]))',
+          },
+        } as never).then((res) => {
+          blobSettled = true;
+          return res;
+        });
+        await blobEvalDone;
+        await vi.advanceTimersByTimeAsync(300);
+        expect(blobSettled).toBe(false);
+        emitDownload('https://example.test/blob.csv');
+        await vi.advanceTimersByTimeAsync(1_700);
+        await expect(blobDownloadCall).resolves.toMatchObject({
+          ok: true,
+          data: {
+            kind: 'evaluate',
+            result: 'blob:https://example.test/1',
+            downloads: [{ fileName: 'report.csv', state: 'completed' }],
+          },
+        });
+        expect(blobSettled).toBe(true);
+        expect(URL.createObjectURL).toBe(mockCreateObjectURL);
+      } finally {
+        Object.defineProperty(URL, 'createObjectURL', {
+          value: originalCreateObjectURL,
+          writable: true,
+          configurable: true,
+        });
+      }
+
+      await backend.dispose();
+    } finally {
+      vi.useRealTimers();
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
   it.each(['before', 'after'])('guards tabs registered %s backend startup without a prior capture', async (when) => {
     const session = new EventEmitter();
     const wc = fakeWc();

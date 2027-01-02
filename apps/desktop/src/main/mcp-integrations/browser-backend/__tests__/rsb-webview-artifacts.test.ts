@@ -413,4 +413,79 @@ describe('RsbWebviewArtifacts', () => {
     expect(fs.existsSync(savedPaths[1])).toBe(false);
     expect(fs.existsSync(savedPaths.at(-1)!)).toBe(true);
   });
+
+  it('skips the download grace window when shouldWaitGrace returns false while still returning downloads started during action', async () => {
+    vi.useFakeTimers();
+    try {
+      const harness = artifactHarness();
+      const artifacts = createArtifacts(2_000);
+
+      const idleResult = await artifacts.capture(
+        harness.wc,
+        { sessionId: 'skip-grace', timeoutMs: 1_000, shouldWaitGrace: () => false },
+        async () => 'plain-result',
+      );
+      expect(idleResult).toEqual({ value: 'plain-result', downloads: [] });
+      expect(vi.getTimerCount()).toBe(0);
+
+      const item = downloadItem('completed');
+      const syncDownloadResult = await artifacts.capture(
+        harness.wc,
+        { sessionId: 'sync-download', timeoutMs: 1_000, shouldWaitGrace: () => false },
+        async () => {
+          harness.emitDownload(item);
+          item.finish();
+          return 'downloaded';
+        },
+      );
+      expect(syncDownloadResult).toMatchObject({
+        value: 'downloaded',
+        downloads: [{ state: 'completed' }],
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('waits the full download grace window when shouldWaitGrace returns true', async () => {
+    vi.useFakeTimers();
+    try {
+      const harness = artifactHarness();
+      const item = downloadItem('completed');
+      const artifacts = createArtifacts(2_000);
+
+      let settled = false;
+      let actionRan!: () => void;
+      const actionDone = new Promise<void>((resolve) => {
+        actionRan = resolve;
+      });
+      const capturePromise = artifacts.capture(
+        harness.wc,
+        { sessionId: 'wait-grace', timeoutMs: 5_000, shouldWaitGrace: () => true },
+        async () => {
+          setTimeout(() => {
+            harness.emitDownload(item);
+            item.finish();
+          }, 500);
+          actionRan();
+          return 'triggered';
+        },
+      ).then((res) => {
+        settled = true;
+        return res;
+      });
+
+      await actionDone;
+      await vi.advanceTimersByTimeAsync(400);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1_600);
+      await expect(capturePromise).resolves.toMatchObject({
+        value: 'triggered',
+        downloads: [{ state: 'completed' }],
+      });
+      expect(settled).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

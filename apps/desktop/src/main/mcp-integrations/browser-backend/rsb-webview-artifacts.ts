@@ -181,7 +181,11 @@ export class RsbWebviewArtifacts {
 
   async capture<T>(
     wc: WebContents,
-    context: { sessionId: string; timeoutMs?: number },
+    context: {
+      sessionId: string;
+      timeoutMs?: number;
+      shouldWaitGrace?: () => boolean;
+    },
     action: () => Promise<T>,
   ): Promise<{ value: T; downloads: BrowserArtifact[] }> {
     this.assertActive();
@@ -222,7 +226,10 @@ export class RsbWebviewArtifacts {
     let value: T;
     try {
       value = await action();
-      await wait(this.downloadGraceMs);
+      const shouldWaitGrace = context.shouldWaitGrace ? context.shouldWaitGrace() : true;
+      if (shouldWaitGrace && this.downloadGraceMs > 0) {
+        await wait(this.downloadGraceMs);
+      }
       this.assertActive();
     } catch (err) {
       capture.accepting = false;
