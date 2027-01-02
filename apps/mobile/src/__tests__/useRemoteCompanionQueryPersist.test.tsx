@@ -12,13 +12,21 @@ const ioGate = vi.hoisted(() => ({
   holdWrite: false,
   releaseWrite: null as null | (() => void),
 }));
-const h = vi.hoisted(() => ({
-  accountGeneration: 1,
-  online: true,
-  connectionEpoch: 1,
-  invoke: vi.fn(),
-  botChanges: new Set<(device: string, channel: string, payload: unknown) => void>(),
-}));
+const h = vi.hoisted(() => {
+  const resourceChanges = new Set<(device: string, payload: unknown) => void>();
+  return {
+    accountGeneration: 1,
+    online: true,
+    connectionEpoch: 1,
+    invoke: vi.fn(),
+    botChanges: new Set<(device: string, channel: string, payload: unknown) => void>(),
+    resourceChanges,
+    onRemoteResourceChanged: (listener: (device: string, payload: unknown) => void) => {
+      resourceChanges.add(listener);
+      return () => { resourceChanges.delete(listener); };
+    },
+  };
+});
 
 vi.mock('react-native', () => ({
   AppState: { currentState: 'active', addEventListener: () => ({ remove: () => undefined }) },
@@ -53,6 +61,7 @@ vi.mock('@/device-link/DeviceLinkContext', () => ({
     connectionEpoch: h.connectionEpoch,
     getPresenceAvailability: () => h.online,
     invoke: h.invoke,
+    onRemoteResourceChanged: h.onRemoteResourceChanged,
   }),
   subscribeRemoteBotChanges: (listener: (device: string, channel: string, payload: unknown) => void) => {
     h.botChanges.add(listener);
@@ -84,6 +93,8 @@ describe('useRemoteCompanionQuery disk persistence and chat cache shrinking', ()
     h.online = true;
     h.connectionEpoch = 1;
     h.invoke.mockReset();
+    h.botChanges.clear();
+    h.resourceChanges.clear();
     setMobileAuthOwner('account-a');
     await historyDisk.clearHistoryDisk();
     root = createRoot(document.createElement('div'));
@@ -514,5 +525,69 @@ describe('useRemoteCompanionQuery disk persistence and chat cache shrinking', ()
     await flushPromise;
     expect(flushSettled).toBe(true);
     expect(await writePromise).toBe(true);
+  });
+
+  it('silently refreshes around-client-id on matching parent-session message activity without dropping retained data', async () => {
+    const channel = 'local-db:messages:around-client-id';
+    const initial = [{ id: 'm1', clientId: 'root-1', role: 'assistant', content: 'Partial answer', createdAt: 1_000 }];
+    const corrected = [{ id: 'm1', clientId: 'root-1', role: 'assistant', content: 'Corrected late-final answer', createdAt: 1_000 }];
+    const unchanged = [{ id: 'm1', clientId: 'root-1', role: 'assistant', content: 'Corrected late-final answer', createdAt: 1_000 }];
+    let resolveCorrection!: (value: typeof corrected) => void;
+    h.invoke
+      .mockResolvedValueOnce(initial)
+      .mockImplementationOnce(() => new Promise<typeof corrected>((resolve) => { resolveCorrection = resolve; }))
+      .mockResolvedValueOnce(unchanged);
+    let latest!: ReturnType<typeof useRemoteCompanionQuery<typeof initial>>;
+    function Probe() {
+      latest = useRemoteCompanionQuery<typeof initial>('pc-1', channel, ['main-chat', 'root-1', { radius: 0 }]);
+      return null;
+    }
+    const pushResourceChanged = (source: string, payload: unknown) => {
+      for (const listener of h.resourceChanges) listener(source, payload);
+    };
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      await act(async () => root.render(createElement(Probe)));
+      expect(h.invoke).toHaveBeenCalledTimes(1);
+      expect(latest.value).toEqual(initial);
+
+      await act(async () => {
+        pushResourceChanged('pc-1', { collectionId: 'teammates', activity: { kind: 'topic-message' } });
+        pushResourceChanged('pc-1', { collectionId: 'teammates', activity: { kind: 'read-position' } });
+        pushResourceChanged('pc-1', { collectionId: 'teammates', activity: { kind: 'message', sessionId: 'other-main' } });
+        pushResourceChanged('pc-1', { collectionId: 'other', activity: { kind: 'message', sessionId: 'main-chat' } });
+        pushResourceChanged('other-pc', { collectionId: 'teammates', activity: { kind: 'message', sessionId: 'main-chat' } });
+        vi.advanceTimersByTime(500);
+        await Promise.resolve();
+      });
+      expect(h.invoke).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        pushResourceChanged('pc-1', { collectionId: 'teammates', activity: { kind: 'message', sessionId: 'main-chat' } });
+        pushResourceChanged('pc-1', { collectionId: 'teammates', activity: { kind: 'message', sessionId: 'main-chat' } });
+        vi.advanceTimersByTime(300);
+        await Promise.resolve();
+      });
+      expect(h.invoke).toHaveBeenCalledTimes(2);
+      expect(latest.value).toEqual(initial);
+
+      await act(async () => {
+        resolveCorrection(corrected);
+        await Promise.resolve();
+      });
+      expect(latest.value).toEqual(corrected);
+      const settledRef = latest.value;
+
+      await act(async () => {
+        pushResourceChanged('pc-1', { collectionId: 'teammates', activity: { kind: 'message', sessionId: 'main-chat' } });
+        vi.advanceTimersByTime(300);
+        await Promise.resolve();
+      });
+      expect(h.invoke).toHaveBeenCalledTimes(3);
+      expect(latest.value).toBe(settledRef);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

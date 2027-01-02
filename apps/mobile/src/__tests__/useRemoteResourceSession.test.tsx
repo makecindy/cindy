@@ -626,6 +626,118 @@ it.each(['topic-message', 'read-position'])('keeps an open topic writable throug
   expect(result).toMatchObject({ ready: false, stopReady: false, canCompose: false });
 });
 
+it('keeps an open topic verified when its parent main chat receives a message while still revalidating and rejecting unrelated sessions', async () => {
+  vi.useFakeTimers();
+  h.resourceThreadRootSessionId = 'main-chat';
+  h.resourceThreadRootClientId = 'root';
+  const topics = (status: string) => ({ dmThreadsSupported: true, sessions: [{ id: 'task-1', role: 'thread', status,
+    threadRoot: { rootSessionId: 'main-chat', rootClientId: 'root' } }] });
+  h.get.mockResolvedValue(profile);
+  h.link.invoke.mockResolvedValue(topics('active'));
+  await render();
+  expect(result).toMatchObject({ ready: true, stopReady: true, canCompose: true });
+  expect(h.get).toHaveBeenCalledTimes(1);
+
+  pushChange({ ...companionChange, activity: { kind: 'message', sessionId: 'main-chat' } });
+  expect(result).toMatchObject({ ready: false, stopReady: true, canCompose: true });
+  await act(async () => vi.advanceTimersByTimeAsync(300));
+  expect(h.get).toHaveBeenCalledTimes(2);
+  expect(result).toMatchObject({ ready: true, stopReady: true, canCompose: true });
+
+  pushChange({ ...companionChange, activity: { kind: 'message', sessionId: 'unrelated-chat' } });
+  expect(result).toMatchObject({ ready: false, stopReady: false, canCompose: false });
+  h.link.invoke.mockResolvedValue(topics('archived'));
+  await act(async () => vi.advanceTimersByTimeAsync(300));
+  expect(h.get).toHaveBeenCalledTimes(3);
+  expect(result).toMatchObject({ ready: false, stopReady: false, canCompose: false });
+});
+
+it('keeps the session screen companionThreadRoot memoized across ready blips and marks non-recoverable errors revoked', async () => {
+  const { useMemo } = await import('react');
+  const { isAutoRecoveringRemoteError } = await import('@/device-link/remoteStatus');
+  const names = ['companionThreadRootRevoked', 'companionThreadRoot'];
+  const declarations = new Map<string, string>();
+  const visit = (node: ts.Node) => {
+    if (ts.isVariableDeclaration(node) && names.includes(node.name.getText(screen))) {
+      declarations.set(node.name.getText(screen), node.getText(screen));
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(screen);
+  const body = names.map((name) => `const ${declarations.get(name)};`).join('\n');
+  const compiled = ts.transpileModule(
+    `function ScreenRootProbe({ companionEntry, isDeviceAccessRevoked, companionName, onCapture }) {
+      const deviceId = 'mac';
+      ${body}
+      onCapture(companionThreadRoot);
+      return companionThreadRoot ?? null;
+    }`,
+    { compilerOptions: { jsx: ts.JsxEmit.React, target: ts.ScriptTarget.ES2022 } },
+  ).outputText;
+  const renderedProps: Array<Record<string, unknown>> = [];
+  const capturedElements: unknown[] = [];
+  function FakeCompanionThreadRoot(props: Record<string, unknown>) {
+    renderedProps.push(props);
+    return null;
+  }
+  const ScreenRootProbe = new Function(
+    'React', 'useMemo', 'isAutoRecoveringRemoteError', 'CompanionThreadRoot',
+    `${compiled}\nreturn ScreenRootProbe;`,
+  )({ createElement }, useMemo, isAutoRecoveringRemoteError, FakeCompanionThreadRoot);
+
+  const probeContainer = document.createElement('div');
+  const probeRoot = createRoot(probeContainer);
+  const baseEntry = {
+    ready: true,
+    stopReady: true,
+    threadRootSessionId: 'main-chat',
+    threadRootClientId: 'root-1',
+    error: null as string | null,
+  };
+  try {
+    await act(async () => probeRoot.render(createElement(ScreenRootProbe, {
+      companionEntry: baseEntry,
+      isDeviceAccessRevoked: false,
+      companionName: 'Design Bot',
+      onCapture: (el: unknown) => capturedElements.push(el),
+    })));
+    await act(async () => probeRoot.render(createElement(ScreenRootProbe, {
+      companionEntry: { ...baseEntry, ready: false },
+      isDeviceAccessRevoked: false,
+      companionName: 'Design Bot',
+      onCapture: (el: unknown) => capturedElements.push(el),
+    })));
+    expect(capturedElements[1]).toBe(capturedElements[0]);
+    expect(renderedProps.at(-1)).toMatchObject({ enabled: true, revoked: false });
+
+    await act(async () => probeRoot.render(createElement(ScreenRootProbe, {
+      companionEntry: { ...baseEntry, ready: false, stopReady: false, error: 'NOT_CONNECTED' },
+      isDeviceAccessRevoked: false,
+      companionName: 'Design Bot',
+      onCapture: (el: unknown) => capturedElements.push(el),
+    })));
+    expect(renderedProps.at(-1)).toMatchObject({ enabled: false, revoked: false });
+
+    await act(async () => probeRoot.render(createElement(ScreenRootProbe, {
+      companionEntry: { ...baseEntry, ready: false, stopReady: false, error: '[ACCESS_REVOKED]' },
+      isDeviceAccessRevoked: false,
+      companionName: 'Design Bot',
+      onCapture: (el: unknown) => capturedElements.push(el),
+    })));
+    expect(renderedProps.at(-1)).toMatchObject({ enabled: false, revoked: true });
+
+    await act(async () => probeRoot.render(createElement(ScreenRootProbe, {
+      companionEntry: { ...baseEntry, ready: false, stopReady: false, error: null },
+      isDeviceAccessRevoked: true,
+      companionName: 'Design Bot',
+      onCapture: (el: unknown) => capturedElements.push(el),
+    })));
+    expect(renderedProps.at(-1)).toMatchObject({ enabled: false, revoked: true });
+  } finally {
+    act(() => probeRoot.unmount());
+  }
+});
+
 it('can finish binding verification during activity but ignores a late response after switching sessions', async () => {
   vi.useFakeTimers();
   let verify!: (value: typeof profile) => void;

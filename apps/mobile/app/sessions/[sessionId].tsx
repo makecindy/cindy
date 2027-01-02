@@ -8067,11 +8067,29 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const companionThreadOptions = { deviceId, deviceName, sessionId,
     botId: companionDisplay?.ref.id ?? '', avatar: companionThreadAvatar,
     enabled: companionChat && !companionEntry.readOnly && !companionEntry.threadRootSessionId, controlsReady: companionEntry.ready };
-  const companionThreadRoot = companionEntry.threadRootSessionId ? (
-    <CompanionThreadRoot
-    deviceId={deviceId} rootSessionId={companionEntry.threadRootSessionId} rootClientId={companionEntry.threadRootClientId}
-    companionName={companionName} enabled={companionEntry.ready} />
-  ) : undefined;
+  const companionThreadRootRevoked = Boolean(
+    isDeviceAccessRevoked
+    || (companionEntry.error && !isAutoRecoveringRemoteError(companionEntry.error)),
+  );
+  const companionThreadRoot = useMemo(() => (
+    companionEntry.threadRootSessionId ? (
+      <CompanionThreadRoot
+        deviceId={deviceId}
+        rootSessionId={companionEntry.threadRootSessionId}
+        rootClientId={companionEntry.threadRootClientId}
+        companionName={companionName}
+        enabled={companionEntry.stopReady}
+        revoked={companionThreadRootRevoked}
+      />
+    ) : undefined
+  ), [
+    companionEntry.stopReady,
+    companionEntry.threadRootClientId,
+    companionEntry.threadRootSessionId,
+    companionName,
+    companionThreadRootRevoked,
+    deviceId,
+  ]);
   const showCompanionReplyTargets = useCompanionReplyTargetPreference();
   const pendingReplyScope = companionReplyQuoteScope(deviceId, sessionId);
   const pendingCompanionReplyQuote = usePendingCompanionReplyQuote(companionChat && sessionId ? pendingReplyScope : null);

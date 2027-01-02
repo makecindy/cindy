@@ -599,6 +599,20 @@ export function useRemoteCompanionQuery<T>(
               row.threadId === JSON.parse(argsKey)[0];
         if (relevant) reload();
       });
+      const aroundSessionId = channel === 'local-db:messages:around-client-id' ? JSON.parse(argsKey)[0] : undefined;
+      const unsubscribeResourceActivity = typeof aroundSessionId === 'string'
+        && typeof link.onRemoteResourceChanged === 'function'
+        ? link.onRemoteResourceChanged((source, payload) => {
+          if (
+            source === deviceId
+            && payload.collectionId === 'teammates'
+            && payload.activity?.kind === 'message'
+            && payload.activity.sessionId === aroundSessionId
+          ) {
+            reload();
+          }
+        })
+        : undefined;
       const unsubscribeTaskPatch = channel === TASK_CHANNEL ? subscribeCompanionTaskPatch((source, taskId) => {
         if (source !== deviceId || !queryReadsTask(channel, argsKey, taskId)) return;
         generation += 1;
@@ -611,6 +625,7 @@ export function useRemoteCompanionQuery<T>(
       return () => {
         disposed = true;
         unsubscribe();
+        unsubscribeResourceActivity?.();
         unsubscribeTaskPatch?.();
         appState.remove();
         if (timer) clearTimeout(timer);
@@ -625,6 +640,7 @@ export function useRemoteCompanionQuery<T>(
       deviceId,
       identity,
       link.invoke,
+      link.onRemoteResourceChanged,
       online,
       persistDiskId,
       persistMemKey,

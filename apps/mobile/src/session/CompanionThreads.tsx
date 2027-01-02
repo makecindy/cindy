@@ -1,11 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { Alert, AppState, StyleSheet, View } from 'react-native';
 import { useIsFocused, useRouter } from 'expo-router';
 import { useTranslation } from 'react-i18next';
 import { BOT_DM_THREAD_ANCHOR_PREFIX, type BotDmThreadSummary } from '@cindy/maker-shared';
 import { useAuth } from '@/auth/AuthContext';
+import { getMobileAuthOwner, subscribeMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { useDeviceLinkPeerConnection } from '@/device-link/deviceLinkStateStore';
 import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
+import { getSelfHostedRelayRouteGeneration, subscribeSelfHostedRelayRoute } from '@/device-link/selfHostedRelayRouting';
 import { Text } from '@/components/AppText';
 import { fontWeight, lineHeight, spacing, typeScale, useThemedStyles, type ThemeColors } from '@/theme';
 import { companionChatScope, recallCompanionChat, rememberCompanionChat } from './companionChatMemory';
@@ -129,21 +131,46 @@ export function CompanionThreadSummary({ message, topics }: { message: Normalize
     lastReplyAt={thread.lastReplyAt} onPress={() => topics.open(message)} testID={`companion.thread.${thread.rootClientId}`} showEmpty={thread.rootClientId.startsWith(BOT_DM_THREAD_ANCHOR_PREFIX)} /> : null;
 }
 
-export function CompanionThreadRoot({ deviceId, rootSessionId, rootClientId, companionName, enabled }: {
-  deviceId: string; rootSessionId: string; rootClientId: string; companionName: string; enabled: boolean;
+export function CompanionThreadRoot({ deviceId, rootSessionId, rootClientId, companionName, enabled, revoked = false }: {
+  deviceId: string; rootSessionId: string; rootClientId: string; companionName: string; enabled: boolean; revoked?: boolean;
 }) {
   const { t } = useTranslation();
   const styles = useThemedStyles(makeStyles);
+  const { accountGeneration } = useAuth();
+  const authOwner = useSyncExternalStore(subscribeMobileAuthOwner, getMobileAuthOwner);
+  const relayGeneration = useSyncExternalStore(subscribeSelfHostedRelayRoute, getSelfHostedRelayRouteGeneration);
+  const allowDisplay = !revoked && !authOwner.switching;
+  const queryEnabled = enabled && allowDisplay;
+  const identity = JSON.stringify([
+    authOwner.accountKey,
+    authOwner.generation,
+    relayGeneration,
+    accountGeneration,
+    deviceId,
+    rootSessionId,
+    rootClientId,
+  ]);
   const query = useRemoteCompanionQuery<RemoteMessage[]>(deviceId, 'local-db:messages:around-client-id',
-    [rootSessionId, rootClientId, { radius: 0 }], { enabled });
-  const root = useMemo(() => normalizeRemoteMessages(query.value ?? [], { sessionSource: 'bot' })
+    [rootSessionId, rootClientId, { radius: 0 }], { enabled: queryEnabled });
+  const denied = isSessionDeniedError(query.cause);
+  const canDisplay = allowDisplay && !denied;
+  const liveRoot = useMemo(() => normalizeRemoteMessages(query.value ?? [], { sessionSource: 'bot' })
     .find(row => row.source.clientId === rootClientId && (row.kind === 'user' || row.kind === 'assistant')), [query.value, rootClientId]);
+  const retainedRef = useRef<{ identity: string; root: NormalizedRemoteMessage } | null>(null);
+  if (!canDisplay || (retainedRef.current && retainedRef.current.identity !== identity)) {
+    retainedRef.current = null;
+  } else if (queryEnabled && liveRoot) {
+    retainedRef.current = { identity, root: liveRoot };
+  } else if (queryEnabled && query.value != null && !liveRoot) {
+    retainedRef.current = null;
+  }
+  const root = canDisplay ? (liveRoot ?? (retainedRef.current?.identity === identity ? retainedRef.current.root : undefined)) : undefined;
   return <View style={styles.root} testID="companion.thread.root">
     {root ? <>
       <Text style={styles.author}>{root.kind === 'user' ? t('message.renderer.you') : companionName}</Text>
       <BotGroupMarkdownText content={root.body} authorKind={root.kind === 'user' ? 'user' : 'bot'} />
       {root.attachments?.map((attachment, index) => <Text key={index} style={styles.author}>{attachment.name}</Text>)}
-    </> : <Text style={styles.author}>{t(query.value || query.error ? 'groupChat.thread.sourceUnavailable' : 'groupChat.thread.sourceLoading')}</Text>}
+    </> : <Text style={styles.author}>{t(revoked || denied || query.value || query.error ? 'groupChat.thread.sourceUnavailable' : 'groupChat.thread.sourceLoading')}</Text>}
     <Text style={styles.divider}>{t('groupChat.thread.replies')}</Text>
   </View>;
 }

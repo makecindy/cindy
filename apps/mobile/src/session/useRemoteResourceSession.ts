@@ -260,7 +260,8 @@ export function useRemoteResourceSession(
       const activity = payload.activity;
       const activityOnly = collectionId === 'teammates' && resourceKind === 'bot' && !transcriptEntry
         && payload.resourceRefs?.length === 1 && (activity?.kind === 'read-position' || activity?.kind === 'topic-message'
-          || (activity?.kind === 'message' && activity.sessionId === sessionId));
+          || (activity?.kind === 'message' && (activity.sessionId === sessionId
+            || (threadEntry && Boolean(threadRootSessionId) && activity.sessionId === threadRootSessionId))));
       if (activityOnly) {
         activityVersion += 1;
         setPendingActivity(binding);
