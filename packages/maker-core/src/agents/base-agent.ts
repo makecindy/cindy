@@ -1289,6 +1289,7 @@ export class TurnDispatchRejectedError extends Error {
     | 'pi-retry-context-unavailable'
     | 'pi-retry-context-compaction-noop'
     | 'acp-image-prompt-too-large'
+    | 'quota-reserve-held'
     | 'shared-turn-busy'
     | 'shared-turn-stopped';
   readonly upstreamStatus?: number;

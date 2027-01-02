@@ -996,6 +996,18 @@ export class Session {
     let previousTurnAttemptToken: number | null = null;
     const turnLifecycleObserver = this.turnLifecycleObserver;
     let turnLifecyclePrepared = false;
+    const settleUndispatchedLifecycle = async () => {
+      if (!turnLifecyclePrepared) return;
+      turnLifecyclePrepared = false;
+      try {
+        await turnLifecycleObserver?.onUndispatched(reservedTurnGeneration);
+      } catch (error) {
+        this.logger.warn('turn lifecycle undispatched cleanup failed', {
+          turnGeneration: reservedTurnGeneration,
+          error: String(error),
+        });
+      }
+    };
     const finishCancelledBeforeDispatch = (): SessionSendResult | null => {
       if (!reservation.cancelled && !this.terminationStarted && this.sendReservation === reservation) return null;
       if (this.sendReservation === reservation) this.sendReservation = null;
@@ -1159,9 +1171,12 @@ export class Session {
           this.insideProviderSendSync = false;
         }
       } catch (e) {
-        if (e instanceof TurnDispatchRejectedError) {
+        const quotaHeld = e instanceof TurnDispatchRejectedError && e.diagnostic === 'quota-reserve-held';
+        if (quotaHeld) await settleUndispatchedLifecycle();
+        if (e instanceof TurnDispatchRejectedError && !(quotaHeld && reservation.cancelled)) {
           dispatchConfirmedUndispatched = true;
           onProviderDispatchRejected?.(e.message);
+          if (quotaHeld) throw e;
           if (remotePolicyMode && !reservation.cancelled) {
             const unsupported = new TurnPermissionPolicyUnsupportedError(this.agentKind, remotePolicyMode);
             if (e.message === unsupported.message) throw unsupported;
@@ -1272,16 +1287,7 @@ export class Session {
           error: String(error),
         });
       }
-      if (turnLifecyclePrepared && !turnDispatched) {
-        try {
-          await turnLifecycleObserver?.onUndispatched(reservedTurnGeneration);
-        } catch (error) {
-          this.logger.warn('turn lifecycle undispatched cleanup failed', {
-            turnGeneration: reservedTurnGeneration,
-            error: String(error),
-          });
-        }
-      }
+      if (!turnDispatched) await settleUndispatchedLifecycle();
       if (!turnDispatched) this.clearTurnControl(reservedTurnGeneration);
       reservation.settle(
         turnDispatched ? 'accepted' : dispatchUnconfirmed ? 'unconfirmed' : 'undispatched',
