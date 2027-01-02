@@ -12,6 +12,7 @@ import { CLAUDE_PROVIDER_AUTH_PLACEHOLDER_KEY } from '../../../desktop/src/main/
 import { CODEX_PROVIDER_OAUTH_PLACEHOLDER_KEY } from '../../../desktop/src/main/maker-host/codex-gateway-config.ts';
 import { writeInvalidatedSystemCodexAuthMarker } from '../../../desktop/src/main/maker-host/codex-auth-invalidation.ts';
 import { publishClaudeCliLoginStatus, resetClaudeCliLoginStatusForTest } from '../../../desktop/src/main/maker-host/claude-native-cli-status.ts';
+import { createClaudeNativeCli } from '../../../desktop/src/main/maker-host/claude-native-cli.ts';
 
 test('Codex uses only its isolated home and requires the current account binding', async () => {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'host-native-auth-'));
@@ -211,7 +212,10 @@ test('host Claude proxy auth peekState enforces owner fence and getState forces 
   assert.deepEqual(await auth.getState({ credentialMode: 'oauth-bearer' }), {
     authenticated: true, identity: 'Claude.ai · OAuth', authSource: 'oauth',
   });
-  assert.deepEqual(calls, [{ maxAgeMs: 0, force: true }]);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].maxAgeMs, 0);
+  assert.equal(calls[0].force, true);
+  assert.equal(typeof calls[0].canProbe, 'function');
   configureHostOwner({ userDataDir: profile, ownerId: 'owner-two' });
   assert.deepEqual(await auth.peekState({ credentialMode: 'oauth-bearer' }), {
     authenticated: false, errorReason: 'owner_changed',
@@ -261,10 +265,96 @@ test('host direct Claude auth peekState uses SWR without force, honors profile h
   assert.deepEqual(await auth.getState({ credentialMode: 'oauth-bearer' }), {
     authenticated: true, authSource: 'oauth', identity: 'Claude subscription',
   });
-  assert.deepEqual(calls[2], { maxAgeMs: 0, force: true });
+  assert.equal(calls[2].maxAgeMs, 0);
+  assert.equal(calls[2].force, true);
+  assert.equal(typeof calls[2].canProbe, 'function');
 
   configureHostOwner({ userDataDir: profile, ownerId: 'owner-direct-two' });
   assert.deepEqual(await auth.peekState({ credentialMode: 'oauth-bearer' }), {
     authenticated: false, errorReason: 'owner_changed',
   });
 });
+
+for (const useProxy of [false, true]) {
+  test(`host Claude ${useProxy ? 'proxy' : 'direct'} forced refresh skips second CLI probe if profile becomes held or owner changes while waiting`, async t => {
+    const profile = fs.mkdtempSync(path.join(os.tmpdir(), `host-native-auth-queue-hold-${useProxy ? 'proxy' : 'direct'}-`));
+    t.after(() => {
+      resetClaudeCliLoginStatusForTest();
+      configureHostOwner({ userDataDir: profile, ownerId: null });
+      fs.rmSync(profile, { recursive: true, force: true });
+    });
+    configureHostOwner({ userDataDir: profile, ownerId: `owner-hold-${useProxy ? 'proxy' : 'direct'}` });
+    bindNativeProviderAuth('anthropic', { sharedSystem: true });
+
+    let spawns = 0;
+    let releaseProbe;
+    let probeEntered;
+    const resetProbeGate = () => {
+      let mark;
+      let done;
+      probeEntered = new Promise(resolve => { mark = resolve; });
+      const wait = new Promise(resolve => { done = resolve; });
+      releaseProbe = { mark, done, wait };
+    };
+    resetProbeGate();
+    const cli = createClaudeNativeCli({
+      binaryPath: () => '/usr/bin/claude',
+      resolveOutboundProxy: async () => null,
+      readStatus: async () => {
+        spawns += 1;
+        releaseProbe.mark();
+        await releaseProbe.wait;
+        return { loggedIn: false };
+      },
+    });
+    t.after(() => cli.resetClaudeNativeCliForTest());
+
+    const proxy = useProxy
+      ? {
+          isReady: () => true,
+          endpoint: () => 'http://127.0.0.1:4545',
+          inboundSecret: () => 'runtime-secret-fixture',
+          gatewayInboundSecret: () => 'gateway-secret-fixture',
+        }
+      : null;
+
+    let held = false;
+    const auth = createClaudeGatewayAuth(null, undefined, cli, proxy, undefined, () => held);
+    const seedStaleLoggedOut = () => {
+      const realNow = Date.now;
+      try {
+        Date.now = () => realNow() - 120_000;
+        publishClaudeCliLoginStatus({ loggedIn: false });
+      } finally {
+        Date.now = realNow;
+      }
+    };
+
+    seedStaleLoggedOut();
+    const peekResult = await auth.peekState({ credentialMode: 'oauth-bearer' });
+    assert.equal(peekResult.authenticated, false);
+    await probeEntered;
+    assert.equal(spawns, 1);
+
+    const strictWhileHeld = auth.getState({ credentialMode: 'oauth-bearer' });
+    held = true;
+    releaseProbe.done();
+    const heldState = await strictWhileHeld;
+    assert.equal(spawns, 1);
+    assert.equal(heldState.authenticated, false);
+
+    held = false;
+    resetProbeGate();
+    seedStaleLoggedOut();
+    await auth.peekState({ credentialMode: 'oauth-bearer' });
+    await probeEntered;
+    assert.equal(spawns, 2);
+
+    const strictOwnerChanged = auth.getState({ credentialMode: 'oauth-bearer' });
+    configureHostOwner({ userDataDir: profile, ownerId: `owner-hold-next-${useProxy ? 'proxy' : 'direct'}` });
+    releaseProbe.done();
+    const ownerChangedState = await strictOwnerChanged;
+    assert.equal(spawns, 2);
+    assert.deepEqual(ownerChangedState, { authenticated: false, errorReason: 'owner_changed' });
+  });
+}

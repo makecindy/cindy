@@ -251,6 +251,7 @@ export function createClaudeSubscriptionAuth(gateway: HostGateway | null | undef
   isProfileHeld: () => boolean = notHeld) {
   const owner = activeOwnerScopeKey();
   const current = () => owner === activeOwnerScopeKey() && !isAppSessionBoundaryPending();
+  const canProbe = () => current() && !isProfileHeld();
   const resolveState = async (mode: 'strict' | 'peek', opts?: AuthAdapterOptions): Promise<AuthState> => {
     if (opts?.nativeSubscriptionAccount) return opts.nativeSubscriptionAccount.readState();
     if (opts?.providerId && !['xd', 'cindy', 'anthropic'].includes(opts.providerId)) {
@@ -264,9 +265,11 @@ export function createClaudeSubscriptionAuth(gateway: HostGateway | null | undef
           mode === 'peek' && cached !== null
             ? { maxAgeMs: 30_000, staleWhileRevalidate: true }
             : mode === 'strict' && cached?.loggedIn === false
-              ? { maxAgeMs: 0, force: true }
+              ? { maxAgeMs: 0, force: true, canProbe }
               : { maxAgeMs: 30_000 },
         );
+        if (!current()) return { authenticated: false, errorReason: 'owner_changed' };
+        if (isProfileHeld() && !peekClaudeCliLoginStatus()) return { ...LOGIN_STATE_UNKNOWN_WHILE_HELD };
       } else if (!cached) return { ...LOGIN_STATE_UNKNOWN_WHILE_HELD };
     }
     return hasClaudeNativeLogin()
@@ -315,6 +318,9 @@ function createClaudeProxyAuth(gateway: HostGateway | null | undefined, native: 
     (proxy.isReady() ? { ANTHROPIC_API_KEY: secret, ANTHROPIC_BASE_URL: proxy.endpoint() } : null);
   const gatewayEnv = () => viaProxy(proxy.gatewayInboundSecret()) ?? { ANTHROPIC_API_KEY: gatewayKey()! };
   const providerEnv = () => viaProxy(proxy.inboundSecret()) ?? { ANTHROPIC_API_KEY: CLAUDE_PROVIDER_AUTH_PLACEHOLDER_KEY };
+  const owner = activeOwnerScopeKey();
+  const current = () => owner === activeOwnerScopeKey() && !isAppSessionBoundaryPending();
+  const canProbe = () => current() && !isProfileHeld();
   const nativeLoginState = async (mode: 'strict' | 'peek' = 'strict'): Promise<AuthState> => {
     const bound = Boolean(cli) && isNativeProviderAuthBound('anthropic');
     const cached = peekClaudeCliLoginStatus();
@@ -325,9 +331,11 @@ function createClaudeProxyAuth(gateway: HostGateway | null | undefined, native: 
         mode === 'peek' && cached !== null
           ? { maxAgeMs: 60_000, staleWhileRevalidate: true }
           : mode === 'strict' && cached?.loggedIn === false
-            ? { maxAgeMs: 0, force: true }
+            ? { maxAgeMs: 0, force: true, canProbe }
             : { maxAgeMs: 60_000 },
       );
+    if (!current()) return { authenticated: false, errorReason: 'owner_changed' };
+    if (bound && isProfileHeld() && !peekClaudeCliLoginStatus()) return { ...LOGIN_STATE_UNKNOWN_WHILE_HELD };
     return login?.loggedIn
       ? { authenticated: true, identity: 'Claude.ai · OAuth', authSource: 'oauth' }
       : { authenticated: false, errorReason: 'no_oauth' };
