@@ -155,6 +155,19 @@ describe('makerChatStore IM source projection', () => {
 });
 
 describe('makerChatStore agent task updates', () => {
+  it('keeps the ACP effort on unrelated updates and clears it on an explicit empty effort', () => {
+    const event = (fields: { model?: string; reasoningEffort?: string }): CCAgentStreamEvent => ({
+      sessionId: 's1',
+      type: 'agent_task_update',
+      data: { provider: 'acp', taskId: 'child', status: 'running', ...fields },
+    });
+    const configured = handleStreamEvent(EMPTY_SESSION_STATE, event({ model: 'model-a', reasoningEffort: 'high' }));
+    const unchanged = handleStreamEvent(configured, event({}));
+    expect(unchanged.taskUpdates?.get('child')?.reasoningEffort).toBe('high');
+    const disabled = handleStreamEvent(unchanged, event({ reasoningEffort: '' }));
+    expect(disabled.taskUpdates?.get('child')).toMatchObject({ model: 'model-a', reasoningEffort: '' });
+  });
+
   it('clears the previous ACP summary when the child resumes without a new reply', () => {
     const event = (status: string, summary: string) => ({ sessionId: 's1', type: 'agent_task_update',
       data: { provider: 'acp', taskId: 'child', status, summary } } as CCAgentStreamEvent);

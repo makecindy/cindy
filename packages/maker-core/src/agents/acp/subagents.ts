@@ -259,9 +259,10 @@ export class AcpSubagents {
     if (!child) return false;
     const kind = update.sessionUpdate;
     if (kind === 'config_option_update') {
+      if (!Array.isArray(update.configOptions)) return true;
       const options = normalizeConfigOptions(update.configOptions);
       const model = asNonEmptyString(findModelOption(options)?.currentValue) ?? child.model;
-      const reasoningEffort = currentEffort(findEffortOption(options)) ?? child.reasoningEffort;
+      const reasoningEffort = currentEffort(findEffortOption(options)) ?? '';
       if (model !== child.model || reasoningEffort !== child.reasoningEffort) {
         child.model = model;
         child.reasoningEffort = reasoningEffort;
