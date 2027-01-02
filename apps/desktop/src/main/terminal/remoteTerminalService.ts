@@ -301,6 +301,16 @@ export class RemoteTerminalHostService {
     sendPush: RemoteTerminalPushSender,
   ): Promise<RemoteTerminalOpenReply> {
     if (req.sessionId) {
+      const pending = this.pendingOpens.get(req.sessionId);
+      if (pending) {
+        if (pending.controllerDeviceId !== controllerDeviceId) {
+          return Promise.reject(
+            new Error('[REMOTE_TERMINAL_NOT_FOUND] remote terminal session not found'),
+          );
+        }
+        return pending.promise;
+      }
+
       const existing = this.sessions.get(req.sessionId);
       if (existing) {
         if (existing.controllerDeviceId !== controllerDeviceId) {
@@ -316,16 +326,6 @@ export class RemoteTerminalHostService {
           existing.rows = req.rows;
         }
         return this.toOpenReply(existing, true);
-      }
-
-      const pending = this.pendingOpens.get(req.sessionId);
-      if (pending) {
-        if (pending.controllerDeviceId !== controllerDeviceId) {
-          return Promise.reject(
-            new Error('[REMOTE_TERMINAL_NOT_FOUND] remote terminal session not found'),
-          );
-        }
-        return pending.promise;
       }
     }
 
@@ -440,7 +440,6 @@ export class RemoteTerminalHostService {
           log.info('remote terminal opened', {
             safe: { sessionId, shellId: created.shellId, cols, rows },
           });
-          return this.toOpenReply(session, false);
         } catch (error) {
           this.sessions.delete(sessionId);
           this.ptyToSessionId.delete(ptyId);
@@ -453,6 +452,7 @@ export class RemoteTerminalHostService {
             `[REMOTE_TERMINAL_SPAWN_FAILED] ${error instanceof Error ? error.message : 'failed to spawn shell'}`,
           );
         }
+        return await this.toOpenReply(session, false);
       } finally {
         this.pendingOpens.delete(sessionId);
       }
@@ -796,7 +796,7 @@ export class RemoteTerminalHostService {
     if (pid === undefined) {
       throw new Error('[REMOTE_TERMINAL_NOT_FOUND] remote terminal session not found');
     }
-    if (!reattached && pid === 0 && session.exit) {
+    if (pid === 0 && session.exit) {
       this.disposeSession(session, 'closed', false);
       throw new Error('[REMOTE_TERMINAL_SPAWN_FAILED] terminal failed to start');
     }

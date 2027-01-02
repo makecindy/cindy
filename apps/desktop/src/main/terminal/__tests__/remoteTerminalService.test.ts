@@ -659,5 +659,27 @@ describe('RemoteTerminalHostService', () => {
       'REMOTE_TERMINAL_SPAWN_FAILED',
     );
     expect(service.activeSessionCount()).toBe(0);
+
+    let triggerConcurrentExit!: () => void;
+    const concurrentSpawn = vi.fn((command: string, args: string[], opts: { cols?: number; rows?: number }) => {
+      const pty = harness.spawn(command, args, opts);
+      (pty as { pid: number }).pid = 0;
+      triggerConcurrentExit = () => pty.__triggerExit({ exitCode: 1 });
+      return pty;
+    });
+    const concurrentService = new RemoteTerminalHostService({
+      terminalService: new HostTerminalService({ spawn: concurrentSpawn }),
+      isEnabled: () => true,
+      getDefaultCwd: () => TEST_CWD,
+    });
+
+    const firstOpen = concurrentService.handleInvoke('phone-a', { op: 'open', sessionId: 'sess-concurrent-fail' }, () => {});
+    await vi.waitFor(() => expect(concurrentSpawn).toHaveBeenCalledTimes(1));
+    const reattachOpen = concurrentService.handleInvoke('phone-a', { op: 'open', sessionId: 'sess-concurrent-fail' }, () => {});
+    triggerConcurrentExit();
+
+    await expect(firstOpen).rejects.toThrow('REMOTE_TERMINAL_SPAWN_FAILED');
+    await expect(reattachOpen).rejects.toThrow('REMOTE_TERMINAL_SPAWN_FAILED');
+    expect(concurrentService.activeSessionCount()).toBe(0);
   });
 });
