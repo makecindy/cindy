@@ -698,6 +698,7 @@ describe('side chat IPC after rebuilding task history', () => {
       vi.setSystemTime(200);
       const rotated = await rotateOversizedBotCanonicalSessions({
         client: dbSnapshot!.client, assertCurrent: () => {}, closeSession: async () => {},
+        ensureQueueRestored: async () => true, hasPendingInput: () => false,
         pendingHandoff: createAgentHandoffPendingRegistry(findPendingAgentHandoff),
         policy: { ...DEFAULT_BOT_CANONICAL_ROTATION_POLICY, hardMessages: 2 },
       });

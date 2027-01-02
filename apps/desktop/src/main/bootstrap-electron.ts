@@ -13613,6 +13613,9 @@ function startReadyWorktreeMaintenance(): void {
     const client = tryGetDbClient();
     if (!client || !isReady()) return null;
     const ownerScope = captureDataOwnerBroadcastScope();
+    const assertCurrent = () => {
+      if (!isReady() || isAppSessionBoundaryPending() || tryGetDbClient() !== client) throw new Error('Account changed');
+    };
     return {
       pendingHandoff: agentHandoffPending,
       ensureQueueRestored: id => ensureSchedulerQueueRestored(id),
@@ -13620,9 +13623,8 @@ function startReadyWorktreeMaintenance(): void {
       getScheduleReplyOrigins: () => scheduleReplyOrigins,
       onScheduleChanged: scheduleId => getSchedulerIfInitialized()?.emit('changed', { type: 'changed', scheduleId }),
       client,
-      assertCurrent() {
-        if (!isReady() || isAppSessionBoundaryPending() || tryGetDbClient() !== client) throw new Error('Account changed');
-      },
+      assertCurrent,
+      assertWritable: assertCurrent,
       closeSession: async id => getMakerIfReady()?.closeSession(id),
       onSessionPatched: (sessionId, patch) => broadcastSessionPatched(sessionId, patch, ownerScope),
       onBotProfileChanged: botId => broadcastBotProfileChanged({ botId, change: 'updated' }),

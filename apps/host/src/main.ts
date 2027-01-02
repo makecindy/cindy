@@ -567,7 +567,7 @@ import { createUserInputEnqueue } from './agent/user-input.ts';
 import { resolveSessionReferencesWithPorts } from '../../desktop/src/main/maker-ipc/sessionReferenceResolverCore.ts';
 import { readSwitchOptionsAgentDeviceId, readSwitchOptionsConfirmedContextWindow } from '../../desktop/src/main/maker-ipc/sessionAgentSwitchHandler.ts';
 import { setSessionRouteLockImplementation, withSessionRouteLock } from '../../desktop/src/main/localDb/sessionRouteLock.ts';
-import { configureBotCanonicalReplacementCoordinator } from '../../desktop/src/main/maker-ipc/botCanonicalReplacementCoordinator.js';
+import { configureBotCanonicalReplacementCoordinator, createBotCanonicalReplacementCoordinator } from '../../desktop/src/main/maker-ipc/botCanonicalReplacementCoordinator.js';
 import { configureBotModelSelectionCoordinator, createBotModelSelectionCoordinator } from '../../desktop/src/main/maker-ipc/botModelSelectionCoordinator.js';
 import { acquireSendToSessionLock, withSendToSessionLock } from '../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
 import { createHostWorktreeLifecycle, type HostWorktreeLifecycle } from './agent/worktree-lifecycle.ts';
@@ -3839,8 +3839,7 @@ const inputQueue = createInputQueue({
   loadClearBoundary: async (sessionId: string) => {
     const [row] = await getDbClient().drizzle.select({ clearedAt: sessionTable.clearedAt })
       .from(sessionTable).where(eq(sessionTable.id, sessionId)).limit(1);
-    if (!row) throw new Error('session not found');
-    return row.clearedAt;
+    return row?.clearedAt ?? null;
   },
   touchUserSend,
   getScheduler: () => hostScheduler.mcp.getScheduler(),
@@ -4158,10 +4157,22 @@ bindOrcaTeamStoreOutput({
   compactSessionToolResults: input => compactHostToolResults({ ...input, drainWrites: () => inputQueue.drainHistories() },
     () => captureHostTaskWriteAdmission(taskWriteAdmission)),
 });
-configureBotCanonicalReplacementCoordinator((id, operation) => withSendToSessionLock(id, async () => {
-  if (inputQueue.schedulerQueue().isSessionBusy(id) || inputQueue.isTurnRunning(id) || inputQueue.hasPendingQueuedWork(id))
-    throwIpcError('SESSION_RUNNING', 'Companion task is still running');
-  return operation();
+configureBotCanonicalReplacementCoordinator(createBotCanonicalReplacementCoordinator({
+  ensureQueueRestored: id => inputQueue.schedulerQueue().ensureQueueRestored(id),
+  withSessionLock: withSendToSessionLock,
+  isActiveBusy: id => {
+    const live = agentGraph?.maker.getSession(id);
+    return inputQueue.isTurnRunning(id)
+      || inputQueue.isTurnSettling(id)
+      || inputQueue.isTurnRecovering(id)
+      || live?.isTurnRunning() === true
+      || (live?.listBackgroundTasks().length ?? 0) > 0
+      || hostHasPendingInteraction(id);
+  },
+  isQueueBusy: id => inputQueue.schedulerQueue().isSessionBusy(id)
+    || inputQueue.hasPendingQueuedWork(id)
+    || inputQueue.schedulerQueue().hasPendingInput(id),
+  onBusy: () => throwIpcError('SESSION_RUNNING', 'Companion task is still running'),
 }));
 configureBotModelSelectionCoordinator(createBotModelSelectionCoordinator({
   acquireSessionLock: acquireSendToSessionLock,

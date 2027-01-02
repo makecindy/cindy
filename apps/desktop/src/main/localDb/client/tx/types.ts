@@ -684,6 +684,7 @@ export interface BotsReplaceCanonicalSessionArgs {
   expectedCanonicalSessionId: string | null;
   compatibilityMissingCanonicalSessionId?: string | null;
   expectedProfileVersion: number;
+  reopenOnly?: boolean;
   session: {
     id: string;
     title: string;

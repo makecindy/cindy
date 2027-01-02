@@ -8,6 +8,7 @@ const idle = {
   trackedTurn: false,
   leasedTurn: false,
   pendingInteraction: false,
+  pendingQueuedInput: false,
 };
 
 describe('Bot canonical replacement guard', () => {
@@ -21,6 +22,7 @@ describe('Bot canonical replacement guard', () => {
     ['tracked turn', { trackedTurn: true }],
     ['leased IM turn', { leasedTurn: true }],
     ['pending interaction', { pendingInteraction: true }],
+    ['pending queued input', { pendingQueuedInput: true }],
   ])('blocks missing-task recovery for %s', (_label, patch) => {
     expect(isBotCanonicalReplacementBusy({ ...idle, ...patch })).toBe(true);
   });

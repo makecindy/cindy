@@ -89,6 +89,7 @@ export function createBotCanonicalSessionCore(ports: CanonicalPorts) {
     owner: CanonicalOwner,
     beforeCommit?: () => Promise<void>,
     hostOptions?: CreateBotCanonicalSessionHostOptions,
+    reopenOnly = false,
   ): Promise<CreateBotCanonicalSessionResult> => {
     if (typeof input.botId !== 'string') throwIpcError('INVALID_PARAMS', 'botId 必须是字符串');
     const botId = input.botId.trim();
@@ -130,6 +131,15 @@ export function createBotCanonicalSessionCore(ports: CanonicalPorts) {
       if (existingCanonical && existingCanonical.status !== 'deleted') {
         throwIpcError('PRECONDITION_FAILED', 'Bot 主任务仍然存在，不能按丢失任务恢复');
       }
+    } else if (reopenOnly && expectedCanonicalSessionId) {
+      const [existingCanonical] = await db
+        .select({ id: sessions.id, status: sessions.status })
+        .from(sessions)
+        .where(eq(sessions.id, expectedCanonicalSessionId))
+        .limit(1);
+      if (!existingCanonical || existingCanonical.status === 'deleted') {
+        throwIpcError('PRECONDITION_FAILED', 'Bot 主任务已变化，请刷新后重试');
+      }
     }
     const [profileVersion] = await db
       .select()
@@ -170,6 +180,7 @@ export function createBotCanonicalSessionCore(ports: CanonicalPorts) {
         expectedCanonicalSessionId: recoverableCompatibilityMirror ? null : expectedCanonicalSessionId,
         compatibilityMissingCanonicalSessionId: recoverableCompatibilityMirror ? expectedCanonicalSessionId : null,
         expectedProfileVersion,
+        ...(reopenOnly ? { reopenOnly: true } : {}),
         session: botSessionPayload(insertRow),
         now,
       }, undefined, owner.assertWritable);
@@ -221,8 +232,20 @@ export function createBotCanonicalSessionCore(ports: CanonicalPorts) {
     owner.assertCurrent();
     const previousSessionId = input.expectedCanonicalSessionId;
     if (!previousSessionId) return createBotCanonicalSessionUnlocked(input, owner, beforeCommit, hostOptions);
-    return coordinateBotCanonicalReplacement(previousSessionId, () =>
-      createBotCanonicalSessionUnlocked(input, owner, beforeCommit, hostOptions),
+    let reopenOnly = false;
+    if (!input.recoverMissingOnly) {
+      const [existing] = await owner.client.drizzle
+        .select({ status: sessions.status })
+        .from(sessions)
+        .where(eq(sessions.id, previousSessionId))
+        .limit(1);
+      owner.assertCurrent();
+      reopenOnly = Boolean(existing && existing.status !== 'deleted');
+    }
+    return coordinateBotCanonicalReplacement(
+      previousSessionId,
+      () => createBotCanonicalSessionUnlocked(input, owner, beforeCommit, hostOptions, reopenOnly),
+      reopenOnly ? { allowPendingQueuedInput: true } : undefined,
     );
   };
 

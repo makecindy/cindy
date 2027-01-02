@@ -60,11 +60,17 @@ function createPendingHandoff() {
   return createAgentHandoffPendingRegistry(async () => null);
 }
 
+function idleQueuePorts() {
+  return {
+    ensureQueueRestored: async () => true,
+    hasPendingInput: () => false,
+  };
+}
+
 function idleRestorePorts() {
   return {
     pendingHandoff: createPendingHandoff(),
-    ensureQueueRestored: async () => true,
-    hasPendingInput: () => false,
+    ...idleQueuePorts(),
     onScheduleChanged: vi.fn(),
     getScheduleReplyOrigins: () => scheduleReplyOrigins,
   };
@@ -454,6 +460,7 @@ describe('rotateOversizedBotCanonicalSessions', () => {
       expect(await pendingHandoff.peek('sess-rotate')).toBeNull();
       const rotated = await rotateOversizedBotCanonicalSessions({
         pendingHandoff,
+        ...idleQueuePorts(),
         client,
         assertCurrent: () => {},
         closeSession,
@@ -546,7 +553,7 @@ describe('rotateOversizedBotCanonicalSessions', () => {
       if (snapshot) rememberRotationContext(session, event, snapshot.contextTokens);
     };
     const scan = () => rotateOversizedBotCanonicalSessions({
-      client, pendingHandoff: createPendingHandoff(), assertCurrent() {}, now: () => now,
+      client, pendingHandoff: createPendingHandoff(), ...idleQueuePorts(), assertCurrent() {}, now: () => now,
       policy: { ...policy, contextTokens: 80_000 }, closeSession, hasDraft: () => draft,
     });
     await expect(scan()).resolves.toEqual([]);
@@ -587,7 +594,7 @@ describe('rotateOversizedBotCanonicalSessions', () => {
     const pendingHandoff = createPendingHandoff();
     const closeSession = vi.fn(async () => pendingHandoff.sealClearBoundary(id));
     const rotate = () => rotateOversizedBotCanonicalSessions({
-      client, pendingHandoff, policy, closeSession, assertCurrent() {}, now: () => 50_000,
+      client, pendingHandoff, ...idleQueuePorts(), policy, closeSession, assertCurrent() {}, now: () => 50_000,
     });
     try {
       seedCompanion(sqlite, { botId: 'bot', sessionId: id, createdAt: 1, lastActivityAt: 2, messageCount: 10 });
@@ -636,7 +643,7 @@ describe('rotateOversizedBotCanonicalSessions', () => {
           return result;
         });
         const rotation = rotateOversizedBotCanonicalSessions({
-          client, pendingHandoff, policy, closeSession: async () => {}, now: () => 50_000,
+          client, pendingHandoff, ...idleQueuePorts(), policy, closeSession: async () => {}, now: () => 50_000,
           assertCurrent() { if (!current) throw new Error('Account changed'); },
         });
         if (interruption === 'owner changed') await expect(rotation).rejects.toThrow('Account changed');
@@ -674,6 +681,7 @@ describe('rotateOversizedBotCanonicalSessions', () => {
       const closeSession = vi.fn(async () => {});
       const rotated = await rotateOversizedBotCanonicalSessions({
         pendingHandoff: createPendingHandoff(),
+        ...idleQueuePorts(),
         client,
         assertCurrent: () => {},
         closeSession,
@@ -699,6 +707,7 @@ describe('rotateOversizedBotCanonicalSessions', () => {
       const closeSession = vi.fn(async () => {});
       const rotated = await rotateOversizedBotCanonicalSessions({
         pendingHandoff: createPendingHandoff(),
+        ...idleQueuePorts(),
         client,
         assertCurrent: () => {},
         closeSession,
@@ -738,6 +747,7 @@ describe('rotateOversizedBotCanonicalSessions', () => {
 
       const rotated = await rotateOversizedBotCanonicalSessions({
         pendingHandoff: createPendingHandoff(),
+        ...idleQueuePorts(),
         client,
         assertCurrent: () => {},
         closeSession,
@@ -784,7 +794,7 @@ describe('rotateOversizedBotCanonicalSessions', () => {
         return result;
       });
       const closeSession = vi.fn(async () => {});
-      const ports = { client, pendingHandoff: createPendingHandoff(), assertCurrent: () => {}, closeSession, now: () => 50_000, policy };
+      const ports = { client, pendingHandoff: createPendingHandoff(), ...idleQueuePorts(), assertCurrent: () => {}, closeSession, now: () => 50_000, policy };
 
       expect(await rotateOversizedBotCanonicalSessions(ports)).toEqual([]);
       expect(await rotateOversizedBotCanonicalSessions(ports)).toEqual([]);
@@ -809,6 +819,7 @@ describe('rotateOversizedBotCanonicalSessions', () => {
       });
       await expect(rotateOversizedBotCanonicalSessions({
         pendingHandoff: createPendingHandoff(),
+        ...idleQueuePorts(),
         client,
         assertCurrent: () => {
           if (!active) throw new Error('Account changed');
@@ -885,6 +896,7 @@ describe('rotateOversizedBotCanonicalSessions', () => {
 
       const rotated = await rotateOversizedBotCanonicalSessions({
         pendingHandoff: createPendingHandoff(),
+        ...idleQueuePorts(),
         client,
         assertCurrent: () => {},
         closeSession: vi.fn(async () => {}),
@@ -937,6 +949,7 @@ describe('rotateOversizedBotCanonicalSessions', () => {
 
       await rotateOversizedBotCanonicalSessions({
         pendingHandoff: createPendingHandoff(),
+        ...idleQueuePorts(),
         client: wrappedClient,
         assertCurrent: () => {},
         closeSession: vi.fn(async () => {}),
@@ -964,6 +977,7 @@ describe('rotateOversizedBotCanonicalSessions', () => {
 
       await expect(rotateOversizedBotCanonicalSessions({
         pendingHandoff: createPendingHandoff(),
+        ...idleQueuePorts(),
         client: abortClient,
         assertCurrent: () => {
           if (!active) throw new Error('Account switched mid-sweep');
@@ -1070,6 +1084,7 @@ describe('rotateOversizedBotCanonicalSessions', () => {
       const closeSession = vi.fn(async () => {});
       const rotated = await rotateOversizedBotCanonicalSessions({
         pendingHandoff: createPendingHandoff(),
+        ...idleQueuePorts(),
         client,
         assertCurrent: () => {},
         closeSession,
@@ -2527,5 +2542,79 @@ describe('buildBotNativeRotationHandoff & syncPostCanonicalRotationRuntime', () 
       warn: vi.fn(),
     });
     expect(retargetSpy).toHaveBeenCalledWith('sess-new', 'sess-old');
+  });
+
+  it('restores queue before locking and skips oversized native rotation when pending input exists or arrives before commit', async () => {
+    const { sqlite, client } = createFixtureDb();
+    try {
+      const now = 50_000;
+      seedCompanion(sqlite, { botId: 'bot-unrestored', sessionId: 'sess-unrestored', createdAt: 40_000, lastActivityAt: 48_000, messageCount: 12 });
+      seedCompanion(sqlite, { botId: 'bot-queued', sessionId: 'sess-queued', createdAt: 40_000, lastActivityAt: 48_000, messageCount: 12 });
+      seedCompanion(sqlite, { botId: 'bot-late-input', sessionId: 'sess-late-input', createdAt: 40_000, lastActivityAt: 48_000, messageCount: 12 });
+      seedCompanion(sqlite, { botId: 'bot-clean', sessionId: 'sess-clean', createdAt: 40_000, lastActivityAt: 48_000, messageCount: 12 });
+
+      const order: string[] = [];
+      let latePending = false;
+      configureBotCanonicalReplacementCoordinator(async (sessionId, operation) => {
+        order.push(`lock:${sessionId}`);
+        return operation();
+      });
+
+      const rotationPolicy = {
+        softMessages: 5,
+        hardMessages: 10,
+        softBytes: 500,
+        hardBytes: 1000,
+        maxAgeMs: 100_000,
+        ageMinMessages: 2,
+        idleMs: 1_000,
+      };
+      const onSessionPatched = vi.fn();
+      const closeSession = vi.fn(async (sessionId: string) => {
+        order.push(`close:${sessionId}`);
+        if (sessionId === 'sess-late-input') latePending = true;
+      });
+      const pendingHandoff = createAgentHandoffPendingRegistry(async () => null);
+      const rotated = await rotateOversizedBotCanonicalSessions({
+        pendingHandoff,
+        client,
+        assertCurrent: () => {},
+        assertWritable: () => {},
+        closeSession,
+        onSessionPatched,
+        ensureQueueRestored: async (sessionId) => {
+          order.push(`restore:${sessionId}`);
+          await Promise.resolve();
+          return sessionId !== 'sess-unrestored';
+        },
+        hasPendingInput: (sessionId) => {
+          order.push(`pending:${sessionId}:${latePending ? 'late' : 'early'}`);
+          return sessionId === 'sess-queued' || (sessionId === 'sess-late-input' && latePending);
+        },
+        now: () => now,
+        policy: rotationPolicy,
+      });
+
+      expect(rotated.map(item => item.sessionId)).toEqual(['sess-clean']);
+      expect(order.indexOf('restore:sess-clean')).toBeLessThan(order.indexOf('lock:sess-clean'));
+      expect(order).not.toContain('lock:sess-unrestored');
+      expect(order.indexOf('close:sess-late-input')).toBeLessThan(order.indexOf('pending:sess-late-input:late'));
+      expect(closeSession.mock.calls.map(([id]) => id).sort()).toEqual(['sess-clean', 'sess-late-input']);
+      expect(onSessionPatched.mock.calls.map(([id]) => id)).toEqual(['sess-clean']);
+      expect(
+        sqlite.prepare("SELECT COUNT(*) FROM messages WHERE session_id = 'sess-late-input' AND role = 'context_rebuild'").pluck().get(),
+      ).toBe(0);
+      expect(await pendingHandoff.peek('sess-late-input')).toBeNull();
+      const rows = sqlite.prepare('SELECT id, sdk_session_id FROM sessions WHERE id IN (?, ?, ?, ?) ORDER BY id')
+        .all('sess-clean', 'sess-late-input', 'sess-queued', 'sess-unrestored') as Array<{ id: string; sdk_session_id: string | null }>;
+      expect(rows).toEqual([
+        { id: 'sess-clean', sdk_session_id: null },
+        { id: 'sess-late-input', sdk_session_id: 'sdk-sess-late-input' },
+        { id: 'sess-queued', sdk_session_id: 'sdk-sess-queued' },
+        { id: 'sess-unrestored', sdk_session_id: 'sdk-sess-unrestored' },
+      ]);
+    } finally {
+      sqlite.close();
+    }
   });
 });
