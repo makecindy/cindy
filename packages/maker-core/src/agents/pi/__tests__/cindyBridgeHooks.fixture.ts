@@ -11,7 +11,12 @@ function compiledBridgeModule(): string {
   return compiledBridgeModuleCode;
 }
 
-export async function loadRejectedRequestHooks(env: Record<string, string> = {}): Promise<{
+export type ContinuationProbe = {
+  enabled: boolean;
+  guard?: (context: unknown, options: unknown) => { onPayload: (payload: unknown) => Promise<unknown> };
+};
+
+export async function loadRejectedRequestHooks(env: Record<string, string> = {}, probe?: ContinuationProbe): Promise<{
   tools: Map<string, { description: string; parameters: unknown }>;
   hooks: Map<string, Array<(event: any, ctx: any) => unknown>>;
   fire: (name: string, event: any, ctx: any) => Promise<any>;
@@ -21,7 +26,15 @@ export async function loadRejectedRequestHooks(env: Record<string, string> = {})
   const commands = new Map<string, (args: string, ctx: any) => unknown>();
   const module = { exports: {} as { default?: (pi: unknown) => Promise<unknown> } };
   const nodeRequire = createRequire(import.meta.url);
-  runInNewContext(compiledBridgeModule(), {
+  const code = probe ? compiledBridgeModule() + `
+    const register = registerCindyNativeProviderAdapters;
+    registerCindyNativeProviderAdapters = (pi, cache, guard) => {
+      probe.guard = guard;
+      return register(pi, cache, guard);
+    };
+  ` : compiledBridgeModule();
+  runInNewContext(code, {
+    probe,
     module,
     exports: module.exports,
     require: (id: string) => {
@@ -54,7 +67,7 @@ export async function loadRejectedRequestHooks(env: Record<string, string> = {})
     },
     registerTool: (tool: { name: string; description: string; parameters: unknown }) => tools.set(tool.name, tool),
     appendEntry: () => undefined,
-    getSettings: () => undefined,
+    getSettings: () => probe && { compaction: { enabled: probe.enabled } },
   };
   await module.exports.default?.(pi);
   const fire = async (name: string, event: any, ctx: any) => {

@@ -29,7 +29,7 @@ import {
   CINDY_PI_BASH_MAX_TIMEOUT_SECONDS,
   normalizePiBalanceRejection,
 } from '../cindy-bridge-source.js';
-import { loadRejectedRequestHooks } from './cindyBridgeHooks.fixture.js';
+import { loadRejectedRequestHooks, type ContinuationProbe } from './cindyBridgeHooks.fixture.js';
 import { CONTROL_MARKER_KEY_FILENAME } from '../control-request-marker.js';
 import { limitSkillPromptDescriptions } from '../skill-prompt-budget.js';
 import { formatPermissionDenial } from '../../shared/auto-review-decision.js';
@@ -966,8 +966,8 @@ describe('cindy-bridge extension source', () => {
     const hook = source.indexOf("pi.on('message_end'", guarded);
     expect(guarded).toBeGreaterThan(source.lastIndexOf('installCindyCacheRecovery(pi)'));
     expect(hook).toBeGreaterThan(guarded);
-    expect(source.indexOf('registerCindyNativeProviderAdapters(pi, cacheRecovery)')).toBeGreaterThan(hook);
-    expect(source.slice(hook, source.indexOf('registerCindyNativeProviderAdapters(pi, cacheRecovery)')))
+    expect(source.indexOf('registerCindyNativeProviderAdapters(pi, cacheRecovery, guardToolContinuation)')).toBeGreaterThan(hook);
+    expect(source.slice(hook, source.indexOf('registerCindyNativeProviderAdapters(pi, cacheRecovery, guardToolContinuation)')))
       .toContain('normalizePiBalanceRejection(message.errorMessage)');
   });
 
@@ -3126,6 +3126,46 @@ describe('cindy-bridge extension source', () => {
     await prepare({ ...payload, system: '界'.repeat(50000) });
     expect(ctx.ui.setStatus).toHaveBeenCalledWith('cindy:request-window', 'overflow');
     expect(ctx.abort).toHaveBeenCalledTimes(1);
+  });
+
+  it('respects disabled compaction and only signals one recoverable overflow per native run', async () => {
+    const probe: ContinuationProbe = { enabled: false };
+    const { fire } = await loadRejectedRequestHooks({ CINDY_PI_TURN_TOOL_POLICY: 'fixture' }, probe);
+    const ctx = { model: { api: 'openai-codex-responses', contextWindow: 8192 }, signal: { aborted: false },
+      abort: vi.fn(), ui: { setStatus: vi.fn() } };
+    const payload = { instructions: 'x'.repeat(40000), input: [{ type: 'function_call_output', call_id: 'a', output: 'ok' }] };
+    const options = { onPayload: (body: unknown) => fire('before_provider_request', { payload: body }, ctx) };
+    const run = () => probe.guard!({ messages: [{ role: 'toolResult' }] }, options).onPayload(payload);
+    await run();
+    expect(ctx.abort).toHaveBeenCalledOnce();
+    probe.enabled = true;
+    expect(probe.guard!({ messages: [{ role: 'user' }] }, options)).toBe(options);
+    await expect(run()).rejects.toThrow('exceeds the context window');
+    expect(ctx.abort).toHaveBeenCalledOnce();
+    await run();
+    expect(ctx.abort).toHaveBeenCalledTimes(2);
+    await fire('agent_settled', {}, { ...ctx, isIdle: () => false });
+    for (const event of [
+      { source: 'extension', text: 'Continue.' },
+      { source: 'rpc', text: 'Steer.', streamingBehavior: 'steer' },
+      { source: 'rpc', text: 'Follow up.', streamingBehavior: 'followUp' },
+    ]) {
+      await fire('input', event, { ...ctx, isIdle: () => true });
+    }
+    await fire('input', { source: 'rpc', text: 'Busy.' }, { ...ctx, isIdle: () => false });
+    await run();
+    expect(ctx.abort).toHaveBeenCalledTimes(3);
+    await fire('input', { source: 'rpc', text: 'Fresh turn.' }, { ...ctx, isIdle: () => true });
+    await expect(run()).rejects.toThrow('exceeds the context window');
+    expect(ctx.abort).toHaveBeenCalledTimes(3);
+    await run();
+    expect(ctx.abort).toHaveBeenCalledTimes(4);
+    await fire('agent_settled', {}, { ...ctx, isIdle: () => true });
+    ctx.signal.aborted = true;
+    await run();
+    expect(ctx.abort).toHaveBeenCalledTimes(5);
+    ctx.signal.aborted = false;
+    await expect(run()).rejects.toThrow('exceeds the context window');
   });
 
   it('counts instructions, schemas, images and output while retaining structured result parts', async () => {

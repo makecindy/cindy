@@ -153,6 +153,7 @@ import { homedir } from 'node:os';
 import { stat } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { once } from 'node:events';
 import { connect as connectTcp } from 'node:net';
 import { connect as connectTls } from 'node:tls';
@@ -5640,6 +5641,25 @@ export default async function cindyBridge(piApi: any) {
   const runtimeModelRouting = installRuntimeModelControl(pi);
   installTextOnlyTurnPolicy(pi, runtimeModelRouting.prepare);
   const runtimeRequestModel = runtimeModelRouting.requestModel;
+  const toolRequest = new AsyncLocalStorage<{ overflow?: Error }>();
+  let windowRecoveryAttempted = false;
+  pi.on('input', (event: any, ctx: any) => {
+    if (event?.source === 'rpc' && ctx?.isIdle?.() && !event.streamingBehavior) windowRecoveryAttempted = false;
+  });
+  pi.on('agent_settled', (_event: any, ctx: any) => {
+    if (ctx?.isIdle?.()) windowRecoveryAttempted = false;
+  });
+  function guardToolContinuation(context: any, options: any) {
+    if (!process.env.CINDY_PI_TURN_TOOL_POLICY || CINDY_HOSTED || localHostToolsOnly
+        || !Array.isArray(context?.messages) || context.messages.at(-1)?.role !== 'toolResult'
+        || typeof options?.onPayload !== 'function') return options;
+    return { ...options, onPayload: async (...args: any[]) => {
+      const request: { overflow?: Error } = {};
+      const payload = await toolRequest.run(request, () => options.onPayload(...args));
+      if (request.overflow) throw request.overflow;
+      return payload;
+    } };
+  }
   // Pi action APIs are unavailable while loading extensions. Reuse the launch
   // file snapshot for bash configuration and the legacy inspection fallback.
   const initialNativeSettings = (() => {
@@ -6461,9 +6481,20 @@ export default async function cindyBridge(piApi: any) {
     refreshFitRequestTrust(ctx, next, payload);
     const fitted = fitToolRequest(next, model, ctx);
     if (fitted.overflow) {
+      const { estimatedInput, contextWindow, outputReserve } = fitted.overflow;
+      const request = toolRequest.getStore();
+      if (request && !windowRecoveryAttempted && !ctx.signal?.aborted) {
+        let enabled = false;
+        try { enabled = pi.getSettings().compaction?.enabled !== false; } catch {}
+        if (enabled) {
+          windowRecoveryAttempted = true;
+          request.overflow = new Error('Estimated tool request exceeds the context window before sending: '
+            + estimatedInput + ' input tokens + ' + outputReserve + ' reserved, limit ' + contextWindow + '.');
+          return;
+        }
+      }
       try {
         ctx.ui.setStatus(${JSON.stringify(CINDY_PI_WINDOW_STATUS)}, 'overflow');
-        const { estimatedInput, contextWindow, outputReserve } = fitted.overflow;
         ctx.ui.setStatus(${JSON.stringify(CINDY_PI_WINDOW_STATUS)},
           'budget:' + estimatedInput + ':' + contextWindow + ':' + outputReserve);
       } finally {
@@ -6706,7 +6737,7 @@ export default async function cindyBridge(piApi: any) {
     const terminal = normalizePiBalanceRejection(message.errorMessage);
     if (terminal) return { message: { ...message, errorMessage: terminal } };
   });
-  const nativeProviderAdapters = await registerCindyNativeProviderAdapters(pi, cacheRecovery);
+  const nativeProviderAdapters = await registerCindyNativeProviderAdapters(pi, cacheRecovery, guardToolContinuation);
   // bash 隔离 home 经 resolveBashPackageHome 解析(首次加载读删 + 防篡改 stash,
   // 扩展重载(#3070)经双重验证取回,而不是拿到 undefined 让 bash 永久 fail-closed)。
   // 包管理 token 是 bearer 凭证,保持读一次即删、仅闭包持有 —— 不进 globalThis

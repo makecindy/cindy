@@ -97,7 +97,7 @@ function cindyAdapterError(error: any, alias: CindyAdapterAlias) {
       ? { errorMessage: alias.id + text.slice(alias.provider.length) } : {}) };
 }
 
-async function registerCindyNativeProviderAdapters(pi: any, cacheRecovery?: any) {
+async function registerCindyNativeProviderAdapters(pi: any, cacheRecovery?: any, guardToolContinuation?: (context: any, options: any) => any) {
   let aliases: CindyAdapterAlias[] = [];
   try {
     const initial = JSON.parse(process.env.CINDY_PI_NATIVE_PROVIDER_ADAPTERS ?? '[]');
@@ -256,7 +256,12 @@ async function registerCindyNativeProviderAdapters(pi: any, cacheRecovery?: any)
       return response;
     } };
   }
-  function responsesOptions(model: any, options: any, routeSignal?: AbortSignal) {
+  function supportsToolContinuation(model: any) {
+    return guardToolContinuation && process.env.CINDY_PI_TURN_TOOL_POLICY && !CINDY_HOSTED
+      && (model.api === 'openai-responses' || model.api === 'openai-codex-responses');
+  }
+  function requestOptionsForModel(model: any, context: any, options: any, routeSignal?: AbortSignal) {
+    if (supportsToolContinuation(model)) options = guardToolContinuation!(context, options);
     if (model.api !== 'openai-responses') return options;
     const functionCalls = new Set<unknown>();
     const transportOptions = routeSignal ? withMissingReasoningRecovery(options, routeSignal) : options;
@@ -328,8 +333,8 @@ async function registerCindyNativeProviderAdapters(pi: any, cacheRecovery?: any)
           };
         }
         const invoke = (requestOptions: any) => simple
-          ? api.streamSimple(nativeModel, nativeContext, responsesOptions(nativeModel, requestOptions, routeSignal))
-          : api.stream(nativeModel, nativeContext, responsesOptions(nativeModel, requestOptions, routeSignal));
+          ? api.streamSimple(nativeModel, nativeContext, requestOptionsForModel(nativeModel, nativeContext, requestOptions, routeSignal))
+          : api.stream(nativeModel, nativeContext, requestOptionsForModel(nativeModel, nativeContext, requestOptions, routeSignal));
         const events = cacheRecovery ? cacheRecovery.wrap(model, nativeOptions, invoke, nativeModel.provider) : invoke(nativeOptions);
         return (async function* () {
           for await (const event of events) yield { ...event,
@@ -406,14 +411,14 @@ async function registerCindyNativeProviderAdapters(pi: any, cacheRecovery?: any)
       const observeResponses = process.env.CINDY_PI_TURN_TOOL_POLICY && !CINDY_HOSTED
         && prepared.model.api === 'openai-responses'
         && /^https:\/\/api\.openai\.com\/v1\/?$/.test(prepared.model.baseUrl);
-      if (!wrapCache && !observeResponses && !validateResponses) return prepared;
+      if (!wrapCache && !observeResponses && !validateResponses && !supportsToolContinuation(prepared.model)) return prepared;
       const original = prepared.provider;
       if (typeof original?.stream !== 'function' || typeof original.streamSimple !== 'function') return prepared;
       const provider = new Proxy({}, { get(_target, property) {
         if (property === 'stream' || property === 'streamSimple') {
           return (model: any, context: any, options: any) => {
             const invoke = (next: any) => original[property].call(original, model, grokImageContext(model, context),
-              responsesOptions(model, next, routeSignal));
+              requestOptionsForModel(model, context, next, routeSignal));
             const request = (next: any) => observeResponses ? observeResponsesRequest(model, next, invoke, ctx) : invoke(next);
             return wrapCache ? apis!.lazyStream(model, async () =>
               cacheRecovery.wrap(model, options, request, original.id)) : request(options);
@@ -431,12 +436,13 @@ async function registerCindyNativeProviderAdapters(pi: any, cacheRecovery?: any)
   if (aliases.length) await loadApis();
   pi.on('session_start', async (_event: any, ctx: any) => {
     const models = ctx.modelRegistry.getAll();
-    if (aliases.length || models.some((model: any) => cacheRecovery?.accepts(model)
-      || model.api === 'openai-responses')) {
+    const needsAdapters = aliases.length || models.some((model: any) => cacheRecovery?.accepts(model)
+      || model.api === 'openai-responses');
+    if (needsAdapters) {
       if (!apis) await loadApis();
       registerAliases(models, aliases, ctx);
-      installCacheRequests(ctx);
     }
+    if (needsAdapters || models.some(supportsToolContinuation)) installCacheRequests(ctx);
   });
   return {
     async refresh(snapshot: CindyProviderRefreshSnapshot, ctx: any, secretEnvNames: Set<string>) {

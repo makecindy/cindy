@@ -1048,6 +1048,8 @@ function isPiUsageResetError(message: string, errorStatus: number | undefined, u
       || (errorStatus === undefined && usageLimit && !parseOverloadError(message)));
 }
 
+const PI_TOOL_WINDOW_ERROR = 'Estimated tool request exceeds the context window before sending: ';
+
 function piAssistantErrorOf(rawError: string, api?: string): PiPendingAssistantError {
   const signals = extractNonSecretErrorSignals(rawError);
   const modelNotFoundStatus = piModelNotFoundEnvelopeStatus(rawError);
@@ -1812,6 +1814,10 @@ function translatePiEventInternal(
         sdkError: 'Pi estimated context overflow before sending the request',
         reason: CONTEXT_OVERFLOW_REASON,
       } : ctx.pendingAssistantError;
+      if (pendingAssistantError?.message.startsWith(PI_TOOL_WINDOW_ERROR)
+          && pendingAssistantError.message === pendingAssistantError.sdkError) {
+        pendingAssistantError.message += ' Pi did not start compaction. There may be no older history to release.';
+      }
       ctx.requestWindowExceeded = false;
       const pluginBlockedTurn = ctx.pluginBlockedTurn;
       ctx.pluginBlockedTurn = false;
@@ -2065,6 +2071,9 @@ function translatePiEventInternal(
       const appendToTurn = !background && ctx.isStreaming;
       if (belongsToCurrentTurn && !background) ctx.replyPhase = null;
       if (isFailedOrAbortedPiCompaction(event)) {
+        if (appendToTurn && event.reason === 'overflow' && ctx.pendingAssistantError?.message.startsWith(PI_TOOL_WINDOW_ERROR)) {
+          ctx.pendingAssistantError.message += event.aborted ? ' Native compaction stopped.' : ' Native compaction failed.';
+        }
         if (belongsToCurrentTurn && !ctx.isStreaming) {
           pushStatus(queue, ctx, 'Done', false, compactScope);
         } else if (appendToTurn) {
