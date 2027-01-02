@@ -109,5 +109,5 @@ it.each([
     state: { ticket: 'Please send the report' },
     questions: { ask: { type: 'noul', instructions: 'Is it a request?' } },
     context: { assertCurrent: () => {}, readImage: vi.fn() },
-  })).toMatchObject({ ok: false, code });
+  })).toMatchObject({ ok: false, errorCode: code });
 });
