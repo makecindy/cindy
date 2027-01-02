@@ -389,6 +389,21 @@ it('preserves the local wallpaper when the remote host refuses to delete the tea
   expect(host.deleteWallpaper).not.toHaveBeenCalled();
 });
 
+it('exposes supportsKeepLocalProject only when host advertises lifecycle.deleteKeepLocalProject and rejects unnegotiated keepLocalProject delete', async () => {
+  const legacy = create(ALL_OPS);
+  expect(legacy.target.lifecycle.supportsKeepLocalProject).toBe(false);
+  await expect(
+    legacy.target.lifecycle.run({ botId: 'bot-1', action: 'delete', confirmName: 'Sora', keepLocalProject: true }),
+  ).rejects.toSatisfy((error) => extractIpcError(error)?.code === 'UNSUPPORTED_CAPABILITY');
+  expect(host.invoke).not.toHaveBeenCalled();
+
+  const capable = create([...ALL_OPS, 'lifecycle.deleteKeepLocalProject']);
+  expect(capable.target.lifecycle.supportsKeepLocalProject).toBe(true);
+  host.invoke.mockResolvedValueOnce(ok({ botId: 'bot-1', action: 'delete', status: 'deleted', affected: {} }));
+  await capable.target.lifecycle.run({ botId: 'bot-1', action: 'delete', confirmName: 'Sora', keepLocalProject: true });
+  expect(host.invoke).toHaveBeenCalledTimes(1);
+});
+
 it('never takes credentials and leaves browser sign-in and folder choosing to the teammate computer', async () => {
   const { target } = create();
   const im = target.channels.im!;

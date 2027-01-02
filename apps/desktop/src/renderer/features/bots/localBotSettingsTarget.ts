@@ -136,7 +136,7 @@ export const localBotSettingsTarget: BotSettingsTarget = {
     chooseAvatar: (...args) => chooseBotAvatar(...args),
     retryInvitation: (...args) => retryBotInvitation(...args),
   },
-  lifecycle: { run: (request) => runBotLifecycleAction(request) },
+  lifecycle: { supportsKeepLocalProject: true, run: (request) => runBotLifecycleAction(request) },
   useModelDefaults,
   useHiddenVendors,
   useRoster: () => useBotProfiles(),
