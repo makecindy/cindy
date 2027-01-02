@@ -645,7 +645,7 @@ describe('RemoteTerminalHostService', () => {
     const spawn = vi.fn((command: string, args: string[], opts: { cols?: number; rows?: number }) => {
       const pty = harness.spawn(command, args, opts);
       (pty as { pid: number }).pid = 0;
-      setTimeout(() => pty.__triggerExit({ exitCode: 1 }), 10);
+      queueMicrotask(() => pty.__triggerExit({ exitCode: 1 }));
       return pty;
     });
     const terminalService = new HostTerminalService({ spawn });
