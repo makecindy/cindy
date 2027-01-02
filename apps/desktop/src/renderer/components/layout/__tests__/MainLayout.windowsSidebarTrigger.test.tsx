@@ -404,7 +404,6 @@ function installElectronApi(platform: 'win32' | 'darwin', layout: Layout = creat
       onStateChanged: vi.fn(noopUnsubscribe),
       onTabHandoff: vi.fn(noopUnsubscribe),
       onCommand: vi.fn(noopUnsubscribe),
-      sendCommand: vi.fn(async () => 'attached'),
       setContext: vi.fn(async () => {}),
       open: vi.fn(async () => {}),
       close: vi.fn(async () => {}),

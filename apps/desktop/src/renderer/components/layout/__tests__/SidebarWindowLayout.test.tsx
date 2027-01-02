@@ -309,6 +309,46 @@ it('protects a pinned tab in its own window until it is unpinned', async () => {
   }
 });
 
+it('records unpinned tabs closed via the detached window shortcut and protects pinned ones', async () => {
+  const sessionId = 'shortcut-record-session';
+  const tabId = 'shortcut-record-tab';
+  const key = `right-sidebar-pins-v1:${sessionId}`;
+  const close = vi.spyOn(sidebarStore, 'closeTab').mockResolvedValue(undefined);
+  window.electronAPI = {
+    platform: 'darwin',
+    rightSidebarWindow: {
+      getContext: vi.fn(async () => ({
+        sessionId, workdir: '/repo', remoteHostId: null, available: true,
+      })),
+      onContextChanged: vi.fn(() => () => {}),
+      onVisibilityChanged: vi.fn((cb: typeof h.visibility) => { h.visibility = cb; return () => {}; }),
+      onCommand: vi.fn(() => () => {}),
+      onTabHandoff: vi.fn(() => () => {}),
+      rendererReady: vi.fn(async () => {}),
+      presentationReady: vi.fn(async () => {}),
+      close: vi.fn(async () => {}),
+    },
+  } as unknown as Window['electronAPI'];
+  importTabSnapshot({
+    sessionId, persistable: false, activeTabId: tabId,
+    tabs: [{ id: tabId, kind: 'file-browser', state: null }],
+  });
+  try {
+    await act(async () => { render(<SidebarWindowLayout />); });
+    await act(async () => { h.visibility?.({ visible: true }); });
+    act(() => h.selection?.(tabId));
+    localStorage.setItem(key, JSON.stringify([tabId]));
+    expect(h.closeShortcut?.()).toBe(true);
+    expect(close).not.toHaveBeenCalled();
+    localStorage.removeItem(key);
+    await act(async () => { expect(h.closeShortcut?.()).toBe(true); });
+    expect(close).toHaveBeenCalledExactlyOnceWith(sessionId, tabId, { recordClosed: true });
+  } finally {
+    localStorage.removeItem(key);
+    close.mockRestore();
+  }
+});
+
 it('unmounts SidebarTabWindowLayout shell before replying teardown-done', async () => {
   const order: string[] = [];
   h.onShellUnmount = () => order.push('shell-unmounted');

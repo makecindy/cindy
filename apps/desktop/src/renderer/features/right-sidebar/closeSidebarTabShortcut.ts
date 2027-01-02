@@ -21,6 +21,8 @@ export function closeSidebarTabShortcut(
   const tabs = getDisplayedSessionTabs(sessionId, bucket.tabs, DEFAULT_TAB_GROUP);
   const tabId = tabs.find(tab => tab.id === displayedTabId)?.id ?? tabs.find(tab => tab.id === bucket.activeTabId)?.id;
   if (!tabId) return false;
-  if (!isTabPinned(sessionId, tabId)) void closeTab(sessionId, tabId).catch(onError);
+  if (!isTabPinned(sessionId, tabId)) {
+    void closeTab(sessionId, tabId, { recordClosed: true }).catch(onError);
+  }
   return true;
 }
