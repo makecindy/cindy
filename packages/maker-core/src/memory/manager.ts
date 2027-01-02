@@ -310,7 +310,6 @@ export class MakerMemoryManager {
   private poolGeneration = 0;
   private resetInFlight = 0;
   private readonly openingStores = new Map<Database.Database, boolean>();
-  private readonly evictedPendingClose = new Map<Database.Database, { storageDir: string; independent: boolean }>();
   private readonly mergedSubScopes = new Set<string>();
   private readonly mergedAllSubScopesRoots = new Set<string>();
 
@@ -408,14 +407,6 @@ export class MakerMemoryManager {
       }
     }
     this.openingStores.clear();
-    for (const db of this.evictedPendingClose.keys()) {
-      try {
-        db.close();
-      } catch (e) {
-        this.logger.warn('close evicted db failed', { error: String(e) });
-      }
-    }
-    this.evictedPendingClose.clear();
   }
 
   private closeResettableStores(): void {
@@ -436,15 +427,6 @@ export class MakerMemoryManager {
         this.logger.warn('close opening resettable db failed', { error: String(e) });
       }
       this.openingStores.delete(db);
-    }
-    for (const [db, info] of this.evictedPendingClose) {
-      if (info.independent) continue;
-      try {
-        db.close();
-      } catch (e) {
-        this.logger.warn('close evicted resettable db failed', { error: String(e) });
-      }
-      this.evictedPendingClose.delete(db);
     }
   }
 
@@ -754,49 +736,39 @@ export class MakerMemoryManager {
     return store;
   }
 
-  private evictExcessStores(keepKey: string): void {
+  private evictExcessStores(keepKey?: string): void {
     const rawLimit = this.deps.maxOpenStores;
     const limit = typeof rawLimit === 'number' && Number.isFinite(rawLimit) && rawLimit > 0
       ? Math.floor(rawLimit)
       : 32;
     const userKey = localMemoryPathIdentity(normalizeLocalMemoryPath(USER_MEMORY_SCOPE_KEY));
-    const pickVictim = (allowUser: boolean, allowBusy: boolean): string | undefined => {
+    const pickIdleVictim = (allowUser: boolean): string | undefined => {
       for (const [candidate, entry] of this.stores) {
         if (candidate === keepKey) continue;
         if (!allowUser && candidate === userKey) continue;
-        if (!allowBusy && entry.store.isBusy()) continue;
+        if (entry.store.isBusy()) continue;
         return candidate;
       }
       return undefined;
     };
     while (this.stores.size > limit) {
-      const victimKey =
-        pickVictim(false, false) ??
-        pickVictim(true, false) ??
-        pickVictim(false, true) ??
-        pickVictim(true, true);
+      const victimKey = pickIdleVictim(false) ?? pickIdleVictim(true);
       if (victimKey === undefined) break;
       const victim = this.stores.get(victimKey);
       this.stores.delete(victimKey);
       if (victim) {
-        if (!victim.store.isBusy()) {
-          try {
-            victim.db.close();
-          } catch {
-          }
-        } else {
-          this.evictedPendingClose.set(victim.db, {
-            storageDir: victim.storageDir,
-            independent: victim.independent,
-          });
-          victim.store.closeWhenIdle(() => {
-            this.evictedPendingClose.delete(victim.db);
-            try {
-              victim.db.close();
-            } catch {
-            }
-          });
+        try {
+          victim.db.close();
+        } catch {
         }
+      }
+    }
+    if (this.stores.size > limit) {
+      for (const [candidate, entry] of this.stores) {
+        if (candidate === keepKey || !entry.store.isBusy()) continue;
+        entry.store.notifyWhenIdle(() => {
+          this.evictExcessStores();
+        });
       }
     }
   }
@@ -1104,14 +1076,6 @@ export class MakerMemoryManager {
       this.stores.delete(key);
     }
     for (const db of this.openingStores.keys()) if (inside(path.dirname(db.name))) db.close();
-    for (const [db, info] of this.evictedPendingClose) {
-      if (!inside(info.storageDir)) continue;
-      this.evictedPendingClose.delete(db);
-      try {
-        db.close();
-      } catch {
-      }
-    }
   }
 
   hasStore(absWorkdir: string): boolean {

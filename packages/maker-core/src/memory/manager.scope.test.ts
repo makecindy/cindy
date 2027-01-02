@@ -123,9 +123,11 @@ it('defers closing an evicted store sqlite handle until in-flight operations fin
     await manager.getStore(dirB);
     onOwnerCheck = null;
     expect(inFlightOps.length).toBeGreaterThan(0);
+    expect(manager.hasStore(dirA)).toBe(true);
     expect(dbA.open).toBe(true);
     const results = await Promise.all(inFlightOps);
     expect(results.every((hits) => hits.length === 1)).toBe(true);
+    expect(manager.hasStore(dirA)).toBe(false);
     expect(dbA.open).toBe(false);
   } finally {
     await Promise.allSettled(inFlightOps);

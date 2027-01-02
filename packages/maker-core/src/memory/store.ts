@@ -52,7 +52,7 @@ export class MakerMemoryStore {
   private ftsRepairWarned = false;
   private ftsRepair: Promise<MemoryRecord[] | undefined> | null = null;
   private activeOps = 0;
-  private pendingEvictClose: (() => void) | null = null;
+  private pendingIdleCallback: (() => void) | null = null;
   readonly config: MemoryConfig;
 
   constructor(private readonly deps: MakerMemoryStoreDeps) {
@@ -76,16 +76,12 @@ export class MakerMemoryStore {
     return this.activeOps > 0;
   }
 
-  closeWhenIdle(close: () => void): void {
+  notifyWhenIdle(cb: () => void): void {
     if (this.activeOps === 0) {
-      close();
+      cb();
       return;
     }
-    const previous = this.pendingEvictClose;
-    this.pendingEvictClose = () => {
-      previous?.();
-      close();
-    };
+    this.pendingIdleCallback = cb;
   }
 
   private async withActiveOp<T>(fn: () => Promise<T>): Promise<T> {
@@ -94,10 +90,10 @@ export class MakerMemoryStore {
       return await fn();
     } finally {
       this.activeOps -= 1;
-      if (this.activeOps === 0 && this.pendingEvictClose) {
-        const close = this.pendingEvictClose;
-        this.pendingEvictClose = null;
-        close();
+      if (this.activeOps === 0 && this.pendingIdleCallback) {
+        const cb = this.pendingIdleCallback;
+        this.pendingIdleCallback = null;
+        cb();
       }
     }
   }
