@@ -705,3 +705,35 @@ it("drops an ended-activity read that settles after the account switched", async
     expect(fetchMock).not.toHaveBeenCalled();
   } finally { sync.dispose(); }
 });
+
+it.each([
+  ["new activity", { activityId: "next", updateToken: "new-token" }],
+  ["rotated token", { activityId: "live", updateToken: "rotated-token" }],
+])("defers expiry for a stale %s until that identity registration is accepted", async (_label, next) => {
+  vi.useFakeTimers();
+  const opts = { ...options(), recovery: {} };
+  fixture.native.getPushRegistration.mockResolvedValue({
+    ...registration(), activityId: "live", updateToken: "update", isStale: false,
+  });
+  const sync = startActivityPushSync(opts);
+  try {
+    await sync.sync();
+    expect(opts.onRegistered).toHaveBeenLastCalledWith(true);
+
+    fetchMock.mockResolvedValue({ ok: false, status: 503 } as Response);
+    fixture.native.getPushRegistration.mockResolvedValue({
+      ...registration(), ...next, isStale: true,
+    });
+    await sync.sync();
+    await vi.advanceTimersByTimeAsync(25_000);
+    expect(fixture.native.setState).not.toHaveBeenCalled();
+
+    fetchMock.mockResolvedValue({ ok: true, status: 200 } as Response);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(fixture.native.setState).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(19_999);
+    expect(fixture.native.setState).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(fixture.native.setState).toHaveBeenCalledExactlyOnceWith(null);
+  } finally { sync.dispose(); vi.useRealTimers(); }
+});

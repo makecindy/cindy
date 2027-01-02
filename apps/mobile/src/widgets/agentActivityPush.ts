@@ -42,6 +42,7 @@ export interface ActivityRecoveryState {
   failure?: { enabled: boolean; until: number; delay: number };
   pendingRefreshActivity?: string | null;
   identity?: string;
+  acceptedIdentity?: string | null;
   lastRefreshAt?: number;
   wasStale?: boolean;
   contentKey?: string;
@@ -301,7 +302,9 @@ export function startActivityPushSync(options: {
         mobileDebugLog("info", "lifecycle", "activity-recovered");
       recovery.wasStale = isStale === true;
       const expired = effectiveEnabled && isStale === true && hasLiveActivity;
-      const deferExpiryUntilRegistered = !isAndroid && expired && !accepted;
+      const acceptedForIdentity = recovery.acceptedIdentity === identity
+        || (options.initiallyRegistered === true && recovery.acceptedIdentity === undefined);
+      const deferExpiryUntilRegistered = !isAndroid && expired && !acceptedForIdentity;
       if (!deferExpiryUntilRegistered) watchExpiry(registration.activityId, expired);
       const times = {
         confirmedAt: typeof confirmedAt === "number" && Number.isFinite(confirmedAt) ? confirmedAt : null,
@@ -449,7 +452,8 @@ export function startActivityPushSync(options: {
       if (wantsRefresh && recovery.pendingRefreshActivity !== undefined) retryAfter(Math.max(0, refreshAt - Date.now()));
       last = key;
       accepted = sendPut;
-      if (deferExpiryUntilRegistered && accepted) watchExpiry(registration.activityId, true);
+      recovery.acceptedIdentity = sendPut ? identity : null;
+      if (deferExpiryUntilRegistered && sendPut) watchExpiry(registration.activityId, true);
       if (sendPut) registeredOnceForGeneration = captured;
       const registeredWithBackground = sendPut && (isAndroid ? Boolean(normalizedFcmToken || directStream) : !!registration.updateToken);
       mobileDebugLog("info", "lifecycle", "activity-registration", {
