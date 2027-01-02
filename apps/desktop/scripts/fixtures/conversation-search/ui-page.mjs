@@ -32,9 +32,10 @@ export default {
         return [box.x + box.width / 2, box.y + box.height / 2];
       };
       const above = await centerOf(page.locator('[data-row="above"]'));
-      const row = await centerOf(surface);
       const below = await centerOf(page.locator('[data-row="below"]'));
       await collapsed.waitFor();
+      const label = await collapsed.boundingBox();
+      const row = [label.x + 12, label.y + label.height / 2];
       await ui.capture('resting');
       await page.mouse.move(...above);
       await page.mouse.move(...row);

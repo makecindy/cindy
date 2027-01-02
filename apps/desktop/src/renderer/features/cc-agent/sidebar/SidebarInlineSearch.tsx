@@ -110,7 +110,7 @@ export function SidebarInlineSearch({
           </Tip>
         </span>
       )}
-      <div className="flex h-full min-w-0 flex-1 flex-wrap gap-x-2.5 overflow-hidden">
+      <div className="relative flex h-full min-w-0 flex-1 flex-wrap gap-x-2.5 overflow-hidden">
         <input
           ref={inputRef}
           onFocus={search.resume}
@@ -118,15 +118,18 @@ export function SidebarInlineSearch({
           onContextMenu={(event) => event.stopPropagation()}
           value={search.query}
           onChange={(event) => search.setQuery(event.target.value)}
-          placeholder={inputLabel}
+          placeholder={expanded ? inputLabel : undefined}
           aria-label={inputLabel}
-          className={cn(
-            'h-full min-w-0 grow bg-transparent pb-px text-sm leading-none text-[var(--text-primary)] outline-none [field-sizing:content] placeholder-shown:text-ellipsis',
-            expanded
-              ? 'placeholder:text-[var(--text-placeholder)]'
-              : 'placeholder:text-[var(--sidebar-nav-text)]',
-          )}
+          className="h-full min-w-0 grow bg-transparent pb-px text-sm leading-none text-[var(--text-primary)] outline-none [field-sizing:content] placeholder:text-[var(--text-placeholder)] placeholder-shown:text-ellipsis"
         />
+        {!expanded && (
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 flex items-center text-sm font-normal leading-none text-[var(--sidebar-nav-text)]"
+          >
+            {inputLabel}
+          </span>
+        )}
         {expanded && !search.query && searchShortcut ? (
           <span
             aria-hidden="true"
