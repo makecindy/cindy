@@ -245,13 +245,15 @@ describe("reader reading scale integration", () => {
 
   it("scales TextDocumentPreview rows, line numbers, and estimatedItemSize across all 5 tiers and refreshes LegendList on live switch", async () => {
     const sampleLines = ["// 中文与 English", "const n = 42;"];
+    const sampleText = sampleLines.join("\n");
+    const sampleLineNumbers = [999, 1000];
     const renderTxt = async (scale: ReadingScale, mode: "light" | "dark" = "light") => {
       state.themeMode = mode;
       await act(async () => {
         root.render(
           <ThemeOverrideProvider mode={mode}>
             <ReadingScaleContext.Provider value={scale}>
-              <TextDocumentPreview text={sampleLines.join("\n")} lines={sampleLines} lineNumbers={[999, 1000]} />
+              <TextDocumentPreview text={sampleText} lines={sampleLines} lineNumbers={sampleLineNumbers} />
             </ReadingScaleContext.Provider>
           </ThemeOverrideProvider>,
         );
@@ -284,6 +286,11 @@ describe("reader reading scale integration", () => {
 
     await renderTxt("md");
     const extraMd = state.listProps?.extraData;
+    state.renderItemCount = 0;
+    await renderTxt("md");
+    expect(state.listProps?.extraData).toBe(extraMd);
+    expect(state.renderItemCount).toBe(0);
+
     state.renderItemCount = 0;
     await renderTxt("xl");
     expect(state.listProps?.extraData).not.toBe(extraMd);
