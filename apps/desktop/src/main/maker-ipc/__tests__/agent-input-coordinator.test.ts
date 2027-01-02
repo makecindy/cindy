@@ -93,6 +93,7 @@ import {
   taskActionInputEditGuard,
   type PersistedLocalTaskActionAuth,
 } from '../taskActionAuthorization.js';
+import { TaskActionLeaseBook } from '../taskActionLease.js';
 import { isBotCandidateUnavailable } from '../botCandidateRecovery.js';
 import { computeModelGroupSwitchOffer } from '../../model-groups/switchOffer.js';
 import { createSessionRuntimeFallback } from '../sessionRuntimeFallback.js';
@@ -968,6 +969,87 @@ describe('task action dispatch authorization', () => {
     }
     expect(h.onUndispatchedUserTurn).not.toHaveBeenCalled();
   });
+
+  it.each(['first', 'queued', 'expired', 'revoked', 'changed during hook', 'changed after hook'] as const)(
+    'checks task action delivery across a ghost rewrite (%s)', async scenario => {
+      const h = createHarness(), sid = 'rewrite-target';
+      const delivered = vi.fn(), settled = vi.fn(async () => {});
+      let now = 0;
+      const leases = new TaskActionLeaseBook(() => now);
+      leases.open('sender', 'receipt');
+      const validate = vi.fn(() => leases.assertCurrent('sender', 'receipt'));
+      const item = makeSessionBatchItem('original');
+      bindTaskActionInput(sid, item, Object.assign(validate, { onSettled: settled }));
+      h.setScreenUserMessage(async (_id, _text, row) => {
+        if (scenario === 'expired') now += 61 * 60_000;
+        if (scenario === 'revoked') leases.renew('sender', { renew: [], revoke: ['receipt'] });
+        if (scenario === 'changed during hook') row.text = 'unapproved';
+        return {
+          action: 'rewrite', ghostId: 'g', ghostName: 'guard',
+          text: scenario === 'changed during hook' ? 'original' : 'rewritten',
+        };
+      });
+      h.onUserMessageRewritten.mockImplementation((_id, row) => {
+        if (scenario === 'changed after hook') row.text = 'original';
+      });
+      h.onDiscardedQueuedMessage.mockImplementation((_id, row) => { void settleTaskActionInput(row); });
+      h.onDispatchedUserTurn.mockImplementation(async (_id, row) => { await settleTaskActionInput(row); });
+      h.sendToAgent.mockImplementation(async (id, message, _create, opts) => {
+        await opts[MCP_APP_MESSAGE_GUARD]?.();
+        await persistQueuedUserMessage(id, opts);
+        delivered(message);
+        return sendSuccess();
+      });
+      await h.coordinator.ensureQueueRestored(sid);
+      h.setRunning(scenario === 'queued');
+      h.coordinator.enqueue(sid, item, { handoffFirstInput: scenario === 'first' });
+      if (scenario === 'queued') {
+        h.setRunning(false);
+        h.coordinator.onTurnEvent(sid, 'done');
+      }
+      await vi.waitFor(() => expect(settled).toHaveBeenCalledOnce());
+      expect(h.onUserMessageRewritten).toHaveBeenCalledOnce();
+      if (scenario === 'first' || scenario === 'queued') {
+        expect(delivered).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ content: 'rewritten' }));
+        expect(mocks.createMessage.mock.calls[0]?.[1]).toMatchObject({ clientId: 'original', content: 'rewritten' });
+        expect(h.onDiscardedQueuedMessage).not.toHaveBeenCalled();
+      } else {
+        expect(h.onDiscardedQueuedMessage).toHaveBeenCalledOnce();
+        expect(mocks.createMessage).not.toHaveBeenCalled();
+        expect(delivered).not.toHaveBeenCalled();
+      }
+      if (scenario === 'expired' || scenario === 'revoked') expect(validate).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it.each(['valid', 'wrong target', 'wrong client', 'wrong body'] as const)(
+    'checks the original task action before steering a ghost rewrite (%s)', async scenario => {
+      const h = createHarness(), sid = 'steer-target';
+      h.coordinator.enqueue(sid, makeItem('first', 'start'));
+      await flush();
+      const item = makeItem('follow-up', 'original');
+      bindTaskActionInput(scenario === 'wrong target' ? 'other' : sid, item, async () => {});
+      if (scenario === 'wrong client') item.clientId = 'another';
+      if (scenario === 'wrong body') item.text = 'unapproved';
+      h.setScreenUserMessage(async () => ({ action: 'rewrite', ghostId: 'g', ghostName: 'guard', text: 'rewritten' }));
+      const delivered = vi.fn();
+      h.steerToAgent.mockImplementation(async (_id, message, opts) => {
+        await opts?.[MCP_APP_MESSAGE_GUARD]?.();
+        delivered(message);
+      });
+      h.coordinator.enqueue(sid, item);
+      const ok = await h.coordinator.steer(sid, item, { removeFromQueue: true });
+      expect(h.onUserMessageRewritten).toHaveBeenCalledOnce();
+      expect(ok).toBe(scenario === 'valid');
+      if (ok) {
+        expect(delivered).toHaveBeenCalledExactlyOnceWith({ type: 'user', content: 'rewritten' });
+        expect(mocks.createMessage.mock.calls[1]?.[1]).toMatchObject({ clientId: 'follow-up', content: 'rewritten' });
+      } else {
+        expect(delivered).not.toHaveBeenCalled();
+        expect(mocks.createMessage).toHaveBeenCalledOnce();
+      }
+    },
+  );
 
   describe('recovery of an accepted task action turn', () => {
     const TAKEOVER = { error: 'API Error: Connection closed mid-response.', attempt: 1, maxAttempts: 5, sessionTotal: 1 } as const;

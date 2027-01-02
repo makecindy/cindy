@@ -43,6 +43,7 @@ import { assertSharedTaskQueueMutation } from './sharedTaskInput.js';
 import { isKnownOrcaWorkerSession } from './orcaManualInterrupt.js';
 import {
   acceptTaskActionRecoveryCopy,
+  applyGhostMessageRewrite,
   assertTaskActionCurrent,
   bindTaskActionInput,
   combineInputGuards,
@@ -219,7 +220,6 @@ import {
   projectionRetryText,
   isPriorHeldInput,
   queueRowAtFront,
-  rewriteQueuedMessageText,
   sanitizeQueuedMessageForPersistence,
   updateQueuedMessageContent,
   updateQueuedMessageText,
@@ -4811,15 +4811,7 @@ export class AgentInputCoordinator {
       }
       if (verdict.action === 'rewrite') {
         const originalText = item.text;
-        const rewritten = rewriteQueuedMessageText(item, verdict.text);
-        Object.assign(item, rewritten);
-        if (!rewritten.manualMergeSections) delete item.manualMergeSections;
-        if (!rewritten.sessionRefs) delete item.sessionRefs;
-        if (!rewritten.trustedSessionReferenceContexts) delete item.trustedSessionReferenceContexts;
-        if (!rewritten.sessionReferencesRequireTrustedSnapshot) {
-          delete item.sessionReferencesRequireTrustedSnapshot;
-        }
-        delete item.agentReferences;
+        applyGhostMessageRewrite(sessionId, item, verdict.text);
         this.deps.onUserMessageRewritten?.(sessionId, item, {
           ghostId: verdict.ghostId,
           ghostName: verdict.ghostName,
@@ -9952,17 +9944,8 @@ export class AgentInputCoordinator {
           }
           if (verdict.action === 'rewrite') {
             const originalText = item.text;
-            const rewritten = rewriteQueuedMessageText(item, verdict.text);
-            Object.assign(item, rewritten);
-            if (!rewritten.manualMergeSections) delete item.manualMergeSections;
+            applyGhostMessageRewrite(sessionId, item, verdict.text);
             this.localSessionReconnectTargets.delete(item);
-            if (!rewritten.sessionRefs) delete item.sessionRefs;
-            if (!rewritten.trustedSessionReferenceContexts)
-              delete item.trustedSessionReferenceContexts;
-            if (!rewritten.sessionReferencesRequireTrustedSnapshot) {
-              delete item.sessionReferencesRequireTrustedSnapshot;
-            }
-            delete item.agentReferences;
             revokeTrustedDesktopQueuedOrigin(item);
             this.deps.onUserMessageRewritten?.(sessionId, item, {
               ghostId: verdict.ghostId,

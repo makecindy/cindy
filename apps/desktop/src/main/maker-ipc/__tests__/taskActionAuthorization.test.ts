@@ -15,6 +15,7 @@ import {
   admitPluginTaskAction,
   assertTaskActionCurrent,
   admitTaskAction,
+  applyGhostMessageRewrite,
   TaskActionAuthorizationError,
   bindTaskActionInput,
   copyLocalTaskActionDeliveryBaseline,
@@ -24,6 +25,7 @@ import {
   getConfirmationAttachments,
   localTaskActionAuthDigest,
   readPersistedLocalTaskActionAuth,
+  restoreLocalTaskActionAuth,
   settleTaskActionInput,
   notifyRecordedTaskActionDispatchRejected,
   taskActionInputGuard,
@@ -1459,6 +1461,29 @@ describe('independent Desktop tool invocation', () => {
 });
 
 describe('restorable local task action delivery authorization', () => {
+  it('binds a ghost rewrite to the original sender and only refreshes a valid local snapshot', async () => {
+    const h = desktopFixture('private');
+    const item = input();
+    await withToolCallAuthority(h.authorize, call('send_to_session'), async () => {
+      bindTaskActionInput('target', item);
+    });
+    const previous = readPersistedLocalTaskActionAuth('target', item);
+    expect(previous).toBeDefined();
+    applyGhostMessageRewrite('target', item, 'First rewrite');
+    const auth = readPersistedLocalTaskActionAuth('target', item);
+    expect(auth).toMatchObject({ senderSessionId: 'companion', senderBotId: 'bot' });
+    const snapshot = JSON.parse(JSON.stringify(item)) as AgentInputQueuedMessage;
+    expect(restoreLocalTaskActionAuth('target', snapshot, auth)).toEqual(auth);
+    expect(restoreLocalTaskActionAuth('target', snapshot, previous)).toBeUndefined();
+    expect(restoreLocalTaskActionAuth('other', snapshot, auth)).toBeUndefined();
+    await expect(taskActionInputGuard('target', item)!()).resolves.toBeUndefined();
+    item.silent = true;
+    applyGhostMessageRewrite('target', item, 'Second rewrite');
+    expect(readPersistedLocalTaskActionAuth('target', item)).toBeUndefined();
+    h.caller.status = 'deleted';
+    await expect(taskActionInputGuard('target', item)!()).rejects.toThrow('TASK_ACTION_AUTHORIZATION_EXPIRED');
+  });
+
   it('captures local baseline for non-group desktop sessions and re-verifies against live DB across restarts', async () => {
     const h = desktopFixture('automatic');
     h.caller.role = 'canonical';
