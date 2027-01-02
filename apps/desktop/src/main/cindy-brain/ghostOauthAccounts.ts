@@ -310,8 +310,13 @@ export class GhostOauthAccountManager {
     const read = this.deps.vault.readStrict ?? this.deps.vault.read;
     const secretKeyName = clientSecretKey(secretKey);
     const needsSecretRemoval = clientSecret === undefined || clientSecret.length === 0;
-    const previousSecret = needsSecretRemoval ? this.deps.vault.read(instanceKey, secretKeyName) : null;
+    let previousSecret: string | null = null;
     if (needsSecretRemoval) {
+      try {
+        previousSecret = read(instanceKey, secretKeyName);
+      } catch {
+        return false;
+      }
       this.deps.vault.remove(instanceKey, secretKeyName);
       if (read(instanceKey, secretKeyName) !== null) return false;
     }
