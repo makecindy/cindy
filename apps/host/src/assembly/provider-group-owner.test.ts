@@ -5,6 +5,8 @@ import path from 'node:path';
 import test from 'node:test';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
+import { PROVIDER_GROUP_REMOTE_CHANNEL } from '@cindy/device-link';
+import { runDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
 import { commitVolatileAppSession, getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.js';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
@@ -930,4 +932,161 @@ test('owner.close drains in-flight execution concurrently with wired.close inste
   await assert.rejects(pending, /Provider execution authority unavailable/);
   assert.equal(observedBundleClosed, true);
   assert.deepEqual(calls, ['wrap', 'in-flight entered', 'bundle closed', 'in-flight exited', 'facts close', 'base facts close', 'accounts close']);
+});
+
+test('owner remote assembly rejects multi-part usage-part on first chunk when partyUsage is absent or null', async t => {
+  const clock = manualTimers();
+  const profileDir = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'provider-group-usage-shortcircuit-'));
+  configureAppDataDir(profileDir);
+  configureUserDataDir(profileDir);
+  commitVolatileAppSession('cloud', 'owner-usage-shortcircuit');
+  const dbPath = path.join(profileDir, 'usage-shortcircuit.sqlite');
+  const handle = new Database(dbPath);
+  const db = drizzle(handle, { schema });
+  const client = createDbClientForHandle({ db: handle, drizzle: db });
+  setCurrentDbClient(client, 'owner-usage-shortcircuit');
+  t.after(() => {
+    clearCurrentDbClient(client);
+    handle.close();
+    commitVolatileAppSession('signed-out', null);
+    fs.rmSync(profileDir, { recursive: true, force: true });
+  });
+
+  const runCase = async (
+    partyUsage?: () => { acceptReport: (controller: string, report: unknown, admit: () => void) => Promise<boolean> } | null,
+    afterFirstRefusal?: () => void,
+    afterAccepted?: () => void,
+  ) => {
+    const store = createHostProviderGroupStore(clock.timers);
+    const lease = { profile: profileDir, assertCurrent() {} };
+    const confirmations = createHostConfirmations({ current: () => true });
+    t.after(() => confirmations.close());
+    const localProvider = {
+      id: 'anthropic', name: 'Claude', source: 'builtin', auth: { method: 'oauth', native: 'claude' },
+      agents: ['claude-code'], connected: true, remoteInvocationEnabled: true,
+      models: { 'claude-code': [{ id: 'claude-test', name: 'Test', contextWindow: 200_000, efforts: [], defaultEffort: null }] },
+      routing: { 'claude-code': {} },
+    };
+    const services = Object.assign(ownerServices(profileDir), {
+      sessionControlAdmission: { current: () => lease, issue: () => lease, assertCurrent() {} } as never,
+      taskWriteAdmission: {
+        readOwnerStamp: () => getActiveDataOwnerPushStamp(),
+        isOwnerBoundaryPending: () => false,
+        profileHoldGeneration: () => 0,
+        assertWritable() {},
+      },
+      inputQueue: {
+        isHeldForDesktop: () => false,
+        isTurnRunning: () => false,
+        isTurnRecovering: () => false,
+        orcaCoordinator: () => ({
+          isExecutionPaused: () => false,
+          ownsCompanionProviderGroupInput: () => false,
+          scheduledQuotaOrigin: () => null,
+        }),
+      },
+      eventHub: createEventHub(),
+      ownerConfirmations: confirmations,
+      providerConfig: { readKey: () => null } as never,
+      listProviders: (async () => ({ providers: [localProvider] })) as never,
+      runtime: { owner: 'owner-usage-shortcircuit' } as never,
+    });
+    const deviceLink = {
+      getSelfDeviceId: () => 'here',
+      getRemoteLinkCloseEpoch: () => 0,
+      onRemoteLinkClosed: () => () => {},
+      onRemotePushChannel: () => () => {},
+      readDeviceLinkSettings: () => ({ agentNetOnlyEncrypted: false }),
+      listAccountDevices: async () => ({ devices: [] }),
+      remoteControlAccess: () => ({ allowed: true }),
+      remoteAgentTurnRunningProviders: () => [] as string[],
+      settingsRevocation: {
+        epoch: () => 0,
+        isControllerRevoked: () => false,
+        onChange: () => () => {},
+        capture: (target: unknown) => ({ state: 'current' as const, target, epoch: 0 }),
+        assertCurrent() {},
+      },
+      captureRemoteAgentAccess: () => () => {},
+      invokeRemoteWorker: async () => null,
+    };
+    const owner = wireHostProviderGroupOwner(services, store, {
+      codexRuntime: () => null,
+      fastPolicies: () => quietFastPolicies,
+      nativeHistoryLink: () => null,
+      deviceLink: () => deviceLink as never,
+      isProfileHeld: () => false,
+      isMakerTurnRunning: () => false,
+      isRemoteProviderInvocationAllowed: () => true,
+      hostUsageService: () => null,
+      withAvailabilityPolicyMutation: async (_providerId, work) => work(),
+      executionGate: OPEN_EXECUTION_GATE,
+      executionPrerequisites: { acquireAccount: () => null, sessionSwitch: () => null },
+      ...(partyUsage ? { partyUsage: partyUsage as never } : {}),
+    });
+    try {
+      assert.ok(owner.providerGroup(), 'bundle must open before remote usage check');
+      const part = {
+        action: 'usage-part',
+        seq: 1,
+        sinceDay: null,
+        total: 2,
+        offset: 0,
+        rows: [['2027-01-01', 'anthropic', 'device:peer-dev:anthropic', 'claude-code', 'claude-test', 1, 10, 5, 0, 0, 0, 1_766_000_000_000]],
+      };
+      await assert.rejects(
+        runDeviceLinkInvokeContext(
+          { channel: PROVIDER_GROUP_REMOTE_CHANNEL, controllerDeviceId: 'peer-dev' },
+          () => store.remote.handler.handle('peer-dev', part),
+        ),
+        /UNSUPPORTED_CAPABILITY/,
+      );
+      if (afterFirstRefusal) {
+        afterFirstRefusal();
+        const accepted = await runDeviceLinkInvokeContext(
+          { channel: PROVIDER_GROUP_REMOTE_CHANNEL, controllerDeviceId: 'peer-dev' },
+          () => store.remote.handler.handle('peer-dev', {
+            action: 'usage',
+            seq: 2,
+            sinceDay: null,
+            rows: part.rows,
+          }),
+        );
+        assert.deepEqual(accepted, {});
+      }
+      if (afterAccepted) {
+        afterAccepted();
+        await assert.rejects(
+          runDeviceLinkInvokeContext(
+            { channel: PROVIDER_GROUP_REMOTE_CHANNEL, controllerDeviceId: 'peer-dev' },
+            () => store.remote.handler.handle('peer-dev', { ...part, seq: 3 }),
+          ),
+          /UNSUPPORTED_CAPABILITY/,
+        );
+      }
+    } finally {
+      await owner.close();
+    }
+  };
+
+  await runCase(undefined);
+  await runCase(() => null);
+  let writer: { acceptReport: (controller: string, report: unknown, admit: () => void) => Promise<boolean> } | null = null;
+  let acceptedCount = 0;
+  await runCase(
+    () => writer,
+    () => {
+      writer = {
+        async acceptReport(_controller, _report, admit) {
+          admit();
+          acceptedCount += 1;
+          return true;
+        },
+      };
+    },
+    () => {
+      writer = null;
+    },
+  );
+  assert.equal(acceptedCount, 1);
 });
