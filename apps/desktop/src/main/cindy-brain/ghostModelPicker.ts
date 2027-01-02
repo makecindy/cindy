@@ -229,6 +229,7 @@ export class GhostModelPicker {
       getGhost(id: string): InstalledGhost | null;
       installation(id: string): string | null;
       target(ghostId: string, mobilePageId?: string): PluginModelPickerTarget | null;
+      supportsRouteTaskEffort?: boolean;
       available(route: PluginModelPickerRoute): Promise<boolean>;
       listLocalDecisionModels?(): PluginDecisionModelPickerItem[];
       listRemoteDecisionModels?(agentDeviceId?: string): Promise<PluginDecisionModelPickerItem[]>;
@@ -285,6 +286,7 @@ export class GhostModelPicker {
       return fail('UNAVAILABLE', 'Update Cindy on the controller to edit a remote model selection');
     const requestCurrent = () => current() && (target.isCurrent?.() ?? true);
     const request: PluginModelPickerRequest = {
+      ...(this.deps.supportsRouteTaskEffort ? { supportsRouteTaskEffort: true as const } : {}),
       requestId: randomUUID(),
       ghostId,
       ghostName: ghost.manifest.name,

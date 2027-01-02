@@ -73,10 +73,12 @@ if (selected.ok) {
 }
 ```
 
-成功：`{ok:true,route:{agentKind,providerId,model,effort,fastMode,agentDeviceId?,modelGroup?}}`。
-用户选的是智能路由（包括合并了整个供应商的路由）时带 `modelGroup`（路由 id），其余字段是路由此刻选中的来源，
-也是路由被删或暂时选不出来源时的回落；`agentKind` 可能是插件引擎 `acp`。原样保存并交给 `cindy.tasks`：
-新建任务由路由选来源并纳入它的托管，续用同一路由的任务不再重新选。无参 `/agent-models` 的可选 `modelGroups`
+成功：`{ok:true,route:{agentKind,providerId,model,effort,fastMode,agentDeviceId?,modelGroup?,routeTaskEffort?}}`。
+用户选的是智能路由（包括合并了整个供应商的路由）时带 `modelGroup`（路由 id）。
+支持单次强度选择的桌面端还会用可选的 `routeTaskEffort` 记录用户为这次任务指定的档位。跟随路由时省略它。
+`effort` 仍是选中来源实际支持的档位，可能与 `routeTaskEffort` 不同。不要用它推断用户是否指定了强度。
+路由被删或暂时选不出来源时，Host 会回落到上次选中的具体模型、来源、强度和速度。`agentKind` 可能是插件引擎 `acp`。
+请原样保存并交给 `cindy.tasks`。新建任务时路由会重新选来源并托管任务，续用同一路由的任务不再重新选。无参 `/agent-models` 的可选 `modelGroups`
 列出用户自建的路由（`id`、`name` 等，仅作展示）；合并供应商的路由不在其中，按它代表的模型名显示。
 `allowRemote:true` 显式开启同账号电脑与供应商分享；未传时保持本机选择，远程答案也会被拒绝。
 `agentDeviceId` 相对插件执行电脑；省略表示该电脑，`share:<shareId>` 表示其收到的供应商分享。

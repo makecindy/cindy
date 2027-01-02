@@ -1,3 +1,5 @@
+import assert from 'node:assert/strict';
+
 export default {
   name: 'plugin-model-picker',
   entry: './fixture.tsx',
@@ -24,6 +26,8 @@ export default {
       about: 'Plugin picker in a narrow viewport',
       viewport: { width: 360, height: 740 },
     },
+    'route-effort': { about: 'Set and reset a per-task effort on a selected smart route in the plugin dialog' },
+    'page-popover-route-effort': { about: 'Choose a route and effort in one step from a plugin page' },
     'page-popover': { about: 'Plugin page button opens the real Host popover' },
     'page-popover-narrow': {
       about: 'Host popover in a narrow plugin panel',
@@ -39,10 +43,43 @@ export default {
     await page
       .getByRole('listbox', { name: await ui.t('newChat.modelSelector.modelListAria') })
       .waitFor();
+    if (ui.case.endsWith('route-effort')) {
+      const row = page.locator('[data-model-group="route:writing"]');
+      if (!(await row.isVisible())) await page.locator('[data-rail-item="model-groups"]').click();
+      await row.waitFor();
+      const button = row.locator('[data-model-group-row-effort]');
+      if (ui.role === 'before' && !(await button.count())) {
+        await ui.capture('route-effort');
+        return;
+      }
+      await button.click();
+      const slider = page.locator('[data-effort-quick-menu]').getByRole('slider');
+      await slider.waitFor();
+      await ui.capture('route-effort');
+      await slider.press('ArrowRight');
+      if (ui.case.startsWith('page-popover')) {
+        await page.waitForFunction(() => window.pickedPluginRoute);
+        assert.deepEqual(await page.evaluate(() => window.pickedPluginRoute), {
+          agentKind: 'codex', providerId: 'example', model: 'demo', modelGroup: 'writing',
+          effort: 'high', routeTaskEffort: 'high', fastMode: false,
+        });
+      } else {
+        const reset = page.locator('[data-effort-quick-reset]');
+        await reset.waitFor();
+        assert.equal((await button.innerText()).trim(), await ui.t('effortLevels.high'));
+        await ui.capture('route-effort-changed');
+        await reset.click();
+        await reset.waitFor({ state: 'hidden' });
+        assert.equal((await button.innerText()).trim(), await ui.t('effortLevels.medium'));
+      }
+      return;
+    }
     await page.getByText('Demo Model').first().waitFor();
     await ui.capture('picker');
     if (ui.case.startsWith('card-')) {
-      await page.locator('[data-row-customize]').first().click();
+      const model = page.locator('[data-unified-anchor]').filter({ hasText: 'Demo Model' }).first();
+      await model.hover();
+      await model.locator('[data-row-customize]').click();
       const flyout = page.getByTestId('unified-model-config-flyout');
       await flyout.waitFor();
       await ui.capture('configuration');

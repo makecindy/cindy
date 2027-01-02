@@ -9,6 +9,23 @@ import { createGhostPageBridge } from '../../../shared/ghostPageBridge.js';
 import { ensurePluginTaskApproval } from '../taskCapability.js';
 
 describe('plugin task pipe', () => {
+  it('forwards explicit smart route effort only with a valid group and level', async () => {
+    const handler = vi.fn(async () => ({}));
+    const page = createGhostPageBridge({ ping: async () => ({ ok: true, id: 'p' }),
+      send: payload => handlePluginTaskRequest('p', payload, { getGhost: () => ghost, handler, isCurrent: () => true }) });
+    const route = { agentKind: 'codex', providerId: 'openai', model: 'demo', effort: 'high', fastMode: false, modelGroup: 'writing' };
+    const request = { title: 'Writing', requestKey: 'test', route: { ...route, routeTaskEffort: 'xhigh' } };
+    await page.api.tasks.create!(request);
+    expect(handler).toHaveBeenCalledExactlyOnceWith('p', { type: 'tasks-request', kind: 'create', ...request });
+    for (const patch of [{ modelGroup: undefined }, { modelGroup: ' ' }, { routeTaskEffort: 'unknown' },
+      { routeTaskEffort: true }, { agentDeviceId: 'local' }, { unexpected: true }]) {
+      await expect(page.api.tasks.create!({ ...request, route: { ...request.route, ...patch } }))
+        .rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+    }
+    expect(handler).toHaveBeenCalledOnce();
+    expect(validPluginTaskRequest({ type: 'tasks-request', kind: 'create', ...request, route })).toBe(true);
+  });
+
   it('routes binding discovery and candidate reports by caller identity and rejects injected grants', async () => {
     const handler = vi.fn(async () => []);
     const bridge = createGhostPageBridge({ ping: async () => ({ ok: true, id: 'p' }),
