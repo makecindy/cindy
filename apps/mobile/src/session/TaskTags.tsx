@@ -8,7 +8,7 @@ import {
   useCallback,
   type ReactNode,
 } from 'react';
-import { Pressable, useWindowDimensions, ScrollView, View } from 'react-native';
+import { Platform, Pressable, useWindowDimensions, ScrollView, View } from 'react-native';
 import { Gesture, GestureDetector } from '@/platform/gestureHandler';
 import Animated, {
   runOnJS,
@@ -369,8 +369,11 @@ export function TaskTagsPanel({
   const motion = useSharedValue({ from: -1, count: 0 });
   const dragY = useSharedValue(0);
   const dragScroll = useSharedValue(0);
-  const { height: windowHeight } = useWindowDimensions();
+  const { height: windowHeight, width: windowWidth } = useWindowDimensions();
   const insets = useSafeAreaInsets();
+  const androidDragViewport = Platform.OS === 'android'
+    ? `${windowWidth}:${windowHeight}:${insets.top}:${insets.bottom}`
+    : null;
   const [viewportHeight, setViewportHeight] = useState(0);
   const [contentHeight, setContentHeight] = useState(0);
   const [scrollY, setScrollY] = useState(0);
@@ -382,8 +385,10 @@ export function TaskTagsPanel({
   const nameInput = useRef<TextInputInstance>(null);
   const viewportRef = useRef<ViewInstance>(null);
   const scrollOffset = useRef(0);
+  const dragSequence = useRef(0);
   const drag = useRef<{
     id: string;
+    sequence: number;
     from: number;
     to: number;
     expectedOrder: string[];
@@ -411,7 +416,7 @@ export function TaskTagsPanel({
       drag.current = null;
       cancelAnimation(dragY);
     };
-  }, [tags, target, expanded, blocked]);
+  }, [tags, target, expanded, blocked, androidDragViewport]);
   useEffect(() => {
     scrollOffset.current = 0;
     setScrollY(0);
@@ -626,8 +631,9 @@ export function TaskTagsPanel({
     if (busy || blocked) return;
     const expectedOrder = tags.map((tag) => tag.id);
     const from = expectedOrder.indexOf(tagId);
-    drag.current = {
+    const active = {
       id: tagId,
+      sequence: ++dragSequence.current,
       from,
       to: from,
       expectedOrder,
@@ -637,14 +643,15 @@ export function TaskTagsPanel({
       top: 0,
       height: 0,
     };
+    drag.current = active;
     setDraggedId(tagId);
     motion.value = { from, count: expectedOrder.length };
     dragY.value = 0;
     dragScroll.value = 0;
     viewportRef.current?.measureInWindow((_x, y, _width, height) => {
-      if (drag.current) {
-        drag.current.top = y;
-        drag.current.height = height;
+      if (drag.current === active) {
+        active.top = y;
+        active.height = height;
       }
     });
     dragFrame.current = requestAnimationFrame(trackDrag);
@@ -676,12 +683,13 @@ export function TaskTagsPanel({
       (active.to - active.from) * 44 - dragScroll.value,
       { duration: motionDuration.fast, easing: Easing.bezier(...motionEasing.move), reduceMotion: ReduceMotion.System },
       (finished) => {
-        if (finished) runOnJS(commitDrop)(active.id, active.to, active.expectedOrder);
+        if (finished) runOnJS(commitDrop)(active.id, active.to, active.expectedOrder, active.sequence);
       },
     );
   }
-  function commitDrop(id: string, to: number, expectedOrder: string[]) {
-    if (drag.current?.id !== id || blocked) {
+  function commitDrop(id: string, to: number, expectedOrder: string[], sequence: number) {
+    if (drag.current?.sequence !== sequence) return;
+    if (blocked) {
       cancelDrag();
       return;
     }
