@@ -122,6 +122,11 @@ vi.mock('../BotChannelsPage', () => ({
     <div data-testid="bot-channels-page">{bot.id}</div>
   ),
 }));
+vi.mock('../BotWallpaperSettings', () => ({
+  BotWallpaperSettings: ({ companionKey }: { companionKey: string }) => (
+    <div data-testid="bot-wallpaper-settings">{companionKey}</div>
+  ),
+}));
 vi.mock('@/hooks/useModelRouteDevices', () => ({
   useModelRouteDevices: () => ({ devices: [], leadAgentDeviceId: null }),
 }));
@@ -314,6 +319,24 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers();
   cleanup();
+});
+
+it('opens work rules and retains the wallpaper settings entry for a project teammate', async () => {
+  const openWorkRules = vi.fn(async () => {});
+  render(
+    <BotSettings
+      bot={bot({ capabilities: capabilities({ projectMode: true }) })}
+      onBack={vi.fn()}
+      onOpenSession={vi.fn()}
+      onOpenWorkRules={openWorkRules}
+    />,
+    { wrapper: ConfirmDialogProvider },
+  );
+
+  fireEvent.click(screen.getByRole('button', { name: /bots\.profile\.workRules/ }));
+  expect(openWorkRules).toHaveBeenCalledOnce();
+  fireEvent.click(screen.getByRole('button', { name: 'bots.wallpaper.title' }));
+  expect((await screen.findByTestId('bot-wallpaper-settings')).textContent).toBe('bot-1');
 });
 
 it('retains a long original and draft, offers full copy, and resumes saving after correction', async () => {
