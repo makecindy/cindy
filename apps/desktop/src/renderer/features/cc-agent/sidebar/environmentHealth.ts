@@ -349,7 +349,6 @@ export function buildEnvironmentHealthAlerts(
         : null;
     for (const run of scheduleRuns) {
       if (run.status !== 'failed' || !isMissedOnceRunId(run.runId)) continue;
-      // An archived task never reaches Pending, so the strip asks in its place.
       if (run.sessionId && !(scheduleSessionById?.get(run.sessionId)?.archived)) continue;
       const plannedAt = run.firedAt ?? 0;
       alerts.push({
