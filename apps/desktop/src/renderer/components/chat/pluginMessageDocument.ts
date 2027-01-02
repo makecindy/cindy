@@ -1,4 +1,6 @@
+import type { Element, ElementContent, Root as HastRoot, RootContent as HastRootContent } from 'hast';
 import type { Nodes, Parent, PhrasingContent, Root, RootContent } from 'mdast';
+import rehypeSlug from 'rehype-slug';
 import type { Plugin } from 'unified';
 import { isCarouselFenceLanguage } from '@cindy/maker-shared/markdown-carousel';
 import type { PluginMessageBlock, PluginMessageSpan, PluginMessageItem } from '../../../shared/pluginUi';
@@ -48,6 +50,18 @@ function readable(node: PhrasingContent): string {
       if (node.data?.hProperties?.['data-bare-path'] !== undefined) return '';
       return node.children.map(readable).join('');
     default: return 'children' in node ? node.children.map(readable).join('') : '';
+  }
+}
+
+function headingSlugText(node: PhrasingContent): string {
+  switch (node.type) {
+    case 'text':
+    case 'inlineCode':
+    case 'inlineMath': return node.value;
+    case 'image':
+    case 'imageReference':
+    case 'break': return '';
+    default: return 'children' in node ? node.children.map(headingSlugText).join('') : '';
   }
 }
 
@@ -122,6 +136,26 @@ function insertInline(block: InlineBlock, id: string, positions: ReadonlySet<Pos
   block.children = split(block.children);
 }
 
+const ORIGINAL_HEADING = 'data-cindy-original-heading';
+const runRehypeSlug = (rehypeSlug as unknown as () => (tree: HastRoot) => void);
+
+export const rehypeSlugWithOriginalHeadings: Plugin<[], HastRoot> = () => {
+  const slug = runRehypeSlug();
+  return tree => {
+    const replaced: Array<[Element, ElementContent[]]> = [];
+    const mark = (node: HastRoot | HastRootContent | ElementContent) => {
+      if (node.type === 'element' && node.properties[ORIGINAL_HEADING] !== undefined) {
+        replaced.push([node, node.children]);
+        node.children = [{ type: 'text', value: String(node.properties[ORIGINAL_HEADING]) }];
+        delete node.properties[ORIGINAL_HEADING];
+      } else if ('children' in node) node.children.forEach(mark);
+    };
+    mark(tree);
+    slug(tree);
+    for (const [heading, children] of replaced) heading.children = children;
+  };
+};
+
 export const remarkMessageSlots: Plugin<[number, MessageLayout], Root> = (part, layout) => tree => {
   walkBlocks(tree, part, (node, parent, id) => {
     const positions = layout.get(id) ?? layout.get('*');
@@ -131,6 +165,10 @@ export const remarkMessageSlots: Plugin<[number, MessageLayout], Root> = (part, 
         if (node.type === 'tableCell') {
           node.data ??= {};
           node.data.hProperties = { ...node.data.hProperties, 'data-cindy-original-cell': node.children.map(tableCellCopyText).join('') };
+        }
+        if (node.type === 'heading') {
+          node.data ??= {};
+          node.data.hProperties = { ...node.data.hProperties, [ORIGINAL_HEADING]: node.children.map(headingSlugText).join('') };
         }
         node.children = [slot(id, 'replace')];
       } else insertInline(node, id, positions);

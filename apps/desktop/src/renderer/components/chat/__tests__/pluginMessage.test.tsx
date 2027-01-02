@@ -134,6 +134,25 @@ it('rejects unclicked replacements, lets Cindy restore the reply and ignores lat
   expect(protectedSurface.snapshot().size).toBe(0);
 });
 
+it('keeps the original heading anchors when a transform replaces heading text', async () => {
+  const content = '# Release notes\n\nBody\n\n## Release notes\n\n### `code` title\n\nMore';
+  const surface = new PluginMessageSurface('s', 'm', content, () => readMessageBlocks(content, true), true);
+  const { container } = mounted(surface, content);
+  const ids = () => Array.from(container.querySelectorAll('h1, h2, h3'), heading => heading.id);
+  const original = ids();
+  expect(original).toEqual(['release-notes', 'release-notes-1', 'code-title']);
+  const action = entry('transform');
+  const { version, blocks } = await surface.prepare(action);
+  const headings = blocks.filter(block => block.kind === 'heading');
+  await act(() => surface.publish(action, {
+    version,
+    items: headings.map(({ id }) => ({ block: id, position: 'replace' as const, text: 'Changed' })),
+  }, new AbortController().signal));
+  expect(screen.getAllByText('Changed')).toHaveLength(3);
+  expect(container.querySelector('[data-cindy-original-heading]')).toBeNull();
+  expect(ids()).toEqual(original);
+});
+
 function competingTransforms() {
   const surface = new PluginMessageSurface('s', 'm', text, () => readMessageBlocks(text, true), true);
   const a = entry('transform');

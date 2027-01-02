@@ -26,7 +26,7 @@ import { unified } from 'unified';
 import remarkParse from 'remark-parse';
 import type { Root as MarkdownRoot } from 'mdast';
 import { MessageLayoutContext, MessageSpan } from '@/cindy-brain/PluginMessageSurface';
-import { collectMessageBlocks, remarkMessageSlots } from './pluginMessageDocument';
+import { collectMessageBlocks, rehypeSlugWithOriginalHeadings, remarkMessageSlots } from './pluginMessageDocument';
 import type { PluginMessageBlock } from '../../../shared/pluginUi';
 import remarkGfm from 'remark-gfm';
 import remarkFastLabelEnd from './remarkFastLabelEnd';
@@ -46,7 +46,6 @@ import {
 } from './rehypeHighlightShared';
 import { useViewportCodeHighlight } from './viewportCodeHighlight';
 import rehypeKatex from 'rehype-katex';
-import rehypeSlug from 'rehype-slug';
 import 'katex/dist/katex.min.css';
 import remarkTruncateCjkUrls from './remarkTruncateCjkUrls';
 import remarkStrictInlineMath from './remarkStrictInlineMath';
@@ -265,7 +264,7 @@ export const REMARK_PLUGINS_PRIVILEGED: PluggableList = [
   remarkPreserveRawLocalDestinations,
 ];
 const REHYPE_PLUGINS: PluggableList = [
-  rehypeSlug,
+  rehypeSlugWithOriginalHeadings,
   [rehypeKatex, { strict: 'ignore', errorColor: 'inherit' }],
   rehypeMathBlockMarker,
   rehypeHighlightShared,
@@ -273,7 +272,7 @@ const REHYPE_PLUGINS: PluggableList = [
 ];
 
 const STREAMING_REHYPE_PLUGINS: PluggableList = REHYPE_PLUGINS.map((plugin) => {
-  if (plugin === rehypeSlug) return rehypeMarkHeadingSlugText;
+  if (plugin === rehypeSlugWithOriginalHeadings) return rehypeMarkHeadingSlugText;
   return plugin === rehypeHighlightShared ? rehypeHighlightStreaming : plugin;
 });
 const REPAIRED_FENCE_PLUGINS: PluggableList = STREAMING_REHYPE_PLUGINS.map((plugin) =>
