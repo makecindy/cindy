@@ -825,12 +825,21 @@ class ChatNotificationLifecycleTest {
     assertEquals(1, closes)
 
     handleChatSocketError(
-      errCode = "TOKEN_EXPIRED",
+      errCode = resolveChatSocketErrorCode(nestedCode = "TOKEN_EXPIRED", topLevelCode = ""),
       token = "tok-a",
       onAuthFailure = { authFailures.add(it) },
       closeForReconnect = { closes += 1 },
     )
     assertEquals(listOf("tok-a"), authFailures)
     assertEquals(2, closes)
+
+    handleChatSocketError(
+      errCode = resolveChatSocketErrorCode(nestedCode = null, topLevelCode = "INVALID_TOKEN"),
+      token = "tok-b",
+      onAuthFailure = { authFailures.add(it) },
+      closeForReconnect = { closes += 1 },
+    )
+    assertEquals(listOf("tok-a", "tok-b"), authFailures)
+    assertEquals(3, closes)
   }
 }

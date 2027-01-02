@@ -259,7 +259,10 @@ class ChatConnectionService : Service() {
                 } else closeForReconnect(ws, connection)
               }
               "error" -> {
-                val errCode = frame.optJSONObject("error")?.optString("code") ?: ""
+                val errCode = resolveChatSocketErrorCode(
+                  nestedCode = frame.optJSONObject("error")?.optString("code"),
+                  topLevelCode = frame.optString("code"),
+                )
                 handleChatSocketError(
                   errCode = errCode,
                   token = config.token,
