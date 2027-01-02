@@ -1794,6 +1794,109 @@ describe('runSessionCreateAndEnqueue', () => {
     });
     await expect(runSessionCreateAndEnqueue(request, probeFailPorts)).rejects.toThrow('create failed');
     expect(probeFailUnbind).not.toHaveBeenCalled();
+
+    let bindAttempts = 0;
+    const retryBindDispatch = vi.fn(async (channel: string) => {
+      if (channel === 'model-groups:resolve') return route;
+      if (channel === 'model-groups:bind-session') {
+        bindAttempts += 1;
+        if (bindAttempts === 1) throw new Error('prebind transient error');
+        return { ok: true };
+      }
+      if (channel === 'model-groups:commit') return { ok: true };
+      if (channel === 'maker:create-session') {
+        return {
+          workDir: '/workspace/repo',
+          session: {
+            id: 'session-retry-bind-rollback',
+            status: 'active',
+            agentKind: 'acp',
+            model: 'dsh-v1',
+            workingDir: '/workspace/repo',
+          },
+        };
+      }
+      if (channel === 'maker:input:enqueue') {
+        throw new Error('original enqueue failure');
+      }
+      return { ok: true };
+    });
+    const retryBindDelete = vi.fn(async () => true);
+    const retryBindPorts = createDispatchBackedSessionCreateAndEnqueuePorts({
+      modelGroupNoteText,
+      assertOwnerCurrent: vi.fn(),
+      getExistingSession: vi.fn(async () => null),
+      getWorktreeProvisioning: () => null,
+      hasAcceptedInput: vi.fn(async () => false),
+      deleteUnsentSession: retryBindDelete,
+      dispatchLocal: retryBindDispatch,
+    });
+    await expect(
+      runSessionCreateAndEnqueue(
+        baseRequest({
+          id: 'session-retry-bind-rollback',
+          agentKind: 'acp',
+          model: 'dsh-v1',
+          providerId: 'acp-plugin:test:engine',
+          modelRoute: { routeId: 'daily', isSourceRoute: false },
+        }),
+        retryBindPorts,
+      ),
+    ).rejects.toThrow('original enqueue failure');
+    expect(retryBindDelete).toHaveBeenCalledExactlyOnceWith('session-retry-bind-rollback');
+    expect(
+      retryBindDispatch.mock.calls.filter(([ch]) => ch === 'model-groups:unbind-session'),
+    ).toEqual([['model-groups:unbind-session', [{ sessionId: 'session-retry-bind-rollback' }]]]);
+
+    const bothBindFailDispatch = vi.fn(async (channel: string) => {
+      if (channel === 'model-groups:resolve') return route;
+      if (channel === 'model-groups:bind-session') {
+        throw new Error('bind always fails');
+      }
+      if (channel === 'model-groups:commit') return { ok: true };
+      if (channel === 'maker:create-session') {
+        return {
+          workDir: '/workspace/repo',
+          session: {
+            id: 'session-both-bind-fail',
+            status: 'active',
+            agentKind: 'acp',
+            model: 'dsh-v1',
+            workingDir: '/workspace/repo',
+          },
+        };
+      }
+      if (channel === 'maker:input:enqueue') {
+        throw new Error('enqueue failure without binding');
+      }
+      return { ok: true };
+    });
+    const bothBindFailDelete = vi.fn(async () => true);
+    const bothBindFailPorts = createDispatchBackedSessionCreateAndEnqueuePorts({
+      modelGroupNoteText,
+      assertOwnerCurrent: vi.fn(),
+      getExistingSession: vi.fn(async () => null),
+      getWorktreeProvisioning: () => null,
+      hasAcceptedInput: vi.fn(async () => false),
+      deleteUnsentSession: bothBindFailDelete,
+      dispatchLocal: bothBindFailDispatch,
+    });
+    await expect(
+      runSessionCreateAndEnqueue(
+        baseRequest({
+          id: 'session-both-bind-fail',
+          agentKind: 'acp',
+          model: 'dsh-v1',
+          providerId: 'acp-plugin:test:engine',
+          modelRoute: { routeId: 'daily', isSourceRoute: false },
+        }),
+        bothBindFailPorts,
+      ),
+    ).rejects.toThrow('enqueue failure without binding');
+    expect(bothBindFailDelete).toHaveBeenCalledExactlyOnceWith('session-both-bind-fail');
+    expect(
+      bothBindFailDispatch.mock.calls.filter(([ch]) => ch === 'model-groups:unbind-session'),
+    ).toEqual([]);
   });
 
   it('forwards routed modelGroup into create-session and deferred payloads so session creation logs model-group provenance accurately', async () => {

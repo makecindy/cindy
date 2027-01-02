@@ -126,7 +126,7 @@ export interface SessionCreateAndEnqueuePorts {
     route: CreateSessionAndEnqueueModelRoute,
     resolved: ResolvedModelRouteResult,
     options?: { skipBind?: boolean },
-  ): Promise<void>;
+  ): Promise<{ bound?: boolean } | void>;
   writeModelGroupRouteNote(sessionId: string, resolved: ResolvedModelRouteResult, locale?: SupportedLocale): Promise<void>;
   checkProviderAuth?(
     agentKind: CreateSessionAndEnqueueRequest['agentKind'],
@@ -1040,15 +1040,23 @@ export async function runSessionCreateAndEnqueue(
       }
     }
 
+    let modelGroupBound = modelGroupPrebound;
     let modelRouteApplied = false;
     if (request.modelRoute && resolvedModelRoute && ports.applyModelGroupBinding) {
       try {
-        await ports.applyModelGroupBinding(
+        const applyResult = await ports.applyModelGroupBinding(
           sessionId,
           request.modelRoute,
           resolvedModelRoute,
           modelGroupPrebound ? { skipBind: true } : undefined,
         );
+        if (!modelGroupPrebound) {
+          if (applyResult && typeof applyResult.bound === 'boolean') {
+            if (applyResult.bound) modelGroupBound = true;
+          } else if (resolvedModelRoute.outcome === 'routed') {
+            modelGroupBound = true;
+          }
+        }
         modelRouteApplied = true;
       } catch (error) {
         const code = modelGroupSettlementFailureCode(error);
@@ -1081,7 +1089,7 @@ export async function runSessionCreateAndEnqueue(
       projection = await ports.enqueueInput(sessionId, enqueuedItem, request.enqueueOpts);
     } catch (error) {
       if (createdInThisCall && !worktreeProvisioning) {
-        await rollbackUnsentSession(sessionId, ports, { unbindModelGroup: modelGroupPrebound });
+        await rollbackUnsentSession(sessionId, ports, { unbindModelGroup: modelGroupBound });
       }
       throw error;
     }
@@ -1341,6 +1349,7 @@ export function createDispatchBackedSessionCreateAndEnqueuePorts(deps: {
       const tasks: Promise<unknown>[] = [];
       let commitFailure: string | undefined;
       let bindFailure: string | undefined;
+      let bound = false;
       if (decisionId) {
         tasks.push(deps.dispatchLocal('model-groups:commit', [decisionId]).catch((error: unknown) => {
           commitFailure = modelGroupSettlementFailureCode(error);
@@ -1370,6 +1379,9 @@ export function createDispatchBackedSessionCreateAndEnqueuePorts(deps: {
                   : {}),
               },
             ])
+            .then(() => {
+              bound = true;
+            })
             .catch((error: unknown) => {
               bindFailure = modelGroupSettlementFailureCode(error);
             }),
@@ -1382,6 +1394,7 @@ export function createDispatchBackedSessionCreateAndEnqueuePorts(deps: {
           ...(bindFailure ? { bind: bindFailure } : {}),
         });
       }
+      return { bound };
     },
     async writeModelGroupRouteNote(sessionId, resolved, requestedLocale) {
       if (
