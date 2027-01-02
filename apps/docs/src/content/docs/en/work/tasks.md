@@ -69,6 +69,8 @@ sources:
   - "apps/mobile/src/session/prepareNewSessionCreation.ts"
   - "apps/desktop/src/renderer/components/chat/PendingQueueBubble.tsx"
   - "apps/desktop/src/renderer/lib/makerChatStore.ts"
+  - "apps/desktop/src/renderer/features/bots/GroupHandoff.tsx"
+  - "apps/desktop/src/renderer/features/bots/groupHandoffState.ts"
   - "apps/mobile/src/session/durableOutboxDelivery.ts"
   - "apps/mobile/src/session/useSessionListActions.ts"
   - "packages/maker-shared/src/liveTaskPriority.ts"
@@ -409,6 +411,14 @@ The buddy’s conversation history follows the buddy. Sidebar sessions stay on t
 ## Change the buddy list layout
 
 In the desktop sidebar, click **Switch view style** next to the buddies heading and choose **Compact list**. Each row still shows the name, time, latest message, and status. If you see avatars when the section is collapsed, click **+N** to return to your last list layout. The default is **List**. This computer remembers the choice separately for each account.
+
+## Coordinate work in a desktop group chat
+
+In a standard group chat, open the menu on a person’s message and choose **Offer work**. Put the title on the first line and any details below it. Other members can volunteer. The person who posted the offer picks one volunteer from their request. If confirmations overlap, the first valid confirmation in message order counts.
+
+Prepare the work privately, then choose **Deliver work** and enter the text to share. The person who posted the offer can accept the current delivery or request changes with a reason. Each new delivery advances the version. After acceptance, the person who posted the offer can publish a summary for that item.
+
+Each step requires sending a quoted message visible to the group. No personal task, draft, or file is read automatically. Progress depends on the messages loaded in the chat. Scroll up to load earlier steps. Editing or deleting them may break the chain. Other clients can still read the quoted messages.
 
 ## Pin a buddy
 

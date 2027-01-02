@@ -69,6 +69,8 @@ sources:
   - "apps/mobile/src/session/prepareNewSessionCreation.ts"
   - "apps/desktop/src/renderer/components/chat/PendingQueueBubble.tsx"
   - "apps/desktop/src/renderer/lib/makerChatStore.ts"
+  - "apps/desktop/src/renderer/features/bots/GroupHandoff.tsx"
+  - "apps/desktop/src/renderer/features/bots/groupHandoffState.ts"
   - "apps/mobile/src/session/durableOutboxDelivery.ts"
   - "apps/mobile/src/session/useSessionListActions.ts"
   - "packages/maker-shared/src/liveTaskPriority.ts"
@@ -409,6 +411,14 @@ Cindy 只比较本机已有的 Git 记录，不会联网。改动在 GitHub 等�
 ## 切换伙伴列表的显示样式
 
 在桌面侧栏的「伙伴」标题旁点击**切换显示样式**，选择**紧凑列表**。每行仍显示名称、时间、最近一条消息和状态。收起时如果显示头像，点击 **+N** 会展开到上次选用的列表样式。默认使用**列表**，每个账号在这台电脑上分别记住自己的选择。
+
+## 在桌面群聊里分工
+
+在普通群聊的真人消息菜单里选择「发起分工」，第一行写分工名称，下一行可补充要求。每条分工只选一位负责人。其他群成员可以「申请认领」，由发起人在申请消息下「确认负责人」。多人申请时，大家按群消息顺序查看第一条有效确认。
+
+负责人可以私下准备成果，再点「提交成果」填写要分享的文字。发起人可以验收当前版本，或点「退回修改」说明原因。负责人重新交付后版本号递增。验收通过后，发起人可发布这一项的汇总。
+
+每一步都要确认发送，群内可见引用和发送的文字。分工不会自动读取个人任务、草稿或文件。进度来自已加载的群消息，较早的分工可能需要向上加载历史。编辑或删除相关消息可能中断记录。其他客户端仍可阅读普通引用消息。
 
 ## 置顶伙伴
 

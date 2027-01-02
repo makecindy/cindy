@@ -935,6 +935,64 @@ describe('desktop group outbox storage failure', () => {
 });
 
 describe('BotGroupChatView', () => {
+  it('quotes the work offer only after confirming a volunteer request', async () => {
+    const source = msg({ id: 'source', authorBotId: 'a', authorName: 'Alex', content: 'Agenda' });
+    const offer = msg({ id: 'offer', sequence: 2, authorBotId: 'a', authorName: 'Alex', content: '📋 · Open for volunteers\nDemo',
+      quote: { messageId: 'source', authorKind: 'user', authorName: 'Alex', sequence: 1, attachmentCount: 0, attachmentName: null, excerpt: 'Agenda' } });
+    const alex = { botId: 'a', actorId: 'a', name: 'Alex', actorKind: 'human' as const, status: 'active' as const, avatar: '', avatarColor: '' };
+    mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ serverBacked: true, selfActorId: 'b', members: [alex], messages: [source, offer] }) });
+    renderView();
+    fireEvent.click(await screen.findByRole('button', { name: 'bots.groupChat.handoff.action.apply' }));
+    expect(mocks.sendBotGroupMessage).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'bots.groupChat.handoff.send' }));
+    await waitFor(() => expect(mocks.sendBotGroupMessage).toHaveBeenCalledTimes(1));
+    expect(mocks.sendBotGroupMessage.mock.calls[0][0]).toMatchObject({
+      groupId: 'g1', text: '🙋 · bots.groupChat.handoff.state.apply',
+      quote: { messageId: 'offer' }, mentions: { all: false, botIds: ['a'] },
+    });
+  });
+
+  it('omits the handoff mention when accepting a delivery from a departed member', async () => {
+    const source = msg({ id: 'source', authorBotId: 'a', authorName: 'Alex', content: 'Agenda' });
+    const offer = msg({ id: 'offer', sequence: 2, authorBotId: 'a', authorName: 'Alex', content: '📋 · Open for volunteers\nDemo',
+      quote: { messageId: 'source', authorKind: 'user', authorName: 'Alex', sequence: 1, attachmentCount: 0, attachmentName: null, excerpt: 'Agenda' } });
+    const apply = msg({ id: 'apply', sequence: 3, authorBotId: 'b', authorName: 'Bea', content: '🙋 · Applied',
+      quote: { messageId: 'offer', authorKind: 'user', authorName: 'Alex', sequence: 2, attachmentCount: 0, attachmentName: null, excerpt: 'Demo' } });
+    const assign = msg({ id: 'assign', sequence: 4, authorBotId: 'a', authorName: 'Alex', content: '🤝 · Assigned',
+      quote: { messageId: 'apply', authorKind: 'user', authorName: 'Bea', sequence: 3, attachmentCount: 0, attachmentName: null, excerpt: 'Applied' } });
+    const deliver = msg({ id: 'deliver', sequence: 5, authorBotId: 'b', authorName: 'Bea', content: '📦 · Delivered\nReady',
+      quote: { messageId: 'assign', authorKind: 'user', authorName: 'Alex', sequence: 4, attachmentCount: 0, attachmentName: null, excerpt: 'Assigned' } });
+    const alex = { botId: 'a', actorId: 'a', name: 'Alex', actorKind: 'human' as const, isSelf: true, status: 'active' as const, avatar: '', avatarColor: '' };
+    mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ serverBacked: true, selfActorId: 'a', members: [alex], messages: [source, offer, apply, assign, deliver] }) });
+    renderView();
+    fireEvent.click(await screen.findByRole('button', { name: 'bots.groupChat.handoff.action.accept' }));
+    expect(mocks.sendBotGroupMessage).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'bots.groupChat.handoff.send' }));
+    await waitFor(() => expect(mocks.sendBotGroupMessage).toHaveBeenCalledTimes(1));
+    expect(mocks.sendBotGroupMessage.mock.calls[0][0]).toMatchObject({
+      groupId: 'g1', text: '✅ · bots.groupChat.handoff.state.accept',
+      quote: { messageId: 'deliver' }, mentions: { all: false, botIds: [] },
+    });
+  });
+
+  it('omits the handoff mention when offering work from a departed member message', async () => {
+    const source = msg({ id: 'source', authorBotId: 'gone', authorName: 'Former', content: 'Legacy plan' });
+    const alex = { botId: 'a', actorId: 'a', name: 'Alex', actorKind: 'human' as const, isSelf: true, status: 'active' as const, avatar: '', avatarColor: '' };
+    mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ serverBacked: true, selfActorId: 'a', members: [alex], messages: [source] }) });
+    renderView();
+    const text = await screen.findByText('Legacy plan');
+    const article = text.closest('article')!;
+    fireEvent.pointerDown(within(article).getByRole('button', { name: 'chat.messageActionBar.moreActions' }), { button: 0, ctrlKey: false });
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'bots.groupChat.handoff.action.offer' }));
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Follow up' } });
+    fireEvent.click(screen.getByRole('button', { name: 'bots.groupChat.handoff.send' }));
+    await waitFor(() => expect(mocks.sendBotGroupMessage).toHaveBeenCalledTimes(1));
+    expect(mocks.sendBotGroupMessage.mock.calls[0][0]).toMatchObject({
+      groupId: 'g1', text: '📋 · bots.groupChat.handoff.state.offer\nFollow up',
+      quote: { messageId: 'source' }, mentions: { all: false, botIds: [] },
+    });
+  });
+
   it.each(['hidden', 'owner', 'generation', 'revision'] as const)('rejects a late sidebar preview after %s', async boundary => {
     const initial = mocks.ownerGeneration;
     const api = window.electronAPI.maker;

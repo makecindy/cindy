@@ -1,3 +1,5 @@
+import { HandoffDialog, HandoffProgress, type HandoffSelection } from './GroupHandoff';
+import { handoffRows, handoffSource } from './groupHandoffState';
 import { acknowledgeVisibleGroupTaskResults } from './botGroupTaskResultRead';
 import { botTimelineDayStart } from '@cindy/maker-shared/botTimeline';
 import {
@@ -21,7 +23,7 @@ import { chatErrorKey } from './chatError';
 import { useThreadPanelResize } from './useThreadPanelResize';
 import { cn } from '@/lib/utils';
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps } from 'react';
-import { ArrowLeft, CircleAlert, Lock, MessagesSquare, Pencil, RefreshCcw, Settings2, Trash2, Unlock } from 'lucide-react';
+import { ArrowLeft, CircleAlert, ClipboardList, Lock, MessagesSquare, Pencil, RefreshCcw, Settings2, Trash2, Unlock } from 'lucide-react';
 import { RenameTopicDialog } from './RenameTopicDialog';
 import { useBotGroupWorkTargets } from './useBotGroupWorkTargets';
 import { useRemoteDevices } from '@/features/device-link/remoteProjectsStore';
@@ -2252,6 +2254,11 @@ function BotGroupChatContent({ groupId, direct, onPetChange }: GroupRoute & {
 
   const topicMode = Boolean(group && !direct && group.chatMode === 'topic');
   const selfViewer = members.find(member => member.isSelf === true);
+  const [handoff, setHandoff] = useState<HandoffSelection | null>(null);
+  const handoffAttemptRef = useRef<{ signature: string; clientId: string; enqueueOperationId: string } | null>(null);
+  const handoffActor = !direct && !topicMode && group?.serverBacked && !group.archived && !group.dissolvedAt
+    && !sharing && !separate && !accessRefused && !waitingForServerRead ? group.selfActorId : undefined;
+  const handoffs = useMemo(() => handoffActor ? handoffRows(realMessages, handoffActor) : null, [handoffActor, realMessages]);
   const canPostTopic = !topicMode || canPostNewBotGroupTopic({
     chatMode: group?.chatMode,
     topicPostPermission: group?.topicPostPermission,
@@ -2368,10 +2375,41 @@ function BotGroupChatContent({ groupId, direct, onPetChange }: GroupRoute & {
     return latest || null;
   })();
   const canQuote = !!group.serverBacked && !topicMode && !group.archived && !group.dissolvedAt;
+  const handoffTarget = handoff && handoffs && realMessages.find(message => message.id === handoff.message.id);
+  const validHandoff = !!(handoff && handoffTarget && handoffSource(handoffTarget)
+    && handoffTarget.content === handoff.message.content && handoffTarget.authorBotId === handoff.message.authorBotId
+    && (handoff.action === 'offer' || handoffs?.get(handoffTarget.id)?.actions.includes(handoff.action)));
+  const sendHandoff = async (text: string) => {
+    if (!validHandoff || !handoffTarget?.authorBotId || !isDataOwnerGenerationCurrent(readOwner.current)
+      || stateRef.current.kind !== 'ready' || stateRef.current.group.id !== group.id) throw new Error('HANDOFF_STALE');
+    const quote = botGroupQuoteFromMessage(handoffTarget);
+    const currentGroup = stateRef.current.group;
+    const authorMember = currentGroup.members.find(
+      member => member.actorId === handoffTarget.authorBotId || member.botId === handoffTarget.authorBotId,
+    );
+    const mentionBotIds = canMentionBotGroupMember(authorMember, { direct, assistantEnabled: currentGroup.assistantEnabled })
+      && authorMember.actorId !== handoffActor
+      && authorMember.botId !== handoffActor
+      ? [authorMember.botId] : [];
+    const fields = { groupId: group.id, text, quote: { messageId: quote.messageId },
+      mentions: { all: false, botIds: mentionBotIds } };
+    const signature = botGroupSendSignature({ ...fields, clientId: '' }, '');
+    const previous = handoffAttemptRef.current;
+    const attempt = previous?.signature === signature
+      ? previous
+      : { signature, clientId: crypto.randomUUID(), enqueueOperationId: crypto.randomUUID() };
+    handoffAttemptRef.current = attempt;
+    await enqueueBotGroupSend({ input: { ...fields, clientId: attempt.clientId }, signature, draft: text,
+      enqueueOperationId: attempt.enqueueOperationId,
+      tracked: [], quote, files: [], attachmentScope: botGroupAttachmentScope(group.id) });
+    handoffAttemptRef.current = null;
+    onSending();
+  };
   const enterAfter = enterAfterRef.current;
 
   return (
     <div ref={threadLayoutRef} className={cn('flex h-full min-w-0 overflow-hidden', threadResize.isDragging && 'select-none [&_*]:cursor-col-resize')}>
+    {handoff && <HandoffDialog selection={handoff} valid={validHandoff} send={sendHandoff} close={() => { handoffAttemptRef.current = null; setHandoff(null); }} />}
     <BotGroupChatMain
       data-pet-bounds=""
       className="relative flex h-full min-w-0 flex-1 flex-col overflow-hidden bg-[var(--surface)]"
@@ -2512,7 +2550,14 @@ function BotGroupChatContent({ groupId, direct, onPetChange }: GroupRoute & {
               && prevEntryMode !== messageEntryMode;
             const quotable = canQuote && messageEntryMode !== 'topic' && isBotGroupMessageQuotable(message);
             const editable = canQuote && !direct && isBotGroupMessageEditable(message);
+            const handoffRow = quotable ? handoffs?.get(message.id) : undefined;
             const rowMenuActions = !group.archived && !group.dissolvedAt && !message.pending && !message.deleted ? [
+              ...(handoffs && quotable && handoffSource(message) ? [{
+                key: 'offer-work',
+                label: t('bots.groupChat.handoff.action.offer'),
+                icon: <ClipboardList size={14} className="shrink-0 text-[var(--text-secondary)]" />,
+                onSelect: () => setHandoff({ message, action: 'offer' }),
+              }] : []),
               ...(message.canRenameTopic ? [{
                 key: 'rename-topic',
                 label: t('bots.groupChat.timeline.renameTopic'),
@@ -2602,6 +2647,7 @@ function BotGroupChatContent({ groupId, direct, onPetChange }: GroupRoute & {
                   onMemberContextMenu={!direct && !sharing ? onMemberContextMenu : undefined}
                   menuActions={rowMenuActions.length ? rowMenuActions : undefined}
                 />
+                {handoffRow && <HandoffProgress row={handoffRow} select={action => setHandoff({ message, action, title: handoffRow.title })} />}
               </div>
             );
           })}</div>}
