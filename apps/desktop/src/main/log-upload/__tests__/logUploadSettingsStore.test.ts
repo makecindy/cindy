@@ -1,41 +1,50 @@
-import { describe, expect, it } from 'vitest';
+import fs from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { __testing } from '../logUploadSettingsStore';
+const profile = vi.hoisted(() => ({ dir: '' }));
+vi.mock('electron', () => ({ app: { getPath: () => profile.dir, getVersion: () => '1.0.0' } }));
 
-const { classifyProbe } = __testing;
+import { inspectLogUploadSettings, isCrashAutoUploadEnabled } from '../logUploadSettingsStore';
 
-describe('classifyProbe', () => {
-  it('文件不存在 ⇒ none（从未自定义，跟随默认关闭，不是故障）', () => {
-    expect(classifyProbe(null)).toBe('none');
+const file = () => join(profile.dir, 'log-upload-settings.json');
+
+beforeEach(() => {
+  profile.dir = fs.mkdtempSync(join(tmpdir(), 'log-upload-settings-'));
+});
+
+afterEach(() => {
+  fs.rmSync(profile.dir, { recursive: true, force: true });
+});
+
+describe('inspectLogUploadSettings', () => {
+  it('follows the channel only for a missing preference, including compatible future records', () => {
+    expect(isCrashAutoUploadEnabled()).toBe(false);
+    fs.writeFileSync(join(profile.dir, 'update-channel-settings.json'), '{"enableBeta":true}');
+    expect(isCrashAutoUploadEnabled()).toBe(true);
+    fs.writeFileSync(file(), '{"futureKey":1}');
+    expect(inspectLogUploadSettings()).toMatchObject({
+      status: 'ready', value: { crashAutoUploadEnabled: true }, sources: { crashAutoUploadEnabled: 'default' },
+    });
   });
 
-  it('本 writer 会产出的形状 ⇒ valid', () => {
-    expect(classifyProbe(JSON.stringify({ crashAutoUploadEnabled: true }))).toBe('valid');
-    expect(classifyProbe(JSON.stringify({ crashAutoUploadEnabled: false }))).toBe('valid');
+  it.each([true, false])('honors an explicit %s even when the channel is unreadable', (enabled) => {
+    fs.writeFileSync(join(profile.dir, 'update-channel-settings.json'), '{broken');
+    fs.writeFileSync(file(), JSON.stringify({ crashAutoUploadEnabled: enabled, futureKey: 1 }));
+    expect(isCrashAutoUploadEnabled()).toBe(enabled);
+    expect(inspectLogUploadSettings()).toMatchObject({
+      status: 'ready', value: { crashAutoUploadEnabled: enabled }, sources: { crashAutoUploadEnabled: 'override' },
+    });
   });
 
-  it('⚠️ 空对象 `{}` ⇒ invalid（writer 在清空 override 时删文件，从不落 `{}`）', () => {
-    expect(classifyProbe('{}')).toBe('invalid');
-  });
-
-  it('⚠️ crashAutoUploadEnabled 存在但不是 boolean ⇒ invalid（normalize 保证写出的一定是 boolean）', () => {
-    expect(classifyProbe(JSON.stringify({ crashAutoUploadEnabled: 'yes' }))).toBe('invalid');
-    expect(classifyProbe(JSON.stringify({ crashAutoUploadEnabled: 1 }))).toBe('invalid');
-    expect(classifyProbe(JSON.stringify({ crashAutoUploadEnabled: null }))).toBe('invalid');
-  });
-
-  it('坏 JSON / 非对象 / 数组 ⇒ invalid', () => {
-    expect(classifyProbe('{ not json')).toBe('invalid');
-    expect(classifyProbe('42')).toBe('invalid');
-    expect(classifyProbe('"a string"')).toBe('invalid');
-    expect(classifyProbe('[]')).toBe('invalid');
-    expect(classifyProbe('null')).toBe('invalid');
-  });
-
-  it('含未知键但形状合法（前向兼容）⇒ valid', () => {
-    expect(classifyProbe(JSON.stringify({ crashAutoUploadEnabled: true, futureKey: 1 }))).toBe(
-      'valid',
-    );
-    expect(classifyProbe(JSON.stringify({ futureKey: 1 }))).toBe('valid');
+  it.each([
+    '{}', '{"crashAutoUploadEnabled":"yes"}', '{"crashAutoUploadEnabled":1}', '{"crashAutoUploadEnabled":null}',
+    '{ not json', '42', '"a string"', '[]', 'null', '{"crashAutoUploadEnabled":true}' + ' '.repeat(64 * 1024),
+  ])('preserves unreadable record %# without granting or denying consent', (raw) => {
+    fs.writeFileSync(file(), raw);
+    expect(inspectLogUploadSettings()).toEqual({ status: 'unreadable' });
+    expect(() => isCrashAutoUploadEnabled()).toThrow();
+    expect(fs.readFileSync(file(), 'utf8')).toBe(raw);
   });
 });

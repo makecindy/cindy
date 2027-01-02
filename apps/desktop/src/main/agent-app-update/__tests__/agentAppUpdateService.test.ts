@@ -140,6 +140,25 @@ describe('Agent app update install', () => {
     );
   });
 
+  it('confirms the refreshed channel version instead of an older staged one', async () => {
+    const { deps, service } = setup({
+      check: vi.fn(async (options?: { refreshChannel?: boolean }) =>
+        options?.refreshChannel
+          ? { status: 'available', currentVersion: '0.1.86', targetVersion: '0.1.91' }
+          : { status: 'ready', currentVersion: '0.1.86', targetVersion: '0.1.90' },
+      ),
+    });
+    await expect(service.install(caller)).resolves.toMatchObject({
+      status: 'started',
+      targetVersion: '0.1.91',
+    });
+    expect(vi.mocked(deps.requestHostPermission).mock.calls[0]![2].input).toEqual({
+      from: '0.1.86',
+      to: '0.1.91',
+    });
+    expect(deps.apply).toHaveBeenCalledWith(expect.objectContaining({ expectedVersion: '0.1.91' }));
+  });
+
   it.each([
     ['deny', deny('user_denied'), { status: 'declined' }],
     ['timeout', deny('interaction_timeout'), { status: 'confirmation_timeout' }],

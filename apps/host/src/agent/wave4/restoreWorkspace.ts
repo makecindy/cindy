@@ -69,7 +69,7 @@ export function createRestoreWorkspace(onCompensationError: (error: unknown, exe
         const record = path.join(path.dirname(relative), '.rewind-' + digestHistoryBytes(JSON.stringify([relative, sessionId])));
         const readTimeline = () => withDb(raw => raw.prepare(`SELECT client_id AS clientId, created_at AS createdAt
           FROM messages WHERE session_id = ? AND role = 'user' AND rewind_at IS NULL
-          AND (created_at, rowid) >= (?, (SELECT rowid FROM messages WHERE id = ?)) ORDER BY created_at, rowid`)
+          AND (created_at, id) >= (?, ?) ORDER BY created_at, id`)
           .all(sessionId, args.targetCreatedAt, targetMessageId) as Array<{ clientId: string; createdAt: number }>);
         const target = original ?? { id: sessionId, isTurnRunning: () => false,
           workDir: withDb(raw => raw.prepare('SELECT working_dir FROM sessions WHERE id = ?').pluck().get(sessionId)) as string };

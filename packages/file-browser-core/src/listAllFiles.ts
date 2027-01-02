@@ -42,6 +42,8 @@ export function listAllFiles(args: ListAllFilesArgs): Promise<ListAllFilesResult
       '--hidden',
       ...(args.projectRootOnly ? ['--no-config', '--no-follow'] : []),
       ...excludedPathArgs(args.exclude, args.excludeCaseInsensitive),
+      '--glob',
+      '!.git/',
       '--',
       '.',
     ];

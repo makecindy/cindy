@@ -750,6 +750,7 @@
     "lineNumbers": "行號",
     "copyCurrentPage": "錄此頁",
     "copyCurrentPageDone": "已錄此頁（第 {{page}} / {{count}} 頁）",
+    "findFailed": "查未成",
     "rendered": "觀文"
   },
   "modelMismatch": {

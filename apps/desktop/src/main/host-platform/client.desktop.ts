@@ -29,6 +29,9 @@ import type { DocsPdfPageSize } from '@cindy/mcps';
 import { isComputerPermissionGuideActive } from '../computer-permission-guide/window.js';
 import { createDesktopEmbeddedBackend } from '../mcp-integrations/browser.desktop.js';
 import { pauseDesktopInputForClientUpgrade } from '../remote-desktop/inputOwnership.js';
+import { remoteCredentialHost } from '../remote-desktop/credentialHost.js';
+import { readDesktopLockState } from '../remote-desktop/inputHost.js';
+import { createRemoteUnlockWindow, REMOTE_UNLOCK_METHOD } from '../remote-desktop/remoteUnlockCore.js';
 import { pauseComputerDriverMaintenanceForClientUpgrade } from './computer-maintenance-lease.js';
 
 import type { createWindowImTaskDefaults } from '../../shared/imTaskDefaultsCore.js';
@@ -57,6 +60,7 @@ export function connectHostPlatformClient(
   let maintenancePause: ReturnType<typeof pauseComputerDriverMaintenanceForClientUpgrade> = null;
   const computer = getComputerMcpDeps();
   const computerSessions = new Set<string>();
+  const remoteUnlock = createRemoteUnlockWindow(remoteCredentialHost, readDesktopLockState);
   const createBrowser = () => createDesktopEmbeddedBackend(async sessionId => {
     check();
     const roots = await rpc.call({ method: 'browser.uploadRoots', sessionId });
@@ -99,7 +103,7 @@ export function connectHostPlatformClient(
         ownerId = op.ownerId; ownerScope = activeOwnerScopeKey();
         retryMs = 250;
         const registrationId = registeredDesktopClientId();
-        return { protocol: 1, mediaChannel: media.channel, id, pid: process.pid, frozen: pause !== null, imTaskDefaults: Boolean(imTaskDefaults), pluginTransferStatus: true, pluginPickDialog: Boolean(pluginPickDialog), docsRenderPdf: true,
+        return { protocol: 1, mediaChannel: media.channel, id, pid: process.pid, frozen: pause !== null, imTaskDefaults: Boolean(imTaskDefaults), pluginTransferStatus: true, pluginPickDialog: Boolean(pluginPickDialog), docsRenderPdf: true, remoteUnlock: true,
           pluginWorkspace: Boolean(pluginPickDialog && pluginTaskFocus),
           ...(registrationId && { sshWindowRegistrationId: registrationId }),
         };
@@ -136,6 +140,11 @@ export function connectHostPlatformClient(
         case 'cindy.file': return answerCindyFileWindow(op, signal);
         case 'library.pick': return answerHostLibraryPickWindow(op, signal);
         case 'setup.window': return answerSetupWindow(op, signal);
+        case REMOTE_UNLOCK_METHOD: {
+          const reply = await remoteUnlock.answer(op, signal);
+          check(); signal.throwIfAborted();
+          return reply;
+        }
         case 'preference.prepareSessionModel':
         case 'preference.applySessionModel': {
           if (!applyPreference || op.owner?.dataOwnerId !== ownerId) throw Error('PLATFORM_OWNER_CHANGED');
@@ -318,6 +327,7 @@ export function connectHostPlatformClient(
     socket.on('error', () => { });
     socket.once('close', () => {
       media.close();
+      remoteUnlock.disconnected();
       void peer.whenDrained().then(() => {
         if (closed) return;
         try { check(); } catch { return; }
@@ -330,6 +340,7 @@ export function connectHostPlatformClient(
   const close = () => closing ??= (async () => {
     if (closed) return;
     closed = true; clearTimeout(retryTimer); rpc.close(); socket.terminate();
+    remoteUnlock.disconnected();
     await rpc.whenDrained();
     const cleanup = await Promise.allSettled([browser.dispose(),
       ...[...computerSessions].map(sessionId => cleanupComputerDriverSession(sessionId))]);

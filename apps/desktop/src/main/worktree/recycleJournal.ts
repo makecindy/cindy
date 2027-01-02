@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { lstatSync, mkdirSync, unlinkSync, watch, type BigIntStats } from 'node:fs';
+import { lstatSync, mkdirSync, unlinkSync, type BigIntStats } from 'node:fs';
 import { resolveApprovedUserDataRoot } from '../utils/approvedUserDataRoot.js';
 import { pinDirectory, replacePinnedSibling } from '../utils/pinnedDirectory';
 import fs from 'node:fs/promises';
@@ -14,6 +14,7 @@ import { formatDirectoryIdentity, isSameDirectoryIdentity } from './resourceSafe
 import type { WorktreeMeta } from './types';
 import type { WorktreeRecoveryArchive } from './recoveryArchive';
 import { createLogger } from '../logger';
+import { watchPath } from '../pathWatch';
 import { notifyWorktreeRecycleRecordChanged } from './recycleEvents';
 import { InvalidRecycleRecordError, worktreeGeneration } from './recycleRecordCore';
 import {
@@ -308,7 +309,7 @@ export async function watchRecycleJournal(onChange: () => void, onError: (error:
   const root = recycleJournalRoot();
   await fs.mkdir(root, { recursive: true });
   await publishJournalLocation(root);
-  const watcher = watch(root, { persistent: false }, (_event, filename) => {
+  const watcher = watchPath(root, { persistent: false }, (_event, filename) => {
     if (filename === null || /^[a-f0-9]{64}\.json$/.test(filename.toString())) onChange();
   });
   watcher.on('error', onError);

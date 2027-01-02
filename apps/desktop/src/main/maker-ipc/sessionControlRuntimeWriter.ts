@@ -173,11 +173,15 @@ export function createSessionControlRuntimeWriter<Kind extends EngineKind = Agen
                 ? await agentSwitchDeps.admitPluginEngineTarget(target)
                 : throwIpcError('UNSUPPORTED_CAPABILITY', 'Plugin engines are unavailable on this host'));
           if (explicit.fast) assertStandardSpeedHonored(profile.fastMode, admitted.fastMode);
+          const admittedEffort = isPluginEngineEffort(admitted.effort) ? (admitted.effort as Effort) : null;
+          if (explicit.effort && profile.effort !== null && admittedEffort !== profile.effort) {
+            throwIpcError('INVALID_PARAMS', 'target model runtime axes unavailable: effort-unavailable');
+          }
           return {
             ...profile,
             model: admitted.model,
             providerId: profile.providerId,
-            effort: isPluginEngineEffort(admitted.effort) ? (admitted.effort as Effort) : null,
+            effort: admittedEffort,
             fastMode: admitted.fastMode,
           };
         }

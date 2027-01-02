@@ -95,7 +95,7 @@ function builtInLinks(profile: string): Map<string, { ino: bigint; target: strin
   return links;
 }
 
-async function createHostProfile(context: TestContext, label: string, stableProjection: boolean): Promise<HostProfile> {
+async function createHostProfile(context: TestContext, label: string, stableProjection: boolean, reusedPid?: number): Promise<HostProfile> {
   const t = lifoCleanup(context);
   const root = fs.realpathSync.native(mkdtempSync(path.join(os.tmpdir(), `cindy-shared-skills-${label}-`)));
   const appData = path.join(root, 'app-data');
@@ -132,6 +132,10 @@ async function createHostProfile(context: TestContext, label: string, stableProj
     assert.deepEqual(await once(seed, 'exit'), [0, null]);
   }
 
+  if (reusedPid) await writeFile(path.join(profile, '.dev-instances', `${reusedPid}.json`), JSON.stringify({
+    schemaVersion: 1, instanceId: 'force-quit', pid: reusedPid, startedAtMs: 1_700_000_000_000, updatedAtMs: 1_700_000_000_000,
+    rootDir: '/Applications/Cindy.app/Contents/Resources/app.asar', state: 'ready', userDataDir: profile,
+  }));
   await retireDesktopTransports(profile, () => ({ dataOwnerId: OWNER_ID, generation: 1 }), () => true, async () => {});
   const initial = await captureCutoverStartup(profile, true);
   assert.ok(initial && !('linux' in initial) && !('windows' in initial));
@@ -359,6 +363,26 @@ test('with proxy auto-configuration on, the helper starts only after the takeove
     finally { store.close(); }
   }
   assertIsolated(env, pids);
+});
+
+for (const owner of [OWNER_ID, '']) test(`opening a window ${owner ? 'signed in' : 'in local mode'} leaves the registration of a force-quit Cindy alone when another program now has its process number, and the Host keeps running`, darwinOnly, async context => {
+  const other = spawn(process.execPath, ['--eval', 'setInterval(() => {}, 1_000)'], { stdio: 'ignore' });
+  context.after(() => other.kill());
+  const env = await createHostProfile(context, 'window', false, other.pid);
+  const registrations = path.join(env.profile, '.dev-instances');
+  const host = await spawnHost(context, env, 'window');
+  await waitFor(context, host, env.profile, 'initial companion setup', () => companionSettled(env.profile));
+  const windowData = path.join(env.root, 'window');
+  await mkdir(windowData);
+  const window = spawn(process.execPath, ['--import', 'tsx', 'src/test-support/attached-window.ts', env.profile, windowData, owner],
+    { cwd: hostDir, stdio: ['ignore', 'pipe', 'inherit'], env: { PATH: process.env.PATH, HOME: env.home, TMPDIR: process.env.TMPDIR } });
+  let answers = '';
+  window.stdout.on('data', chunk => { answers += chunk; });
+  assert.deepEqual(await once(window, 'close'), [0, null]);
+  assert.deepEqual(fs.readdirSync(registrations), [`${other.pid}.json`]);
+  await host.stopClean('window');
+  assert.equal(answers, owner ? '[true,false]' : '');
+  assertIsolated(env, [host.pid]);
 });
 
 test('a Host without a built-in Skill projection shuts down cleanly and its successor is admitted', darwinOnly, async context => {
@@ -601,4 +625,31 @@ test('a Host stopped right after a task was deleted waits for each kind of task 
     assert.equal(normalExitRecorded(env.profile), true, slow);
   }
   assertIsolated(env, pids);
+});
+
+test('a background Pi subtask that ignores the stop is ended with the Host, so reopening needs no restart', darwinOnly, async context => {
+  const env = await createHostProfile(context, 'pi-subtask', false);
+  const task = '00000000-0000-4000-8000-000000000002';
+  const runs = path.join(env.profile, 'pi-agent-home', 'runtime', 'pi-subagent-runs', task);
+  const read = (...name: string[]) => {
+    try { return fs.readFileSync(path.join(runs, fs.readdirSync(runs)[0]!, ...name), 'utf8'); } catch { return ''; }
+  };
+  const pi = () => Number(read('sessions', 'session.jsonl').split('\n')[0]);
+  const h1 = await spawnHost(context, env, 'pi-subtask-h1', { CINDY_HOST_TEST_PI_BACKGROUND_RUN: task });
+  await waitFor(context, h1, env.profile, 'background Pi subtask', () => {
+    assert.deepEqual(hostEvents(env, h1.pid, 'pi_run_failed'), []);
+    return pi() > 0 && /"state":"running"/.test(read('status.json')) && companionSettled(env.profile);
+  });
+  const subtask = pi();
+  const runner = JSON.parse(read('status.json')).runnerPid as number;
+  env.t.after(() => { for (const pid of [runner, subtask]) try { process.kill(pid, 'SIGKILL'); } catch {} });
+  process.kill(runner, 'SIGSTOP');
+  const stop1 = await h1.stopClean('pi-subtask-h1');
+  for (const pid of [runner, subtask]) assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+  assert.match(read('status.json'), /"state":"failed"/);
+
+  const h2 = await spawnHost(context, env, 'pi-subtask-h2');
+  const stop2 = await h2.stopClean('pi-subtask-h2');
+  assertIsolated(env, [h1.pid, h2.pid]);
+  context.diagnostic(JSON.stringify({ h1: { pid: h1.pid, ...stop1 }, h2: { pid: h2.pid, ...stop2 } }));
 });

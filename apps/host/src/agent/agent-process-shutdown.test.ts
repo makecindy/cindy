@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
+import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import type { OsProcessRow } from '../../../desktop/src/main/process-monitor/agent-scan.js';
 import { registerAgentProcess } from '../../../desktop/src/main/process-monitor/codex-process-registry.js';
 import { trackAgentProcesses } from './agent-process-shutdown.js';
+import { spawnHostPiSubagentRunner } from './pi-subagent-runner.js';
 
 const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 const COMMAND = `process.on('SIGTERM', () => {}); process.stdout.write('ready'); setInterval(() => {}, 1000);`;
@@ -21,12 +23,17 @@ async function start(context: TestContext, script: string) {
 }
 
 test('a command that ignores the stop is ended with its agent, and nothing else is', { skip: process.platform === 'win32' }, async context => {
-  for (const kind of ['claude', 'codex', 'pi'] as const) {
+  for (const kind of ['claude', 'codex', 'pi', 'pi-subtask'] as const) {
     const agent = await start(context, AGENT);
     const command = Number(agent.text);
     context.after(() => { if (alive(command)) process.kill(command, 'SIGKILL'); });
     const other = await start(context, COMMAND);
-    context.after(registerAgentProcess(agent.child.pid!, kind, 'task-host', 'task'));
+    if (kind === 'pi-subtask') {
+      const runDir = path.join(path.parse(process.cwd()).root, 'run');
+      spawnHostPiSubagentRunner({
+        runId: 'run', runDir, runnerFile: path.join(runDir, 'runner.cjs'), configFile: path.join(runDir, 'config.json'), cwd: runDir, env: {},
+      }, () => agent.child);
+    } else context.after(registerAgentProcess(agent.child.pid!, kind, 'task-host', 'task'));
     const end = await trackAgentProcesses();
     const exited = once(agent.child, 'exit');
     agent.child.kill('SIGTERM');

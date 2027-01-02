@@ -12,6 +12,10 @@ import {
   isVoiceKeyboardArmDeepLink,
   parseVoiceKeyboardCommand,
 } from './protocol';
+import {
+  notifyVoiceKeyboardStateChanged,
+  registerVoiceKeyboardBridge,
+} from './voiceKeyboardController';
 import { VoiceKeyboardRunner } from './voiceKeyboardRunner';
 
 async function requestVoiceKeyboardMicrophonePermission(signal: AbortSignal): Promise<boolean> {
@@ -70,14 +74,25 @@ export function VoiceKeyboardBridge() {
         requestVoiceKeyboardMicrophonePermission(unmountAbort.signal),
     });
 
+    const unregisterBridge = registerVoiceKeyboardBridge({
+      arm: () => runner.arm(),
+      disarm: () => runner.disarm(),
+    });
+
+    const armFromExternalTrigger = () => {
+      void runner.arm().finally(() => {
+        notifyVoiceKeyboardStateChanged();
+      });
+    };
+
     const handleUrl = (url: string | null | undefined) => {
       if (!isVoiceKeyboardArmDeepLink(url)) return;
       consumePendingVoiceKeyboardArm();
-      void runner.arm();
+      armFromExternalTrigger();
     };
 
     if (consumePendingVoiceKeyboardArm()) {
-      void runner.arm();
+      armFromExternalTrigger();
     }
     void Linking.getInitialURL().then(handleUrl).catch(() => undefined);
     const linkSub = Linking.addEventListener('url', ({ url }) => handleUrl(url));
@@ -88,7 +103,9 @@ export function VoiceKeyboardBridge() {
     });
 
     const expiredSub = native.addListener?.('onArmedExpired', () => {
-      void runner.handleLeaseExpired();
+      void runner.handleLeaseExpired().finally(() => {
+        notifyVoiceKeyboardStateChanged();
+      });
     });
 
     const appStateSub = AppState.addEventListener('change', (nextState) => {
@@ -102,6 +119,7 @@ export function VoiceKeyboardBridge() {
     });
 
     return () => {
+      unregisterBridge();
       unmountAbort.abort();
       linkSub.remove();
       commandSub?.remove();

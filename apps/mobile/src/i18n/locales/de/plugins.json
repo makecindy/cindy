@@ -274,6 +274,8 @@
       "codeDetail": "Läuft in einer isolierten Sandbox ohne Zugriff auf deine Dateien oder das Netzwerk.",
       "resident": "Dauerhaft aktiv (startet beim Aktivieren und behält auch im Leerlauf einen Hintergrundprozess bei)",
       "residentDetail": "Verbraucht im Leerlauf wenig Arbeitsspeicher. Der Prozess stoppt sofort beim Deaktivieren oder Deinstallieren.",
+      "selfUpdate": "Kann sich über seine GitHub-Releases selbst aktualisieren",
+      "selfUpdateDetail": "Lädt neuere stabile Versionen nur aus {{repository}} und prüft jede Datei vor der Installation. Updates, die mehr Berechtigungen benötigen, warten weiterhin auf deine Bestätigung.",
       "subscribeTopics": "Beobachtet deine Aufgabenaktivität (Runden- und Aufgabenereignisse, keine Nachrichteninhalte)",
       "subscribeActivity": "Erkennt, wann die KI nachdenkt und wann sie auf dich wartet",
       "subscribeActivityDetail": "Sieht nur die Zeitpunkte: wann das Nachdenken beginnt und endet und wann die KI auf deine Genehmigung oder Antwort wartet. Sieht niemals den Gedankengang, die zu genehmigende Aktion, den betreffenden Befehl oder die Datei, den Plan, die Frage oder deine Antwort – und kann nichts in deinem Namen genehmigen.",

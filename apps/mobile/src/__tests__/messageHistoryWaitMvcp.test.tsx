@@ -28,6 +28,7 @@ const platformState = vi.hoisted(() => ({ os: 'android' as 'android' | 'ios' }))
 
 const listHarness = vi.hoisted(() => {
   const sizes = new Map<string, number>();
+  let laidOut = false;
   const textRuns = new Set<(event: unknown) => void>();
   const commits: CommitRecord[] = [];
   const scrollToOffsetCalls: number[] = [];
@@ -40,6 +41,7 @@ const listHarness = vi.hoisted(() => {
   let mvcp: MvcpProp = undefined;
   let viewportHeight = 800;
   let headerHeight = 0;
+  let footerHeight = 0;
   let scrollOffset = 0;
   let ignoreScrollFromMVCP = false;
   let ignoreMvcpTimer: ReturnType<typeof setTimeout> | null = null;
@@ -54,7 +56,7 @@ const listHarness = vi.hoisted(() => {
   let scrollToIndexCount = 0;
 
   const sizeOf = (item: MobileMessageRenderItem) => sizes.get(item.key) ?? 100;
-  const contentHeight = () => headerHeight + data.reduce((sum, item) => sum + sizeOf(item), 0);
+  const contentHeight = () => headerHeight + data.reduce((sum, item) => sum + sizeOf(item), 0) + footerHeight;
   const positionAtIndex = (index: number): number | undefined => {
     if (index < 0 || index >= data.length) return undefined;
     let offset = 0;
@@ -106,6 +108,7 @@ const listHarness = vi.hoisted(() => {
         getBoundingClientRect: () => ({ top: rowTop(index), height: sizeOf(data[index]), width: 402 }),
       }),
       scroll: scrollOffset - unreported,
+      ...(laidOut ? {} : { sizes: new Map() }),
       scrollLength: viewportHeight,
       sizeAtIndex: (index: number) => (index >= 0 && index < data.length ? sizeOf(data[index]) : undefined),
       start,
@@ -157,6 +160,7 @@ const listHarness = vi.hoisted(() => {
       rewrapped = null;
       anchorOffset = 0;
       sizes.clear();
+      laidOut = false;
       commits.length = 0;
       scrollToOffsetCalls.length = 0;
       executedScrollOffsets.length = 0;
@@ -168,6 +172,7 @@ const listHarness = vi.hoisted(() => {
       mvcp = undefined;
       viewportHeight = 800;
       headerHeight = 0;
+      footerHeight = 0;
       scrollOffset = 0;
       unreported = 0;
       recycledRow = undefined;
@@ -206,8 +211,9 @@ const listHarness = vi.hoisted(() => {
         contentWidth: props.extraData?.contentWidth,
       });
     },
-    emitMetrics() {
-      latestProps?.onMetricsChange?.({ headerSize: headerHeight, footerSize: 0 });
+    emitMetrics(nextFooterHeight = footerHeight) {
+      footerHeight = nextFooterHeight;
+      latestProps?.onMetricsChange?.({ headerSize: headerHeight, footerSize: footerHeight });
     },
     sizes,
     textRuns,
@@ -254,10 +260,11 @@ const listHarness = vi.hoisted(() => {
           const end = Math.max(0, contentHeight() - viewportHeight);
           return queueOrRunScroll(end);
         },
-        scrollToIndex: ({ index }: { index: number }) => {
+        scrollToIndex: ({ index, viewPosition = 0, viewOffset = 0 }: { index: number; viewPosition?: number; viewOffset?: number }) => {
           scrollToIndexCount += 1;
-          const pos = positionAtIndex(index) ?? 0;
-          return queueOrRunScroll(pos);
+          const pos = (positionAtIndex(index) ?? 0) + headerHeight * viewPosition;
+          const spare = viewportHeight - (data[index] ? sizeOf(data[index]) : 0);
+          return queueOrRunScroll(Math.max(0, pos - viewOffset - viewPosition * spare));
         },
         setVisibleContentAnchorOffset: (value: (offset: number) => number) => {
           const next = value(anchorOffset);
@@ -276,6 +283,7 @@ const listHarness = vi.hoisted(() => {
       };
     },
     emitLayout(height = 800, width = 402) {
+      laidOut = data.length > 0;
       viewportHeight = height;
       latestProps?.onLayout?.({ nativeEvent: { layout: { width, height } } });
       latestProps?.onContentSizeChange?.(width, contentHeight());
@@ -529,6 +537,9 @@ function makeItems(startIndex: number, count: number, reply?: string): MobileMes
   }
   return buildMobileMessageRenderItems(messages);
 }
+
+const makeLongReplies = () => makeItems(0, 30).map((item, index) => index < 29 && item.type === 'message' && item.message.kind === 'assistant'
+  ? { ...item, message: { ...item.message, body: '一段会折行的正文。\n'.repeat(60) } } : item);
 
 async function mountRenderer(
   Component: typeof import('@/session/MessageRenderer').MessageRenderer,
@@ -812,6 +823,98 @@ describe('Android history wait MVCP and staged prepend lifecycle', () => {
     }
   });
 
+  it.each([
+    ['a history that is already there', true],
+    ['a history that arrives after the page opens', false],
+  ])('opens %s straight on its last row with a row height read from its content', async (_name, ready) => {
+    const onRender = vi.spyOn(listHarness, 'onRender');
+    const items = makeLongReplies();
+    const view = await mountRenderer(MessageRenderer, { items: ready ? items : [], scrollResetKey: 'session-1' });
+    try {
+      if (!ready) {
+        view.render({ items });
+        act(() => { vi.advanceTimersByTime(64); });
+      }
+      expect(listHarness.scrollToEndCount).toBe(0);
+      expect(listHarness.scrollToIndexCount).toBeGreaterThan(0);
+      const { contentContainerStyle } = onRender.mock.calls.at(-1)![0] as any;
+      const { paddingBottom } = Object.assign({}, ...[contentContainerStyle].flat(Infinity).filter(Boolean));
+      expect(paddingBottom).toBeGreaterThan(0);
+      expect(listHarness.executedScrollOffsets[0]).toBe(listHarness.data.length * 100 - 800 + paddingBottom);
+      const estimates = () => new Set(onRender.mock.calls
+        .filter(([props]) => (props as any).data.length > 0).map(([props]) => (props as any).estimatedItemSize));
+      expect([...estimates()]).toEqual([expect.any(Number)]);
+      expect([...estimates()][0]).toBe(200);
+      view.render({ items: [...items, ...makeItems(30, 2)] });
+      expect(estimates().size).toBe(1);
+    } finally {
+      view.unmount();
+      onRender.mockRestore();
+    }
+  });
+
+  it('lands at the same final offset as scrollToEnd when the footer height arrives asynchronously', async () => {
+    platformState.os = 'ios';
+    const items = makeLongReplies();
+    const runPath = async (opensAtMessage: boolean) => {
+      listHarness.reset();
+      const view = await mountRenderer(MessageRenderer, {
+        items, scrollResetKey: opensAtMessage ? 'async-footer-ref' : 'async-footer-fast',
+        contentBottomInset: 0, queueFooter: createElement('div'), opensAtMessage,
+      });
+      try {
+        act(() => { vi.advanceTimersByTime(64); });
+        const beforeFooter = listHarness.offsetY;
+        act(() => {
+          listHarness.emitMetrics(40);
+          vi.advanceTimersByTime(64);
+        });
+        return {
+          beforeFooter,
+          afterFooter: listHarness.offsetY,
+          scrollToEndCount: listHarness.scrollToEndCount,
+          scrollToIndexCount: listHarness.scrollToIndexCount,
+        };
+      } finally {
+        view.unmount();
+      }
+    };
+    const reference = await runPath(true);
+    const opened = await runPath(false);
+    expect([reference.scrollToEndCount, reference.scrollToIndexCount]).toEqual([1, 0]);
+    expect(opened.scrollToEndCount).toBe(0);
+    expect(opened.scrollToIndexCount).toBeGreaterThan(0);
+    expect(opened.beforeFooter).toBe(items.length * 100 - 800);
+    expect(opened.afterFooter).toBe(items.length * 100 + 40 - 800);
+    expect(opened.afterFooter).toBe(reference.afterFooter);
+  });
+
+  it.each([
+    ['a search result the page has not located yet', { opensAtMessage: true }, true],
+    ['a located message', { focusedItemKey: 'target', focusedRequestKey: 'search' }, false],
+    ['a saved reading position', {}, false],
+    ['the first unread companion reply', { companion: {}, companionEntry: { visit: 'v', readAt: 0 } }, false],
+    ['a companion chat whose read position has not arrived', { companion: {}, companionEntry: { visit: 'v' } }, true],
+  ])('keeps the old row height and the old way to the end when opening at %s', async (name, props, startsAtEnd) => {
+    const onRender = vi.spyOn(listHarness, 'onRender');
+    const items = makeLongReplies();
+    const saved = name === 'a saved reading position';
+    if (saved) messageReadingPosition('mac', 'away').write({ anchor: { key: items[4].key, viewportOffset: 100 }, atEnd: false });
+    const view = await mountRenderer(MessageRenderer, {
+      items, scrollResetKey: 'away', remoteDeviceId: 'mac', ...props,
+      ...('focusedItemKey' in props ? { focusedItemKey: items[4].key } : {}),
+    });
+    try {
+      expect(new Set(onRender.mock.calls.map(([rendered]) => (rendered as any).estimatedItemSize))).toEqual(new Set([100]));
+      expect([listHarness.scrollToEndCount, listHarness.scrollToIndexCount]).toEqual(startsAtEnd ? [1, 0] : [0, 1]);
+      if (!startsAtEnd) expect(listHarness.executedScrollOffsets[0]).toBeLessThan(1_000);
+    } finally {
+      view.unmount();
+      onRender.mockRestore();
+      clearMessageReadingPositions('mac', 'away');
+    }
+  });
+
   it('keeps long histories scrollable and short ones at the bottom in the unclipped Android list', async () => {
     const onRender = vi.spyOn(listHarness, 'onRender');
     const view = await mountRenderer(MessageRenderer, { items: makeItems(0, 6), scrollResetKey: 'session-1', sidebarWidth: 398 });
@@ -828,11 +931,14 @@ describe('Android history wait MVCP and staged prepend lifecycle', () => {
   });
 
   it.each([
-    ['below an original message', 'original message', { position: 'absolute', width: '100%', minHeight: '100%' }],
-    ['in an ordinary chat', undefined, { position: undefined, width: undefined, minHeight: 0 }],
-  ])('measures the unclipped Android list by its own height %s', async (_name, conversationHeader, measured) => {
+    ['below an original message', 'original message', false, { position: 'absolute', width: '100%', minHeight: '100%' }],
+    ['with inline issue confirmation', undefined, true, { position: 'absolute', width: '100%', minHeight: '100%' }],
+    ['in an ordinary chat', undefined, false, { position: undefined, width: undefined, minHeight: 0 }],
+  ] as const)('measures the unclipped Android list by its own height %s', async (_name, conversationHeader, inlineFeedbackInteraction, measured) => {
     const onRender = vi.spyOn(listHarness, 'onRender');
-    const view = await mountRenderer(MessageRenderer, { items: makeItems(0, 6), scrollResetKey: 'session-1', conversationHeader });
+    const view = await mountRenderer(MessageRenderer, {
+      items: makeItems(0, 6), scrollResetKey: 'session-1', conversationHeader, inlineFeedbackInteraction,
+    });
     try {
       const props = onRender.mock.calls.at(-1)?.[0] as any;
       const merge = (value: any): any => Array.isArray(value) ? Object.assign({}, ...value.map(merge)) : value || {};

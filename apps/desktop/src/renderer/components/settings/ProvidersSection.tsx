@@ -2989,8 +2989,11 @@ export function ProvidersSection({ routing = false, onRoutingChange, routingFall
       unrecordedIds.map((providerId) =>
         pageApi.maker.setProviderOrder(dataOwnerId, ownerGeneration, [providerId]),
       ),
-    ).catch(() => toast.error(t('settings.providers.order.saveFailed')));
-  }, [dataOwnerId, listProviders, ownerGeneration, providerOrder, t]);
+    ).catch(() => {
+      refetch();
+      toast.error(t('settings.providers.order.saveFailed'));
+    });
+  }, [dataOwnerId, listProviders, ownerGeneration, providerOrder, refetch, t]);
 
   const persistVisibleProviderOrder = useCallback(
     (reorderedVisibleIds: string[]): void => {
@@ -3024,6 +3027,7 @@ export function ProvidersSection({ routing = false, onRoutingChange, routingFall
         .catch(() => {
           if (providerOrderMutationRef.current !== generation) return;
           setPendingProviderOrder(null);
+          refetch();
           toast.error(t('settings.providers.order.saveFailed'));
         });
     },

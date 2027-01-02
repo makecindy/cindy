@@ -153,6 +153,29 @@ it('edits a skill with the host body limit and removes it through a destructive 
   await press(row); expect(h.sheet.title).toBe('Remove?');
 });
 
+it('shows the linked project warning before opening the toggle and keeps it on the form', async () => {
+  const id = 'settings:bot/projects';
+  const project = 'a'.repeat(64);
+  const resourceId = `${id}/${project}`;
+  const warning = 'Auto-review may block writes even if the parent is writable.';
+  const entry = { id: 'projects', values: {}, entries: [{ id: 'projects', title: 'Linked Projects', resourceId: id }] };
+  const list = parseCompanionProfileData({ ...resource, ref: { ...ref, id }, blocks: [
+    { id: 'projects', primitive: 'list', fallbackMarkdown: warning, data: { entries: [{ id: project, title: 'Example', resourceId }] } },
+  ] }, { ...ref, id });
+  const toggle = form('project', [{ id: 'linked', label: 'Link This Project', kind: 'toggle' }], { linked: false }, { text: warning });
+  h.read.mockImplementation(async (_invoke: unknown, _device: string, target: { id: string }) => {
+    if (target.id === id) return list;
+    if (target.id === resourceId) return { resource: { ...resource, ref: target }, panels: [toggle] };
+    return { ...home(), panels: [...home().panels, entry] };
+  });
+  await render();
+  await press(byText('Linked Projects'));
+  expect.soft(container.textContent).toContain(warning);
+  await press(byText('Example'));
+  expect(container.querySelector('input[aria-label="Link This Project"]')).not.toBeNull();
+  expect(container.textContent).toContain(warning);
+});
+
 it('groups a host editor list under its block titles and shows entry subtitles, as iOS does', async () => {
   const id = 'settings:bot/skills';
   const raw = { ref: { ...ref, id }, revision: 'r1', display: { title: 'Skills' }, links: [], blocks: [

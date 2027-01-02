@@ -60,6 +60,29 @@ if (!organizationId) {
 重新安装或重新授权。旧宿主不返回 `uiLocale`，新插件使用上述空值回退即可兼容。
 插件自身不支持所选语言时必须选英文资源；宿主支持十语不代表第三方插件已经提供十语译文。
 
+### Self-update
+
+A locally installed plugin that declares `githubRelease` and `"selfUpdate": true` can ask Cindy to update it, for example after finishing its own work. The declaration is listed with the other permissions. `plugin.selfUpdate` stays `false` until the user has seen and confirmed it on that computer; approvals made from another device, and packages approved by an older Cindy that did not show it, do not count. The next update the user starts in the plugin settings asks for it, and everything else keeps working meanwhile. Cindy uses the same release check, asset digest and installation steps as the update button in the plugin settings.
+
+```js
+const { features } = await cindy.host.capabilities();
+if (features['plugin.selfUpdate']) {
+  const result = await cindy.request({ kind: 'self-update' });
+}
+```
+
+| Result | Meaning |
+|---|---|
+| `{ ok: true, status: 'current', version }` | The installed version is already the newest stable release. |
+| `{ ok: true, status: 'updating', version }` | The package is downloaded and verified. Cindy now stops the plugin, installs `version` and starts it again. Save state before calling. |
+| `CONSENT_REQUIRED` | The new version asks for more permissions. Nothing was installed. The user confirms it in the plugin settings. |
+| `PLUGIN_BUSY` | One of the plugin's tools is still being called. Try again after it returns. |
+| `UPDATE_IN_PROGRESS`, `RATE_LIMITED` | An update is running, or the last check was less than a minute ago. |
+| `RELEASE_UNAVAILABLE`, `UPDATE_FAILED` | No usable release, no access to it, or the installation failed. The installed version keeps working. |
+| `PERMISSION_DENIED`, `UNSUPPORTED_CAPABILITY` | The plugin is not eligible, or this host cannot do it. |
+
+Failures have the form `{ ok: false, errorCode, version? }`. Pre-releases are skipped. Marketplace and organization installations keep their own update path. If the plugin is still running a few minutes after `updating`, the installation did not complete; it can ask again. Older hosts reject the request, so check the capability first.
+
 ### 读取本机与本插件资源用量
 
 电子脑通过同一只读 request 读取资源用量，无需额外能力声明、设置项或权限弹窗：
@@ -134,6 +157,7 @@ const caps = typeof cindy.host?.capabilities === 'function'
 //     'card.liveSlots': true,
 //     'card.taskArchive': true,
 //     'card.copyLink': true,
+//     'plugin.selfUpdate': false,
 //     'card.taskPr': true,
 //   },
 //   hostTools: [{ group: 'scheduler', server: 'cindy_scheduler', available: true, tools: [...] }],

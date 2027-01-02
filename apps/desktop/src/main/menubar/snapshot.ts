@@ -62,7 +62,6 @@ import {
   type MenubarSourceGroup,
   type MenubarStatusTextMode,
   type MenubarStrings,
-  type MenubarTask,
   type MenubarUsage,
   type MenubarUsageBreakdown,
   type MenubarUsageLens,
@@ -275,7 +274,17 @@ export interface MenubarModelSeries {
   tokens: number[][];
 }
 
+export function runningTaskUsage(tasks: readonly MenubarTaskInput[]) {
+  const running = tasks.filter(task => task.running);
+  return {
+    count: running.length,
+    tokensToday: running.reduce((sum, task) => sum + task.tokensToday, 0),
+    valueToday: running.reduce((sum, task) => sum + task.valueToday, 0),
+  };
+}
+
 export interface MenubarUsageInput {
+  localRunningTasks?: ReturnType<typeof runningTaskUsage>;
   days: string[];
   scopes: Record<MenubarUsageScope, MenubarUsageScopeInput>;
 }
@@ -2332,14 +2341,19 @@ class Builder {
     return facts;
   }
 
-  private tasks(): { summary: string; tasks: MenubarTask[] } {
+  private tasks(): Pick<MenubarView, 'taskSummary' | 'taskTotals' | 'tasks'> {
     const sorted = [...this.input.tasks].sort((a, b) => b.tokensToday - a.tokensToday || b.valueToday - a.valueToday);
-    const running = sorted.filter((task) => task.running).length;
-    const count = sorted.length;
+    const running = this.input.usage.localRunningTasks ?? runningTaskUsage(sorted);
+    const idle = sorted.filter(task => !task.running);
+    const count = running.count + idle.length;
     const base = this.t('tasks.today', { count, n: count });
-    const summary = running ? this.t('tasks.withRunning', { base, count: running, n: running }) : base;
+    const summary = running.count ? this.t('tasks.withRunning', { base, count: running.count, n: running.count }) : base;
     return {
-      summary: count ? summary : '',
+      taskSummary: count ? summary : '',
+      taskTotals: {
+        tokens: idle.reduce((sum, task) => sum + task.tokensToday, running.tokensToday),
+        value: idle.reduce((sum, task) => sum + task.valueToday, running.valueToday),
+      },
       tasks: sorted.map((task) => {
         const metaParts = [task.harness === 'acp' ? this.harnessName(task.harness, task.engineName) : '', task.model];
         if (task.contextPercent !== null) metaParts.push(this.t('tasks.context', { n: Math.round(task.contextPercent) }));
@@ -2743,12 +2757,12 @@ class Builder {
   private statusTexts(routing: MenubarRouting | undefined): Record<MenubarStatusTextMode, string | null> {
     const scope = this.input.usage.scopes[this.input.settings.scope];
     const today = scope.daily[scope.daily.length - 1];
-    const running = this.input.tasks.filter((task) => task.running);
+    const running = this.input.usage.localRunningTasks ?? runningTaskUsage(this.input.tasks);
     return {
       icon: null,
       lowest: this.lowestQuota(routing),
       today: today ? this.tokens(today.tokens.reduce((sum, value) => sum + value, 0)) : null,
-      task: running.length ? this.tokens(running.reduce((sum, task) => sum + task.tokensToday, 0)) : null,
+      task: running.count ? this.tokens(running.tokensToday) : null,
     };
   }
 
@@ -2826,7 +2840,6 @@ class Builder {
 
   build(): MenubarView {
     const headline = this.headline();
-    const tasks = this.tasks();
     const routing = this.routing(headline);
     const sources = this.cells();
     const expiring = this.flatExpiring(sources);
@@ -2865,8 +2878,7 @@ class Builder {
       ...(sourceGroups.length ? { sourceGroups } : {}),
       ...(routing ? { routing } : {}),
       details: this.details(),
-      taskSummary: tasks.summary,
-      tasks: tasks.tasks,
+      ...this.tasks(),
       usage: this.usage(),
       manage: this.manage(),
       settings: this.input.settings,

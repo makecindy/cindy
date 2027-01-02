@@ -13,21 +13,32 @@ let root: string;
 beforeAll(() => { root = realpathSync(mkdtempSync(path.join(tmpdir(), 'cindy-switch-start-'))); });
 afterAll(() => { rmSync(root, { recursive: true, force: true }); });
 
-type Start = { packaged: 'off' | 'on' | 'stop' | null; saved?: boolean; argv?: string[]; unused?: boolean; broken?: 'VERIFY' | 'REBOOT'; switching?: boolean; adopted?: boolean };
+type Start = {
+  packaged: 'off' | 'on' | 'stop' | null;
+  saved?: boolean;
+  argv?: string[];
+  unused?: boolean;
+  broken?: 'VERIFY' | 'REBOOT';
+  switching?: boolean;
+  adopted?: boolean;
+  inApplications?: boolean;
+  platform?: NodeJS.Platform;
+};
 
-async function launch(name: string, { saved, switching, adopted, ...start }: Start) {
-  const appData = path.join(root, name);
+const freshAppData = () => mkdtempSync(path.join(root, 'app-data-'));
+
+async function launch(appData: string, { saved, switching, adopted, ...start }: Start, receiptSuffix = '') {
   const profile = path.join(appData, 'Cindy');
   mkdirSync(profile, { recursive: true });
   const file = path.join(appData, '.cindy-handover-switch-global.json');
   if (saved !== undefined) writeFileSync(file, JSON.stringify({ enabled: saved }));
   if (switching) writeFileSync(path.join(profile, 'handover-reboot.sqlite'), '');
   if (adopted) writeFileSync(path.join(profile, 'writer-admission.sqlite'), 'owned by the Host');
-  const receipt = path.join(root, name + '.json');
+  const receipt = `${appData}${receiptSuffix}.json`;
   await promisify(execFile)(process.execPath, [
     '--require', localRequire.resolve('tsx/cjs'),
     path.join(__dirname, 'devKeychainStartup.fixture.cjs'), path.join(mainDir, 'index.ts'), profile, receipt, 'handover-switch',
-  ], { env: { ...process.env, HANDOVER_SWITCH: JSON.stringify(start), CINDY_HOST_API: '', CINDY_HOST_INSTANCE: '',
+  ], { timeout: 50_000, env: { ...process.env, HANDOVER_SWITCH: JSON.stringify(start), CINDY_HOST_API: '', CINDY_HOST_INSTANCE: '',
     XDT_USER_DATA_DIR: '', XDT_DEVICE_ID_OVERRIDE: '', XDT_ISOLATED_NAME: '', XDT_ISOLATED: '' } });
   const kept = readdirSync(appData).includes('.cindy-handover-switch-global.json') ? JSON.parse(readFileSync(file, 'utf8')) : null;
   return { ...JSON.parse(readFileSync(receipt, 'utf8')), kept };
@@ -50,10 +61,28 @@ const cases: Array<[string, Start, { steps: string[]; argv?: string[]; kept?: ob
   ['the launch argument switches once and is not kept', { packaged: 'off', argv: [ARGUMENT, '--quiet'] }, { steps: ['checked', 'entered'], argv: ['--quiet'] }],
   ['the launch argument does nothing on a profile that was never used', { packaged: 'off', argv: [ARGUMENT], unused: true }, { steps: [] }],
   ['a package without a Host keeps its arguments', { packaged: null, argv: [ARGUMENT], unused: true }, { steps: [], argv: [ARGUMENT] }],
+  ['a macOS app outside Applications postpones a default-on switch instead of entering Host', { packaged: 'on', inApplications: false },
+    { steps: ['postponed:not-in-applications'] }],
+  ['a macOS app outside Applications postpones --handover-to-host instead of entering Host', { packaged: 'off', argv: [ARGUMENT, '--quiet'], inApplications: false },
+    { steps: ['postponed:not-in-applications'], argv: ['--quiet'] }],
+  ['a half-switched macOS computer continues even when opened outside Applications', { packaged: 'off', switching: true, inApplications: false },
+    { steps: ['checked', 'entered'] }],
+  ['an already switched macOS computer attaches even when opened outside Applications', { packaged: 'off', adopted: true, inApplications: false },
+    { steps: ['checked', 'entered', 'attached'] }],
+  ['Windows ignores isInApplicationsFolder and starts switching normally', { packaged: 'off', saved: true, inApplications: false, platform: 'win32' },
+    { steps: ['checked', 'entered'], kept: { enabled: true } }],
+  ['Linux ignores isInApplicationsFolder and starts switching normally', { packaged: 'off', saved: true, inApplications: false, platform: 'linux' },
+    { steps: ['checked', 'entered'], kept: { enabled: true } }],
 ];
 
-it('decides on every start whether this computer may touch its Host', async () => {
-  const seen = await Promise.all(cases.map(([name, start]) => launch(name.replaceAll(' ', '-'), start)));
-  expect(Object.fromEntries(cases.map(([name], index) => [name, seen[index]])))
-    .toEqual(Object.fromEntries(cases.map(([name, , expected]) => [name, { argv: [], kept: null, ...expected }])));
+it.concurrent.each(cases)('decides on start whether this computer may touch its Host: %s', async (_name, start, expected) => {
+  expect(await launch(freshAppData(), start)).toEqual({ argv: [], kept: null, ...expected });
+}, 60_000);
+
+it('keeps a previously enabled switch intact when opened outside Applications, then starts once reopened from Applications', async () => {
+  const appData = freshAppData();
+  const outside = await launch(appData, { packaged: 'off', saved: true, inApplications: false }, '-outside');
+  expect(outside).toEqual({ steps: ['postponed:not-in-applications'], argv: [], kept: { enabled: true } });
+  const inside = await launch(appData, { packaged: 'off', inApplications: true }, '-inside');
+  expect(inside).toEqual({ steps: ['checked', 'entered'], argv: [], kept: { enabled: true } });
 }, 60_000);

@@ -63,6 +63,64 @@ async function readActiveChannelLink(sessionId: string, role: 'canonical' | 'cha
   return link;
 }
 
+const WECHAT_MIRROR_SAFE_CODES = new Set([
+  'SQLITE_BUSY',
+  'SQLITE_LOCKED',
+  'SQLITE_CORRUPT',
+  'SQLITE_FULL',
+  'SQLITE_IOERR',
+  'SQLITE_READONLY',
+  'SQLITE_CANTOPEN',
+  'SQLITE_CONSTRAINT',
+  'SQLITE_MISUSE',
+  'SQLITE_NOMEM',
+  'SQLITE_PROTOCOL',
+  'SQLITE_ERROR',
+  'ENOENT',
+  'EACCES',
+  'EPERM',
+  'EBUSY',
+  'EMFILE',
+  'ENOSPC',
+  'EIO',
+  'ECONNREFUSED',
+  'ECONNRESET',
+  'ETIMEDOUT',
+  'ABORT_ERR',
+  'ERR_INVALID_STATE',
+]);
+
+const WECHAT_MIRROR_SQLITE_PRIMARY_CODES = [
+  'SQLITE_BUSY',
+  'SQLITE_LOCKED',
+  'SQLITE_CORRUPT',
+  'SQLITE_FULL',
+  'SQLITE_IOERR',
+  'SQLITE_READONLY',
+  'SQLITE_CANTOPEN',
+  'SQLITE_CONSTRAINT',
+  'SQLITE_ERROR',
+  'SQLITE_ABORT',
+  'SQLITE_PROTOCOL',
+] as const;
+
+function wechatMirrorFailureCode(error: unknown): string {
+  const candidates: unknown[] = [
+    (error as { code?: unknown } | null | undefined)?.code,
+    (error as { cause?: { code?: unknown } } | null | undefined)?.cause?.code,
+  ];
+  for (const candidate of candidates) {
+    if (typeof candidate !== 'string') continue;
+    const upper = candidate.trim().toUpperCase();
+    if (WECHAT_MIRROR_SAFE_CODES.has(upper)) return upper;
+    const primary = WECHAT_MIRROR_SQLITE_PRIMARY_CODES.find(
+      (code) => upper.startsWith(`${code}_`) && /^[A-Z0-9_]{1,64}$/.test(upper),
+    );
+    if (primary) return primary;
+  }
+  return 'UNKNOWN_ERROR';
+}
+
 type ChannelTurnSession = Parameters<ImTurnRunner['attachSessionOutput']>[0];
 
 async function mirrorWechatLocalTurn(session: ChannelTurnSession): Promise<ImOrchestrator | null> {
@@ -70,7 +128,11 @@ async function mirrorWechatLocalTurn(session: ChannelTurnSession): Promise<ImOrc
   if (generation === null) return null;
   const mirrorEnabled = (o: ImOrchestrator): boolean => {
     if (o.adapter.channel !== 'wechat') return false;
-    try { return o.mirrorLocalTurns?.() === true; } catch { return false; }
+    try { return o.mirrorLocalTurns?.() === true; }
+    catch (error) {
+      log.warn('wechat local mirror setting check failed', { code: wechatMirrorFailureCode(error) });
+      return false;
+    }
   };
   const candidates = [...registry.values()].filter(mirrorEnabled);
   if (candidates.length !== 1) return null;
@@ -83,7 +145,8 @@ async function mirrorWechatLocalTurn(session: ChannelTurnSession): Promise<ImOrc
   try {
     [row] = await getDbClient().drizzle.select().from(sessionsTable)
       .where(eq(sessionsTable.id, session.id)).limit(1);
-  } catch {
+  } catch (error) {
+    log.warn('wechat local mirror session lookup failed', { code: wechatMirrorFailureCode(error) });
     return null;
   }
   if (!row || row.status === 'deleted' || row.status === 'archived' || row.source !== 'wechat' ||
@@ -109,17 +172,19 @@ async function mirrorWechatLocalTurn(session: ChannelTurnSession): Promise<ImOrc
     orchestrator.turnRunner.attachSessionOutput(session, peerId, {
       attached: false, nativeChannel: true, mirrorLocal: true, finalRouteCurrent,
     }, undefined);
-  } catch {
+  } catch (error) {
+    log.warn('wechat local mirror output attach failed', { code: wechatMirrorFailureCode(error) });
     return null;
   }
   return orchestrator;
 }
 
 const restoreChannelTurnOutput: Parameters<typeof onChannelTurn>[0] = async (session, phase, source, request) => {
-  if (phase !== 'starting' || source === undefined) {
-    const mirrored = phase === 'starting' ? await mirrorWechatLocalTurn(session) : null;
+  if (phase !== 'starting' || source === undefined || source === 'local-only') {
+    const mirrored = phase === 'starting' && source === undefined ? await mirrorWechatLocalTurn(session) : null;
+    const notedSource = phase === 'starting' && source === 'local-only' ? 'local-only' : undefined;
     for (const orchestrator of registry.values()) {
-      if (orchestrator !== mirrored) orchestrator.turnRunner.noteChannelTurnSource(session, undefined);
+      if (orchestrator !== mirrored) orchestrator.turnRunner.noteChannelTurnSource(session, notedSource);
     }
     return;
   }

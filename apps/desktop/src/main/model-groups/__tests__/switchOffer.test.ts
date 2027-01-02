@@ -1537,6 +1537,18 @@ describe('model group session bindings', () => {
       deferredEffort: 'max',
       deferredFastMode: true,
     });
+    expect(projectModelGroupSessionBinding({
+      readTaskAccount: () => undefined,
+      binding: null,
+      deferredRoute: { type: 'route', id: 'r1' },
+      deferredFastMode: false,
+      config: { routes: [route('order')] },
+      current: { agentKind: 'codex', providerId: 'acct-a', model: 'gpt' },
+    })).toMatchObject({
+      routeName: '主力编程',
+      pendingSwitch: true,
+      deferredFastMode: false,
+    });
   });
 
   it.each([true, false])('passes stored taskEffortLevel (or current effort) to the next turn only for a marked binding (marked=%s)', async (marked) => {

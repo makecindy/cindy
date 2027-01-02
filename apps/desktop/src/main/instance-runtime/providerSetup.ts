@@ -24,6 +24,7 @@ export type ProviderSetupResult =
   { status: 'pending' } | { status: 'done'; value: unknown } | { status: 'failed' };
 
 const TTL = 10 * 60_000;
+const RUNNING_TTL = 21 * 60_000;
 const LIMIT = 32;
 const AGENTS = ['claude-code', 'codex', 'pi'] as const;
 const fail = (code: string, message: string): never => {
@@ -207,7 +208,7 @@ export function createProviderSetup(call: Call, now = Date.now) {
       if (!stage || stage.owner !== owner || stage.phase !== 'staged')
         fail('NOT_FOUND', 'unknown provider setup');
       stage!.phase = 'running';
-      stage!.expiresAt = now() + TTL;
+      stage!.expiresAt = now() + RUNNING_TTL;
       try {
         stage!.result = await run(stage!.kind, stage!.request, parseSecrets(rawSecrets), execution);
         execution.assertCurrent();
@@ -215,6 +216,8 @@ export function createProviderSetup(call: Call, now = Date.now) {
       } catch (error) {
         stage!.phase = 'failed';
         throw error;
+      } finally {
+        stage!.expiresAt = now() + TTL;
       }
     },
   };

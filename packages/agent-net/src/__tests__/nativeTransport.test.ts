@@ -6314,7 +6314,7 @@ it('fires session v2 onDrain when lane queues flush and when native core buffere
   }
 });
 
-it('notifies both PathRouter and active WebRTC overlay when directStalled is reported', async () => {
+it('notifies PathRouter and WebRTC of a direct stall and offers once after the hold', async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'performance'] });
   const local = generateIdentity('native-stall'), remote = generateIdentity('remote-stall');
   const { root, bootstrap } = createPrivateNetwork('Direct stall WebRTC', local);
@@ -6334,6 +6334,8 @@ it('notifies both PathRouter and active WebRTC overlay when directStalled is rep
     onDatagram() {},
     close() {},
   });
+  let direct = true;
+  const offer = vi.fn(async () => 'v=0\r\n');
   let nextStream = 0;
   const ops: Array<{ op: string; prefer?: boolean }> = [];
   const engine: NativeEnginePort = {
@@ -6353,7 +6355,7 @@ it('notifies both PathRouter and active WebRTC overlay when directStalled is rep
             closedByPeer: false,
             unacked: false,
             remoteKey: remote.transportKey,
-            path: { address: '198.51.100.10', port: 41000 },
+            path: direct ? { address: '198.51.100.10', port: 41000 } : { link: 1 },
             events: [],
             data: [],
             rttUs: 20_000,
@@ -6385,7 +6387,10 @@ it('notifies both PathRouter and active WebRTC overlay when directStalled is rep
         async createTransport(options) {
           transport = await NativeTransport.create(engine, {
             ...options,
-            webrtcRuntime: { create: () => { throw new Error('Unexpected RTC negotiation'); } },
+            webrtcRole: 'initiator',
+            webrtcRuntime: { create: () => ({
+              offer, accept: async () => '', answer: async () => {}, send: () => true, close() {},
+            }) },
           }, undefined, true);
           return transport;
         },
@@ -6394,6 +6399,8 @@ it('notifies both PathRouter and active WebRTC overlay when directStalled is rep
     await vi.advanceTimersByTimeAsync(20);
     const overlay = transport!.webrtcOverlay!;
     const noteDirectStall = vi.spyOn(overlay, 'noteDirectStall');
+    overlay.onControl(remote.deviceId, { rtc: ['webrtc-datagram-v1', 'webrtc-responder-v1'] });
+    expect(socket.peerSnapshot(remote.deviceId, 'passive')?.path).toBe('direct');
     ops.length = 0;
 
     socket.directStalled(remote.deviceId);
@@ -6402,6 +6409,14 @@ it('notifies both PathRouter and active WebRTC overlay when directStalled is rep
     expect(ops.some((entry) => entry.op === 'preferRelay' && entry.prefer === true)).toBe(true);
     expect(ops.some((entry) => entry.op === 'probe')).toBe(true);
     expect(noteDirectStall).toHaveBeenCalledExactlyOnceWith(remote.deviceId);
+
+    direct = false;
+    await vi.advanceTimersByTimeAsync(29_970);
+    expect(socket.peerSnapshot(remote.deviceId, 'passive')?.path).toBe('relay');
+    expect(offer).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(50);
+    expect(ops.filter(item => item.op === 'preferRelay').at(-1)?.prefer).toBe(false);
+    expect(offer).toHaveBeenCalledTimes(1);
   } finally {
     socket?.close();
     await transport?.close();

@@ -243,6 +243,10 @@ export function companionGlanceOutputs(value: BotDelegationListResult | null | u
   return files.sort((a, b) => b.at - a.at).slice(0, GLANCE_OUTPUT_LIMIT);
 }
 
+export function linkedProjectListHint(editor: CompanionProfileData | null): string | undefined {
+  return editor?.panels.find(item => item.id === 'projects' && item.entries?.length)?.text?.trim();
+}
+
 export interface CompanionEditorSection { key: string; title?: RemoteText; panels: ProfilePanel[] }
 export function companionEditorSections(panels: readonly ProfilePanel[]): CompanionEditorSection[] {
   const sections: CompanionEditorSection[] = [];

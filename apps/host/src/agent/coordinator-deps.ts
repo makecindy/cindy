@@ -2,6 +2,7 @@ import type { AcpActionRequiredDetails } from '@cindy/maker-shared/error-redacti
 import { resolveAgentSessionReadHint, type AgentSessionReadHint } from '@cindy/maker-shared/agent-input-projection';
 import { queuedSendClientIds, retainQueuedBatchCallbacks } from '../../../desktop/src/main/maker-ipc/queuedTurnBatch.js';
 import { AcceptedCallbackDispatchCancelled } from '../../../desktop/src/main/maker-ipc/acceptedCallbackRunner.js';
+import { isPluginTargetDeliveryAuthorizationError } from '../../../desktop/src/main/cindy-brain/pluginTargetSlot.js';
 import type { HostOrca } from './orca.js';
 import type { AgentInputCoordinator, AgentInputCoordinatorDeps } from '../../../desktop/src/main/maker-ipc/agent-input-coordinator.ts';
 import { discardPeerInboxQueuedInput } from '../../../desktop/src/main/peer-inbox/peerInboxTurn.js';
@@ -63,6 +64,7 @@ export interface HostPluginTaskLifecycleHooks {
     execution: { instanceId: string; generation: number },
     outcome: 'completed' | 'failed' | 'cancelled' | 'interrupted',
     outputMessageId: string | undefined,
+    inputClientIds?: readonly string[],
   ): void;
   onTargetAccepted?(
     sessionId: string,
@@ -131,7 +133,7 @@ export interface HostCoordinatorExecutor {
   ): ReturnType<NonNullable<Deps['beforeDispatchUserTurn']>>;
   onUndispatchedUserTurn: NonNullable<Deps['onUndispatchedUserTurn']>;
   persistTerminalSendError(
-    sessionId: string, message: string, inputClientId?: string, actionRequired?: AcpActionRequiredDetails,
+    sessionId: string, message: string, inputClientId?: string, actionRequired?: AcpActionRequiredDetails, reason?: string,
   ):
     ReturnType<NonNullable<Deps['persistTerminalSendError']>>;
   autoResumeHistory(sessionId: string): { getLastAssistantTranscriptUuid(sessionId: string): string | undefined };
@@ -379,14 +381,14 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
       if (refreshed.agentReferences === undefined) delete item.agentReferences;
     },
     supersedeRetriedUserTurn: deps.supersedeRetriedUserTurn,
-    persistTerminalSendError: (id, message, attemptToken, actionRequired) => {
+    persistTerminalSendError: (id, message, attemptToken, actionRequired, reason) => {
       if (attemptToken !== undefined) {
         ctx.autoResume.autoResumeBookkeeping.stashSuppressedError(id, { message }, attemptToken);
         return;
       }
       const recovery = ctx.coordinator().getProjection(id).recovery;
       const inputClientId = recovery?.kind === 'active-turn' ? recovery.item?.clientId : undefined;
-      return executor.persistTerminalSendError(id, message, inputClientId, actionRequired);
+      return executor.persistTerminalSendError(id, message, inputClientId, actionRequired, reason);
     },
     onPersistedSendRejected: (id, message, item, recovering) => {
       ctx.scheduleBridge().onPersistedSendRejected(id, message, item, recovering);
@@ -402,9 +404,14 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
         const generation = liveSession?.getTurnGeneration?.();
         const execution = liveSession?.instanceId && typeof generation === 'number'
           ? { instanceId: liveSession.instanceId, generation } : null;
-        const accepted = hooks?.onTargetAccepted && execution ? hooks.onTargetAccepted(id, item, execution) : Promise.reject();
-        await accepted.catch(() => {
+        if (!hooks?.onTargetAccepted || !execution) {
           throw new AcceptedCallbackDispatchCancelled('Plugin target delivery is no longer authorized');
+        }
+        await hooks.onTargetAccepted(id, item, execution).catch((error) => {
+          if (isPluginTargetDeliveryAuthorizationError(error)) {
+            throw new AcceptedCallbackDispatchCancelled('Plugin target delivery is no longer authorized');
+          }
+          throw error;
         });
       }
       const projectMembership = ctx.turnNotificationRegistry ? await deps.readSession(id).catch(() => null) : null;

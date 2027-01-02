@@ -397,14 +397,16 @@ test('window verification refusals log fixed stage and reason codes without requ
   assert.deepEqual(f.warnings, []);
   const stale = documentId();
   await expectWarning(() => a.post(stale, a.signed(stale, 'main', 2)), 'window_binding', 'WINDOW_BINDING_GENERATION_MISMATCH');
+  const redacted = await fixture(t);
+  const redactedStream = await redacted.subscribe();
   const secretDoc = documentId();
-  f.warnings.length = 0;
-  const signed = a.signed(secretDoc, 'main');
-  assert.equal((await a.post(secretDoc, { ...signed, windowBinding: { ...signed.windowBinding, proof: 'x'.repeat(86) } })).status, 403);
-  assert.deepEqual(f.warnings, [warning('window_binding', 'WINDOW_SIGNATURE_INVALID')]);
-  assert.ok(!JSON.stringify(f.warnings).includes(secretDoc));
-  assert.ok(!JSON.stringify(f.warnings).includes(a.id));
-  assert.ok(!JSON.stringify(f.warnings).includes(f.token));
+  redacted.warnings.length = 0;
+  const signed = redactedStream.signed(secretDoc, 'main');
+  assert.equal((await redactedStream.post(secretDoc, { ...signed, windowBinding: { ...signed.windowBinding, proof: 'x'.repeat(86) } })).status, 403);
+  assert.deepEqual(redacted.warnings, [warning('window_binding', 'WINDOW_SIGNATURE_INVALID')]);
+  assert.ok(!JSON.stringify(redacted.warnings).includes(secretDoc));
+  assert.ok(!JSON.stringify(redacted.warnings).includes(redactedStream.id));
+  assert.ok(!JSON.stringify(redacted.warnings).includes(redacted.token));
 
   f.warnings.length = 0;
   const duplicate = await f.subscribe('&wallpaperProgress=1&protocol=2');

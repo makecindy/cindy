@@ -999,6 +999,32 @@ it.each([
   else expect(confirm).toThrow('[CONFLICT]');
 });
 
+it.each([
+  { deferredFastMode: undefined, pendingFastMode: true, matches: false },
+  { deferredFastMode: undefined, pendingFastMode: 'ultrafast', matches: false },
+  { deferredFastMode: true, pendingFastMode: false, matches: false },
+  { deferredFastMode: false, pendingFastMode: false, matches: true },
+] as const)('rejects confirming staged fastMode=false when pending readback still has Fast enabled or omits deferredFastMode: %j', ({ deferredFastMode, pendingFastMode, matches }) => {
+  const read = baseline();
+  const group = { type: 'route' as const, id: 'demo-group' };
+  const selection = { ...read.effective, group, effort: 'high', fastMode: false as const };
+  const confirm = () => confirmWorkerRuntimeWrite({
+    ...read,
+    effective: { ...read.effective, fastMode: true },
+    pending: { ...selection, fastMode: pendingFastMode },
+    binding: {
+      selection: group,
+      routeName: 'Example',
+      autoSwitch: false,
+      pendingSwitch: true,
+      deferredEffort: 'high',
+      ...(deferredFastMode !== undefined ? { deferredFastMode } : {}),
+    },
+  }, { decision: 'deferred', selection, stagedGroup: { effort: 'high', fastMode: false } });
+  if (matches) expect(confirm()).toBe('deferred');
+  else expect(confirm).toThrow('[CONFLICT]');
+});
+
 it('preserves a staged group’s Fast choice when only its effort is edited after readback', async () => {
   const hostTeam = { ...team, leadDeviceId: null };
   const group = { type: 'route' as const, id: 'demo-group' };
@@ -1034,6 +1060,99 @@ it('keeps the current Fast fallback when the deferred route has no projected spe
   api.getSessionBinding.mockResolvedValue({ selection: group, routeName: 'Example', autoSwitch: false, pendingSwitch: true });
   const read = await readWorkerRuntime(localTarget, { ...team, leadDeviceId: null }, current);
   expect(read.pending).toMatchObject({ group, effort: settings.effort, fastMode: 'ultrafast' });
+});
+
+it.each([
+  { label: 'effective fastMode', effectiveFast: true as const, pendingFast: false as const, deferredFast: undefined },
+  { label: 'effective ultrafast', effectiveFast: 'ultrafast' as const, pendingFast: false as const, deferredFast: undefined },
+  { label: 'pending fastMode', effectiveFast: false as const, pendingFast: true as const, deferredFast: undefined },
+  { label: 'binding deferredFastMode', effectiveFast: false as const, pendingFast: false as const, deferredFast: true as const },
+])('stages explicit fastMode: false on deferred model-group save when turning off $label', async ({ effectiveFast, pendingFast, deferredFast }) => {
+  const group = { type: 'route' as const, id: 'demo-group' };
+  const base = baseline();
+  const read: WorkerRuntimeRead = {
+    ...base,
+    effective: { ...base.effective, fastMode: effectiveFast },
+    pending: pendingFast ? { ...base.effective, model: 'staged-model', fastMode: pendingFast } : null,
+    binding: deferredFast ? {
+      selection: group, routeName: 'Example', autoSwitch: false, pendingSwitch: true, deferredFastMode: deferredFast,
+    } : null,
+  };
+  api.resolve.mockResolvedValue({
+    outcome: 'routed', supportsDeferredSessionSelection: true,
+    route: { agentKind: 'cc', model: 'routed-model', providerId: 'provider', effort: 'low', fastMode: false },
+  });
+  api.bindSession.mockResolvedValue({ deferred: true });
+
+  const write = await saveWorkerRuntime(localTarget, read, {
+    ...read.effective, group, routeTaskEffort: null, fastMode: false,
+  }, workerRuntimeFeatures(localTarget, modern), check);
+
+  expect(api.bindSession).toHaveBeenCalledExactlyOnceWith({
+    sessionId: 'worker-task', selection: group, deferSelection: { fastMode: false },
+  });
+  expect(write).toMatchObject({
+    decision: 'deferred',
+    stagedGroup: { fastMode: false },
+  });
+  expect(confirmWorkerRuntimeWrite({
+    ...read,
+    binding: { selection: group, routeName: 'Example', autoSwitch: false, pendingSwitch: true, deferredFastMode: false },
+  }, write)).toBe('deferred');
+  expect(() => confirmWorkerRuntimeWrite({
+    ...read,
+    binding: { selection: group, routeName: 'Example', autoSwitch: false, pendingSwitch: true, deferredFastMode: true },
+  }, write)).toThrow('[CONFLICT]');
+});
+
+it('preserves explicit Fast-off across save, projected binding readback, and a later effort edit', async () => {
+  const hostTeam = { ...team, leadDeviceId: null };
+  const group = { type: 'route' as const, id: 'demo-group' };
+  api.localSession.mockResolvedValue({ ...settings, effort: 'low', fastMode: true });
+  api.resolve.mockResolvedValue({
+    outcome: 'routed', supportsDeferredSessionSelection: true,
+    route: { agentKind: 'cc', model: 'routed-model', providerId: 'provider', effort: 'high', fastMode: false },
+  });
+  api.bindSession.mockImplementation(async ({ deferSelection }) => {
+    api.getSessionBinding.mockResolvedValue({
+      selection: group,
+      routeName: 'Example',
+      autoSwitch: false,
+      pendingSwitch: true,
+      ...(deferSelection.effort ? { deferredEffort: deferSelection.effort } : {}),
+      ...(deferSelection.fastMode !== undefined ? { deferredFastMode: deferSelection.fastMode } : {}),
+    });
+    return { deferred: true };
+  });
+
+  const before = await readWorkerRuntime(localTarget, hostTeam, current);
+  expect(before.effective.fastMode).toBe(true);
+  const firstWrite = await saveWorkerRuntime(
+    localTarget,
+    before,
+    { ...before.effective, group, routeTaskEffort: null, fastMode: false },
+    workerRuntimeFeatures(localTarget, null),
+    check,
+  );
+  expect(api.bindSession).toHaveBeenLastCalledWith({
+    sessionId: 'worker-task', selection: group, deferSelection: { fastMode: false },
+  });
+  const afterRead = await readWorkerRuntime(localTarget, hostTeam, current);
+  expect(confirmWorkerRuntimeWrite(afterRead, firstWrite)).toBe('deferred');
+  expect(afterRead.pending).toMatchObject({ group, fastMode: false });
+
+  await saveWorkerRuntime(
+    localTarget,
+    afterRead,
+    { ...afterRead.pending!, effort: 'medium', routeTaskEffort: 'medium' },
+    workerRuntimeFeatures(localTarget, null),
+    check,
+  );
+  expect(api.bindSession).toHaveBeenLastCalledWith({
+    sessionId: 'worker-task',
+    selection: group,
+    deferSelection: { effort: 'medium', taskEffort: true, fastMode: false },
+  });
 });
 
 it('accepts a staged group that has already taken effect and rejects conflicting profiles', () => {

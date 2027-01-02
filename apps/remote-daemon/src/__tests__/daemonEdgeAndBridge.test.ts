@@ -399,6 +399,42 @@ describe('RemoteDaemonServer + RemoteDaemonBridgeClient upgrade continuity', () 
     await expect(start({ resume: true })).rejects.toThrow('DESKTOP_STOPPED');
   });
 
+  it('keeps the new display when the last capture acknowledges its stop during the replacement offer', async () => {
+    const server = new RemoteDaemonServer({
+      rootDir: path.join(tmpRoot, 'switch-before-stop-ack'),
+      adapter: {
+        platform: process.platform,
+        listDisplays: async () => ['1', '2'].map(id => ({ id, name: id, width: 1280, height: 720 })),
+        canControl: async () => true,
+        switchInput: async () => true,
+      },
+      initialSettings: { remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] },
+    });
+    daemon = server;
+    await server.start();
+    const invoke = (request: object) => server.routeInboundInvoke('viewer', REMOTE_DESKTOP_CHANNEL, [request]);
+    const { lease } = await invoke({ op: 'start', displayId: '1', control: true }) as { lease: string };
+    const stopped = Promise.withResolvers<void>();
+    const stop = vi.spyOn(NativeMediaClient.prototype, 'stop').mockReturnValueOnce(stopped.promise).mockResolvedValue();
+    vi.spyOn(NativeMediaClient.prototype, 'offer')
+      .mockResolvedValueOnce('first')
+      .mockImplementationOnce(async () => {
+        mediaEvents.stopped?.(lease, 'command-stop');
+        stopped.resolve();
+        return 'second';
+      });
+    const offer = (attemptId: string) => invoke({ op: 'offer', lease, attemptId, sdp: 'v=0\r\n' });
+    await expect(offer('first')).resolves.toEqual({ sdp: 'first' });
+    await expect(invoke({ op: 'switchDisplay', lease, displayId: '2' })).resolves.toMatchObject({
+      lease, controlling: true, display: { id: '2' },
+    });
+    expect(stop).toHaveBeenCalledWith(lease);
+    await expect(offer('second')).resolves.toEqual({ sdp: 'second' });
+    expect(stop).toHaveBeenCalledTimes(1);
+    await invoke({ op: 'stop', lease });
+    expect(stop).toHaveBeenCalledTimes(2);
+  });
+
   it('stops the active session when macOS screen sharing is stopped by the user and allows starting sharing again', async () => {
     const server = new RemoteDaemonServer({
       rootDir: path.join(tmpRoot, 'capture-user-stop'),

@@ -63,7 +63,7 @@ export interface AgentAppUpdateDeps {
   supportsUnattendedInstall(): boolean;
   pid: number;
   now(): number;
-  check(): Promise<AgentAppUpdateCheck>;
+  check(options?: { refreshChannel?: boolean }): Promise<AgentAppUpdateCheck>;
   apply(options: {
     expectedVersion?: string;
     beforeRelaunch: () => Promise<boolean>;
@@ -362,7 +362,7 @@ export function createAgentAppUpdateService(deps: AgentAppUpdateDeps) {
       let started = false;
       try {
         await flushNotices();
-        const check = await deps.check();
+        const check = await deps.check({ refreshChannel: true });
         if (!UPDATABLE_STATUSES.has(check.status)) return { ...check };
         if (!check.targetVersion) {
           return {

@@ -99,6 +99,7 @@ export const BrowserChrome = forwardRef<BrowserChromeHandle, BrowserChromeProps>
     const moreMenuPointerFocusRef = useRef<HTMLElement | null>(null);
     const [editing, setEditing] = useState(false);
     const [editingValue, setEditingValue] = useState('');
+    const initialAddressRef = useRef('');
     const inputRef = useRef<HTMLInputElement | null>(null);
     const addressButtonRef = useRef<HTMLButtonElement>(null);
     const suppressNextBlurSubmitRef = useRef(false);
@@ -115,6 +116,7 @@ export const BrowserChrome = forwardRef<BrowserChromeHandle, BrowserChromeProps>
 
     const beginEdit = useCallback(() => {
       suppressNextBlurSubmitRef.current = false;
+      initialAddressRef.current = url;
       setEditingValue(url);
       setEditing(true);
     }, [url]);
@@ -169,7 +171,10 @@ export const BrowserChrome = forwardRef<BrowserChromeHandle, BrowserChromeProps>
           suppressNextBlurSubmitRef.current = false;
           return;
         }
-        if (e.relatedTarget?.closest('[data-cancel-address-edit]')) {
+        if (
+          e.relatedTarget?.closest('[data-cancel-address-edit]') ||
+          e.currentTarget.value === initialAddressRef.current
+        ) {
           exitEdit();
           return;
         }

@@ -1,4 +1,5 @@
 import { PluginLifecycleInvalidated, PluginRetirement } from '../pluginRetirement.js';
+import { pluginSelfUpdateTarget } from '../pluginSelfUpdateCore.js';
 import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -8644,6 +8645,37 @@ it('keeps an old receipt usable when its original archive already carried an unk
   expect(old.approval.state).toBe('approved');
   expect(old.approvedAutoTools).toBeUndefined();
   expect(old.manifest.tools?.[0].approval).toBeUndefined();
+});
+
+it('keeps a plugin approved by an older version usable without self-update until the user confirms it', async () => {
+  const card = (version: string, more: object = {}) => ({
+    ...goodManifest(), version, settingsHtml: 'settings.html', githubRelease: 'Example/Plugin', selfUpdate: true, ...more,
+  });
+  const pack = (version: string, more?: object) => makeCindy(`self-update-${version}.cindy`, card(version, more), { 'settings.html': '<p>settings</p>' });
+  const result = await manager.install(await pack('1.0.0'), { namespace: 'local', approvedSelfUpdate: 'example/plugin' });
+  if (!('ghost' in result)) throw new Error('fixture install failed');
+  expect(pluginSelfUpdateTarget(result.ghost)).toMatchObject({ repository: 'example/plugin', version: '1.0.0' });
+  const receiptPath = path.join(manager.approvalStateRoot(), '_ns', 'local', 'hello.json');
+  const receipt = JSON.parse(fs.readFileSync(receiptPath, 'utf8'));
+  expect(receipt.approvedSelfUpdate).toBe('example/plugin');
+  delete receipt.approvedSelfUpdate;
+  fs.writeFileSync(receiptPath, JSON.stringify(receipt));
+  const upgraded = new GhostManager({ getRootDir: () => rootDir });
+  const [old] = upgraded.list();
+  expect(old).toMatchObject({ enabled: true, approval: { state: 'approved' }, manifest: { selfUpdate: true } });
+  expect(pluginSelfUpdateTarget(old)).toBeNull();
+  const update = async (version: string, more: object, approvedSelfUpdate?: string) => {
+    const [current] = upgraded.list();
+    const updated = await upgraded.update(await pack(version, more), {
+      namespace: 'local', expectedInstalledApproval: ghostInstallApprovalToken(current.approval), ...(approvedSelfUpdate ? { approvedSelfUpdate } : {}),
+    });
+    if (!('ghost' in updated)) throw new Error('fixture update failed: ' + JSON.stringify(updated));
+    return pluginSelfUpdateTarget(new GhostManager({ getRootDir: () => rootDir }).list()[0]);
+  };
+  expect(await update('1.1.0', {})).toBeNull();
+  expect(await update('1.2.0', {}, 'example/plugin')).toMatchObject({ repository: 'example/plugin', version: '1.2.0' });
+  expect(await update('1.3.0', {})).toMatchObject({ version: '1.3.0' });
+  expect(await update('1.4.0', { githubRelease: 'other/plugin' })).toBeNull();
 });
 
 describe('instance reads for remote attribution (V2.10)', () => {

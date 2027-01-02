@@ -485,6 +485,10 @@ it.each(['ssh', 'device'])('shows only the replacement transfer beside the playi
     else onEvent.mock.calls.forEach(([cb]) => cb(change));
   };
   try {
+    if (deviceId) {
+      await waitFor(() => expect(view.container.querySelector('video')).not.toBeNull());
+      fireEvent.error(view.container.querySelector('video')!);
+    }
     await view.findByText(i18n.t('ccAgent.workdirBrowse.fileBody.fetchingRemote', {
       percent: 50, received: '4.0 MB', total: '8.0 MB', speed: '—',
     }));

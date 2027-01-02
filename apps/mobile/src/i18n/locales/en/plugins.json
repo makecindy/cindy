@@ -274,6 +274,8 @@
       "codeDetail": "Runs in an isolated sandbox with no access to your files or network.",
       "resident": "Always-on (starts when enabled, keeps a background process even when idle)",
       "residentDetail": "Uses a small amount of memory while idle; the process stops immediately when it is disabled or uninstalled.",
+      "selfUpdate": "Can update itself from its GitHub releases",
+      "selfUpdateDetail": "Downloads newer stable versions only from {{repository}} and checks each file before installing. An update that asks for more permissions still waits for your confirmation.",
       "subscribeTopics": "Observes your session activity (turn and session events, no message content)",
       "subscribeActivity": "Observes when the AI is thinking and when it is waiting on you",
       "subscribeActivityDetail": "Sees only the timing: when thinking starts and ends, and when the AI is waiting for your approval or your answer. It never sees the reasoning text, the action awaiting approval, the command or file involved, the plan, the question, or your answer — and it cannot approve anything on your behalf.",

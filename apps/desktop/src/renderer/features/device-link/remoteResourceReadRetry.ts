@@ -5,6 +5,7 @@ const RETRY_BASE_MS = 5_000;
 const RETRY_MAX_MS = 15_000;
 const TURN_GAP_MS = 2_500;
 const MAX_AUTOMATIC_RETRIES = 2;
+const ANSWERED_READ_GAP_MAX_MS = 120_000;
 
 const TRANSIENT_READ_FAILURE_CODES: ReadonlySet<string> = new Set([
   'DEVICE_LINK_TIMEOUT',
@@ -16,6 +17,7 @@ const DEVICE_UNRESPONSIVE_CODE = 'DEVICE_LINK_DEVICE_UNRESPONSIVE';
 interface ReadState {
   failures: number;
   until: number;
+  answeredReadAt: number;
   timer?: ReturnType<typeof setTimeout>;
   attempt?: object;
   attemptWasRequested: boolean;
@@ -36,6 +38,20 @@ interface Reader {
 
 const readersByLink = new WeakMap<object, Set<Reader>>();
 
+export function noteRemoteDeviceAnswered(deviceLink: object, deviceId: string): void {
+  const now = Date.now();
+  let next: { state: ReadState; arm: Reader['arm'] } | undefined;
+  for (const { states, arm } of readersByLink.get(deviceLink) ?? []) {
+    const state = states.get(deviceId);
+    if (!state || state.failures === 0 || state.attempt || state.timer !== undefined) continue;
+    if (state.unresponsive || state.automaticRetryDue || state.readRequested || now < state.answeredReadAt) continue;
+    if (!next || state.answeredReadAt < next.state.answeredReadAt) next = { state, arm };
+  }
+  if (!next) return;
+  next.state.automaticRetryDue = true;
+  next.arm(deviceId, next.state);
+}
+
 const withJitter = (delayMs: number) => delayMs * (0.7 + Math.random() * 0.3);
 
 export function createRemoteResourceReadRetry(deviceLink: object, read: (deviceId: string) => void) {
@@ -49,6 +65,7 @@ export function createRemoteResourceReadRetry(deviceLink: object, read: (deviceI
       state = {
         failures: 0,
         until: 0,
+        answeredReadAt: 0,
         attemptWasRequested: false,
         ignoreAttemptFailure: false,
         recoveredDuringAttempt: false,
@@ -200,6 +217,8 @@ export function createRemoteResourceReadRetry(deviceLink: object, read: (deviceI
       state.failures += 1;
       state.until = Date.now()
         + withJitter(Math.min(RETRY_BASE_MS * 2 ** (state.failures - 1), RETRY_MAX_MS));
+      state.answeredReadAt = Date.now()
+        + withJitter(Math.min(RETRY_BASE_MS * 2 ** (state.failures - 1), ANSWERED_READ_GAP_MAX_MS));
       state.automaticRetryDue = state.failures <= MAX_AUTOMATIC_RETRIES && !state.responsiveReadUsed;
       yieldTurn(deviceId);
       arm(deviceId, state);

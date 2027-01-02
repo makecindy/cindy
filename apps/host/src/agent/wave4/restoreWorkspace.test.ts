@@ -44,7 +44,11 @@ async function seed() {
   return repo;
 }
 
-async function fixture(t: TestContext, mode: 'normal' | 'legacy' | 'missing' | 'unsupported' = 'normal') {
+async function fixture(
+  t: TestContext,
+  mode: 'normal' | 'legacy' | 'missing' | 'unsupported' = 'normal',
+  expected: { tailTurnsToDrop?: number; ids?: string[]; onDrainAsync?: () => Promise<void> } = {},
+) {
   const root = temp();
   const cleanup: Array<() => unknown> = [];
   const previous = process.env.CINDY_HOST_APP_DATA_DIR;
@@ -93,7 +97,7 @@ async function fixture(t: TestContext, mode: 'normal' | 'legacy' | 'missing' | '
   const handle = {
     id: 'source-native', finalDispatchGuard: mode !== 'unsupported', setInteractionResolver() {}, async close() {},
     async commitRewindFiles(_user: string, _prior: string, options: { tailTurnsToDrop: number }, dispatch: () => void) {
-      assert.equal(options.tailTurnsToDrop, 1);
+      assert.equal(options.tailTurnsToDrop, expected.tailTurnsToDrop ?? 1);
       assert.ok(isSendToSessionLockHeldByCurrentCall('source'));
       assert.ok(state.drains > 0);
       state.beforeDispatch();
@@ -116,13 +120,15 @@ async function fixture(t: TestContext, mode: 'normal' | 'legacy' | 'missing' | '
       assert.ok(!isSendToSessionLockHeldByCurrentCall(s.id));
       state.drains++;
       state.onDrain();
+      if (expected.onDrainAsync) await expected.onDrainAsync();
     },
     restoreWorkspace: mode === 'missing' ? undefined : createRestoreWorkspace(error => failures.push(error)),
     async publish(s: Session, ids: string[], check: () => void) {
       check();
       assert.equal(s, session);
-      assert.deepEqual(ids, ['q', 'reply']);
-      assert.equal(count(), 2);
+      const wantIds = expected.ids ?? ['q', 'reply'];
+      assert.deepEqual(ids, wantIds);
+      assert.equal(count(), wantIds.length);
       state.published++;
       state.afterPublish();
     },
@@ -159,7 +165,7 @@ async function fixture(t: TestContext, mode: 'normal' | 'legacy' | 'missing' | '
   };
   const receipt = () => JSON.parse(fs.readFileSync(journal(), 'utf8'));
   const restart = () => { engine.restoreWorkspace = createRestoreWorkspace(error => failures.push(error)); };
-  return { journal, receipt, restart, state, session, workDir, file, db, bytes, snapshot, preview, undo, count, run, failures, revoke,
+  return { journal, receipt, restart, state, session, workDir, file, db, lease, profile, bytes, snapshot, preview, undo, count, run, failures, revoke,
     reply: () => replies.length > 0 && replies.every(check => check()) };
 }
 
@@ -345,4 +351,224 @@ test('failed compensation before dispatch blocks both retry modes', async t => {
   assert.equal(f.bytes(), 'manual');
   assert.equal(f.count(), 0);
   assert.equal(f.state.dispatched, 0);
+});
+
+test('readTimeline breaks same-millisecond created_at ties by id like tx.ts under slow-disk drain and refuses inverted native order', async t => {
+  const slowGate = Promise.withResolvers<void>();
+  const f = await fixture(t, 'normal', {
+    tailTurnsToDrop: 1,
+    ids: ['q', 'reply'],
+    onDrainAsync: () => slowGate.promise,
+  });
+  f.db.raw.prepare('DELETE FROM messages').run();
+  f.db.raw.prepare(
+    "INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, 'source', ?, ?, ?)",
+  ).run('a-kept', 'kept-turn', 'user', '"kept"', 10);
+  f.db.raw.prepare(
+    "INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, 'source', ?, ?, ?)",
+  ).run('z-target', 'q', 'user', '"question"', 10);
+  f.db.raw.prepare(
+    "INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, 'source', ?, ?, ?)",
+  ).run('reply', 'reply', 'assistant', '"answer"', 11);
+
+  const keptFile = path.join(f.workDir, 'kept.txt');
+  fs.writeFileSync(keptFile, 'kept-v1');
+  const { commit: keptCommit } = await createShadowSavepoint(f.workDir, {
+    sessionId: 'source',
+    label: 'kept-start',
+    meta: { kind: 'turn-start', anchor: 'kept-turn' },
+  });
+  assert.ok(keptCommit);
+  fs.writeFileSync(keptFile, 'kept-v2');
+  await createShadowSavepoint(f.workDir, {
+    sessionId: 'source',
+    label: 'kept-after',
+    meta: { kind: 'after-edit', anchor: 'kept-turn', baselineCommit: keptCommit },
+  });
+
+  const profileDir = path.join(path.dirname(f.workDir), 'CindyHost', process.env.CINDY_HOST_REGION || 'global');
+  const expectedRevision = (await prepareSessionRewindWorkspace({
+    original: f.session,
+    current: () => f.session,
+    ownerRoot: ownerScopedPath(profileDir, f.db.owner),
+    targetMessageClientId: 'q',
+    userMessages: () => [{ clientId: 'q', createdAt: 10 }],
+    assertCurrent() {},
+  })).revision;
+
+  const pending = f.run(true, expectedRevision);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.state.dispatched, 0);
+  slowGate.resolve();
+  await pending;
+  assert.equal(f.state.dispatched, 1);
+  assert.equal(f.state.published, 1);
+  assert.equal(f.bytes(), 'before');
+  assert.equal(fs.readFileSync(keptFile, 'utf8'), 'kept-v2');
+  assert.equal(
+    f.db.raw.prepare("SELECT rewind_at FROM messages WHERE client_id = 'kept-turn'").pluck().get(),
+    null,
+  );
+
+  const inverted = await fixture(t, 'normal', { tailTurnsToDrop: 1 });
+  inverted.db.raw.prepare('DELETE FROM messages').run();
+  inverted.db.raw.prepare(
+    "INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, 'source', ?, ?, ?)",
+  ).run('z-first', 'first-turn', 'user', '"first"', 10);
+  inverted.db.raw.prepare(
+    "INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, 'source', ?, ?, ?)",
+  ).run('a-second', 'q', 'user', '"second"', 10);
+  inverted.db.raw.prepare(
+    "INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, 'source', ?, ?, ?)",
+  ).run('reply', 'reply', 'assistant', '"answer"', 11);
+  await assert.rejects(inverted.run(), { code: 'UNSUPPORTED_CAPABILITY' });
+  assert.equal(inverted.state.dispatched, 0);
+  assert.equal(inverted.count(), 0);
+  assert.equal(inverted.bytes(), 'edited');
+
+  const direct = await fixture(t);
+  direct.db.raw.prepare('DELETE FROM messages').run();
+  direct.db.raw.prepare(
+    "INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, 'source', ?, ?, ?)",
+  ).run('z-third', 'third-turn', 'user', '"third"', 10);
+  direct.db.raw.prepare(
+    "INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, 'source', ?, ?, ?)",
+  ).run('p-second', 'second-turn', 'user', '"second"', 10);
+  direct.db.raw.prepare(
+    "INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, 'source', ?, ?, ?)",
+  ).run('m-target', 'q', 'user', '"question"', 10);
+  direct.db.raw.prepare(
+    "INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, 'source', ?, ?, ?)",
+  ).run('a-kept', 'kept-turn', 'user', '"kept"', 10);
+  direct.db.raw.prepare(
+    "INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, 'source', ?, ?, ?)",
+  ).run('reply', 'reply', 'assistant', '"answer"', 11);
+
+  const directKeptFile = path.join(direct.workDir, 'kept-inverted.txt');
+  fs.writeFileSync(directKeptFile, 'kept-v1');
+  const { commit: directKeptCommit } = await createShadowSavepoint(direct.workDir, {
+    sessionId: 'source',
+    label: 'kept-start',
+    meta: { kind: 'turn-start', anchor: 'kept-turn' },
+  });
+  assert.ok(directKeptCommit);
+  fs.writeFileSync(directKeptFile, 'kept-v2');
+  await createShadowSavepoint(direct.workDir, {
+    sessionId: 'source',
+    label: 'kept-after',
+    meta: { kind: 'after-edit', anchor: 'kept-turn', baselineCommit: directKeptCommit },
+  });
+
+  const directLaterFile = path.join(direct.workDir, 'later-inverted.txt');
+  fs.writeFileSync(directLaterFile, 'later-v1');
+  const { commit: directLaterCommit } = await createShadowSavepoint(direct.workDir, {
+    sessionId: 'source',
+    label: 'later-start',
+    meta: { kind: 'turn-start', anchor: 'second-turn' },
+  });
+  assert.ok(directLaterCommit);
+  fs.writeFileSync(directLaterFile, 'later-v2');
+  await createShadowSavepoint(direct.workDir, {
+    sessionId: 'source',
+    label: 'later-after',
+    meta: { kind: 'after-edit', anchor: 'second-turn', baselineCommit: directLaterCommit },
+  });
+
+  const directThirdFile = path.join(direct.workDir, 'third-inverted.txt');
+  fs.writeFileSync(directThirdFile, 'third-v1');
+  const { commit: directThirdCommit } = await createShadowSavepoint(direct.workDir, {
+    sessionId: 'source',
+    label: 'third-start',
+    meta: { kind: 'turn-start', anchor: 'third-turn' },
+  });
+  assert.ok(directThirdCommit);
+  fs.writeFileSync(directThirdFile, 'third-v2');
+  await createShadowSavepoint(direct.workDir, {
+    sessionId: 'source',
+    label: 'third-after',
+    meta: { kind: 'after-edit', anchor: 'third-turn', baselineCommit: directThirdCommit },
+  });
+
+  const observedTimelines: Array<Array<{ clientId: string; createdAt: number }>> = [];
+  const wrappedClient = {
+    drizzle: direct.db.client.drizzle,
+    withMemberDatabase<T>(fn: (raw: typeof direct.db.raw) => T): T {
+      const result = direct.db.client.withMemberDatabase!(fn);
+      if (
+        Array.isArray(result) &&
+        result.length > 0 &&
+        typeof result[0] === 'object' &&
+        result[0] !== null &&
+        'clientId' in result[0] &&
+        'createdAt' in result[0]
+      ) {
+        observedTimelines.push(result as Array<{ clientId: string; createdAt: number }>);
+      }
+      return result;
+    },
+  };
+  let publishedIds: string[] = [];
+  const restorer = createRestoreWorkspace(error => direct.failures.push(error));
+  await restorer.rewind(
+    {
+      allowFileRestore: true,
+      authority: {
+        original: direct.session,
+        current: () => direct.session,
+        clearBoundary: () => null,
+        assertWriter() {},
+        assertRecipient() {},
+      },
+      args: {
+        sessionId: 'source',
+        targetMessageId: 'm-target',
+        targetClientId: 'q',
+        targetCreatedAt: 10,
+        expectedClearedAt: null,
+        now: 20,
+      },
+      effects: {
+        native: {
+          finalDispatchGuard: true,
+          async send(_session, markDispatched) {
+            markDispatched();
+            return { sdkSessionId: 'source-native' };
+          },
+        },
+        async publish(ids, check) {
+          check();
+          publishedIds = ids;
+        },
+      },
+    },
+    async () => {},
+    direct.lease,
+    { client: wrappedClient as unknown as typeof direct.db.client, userId: direct.db.owner, clientEpoch: 1 },
+    () => {},
+  );
+
+  const expectedTimeline = [
+    { clientId: 'q', createdAt: 10 },
+    { clientId: 'second-turn', createdAt: 10 },
+    { clientId: 'third-turn', createdAt: 10 },
+  ];
+  assert.ok(observedTimelines.length > 0);
+  for (const timeline of observedTimelines) {
+    assert.deepEqual(timeline, expectedTimeline);
+  }
+  const txRewoundUserTurns = direct.db.raw
+    .prepare(
+      "SELECT client_id AS clientId, created_at AS createdAt FROM messages WHERE session_id = 'source' AND role = 'user' AND rewind_at IS NOT NULL ORDER BY created_at, id",
+    )
+    .all() as Array<{ clientId: string; createdAt: number }>;
+  assert.deepEqual(txRewoundUserTurns, expectedTimeline);
+  assert.deepEqual([...publishedIds].sort(), ['q', 'reply', 'second-turn', 'third-turn']);
+  assert.equal(
+    direct.db.raw.prepare("SELECT rewind_at FROM messages WHERE client_id = 'kept-turn'").pluck().get(),
+    null,
+  );
+  assert.equal(direct.bytes(), 'before');
+  assert.equal(fs.existsSync(directLaterFile), false);
+  assert.equal(fs.existsSync(directThirdFile), false);
+  assert.equal(fs.readFileSync(directKeptFile, 'utf8'), 'kept-v2');
 });

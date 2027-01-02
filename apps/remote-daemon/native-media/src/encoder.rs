@@ -242,6 +242,7 @@ pub const H264_FLAG_KEYFRAME: u8 = 0x01;
 pub const H264_FLAG_CURSOR_JSON: u8 = 0x02;
 pub const H264_FLAG_HARDWARE_UHD: u8 = 0x04;
 pub const H264_FLAG_AUDIO_PCM: u8 = 0x08;
+pub const H264_FLAG_PREVIEW: u8 = 0x10;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FramedH264Packet {
@@ -249,6 +250,7 @@ pub struct FramedH264Packet {
     pub is_cursor: bool,
     pub hardware_uhd: bool,
     pub is_audio: bool,
+    pub is_preview: bool,
     pub duration_ms: u32,
     pub payload: Vec<u8>,
 }
@@ -285,6 +287,7 @@ impl H264StreamFramer {
                 is_cursor: (flags & H264_FLAG_CURSOR_JSON) != 0,
                 hardware_uhd: (flags & H264_FLAG_HARDWARE_UHD) != 0,
                 is_audio: (flags & H264_FLAG_AUDIO_PCM) != 0,
+                is_preview: flags & H264_FLAG_PREVIEW != 0,
                 duration_ms: duration_ms.clamp(1, 1000),
                 payload,
             });

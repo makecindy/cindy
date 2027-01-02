@@ -101,20 +101,24 @@ final class IncomingShareOpenFileGate: @unchecked Sendable {
 final class IncomingShareOpenFileFailureNotice: @unchecked Sendable {
   static let shared = IncomingShareOpenFileFailureNotice()
   private let lock = NSLock()
-  private var pending = false
+  private var pendingReason: String?
 
-  func record() {
+  func record(reason: String = "unknown") {
     lock.lock()
-    pending = true
+    pendingReason = reason
     lock.unlock()
   }
 
   func consume() -> Bool {
+    consumeReason() != nil
+  }
+
+  func consumeReason() -> String? {
     lock.lock()
-    let wasPending = pending
-    pending = false
+    let reason = pendingReason
+    pendingReason = nil
     lock.unlock()
-    return wasPending
+    return reason
   }
 }
 
@@ -136,7 +140,7 @@ enum IncomingShareOpenFileIntake {
     notifyUpdated: () -> Void
   ) {
     if case .failed(let reason) = outcome, reason != "cancelled" || backgroundTimeExpired {
-      failures.record()
+      failures.record(reason: reason)
     }
     notifyUpdated()
   }
@@ -399,9 +403,13 @@ enum IncomingShareOpenFileIntake {
         try? FileManager.default.removeItem(at: destination)
         copyFailureReason = "cancelled"
         return false
-      } catch let error as POSIXError where error.code == .EFBIG || error.code == .ENOSPC {
+      } catch let error as POSIXError where error.code == .EFBIG {
         try? FileManager.default.removeItem(at: destination)
-        copyFailureReason = "copy_budget_exceeded"
+        copyFailureReason = "file_too_large"
+        return false
+      } catch let error as POSIXError where error.code == .ENOSPC {
+        try? FileManager.default.removeItem(at: destination)
+        copyFailureReason = "no_space"
         return false
       } catch {
         try? FileManager.default.removeItem(at: destination)
@@ -422,7 +430,7 @@ enum IncomingShareOpenFileIntake {
       copyFailureReason = "cancelled"
     }
     onCoordinatorChange?(nil)
-    if !copied && !isCancelled() && copyFailureReason != "disallowed_uri" && copyFailureReason != "cancelled" && copyFailureReason != "copy_budget_exceeded" && copyFailureReason != "not_regular_file" {
+    if !copied && !isCancelled() && copyFailureReason != "disallowed_uri" && copyFailureReason != "cancelled" && copyFailureReason != "file_too_large" && copyFailureReason != "no_space" && copyFailureReason != "not_regular_file" {
       copied = copyAttempt(url)
     }
 
