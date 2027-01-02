@@ -54,8 +54,9 @@ const TEXT_ONLY_GPT4_IDS = new Set([
 export function classifyVisionCapability(model: string): VisionCapability {
   const id = normalizeVisionModelId(model);
   if (EXPLICIT_VISION_MARKER.test(id)) return 'vision';
-  if (VISION_MODEL_IDS.has(id.toLowerCase())) return 'vision';
-  if (DEEPSEEK_V41_FLASH_VARIANT.test(id)) return 'vision';
+  const deepseekAlias = id.replace(/^deepseek-ai\//i, 'deepseek/');
+  if (VISION_MODEL_IDS.has(deepseekAlias.toLowerCase())) return 'vision';
+  if (DEEPSEEK_V41_FLASH_VARIANT.test(deepseekAlias)) return 'vision';
   const gptId = id.toLowerCase().replace(/^openai\//, '').replace(/:(?:auto|batch)$/, '');
   if (/^gpt-(?:oss|3\.5)(?:-|$)/.test(gptId) || TEXT_ONLY_GPT4_IDS.has(gptId)) return 'no-vision';
   if (/^gpt-(?:4o|4\.1|4\.5|4-turbo|[56](?:\.\d+)?)(?:-|$)/.test(gptId)) return 'vision';
