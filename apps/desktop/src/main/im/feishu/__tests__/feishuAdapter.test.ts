@@ -61,6 +61,7 @@ import { FEISHU_MERGE_FORWARD_PLACEHOLDER, QUOTE_AS_REQUEST_NOTE } from '@cindy/
 import { getResolvedMainLocale, setMainLocale } from '../../../i18n.desktop';
 import { buildFeishuAdapter, feishuToolsHint } from '../adapter';
 import { formatHistoryTime } from '../groupContext';
+import { readPersonalChannelChoice, writePersonalChannelChoice } from '../../shared/personalChannelStore';
 import { writeImChatSettings } from '../../shared/chatSettingsStore';
 import { withImChatOverrides } from '../../shared/chatOverrides';
 import { setImProjectPorts } from '../../shared/imProjectPorts';
@@ -148,6 +149,87 @@ describe('feishu ImChannelAdapter characterization', () => {
   const adapter = buildFeishuAdapter(fakeIm, CONFIG);
   scopeMocks.root = path.join(os.tmpdir(), 'xdt-feishu-adapter-test');
   scopeMocks.join = path.join;
+
+  it.each(['feishu', 'lark'] as const)('invalidates only personal %s replies after switching companions and back', async service => {
+    const previous = scopeMocks.root;
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'feishu-assignment-'));
+    scopeMocks.root = root;
+    try {
+      const select = (companionBotId: string) => writePersonalChannelChoice('feishu', { companionBotId });
+      select('buddy');
+      const im = Object.assign({}, fakeIm, { getService: () => service, cardBindingGeneration: () => 'binding' });
+      const personal = buildFeishuAdapter(im, CONFIG, {
+        companionBotId: () => readPersonalChannelChoice('feishu').companionBotId,
+      });
+      const separate = buildFeishuAdapter(im, CONFIG, { instanceKey: 'feishu#separate', companionBotId: 'buddy' });
+      const capture = (tag?: string) => personal.captureOwnerReply!('cli_abc', 'ou_owner', tag);
+      const first = capture();
+      const independent = separate.captureOwnerReply!('cli_abc', 'ou_owner');
+      select('buddy');
+      expect(first()).toBe(true);
+      expect(capture(first.bindingTag)()).toBe(true);
+      select('other');
+      expect(first()).toBe(false);
+      select('buddy');
+      expect(first()).toBe(false);
+      expect(capture(first.bindingTag)()).toBe(false);
+      const fresh = capture();
+      expect(fresh.bindingTag).not.toBe(first.bindingTag);
+      expect(capture(fresh.bindingTag)()).toBe(true);
+      expect(independent()).toBe(true);
+      expect(separate.captureOwnerReply!('cli_abc', 'ou_owner', independent.bindingTag)()).toBe(true);
+    } finally {
+      scopeMocks.root = previous;
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('pins a verified owner before first card setup and rejects a later binding of the same owner', () => {
+    let binding: string | null = null;
+    let n = 0;
+    const cardBindingGeneration = (create = false) => {
+      if (create && !binding) binding = 'generation-' + ++n;
+      return binding;
+    };
+    const bound = buildFeishuAdapter(Object.assign({}, fakeIm, { cardBindingGeneration }), CONFIG);
+    expect(bound.captureOwnerReply!('cli_abc', 'ou_guest')()).toBe(false);
+    expect(n).toBe(0);
+    const first = bound.captureOwnerReply!('cli_abc', 'ou_owner');
+    expect(n).toBe(1);
+    expect(first.bindingTag).toMatch(/^[a-f0-9]{64}$/);
+    expect(bound.captureOwnerReply!('cli_abc', 'ou_owner', first.bindingTag)()).toBe(true);
+    cardBindingGeneration(true);
+    expect(first()).toBe(true);
+    binding = null;
+    expect(first()).toBe(false);
+    expect(bound.captureOwnerReply!('cli_abc', 'ou_owner', first.bindingTag)()).toBe(false);
+    expect(n).toBe(1);
+    const next = bound.captureOwnerReply!('cli_abc', 'ou_owner');
+    expect(next()).toBe(true);
+    expect(next.bindingTag).not.toEqual(first.bindingTag);
+    expect(bound.captureOwnerReply!('cli_abc', 'ou_owner', first.bindingTag)()).toBe(false);
+    expect(bound.captureOwnerReply!('cli_abc', 'ou_owner', null)()).toBe(false);
+    expect(first()).toBe(false);
+    expect(n).toBe(2);
+  });
+
+  it.each([
+    [undefined, true],
+    ['feishu-topic:om_root:omt_private:oc_private', false],
+    ['feishu-root:om_root:oc_private', false],
+    ['feishu-topic:invalid', false],
+    ['feishu-root:invalid', false],
+  ] as const)('initializes a direct binding only outside private topics (%s)', (scopeKey, create) => {
+    const cardBindingGeneration = vi.fn(() => 'binding');
+    const bound = buildFeishuAdapter(Object.assign({}, fakeIm, { cardBindingGeneration }), CONFIG);
+    bound.channelToolScopeFor?.(groupEvent({ senderId: 'ou_owner', speaker: undefined, scopeKey }));
+    expect(cardBindingGeneration).toHaveBeenCalledExactlyOnceWith(create);
+  });
+
+  it('does not authorize a missing owner generation', () => {
+    const bound = buildFeishuAdapter(Object.assign({}, fakeIm, { cardBindingGeneration: () => null }), CONFIG);
+    expect(bound.captureOwnerReply!('cli_abc', 'ou_owner')()).toBe(false);
+  });
 
   it('restores only the bound companion group or topic on the connected bot', () => {
     const cold = buildFeishuAdapter(fakeIm, CONFIG, { companionBotId: 'buddy' });

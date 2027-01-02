@@ -506,6 +506,7 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
               historyMediaToolsAvailable: true,
               channelToolsHint: feishuToolsHint,
             },
+            personalChannelRoot: ports.ownerRoot,
             companionBotId: () => readPersonalChannelChoice('feishu', ports.ownerRoot).companionBotId,
           });
           return attachPersonal(orchestrator);

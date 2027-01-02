@@ -19,13 +19,14 @@ import type { ImSlashHandlers } from './slashCommands';
 import { looksLikeSlashCommand } from './slashCommands';
 import { tokenizeBotCommand } from './botCommands';
 import type { ImRunAgentTurnArgs, ImTurnRunner } from './turnRunner';
-import type { ImChannelAdapter } from './types';
+import type { ImChannelAdapter, OwnerReplyGuard } from './types';
 import type { ImRuntimePorts } from './runtimePorts.js';
 import type { PersonalGuestGate } from './guestGate';
 import { describeInteractionSource } from './interactionSource';
 import { buildImReplyContextBlock } from './replyContext';
 import { captureImContext } from '../../../shared/imMessageSource';
 import { imChannelNoteSourceFromEvent, imMessageOriginFor, type ImChannelNoteSource } from './channelNote';
+import { hasFeishuPrivateTopicPrefix } from './imBotBindingRoute';
 import { isLaneTurnScopeChannel, type ChannelToolScope } from './channelToolScope';
 import {
   isQuotaExhaustionFailure,
@@ -87,7 +88,12 @@ export function createMessageHandler(
     im: TextChannelIM,
     event: IMMessageEvent,
     accountGeneration: ImAccountGeneration,
+    ownerReply?: OwnerReplyGuard,
   ): Promise<void> {
+    if (ownerReply && !ownerReply()) {
+      event.delivery?.accept();
+      return;
+    }
     if (event.delivery?.isCancelled?.()) return;
     event.assertCurrent?.();
     log.info(
@@ -393,6 +399,7 @@ export function createMessageHandler(
           event.assertCurrent?.();
           prePersisted =
             (await turnRunner.persistInboundUserMessageEarly?.({
+              ...(ownerReply ? { ownerReply } : {}),
               botContextId: event.contextId,
               userId: event.senderId,
               scopeKey: turnScope,
@@ -458,6 +465,7 @@ export function createMessageHandler(
           ? channelToolScope.requesterIsOwner && requesterIsOwner
           : requesterIsOwner;
       const turnArgs: ImRunAgentTurnArgs = {
+        ...(ownerReply ? { ownerReply } : {}),
         ...(event.assertCurrent ? { beforeProviderStart: async () => { event.assertCurrent?.(); } } : {}),
         isInputCurrent: () => {
           try {
@@ -625,13 +633,16 @@ export function createMessageHandler(
         return answer().catch(() => log.warn('IM question reply failed'));
       }
       const key = `${event.contextId}:${event.senderId}:${(threadScoped || isPrivateRoot(event)) ? (event.scopeKey ?? '') : ''}`;
+      const ownerReply = channel === 'feishu' && !hasFeishuPrivateTopicPrefix(event.scopeKey) && isCommandAuthorized(event) &&
+        adapter.companionLane?.(event.senderId, event.scopeKey)?.kind === 'owner-dm'
+        ? adapter.captureOwnerReply?.(event.contextId, event.senderId) : undefined;
       const prev = userLocks.get(key) ?? Promise.resolve();
       const process = () => prev
         .catch(() => {
         })
         .then(() =>
           runInImAccountGeneration(accountGeneration, () =>
-            processOne(im, event, accountGeneration),
+            processOne(im, event, accountGeneration, ownerReply),
           ).catch((err) => {
             if (isImAccountScopeClosedError(err)) {
               log.info(`drop inbound message from stale account generation channel=${channel}`);

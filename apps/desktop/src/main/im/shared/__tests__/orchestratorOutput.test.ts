@@ -1,4 +1,7 @@
 import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { readPersonalChannelChoice, writePersonalChannelChoice } from '../personalChannelStore';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Session } from '@cindy/maker-core';
 import type { IdentityKey } from '@cindy/im';
@@ -52,15 +55,17 @@ vi.mock('../messageHandler', () => ({ createMessageHandler: () => vi.fn(() => ()
 vi.mock('../cardActionHandler', () => ({ createCardActionHandler: () => vi.fn() }));
 
 import { createImOrchestrator } from '../orchestrator';
+import { buildFeishuAdapter } from '../../feishu/adapter';
 import { buildTelegramAdapter } from '../../telegram/adapter';
 import { buildWecomAdapter } from '../../wecom/adapter';
 import { wireIMessageOrchestrator } from '../../imessage/adapter';
-import { encodeWecomGroupLane, type BlueBubblesIM, type TelegramIM, type WecomIM } from '@cindy/im';
+import { encodeWecomGroupLane, type BlueBubblesIM, type FeishuIM, type TelegramIM, type WecomIM } from '@cindy/im';
 import { ChannelReplyUnavailableError } from '../../../maker-ipc/channelReplyRequest';
 import { officialCompanionLane } from '../../../hook-control/officialCompanionLane';
 import { feishuLaneFromRoute } from '../imBotBindingRoute';
 import {
   withChannelTurnSource,
+  channelReplyRequestFor,
   channelTurnReservation,
   channelTurnSourceFor,
   createChannelTurnObserver,
@@ -107,6 +112,85 @@ beforeEach(() => {
 });
 
 describe('background output route recovery', () => {
+  it.each(['feishu', 'lark'] as const)('restores %s canonical direct replies by forwarded input and checks again before delivery', async im => {
+    const owner = vi.fn(() => 'ou_owner');
+    const personalChannelRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'reply-assignment-'));
+    const select = (companionBotId: string) => writePersonalChannelChoice('feishu', { companionBotId }, personalChannelRoot);
+    select('buddy');
+    const companion = vi.fn(() => readPersonalChannelChoice('feishu', personalChannelRoot).companionBotId);
+    const status = vi.fn(() => ({ kind: 'connected', appId: 'cli_a' }));
+    const adapter = buildFeishuAdapter({ startReplyFileRecovery: vi.fn(), getStatus: status, getBotAppId: () => 'cli_a', getService: () => im,
+      getOwnerOpenId: owner, cardBindingGeneration: () => 'binding-a' } as unknown as FeishuIM, {} as ImChannelAdapter['config'], { companionBotId: companion, personalChannelRoot });
+    const output = createImOrchestrator(adapter, { instanceKey: 'feishu#direct' });
+    const attach = vi.spyOn(output.turnRunner, 'attachSessionOutput');
+    const request = { sessionId: session.id, clientId: 'om_original' };
+    const direct = { botContextId: 'cli_a', companionId: 'buddy', userId: 'ou_owner',
+      bindingTag: adapter.captureOwnerReply!('cli_a', 'ou_owner').bindingTag };
+    const input = { im, feishuDirectReply: direct };
+    const link = { botId: 'buddy', routeKey: null };
+    const restore = () => {
+      mocks.limit.mockResolvedValueOnce([{ source: 'bot', status: 'active' }]).mockResolvedValueOnce([link]);
+      return withChannelTurnSource(session.id, 'other-task', () => publishChannelTurn(session, 'starting'),
+        channelReplyRequestFor({ kind: 'agent-request', request: { ...request, userText: 'delegate', ownerVerified: true } }));
+    };
+    try {
+      expect(direct.bindingTag).toBeTruthy();
+      mocks.replyInput.mockResolvedValue(input);
+      await restore();
+      expect(mocks.replyInput).toHaveBeenCalledExactlyOnceWith(session.id, request.clientId, { legacyVoiceProvenance: true });
+      expect(attach).toHaveBeenCalledExactlyOnceWith(session, 'ou_owner', expect.objectContaining({
+        attached: false, replyInputBound: true, replyRequest: request, finalRouteCurrent: expect.any(Function),
+      }), 'other-task');
+      const check = attach.mock.lastCall![2]!.finalRouteCurrent!;
+      mocks.limit.mockResolvedValueOnce([{ status: 'active' }]).mockResolvedValueOnce([link]);
+      expect(await check()).toBe(true);
+      for (const change of [() => owner.mockReturnValueOnce('ou_other'), () => companion.mockReturnValueOnce('other'),
+        () => status.mockReturnValueOnce({ kind: 'disconnected', appId: 'cli_a' })]) {
+        change();
+        mocks.limit.mockResolvedValueOnce([{ status: 'active' }]).mockResolvedValueOnce([link]);
+        expect(await check()).toBe(false);
+      }
+      for (const changed of [null, { im }, { ...input, feishuDirectReply: { ...direct, bindingTag: 'stale' } }, { ...input, im: im === 'feishu' ? 'lark' : 'feishu' },
+        { ...input, feishuDirectReply: { ...direct, botContextId: 'cli_b' } }]) {
+        mocks.limit.mockResolvedValueOnce([{ status: 'active' }]);
+        mocks.replyInput.mockResolvedValueOnce(changed);
+        expect(await check()).toBe(false);
+      }
+      mocks.current.mockReturnValueOnce(false);
+      expect(await check()).toBe(false);
+      attach.mockClear();
+      mocks.replyInput.mockResolvedValueOnce(null);
+      await restore();
+      expect(attach).not.toHaveBeenCalled();
+      for (const bindingTag of [undefined, '', 'wrong']) {
+        mocks.replyInput.mockResolvedValueOnce({ im, feishuDirectReply: { ...direct, bindingTag } });
+        await restore();
+        expect(attach).not.toHaveBeenCalled();
+      }
+      const duplicate = createImOrchestrator(adapter, { instanceKey: 'feishu#duplicate' });
+      try {
+        await expect(restore()).rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
+        expect(attach).not.toHaveBeenCalled();
+      } finally {
+        duplicate.unregister();
+      }
+      select('other');
+      select('buddy');
+      await restore();
+      expect(attach).not.toHaveBeenCalled();
+      mocks.limit.mockResolvedValueOnce([{ status: 'active' }]).mockResolvedValueOnce([link]);
+      expect(await check()).toBe(false);
+      const fresh = adapter.captureOwnerReply!('cli_a', 'ou_owner');
+      expect(fresh.bindingTag).not.toBe(direct.bindingTag);
+      mocks.replyInput.mockResolvedValue({ im, feishuDirectReply: { ...direct, bindingTag: fresh.bindingTag } });
+      await restore();
+      expect(attach).toHaveBeenCalledTimes(1);
+    } finally {
+      output.unregister();
+      await fs.rm(personalChannelRoot, { recursive: true, force: true });
+    }
+  });
+
   it.each(['other-task', 'scheduled-followup'] as const)('blocks %s on every provenance-resolution failure', async source => {
     const request = { sessionId: session.id, clientId: 'accepted-A' };
     const input = { im: 'feishu', feishuReply: { botContextId: 'bot', ownerId: 'ou_owner',
@@ -1001,6 +1085,20 @@ describe('personal WeChat desktop reply mirroring', () => {
       mocks.mirrorLocalTurns.mockReturnValue(true);
       mocks.limit.mockResolvedValue([wechatRow]);
       await publishChannelTurn(session, 'undispatched');
+      expect(mocks.attach).not.toHaveBeenCalled();
+      expect(mocks.note).toHaveBeenCalledWith(session, undefined);
+    } finally {
+      output.unregister();
+    }
+  });
+
+  it.each(['bot', 'feishu'] as const)('keeps a local %s turn silent with WeChat mirroring enabled', async source => {
+    const output = createMirrorOrchestrator();
+    try {
+      mocks.mirrorLocalTurns.mockReturnValue(true);
+      mocks.limit.mockResolvedValue([{ ...wechatRow, source }]);
+      await publishChannelTurn(session, 'starting');
+      expect(mocks.replyInput).not.toHaveBeenCalled();
       expect(mocks.attach).not.toHaveBeenCalled();
       expect(mocks.note).toHaveBeenCalledWith(session, undefined);
     } finally {

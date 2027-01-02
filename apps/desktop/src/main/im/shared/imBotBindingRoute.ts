@@ -34,6 +34,10 @@ export function companionLaneRouteKey(
   return lane.threadId ? `${prefix}g:${lane.chatId}:t:${lane.threadId}` : `${prefix}g:${lane.chatId}`;
 }
 
+export function hasFeishuPrivateTopicPrefix(scope?: string | null): boolean {
+  return !!scope && (scope.startsWith('feishu-topic:') || scope.startsWith('feishu-root:'));
+}
+
 export function isFeishuPrivateTopic(scope?: string | null): scope is string {
   return !!scope && /^feishu-(?:topic:om_[A-Za-z0-9_-]+:omt_[A-Za-z0-9_-]+|root:om_[A-Za-z0-9_-]+):oc_[A-Za-z0-9_-]+$/.test(scope);
 }

@@ -782,6 +782,17 @@ class RejectedMessagePost extends Error {
 const FEISHU_MESSAGE_RECALLED_CODE = 230011;
 const FEISHU_MESSAGE_DELETED_CODE = 230110;
 
+export function isDefiniteCreateRejection(error: unknown): boolean {
+  const definitive = (code: unknown) => typeof code === 'number' && Number.isSafeInteger(code) && code > 0;
+  if (error instanceof RejectedMessagePost) return definitive(error.code);
+  const response = (error as {
+    response?: { status?: unknown; data?: { code?: unknown; hasMessageId?: boolean; data?: { message_id?: unknown } } };
+  } | null)?.response;
+  if (!response || response.data?.hasMessageId || response.data?.data?.message_id) return false;
+  return (response.status === 400 && definitive(response.data?.code)) ||
+    (response.status === 401 && response.data?.code === 99991663);
+}
+
 function rejectedMessagePost(err: unknown): RejectedMessagePost | undefined {
   const code = thrownBusinessCode(err);
   if (code === FEISHU_MESSAGE_RECALLED_CODE || code === FEISHU_MESSAGE_DELETED_CODE) {
@@ -953,6 +964,7 @@ async function createMessage(
     data: { receive_id: target.id, msg_type: msgType, content, ...(uuid ? { uuid } : {}) },
   }));
   if (res.code && res.code !== 0) {
+    if ('hasMessageId' in res && res.hasMessageId) throw new Error('FEISHU_CREATE_UNCONFIRMED');
     if (!res.data?.message_id) throw new RejectedMessagePost(res.code, '[feishu/outbound] create: no message_id in response');
     throw new UnverifiedMessageReceipt(res.data.message_id);
   }
@@ -965,12 +977,16 @@ export async function sendNotification(userId: string, markdown: string): Promis
   return createMessage({ kind: 'open_id', id: userId }, 'interactive', JSON.stringify(buildInteractiveCardV1({ body: markdown, buttons: [] })));
 }
 
+function isRemovedMessageCode(code: number | undefined): boolean {
+  return code === FEISHU_MESSAGE_RECALLED_CODE || code === FEISHU_MESSAGE_DELETED_CODE;
+}
+
 export function removedQuestionFallback(userId: string, pin: ReplyPin, error: unknown): ReplyPin | undefined {
   if (!('messageId' in pin) || pin.replyInThread) return;
   const status = (error as { response?: { status?: number } } | null)?.response?.status;
   if ((status !== undefined && status !== 400) || hasRedactedMessageReceipt(error)) return;
   const code = rejectedMessagePost(error)?.code;
-  if (code !== FEISHU_MESSAGE_RECALLED_CODE && code !== FEISHU_MESSAGE_DELETED_CODE) return;
+  if (!isRemovedMessageCode(code)) return;
   const lane = decodeLaneUserId(userId);
   if (lane && !lane.threadId) return { chatId: lane.chatId };
 }
@@ -1161,9 +1177,9 @@ function ensureClient(): Lark.Client {
 export async function sendText(
   userId: string,
   text: string,
-  opts?: { threadTs?: string; advanceRound?: boolean; replyTo?: ReplyPin },
+  opts?: { threadTs?: string; advanceRound?: boolean; replyTo?: ReplyPin; assertCurrent?: () => void | Promise<void> },
 ): Promise<{ messageId: string }> {
-  return withSendTarget(userId, opts, (target) => createMessage(target, 'text', JSON.stringify({ text })));
+  return withSendTarget(userId, opts, (target) => createMessage(target, 'text', JSON.stringify({ text }), undefined, opts?.assertCurrent));
 }
 
 export interface FeishuProactiveTextOptions {
@@ -1563,20 +1579,26 @@ export async function updateInteractive(
 }
 
 export async function patchCardRaw(messageId: string, cardJson: unknown): Promise<void> {
+  const rejected = (code: number) => Object.assign(new Error('patchCardRaw rejected: ' + code), {
+    code: isRemovedMessageCode(code) ? 'FEISHU_PATCH_TARGET_REMOVED' : 'FEISHU_PATCH_REJECTED',
+  });
+  const definitive = (code: unknown): code is number => typeof code === 'number' && Number.isSafeInteger(code) && code > 0;
   const res = await ensureClient().im.v1.message.patch({
     path: { message_id: messageId },
     data: { content: JSON.stringify(cardJson) },
+  }).catch((error: unknown) => {
+    const response = (error as { response?: { status?: unknown; data?: { code?: unknown } } } | null)?.response;
+    if (response?.status === 400 && definitive(response.data?.code)) throw rejected(response.data.code);
+    throw error;
   });
-  const rejected = feishuBusinessRejectReason(res);
-  if (rejected) {
-    throw new Error(`patchCardRaw rejected: ${rejected}`);
-  }
+  if (definitive(res.code)) throw rejected(res.code);
+  if (res.code !== 0 && res.code !== undefined) throw new Error('FEISHU_PATCH_UNCONFIRMED');
 }
 
 export async function sendCardRaw(
   userId: string,
   cardJson: unknown,
-  opts?: { threadTs?: string; advanceRound?: boolean; replyTo?: ReplyPin; assertCurrent?: () => void },
+  opts?: { threadTs?: string; advanceRound?: boolean; replyTo?: ReplyPin; assertCurrent?: () => void | Promise<void> },
 ): Promise<{ messageId: string }> {
   return withSendTarget(userId, { advanceRound: true, ...opts }, (target) => createMessage(
     target,
@@ -1843,7 +1865,7 @@ export async function sendFile(
   absPath: string,
   displayName?: string,
   opts?: {
-    threadTs?: string; advanceRound?: boolean; replyTo?: ReplyPin; replyToMessageId?: string; asDocument?: boolean; assertCurrent?: () => void;
+    threadTs?: string; advanceRound?: boolean; replyTo?: ReplyPin; replyToMessageId?: string; asDocument?: boolean; assertCurrent?: () => void | Promise<void>;
     expectedFileIdentity?: { realPath: string; dev: bigint; ino: bigint };
   },
 ): Promise<FeishuSendFileResult> {
@@ -2451,7 +2473,7 @@ async function sendFileToTarget(
   absPath: string,
   displayName?: string,
   asDocument = false,
-  assertCurrent?: () => void,
+  assertCurrent?: () => void | Promise<void>,
   expectedFileIdentity?: { realPath: string; dev: bigint; ino: bigint },
 ): Promise<FeishuSendFileResult> {
   const c = ensureClient();
@@ -2469,7 +2491,7 @@ async function sendFileToTarget(
     const realPath = await attestedRealPath(handle.fd, identity);
     if (expectedFileIdentity && (stat.dev !== expectedFileIdentity.dev || stat.ino !== expectedFileIdentity.ino ||
         fs.realpathSync(absPath) !== expectedFileIdentity.realPath)) return { ok: false, reason: 'FILE_ACCESS_DENIED' };
-    assertCurrent?.();
+    await assertCurrent?.();
     ensureClient();
     let bytes: Buffer | undefined;
     if (target.kind === 'reply' && target.expectedThread) {
@@ -2482,7 +2504,7 @@ async function sendFileToTarget(
         if (!part.bytesRead) return { ok: false, reason: 'UPLOAD_FAIL' };
         read += part.bytesRead;
       }
-      assertCurrent?.();
+      await assertCurrent?.();
       ensureClient();
       const msgType = !asDocument && isFeishuImageExt(absPath) && bytes.length <= FEISHU_IMAGE_MAX_BYTES
         ? 'image' : !asDocument && inferFeishuFileType(absPath) === 'mp4' ? 'media' : 'file';
@@ -2491,7 +2513,7 @@ async function sendFileToTarget(
         createHash('sha256').update(bytes).digest('hex'),
       ]) };
       const previous = await reconcileTopicReceipt(target, topicReceiptKeys(target, msgType, '', undefined), assertCurrent);
-      assertCurrent?.();
+      await assertCurrent?.();
       ensureClient();
       if (previous) return { ok: true, messageId: previous.messageId };
     }
@@ -2682,10 +2704,11 @@ async function fetchNestedMergeForwardChildren(
 export async function resolveReplyMessage(
   messageId: string,
   expectedChatId: string,
+  isCurrent?: () => boolean,
 ): Promise<ResolvedReplyMessage | null> {
   const c = S().client;
   if (!c) return null;
-  return resolveReplyWithClient(c, messageId, expectedChatId);
+  return resolveReplyWithClient(c, messageId, expectedChatId, { remaining: 21, isCurrent });
 }
 
 export async function resolveTopicVideo(
@@ -2704,7 +2727,7 @@ async function resolveReplyWithClient(
   c: Lark.Client,
   messageId: string,
   expectedChatId: string,
-  readBudget = { remaining: 21 },
+  readBudget: { remaining: number; isCurrent?: () => boolean },
   videoThreadId?: string,
 ): Promise<ResolvedReplyMessage | null> {
   const log = getLog();
@@ -2732,7 +2755,7 @@ async function resolveReplyWithClient(
     const attachments: AttachmentRef[] = [];
     const visited = new Set<string>();
     const render = async (item: FeishuMessageItem): Promise<string> => {
-      if (!item.message_id || item.deleted || visited.has(item.message_id)) return '';
+      if (readBudget.isCurrent?.() === false || !item.message_id || item.deleted || visited.has(item.message_id)) return '';
       visited.add(item.message_id);
       if (item.msg_type === 'merge_forward') {
         let children = items.filter((child) => child.upper_message_id === item.message_id);

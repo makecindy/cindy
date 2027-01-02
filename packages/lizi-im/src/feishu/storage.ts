@@ -93,10 +93,18 @@ type TopicRoots = {
   roots: Record<string, string | { replyTo: string } | { unavailable: true } | null>;
 };
 
+const bindingSlot = Symbol('feishu.ownerBinding');
+const bindingState = () => scopeSlot(bindingSlot, () => ({ revision: 0 }));
+
+export function ownerBindingRevision(): number {
+  return bindingState().revision;
+}
+
 const topicRootsSlot = Symbol('feishu.topicRoots');
 const lastTopicRoots = () => scopeSlot(topicRootsSlot, (): { record?: TopicRoots } => ({}));
 
 function clearCardBinding(): void {
+  bindingState().revision++;
   getHost().secrets.remove(K(KEY_CARD_BINDING));
   delete lastTopicRoots().record;
 }
