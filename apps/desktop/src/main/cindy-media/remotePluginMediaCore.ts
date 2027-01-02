@@ -148,7 +148,7 @@ export async function receivePluginMedia(input: {
       const buffer = await readFile(file, { signal });
       guard();
       if (buffer.length !== size || createHash('sha256').update(buffer).digest('hex') !== hash ||
-          sniffMediaMime(buffer) !== mime || (mime === 'model/gltf-binary' && buffer.readUInt32LE(8) !== size)) {
+          sniffMediaMime(buffer, mime) !== mime || (mime === 'model/gltf-binary' && buffer.readUInt32LE(8) !== size)) {
         return failure('REMOTE_MEDIA_INTEGRITY', '原件校验失败，请从来源电脑重新取回。');
       }
       const db = getDbClient().drizzle;

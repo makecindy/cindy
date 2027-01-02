@@ -126,4 +126,28 @@ describe('on-demand remote plugin originals', () => {
     await expect(access(partial)).rejects.toMatchObject({ code: 'ENOENT' });
     expect(await receivePluginMedia({ ...f.input, signal: new AbortController().signal })).toMatchObject({ ok: true });
   });
+
+  it('accepts a QuickTime original that starts with a movie atom instead of a file-type box', async () => {
+    const movie = Buffer.from('00000008776964650000000c6d64617400000000', 'hex');
+    const digest = createHash('sha256').update(movie).digest('hex');
+    const original = 'cindy-media://blobs/' + digest + '.mov';
+    const saved = { ok: true, url: original, mime_type: 'video/quicktime', local_path: '/managed/' + digest + '.mov' };
+    const f = setup();
+    let stored = false;
+    f.input.receipt.original = original;
+    f.input.store = {
+      resolveSafe: () => ({ absPath: saved.local_path, hash: digest, mimeType: saved.mime_type }),
+      mimeForExt: ext => ext === '.mov' ? saved.mime_type : null,
+    };
+    f.input.resolve = async () => stored ? saved : { ok: false, errorCode: 'MEDIA_FILE_NOT_FOUND' };
+    f.ingest.mockImplementation(async () => { stored = true; return {} as never; });
+    f.fetch.mockImplementation(async metadata => ({
+      size: movie.length, mimeType: saved.mime_type, ossKey: metadata ? '' : 'cindy/device-link/owner/file.mov',
+    }));
+    f.download.mockImplementation(async (_key, file) => { await writeFile(file, movie); });
+    expect(await receivePluginMedia(f.input)).toMatchObject({ ...saved, transfer: 'received', sha256: digest });
+    expect(f.ingest).toHaveBeenCalledWith(
+      expect.objectContaining({ buffer: movie, mimeType: 'video/quicktime' }), expect.anything(),
+    );
+  });
 });
