@@ -1492,7 +1492,7 @@ function sessionById(sessionId: string): RemoteSession | undefined {
   return mergedSessionById.get(sessionId);
 }
 
-const mirroredWorkerPendingQuestions = new Set<string>();
+const mirroredWorkerPendingQuestions = new Map<string, string>();
 
 function readLiveInboxSignalHold(
   sessionId: string,
@@ -1508,7 +1508,7 @@ function readLiveInboxSignalHold(
       { mirroredQuestionFlag: mirroredWorkerPendingQuestions.has(sessionId) },
     );
     if (hold.interactionWaitingOnly && session.orcaHasPendingQuestion === true) {
-      mirroredWorkerPendingQuestions.add(sessionId);
+      mirroredWorkerPendingQuestions.set(sessionId, deviceId);
     }
     return hold;
   }
@@ -1549,7 +1549,7 @@ function clearMirroredWorkerPendingQuestion(sessionId: string): boolean {
   const idx = shard.sessions.findIndex((session) => session.id === sessionId);
   if (idx < 0) return false;
   const current = shard.sessions[idx];
-  if (current.orcaRole !== 'worker' || current.orcaHasPendingQuestion !== true) return false;
+  if (isTaskListSession(current) || current.orcaHasPendingQuestion !== true) return false;
   const updated = { ...current, orcaHasPendingQuestion: false };
   const nextShard = shard.sessions.slice();
   nextShard[idx] = updated;
@@ -1573,8 +1573,9 @@ function releaseInboxWaitingSignals(
   remaining: readonly PendingInteraction[],
 ): boolean {
   const hasQuestion = remaining.some((item) => item.request.kind === 'ask_user_question');
-  if (hasQuestion && sessionById(sessionId)?.orcaHasPendingQuestion === true) {
-    mirroredWorkerPendingQuestions.add(sessionId);
+  const currentSession = sessionById(sessionId);
+  if (hasQuestion && currentSession && !isTaskListSession(currentSession) && currentSession.orcaHasPendingQuestion === true) {
+    mirroredWorkerPendingQuestions.set(sessionId, sessionDeviceIndex.get(sessionId) ?? currentSession.deviceLinkDeviceId ?? '');
   }
   const released = offlineInboxHold.releaseInteractionWaiting(sessionId, {
     hasAny: remaining.length > 0,
@@ -1778,7 +1779,6 @@ function clearSourcedSessionState(sessionId: string, sources: Map<string, string
     prunePluginPublishDrafts(sessionId);
     deletePendingInteractionState(sessionId);
     pendingInteractionsAuthoritative.delete(sessionId);
-    mirroredWorkerPendingQuestions.delete(sessionId);
     clearInteractionDismissals(sessionId);
   } else {
     suppressedSessionActivity.delete(sessionId);
@@ -1884,6 +1884,7 @@ function removeSessionRuntimeState(sessionId: string): void {
   emptySessionMessageStructureTokens.delete(sessionId);
   deletePendingInteractionState(sessionId);
   pendingInteractionsAuthoritative.delete(sessionId);
+  mirroredWorkerPendingQuestions.delete(sessionId);
   inputProjections.delete(sessionId);
   inputProjectionRemoteEpochs.delete(sessionId);
   inputProjectionRemoteQueuedEvidence.delete(sessionId);
@@ -2890,9 +2891,19 @@ function recomputeSessions(): void {
     mergedSessionById.clear();
     for (const session of mergedSessions) mergedSessionById.set(session.id, session);
   }
-  for (const sessionId of [...mirroredWorkerPendingQuestions]) {
+  for (const [sessionId, ownerDeviceId] of [...mirroredWorkerPendingQuestions]) {
     const session = mergedSessionById.get(sessionId);
-    if (!session || session.orcaRole !== 'worker' || session.orcaHasPendingQuestion !== true) {
+    if (session) {
+      if (isTaskListSession(session) || session.orcaHasPendingQuestion !== true) {
+        mirroredWorkerPendingQuestions.delete(sessionId);
+      } else {
+        const nextOwner = sessionDeviceIndex.get(sessionId);
+        if (nextOwner && nextOwner !== ownerDeviceId) mirroredWorkerPendingQuestions.set(sessionId, nextOwner);
+      }
+      continue;
+    }
+    const ownerShard = ownerDeviceId ? shards.get(ownerDeviceId) : undefined;
+    if (!ownerShard || !(ownerShard.pages && (ownerShard.pages.cursors.length > 0 || ownerShard.pages.legacy))) {
       mirroredWorkerPendingQuestions.delete(sessionId);
     }
   }
@@ -5563,7 +5574,7 @@ export const remoteSessionStore = {
       if ('effort' in patch) {
         noteModelEffortSnapshot(patched, currentSession, sessionPendingWrites.pendingFields(sessionId));
       }
-      if (patched.orcaHasPendingQuestion !== currentSession.orcaHasPendingQuestion || patched.orcaRole !== 'worker') {
+      if (patched.orcaHasPendingQuestion !== currentSession.orcaHasPendingQuestion || isTaskListSession(patched)) {
         mirroredWorkerPendingQuestions.delete(sessionId);
       }
       if (patched.orcaHasPendingQuestion === true && currentSession.orcaHasPendingQuestion !== true

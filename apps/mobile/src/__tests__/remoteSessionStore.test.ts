@@ -9740,8 +9740,6 @@ describe('offline waiting hold release on interaction settlement', () => {
     remoteSessionStore.setPendingInteractions('worker-settled-false', [question], { deviceId: 'dev-1' });
     remoteSessionStore.markDevicesOffline(['dev-1']);
 
-    // 1) List refresh clears orcaHasPendingQuestion on worker-refresh and removes worker-removed.
-    // 2) worker-settled-false settles with empty pending interactions after its flag is already false.
     remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [
       session('lead-prov', { orcaRole: 'lead' }),
       session('worker-refresh', { orcaRole: 'worker', orcaLeadSessionId: 'lead-prov', orcaHasPendingQuestion: false }),
@@ -9749,7 +9747,6 @@ describe('offline waiting hold release on interaction settlement', () => {
     ]);
     remoteSessionStore.setPendingInteractions('worker-settled-false', [], { deviceId: 'dev-1' });
 
-    // Later, all three raise a brand-new flag-only question with no pending interaction entry.
     remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [
       session('lead-prov', { orcaRole: 'lead' }),
       session('worker-refresh', { orcaRole: 'worker', orcaLeadSessionId: 'lead-prov', orcaHasPendingQuestion: true }),
@@ -9762,7 +9759,6 @@ describe('offline waiting hold release on interaction settlement', () => {
     expect(remoteSessionStore.getOfflineInboxSignals().get('worker-removed')).toEqual({ asking: true });
     expect(remoteSessionStore.getOfflineInboxSignals().get('worker-settled-false')).toEqual({ asking: true });
 
-    // Reconnect with authoritative empty pending lists must preserve all three flag-only questions.
     remoteSessionStore.setPendingInteractions('worker-refresh', [], { deviceId: 'dev-1' });
     remoteSessionStore.setPendingInteractions('worker-removed', [], { deviceId: 'dev-1' });
     remoteSessionStore.setPendingInteractions('worker-settled-false', [], { deviceId: 'dev-1' });
@@ -9776,6 +9772,80 @@ describe('offline waiting hold release on interaction settlement', () => {
       undefined,
       true,
     ).pendingCounts.get('lead-prov')).toBe(3);
+  });
+
+  it('releases worker offline asking when error activity coexisted with pending question, and preserves mirrored provenance for remote workers and paged refreshes', () => {
+    const question = { request: { kind: 'ask_user_question', requestId: 'req-err-and-remote' } };
+    const remoteWorker = session('worker-remote', {
+      orcaRemoteLead: {
+        leadSessionId: 'lead-ext',
+        leadDeviceId: 'dev-1',
+        releasedAt: null,
+      },
+      orcaHasPendingQuestion: true,
+    });
+    const pagedWorker = session('worker-paged', {
+      orcaRole: 'worker',
+      orcaLeadSessionId: 'lead-ext',
+      orcaHasPendingQuestion: true,
+    });
+    const errorWorker = session('worker-with-error', {
+      orcaRole: 'worker',
+      orcaLeadSessionId: 'lead-ext',
+    });
+    remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [
+      session('lead-ext', { orcaRole: 'lead' }),
+      remoteWorker,
+      pagedWorker,
+      errorWorker,
+    ]);
+    remoteSessionStore.applySessionActivity('dev-1', {
+      sessionId: 'worker-with-error',
+      phase: 'error',
+      attention: false,
+    });
+    remoteSessionStore.setPendingInteractions('worker-remote', [question], { deviceId: 'dev-1' });
+    remoteSessionStore.setPendingInteractions('worker-paged', [question], { deviceId: 'dev-1' });
+    remoteSessionStore.setPendingInteractions('worker-with-error', [question], { deviceId: 'dev-1' });
+    remoteSessionStore.markDevicesOffline(['dev-1']);
+
+    remoteSessionStore.setDeviceSessions(
+      'dev-1',
+      'Mac',
+      [session('lead-ext', { orcaRole: 'lead' }), remoteWorker, errorWorker],
+      undefined,
+      {
+        filter: 'active',
+        cursors: [{ status: 'active', before: { updatedAt: 1767225600000, id: 'cursor-1' } }],
+        legacy: false,
+      },
+    );
+    remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [
+      session('lead-ext', { orcaRole: 'lead' }),
+      remoteWorker,
+      pagedWorker,
+      errorWorker,
+    ]);
+    remoteSessionStore.applySessionActivity('dev-1', {
+      sessionId: 'worker-remote',
+      phase: 'running',
+      attention: false,
+    });
+
+    remoteSessionStore.setPendingInteractions('worker-remote', [], { deviceId: 'dev-1' });
+    remoteSessionStore.setPendingInteractions('worker-paged', [], { deviceId: 'dev-1' });
+    remoteSessionStore.setPendingInteractions('worker-with-error', [], { deviceId: 'dev-1' });
+
+    expect(remoteSessionStore.getOfflineInboxSignals().get('worker-with-error')).toBeUndefined();
+    expect(remoteSessionStore.getOfflineInboxSignals().get('worker-paged')).toBeUndefined();
+    expect(remoteSessionStore.getSessions().find(s => s.id === 'worker-remote')?.orcaHasPendingQuestion).toBe(false);
+    expect(remoteSessionStore.getSessions().find(s => s.id === 'worker-paged')?.orcaHasPendingQuestion).toBe(false);
+    expect(projectOrcaQuestionRows(
+      remoteSessionStore.getSessions(),
+      remoteSessionStore,
+      undefined,
+      true,
+    ).pendingCounts.get('lead-ext')).toBeUndefined();
   });
 
   it('releases interaction-only worker offline asking when an authoritative snapshot only keeps a permission request, while regular tasks stay waiting', () => {

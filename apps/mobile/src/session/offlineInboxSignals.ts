@@ -91,7 +91,13 @@ export function readWorkerInboxSignalHold(
   const hasPendingQuestion = live.getPendingInteractions(worker.id, deviceId)
     .some(item => item.request.kind === 'ask_user_question');
   const activity = live.getSessionLiveActivity(worker.id, deviceId);
-  const nonInteractionActivity = activity?.phase === 'error' || activity?.phase === 'needs-interaction';
+  const nonInteractionActivity = activity?.phase === 'needs-interaction'
+    && (!activity.interactionKind
+      || activity.interactionKind === 'ask_user_question'
+      || (!worker.orcaRemoteLead && worker.orcaRole === 'worker'
+        && (activity.interactionKind === 'permission'
+          || activity.interactionKind === 'plan_review'
+          || activity.interactionKind === 'input_handoff')));
   return {
     signals,
     interactionWaitingOnly: (hasPendingQuestion || Boolean(options?.mirroredQuestionFlag)) && !nonInteractionActivity,
