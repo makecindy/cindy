@@ -436,6 +436,8 @@ function evaluateTestArgs(args: readonly LiteralShellWord[], doubleBracket: bool
       const inner = evaluateTestArgs([operator, right], doubleBracket);
       return inner === 'invalid' ? 'invalid' : inner === undefined ? undefined : !inner;
     }
+    if (!doubleBracket && operator.value === '-o') return left.value.length > 0 || right.value.length > 0;
+    if (!doubleBracket && operator.value === '-a') return left.value.length > 0 && right.value.length > 0;
     return undefined;
   }
   if (args.length === 4 && args[0].value === '!' && (!doubleBracket || !args[0].quoted)) {
@@ -477,6 +479,20 @@ function staticCommandStatus(simple: string, outerDoubleQuoted = false): boolean
   return status === undefined ? undefined : negated ? !status : status;
 }
 
+type VariableBoundaryKind = 'separator' | 'empty' | 'separator-or-empty' | 'other';
+
+function valueBoundaryKind(value: string | undefined): VariableBoundaryKind {
+  if (value === undefined) return 'other';
+  if (value === '') return 'empty';
+  return value[0] === '/' || value[0] === '\\' ? 'separator' : 'other';
+}
+
+function joinBoundaryKind(a: VariableBoundaryKind, b: VariableBoundaryKind): VariableBoundaryKind {
+  if (a === b) return a;
+  if (a === 'other' || b === 'other') return 'other';
+  return 'separator-or-empty';
+}
+
 function assignedVariableValue(
   command: string,
   start: number,
@@ -484,15 +500,24 @@ function assignedVariableValue(
   name: string,
   codeEnd: (index: number) => number | undefined,
   outerDoubleQuoted = false,
-): { value: string | undefined; exported: boolean } {
+  initialBoundary: VariableBoundaryKind = 'other',
+): { boundary: VariableBoundaryKind; exportedBoundary: VariableBoundaryKind } {
   type Scope = {
-    exported: boolean;
+    exported: boolean | undefined;
     segmentStart: number;
-    value: string | undefined;
+    boundary: VariableBoundaryKind;
+    exportedBoundary: VariableBoundaryKind;
     status: boolean | undefined;
     connector: string;
   };
-  let scope: Scope = { segmentStart: start, exported: false, value: undefined, status: undefined, connector: '' };
+  let scope: Scope = {
+    segmentStart: start,
+    exported: false,
+    boundary: initialBoundary,
+    exportedBoundary: initialBoundary,
+    status: undefined,
+    connector: '',
+  };
   const parents: Array<{ scope: Scope; close: string }> = [];
   const assignment = /^\s*(export\s+)?([A-Za-z_][A-Za-z0-9_]*)=/;
   const continuations = new Set<number>();
@@ -508,7 +533,14 @@ function assignedVariableValue(
     const parent = parents.at(-1);
     if (operator === '(' || (operator === '\x60' && parent?.close !== operator)) {
       parents.push({ scope, close: operator === '(' ? ')' : operator });
-      scope = { segmentStart: index + 1, exported: scope.exported, value: scope.value, status: undefined, connector: '' };
+      scope = {
+        segmentStart: index + 1,
+        exported: scope.exported,
+        boundary: scope.boundary,
+        exportedBoundary: scope.exportedBoundary,
+        status: undefined,
+        connector: '',
+      };
       continue;
     }
     if (operator === ')' || operator === '\x60') {
@@ -536,20 +568,58 @@ function assignedVariableValue(
       const simple = segment.trim();
       const exportName = /^export\s+([A-Za-z_][A-Za-z0-9_]*)$/.exec(simple);
       const unsetNames = literalUnsetNames(simple);
-      if (executes && synchronous) {
+      if (synchronous) {
+        let nextBoundary = scope.boundary;
+        let nextExported = scope.exported;
+        let nextExportedBoundary = scope.exportedBoundary;
         if (standalone && prefix?.[2] === name) {
-          scope.value = assigned.value;
-          if (prefix[1]) scope.exported = true;
+          const assignedBoundary = valueBoundaryKind(assigned.value);
+          nextBoundary = assignedBoundary;
+          if (prefix[1]) {
+            nextExported = true;
+            nextExportedBoundary = assignedBoundary;
+          } else if (nextExported === true) {
+            nextExportedBoundary = assignedBoundary;
+          } else if (nextExported === false) {
+            nextExportedBoundary = 'empty';
+          } else {
+            nextExportedBoundary = joinBoundaryKind(assignedBoundary, 'empty');
+          }
         }
-        if (exportName?.[1] === name) scope.exported = true;
+        if (exportName?.[1] === name) {
+          nextExported = true;
+          nextExportedBoundary = nextBoundary;
+        }
         if (unsetNames?.includes(name)) {
-          scope.value = '';
-          scope.exported = false;
+          nextBoundary = 'empty';
+          nextExported = false;
+          nextExportedBoundary = 'empty';
+        }
+        if (executes) {
+          scope.boundary = nextBoundary;
+          scope.exported = nextExported;
+          scope.exportedBoundary = nextExportedBoundary;
+        } else {
+          scope.boundary = joinBoundaryKind(scope.boundary, nextBoundary);
+          scope.exported = scope.exported === nextExported ? scope.exported : undefined;
+          scope.exportedBoundary = joinBoundaryKind(scope.exportedBoundary, nextExportedBoundary);
         }
       }
-      scope.status = executes && synchronous
-        ? (standalone || exportName || unsetNames ? true : staticCommandStatus(simple, outerDoubleQuoted))
+      const standaloneStatus = standalone
+        ? (segment[prefix[0].length] === "'" || !/[$\x60]/.test(assigned.value) ? true : undefined)
         : undefined;
+      const commandStatus = synchronous
+        ? (standaloneStatus ?? (exportName || unsetNames ? true : staticCommandStatus(simple, outerDoubleQuoted)))
+        : undefined;
+      if (executes) {
+        scope.status = commandStatus;
+      } else if (scope.connector === '||' && commandStatus === true) {
+        scope.status = true;
+      } else if (scope.connector === '&&' && commandStatus === false) {
+        scope.status = false;
+      } else {
+        scope.status = undefined;
+      }
     }
     scope.segmentStart = index + operator.length;
     scope.connector = operator;
@@ -560,7 +630,7 @@ function assignedVariableValue(
 function variableSuffixReachesPathBoundary(
   command: string,
   expansion: number,
-  variableValue: (name: string) => string | undefined,
+  variableBoundary: (name: string) => VariableBoundaryKind,
   outerClose: string | undefined,
   isBoundary: (index: number, quoted: boolean) => boolean,
 ): boolean {
@@ -570,9 +640,9 @@ function variableSuffixReachesPathBoundary(
     variable.lastIndex = expansion;
     const matched = variable.exec(command);
     if (!matched) return false;
-    const value = variableValue(matched[1] ?? matched[2]);
-    if (value === undefined) return false;
-    if (value !== '') return value[0] === '/' || value[0] === '\\';
+    const kind = variableBoundary(matched[1] ?? matched[2]);
+    if (kind === 'other') return false;
+    if (kind === 'separator') return true;
     expansion = variable.lastIndex;
     while (command[expansion] !== outerClose) {
       const char = command[expansion];
@@ -1732,23 +1802,35 @@ export class ExecutorWorkspace {
           return scanner.commentStart ?? index;
         };
       };
-      const variableValue = (name: string): string | undefined => {
-        const local = assignedVariableValue(
+      const variableBoundary = (name: string): VariableBoundaryKind => {
+        if (payloadStart > 0 && state.quote === 'double') {
+          let escapes = 0;
+          for (let i = expansion - 1; i >= payloadStart && text[i] === '\\'; i -= 1) escapes += 1;
+          if (escapes % 2 === 0) {
+            return assignedVariableValue(text, 0, payloadStart, name, codeEndAt(0)).boundary;
+          }
+        }
+        let initialBoundary: VariableBoundaryKind = 'other';
+        if (payloadStart > 0) {
+          const prefix = parseCommandPrefixes(text.slice(state.segmentStart, payloadStart - 1), name);
+          if (prefix.value !== undefined) {
+            initialBoundary = valueBoundaryKind(prefix.value);
+          } else {
+            initialBoundary = assignedVariableValue(text, 0, payloadStart, name, codeEndAt(0)).exportedBoundary;
+          }
+        }
+        return assignedVariableValue(
           text,
           payloadStart,
           upTo,
           name,
           codeEndAt(payloadStart),
           payloadStart > 0 && state.quote === 'double',
-        );
-        if (!payloadStart || local.value !== undefined) return local.value;
-        const prefix = parseCommandPrefixes(text.slice(state.segmentStart, payloadStart - 1), name);
-        if (prefix.value !== undefined) return prefix.value;
-        const parent = assignedVariableValue(text, 0, payloadStart, name, codeEndAt(0));
-        return parent.exported || parent.value === undefined ? parent.value : '';
+          initialBoundary,
+        ).boundary;
       };
       const outerClose = nested ? (state.quote === 'single' ? "'" : '"') : undefined;
-      return variableSuffixReachesPathBoundary(text, expansion, variableValue, outerClose, (index, quoted) => {
+      return variableSuffixReachesPathBoundary(text, expansion, variableBoundary, outerClose, (index, quoted) => {
         const char = text[index];
         if (quoted || (char === "'" && char !== outerClose)) {
           const first = quoted ? index : index + 1;
