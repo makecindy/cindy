@@ -28,6 +28,7 @@ export interface ScheduledBindingRecoveryPorts {
       model: string;
       agentDeviceId: string | null;
     },
+    assertCurrent?: () => void,
   ) => Promise<boolean>;
   assertCurrent?: () => void;
   bind: (
