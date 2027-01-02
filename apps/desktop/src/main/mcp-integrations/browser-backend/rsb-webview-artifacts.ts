@@ -294,8 +294,12 @@ export class RsbWebviewArtifacts {
       downloads = await Promise.race([completion, timeout]);
       this.assertActive();
     } catch (err) {
-      await followUpBg?.cancel();
-      await this.removeDirectory(directory);
+      if (followUpBg) {
+        await followUpBg.cancel();
+        await followUpBg.markForegroundDone(false);
+      } else {
+        await this.removeDirectory(directory);
+      }
       throw err;
     } finally {
       if (timeoutHandle) clearTimeout(timeoutHandle);
