@@ -35,7 +35,9 @@ import {
   filterAutocompleteEntries,
   formatFilledAutocompletePath,
   parseRemotePathQuery,
+  resolveRemotePathSyntax,
   stripSingleTrailingSlashForRestrictedPath,
+  type RemotePathSyntax,
 } from './remotePathAutocomplete';
 import { isTeammateProjectPath } from '@cindy/maker-shared/teammate-project';
 
@@ -45,7 +47,7 @@ export type RemoteProjectTarget =
 
 type RemoteTarget =
   | { key: string; kind: 'ssh'; hostId: string; label: string }
-  | { key: string; kind: 'device'; deviceId: string; deviceName: string; label: string };
+  | { key: string; kind: 'device'; deviceId: string; deviceName: string; platform: string | null; label: string };
 
 function withinProject(root: string | null, path: string) {
   if (!root || (path !== root && !path.startsWith(root + '/'))) return false;
@@ -129,6 +131,7 @@ export function AddRemoteProjectDialog({
       kind: 'device',
       deviceId: d.deviceId,
       deviceName: d.name,
+      platform: d.platform ?? null,
       label: d.name,
     }));
     return fixedDeviceId
@@ -222,19 +225,23 @@ export function AddRemoteProjectDialog({
       ? sshBrowseAdapter(selectedTarget.hostId)
       : deviceLinkBrowseAdapter(selectedTarget.deviceId, existingOnly);
   }, [selectedTarget?.key, existingOnly]);
+  const pathSyntax = useMemo<RemotePathSyntax>(
+    () => resolveRemotePathSyntax(selectedTarget),
+    [selectedTarget],
+  );
   const choosingRoot = !!adapter?.selectProject && !authorizedRoot;
-  const currentBrowseRef = useRef({ open, adapter });
-  currentBrowseRef.current = { open, adapter };
+  const currentBrowseRef = useRef({ open, adapter, pathSyntax });
+  currentBrowseRef.current = { open, adapter, pathSyntax };
   useEffect(() => {
-    currentBrowseRef.current = { open, adapter };
+    currentBrowseRef.current = { open, adapter, pathSyntax };
     requestSeqRef.current += 1;
     clearAutocomplete({ clearCache: true });
     return () => {
-      currentBrowseRef.current = { open: false, adapter: null };
+      currentBrowseRef.current = { open: false, adapter: null, pathSyntax: 'auto' };
       requestSeqRef.current += 1;
       clearAutocomplete({ clearCache: true });
     };
-  }, [open, adapter, clearAutocomplete]);
+  }, [open, adapter, pathSyntax, clearAutocomplete]);
 
   useEffect(() => {
     if (!suggestionsOpen || activeSuggestionIndex < 0) return;
@@ -312,7 +319,7 @@ export function AddRemoteProjectDialog({
         setActiveSuggestionIndex(-1);
         return;
       }
-      const query = parseRemotePathQuery(rawInput);
+      const query = parseRemotePathQuery(rawInput, currentBrowseRef.current.pathSyntax);
       if (!query) {
         setSuggestions([]);
         setSuggestionsOpen(false);
@@ -426,7 +433,7 @@ export function AddRemoteProjectDialog({
 
   const applySuggestion = useCallback(
     (entry: BrowseEntry) => {
-      const nextPath = formatFilledAutocompletePath(entry);
+      const nextPath = formatFilledAutocompletePath(entry, currentBrowseRef.current.pathSyntax);
       setPath({ value: nextPath, typed: true });
       setActiveSuggestionIndex(-1);
       pathInputRef.current?.focus();

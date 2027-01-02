@@ -1,5 +1,7 @@
 import type { BrowseEntry } from './remoteBrowseAdapters';
 
+export type RemotePathSyntax = 'posix' | 'auto';
+
 export interface RemotePathQuery {
   dirPath: string;
   prefix: string;
@@ -7,72 +9,87 @@ export interface RemotePathQuery {
   style: 'windows' | 'tilde' | 'posix' | 'relative';
 }
 
-export function parseRemotePathQuery(rawInput: string): RemotePathQuery | null {
+export function resolveRemotePathSyntax(
+  target: { kind: 'ssh' } | { kind: 'device'; platform?: string | null } | null,
+): RemotePathSyntax {
+  if (!target) return 'auto';
+  if (target.kind === 'ssh') return 'posix';
+  return target.platform === 'darwin' || target.platform === 'linux' ? 'posix' : 'auto';
+}
+
+export function parseRemotePathQuery(
+  rawInput: string,
+  syntax: RemotePathSyntax = 'auto',
+): RemotePathQuery | null {
   const trimmed = rawInput.trimStart();
   if (!trimmed) return null;
 
-  const winDrive = /^([A-Za-z]:)([\\/])?(.*)$/.exec(trimmed);
-  if (winDrive) {
-    const [, drive, firstSep, rest] = winDrive;
-    if (!firstSep) {
+  if (syntax !== 'posix') {
+    const winDrive = /^([A-Za-z]:)([\\/])?(.*)$/.exec(trimmed);
+    if (winDrive) {
+      const [, drive, firstSep, rest] = winDrive;
+      if (!firstSep) {
+        return {
+          dirPath: `${drive}\\`,
+          prefix: rest,
+          sep: '\\',
+          style: 'windows',
+        };
+      }
+      const lastSep = Math.max(trimmed.lastIndexOf('\\'), trimmed.lastIndexOf('/'));
+      const sep = trimmed[lastSep] === '/' ? '/' : '\\';
+      if (lastSep === 2) {
+        return {
+          dirPath: trimmed.slice(0, 3),
+          prefix: trimmed.slice(3),
+          sep,
+          style: 'windows',
+        };
+      }
       return {
-        dirPath: `${drive}\\`,
-        prefix: rest,
-        sep: '\\',
-        style: 'windows',
-      };
-    }
-    const lastSep = Math.max(trimmed.lastIndexOf('\\'), trimmed.lastIndexOf('/'));
-    const sep = trimmed[lastSep] === '/' ? '/' : '\\';
-    if (lastSep === 2) {
-      return {
-        dirPath: trimmed.slice(0, 3),
-        prefix: trimmed.slice(3),
+        dirPath: trimmed.slice(0, lastSep),
+        prefix: trimmed.slice(lastSep + 1),
         sep,
         style: 'windows',
       };
     }
-    return {
-      dirPath: trimmed.slice(0, lastSep),
-      prefix: trimmed.slice(lastSep + 1),
-      sep,
-      style: 'windows',
-    };
-  }
 
-  if (trimmed.startsWith('\\\\')) {
-    const withoutPrefix = trimmed.slice(2);
-    const firstSep = withoutPrefix.search(/[\\/]/);
-    if (firstSep <= 0) return null;
-    const shareStart = firstSep + 1;
-    if (shareStart >= withoutPrefix.length) return null;
-    const secondSepRel = withoutPrefix.slice(shareStart).search(/[\\/]/);
-    if (secondSepRel === 0) return null;
-    if (secondSepRel === -1) {
+    if (trimmed.startsWith('\\\\')) {
+      const withoutPrefix = trimmed.slice(2);
+      const firstSep = withoutPrefix.search(/[\\/]/);
+      if (firstSep <= 0) return null;
+      const shareStart = firstSep + 1;
+      if (shareStart >= withoutPrefix.length) return null;
+      const secondSepRel = withoutPrefix.slice(shareStart).search(/[\\/]/);
+      if (secondSepRel === 0) return null;
+      if (secondSepRel === -1) {
+        return {
+          dirPath: trimmed,
+          prefix: '',
+          sep: '\\',
+          style: 'windows',
+        };
+      }
+      const lastSep = Math.max(trimmed.lastIndexOf('\\'), trimmed.lastIndexOf('/'));
+      const sep = trimmed[lastSep] === '/' ? '/' : '\\';
       return {
-        dirPath: trimmed,
-        prefix: '',
-        sep: '\\',
+        dirPath: trimmed.slice(0, lastSep),
+        prefix: trimmed.slice(lastSep + 1),
+        sep,
         style: 'windows',
       };
     }
-    const lastSep = Math.max(trimmed.lastIndexOf('\\'), trimmed.lastIndexOf('/'));
-    const sep = trimmed[lastSep] === '/' ? '/' : '\\';
-    return {
-      dirPath: trimmed.slice(0, lastSep),
-      prefix: trimmed.slice(lastSep + 1),
-      sep,
-      style: 'windows',
-    };
   }
 
   if (trimmed === '~') {
     return { dirPath: '~', prefix: '', sep: '/', style: 'tilde' };
   }
 
-  if (trimmed.startsWith('~/') || trimmed.startsWith('~\\')) {
+  if (trimmed.startsWith('~/') || (syntax !== 'posix' && trimmed.startsWith('~\\'))) {
     const sep = trimmed[1] === '\\' ? '\\' : '/';
-    const lastSep = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'));
+    const lastSep = syntax === 'posix'
+      ? trimmed.lastIndexOf('/')
+      : Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'));
     if (lastSep === 1) {
       return {
         dirPath: '~',
@@ -111,7 +128,9 @@ export function parseRemotePathQuery(rawInput: string): RemotePathQuery | null {
     };
   }
 
-  const lastSep = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'));
+  const lastSep = syntax === 'posix'
+    ? trimmed.lastIndexOf('/')
+    : Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'));
   if (lastSep === -1) {
     return {
       dirPath: '~',
@@ -167,8 +186,11 @@ function isWindowsRootPath(value: string): boolean {
   return /^[A-Za-z]:(?:[\\/]|$)/.test(value) || value.startsWith('\\\\') || value.startsWith('~\\');
 }
 
-export function formatFilledAutocompletePath(entry: BrowseEntry): string {
-  if (isWindowsRootPath(entry.childPath)) {
+export function formatFilledAutocompletePath(
+  entry: BrowseEntry,
+  syntax: RemotePathSyntax = 'auto',
+): string {
+  if (syntax !== 'posix' && isWindowsRootPath(entry.childPath)) {
     if (entry.childPath.endsWith('\\') || entry.childPath.endsWith('/')) {
       return entry.childPath;
     }

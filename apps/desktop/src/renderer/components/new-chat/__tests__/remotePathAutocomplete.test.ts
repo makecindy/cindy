@@ -3,6 +3,7 @@ import {
   filterAutocompleteEntries,
   formatFilledAutocompletePath,
   parseRemotePathQuery,
+  resolveRemotePathSyntax,
   stripSingleTrailingSlashForRestrictedPath,
 } from '../remotePathAutocomplete';
 import type { BrowseEntry } from '../remoteBrowseAdapters';
@@ -44,6 +45,81 @@ describe('parseRemotePathQuery', () => {
     expect(parseRemotePathQuery('\\\\nas\\share\\app')).toEqual({ dirPath: '\\\\nas\\share', prefix: 'app', sep: '\\', style: 'windows' });
 
     expect(parseRemotePathQuery('proj/app')).toEqual({ dirPath: '~/proj', prefix: 'app', sep: '/', style: 'relative' });
+  });
+
+  it('respects target path syntax between POSIX targets and Windows mixed-separator targets', () => {
+    expect(resolveRemotePathSyntax({ kind: 'ssh' })).toBe('posix');
+    expect(resolveRemotePathSyntax({ kind: 'device', platform: 'darwin' })).toBe('posix');
+    expect(resolveRemotePathSyntax({ kind: 'device', platform: 'linux' })).toBe('posix');
+    expect(resolveRemotePathSyntax({ kind: 'device', platform: 'win32' })).toBe('auto');
+    expect(resolveRemotePathSyntax({ kind: 'device', platform: null })).toBe('auto');
+    expect(resolveRemotePathSyntax(null)).toBe('auto');
+
+    expect(parseRemotePathQuery('~/a\\b', 'posix')).toEqual({
+      dirPath: '~',
+      prefix: 'a\\b',
+      sep: '/',
+      style: 'tilde',
+    });
+    expect(parseRemotePathQuery('~/work/a\\b', 'posix')).toEqual({
+      dirPath: '~/work',
+      prefix: 'a\\b',
+      sep: '/',
+      style: 'tilde',
+    });
+    expect(parseRemotePathQuery('a\\b', 'posix')).toEqual({
+      dirPath: '~',
+      prefix: 'a\\b',
+      sep: '/',
+      style: 'relative',
+    });
+    expect(parseRemotePathQuery('work/a\\b', 'posix')).toEqual({
+      dirPath: '~/work',
+      prefix: 'a\\b',
+      sep: '/',
+      style: 'relative',
+    });
+    expect(parseRemotePathQuery('~\\code', 'posix')).toBeNull();
+    expect(parseRemotePathQuery('C:\\foo', 'posix')).toEqual({
+      dirPath: '~',
+      prefix: 'C:\\foo',
+      sep: '/',
+      style: 'relative',
+    });
+
+    expect(parseRemotePathQuery('~/a\\b', 'auto')).toEqual({
+      dirPath: '~/a',
+      prefix: 'b',
+      sep: '\\',
+      style: 'tilde',
+    });
+    expect(parseRemotePathQuery('~\\a/b', 'auto')).toEqual({
+      dirPath: '~\\a',
+      prefix: 'b',
+      sep: '/',
+      style: 'tilde',
+    });
+    expect(parseRemotePathQuery('work/a\\b', 'auto')).toEqual({
+      dirPath: '~\\work/a',
+      prefix: 'b',
+      sep: '\\',
+      style: 'relative',
+    });
+    expect(parseRemotePathQuery('C:\\Users/da', 'auto')).toEqual({
+      dirPath: 'C:\\Users',
+      prefix: 'da',
+      sep: '/',
+      style: 'windows',
+    });
+    expect(parseRemotePathQuery('D:/work\\ap', 'auto')).toEqual({
+      dirPath: 'D:/work',
+      prefix: 'ap',
+      sep: '\\',
+      style: 'windows',
+    });
+
+    expect(formatFilledAutocompletePath({ name: 'C:\\dir', kind: 'dir', childPath: 'C:\\dir' }, 'posix')).toBe('C:\\dir/');
+    expect(formatFilledAutocompletePath({ name: 'dir', kind: 'dir', childPath: 'C:\\dir' }, 'auto')).toBe('C:\\dir\\');
   });
 });
 
