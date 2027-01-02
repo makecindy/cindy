@@ -35,6 +35,7 @@ vi.mock('@/features/scheduler/lib/scheduleSessionBinding', () => {
   const EMPTY: unknown[] = [];
   return {
     useSessionBoundSchedules: () => EMPTY,
+    useActiveFollowUpSessions: () => new Set(),
     scheduleFocusPath: (id: string) => `/cc-agent/scheduled?focus=${id}`,
   };
 });
@@ -60,7 +61,7 @@ vi.mock('@/contexts/WorktreeContext', () => {
 });
 
 vi.mock('@/lib/toast', () => ({
-  toast: { success: vi.fn(), warning: vi.fn(), error: vi.fn() },
+  toast: { info: vi.fn(), success: vi.fn(), warning: vi.fn(), error: vi.fn() },
 }));
 
 vi.mock('@/lib/makerChatStore', () => ({
@@ -73,6 +74,18 @@ vi.mock('@/lib/makerChatStore', () => ({
     getRunningSnapshot: () => new Map(),
   },
 }));
+
+import { AutomationSessionGroupItem } from '../AutomationSessionGroupItem';
+import { SessionAttentionUrgencyProvider } from '../../contexts/SessionAttentionUrgencyContext';
+import { nextAttentionTarget } from '../nextAttentionTarget';
+import { getVisibleSidebarSessionIds } from '../../lib/sessionRemovalNavigation';
+import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import { TaskInbox } from '../TaskInbox';
+import { ClearLocalUnread } from '@/components/sidebar/ClearLocalUnread';
+import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { addSessionAttention, useSessionAttentionSnapshot } from '@/lib/sessionAttentionStore';
+import { useTaskMarks, useVisibleNotifications } from '../localTaskMarks';
+import { toast } from '@/lib/toast';
 
 import { SessionItem, hasSessionSelectionModifier } from '../SessionItem';
 import { SessionCard } from '../SessionCard';
@@ -384,3 +397,135 @@ describe.each([
     });
   },
 );
+
+it('clears and undoes the real inbox row without changing its priority', async () => {
+  const prior = getDataOwnerGeneration();
+  setDataOwnerGeneration('inbox-test');
+  addSessionAttention('A', 'done', undefined, { eventId: 'turn-1' });
+  const empty = new Map();
+  function Inbox() {
+    useTaskMarks(empty, empty, []);
+    const raw = useSessionAttentionSnapshot();
+    const visible = useVisibleNotifications(raw, empty, empty, [], empty);
+    const priorityContext = { runningSessionIds: new Set<string>(), attentionSessionIds: raw };
+    return <><ClearLocalUnread /><TaskInbox sessions={[sessions[0]]} priorityContext={priorityContext}
+      runningSessionIds={new Set()} attachedSessionIds={new Set()} notifications={visible}
+      onSessionClick={noop} onAction={noop} onRename={noop} onTogglePin={noop} onScheduleAction={noop} /></>;
+  }
+  try {
+    const view = render(<Inbox />);
+    const dot = () => view.container.querySelector('[data-sidebar-right-status="done"]');
+    expect(dot()).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: 'localUnread.clear' }));
+    expect(dot()).toBeNull();
+    const options = vi.mocked(toast.info).mock.calls.at(-1)?.[1];
+    act(() => { options?.action?.onClick(); });
+    expect(dot()).toBeTruthy();
+    view.unmount();
+  } finally {
+    setDataOwnerGeneration(prior.dataOwnerId, prior.generation);
+  }
+});
+
+const scheduleInfo = {
+  scheduleId: 'job', scheduleName: 'Report', hasUnreadRun: true,
+  unreadRunIds: ['R'], unreadFailedRunIds: [], hasUnreadFailedRun: false,
+};
+const groupActions = { onSessionClick: noop, onAction: noop, onRename: noop, onTogglePin: noop, onScheduleAction: noop };
+const rowProps = { isActive: false, isRunning: false, hasAttentionNotification: false,
+  onClick: noop, onAction: noop, onRename: noop, onTogglePin: noop };
+
+it.each(['membership', 'menu'])('keeps collapsed automation %s after hiding the only unread success', async check => {
+  const prior = getDataOwnerGeneration();
+  setDataOwnerGeneration('automation-test');
+  const header = { ...sessions[0], id: 'H', updatedAt: '2026-10-16T00:00:00Z' };
+  const group = { id: 'group', title: 'Report', scheduleId: 'job',
+    sessions: [header, sessions[0]], attentionSessionIds: ['A'] };
+  const index = new Map([['A', scheduleInfo]]);
+  const raw = new Set(['A', 'B']);
+  const all = new Map([...group.sessions, sessions[1]].map(session => [session.id, session]));
+  const empty = new Map();
+  const onScheduleAction = vi.fn();
+  function Rows() {
+    useTaskMarks(index, empty, []);
+    const dots = useVisibleNotifications(raw, index, empty, [], empty);
+    return <><ClearLocalUnread />
+      <AutomationSessionGroupItem {...groupActions} group={group} collapsed notifications={dots}
+        runningSessionIds={new Set()} attachedSessionIds={new Set()} onScheduleAction={onScheduleAction} />
+      <SessionItem {...rowProps} session={sessions[1]} hasAttentionNotification />
+    </>;
+  }
+  const view = render(<Rows />);
+  const ids = () => getVisibleSidebarSessionIds(view.container);
+  const target = () => nextAttentionTarget(all, ids(), 'H', new Set(), raw, new Set());
+  try {
+    const before = ids();
+    expect(before).toContain('A');
+    expect(target()).toBe('A');
+    await userEvent.click(screen.getByRole('button', { name: 'localUnread.clear' }));
+    if (check === 'membership') {
+      expect(target()).toBe('A');
+      expect(ids()).toEqual(before);
+      expect(view.container.querySelector('[data-session-id="A"] [data-sidebar-right-status="done"]')).toBeNull();
+    } else {
+      await userEvent.click(screen.getByRole('button', { name: 'ccAgent.sidebar.automationGroup.menu.more' }));
+      await userEvent.click(await screen.findByText('ccAgent.sidebar.automationGroup.menu.markAllAsRead'));
+      expect(onScheduleAction).toHaveBeenCalledWith(group, 'mark-read');
+    }
+  } finally {
+    view.unmount();
+    setDataOwnerGeneration(prior.dataOwnerId, prior.generation);
+  }
+});
+
+it.each(['remote-failed', 'local-failed', 'local-card', 'remote-card', 'read-remote-card'])('isolates same-ID cards and groups: %s', scenario => {
+  const device = 'other-device';
+  const local = sessions[0];
+  const remote = { ...local, deviceLinkDeviceId: device };
+  const failed = scenario !== 'local-failed' && scenario !== 'read-remote-card';
+  remoteProjectsStore.setDeviceSessions(device, device, [remote]);
+  const read = remoteProjectsStore.beginDeviceScheduleIndexRead(device);
+  try {
+    expect(read.commit(new Map([[local.id, { ...scheduleInfo, hasUnreadRun: failed, hasUnreadFailedRun: failed,
+      unreadRunIds: failed ? ['R'] : [], unreadFailedRunIds: failed ? ['R'] : [] }]]))).toBe(true);
+    const view = render(<SessionAttentionUrgencyProvider urgentSessionIds={new Set(failed ? [] : [local.id])}>
+      {scenario.endsWith('-card') ? <SessionCard {...rowProps} session={scenario === 'local-card' ? local : remote} variant="list" /> :
+        <AutomationSessionGroupItem {...groupActions} collapsed notifications={new Set()}
+          runningSessionIds={new Set()} attachedSessionIds={new Set()}
+          group={{ id: 'group', title: 'Report', deviceLinkDeviceId: device, scheduleId: 'job',
+            sessions: [remote], attentionSessionIds: [] }} />}
+    </SessionAttentionUrgencyProvider>);
+    if (scenario.endsWith('-card')) {
+      expect(view.container.querySelector('[data-sidebar-right-status]')?.getAttribute('data-sidebar-right-status'))
+        .toBe(scenario === 'remote-card' ? 'error' : undefined);
+    }
+    else expect(!!view.container.querySelector('[aria-label^="Failed"]')).toBe(failed);
+    view.unmount();
+  } finally {
+    read.release();
+    remoteProjectsStore.removeDevice(device);
+  }
+});
+
+it.each([true, false])('isolates successful runs on same-ID cards (remote unread=%s)', remoteUnread => {
+  const device = 'other-device';
+  const local = sessions[0];
+  const remote = { ...local, deviceLinkDeviceId: device };
+  remoteProjectsStore.setDeviceSessions(device, device, [remote]);
+  const read = remoteProjectsStore.beginDeviceScheduleIndexRead(device);
+  try {
+    expect(read.commit(new Map([[local.id, { ...scheduleInfo, hasUnreadRun: remoteUnread,
+      unreadRunIds: remoteUnread ? ['R'] : [] }]]))).toBe(true);
+    const view = render(<SessionAttentionUrgencyProvider urgentSessionIds={new Set()}>
+      <SessionCard {...rowProps} session={local} variant="list" hasAttentionNotification={!remoteUnread} />
+      <SessionCard {...rowProps} session={remote} variant="list" />
+    </SessionAttentionUrgencyProvider>);
+    const cards = view.container.querySelectorAll('[data-session-id="A"]');
+    expect(Array.from(cards, card => !!card.querySelector('[data-sidebar-right-status="done"]')))
+      .toEqual([!remoteUnread, remoteUnread]);
+    view.unmount();
+  } finally {
+    read.release();
+    remoteProjectsStore.removeDevice(device);
+  }
+});

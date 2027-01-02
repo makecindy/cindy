@@ -502,6 +502,7 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
     });
 
     return {
+      projection,
       service,
       callbacks,
       requests,
@@ -513,6 +514,19 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
       },
     };
   }
+
+  it.each([1, 99, 100])('projects %i unfollowed replies without losing the overflow signal', count => {
+    const { projection } = createHarness();
+    const messages = Array.from({ length: count }, (_, i) => makeMessage({
+      id: String(i), seq: String(i + 1), authorId: BOT_ACTOR_ID, threadRootId: MSG_MAIN_USER,
+    }));
+    const group = projection.summary({
+      room: makeRoom(ROOM_ALPHA, 'Team'), members: MEMBERS, messages, reads: [], cursor: '100',
+    }, false, {} as Parameters<typeof projection.summary>[2]);
+    expect(group.serverUnread?.count).toBe(0);
+    if (count === 100) expect(group).toMatchObject({ unreadEventsTruncated: true });
+    else expect(group.unreadEvents).toHaveLength(count);
+  });
 
   it('resolves attachment titles from the root when replying to a nested message', async () => {
     const { service, messagesByRoom } = createHarness();

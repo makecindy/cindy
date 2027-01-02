@@ -1,3 +1,4 @@
+import { useThreadMarks } from './sidebarUnread';
 import { useId, type ReactNode } from 'react';
 import { ChevronRight, CornerDownRight, Lock, MessageSquare } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -46,7 +47,8 @@ function ReplySummary({ reply }: { reply: BotGroupThreadPreviewReply }) {
   return <>{reply.attachments.length > 1 ? t(key('attachmentsSummary'), { label, name: first.name, count: reply.attachments.length }) : `${label} · ${first.name}`}</>;
 }
 
-export function BotGroupThreadPreview({ message, members, onOpen, active = false, variant = 'default', tone = 'assistant' }: {
+export function BotGroupThreadPreview({ groupId, message, members, onOpen, active = false, variant = 'default', tone = 'assistant' }: {
+  groupId?: string;
   message: BotGroupMessageView; members: readonly BotGroupMemberView[]; onOpen: () => void; active?: boolean;
   variant?: 'default' | 'in-bubble';
   tone?: 'assistant' | 'user';
@@ -56,7 +58,8 @@ export function BotGroupThreadPreview({ message, members, onOpen, active = false
   const count = message.replyCount ?? 0;
   const replies = message.threadPreview?.replies ?? [];
   const latestAt = replies.at(-1)?.createdAt;
-  const lastReplyAt = !message.threadUnread?.count && latestAt !== undefined ? latestAt : undefined;
+  const unread = useThreadMarks(groupId, message.id, message.threadUnread);
+  const lastReplyAt = !unread.count && latestAt !== undefined ? latestAt : undefined;
   const lastReplyIso = lastReplyAt !== undefined ? new Date(lastReplyAt).toISOString() : undefined;
   if (count <= 0) return null;
   const repliers = message.threadPreview?.responders ?? replies.filter((reply, index) =>
@@ -170,15 +173,15 @@ function TopicReplyLine({ reply, members, language }: {
   );
 }
 
-export function BotGroupTopicCardFooter({ message, members, onOpen, active = false }: {
+export function BotGroupTopicCardFooter({ groupId, message, members, onOpen, active = false }: {
+  groupId?: string;
   message: BotGroupMessageView; members: readonly BotGroupMemberView[]; onOpen: () => void; active?: boolean;
 }) {
   const { t, i18n } = useTranslation();
   const linesId = useId();
   const count = message.replyCount ?? 0;
   const replies = message.threadPreview?.replies ?? [];
-  const unreadCount = message.threadUnread?.count ?? 0;
-  const unreadMentioned = message.threadUnread?.mentioned === true;
+  const { count: unreadCount, mentioned: unreadMentioned } = useThreadMarks(groupId, message.id, message.threadUnread);
   const latestReplies = count > 0 ? replies.slice(-Math.min(2, count)) : [];
 
   if (count <= 0) {

@@ -1,3 +1,4 @@
+import { checkHostIpcValue, findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
 import { isSubagentParentToolUseId } from '@cindy/maker-shared/message-render';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { getTableConfig } from 'drizzle-orm/sqlite-core';
@@ -241,7 +242,10 @@ describe('topic unread projection', () => {
     });
     expect(missingReadPositions).toEqual({ 'thread:historical': 50 });
     expect(activity.get('historical')).toEqual({ unreadCount: 0, lastMessagePreview: 'old second', lastMessageAt: 50 });
-    expect(activity.get('fresh')).toEqual({ unreadCount: 1, lastMessagePreview: 'new reply', lastMessageAt: 40 });
+    expect(activity.get('fresh')).toEqual({
+      unreadCount: 1, lastMessagePreview: 'new reply', lastMessageAt: 40,
+      unreadMessageIds: ['fresh-40-new reply'], unreadMessageTimes: [40],
+    });
   });
 
   it('seeds an old topic before a live pending reply so its later confirmation stays unread', async () => {
@@ -378,6 +382,22 @@ it('takes the further topic position from either side and still ignores group po
   const merged = mergeBotReadPositions(new Map([['bot', 5], ['thread:a', 10], ['thread:b', 40]]),
     { bot: 9, 'thread:a': 30, 'thread:b': 20, 'thread:c': 7, 'group:g': 3 }, { bot: 6, 'thread:a': 30 });
   expect(Object.fromEntries(merged)).toEqual({ bot: 6, 'thread:a': 30, 'thread:b': 40, 'thread:c': 7 });
+});
+
+it('keeps distinct unread identities for simultaneous direct replies and topics', async () => {
+  addTopic('t1');
+  for (const id of ['main', 't1']) {
+    say(id, 60, 'first');
+    say(id, 60, 'second');
+  }
+  const result = await read();
+  const wire = JSON.parse(JSON.stringify([result]));
+  expect(checkHostIpcValue(findHostIpcEntry('local-db:bots:list:v2')!.result!, wire)).toBeNull();
+  expect(checkHostIpcValue(findHostIpcEntry('local-db:bots:get:v2')!.result!, wire[0])).toBeNull();
+  expect(result.unreadMessageTimes).toEqual([60, 60]);
+  expect(topicOf(result, 't1')?.unreadMessageTimes).toEqual([60, 60]);
+  expect(result.unreadMessageIds?.slice().sort()).toEqual(['main-60-first', 'main-60-second']);
+  expect(topicOf(result, 't1')?.unreadMessageIds?.slice().sort()).toEqual(['t1-60-first', 't1-60-second']);
 });
 
 it('keeps a restored topic cursor ahead of an automatic host seed but honors a real host acknowledgement', () => {

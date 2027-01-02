@@ -1,4 +1,9 @@
 {
+  "localUnread": {
+    "clear": "Masquer les badges dans cette fenêtre sans accusé de lecture. Les non-lus reviennent au rechargement ou au redémarrage.",
+    "result": "Masqués {{cleared}}",
+    "kept": "{{skipped}} marques en attente ou non vérifiées conservées. Chaque groupe à liste incomplète compte une fois."
+  },
   "deviceShare": {
     "title": "Partage d’appareils",
     "refresh": "Actualiser",

@@ -2,6 +2,7 @@ import { Bell } from 'lucide-react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 
+import { unreadSnapshot, useLocalUnreadSource } from '@/components/sidebar/localUnread';
 import { AttentionDot } from '@/components/sidebar/AttentionDot';
 import { ChromeIconButton } from '@/components/title-bar/ChromeIconButton';
 
@@ -15,9 +16,12 @@ export function PeerInboxBell() {
   const navigate = useNavigate();
   const { pathname } = useLocation();
   const { snapshot } = usePeerInbox();
-  if (!snapshot?.available) return null;
   const open = pathname === PEER_INBOX_ROUTE;
   const hasNew = !open && peerInboxHasNew(snapshot);
+  const items = new Map<string, string | null>();
+  if (hasNew) items.set('peer', null);
+  useLocalUnreadSource(items, 'peer', unreadSnapshot(snapshot ?? items));
+  if (!snapshot?.available) return null;
   const label = t('peerInbox.title');
   return (
     <ChromeIconButton

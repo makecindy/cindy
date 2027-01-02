@@ -247,7 +247,7 @@ describe('collapsed project attention wiring', () => {
     expect(automationGroupSource).toContain('resolveCollapsedGroupRightStatus({');
     expect(automationGroupSource).toContain('resolveCollapsedGroupHeaderSessionId({');
     expect(automationGroupSource).toMatch(/tone:\s*collapsedAttention\.tone/);
-    expect(automationGroupSource).toMatch(/new Set\(collapsedAttention\.errorSessionIds\)/);
+    expect(automationGroupSource).toMatch(/new Set\(actionAttention\.errorSessionIds\)/);
     expect(automationGroupSource).toContain('collapsedAttentionSessionIds,');
     expect(automationGroupSource).toContain('const visibleSessions = childView.visibleSessions;');
     expect(automationGroupSource).not.toMatch(/collapsed\s*\?\s*\[\]\s*:/);

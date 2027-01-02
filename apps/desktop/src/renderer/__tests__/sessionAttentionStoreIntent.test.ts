@@ -1,5 +1,10 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, renderHook } from '@testing-library/react';
+import { clearLocalUnread } from '@/components/sidebar/localUnread';
+import { useTaskMarks, useVisibleNotifications } from '@/features/cc-agent/sidebar/localTaskMarks';
+import { nextAttentionTarget } from '@/features/cc-agent/sidebar/nextAttentionTarget';
+import type { Session } from '@/lib/ccAgent.types';
 import { sharedTaskHostPeer } from '@cindy/device-link';
 
 import {
@@ -11,6 +16,7 @@ import {
   clearSystemSessionAttention,
   flushPendingRemoteReceiptsForDevice,
   getSessionAttentionKind,
+  useSessionAttentionSnapshot,
   hasSessionAttention,
   isManualUnreadHeld,
   markSessionUnread,
@@ -51,6 +57,112 @@ describe('sessionAttentionStore clear intents', () => {
     remoteProjectsStore.setDeviceSessions('dev1', 'Dev', []);
     vi.clearAllMocks();
   });
+
+  it.each([1, 2])('keeps the next-attention command independent of %i hidden task completions', count => {
+    const prior = getDataOwnerGeneration();
+    setDataOwnerGeneration('local-sidebar-test');
+    const ids = ['s1', 's2'].slice(0, count);
+    const sessions = new Map(ids.map(id => [id, { id, status: 'active' } as Session]));
+    const empty = new Map();
+    for (const id of ids) addSessionAttention(id, 'done', undefined, { eventId: 'first' });
+    addSessionAttention('s3', 'awaiting');
+    ipcMarkMock.mockClear();
+    const view = renderHook(() => {
+      const raw = useSessionAttentionSnapshot();
+      useTaskMarks(empty, empty, []);
+      const dots = useVisibleNotifications(raw, empty, empty, [], empty);
+      const target = nextAttentionTarget(sessions, ids, 's1', new Set(), raw, new Set());
+      return { target, dots };
+    });
+    try {
+      const expected = ids[1] ?? ids[0];
+      expect(view.result.current.target).toBe(expected);
+      let batch!: ReturnType<typeof clearLocalUnread>;
+      act(() => { batch = clearLocalUnread(); });
+      expect(batch.cleared).toBe(count);
+      expect(view.result.current.dots.has('s1')).toBe(false);
+      expect(view.result.current.dots.has('s3')).toBe(true);
+      expect(view.result.current.target).toBe(expected);
+      expect(getSessionAttentionKind('s3')).toBe('awaiting');
+      expect(ipcClearMock).not.toHaveBeenCalled();
+      expect(ipcMarkMock).not.toHaveBeenCalled();
+      expect(deviceLinkInvokeMock).not.toHaveBeenCalled();
+      act(() => { addSessionAttention('s1', 'done', undefined, { eventId: 'first' }); });
+      expect(view.result.current.dots.has('s1')).toBe(false);
+      act(() => { addSessionAttention('s1', 'done', undefined, { eventId: 'second' }); });
+      expect(view.result.current.dots.has('s1')).toBe(true);
+      act(() => { clearSessionAttention('s1'); });
+      expect(ipcClearMock).toHaveBeenCalledTimes(1);
+      expect(ipcClearMock).toHaveBeenCalledWith('s1', 'passive');
+      act(() => batch.undo());
+      expect(view.result.current.dots.has('s1')).toBe(false);
+      expect(ipcClearMock).toHaveBeenCalledTimes(1);
+    } finally {
+      view.unmount();
+      setDataOwnerGeneration(prior.dataOwnerId, prior.generation);
+    }
+  });
+
+  it('does not undo a confirmed task read when the same completion is delivered late', () => {
+    const prior = getDataOwnerGeneration();
+    setDataOwnerGeneration('task-replay');
+    const send = () => addSessionAttention('s1', 'done', undefined, { eventId: 'turn-a' });
+    send();
+    const empty = new Map();
+    const hook = renderHook(() => {
+      useTaskMarks(empty, empty, []);
+      return useVisibleNotifications(useSessionAttentionSnapshot(), empty, empty, [], empty);
+    });
+    try {
+      let batch!: ReturnType<typeof clearLocalUnread>;
+      act(() => { batch = clearLocalUnread(); });
+      act(() => { clearSessionAttention('s1'); });
+      act(send);
+      act(() => batch.undo());
+      expect(hook.result.current.has('s1')).toBe(false);
+      act(() => { addSessionAttention('s1', 'done', undefined, { eventId: 'turn-b' }); });
+      expect(hook.result.current.has('s1')).toBe(true);
+    } finally {
+      hook.unmount();
+      setDataOwnerGeneration(prior.dataOwnerId, prior.generation);
+    }
+  });
+
+  it('isolates the real attention store on owner changes', () => {
+    const prior = getDataOwnerGeneration();
+    try {
+      setDataOwnerGeneration('old');
+      addSessionAttention('s1', 'done', undefined, { eventId: 'old' });
+      setDataOwnerGeneration('new');
+      addSessionAttention('s2', 'done', undefined, { eventId: 'new' });
+      expect(getSessionAttentionKind('s1')).toBeUndefined();
+      expect(getSessionAttentionKind('s2')).toBe('done');
+    } finally {
+      setDataOwnerGeneration(prior.dataOwnerId, prior.generation);
+    }
+  });
+
+  it.each([['run:R', 1, 0], ['independent', 2, 0], [undefined, 1, 1]] as const)(
+    'distinguishes completion %s from schedule R', (eventId, cleared, skipped) => {
+      const prior = getDataOwnerGeneration();
+      setDataOwnerGeneration('task-test');
+      const index = new Map([['s1', { scheduleId: 'auto', scheduleName: 'job', hasUnreadRun: true,
+        unreadRunIds: ['R'], unreadFailedRunIds: [], hasUnreadFailedRun: false }]]);
+      addSessionAttention('s1', 'done', undefined, { eventId });
+      const hook = renderHook(() => useTaskMarks(index, new Map(), []));
+      try {
+        let batch!: ReturnType<typeof clearLocalUnread>;
+        act(() => { batch = clearLocalUnread(); });
+        expect(batch).toMatchObject({ cleared, skipped });
+        act(() => { addSessionAttention('s1', 'done', undefined, { eventId }); });
+        act(() => { batch = clearLocalUnread(); });
+        expect(batch).toMatchObject({ cleared: 0, skipped });
+      } finally {
+        hook.unmount();
+        setDataOwnerGeneration(prior.dataOwnerId, prior.generation);
+      }
+    },
+  );
 
   it('passive clear (default) refuses to remove an error badge and sends no IPC', () => {
     addSessionAttention('s1', 'error');

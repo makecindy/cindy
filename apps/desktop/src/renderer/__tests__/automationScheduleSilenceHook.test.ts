@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { ownerKey, unreadSnapshot } from '@/lib/unreadSnapshot';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { createElement, useEffect, type PropsWithChildren } from 'react';
 import { MemoryRouter } from 'react-router-dom';
@@ -1076,4 +1078,49 @@ describe('useAutomationScheduleSessionIndex marker reconciliation', () => {
       errorSpy.mockRestore();
     }
   });
+});
+
+it('discards an old schedule response first observed after changing accounts', async () => {
+  const prior = getDataOwnerGeneration();
+  setDataOwnerGeneration('old');
+  const oldRun = { runId: 'old', scheduleId: 'job', scheduleName: 'task',
+    sessionId: 'session-1', status: 'success', firedAt: 100 };
+  const pending = Promise.withResolvers<{ runs: Array<typeof oldRun> }>();
+  vi.mocked(window.electronAPI.maker.schedule.listSidebarIndexRuns)
+    .mockReturnValueOnce(pending.promise)
+    .mockResolvedValueOnce({ runs: [] });
+  const hook = renderHook(() => useAutomationScheduleSessionIndex());
+  try {
+    await act(async () => { setDataOwnerGeneration('new'); });
+    await act(async () => { pending.resolve({ runs: [oldRun] }); });
+    expect(hook.result.current.size).toBe(0);
+  } finally {
+    hook.unmount();
+    setDataOwnerGeneration(prior.dataOwnerId, prior.generation);
+  }
+});
+
+it('never reuses an identical published run across owner generations while unmounted', async () => {
+  const prior = getDataOwnerGeneration();
+  const run = { runId: 'shared', scheduleId: 'job', scheduleName: 'task',
+    sessionId: 'session-1', status: 'success' as const, firedAt: 100 };
+  vi.mocked(window.electronAPI.maker.schedule.listSidebarIndexRuns)
+    .mockResolvedValue({ runs: [run] });
+  try {
+    setDataOwnerGeneration('old');
+    const first = renderHook(() => useAutomationScheduleSessionIndex());
+    await waitFor(() => expect(first.result.current.has('session-1')).toBe(true));
+    const old = first.result.current;
+    first.unmount();
+    setDataOwnerGeneration('new');
+    const second = renderHook(() => useAutomationScheduleSessionIndex());
+    await waitFor(() => expect(second.result.current.has('session-1')).toBe(true));
+    expect(second.result.current).toEqual(old);
+    expect(second.result.current).not.toBe(old);
+    expect(unreadSnapshot(second.result.current).owner).toBe(ownerKey());
+    second.unmount();
+  } finally {
+    resetAutomationSchedulePublishedIndexForTests();
+    setDataOwnerGeneration(prior.dataOwnerId, prior.generation);
+  }
 });

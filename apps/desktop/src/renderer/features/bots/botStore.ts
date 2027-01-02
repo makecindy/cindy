@@ -1,3 +1,4 @@
+import { unreadSnapshot } from '@/lib/unreadSnapshot';
 import { isManagedBotAvatarUrl } from '../../../shared/botAvatarValue';
 import { readCachedBotWelcomeContext } from './botWelcomeContext';
 import { getEffectiveLocale } from '@/lib/localePreference';
@@ -140,6 +141,8 @@ export interface BotSessionProjection {
   threadRoot?: { rootSessionId: string; rootClientId: string };
   threadLinkArchived?: boolean;
   unreadCount?: number;
+  unreadMessageIds?: string[];
+  unreadMessageTimes?: number[];
   lastMessagePreview?: string | null;
   lastMessageAt?: number | null;
   profileVersion?: number;
@@ -177,6 +180,8 @@ export interface BotProfile {
   skills: string[];
   capabilities: BotCapabilities;
   canonicalSessionId?: string;
+  unreadMessageIds?: string[];
+  unreadMessageTimes?: number[];
   hasPendingChoice?: boolean;
   homeDir?: string | null;
   lastMessagePreview?: string | null;
@@ -517,6 +522,7 @@ async function waitForHydration(): Promise<void> {
 }
 
 function emit(): void {
+  unreadSnapshot(profiles, profileOwner);
   for (const listener of listeners) listener();
 }
 
@@ -649,6 +655,8 @@ export function normalizeDbProfile(value: unknown): BotProfile | null {
             .filter((entry): entry is [string, string] => typeof entry[1] === 'string')) } : {}),
     },
     hasPendingChoice: item.hasPendingChoice === true,
+    unreadMessageTimes: Array.isArray(item.unreadMessageTimes) ? item.unreadMessageTimes : undefined,
+    unreadMessageIds: Array.isArray(item.unreadMessageIds) ? item.unreadMessageIds : undefined,
     canonicalSessionId:
       typeof item.canonicalSessionId === 'string' ? item.canonicalSessionId : undefined,
     homeDir: typeof item.homeDir === 'string' && item.homeDir ? item.homeDir : null,

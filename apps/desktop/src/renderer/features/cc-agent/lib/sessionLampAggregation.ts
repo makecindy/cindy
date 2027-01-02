@@ -51,6 +51,9 @@ export function useRemoteLeadWorkerRunning(id: string, deviceId: string | null |
 export function remoteLampOf(id: string, deviceId: string | null | undefined): { running: boolean; tone: AttentionKind | null } | null {
   const remote = getRemoteSessionActivity(id, deviceId);
   const workerRunning = Boolean(deviceId && remoteLeadHasRunningWorker(id, deviceId));
+  const schedule = deviceId ? remoteProjectsStore.getSessionScheduleInfo(id, deviceId) : undefined;
+  if (schedule?.hasUnreadFailedRun) return { running: workerRunning || remote?.phase === 'running', tone: 'error' };
+  if (!remote && schedule?.hasUnreadRun) return { running: workerRunning, tone: 'done' };
   if (!remote) return workerRunning ? { running: true, tone: null } : null;
   if (remote.phase === 'running') return { running: true, tone: null };
   return {
@@ -111,7 +114,7 @@ export function aggregateSessionLamps(
     if (!deviceLinkDeviceId && ctx.runningSessionIds.has(id)) running = true;
     if (deviceLinkDeviceId && getSessionDeviceId(id) === deviceLinkDeviceId &&
         getStartingSessionIds().has(id)) running = true;
-    consider(dotToneOf(id, ctx.notifications, ctx.attentionKinds, ctx.urgentSessionIds));
+    if (!deviceLinkDeviceId) consider(dotToneOf(id, ctx.notifications, ctx.attentionKinds, ctx.urgentSessionIds));
     const remote = remoteLampOf(id, deviceLinkDeviceId);
     if (remote) {
       if (remote.running) running = true;

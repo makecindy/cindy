@@ -1,4 +1,7 @@
 import { AppFrame, ctx, mountPage } from '../../ui-page/harness';
+import { ClearLocalUnread } from '../../../src/renderer/components/sidebar/ClearLocalUnread';
+import { ToastContainer } from '../../../src/renderer/components/ui/toast/ToastContainer';
+import { setDataOwnerGeneration } from '../../../src/renderer/contexts/dataOwnerGeneration';
 import { useState } from 'react';
 import { TeammatesSection } from '../../../src/renderer/features/bots/TeammatesSection';
 import { sortPinnedSidebarEntries } from '../../../src/renderer/features/cc-agent/lib/pinnedSidebarOrder';
@@ -13,6 +16,7 @@ const pinned = ['版本发布', '周报整理', '方案确认'].map((title, i) =
   agentType: 'claude',
 } as Session));
 import { addSessionAttention } from '../../../src/renderer/lib/sessionAttentionStore';
+if (ctx.data.localUnread) setDataOwnerGeneration('ui-fixture', 1);
 if (ctx.data.showPinned) addSessionAttention('pinned-2', 'awaiting');
 const noop = () => {};
 function Sections() {
@@ -20,7 +24,9 @@ function Sections() {
   const [manualPins, setManualPins] = useState(pinned);
   const [reorderCount, setReorderCount] = useState(0);
   const changeSort = (next: PinnedSortBy) => { setSortBy(next); persistPinnedSortBy(next); };
-  return <><TeammatesSection />{ctx.data.showPinned === true && <div data-pinned-reorder-count={reorderCount}><PinnedSection
+  return <>{ctx.data.localUnread === true && <div className="flex justify-end px-2">
+    <ClearLocalUnread /><ToastContainer />
+  </div>}<TeammatesSection />{ctx.data.showPinned === true && <div data-pinned-reorder-count={reorderCount}><PinnedSection
     sortBy={sortBy} onSortByChange={changeSort}
     entries={sortPinnedSidebarEntries(manualPins.map(session => ({ kind: 'session', id: session.id, session })), sortBy)}
     allKnownProjects={[]} renderProject={() => null} runningSessionIds={new Set()}

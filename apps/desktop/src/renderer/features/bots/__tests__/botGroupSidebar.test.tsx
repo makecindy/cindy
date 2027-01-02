@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createIpcError } from '../../../../shared/ipc-errors';
 import { toast } from '@/lib/toast';
+import { clearLocalUnread } from '@/components/sidebar/localUnread';
 import { addSessionAttention, clearSessionAttention } from '@/lib/sessionAttentionStore';
 import type { BotGroupOpenPlanSummary, BotGroupSummary } from '../../../../shared/botGroupChat';
 import { botGroupReadKey, markBotRead, resetBotReadStateForTests } from '../botReadState';
@@ -719,6 +720,27 @@ it('omits member-joined notices from the sidebar preview', async () => {
   expect(screen.queryByText(/Fallback text/)).toBeNull();
 });
 
+it('preserves the new group message on same-count replacement without acknowledging the old one', async () => {
+  const serverUnread = { count: 1, mentioned: false };
+  const row = (id: string) => group({ serverUnread,
+    unreadEvents: [{ root: '', id, listed: true, mentioned: false }] });
+  mocks.groups = [row('a')];
+  const view = await renderSidebar();
+  const badge = () => document.querySelector('[data-teammate-unread-count]')?.textContent;
+  expect(badge()).toBe('1');
+  let result!: ReturnType<typeof clearLocalUnread>;
+  act(() => { result = clearLocalUnread(); });
+  expect(result.cleared).toBe(1);
+  expect(badge()).toBeUndefined();
+  expect(serverUnread.count).toBe(1);
+  view.unmount();
+  mocks.groups = [row('b')];
+  await renderSidebar();
+  expect(badge()).toBe('1');
+  act(() => result.undo());
+  expect(badge()).toBe('1');
+});
+
 it('shows unread counts for current hosts and the one-message fallback for older hosts', async () => {
   window.localStorage.clear();
   resetBotReadStateForTests();
@@ -813,6 +835,29 @@ describe('icon strip mentions', () => {
     fireEvent.click(screen.getByRole('menuitemradio', { name: wasIcons ? 'ccAgent.sidebar.viewStyleListWide' : 'bots.list.viewIcons' }));
   };
   afterEach(() => window.localStorage.clear());
+
+  it('counts only new group messages in icon mode until undo', async () => {
+    writeTeammatesViewMode('owner', 'icons');
+    mocks.profiles = [];
+    const row = (...ids: string[]) => group({
+      notificationMode: 'all',
+      serverUnread: { count: ids.length, mentioned: false },
+      unreadEvents: ids.map(id => ({ root: '', id, listed: true, mentioned: false })),
+    });
+    mocks.groups = [row('a')];
+    const view = await renderSidebar();
+    let result!: ReturnType<typeof clearLocalUnread>;
+    act(() => { result = clearLocalUnread(); });
+    expect(result.cleared).toBe(1);
+    view.unmount();
+    mocks.groups = [row('a', 'b')];
+    const next = await renderSidebar();
+    const count = () => next.container.querySelector('[data-teammate-unread-count]')?.textContent;
+    expect(count()).toBe('1');
+    act(() => result.undo());
+    expect(count()).toBe('2');
+    expect(mocks.groups[0].serverUnread?.count).toBe(2);
+  });
 
   it('keeps an assistant task error off the group row and avatar while showing group mentions', async () => {
     writeTeammatesViewMode('owner', 'list');

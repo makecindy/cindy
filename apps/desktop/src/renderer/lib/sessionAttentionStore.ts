@@ -1,3 +1,4 @@
+import { completionKey, confirmLocalRead, unreadSnapshot } from '@/lib/unreadSnapshot';
 import { useMemo, useSyncExternalStore } from 'react';
 import {
   getDataOwnerGeneration,
@@ -209,9 +210,17 @@ function dropErrorExpiry(sessionId: string): void {
   scheduleErrorExpiryTimer();
 }
 
+const doneEvents = new Map<string, string>();
+
+export function sessionDoneEvent(sessionId: string) {
+  return doneEvents.get(sessionId);
+}
+
 function emit(): void {
+  for (const id of doneEvents.keys()) if (attentionMap.get(id) !== 'done') doneEvents.delete(id);
   idSnapshot = new Set(attentionMap.keys());
   kindSnapshot = new Map(attentionMap);
+  unreadSnapshot(kindSnapshot);
   for (const l of listeners) l();
 }
 
@@ -772,6 +781,9 @@ type GroupReply = { clientId: string; content: string };
 const groupReplyAttention = new Map<string, GroupReply>();
 const readGroupReplies = new WeakSet<GroupReply>();
 subscribeDataOwnerGeneration(() => {
+  attentionMap.clear();
+  hydratedAttentionOwners.clear();
+  doneEvents.clear();
   groupReplyAttention.clear();
   manualUnreadHeldRows.clear();
   localManualUnreadTokens.clear();
@@ -787,6 +799,7 @@ subscribeDataOwnerGeneration(() => {
   inflightReceiptSessions.clear();
   pendingActivitySigSeen.clear();
   receiptFlushSeqByDevice.clear();
+  emit();
 });
 
 export function acknowledgeGroupReply(sessionId: string, source: GroupReply): void {
@@ -800,7 +813,7 @@ export function addSessionAttention(
   sessionId: string,
   kind: AttentionKind = 'done',
   reply?: GroupReply,
-  options?: { occurredAtMs?: number; expires?: false },
+  options?: { occurredAtMs?: number; expires?: false; eventId?: string },
 ): void {
   if (reply && kind === 'done' && readGroupReplies.has(reply)) {
     if (!attentionMap.has(sessionId)) clearSystemAttention(sessionId, 'passive');
@@ -828,8 +841,15 @@ export function addSessionAttention(
   }
   if (kind === 'done') {
     for (const listener of completionListeners) listener(sessionId);
+    const event = reply?.clientId ? 'reply:' + reply.clientId : options?.eventId;
+    if (event && doneEvents.get(sessionId) === event && attentionMap.get(sessionId) === kind) return;
+    if (event) doneEvents.set(sessionId, event);
+    else doneEvents.delete(sessionId);
   }
-  if (attentionMap.get(sessionId) === kind) return;
+  if (attentionMap.get(sessionId) === kind) {
+    if (kind === 'done') emit();
+    return;
+  }
   localManualUnreadRequestIds.delete(sessionId);
   localManualUnreadTokens.delete(sessionId);
   attentionMap.set(sessionId, kind);
@@ -1014,7 +1034,7 @@ export function clearSessionAttention(
   localManualUnreadTokens.delete(sessionId);
   groupReplyAttention.delete(sessionId);
   dropErrorExpiry(sessionId);
-  const removed = attentionMap.delete(sessionId);
+  const removed = removeReadAttention(sessionId);
   if (removed) emit();
   if (removed || intent === 'explicit') persistDoneState([sessionId]);
   if (removed || intent === 'explicit') {
@@ -1028,6 +1048,13 @@ export function clearSessionAttention(
   return removed;
 }
 
+function removeReadAttention(sessionId: string) {
+  const event = doneEvents.get(sessionId);
+  const removed = attentionMap.delete(sessionId);
+  if (removed && event) confirmLocalRead(completionKey(sessionId, event));
+  return removed;
+}
+
 export function applyMainSessionAttentionMarked(
   sessionId: string,
   completionToken?: string,
@@ -1036,13 +1063,20 @@ export function applyMainSessionAttentionMarked(
   const existing = attentionMap.get(sessionId);
   if (existing === 'awaiting' || existing === 'error') return;
   if (existing === 'done') {
-    if (completionToken) localManualUnreadTokens.set(sessionId, completionToken);
+    if (completionToken && localManualUnreadTokens.get(sessionId) !== completionToken) {
+      localManualUnreadTokens.set(sessionId, completionToken);
+      doneEvents.set(sessionId, 'manual:' + completionToken);
+      emit();
+    }
     return;
   }
   if (isSessionCurrentlyViewed(sessionId)) {
     manualUnreadHeldRows.add(sessionAttentionRowKey(sessionId));
   }
-  if (completionToken) localManualUnreadTokens.set(sessionId, completionToken);
+  if (completionToken) {
+    localManualUnreadTokens.set(sessionId, completionToken);
+    doneEvents.set(sessionId, 'manual:' + completionToken);
+  }
   attentionMap.set(sessionId, 'done');
   emit();
   persistDoneState([sessionId]);
@@ -1084,7 +1118,7 @@ export function applyMainSessionAttentionCleared(
   localManualUnreadTokens.delete(sessionId);
   groupReplyAttention.delete(sessionId);
   dropErrorExpiry(sessionId);
-  if (attentionMap.delete(sessionId)) emit();
+  if (removeReadAttention(sessionId)) emit();
   persistDoneState([sessionId]);
 }
 
@@ -1215,7 +1249,7 @@ export function clearSessionAttentionMany(
     localManualUnreadTokens.delete(sessionId);
     groupReplyAttention.delete(sessionId);
     if (errorAttentionExpiresAt.delete(sessionId)) errorExpiryRemoved = true;
-    const removed = attentionMap.delete(sessionId);
+    const removed = removeReadAttention(sessionId);
     if (removed) changed += 1;
     if (removed || intent === 'explicit') bridgeSessionIds.push(sessionId);
   }

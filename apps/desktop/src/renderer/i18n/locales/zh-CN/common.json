@@ -1,4 +1,9 @@
 {
+  "localUnread": {
+    "clear": "临时隐藏当前窗口的未读标记。不会发送已读回执，刷新或重启后仍未读的标记会恢复。",
+    "result": "已隐藏 {{cleared}} 项",
+    "kept": "保留 {{skipped}} 项标记（需处理或信息不全，列表不完整的群聊按群计）"
+  },
   "deviceShare": {
     "title": "设备共享",
     "refresh": "刷新",

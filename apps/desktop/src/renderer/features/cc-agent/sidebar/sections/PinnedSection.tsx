@@ -1,3 +1,4 @@
+import { notificationSource } from '@/features/cc-agent/sidebar/localTaskMarks';
 import { useCallback, useContext, useEffect, useId, useMemo, useState, type ReactNode } from 'react';
 import {
   AlignJustify,
@@ -232,12 +233,13 @@ export function PinnedSection({
 
   const activities = useActionableAgentIslandActivities();
   const attentionKinds = useSessionAttentionKinds();
+  const membership = notificationSource(notifications);
   const remoteUnreadScheduleRows = useRemoteUnreadScheduleRows();
   useRemoteSessionActivityRevision('phase');
   const needsAttention = (session: Session) => hasPendingSessionInterruption(session)
     || (session.deviceLinkDeviceId
       ? remoteUnreadScheduleRows.has(sessionRowKey(session))
-      : notifications.has(session.id)
+      : membership.has(session.id)
         || attentionKinds.has(session.id)
         || activities.get(session.id)?.phase === 'needs-interaction')
     || remoteLampOf(session.id, session.deviceLinkDeviceId)?.tone != null;

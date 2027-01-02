@@ -1,4 +1,9 @@
 {
+  "localUnread": {
+    "clear": "暫隱此窗未讀之記，不發回執。重新整理或重啟，未讀者復現。",
+    "result": "已隱 {{cleared}} 項",
+    "kept": "待辦或未明者 {{skipped}} 項仍留，群錄不全者各計一項"
+  },
   "deviceShare": {
     "title": "共用裝置",
     "refresh": "重整",

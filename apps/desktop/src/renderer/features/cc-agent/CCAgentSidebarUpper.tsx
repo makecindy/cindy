@@ -117,6 +117,8 @@ import {
   type DeleteWorktreeWarningKey,
 } from '@/lib/worktreeRemovalWarning';
 import { useSessionRunningStatus } from '@/hooks/useSessionRunningStatus';
+import { nextAttentionTarget } from './sidebar/nextAttentionTarget';
+import { notificationSource, useTaskMarks, useVisibleNotifications, useVisibleTaskKinds } from './sidebar/localTaskMarks';
 import { useAttachedSessionIds } from '@/hooks/useAttachedSessionIds';
 import type { Session } from '@/lib/ccAgent.types';
 import {
@@ -249,6 +251,8 @@ import {
   capturePreviewDeletion,
   remoteProjectsStore,
   useRemoteScheduleIndex,
+  useUnreadSchedulesByDevice,
+  useRemoteFailedScheduleRows,
   useRemoteUnreadScheduleRows,
 } from '@/features/device-link/remoteProjectsStore';
 import { isUnlandedCreationPreview } from './sidebar/SessionTaskMenu';
@@ -739,6 +743,7 @@ export function CCAgentSidebarUpper() {
   );
   const chatAttentionNotifications = useSessionAttentionSnapshot();
   const unreadPluginPageIds = useUnreadPluginPageIds(allSessionsForAttention);
+  const scheduleSessionIndex = usePublishedAutomationScheduleSessionIndex();
   const rawAttentionNotifications = useMemo(
     () => unreadPluginPageIds.length
       ? new Set([...chatAttentionNotifications, ...unreadPluginPageIds])
@@ -751,15 +756,15 @@ export function CCAgentSidebarUpper() {
     [rawAttentionNotifications, orcaLeadWorkerAttention],
   );
   const { search } = useLocation();
-  const scheduleSessionIndex = usePublishedAutomationScheduleSessionIndex();
-  const remoteScheduleIndex = useRemoteScheduleIndex();
+  const remoteByDevice = useUnreadSchedulesByDevice();
+  useTaskMarks(scheduleSessionIndex, remoteByDevice, unreadPluginPageIds);
   const unreadFailedScheduleSessionIds = useMemo(() => {
     const next = new Set<string>();
-    for (const [sessionId, info] of [...scheduleSessionIndex, ...remoteScheduleIndex]) {
+    for (const [sessionId, info] of scheduleSessionIndex) {
       if (info.hasUnreadFailedRun) next.add(sessionId);
     }
     return next;
-  }, [scheduleSessionIndex, remoteScheduleIndex]);
+  }, [scheduleSessionIndex]);
   const navigate = useNavigate();
 
   const filesDeviceId = filesSessionId ? new URLSearchParams(search).get('device') : null;
@@ -891,13 +896,16 @@ export function CCAgentSidebarUpper() {
 
   const railNotifications = useMemo(() => {
     const unread = new Set<string>();
-    for (const [sessionId, info] of [...scheduleSessionIndex, ...remoteScheduleIndex]) {
+    for (const [sessionId, info] of scheduleSessionIndex) {
       if (info.hasUnreadRun) unread.add(sessionId);
     }
     if (unread.size === 0) return attentionNotifications;
     return new Set([...attentionNotifications, ...unread]);
-  }, [attentionNotifications, scheduleSessionIndex, remoteScheduleIndex]);
+  }, [attentionNotifications, scheduleSessionIndex]);
 
+  const visibleRailNotifications = useVisibleNotifications(
+    railNotifications, scheduleSessionIndex, remoteByDevice, unreadPluginPageIds, orcaLeadWorkerAttention,
+  );
   useOrcaWorkerAttentionWatcher(sessionsHook.sessions, activeSessionId);
 
   const handleRailPinnedReorder = useStableCallback((visibleNewOrder: string[]) => {
@@ -997,7 +1005,7 @@ export function CCAgentSidebarUpper() {
               viewedSessionSource={viewedSessionSource}
               viewedSessionDeviceId={activeViewedDeviceId}
               attentionSessionId={activeViewedSessionId}
-              notifications={railNotifications}
+              notifications={visibleRailNotifications}
               manualPinnedOrder={filter.manualPinnedOrder}
               pinnedSortBy={filter.pinnedSortBy}
               onReorderPinned={handleRailPinnedReorder}
@@ -1390,6 +1398,7 @@ function ExpandedView({
   const { runningSessionIds, notifications, clearNotification } = useSidebarSessionStatus(sessions);
   const remoteScheduleIndex = useRemoteScheduleIndex();
   const remoteUnreadScheduleRows = useRemoteUnreadScheduleRows();
+  const remoteFailedScheduleRows = useRemoteFailedScheduleRows();
   const remoteWaitingRows = useRemoteSidebarWaitingRows();
   const attentionKinds = useSessionAttentionKindsWithOrcaLeads();
   const orcaLeadWorkerAttention = useOrcaLeadWorkerAttention();
@@ -1438,30 +1447,7 @@ function ExpandedView({
     runningStateSessions,
     runningSessionIds,
   );
-  const collapsedAttentionToneFor = (targetSessions: readonly Session[]) =>
-    resolveCollapsedProjectAttentionTone({
-      sessions: targetSessions,
-      runningSessionIds: displayRunningSessionIds,
-      notifications: sidebarNotifications,
-      attentionKinds,
-      urgentSessionIds: urgentSet,
-      remoteUnreadScheduleRows,
-      remotePhaseOf: (sessionId, deviceId) =>
-        getRemoteSessionActivity(sessionId, deviceId)?.phase,
-    });
-
   const pinnedRemoteActivityRevision = remoteActivityRevision;
-  const pinnedProjectLamp = (list: readonly Session[]) =>
-    aggregateSessionLamps(
-      list,
-      {
-        runningSessionIds: displayRunningSessionIds,
-        notifications: sidebarNotifications,
-        attentionKinds,
-        urgentSessionIds: urgentSet,
-      },
-    );
-
   const remoteProjectSessionsRaw = useRemoteProjectSessions();
   const remoteProjectSessions = useMemo(
     () => CINDY_MAKE_ENABLED
@@ -2226,14 +2212,48 @@ function ExpandedView({
     teammatesElsewhere, hiddenProjectKeys, projectKeyScope, inboxFilter, inboxProjectComparisonKeys,
     lampScopeSessions, lampPinnedGroups, pinnedProjectComparisonKeys,
   ]);
+  const visibleSidebarNotifications = useVisibleNotifications(
+    useMemo(() => {
+      const local = new Set(mergeOrcaLeadNotifications(notifications, orcaLeadWorkerAttention));
+      for (const [id, info] of scheduleSessionIndex) if (info.hasUnreadRun) local.add(id);
+      for (const id of unreadPluginPageIds) local.add(id);
+      return local;
+    }, [notifications, orcaLeadWorkerAttention, scheduleSessionIndex, unreadPluginPageIds]),
+    scheduleSessionIndex, useUnreadSchedulesByDevice(), unreadPluginPageIds, orcaLeadWorkerAttention,
+  );
+  const visibleLampKinds = useVisibleTaskKinds(attentionKinds);
+  const collapsedAttentionToneFor = (targetSessions: readonly Session[]) =>
+    resolveCollapsedProjectAttentionTone({
+      sessions: targetSessions,
+      runningSessionIds: displayRunningSessionIds,
+      notifications: visibleSidebarNotifications,
+      attentionKinds: visibleLampKinds,
+      urgentSessionIds: urgentSet,
+      remoteUnreadScheduleRows,
+      remoteFailedScheduleRows,
+      remotePhaseOf: (sessionId, deviceId) =>
+        getRemoteSessionActivity(sessionId, deviceId)?.phase,
+    });
+
+  const pinnedProjectLamp = (list: readonly Session[]) =>
+    aggregateSessionLamps(
+      list,
+      {
+        runningSessionIds: displayRunningSessionIds,
+        notifications: visibleSidebarNotifications,
+        attentionKinds: visibleLampKinds,
+        urgentSessionIds: urgentSet,
+      },
+    );
+
   const deviceLamps = useMemo(
     () => aggregateDeviceLamps(taskListMode === 'inbox' ? inboxDeviceLampSessions : deviceLampSessions, {
       runningSessionIds: displayRunningSessionIds,
-      notifications: sidebarNotifications,
-      attentionKinds,
+      notifications: visibleSidebarNotifications,
+      attentionKinds: visibleLampKinds,
       urgentSessionIds: urgentSet,
     }),
-    [taskListMode, inboxDeviceLampSessions, deviceLampSessions, displayRunningSessionIds, sidebarNotifications, attentionKinds, urgentSet, remoteActivityRevision, restoredAwaitingQuestions],
+    [taskListMode, inboxDeviceLampSessions, deviceLampSessions, displayRunningSessionIds, visibleSidebarNotifications, visibleLampKinds, urgentSet, remoteActivityRevision, restoredAwaitingQuestions],
   );
 
   const inboxLocalUrgentSessionIds = useMemo(() => new Set(
@@ -2265,7 +2285,9 @@ function ExpandedView({
   }, [projectPriorityProjection.context, notifications, orcaLeadWorkerAttention,
     attentionKinds, scheduleSessionIndex, inboxSessions, displayRunningSessionIds, inboxLocalUrgentSessionIds]);
   const { now: inboxNow, hasUnread } = useInboxUnread(
-    inboxSessions, inboxPriorityContext, isInboxTeammateTask, useInboxAutoRuns(),
+    inboxSessions, useMemo(() => ({
+      ...inboxPriorityContext, attentionSessionIds: visibleSidebarNotifications,
+    }), [inboxPriorityContext, visibleSidebarNotifications]), isInboxTeammateTask, useInboxAutoRuns(),
   );
   const inboxErrorSessionIds = useMemo(() => {
     if (taskListMode !== 'inbox') return undefined;
@@ -3418,29 +3440,13 @@ function ExpandedView({
           return true;
         }
         if (command.type === 'session-next-attention') {
-          const hasAttention = (session: Session) =>
-            urgentSetRef.current.has(session.id) ||
-            sidebarNotificationsRef.current.has(session.id) ||
-            remoteWaitingRowsRef.current.has(sessionRowKey(session));
-          const sessionsById = sessionsByIdRef.current;
-          const visibleIds = getVisibleSidebarSessionIds(sidebarScrollRef.current);
-          let candidates = visibleIds.filter((id) => {
-            const session = sessionsById.get(id);
-            return session && hasAttention(session);
-          });
-          if (candidates.length === 0) {
-            candidates = [...sessionsById.values()]
-              .filter((session) => session.status !== 'archived' && hasAttention(session))
-              .map((session) => session.id);
-          }
-          if (candidates.length === 0) {
-            toast.info(t('shortcuts.toast.noAttentionTasks'));
-            return true;
-          }
-          const activeId = activeSessionIdRef.current;
-          const currentIdx = activeId ? candidates.indexOf(activeId) : -1;
-          const nextId = candidates[(currentIdx + 1) % candidates.length];
+          const nextId = nextAttentionTarget(
+            sessionsByIdRef.current, getVisibleSidebarSessionIds(sidebarScrollRef.current),
+            activeSessionIdRef.current, urgentSetRef.current, sidebarNotificationsRef.current,
+            remoteWaitingRowsRef.current,
+          );
           if (nextId) void handleSessionClick(nextId);
+          else toast.info(t('shortcuts.toast.noAttentionTasks'));
           return true;
         }
         return false;
@@ -3974,7 +3980,7 @@ function ExpandedView({
           <div hidden={searchActive} className="flex flex-col gap-2">
             <TeammatesSection railCollapsed={railCollapsed} scrollAnchor={sidebarScrollAnchor} inboxNow={inboxNow} onTaskAction={handleInboxAction} onCompleteTask={handlePartnerTaskComplete} />
             <SharedTasksSection scrollAnchor={sidebarScrollAnchor} activeSessionId={activeSessionId} localSessions={sessions}
-              runningSessionIds={displayRunningSessionIds} attachedSessionIds={attachedSessionIds} notifications={sidebarNotifications}
+              runningSessionIds={displayRunningSessionIds} attachedSessionIds={attachedSessionIds} notifications={visibleSidebarNotifications}
               onAction={handleActionClick} onRename={handleRename} onTogglePin={handleTogglePin}
               onMoveSession={handleMoveSession} projectOptions={projectPickerOptions} onSelect={(id) => {
               const targetDeviceId = sessionsByIdRef.current.get(id)?.deviceLinkDeviceId;
@@ -4093,7 +4099,7 @@ function ExpandedView({
                       activeSessionId={activeSessionId}
                       runningSessionIds={displayRunningSessionIds}
                       attachedSessionIds={attachedSessionIds}
-                      notifications={sidebarNotifications}
+                      notifications={visibleSidebarNotifications}
                       scheduleSessionIndex={automationGroupingIndex}
                       selectedSessionIds={selectedSessionIds}
                       disableSessionCollapse={false}
@@ -4117,7 +4123,7 @@ function ExpandedView({
                   activeSessionId={activeSessionId}
                   runningSessionIds={displayRunningSessionIds}
                   attachedSessionIds={attachedSessionIds}
-                  notifications={sidebarNotifications}
+                  notifications={visibleSidebarNotifications}
                   selectedSessionIds={selectedSessionIds}
                   onSessionClick={handleSessionClick}
                   onAction={handleActionClick}
@@ -4160,7 +4166,7 @@ function ExpandedView({
                   priorityHold={projectPriorityProjection.hold}
                   runningSessionIds={displayRunningSessionIds}
                   attachedSessionIds={attachedSessionIds}
-                  notifications={sidebarNotifications}
+                  notifications={visibleSidebarNotifications}
                   scheduleSessionIndex={automationGroupingIndex}
                   selectedSessionIds={selectedSessionIds}
                   onSessionClick={handleSessionClick}
@@ -4270,7 +4276,7 @@ function ExpandedView({
         viewedSessionId={viewedSessionId}
         runningSessionIds={displayRunningSessionIds}
         attachedSessionIds={attachedSessionIds}
-        notifications={sidebarNotifications}
+        notifications={visibleSidebarNotifications}
         scheduleSessionIndex={automationGroupingIndex}
         selectedSessionIds={selectedSessionIds}
         onSessionClick={handleSessionClick}
@@ -4355,7 +4361,7 @@ function CollapsedView({
     viewedSessionDeviceId,
     registerViewed: false,
   });
-  const attentionKinds = useSessionAttentionKindsWithOrcaLeads();
+  const attentionKinds = useVisibleTaskKinds(useSessionAttentionKindsWithOrcaLeads());
   const urgentSet = useSessionAttentionUrgencySet();
   const handleOpenNewInNewWindow = useStableCallback(() => {
     void openNewTaskInNewWindow(location.pathname, () => {
@@ -4554,7 +4560,7 @@ function RailPanels({
   } | null>(null);
   const projectMenuAnchorRef = useRef<HTMLElement | null>(null);
 
-  const attentionKinds = useSessionAttentionKindsWithOrcaLeads();
+  const attentionKinds = useVisibleTaskKinds(useSessionAttentionKindsWithOrcaLeads());
   const urgentSet = useSessionAttentionUrgencySet();
   const [showAllProjects, setShowAllProjects] = useState(false);
   useEffect(() => {
@@ -4699,7 +4705,7 @@ function RailPanels({
   const cindyMakeSessions = useMemo(() => {
     const running = new Set(runningSessionIds);
     const remoteRunningRows = new Set<string>();
-    const attention = new Set(notifications);
+    const attention = new Set(notificationSource(notifications));
     const waiting = new Set(urgentSet);
     for (const session of cindyMake) {
       const remote = remoteLampOf(session.id, session.deviceLinkDeviceId);
@@ -4736,8 +4742,9 @@ function RailPanels({
     collect(unclassified);
     collect(cindyMake);
     for (const p of projects) collect(p.sessions);
-    if (remoteIds.length === 0) return notifications;
-    return new Set([...notifications, ...remoteIds]);
+    const membership = notificationSource(notifications);
+    if (remoteIds.length === 0) return membership;
+    return new Set([...membership, ...remoteIds]);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- remoteActivityRevision 代表 remoteLampOf 读到的整表内容
   }, [notifications, dialogues, unclassified, projects, cindyMake, remoteActivityRevision]);
 
@@ -4761,7 +4768,7 @@ function RailPanels({
     navigationActiveSessionId: activeSessionId ?? null,
     runningSessionIds,
     attachedSessionIds,
-    notifications: panelNotifications,
+    notifications,
     scheduleSessionIndex,
     selectedSessionIds,
     onSessionClick: handlePanelSessionClick,

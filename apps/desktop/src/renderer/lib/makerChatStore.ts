@@ -14,7 +14,7 @@ import { ACP_ACTION_REQUIRED_REASON, ACP_POLICY_REFUSAL_REASON, TURN_OUTCOME_UNK
 import { isBotGroupInTaskClientId } from '../../shared/botGroupChat';
 import { recordSingleIndexReplacement } from './streamingArrayLineage';
 import { recordGithubStarPromptSend, recordGithubStarPromptCompletion } from './githubStarPrompt';
-import { parseOutputLimitDetails, type OutputLimitDetails } from '@cindy/maker-shared';
+import { parseOutputLimitDetails, readHostTurn, type OutputLimitDetails } from '@cindy/maker-shared';
 import { pendingGhostCardFormDelivery } from '@cindy/maker-shared/ghost-card-form';
 import { isExecutionPausedLocks, isHiddenPendingQueueClientId, isQueueEffectivelyPaused, queueMoveAnchor } from '@cindy/maker-shared/queue';
 import { beginQueueChange, clearQueueChanges, holdQueueRows, moveQueueRow, removeQueueRow, replayQueueChanges, resumeQueueRows, steerQueueRow } from '@/lib/pendingQueueChanges';
@@ -2938,6 +2938,7 @@ export interface SessionChatState {
   pendingTaskWakeGen: number;
   turnStoppedByUser: boolean;
   lastAgentMeta: import('@/lib/ccAgent.types').AgentMeta | null;
+  lastStopHostTurn?: CCAgentStreamEvent['hostTurn'];
   lastHostTurn?: CCAgentStreamEvent['hostTurn'];
   projectedFailureId?: string;
   hiddenFailure?: HiddenFailure;
@@ -8190,6 +8191,7 @@ export function handleStreamEvent(
         pendingGhostGrantConfirmQueue: [],
         pendingRemoteDesktopConfirmation: null,
         pendingRemoteDesktopConfirmationQueue: [],
+        lastStopHostTurn: readHostTurn(event) ?? undefined,
         lastStopWasPrivateReply: (incomingMeta ?? state.lastAgentMeta)?.botPrivateReply === true,
         lastStopWasIm: event.turnOrigin ? event.turnOrigin.surface === 'im' : state.lastStopWasIm,
         lastStopWasGroupLane: (incomingMeta ?? state.lastAgentMeta)?.botGroupLane === true,
@@ -9308,6 +9310,7 @@ function handleStatusUpdate(
       ? (state.contextReadingRevision ?? 0) + 1 : state.contextReadingRevision,
     lastStopWasSideTask: false,
     lastGroupTaskReply: update.isRunning ? undefined : state.lastGroupTaskReply,
+    lastStopHostTurn: update.isRunning ? undefined : state.lastStopHostTurn,
     lastStopWasPrivateReply: update.isRunning ? false : state.lastStopWasPrivateReply,
     lastStopWasIm: update.isRunning ? false : state.lastStopWasIm,
     lastStopWasGroupLane: update.isRunning ? false : state.lastStopWasGroupLane,
@@ -12707,6 +12710,7 @@ function subscribeAll(cb: () => void): () => void {
 }
 
 export interface SessionStatusInfo {
+  completionTurn?: CCAgentStreamEvent['hostTurn'];
   isRunning: boolean;
   hasError: boolean;
   sideTask?: boolean;
@@ -12837,6 +12841,7 @@ function computeRunningSnapshot(): Map<string, SessionStatusInfo> {
     const state = sessions.get(id);
     if (!state) continue;
     _stopTransitions.set(id, {
+      completionTurn: state.lastStopHostTurn,
       isRunning: false,
       hasError: !!state.error && !state.lastStopWasSideTask,
       sideTask: state.lastStopWasSideTask,

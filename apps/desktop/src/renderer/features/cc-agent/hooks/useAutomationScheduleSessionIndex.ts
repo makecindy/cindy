@@ -1,8 +1,9 @@
+import { unreadSnapshot } from '@/lib/unreadSnapshot';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { SchedulerEvent } from '@cindy/maker-scheduler';
 
 import { useRemoteSessionScheduleInfo } from '@/features/device-link/remoteProjectsStore';
-import { isDataOwnerPushCurrent } from '@/contexts/dataOwnerGeneration';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerPushCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { createLogger } from '@/lib/logger';
 import {
   addSessionAttention,
@@ -322,11 +323,12 @@ export function useAutomationScheduleSessionIndex(
   const cancelledRef = useRef(false);
 
   const refresh = useCallback(async () => {
+    const owner = getDataOwnerGeneration();
     const seq = refreshSeqRef.current + 1;
     refreshSeqRef.current = seq;
     try {
       const { runs, inflightRunIds, inflightPolicies } = await loadScheduleSidebarIndexSnapshot();
-      if (refreshSeqRef.current !== seq || cancelledRef.current) return;
+      if (!isDataOwnerGenerationCurrent(owner) || refreshSeqRef.current !== seq || cancelledRef.current) return;
 
       const inflightSet = new Set(inflightRunIds);
       forgetStaleOptimisticUnreads(
@@ -350,7 +352,10 @@ export function useAutomationScheduleSessionIndex(
 
       const built = projectScheduleSidebarIndex(runs);
       applyOptimisticUnreads(built);
-      const next = reconcileAutomationScheduleSessionIndex(publishedIndex, built);
+      const snapshot = unreadSnapshot(built, owner);
+      const next = unreadSnapshot(publishedIndex).owner === snapshot.owner
+        ? reconcileAutomationScheduleSessionIndex(publishedIndex, built)
+        : built;
       const current = indexRef.current;
       if (current !== next && !(current.size === 0 && next.size === 0)) {
         indexRef.current = next;
@@ -432,11 +437,10 @@ export function useAutomationScheduleSessionIndex(
           rememberOptimisticUnread(event.sessionId, event.runId, 'success');
           const kind = getSessionAttentionKind(event.sessionId);
           if (
-            kind !== 'error' &&
-            kind !== 'awaiting' &&
+            !kind &&
             event.sessionId !== activeSessionIdRef.current
           ) {
-            addSessionAttention(event.sessionId, 'done');
+            addSessionAttention(event.sessionId, 'done', undefined, { eventId: 'run:' + event.runId });
           }
         }
       } else if (event.type === 'failed' || event.type === 'deferred') {
@@ -462,10 +466,19 @@ export function useAutomationScheduleSessionIndex(
         void refresh();
       }
     });
+    const offOwner = subscribeDataOwnerGeneration(() => {
+      optimisticUnreads.clear();
+      const empty = new Map<string, AutomationScheduleSessionInfo>();
+      indexRef.current = empty;
+      setIndex(empty);
+      publishIndex(empty);
+      void refresh();
+    });
     const offReadSync = subscribeScheduleRunReadSync(() => void refresh());
     return () => {
       cancelledRef.current = true;
       off();
+      offOwner();
       offReadSync();
       if (retryTimerRef.current !== null) {
         clearTimeout(retryTimerRef.current);

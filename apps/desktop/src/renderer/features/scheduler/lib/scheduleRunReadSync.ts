@@ -1,3 +1,4 @@
+import { confirmLocalRead, runKey } from '@/lib/unreadSnapshot';
 import {
   formatRemoteError,
   isAccessRevokedRemoteError,
@@ -115,6 +116,7 @@ export async function markScheduleRunsReadAndSync(
       if (runId === undefined) return;
       if (result.status === 'fulfilled') {
         processed.push(runId);
+        if (!deviceId && sameOwner) confirmLocalRead(runKey(runId));
         if (deviceId && sameOwner) remoteProjectsStore.confirmScheduleRunRead(deviceId, runId);
         return;
       }

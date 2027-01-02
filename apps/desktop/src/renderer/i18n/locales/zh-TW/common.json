@@ -1,4 +1,9 @@
 {
+  "localUnread": {
+    "clear": "暫時隱藏目前視窗的未讀標記，不傳送已讀回條。重新整理或重新啟動後會恢復未讀標記。",
+    "result": "已隱藏 {{cleared}} 項",
+    "kept": "保留 {{skipped}} 項標記（待處理或資訊不全，清單不完整的群組按群計）"
+  },
   "deviceShare": {
     "title": "裝置共享",
     "refresh": "重新整理",

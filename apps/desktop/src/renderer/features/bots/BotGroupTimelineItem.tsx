@@ -695,6 +695,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
   );
   const threadPreview = !topicCard && !message.pending && props.onOpenThread && (message.replyCount ?? 0) > 0 ? (
     <BotGroupThreadPreview
+      groupId={props.reactionGroupId}
       message={message}
       members={members}
       active={props.threadActive}
@@ -1178,6 +1179,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
                 {inlineFailure ? <div className="px-4 pb-2 sm:px-5">{inlineFailure}</div> : null}
                 {!message.pending && props.onOpenThread ? (
                   <BotGroupTopicCardFooter
+                    groupId={props.reactionGroupId}
                     message={message}
                     members={members}
                     active={props.threadActive}

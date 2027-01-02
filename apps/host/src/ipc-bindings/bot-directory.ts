@@ -1,11 +1,11 @@
-import type { BotGroupListResult } from '@cindy/maker-shared/botGroupChat';
+import type { BotGroupListResult, BotGroupSummary } from '@cindy/maker-shared/botGroupChat';
 import type { createHostGroupEntry } from '../agent/group-entry.js';
 import type { HostIpcBinding, HostIpcHandlerContext, ResultFields } from './index.js';
 
 type ReadGroups = ReturnType<typeof createHostGroupEntry>['listDesktopGroups'];
 type Groups = Extract<Awaited<ReturnType<ReadGroups>>, { ok: true }>;
 type Failure = Extract<BotGroupListResult, { ok: false }>;
-type Group = Groups['groups'][number];
+type Group = Groups['groups'][number] & Pick<BotGroupSummary, 'incomingMessageIds'>;
 type LastMessage = NonNullable<Group['lastMessage']>;
 type Member = Group['members'][number];
 type UnionKeys<T> = T extends unknown ? keyof T : never;
@@ -19,7 +19,7 @@ export interface BotDirectoryDeps {
   readDesktopGroups(): ReturnType<ReadGroups> | undefined;
 }
 
-export const BOT_DIRECTORY_RESULT_FIELDS = {
+const DIRECTORY_FIELDS = {
   'maker:chat-server:hiddenGroups': {
     'result|0': { ok: 'required', groups: 'required' },
     'result|0.groups[]': { id: 'required', name: 'required', revision: 'required' },
@@ -92,6 +92,10 @@ export const BOT_DIRECTORY_RESULT_FIELDS = {
       lastMessage: 'required',
       lastReplyAt: 'required',
       incomingMessageTimes: 'required',
+      incomingMessageIds: 'optional',
+      unreadEventsTruncated: 'optional',
+      unreadReadPositions: 'optional',
+      unreadEvents: 'optional',
       serverUnread: 'optional',
       createdAt: 'required',
       updatedAt: 'required',
@@ -140,6 +144,12 @@ export const BOT_DIRECTORY_RESULT_FIELDS = {
       authorName: 'required', noticeCode: 'optional', preview: 'required', createdAt: 'required',
       threadShare: 'optional', task: 'optional',
     } satisfies ResultFields<Omit<LastMessage, 'noticeCode'> & Partial<Pick<LastMessage, 'noticeCode'>>>,
+    'result|0.groups[].unreadReadPositions[]': {
+      root: 'required', seq: 'required',
+    } satisfies ResultFields<NonNullable<Group['unreadReadPositions']>[number]>,
+    'result|0.groups[].unreadEvents[]': {
+      id: 'required', seq: 'optional', root: 'required', mentioned: 'required', listed: 'required',
+    } satisfies ResultFields<NonNullable<Group['unreadEvents']>[number]>,
     'result|0.groups[].serverUnread': {
       count: 'required', mentioned: 'required',
     } satisfies ResultFields<NonNullable<Group['serverUnread']>>,
@@ -149,11 +159,35 @@ export const BOT_DIRECTORY_RESULT_FIELDS = {
   },
 } as const;
 
+const {
+  'result|0.groups[].unreadReadPositions[]': _positions,
+  'result|0.groups[].unreadEvents[]': _events,
+  'result|0.groups[]': groupFields,
+  ...commonFields
+} = DIRECTORY_FIELDS['maker:bot-group:list'];
+
+function legacyGroup<T extends Partial<Record<'incomingMessageIds' | 'unreadEventsTruncated' | 'unreadReadPositions' | 'unreadEvents', unknown>>>(
+  { incomingMessageIds: _ids, unreadEventsTruncated: _truncated, unreadReadPositions: _reads, unreadEvents: _events, ...group }: T,
+) {
+  return group;
+}
+
+export const BOT_DIRECTORY_RESULT_FIELDS = {
+  ...DIRECTORY_FIELDS,
+  'maker:bot-group:list:v2': DIRECTORY_FIELDS['maker:bot-group:list'],
+  'maker:bot-group:list': { ...commonFields, 'result|0.groups[]': legacyGroup(groupFields) },
+} as const;
+
 export function botDirectoryIpcBindings(deps: BotDirectoryDeps): Record<string, HostIpcBinding> {
+  const list = async (): Promise<BotGroupListResult> => await deps.readDesktopGroups()
+    ?? { ok: false, errorCode: 'HOST_NOT_READY', message: 'HOST_NOT_READY' };
   return {
     'maker:chat-server:hiddenGroups': async ([action], ctx) => await deps.hiddenChatGroups(action, ctx)
       ?? { ok: false, errorCode: 'HOST_NOT_READY' },
-    'maker:bot-group:list': async (): Promise<BotGroupListResult> => await deps.readDesktopGroups()
-      ?? { ok: false, errorCode: 'HOST_NOT_READY', message: 'HOST_NOT_READY' },
+    'maker:bot-group:list:v2': list,
+    'maker:bot-group:list': async () => {
+      const result = await list();
+      return result.ok ? { ...result, groups: result.groups.map(legacyGroup) } : result;
+    },
   };
 }

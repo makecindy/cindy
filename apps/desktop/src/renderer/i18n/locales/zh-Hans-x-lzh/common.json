@@ -1,4 +1,9 @@
 {
+  "localUnread": {
+    "clear": "暂隐此窗未读之记，不发回执。刷新或重启，未读者复现。",
+    "result": "已隐 {{cleared}} 项",
+    "kept": "待办或未明者 {{skipped}} 项仍留，群录不全者各计一项"
+  },
   "deviceShare": {
     "title": "共用设备",
     "refresh": "刷新",

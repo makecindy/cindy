@@ -1,3 +1,4 @@
+import { useThreadMarks } from './sidebarUnread';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUpRight, Bell, BellRing, ChevronRight, CircleDot, GitPullRequest, Lock, MessagesSquare, Search, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -137,6 +138,7 @@ function ThreadCodeRefChip({
 }
 
 function ThreadIndexRow({
+  groupId,
   thread,
   preview,
   running,
@@ -148,6 +150,7 @@ function ThreadIndexRow({
   onToggleFollow,
   onLocateRoot,
 }: {
+  groupId: string;
   thread: BotGroupThreadSummary;
   preview: ReturnType<typeof botGroupThreadPreview>;
   running: boolean;
@@ -161,7 +164,8 @@ function ThreadIndexRow({
 }) {
   const { t } = useTranslation();
   const rootMember = memberFor(members, thread.rootAuthorBotId);
-  const actionable = isBotGroupThreadActionable(thread);
+  const unread = useThreadMarks(groupId, thread.rootId, thread.unread);
+  const actionable = isBotGroupThreadActionable({ ...thread, unread });
   const openThread = () => onOpen(thread.rootId, preview?.focusMessageId, thread);
   const runningLabel = t('bots.groupChat.task.live.running');
   const replyText = useGroupPluginSummary(preview?.text ?? '');
@@ -226,13 +230,13 @@ function ThreadIndexRow({
           {thread.locked ? <Lock size={11} aria-label={t('bots.groupChat.topicCard.lockedBadge')} className="shrink-0 text-[var(--text-tertiary)]" /> : null}
           {actionable ? (
             <span
-              data-thread-index-unread={thread.unread.count}
-              title={[t(key('newReplies'), { count: thread.unread.count }), activityIso && formatAbsolute(activityIso)].filter(Boolean).join(' · ')}
+              data-thread-index-unread={unread.count}
+              title={[t(key('newReplies'), { count: unread.count }), activityIso && formatAbsolute(activityIso)].filter(Boolean).join(' · ')}
               className="flex min-w-[50px] shrink-0 items-center justify-end gap-1 text-11 font-medium tabular-nums text-[var(--text-primary)] group-hover/row:opacity-0 group-focus-within/row:opacity-0"
             >
-              {thread.unread.mentioned ? <span>{t(key('mentionedYou'))}</span> : null}
+              {unread.mentioned ? <span>{t(key('mentionedYou'))}</span> : null}
               <span aria-hidden className="size-1.5 rounded-full bg-[var(--bot-unread-bg)]" />
-              {thread.unread.count}
+              {unread.count}
             </span>
           ) : activityIso ? (
             <span
@@ -1064,6 +1068,7 @@ export function ChatThreadListPanel({
                   )}
                   {(!section.older || showOlder) && section.rows.map(thread => (
                     <ThreadIndexRow
+                      groupId={groupId}
                       key={thread.rootId}
                       thread={thread}
                       members={members}

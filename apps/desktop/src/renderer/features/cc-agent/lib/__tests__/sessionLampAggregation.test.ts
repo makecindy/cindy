@@ -231,3 +231,25 @@ describe('remoteLampOf', () => {
     expect(aggregateSessionLamps([{ id: 'same', deviceLinkDeviceId: 'device-2' }], ctx({ running: ['same'] })).running).toBe(false);
   });
 });
+
+it('isolates same-ID schedule lamps by device even when the merged index ends in a read row', () => {
+  const rows = ['one', 'two'].map(deviceLinkDeviceId => ({ id: 'shared', deviceLinkDeviceId }));
+  try {
+    for (const { deviceLinkDeviceId: device } of rows) {
+      remoteProjectsStore.setDeviceSessions(device, device, []);
+      const read = remoteProjectsStore.beginDeviceScheduleIndexRead(device);
+      try {
+        expect(read.commit(new Map([['shared', {
+          scheduleId: 'job', scheduleName: 'job', hasUnreadRun: device === 'one', hasUnreadFailedRun: false,
+          unreadRunIds: device === 'one' ? ['R'] : [], unreadFailedRunIds: [],
+        }]]))).toBe(true);
+      } finally {
+        read.release();
+      }
+    }
+    expect(aggregateSessionLamps([rows[0]], ctx({})).dotTone).toBe('done');
+    expect(aggregateSessionLamps([rows[1]], ctx({ notifications: ['shared'] })).dotTone).toBeNull();
+  } finally {
+    for (const row of rows) remoteProjectsStore.removeDevice(row.deviceLinkDeviceId);
+  }
+});

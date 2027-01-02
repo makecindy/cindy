@@ -1,4 +1,9 @@
 {
+  "localUnread": {
+    "clear": "Ocultar en esta ventana sin enviar confirmaciones de lectura. Los indicadores vuelven al recargar o reiniciar.",
+    "result": "Ocultos {{cleared}}",
+    "kept": "Se mantienen {{skipped}} marcas pendientes o sin verificar. Cada grupo con lista parcial cuenta una vez."
+  },
   "deviceShare": {
     "title": "Dispositivos compartidos",
     "refresh": "Actualizar",

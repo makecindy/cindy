@@ -2,7 +2,7 @@ import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../../
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import { botDmThreadVisibleAuthoritySql, type BotDmThreadAuthority } from '../../../desktop/src/main/localDb/botDmThreadAuthorityCore.js';
 import { ensureDmThread, listDmThreads } from '../../../desktop/src/main/localDb/botDmThreadOperationsCore.js';
-import type { BotTopicActivity } from '../../../desktop/src/main/localDb/ipc/botDirectoryCore.js';
+import type { readBotProfileProjection } from '../../../desktop/src/main/localDb/ipc/botDirectoryCore.js';
 import { isBotVisibleRemotely } from '../../../desktop/src/main/localDb/ipc/botRemoteVisibility.js';
 import { createBotPermissionSync } from '../../../desktop/src/main/maker-ipc/botPermissionSyncCore.js';
 import { requireBoundedString, requireObject, throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
@@ -12,13 +12,13 @@ import { readExplicitBotModelChain, type createBotModelChainStore } from '../../
 import { createHostBotDirectory } from '../agent/bot-directory.js';
 import { hasProviderDependentAutoRoute } from '../agent/bot-model-projection.js';
 import { isProviderProjectionBoundaryError } from '../agent/provider-config.js';
-import type { HostIpcBinding, ResultFields } from './index.js';
+import type { HostIpcBinding, HostIpcHandlerContext, ResultFields } from './index.js';
 import { MODEL_ROUTE_FIELDS } from './bot-im-settings.js';
 
 type Directory = ReturnType<typeof createHostBotDirectory>;
 type Profile = Omit<Awaited<ReturnType<Directory['list']>>[number], 'dmThreadsSupported'>;
 type Scope = Awaited<ReturnType<Directory['followScopes']>>[number];
-type Session = Omit<Profile['sessions'][number], keyof BotTopicActivity>;
+type Session = Awaited<ReturnType<typeof readBotProfileProjection>>['sessions'][number];
 type WireFields<T> = { [K in keyof T]-?: undefined extends T[K] ? 'optional' : 'required' };
 
 export interface BotProfilesDeps {
@@ -60,6 +60,7 @@ const PROFILE_RESULT_FIELDS = {
     failureReason: 'required', needsAttention: 'required', status: 'required', templateId: 'optional',
     currentVersion: 'required', canonicalSessionId: 'optional', homeDir: 'required',
     lastMessagePreview: 'required', lastMessageAt: 'required', lastMessageRole: 'required', unreadCount: 'required',
+    unreadMessageIds: 'optional', unreadMessageTimes: 'optional',
     inboxSnooze: 'optional', createdAt: 'required', updatedAt: 'required', skills: 'required',
     capabilities: 'required', sessions: 'required',
   } satisfies WireFields<Profile>,
@@ -83,6 +84,8 @@ const PROFILE_RESULT_FIELDS = {
   'result[].capabilities.modelChainOverride[]': MODEL_ROUTE_FIELDS,
   'result[].sessions[]': {
     id: 'required', title: 'required', kind: 'required', updatedAt: 'required', status: 'required',
+    threadLinkArchived: 'optional', unreadCount: 'optional', unreadMessageIds: 'optional',
+    unreadMessageTimes: 'optional', lastMessageAt: 'optional', lastMessagePreview: 'optional',
     role: 'required', groupId: 'optional', threadRoot: 'optional', profileVersion: 'required', runtimeSnapshot: 'optional',
   } satisfies WireFields<Session>,
   'result[].sessions[].threadRoot': {
@@ -94,9 +97,27 @@ const PROFILE_RESULT_FIELDS = {
   } satisfies WireFields<NonNullable<Session['runtimeSnapshot']>>,
 } as const;
 
+function legacyProfile<T extends { unreadMessageIds?: unknown; unreadMessageTimes?: unknown }>(
+  { unreadMessageIds: _ids, unreadMessageTimes: _times, ...profile }: T,
+) {
+  return profile;
+}
+
+const {
+  threadLinkArchived: _archived, unreadCount: _count, lastMessageAt: _at, lastMessagePreview: _preview,
+  ...sessionFields
+} = legacyProfile(PROFILE_RESULT_FIELDS['result[].sessions[]']);
+const legacyFields = {
+  ...PROFILE_RESULT_FIELDS,
+  'result[]': legacyProfile(PROFILE_RESULT_FIELDS['result[]']),
+  'result[].sessions[]': sessionFields,
+};
+
 export const BOT_PROFILES_RESULT_FIELDS = {
-  'local-db:bots:get': withResultPrefix(PROFILE_RESULT_FIELDS, 'result'),
-  'local-db:bots:list': PROFILE_RESULT_FIELDS,
+  'local-db:bots:get': withResultPrefix(legacyFields, 'result'),
+  'local-db:bots:list': legacyFields,
+  'local-db:bots:get:v2': withResultPrefix(PROFILE_RESULT_FIELDS, 'result'),
+  'local-db:bots:list:v2': PROFILE_RESULT_FIELDS,
   'local-db:bots:workbench:follow-scopes': {
     'result[]': {
       botId: 'required', directories: 'required', sessionIds: 'required', delegatedSessionIds: 'required',
@@ -105,13 +126,17 @@ export const BOT_PROFILES_RESULT_FIELDS = {
 } as const;
 
 export function botProfilesIpcBindings(deps: BotProfilesDeps): Record<string, HostIpcBinding> {
+  const get = async (botId: unknown, ctx: HostIpcHandlerContext) => {
+    const { dmThreadsSupported: _capability, ...profile } = await deps.botDirectory.get(botId, ctx);
+    return profile;
+  };
+  const list = async (body: unknown, ctx: HostIpcHandlerContext) => (await deps.botDirectory.list(body, ctx))
+    .map(({ dmThreadsSupported: _capability, ...profile }) => profile);
   return {
-    'local-db:bots:get': async ([botId], ctx) => {
-      const { dmThreadsSupported: _capability, ...profile } = await deps.botDirectory.get(botId, ctx);
-      return profile;
-    },
-    'local-db:bots:list': async ([body], ctx) => (await deps.botDirectory.list(body, ctx))
-      .map(({ dmThreadsSupported: _capability, ...profile }) => profile),
+    'local-db:bots:get': async ([id], ctx) => legacyProfile(await get(id, ctx)),
+    'local-db:bots:list': async ([body], ctx) => (await list(body, ctx)).map(legacyProfile),
+    'local-db:bots:get:v2': ([id], ctx) => get(id, ctx),
+    'local-db:bots:list:v2': ([body], ctx) => list(body, ctx),
     'local-db:bots:workbench:follow-scopes': (_args, ctx) => deps.botDirectory.followScopes(ctx),
   };
 }

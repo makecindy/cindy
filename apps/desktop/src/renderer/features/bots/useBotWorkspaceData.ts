@@ -33,6 +33,7 @@ import { useActiveFollowUpSessions } from '@/features/scheduler/lib/scheduleSess
 import { useCCSessions } from '@/hooks/useCCSessions';
 import type { Session } from '@/lib/ccAgent.types';
 import { makerChatStore, type SessionStatusInfo } from '@/lib/makerChatStore';
+import { useVisibleTaskKinds } from '@/features/cc-agent/sidebar/localTaskMarks';
 import { useSessionAttentionKinds, type AttentionKind } from '@/lib/sessionAttentionStore';
 import {
   getInflightSilencedSessionIdsSnapshot,
@@ -118,6 +119,7 @@ export interface BotWorkspaceTasksSummary {
   errorCount: number;
   unreadDoneCount: number;
   unreadDoneKeys: string[];
+  originalDoneKeys?: string[];
   initialSnapshotReady?: boolean;
 }
 
@@ -604,6 +606,7 @@ export interface SidebarPartnerDescriptor {
 export function useBotNestedTasksMap(
   partners: readonly SidebarPartnerDescriptor[],
   excludedSessionKeys?: ReadonlySet<string>,
+  sidebar = false,
 ): ReadonlyMap<string, BotWorkspaceTasksSummary> {
   const { sessions: local, isLoading, error } = useCCSessions({ includeArchived: 'active' });
   const remote = useRemoteProjectSessions();
@@ -648,7 +651,9 @@ export function useBotNestedTasksMap(
     return ids;
   }, [localRunningSnapshot]);
   const { displayRunningSessionIds } = useSessionDisplayRunningState(allSessions, localRunningIds);
-  const attentionKinds = useSessionAttentionKinds();
+  const rawKinds = useSessionAttentionKinds();
+  const visibleKinds = useVisibleTaskKinds(rawKinds);
+  const attentionKinds = sidebar ? visibleKinds : rawKinds;
   const remoteActivityRevision = useRemoteSessionActivityRevision();
   const inboxContext = useBotWorkspaceInboxContext(allSessions);
   const nowMs = useTaskInboxClock(allSessions, inboxContext.getAutoRuns);
@@ -676,23 +681,16 @@ export function useBotNestedTasksMap(
         (task) => task.id !== entry.sessionId,
       );
       if (matched.length === 0 && !initialSnapshotReady) continue;
-      result.set(
-        entry.rowKey,
-        {
-          ...classifyBotWorkspaceTasks(
-            matched,
-            displayRunningSessionIds,
-            attentionKinds,
-            localActivityMap,
-            getRemoteSessionActivity,
-            localRunningSnapshot,
-            Infinity,
-            inboxContext,
-            { nowMs },
-          ),
-          initialSnapshotReady,
-        },
+      const classify = (kinds: ReadonlyMap<string, AttentionKind>) => classifyBotWorkspaceTasks(
+        matched, displayRunningSessionIds, kinds, localActivityMap, getRemoteSessionActivity,
+        localRunningSnapshot, Infinity, inboxContext, { nowMs },
       );
+      const raw = classify(rawKinds);
+      const filtered = sidebar && matched.some(task => attentionKinds.get(task.id) !== rawKinds.get(task.id));
+      result.set(entry.rowKey, {
+        ...(filtered ? { ...classify(attentionKinds), originalDoneKeys: raw.unreadDoneKeys } : raw),
+        initialSnapshotReady,
+      });
     }
     return result;
   }, [
@@ -700,6 +698,8 @@ export function useBotNestedTasksMap(
     nowMs,
     partnerKeys,
     byCreator,
+    sidebar,
+    rawKinds,
     displayRunningSessionIds,
     attentionKinds,
     localActivityMap,
@@ -799,6 +799,7 @@ export function useTaskCreatorIndexWithGroupTasks(sessions: readonly Session[]) 
 export function useGroupNestedTasksMap(
   groups: readonly BotGroupSummary[],
   nowMs?: number,
+  sidebar = false,
 ): ReadonlyMap<string, BotWorkspaceTasksSummary> {
   const { sessions: local } = useCCSessions({ includeArchived: 'active' });
   const remote = useRemoteProjectSessions();
@@ -822,7 +823,9 @@ export function useGroupNestedTasksMap(
     return ids;
   }, [localRunningSnapshot]);
   const { displayRunningSessionIds } = useSessionDisplayRunningState(allSessions, localRunningIds);
-  const attentionKinds = useSessionAttentionKinds();
+  const rawKinds = useSessionAttentionKinds();
+  const visibleKinds = useVisibleTaskKinds(rawKinds);
+  const attentionKinds = sidebar ? visibleKinds : rawKinds;
   const remoteActivityRevision = useRemoteSessionActivityRevision();
   const inboxContext = useBotWorkspaceInboxContext(allSessions);
 

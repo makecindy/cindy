@@ -1,3 +1,7 @@
+import { ClearLocalUnread } from '../../../src/renderer/components/sidebar/ClearLocalUnread';
+import { ToastContainer } from '../../../src/renderer/components/ui/toast/ToastContainer';
+import { addSessionAttention, useSessionAttentionSnapshot } from '../../../src/renderer/lib/sessionAttentionStore';
+import { useTaskMarks, useVisibleNotifications } from '../../../src/renderer/features/cc-agent/sidebar/localTaskMarks';
 import { setDataOwnerGeneration } from '../../../src/renderer/contexts/dataOwnerGeneration';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -32,6 +36,8 @@ import {
   useOfflineInboxIntentsRevision,
 } from '../../../src/renderer/features/device-link/offlineInboxIntentsStore';
 setDataOwnerGeneration('fixture', 1);
+const localUnread = ctx.case === 'local-unread';
+if (localUnread) addSessionAttention('ready', 'done', undefined, { eventId: 'turn-1' });
 const noop = () => {};
 const hidden = new Set<string>();
 const snapshot = {
@@ -223,14 +229,22 @@ function StructureSpecimen() {
     companion: { id: 'demo', role: 'routine', taskProjectDir: task.workingDir } };
   const source = [task, report, teammate];
   const inboxSessions = filterSidebarTasks([task, ...sessions.slice(1), report], filter.inbox, new Map());
-  const inboxPriority = { ...priorityContext, attentionSessionIds: new Set(['report', 'waiting']) };
-  const { hasUnread, now: inboxNow } = useInboxUnread(inboxSessions, inboxPriority, () => false);
+  const raw = useSessionAttentionSnapshot();
+  const empty = new Map();
+  useTaskMarks(empty, empty, []);
+  const visible = useVisibleNotifications(raw, empty, empty, [], empty);
+  const inboxPriority = { ...priorityContext, attentionSessionIds: localUnread ? raw : new Set(['report', 'waiting']) };
+  const notifications = localUnread ? visible : inboxPriority.attentionSessionIds;
+  const { hasUnread, now: inboxNow } = useInboxUnread(inboxSessions,
+    { ...inboxPriority, attentionSessionIds: notifications }, () => false);
   const allProjects = groupSessions(source).projects;
   const projects = groupSessions(filterSidebarTasks(source, filter, new Map())).projects;
   const [projectCollapsed, setProjectCollapsed] = useState(true);
   return (
     <div className="min-h-screen w-[320px] bg-sidebar text-foreground p-2">
-      <div data-fixture-top-row="" className="flex h-[46px] items-center justify-end pr-2">
+      {localUnread && <ToastContainer />}
+      <div data-fixture-top-row="" data-unread={String(hasUnread)} className="flex h-[46px] items-center justify-end pr-2">
+        {localUnread && <ClearLocalUnread />}
         <TaskListModeToggle hasUnread={hasUnread} />
       </div>
       <ProjectsSection
@@ -250,7 +264,8 @@ function StructureSpecimen() {
         priorityContext={inboxPriority}
         runningSessionIds={runningSessionIds}
         attachedSessionIds={new Set()}
-        notifications={inboxPriority.attentionSessionIds}
+        inboxPriorityContext={localUnread ? inboxPriority : undefined}
+        notifications={notifications}
         scheduleSessionIndex={new Map()}
         onSessionClick={noop}
         onAction={noop}
@@ -630,7 +645,7 @@ void mountPage({
     <WorktreeProvider>
       {ctx.case === 'intro'
         ? <IntroSpecimen />
-        : ctx.case === 'structure' || ctx.case === 'worktree-roundtrip'
+        : localUnread || ctx.case === 'structure' || ctx.case === 'worktree-roundtrip'
           ? <StructureSpecimen />
           : ctx.case === 'offline'
             ? <OfflineSpecimen />

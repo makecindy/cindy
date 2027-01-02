@@ -339,7 +339,8 @@ try {
     assert.equal(sent.length, requestsBefore);
   }
   const upgradedV2Channels = new Set([
-    'local-db:messages:nav-index',
+    'local-db:bots:get', 'local-db:bots:list', 'local-db:messages:nav-index',
+    'maker:bot-group:list',
     'maker:mcp:custom:list',
     'maker:model-compaction:set', 'maker:model-context-limit:get',
     'maker:model-context-limit:reset', 'maker:model-context-limit:set',

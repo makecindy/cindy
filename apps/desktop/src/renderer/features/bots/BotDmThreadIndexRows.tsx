@@ -5,11 +5,13 @@ import { compareDmTopics } from '@cindy/maker-shared';
 
 import { MessageRelativeTimeText } from '@/components/chat/MessageRelativeTimeText';
 import { cn } from '@/lib/utils';
+import { useHiddenMarks } from '@/components/sidebar/localUnread';
+import { remainingMessages } from './sidebarUnread';
 import { formatBotUnreadBadge } from './botListDisplay';
 import type { BotSessionProjection } from './botStore';
 import type { DmTopicPinControls } from './BotDmTopicRename';
 
-export type IndexedTopic = Pick<BotSessionProjection, 'title' | 'updatedAt' | 'unreadCount' | 'lastMessagePreview' | 'lastMessageAt'>
+export type IndexedTopic = Pick<BotSessionProjection, 'title' | 'updatedAt' | 'unreadMessageIds' | 'unreadCount' | 'lastMessagePreview' | 'lastMessageAt'>
   & { sessionId: string };
 
 const topicTime = (topic: IndexedTopic) => topic.lastMessageAt ?? topic.updatedAt;
@@ -20,6 +22,7 @@ export function BotDmThreadIndexRows<T extends IndexedTopic>({ topics, pins, pin
   onOpen: (topic: T) => void;
 } & Partial<DmTopicPinControls>) {
   const { t } = useTranslation();
+  const hidden = useHiddenMarks();
   const listId = useId();
   const toggled = useRef<HTMLButtonElement | null>(null);
   useLayoutEffect(() => {
@@ -31,7 +34,7 @@ export function BotDmThreadIndexRows<T extends IndexedTopic>({ topics, pins, pin
     .map((topic) => ({ topic, pinnedAt: pins?.get(topic.sessionId), unread: (topic.unreadCount ?? 0) > 0, at: topicTime(topic) }))
     .sort(compareDmTopics);
   return ordered.map(({ topic, pinnedAt, at: time }) => {
-    const unread = topic.unreadCount ?? 0;
+    const unread = remainingMessages('topic', topic.sessionId, topic.unreadCount ?? 0, topic.unreadMessageIds, hidden);
     const pinned = Boolean(pinnedAt);
     const titleId = `${listId}-${topic.sessionId}`;
     return (

@@ -127,7 +127,8 @@ import { preloadBotGroupDetail } from './botGroupDetailCache';
 import { BOT_GROUP_SETTINGS_PARAM, botGroupActivityAt } from './botGroupPresentation';
 import { preloadBotChatRoute } from './botRoutePreload';
 import { chatErrorKey } from './chatError';
-import { subscribeBotReadState, getBotLastReadAtMap, isBotGroupUnread, botGroupUnreadCount } from './botReadState';
+import { useTeammateMarks } from './sidebarUnread';
+import { subscribeBotReadState, getBotLastReadAtMap } from './botReadState';
 import { withoutBotHiddenLanes } from './botGroupLane';
 import { BotRelativeTimestamp } from './BotRelativeTimestamp';
 import { botListSubtitleText } from './botListDisplay';
@@ -173,7 +174,7 @@ import {
   useBotUnreadCounts,
   type BotProfile,
 } from './botStore';
-import { botTopicUnreadCount, withLatestTopicMessage, withTopicUnreadCounts } from './botTopicUnread';
+import { botTopicUnreadCount, withLatestTopicMessage } from './botTopicUnread';
 
 const log = createLogger('TeammatesSection');
 const readTeammatesRailAnchor = () => {
@@ -510,9 +511,12 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
   const profilesLoaded = hasLoadedBotProfiles();
   const bots = useMemo(() => withoutShadowedBots(allBots, cloud), [allBots, cloud]);
   const { groups } = useBotGroupList();
-  useSyncExternalStore(subscribeBotReadState, readRevision, readRevision);
+  const groupReadRevision = useSyncExternalStore(subscribeBotReadState, readRevision, readRevision);
   const mainUnreadByBotId = useBotUnreadCounts();
-  const unreadByBotId = useMemo(() => withTopicUnreadCounts(allBots, mainUnreadByBotId), [allBots, mainUnreadByBotId]);
+  const { unread: unreadByBotId, groupUnread } = useTeammateMarks(
+    bots, mainUnreadByBotId, groups, remoteBots, groupReadRevision, allBots,
+  );
+  const isBotGroupUnread = (group: BotGroupSummary) => groupUnread(group).count > 0;
   const rosterBots = bots.filter((bot) => bot.status !== 'archived');
   const archivedBots = bots.filter((bot) => bot.status === 'archived');
   const [showHidden, setShowHidden] = useState(false);
@@ -890,7 +894,7 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
     }
     return list;
   }, [currentCindy, visibleChats]);
-  const { nestedTasksByGroup, nestedTasksByPartner } = useCompanionNestedTasks(nestedPartners, groups, inboxNow);
+  const { nestedTasksByGroup, nestedTasksByPartner } = useCompanionNestedTasks(nestedPartners, groups, inboxNow, true);
   const cindyIds = useRemoteCindyIds();
   const taskDoneAckByKey = usePartnerTaskDoneAckMap(dataOwnerId);
   const ackKeyForBot = (bot: { id: string; deviceId?: string; templateId?: string } | undefined) => {
@@ -920,7 +924,7 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
     acknowledgePartnerTaskDone(
       dataOwnerId,
       ackKey,
-      summary.unreadDoneKeys,
+      summary.originalDoneKeys ?? summary.unreadDoneKeys,
     );
     return summary.initialSnapshotReady === true;
   };
@@ -934,7 +938,7 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
     const owner = getDataOwnerGeneration();
     const ackKey = ackKeyForBot(bot);
     const summary = bot ? nestedTasksByPartner.get(nestedKey ?? nestedKeyForBot(bot)) : undefined;
-    const completions = summary?.unreadDoneKeys;
+    const completions = summary?.originalDoneKeys ?? summary?.unreadDoneKeys;
     const target = summary?.initialSnapshotReady === true ? partnerTaskDoneVisitRoute(route, dataOwnerId) : route;
     void openTargetInNewWindow(target)?.then(() => {
       if (ackKey && completions && isDataOwnerGenerationCurrent(owner)) {
@@ -949,7 +953,7 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
     if (entry.kind === 'group') {
       if (entry.group.notificationMode === 'none') return false;
       if (!unread) return false;
-      if (entry.group.notificationMode === 'mentions') return entry.group.serverUnread?.mentioned === true;
+      if (entry.group.notificationMode === 'mentions') return groupUnread(entry.group).mentioned;
       return true;
     }
     const baseStatus = entry.kind === 'cindy' ? cindyStatus : statusForBot(entry.bot);
@@ -1669,7 +1673,7 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
       : entry.kind === 'cindy' ? cindyOptions.some(option => option.unread)
         : 'deviceId' in entry.bot ? remoteBotUnread(entry.bot).unread : (unreadByBotId[entry.bot.id] ?? 0) > 0;
     const notificationMode = entry.kind === 'group' ? (entry.group.notificationMode ?? 'all') : 'all';
-    const rawMentioned = entry.kind === 'group' && unread && entry.group.serverUnread?.mentioned === true;
+    const rawMentioned = entry.kind === 'group' && unread && groupUnread(entry.group).mentioned;
     const baseStatus = entry.kind === 'group' ? groupTeammateStatus(entry.group, bots, islandActivity, unread)
       : entry.kind === 'cindy' ? cindyStatus : statusForBot(entry.bot);
     const taskStatusOptions = entry.kind === 'group'
@@ -1683,7 +1687,7 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
     );
 
     const activeGroupUnread = entry.kind === 'group' && !entry.group.archived && unread;
-    const rawGroupUnreadCount = activeGroupUnread ? Math.max(1, botGroupUnreadCount(entry.group)) : 0;
+    const rawGroupUnreadCount = activeGroupUnread ? groupUnread(entry.group).count : 0;
 
     let status = mergedStatus;
     let mentioned = rawMentioned;
