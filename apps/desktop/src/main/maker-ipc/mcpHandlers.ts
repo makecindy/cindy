@@ -291,8 +291,8 @@ export function registerMcpHandlers(registry: IpcHandlerRegistry, deps: McpHandl
   });
 
   registry.handle(MAKER_INVOKE.MCP_CUSTOM_DELETE, async (_event, mcpId: unknown) => {
-    if (typeof mcpId !== 'string' || mcpId.length === 0) {
-      throwIpcError('INVALID_PARAMS', 'mcpId required');
+    if (typeof mcpId !== 'string' || mcpId.length === 0 || mcpId.length > 40 || !CUSTOM_MCP_ID_RE.test(mcpId)) {
+      throwIpcError('INVALID_PARAMS', 'Invalid custom MCP id');
     }
     deps.forgetMcpOAuth?.(mcpId);
     await deleteCustomMcpServer(mcpId);

@@ -672,8 +672,8 @@ export function makerMcpIpcBindings(
     'maker:mcp:custom:delete': async ([mcpId], ctx) => {
       deps.assertWritable();
       const customMcp = requireCustomMcp();
-      if (typeof mcpId !== 'string' || mcpId.length === 0) {
-        throwIpcError('INVALID_PARAMS', 'mcpId required');
+      if (typeof mcpId !== 'string' || mcpId.length === 0 || mcpId.length > 40 || !CUSTOM_MCP_ID_RE.test(mcpId)) {
+        throwIpcError('INVALID_PARAMS', 'Invalid custom MCP id');
       }
       forgetOAuth(customMcp, mcpId);
       await customMcp.deleteCustomMcpServer(mcpId);

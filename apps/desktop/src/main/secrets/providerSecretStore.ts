@@ -833,6 +833,7 @@ function applyPendingCustomMcpToken(scopedKey: string, pendingScopedKey: string,
 }
 
 export function clearCustomMcpTokenState(mcpId: string): void {
+  if (!/^[a-z0-9_-]{1,40}$/.test(mcpId)) return;
   try {
     const scopedKey = resolveOwnerScopedSecretStorageKey(customMcpSecretStorageKey(mcpId));
     const pendingScopedKey = resolveOwnerScopedSecretStorageKey(customMcpPendingStorageKey(mcpId));
@@ -896,12 +897,14 @@ export function resolvePendingCustomMcpTokens(
       override.committed = true;
       override.committedValue = chosen.action === 'write' ? chosen.token : null;
     }
+    let pendingRemoved = false;
     try {
       removePendingCustomMcpToken(pendingScopedKey);
+      pendingRemoved = true;
     } catch {
       logCustomMcpTokenMutationFailure('write', 'pending-cleanup', 'remove_failed');
     }
-    if (backupScopedKey && backupExists) {
+    if (pendingRemoved && backupScopedKey && backupExists) {
       try {
         removePendingCustomMcpToken(backupScopedKey);
       } catch {

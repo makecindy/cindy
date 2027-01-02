@@ -366,8 +366,9 @@ export function createHostPluginGateway(options: GatewayOptions) {
         override.committed = true;
         override.committedValue = chosen.action === 'write' ? chosen.token : null;
       }
-      dropPendingRecord(customMcpTokenPendingKey(config.id));
-      if (backupExists) dropPendingRecord(customMcpTokenBackupKey(config.id));
+      if (dropPendingRecord(customMcpTokenPendingKey(config.id)) && backupExists) {
+        dropPendingRecord(customMcpTokenBackupKey(config.id));
+      }
     }
   };
   const readCustomMcpToken = (id: string) => {
