@@ -566,7 +566,7 @@ export function createOverrideSettingsFile<T>(options: {
         }
         checkWritable();
         refusePatchBuiltOnDefaults(patch);
-        refreshLockedState();
+        refreshBeforeWrite();
         writePatch(patch, writeOptions, checkWritable);
       },
     );
@@ -597,7 +597,7 @@ export function createOverrideSettingsFile<T>(options: {
           }
           checkWritable();
           writeOptions?.prepareLockedWrite?.();
-          refreshLockedState();
+          refreshBeforeWrite();
           const current = readWritableState();
           updating = true;
           let patch: Partial<T> | null;
@@ -779,7 +779,7 @@ export function createOverrideSettingsFile<T>(options: {
     commitAtomic,
     onChanged: (listener) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
     writePatch: (patch, writeOptions, beforePublish) => {
-      invalidateIfPathChanged();
+      refreshBeforeWrite();
       refusePatchBuiltOnDefaults(patch);
       writePatch(patch, writeOptions, beforePublish);
     },
@@ -826,7 +826,7 @@ export function createOverrideSettingsFile<T>(options: {
     lastStrictFailureKey = null;
   }
 
-  function refreshLockedState(): void {
+  function refreshBeforeWrite(): void {
     invalidateIfPathChanged();
     if (!cached || cached.readStatus !== 'readable' || cachedFileIdentity === null || cachedFileIdentity === 'error') {
       invalidate();
@@ -839,7 +839,9 @@ export function createOverrideSettingsFile<T>(options: {
       return;
     }
     try {
-      fs.accessSync(options.filePath(), fs.constants.R_OK);
+      const file = options.filePath();
+      fs.accessSync(file, fs.constants.R_OK);
+      if (process.platform === 'win32') fs.closeSync(fs.openSync(file, 'r'));
     } catch {
       invalidate();
     }
