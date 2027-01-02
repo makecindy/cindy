@@ -45,6 +45,12 @@ import {
   createProviderSecretStore,
   providerSecretSavedForSetup,
   storeCustomMcpToken,
+  readCustomMcpToken,
+  readCustomMcpTokenCommitted,
+  releaseCommittedCustomMcpTokenOverrides,
+  resolvePendingCustomMcpTokens,
+  clearCustomMcpTokenState,
+  captureCustomMcpTokenMutation,
   botEnvironmentSecretIo,
   readCustomProviderHeadersForMutation,
   readCustomProviderKeyForMutation,
@@ -61,6 +67,8 @@ import {
 import {
   providerSecretStorageKey,
   customMcpSecretStorageKey,
+  customMcpPendingStorageKey,
+  customMcpPendingBackupStorageKey,
   customProviderHeaderStorageKey,
   customProviderSecretStorageKey,
   providerOAuthStorageKey,
@@ -73,6 +81,7 @@ import {
   PROVIDER_SECRET_IDS,
   REMOTE_MCP_BRIDGE_TOKEN_STORAGE_KEY,
 } from '../../../shared/providerSecrets';
+import { customMcpConnectionBinding } from '../../../shared/customMcp';
 
 function createMemoryIo(): SecretStorageIo & { store: Map<string, string> } {
   const store = new Map<string, string>();
@@ -736,6 +745,509 @@ describe('custom MCP token replacement', () => {
       }
     },
   );
+
+  it('publishes a staged replacement token only after commit and provider refresh', () => {
+    const previousSession = { ...sessionState };
+    const previousElectron = { ...electronState };
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-mcp-token-generation-'));
+    const encryptSpy = vi.spyOn(safeStorage, 'encryptString').mockImplementation(value => Buffer.from(value));
+    const decryptSpy = vi.spyOn(safeStorage, 'decryptString').mockImplementation(value => value.toString('utf8'));
+    try {
+      sessionState.mode = 'cloud'; sessionState.dataOwnerId = 'owner-a';
+      electronState.userData = root; electronState.encryptionAvailable = true;
+      const directory = path.join(root, 'safe-storage');
+      fs.mkdirSync(directory);
+      const logical = customMcpSecretStorageKey('test-mcp');
+      const target = path.join(directory, `${resolveOwnerScopedSecretStorageKey(logical)}.enc`);
+      fs.writeFileSync(target, Buffer.from('old-token').toString('base64'));
+      expect(readCustomMcpToken('test-mcp')).toBe('old-token');
+      const mutation = captureCustomMcpTokenMutation('test-mcp')!;
+      const writeTx = mutation.write('new-token')!;
+      expect(readCustomMcpToken('test-mcp')).toBe('old-token');
+      writeTx.commit();
+      expect(readCustomMcpToken('test-mcp')).toBe('old-token');
+      expect(readCustomMcpTokenCommitted('test-mcp')).toBe('new-token');
+      releaseCommittedCustomMcpTokenOverrides();
+      expect(readCustomMcpToken('test-mcp')).toBe('new-token');
+
+      const removeTx = mutation.remove()!;
+      expect(readCustomMcpToken('test-mcp')).toBe(null);
+      removeTx.rollback();
+      expect(readCustomMcpToken('test-mcp')).toBe('new-token');
+      releaseCommittedCustomMcpTokenOverrides();
+      const commitRemoveTx = mutation.remove()!;
+      commitRemoveTx.commit();
+      releaseCommittedCustomMcpTokenOverrides();
+      expect(readCustomMcpToken('test-mcp')).toBe(null);
+      expect(fs.existsSync(target)).toBe(false);
+    } finally {
+      encryptSpy.mockRestore(); decryptSpy.mockRestore();
+      Object.assign(sessionState, previousSession); Object.assign(electronState, previousElectron);
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('resolves a staged token on startup only when the persisted connection binding matches', () => {
+    const previousSession = { ...sessionState };
+    const previousElectron = { ...electronState };
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-mcp-token-pending-'));
+    const encryptSpy = vi.spyOn(safeStorage, 'encryptString').mockImplementation(value => Buffer.from(value));
+    const decryptSpy = vi.spyOn(safeStorage, 'decryptString').mockImplementation(value => value.toString('utf8'));
+    try {
+      sessionState.mode = 'cloud'; sessionState.dataOwnerId = 'owner-a';
+      electronState.userData = root; electronState.encryptionAvailable = true;
+      const directory = path.join(root, 'safe-storage');
+      fs.mkdirSync(directory);
+      const logical = customMcpSecretStorageKey('test-mcp');
+      const target = path.join(directory, `${resolveOwnerScopedSecretStorageKey(logical)}.enc`);
+      fs.writeFileSync(target, Buffer.from('old-token').toString('base64'));
+      const oldConfig = { id: 'test-mcp', transport: 'http' as const, url: 'https://old.example', headers: {} };
+      const newConfig = { ...oldConfig, url: 'https://new.example' };
+      const binding = customMcpConnectionBinding(newConfig);
+      const mutation = captureCustomMcpTokenMutation('test-mcp', binding)!;
+      const failPromotion = () => {
+        const tx = mutation.write('crash-token');
+        expect(tx).not.toBeNull();
+        const renameSpy = vi.spyOn(fs, 'renameSync').mockImplementation(() => {
+          throw new Error('disk full');
+        });
+        try {
+          expect(() => tx!.commit()).toThrow('MCP_TOKEN_PROMOTION_FAILED');
+        } finally {
+          renameSpy.mockRestore();
+        }
+      };
+      failPromotion();
+      expect(() => resolvePendingCustomMcpTokens([oldConfig])).toThrow('MCP_TOKEN_PROMOTION_FAILED');
+      expect(fs.readFileSync(target, 'utf8')).toBe(Buffer.from('old-token').toString('base64'));
+      expect(fs.readdirSync(directory).filter(name => name.includes('mcp_pending_test-mcp'))).toHaveLength(1);
+      resolvePendingCustomMcpTokens([newConfig]);
+      expect(fs.readFileSync(target, 'utf8')).toBe(Buffer.from('crash-token').toString('base64'));
+    } finally {
+      encryptSpy.mockRestore(); decryptSpy.mockRestore();
+      Object.assign(sessionState, previousSession); Object.assign(electronState, previousElectron);
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps pending records disjoint from live ids and skips active saves during recovery', () => {
+    const previousSession = { ...sessionState };
+    const previousElectron = { ...electronState };
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-mcp-token-disjoint-'));
+    const encryptSpy = vi.spyOn(safeStorage, 'encryptString').mockImplementation(value => Buffer.from(value));
+    const decryptSpy = vi.spyOn(safeStorage, 'decryptString').mockImplementation(value => value.toString('utf8'));
+    try {
+      sessionState.mode = 'cloud'; sessionState.dataOwnerId = 'owner-a';
+      electronState.userData = root; electronState.encryptionAvailable = true;
+      const directory = path.join(root, 'safe-storage');
+      fs.mkdirSync(directory);
+      const fooPending = resolveOwnerScopedSecretStorageKey(customMcpPendingStorageKey('foo'))!;
+      const fooPendingLive = resolveOwnerScopedSecretStorageKey(customMcpSecretStorageKey('foo_pending'))!;
+      fs.writeFileSync(path.join(directory, `${fooPendingLive}.enc`), Buffer.from('live-foo-pending').toString('base64'));
+      const fooConfig = { id: 'foo', transport: 'http' as const, url: 'https://foo.example', headers: {} };
+      const mutation = captureCustomMcpTokenMutation('foo', customMcpConnectionBinding(fooConfig))!;
+      const tx = mutation.write('foo-new-token')!;
+      expect(fs.existsSync(path.join(directory, `${fooPendingLive}.enc`))).toBe(true);
+      expect(fs.readFileSync(path.join(directory, `${fooPendingLive}.enc`), 'utf8')).toBe(Buffer.from('live-foo-pending').toString('base64'));
+      resolvePendingCustomMcpTokens([fooConfig]);
+      expect(fs.existsSync(path.join(directory, `${fooPending}.enc`))).toBe(true);
+      tx.commit();
+      expect(fs.readFileSync(path.join(directory, `${fooPendingLive}.enc`), 'utf8')).toBe(Buffer.from('live-foo-pending').toString('base64'));
+      expect(fs.existsSync(path.join(directory, `${fooPending}.enc`))).toBe(false);
+    } finally {
+      encryptSpy.mockRestore(); decryptSpy.mockRestore();
+      Object.assign(sessionState, previousSession); Object.assign(electronState, previousElectron);
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('restores the previous pending record on retry rollback and guards until release', () => {
+    const previousSession = { ...sessionState };
+    const previousElectron = { ...electronState };
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-mcp-token-retry-'));
+    const encryptSpy = vi.spyOn(safeStorage, 'encryptString').mockImplementation(value => Buffer.from(value));
+    const decryptSpy = vi.spyOn(safeStorage, 'decryptString').mockImplementation(value => value.toString('utf8'));
+    try {
+      sessionState.mode = 'cloud'; sessionState.dataOwnerId = 'owner-a';
+      electronState.userData = root; electronState.encryptionAvailable = true;
+      const directory = path.join(root, 'safe-storage');
+      fs.mkdirSync(directory);
+      const logical = customMcpSecretStorageKey('test-mcp');
+      const target = path.join(directory, `${resolveOwnerScopedSecretStorageKey(logical)}.enc`);
+      fs.writeFileSync(target, Buffer.from('old-token').toString('base64'));
+      const configA = { id: 'test-mcp', transport: 'http' as const, url: 'https://a.example', headers: {} };
+      const configB = { ...configA, url: 'https://b.example' };
+      const mutationA = captureCustomMcpTokenMutation('test-mcp', customMcpConnectionBinding(configA))!;
+      const txA = mutationA.write('token-a')!;
+      const renameSpy = vi.spyOn(fs, 'renameSync').mockImplementation(() => {
+        throw new Error('disk full');
+      });
+      expect(() => txA.commit()).toThrow('MCP_TOKEN_PROMOTION_FAILED');
+      renameSpy.mockRestore();
+      const mutationB = captureCustomMcpTokenMutation('test-mcp', customMcpConnectionBinding(configB))!;
+      const txB = mutationB.write('token-b')!;
+      txB.rollback();
+      resolvePendingCustomMcpTokens([configA]);
+      expect(fs.readFileSync(target, 'utf8')).toBe(Buffer.from('token-a').toString('base64'));
+      expect(readCustomMcpToken('test-mcp')).toBe('old-token');
+      releaseCommittedCustomMcpTokenOverrides();
+      expect(readCustomMcpToken('test-mcp')).toBe('token-a');
+    } finally {
+      releaseCommittedCustomMcpTokenOverrides();
+      encryptSpy.mockRestore(); decryptSpy.mockRestore();
+      Object.assign(sessionState, previousSession); Object.assign(electronState, previousElectron);
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps the read guard until deletion is published and clears pending state', () => {
+    const previousSession = { ...sessionState };
+    const previousElectron = { ...electronState };
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-mcp-token-delete-guard-'));
+    const encryptSpy = vi.spyOn(safeStorage, 'encryptString').mockImplementation(value => Buffer.from(value));
+    const decryptSpy = vi.spyOn(safeStorage, 'decryptString').mockImplementation(value => value.toString('utf8'));
+    try {
+      sessionState.mode = 'cloud'; sessionState.dataOwnerId = 'owner-a';
+      electronState.userData = root; electronState.encryptionAvailable = true;
+      const directory = path.join(root, 'safe-storage');
+      fs.mkdirSync(directory);
+      const logical = customMcpSecretStorageKey('test-mcp');
+      const target = path.join(directory, `${resolveOwnerScopedSecretStorageKey(logical)}.enc`);
+      fs.writeFileSync(target, Buffer.from('old-token').toString('base64'));
+      const config = { id: 'test-mcp', transport: 'http' as const, url: 'https://mcp.example', headers: {} };
+      const mutation = captureCustomMcpTokenMutation('test-mcp', customMcpConnectionBinding(config))!;
+      const tx = mutation.write('new-token')!;
+      const renameSpy = vi.spyOn(fs, 'renameSync').mockImplementation(() => {
+        throw new Error('disk full');
+      });
+      expect(() => tx.commit()).toThrow('MCP_TOKEN_PROMOTION_FAILED');
+      renameSpy.mockRestore();
+      clearCustomMcpTokenState('test-mcp');
+      expect(readCustomMcpTokenCommitted('test-mcp')).toBe('old-token');
+      expect(readCustomMcpToken('test-mcp')).toBe('old-token');
+      releaseCommittedCustomMcpTokenOverrides();
+      expect(readCustomMcpToken('test-mcp')).toBe('old-token');
+    } finally {
+      releaseCommittedCustomMcpTokenOverrides();
+      encryptSpy.mockRestore(); decryptSpy.mockRestore();
+      Object.assign(sessionState, previousSession); Object.assign(electronState, previousElectron);
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('restores the previous pending generation after a rollback restore failure', () => {
+    const previousSession = { ...sessionState };
+    const previousElectron = { ...electronState };
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-mcp-token-backup-'));
+    const encryptSpy = vi.spyOn(safeStorage, 'encryptString').mockImplementation(value => Buffer.from(value));
+    const decryptSpy = vi.spyOn(safeStorage, 'decryptString').mockImplementation(value => value.toString('utf8'));
+    try {
+      sessionState.mode = 'cloud'; sessionState.dataOwnerId = 'owner-a';
+      electronState.userData = root; electronState.encryptionAvailable = true;
+      const directory = path.join(root, 'safe-storage');
+      fs.mkdirSync(directory);
+      const logical = customMcpSecretStorageKey('test-mcp');
+      const target = path.join(directory, `${resolveOwnerScopedSecretStorageKey(logical)}.enc`);
+      fs.writeFileSync(target, Buffer.from('old-token').toString('base64'));
+      const pendingTarget = path.join(directory, `${resolveOwnerScopedSecretStorageKey(customMcpPendingStorageKey('test-mcp'))}.enc`);
+      const configA = { id: 'test-mcp', transport: 'http' as const, url: 'https://a.example', headers: {} };
+      const configB = { ...configA, url: 'https://b.example' };
+      const mutationA = captureCustomMcpTokenMutation('test-mcp', customMcpConnectionBinding(configA))!;
+      const txA = mutationA.write('token-a')!;
+      const renameSpy = vi.spyOn(fs, 'renameSync').mockImplementation(() => {
+        throw new Error('disk full');
+      });
+      expect(() => txA.commit()).toThrow('MCP_TOKEN_PROMOTION_FAILED');
+      renameSpy.mockRestore();
+      const mutationB = captureCustomMcpTokenMutation('test-mcp', customMcpConnectionBinding(configB))!;
+      const txB = mutationB.write('token-b')!;
+      const realRename = fs.renameSync;
+      const restoreSpy = vi.spyOn(fs, 'renameSync').mockImplementation((source, destination) => {
+        if (destination === pendingTarget) throw new Error('disk full');
+        return realRename(source, destination);
+      });
+      txB.rollback();
+      restoreSpy.mockRestore();
+      expect(captureCustomMcpTokenMutation('test-mcp', customMcpConnectionBinding(configB))!.write('token-c')).toBeNull();
+      resolvePendingCustomMcpTokens([configA]);
+      expect(fs.readFileSync(target, 'utf8')).toBe(Buffer.from('token-a').toString('base64'));
+      expect(fs.readdirSync(directory).filter(name => name.includes('mcp_pending_') || name.includes('mcp_txbackup_'))).toEqual([]);
+      releaseCommittedCustomMcpTokenOverrides();
+      expect(readCustomMcpToken('test-mcp')).toBe('token-a');
+    } finally {
+      releaseCommittedCustomMcpTokenOverrides();
+      encryptSpy.mockRestore(); decryptSpy.mockRestore();
+      Object.assign(sessionState, previousSession); Object.assign(electronState, previousElectron);
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects committed export when a persisted pending record remains after restart', () => {
+    const previousSession = { ...sessionState };
+    const previousElectron = { ...electronState };
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-mcp-token-persisted-'));
+    try {
+      sessionState.mode = 'cloud'; sessionState.dataOwnerId = 'owner-a';
+      electronState.userData = root; electronState.encryptionAvailable = true;
+      const directory = path.join(root, 'safe-storage');
+      fs.mkdirSync(directory);
+      const pendingScoped = resolveOwnerScopedSecretStorageKey(customMcpPendingStorageKey('restart-mcp'))!;
+      const payload = JSON.stringify({
+        binding: customMcpConnectionBinding({ transport: 'http', url: 'https://new.example', headers: {} }),
+        action: 'write',
+        token: 'staged-token',
+      });
+      fs.writeFileSync(path.join(directory, `${pendingScoped}.enc`), Buffer.from(payload).toString('base64'));
+      expect(() => readCustomMcpTokenCommitted('restart-mcp')).toThrow('MCP_TOKEN_PROMOTION_FAILED');
+      fs.rmSync(path.join(directory, `${pendingScoped}.enc`));
+      expect(readCustomMcpTokenCommitted('restart-mcp')).toBe(null);
+    } finally {
+      Object.assign(sessionState, previousSession); Object.assign(electronState, previousElectron);
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('blocks recovery when an existing pending record cannot be read', () => {
+    const previousSession = { ...sessionState };
+    const previousElectron = { ...electronState };
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-mcp-token-unreadable-'));
+    const encryptSpy = vi.spyOn(safeStorage, 'encryptString').mockImplementation(value => Buffer.from(value));
+    const decryptSpy = vi.spyOn(safeStorage, 'decryptString').mockImplementation(value => value.toString('utf8'));
+    try {
+      sessionState.mode = 'cloud'; sessionState.dataOwnerId = 'owner-a';
+      electronState.userData = root; electronState.encryptionAvailable = true;
+      const directory = path.join(root, 'safe-storage');
+      fs.mkdirSync(directory);
+      const config = { id: 'test-mcp', transport: 'http' as const, url: 'https://mcp.example', headers: {} };
+      const mutation = captureCustomMcpTokenMutation('test-mcp', customMcpConnectionBinding(config))!;
+      const tx = mutation.write('new-token')!;
+      const renameSpy = vi.spyOn(fs, 'renameSync').mockImplementation(() => {
+        throw new Error('disk full');
+      });
+      expect(() => tx.commit()).toThrow('MCP_TOKEN_PROMOTION_FAILED');
+      renameSpy.mockRestore();
+      electronState.encryptionAvailable = false;
+      expect(() => resolvePendingCustomMcpTokens([config])).toThrow('MCP_TOKEN_PROMOTION_FAILED');
+      electronState.encryptionAvailable = true;
+      resolvePendingCustomMcpTokens([config]);
+      const target = path.join(directory, `${resolveOwnerScopedSecretStorageKey(customMcpSecretStorageKey('test-mcp'))}.enc`);
+      expect(fs.readFileSync(target, 'utf8')).toBe(Buffer.from('new-token').toString('base64'));
+    } finally {
+      releaseCommittedCustomMcpTokenOverrides();
+      encryptSpy.mockRestore(); decryptSpy.mockRestore();
+      Object.assign(sessionState, previousSession); Object.assign(electronState, previousElectron);
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('ignores a stale backup after a successful same-binding retry commit', () => {
+    const previousSession = { ...sessionState };
+    const previousElectron = { ...electronState };
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-mcp-token-stale-backup-'));
+    const encryptSpy = vi.spyOn(safeStorage, 'encryptString').mockImplementation(value => Buffer.from(value));
+    const decryptSpy = vi.spyOn(safeStorage, 'decryptString').mockImplementation(value => value.toString('utf8'));
+    try {
+      sessionState.mode = 'cloud'; sessionState.dataOwnerId = 'owner-a';
+      electronState.userData = root; electronState.encryptionAvailable = true;
+      const directory = path.join(root, 'safe-storage');
+      fs.mkdirSync(directory);
+      const logical = customMcpSecretStorageKey('test-mcp');
+      const target = path.join(directory, `${resolveOwnerScopedSecretStorageKey(logical)}.enc`);
+      fs.writeFileSync(target, Buffer.from('old-token').toString('base64'));
+      const config = { id: 'test-mcp', transport: 'http' as const, url: 'https://mcp.example', headers: {} };
+      const binding = customMcpConnectionBinding(config);
+      const mutationA = captureCustomMcpTokenMutation('test-mcp', binding)!;
+      const txA = mutationA.write('first-token')!;
+      const renameSpy = vi.spyOn(fs, 'renameSync').mockImplementation(() => {
+        throw new Error('disk full');
+      });
+      expect(() => txA.commit()).toThrow('MCP_TOKEN_PROMOTION_FAILED');
+      renameSpy.mockRestore();
+      const mutationB = captureCustomMcpTokenMutation('test-mcp', binding)!;
+      const txB = mutationB.write('latest-token')!;
+      const backupPath = path.join(directory, `${resolveOwnerScopedSecretStorageKey(customMcpPendingBackupStorageKey('test-mcp'))}.enc`);
+      const realUnlink = fs.unlinkSync;
+      const unlinkSpy = vi.spyOn(fs, 'unlinkSync').mockImplementation((entry) => {
+        if (String(entry) === backupPath) throw Object.assign(new Error('locked'), { code: 'EACCES' });
+        return realUnlink(entry);
+      });
+      try {
+        txB.commit();
+      } finally {
+        unlinkSpy.mockRestore();
+      }
+      expect(fs.readFileSync(target, 'utf8')).toBe(Buffer.from('latest-token').toString('base64'));
+      expect(fs.existsSync(backupPath)).toBe(true);
+      resolvePendingCustomMcpTokens([config]);
+      expect(fs.readFileSync(target, 'utf8')).toBe(Buffer.from('latest-token').toString('base64'));
+      expect(fs.existsSync(backupPath)).toBe(false);
+    } finally {
+      releaseCommittedCustomMcpTokenOverrides();
+      encryptSpy.mockRestore(); decryptSpy.mockRestore();
+      Object.assign(sessionState, previousSession); Object.assign(electronState, previousElectron);
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('clears the active mutation when pending cleanup throws', () => {
+    const previousSession = { ...sessionState };
+    const previousElectron = { ...electronState };
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-mcp-token-cleanup-'));
+    const encryptSpy = vi.spyOn(safeStorage, 'encryptString').mockImplementation(value => Buffer.from(value));
+    const decryptSpy = vi.spyOn(safeStorage, 'decryptString').mockImplementation(value => value.toString('utf8'));
+    try {
+      sessionState.mode = 'cloud'; sessionState.dataOwnerId = 'owner-a';
+      electronState.userData = root; electronState.encryptionAvailable = true;
+      const directory = path.join(root, 'safe-storage');
+      fs.mkdirSync(directory);
+      const config = { id: 'test-mcp', transport: 'http' as const, url: 'https://mcp.example', headers: {} };
+      const mutation = captureCustomMcpTokenMutation('test-mcp', customMcpConnectionBinding(config))!;
+      const tx = mutation.write('new-token')!;
+      const realUnlink = fs.unlinkSync;
+      const unlinkSpy = vi.spyOn(fs, 'unlinkSync').mockImplementation((entry) => {
+        if (String(entry).includes('mcp_pending_')) throw Object.assign(new Error('locked'), { code: 'EACCES' });
+        return realUnlink(entry);
+      });
+      try {
+        expect(() => tx.commit()).toThrow();
+      } finally {
+        unlinkSpy.mockRestore();
+      }
+      resolvePendingCustomMcpTokens([config]);
+      expect(readCustomMcpTokenCommitted('test-mcp')).toBe('new-token');
+      releaseCommittedCustomMcpTokenOverrides();
+      expect(readCustomMcpToken('test-mcp')).toBe('new-token');
+    } finally {
+      releaseCommittedCustomMcpTokenOverrides();
+      encryptSpy.mockRestore(); decryptSpy.mockRestore();
+      Object.assign(sessionState, previousSession); Object.assign(electronState, previousElectron);
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('fails commit when the staged token cannot be promoted', () => {
+    const previousSession = { ...sessionState };
+    const previousElectron = { ...electronState };
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-mcp-token-promote-'));
+    const encryptSpy = vi.spyOn(safeStorage, 'encryptString').mockImplementation(value => Buffer.from(value));
+    const decryptSpy = vi.spyOn(safeStorage, 'decryptString').mockImplementation(value => value.toString('utf8'));
+    try {
+      sessionState.mode = 'cloud'; sessionState.dataOwnerId = 'owner-a';
+      electronState.userData = root; electronState.encryptionAvailable = true;
+      const directory = path.join(root, 'safe-storage');
+      fs.mkdirSync(directory);
+      const logical = customMcpSecretStorageKey('test-mcp');
+      const target = path.join(directory, `${resolveOwnerScopedSecretStorageKey(logical)}.enc`);
+      fs.writeFileSync(target, Buffer.from('old-token').toString('base64'));
+      const config = { id: 'test-mcp', transport: 'http' as const, url: 'https://mcp.example', headers: {} };
+      const mutation = captureCustomMcpTokenMutation('test-mcp', customMcpConnectionBinding(config))!;
+      const tx = mutation.write('new-token')!;
+      const renameSpy = vi.spyOn(fs, 'renameSync').mockImplementation(() => {
+        throw new Error('disk full');
+      });
+      expect(() => tx.commit()).toThrow('MCP_TOKEN_PROMOTION_FAILED');
+      expect(() => readCustomMcpTokenCommitted('test-mcp')).toThrow('MCP_TOKEN_PROMOTION_FAILED');
+      expect(() => resolvePendingCustomMcpTokens([config])).toThrow('MCP_TOKEN_PROMOTION_FAILED');
+      renameSpy.mockRestore();
+      expect(readCustomMcpToken('test-mcp')).toBe('old-token');
+      resolvePendingCustomMcpTokens([config]);
+      expect(fs.readFileSync(target, 'utf8')).toBe(Buffer.from('new-token').toString('base64'));
+      expect(readCustomMcpTokenCommitted('test-mcp')).toBe('new-token');
+      releaseCommittedCustomMcpTokenOverrides();
+    } finally {
+      releaseCommittedCustomMcpTokenOverrides();
+      encryptSpy.mockRestore(); decryptSpy.mockRestore();
+      Object.assign(sessionState, previousSession); Object.assign(electronState, previousElectron);
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps the guarded token visible when rollback restoration fails', () => {
+    const previousSession = { ...sessionState };
+    const previousElectron = { ...electronState };
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-mcp-rollback-restore-'));
+    const encryptSpy = vi.spyOn(safeStorage, 'encryptString').mockImplementation(value => Buffer.from(value));
+    const decryptSpy = vi.spyOn(safeStorage, 'decryptString').mockImplementation(value => value.toString('utf8'));
+    try {
+      sessionState.mode = 'cloud'; sessionState.dataOwnerId = 'owner-a';
+      electronState.userData = root; electronState.encryptionAvailable = true;
+      const directory = path.join(root, 'safe-storage');
+      fs.mkdirSync(directory);
+      const logical = customMcpSecretStorageKey('test-mcp');
+      const target = path.join(directory, `${resolveOwnerScopedSecretStorageKey(logical)}.enc`);
+      fs.writeFileSync(target, Buffer.from('old-token').toString('base64'));
+      const mutation = captureCustomMcpTokenMutation('test-mcp')!;
+      const writeTx = mutation.write('new-token')!;
+      expect(readCustomMcpToken('test-mcp')).toBe('old-token');
+      const renameSpy = vi.spyOn(fs, 'renameSync').mockImplementation(() => {
+        throw new Error('restore failed');
+      });
+      writeTx.rollback();
+      renameSpy.mockRestore();
+      expect(readCustomMcpToken('test-mcp')).toBe('old-token');
+      expect(readCustomMcpTokenCommitted('test-mcp')).toBe('old-token');
+    } finally {
+      encryptSpy.mockRestore(); decryptSpy.mockRestore();
+      Object.assign(sessionState, previousSession); Object.assign(electronState, previousElectron);
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('restores the captured owner token when the owner changes before rollback', () => {
+    const previousSession = { ...sessionState };
+    const previousElectron = { ...electronState };
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-mcp-rollback-owner-'));
+    const encryptSpy = vi.spyOn(safeStorage, 'encryptString').mockImplementation(value => Buffer.from(value));
+    const decryptSpy = vi.spyOn(safeStorage, 'decryptString').mockImplementation(value => value.toString('utf8'));
+    try {
+      sessionState.mode = 'cloud'; sessionState.dataOwnerId = 'owner-a';
+      electronState.userData = root; electronState.encryptionAvailable = true;
+      const directory = path.join(root, 'safe-storage');
+      fs.mkdirSync(directory);
+      const logical = customMcpSecretStorageKey('test-mcp');
+      const target = path.join(directory, `${resolveOwnerScopedSecretStorageKey(logical)}.enc`);
+      const old = Buffer.from('old-token').toString('base64');
+      fs.writeFileSync(target, old);
+      const mutation = captureCustomMcpTokenMutation('test-mcp')!;
+      const transaction = mutation.write('new-token')!;
+      expect(readCustomMcpToken('test-mcp')).toBe('old-token');
+      sessionState.dataOwnerId = 'owner-b';
+      transaction.rollback();
+      expect(fs.readFileSync(target, 'utf8')).toBe(old);
+      sessionState.dataOwnerId = 'owner-a';
+      expect(readCustomMcpToken('test-mcp')).toBe('old-token');
+      expect(readCustomMcpTokenCommitted('test-mcp')).toBe('old-token');
+    } finally {
+      encryptSpy.mockRestore(); decryptSpy.mockRestore();
+      Object.assign(sessionState, previousSession); Object.assign(electronState, previousElectron);
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('restores a removed token when the owner changes before rollback', () => {
+    const previousSession = { ...sessionState };
+    const previousElectron = { ...electronState };
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-mcp-rollback-remove-owner-'));
+    try {
+      sessionState.mode = 'cloud'; sessionState.dataOwnerId = 'owner-a';
+      electronState.userData = root; electronState.encryptionAvailable = true;
+      const directory = path.join(root, 'safe-storage');
+      fs.mkdirSync(directory);
+      const logical = customMcpSecretStorageKey('test-mcp');
+      const target = path.join(directory, `${resolveOwnerScopedSecretStorageKey(logical)}.enc`);
+      fs.writeFileSync(target, 'old-A-ciphertext');
+      const mutation = captureCustomMcpTokenMutation('test-mcp')!;
+      const transaction = mutation.remove()!;
+      expect(readCustomMcpToken('test-mcp')).toBe(null);
+      expect(fs.readFileSync(target, 'utf8')).toBe('old-A-ciphertext');
+      sessionState.dataOwnerId = 'owner-b';
+      transaction.rollback();
+      expect(fs.readFileSync(target, 'utf8')).toBe('old-A-ciphertext');
+    } finally {
+      Object.assign(sessionState, previousSession); Object.assign(electronState, previousElectron);
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
 
   it('replaces only the active owner slot after writing ciphertext, with private file permissions', () => {
     const previousSession = { ...sessionState };

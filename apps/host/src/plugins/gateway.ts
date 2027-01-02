@@ -36,13 +36,23 @@ import { createAnswerPluginCall, type AnswerPluginCallPorts } from '../../../des
 import { extractIpcError } from '../../../desktop/src/shared/ipcError.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { createLogger } from '../../../desktop/src/main/logger.js';
+import { removeCustomMcpToken as removeCustomMcpTokenMutation, writeCustomMcpToken as writeCustomMcpTokenMutation } from './customMcpTokenMutation.js';
 import { createMcpAppRevisionKeyStore } from '../../../desktop/src/main/secrets/mcpAppRevisionKeyCore.js';
-import { MCP_APP_REVISION_KEY_STORAGE_KEY, customMcpSecretStorageKey } from '../../../desktop/src/shared/providerSecrets.js';
+import {
+  MCP_APP_REVISION_KEY_STORAGE_KEY,
+  customMcpPendingBackupStorageKey,
+  customMcpPendingStorageKey,
+  customMcpSecretStorageKey,
+} from '../../../desktop/src/shared/providerSecrets.js';
 import { createCustomMcpStore } from '../../../desktop/src/main/maker-host/custom-mcp-store.js';
 import { createCustomMcpRegistry } from '../../../desktop/src/main/mcp-integrations/custom-mcp-registry.js';
 import { appServerRevision } from '../../../desktop/src/main/mcp-apps/host.js';
 import { createAppServerProxyFactory } from '../../../desktop/src/main/mcp-apps/serverProxy.js';
-import type { CustomMcpConfig, CustomMcpInitializeIssue } from '../../../desktop/src/shared/customMcp.js';
+import {
+  customMcpConnectionBinding,
+  type CustomMcpConfig,
+  type CustomMcpInitializeIssue,
+} from '../../../desktop/src/shared/customMcp.js';
 import { createHostCustomMcpOAuth } from './custom-mcp-oauth.js';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import { getSessionFsSnapshot } from '../../../desktop/src/main/localDb/sessionFsSnapshot.js';
@@ -79,6 +89,8 @@ interface GatewayOptions {
     read(key: string): string | null;
     write?(key: string, value: string, assertCommit?: () => void): void;
     remove?(key: string, assertCommit?: () => void): void;
+    readCiphertext?(key: string): string | null;
+    writeCiphertext?(key: string, ciphertext: string, assertCommit?: () => void): void;
   };
   openExternal?(url: string): Promise<void>;
   onProfileHold?(listener: () => void): () => void;
@@ -218,9 +230,175 @@ export function createHostPluginGateway(options: GatewayOptions) {
     canUpgradeLegacyHeaders: () => options.isProfileHeld?.() !== true,
     assertWritable: options.assertWritable,
   });
+  const customMcpOwnerPrefix = `owner_${dataOwnerStorageKey(options.ownerId)}_`;
+  const customMcpTokenKey = (id: string) =>
+    `${customMcpOwnerPrefix}${customMcpSecretStorageKey(id)}`;
+  const customMcpTokenPendingKey = (id: string) =>
+    `${customMcpOwnerPrefix}${customMcpPendingStorageKey(id)}`;
+  const customMcpTokenBackupKey = (id: string) =>
+    `${customMcpOwnerPrefix}${customMcpPendingBackupStorageKey(id)}`;
+  const customMcpTokenReadOverrides = new Map<string, {
+    value: string | null;
+    committedValue: string | null;
+    committed: boolean;
+  }>();
+  const releaseCommittedCustomMcpTokenOverrides = () => {
+    for (const [key, override] of customMcpTokenReadOverrides) {
+      if (override.committed) customMcpTokenReadOverrides.delete(key);
+    }
+  };
+  const customMcpTokenLog = createLogger('host-custom-mcp-token');
+  const customMcpTokenLogAt = new Map<string, number>();
+  const logCustomMcpTokenFailure = (operation: 'write' | 'remove', stage: string, reason: string) => {
+    const logKey = `${operation}:${stage}:${reason}`;
+    const now = Date.now();
+    if (now - (customMcpTokenLogAt.get(logKey) ?? 0) < 60_000) return;
+    customMcpTokenLogAt.set(logKey, now);
+    customMcpTokenLog.warn('custom mcp token mutation failed', { operation, stage, reason });
+  };
+  type PendingCustomMcpToken = {
+    binding: string | null;
+    action: 'write';
+    token: string;
+  } | {
+    binding: string | null;
+    action: 'remove';
+  };
+  const activeCustomMcpTokenMutations = new Set<string>();
+  const readPendingRecord = (storageKey: string, strict = false): PendingCustomMcpToken | null => {
+    let raw: string | null;
+    try {
+      raw = options.credentials.read(storageKey);
+    } catch {
+      if (strict) {
+        logCustomMcpTokenFailure('remove', 'pending', 'read_failed');
+        throw new Error('MCP_TOKEN_PROMOTION_FAILED');
+      }
+      return null;
+    }
+    if (!raw) return null;
+    try {
+      const parsed = JSON.parse(raw) as Partial<PendingCustomMcpToken> | null;
+      if (!parsed || (parsed.binding !== null && typeof parsed.binding !== 'string')) {
+        if (strict) throw new Error('MCP_TOKEN_PROMOTION_FAILED');
+        return null;
+      }
+      const binding = parsed.binding ?? null;
+      if (parsed.action === 'remove') return { binding, action: 'remove' };
+      if (parsed.action === 'write' && typeof parsed.token === 'string') {
+        return { binding, action: 'write', token: parsed.token };
+      }
+      if (strict) throw new Error('MCP_TOKEN_PROMOTION_FAILED');
+      return null;
+    } catch {
+      if (strict) {
+        logCustomMcpTokenFailure('remove', 'pending', 'parse_failed');
+        throw new Error('MCP_TOKEN_PROMOTION_FAILED');
+      }
+      return null;
+    }
+  };
+  const dropPendingRecord = (storageKey: string): boolean => {
+    try {
+      options.credentials.remove?.(storageKey);
+      return true;
+    } catch {
+      logCustomMcpTokenFailure('remove', 'pending', 'remove_failed');
+      return false;
+    }
+  };
+  const readRawCredential = (storageKey: string): string | null => {
+    if (options.credentials.readCiphertext) return options.credentials.readCiphertext(storageKey);
+    const value = options.credentials.read(storageKey);
+    return value === null ? null : options.credentials.encrypt(value);
+  };
+  const writeRawCredential = (storageKey: string, raw: string): void => {
+    if (options.credentials.writeCiphertext) {
+      options.credentials.writeCiphertext(storageKey, raw);
+      return;
+    }
+    if (!options.credentials.write) throw new Error('credential write unavailable');
+    options.credentials.write(storageKey, options.credentials.decrypt(raw));
+  };
+  const credentialExists = (storageKey: string): boolean => {
+    try {
+      return readRawCredential(storageKey) !== null;
+    } catch {
+      return true;
+    }
+  };
+  const tokenMutationDeps = () => ({
+    credentials: options.credentials,
+    assertCurrent: () => runtime.assertCurrent(),
+    assertWritable: options.assertWritable,
+    onFailure: logCustomMcpTokenFailure,
+  });
+  const applyCustomMcpTokenPayload = (key: string, pending: PendingCustomMcpToken): boolean => {
+    const rollback = pending.action === 'write'
+      ? writeCustomMcpTokenMutation(tokenMutationDeps(), key, pending.token)
+      : removeCustomMcpTokenMutation(tokenMutationDeps(), key);
+    return Boolean(rollback);
+  };
+  const applyPendingCustomMcpToken = (id: string): boolean => {
+    const pending = readPendingRecord(customMcpTokenPendingKey(id));
+    if (!pending) return false;
+    const key = customMcpTokenKey(id);
+    if (!applyCustomMcpTokenPayload(key, pending)) return false;
+    if (dropPendingRecord(customMcpTokenPendingKey(id))) {
+      dropPendingRecord(customMcpTokenBackupKey(id));
+    }
+    return true;
+  };
+  const resolvePendingCustomMcpTokens = (configs: readonly CustomMcpConfig[]): void => {
+    for (const config of configs) {
+      const key = customMcpTokenKey(config.id);
+      if (activeCustomMcpTokenMutations.has(key)) continue;
+      const binding = customMcpConnectionBinding(config);
+      const pending = readPendingRecord(customMcpTokenPendingKey(config.id), true);
+      const backupExists = credentialExists(customMcpTokenBackupKey(config.id));
+      if (!pending) {
+        if (backupExists && !dropPendingRecord(customMcpTokenBackupKey(config.id))) {
+          throw new Error('MCP_TOKEN_PROMOTION_FAILED');
+        }
+        continue;
+      }
+      const backup = backupExists ? readPendingRecord(customMcpTokenBackupKey(config.id), true) : null;
+      if (backupExists && !backup) throw new Error('MCP_TOKEN_PROMOTION_FAILED');
+      const chosen = pending.binding === binding
+        ? pending
+        : backup && backup.binding === binding ? backup : null;
+      if (!chosen) throw new Error('MCP_TOKEN_PROMOTION_FAILED');
+      if (!applyCustomMcpTokenPayload(key, chosen)) throw new Error('MCP_TOKEN_PROMOTION_FAILED');
+      if (!dropPendingRecord(customMcpTokenPendingKey(config.id))) throw new Error('MCP_TOKEN_PROMOTION_FAILED');
+      if (backupExists && !dropPendingRecord(customMcpTokenBackupKey(config.id))) {
+        throw new Error('MCP_TOKEN_PROMOTION_FAILED');
+      }
+      const override = customMcpTokenReadOverrides.get(key);
+      if (override) {
+        override.committed = true;
+        override.committedValue = chosen.action === 'write' ? chosen.token : null;
+      }
+    }
+  };
   const readCustomMcpToken = (id: string) => {
     runtime.assertCurrent();
-    return options.credentials.read(`owner_${dataOwnerStorageKey(options.ownerId)}_${customMcpSecretStorageKey(id)}`);
+    const key = customMcpTokenKey(id);
+    if (customMcpTokenReadOverrides.has(key)) return customMcpTokenReadOverrides.get(key)?.value ?? null;
+    return options.credentials.read(key);
+  };
+  const readCustomMcpTokenCommitted = (id: string): string | null => {
+    runtime.assertCurrent();
+    const key = customMcpTokenKey(id);
+    const override = customMcpTokenReadOverrides.get(key);
+    if (override) {
+      if (override.committed) return override.committedValue;
+      if (!activeCustomMcpTokenMutations.has(key)) throw new Error('MCP_TOKEN_PROMOTION_FAILED');
+      return override.value;
+    }
+    if (credentialExists(customMcpTokenPendingKey(id)) || credentialExists(customMcpTokenBackupKey(id))) {
+      throw new Error('MCP_TOKEN_PROMOTION_FAILED');
+    }
+    return readCustomMcpToken(id);
   };
   const assertWritable = () => {
     runtime.assertCurrent();
@@ -245,6 +423,7 @@ export function createHostPluginGateway(options: GatewayOptions) {
     ownerId: options.ownerId,
     credentials: options.credentials,
     readCustomMcpToken,
+    readCommittedToken: readCustomMcpTokenCommitted,
     getCustomMcpServer: (id) => customStore.getCustomMcpServer(id),
     openExternal: options.openExternal,
     isCurrent: () => runtime.current() && Boolean(database && database === getCurrentDbClientSnapshot()),
@@ -262,6 +441,8 @@ export function createHostPluginGateway(options: GatewayOptions) {
     },
     oauth: customOAuth.oauthFor,
     readCustomMcpToken,
+    resolvePendingMcpTokens: resolvePendingCustomMcpTokens,
+    onProvidersRefreshed: releaseCommittedCustomMcpTokenOverrides,
     createAppServerProxy: createAppServerProxyFactory({
       ...apps,
       reportInitialize(owner, registration, id, revision, issue) {
@@ -502,9 +683,13 @@ export function createHostPluginGateway(options: GatewayOptions) {
         options.maintenance?.assertAccepting();
         return trackGatewayOp(() => customStore.createCustomMcpServer(config, undefined, admit));
       },
-      updateCustomMcpServer: (id: string, config: Parameters<typeof customStore.updateCustomMcpServer>[1]) => {
+      updateCustomMcpServer: (
+        id: string,
+        config: Parameters<typeof customStore.updateCustomMcpServer>[1],
+        beforeCommit?: () => void | Promise<void>,
+      ) => {
         options.maintenance?.assertAccepting();
-        return trackGatewayOp(() => customStore.updateCustomMcpServer(id, config));
+        return trackGatewayOp(() => customStore.updateCustomMcpServer(id, config, undefined, beforeCommit));
       },
       deleteCustomMcpServer: (id: string) => {
         options.maintenance?.assertAccepting();
@@ -512,6 +697,137 @@ export function createHostPluginGateway(options: GatewayOptions) {
       },
       refreshCustomMcpProviders: () => trackGatewayOp(() => custom.refreshCustomMcpProviders()),
       readCustomMcpToken,
+      hasPendingCustomMcpToken: (id: string) => credentialExists(customMcpTokenPendingKey(id)) || credentialExists(customMcpTokenBackupKey(id)),
+      clearCustomMcpTokenState: (id: string) => {
+        const key = customMcpTokenKey(id);
+        const override = customMcpTokenReadOverrides.get(key);
+        if (override) {
+          customMcpTokenReadOverrides.set(key, {
+            value: override.value,
+            committedValue: override.value,
+            committed: true,
+          });
+        }
+        dropPendingRecord(customMcpTokenPendingKey(id));
+        dropPendingRecord(customMcpTokenBackupKey(id));
+      },
+      writeCustomMcpToken: (id: string, token: string, binding?: string) => {
+        const key = customMcpTokenKey(id);
+        let previousReadable: string | null = null;
+        try {
+          previousReadable = readCustomMcpToken(id);
+        } catch {
+          previousReadable = null;
+        }
+        const previousOverride = customMcpTokenReadOverrides.get(key);
+        const trimmed = token.trim();
+        customMcpTokenReadOverrides.set(key, {
+          value: previousReadable,
+          committedValue: trimmed,
+          committed: false,
+        });
+        try {
+          if (credentialExists(customMcpTokenBackupKey(id))) throw new Error('pending backup exists');
+          const previousRaw = readRawCredential(customMcpTokenPendingKey(id));
+          if (previousRaw !== null) writeRawCredential(customMcpTokenBackupKey(id), previousRaw);
+          else dropPendingRecord(customMcpTokenBackupKey(id));
+        } catch {
+          logCustomMcpTokenFailure('write', 'pending-backup', 'write_failed');
+          if (previousOverride) customMcpTokenReadOverrides.set(key, previousOverride);
+          else customMcpTokenReadOverrides.delete(key);
+          return null;
+        }
+        const rollbackPending = writeCustomMcpTokenMutation(
+          tokenMutationDeps(),
+          customMcpTokenPendingKey(id),
+          JSON.stringify({ binding: binding ?? null, action: 'write', token: trimmed }),
+        );
+        if (!rollbackPending) {
+          dropPendingRecord(customMcpTokenBackupKey(id));
+          if (previousOverride) customMcpTokenReadOverrides.set(key, previousOverride);
+          else customMcpTokenReadOverrides.delete(key);
+          return null;
+        }
+        activeCustomMcpTokenMutations.add(key);
+        return {
+          commit: () => {
+            let applied = false;
+            try {
+              applied = applyPendingCustomMcpToken(id);
+            } finally {
+              activeCustomMcpTokenMutations.delete(key);
+            }
+            if (!applied) throw new Error('MCP_TOKEN_PROMOTION_FAILED');
+            const override = customMcpTokenReadOverrides.get(key);
+            if (override) override.committed = true;
+          },
+          release: () => {
+            activeCustomMcpTokenMutations.delete(key);
+            const override = customMcpTokenReadOverrides.get(key);
+            if (override?.committed) customMcpTokenReadOverrides.delete(key);
+          },
+          rollback: () => {
+            activeCustomMcpTokenMutations.delete(key);
+            if (!rollbackPending()) return;
+            dropPendingRecord(customMcpTokenBackupKey(id));
+            if (previousOverride) customMcpTokenReadOverrides.set(key, previousOverride);
+            else customMcpTokenReadOverrides.delete(key);
+          },
+        };
+      },
+      removeCustomMcpToken: (id: string, binding?: string) => {
+        const key = customMcpTokenKey(id);
+        const previousOverride = customMcpTokenReadOverrides.get(key);
+        customMcpTokenReadOverrides.set(key, { value: null, committedValue: null, committed: false });
+        try {
+          if (credentialExists(customMcpTokenBackupKey(id))) throw new Error('pending backup exists');
+          const previousRaw = readRawCredential(customMcpTokenPendingKey(id));
+          if (previousRaw !== null) writeRawCredential(customMcpTokenBackupKey(id), previousRaw);
+          else dropPendingRecord(customMcpTokenBackupKey(id));
+        } catch {
+          logCustomMcpTokenFailure('remove', 'pending-backup', 'write_failed');
+          if (previousOverride) customMcpTokenReadOverrides.set(key, previousOverride);
+          else customMcpTokenReadOverrides.delete(key);
+          return null;
+        }
+        const rollbackPending = writeCustomMcpTokenMutation(
+          tokenMutationDeps(),
+          customMcpTokenPendingKey(id),
+          JSON.stringify({ binding: binding ?? null, action: 'remove' }),
+        );
+        if (!rollbackPending) {
+          dropPendingRecord(customMcpTokenBackupKey(id));
+          if (previousOverride) customMcpTokenReadOverrides.set(key, previousOverride);
+          else customMcpTokenReadOverrides.delete(key);
+          return null;
+        }
+        activeCustomMcpTokenMutations.add(key);
+        return {
+          commit: () => {
+            let applied = false;
+            try {
+              applied = applyPendingCustomMcpToken(id);
+            } finally {
+              activeCustomMcpTokenMutations.delete(key);
+            }
+            if (!applied) throw new Error('MCP_TOKEN_PROMOTION_FAILED');
+            const override = customMcpTokenReadOverrides.get(key);
+            if (override) override.committed = true;
+          },
+          release: () => {
+            activeCustomMcpTokenMutations.delete(key);
+            const override = customMcpTokenReadOverrides.get(key);
+            if (override?.committed) customMcpTokenReadOverrides.delete(key);
+          },
+          rollback: () => {
+            activeCustomMcpTokenMutations.delete(key);
+            if (!rollbackPending()) return;
+            dropPendingRecord(customMcpTokenBackupKey(id));
+            if (previousOverride) customMcpTokenReadOverrides.set(key, previousOverride);
+            else customMcpTokenReadOverrides.delete(key);
+          },
+        };
+      },
       oauthState: (config: CustomMcpConfig) => customOAuth.oauthState(config),
       readInitializeIssue,
       authorizeMcp: (request: Pick<CustomMcpConfig, 'id' | 'url' | 'transport'>, signal?: AbortSignal) => {

@@ -1950,6 +1950,9 @@ import {
   readCustomProviderKeyForMutation,
   removeCustomProviderHeaders,
   removeCustomProviderKey,
+  captureCustomMcpTokenMutation,
+  hasPendingCustomMcpToken,
+  clearCustomMcpTokenState,
   storeCustomMcpToken,
   storeCustomProviderHeaders,
   storeCustomProviderKey,
@@ -10826,6 +10829,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     getReservedMcpIds: () => getBuiltinMcpServerNames(),
     invalidateCodex: refreshMcpHarnesses,
     storeMcpToken: storeCustomMcpToken,
+    captureMcpTokenMutation: captureCustomMcpTokenMutation,
+    hasPendingMcpToken: hasPendingCustomMcpToken,
+    clearMcpTokenState: clearCustomMcpTokenState,
+    captureOwnerCurrent: () => {
+      const ownerKey = activeOwnerScopeKey();
+      return () => !isAppSessionBoundaryPending() && activeOwnerScopeKey() === ownerKey;
+    },
   });
   const handleClaudeAutoClassifierUnavailable = createClaudeAutoPermissionFallbackCoordinator({
     getSession: (sessionId) => maker.getSession(sessionId),

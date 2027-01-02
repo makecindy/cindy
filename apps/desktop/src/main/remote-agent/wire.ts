@@ -240,6 +240,7 @@ export interface RemoteAgentOpenPayload {
   importFiles?: RemoteAgentWireImportFile[];
   personal: RemoteAgentWirePersonal;
   mcpServers: string[];
+  mcpServerStartupTimeouts?: Record<string, number>;
 }
 
 export const ANCESTOR_INSTRUCTION_FILES = ['CLAUDE.md', 'CLAUDE.local.md', 'AGENTS.md', 'AGENTS.override.md'] as const;
@@ -453,7 +454,17 @@ export function decodeOpenPayload(value: unknown): RemoteAgentOpenPayload {
     ...decodeImportFiles(value.importFiles),
     personal: decodePersonal(value.personal),
     mcpServers: (stringArray(value.mcpServers, 128) ?? []).filter((name) => /^[a-z0-9_-]{1,64}$/i.test(name)),
+    ...(decodeMcpServerStartupTimeouts(value.mcpServerStartupTimeouts)
+      ? { mcpServerStartupTimeouts: decodeMcpServerStartupTimeouts(value.mcpServerStartupTimeouts) } : {}),
   };
+}
+
+function decodeMcpServerStartupTimeouts(value: unknown): Record<string, number> | undefined {
+  if (!isRecord(value)) return undefined;
+  const entries = Object.entries(value).filter((entry): entry is [string, number] =>
+    /^[a-z0-9_-]{1,64}$/i.test(entry[0])
+    && typeof entry[1] === 'number' && Number.isInteger(entry[1]) && entry[1] > 0 && entry[1] <= 60_000);
+  return entries.length > 0 ? Object.fromEntries(entries) : undefined;
 }
 
 export function isSafeImportPath(relative: string): boolean {

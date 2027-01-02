@@ -491,6 +491,8 @@ function assertRemotePiContextProfileAvailable(
 const PI_IMAGE_INPUT_UNSUPPORTED_CODE = 'PI_IMAGE_INPUT_UNSUPPORTED';
 const PI_COMPACT_TIMEOUT_MS = 600_000;
 const PI_RESUME_TIMEOUT_MS = 60_000;
+const PI_STARTUP_READY_TIMEOUT_MS = 120_000;
+const PI_MCP_SYNC_TIMEOUT_MS = 90_000;
 const PI_PROMPT_ACCEPTANCE_TIMEOUT_MS = PI_COMPACT_TIMEOUT_MS;
 const PI_PROMPT_ACCEPTANCE_PROGRESS_EVENTS = new Set([
   'compaction_start',
@@ -2571,6 +2573,18 @@ export class PiAgent extends BaseAgent {
     const imQuery = readOnlyTools && !reviewMode && !opts.botRuntimeProfile && !remote && !hosted && !opts[LOCAL_AGENT_CLIENT]
       ? opts.imProjectQuery : undefined;
     const imQueryTools = imQuery?.snapshot ? 'snapshot' : imQuery?.invoke ? '1' : '';
+    const imQueryAllowedMcpNames = imQuery?.allowGroupHistory === false
+      ? ['cindy_memory', 'cindy']
+      : ['cindy_group_history', 'cindy_memory', 'cindy'];
+    const allowImLazyCustomMcp = imQuery?.imLazyWorktree === true && !imQuery.snapshot;
+    const selectMcpProviders = (providers: NonNullable<AgentDeps['mcpProviders']>) => (
+      imQuery
+        ? providers.filter(
+            p => imQueryAllowedMcpNames.includes(p.name) || (allowImLazyCustomMcp && p.remoteCustomMcp === true),
+          )
+        : hardReadOnly ? [] : providers
+    );
+    const currentMcpProviders = () => selectMcpProviders(this.deps.mcpProviders ?? []);
     const filesystemReadTools = ['read', 'grep', 'find', 'ls'];
     const snapshotHiddenTools = imQuery?.snapshot ? new Set(filesystemReadTools) : undefined;
     const readOnlyToolNames = [
@@ -3672,7 +3686,7 @@ export class PiAgent extends BaseAgent {
         vendorOptions: vendorOpts,
         sessionId: opts.sessionId,
       };
-      for (const provider of this.deps.mcpProviders ?? []) {
+      for (const provider of currentMcpProviders()) {
         const fp = provider.getConfigFingerprint?.(ctx);
         if (fp !== undefined && !out.has(provider.name)) out.set(provider.name, fp);
       }
@@ -3697,8 +3711,9 @@ export class PiAgent extends BaseAgent {
     } else if (!reviewMode && !remoteSkipMcpBridge && this.deps.preparePiExtraSpawnConfig) {
       try {
         const extra = await this.deps.preparePiExtraSpawnConfig(
-          this.deps.mcpProviders ?? [],
+          currentMcpProviders(),
           {
+          resolveMcpProviders: currentMcpProviders,
           sessionId: opts.sessionId,
           ...(opts.sessionInstanceId ? { sessionInstanceId: opts.sessionInstanceId } : {}),
           workingDir: opts.workingDir,
@@ -6923,7 +6938,7 @@ export class PiAgent extends BaseAgent {
           const switched = await proc.request({
             type: 'switch_session',
             sessionPath: opts.resumeSessionId,
-          }, { timeoutMs: PI_RESUME_TIMEOUT_MS });
+          }, { timeoutMs: PI_STARTUP_READY_TIMEOUT_MS });
           if (!switched.success) {
             if (opts.vendorOptions?._cindyRequireNativeResume === true) {
               throw new Error(`Native Pi history could not be restored: ${switched.error ?? 'switch_session failed'}`);
@@ -6947,7 +6962,7 @@ export class PiAgent extends BaseAgent {
       }
 
       if (runtimeCaptureStage === 'switch_session') {
-        const restored = await proc.request({ type: 'get_state' });
+        const restored = await proc.request({ type: 'get_state' }, { timeoutMs: PI_STARTUP_READY_TIMEOUT_MS });
         const restoredModel = restored.success
           ? (restored.data as { model?: { provider?: unknown; id?: unknown } | null } | undefined)?.model
           : undefined;
@@ -6960,7 +6975,7 @@ export class PiAgent extends BaseAgent {
             type: 'set_model',
             provider: initialProvider,
             modelId: initialWireModel,
-          });
+          }, { timeoutMs: PI_STARTUP_READY_TIMEOUT_MS });
           if (!reapplied.success) {
             throw new Error(
               `pi failed to reapply the requested model after resume: ${reapplied.error ?? 'unknown'}`,
@@ -6975,7 +6990,7 @@ export class PiAgent extends BaseAgent {
         const resp = await proc.request({
           type: 'set_thinking_level',
           level: 'off',
-        });
+        }, { timeoutMs: PI_STARTUP_READY_TIMEOUT_MS });
         if (!resp.success) {
           this.deps.logger.warn('pi set_thinking_level rejected', { effort: 'off', error: resp.error });
         }
@@ -6983,7 +6998,7 @@ export class PiAgent extends BaseAgent {
         const resp = await proc.request({
           type: 'set_thinking_level',
           level: effortToPiThinkingLevel(initialEffort),
-        });
+        }, { timeoutMs: PI_STARTUP_READY_TIMEOUT_MS });
         if (!resp.success) {
           this.deps.logger.warn('pi set_thinking_level rejected', {
             effort: initialEffort,
@@ -6995,7 +7010,7 @@ export class PiAgent extends BaseAgent {
       }
 
       {
-        const resp = await proc.request({ type: 'set_auto_compaction', enabled: true });
+        const resp = await proc.request({ type: 'set_auto_compaction', enabled: true }, { timeoutMs: PI_STARTUP_READY_TIMEOUT_MS });
         if (!resp.success) {
           throw new Error(
             `pi set_auto_compaction failed: ${resp.error ?? 'unknown'} — refusing to start without native auto-compaction`,
@@ -7003,7 +7018,7 @@ export class PiAgent extends BaseAgent {
         }
       }
 
-      const state = await proc.request({ type: 'get_state' });
+      const state = await proc.request({ type: 'get_state' }, { timeoutMs: PI_STARTUP_READY_TIMEOUT_MS });
       if (typeof state.success !== 'boolean' || !state.success) {
         throw new Error(
           `pi get_state failed (success=${String(state.success)} error=${String(state.error)}) — refusing to start with unknown session state`,
@@ -7175,14 +7190,17 @@ export class PiAgent extends BaseAgent {
       }
       const nonce = randomBytes(24).toString('base64url');
       let timer: ReturnType<typeof setTimeout> | undefined;
-      const ackTimeoutMs = operation === 'mcp-sync' ? 15_000 : 10_000;
+      const ackTimeoutMs = operation === 'mcp-sync' ? PI_MCP_SYNC_TIMEOUT_MS : 10_000;
       const ack = new Promise<{ ok: boolean; code?: string; settings?: unknown }>((resolve) => {
         providerRefreshStages.set(nonce, { nonce, operation, env, aliases, toolRequest, mcpSync,
           acknowledge: (ok, code, settings) => resolve({ ok, code, settings }) });
         timer = setTimeout(() => resolve({ ok: false, code: 'ACK_TIMEOUT' }), ackTimeoutMs);
       });
       try {
-        const response = await proc.request({ type: 'prompt', message: `/cindy-native-provider-refresh ${nonce}` });
+        const response = await proc.request(
+          { type: 'prompt', message: `/cindy-native-provider-refresh ${nonce}` },
+          operation === 'mcp-sync' ? { timeoutMs: PI_MCP_SYNC_TIMEOUT_MS } : undefined,
+        );
         if (!response.success) return { ok: false, code: 'COMMAND_FAILED' };
         const receipt = await ack;
         if (!receipt.ok) return receipt;
@@ -8121,6 +8139,7 @@ export class PiAgent extends BaseAgent {
           return { status: 'unsupported' };
         }
         const buildContext = (previewOnly: boolean, targetVendorOptions: Record<string, unknown>) => ({
+          resolveMcpProviders: currentMcpProviders,
           sessionId: opts.sessionId,
           ...(opts.sessionInstanceId ? { sessionInstanceId: opts.sessionInstanceId } : {}),
           workingDir: opts.workingDir,
@@ -8144,7 +8163,7 @@ export class PiAgent extends BaseAgent {
         };
         const previewVendorOptions = buildProbeVendorOptions();
         const preview = await this.deps.preparePiExtraSpawnConfig(
-          this.deps.mcpProviders ?? [],
+          currentMcpProviders(),
           buildContext(true, previewVendorOptions),
         );
         const previewBridge = preview?.mcpBridge ?? null;
@@ -8176,7 +8195,7 @@ export class PiAgent extends BaseAgent {
           get orcaRemoteLead() { return mutableVendorOptions.orcaRemoteLead; },
         } as Record<string, unknown>;
         const nextExtra = await this.deps.preparePiExtraSpawnConfig(
-          this.deps.mcpProviders ?? [],
+          currentMcpProviders(),
           buildContext(false, nextVendorOptions),
         );
         if (!nextExtra) return { status: 'requires-recycle' };

@@ -93,6 +93,7 @@ export function hostedStartOptions(input: Omit<HostedStartInput, 'kind'>): Start
       tunnelToken: input.tunnel.token,
       ...(input.tunnel.linkActivity ? { linkActivity: input.tunnel.linkActivity } : {}),
       mcpServers: [...input.mcpServers],
+      ...(input.mcpServerStartupTimeouts ? { mcpServerStartupTimeouts: { ...input.mcpServerStartupTimeouts } } : {}),
       mirrorRoot: input.mirrorRoot,
       ...(input.personalInstructions ? { personalInstructions: input.personalInstructions } : {}),
       ...(input.guest ? { guest: true } : {}),

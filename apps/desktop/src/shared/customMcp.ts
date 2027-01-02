@@ -1,7 +1,11 @@
 import type { AgentKind, EngineKind } from '@cindy/maker-core';
 import type { BotModelRoute } from './botModelChain.js';
+import type { StdioMcpConfig } from './stdioMcp.js';
 
-export const MCP_TRANSPORTS = ['http', 'sse'] as const;
+export { isStdioMcpConfig } from './stdioMcp.js';
+export type { StdioMcpConfig } from './stdioMcp.js';
+
+export const MCP_TRANSPORTS = ['http', 'sse', 'stdio'] as const;
 export const MCP_TOOL_SCHEMA_INVALID = 'MCP_TOOL_SCHEMA_INVALID';
 export type McpTransport = (typeof MCP_TRANSPORTS)[number];
 
@@ -21,7 +25,17 @@ export interface CustomMcpConfig {
   transport: McpTransport;
   url: string;
   headers: Record<string, string>;
+  stdio?: StdioMcpConfig;
+  readError?: 'stdio-unreadable';
   headersUnreadable?: boolean;
+}
+
+export function customMcpConnectionBinding(config: Pick<CustomMcpConfig, 'transport' | 'url' | 'headers' | 'stdio'>): string {
+  const headers = Object.entries(config.headers ?? {}).sort(([a], [b]) => a.localeCompare(b));
+  const stdio = config.stdio
+    ? [config.stdio.command, config.stdio.args, Object.entries(config.stdio.env ?? {}).sort(([a], [b]) => a.localeCompare(b))]
+    : null;
+  return JSON.stringify([config.transport, config.url, headers, stdio]);
 }
 
 export interface CustomMcpListContext {

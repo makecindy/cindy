@@ -176,7 +176,7 @@ vi.mock('../rpc-client.js', async (importOriginal) => ({
       knobs.requestOptions.push({ commandType: cmd.type, timeoutMs: options?.timeoutMs });
       if (cmd.type === knobs.timeoutCommand) {
         const { PiRpcRequestTimeoutError } = await importOriginal<typeof import('../rpc-client.js')>();
-        throw new PiRpcRequestTimeoutError(cmd.type, 30_000);
+        throw new PiRpcRequestTimeoutError(cmd.type, options?.timeoutMs ?? 30_000);
       }
       if (cmd.type === 'switch_session') {
         const gate = knobs.switchSessionGate;
@@ -886,9 +886,9 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
         expect(failure.message).not.toContain('AGENTS.md');
         expect(stat).not.toHaveBeenCalled();
       } else {
-        expect(failure.message).toContain('pi rpc timeout after 30000ms: set_auto_compaction');
+        expect(failure.message).toContain('pi rpc timeout after 120000ms: set_auto_compaction');
         if (mode === 'localization-failed') {
-          expect(failure.message).toBe('pi rpc timeout after 30000ms: set_auto_compaction');
+          expect(failure.message).toBe('pi rpc timeout after 120000ms: set_auto_compaction');
         } else {
           expect(failure.message).toMatch(/^\[PI_STARTUP_CLOUD_CONTEXT_FILE\] /);
           expect(failure.message).toContain('AGENTS.md');
@@ -3177,6 +3177,53 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
     }
   });
 
+  it('excludes local stdio MCP providers while an IM round is read-only', async () => {
+    const passed: string[][] = [];
+    const handle = await new PiAgent(buildDeps({
+      mcpProviders: [
+        { name: 'cindy' },
+        { name: 'cindy_group_history' },
+        { name: 'local_custom', remoteCustomMcp: false },
+        { name: 'remote_custom', remoteCustomMcp: true },
+      ],
+      preparePiExtraSpawnConfig: async (providers) => {
+        passed.push(providers.map(provider => provider.name));
+        return { mcpBridge: null, mcpEnv: {} };
+      },
+    })).startSession({
+      ...opts(), readOnlyTools: true, imProjectQuery: { requested: false, imLazyWorktree: true },
+    });
+    try {
+      expect(passed[0]).toEqual(['cindy', 'cindy_group_history', 'remote_custom']);
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it('recomputes read-only IM MCP providers after startup readiness updates them', async () => {
+    const providers = [
+      { name: 'cindy' },
+      { name: 'local_custom', remoteCustomMcp: false },
+      { name: 'remote_custom', remoteCustomMcp: true },
+    ];
+    let resolved: string[] = [];
+    const handle = await new PiAgent(buildDeps({
+      mcpProviders: providers,
+      preparePiExtraSpawnConfig: async (_providers, ctx) => {
+        providers.push({ name: 'recovered_custom', remoteCustomMcp: true });
+        resolved = (ctx?.resolveMcpProviders?.() ?? []).map(provider => provider.name);
+        return { mcpBridge: null, mcpEnv: {} };
+      },
+    })).startSession({
+      ...opts(), readOnlyTools: true, imProjectQuery: { requested: false, imLazyWorktree: true },
+    });
+    try {
+      expect(resolved).toEqual(['cindy', 'remote_custom', 'recovered_custom']);
+    } finally {
+      await handle.close();
+    }
+  });
+
   it('does not surface an aborted gateway error when Host stop beats agent_start', async () => {
     const handle = await new PiAgent(buildDeps()).startSession(opts());
     const events: Array<{ type: string; data?: unknown }> = [];
@@ -3406,7 +3453,7 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
 
     await vi.waitFor(() => expect(knobs.requestOptions).toContainEqual({
       commandType: 'switch_session',
-      timeoutMs: 60_000,
+      timeoutMs: 120_000,
     }));
     expect(startupSettled).toBe(false);
 

@@ -90,7 +90,8 @@ vi.mock('../service.js', () => ({
   },
 }));
 vi.mock('../../secrets/providerSecretStore.js', () => ({
-  readCustomMcpToken: h.oldBearer,
+  readCustomMcpToken: () => 'guarded-uncommitted-token',
+  readCustomMcpTokenCommitted: h.oldBearer,
   getProviderSecretStore: () => ({ has: () => false, get: () => null, set: () => true }),
   providerSecretSavedForSetup: () => false,
   readCustomProviderKey: () => null,
@@ -478,6 +479,19 @@ describe('real setup-migration registration callbacks', () => {
     expect(await describeSecrets(req)).toEqual(['Gateway']);
     const bundle = await collectSecrets(req);
     expect(bundle.providers.map((p) => p.id)).toEqual(['gw']);
+  });
+
+  it('collects MCP tokens from the committed reader', async () => {
+    h.customMcpServers.mockResolvedValueOnce([
+      { id: 'mcp-1', name: 'MCP', transport: 'http', url: 'https://new.example.com/mcp', headers: {} },
+    ]);
+    const collectSecrets = h.transferSourceDeps!.collectSecrets as (req: unknown) => Promise<{
+      mcpServers: Array<{ id: string; url: string; headers: Record<string, string>; token: string | null }>;
+    }>;
+    const bundle = await collectSecrets({ providers: [], mcpServers: ['mcp-1'], builtinKeys: [], plugins: [] });
+    expect(bundle.mcpServers).toEqual([
+      { id: 'mcp-1', url: 'https://new.example.com/mcp', headers: {}, token: 'fake-orphaned-old-bearer' },
+    ]);
   });
 });
 

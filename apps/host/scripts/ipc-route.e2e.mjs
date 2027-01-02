@@ -347,11 +347,14 @@ try {
     'maker:get-context-usage', 'maker:usage:history',
     'maker:schedule:create', 'maker:schedule:get', 'maker:schedule:list',
     'maker:schedule:list-runs', 'maker:schedule:list-sidebar-index-runs', 'maker:schedule:update',
+    'maker:mcp:custom:create', 'maker:mcp:custom:list', 'maker:mcp:custom:update',
   ]);
   assert.deepEqual(sent.map(({ path, contract }) => ({ path, contract })), [
     { path: HOST_IPC_MANIFEST_PATH, contract: undefined },
     ...forwardedEntries.map(entry => {
-      const channel = upgradedV2Channels.has(entry.channel) ? `${entry.channel}:v2` : entry.channel;
+      const channel = entry.channel === 'maker:mcp:custom:list'
+        ? `${entry.channel}:v3`
+        : upgradedV2Channels.has(entry.channel) ? `${entry.channel}:v2` : entry.channel;
       return { path: hostIpcPath(channel), contract: hostIpcFingerprint(registry.get(channel)) };
     }),
   ]);
@@ -379,8 +382,10 @@ try {
       const manifest = await response.json();
       return Response.json({
         ...manifest,
-        entries: manifest.entries.filter(entry => !upgradedV2Channels.has(entry.channel.replace(/:v2$/, ''))
-          || !entry.channel.endsWith(':v2')),
+        entries: manifest.entries.filter(entry => !(
+          (entry.channel.endsWith(':v2') && upgradedV2Channels.has(entry.channel.slice(0, -3)))
+          || entry.channel === 'maker:mcp:custom:list:v3'
+        )),
       });
     },
   });

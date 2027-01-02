@@ -13,6 +13,7 @@ import { createGhostSecretStore, credentialErrorCode } from './ghostSecretStoreC
 import { createCompanionSecretIo } from './companionSecretCore.js';
 
 import { storedCustomProviderId } from '@cindy/model-providers';
+import { customMcpConnectionBinding, type CustomMcpConfig } from '../../shared/customMcp.js';
 
 import { createLogger } from '../logger.js';
 import {
@@ -20,6 +21,8 @@ import {
   customProviderHeaderStorageKey,
   customProviderSecretStorageKey,
   customMcpSecretStorageKey,
+  customMcpPendingStorageKey,
+  customMcpPendingBackupStorageKey,
   providerOAuthStorageKey,
   ghostSecretStorageKey,
   ghostSecretHintStorageKey,
@@ -579,9 +582,50 @@ export function customMcpOAuthStorage(digest: string) {
   };
 }
 
+const customMcpTokenReadOverrides = new Map<string, {
+  value: string | null;
+  committedValue: string | null;
+  committed: boolean;
+}>();
+
+export function readCustomMcpTokenCommitted(mcpId: string): string | null {
+  try {
+    const logicalKey = customMcpSecretStorageKey(mcpId);
+    const scopedKey = resolveOwnerScopedSecretStorageKey(logicalKey);
+    const override = scopedKey ? customMcpTokenReadOverrides.get(scopedKey) : undefined;
+    if (override) {
+      if (override.committed) return override.committedValue;
+      if (scopedKey && !activeCustomMcpTokenMutations.has(scopedKey)) {
+        throw new Error('MCP_TOKEN_PROMOTION_FAILED');
+      }
+      return override.value;
+    }
+    const pendingScopedKey = resolveOwnerScopedSecretStorageKey(customMcpPendingStorageKey(mcpId));
+    const backupScopedKey = resolveOwnerScopedSecretStorageKey(customMcpPendingBackupStorageKey(mcpId));
+    if ((pendingScopedKey && pendingFileExists(pendingScopedKey))
+      || (backupScopedKey && pendingFileExists(backupScopedKey))) {
+      throw new Error('MCP_TOKEN_PROMOTION_FAILED');
+    }
+  } catch (error) {
+    if (error instanceof Error && error.message === 'MCP_TOKEN_PROMOTION_FAILED') throw error;
+  }
+  return readCustomMcpToken(mcpId);
+}
+
+export function releaseCommittedCustomMcpTokenOverrides(): void {
+  for (const [key, override] of customMcpTokenReadOverrides) {
+    if (override.committed) customMcpTokenReadOverrides.delete(key);
+  }
+}
+
 export function readCustomMcpToken(mcpId: string): string | null {
   try {
-    return electronSecretIo.read(customMcpSecretStorageKey(mcpId));
+    const logicalKey = customMcpSecretStorageKey(mcpId);
+    const scopedKey = resolveOwnerScopedSecretStorageKey(logicalKey);
+    if (scopedKey && customMcpTokenReadOverrides.has(scopedKey)) {
+      return customMcpTokenReadOverrides.get(scopedKey)?.value ?? null;
+    }
+    return electronSecretIo.read(logicalKey);
   } catch (err) {
     log.warn(
       { mcpId, err: err instanceof Error ? err.message : String(err) },
@@ -591,13 +635,40 @@ export function readCustomMcpToken(mcpId: string): string | null {
   }
 }
 
-export function storeCustomMcpToken(mcpId: string, value: string): boolean {
+const customMcpTokenLogAt = new Map<string, number>();
+const CUSTOM_MCP_TOKEN_LOG_INTERVAL_MS = 60_000;
+
+function logCustomMcpTokenMutationFailure(operation: 'write' | 'remove', stage: string, reason: string): void {
+  const key = `${operation}:${stage}:${reason}`;
+  const now = Date.now();
+  if (now - (customMcpTokenLogAt.get(key) ?? 0) < CUSTOM_MCP_TOKEN_LOG_INTERVAL_MS) return;
+  customMcpTokenLogAt.set(key, now);
+  log.warn('custom mcp token mutation failed', { operation, stage, reason });
+}
+
+function isCustomMcpTokenEncryptionAvailable(): boolean {
+  if (!safeStorage.isEncryptionAvailable()) return false;
+  const backend = typeof safeStorage.getSelectedStorageBackend === 'function'
+    ? safeStorage.getSelectedStorageBackend()
+    : undefined;
+  return !(process.platform === 'linux' && backend === 'basic_text');
+}
+
+function writeScopedCustomMcpToken(scopedKey: string, value: string): boolean {
+  if (!isCustomMcpTokenEncryptionAvailable()) {
+    logCustomMcpTokenMutationFailure('write', 'encrypt', 'encryption_unavailable');
+    return false;
+  }
+  let encrypted: string;
   try {
-    const scopedKey = resolveOwnerScopedSecretStorageKey(customMcpSecretStorageKey(mcpId));
-    if (!scopedKey || !safeStorage.isEncryptionAvailable()) return false;
+    encrypted = safeStorage.encryptString(value).toString('base64');
+  } catch {
+    logCustomMcpTokenMutationFailure('write', 'encrypt', 'encrypt_failed');
+    return false;
+  }
+  try {
     const directory = secretDir();
     const target = path.join(directory, `${scopedKey}.enc`);
-    const encrypted = safeStorage.encryptString(value).toString('base64');
     fs.mkdirSync(directory, { recursive: true });
     const temporary = `${target}.${randomBytes(16).toString('hex')}.tmp`;
     const fd = fs.openSync(temporary, 'wx', 0o600);
@@ -614,17 +685,348 @@ export function storeCustomMcpToken(mcpId: string, value: string): boolean {
         fs.unlinkSync(temporary);
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-          log.warn('custom mcp token temporary ciphertext cleanup failed');
+          logCustomMcpTokenMutationFailure('write', 'cleanup', 'cleanup_failed');
         }
       }
     }
-  } catch (err) {
-    log.warn(
-      { mcpId, err: err instanceof Error ? err.message : String(err) },
-      'write custom mcp token failed',
-    );
+  } catch {
+    logCustomMcpTokenMutationFailure('write', 'write', 'write_failed');
     return false;
   }
+}
+
+export function storeCustomMcpToken(mcpId: string, value: string): boolean {
+  const scopedKey = resolveOwnerScopedSecretStorageKey(customMcpSecretStorageKey(mcpId));
+  if (!scopedKey) return false;
+  return writeScopedCustomMcpToken(scopedKey, value);
+}
+
+function readScopedCustomMcpToken(scopedKey: string): string | null {
+  const filepath = path.join(secretDir(), `${scopedKey}.enc`);
+  try {
+    return fs.readFileSync(filepath, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
+function restoreScopedCustomMcpToken(scopedKey: string, ciphertext: string | null): void {
+  const directory = secretDir();
+  const target = path.join(directory, `${scopedKey}.enc`);
+  oauthAccountsManifestCache.delete(target);
+  if (ciphertext === null) {
+    try {
+      fs.unlinkSync(target);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
+    return;
+  }
+  fs.mkdirSync(directory, { recursive: true });
+  const temporary = `${target}.${randomBytes(16).toString('hex')}.tmp`;
+  const fd = fs.openSync(temporary, 'wx', 0o600);
+  try {
+    try {
+      fs.writeFileSync(fd, ciphertext, 'utf-8');
+    } finally {
+      fs.closeSync(fd);
+    }
+    fs.renameSync(temporary, target);
+  } finally {
+    try {
+      fs.unlinkSync(temporary);
+    } catch {
+    }
+  }
+}
+
+export interface CustomMcpTokenMutationResult {
+  commit(): void;
+  release(): void;
+  rollback(): void;
+}
+
+export interface CustomMcpTokenMutation {
+  write(token: string): CustomMcpTokenMutationResult | null;
+  remove(): CustomMcpTokenMutationResult | null;
+}
+
+type PendingCustomMcpToken = {
+  binding: string | null;
+  action: 'write';
+  token: string;
+} | {
+  binding: string | null;
+  action: 'remove';
+};
+
+const activeCustomMcpTokenMutations = new Set<string>();
+
+function readPendingCustomMcpToken(pendingScopedKey: string): PendingCustomMcpToken | null {
+  try {
+    const raw = readPhysical(pendingScopedKey);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PendingCustomMcpToken> | null;
+    if (!parsed || (parsed.binding !== null && typeof parsed.binding !== 'string')) return null;
+    const binding = parsed.binding ?? null;
+    if (parsed.action === 'remove') return { binding, action: 'remove' };
+    if (parsed.action === 'write' && typeof parsed.token === 'string') {
+      return { binding, action: 'write', token: parsed.token };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function removePendingCustomMcpToken(pendingScopedKey: string): void {
+  restoreScopedCustomMcpToken(pendingScopedKey, null);
+}
+
+function writePendingCustomMcpToken(pendingScopedKey: string, payload: PendingCustomMcpToken): boolean {
+  return writeScopedCustomMcpToken(pendingScopedKey, JSON.stringify(payload));
+}
+
+function pendingFileExists(scopedKey: string): boolean {
+  try {
+    return fs.existsSync(path.join(secretDir(), `${scopedKey}.enc`));
+  } catch {
+    return true;
+  }
+}
+
+function applyCustomMcpTokenPayload(scopedKey: string, pending: PendingCustomMcpToken): boolean {
+  if (pending.action === 'write') {
+    if (!writeScopedCustomMcpToken(scopedKey, pending.token)) {
+      logCustomMcpTokenMutationFailure('write', 'apply', 'write_failed');
+      return false;
+    }
+  } else {
+    const filepath = path.join(secretDir(), `${scopedKey}.enc`);
+    oauthAccountsManifestCache.delete(filepath);
+    try {
+      fs.unlinkSync(filepath);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+        logCustomMcpTokenMutationFailure('remove', 'apply', 'remove_failed');
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+function applyPendingCustomMcpToken(scopedKey: string, pendingScopedKey: string, backupScopedKey?: string): boolean {
+  const pending = readPendingCustomMcpToken(pendingScopedKey);
+  if (!pending) return false;
+  if (!applyCustomMcpTokenPayload(scopedKey, pending)) return false;
+  removePendingCustomMcpToken(pendingScopedKey);
+  if (backupScopedKey) {
+    try {
+      removePendingCustomMcpToken(backupScopedKey);
+    } catch {
+      logCustomMcpTokenMutationFailure('write', 'backup-cleanup', 'remove_failed');
+    }
+  }
+  return true;
+}
+
+export function clearCustomMcpTokenState(mcpId: string): void {
+  if (!/^[a-z0-9_-]{1,40}$/.test(mcpId)) return;
+  try {
+    const scopedKey = resolveOwnerScopedSecretStorageKey(customMcpSecretStorageKey(mcpId));
+    const pendingScopedKey = resolveOwnerScopedSecretStorageKey(customMcpPendingStorageKey(mcpId));
+    const backupScopedKey = resolveOwnerScopedSecretStorageKey(customMcpPendingBackupStorageKey(mcpId));
+    if (scopedKey) {
+      const override = customMcpTokenReadOverrides.get(scopedKey);
+      if (override) {
+        customMcpTokenReadOverrides.set(scopedKey, {
+          value: override.value,
+          committedValue: override.value,
+          committed: true,
+        });
+      }
+    }
+    if (pendingScopedKey) removePendingCustomMcpToken(pendingScopedKey);
+    if (backupScopedKey) removePendingCustomMcpToken(backupScopedKey);
+  } catch {
+    logCustomMcpTokenMutationFailure('remove', 'clear', 'remove_failed');
+  }
+}
+
+export function hasPendingCustomMcpToken(mcpId: string): boolean {
+  try {
+    const pendingScopedKey = resolveOwnerScopedSecretStorageKey(customMcpPendingStorageKey(mcpId));
+    const backupScopedKey = resolveOwnerScopedSecretStorageKey(customMcpPendingBackupStorageKey(mcpId));
+    return Boolean(
+      (pendingScopedKey && pendingFileExists(pendingScopedKey))
+      || (backupScopedKey && pendingFileExists(backupScopedKey)),
+    );
+  } catch {
+    return true;
+  }
+}
+
+export function resolvePendingCustomMcpTokens(
+  configs: readonly Pick<CustomMcpConfig, 'id' | 'transport' | 'url' | 'headers' | 'stdio'>[],
+): void {
+  for (const config of configs) {
+    const scopedKey = resolveOwnerScopedSecretStorageKey(customMcpSecretStorageKey(config.id));
+    const pendingScopedKey = resolveOwnerScopedSecretStorageKey(customMcpPendingStorageKey(config.id));
+    const backupScopedKey = resolveOwnerScopedSecretStorageKey(customMcpPendingBackupStorageKey(config.id));
+    if (!scopedKey || !pendingScopedKey || activeCustomMcpTokenMutations.has(scopedKey)) continue;
+    const binding = customMcpConnectionBinding(config);
+    const pendingExists = pendingFileExists(pendingScopedKey);
+    const backupExists = Boolean(backupScopedKey && pendingFileExists(backupScopedKey));
+    if (!pendingExists) {
+      if (backupScopedKey && backupExists) removePendingCustomMcpToken(backupScopedKey);
+      continue;
+    }
+    const pending = readPendingCustomMcpToken(pendingScopedKey);
+    if (!pending) throw new Error('MCP_TOKEN_PROMOTION_FAILED');
+    const backup = backupScopedKey && backupExists ? readPendingCustomMcpToken(backupScopedKey) : null;
+    if (backupScopedKey && backupExists && !backup) throw new Error('MCP_TOKEN_PROMOTION_FAILED');
+    const chosen = pending.binding === binding
+      ? pending
+      : backup && backup.binding === binding ? backup : null;
+    if (!chosen) throw new Error('MCP_TOKEN_PROMOTION_FAILED');
+    if (!applyCustomMcpTokenPayload(scopedKey, chosen)) throw new Error('MCP_TOKEN_PROMOTION_FAILED');
+    removePendingCustomMcpToken(pendingScopedKey);
+    if (backupScopedKey && backupExists) removePendingCustomMcpToken(backupScopedKey);
+    const override = customMcpTokenReadOverrides.get(scopedKey);
+    if (override) {
+      override.committed = true;
+      override.committedValue = chosen.action === 'write' ? chosen.token : null;
+    }
+  }
+}
+
+export function captureCustomMcpTokenMutation(mcpId: string, binding?: string): CustomMcpTokenMutation | null {
+  const logicalKey = customMcpSecretStorageKey(mcpId);
+  const ownerId = getActiveAppSession().dataOwnerId;
+  const scopedKey = resolveOwnerScopedSecretStorageKey(logicalKey);
+  const pendingScopedKey = resolveOwnerScopedSecretStorageKey(customMcpPendingStorageKey(mcpId));
+  const backupScopedKey = resolveOwnerScopedSecretStorageKey(customMcpPendingBackupStorageKey(mcpId));
+  if (!ownerId || !scopedKey || !pendingScopedKey || !backupScopedKey) return null;
+  const current = () =>
+    !isAppSessionBoundaryPending()
+    && getActiveAppSession().dataOwnerId === ownerId
+    && resolveOwnerScopedSecretStorageKey(logicalKey) === scopedKey
+    && resolveOwnerScopedSecretStorageKey(customMcpPendingStorageKey(mcpId)) === pendingScopedKey
+    && resolveOwnerScopedSecretStorageKey(customMcpPendingBackupStorageKey(mcpId)) === backupScopedKey;
+  const result = (
+    previousOverride: { value: string | null; committedValue: string | null; committed: boolean } | undefined,
+    previousPending: string | null,
+  ): CustomMcpTokenMutationResult => ({
+    commit() {
+      let applied = false;
+      try {
+        applied = applyPendingCustomMcpToken(scopedKey, pendingScopedKey, backupScopedKey);
+      } finally {
+        activeCustomMcpTokenMutations.delete(scopedKey);
+      }
+      if (!applied) throw new Error('MCP_TOKEN_PROMOTION_FAILED');
+      const override = customMcpTokenReadOverrides.get(scopedKey);
+      if (override) override.committed = true;
+    },
+    release() {
+      activeCustomMcpTokenMutations.delete(scopedKey);
+      const override = customMcpTokenReadOverrides.get(scopedKey);
+      if (override?.committed) customMcpTokenReadOverrides.delete(scopedKey);
+    },
+    rollback() {
+      activeCustomMcpTokenMutations.delete(scopedKey);
+      try {
+        if (previousPending !== null) {
+          restoreScopedCustomMcpToken(pendingScopedKey, previousPending);
+          removePendingCustomMcpToken(backupScopedKey);
+        } else {
+          removePendingCustomMcpToken(pendingScopedKey);
+          removePendingCustomMcpToken(backupScopedKey);
+        }
+      } catch {
+        logCustomMcpTokenMutationFailure('write', 'rollback', 'rollback_failed');
+      }
+      if (previousOverride) customMcpTokenReadOverrides.set(scopedKey, previousOverride);
+      else customMcpTokenReadOverrides.delete(scopedKey);
+    },
+  });
+  const stage = (
+    payload: PendingCustomMcpToken,
+    previousOverride: { value: string | null; committedValue: string | null; committed: boolean } | undefined,
+  ): CustomMcpTokenMutationResult | null => {
+    if (pendingFileExists(backupScopedKey)) {
+      logCustomMcpTokenMutationFailure(payload.action, 'pending-backup', 'existing');
+      return null;
+    }
+    let previousPending: string | null;
+    try {
+      previousPending = readScopedCustomMcpToken(pendingScopedKey);
+    } catch {
+      logCustomMcpTokenMutationFailure(payload.action, 'pending-snapshot', 'read_failed');
+      return null;
+    }
+    if (previousPending !== null) {
+      try {
+        restoreScopedCustomMcpToken(backupScopedKey, previousPending);
+      } catch {
+        logCustomMcpTokenMutationFailure(payload.action, 'pending-backup', 'write_failed');
+        return null;
+      }
+    }
+    if (!writePendingCustomMcpToken(pendingScopedKey, payload)) {
+      if (previousPending !== null) removePendingCustomMcpToken(backupScopedKey);
+      return null;
+    }
+    activeCustomMcpTokenMutations.add(scopedKey);
+    return result(previousOverride, previousPending);
+  };
+  return {
+    write(token: string): CustomMcpTokenMutationResult | null {
+      if (!current()) {
+        logCustomMcpTokenMutationFailure('write', 'owner', 'owner_changed');
+        return null;
+      }
+      try {
+        readScopedCustomMcpToken(scopedKey);
+      } catch {
+        logCustomMcpTokenMutationFailure('write', 'snapshot', 'read_failed');
+        return null;
+      }
+      const previousReadable = readCustomMcpToken(mcpId);
+      const previousOverride = customMcpTokenReadOverrides.get(scopedKey);
+      const trimmed = token.trim();
+      customMcpTokenReadOverrides.set(scopedKey, { value: previousReadable, committedValue: trimmed, committed: false });
+      const staged = stage({ binding: binding ?? null, action: 'write', token: trimmed }, previousOverride);
+      if (!staged) {
+        if (previousOverride) customMcpTokenReadOverrides.set(scopedKey, previousOverride);
+        else customMcpTokenReadOverrides.delete(scopedKey);
+      }
+      return staged;
+    },
+    remove(): CustomMcpTokenMutationResult | null {
+      if (!current()) {
+        logCustomMcpTokenMutationFailure('remove', 'owner', 'owner_changed');
+        return null;
+      }
+      try {
+        readScopedCustomMcpToken(scopedKey);
+      } catch {
+        logCustomMcpTokenMutationFailure('remove', 'snapshot', 'read_failed');
+        return null;
+      }
+      const previousOverride = customMcpTokenReadOverrides.get(scopedKey);
+      customMcpTokenReadOverrides.set(scopedKey, { value: null, committedValue: null, committed: false });
+      const staged = stage({ binding: binding ?? null, action: 'remove' }, previousOverride);
+      if (!staged) {
+        if (previousOverride) customMcpTokenReadOverrides.set(scopedKey, previousOverride);
+        else customMcpTokenReadOverrides.delete(scopedKey);
+        logCustomMcpTokenMutationFailure('remove', 'pending', 'write_failed');
+      }
+      return staged;
+    },
+  };
 }
 
 const ghostSecretStore = createGhostSecretStore({

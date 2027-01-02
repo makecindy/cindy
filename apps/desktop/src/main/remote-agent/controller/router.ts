@@ -14,6 +14,7 @@ export interface LocalMcpTarget {
   url: string;
   headers: Record<string, string>;
   localBridge?: true;
+  startupTimeoutMs?: number;
 }
 
 export interface ReverseHttpRouterDeps {

@@ -126,6 +126,28 @@ it('retains existing token when saved before hydration and clears only after a l
   await waitFor(() => expect(api.update).toHaveBeenLastCalledWith(initial, '', true));
 });
 
+it('clears a leftover secret when a local entry is switched back to a remote endpoint', async () => {
+  const local = {
+    id: 'custom_local',
+    name: 'Local',
+    transport: 'stdio' as const,
+    url: '',
+    headers: {},
+    stdio: { command: 'npx', args: ['-y', 'example-mcp'], env: {} },
+  };
+  api.read.mockResolvedValue(null);
+  render(<McpServerDialog initial={local} onSaved={vi.fn()} onClose={vi.fn()} />);
+  fireEvent.click(screen.getByRole('radio', { name: 'http' }));
+  change('url', 'https://example.test/new-mcp');
+  fireEvent.click(save());
+  await waitFor(() => expect(api.update).toHaveBeenCalledOnce());
+  expect(api.update).toHaveBeenLastCalledWith(
+    expect.objectContaining({ transport: 'http', url: 'https://example.test/new-mcp' }),
+    '',
+    true,
+  );
+});
+
 it('does not replace a new token typed while the original token is loading', async () => {
   let hydrate!: (value: string) => void;
   api.read.mockReturnValueOnce(new Promise<string>((resolve) => { hydrate = resolve; }));
@@ -208,6 +230,36 @@ it('embeds the same Settings form and uses its existing save path with user-edit
     url: 'http://example.test/mcp?key=public', headers: { 'X-Test': 'test-invalid-header' } }, 'test-invalid-token');
 });
 
+it('saves a proposed local program without stale HTTP credentials and validates JSON', async () => {
+  const onSaved = vi.fn();
+  render(<McpServerDialog proposal={{ name: 'Local', transport: 'stdio', command: 'npx', args: ['-y', 'example-mcp'] }} onSaved={onSaved} onClose={vi.fn()} />);
+  expect(screen.queryByLabelText('settings.mcp.fields.token')).toBeNull();
+  change('localConfig', '{invalid');
+  fireEvent.click(save());
+  expect(document.activeElement).toBe(field('localConfig'));
+  expect(api.create).not.toHaveBeenCalled();
+  const stdio = { command: 'npx', args: ['-y', 'example-mcp'], env: { KEY: 'fixture-secret' } };
+  change('localConfig', JSON.stringify(stdio));
+  fireEvent.click(save());
+  await waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
+  expect(api.create).toHaveBeenCalledWith({ id: 'custom_local', name: 'Local', transport: 'stdio', url: '', headers: {}, stdio }, '');
+});
+
+it('offers the local command form only when this computer owns the configuration', () => {
+  const { unmount } = render(<McpServerDialog onSaved={vi.fn()} onClose={vi.fn()} />);
+  expect(screen.getByRole('radio', { name: 'stdio' })).toBeTruthy();
+  unmount();
+  render(
+    <McpServerDialog
+      persistence={{ create: vi.fn(), update: vi.fn(), credentialsNote: <p>Elsewhere</p> }}
+      onSaved={vi.fn()}
+      onClose={vi.fn()}
+    />,
+  );
+  expect(screen.queryByRole('radio', { name: 'stdio' })).toBeNull();
+  expect(screen.getByRole('radio', { name: 'http' })).toBeTruthy();
+});
+
 it('saves through a supplied persistence without touching this computer or its credentials', async () => {
   const persistence = { create: vi.fn(async () => {}), update: vi.fn(async () => {}) };
   const onSaved = vi.fn();
@@ -274,6 +326,20 @@ it('shows unreadable-header guidance, preserves unreadable headers when left bla
     '',
     false,
   );
+});
+
+it('does not keep unreadable HTTP header state when switching to stdio', async () => {
+  const onSaved = vi.fn();
+  const unreadableInitial = { ...initial, headers: {}, headersUnreadable: true };
+  render(<McpServerDialog initial={unreadableInitial} onSaved={onSaved} onClose={vi.fn()} />);
+  fireEvent.click(screen.getByRole('radio', { name: 'stdio' }));
+  const stdio = { command: 'npx', args: ['-y', 'example-mcp'], env: {} };
+  change('localConfig', JSON.stringify(stdio));
+  fireEvent.click(save());
+  await waitFor(() => expect(onSaved).toHaveBeenCalledWith('custom_original'));
+  const saved = api.update.mock.calls.at(-1)![0];
+  expect(saved).toEqual({ id: 'custom_original', name: 'Example', transport: 'stdio', url: '', headers: {}, stdio });
+  expect(saved).not.toHaveProperty('headersUnreadable');
 });
 
 it('sends explicit headersUnreadable: false when clearing previously readable headers', async () => {

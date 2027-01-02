@@ -7544,7 +7544,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ): Promise<{ ok: true }> => ipcRenderer.invoke('maker:mcp:custom:create', config),
     updateCustomMcpServer: (
       config: import('../shared/customMcp').CustomMcpConfig,
-    ): Promise<{ ok: true }> => ipcRenderer.invoke('maker:mcp:custom:update', config),
+      tokenUpdate?: { token?: string; clearToken?: boolean },
+    ): Promise<{ ok: true }> => tokenUpdate === undefined
+      ? ipcRenderer.invoke('maker:mcp:custom:update', config)
+      : ipcRenderer.invoke('maker:mcp:custom:update', config, tokenUpdate),
     deleteCustomMcpServer: (mcpId: string): Promise<{ ok: true }> =>
       ipcRenderer.invoke('maker:mcp:custom:delete', mcpId),
     refreshCustomMcpCodex: (): Promise<{ ok: true }> =>

@@ -3115,6 +3115,7 @@ interface McpServerRef {
   name: string;
   displayName?: string;
   url: string;
+  startupTimeoutMs?: number;
   remote?: {
     headerEnvVars: Record<string, string>;
     startupTimeoutMs: number;
@@ -3389,17 +3390,18 @@ class McpHttpClient {
       && configuredTimeout! <= 600_000
       ? configuredTimeout!
       : 600_000;
-    const configuredStartupTimeout = server.remote?.startupTimeoutMs;
-    this.startupBudgetMs = Number.isInteger(configuredStartupTimeout)
+    const configuredStartupTimeout = server.startupTimeoutMs ?? server.remote?.startupTimeoutMs;
+    const startupTimeoutAllowed = Number.isInteger(configuredStartupTimeout)
       && configuredStartupTimeout! > 0
-      && configuredStartupTimeout! < 30_000
-      ? configuredStartupTimeout!
-      : 10_000;
+      && (server.startupTimeoutMs !== undefined
+        ? configuredStartupTimeout! <= 60_000
+        : configuredStartupTimeout! < 30_000);
+    this.startupBudgetMs = startupTimeoutAllowed ? configuredStartupTimeout! : 10_000;
     this.startupDeadlineAt = Date.now() + this.startupBudgetMs;
   }
 
   private timeoutError(method: string | undefined, fallback: string): McpBridgeError {
-    if (this.server.remote && this.startupDeadlineAt !== null
+    if ((this.server.remote || this.server.startupTimeoutMs !== undefined) && this.startupDeadlineAt !== null
       && (method === 'initialize' || method === 'notifications/initialized' || method === 'tools/list')) {
       const elapsed = Date.now() - (this.startupDeadlineAt - this.startupBudgetMs);
       return new McpBridgeError(
@@ -7603,6 +7605,7 @@ export default async function cindyBridge(piApi: any) {
         server.displayName ?? '',
         server.url,
         server.remote ? [server.remote.headerEnvVars, resolvedHeaders, server.remote.startupTimeoutMs, server.remote.requestTimeoutMs] : bridgeToken,
+        server.startupTimeoutMs ?? null,
       ]))
       .digest('hex');
   };

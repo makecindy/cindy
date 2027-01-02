@@ -12,14 +12,19 @@ import { CustomMcpProvider } from './custom-mcp-provider.js';
 
 function providerConfigKey(config: CustomMcpConfig): string {
   const sortedHeaders = Object.entries(config.headers ?? {}).sort(([a], [b]) => a.localeCompare(b));
-  return JSON.stringify([config.id, config.name, config.transport, config.url, sortedHeaders]);
+  const stdio = config.stdio
+    ? [config.stdio.command, config.stdio.args, Object.entries(config.stdio.env).sort(([a], [b]) => a.localeCompare(b))]
+    : null;
+  return JSON.stringify([config.id, config.name, config.transport, config.url, sortedHeaders, stdio]);
 }
 
 export function createCustomMcpRegistry(ports: {
   listCustomMcpServers: ReturnType<typeof import('../maker-host/custom-mcp-store.js').createCustomMcpStore>['listCustomMcpServers'];
   oauth?(config: CustomMcpConfig): McpOAuth | undefined;
   readCustomMcpToken(id: string): string | null;
+  resolvePendingMcpTokens?(configs: readonly CustomMcpConfig[]): void;
   createAppServerProxy: ReturnType<typeof import('../mcp-apps/serverProxy.js').createAppServerProxyFactory>;
+  onProvidersRefreshed?(): void;
 } & Pick<ReturnType<typeof import('../mcp-apps/runtimeCore.js').createMcpAppsRuntime>, 'registerAppServer' | 'resetAppServers' | 'clearAppServerConfigs'>) {
 const { listCustomMcpServers, readCustomMcpToken, createAppServerProxy, registerAppServer, resetAppServers, clearAppServerConfigs } = ports;
 const log = createLogger('custom-mcp-registry');
@@ -115,9 +120,10 @@ async function refreshProviders(
   try {
     const configs = await listCustomMcpServers();
     if (getCurrentDbClientSnapshot() !== owner || registryEpoch !== epoch || refreshRevision !== revision) return;
+    ports.resolvePendingMcpTokens?.(configs.filter(config => !config.headersUnreadable && !config.readError));
     const reservedIds = getBuiltinMcpServerNames();
     providers = configs.flatMap((config) => {
-      if (config.headersUnreadable) {
+      if (config.headersUnreadable || config.readError === 'stdio-unreadable') {
         unreadableCount += 1;
         const serverName = typeof config.id === 'string' ? config.id : '<invalid>';
         skippedNames.add(serverName);
@@ -196,6 +202,7 @@ async function refreshProviders(
       for (const provider of desiredCustom) arr.push(provider);
     }
   }
+  ports.onProvidersRefreshed?.();
   readyOwner = owner;
   hasUnreadableHeaders = unreadableCount > 0;
   log.info('custom mcp providers refreshed', {

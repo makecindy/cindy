@@ -124,6 +124,7 @@ export interface PiMcpServerRef {
   name: string;
   displayName?: string;
   url: string;
+  startupTimeoutMs?: number;
   remote?: {
     headerEnvVars: Record<string, string>;
     startupTimeoutMs: number;
@@ -313,6 +314,7 @@ export interface PiExtraSpawnConfigContext {
   recordMcpToolResults?: boolean;
   remoteHostId?: string | null;
   previewOnly?: boolean;
+  resolveMcpProviders?: () => McpProvider[];
 }
 
 export type CodexSubagentRoutingProfile = 'default' | 'configured' | 'oauth-default' | 'smart';
@@ -1328,6 +1330,7 @@ export interface DeviceHostedSession {
   tunnelUrl: string;
   tunnelToken: string;
   mcpServers: string[];
+  mcpServerStartupTimeouts?: Record<string, number>;
   mirrorRoot?: string;
   personalInstructions?: string;
   projectContext?: string;

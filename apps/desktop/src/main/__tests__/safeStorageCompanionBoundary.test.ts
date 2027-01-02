@@ -11,7 +11,7 @@ import { companionEnvironmentKey } from '../bot-import/environment.js';
 import * as mcp from '../../renderer/lib/customMcpServers.js';
 import { readCustomProviderKey } from '../../renderer/lib/customProviders.js';
 import { isRendererSafeStorageOperationAllowed, isCustomProviderRuntimeKeyStorageKey,
-  customProviderHeaderStorageKey, customProviderSecretStorageKey, customMcpSecretStorageKey,
+  customProviderHeaderStorageKey, customProviderSecretStorageKey, customMcpPendingBackupStorageKey, customMcpPendingStorageKey, customMcpSecretStorageKey,
   providerOAuthStorageKey, ghostSecretStorageKey, ghostSecretHintStorageKey, providerSecretStorageKey,
   DYNAMIC_SECRET_PREFIXES, GHOST_QUARANTINED_OAUTH_PREFIX, PROVIDER_SECRET_IDS,
   MCP_APP_REVISION_KEY_STORAGE_KEY, PI_PROXY_DERIVATION_KEY_STORAGE_KEY,
@@ -108,6 +108,8 @@ describe('generic safeStorage companion boundary', () => {
     bot_environment_: { sample: companionEnvironmentKey('fixture-companion'), access: MAIN_ONLY },
     byok_cache_: { sample: `byok_cache_${'a'.repeat(64)}`, access: MAIN_ONLY },
     mcp_token_: { sample: customMcpSecretStorageKey('fixture-mcp'), access: { read: true, store: true, remove: true } },
+    mcp_pending_: { sample: customMcpPendingStorageKey('fixture-mcp'), access: MAIN_ONLY },
+    mcp_txbackup_: { sample: customMcpPendingBackupStorageKey('fixture-mcp'), access: MAIN_ONLY },
     provider_headers_: { sample: customProviderHeaderStorageKey('fixture-provider', 'pi'), access: MAIN_ONLY },
     provider_key_: { sample: customProviderSecretStorageKey('fixture-provider', 'codex'), access: { read: true, store: false, remove: false } },
     provider_oauth_: { sample: providerOAuthStorageKey('fixture-oauth'), access: MAIN_ONLY },
@@ -209,7 +211,7 @@ describe('ordinary Renderer credential flows through the real safeStorage handle
     expect(await readCustomProviderKey('fixture-provider', 'claude-code')).toBeNull();
   });
 
-  it('adds, edits, reads back, clears and deletes a custom MCP token', async () => {
+  it('adds, reads back, hands updates to main, and deletes a custom MCP token', async () => {
     wireRenderer();
     const config = { id: 'fixture-mcp' } as Parameters<typeof mcp.createCustomMcpServer>[0];
     const key = customMcpSecretStorageKey('fixture-mcp');
@@ -219,13 +221,13 @@ describe('ordinary Renderer credential flows through the real safeStorage handle
     expect(await mcp.readCustomMcpToken('fixture-mcp')).toBe('fixture-token-1');
 
     await mcp.updateCustomMcpServer(config, 'fixture-token-2', false);
-    expect(stored(key)).toBe('fixture-token-2');
+    expect(window.electronAPI.maker.updateCustomMcpServer).toHaveBeenCalledExactlyOnceWith(config, { token: 'fixture-token-2' });
+    expect(stored(key)).toBe('fixture-token-1');
     await mcp.updateCustomMcpServer(config, '', false);
-    expect(stored(key)).toBe('fixture-token-2');
+    expect(window.electronAPI.maker.updateCustomMcpServer).toHaveBeenLastCalledWith(config);
     await mcp.updateCustomMcpServer(config, '', true);
-    expect(stored(key)).toBeNull();
+    expect(window.electronAPI.maker.updateCustomMcpServer).toHaveBeenLastCalledWith(config, { clearToken: true });
 
-    await mcp.updateCustomMcpServer(config, 'fixture-token-3', false);
     await mcp.deleteCustomMcpServer('fixture-mcp');
     expect(stored(key)).toBeNull();
     expect(await mcp.readCustomMcpToken('fixture-mcp')).toBeNull();

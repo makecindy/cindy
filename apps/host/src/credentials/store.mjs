@@ -386,6 +386,26 @@ export async function createCredentialStore(options) {
       if (result.status === 'ok') return result.value;
       throw result.error;
     },
+    readCiphertext(recordKey) {
+      const file = recordPath(recordKey);
+      const backup = `${file}.bak`;
+      try {
+        return fs.readFileSync(file, 'utf8');
+      } catch (error) {
+        if (error?.code !== 'ENOENT') throw error;
+        try {
+          return fs.readFileSync(backup, 'utf8');
+        } catch (backupError) {
+          if (backupError?.code === 'ENOENT') return null;
+          throw backupError;
+        }
+      }
+    },
+    writeCiphertext(recordKey, ciphertext, assertCommit) {
+      if (typeof ciphertext !== 'string' || !ciphertext) throw new Error('invalid credential ciphertext');
+      recordPath(recordKey);
+      writeCiphertextAtomically(recordKey, ciphertext, assertCommit);
+    },
     write(recordKey, value, assertCommit) {
       recordPath(recordKey);
       writeCiphertextAtomically(recordKey, codec.encrypt(value), assertCommit);

@@ -9,24 +9,25 @@ import {
   normalizeBotModelRoute,
   type BotModelRoute,
 } from '../../../desktop/src/shared/botModelChain.js';
-import type {
-  CustomMcpConfig,
-  CustomMcpInitializeIssue,
-  CustomMcpListContext,
-  CustomMcpListEntry,
-  CustomMcpListResult,
-  CustomMcpOAuthState,
-  McpDuplicateChoice,
-  McpDuplicateConnection,
-  McpDuplicateReport,
-  McpTransport,
+import {
+  customMcpConnectionBinding,
+  type CustomMcpConfig,
+  type CustomMcpInitializeIssue,
+  type CustomMcpListContext,
+  type CustomMcpListEntry,
+  type CustomMcpListResult,
+  type CustomMcpOAuthState,
+  type McpDuplicateChoice,
+  type McpDuplicateConnection,
+  type McpDuplicateReport,
+  type McpTransport,
 } from '../../../desktop/src/shared/customMcp.js';
 import { PLUGIN_ENGINE_DEFAULT_MODEL } from '../../../desktop/src/shared/pluginEngines.js';
 import { ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.js';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import { botProfiles, botProfileVersions, botSessionLinks, sessions } from '../../../desktop/src/main/localDb/schema.js';
 import { buildBotMcpCatalog } from '../../../desktop/src/main/maker-host/botMcpCatalog.js';
-import { CUSTOM_MCP_ID_RE, validateCustomMcpConfig } from '../../../desktop/src/main/maker-host/custom-mcp-store.js';
+import { CUSTOM_MCP_ID_RE, normalizeCustomMcpConfig, validateCustomMcpConfig } from '../../../desktop/src/main/maker-host/custom-mcp-store.js';
 import { getSessionEffort, getSessionFastMode } from '../../../desktop/src/main/maker-host/session-effort-store.js';
 import { getSessionProvider, hasSessionProvider } from '../../../desktop/src/main/maker-host/session-provider-store.js';
 import { createBotModelRouteReconciler } from '../../../desktop/src/main/maker-ipc/botModelRouteReconciler.js';
@@ -50,9 +51,17 @@ export interface HostCustomMcpIpcPort {
   listCustomMcpServers(): Promise<CustomMcpConfig[]>;
   customMcpServerExists(id: string): Promise<boolean>;
   createCustomMcpServer(config: CustomMcpConfig): Promise<CustomMcpConfig>;
-  updateCustomMcpServer(id: string, config: CustomMcpConfig): Promise<CustomMcpConfig | null>;
+  updateCustomMcpServer(
+    id: string,
+    config: CustomMcpConfig,
+    beforeCommit?: () => void | Promise<void>,
+  ): Promise<CustomMcpConfig | null>;
   deleteCustomMcpServer(id: string): Promise<void>;
   refreshCustomMcpProviders(): Promise<void>;
+  hasPendingCustomMcpToken?(id: string): boolean;
+  clearCustomMcpTokenState?(id: string): void;
+  writeCustomMcpToken?(id: string, token: string, binding?: string): { commit(): void; release(): void; rollback(): void } | null;
+  removeCustomMcpToken?(id: string, binding?: string): { commit(): void; release(): void; rollback(): void } | null;
   authorizeMcp?(request: Pick<CustomMcpConfig, 'id' | 'url' | 'transport'>, signal?: AbortSignal): Promise<void>;
   forgetMcpOAuth?(id: string, next?: CustomMcpConfig): void;
   oauthState?(config: CustomMcpConfig): CustomMcpOAuthState | undefined;
@@ -146,12 +155,22 @@ const CUSTOM_MCP_INITIALIZE_ISSUE_FIELDS = {
   httpStatus: 'optional',
 } as const satisfies ResultFields<CustomMcpInitializeIssue>;
 
-interface CustomMcpListEntryV2 extends CustomMcpListEntry {
+interface CustomMcpListEntryV2 extends Omit<CustomMcpListEntry, 'stdio' | 'readError'> {
+  oauthState?: CustomMcpOAuthState;
+}
+
+interface CustomMcpListEntryV3 extends CustomMcpListEntry {
   oauthState?: CustomMcpOAuthState;
 }
 
 interface CustomMcpListResultV2 {
   servers: CustomMcpListEntryV2[];
+  agentKind?: AgentKind;
+  engineKind?: EngineKind;
+}
+
+interface CustomMcpListResultV3 {
+  servers: CustomMcpListEntryV3[];
   agentKind?: AgentKind;
   engineKind?: EngineKind;
 }
@@ -165,12 +184,30 @@ const CUSTOM_MCP_LIST_ENTRY_FIELDS = {
   headersUnreadable: 'optional',
   available: 'optional',
   initializeIssue: 'optional',
+} as const;
+
+const CUSTOM_MCP_LIST_ENTRY_FIELDS_WITH_STDIO = {
+  ...CUSTOM_MCP_LIST_ENTRY_FIELDS,
+  stdio: 'optional',
+  readError: 'optional',
 } as const satisfies ResultFields<CustomMcpListEntry>;
+
+const CUSTOM_MCP_STDIO_FIELDS = {
+  command: 'required',
+  args: 'required',
+  env: 'required',
+} as const satisfies ResultFields<CustomMcpListEntry['stdio'] & object>;
 
 const CUSTOM_MCP_LIST_ENTRY_V2_FIELDS = {
   ...CUSTOM_MCP_LIST_ENTRY_FIELDS,
   oauthState: 'optional',
 } as const satisfies ResultFields<CustomMcpListEntryV2>;
+
+const CUSTOM_MCP_LIST_ENTRY_V3_FIELDS = {
+  ...CUSTOM_MCP_LIST_ENTRY_V2_FIELDS,
+  stdio: 'optional',
+  readError: 'optional',
+} as const satisfies ResultFields<CustomMcpListEntryV3>;
 
 const CUSTOM_MCP_LIST_RESULT_FIELDS = {
   servers: 'required',
@@ -201,6 +238,7 @@ const MCP_DUPLICATE_REPORT_FIELDS = {
 
 export const MAKER_MCP_RESULT_FIELDS: HostIpcResultFields = {
   'maker:mcp:custom:create': { result: OK_TRUE_FIELDS },
+  'maker:mcp:custom:create:v2': { result: OK_TRUE_FIELDS },
   'maker:mcp:custom:delete': { result: OK_TRUE_FIELDS },
   'maker:mcp:custom:list': {
     result: CUSTOM_MCP_LIST_RESULT_FIELDS,
@@ -212,8 +250,15 @@ export const MAKER_MCP_RESULT_FIELDS: HostIpcResultFields = {
     'result.servers[]': CUSTOM_MCP_LIST_ENTRY_V2_FIELDS,
     'result.servers[].initializeIssue': CUSTOM_MCP_INITIALIZE_ISSUE_FIELDS,
   },
+  'maker:mcp:custom:list:v3': {
+    result: CUSTOM_MCP_LIST_RESULT_V2_FIELDS,
+    'result.servers[]': CUSTOM_MCP_LIST_ENTRY_V3_FIELDS,
+    'result.servers[].initializeIssue': CUSTOM_MCP_INITIALIZE_ISSUE_FIELDS,
+    'result.servers[].stdio': CUSTOM_MCP_STDIO_FIELDS,
+  },
   'maker:mcp:custom:refresh': { result: OK_TRUE_FIELDS },
   'maker:mcp:custom:update': { result: OK_TRUE_FIELDS },
+  'maker:mcp:custom:update:v2': { result: OK_TRUE_FIELDS },
   'maker:mcp:duplicates:choose': { result: OK_TRUE_FIELDS },
   'maker:mcp:duplicates:list': {
     result: MCP_DUPLICATE_REPORT_FIELDS,
@@ -388,6 +433,24 @@ function createHostBotMcpContextResolver(deps: MakerMcpDeps) {
   };
 }
 
+export function legacyCustomMcpList(result: CustomMcpListResult): CustomMcpListResult {
+  return {
+    ...result,
+    servers: result.servers
+      .filter((server) => server.transport !== 'stdio')
+      .map((server) => ({
+        id: server.id,
+        name: server.name,
+        transport: server.transport,
+        url: server.url,
+        headers: server.headers,
+        ...(server.headersUnreadable === undefined ? {} : { headersUnreadable: server.headersUnreadable }),
+        ...(server.available === undefined ? {} : { available: server.available }),
+        ...(server.initializeIssue === undefined ? {} : { initializeIssue: server.initializeIssue }),
+      })),
+  };
+}
+
 export function makerMcpIpcBindings(
   deps: MakerMcpDeps,
 ): Record<string, HostIpcBinding> {
@@ -424,7 +487,28 @@ export function makerMcpIpcBindings(
     }
   };
 
-  const listServers = async (rawContext: unknown, includeOAuthState: boolean): Promise<CustomMcpListResultV2> => {
+  const parseTokenUpdate = (raw: unknown): { token?: string; clearToken?: boolean } | undefined => {
+    if (raw === undefined) return undefined;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      throwIpcError('INVALID_PARAMS', 'Invalid MCP token update');
+    }
+    const record = raw as Record<string, unknown>;
+    if (Object.keys(record).some(key => key !== 'token' && key !== 'clearToken')) {
+      throwIpcError('INVALID_PARAMS', 'Invalid MCP token update');
+    }
+    if (record.token !== undefined && (typeof record.token !== 'string' || record.token.length > 8192)) {
+      throwIpcError('INVALID_PARAMS', 'Invalid MCP token update');
+    }
+    if (record.clearToken !== undefined && typeof record.clearToken !== 'boolean') {
+      throwIpcError('INVALID_PARAMS', 'Invalid MCP token update');
+    }
+    return {
+      ...(typeof record.token === 'string' ? { token: record.token } : {}),
+      ...(typeof record.clearToken === 'boolean' ? { clearToken: record.clearToken } : {}),
+    };
+  };
+
+  const listServers = async (rawContext: unknown, includeOAuthState: boolean): Promise<CustomMcpListResultV3> => {
     const customMcp = requireCustomMcp();
     const context = parseListContext(rawContext);
     const runtime = context?.botSessionId
@@ -473,7 +557,77 @@ export function makerMcpIpcBindings(
     };
   };
 
-  return {
+  const updateLocks = new Map<string, Promise<void>>();
+  const withUpdateLock = async <T>(key: string, run: () => Promise<T>): Promise<T> => {
+    const previous = updateLocks.get(key) ?? Promise.resolve();
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    updateLocks.set(key, gate);
+    await previous;
+    try {
+      return await run();
+    } finally {
+      release();
+      if (updateLocks.get(key) === gate) updateLocks.delete(key);
+    }
+  };
+
+  const updateServer = async (input: unknown, rawTokenUpdate: unknown, ctx: Parameters<HostIpcBinding>[1]) => {
+    deps.assertWritable();
+    const customMcp = requireCustomMcp();
+    const validation = validateCustomMcpConfig(input, customMcp.getBuiltinMcpServerNames());
+    if (!validation.ok) throwIpcError(validation.code, validation.message);
+    const tokenUpdate = parseTokenUpdate(rawTokenUpdate);
+    const config = input as CustomMcpConfig;
+    if (config.transport === 'stdio' && tokenUpdate?.token?.trim()) {
+      throwIpcError('INVALID_PARAMS', 'MCP token cannot be set for local stdio configuration');
+    }
+    const changesToken = Boolean(tokenUpdate?.token?.trim() || tokenUpdate?.clearToken);
+    const binding = customMcpConnectionBinding(normalizeCustomMcpConfig(config));
+    return withUpdateLock(config.id, async () => {
+      if (!deps.isOwnerCurrent(ctx.owner)) throwIpcError('PRECONDITION_FAILED', 'MCP credential owner is unavailable');
+      if (!changesToken && customMcp.hasPendingCustomMcpToken?.(config.id)) {
+        throwIpcError('PRECONDITION_FAILED', 'MCP credential promotion is pending');
+      }
+      const tokenState: { result: { commit(): void; release(): void; rollback(): void } | null } = { result: null };
+      let updated: Awaited<ReturnType<typeof customMcp.updateCustomMcpServer>>;
+      try {
+        updated = await customMcp.updateCustomMcpServer(config.id, config, () => {
+          if (!changesToken) return;
+          if (!deps.isOwnerCurrent(ctx.owner)) throwIpcError('PRECONDITION_FAILED', 'MCP credential owner is unavailable');
+          const token = tokenUpdate?.token?.trim();
+          if (token) {
+            const result = customMcp.writeCustomMcpToken?.(config.id, token, binding) ?? null;
+            if (!result) throwIpcError('PRECONDITION_FAILED', 'MCP credential write failed');
+            tokenState.result = result;
+          } else if (tokenUpdate?.clearToken) {
+            const result = customMcp.removeCustomMcpToken?.(config.id, binding) ?? null;
+            if (!result) throwIpcError('PRECONDITION_FAILED', 'MCP credential remove failed');
+            tokenState.result = result;
+          }
+        });
+      } catch (error) {
+        tokenState.result?.rollback();
+        throw error;
+      }
+      if (!updated) {
+        tokenState.result?.rollback();
+        throwIpcError('NOT_FOUND', `custom mcp '${config.id}' not found`);
+      }
+      tokenState.result?.commit();
+      let forgetError: unknown;
+      try {
+        forgetOAuth(customMcp, config.id, updated);
+      } catch (error) {
+        forgetError = error;
+      }
+      await afterChange(ctx.owner);
+      if (forgetError) throw forgetError;
+      return { ok: true as const };
+    });
+  };
+
+  const bindings: Record<string, HostIpcBinding> = {
     'desktop:mcp:authorize': async ([raw], ctx) => {
       deps.assertWritable();
       const customMcp = requireCustomMcp();
@@ -528,18 +682,29 @@ export function makerMcpIpcBindings(
     'maker:mcp:custom:delete': async ([mcpId], ctx) => {
       deps.assertWritable();
       const customMcp = requireCustomMcp();
-      if (typeof mcpId !== 'string' || mcpId.length === 0) {
-        throwIpcError('INVALID_PARAMS', 'mcpId required');
+      if (typeof mcpId !== 'string' || mcpId.length === 0 || mcpId.length > 40 || !CUSTOM_MCP_ID_RE.test(mcpId)) {
+        throwIpcError('INVALID_PARAMS', 'Invalid custom MCP id');
       }
       forgetOAuth(customMcp, mcpId);
       await customMcp.deleteCustomMcpServer(mcpId);
+      customMcp.clearCustomMcpTokenState?.(mcpId);
       await afterChange(ctx.owner);
       return { ok: true as const };
     },
 
-    'maker:mcp:custom:list': async ([rawContext]): Promise<CustomMcpListResult> => listServers(rawContext, false),
+    'maker:mcp:custom:list': async ([rawContext]): Promise<CustomMcpListResult> => legacyCustomMcpList(await listServers(rawContext, false)),
 
-    'maker:mcp:custom:list:v2': async ([rawContext]): Promise<CustomMcpListResultV2> => listServers(rawContext, true),
+    'maker:mcp:custom:list:v2': async ([rawContext]): Promise<CustomMcpListResultV2> => {
+      const result = await listServers(rawContext, true);
+      return {
+        ...result,
+        servers: result.servers
+          .filter((server) => server.transport !== 'stdio')
+          .map(({ stdio: _stdio, readError: _readError, ...server }) => server),
+      };
+    },
+
+    'maker:mcp:custom:list:v3': async ([rawContext]): Promise<CustomMcpListResultV3> => listServers(rawContext, true),
 
     'maker:mcp:custom:refresh': async (_args, ctx) => {
       deps.assertWritable();
@@ -547,24 +712,7 @@ export function makerMcpIpcBindings(
       return { ok: true as const };
     },
 
-    'maker:mcp:custom:update': async ([input], ctx) => {
-      deps.assertWritable();
-      const customMcp = requireCustomMcp();
-      const validation = validateCustomMcpConfig(input, customMcp.getBuiltinMcpServerNames());
-      if (!validation.ok) throwIpcError(validation.code, validation.message);
-      const config = input as CustomMcpConfig;
-      const updated = await customMcp.updateCustomMcpServer(config.id, config);
-      if (!updated) throwIpcError('NOT_FOUND', `custom mcp '${config.id}' not found`);
-      let forgetError: unknown;
-      try {
-        forgetOAuth(customMcp, config.id, updated);
-      } catch (error) {
-        forgetError = error;
-      }
-      await afterChange(ctx.owner);
-      if (forgetError) throw forgetError;
-      return { ok: true as const };
-    },
+    'maker:mcp:custom:update': async ([input], ctx) => updateServer(input, undefined, ctx),
 
     'maker:mcp:duplicates:choose': async ([raw], ctx) => {
       deps.assertWritable();
@@ -586,5 +734,10 @@ export function makerMcpIpcBindings(
       const duplicates = deps.getMcpDuplicates();
       return duplicates ? duplicates.listMcpDuplicates() : { connections: [], complete: false };
     },
+  };
+  bindings['maker:mcp:custom:update:v2'] = async ([input, rawTokenUpdate], ctx) => updateServer(input, rawTokenUpdate, ctx);
+  return {
+    ...bindings,
+    'maker:mcp:custom:create:v2': bindings['maker:mcp:custom:create'],
   };
 }

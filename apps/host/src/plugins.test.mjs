@@ -46,6 +46,9 @@ import { extractIpcError } from '../../desktop/src/shared/ipcError.ts';
 import { throwIpcError } from '../../desktop/src/main/utils/ipcValidate.ts';
 
 import { dataOwnerStorageKey } from '../../desktop/src/main/dataOwnerPath.ts';
+import { customMcpPendingBackupStorageKey, customMcpPendingStorageKey, customMcpSecretStorageKey } from '../../desktop/src/shared/providerSecrets.ts';
+import { customMcpConnectionBinding } from '../../desktop/src/shared/customMcp.ts';
+import { removeCustomMcpToken, writeCustomMcpToken } from './plugins/customMcpTokenMutation.ts';
 import { listInstalledPlugins } from './plugins.mjs';
 import { Session } from '../../../packages/maker-core/src/session.ts';
 import { createTerminalToolExecutor } from '../../desktop/src/main/terminal/terminalToolAccess.ts';
@@ -468,6 +471,193 @@ test('page tools accept a null task without changing task-bound context', async 
     assert.deepEqual(checks, [[session.id, session.instanceId]]);
     assert.equal(hostDeps.getLiveSessionGrantState(session.id, 'other-instance'), null);
   });
+});
+
+test('Host gateway token overrides keep retry baselines and release committed removals', async () => {
+  const files = new Map();
+  const keys = [];
+  let failRestore = false;
+  let failCredentialWrite = false;
+  let registryOptions;
+  const credentials = {
+    encrypt: value => value,
+    decrypt: value => value,
+    read: key => files.get(key) ?? null,
+    write: (key, value, assertCommit) => {
+      keys.push(key);
+      assertCommit?.();
+      files.set(key, value);
+      if (failCredentialWrite) throw new Error('write failed');
+    },
+    remove: (key, assertCommit) => { keys.push(key); assertCommit?.(); files.delete(key); },
+    readCiphertext: key => files.get(key) ?? null,
+    writeCiphertext: (key, ciphertext, assertCommit) => {
+      keys.push(key);
+      assertCommit?.();
+      if (failRestore) throw new Error('restore failed');
+      files.set(key, ciphertext);
+    },
+  };
+  const boundaries = {
+    createMcpAppsRuntime: () => ({ setMcpAppsHost() {} }),
+    createNodeMcpAppInvoker,
+    readDeviceLinkModelSelectionOrigin: () => 'owner',
+    createHostPluginPageViews: () => ({ resolve() { throw new Error('MCP_APP_SOURCE_UNAVAILABLE'); }, bind: async () => { throw new Error('PAGE_BINDER_REACHED'); } }),
+    getCurrentDbClientSnapshot: () => undefined,
+    createCustomMcpStore: () => ({}),
+    createCustomMcpRegistry: opts => {
+      registryOptions = opts;
+      return {
+        refreshCustomMcpProviders: async () => { opts.onProvidersRefreshed?.(); },
+        registerCustomMcpArrays() {},
+        resetCustomMcpRegistry() {},
+      };
+    },
+    appServerRevision: () => 'rev',
+    createHostCustomMcpOAuth: () => ({
+      oauthFor: () => undefined,
+      oauthState: () => undefined,
+      authorizeMcp: async () => {},
+      forgetMcpOAuth() {},
+      close() {},
+    }),
+    createAppServerProxyFactory: () => () => undefined,
+    createPluginAppRegistry: () => ({ setPluginPageToolRunner() {} }),
+    dataOwnerStorageKey: value => value,
+    customMcpSecretStorageKey,
+    customMcpPendingStorageKey,
+    customMcpPendingBackupStorageKey,
+    customMcpConnectionBinding,
+    writeCustomMcpToken,
+    removeCustomMcpToken,
+    createMcpAppRevisionKeyStore: () => ({ get: () => 'revision' }),
+    createHostPluginWindowApps: () => ({ environment: () => undefined, downloadFile: async () => ({}), invoke: async () => ({}) }),
+    createMcpAppsService: () => ({ host: {}, assertSession: async () => {}, authorizeCall: async () => ({}) }),
+    createAnswerPluginCall: () => ({ call: async () => ({ ok: true }) }),
+    extractIpcError, throwIpcError,
+    createLogger: () => ({ debug() {}, info() {}, warn() {}, error() {} }),
+    createPluginAppPublisher: () => () => undefined,
+    createGhostAttachmentResolver: () => () => undefined,
+    createImageCacheStore: () => ({}), hostChatAttachments: {},
+    createHostImageImport: () => async () => ({ ok: false }), hostBlobStore: {}, hostMediaIngest: {}, hostMediaJournal: {},
+    createGhostGateway: () => ({ setPageControlGhostProvider() {}, getCindyGhostsMcpDeps() { return { callGhostTool: async () => ({ ok: true }) }; } }),
+    pluginAppResult: value => value,
+    createContributionSessionGatewayPorts, liveSessionContribution,
+    createHostEnterpriseMediaGate: () => async () => ({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' }),
+    createCindyGhostsMcpServer: () => ({}),
+    permissionModeOrAsk: mode => mode,
+    resolveGhostFsSessionSnapshot: () => null,
+  };
+  const built = await build({ entryPoints: [fileURLToPath(new URL('./plugins/gateway.ts', import.meta.url))],
+    bundle: false, write: false, platform: 'node', format: 'cjs', target: 'node22' });
+  const localRequire = createRequire(import.meta.url), gatewayModule = { exports: {} };
+  new Function('require', 'module', 'exports', built.outputFiles[0].text)(
+    name => name.startsWith('node:') ? localRequire(name) : boundaries, gatewayModule, gatewayModule.exports);
+  const gateway = gatewayModule.exports.createHostPluginGateway({
+    runtime: { current: () => true, assertCurrent() {}, assertPluginAvailable() {}, authorization: { i18n: {} },
+      root: () => '/unused', getGhost: () => null, bindPluginPageViews: () => () => {} },
+    profileDir: '/unused', ownerId: 'owner', version: 'test', credentials, cards: {},
+    restoreSession: async () => { throw new Error('unused'); },
+  });
+  const writeToken = gateway.customMcp.writeCustomMcpToken;
+  const removeToken = gateway.customMcp.removeCustomMcpToken;
+  const readToken = gateway.customMcp.readCustomMcpToken;
+  const refreshProviders = gateway.customMcp.refreshCustomMcpProviders;
+  const seed = async (id, token) => {
+    const tx = writeToken(id, token);
+    assert.ok(tx);
+    tx.commit();
+    await refreshProviders();
+  };
+
+  await seed('retry', 'old-token');
+  const first = writeToken('retry', 'tok1');
+  assert.ok(first);
+  first.commit();
+  const second = writeToken('retry', 'tok2');
+  assert.ok(second);
+  assert.equal(readToken('retry'), 'old-token');
+  second.rollback();
+  assert.equal(readToken('retry'), 'old-token');
+  assert.equal(registryOptions.onProvidersRefreshed instanceof Function, true);
+
+  await seed('remove', 'old-token');
+  const liveRemoveKey = [...files.keys()].find(key => key.endsWith(customMcpSecretStorageKey('remove')));
+  const removal = removeToken('remove');
+  assert.ok(removal);
+  removal.commit();
+  assert.equal(files.get(liveRemoveKey), undefined);
+  files.set(liveRemoveKey, 'recreated-token');
+  await refreshProviders();
+  assert.equal(readToken('remove'), 'recreated-token');
+
+  await seed('restore', 'old-token');
+  const liveRestoreKey = [...files.keys()].find(key => key.endsWith(customMcpSecretStorageKey('restore')));
+  const third = writeToken('restore', 'tok3');
+  assert.ok(third);
+  failRestore = true;
+  third.rollback();
+  failRestore = false;
+  assert.equal(readToken('restore'), 'old-token');
+  assert.equal(files.get(liveRestoreKey), 'old-token');
+
+  await seed('partial', 'old-token');
+  failCredentialWrite = true;
+  assert.equal(writeToken('partial', 'new-token'), null);
+  failCredentialWrite = false;
+  assert.equal(readToken('partial'), 'old-token');
+
+  const oldConfig = { id: 'crash', name: 'Crash', transport: 'http', url: 'https://old.example/mcp', headers: {} };
+  const newConfig = { ...oldConfig, url: 'https://new.example/mcp' };
+  const liveCrashKey = `owner_owner_${customMcpSecretStorageKey('crash')}`;
+  const pendingCrashKey = `owner_owner_${customMcpPendingStorageKey('crash')}`;
+  const failCrashPromotion = () => {
+    const staged = writeToken('crash', 'crash-token', customMcpConnectionBinding(newConfig));
+    assert.ok(staged);
+    failCredentialWrite = true;
+    assert.throws(() => staged.commit(), /MCP_TOKEN_PROMOTION_FAILED/);
+    failCredentialWrite = false;
+  };
+  failCrashPromotion();
+  assert.equal(files.get(liveCrashKey), undefined);
+  assert.throws(() => registryOptions.resolvePendingMcpTokens([oldConfig]), /MCP_TOKEN_PROMOTION_FAILED/);
+  assert.equal(files.get(liveCrashKey), undefined);
+  assert.equal(files.has(pendingCrashKey), true);
+  registryOptions.resolvePendingMcpTokens([newConfig]);
+  assert.equal(files.get(liveCrashKey), 'crash-token');
+  assert.equal(files.has(pendingCrashKey), false);
+  assert.equal(readToken('crash'), null);
+  await refreshProviders();
+  assert.equal(readToken('crash'), 'crash-token');
+
+  const stagedFoo = writeToken('foo', 'foo-new-token', customMcpConnectionBinding({ ...oldConfig, id: 'foo' }));
+  assert.ok(stagedFoo);
+  assert.equal(files.has(`owner_owner_${customMcpPendingStorageKey('foo')}`), true);
+  assert.equal(files.get(`owner_owner_${customMcpSecretStorageKey('foo_pending')}`), undefined);
+  stagedFoo.rollback();
+
+  const activeNewConfig = { ...oldConfig, id: 'active', url: 'https://active-new.example/mcp' };
+  const activeOldConfig = { ...oldConfig, id: 'active', url: 'https://active-old.example/mcp' };
+  const activeToken = writeToken('active', 'active-token', customMcpConnectionBinding(activeNewConfig));
+  assert.ok(activeToken);
+  registryOptions.resolvePendingMcpTokens([activeOldConfig]);
+  assert.equal(files.has(`owner_owner_${customMcpPendingStorageKey('active')}`), true);
+  activeToken.commit();
+  assert.equal(files.get(`owner_owner_${customMcpSecretStorageKey('active')}`), 'active-token');
+
+  const corruptConfig = { ...oldConfig, id: 'corrupt' };
+  const corruptPendingKey = `owner_owner_${customMcpPendingStorageKey('corrupt')}`;
+  const corruptBackupKey = `owner_owner_${customMcpPendingBackupStorageKey('corrupt')}`;
+  const rejectsWithoutLeak = () => assert.throws(
+    () => registryOptions.resolvePendingMcpTokens([corruptConfig]),
+    error => error instanceof Error && error.message === 'MCP_TOKEN_PROMOTION_FAILED' && !error.message.includes('secret-token-fragment'),
+  );
+  files.set(corruptPendingKey, '{"action":"write","token":"secret-token-fragment"');
+  rejectsWithoutLeak();
+  files.delete(corruptPendingKey);
+  files.set(corruptPendingKey, JSON.stringify({ binding: 'other', action: 'write', token: 'other' }));
+  files.set(corruptBackupKey, '{"action":"remove","binding":"secret-token-fragment"');
+  rejectsWithoutLeak();
 });
 
 test('maintenance rejects plugin workers and direct plugin child processes while draining', async t => {

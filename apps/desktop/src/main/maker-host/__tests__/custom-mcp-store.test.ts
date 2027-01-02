@@ -5,6 +5,17 @@ import { safeStorage } from 'electron';
 import { randomBytes, createCipheriv, createDecipheriv } from 'node:crypto';
 
 const setupDialog = vi.hoisted(() => ({ showMessageBox: vi.fn() }));
+const loggerWarn = vi.hoisted(() => vi.fn());
+vi.mock('../../logger.js', () => ({
+  createLogger: () => ({
+    warn: loggerWarn,
+    debug: vi.fn(),
+    info: vi.fn(),
+    error: vi.fn(),
+    trace: vi.fn(),
+    fatal: vi.fn(),
+  }),
+}));
 vi.mock('../../i18n.desktop.js', () => ({ t: (key: string) => key }));
 
 vi.mock('electron', async (importOriginal) => {
@@ -27,7 +38,7 @@ beforeEach(() => {
     return Buffer.concat([decipher.update(value.subarray(28)), decipher.final()]).toString('utf8');
   });
 });
-afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); setupDialog.showMessageBox.mockReset(); });
+afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); setupDialog.showMessageBox.mockReset(); loggerWarn.mockReset(); });
 
 import type { DbClient } from '../../localDb/client/DbClient.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/current.js';
@@ -55,6 +66,7 @@ const CREATE_SQL = `
     transport TEXT NOT NULL,
     url TEXT NOT NULL,
     headers TEXT NOT NULL DEFAULT '{}',
+    stdio TEXT,
     sort_order INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
@@ -101,6 +113,13 @@ afterEach(() => {
 });
 
 describe('validateCustomMcpConfig', () => {
+  it('accepts a local stdio server through the shared configuration boundary', () => {
+    expect(validateCustomMcpConfig({
+      ...valid, transport: 'stdio', url: '',
+      stdio: { command: 'npx', args: ['-y', 'example-mcp'], env: {} },
+    })).toEqual({ ok: true });
+  });
+
   it('accepts a valid http config', () => {
     expect(validateCustomMcpConfig(valid)).toEqual({ ok: true });
   });
@@ -537,7 +556,81 @@ describe('stored MCP credentials versus transfer bounds', () => {
   });
 });
 
+describe('local MCP persistence', () => {
+  const local: CustomMcpConfig = { ...valid, transport: 'stdio', url: '',
+    stdio: { command: 'node', args: ['fixture', 'fake-argument-secret'], env: { KEY: 'fake-env-secret' } } };
+  it('encrypts the full command and preserves existing remote rows', async () => {
+    mountDb();
+    await createCustomMcpServer(valid);
+    await createCustomMcpServer({ ...local, id: 'local' });
+    expect(await getCustomMcpServer(valid.id)).toEqual(valid);
+    expect(await getCustomMcpServer('local')).toEqual({ ...local, id: 'local' });
+    const disk = JSON.stringify(raw!.prepare('SELECT * FROM custom_mcp_servers').all());
+    expect(disk).not.toContain('fake-argument-secret');
+    expect(disk).not.toContain('fake-env-secret');
+    vi.spyOn(safeStorage, 'encryptString').mockImplementation(() => { throw new Error('fake-env-secret'); });
+    loggerWarn.mockClear();
+    await expect(updateCustomMcpServer('local', { ...local, name: 'changed' })).rejects.toThrow('MCP local configuration encryption failed');
+    expect(loggerWarn).toHaveBeenCalledWith('stdio mcp configuration encrypt failed', {
+      operation: 'update', stage: 'encode', reason: 'stdio_encrypt_failed',
+    });
+    expect(JSON.stringify(loggerWarn.mock.calls)).not.toContain('fake-env-secret');
+    expect(await getCustomMcpServer('local')).toEqual({ ...local, id: 'local' });
+  });
+  it('reports unreadable local data without falling back to another transport', async () => {
+    mountDb();
+    await createCustomMcpServer(local);
+    raw!.prepare('UPDATE custom_mcp_servers SET stdio = ?').run('corrupt');
+    await expect(getCustomMcpServer(local.id)).rejects.toThrow('MCP local configuration is unreadable');
+  });
+  it.each(['keychain', 'corrupt'])('isolates an unreadable local row (%s) and permits deletion', async failure => {
+    mountDb();
+    await createCustomMcpServer(valid);
+    await createCustomMcpServer({ ...local, id: 'local' });
+    if (failure === 'keychain') vi.mocked(safeStorage.isEncryptionAvailable).mockReturnValue(false);
+    else raw!.prepare('UPDATE custom_mcp_servers SET stdio = ? WHERE id = ?').run('corrupt', 'local');
+    const listed = await listCustomMcpServers();
+    expect(listed).toEqual([valid, { id: 'local', name: local.name, transport: 'stdio', url: '', headers: {}, readError: 'stdio-unreadable' }]);
+    if (failure === 'corrupt') {
+      expect(loggerWarn).toHaveBeenCalledWith('stdio mcp configuration unreadable', {
+        operation: 'list', stage: 'decode', reason: 'stdio_format_failed',
+      });
+      expect(JSON.stringify(loggerWarn.mock.calls)).not.toContain('fake-argument-secret');
+    }
+    expect(validateCustomMcpConfig(listed[1]).ok).toBe(false);
+    await deleteCustomMcpServer('local');
+    expect(await listCustomMcpServers()).toEqual([valid]);
+  });
+  it.each([
+    { command: '', args: [], env: {} },
+    { command: 'node', args: '--flag', env: {} },
+    { command: 'node', args: [], env: { KEY: 1 } },
+    { command: 'node', args: ['bad\0value'], env: {} },
+    { command: 'node', args: [], env: {}, cwd: '/project' },
+  ])('rejects malformed or unsupported local options before persistence', stdio => {
+    expect(validateCustomMcpConfig({ ...local, stdio }).ok).toBe(false);
+  });
+});
+
 describe('explicit clear of readable headers under storage outage', () => {
+  it('rejects headersUnreadable on stdio and clears unreadable header ciphertext when switching to stdio', async () => {
+    const local: CustomMcpConfig = {
+      id: 'switch_stdio', name: 'Local', transport: 'stdio', url: '',
+      headers: {}, stdio: { command: 'node', args: [], env: {} },
+    };
+    expect(validateCustomMcpConfig({ ...local, headersUnreadable: true }).ok).toBe(false);
+    mountDb();
+    const brokenCipher = 'safe-storage:v1:corrupted-ciphertext';
+    await createCustomMcpServer({ ...valid, id: local.id, headers: { Authorization: 'Bearer invalid-stdio-switch' } }, 100);
+    raw!.prepare('UPDATE custom_mcp_servers SET headers = ? WHERE id = ?').run(brokenCipher, local.id);
+    expect((await listCustomMcpServers())[0]).toMatchObject({ headers: {}, headersUnreadable: true });
+    expect(await updateCustomMcpServer(local.id, local, 200)).toEqual(local);
+    expect(await getCustomMcpServer(local.id)).toEqual(local);
+    expect((await listCustomMcpServers())[0].headersUnreadable).toBeUndefined();
+    expect(raw!.prepare('SELECT headers FROM custom_mcp_servers WHERE id = ?').get(local.id))
+      .toEqual({ headers: '{}' });
+  });
+
   it('clears stored ciphertext when headersUnreadable is explicitly false even after encryption becomes unavailable', async () => {
     mountDb();
     const secretHeaders = { Authorization: 'Bearer invalid-clear-me' };

@@ -1661,6 +1661,12 @@ async function prepareAndStartRemoteAgentSession(
         ...mcp.servers.keys(),
         ...(readOnlyQuery && kind !== 'claude-code' && !hostToolsOnly ? [CINDY_EXEC_MCP_SERVER] : []),
       ])],
+      ...(() => {
+        const timeouts = Object.fromEntries([...mcp.servers.entries()].flatMap(([name, target]) =>
+          typeof target.startupTimeoutMs === 'number' && target.startupTimeoutMs > 0 && target.startupTimeoutMs <= 60_000
+            ? [[name, target.startupTimeoutMs]] : []));
+        return Object.keys(timeouts).length > 0 ? { mcpServerStartupTimeouts: timeouts } : {};
+      })(),
       ...(deps.groupAssigned ? { groupAssigned: true } : {}),
       ...(deps.groupSwitch ? { acceptsGroupSwitch: true } : {}),
       ...(!reconnect && deps.groupSwitch?.token ? { groupSwitchToken: deps.groupSwitch.token } : {}),

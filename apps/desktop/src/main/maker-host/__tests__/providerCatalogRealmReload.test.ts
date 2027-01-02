@@ -278,6 +278,9 @@ vi.mock('../generic-oauth.desktop.js', () => ({
   resetGenericOAuthMemoryCache: () => undefined,
 }));
 vi.mock('../../secrets/providerSecretStore.js', () => ({
+  readCustomMcpTokenCommitted: () => null,
+  releaseCommittedCustomMcpTokenOverrides: () => {},
+  resolvePendingCustomMcpTokens: () => {},
   genericOAuthSecretIo: {},
   readCustomProviderHeaders: () => null,
   readCustomProviderKey: (providerId: string) => providerId === 'speech-review' ? h.speechKey : null,

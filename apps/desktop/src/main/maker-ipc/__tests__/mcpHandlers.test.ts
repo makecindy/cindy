@@ -27,8 +27,13 @@ import { DeferredCodexRestartService } from '../deferredCodexRestart.js';
 import { CodexCredentialModeSwitchBusyError } from '../../maker-host/codex-credential-switch.js';
 import { IpcHarness } from './helpers/ipcHarness.js';
 import { assertTrustedAppRendererEvent } from '../../security/trustedAppRenderer.js';
+import { isCloudManagementInvocation } from '../../host-settings/managementCalls.js';
 
 vi.mock('../../security/trustedAppRenderer.js', () => ({ assertTrustedAppRendererEvent: vi.fn() }));
+vi.mock('../../host-settings/managementCalls.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../host-settings/managementCalls.js')>()),
+  isCloudManagementInvocation: vi.fn(() => false),
+}));
 
 vi.mock('electron', async (importOriginal) => {
   const actual = await importOriginal<typeof import('electron')>();
@@ -43,13 +48,17 @@ vi.mock('electron', async (importOriginal) => {
 
 vi.mock('../../secrets/providerSecretStore.js', () => ({
   readCustomMcpToken: () => null,
+  readCustomMcpTokenCommitted: () => null,
+  releaseCommittedCustomMcpTokenOverrides: () => {},
+  resolvePendingCustomMcpTokens: () => {},
   customMcpOAuthStorage: () => ({ read: () => '', write: vi.fn() }),
 }));
 
 const CREATE_SQL = `
   CREATE TABLE custom_mcp_servers (
     id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, transport TEXT NOT NULL, url TEXT NOT NULL,
-    headers TEXT NOT NULL DEFAULT '{}', sort_order INTEGER NOT NULL DEFAULT 0,
+    headers TEXT NOT NULL DEFAULT '{}',
+    stdio TEXT, sort_order INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
   );
   CREATE INDEX idx_custom_mcp_servers_sort_order ON custom_mcp_servers (sort_order);
@@ -97,6 +106,7 @@ function makeDeps(over: Partial<McpHandlerDeps> = {}): McpHandlerDeps {
 
 afterEach(() => {
   vi.mocked(assertTrustedAppRendererEvent).mockReset();
+  vi.mocked(isCloudManagementInvocation).mockReturnValue(false);
   resetCustomMcpRegistry();
   if (client) clearCurrentDbClient(client);
   raw?.close();
@@ -604,6 +614,129 @@ describe('mcp:custom OAuth disconnect and state', () => {
   });
 });
 
+describe('MCP token update ownership', () => {
+  it('applies token mutations inside the update before refresh and after validation', async () => {
+    mountDb();
+    const order: string[] = [];
+    const mutation = {
+      write: vi.fn((token: string) => { order.push(`write:${token}`); return { commit: () => {}, release: () => {}, rollback: () => {} }; }),
+      remove: vi.fn(() => { order.push('remove'); return { commit: () => {}, release: () => {}, rollback: () => {} }; }),
+    };
+    const deps = makeDeps({
+      captureMcpTokenMutation: vi.fn(() => mutation),
+      refreshProviders: vi.fn(async () => { order.push('refresh'); }),
+    });
+    const harness = new IpcHarness();
+    registerMcpHandlers(harness, deps);
+    await harness.invoke(MAKER_INVOKE.MCP_CUSTOM_CREATE, validConfig);
+    order.length = 0;
+    await harness.invoke(MAKER_INVOKE.MCP_CUSTOM_UPDATE, { ...validConfig, name: 'Renamed' }, { clearToken: true });
+    expect(deps.captureMcpTokenMutation).toHaveBeenCalledWith(validConfig.id, expect.any(String));
+    expect(order).toEqual(['remove', 'refresh']);
+    order.length = 0;
+    await harness.invoke(MAKER_INVOKE.MCP_CUSTOM_UPDATE, { ...validConfig, name: 'Again' }, { token: ' new-token ' });
+    expect(mutation.write).toHaveBeenCalledWith('new-token');
+    expect(order).toEqual(['write:new-token', 'refresh']);
+  });
+
+  it('rejects invalid or unauthorized token updates before writing the configuration', async () => {
+    mountDb();
+    const deps = makeDeps({ captureMcpTokenMutation: vi.fn(() => null) });
+    const harness = new IpcHarness();
+    registerMcpHandlers(harness, deps);
+    await harness.invoke(MAKER_INVOKE.MCP_CUSTOM_CREATE, validConfig);
+    vi.mocked(deps.refreshProviders).mockClear();
+    await expect(harness.invoke(MAKER_INVOKE.MCP_CUSTOM_UPDATE,
+      { ...validConfig, name: 'Changed' }, { clearToken: true })).rejects.toThrow(/PRECONDITION_FAILED/);
+    expect(deps.refreshProviders).not.toHaveBeenCalled();
+    expect((await listCustomMcpServers())[0]?.name).toBe('My Tools');
+    await expect(harness.invoke(MAKER_INVOKE.MCP_CUSTOM_UPDATE,
+      { ...validConfig, name: 'Changed' }, { token: 42 })).rejects.toThrow(/INVALID_PARAMS/);
+  });
+
+  it('requires a trusted renderer for token updates and forbids tokens on stdio rows', async () => {
+    mountDb();
+    const mutation = {
+      write: vi.fn(() => ({ commit: () => {}, release: () => {}, rollback: () => {} })),
+      remove: vi.fn(() => ({ commit: () => {}, release: () => {}, rollback: () => {} })),
+    };
+    const deps = makeDeps({ captureMcpTokenMutation: vi.fn(() => mutation) });
+    const harness = new IpcHarness();
+    registerMcpHandlers(harness, deps);
+    await harness.invoke(MAKER_INVOKE.MCP_CUSTOM_CREATE, validConfig);
+    const stdio = {
+      ...validConfig, id: 'local', transport: 'stdio' as const, url: '',
+      stdio: { command: 'node', args: [], env: {} },
+    };
+    await harness.invoke(MAKER_INVOKE.MCP_CUSTOM_CREATE, stdio);
+    vi.mocked(assertTrustedAppRendererEvent).mockImplementationOnce(() => { throw new Error('PERMISSION_DENIED'); });
+    await expect(harness.invoke(MAKER_INVOKE.MCP_CUSTOM_UPDATE,
+      { ...validConfig, name: 'Changed' }, { clearToken: true })).rejects.toThrow('PERMISSION_DENIED');
+    expect(mutation.remove).not.toHaveBeenCalled();
+    await expect(harness.invoke(MAKER_INVOKE.MCP_CUSTOM_UPDATE,
+      { ...stdio, name: 'Changed' }, { token: 'stdio-token' })).rejects.toThrow(/INVALID_PARAMS/);
+    expect(mutation.write).not.toHaveBeenCalled();
+    expect((await listCustomMcpServers()).find(entry => entry.id === stdio.id)?.name).toBe('My Tools');
+  });
+
+  it('aborts the configuration update when the token mutation fails', async () => {
+    mountDb();
+    const deps = makeDeps({
+      captureMcpTokenMutation: vi.fn(() => ({ write: () => null, remove: () => null })),
+      refreshProviders: vi.fn(async () => {}),
+    });
+    const harness = new IpcHarness();
+    registerMcpHandlers(harness, deps);
+    await harness.invoke(MAKER_INVOKE.MCP_CUSTOM_CREATE, validConfig);
+    vi.mocked(deps.refreshProviders).mockClear();
+    await expect(harness.invoke(MAKER_INVOKE.MCP_CUSTOM_UPDATE,
+      { ...validConfig, name: 'Changed' }, { clearToken: true })).rejects.toThrow(/PRECONDITION_FAILED/);
+    expect(deps.refreshProviders).not.toHaveBeenCalled();
+    expect((await listCustomMcpServers())[0]?.name).toBe('My Tools');
+  });
+
+  it('blocks config-only updates while token promotion is pending', async () => {
+    mountDb();
+    const mutation = {
+      write: vi.fn(() => ({ commit: () => {}, release: () => {}, rollback: () => {} })),
+      remove: vi.fn(() => ({ commit: () => {}, release: () => {}, rollback: () => {} })),
+    };
+    const hasPendingMcpToken = vi.fn(() => true);
+    const deps = makeDeps({ captureMcpTokenMutation: vi.fn(() => mutation), hasPendingMcpToken });
+    const harness = new IpcHarness();
+    registerMcpHandlers(harness, deps);
+    await harness.invoke(MAKER_INVOKE.MCP_CUSTOM_CREATE, validConfig);
+    await expect(harness.invoke(MAKER_INVOKE.MCP_CUSTOM_UPDATE, { ...validConfig, name: 'Header only' }))
+      .rejects.toThrow(/PRECONDITION_FAILED/);
+    expect((await listCustomMcpServers())[0]?.name).toBe('My Tools');
+    await harness.invoke(MAKER_INVOKE.MCP_CUSTOM_UPDATE, { ...validConfig, name: 'Token update' }, { token: 'new-token' });
+    expect(mutation.write).toHaveBeenCalledWith('new-token');
+    expect((await listCustomMcpServers())[0]?.name).toBe('Token update');
+  });
+
+  it('restores the previous token when the database write fails after token mutation', async () => {
+    mountDb();
+    const rollback = vi.fn();
+    const commit = vi.fn();
+    const deps = makeDeps({
+      captureMcpTokenMutation: vi.fn(() => ({
+        write: () => ({ commit, release: () => {}, rollback }),
+        remove: () => ({ commit, release: () => {}, rollback }),
+      })),
+      refreshProviders: vi.fn(async () => {}),
+    });
+    const harness = new IpcHarness();
+    registerMcpHandlers(harness, deps);
+    await harness.invoke(MAKER_INVOKE.MCP_CUSTOM_CREATE, validConfig);
+    vi.mocked(deps.refreshProviders).mockClear();
+    raw!.exec("CREATE TRIGGER reject_mcp_update BEFORE UPDATE ON custom_mcp_servers BEGIN SELECT RAISE(ABORT, 'update rejected'); END;");
+    await expect(harness.invoke(MAKER_INVOKE.MCP_CUSTOM_UPDATE,
+      { ...validConfig, name: 'Changed' }, { clearToken: true })).rejects.toThrow('update rejected');
+    expect(rollback).toHaveBeenCalledOnce();
+    expect(deps.refreshProviders).not.toHaveBeenCalled();
+  });
+});
+
 describe('MCP setup creation receipt', () => {
   it.each([
     ['false', 'ok', 'failed', null],
@@ -657,4 +790,71 @@ describe('MCP setup creation receipt', () => {
     await expect(harness.invoke(MAKER_INVOKE.MCP_CUSTOM_CREATE, { ...validConfig, id: 'public-failure' })).rejects.toThrow('fake public refresh failure');
     expect(await listCustomMcpServers()).toHaveLength(3);
   });
+});
+
+it('lets the cloud-management adapter read the catalog without a renderer sender', async () => {
+  mountDb();
+  const harness = new IpcHarness();
+  const deps = makeDeps();
+  registerMcpHandlers(harness, deps);
+  vi.mocked(assertTrustedAppRendererEvent).mockImplementation(() => { throw new Error('PERMISSION_DENIED'); });
+  vi.mocked(isCloudManagementInvocation).mockReturnValue(true);
+  await expect(harness.invoke(MAKER_INVOKE.MCP_CUSTOM_LIST)).resolves.toMatchObject({ servers: [] });
+  vi.mocked(isCloudManagementInvocation).mockReturnValue(false);
+  await expect(harness.invoke(MAKER_INVOKE.MCP_CUSTOM_LIST)).rejects.toThrow('PERMISSION_DENIED');
+});
+
+it('leaves local stdio rows out of the cloud-management catalog', async () => {
+  mountDb();
+  const harness = new IpcHarness();
+  const deps = makeDeps();
+  registerMcpHandlers(harness, deps);
+  vi.mocked(assertTrustedAppRendererEvent).mockImplementation(() => {});
+  await harness.invoke(MAKER_INVOKE.MCP_CUSTOM_CREATE, { ...validConfig, id: 'local-command', transport: 'stdio', url: '',
+    stdio: { command: 'node', args: [], env: {} } });
+  await harness.invoke(MAKER_INVOKE.MCP_CUSTOM_CREATE, { ...validConfig, id: 'remote-endpoint' });
+
+  vi.mocked(assertTrustedAppRendererEvent).mockImplementation(() => { throw new Error('PERMISSION_DENIED'); });
+  vi.mocked(isCloudManagementInvocation).mockReturnValue(true);
+  const cloud = await harness.invoke(MAKER_INVOKE.MCP_CUSTOM_LIST) as {
+    servers: Array<{ id: string; url: string }>;
+  };
+  expect(cloud.servers.map((server) => server.id)).toEqual(['remote-endpoint']);
+  for (const server of cloud.servers) expect(() => new URL(server.url)).not.toThrow();
+
+  vi.mocked(isCloudManagementInvocation).mockReturnValue(false);
+  vi.mocked(assertTrustedAppRendererEvent).mockImplementation(() => {});
+  const local = await harness.invoke(MAKER_INVOKE.MCP_CUSTOM_LIST) as { servers: Array<{ id: string }> };
+  expect(local.servers.map((server) => server.id).sort())
+    .toEqual(['local-command', 'remote-endpoint']);
+});
+
+it('does not hand decrypted local command credentials to an untrusted sender', async () => {
+  mountDb();
+  const harness = new IpcHarness();
+  const deps = makeDeps();
+  registerMcpHandlers(harness, deps);
+  vi.mocked(assertTrustedAppRendererEvent).mockImplementation(() => {});
+  await harness.invoke(MAKER_INVOKE.MCP_CUSTOM_CREATE, { ...validConfig, id: 'secret-local', transport: 'stdio', url: '',
+    stdio: { command: 'node', args: ['--token', 'sk-live-123'], env: { API_KEY: 'sk-live-123' } } });
+  vi.mocked(assertTrustedAppRendererEvent).mockImplementation(() => { throw new Error('PERMISSION_DENIED'); });
+  await expect(harness.invoke(MAKER_INVOKE.MCP_CUSTOM_LIST)).rejects.toThrow('PERMISSION_DENIED');
+});
+
+it('requires a trusted Desktop form for local command creation and updates', async () => {
+  mountDb();
+  const harness = new IpcHarness();
+  const deps = makeDeps();
+  registerMcpHandlers(harness, deps);
+  const config = { ...validConfig, transport: 'stdio', url: '',
+    stdio: { command: 'node', args: [], env: {} } };
+  vi.mocked(assertTrustedAppRendererEvent).mockImplementation(() => { throw new Error('PERMISSION_DENIED'); });
+  await expect(harness.invoke(MAKER_INVOKE.MCP_CUSTOM_CREATE, config)).rejects.toThrow('PERMISSION_DENIED');
+  expect(await listCustomMcpServers()).toEqual([]);
+  vi.mocked(assertTrustedAppRendererEvent).mockImplementation(() => {});
+  await harness.invoke(MAKER_INVOKE.MCP_CUSTOM_CREATE, config);
+  expect(await listCustomMcpServers()).toEqual([config]);
+  vi.mocked(assertTrustedAppRendererEvent).mockImplementation(() => { throw new Error('PERMISSION_DENIED'); });
+  await expect(harness.invoke(MAKER_INVOKE.MCP_CUSTOM_UPDATE, { ...config, name: 'changed' })).rejects.toThrow('PERMISSION_DENIED');
+  expect(await listCustomMcpServers()).toEqual([config]);
 });

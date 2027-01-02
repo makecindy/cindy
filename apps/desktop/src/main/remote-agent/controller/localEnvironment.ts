@@ -11,15 +11,18 @@ export function mcpTargets(extra: PiExtraSpawnConfig | null): Map<string, LocalM
   const bridge = extra?.mcpBridge;
   if (!bridge) return targets;
   for (const server of bridge.servers) {
+    const startupTimeoutMs = server.startupTimeoutMs ?? server.remote?.startupTimeoutMs;
+    const timeout = typeof startupTimeoutMs === 'number' && Number.isInteger(startupTimeoutMs)
+      && startupTimeoutMs > 0 && startupTimeoutMs <= 60_000 ? { startupTimeoutMs } : {};
     if (server.remote) {
       const headers: Record<string, string> = {};
       for (const [name, envName] of Object.entries(server.remote.headerEnvVars)) {
         const value = extra?.mcpEnv?.[envName];
         if (typeof value === 'string') headers[name] = value;
       }
-      targets.set(server.name, { url: server.url, headers });
+      targets.set(server.name, { url: server.url, headers, ...timeout });
     } else {
-      targets.set(server.name, { url: server.url, headers: bridge.token ? { authorization: `Bearer ${bridge.token}` } : {}, localBridge: true });
+      targets.set(server.name, { url: server.url, headers: bridge.token ? { authorization: `Bearer ${bridge.token}` } : {}, localBridge: true, ...timeout });
     }
   }
   return targets;

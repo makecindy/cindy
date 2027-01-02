@@ -184,6 +184,10 @@ const SCHEDULE_V2_CHANNELS = new Set([
   'maker:schedule:list-runs', 'maker:schedule:list-sidebar-index-runs', 'maker:schedule:update',
 ]);
 
+const STDIO_MCP_CHANNELS = new Set([
+  'maker:mcp:custom:create', 'maker:mcp:custom:update',
+]);
+
 const FEISHU_CHAT_SETTINGS = [
   'maker:im-chat-settings:list',
   'maker:im-chat-settings:set',
@@ -1001,6 +1005,16 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
         }
       }
     }
+    if (STDIO_MCP_CHANNELS.has(entry.channel)) {
+      const extended = findHostIpcEntry(`${entry.channel}:v2`);
+      if (extended && offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel)) {
+        entry = extended;
+      } else if (entry.access === 'write') {
+        const input = args[0];
+        if (input && typeof input === 'object' && 'stdio' in input) throw unsupported(extended ?? entry);
+        if (entry.channel === 'maker:mcp:custom:update' && args[1] !== undefined) throw unsupported(extended ?? entry);
+      }
+    }
     if (entry.channel === 'maker:provider:test-connection' && args[0] && typeof args[0] === 'object'
         && 'kind' in args[0] && args[0].kind === 'adhoc' && 'savedProviderId' in args[0]) {
       const extended = findHostIpcEntry(`${entry.channel}:v2`)!;
@@ -1068,8 +1082,14 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       else if (offered.get(v2.channel) === hostIpcFingerprint(v2) && !mismatched.has(v2.channel)) entry = v2;
     }
     if (entry.channel === 'maker:mcp:custom:list') {
-      const extended = findHostIpcEntry('maker:mcp:custom:list:v2')!;
-      if (offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel)) entry = extended;
+      const matches = (channel: string) => {
+        const candidate = findHostIpcEntry(channel);
+        return candidate
+          && offered.get(candidate.channel) === hostIpcFingerprint(candidate)
+          && !mismatched.has(candidate.channel)
+          ? candidate : undefined;
+      };
+      entry = matches('maker:mcp:custom:list:v3') ?? matches('maker:mcp:custom:list:v2') ?? entry;
     }
     if (entry.channel === 'maker:schedule:test-pre-run-hook') {
       const extended = findHostIpcEntry('maker:schedule:test-pre-run-hook:v2')!;

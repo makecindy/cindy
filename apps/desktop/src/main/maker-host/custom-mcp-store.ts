@@ -5,12 +5,18 @@ import { HARNESS_MCP_SERVER_NAMES } from './harnessMcpCatalog.js';
 import { customMcpServers } from '../localDb/schema.js';
 import {
   MCP_TRANSPORTS,
+  isStdioMcpConfig,
   type CustomMcpConfig,
   type McpTransport,
 } from '../../shared/customMcp.js';
 
 export { MCP_TRANSPORTS };
 export type { CustomMcpConfig, McpTransport };
+
+const log = createLogger('custom-mcp-store');
+const STDIO_READ_LOG_INTERVAL_MS = 60_000;
+const stdioReadLogAt = new Map<string, number>();
+const stdioWriteLogAt = new Map<string, number>();
 
 export const CUSTOM_MCP_ID_RE = /^[a-z0-9_-]+$/;
 
@@ -45,6 +51,7 @@ export function validateCustomMcpConfig(
 ): ValidationResult {
   if (!config || typeof config !== 'object') return invalid('config must be an object');
   const c = config as Record<string, unknown>;
+  if (c.readError !== undefined) return invalid('MCP configuration is unreadable');
 
   if (typeof c.id !== 'string' || c.id.length === 0) return invalid('id required');
   if (c.id.length > MAX_ID_LEN) return invalid(`id too long (max ${MAX_ID_LEN})`);
@@ -62,6 +69,17 @@ export function validateCustomMcpConfig(
   if (typeof c.transport !== 'string' || !MCP_TRANSPORTS.includes(c.transport as McpTransport)) {
     return invalid(`transport must be one of ${MCP_TRANSPORTS.join('|')}`);
   }
+
+  if (c.transport === 'stdio') {
+    if (!isStdioMcpConfig(c.stdio)) return invalid('stdio requires command, args and env');
+    if (c.headersUnreadable === true) return invalid('stdio does not accept headersUnreadable');
+    if (c.url !== '' || !c.headers || typeof c.headers !== 'object' ||
+        Array.isArray(c.headers) || Object.keys(c.headers).length > 0) {
+      return invalid('stdio does not accept a URL or HTTP headers');
+    }
+    return { ok: true };
+  }
+  if (c.stdio !== undefined) return invalid('remote MCP does not accept a local command');
 
   if (typeof c.url !== 'string' || c.url.trim().length === 0) return invalid('url required');
   try {
@@ -105,7 +123,7 @@ export function validateCustomMcpConfig(
   return { ok: true };
 }
 
-function normalizeConfig(config: CustomMcpConfig): CustomMcpConfig {
+export function normalizeCustomMcpConfig(config: CustomMcpConfig): CustomMcpConfig {
   const headers: Record<string, string> = {};
   for (const [k, v] of Object.entries(config.headers ?? {})) {
     const key = k.trim();
@@ -117,6 +135,9 @@ function normalizeConfig(config: CustomMcpConfig): CustomMcpConfig {
     transport: config.transport,
     url: config.url.trim(),
     headers,
+    ...(config.transport === 'stdio' && config.stdio
+      ? { stdio: { command: config.stdio.command.trim(), args: [...config.stdio.args], env: { ...config.stdio.env } } }
+      : {}),
   };
 }
 
@@ -177,6 +198,57 @@ function clearUnreadableHeader(serverId: string): void {
     operation: 'listCustomMcpServers',
     serverId,
   });
+}
+
+function encodeStdio(config: CustomMcpConfig, operation: 'create' | 'update'): string | null {
+  if (config.transport !== 'stdio') return null;
+  requireHeaderEncryption();
+  try {
+    return ENCRYPTED_HEADERS_PREFIX + credentials.encrypt(JSON.stringify(config.stdio));
+  } catch {
+    logStdioWriteFailure(operation);
+    throw new Error('MCP local configuration encryption failed');
+  }
+}
+
+function logStdioWriteFailure(operation: 'create' | 'update'): void {
+  const key = `${operation}:stdio_encrypt_failed`;
+  const now = Date.now();
+  const last = stdioWriteLogAt.get(key) ?? 0;
+  if (now - last < STDIO_READ_LOG_INTERVAL_MS) return;
+  stdioWriteLogAt.set(key, now);
+  log.warn('stdio mcp configuration encrypt failed', { operation, stage: 'encode', reason: 'stdio_encrypt_failed' });
+}
+
+function decodeStdio(raw: string | null): CustomMcpConfig['stdio'] {
+  requireHeaderEncryption();
+  let reason = 'stdio_format_failed';
+  try {
+    if (!raw?.startsWith(ENCRYPTED_HEADERS_PREFIX)) throw new Error();
+    reason = 'stdio_decrypt_failed';
+    const plain = credentials.decrypt(raw.slice(ENCRYPTED_HEADERS_PREFIX.length));
+    reason = 'stdio_parse_failed';
+    const value: unknown = JSON.parse(plain);
+    reason = 'stdio_validate_failed';
+    if (!isStdioMcpConfig(value)) throw new Error();
+    return value;
+  } catch {
+    const error = new Error('MCP local configuration is unreadable') as Error & { diagnosticReason?: string };
+    error.diagnosticReason = reason;
+    throw error;
+  }
+}
+
+function logStdioReadFailure(error: unknown): void {
+  const raw = error && typeof error === 'object' ? (error as { diagnosticReason?: unknown }).diagnosticReason : undefined;
+  const reason = typeof raw === 'string' && /^stdio_(format|decrypt|parse|validate)_failed$/.test(raw)
+    ? raw
+    : 'stdio_read_failed';
+  const now = Date.now();
+  const last = stdioReadLogAt.get(reason) ?? 0;
+  if (now - last < STDIO_READ_LOG_INTERVAL_MS) return;
+  stdioReadLogAt.set(reason, now);
+  log.warn('stdio mcp configuration unreadable', { operation: 'list', stage: 'decode', reason });
 }
 
 function requireHeaderEncryption(): void {
@@ -283,6 +355,7 @@ async function rowToConfig(
   return {
     ...base,
     headers,
+    ...(row.transport === 'stdio' ? { stdio: decodeStdio(row.stdio) } : {}),
   };
 }
 
@@ -296,7 +369,15 @@ async function listCustomMcpServers(): Promise<CustomMcpConfig[]> {
   for (const id of unreadableHeaderStates.keys()) {
     if (!activeIds.has(id)) unreadableHeaderStates.delete(id);
   }
-  return Promise.all(rows.map((row) => rowToConfig(row, db, { isolateUnreadableHeaders: true })));
+  return Promise.all(rows.map(async (row): Promise<CustomMcpConfig> => {
+    try {
+      return await rowToConfig(row, db, { isolateUnreadableHeaders: true });
+    } catch (error) {
+      if (row.transport !== 'stdio') throw error;
+      logStdioReadFailure(error);
+      return { id: row.id, name: row.name, transport: 'stdio', url: '', headers: {}, readError: 'stdio-unreadable' };
+    }
+  }));
 }
 
 async function listCustomMcpNamesForSetup(ids: readonly string[]): Promise<Array<{ id: string; name: string }>> {
@@ -356,7 +437,7 @@ async function createCustomMcpServer(
   if (config.headersUnreadable) {
     throw new Error('Cannot create custom MCP server with unreadable headers');
   }
-  const c = normalizeConfig(config);
+  const c = normalizeCustomMcpConfig(config);
   const db = getDbClient().drizzle;
   const agg = await db
     .select({ maxOrder: sql<number | null>`MAX(${customMcpServers.sortOrder})` })
@@ -371,6 +452,7 @@ async function createCustomMcpServer(
     transport: c.transport,
     url: c.url,
     headers: encodeHeaders(c.headers),
+    stdio: encodeStdio(c, 'create'),
     sortOrder: nextOrder,
     createdAt: now,
     updatedAt: now,
@@ -382,9 +464,10 @@ async function updateCustomMcpServer(
   id: string,
   config: CustomMcpConfig,
   now: number = Date.now(),
+  beforeCommit?: () => void | Promise<void>,
 ): Promise<CustomMcpConfig | null> {
   assertWritable?.();
-  const c = normalizeConfig({ ...config, id });
+  const c = normalizeCustomMcpConfig({ ...config, id });
   const db = getDbClient().drizzle;
   const existing = await db
     .select()
@@ -394,10 +477,13 @@ async function updateCustomMcpServer(
   if (!existing) return null;
   const hasNewHeaders = Object.keys(c.headers).length > 0;
   const preserveUnreadable =
+    c.transport !== 'stdio' &&
     !hasNewHeaders &&
     (config.headersUnreadable === true ||
       (config.headersUnreadable === undefined && isStoredHeadersUnreadable(existing.headers)));
   const nextHeadersRaw = preserveUnreadable ? existing.headers : encodeHeaders(c.headers);
+  const nextStdio = encodeStdio(c, 'update');
+  await beforeCommit?.();
   assertWritable?.();
   await db
     .update(customMcpServers)
@@ -406,6 +492,7 @@ async function updateCustomMcpServer(
       transport: c.transport,
       url: c.url,
       headers: nextHeadersRaw,
+      stdio: nextStdio,
       updatedAt: now,
     })
     .where(eq(customMcpServers.id, id));

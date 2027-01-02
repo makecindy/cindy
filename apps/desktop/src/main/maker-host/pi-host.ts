@@ -229,6 +229,15 @@ export interface BuildPiAgentOpts {
 
 
 
+export function rewriteRemotePiMcpServerRef(server: PiMcpServerRef, url: string): PiMcpServerRef {
+  return {
+    name: server.name,
+    ...(server.displayName ? { displayName: server.displayName } : {}),
+    ...(server.startupTimeoutMs !== undefined ? { startupTimeoutMs: server.startupTimeoutMs } : {}),
+    url,
+  };
+}
+
 export function buildPiAgent(opts: BuildPiAgentOpts): PiAgent | null {
   const binaryPath = resolvePiBinaryPath();
   if (!binaryPath) {
@@ -323,12 +332,7 @@ export function buildPiAgent(opts: BuildPiAgentOpts): PiAgent | null {
             if (s.remote) return s;
             const rewritten = await rewriter(remoteHostId, s.url);
             forwardClosers.push(rewritten.close);
-            const ref: PiMcpServerRef = {
-              name: s.name,
-              ...(s.displayName ? { displayName: s.displayName } : {}),
-              url: rewritten.url,
-            };
-            return ref;
+            return rewriteRemotePiMcpServerRef(s, rewritten.url);
           }),
         );
         const failed = settled.find((r) => r.status === 'rejected');

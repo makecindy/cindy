@@ -19,6 +19,7 @@ export interface HostCustomMcpOAuthPorts {
   ownerId: string;
   credentials: HostCustomMcpOAuthCredentials;
   readCustomMcpToken(id: string): string | null;
+  readCommittedToken?(id: string): string | null;
   getCustomMcpServer(id: string): Promise<CustomMcpConfig | null>;
   openExternal?(url: string): Promise<void>;
   isCurrent(): boolean;
@@ -101,6 +102,8 @@ export function createHostCustomMcpOAuth(ports: HostCustomMcpOAuthPorts) {
     }
   });
 
+  const readToken = (id: string) => (ports.readCommittedToken ?? ports.readCustomMcpToken)(id);
+
   function storageAvailable(): boolean {
     return typeof ports.credentials.write === 'function' && typeof ports.credentials.remove === 'function';
   }
@@ -141,7 +144,7 @@ export function createHostCustomMcpOAuth(ports: HostCustomMcpOAuthPorts) {
     const assertCommit = () => {
       assertOperational(expectedHoldGeneration, operationSignal);
       if (expectedPort && entries.get(id) !== expectedPort) throw new Error('MCP_OAUTH_CHANGED');
-      if (expectedPort && ports.readCustomMcpToken(id)) throw new Error('MCP_OAUTH_CHANGED');
+      if (expectedPort && readToken(id)) throw new Error('MCP_OAUTH_CHANGED');
       ports.assertWritable();
     };
     assertCommit();
@@ -176,7 +179,7 @@ export function createHostCustomMcpOAuth(ports: HostCustomMcpOAuthPorts) {
       const stored = parseStoredOAuth(readStoredRaw(key));
       const previous = entries.get(id)?.binding ?? stored?.binding;
       if (!previous || previous === JSON.stringify([next.url, next.transport])) {
-        if (next.headersUnreadable || hasAuthorizationHeader(next.headers) || ports.readCustomMcpToken(id)) {
+        if (next.headersUnreadable || hasAuthorizationHeader(next.headers) || readToken(id)) {
           entries.delete(id);
         }
         return;
@@ -191,9 +194,10 @@ export function createHostCustomMcpOAuth(ports: HostCustomMcpOAuthPorts) {
       closed ||
       !ports.isCurrent() ||
       !storageAvailable() ||
+      config.transport === 'stdio' ||
       config.headersUnreadable ||
       hasAuthorizationHeader(config.headers) ||
-      ports.readCustomMcpToken(config.id)
+      readToken(config.id)
     ) {
       return undefined;
     }
@@ -204,13 +208,13 @@ export function createHostCustomMcpOAuth(ports: HostCustomMcpOAuthPorts) {
     const key = hostCustomMcpOAuthStorageKey(ports.ownerId, id);
     const assertEntryOwnerCurrent = () => {
       assertOwnerActive();
-      if (entries.get(id) !== oauth || ports.readCustomMcpToken(id)) {
+      if (entries.get(id) !== oauth || readToken(id)) {
         throw new Error('MCP_OAUTH_CHANGED');
       }
     };
     const assertEntryOperational = (expectedHoldGeneration?: number, operationSignal?: AbortSignal) => {
       assertOperational(expectedHoldGeneration, operationSignal);
-      if (entries.get(id) !== oauth || ports.readCustomMcpToken(id)) {
+      if (entries.get(id) !== oauth || readToken(id)) {
         throw new Error('MCP_OAUTH_CHANGED');
       }
     };
@@ -287,7 +291,7 @@ export function createHostCustomMcpOAuth(ports: HostCustomMcpOAuthPorts) {
       signal: () => operationSignal,
       assertCurrent: () => {
         assertOperational(capturedGeneration, operationSignal);
-        if (entries.get(config.id) !== baseOAuth || ports.readCustomMcpToken(config.id)) {
+        if (entries.get(config.id) !== baseOAuth || readToken(config.id)) {
           throw new Error('MCP_OAUTH_CHANGED');
         }
       },
@@ -314,7 +318,7 @@ export function createHostCustomMcpOAuth(ports: HostCustomMcpOAuthPorts) {
       },
       async open(target) {
         assertOperational(capturedGeneration, operationSignal);
-        if (entries.get(config.id) !== baseOAuth || ports.readCustomMcpToken(config.id)) {
+        if (entries.get(config.id) !== baseOAuth || readToken(config.id)) {
           throw new Error('MCP_OAUTH_CHANGED');
         }
         ports.assertWritable();

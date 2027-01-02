@@ -6,6 +6,7 @@ const state = vi.hoisted(() => ({
   owner: {} as object | null,
   secrets: new Map<string, string>(),
   token: null as string | null,
+  committedToken: null as string | null,
   failRead: false,
   failWrite: false,
   log: { warn: vi.fn(), info: vi.fn() },
@@ -29,6 +30,7 @@ vi.mock('../../plugin-oauth/identityStore.js', () => ({
 }));
 vi.mock('../../secrets/providerSecretStore.js', () => ({
   readCustomMcpToken: () => state.token,
+  readCustomMcpTokenCommitted: () => state.committedToken,
   customMcpOAuthStorage: (digest: string) => ({
     read: () => {
       if (state.failRead) throw new Error('safeStorage decryption failed');
@@ -156,6 +158,22 @@ it.each(['rejected', 'rotated'])('notifies only after a tool call leaves OAuth n
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
+});
+
+it('drops OAuth sessions when the committed token view gains a bearer token', () => {
+  const config = { id: 'committed', name: 'Committed', transport: 'http' as const, url: 'https://example.test/mcp', headers: {} };
+  const oauth = desktopMcpOAuth(config)!;
+  state.committedToken = 'new-token';
+  forgetMcpOAuth(config.id, config);
+  expect(() => oauth.state()).toThrow('MCP_OAUTH_CHANGED');
+  state.committedToken = null;
+});
+
+it('does not expose OAuth for local stdio servers', () => {
+  expect(desktopMcpOAuth({
+    id: 'local', name: 'Local', transport: 'stdio', url: '', headers: {},
+    stdio: { command: 'node', args: [], env: {} },
+  })).toBeUndefined();
 });
 
 it('does not notify for obsolete bindings, previous owners or failed writes', () => {

@@ -56,6 +56,7 @@ import {
   resolvePiBundledModelById,
   resolvePiCindyGatewayModelApi,
   resolvePiCindyGatewayModelSpec,
+  rewriteRemotePiMcpServerRef,
   pruneAnthropicCompatForGateway,
   type PiBundledModelInfo,
 } from '../pi-host.js';
@@ -4817,4 +4818,15 @@ it('skips custom providers whose pi runtime has headersState unknown even when a
   expect(result.providers.map((provider) => provider.id)).toEqual(['healthy-provider']);
   expect(Object.values(result.env)).toEqual(['invalid-healthy-key']);
   expect(skipped).toEqual([{ id: 'broken-headers', reason: 'custom headers are unreadable' }]);
+});
+
+
+it('preserves stdio startup budget when rewriting the remote MCP bridge URL', () => {
+  expect(rewriteRemotePiMcpServerRef(
+    { name: 'local_stdio', displayName: 'Local stdio', url: 'http://127.0.0.1:1/mcp', startupTimeoutMs: 60_000 },
+    'https://ssh-tunnel.example.test/mcp/local_stdio',
+  )).toEqual({
+    name: 'local_stdio', displayName: 'Local stdio', startupTimeoutMs: 60_000,
+    url: 'https://ssh-tunnel.example.test/mcp/local_stdio',
+  });
 });

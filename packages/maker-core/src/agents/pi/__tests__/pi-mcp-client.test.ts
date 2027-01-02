@@ -3,6 +3,7 @@ import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CINDY_BRIDGE_EXTENSION_SOURCE } from '../cindy-bridge-source.js';
+import { deviceHostedPiMcpBridge } from '../../shared/device-hosted.js';
 
 const source = CINDY_BRIDGE_EXTENSION_SOURCE;
 const hookStart = source.indexOf("  pi.on('tool_call', async");
@@ -57,7 +58,7 @@ function gatewayWithFetch(fetchImpl: typeof fetch, permissionMode = 'ask', serve
     approve: () => approvalHook({ toolName: 'cindy_mcp_call_tool', toolCallId: 'call',
       input: { server: 'cindy', tool: 'ghost_call', args: { ghost_id: 'demo' } } },
       { ui: { input: async () => 'allow' } }),
-    connect: (server: { name: string; displayName?: string; url: string; remote?: { startupTimeoutMs: number; requestTimeoutMs: number } } = {
+    connect: (server: { name: string; displayName?: string; url: string; startupTimeoutMs?: number; remote?: { startupTimeoutMs: number; requestTimeoutMs: number } } = {
       name: 'cindy', url: 'https://example.test/mcp',
     }) => context.connect(server, 'fake-token'),
     resultHook: (event: unknown) => resultHooks[0]?.(event),
@@ -254,6 +255,20 @@ describe('Pi MCP request lifecycle', () => {
     expect(methods).toEqual(exhausted
       ? ['initialize', 'notifications/initialized']
       : ['initialize', 'notifications/initialized', 'tools/list']);
+  });
+
+  it('allows a local bridge startup budget beyond the default window', async () => {
+    vi.useFakeTimers();
+    const h = gatewayWithFetch(async (_url, options) => {
+      const { method } = JSON.parse(String(options?.body));
+      if (method === 'initialize') await new Promise(resolve => setTimeout(resolve, 12_000));
+      return Response.json({ result: {} });
+    });
+    const connection = h.connect({
+      name: 'local_stdio', url: 'https://example.test/mcp', startupTimeoutMs: 60_000,
+    });
+    await vi.advanceTimersByTimeAsync(12_000);
+    await expect(connection).resolves.toMatchObject({ tools: [] });
   });
 
   it.each([
@@ -1000,5 +1015,20 @@ describe('Pi MCP request lifecycle', () => {
     await expect(business.call()).resolves.toMatchObject({
       isError: true, content: [{ type: 'text', text: 'Plugin unavailable' }],
     });
+  });
+});
+
+
+describe('device-hosted Pi MCP descriptors', () => {
+  it('keeps the controller-reported stdio startup budget', () => {
+    const bridge = deviceHostedPiMcpBridge({
+      tunnelUrl: 'https://tunnel.example.test', tunnelToken: 'tok',
+      mcpServers: ['local_stdio', 'remote_http'],
+      mcpServerStartupTimeouts: { local_stdio: 60_000 },
+    } as Parameters<typeof deviceHostedPiMcpBridge>[0]);
+    expect(bridge.servers).toEqual([
+      { name: 'local_stdio', url: 'https://tunnel.example.test/mcp/local_stdio', startupTimeoutMs: 60_000 },
+      { name: 'remote_http', url: 'https://tunnel.example.test/mcp/remote_http' },
+    ]);
   });
 });
