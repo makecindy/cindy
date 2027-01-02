@@ -12,6 +12,7 @@ import {
   WindowsDisplayModesManager,
   waitForWindowsDisplayRect,
 } from '../../../desktop/src/main/remote-desktop/windowsDisplayModesCore.js';
+import { createLinuxX11Clipboard } from './linuxClipboard.js';
 import { createWindowsClipboard } from './windowsClipboard.js';
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
@@ -502,6 +503,17 @@ export function createDefaultPlatformAdapter(
   };
 
   const clipboardBinary = platform === 'win32' && !options.onInput ? nativeInput.getBinaryPath() : null;
+  const linuxClipboard =
+    platform === 'linux' && !options.onInput
+      ? createLinuxX11Clipboard({
+          platform,
+          env,
+          input: (events) => nativeInput.inject(events),
+          reportFailure: options.logsDir
+            ? createWindowsDiagnosticLog(options.logsDir, 'clipboard')
+            : undefined,
+        })
+      : null;
   const listPublicDisplays = async () =>
     (await resolveDisplays()).map(({ id, name, width, height }) => ({
       id,
@@ -665,6 +677,8 @@ export function createDefaultPlatformAdapter(
         clipboardBinary, events => nativeInput.inject(events), undefined, undefined, undefined,
         options.logsDir ? createWindowsDiagnosticLog(options.logsDir, 'clipboard') : undefined,
       ),
+    } : linuxClipboard ? {
+      clipboard: linuxClipboard,
     } : {}),
     ...(platform === 'win32'
       ? {
