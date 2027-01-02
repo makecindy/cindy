@@ -275,3 +275,35 @@ it('advertises grok-bot support, hides takeover, shows AI review guidance and su
   expect(h.submit.mock.calls[0]?.[2].input).toMatchObject({ entryIds: ['personality'], takeover: false });
   expect(h.created).toHaveBeenCalledExactlyOnceWith({ collectionId: 'teammates', kind: 'bot', id: 'grok-bot-id' });
 });
+
+it('ignores a stale import completion after the sheet is hidden and reopened with a newer onCreated callback', async () => {
+  let imported = false;
+  let finishSubmit!: () => void;
+  const result = { requestId: 'fixture-request-stale', botId: 'stale-bot-id', canonicalSessionId: 'chat', saved: true, savedEntryIds: ['personality'], status: 'complete', checks: [] };
+  h.invoke.mockImplementation(async (_host: string, _channel: string, args: any[]) => {
+    const id = args[0].ref.id;
+    return { blocks: [{ primitive: 'companion-import', data: id === 'sources' ? { sources: [{ id: 'src', name: 'Scout', kind: 'openclaw' }] }
+      : id.startsWith('preview:') ? { preview: { id: 'prev', name: 'Scout', source: { id: 'src', name: 'Scout', kind: 'openclaw' }, entries: [
+        { id: 'personality', name: 'Role', category: 'personality', selected: true },
+      ] } } : { result: imported ? result : null } }] };
+  });
+  h.submit.mockReset().mockImplementation(() => new Promise(resolve => {
+    finishSubmit = () => { imported = true; resolve({ effects: [] }); };
+  }));
+  const firstCreated = vi.fn();
+  const secondCreated = vi.fn();
+  const container = document.createElement('div'); root = createRoot(container);
+  await act(async () => root!.render(createElement(CompanionImportSheet, { visible: true, deviceId: 'host', deviceName: 'Mac', online: true, onClose() {}, onCreated: firstCreated })));
+  const click = async (text: string) => { await act(async () => { const button = [...container.querySelectorAll('button')].find(button => button.textContent?.startsWith(text)); expect(button).toBeDefined(); button!.click(); }); };
+  await click('Scout · OpenClaw');
+  await act(async () => {
+    const submitBtn = [...container.querySelectorAll('button')].find(button => button.textContent === 'devices.companionImport.submit');
+    expect(submitBtn).toBeDefined();
+    submitBtn!.click();
+  });
+  await act(async () => root!.render(createElement(CompanionImportSheet, { visible: false, deviceId: 'host', deviceName: 'Mac', online: true, onClose() {}, onCreated: firstCreated })));
+  await act(async () => root!.render(createElement(CompanionImportSheet, { visible: true, deviceId: 'host', deviceName: 'Mac', online: true, onClose() {}, onCreated: secondCreated })));
+  await act(async () => { finishSubmit(); });
+  expect(firstCreated).not.toHaveBeenCalled();
+  expect(secondCreated).not.toHaveBeenCalled();
+});

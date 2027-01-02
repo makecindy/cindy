@@ -176,3 +176,20 @@ it('still opens the created group when its form closes normally', async () => {
   await act(async () => h.groupSheet.onClosed());
   expect(h.groupCreated).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ deviceId: 'pc' }), 'new-group');
 });
+
+it.each([
+  ['group', () => h.groupSheet, 'fresh-group', h.groupCreated],
+  ['bot', () => h.sheet, { collectionId: 'teammates', kind: 'bot', id: 'fresh-bot' }, h.created],
+] as const)('ignores a delayed onClosed from an earlier %s form after a newer form opens, so the newer creation still opens', async (kind, sheet, receipt, opened) => {
+  await render(hosts, hosts);
+  await act(async () => h.menu.onAction(kind));
+  const previousSheet = sheet();
+  await render(hosts, hosts, {}, true);
+  await render(hosts, hosts, {}, false);
+  await act(async () => h.menu.onAction(kind));
+  const currentSheet = sheet();
+  await act(async () => previousSheet.onClosed());
+  await act(async () => { currentSheet.onCreated(receipt); currentSheet.onClose(); });
+  await act(async () => currentSheet.onClosed());
+  expect(opened).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ deviceId: 'pc' }), receipt);
+});

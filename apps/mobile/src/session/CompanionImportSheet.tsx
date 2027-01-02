@@ -40,38 +40,54 @@ export function CompanionImportSheet({ visible, onClose, onClosed, deviceId, dev
   const [detailPage, setDetailPage] = useState(0);
   const [result, setResult] = useState<CompanionImportResult>();
   useEffect(() => setDetailPage(0), [result]);
-  const alive = useRef(true); const lock = useRef(false);
+  const alive = useRef(true); const presentationEpoch = useRef(0); const activeRun = useRef<number | null>(null);
   const intent = useRef<CompanionImportSelection | undefined>(undefined);
+  useEffect(() => {
+    if (!visible) {
+      presentationEpoch.current += 1;
+      activeRun.current = null;
+      intent.current = undefined;
+      setBusy(false);
+      setResult(undefined);
+    }
+  }, [visible]);
   useEffect(() => { alive.current = true; void api.sources().then(value => { if (alive.current) setSources(value); }).catch(cause => { if (alive.current) setError(companionImportErrorCode(cause) ?? 'IMPORT_ITEM_FAILED'); }); return () => { alive.current = false; }; }, [api]);
-  const act = async (fn: () => Promise<void>) => {
-    if (lock.current || !online) return;
-    lock.current = true; setBusy(true); setError(undefined);
-    try { await fn(); } catch (cause) {
+  const act = async (fn: (epoch: number) => Promise<void>) => {
+    if (activeRun.current !== null || !online) return;
+    const epoch = presentationEpoch.current;
+    activeRun.current = epoch; setBusy(true); setError(undefined);
+    try { await fn(epoch); } catch (cause) {
+      if (!alive.current || presentationEpoch.current !== epoch) return;
       if (cause instanceof Error && /INVALID_SELECTION|PROFILE_TEXT_TOO_LARGE|IMPORT_NAME_EXISTS|SOURCE_SNAPSHOT_TOO_LARGE|SOURCE_TOO_MANY_FILES|SOURCE_FILE_TOO_LARGE|SOURCE_ITEM_TOO_LARGE|SOURCE_LINK_OUTSIDE_FOLDER|SOURCE_LINK_CYCLE|SOURCE_NOT_REGULAR_FILE|SOURCE_CHANGED/.test(cause.message)) {
         intent.current = undefined;
-        if (alive.current) setResult(undefined);
+        setResult(undefined);
       }
       if (cause instanceof Error && /PREVIEW_EXPIRED|SELECTION_CHANGED/.test(cause.message)) {
         intent.current = undefined;
-        if (alive.current) { setPreview(undefined); setResult(undefined); }
-        try { const refreshed = await api.sources(); if (alive.current) setSources(refreshed); } catch { }
+        setPreview(undefined); setResult(undefined);
+        try { const refreshed = await api.sources(); if (alive.current && presentationEpoch.current === epoch) setSources(refreshed); } catch { }
       }
-      if (alive.current) setError(companionImportErrorCode(cause) ?? 'IMPORT_ITEM_FAILED');
+      if (alive.current && presentationEpoch.current === epoch) setError(companionImportErrorCode(cause) ?? 'IMPORT_ITEM_FAILED');
     }
-    finally { lock.current = false; if (alive.current) setBusy(false); }
+    finally {
+      if (activeRun.current === epoch) {
+        activeRun.current = null;
+        if (alive.current) setBusy(false);
+      }
+    }
   };
-  const choose = (sourceId: string) => act(async () => {
+  const choose = (sourceId: string) => act(async (epoch) => {
     setLoadingSourceId(sourceId);
     try {
       const value = await api.preview(sourceId);
       const portrait = value.avatarImageBase64 || await randomCompanionPortrait();
-      if (!alive.current) return;
+      if (!alive.current || presentationEpoch.current !== epoch) return;
       setPreview(value); setName(value.name); setAvatar(portrait); setSelected(value.entries.filter(entry => entry.selected).map(entry => entry.id)); setTakeover(value.source.kind !== 'grok-bot');
     } finally {
-      if (alive.current) setLoadingSourceId(undefined);
+      if (alive.current && presentationEpoch.current === epoch) setLoadingSourceId(undefined);
     }
   });
-  const submit = () => act(async () => {
+  const submit = () => act(async (epoch) => {
     if (!preview || !name.trim() || !avatar) return;
     if (!intent.current) {
       const selection = { requestId: randomUUID(), previewId: preview.id, name: name.trim(), avatarImageBase64: avatar, ...compactCompanionImportSelection(preview, selected), takeover: preview.source.kind === 'grok-bot' ? false : takeover, deferSetup: true };
@@ -83,14 +99,17 @@ export function CompanionImportSheet({ visible, onClose, onClosed, deviceId, dev
       })) throw new Error('INVALID_SELECTION');
       intent.current = selection;
     }
-    let value = await api.status(intent.current.requestId);
-    if (!value || value.status === 'needs-attention') value = await api.start(intent.current);
-    while (alive.current && value?.status === 'running') {
+    const selection = intent.current;
+    let value = await api.status(selection.requestId);
+    if (!alive.current || presentationEpoch.current !== epoch) return;
+    if (!value || value.status === 'needs-attention') value = await api.start(selection);
+    while (alive.current && presentationEpoch.current === epoch && value?.status === 'running') {
       setResult(value); await new Promise(resolve => setTimeout(resolve, 1000));
-      value = await api.status(intent.current.requestId);
+      if (!alive.current || presentationEpoch.current !== epoch) return;
+      value = await api.status(selection.requestId);
       if (!value) throw new Error('IMPORT_RECEIPT_MISSING');
     }
-    if (alive.current && value) setResult(value);
+    if (alive.current && presentationEpoch.current === epoch && value) setResult(value);
   });
   const toggle = (ids: string[], checked: boolean) => setSelected(value => toggleCompanionImportEntries(preview?.entries ?? [], value, ids, checked));
   const selectedSet = new Set(selected);
@@ -103,10 +122,10 @@ export function CompanionImportSheet({ visible, onClose, onClosed, deviceId, dev
   const openedRequest = useRef<string | undefined>(undefined);
   const enterChat = !!finished && saved && !incomplete && !!result?.canonicalSessionId;
   useEffect(() => {
-    if (!enterChat || !result || openedRequest.current === result.requestId) return;
+    if (!visible || !enterChat || !result || openedRequest.current === result.requestId) return;
     openedRequest.current = result.requestId;
     onCreated({ collectionId: 'teammates', kind: 'bot', id: result.botId }); onClose();
-  }, [enterChat, result, onCreated, onClose]);
+  }, [visible, enterChat, result, onCreated, onClose]);
   const entries = preview?.entries.filter(entry => entry.category === expanded) ?? [];
   const entriesById = new Map(preview?.entries.map(entry => [entry.id, entry]));
   const filtered = entries.filter(entry => `${entryLabel(entry)} ${entry.description ?? ''}`.toLocaleLowerCase().includes(query.toLocaleLowerCase()));
