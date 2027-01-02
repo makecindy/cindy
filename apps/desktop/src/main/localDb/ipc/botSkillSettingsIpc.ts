@@ -48,7 +48,10 @@ export async function readBotSkillForSettings(botId: string, slug: string, scope
 export async function saveBotSkillForSettings(botId: string, input: BotSkillSaveInput, scope: BotSkillSettingsScope = {}): Promise<void> {
   const owner = captureOwner();
   const canonical = await canonicalSessionOf(botId, scope);
-  const source = await readBotSkillSourceForBot(botId, input.slug);
+  const source = await readBotSkillSourceForBot(botId, input.slug, {}, true).catch((error: unknown) => {
+    if (error instanceof BotSkillStoreError) throwIpcError('PRECONDITION_FAILED', error.message);
+    throw error;
+  });
   owner.assertCurrent();
   if (!canonical) throwIpcError('PRECONDITION_FAILED', 'Buddy unavailable');
   const patched = source === null ? null : patchBotSkillForSettings(source, input);

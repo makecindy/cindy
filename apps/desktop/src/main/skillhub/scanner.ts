@@ -4,7 +4,6 @@ import { readDisabledSkillPathsForListing, renameSkillWithActivation } from './a
 import { skillInstallLockKey, tryAcquireSkillInstallLock } from './installLock';
 import { acquireSharedSkillMutationLease, type SkillMutationRelease } from './sharedMutationLease';
 
-import { isUtf8 } from 'node:buffer';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -18,6 +17,8 @@ import { isIgnoredSkillPackagePath } from './packageIgnore';
 
 import { createLogger } from '../logger';
 import { renameSyncWithRetry, stageExclusiveFileSync } from '../utils/atomicWriteFile.js';
+import { isRewritableText } from '../utils/rewritableText.js';
+import { assertRewritableSkillMd } from '../utils/skillMdEncoding.js';
 
 const log = createLogger('skillhub:scanner');
 
@@ -457,7 +458,7 @@ export async function writeSkillFile(params: { filePath: string; content: string
       return { success: false, error: `文件超过 ${Math.round(EDIT_SIZE_CAP_WRITE / 1024)} KB,请用外部编辑器` };
     }
     const bytes = fs.readFileSync(resolvedFilePath);
-    if (!isUtf8(bytes) || bytes.includes(0)) {
+    if (!isRewritableText(bytes)) {
       return { success: false, error: '文件不是 UTF-8 编码，无法保存，原文件未改动' };
     }
     temporary = stageExclusiveFileSync(resolvedFilePath, content, Number(file.mode & 0o777n), '.xdt-tmp');
@@ -570,7 +571,9 @@ export async function renameLocalSkill(params: {
         }
       };
       verify();
-      const parsed = parseFrontmatterDocument(fs.readFileSync(oldSkillMd, 'utf-8'));
+      const bytes = fs.readFileSync(oldSkillMd);
+      assertRewritableSkillMd(bytes);
+      const parsed = parseFrontmatterDocument(bytes.toString('utf-8'));
       const data = (parsed.data && typeof parsed.data === 'object' ? parsed.data : {}) as Record<string, unknown>;
       data.name = newName;
       temporary = stageExclusiveFileSync(oldSkillMd, stringifyFrontmatterDocument(parsed.content, data), Number(skillMdStat.mode & 0o777n), '.xdt-tmp');

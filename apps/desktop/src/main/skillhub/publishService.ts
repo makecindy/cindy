@@ -13,6 +13,7 @@ import { registryService } from './registry';
 import type { SkillhubCatalogScope } from '../../shared/skillhubCatalog';
 import type { deriveSkillhubIdentityPolicy } from '../../shared/skillhubIdentityPolicy';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState';
+import { assertRewritableSkillMd, SkillMdEncodingError } from '../utils/skillMdEncoding';
 
 import { createLogger } from '../logger';
 import { trackManualTeammateWrite } from '../maker-ipc/memoryTidyWriteActivityCore.js';
@@ -98,7 +99,7 @@ export interface PublishExecution {
   fetch?: SkillhubMarketFetcher;
   pollFetch?: SkillhubMarketFetcher;
   writeVersion?: (file: string, version: string) => Promise<void>;
-  restoreVersion?: (file: string, content: string) => Promise<void>;
+  restoreVersion?: (file: string, content: Buffer) => Promise<void>;
   checkWrite?: () => void;
   beforeCommit?: (receipt: PublishReceipt) => void;
   onCommitRejected?: () => void;
@@ -114,9 +115,10 @@ interface InitResponse {
 
 async function updateSkillMdVersion(absolutePath: string, version: string): Promise<void> {
   const skillMdPath = path.join(absolutePath, 'SKILL.md');
-  const content = await fs.promises.readFile(skillMdPath, 'utf-8');
-  const parsed = parseFrontmatterDocument(content);
+  const bytes = await fs.promises.readFile(skillMdPath);
+  const parsed = parseFrontmatterDocument(bytes.toString('utf-8'));
   if (parsed.data.version === version) return;
+  assertRewritableSkillMd(bytes);
   parsed.data.version = version;
   const updated = stringifyFrontmatterDocument(parsed.content, parsed.data);
   await trackManualTeammateWrite(
@@ -138,6 +140,7 @@ function publicServerErrorMessage(err: unknown, code: PublishErrorCode): string 
 
 function unhandledPublishErrorToCode(err: unknown): PublishErrorCode {
   if (err instanceof ServerApiError) return serverErrorToCode(err);
+  if (err instanceof SkillMdEncodingError) return 'MANIFEST_INVALID';
   return 'INTERNAL';
 }
 
@@ -306,13 +309,13 @@ export class SkillPublishServiceCore {
       execution.isCurrent?.() === false ||
       !isPublishOwnerCurrent();
 
-    let originalSkillMd: string | null = null;
+    let originalSkillMd: Buffer | null = null;
     let publishSucceeded = false;
     try {
       if (params.version) {
         const skillMdPath = path.join(params.absolutePath, 'SKILL.md');
         try {
-          originalSkillMd = await fs.promises.readFile(skillMdPath, 'utf-8');
+          originalSkillMd = await fs.promises.readFile(skillMdPath);
         } catch {
         }
         await (execution.writeVersion ?? updateSkillMdVersion)(params.absolutePath, params.version);
@@ -643,10 +646,13 @@ export class SkillPublishServiceCore {
       }
       if (!publishSucceeded && originalSkillMd !== null) {
         const skillMdPath = path.join(params.absolutePath, 'SKILL.md');
-        const restore = execution.restoreVersion ?? ((file: string, content: string) => fs.promises.writeFile(file, content, 'utf-8'));
-        await restore(skillMdPath, originalSkillMd).catch((err) => {
-          log.warn(`[publish] SKILL.md restore on failure failed: ${err}`);
-        });
+        const current = await fs.promises.readFile(skillMdPath).catch(() => null);
+        if (!current?.equals(originalSkillMd)) {
+          const restore = execution.restoreVersion ?? ((file: string, content: Buffer) => fs.promises.writeFile(file, content));
+          await restore(skillMdPath, originalSkillMd).catch((err) => {
+            log.warn(`[publish] SKILL.md restore on failure failed: ${err}`);
+          });
+        }
       }
     }
   }

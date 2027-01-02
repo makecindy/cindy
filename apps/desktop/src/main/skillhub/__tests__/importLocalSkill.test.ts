@@ -92,6 +92,21 @@ describe('importLocalSkill zip / installPath guards', () => {
     } finally { await release!(); }
   });
 
+  it.each(['md', 'zip'])('imports a GBK SKILL.md from a %s file without changing its bytes', async (kind) => {
+    const { importLocalSkill } = await import('../importLocalSkill.desktop');
+    const name = `gbk-from-${kind}`;
+    const original = Buffer.concat([
+      Buffer.from(`---\nname: ${name}\ndescription: fixture\n---\n`), Buffer.from('bcbcc4dccbb5c3f7', 'hex'),
+    ]);
+    let filePath = path.join(TEST_ROOT, 'SKILL.md');
+    if (kind === 'md') await fs.promises.writeFile(filePath, original);
+    else filePath = await writeZip({ 'SKILL.md': original });
+    const target = path.join(TEST_ROOT, '.agents', 'skills', name);
+
+    expect(await importLocalSkill({ filePath, installPath: target })).toMatchObject({ success: true });
+    expect((await fs.promises.readFile(path.join(target, 'SKILL.md'))).toString('hex')).toBe(original.toString('hex'));
+  });
+
   it('inspect rejects an oversized SKILL.md before full-budget inflate', async () => {
     const { inspectLocalSkill } = await import('../importLocalSkill.desktop');
     const huge = `---

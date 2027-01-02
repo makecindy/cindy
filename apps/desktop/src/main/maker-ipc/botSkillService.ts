@@ -278,9 +278,9 @@ export async function readBotSkillForBot(
     : null;
 }
 
-export async function readBotSkillSourceForBot(botId: string, slug: string, deps: BotSkillServiceDeps = {}): Promise<string | null> {
+export async function readBotSkillSourceForBot(botId: string, slug: string, deps: BotSkillServiceDeps = {}, forRewrite = false): Promise<string | null> {
   const boundary = captureOwnerBoundary(deps);
-  const source = await readBotSkillSource(await skillHomeOf(deps, botId, boundary), botId, slug);
+  const source = await readBotSkillSource(await skillHomeOf(deps, botId, boundary), botId, slug, forRewrite);
   assertOwnerBoundary(deps, boundary);
   return source;
 }

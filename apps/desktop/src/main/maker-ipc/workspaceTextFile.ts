@@ -1,5 +1,5 @@
-import { isUtf8 } from 'node:buffer';
 import { promises as fs } from 'node:fs';
+import { isRewritableText } from '../utils/rewritableText.js';
 
 export type WorkspaceText = { state: 'missing' | 'not-utf8' } | { state: 'text'; text: string };
 
@@ -9,6 +9,6 @@ export async function readWorkspaceText(file: string): Promise<WorkspaceText> {
     throw error;
   });
   if (!bytes) return { state: 'missing' };
-  if (!isUtf8(bytes) || bytes.includes(0)) return { state: 'not-utf8' };
+  if (!isRewritableText(bytes)) return { state: 'not-utf8' };
   return { state: 'text', text: bytes.toString('utf8') };
 }
