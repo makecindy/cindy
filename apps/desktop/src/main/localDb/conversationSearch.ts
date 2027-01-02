@@ -36,6 +36,11 @@ import { getDbClient } from './client/current.js';
 import { historyCompanionJson, parseHistoryCompanion } from './historyCompanion.js';
 import { botProfiles, botSessionLinks, messages, projectAliases, sessions, sessionTaskTags, taskTags } from './schema.js';
 import { prepareChatHistorySearch } from './chatHistorySearch.js';
+import {
+  CLOUD_HISTORY_MULTI_BLOCK_GLOB,
+  CLOUD_HISTORY_PREFIX_END,
+  listCloudHistoryRowids,
+} from './cloudHistoryRows.js';
 import { projectStoredMessageContent } from './mapper.js';
 import { normalizeDbEngineKind } from '../../shared/agentKindConversion.js';
 import {
@@ -67,8 +72,6 @@ const EXPLICIT_CONTENT_PAGE_LIMIT = 200;
 const EXPLICIT_CONTENT_MAX_PAGES = 5;
 const EXACT_MATCH_SCORE_BOOST = 200;
 const ALL_TOKENS_SCORE_BOOST = 50;
-const CLOUD_HISTORY_PREFIX_END = 'cloud-history;';
-const CLOUD_HISTORY_MULTI_BLOCK_GLOB = '[[]*{*}*,*{*';
 const SEARCH_ROLES = ['user', 'assistant', 'ask_user', 'plan_review'] as const;
 const ACTIVE_STATUSES = ['active'] as const;
 const VISIBLE_STATUSES = ['active', 'archived'] as const;
@@ -347,6 +350,11 @@ export async function searchConversations(
     const explicitMatches: Array<string | null> = phraseMatch === null
       ? [null]
       : [...new Set([phraseMatch, allTokensMatch, fallbackMatch].filter((match): match is string => match !== null))];
+    let importedRowids: Promise<number[]> | null = null;
+    const hasImportedHistory = async (): Promise<boolean> => {
+      importedRowids ??= listCloudHistoryRowids(readClient, allowedSessionIds);
+      return (await importedRowids).length > 0;
+    };
     let poolCapped = false;
     for (const match of explicitMatches) {
       poolCapped = (await scanExplicitMatches(match, EXPLICIT_CONTENT_MAX_PAGES)) || poolCapped;
@@ -356,14 +364,17 @@ export async function searchConversations(
         parsedQuery.terms,
         explicitJoin,
       );
-      if (cloudHistoryCjkMatch !== null) {
+      if (cloudHistoryCjkMatch !== null && await hasImportedHistory()) {
         poolCapped =
           (await scanExplicitMatches(cloudHistoryCjkMatch, EXPLICIT_CONTENT_MAX_PAGES, {
             cloudHistoryOnly: true,
           })) || poolCapped;
       }
     }
-    if (parsedQuery.terms.some((term) => queryHasNonHanToken(extractMessagesFtsTokens(term.text)))) {
+    if (
+      parsedQuery.terms.some((term) => queryHasNonHanToken(extractMessagesFtsTokens(term.text)))
+      && await hasImportedHistory()
+    ) {
       poolCapped =
         (await scanExplicitMatches(null, EXPLICIT_CONTENT_MAX_PAGES, {
           cloudHistoryOnly: true,

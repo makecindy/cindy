@@ -47,6 +47,7 @@ import { Collapse } from '@/components/ui/collapse';
 import { Spinner } from '@/components/ui/spinner';
 import type { AgentTaskUpdate, ChatMessage } from '@/hooks/useCCAgentChat';
 import { canManageBackgroundTasks, stopBackgroundTask } from '@/lib/backgroundTaskStop';
+import { backgroundTaskStopKey, trackStop, useStopPending } from '@/lib/pendingStops';
 import { reportBackgroundTaskStopFailure } from '@/lib/backgroundTaskStopFailure';
 import { getWorkflowProgressFor, isRemoteSessionSticky } from '@/lib/makerTransport';
 import { openBackgroundTasksTab } from '@/features/right-sidebar/lib/openBackgroundTasksTab';
@@ -457,7 +458,8 @@ export const AgentTaskCard = memo(function AgentTaskCard({
   const requestedCount = isPiCall ? readPiRequestedCount(toolCall.toolInput) : undefined;
   const requestedCountId = useId();
 
-  const [stopping, setStopping] = useState(false);
+  const stopKey = sessionId && update?.taskId ? backgroundTaskStopKey(sessionId, update.taskId) : null;
+  const stopping = useStopPending(stopKey, status === 'running');
   const providerCanStop = update?.provider === 'claude-code'
     || (update?.provider === 'pi' && update.taskType === 'pi_subagent');
   const canStop =
@@ -467,14 +469,12 @@ export const AgentTaskCard = memo(function AgentTaskCard({
     providerCanStop &&
     Boolean(sessionId && canManageBackgroundTasks(sessionId));
   const handleStop = useCallback(() => {
-    if (!sessionId || !update?.taskId) return;
-    setStopping(true);
-    void stopBackgroundTask(sessionId, update.taskId)
-      .catch((error: unknown) => {
-        reportBackgroundTaskStopFailure(error, t);
-      })
-      .finally(() => setStopping(false));
-  }, [sessionId, update?.taskId, t]);
+    const taskId = update?.taskId;
+    if (!sessionId || !taskId || !stopKey) return;
+    void trackStop(stopKey, () => stopBackgroundTask(sessionId, taskId)).catch((error: unknown) => {
+      reportBackgroundTaskStopFailure(error, t);
+    });
+  }, [sessionId, stopKey, update?.taskId, t]);
 
   const panelReachable = useSidebarPanelReachable(sessionId);
   const canOpenInPanel = Boolean(sessionId) && Boolean(panelTaskId) && panelReachable;

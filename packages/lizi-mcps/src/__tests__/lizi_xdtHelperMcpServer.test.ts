@@ -2740,6 +2740,24 @@ describe('cindy_helper groups progressive tools', () => {
       expect(described.tool?.name).toBe('search_group_messages');
       expect(described.tool?.inputSchema).toMatchObject({ type: 'object' });
 
+      for (const toolName of ['send_group_message', 'reply_group_thread']) {
+        const attachmentTool = parsePayload(
+          await client.callTool({ name: 'list_tools', arguments: { name: toolName } }),
+        ) as {
+          ok: boolean;
+          tool?: {
+            name: string;
+            description?: string;
+            inputSchema?: { properties?: { attachments?: { description?: string } } };
+          };
+        };
+        expect(attachmentTool.ok).toBe(true);
+        expect(attachmentTool.tool?.description).toContain('用户在私聊里发的文件可直接传它的本机路径');
+        expect(attachmentTool.tool?.inputSchema?.properties?.attachments?.description).toContain(
+          '用户在私聊里发的文件本机路径',
+        );
+      }
+
       const call = async (name: string, args: Record<string, unknown>) =>
         parsePayload(await client.callTool({ name: 'call_tool', arguments: { name, args } }));
       const image = 'cindy-media://blobs/' + 'a'.repeat(64) + '.png';

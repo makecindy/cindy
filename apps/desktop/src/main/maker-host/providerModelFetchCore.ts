@@ -1,7 +1,7 @@
 import { issueModelSourceSnapshot, modelSourceRequestSignature } from './model-source-snapshots.js';
 import { codexCatalogVersion } from '../agent-binaries/codexCatalogVersion.js';
 import { isLegacySub2apiCatalog } from '../../shared/sub2apiCatalog.js';
-import { copilotModelsRequest, resolveCopilotAccountUrl } from './copilot-account-url.js';
+import { copilotModelsRequest, resolveCopilotAccountUrl, withCopilotAutoModel } from './copilot-account-url.js';
 import { collectModelDiscoveryPagesWithStatus } from './model-discovery-pages.js';
 import { GLM_API_BASE, GLM_REALTIME_FLASH, isGlmApiBase, isGlmPresetRoute } from '../../shared/glmRealtimeDiscovery.js';
 import type { GlmFlashAccess } from '../voice-conversation/glmFlashProbe.js';
@@ -157,6 +157,7 @@ export function createProviderModelFetch({ outboundFetch, deriveModelsDiscoveryU
       baseUrl: resolveCopilotAccountUrl(route.upstream, token),
       modelsUrl: modelsUrl ? resolveCopilotAccountUrl(modelsUrl, token) : modelsUrl,
       wireProtocol: route.wireProtocol,
+      catalogPresetId: route.catalogPresetId,
       authMethod: 'oauth',
       apiKey: token,
       headers,
@@ -411,16 +412,23 @@ export function createProviderModelFetch({ outboundFetch, deriveModelsDiscoveryU
       ? commandCodePath ? commandCodeModelsForProtocol(payload, commandCodePath) : null
       : payload;
     const pageDeadline = Date.now() + 30_000;
-    const { models, complete } = await collectModelDiscoveryPagesWithStatus(parsePage(json), url, async nextUrl => {
+    let { models, complete } = await collectModelDiscoveryPagesWithStatus(parsePage(json), url, async nextUrl => {
       if (spec.isCurrent?.() === false || Date.now() >= pageDeadline) throw new Error('catalog read no longer current');
       const page = await fetchImpl(nextUrl, { ...init, redirect: 'error', signal: AbortSignal.timeout(Math.max(1, Math.min(FETCH_TIMEOUT_MS, pageDeadline - Date.now()))) });
       if (!page.ok) { await page.body?.cancel(); throw new Error('catalog page failed'); }
       return parsePage(JSON.parse(await readLimitedBody(page, spec.responseByteLimit ?? 8 * 1024 * 1024)));
     }, discoverOpenRouterImages);
     const exactCatalogUrl = !res.redirected && (!res.url || res.url === url);
+    const copilotCatalog = copilotModelsRequest(url);
+    if (models && exactCatalogUrl && copilotCatalog && spec.agent === 'pi' &&
+      spec.authMethod === 'oauth' && spec.catalogPresetId === 'github-copilot' &&
+      new URL(spec.baseUrl).origin === new URL(copilotCatalog.url).origin) {
+      models = withCopilotAutoModel(models, json);
+    }
     const voightCatalog = exactCatalogUrl && url === 'https://gateway.voight.xyz/v1/models';
     const modelScopeCatalog = exactCatalogUrl && url === 'https://api-inference.modelscope.cn/v1/models';
-    const publicCatalog = voightCatalog || modelScopeCatalog;
+    const arkaCatalog = exactCatalogUrl && url === 'https://api.builditomi.com/v1/models';
+    const publicCatalog = voightCatalog || modelScopeCatalog || arkaCatalog;
     const emptyCatalogAllowed = publicCatalog || url === 'https://ollama.com/v1/models'
       || url === 'https://inference.hinoki.security/v1/models';
     const catalogError = emptyCatalogAllowed && json !== null && typeof json === 'object'

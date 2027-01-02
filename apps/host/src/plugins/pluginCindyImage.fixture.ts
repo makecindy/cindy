@@ -243,6 +243,7 @@ export async function imageFixture(context: TestContext, options: ImageFixtureOp
     received: Promise.withResolvers<void>(), resultUrl: null as string | null, expectedKey: gatewayKey,
     tasks: new Map<string, FixtureVideoTask>(), polls: [] as string[], downloads: 0, settleOnContent: true, contentStatus: 200,
     pollGate: null as null | { reached(): void; opened: Promise<void> }, onContent: null as null | (() => void),
+    onModels: null as null | (() => void), onGuide: null as null | (() => void),
     audio: [] as Array<{ path: string; contentType: string; raw: Buffer }>,
     multipartEdits: [] as Array<{ path: string; contentType: string; raw: Buffer }> };
   const server = http.createServer((req, res) => {
@@ -253,6 +254,7 @@ export async function imageFixture(context: TestContext, options: ImageFixtureOp
     };
     if (req.method === 'GET' && url.pathname === '/api/model-access/models') {
       if (req.headers.authorization !== `Bearer ${accessToken}`) return json(401, { code: 'UNAUTHORIZED' });
+      gw.onModels?.();
       return json(200, { schemaVersion: 5, accountTier: 'free', models: gatewayModels });
     }
     if (req.method === 'GET' && url.pathname === '/api/model-access/invocation-guides') {
@@ -260,6 +262,7 @@ export async function imageFixture(context: TestContext, options: ImageFixtureOp
     }
     if (req.method === 'GET' && url.pathname === '/api/model-access/invocation-guide') {
       const id = url.searchParams.get('modelId') ?? url.searchParams.get('model') ?? gatewayImage;
+      gw.onGuide?.();
       return json(200, guide(id));
     }
     if (req.method === 'POST' && url.pathname === '/video/tasks') {

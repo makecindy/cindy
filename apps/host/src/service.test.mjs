@@ -378,3 +378,24 @@ test('install-consent deferAfterEngineTurns is admitted only for trusted documen
   );
   assert.equal(resolved.length, 1);
 });
+
+test('/api/auth/accounts/switch tolerates null or non-object body without TypeError', async () => {
+  const seen = [];
+  const invoke = createHostService({
+    authAccounts: {
+      switchAccount: async (input) => {
+        seen.push(input);
+        throw Object.assign(new Error('invalid'), { code: 'INVALID_AUTH_ACTION', statusCode: 400 });
+      },
+    },
+  });
+  for (const body of [null, 'bad', 0]) {
+    const res = await invoke('/api/auth/accounts/switch', body, { trustedNativeClient: true });
+    assert.deepEqual(res, { status: 400, body: { error: 'INVALID_AUTH_ACTION' } });
+  }
+  assert.deepEqual(seen, [
+    { accountKey: undefined, interruptConfirmed: false },
+    { accountKey: undefined, interruptConfirmed: false },
+    { accountKey: undefined, interruptConfirmed: false },
+  ]);
+});
