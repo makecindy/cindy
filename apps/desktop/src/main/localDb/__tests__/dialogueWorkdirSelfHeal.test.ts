@@ -233,78 +233,6 @@ describe('sweepLegacyDialogueWorkingDirs', () => {
     ]);
   });
 
-  it('defers still-existing legacy dirs to background: copy then rewrite', async () => {
-    const { db, execCalls } = makeFakeDb([
-      { id: 's7', working_dir: `${legacyRootStored}/2026-06-22/s7` },
-    ]);
-    const copyCalls: Array<{ src: string; dest: string }> = [];
-    const result = await sweepLegacyDialogueWorkingDirs({
-      db,
-      userDataDir: userData,
-      legacyUserDataDirNames: ['xdt-maker'],
-      log: noopLog,
-      pathExists: async (p) => p === `${legacyRootStored}/2026-06-22/s7`,
-      copyDir: async (src, dest) => {
-        copyCalls.push({ src, dest });
-      },
-    });
-
-    expect(result).toMatchObject({ scanned: 1, rewritten: 0, deferred: 1 });
-    await expect(result.background).resolves.toEqual({ copied: 1, rewritten: 1 });
-    expect(copyCalls).toEqual([
-      { src: `${legacyRootStored}/2026-06-22/s7`, dest: `${currentRootStored}/2026-06-22/s7` },
-    ]);
-    expect(execCalls).toHaveLength(1);
-  });
-
-  it('resolves the sweep before background copies finish (does not block ensure-ready)', async () => {
-    const { db, execCalls } = makeFakeDb([
-      { id: 's7b', working_dir: `${legacyRootStored}/2026-06-22/s7b` },
-    ]);
-    let releaseCopy!: () => void;
-    const copyStarted = new Promise<void>((resolve) => {
-      releaseCopy = () => resolve();
-    });
-    const result = await sweepLegacyDialogueWorkingDirs({
-      db,
-      userDataDir: userData,
-      legacyUserDataDirNames: ['xdt-maker'],
-      log: noopLog,
-      pathExists: async (p) => p === `${legacyRootStored}/2026-06-22/s7b`,
-      copyDir: async () => {
-        await copyStarted;
-      },
-    });
-
-    expect(result).toMatchObject({ scanned: 1, rewritten: 0, deferred: 1 });
-    expect(execCalls).toHaveLength(0);
-    releaseCopy();
-    await expect(result.background).resolves.toEqual({ copied: 1, rewritten: 1 });
-    expect(execCalls).toHaveLength(1);
-  });
-
-  it('skips the row (no rewrite) when background copy fails, to retry next boot', async () => {
-    const { db, execCalls } = makeFakeDb([
-      { id: 's8', working_dir: `${legacyRootStored}/2026-06-22/s8` },
-    ]);
-    const warn = vi.fn();
-    const result = await sweepLegacyDialogueWorkingDirs({
-      db,
-      userDataDir: userData,
-      legacyUserDataDirNames: ['xdt-maker'],
-      log: { info: vi.fn(), warn },
-      pathExists: async (p) => p === `${legacyRootStored}/2026-06-22/s8`,
-      copyDir: async () => {
-        throw new Error('EACCES');
-      },
-    });
-
-    expect(result).toMatchObject({ scanned: 1, rewritten: 0, deferred: 1 });
-    await expect(result.background).resolves.toEqual({ copied: 0, rewritten: 0 });
-    expect(execCalls).toHaveLength(0);
-    expect(warn).toHaveBeenCalledOnce();
-  });
-
   it('rewrites without copying when the healed target already exists (mToc copied it)', async () => {
     const { db, execCalls } = makeFakeDb([
       { id: 's9', working_dir: `${legacyRootStored}/2026-06-22/s9` },
@@ -322,5 +250,265 @@ describe('sweepLegacyDialogueWorkingDirs', () => {
     expect(result).toMatchObject({ scanned: 1, rewritten: 1, deferred: 0 });
     expect(copyDir).not.toHaveBeenCalled();
     expect(execCalls).toHaveLength(1);
+  });
+});
+
+describe('sweepLegacyDialogueWorkingDirs on disk', () => {
+  let tmpRoot: string;
+  let userDataDir: string;
+  let source: string;
+  let target: string;
+  let rows: Map<string, string>;
+  const warn = vi.fn();
+  const stored = (dir: string) => normalizeWorkingDirForStorage(dir)!;
+  const read = (...parts: string[]) => fsp.readFile(path.join(...parts), 'utf8');
+  const stagingDir = () => path.join(userDataDir, 'dialogues', '.legacy-copy');
+
+  async function writeTree(dir: string, files: Record<string, string>) {
+    for (const [name, content] of Object.entries(files)) {
+      await fsp.mkdir(path.dirname(path.join(dir, name)), { recursive: true });
+      await fsp.writeFile(path.join(dir, name), content);
+    }
+  }
+
+  const db: DialogueSweepDb = {
+    query: async <T,>(sql: string, params: unknown[] = []) => [...rows]
+      .filter(([, dir]) => (sql.includes('LIKE')
+        ? dir.startsWith(String(params[0]).slice(0, -1))
+        : dir === params[0]))
+      .map(([id, working_dir]) => ({ id, working_dir })) as T[],
+    exec: async (_sql: string, params: unknown[] = []) => {
+      rows.set(String(params[1]), String(params[0]));
+      return { changes: 1, lastInsertRowid: 0 };
+    },
+  };
+
+  const sweep = (copyDir?: (src: string, dest: string) => Promise<void>) =>
+    sweepLegacyDialogueWorkingDirs({
+      db,
+      userDataDir,
+      legacyUserDataDirNames: ['xdt-maker'],
+      log: { info: vi.fn(), warn },
+      ...(copyDir ? { copyDir } : {}),
+    });
+
+  async function copyHalf(_src: string, dest: string) {
+    await writeTree(dest, { 'a.txt': 'aaa', 'sub/b.txt': 'b' });
+  }
+
+  beforeEach(async () => {
+    warn.mockClear();
+    tmpRoot = await fsp.mkdtemp(path.join(os.tmpdir(), 'dialogue-sweep-'));
+    userDataDir = path.join(tmpRoot, 'Cindy');
+    source = path.join(tmpRoot, 'xdt-maker', 'dialogues', '2026-06-22', 's1');
+    target = path.join(userDataDir, 'dialogues', '2026-06-22', 's1');
+    rows = new Map([['s1', stored(source)]]);
+    await writeTree(source, { 'a.txt': 'aaa', 'sub/b.txt': 'bbb', 'z.txt': 'zzz' });
+  });
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    await fsp.rm(tmpRoot, { recursive: true, force: true });
+  });
+
+  const expectMoved = async () => {
+    expect(rows.get('s1')).toBe(stored(target));
+    expect(await read(target, 'a.txt')).toBe('aaa');
+    expect(await read(target, 'sub', 'b.txt')).toBe('bbb');
+    expect(await read(target, 'z.txt')).toBe('zzz');
+    expect(await read(source, 'z.txt')).toBe('zzz');
+  };
+
+  it('does not point the task at a half copy when the app quits during the copy', async () => {
+    let halfDone!: () => void;
+    const half = new Promise<void>((resolve) => { halfDone = resolve; });
+    await sweep(async (src, dest) => {
+      await copyHalf(src, dest);
+      halfDone();
+      await new Promise(() => {});
+    });
+    await half;
+    expect(rows.get('s1')).toBe(stored(source));
+
+    await (await sweep()).background;
+    await expectMoved();
+  });
+
+  it('completes a half copy left by an older version, including a truncated file', async () => {
+    await copyHalf(source, target);
+    expect(await (await sweep()).background).toEqual({ copied: 1, rewritten: 1 });
+    await expectMoved();
+    await expect(fsp.readdir(stagingDir())).resolves.toEqual([]);
+  });
+
+  it('fills an empty target', async () => {
+    await fsp.mkdir(target, { recursive: true });
+    await (await sweep()).background;
+    await expectMoved();
+  });
+
+  it.each([
+    ['changed', { 'a.txt': 'mine' }],
+    ['edited to the same length', { 'a.txt': 'abc' }],
+    ['added', { 'a.txt': 'aaa', 'mine.txt': 'mine' }],
+  ])('leaves both folders and the task alone when a target file was %s', async (_label, files) => {
+    await writeTree(target, files);
+    await (await sweep()).background;
+    expect(rows.get('s1')).toBe(stored(source));
+    for (const [name, content] of Object.entries(files)) expect(await read(target, name)).toBe(content);
+    expect((await fsp.readdir(target)).sort()).toEqual(Object.keys(files).sort());
+    expect(await read(source, 'a.txt')).toBe('aaa');
+    expect(warn).toHaveBeenCalledOnce();
+  });
+
+  function onTargetChecked(call: number, run: () => Promise<void>) {
+    const query = db.query.bind(db);
+    let calls = 0;
+    vi.spyOn(db, 'query').mockImplementation(async (sql, params) => {
+      const found = await query(sql, params);
+      if (!sql.includes('LIKE') && ++calls === call) await run();
+      return found as never;
+    });
+  }
+
+  it('notices added files without reading file contents', async () => {
+    await writeTree(target, { 'a.txt': 'aaa', 'sub/mine.txt': 'mine' });
+    const open = vi.spyOn(fsp, 'open');
+    await (await sweep()).background;
+    expect(rows.get('s1')).toBe(stored(source));
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it('puts the folder back when the user saves a file just before it is replaced', async () => {
+    await copyHalf(source, target);
+    onTargetChecked(2, () => writeTree(target, { 'a.txt': 'my edit', 'mine.txt': 'mine' }));
+    await (await sweep()).background;
+    expect(rows.get('s1')).toBe(stored(source));
+    expect(await read(target, 'a.txt')).toBe('my edit');
+    expect(await read(target, 'mine.txt')).toBe('mine');
+    await expect(fsp.readdir(stagingDir())).resolves.toEqual([]);
+  });
+
+  it('never deletes the replaced folder when it cannot be put back', async () => {
+    await copyHalf(source, target);
+    onTargetChecked(2, async () => {
+      await writeTree(target, { 'mine.txt': 'mine' });
+      vi.mocked(db.query).mockRestore();
+      const rename = fsp.rename.bind(fsp);
+      vi.spyOn(fsp, 'rename').mockImplementation(async (from, to) => {
+        if (path.normalize(String(to)) === target) throw Object.assign(new Error('EIO'), { code: 'EIO' });
+        await rename(from, to);
+      });
+    });
+    await (await sweep()).background;
+    vi.mocked(fsp.rename).mockRestore();
+    expect(rows.get('s1')).toBe(stored(source));
+    await (await sweep()).background;
+    await expectMoved();
+    const [left] = await fsp.readdir(stagingDir());
+    expect(await read(stagingDir(), left, 'mine.txt')).toBe('mine');
+  });
+
+  it('does not refill a target another task already uses', async () => {
+    await writeTree(target, { 'a.txt': 'aaa' });
+    rows.set('s2', stored(target));
+    await (await sweep()).background;
+    expect(rows.get('s1')).toBe(stored(source));
+    await expect(fsp.readdir(target)).resolves.toEqual(['a.txt']);
+  });
+
+  it('accepts a migrated target that lacks only node_modules and links', async () => {
+    await writeTree(target, { 'a.txt': 'aaa', 'sub/b.txt': 'bbb', 'z.txt': 'zzz' });
+    await writeTree(source, { 'node_modules/pkg/index.js': 'x' });
+    await fsp.symlink(path.join(source, 'sub'), path.join(source, 'link'), 'junction');
+    const copyDir = vi.fn();
+    await (await sweep(copyDir)).background;
+    await expectMoved();
+    expect(copyDir).not.toHaveBeenCalled();
+  });
+
+  it.each(['ENOSPC', 'EACCES'])('keeps the legacy path after %s and retries next time', async (code) => {
+    await (await sweep(async (src, dest) => {
+      await copyHalf(src, dest);
+      throw Object.assign(new Error(code), { code });
+    })).background;
+    expect(rows.get('s1')).toBe(stored(source));
+    await expect(fsp.access(target)).rejects.toThrow();
+    await expect(fsp.readdir(stagingDir())).resolves.toEqual([]);
+
+    await (await sweep()).background;
+    await expectMoved();
+  });
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'keeps the legacy path when its parent cannot be read',
+    async () => {
+      const parent = path.dirname(source);
+      await fsp.chmod(parent, 0o000);
+      try {
+        await (await sweep()).background;
+      } finally {
+        await fsp.chmod(parent, 0o755);
+      }
+      expect(rows.get('s1')).toBe(stored(source));
+    },
+  );
+
+  it('copies directory links as links', async () => {
+    const outside = path.join(tmpRoot, 'outside');
+    await writeTree(outside, { 'keep.txt': 'keep' });
+    await fsp.symlink(outside, path.join(source, 'link'), 'junction');
+    await (await sweep()).background;
+    await expectMoved();
+    expect((await fsp.lstat(path.join(target, 'link'))).isSymbolicLink()).toBe(true);
+    expect(await read(target, 'link', 'keep.txt')).toBe('keep');
+  });
+
+  it('cleans up only copies abandoned by a process that is gone', async () => {
+    const outside = path.join(tmpRoot, 'outside');
+    await writeTree(outside, { 'keep.txt': 'keep' });
+    const abandoned = '2147483646-abcdef';
+    const kept = [`${process.pid}-abcdef`, 'user-folder'];
+    for (const name of [abandoned, ...kept]) await writeTree(path.join(stagingDir(), name), { 'copy/a.txt': 'a' });
+    await fsp.symlink(outside, path.join(stagingDir(), abandoned, 'copy', 'link'), 'junction');
+    await (await sweep()).background;
+    await expectMoved();
+    expect((await fsp.readdir(stagingDir())).sort()).toEqual(kept.sort());
+    expect(await read(outside, 'keep.txt')).toBe('keep');
+  });
+
+  it('puts back a folder that was moved away when the process was killed', async () => {
+    const day = path.basename(path.dirname(target));
+    const left = `2147483646-abcdef-${day}-s1`;
+    await fsp.mkdir(path.dirname(target), { recursive: true });
+    await writeTree(path.join(stagingDir(), left), { 'a.txt': 'my edit' });
+    await (await sweep()).background;
+    expect(await read(target, 'a.txt')).toBe('my edit');
+    expect(rows.get('s1')).toBe(stored(source));
+
+    await writeTree(path.join(stagingDir(), left), { 'a.txt': 'older' });
+    await (await sweep()).background;
+    expect(await read(target, 'a.txt')).toBe('my edit');
+    expect(await fsp.readdir(stagingDir())).toEqual([`kept-${left}`]);
+  });
+
+  it('keeps a complete folder when two processes start together', async () => {
+    rows.set('s2', stored(source));
+    const results = await Promise.all([sweep(), sweep()]);
+    const done = await Promise.all(results.map((result) => result.background));
+    await expectMoved();
+    expect(rows.get('s2')).toBe(stored(target));
+    expect(done[0].copied + done[1].copied).toBe(1);
+    await expect(fsp.readdir(stagingDir())).resolves.toEqual([]);
+  });
+
+  it('does not replace a folder another process finished and the user then edited', async () => {
+    await copyHalf(source, target);
+    await (await sweep(async (src, dest) => {
+      await fsp.cp(src, dest, { recursive: true });
+      await writeTree(target, { 'mine.txt': 'mine' });
+    })).background;
+    expect(await read(target, 'mine.txt')).toBe('mine');
+    expect(rows.get('s1')).toBe(stored(source));
   });
 });
