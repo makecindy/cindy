@@ -697,6 +697,7 @@ async function uploadWhileAway(host: ReturnType<typeof createHostDraftBackend>, 
 async function leaveWithPendingAdd(host: ReturnType<typeof createHostDraftBackend>, receipt: 'clear' | 'absent' | 'present' | 'lost' | 'unknown') {
   await uploadWhileAway(host, uploadedFile('plan'));
   const gate = Promise.withResolvers<void>();
+  let previous: ComposerDraftRecord | undefined;
   const file: ComposerDraftAttachment = {
     id: 'plan', name: 'plan.pdf', ext: '.pdf', category: 'pdf', size: 2048,
     mimeType: 'application/pdf', addedAt: Date.now(),
@@ -704,6 +705,7 @@ async function leaveWithPendingAdd(host: ReturnType<typeof createHostDraftBacken
   const first = await mountSyncedSession('a', host, {}, true, {
     invoke: async <T,>(device: string, channel: string, args?: unknown[]) => {
       if ((args?.[0] as ComposerDraftMutation)?.op !== 'addAttachment') return host.invoke<T>(device, channel, args);
+      previous = host.seedDesktopDraft('a', 'earlier', [file]);
       if (receipt === 'clear') {
         const cleared = await host.invoke<object>(device, channel, [{ op: 'clear', sessionKey: 'a' }]);
         await gate.promise;
@@ -716,7 +718,8 @@ async function leaveWithPendingAdd(host: ReturnType<typeof createHostDraftBacken
     },
   });
   first.unmount();
-  return { gate, file };
+  if (!previous) throw new Error('Expected a pending attachment add');
+  return { gate, file, previous };
 }
 
 describe('session file send draft sync', () => {
@@ -1093,6 +1096,7 @@ describe('session file send draft sync', () => {
 
   it.each([
     { receipt: 'clear', next: 'reconnect', removals: 0 },
+    { receipt: 'clear', next: 'settle while away', removals: 0 },
     { receipt: 'absent', next: 'reconnect', removals: 0 },
     { receipt: 'absent', next: 'settle while away', removals: 0 },
     { receipt: 'present', next: 'reconnect', removals: 1 },
@@ -1101,7 +1105,8 @@ describe('session file send draft sync', () => {
     { receipt: 'lost', next: 'reconnect', removals: 1 },
   ] as const)('settles an offline removal across pages ($receipt, next=$next)', async ({ receipt, next, removals }) => {
     const host = createHostDraftBackend();
-    const { gate, file } = await leaveWithPendingAdd(host, receipt);
+    host.seedDesktopDraft('a', 'initial');
+    const { gate, file, previous } = await leaveWithPendingAdd(host, receipt);
     const offline = await mountSyncedSession('a', host, {}, false);
     act(() => offline.current().removeRemoteFileAttachment('plan'));
     expect(readSyncedComposerDraftSync(offline.deviceId, 'a')?.pendingRemovedAttachmentIds).toEqual(['plan']);
@@ -1110,7 +1115,13 @@ describe('session file send draft sync', () => {
       gate.resolve();
       await settleAsync();
     }
-    const back = await mountSyncedSession('a', host);
+    const get = Promise.withResolvers<void>();
+    const back = await mountSyncedSession('a', host, {}, true, {
+      invoke: async <T,>(device: string, channel: string, args?: unknown[]) => {
+        if (channel === COMPOSER_DRAFT_GET_CHANNEL) await get.promise;
+        return host.invoke<T>(device, channel, args);
+      },
+    });
     if (next === 'present' || next === 'absent') {
       const draft = host.seedDesktopDraft('a', 'replacement', next === 'present' ? [file] : []);
       pushSessionDraft(back.deviceId, draft);
@@ -1122,9 +1133,17 @@ describe('session file send draft sync', () => {
     expect(readSyncedComposerDraftSync(back.deviceId, 'a')?.pendingRemovedAttachmentIds).toBeUndefined();
     expect(host.drafts.get('a')?.attachments ?? []).toEqual([]);
     expect(back.current().attachments).toEqual([]);
+    pushSessionDraft(back.deviceId, previous, 'addAttachment');
+    expect(back.current().attachments).toEqual([]);
+    expect(readSyncedComposerDraftSync(back.deviceId, 'a')?.attachments ?? []).toEqual([]);
+    get.resolve();
+    await settleAsync();
+    expect(back.current().attachments).toEqual([]);
     await back.disconnect();
     await back.reconnect();
     expect(host.calls.filter(call => call.op === 'removeAttachment')).toHaveLength(removals);
+    pushSessionDraft(back.deviceId, host.seedDesktopDraft('a', 're-added', [file]), 'addAttachment');
+    expect(back.current().attachments.map(item => item.id)).toEqual(['plan']);
   });
 
   it('keeps the removal pending if an applied add loses its response', async () => {
