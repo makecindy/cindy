@@ -97,7 +97,7 @@ function writeWithReservation(undo: ReturnType<PrepareWrite>, write: () => void)
 
 export interface OverrideSettingsFile<T> {
   read(): T;
-  readStrict(): T;
+  readStrict(options?: { logFailure?: boolean }): T;
   readState(): OverrideSettingsState<T>;
   readCachedOverrides(): Readonly<Record<string, unknown>> | null;
   inspect(): OverrideSettingsSnapshot<T>;
@@ -752,7 +752,7 @@ export function createOverrideSettingsFile<T>(options: {
 
   const handle: OverrideSettingsFile<T> = {
     read: () => readState().value,
-    readStrict: () => readState(true).value,
+    readStrict: (readOptions?: { logFailure?: boolean }) => readState(true, readOptions?.logFailure === true).value,
     readState,
     readCachedOverrides: () => {
       if (cached?.readStatus !== 'readable' || cachedResolvedPath !== options.filePath() ||

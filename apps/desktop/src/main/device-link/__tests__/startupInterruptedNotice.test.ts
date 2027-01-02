@@ -8,11 +8,21 @@ import type { StartupInterruptedActivity, StartupInterruptedTask } from '../task
 const storageFixture = vi.hoisted(() => ({
   scope: 'fixture-owner',
   filePath: 'fixture-notices.json',
+  warn: vi.fn(),
+  info: vi.fn(),
 }));
 
 vi.mock('../../appSessionState.js', () => ({
   activeOwnerScopeKey: () => storageFixture.scope,
   ownerScopedUserDataPath: () => storageFixture.filePath,
+}));
+vi.mock('../../logger.js', () => ({
+  createLogger: () => ({
+    info: storageFixture.info,
+    warn: storageFixture.warn,
+    debug: vi.fn(),
+    error: vi.fn(),
+  }),
 }));
 vi.mock('../notificationDismissalHost.js', () => ({ retireMobileNotification: vi.fn() }));
 
@@ -321,6 +331,7 @@ it('retains a pending notice when persisting fails after send, retries save on r
 it('keeps the boot window open when the persisted notice file is temporarily unreadable and avoids duplicates on recovery', () => {
   vi.useFakeTimers();
   vi.setSystemTime(1_000);
+  storageFixture.warn.mockClear();
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'startup-interrupted-notice-'));
   const filePath = path.join(tmpDir, 'startup-interrupted-notices.json');
   storageFixture.scope = `scope-${tmpDir}`;
@@ -341,8 +352,15 @@ it('keeps the boot window open when the persisted notice file is temporarily unr
     const secondBoot = createStartupInterruptedNotice(send, vi.fn());
     secondBoot.online('acct');
     secondBoot.update(activity([alreadySent, fresh]), allowed, 'acct');
+    secondBoot.update(activity([alreadySent, fresh]), allowed, 'acct');
     expect(send).toHaveBeenCalledTimes(1);
     expect(fs.readFileSync(filePath, 'utf-8')).toBe('{corrupted-json');
+    expect(storageFixture.warn).toHaveBeenCalledTimes(1);
+    expect(storageFixture.warn).toHaveBeenLastCalledWith(
+      'startup interrupted notices settings portable read failed',
+      expect.objectContaining({ stage: 'parse' }),
+    );
+    expect(JSON.stringify(storageFixture.warn.mock.calls)).not.toContain(tmpDir);
 
     fs.writeFileSync(filePath, savedRaw, 'utf-8');
     secondBoot.update(activity([alreadySent]), allowed, 'acct');
@@ -353,6 +371,7 @@ it('keeps the boot window open when the persisted notice file is temporarily unr
     thirdBoot.online('acct');
     thirdBoot.update(activity([alreadySent, fresh]), allowed, 'acct');
     expect(send).toHaveBeenCalledTimes(1);
+    expect(storageFixture.warn).toHaveBeenCalledTimes(2);
 
     fs.writeFileSync(filePath, savedRaw, 'utf-8');
     thirdBoot.update(activity([alreadySent, fresh]), allowed, 'acct');

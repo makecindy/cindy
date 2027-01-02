@@ -35,7 +35,7 @@ type FinishNotice = (activity: StartupInterruptedActivity, eligible: (task: Star
 
 function readStoredNotices(): Notice[] | null {
   try {
-    return storage.readStrict().notices;
+    return storage.readStrict({ logFailure: true }).notices;
   } catch {
     return null;
   }
