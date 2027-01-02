@@ -120,4 +120,30 @@ describe('sanitizeAttachmentName', () => {
   it('超长截断到 120 字符', () => {
     expect(sanitizeAttachmentName('a'.repeat(300)).length).toBe(120);
   });
+
+  it('超长时截主名、保留扩展名与设备保留名前缀', () => {
+    expect(sanitizeAttachmentName(`${'a'.repeat(150)}.pdf`)).toBe(`${'a'.repeat(116)}.pdf`);
+    expect(sanitizeAttachmentName(`${'a'.repeat(150)}.tar.gz`)).toBe(`${'a'.repeat(113)}.tar.gz`);
+    expect(sanitizeAttachmentName(`CON.${'a'.repeat(150)}.pdf`)).toBe(`_CON.${'a'.repeat(111)}.pdf`);
+    expect(sanitizeAttachmentName(`a.${'b'.repeat(200)}`)).toBe(`a_${'b'.repeat(118)}`);
+    expect(sanitizeAttachmentName(`${'a'.repeat(119)}. notes and more`)).toBe(`${'a'.repeat(119)}_`);
+  });
+
+  it('中文与表情按完整字符和 255 字节上限收短', () => {
+    const cjk = sanitizeAttachmentName(`${'报'.repeat(130)}.txt`);
+    expect(cjk).toBe(`${'报'.repeat(71)}.txt`);
+    expect(Buffer.byteLength(`${'0'.repeat(36)}-${cjk}`)).toBeLessThanOrEqual(255);
+    expect(sanitizeAttachmentName(`${'a'.repeat(115)}😀.pdf`)).toBe(`${'a'.repeat(115)}.pdf`);
+    expect(sanitizeAttachmentName(`${'a'.repeat(110)}👨‍👩‍👧.pdf`)).toBe(`${'a'.repeat(110)}.pdf`);
+  });
+
+  it('无合法扩展名截断时不造出可执行扩展名，短名保留点号', () => {
+    expect(sanitizeAttachmentName('v1.2.最终版')).toBe('v1.2.最终版');
+    for (const ext of ['bat', 'exe', 'cmd', 'lnk']) {
+      expect(sanitizeAttachmentName(`${'报'.repeat(71)}.${ext}报`)).toBe(`${'报'.repeat(71)}_${ext}`);
+      expect(sanitizeAttachmentName(`${'a'.repeat(116)}.${ext}_long_harmless_suffix`)).toBe(
+        `${'a'.repeat(116)}_${ext}`,
+      );
+    }
+  });
 });

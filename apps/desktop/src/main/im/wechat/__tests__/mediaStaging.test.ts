@@ -66,6 +66,24 @@ describe('WeChat media staging validation', () => {
     expect(__testing.sanitizeAttachmentName('... ', 'fallback.bin')).toBe('fallback.bin');
   });
 
+  it('keeps the extension, MIME type, and 255-byte on-disk budget for long filenames', () => {
+    expect(
+      __testing.detectWechatMedia(
+        { kind: 'file', fileName: `${'a'.repeat(200)}.pdf` },
+        Buffer.from('file'),
+      ),
+    ).toMatchObject({ fileName: `${'a'.repeat(176)}.pdf`, mimeType: 'application/pdf' });
+    const cjk = __testing.sanitizeAttachmentName(`${'报'.repeat(100)}.pdf`, 'fallback.bin');
+    expect(cjk).toBe(`${'报'.repeat(59)}.pdf`);
+    expect(Buffer.byteLength(`${'0'.repeat(36)}-${'0'.repeat(36)}-${cjk}`)).toBeLessThanOrEqual(255);
+    expect(__testing.sanitizeAttachmentName('v1.2.最终版', 'fallback.bin')).toBe('v1.2.最终版');
+    for (const ext of ['bat', 'exe', 'cmd', 'lnk']) {
+      expect(__testing.sanitizeAttachmentName(`${'报'.repeat(59)}.${ext}报`, 'fallback.bin')).toBe(
+        `${'报'.repeat(59)}_${ext}`,
+      );
+    }
+  });
+
   it('wraps worker-decoded mono PCM in a valid 24 kHz WAV container', () => {
     const wav = Buffer.from(pcmS16leToWav(Buffer.from([1, 0, 2, 0]), 24_000));
     expect(wav.subarray(0, 4).toString('ascii')).toBe('RIFF');
