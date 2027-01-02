@@ -3215,6 +3215,176 @@ describe('plugin engine account pool', () => {
     expect(sent).toEqual(['recovered-neon']);
   });
 
+  it('keeps live handle model support isolated when another session clears or replaces the shared model cache', async () => {
+    h.harnesses = [{ ...h.harnesses[0], models: [{ id: 'hydrogen', name: 'Hydrogen' }] }];
+    h.status.set(A, { state: 'signed-in', identity: { email: 'a@example.com' } });
+    h.status.set(B, { state: 'signed-in', identity: { email: 'b@example.com' } });
+    await updatePluginEnginePool(ENGINE, pool => ({
+      ...pool,
+      accounts: pool.accounts.map(account => account.id === A ? { ...account, concurrencyLimit: 4 } : account),
+    }));
+    const seed = await acquirePluginEngineAccount(PROVIDER, 'hydrogen', [], { routedAccountId: A });
+    seed!.observeModels([{ id: 'neon', displayName: 'Neon' }]);
+    seed!.release();
+
+    const listeners = new Map<string, (capabilities: NonNullable<AgentSessionHandle['negotiatedCapabilities']>) => void>();
+    const assertCurrents = new Map<string, () => void>();
+    const sent: string[] = [];
+    let compacted = 0;
+    const capsBySession: Record<string, AgentSessionHandle['negotiatedCapabilities']> = {
+      'live-neon': { availableModels: [{ id: 'neon', displayName: 'Neon' }] } as never,
+      'other-empty': { availableModels: [] } as never,
+      'other-hydrogen': { availableModels: [{ id: 'hydrogen', displayName: 'Hydrogen' }] } as never,
+    };
+    const agent = withPluginEngineAccounts({
+      kind: 'acp',
+      async startSession(options: StartSessionOptions): Promise<AgentSessionHandle> {
+        const sid = options.sessionId ?? 'unknown';
+        const assertCurrent = options[NATIVE_SUBSCRIPTION_ACCOUNT]?.assertCurrent;
+        if (assertCurrent) assertCurrents.set(sid, assertCurrent);
+        return {
+          id: `native-${sid}`,
+          model: options.model ?? '',
+          negotiatedCapabilities: capsBySession[sid],
+          onCapabilitiesChange(listener: (capabilities: NonNullable<AgentSessionHandle['negotiatedCapabilities']>) => void) {
+            listeners.set(sid, listener);
+            return () => { listeners.delete(sid); };
+          },
+          send: async (input: { content: string }) => { sent.push(input.content); },
+          compactSession: async (_instructions?: string, beforeDispatch?: () => Promise<void>) => {
+            await beforeDispatch?.();
+            compacted += 1;
+            return { compacted: true };
+          },
+          events: async function* () {},
+          close: async () => {},
+        } as unknown as AgentSessionHandle;
+      },
+    } as unknown as BaseAgent);
+
+    const neonHandle = await agent.startSession({
+      providerId: PROVIDER, sessionId: 'live-neon', model: 'neon', workingDir: '/w',
+    } as StartSessionOptions);
+    await writePluginEngineBindings(ENGINE, ['task:other-empty', 'task:other-hydrogen'], A, PROVIDER);
+    const emptyHandle = await agent.startSession({
+      providerId: PROVIDER, sessionId: 'other-empty', model: 'hydrogen', workingDir: '/w',
+    } as StartSessionOptions);
+    try {
+      expect(readPluginEnginePoolModels(PROVIDER)).toEqual([]);
+      expect(() => assertCurrents.get('live-neon')?.()).not.toThrow();
+      await neonHandle.send({ type: 'user', content: 'after-other-empty' } as never);
+      await neonHandle.compactSession?.();
+
+      const hydrogenHandle = await agent.startSession({
+        providerId: PROVIDER, sessionId: 'other-hydrogen', model: 'hydrogen', workingDir: '/w',
+      } as StartSessionOptions);
+      try {
+        expect(readPluginEnginePoolModels(PROVIDER).map(entry => entry.id)).toEqual(['hydrogen']);
+        expect(() => assertCurrents.get('live-neon')?.()).not.toThrow();
+        await neonHandle.send({ type: 'user', content: 'after-other-hydrogen' } as never);
+        await neonHandle.compactSession?.();
+      } finally {
+        await hydrogenHandle.close();
+      }
+
+      listeners.get('live-neon')?.({ availableModels: [{ id: 'hydrogen', displayName: 'Hydrogen' }] } as never);
+      await expect(neonHandle.send({ type: 'user', content: 'self-withdrawn' } as never)).rejects.toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+      await expect(neonHandle.compactSession?.()).rejects.toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+
+      listeners.get('live-neon')?.({ availableModels: [{ id: 'neon', displayName: 'Neon' }] } as never);
+      h.status.set(A, { state: 'signed-in', identity: { email: 'other@example.com' } });
+      await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER, retryStatus: A });
+      await expect(neonHandle.send({ type: 'user', content: 'identity-changed' } as never)).rejects.toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+
+      expect(sent).toEqual(['after-other-empty', 'after-other-hydrogen']);
+      expect(compacted).toBe(2);
+    } finally {
+      await emptyHandle.close();
+      await neonHandle.close();
+    }
+  });
+
+  it('recomputes empty-catalog verified support after a live setModel switch that clears the catalog before resolving', async () => {
+    h.harnesses = [{ ...h.harnesses[0], models: [{ id: 'hydrogen', name: 'Hydrogen' }] }];
+    h.status.set(A, { state: 'signed-in', identity: { email: 'a@example.com' } });
+    h.status.set(B, { state: 'signed-in', identity: { email: 'b@example.com' } });
+    const seed = await acquirePluginEngineAccount(PROVIDER, 'hydrogen', [], { routedAccountId: A });
+    seed!.observeModels([{ id: 'neon', displayName: 'Neon' }]);
+    seed!.release();
+    await writePluginEngineBindings(ENGINE, ['task:live-switch-empty'], A, PROVIDER);
+
+    let liveModel = 'hydrogen';
+    let nextSwitchModel = 'neon';
+    let capsListener: ((capabilities: NonNullable<AgentSessionHandle['negotiatedCapabilities']>) => void) | undefined;
+    let assertNative: (() => void) | undefined;
+    const sent: string[] = [];
+    let compacted = 0;
+    const agent = withPluginEngineAccounts({
+      kind: 'acp',
+      async startSession(options: StartSessionOptions): Promise<AgentSessionHandle> {
+        assertNative = options[NATIVE_SUBSCRIPTION_ACCOUNT]?.assertCurrent;
+        return {
+          id: 'native-live-switch-empty',
+          get model() { return liveModel; },
+          negotiatedCapabilities: { availableModels: [{ id: 'hydrogen', displayName: 'Hydrogen' }, { id: 'neon', displayName: 'Neon' }] } as never,
+          onCapabilitiesChange(listener: (capabilities: NonNullable<AgentSessionHandle['negotiatedCapabilities']>) => void) {
+            capsListener = listener;
+            return () => { capsListener = undefined; };
+          },
+          setModel: async () => {
+            liveModel = nextSwitchModel;
+            capsListener?.({ availableModels: [] } as never);
+          },
+          send: async (input: { content: string }) => { sent.push(input.content); },
+          compactSession: async (_instructions?: string, beforeDispatch?: () => Promise<void>) => {
+            await beforeDispatch?.();
+            compacted += 1;
+            return { compacted: true };
+          },
+          events: async function* () {},
+          close: async () => {},
+        } as unknown as AgentSessionHandle;
+      },
+    } as unknown as BaseAgent);
+
+    const handle = await agent.startSession({
+      providerId: PROVIDER, sessionId: 'live-switch-empty', model: 'hydrogen', workingDir: '/w',
+    } as StartSessionOptions);
+    try {
+      await handle.setModel?.('neon');
+      expect(readPluginEnginePoolModels(PROVIDER)).toEqual([]);
+      expect(readPluginEngineBinding(ENGINE, 'native:native-live-switch-empty')?.verifiedModel).toBe('neon');
+      expect(() => assertNative?.()).not.toThrow();
+      await handle.send({ type: 'user', content: 'after-switch' } as never);
+      await handle.compactSession?.();
+      expect(sent).toEqual(['after-switch']);
+      expect(compacted).toBe(1);
+
+      syncPluginEngineLiveModel('live-switch-empty', 'default', handle.id);
+      syncPluginEngineLiveModel('live-switch-empty', 'neon', handle.id);
+      expect(() => assertNative?.()).not.toThrow();
+      await handle.send({ type: 'user', content: 'after-sync-back' } as never);
+      expect(sent).toEqual(['after-switch', 'after-sync-back']);
+    } finally {
+      await handle.close();
+    }
+    expect(readPluginEngineBinding(ENGINE, 'native:native-live-switch-empty')?.verifiedModel).toBe('neon');
+
+    nextSwitchModel = 'auto';
+    liveModel = 'hydrogen';
+    const fallbackHandle = await agent.startSession({
+      providerId: PROVIDER, sessionId: 'live-switch-empty', model: 'hydrogen', workingDir: '/w',
+    } as StartSessionOptions);
+    try {
+      await fallbackHandle.setModel?.('neon');
+      await expect(fallbackHandle.send({ type: 'user', content: 'fallback-after-switch' } as never)).rejects.toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+      await expect(fallbackHandle.compactSession?.()).rejects.toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+    } finally {
+      await fallbackHandle.close();
+    }
+    expect(readPluginEngineBinding(ENGINE, 'native:native-live-switch-empty')?.verifiedModel).toBeUndefined();
+  });
+
   it('hands a task off before sending when its account is used up or paused, and fails when no account is left', async () => {
     const rebuild = vi.fn(async (_id: string, assertCurrent: () => void) => { assertCurrent(); });
     const deps = {

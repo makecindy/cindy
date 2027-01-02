@@ -1524,11 +1524,13 @@ function offersModel(
   now?: number,
   context?: SessionModelContext,
   verifiedModel?: string,
+  preferVerifiedModel = false,
 ): boolean {
   const models = snapshot?.status?.models;
   if (requireReport) {
     if (!isStatusFresh(snapshot, now ?? Date.now()) || !model) return false;
     if (models !== undefined) return models.includes(model);
+    if (preferVerifiedModel && verifiedModel === model) return true;
     const cached = sessionModels(snapshot, context);
     return cached.length ? cached.some(entry => entry.id === model) : verifiedModel === model;
   }
@@ -2046,7 +2048,7 @@ export async function acquirePluginEngineAccount(
       const sameCatalog = !!modelCatalog?.key && snapshot?.catalogKey === modelCatalog.key;
       const context: SessionModelContext = { engineKey, pool: latestPool, account };
       if ((requireReport || (options.stayOnProvider && snapshot && !snapshot.failed))
-        && (!offersModel(snapshot, dispatchModel, requireReport, undefined, context, sameCatalog ? verifiedModel : undefined)
+        && (!offersModel(snapshot, dispatchModel, requireReport, undefined, context, sameCatalog ? verifiedModel : undefined, true)
           || needsVerification(snapshot) || (requireReport && !signedInFor(snapshot, account))))
         throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable');
     },
