@@ -29,6 +29,11 @@ function origin(r: Route) {
   return JSON.stringify([r.server, r.rootPublicKey, r.networkId]);
 }
 
+export function isOriginDiscoveryServiceRoute(r: Route): boolean {
+  return r.v === 2 && r.kind === 'shared-task' && r.resourceId === 'origin-discovery'
+    && r.hostDeviceId === 'origin-discovery' && !r.guest && !r.memberId;
+}
+
 export function sharedTaskSelectionStamp(s: Selection) {
   return JSON.stringify([s.subject, s.realm, s.app, s.serverRoot, s.authApiBaseUrl, s.allowLegacy, s.encryptedActive,
     s.selectionKey ?? null,
@@ -120,7 +125,7 @@ export function captureSharedTaskNetwork(ports: SharedTaskNetworkPorts, deviceId
         throw Error('Invalid sharing service');
     }
     for (const r of targets) {
-      if (r.retired || r.guest || r.memberId) continue;
+      if (r.retired || r.guest || r.memberId || (r !== service && isOriginDiscoveryServiceRoute(r))) continue;
       if (r.hostDeviceId !== deviceId) throw Error('SharedTask host mismatch');
       if (members.has(origin(r))) continue;
       check();

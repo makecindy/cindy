@@ -409,3 +409,30 @@ test('joining a share on another relay of this account is refused before any req
   assert.deepEqual(asked, [['private:mine', 'alice']]);
   assert.deepEqual(f.state.requests, []);
 });
+
+test('origin-discovery placeholders in sharing-v2 services do not break opening shared-task resources while foreign routes still fail', async t => {
+  const f = await fixture(t);
+  const { credentials, profile } = f.ports;
+  const foreignRoot = generateIdentity('network').signingKey;
+  const docV2 = readSharingVault(profile, f.file(2), 2, credentials);
+  const discovery = {
+    v: 2 as const,
+    region: 'global' as const,
+    kind: 'shared-task' as const,
+    resourceId: 'origin-discovery',
+    hostDeviceId: 'origin-discovery',
+    server: f.selection.serverRoot,
+    networkId: 'account:discovered-peer',
+    rootPublicKey: foreignRoot,
+  };
+  publishSharingVault(profile, f.file(2), { ...docV2, services: [discovery] }, credentials, () => f.lease.admission!.assertCurrent());
+  const resources = await f.open();
+  assert.equal(f.state.members, 1);
+  assert.equal(resources.network.member(discovery), null);
+  const api = await f.api();
+  assert.equal(api.routeFor('share')?.kind, 'shared-task');
+
+  publishSharingVault(profile, f.file(2), { ...docV2, services: [{ ...discovery, resourceId: 'other-task', hostDeviceId: 'other-device' }] },
+    credentials, () => f.lease.admission!.assertCurrent());
+  await assert.rejects(f.open(), /SharedTask host mismatch/);
+});
