@@ -1,6 +1,13 @@
 import { describe, it, expect, vi } from 'vitest';
-import { connectedProvidersForAgent, pickRecommendedAgent, remoteInvocationModels, type ProviderView } from '@cindy/model-providers';
-import { PROVIDER_METADATA_TRUST_MS } from '@cindy/device-link';
+import {
+  buildUserProvider,
+  connectedProvidersForAgent,
+  pickRecommendedAgent,
+  remoteInvocationModels,
+  type CatalogModel,
+  type ProviderView,
+} from '@cindy/model-providers';
+import { MAX_FRAME_BYTES, PROVIDER_METADATA_TRUST_MS } from '@cindy/device-link';
 import { countUnreadRuns } from '@cindy/maker-shared/schedule-model';
 import type { RemoteScheduleRun } from '@cindy/maker-shared/schedule-types';
 import { TEST_XD_GATEWAY_BASE_URL as XD_GATEWAY_BASE_URL } from '../../../test/vitest/clientEndpointsFixture';
@@ -275,6 +282,140 @@ describe('projectInvokeResultForTunnel — maker:provider:list 投影', () => {
     const [projected] = JSON.parse(JSON.stringify(result)).providers;
     expect(projected.source).toBe('user');
     expect(projected.models.pi).toEqual(models);
+  });
+
+  it('strips desktop-only userModelConfig, discoveredMetadata, and duplicate interface defaults across all tunnel model lists', () => {
+    const duplicatedDescription = 'Long upstream description '.repeat(40);
+    const interfaceSnapshot = {
+      profileId: 'chat-profile',
+      providerId: 'openrouter',
+      revision: 'v1',
+      api: 'openai-completions',
+      wireModelId: 'upstream/chat',
+      route: { baseUrl: 'https://openrouter.ai/api/v1', wireProtocol: 'openai-chat' },
+      defaults: { description: duplicatedDescription, contextWindow: 128_000 },
+      compatibility: ['openai-chat'],
+      preferred: true,
+    };
+    const expectedInterface = { ...interfaceSnapshot, defaults: {} };
+    const discoveredMetadata = { description: duplicatedDescription, contextWindow: 128_000 };
+    const baseModel = {
+      id: 'chat',
+      name: 'Chat',
+      defaultEnabled: true,
+      description: duplicatedDescription,
+      contextWindow: 128_000,
+      contextWindowOverride: 200_000,
+      efforts: ['low', 'high'],
+      defaultEffort: 'high',
+      selectedInterface: interfaceSnapshot,
+      availableInterfaces: [interfaceSnapshot],
+    };
+    const rawModel = {
+      ...baseModel,
+      discoveredMetadata,
+      userModelConfig: { id: 'chat', name: 'Chat', discoveredMetadata },
+    };
+    const input = {
+      providers: [{
+        id: 'openrouter',
+        name: 'OpenRouter',
+        connected: true,
+        agents: ['pi'],
+        routing: { pi: { wireProtocol: 'openai-chat' } },
+        models: { pi: [rawModel, { id: 'hidden', defaultEnabled: false }] },
+        byokPluginModels: [{ ...rawModel, id: 'plugin-chat', byokPluginOnly: true }],
+        imageModels: [{ ...rawModel, id: 'image-gen' }],
+      }],
+    };
+    const expectedModel = {
+      ...baseModel,
+      selectedInterface: expectedInterface,
+      availableInterfaces: [expectedInterface],
+    };
+
+    const controllerProjected = __testing.projectInvokeResultForTunnel(
+      'maker:provider:list', input, true, [], true, false,
+    ) as { providers: ProviderView[] };
+    const shareProjected = __testing.projectInvokeResultForTunnel(
+      'maker:provider:list', input, true, [], false, true,
+    ) as { providers: ProviderView[] };
+
+    for (const projected of [controllerProjected.providers[0]!, shareProjected.providers[0]!]) {
+      expect(projected.models.pi?.[0]).toEqual(expectedModel);
+      expect(projected.models.pi?.[0]).not.toHaveProperty('userModelConfig');
+      expect(projected.models.pi?.[0]).not.toHaveProperty('discoveredMetadata');
+      expect(projected.byokPluginModels?.[0]).toEqual({ ...expectedModel, id: 'plugin-chat' });
+      expect(projected.imageModels?.[0]).toEqual({ ...expectedModel, id: 'image-gen' });
+      expect(remoteInvocationModels(projected).models.pi?.[0]).toMatchObject({
+        id: 'chat',
+        name: 'Chat',
+        contextWindow: 200_000,
+        efforts: ['low', 'high'],
+        defaultEffort: 'high',
+      });
+    }
+    expect(rawModel.selectedInterface.defaults).toEqual({ description: duplicatedDescription, contextWindow: 128_000 });
+    expect(rawModel.userModelConfig).toBeDefined();
+  });
+
+  it('keeps a 450-model custom OpenRouter catalog under MAX_FRAME_BYTES after tunnel projection', () => {
+    const catalogProse = (
+      'General-purpose chat model for coding, mathematical reasoning, long document analysis, and multilingual input. Supports tool calls and structured outputs. '
+    ).repeat(12);
+    const modelEntries = Array.from({ length: 450 }, (_, index) => ({
+      id: `openrouter/model-${index}`,
+      name: `OpenRouter Model ${index}`,
+    }));
+    const makeConfig = (entry: Pick<CatalogModel, 'id' | 'name'>) => ({
+      ...entry,
+      defaultEnabled: true,
+      discoveredMetadata: {
+        description: `${entry.name} — ${catalogProse}`,
+        contextWindow: 128_000,
+        maxOutputTokens: 8192,
+        supportsToolCalls: true,
+      },
+    });
+    const built = buildUserProvider({
+      id: 'openrouter',
+      name: 'OpenRouter',
+      runtimes: {
+        pi: {
+          baseUrl: 'https://openrouter.ai/api/v1',
+          wireProtocol: 'openai-chat',
+          models: [makeConfig(modelEntries[0]!), makeConfig(modelEntries.at(-1)!)],
+        },
+      },
+    });
+    const [template, expectedLast] = built.models.pi!;
+    const models = modelEntries.map((entry) => {
+      const config = makeConfig(entry);
+      return {
+        ...template!,
+        ...entry,
+        description: config.discoveredMetadata.description,
+        discoveredMetadata: config.discoveredMetadata,
+        userModelConfig: config,
+      };
+    });
+    expect(models.at(-1)).toStrictEqual(expectedLast);
+    const rawPayload = {
+      providers: [{ ...built, connected: true, models: { ...built.models, pi: models } }],
+    };
+    const rawBytes = Buffer.byteLength(JSON.stringify(rawPayload));
+    const projected = __testing.projectInvokeResultForTunnel(
+      'maker:provider:list', rawPayload, true, [], true, false,
+    ) as { providers: ProviderView[] };
+    const projectedBytes = Buffer.byteLength(JSON.stringify(projected));
+
+    expect(rawBytes).toBeGreaterThan(MAX_FRAME_BYTES);
+    expect(projectedBytes).toBeLessThan(MAX_FRAME_BYTES);
+    const offered = connectedProvidersForAgent(projected.providers, 'pi')[0]?.models.pi ?? [];
+    expect(offered).toHaveLength(450);
+    expect(offered[0]).toMatchObject({ id: 'openrouter/model-0', contextWindow: 128_000 });
+    expect(offered[0]).not.toHaveProperty('userModelConfig');
+    expect(offered[0]).not.toHaveProperty('discoveredMetadata');
   });
   it('advertises the bounded directory budget and keeps a shorter upstream remainder', () => {
     expect(project({ providers: [] }).providerContinuity)

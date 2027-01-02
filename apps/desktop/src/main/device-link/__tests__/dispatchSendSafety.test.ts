@@ -32,7 +32,9 @@ import {
   CONTROLLER_CAPABILITY_TOOL_USE_EVENT_INPUT_OPTIONAL_V1,
 } from '@cindy/device-link';
 import { describeToolUse } from '@cindy/maker-shared/tool-use-descriptor';
+import { isAgentSelectableModel, unifiedModelEntries, type ProviderView } from '@cindy/model-providers';
 import { mergeTruncatedToolPresentation, readAcpToolPresentation } from '@cindy/maker-shared/message-normalize';
+import { providerGroupImageModelId } from '../../provider-group/router';
 import { setControllerPlatform } from '../controllerPlatform';
 import * as appSession from '../../appSessionState.js';
 import { setSharedTaskDispatchHost } from '../sharedTaskDispatch.js';
@@ -1276,6 +1278,460 @@ describe('[14] sendInvokeResultSafe — 结果超限兜底', () => {
     __testing.sendInvokeResultSafe(client as never, 'ctrl-1', 'req-1', ok, 'x');
     expect(sendInvokeResult).toHaveBeenCalledTimes(1);
     expect(sendInvokeResult.mock.calls[0][2]).toBe(ok);
+  });
+
+  it('maker:provider:list 多运行时超大目录首发抛 PAYLOAD_TOO_LARGE → 剥离长描述后重发 ok:true 并保留全部模型', () => {
+    const longDescription = 'General-purpose chat model for coding, reasoning, and tool calls. '.repeat(28);
+    const makeModels = (count: number) => Array.from({ length: count }, (_, index) => ({
+      id: `openrouter/model-${index}`,
+      name: `Model ${index}`,
+      defaultEnabled: true,
+      contextWindow: 128_000,
+      efforts: ['low', 'high'],
+      defaultEffort: 'high',
+      description: `Model ${index} — ${longDescription}`,
+      officialDocs: 'https://openrouter.ai/models/example-docs-url-padding',
+      selectedInterface: {
+        profileId: 'chat-default',
+        providerId: 'openrouter',
+        revision: 'v1',
+        api: 'openai-completions',
+        wireModelId: `wire/model-${index}`,
+        route: { baseUrl: 'https://openrouter.ai/api/v1', wireProtocol: 'openai-chat' },
+        defaults: { description: longDescription },
+        compatibility: ['openai-chat'],
+        preferred: true,
+      },
+      availableInterfaces: [{
+        profileId: 'chat-default',
+        providerId: 'openrouter',
+        revision: 'v1',
+        api: 'openai-completions',
+        wireModelId: `wire/model-${index}`,
+        route: { baseUrl: 'https://openrouter.ai/api/v1', wireProtocol: 'openai-chat' },
+        defaults: { description: longDescription },
+        compatibility: ['openai-chat'],
+        preferred: true,
+      }],
+    }));
+    const catalog = {
+      providers: [{
+        id: 'openrouter',
+        name: 'OpenRouter',
+        connected: true,
+        agents: ['claude-code', 'codex', 'pi'],
+        models: {
+          'claude-code': makeModels(450),
+          codex: makeModels(450),
+          pi: makeModels(450),
+        },
+      }],
+    };
+    expect(Buffer.byteLength(JSON.stringify(catalog))).toBeGreaterThan(MAX_FRAME_BYTES);
+    const sendInvokeResult = vi.fn().mockImplementationOnce(() => {
+      throw tooLarge();
+    });
+    const client = mkClient({ sendInvokeResult });
+
+    const outcome = __testing.sendInvokeResultSafe(
+      client as never,
+      'android-phone',
+      'req-provider-list',
+      { ok: true, result: catalog },
+      'maker:provider:list',
+      [],
+    );
+
+    expect(outcome).toBe(true);
+    expect(sendInvokeResult).toHaveBeenCalledTimes(2);
+    const resent = sendInvokeResult.mock.calls[1][2] as InvokeResultPayload;
+    expect(resent.ok).toBe(true);
+    if (!resent.ok) return;
+    const resentBytes = Buffer.byteLength(JSON.stringify({
+      v: PROTOCOL_VERSION,
+      kind: 'invoke-result',
+      id: 'req-provider-list',
+      dst: 'android-phone',
+      payload: resent,
+    }));
+    expect(resentBytes).toBeLessThanOrEqual(MAX_FRAME_BYTES);
+    const providers = (resent.result as { providers: Array<{ models: Record<string, Array<Record<string, unknown>>> }> }).providers;
+    expect(providers[0].models['claude-code']).toHaveLength(450);
+    expect(providers[0].models.codex).toHaveLength(450);
+    expect(providers[0].models.pi).toHaveLength(450);
+    expect(providers[0].models.pi[0]).toMatchObject({
+      id: 'openrouter/model-0',
+      name: 'Model 0',
+      contextWindow: 128_000,
+      efforts: ['low', 'high'],
+      defaultEffort: 'high',
+    });
+    expect(providers[0].models.pi[0]).not.toHaveProperty('description');
+    expect(providers[0].models.pi[0]).not.toHaveProperty('officialDocs');
+    expect((providers[0].models.pi[0].selectedInterface as Record<string, unknown>).wireModelId).toBe('wire/model-0');
+    expect((providers[0].models.pi[0].selectedInterface as Record<string, unknown>).defaults).toEqual({});
+  });
+
+  it('maker:provider:list 一级去描述仍超 2 MiB 时 → 二级精简 availableInterfaces 等附属字段后重发 ok:true', () => {
+    const interfaces = Array.from({ length: 6 }, (_, i) => ({
+      profileId: `profile-${i}`,
+      providerId: 'openrouter',
+      revision: 'v1',
+      api: 'openai-completions',
+      wireModelId: `upstream/route-${i}`,
+      route: { baseUrl: 'https://openrouter.ai/api/v1/extra-routing-path', wireProtocol: 'openai-chat' },
+      defaults: {},
+      compatibility: ['openai-chat', 'openai-responses'],
+      preferred: i === 0,
+    }));
+    const models = Array.from({ length: 1200 }, (_, index) => ({
+      id: `openrouter/deep-${index}`,
+      name: `Deep ${index}`,
+      defaultEnabled: true,
+      contextWindow: 128_000,
+      efforts: ['high'],
+      defaultEffort: 'high',
+      cost: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 },
+      modalities: { input: ['text', 'image'], output: ['text'] },
+      selectedInterface: interfaces[0],
+      availableInterfaces: interfaces,
+    }));
+    const catalog = {
+      providers: [{ id: 'openrouter', name: 'OpenRouter', connected: true, agents: ['pi'], models: { pi: models } }],
+    };
+    expect(Buffer.byteLength(JSON.stringify(catalog))).toBeGreaterThan(MAX_FRAME_BYTES);
+    const sendInvokeResult = vi.fn().mockImplementationOnce(() => {
+      throw tooLarge();
+    });
+    const client = mkClient({ sendInvokeResult });
+
+    const outcome = __testing.sendInvokeResultSafe(
+      client as never,
+      'android-phone',
+      'req-stage2-catalog',
+      { ok: true, result: catalog },
+      'maker:provider:list',
+      [],
+    );
+
+    expect(outcome).toBe(true);
+    expect(sendInvokeResult).toHaveBeenCalledTimes(2);
+    const resent = sendInvokeResult.mock.calls[1][2] as InvokeResultPayload;
+    expect(resent.ok).toBe(true);
+    if (!resent.ok) return;
+    const providers = (resent.result as { providers: Array<{ models: { pi: Array<Record<string, unknown>> } }> }).providers;
+    expect(providers[0].models.pi).toHaveLength(1200);
+    expect(providers[0].models.pi[0]).not.toHaveProperty('availableInterfaces');
+    expect(providers[0].models.pi[0]).not.toHaveProperty('cost');
+    expect(providers[0].models.pi[0].modalities).toEqual({ input: ['text', 'image'], output: ['text'] });
+    expect(providers[0].models.pi[0].selectedInterface).toEqual({
+      profileId: 'profile-0',
+      providerId: 'openrouter',
+      api: 'openai-completions',
+      wireModelId: 'upstream/route-0',
+      defaults: {},
+    });
+  });
+
+  it('maker:provider:list 二级精简保留媒体与对话模型 modalities，不把仅支持修图的 imageModels 放行到文生图路由', () => {
+    const interfaces = Array.from({ length: 6 }, (_, i) => ({
+      profileId: `profile-${i}`,
+      providerId: 'media-relay',
+      revision: 'v1',
+      api: 'openai-completions',
+      wireModelId: `upstream/route-${i}`,
+      route: { baseUrl: 'https://media.example.com/v1/extra-routing-path', wireProtocol: 'openai-chat' },
+      defaults: {},
+      compatibility: ['openai-chat', 'openai-responses'],
+      preferred: i === 0,
+    }));
+    const chatModels = Array.from({ length: 1200 }, (_, index) => ({
+      id: `media-relay/chat-${index}`,
+      name: `Chat ${index}`,
+      defaultEnabled: true,
+      contextWindow: 128_000,
+      efforts: [],
+      defaultEffort: null,
+      modalities: { input: ['text'], output: ['text'] },
+      selectedInterface: interfaces[0],
+      availableInterfaces: interfaces,
+    }));
+    const rawProvider: ProviderView = {
+      id: 'media-relay',
+      name: 'Media Relay',
+      source: 'user',
+      connected: true,
+      agents: ['pi'],
+      auth: { method: 'apiKey' },
+      routing: { pi: { upstream: 'https://media.example.com/v1', authStrategy: 'api-key-header', wireProtocol: 'openai-chat' } },
+      models: { pi: chatModels as never },
+      imageModels: [
+        {
+          id: 'media-relay/edit-only',
+          name: 'Edit Only',
+          mode: 'image_edit',
+          modalities: { input: ['image'], output: ['image'] },
+          defaultEnabled: true,
+        },
+        {
+          id: 'media-relay/text-to-image',
+          name: 'Text To Image',
+          mode: 'image_generation',
+          modalities: { input: ['text'], output: ['image'] },
+          defaultEnabled: true,
+        },
+      ],
+      videoModels: [
+        {
+          id: 'media-relay/i2v-only',
+          name: 'Image To Video',
+          mode: 'video_generation',
+          modalities: { input: ['image'], output: ['video'] },
+          defaultEnabled: true,
+        },
+      ],
+      audioModels: [
+        {
+          id: 'media-relay/tts-only',
+          name: 'TTS Only',
+          mode: 'audio_speech',
+          modalities: { input: ['text'], output: ['audio'] },
+          defaultEnabled: true,
+        },
+      ],
+    };
+    const catalog = { providers: [rawProvider] };
+    expect(Buffer.byteLength(JSON.stringify(catalog))).toBeGreaterThan(MAX_FRAME_BYTES);
+    expect(providerGroupImageModelId(rawProvider, 'media-relay', 'media-relay/edit-only')).toBeUndefined();
+    expect(providerGroupImageModelId(rawProvider, 'media-relay', 'media-relay/text-to-image')).toBe('media-relay/text-to-image');
+
+    const sendInvokeResult = vi.fn().mockImplementationOnce(() => {
+      throw tooLarge();
+    });
+    const client = mkClient({ sendInvokeResult });
+
+    const outcome = __testing.sendInvokeResultSafe(
+      client as never,
+      'desktop-controller',
+      'req-stage2-modalities',
+      { ok: true, result: catalog },
+      'maker:provider:list',
+      [],
+    );
+
+    expect(outcome).toBe(true);
+    expect(sendInvokeResult).toHaveBeenCalledTimes(2);
+    const resent = sendInvokeResult.mock.calls[1][2] as InvokeResultPayload;
+    expect(resent.ok).toBe(true);
+    if (!resent.ok) return;
+    const resentBytes = Buffer.byteLength(JSON.stringify({
+      v: PROTOCOL_VERSION,
+      kind: 'invoke-result',
+      id: 'req-stage2-modalities',
+      dst: 'desktop-controller',
+      payload: resent,
+    }));
+    expect(resentBytes).toBeLessThanOrEqual(MAX_FRAME_BYTES);
+    const compactedProvider = (resent.result as { providers: ProviderView[] }).providers[0]!;
+    expect(compactedProvider.models.pi).toHaveLength(1200);
+    expect(compactedProvider.models.pi?.[0]).not.toHaveProperty('availableInterfaces');
+    expect(compactedProvider.models.pi?.[0]?.modalities).toEqual({ input: ['text'], output: ['text'] });
+    expect(compactedProvider.imageModels?.map((item) => item.modalities)).toEqual([
+      { input: ['image'], output: ['image'] },
+      { input: ['text'], output: ['image'] },
+    ]);
+    expect(compactedProvider.videoModels?.[0]?.modalities).toEqual({ input: ['image'], output: ['video'] });
+    expect(compactedProvider.audioModels?.[0]?.modalities).toEqual({ input: ['text'], output: ['audio'] });
+    expect(providerGroupImageModelId(compactedProvider, 'media-relay', 'media-relay/edit-only')).toBeUndefined();
+    expect(providerGroupImageModelId(compactedProvider, 'media-relay', 'media-relay/text-to-image')).toBe('media-relay/text-to-image');
+  });
+
+  it('maker:provider:list 二级精简保留 group 与最小 magpie discoveredSource，不破坏自定义别名筛选与能力组排除', () => {
+    const interfaces = Array.from({ length: 6 }, (_, i) => ({
+      profileId: `profile-${i}`,
+      providerId: 'custom-relay',
+      revision: 'v1',
+      api: 'openai-completions',
+      wireModelId: `upstream/route-${i}`,
+      route: { baseUrl: 'https://relay.example.com/v1/extra-routing-path', wireProtocol: 'openai-chat' },
+      defaults: {},
+      compatibility: ['openai-chat', 'openai-responses'],
+      preferred: i === 0,
+    }));
+    const verboseMagpieSource = {
+      kind: 'magpie' as const,
+      providerId: 'upstream-openai',
+      label: 'Verbose Magpie Display Label '.repeat(20),
+      discoveredName: 'Verbose Discovered Name',
+      snapshotId: 'snap-12345',
+    };
+    const models = [
+      {
+        id: 'flux-image-x',
+        name: 'Flux Chat Alias',
+        group: 'custom:relay',
+        defaultEnabled: true,
+        contextWindow: 128_000,
+        efforts: [],
+        defaultEffort: null,
+        discoveredSource: verboseMagpieSource,
+        selectedInterface: interfaces[0],
+        availableInterfaces: interfaces,
+      },
+      {
+        id: 'myembeddingbot',
+        name: 'Embedding Bot Chat Alias',
+        group: 'custom:relay',
+        defaultEnabled: true,
+        contextWindow: 128_000,
+        efforts: [],
+        defaultEffort: null,
+        selectedInterface: interfaces[0],
+        availableInterfaces: interfaces,
+      },
+      {
+        id: 'seedream-5',
+        name: 'Non-Chat Capability Model',
+        group: 'other',
+        defaultEnabled: true,
+        contextWindow: 128_000,
+        efforts: [],
+        defaultEffort: null,
+        selectedInterface: interfaces[0],
+        availableInterfaces: interfaces,
+      },
+      ...Array.from({ length: 1197 }, (_, index) => ({
+        id: `relay/chat-${index}`,
+        name: `Relay Chat ${index}`,
+        group: 'custom:relay',
+        defaultEnabled: true,
+        contextWindow: 128_000,
+        efforts: [],
+        defaultEffort: null,
+        selectedInterface: interfaces[0],
+        availableInterfaces: interfaces,
+      })),
+    ];
+    const catalog = {
+      providers: [{
+        id: 'custom-relay',
+        name: 'Custom Relay',
+        source: 'user',
+        connected: true,
+        agents: ['pi'],
+        auth: { method: 'apiKey' },
+        routing: { pi: { upstream: 'https://relay.example.com/v1', authStrategy: 'api-key-header', wireProtocol: 'openai-chat' } },
+        models: { pi: models },
+      }],
+    };
+    expect(Buffer.byteLength(JSON.stringify(catalog))).toBeGreaterThan(MAX_FRAME_BYTES);
+    const sendInvokeResult = vi.fn().mockImplementationOnce(() => {
+      throw tooLarge();
+    });
+    const client = mkClient({ sendInvokeResult });
+
+    const outcome = __testing.sendInvokeResultSafe(
+      client as never,
+      'android-phone',
+      'req-stage2-groups',
+      { ok: true, result: catalog },
+      'maker:provider:list',
+      [],
+    );
+
+    expect(outcome).toBe(true);
+    expect(sendInvokeResult).toHaveBeenCalledTimes(2);
+    const resent = sendInvokeResult.mock.calls[1][2] as InvokeResultPayload;
+    expect(resent.ok).toBe(true);
+    if (!resent.ok) return;
+    const providers = (resent.result as { providers: ProviderView[] }).providers;
+    const compacted = providers[0].models.pi ?? [];
+    expect(compacted).toHaveLength(1200);
+    expect(compacted[0]).not.toHaveProperty('availableInterfaces');
+    expect(compacted[0].group).toBe('custom:relay');
+    expect(compacted[0].discoveredSource).toEqual({ kind: 'magpie', providerId: 'upstream-openai' });
+    expect(compacted[1].group).toBe('custom:relay');
+    expect(compacted[2].group).toBe('other');
+    expect(isAgentSelectableModel(compacted[0], { userProvider: true })).toBe(true);
+    expect(isAgentSelectableModel(compacted[1], { userProvider: true })).toBe(true);
+    expect(isAgentSelectableModel(compacted[2], { userProvider: true })).toBe(false);
+
+    const entries = unifiedModelEntries({ providers });
+    expect(entries).toHaveLength(1199);
+    const fluxEntry = entries.find((entry) => entry.modelId === 'flux-image-x');
+    expect(fluxEntry?.group).toBe('custom:relay');
+    expect(fluxEntry?.enginePreferenceId).toBe(JSON.stringify(['magpie-route', 'flux-image-x']));
+    expect(entries.some((entry) => entry.modelId === 'myembeddingbot')).toBe(true);
+    expect(entries.some((entry) => entry.modelId === 'seedream-5')).toBe(false);
+  });
+
+  it('maker:model-catalog:read 代理 maker:provider:list 抛 PAYLOAD_TOO_LARGE → 触发同样目录压缩并重发 ok:true', () => {
+    const longDescription = 'Catalog prose '.repeat(140);
+    const models = Array.from({ length: 1200 }, (_, index) => ({
+      id: `supplier/model-${index}`,
+      name: `Supplier ${index}`,
+      defaultEnabled: true,
+      contextWindow: 64_000,
+      efforts: [],
+      defaultEffort: null,
+      description: longDescription,
+    }));
+    const catalog = {
+      providers: [{ id: 'supplier', name: 'Supplier', connected: true, agents: ['pi'], models: { pi: models } }],
+    };
+    const sendInvokeResult = vi.fn().mockImplementationOnce(() => {
+      throw tooLarge();
+    });
+    const client = mkClient({ sendInvokeResult });
+
+    const outcome = __testing.sendInvokeResultSafe(
+      client as never,
+      'android-phone',
+      'req-proxied-catalog',
+      { ok: true, result: catalog },
+      'maker:model-catalog:read',
+      [{ op: 'read', agentDeviceId: 'supplier-pc', channel: 'maker:provider:list', args: [] }],
+    );
+
+    expect(outcome).toBe(true);
+    expect(sendInvokeResult).toHaveBeenCalledTimes(2);
+    const resent = sendInvokeResult.mock.calls[1][2] as InvokeResultPayload;
+    expect(resent.ok).toBe(true);
+    if (!resent.ok) return;
+    const providers = (resent.result as { providers: Array<{ models: { pi: Array<Record<string, unknown>> } }> }).providers;
+    expect(providers[0].models.pi).toHaveLength(1200);
+    expect(providers[0].models.pi[0]).not.toHaveProperty('description');
+  });
+
+  it('maker:provider:list 两级压缩后仍超 2 MiB 上限 → 回退为 PAYLOAD_TOO_LARGE 错误，不静默截断模型', () => {
+    const models = Array.from({ length: 16_000 }, (_, index) => ({
+      id: `massive/provider-model-identifier-with-long-name-${index}`,
+      name: `Massive Provider Model Display Name ${index}`,
+      defaultEnabled: true,
+      contextWindow: 128_000,
+      efforts: ['low', 'medium', 'high'],
+      defaultEffort: 'medium',
+    }));
+    const sendInvokeResult = vi.fn().mockImplementationOnce(() => {
+      throw tooLarge();
+    });
+    const client = mkClient({ sendInvokeResult });
+
+    const outcome = __testing.sendInvokeResultSafe(
+      client as never,
+      'android-phone',
+      'req-massive-catalog',
+      { ok: true, result: { providers: [{ id: 'massive', connected: true, models: { pi: models } }] } },
+      'maker:provider:list',
+      [],
+    );
+
+    expect(outcome).toBe(true);
+    expect(sendInvokeResult).toHaveBeenCalledTimes(2);
+    expect(sendInvokeResult.mock.calls[1][2]).toEqual({
+      ok: false,
+      error: { code: 'PAYLOAD_TOO_LARGE', message: expect.any(String) },
+    });
   });
 });
 

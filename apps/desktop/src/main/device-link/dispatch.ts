@@ -1151,6 +1151,36 @@ function projectModelsForController(
   );
 }
 
+const REMOTE_MODEL_LIST_MEDIA_FIELDS = [
+  'imageModels',
+  'videoModels',
+  'audioModels',
+  'embeddingModels',
+] as const;
+
+function projectInterfaceSnapshotForTunnel(entry: unknown): unknown {
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return entry;
+  const record = entry as Record<string, unknown>;
+  if (!record.defaults || typeof record.defaults !== 'object' || Array.isArray(record.defaults)) return entry;
+  if (Object.keys(record.defaults as Record<string, unknown>).length === 0) return entry;
+  return { ...record, defaults: {} };
+}
+
+function stripLocalOnlyCatalogModelFields(model: Record<string, unknown>): Record<string, unknown> {
+  const {
+    userModelConfig: _userModelConfig,
+    discoveredMetadata: _discoveredMetadata,
+    ...projected
+  } = model;
+  if (projected.selectedInterface !== undefined) {
+    projected.selectedInterface = projectInterfaceSnapshotForTunnel(projected.selectedInterface);
+  }
+  if (Array.isArray(projected.availableInterfaces)) {
+    projected.availableInterfaces = projected.availableInterfaces.map(projectInterfaceSnapshotForTunnel);
+  }
+  return projected;
+}
+
 function projectVisibleModelList(
   value: unknown,
   providerId: string,
@@ -1166,7 +1196,9 @@ function projectVisibleModelList(
       typeof legacyModel.defaultEnabled === 'boolean' ? legacyModel.defaultEnabled : undefined,
     );
     visibility[`${agent}:${providerId}:${legacyModel.id}`] = visible;
-    return availability === 'requires_payment' || !visible ? [] : [legacyModel];
+    return availability === 'requires_payment' || !visible
+      ? []
+      : [stripLocalOnlyCatalogModelFields(legacyModel)];
   });
 }
 
@@ -1175,7 +1207,9 @@ function projectModelListForShareSource(value: unknown): unknown {
   return value.flatMap((model) => {
     if (!model || typeof model !== 'object' || Array.isArray(model)) return [model];
     const { availability, upstreamGuide: _guide, ...legacyModel } = model as Record<string, unknown>;
-    return availability === 'requires_payment' || legacyModel.disabled === true ? [] : [legacyModel];
+    return availability === 'requires_payment' || legacyModel.disabled === true
+      ? []
+      : [stripLocalOnlyCatalogModelFields(legacyModel)];
   });
 }
 
@@ -1465,12 +1499,12 @@ function projectInvokeResultForTunnel(
         if (!model || typeof model !== 'object' || Array.isArray(model)) return [model];
         if (model.availability === 'requires_payment' || model.upstreamAccess) return [];
         const { upstreamGuide: _guide, byokPluginOnly: _pluginOnly, ...remoteModel } = model;
-        return [remoteModel];
+        return [stripLocalOnlyCatalogModelFields(remoteModel)];
       });
     }
     const mediaAgent = Array.isArray(p.agents) && typeof p.agents[0] === 'string'
       ? p.agents[0] : 'claude-code';
-    for (const field of ['imageModels', 'videoModels', 'audioModels', 'embeddingModels'] as const) {
+    for (const field of REMOTE_MODEL_LIST_MEDIA_FIELDS) {
       if (Array.isArray(p[field])) {
         rest[field] = ignoreOwnerModelVisibility
           ? projectModelListForShareSource(p[field])
@@ -6393,12 +6427,104 @@ function flushRemoteInvokeResultOutbox(
   if (remoteInvokeResultOutbox.size > 0) scheduleRemoteInvokeResultOutboxFlush();
 }
 
+function isProviderCatalogInvoke(channel: string | undefined, args?: unknown[]): boolean {
+  if (channel === 'maker:provider:list') return true;
+  if (channel !== 'maker:model-catalog:read') return false;
+  const request = args?.[0];
+  return Boolean(
+    request && typeof request === 'object' && !Array.isArray(request)
+    && (request as { op?: unknown }).op === 'read'
+    && (request as { channel?: unknown }).channel === 'maker:provider:list',
+  );
+}
+
+function compactRemoteProviderModel(model: unknown, dropOptionalMetadata: boolean): unknown {
+  if (!model || typeof model !== 'object' || Array.isArray(model)) return model;
+  const {
+    description: _description,
+    officialDocs: _officialDocs,
+    ...rest
+  } = stripLocalOnlyCatalogModelFields(model as Record<string, unknown>);
+  if (dropOptionalMetadata) {
+    delete rest.availableInterfaces;
+    delete rest.discoveredCost;
+    delete rest.cost;
+    delete rest.nativeApis;
+    delete rest.family;
+    if (rest.discoveredSource && typeof rest.discoveredSource === 'object' && !Array.isArray(rest.discoveredSource)) {
+      const source = rest.discoveredSource as Record<string, unknown>;
+      if (source.kind === 'magpie' && typeof source.providerId === 'string' && source.providerId.trim().length > 0) {
+        rest.discoveredSource = { kind: 'magpie', providerId: source.providerId };
+      } else {
+        delete rest.discoveredSource;
+      }
+    } else {
+      delete rest.discoveredSource;
+    }
+    if (rest.selectedInterface && typeof rest.selectedInterface === 'object' && !Array.isArray(rest.selectedInterface)) {
+      const iface = rest.selectedInterface as Record<string, unknown>;
+      rest.selectedInterface = {
+        ...(typeof iface.profileId === 'string' ? { profileId: iface.profileId } : {}),
+        ...(typeof iface.providerId === 'string' ? { providerId: iface.providerId } : {}),
+        ...(typeof iface.api === 'string' ? { api: iface.api } : {}),
+        ...(typeof iface.wireModelId === 'string' ? { wireModelId: iface.wireModelId } : {}),
+        defaults: {},
+      };
+    }
+  }
+  return rest;
+}
+
+function compactRemoteProviderListResult(
+  payload: Record<string, unknown>,
+  dropOptionalMetadata: boolean,
+): Record<string, unknown> {
+  if (!Array.isArray(payload.providers)) return payload;
+  const mapList = (list: unknown): unknown =>
+    Array.isArray(list) ? list.map((item) => compactRemoteProviderModel(item, dropOptionalMetadata)) : list;
+  const providers = payload.providers.map((provider) => {
+    if (!provider || typeof provider !== 'object' || Array.isArray(provider)) return provider;
+    const record = provider as Record<string, unknown>;
+    const next: Record<string, unknown> = { ...record };
+    if (record.models && typeof record.models === 'object' && !Array.isArray(record.models)) {
+      next.models = Object.fromEntries(
+        Object.entries(record.models as Record<string, unknown>).map(([agent, list]) => [agent, mapList(list)]),
+      );
+    }
+    if (Array.isArray(record.byokPluginModels)) {
+      next.byokPluginModels = mapList(record.byokPluginModels);
+    }
+    for (const field of REMOTE_MODEL_LIST_MEDIA_FIELDS) {
+      if (Array.isArray(record[field])) {
+        next[field] = mapList(record[field]);
+      }
+    }
+    return next;
+  });
+  return { ...payload, providers };
+}
+
 function compactInvokeResultForDeviceLink(
   channel: string | undefined,
   result: InvokeResultPayload,
   frame: { dst: string; requestId: string },
   args?: unknown[],
 ): InvokeResultPayload | null {
+  if (result.ok && isProviderCatalogInvoke(channel, args)
+    && result.result && typeof result.result === 'object' && !Array.isArray(result.result)) {
+    const record = result.result as Record<string, unknown>;
+    if (!Array.isArray(record.providers)) return null;
+    const compactText: InvokeResultPayload = {
+      ok: true,
+      result: compactRemoteProviderListResult(record, false),
+    };
+    if (fitsInvokeResultFrame(frame, compactText)) return compactText;
+    const compactMinimal: InvokeResultPayload = {
+      ok: true,
+      result: compactRemoteProviderListResult(record, true),
+    };
+    return fitsInvokeResultFrame(frame, compactMinimal) ? compactMinimal : null;
+  }
   if (result.ok && messageRecord(result.result) && result.result.format === MESSAGE_BODY_FORMAT) {
     const compact = compactInvokeResultForDeviceLink(channel, { ok: true, result: result.result.value }, frame, args);
     if (!compact?.ok) return null;
