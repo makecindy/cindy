@@ -11,6 +11,9 @@ import { createHostEventPersistence } from '../event-persistence.js';
 import { admitHostProfile } from '../handover-admission.js';
 import { getTableConfig } from 'drizzle-orm/sqlite-core';
 import { botProfiles, botProfileVersions, botSessionLinks, messages } from '../../../../desktop/src/main/localDb/schema.js';
+import { createBotRouteAppliedStore } from '../../../../desktop/src/main/maker-ipc/botRouteAppliedStore.js';
+import { bindModelGroupSession, readModelGroupSessionBinding } from '../../../../desktop/src/main/model-groups/sessionBindings.js';
+import { modelGroupCandidateKey } from '../../../../desktop/src/shared/modelGroups.js';
 import { listDmThreads } from '../../../../desktop/src/main/localDb/botDmThreadOperationsCore.js';
 import { setSessionOpeningModelAdmission } from '../../../../desktop/src/main/localDb/sessionOpening.js';
 import { createBotModelChainStore } from '../../../../desktop/src/main/maker-host/bot-model-chain-settingsCore.js';
@@ -190,6 +193,31 @@ test('concurrent and repeated ensures create one lane and issue one creation rec
   assert.equal(f.raw.prepare("SELECT route_key FROM bot_session_links WHERE role = 'thread'").pluck().get(), 'dm-thread:source:q');
   assert.equal(f.raw.prepare('SELECT permission_mode FROM sessions WHERE id=?').pluck().get(first.sessionId), 'auto');
   assert.deepEqual(await f.list(), []);
+});
+
+test('host topic creation inherits main chat model, group binding, and applied route identically to desktop', async t => {
+  const f = await fixture(t);
+  await f.source.assertTopicWriter(root.botId, false);
+  f.raw.prepare(`UPDATE sessions SET agent_kind = 'codex', model = 'gpt-5.4', provider_id = 'openai',
+    agent_device_id = 'remote-box', effort = 'xhigh', fast_mode = 1 WHERE id = 'source'`).run();
+  const selection = { type: 'route' as const, id: 'host-route' };
+  const pickedKey = modelGroupCandidateKey({ agentKind: 'codex', providerId: 'openai', model: 'gpt-5.4', agentDeviceId: 'remote-box' });
+  bindModelGroupSession('source', selection, pickedKey, 200);
+  const appliedStore = createBotRouteAppliedStore(() => f.active.accountDirectory);
+  await appliedStore.set('source', 'configured-default-key');
+
+  const firstId = await f.create();
+  assert.deepEqual(
+    f.raw.prepare(`SELECT agent_kind AS agentKind, model, provider_id AS providerId,
+      agent_device_id AS agentDeviceId, effort, fast_mode AS fastMode FROM sessions WHERE id = ?`).get(firstId),
+    { agentKind: 'codex', model: 'gpt-5.4', providerId: 'openai', agentDeviceId: 'remote-box', effort: 'xhigh', fastMode: 1 },
+  );
+  assert.equal(readModelGroupSessionBinding(firstId, { repair: false })?.pickedKey, pickedKey);
+  assert.equal(await appliedStore.get(firstId), 'configured-default-key');
+
+  f.raw.prepare(`UPDATE sessions SET agent_kind = 'pi', model = 'glm-5', provider_id = 'xd',
+    agent_device_id = NULL, effort = 'low', fast_mode = 0 WHERE id = 'source'`).run();
+  assert.equal(f.raw.prepare('SELECT model FROM sessions WHERE id = ?').pluck().get(firstId), 'gpt-5.4');
 });
 
 test('list enforces original root access before settlement and shares Desktop sampling and projection', async t => {
