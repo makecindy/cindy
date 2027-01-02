@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   collectInTurnSessionIds,
   isSessionTurnDispatchBoundaryBusy,
+  SessionListActivityTracker,
   SessionTurnActivityTracker,
 } from '../sessionTurnActivityTracker';
 
@@ -175,5 +176,44 @@ describe('collectInTurnSessionIds', () => {
       { id: 'live', isTurnRunning: () => true },
       { id: 'stopped', isTurnRunning: () => false },
     ])).toEqual(['tracked', 'live']);
+  });
+});
+
+describe('SessionListActivityTracker.endIfTracked', () => {
+  it('settles only existing unsettled tracked turns without creating entries for idle or silent sessions', () => {
+    vi.setSystemTime(new Date('2026-12-28T12:00:00Z'));
+    const writes: Array<[string, number]> = [];
+    const tracker = new SessionListActivityTracker((sessionId, atMs) => {
+      writes.push([sessionId, atMs]);
+    });
+
+    expect(tracker.endIfTracked('fresh-idle')).toBe(false);
+    expect(writes).toEqual([]);
+
+    tracker.start('silent', 'inst:1');
+    tracker.deleteSession('silent');
+    expect(tracker.endIfTracked('silent')).toBe(false);
+    expect(writes).toEqual([]);
+
+    tracker.start('already-settled', 'inst:1');
+    tracker.end('already-settled', { identity: 'inst:1' });
+    expect(writes).toHaveLength(1);
+    expect(tracker.endIfTracked('already-settled')).toBe(false);
+    expect(writes).toHaveLength(1);
+
+    tracker.start('stale', 'inst:2');
+    vi.advanceTimersByTime(5_000);
+    expect(tracker.endIfTracked('stale')).toBe(true);
+    expect(writes).toEqual([
+      ['already-settled', Date.parse('2026-12-28T12:00:00Z')],
+      ['stale', Date.parse('2026-12-28T12:00:05Z')],
+    ]);
+    expect(tracker.endIfTracked('stale')).toBe(false);
+
+    tracker.start('held', 'inst:3');
+    tracker.end('held', { identity: 'inst:3', hold: true });
+    vi.advanceTimersByTime(10_000);
+    expect(tracker.endIfTracked('held')).toBe(true);
+    expect(writes[2]).toEqual(['held', Date.parse('2026-12-28T12:00:05Z')]);
   });
 });

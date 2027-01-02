@@ -49,6 +49,15 @@ export class SessionListActivityTracker {
     if (turn.endedAt !== undefined) this.write(sessionId, turn.endedAt);
   }
 
+  endIfTracked(sessionId: string): boolean {
+    const turn = this.turns.get(sessionId);
+    if (!turn || turn.settled) return false;
+    turn.held = false;
+    turn.endedAt ??= Date.now();
+    this.commit(sessionId);
+    return true;
+  }
+
   captureContinuation(sessionId: string): () => void {
     const turn = this.turns.get(sessionId);
     return () => {

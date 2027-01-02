@@ -1346,7 +1346,7 @@ export class AgentIslandService {
       return;
     }
     let releasedRelayHold = false;
-    if (!isCompletionDoneEvent(event)) {
+    if (!isCompletionDoneEvent(event) && event.type !== 'agent_task_update' && event.turnScope !== 'background') {
       this.clearCompletedSilencedRunForNewActivity(hydrated.sessionId);
       this.deferredCompletions.delete(hydrated.sessionId);
       if (isRunningStatusEvent(event) || event.type === 'tool_use' || isTerminalAgentErrorEvent(event)) {
@@ -1430,6 +1430,48 @@ export class AgentIslandService {
   releaseSilentTurnHold(sessionId: string): void {
     const released = this.silencedRelayHolds.release(sessionId);
     if (released) this.publish();
+  }
+
+  reconcileSessionIdle(sessionId: string): boolean {
+    const releasedHold = this.silencedRelayHolds.release(sessionId);
+    const session = this.state.sessions.get(sessionId);
+    if (
+      !session ||
+      session.sourceDeviceId !== null ||
+      session.phase !== 'running' ||
+      !session.running ||
+      session.backgroundWork ||
+      this.deferredRemoteAuthErrors.has(sessionId) ||
+      session.pendingInteractionIds.size > 0
+    ) {
+      if (releasedHold) this.publish();
+      return releasedHold;
+    }
+    if (this.deferredCompletions.has(sessionId)) {
+      this.notifyQueueEmptied(sessionId);
+      if (this.deferredCompletions.has(sessionId)) {
+        if (releasedHold) this.publish();
+        return releasedHold;
+      }
+      if (releasedHold) this.publish();
+      return true;
+    }
+    this.clearSilencedRunForSession(sessionId);
+    this.sessionHadAttentionAtRunStart.delete(sessionId);
+    this.deletePermissionRequestsForSession(sessionId);
+    if (session.backgroundWorkSignal) {
+      session.running = false;
+      session.currentToolUseId = null;
+      session.toolDetailUntil = null;
+      session.detail = '';
+      session.detailSource = null;
+      resumeAgentIslandBackgroundWork(this.state, Date.now());
+      this.publish();
+      return true;
+    }
+    closeAgentIslandSessionPreservingUnread(this.state, sessionId, Date.now());
+    this.publish();
+    return true;
   }
 
   handleScheduleEvent(event: SchedulerEvent): void {

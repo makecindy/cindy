@@ -10570,7 +10570,10 @@ export class AgentInputCoordinator {
           this.deps.onQueueEmptied?.(sessionId);
           return;
         }
-        if (err instanceof BotRouteWaitingForIdleError && !isAutomaticInputOriginKind(head.origin?.kind)) {
+        if (
+          err instanceof BotRouteWaitingForIdleError &&
+          (!isAutomaticInputOriginKind(head.origin?.kind) || head.origin?.kind === 'session')
+        ) {
           latest.activeTurn = null;
           this.restoreBatchRows(latest, [head], active.queueOrderAtPickup);
           this.clearCredentialSwitchWait(latest);

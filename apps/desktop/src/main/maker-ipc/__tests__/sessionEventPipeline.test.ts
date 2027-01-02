@@ -815,6 +815,7 @@ describe('production Session event pipeline', () => {
       current.emit(event('status', { isRunning: true }, { turnOrigin: { kind: 'goal' } }));
       current.emit(event(terminal, terminal === 'status' ? { isRunning: false } : {}, { turnOrigin: { kind: 'goal' } }));
       await microtasks();
+      expect(current.deps.sessionListActivityTracker.endIfTracked('task')).toBe(false);
       expect(current.deps.noteSessionListActivity).not.toHaveBeenCalled();
       current.emit(event('compact_boundary'));
       current.emit(event(terminal, terminal === 'status' ? { isRunning: false } : {}, { turnScope: 'background' }));
@@ -8237,5 +8238,74 @@ describe('queued turns whose terminal arrives late', () => {
     } finally {
       await t.dispose();
     }
+  });
+
+  it('clears stale island running state and settles only existing list activity when reconciling a live idle session', () => {
+    const reconcileSessionIdle = vi.fn(() => true);
+    const writes: Array<[string, number]> = [];
+    const listActivity = new SessionListActivityTracker((sessionId, atMs) => {
+      writes.push([sessionId, atMs]);
+    });
+    const setSessionInTurn = vi.fn();
+    const liveSession = {
+      instanceId: 'inst-1',
+      isTurnRunning: () => false,
+      getTurnGeneration: () => 4,
+      reconcileStaleIdleTurnBoundary: vi.fn(),
+    };
+    const noop = () => {};
+    const reconcile = compileReconcile({
+      lookupStableSessionForTurnBoundary: () => ({ status: 'found', session: liveSession }),
+      sessionTurnActivityTracker: {
+        isSessionInTurn: () => true,
+        isSessionTurnDispatchBoundaryBusy: () => false,
+        setSessionInTurn,
+        deleteSession: noop,
+      },
+      sessionListActivityTracker: listActivity,
+      turnNotificationRegistry: { clearSession: noop },
+      getAgentIslandService: () => ({ reconcileSessionIdle, releaseSilentTurnHold: noop }),
+      sessionTurnLeaseTracker: { markTurnEnded: async () => {} },
+      notifyGoalIdleAfterTurnSettled: noop,
+      clearHeldTurnEndForAutoResume: noop,
+      markTurnEndedAfterPersistDrain: noop,
+      noteClaudeSessionTurnState: noop,
+      settlePendingCredentialSwitch: noop,
+      settlePendingSessionRuntimeControlHolder: null,
+      deferredCodexRestartHolder: null,
+      gatewayCodexRestartHolder: null,
+      agentInputCoordinatorHolder: null,
+      refreshRemoteCodexMcpOnTurnSettledHolder: null,
+      hasPendingAgentInteractionForSession: () => false,
+      cleanupPendingAgentInteractionsForSession: noop,
+      sealAssistantBlockForLateFinal: noop,
+      consumeLastAssistantPersistId: () => null,
+      consumeLastTopLevelAssistantPersistId: () => null,
+      flushOrphanToolResults: noop,
+      pendingFailedTurnAssistantPersistId: new Map(),
+      markAssistantTurnFailed: async () => {},
+      clearCodexPlanRowsForSession: noop,
+      resetTurnPersistState: noop,
+      attemptBotCompactRuntimeRefresh: noop,
+      log: { info: noop, warn: noop },
+    });
+
+    expect(reconcile('fresh-idle-session', 'stop-no-active-turn')).toBe(true);
+    expect(writes).toEqual([]);
+
+    listActivity.start('silent-session', 'inst-1:4');
+    listActivity.deleteSession('silent-session');
+    expect(reconcile('silent-session', 'stop-no-active-turn')).toBe(true);
+    expect(writes).toEqual([]);
+
+    listActivity.start('stale-session', 'inst-1:4');
+    expect(reconcile('stale-session', 'stop-no-active-turn')).toBe(true);
+    expect(setSessionInTurn).toHaveBeenCalledWith('stale-session', false);
+    expect(writes).toHaveLength(1);
+    expect(writes[0]?.[0]).toBe('stale-session');
+    expect(reconcileSessionIdle).toHaveBeenCalledWith('stale-session');
+
+    expect(reconcile('stale-session', 'stop-no-active-turn')).toBe(true);
+    expect(writes).toHaveLength(1);
   });
 });
