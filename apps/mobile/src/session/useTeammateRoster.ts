@@ -37,23 +37,26 @@ export function useTeammateRoster(enabled = true) {
   const validatedDiscovery = useRef<string | null>(null);
   const validatedAt = useRef(0);
   const validatedHosts = useRef<{ key: string; at: Map<string, { at: number; epoch: number }> }>({ key: '', at: new Map() });
-  const [foregroundWindow, setForegroundWindow] = useState(() => ({
+  const foregroundWindowRef = useRef({
     backgrounded: getEffectiveAppState() === 'background', generation: 0,
-  }));
-  const foregroundGenerationRef = useRef(0);
+  });
+  const [foregroundWindow, setForegroundWindow] = useState(() => foregroundWindowRef.current);
   useEffect(() => {
     const app = subscribeAppForegroundState((next) => {
       if (next === 'background') {
         validatedDiscovery.current = null;
         validatedHosts.current = { key: '', at: new Map() };
-        setForegroundWindow(current => {
-          if (current.backgrounded) return current;
-          const nextGeneration = current.generation + 1;
-          foregroundGenerationRef.current = nextGeneration;
-          return { backgrounded: true, generation: nextGeneration };
-        });
+        if (!foregroundWindowRef.current.backgrounded) {
+          const updated = { backgrounded: true, generation: foregroundWindowRef.current.generation + 1 };
+          foregroundWindowRef.current = updated;
+          setForegroundWindow(updated);
+        }
       } else if (next === 'active') {
-        setForegroundWindow(current => current.backgrounded ? { ...current, backgrounded: false } : current);
+        if (foregroundWindowRef.current.backgrounded) {
+          const updated = { backgrounded: false, generation: foregroundWindowRef.current.generation };
+          foregroundWindowRef.current = updated;
+          setForegroundWindow(updated);
+        }
       }
     });
     return () => app.remove();
@@ -77,7 +80,7 @@ export function useTeammateRoster(enabled = true) {
   const discover = useCallback(async (run: RemoteSyncRun) => {
     validatedDiscovery.current = null;
     const expected = ++generation.current;
-    const expectedForeground = foregroundGenerationRef.current;
+    const expectedForeground = foregroundWindowRef.current.generation;
     const signal = focusController.current.signal;
     const current = () => !run.isStale() && !signal.aborted && active.current && getEffectiveAppState() === 'active'
       && ownerRef.current === binding && generation.current === expected;

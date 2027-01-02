@@ -561,3 +561,20 @@ it('keeps hosts pending across foreground return until the new discovery round s
   }));
   expect(result.isHostPending(host)).toBe(false);
 });
+
+it('settles foreground pending cleanly when background and active arrive in a single React batch', async () => {
+  const host = { deviceId: 'cloud-home', deviceName: 'Cloud Home' };
+  h.list.isOnline.mockReturnValue(false);
+  h.list.isHostPending.mockReturnValue(false);
+  await render();
+  expect(result.isHostPending(host)).toBe(false);
+
+  h.link.readDeviceList.mockResolvedValue({ devices: [] });
+  await act(async () => {
+    h.app.state = 'background';
+    h.app.listeners.forEach(listener => listener('background'));
+    h.app.state = 'active';
+    h.app.listeners.forEach(listener => listener('active'));
+  });
+  expect(result.isHostPending(host)).toBe(false);
+});
