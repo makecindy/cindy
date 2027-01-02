@@ -1023,8 +1023,11 @@ describe('RsbWebviewAutomation act', () => {
           };
           throw new Error('CDP timeout');
         }
-        const fn = new Function('globalThis', `return (${decl})();`);
-        const cleaned = fn(iframeGlobal);
+        const callArgs = Array.isArray(params?.arguments)
+          ? (params.arguments as Array<{ value?: unknown }>).map((arg) => arg.value)
+          : [];
+        const fn = new Function('globalThis', 'args', `return (${decl}).apply(null, args);`);
+        const cleaned = fn(iframeGlobal, callArgs);
         return { result: { value: cleaned } };
       }
       return {};

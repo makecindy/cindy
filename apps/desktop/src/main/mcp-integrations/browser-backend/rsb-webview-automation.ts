@@ -40,8 +40,20 @@ export function resolveCursorCoordinateScale(
 
 const EVALUATE_DOWNLOAD_ENVELOPE_KEY = '__cindyEvaluateDownloadEnvelope_v1';
 
+const UNSAFE_JS_STRING_CHARS: Record<string, string> = {
+  '<': '\\u003C',
+  '>': '\\u003E',
+  '/': '\\u002F',
+  '\u2028': '\\u2028',
+  '\u2029': '\\u2029',
+};
+
+function encodeJsStringLiteral(value: string): string {
+  return JSON.stringify(value).replace(/[<>/\u2028\u2029]/g, (ch) => UNSAFE_JS_STRING_CHARS[ch] ?? ch);
+}
+
 function buildEvaluateDownloadProbeRunner(cleanupKey: string): string {
-  const keyLiteral = JSON.stringify(cleanupKey);
+  const keyLiteral = encodeJsStringLiteral(cleanupKey);
   return `function(runCandidate) {
     var mayStartDownload = false;
     var mark = function() { mayStartDownload = true; };
@@ -420,7 +432,7 @@ function buildEvaluateDownloadProbeRunner(cleanupKey: string): string {
 }
 
 function buildProbeCleanupExpression(cleanupKey: string): string {
-  const keyLiteral = JSON.stringify(cleanupKey);
+  const keyLiteral = encodeJsStringLiteral(cleanupKey);
   return `(() => {
     var host = typeof globalThis !== "undefined" ? globalThis : (typeof window !== "undefined" ? window : null);
     if (!host) return false;
@@ -433,13 +445,20 @@ function buildProbeCleanupExpression(cleanupKey: string): string {
   })()`;
 }
 
-function buildProbeCleanupFunctionDeclaration(cleanupKey: string): string {
-  return `function() { return ${buildProbeCleanupExpression(cleanupKey)}; }`;
-}
+const PROBE_CLEANUP_FUNCTION_DECLARATION = `function(cleanupKey) {
+  var host = typeof globalThis !== "undefined" ? globalThis : (typeof window !== "undefined" ? window : null);
+  if (!host) return false;
+  var fn = host[cleanupKey];
+  if (typeof fn === "function") {
+    try { fn(); } catch (_) {}
+    return true;
+  }
+  return false;
+}`;
 
 function buildProbedEvaluateExpression(fnSource: string, cleanupKey: string): string {
   return `(() => {
-    var candidate = (0, eval)("(" + ${JSON.stringify(fnSource)} + ")");
+    var candidate = (0, eval)("(" + ${encodeJsStringLiteral(fnSource)} + ")");
     if (typeof candidate !== "function") {
       throw new Error("evaluate source did not produce a function");
     }
@@ -2761,7 +2780,8 @@ export class RsbWebviewAutomation {
             if (trackDownloadActivity && !hasEnvelope) {
               await send('Runtime.callFunctionOn', {
                 objectId: target.objectId,
-                functionDeclaration: buildProbeCleanupFunctionDeclaration(probeCleanupKey),
+                functionDeclaration: PROBE_CLEANUP_FUNCTION_DECLARATION,
+                arguments: [{ value: probeCleanupKey }],
                 returnByValue: true,
                 timeout: 1_000,
               }).catch(() => undefined);
