@@ -21,6 +21,7 @@ import {
   customProviderHeaderStorageKey,
   customProviderSecretStorageKey,
   customMcpSecretStorageKey,
+  customMcpPendingStorageKey,
   providerOAuthStorageKey,
   ghostSecretStorageKey,
   ghostSecretHintStorageKey,
@@ -746,9 +747,11 @@ type PendingCustomMcpToken = {
   action: 'remove';
 };
 
-function readPendingCustomMcpToken(scopedKey: string): PendingCustomMcpToken | null {
+const activeCustomMcpTokenMutations = new Set<string>();
+
+function readPendingCustomMcpToken(pendingScopedKey: string): PendingCustomMcpToken | null {
   try {
-    const raw = readPhysical(`${scopedKey}_pending`);
+    const raw = readPhysical(pendingScopedKey);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<PendingCustomMcpToken> | null;
     if (!parsed || (parsed.binding !== null && typeof parsed.binding !== 'string')) return null;
@@ -763,17 +766,17 @@ function readPendingCustomMcpToken(scopedKey: string): PendingCustomMcpToken | n
   }
 }
 
-function removePendingCustomMcpToken(scopedKey: string): void {
-  restoreScopedCustomMcpToken(`${scopedKey}_pending`, null);
+function removePendingCustomMcpToken(pendingScopedKey: string): void {
+  restoreScopedCustomMcpToken(pendingScopedKey, null);
 }
 
-function writePendingCustomMcpToken(scopedKey: string, payload: PendingCustomMcpToken): boolean {
-  return writeScopedCustomMcpToken(`${scopedKey}_pending`, JSON.stringify(payload));
+function writePendingCustomMcpToken(pendingScopedKey: string, payload: PendingCustomMcpToken): boolean {
+  return writeScopedCustomMcpToken(pendingScopedKey, JSON.stringify(payload));
 }
 
-function applyPendingCustomMcpToken(scopedKey: string): boolean {
-  const pending = readPendingCustomMcpToken(scopedKey);
-  if (!pending) return true;
+function applyPendingCustomMcpToken(scopedKey: string, pendingScopedKey: string): boolean {
+  const pending = readPendingCustomMcpToken(pendingScopedKey);
+  if (!pending) return false;
   if (pending.action === 'write') {
     if (!writeScopedCustomMcpToken(scopedKey, pending.token)) {
       logCustomMcpTokenMutationFailure('write', 'apply', 'write_failed');
@@ -791,7 +794,7 @@ function applyPendingCustomMcpToken(scopedKey: string): boolean {
       }
     }
   }
-  removePendingCustomMcpToken(scopedKey);
+  removePendingCustomMcpToken(pendingScopedKey);
   return true;
 }
 
@@ -799,14 +802,18 @@ export function resolvePendingCustomMcpTokens(
   configs: readonly Pick<CustomMcpConfig, 'id' | 'transport' | 'url' | 'headers' | 'stdio'>[],
 ): void {
   for (const config of configs) {
-    try {
-      const scopedKey = resolveOwnerScopedSecretStorageKey(customMcpSecretStorageKey(config.id));
-      if (!scopedKey) continue;
-      const pending = readPendingCustomMcpToken(scopedKey);
-      if (!pending) continue;
-      if (pending.binding === customMcpConnectionBinding(config)) applyPendingCustomMcpToken(scopedKey);
-      else removePendingCustomMcpToken(scopedKey);
-    } catch {
+    const scopedKey = resolveOwnerScopedSecretStorageKey(customMcpSecretStorageKey(config.id));
+    const pendingScopedKey = resolveOwnerScopedSecretStorageKey(customMcpPendingStorageKey(config.id));
+    if (!scopedKey || !pendingScopedKey || activeCustomMcpTokenMutations.has(scopedKey)) continue;
+    const pending = readPendingCustomMcpToken(pendingScopedKey);
+    if (!pending) continue;
+    if (pending.binding === customMcpConnectionBinding(config)) {
+      if (!applyPendingCustomMcpToken(scopedKey, pendingScopedKey)) {
+        throw new Error('MCP_TOKEN_PROMOTION_FAILED');
+      }
+      customMcpTokenReadOverrides.delete(scopedKey);
+    } else {
+      removePendingCustomMcpToken(pendingScopedKey);
     }
   }
 }
@@ -815,25 +822,31 @@ export function captureCustomMcpTokenMutation(mcpId: string, binding?: string): 
   const logicalKey = customMcpSecretStorageKey(mcpId);
   const ownerId = getActiveAppSession().dataOwnerId;
   const scopedKey = resolveOwnerScopedSecretStorageKey(logicalKey);
-  if (!ownerId || !scopedKey) return null;
+  const pendingScopedKey = resolveOwnerScopedSecretStorageKey(customMcpPendingStorageKey(mcpId));
+  if (!ownerId || !scopedKey || !pendingScopedKey) return null;
   const current = () =>
     !isAppSessionBoundaryPending()
     && getActiveAppSession().dataOwnerId === ownerId
-    && resolveOwnerScopedSecretStorageKey(logicalKey) === scopedKey;
+    && resolveOwnerScopedSecretStorageKey(logicalKey) === scopedKey
+    && resolveOwnerScopedSecretStorageKey(customMcpPendingStorageKey(mcpId)) === pendingScopedKey;
   const result = (
     previousOverride: { value: string | null; committedValue: string | null; committed: boolean } | undefined,
   ): CustomMcpTokenMutationResult => ({
     commit() {
+      const applied = applyPendingCustomMcpToken(scopedKey, pendingScopedKey);
+      activeCustomMcpTokenMutations.delete(scopedKey);
+      if (!applied) throw new Error('MCP_TOKEN_PROMOTION_FAILED');
       const override = customMcpTokenReadOverrides.get(scopedKey);
       if (override) override.committed = true;
-      applyPendingCustomMcpToken(scopedKey);
     },
     release() {
+      activeCustomMcpTokenMutations.delete(scopedKey);
       const override = customMcpTokenReadOverrides.get(scopedKey);
       if (override?.committed) customMcpTokenReadOverrides.delete(scopedKey);
     },
     rollback() {
-      removePendingCustomMcpToken(scopedKey);
+      activeCustomMcpTokenMutations.delete(scopedKey);
+      removePendingCustomMcpToken(pendingScopedKey);
       if (previousOverride) customMcpTokenReadOverrides.set(scopedKey, previousOverride);
       else customMcpTokenReadOverrides.delete(scopedKey);
     },
@@ -854,11 +867,12 @@ export function captureCustomMcpTokenMutation(mcpId: string, binding?: string): 
       const previousOverride = customMcpTokenReadOverrides.get(scopedKey);
       const trimmed = token.trim();
       customMcpTokenReadOverrides.set(scopedKey, { value: previousReadable, committedValue: trimmed, committed: false });
-      if (!writePendingCustomMcpToken(scopedKey, { binding: binding ?? null, action: 'write', token: trimmed })) {
+      if (!writePendingCustomMcpToken(pendingScopedKey, { binding: binding ?? null, action: 'write', token: trimmed })) {
         if (previousOverride) customMcpTokenReadOverrides.set(scopedKey, previousOverride);
         else customMcpTokenReadOverrides.delete(scopedKey);
         return null;
       }
+      activeCustomMcpTokenMutations.add(scopedKey);
       return result(previousOverride);
     },
     remove(): CustomMcpTokenMutationResult | null {
@@ -874,12 +888,13 @@ export function captureCustomMcpTokenMutation(mcpId: string, binding?: string): 
       }
       const previousOverride = customMcpTokenReadOverrides.get(scopedKey);
       customMcpTokenReadOverrides.set(scopedKey, { value: null, committedValue: null, committed: false });
-      if (!writePendingCustomMcpToken(scopedKey, { binding: binding ?? null, action: 'remove' })) {
+      if (!writePendingCustomMcpToken(pendingScopedKey, { binding: binding ?? null, action: 'remove' })) {
         if (previousOverride) customMcpTokenReadOverrides.set(scopedKey, previousOverride);
         else customMcpTokenReadOverrides.delete(scopedKey);
         logCustomMcpTokenMutationFailure('remove', 'pending', 'write_failed');
         return null;
       }
+      activeCustomMcpTokenMutations.add(scopedKey);
       return result(previousOverride);
     },
   };

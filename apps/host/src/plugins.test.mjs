@@ -46,7 +46,7 @@ import { extractIpcError } from '../../desktop/src/shared/ipcError.ts';
 import { throwIpcError } from '../../desktop/src/main/utils/ipcValidate.ts';
 
 import { dataOwnerStorageKey } from '../../desktop/src/main/dataOwnerPath.ts';
-import { customMcpSecretStorageKey } from '../../desktop/src/shared/providerSecrets.ts';
+import { customMcpPendingStorageKey, customMcpSecretStorageKey } from '../../desktop/src/shared/providerSecrets.ts';
 import { customMcpConnectionBinding } from '../../desktop/src/shared/customMcp.ts';
 import { removeCustomMcpToken, writeCustomMcpToken } from './plugins/customMcpTokenMutation.ts';
 import { listInstalledPlugins } from './plugins.mjs';
@@ -525,6 +525,7 @@ test('Host gateway token overrides keep retry baselines and release committed re
     createPluginAppRegistry: () => ({ setPluginPageToolRunner() {} }),
     dataOwnerStorageKey: value => value,
     customMcpSecretStorageKey,
+    customMcpPendingStorageKey,
     customMcpConnectionBinding,
     writeCustomMcpToken,
     removeCustomMcpToken,
@@ -608,17 +609,38 @@ test('Host gateway token overrides keep retry baselines and release committed re
   const oldConfig = { id: 'crash', name: 'Crash', transport: 'http', url: 'https://old.example/mcp', headers: {} };
   const newConfig = { ...oldConfig, url: 'https://new.example/mcp' };
   const liveCrashKey = `owner_owner_${customMcpSecretStorageKey('crash')}`;
-  const staged = writeToken('crash', 'crash-token', customMcpConnectionBinding(newConfig));
-  assert.ok(staged);
+  const pendingCrashKey = `owner_owner_${customMcpPendingStorageKey('crash')}`;
+  const failCrashPromotion = () => {
+    const staged = writeToken('crash', 'crash-token', customMcpConnectionBinding(newConfig));
+    assert.ok(staged);
+    failCredentialWrite = true;
+    assert.throws(() => staged.commit(), /MCP_TOKEN_PROMOTION_FAILED/);
+    failCredentialWrite = false;
+  };
+  failCrashPromotion();
   assert.equal(files.get(liveCrashKey), undefined);
   registryOptions.resolvePendingMcpTokens([oldConfig]);
   assert.equal(files.get(liveCrashKey), undefined);
-  assert.equal(files.has(`${liveCrashKey}_pending`), false);
-  const stagedAgain = writeToken('crash', 'crash-token', customMcpConnectionBinding(newConfig));
-  assert.ok(stagedAgain);
+  assert.equal(files.has(pendingCrashKey), false);
+  failCrashPromotion();
   registryOptions.resolvePendingMcpTokens([newConfig]);
   assert.equal(files.get(liveCrashKey), 'crash-token');
-  assert.equal(files.has(`${liveCrashKey}_pending`), false);
+  assert.equal(files.has(pendingCrashKey), false);
+
+  const stagedFoo = writeToken('foo', 'foo-new-token', customMcpConnectionBinding({ ...oldConfig, id: 'foo' }));
+  assert.ok(stagedFoo);
+  assert.equal(files.has(`owner_owner_${customMcpPendingStorageKey('foo')}`), true);
+  assert.equal(files.get(`owner_owner_${customMcpSecretStorageKey('foo_pending')}`), undefined);
+  stagedFoo.rollback();
+
+  const activeNewConfig = { ...oldConfig, id: 'active', url: 'https://active-new.example/mcp' };
+  const activeOldConfig = { ...oldConfig, id: 'active', url: 'https://active-old.example/mcp' };
+  const activeToken = writeToken('active', 'active-token', customMcpConnectionBinding(activeNewConfig));
+  assert.ok(activeToken);
+  registryOptions.resolvePendingMcpTokens([activeOldConfig]);
+  assert.equal(files.has(`owner_owner_${customMcpPendingStorageKey('active')}`), true);
+  activeToken.commit();
+  assert.equal(files.get(`owner_owner_${customMcpSecretStorageKey('active')}`), 'active-token');
 });
 
 test('maintenance rejects plugin workers and direct plugin child processes while draining', async t => {

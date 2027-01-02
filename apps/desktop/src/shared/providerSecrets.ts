@@ -67,9 +67,14 @@ export function customProviderHeaderStorageKey(providerId: string, agent: string
 }
 
 export const CUSTOM_MCP_SECRET_PREFIX = 'mcp_token_';
+export const CUSTOM_MCP_PENDING_PREFIX = 'mcp_pending_';
 
 export function customMcpSecretStorageKey(mcpId: string): string {
   return `${CUSTOM_MCP_SECRET_PREFIX}${mcpId}`;
+}
+
+export function customMcpPendingStorageKey(mcpId: string): string {
+  return `${CUSTOM_MCP_PENDING_PREFIX}${mcpId}`;
 }
 
 export function providerOAuthStorageKey(providerId: string): string {
@@ -106,6 +111,7 @@ export const DYNAMIC_SECRET_PREFIXES = [
   'bot_environment_',
   'byok_cache_',
   CUSTOM_MCP_SECRET_PREFIX,
+  CUSTOM_MCP_PENDING_PREFIX,
   CUSTOM_PROVIDER_HEADER_SECRET_PREFIX,
   'provider_key_',
   'provider_oauth_',
