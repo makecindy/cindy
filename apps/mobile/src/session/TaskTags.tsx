@@ -8,7 +8,7 @@ import {
   useCallback,
   type ReactNode,
 } from 'react';
-import { Pressable, useWindowDimensions, ScrollView, View } from 'react-native';
+import { Dimensions, Platform, Pressable, useWindowDimensions, ScrollView, View } from 'react-native';
 import { Gesture, GestureDetector } from '@/platform/gestureHandler';
 import Animated, {
   runOnJS,
@@ -691,6 +691,8 @@ export function TaskTagsPanel({
     }
     void reorder(id, to, expectedOrder);
   }
+  const screen = expanded && !renderExpanded && Platform.OS === 'android' ? Dimensions.get('screen') : null;
+  const singleTagTarget = screen !== null && Math.min(screen.width, screen.height) >= 600;
   const textStyle = { color: colors.textPrimary, fontSize: typeScale.body, lineHeight: lineHeight.body };
   const action = (
     label: string,
@@ -1185,7 +1187,10 @@ export function TaskTagsPanel({
                     disabled={busy || blocked}
                     onPress={() => toggle(tag)}
                     style={{
-                      width: 44,
+                      width: singleTagTarget ? undefined : 44,
+                      flex: singleTagTarget ? 1 : undefined,
+                      flexDirection: singleTagTarget ? 'row' : undefined,
+                      minWidth: singleTagTarget ? 44 : undefined,
                       height: 44,
                       alignItems: 'center',
                       justifyContent: 'center',
@@ -1195,6 +1200,7 @@ export function TaskTagsPanel({
                       style={{
                         width: 20,
                         height: 20,
+                        marginHorizontal: singleTagTarget ? spacing.md : undefined,
                         borderRadius: radius.pill,
                         borderWidth: 0.5,
                         borderColor: colors.border,
@@ -1216,17 +1222,24 @@ export function TaskTagsPanel({
                         </Text>
                       )}
                     </View>
+                    {singleTagTarget && (
+                      <Text numberOfLines={1} style={[textStyle, { flex: 1 }]}>
+                        {tagName(tag, t)}
+                      </Text>
+                    )}
                   </Pressable>
-                  <Pressable
-                    accessibilityRole="button"
-                    disabled={busy || blocked}
-                    onPress={() => toggle(tag)}
-                    style={{ flex: 1, height: 44, justifyContent: 'center' }}
-                  >
-                    <Text numberOfLines={1} style={textStyle}>
-                      {tagName(tag, t)}
-                    </Text>
-                  </Pressable>
+                  {!singleTagTarget && (
+                    <Pressable
+                      accessibilityRole="button"
+                      disabled={busy || blocked}
+                      onPress={() => toggle(tag)}
+                      style={{ flex: 1, height: 44, justifyContent: 'center' }}
+                    >
+                      <Text numberOfLines={1} style={textStyle}>
+                        {tagName(tag, t)}
+                      </Text>
+                    </Pressable>
+                  )}
                   <Pressable
                     accessibilityRole="button"
                     accessibilityLabel={t('taskTags.editLabel', {
