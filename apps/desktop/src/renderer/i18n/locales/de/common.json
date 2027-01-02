@@ -27260,7 +27260,7 @@
       "computerCount_other": "{{count}} Computer",
       "addMember": "Mitglied hinzufügen",
       "addToComputer": "Mitglied auf {{name}} hinzufügen",
-      "remoteLeadWorkerOnly": "Wenn die Leitaufgabe auf einem anderen Computer läuft, kannst du nur Worker hinzufügen. Vorhandene Buddys lassen sich hier nicht auswählen.",
+      "remoteLeadWorkerOnly": "Wenn die Leitaufgabe auf einem anderen Computer läuft, kannst du nur Worker hinzufügen. Vorhandene Freunde lassen sich hier nicht auswählen.",
       "removeMember": "{{name}} entfernen",
       "removeComputer": "Computer {{name}} entfernen",
       "anotherComputer": "Anderen Computer verwenden",

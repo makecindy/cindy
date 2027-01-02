@@ -27074,7 +27074,7 @@
       "computerCount_other": "{{count}} 机",
       "addMember": "增员",
       "addToComputer": "增员于 {{name}}",
-      "remoteLeadWorkerOnly": "主事行于他机，惟可增 Worker，暂不可择旧伙伴。",
+      "remoteLeadWorkerOnly": "主差事行于他机，惟可增 Worker，暂不可择旧同伴。",
       "removeMember": "移除 {{name}}",
       "removeComputer": "撤机 {{name}}",
       "anotherComputer": "另择一机",

@@ -27598,7 +27598,7 @@
       "computerCount_other": "{{count}} equipos",
       "addMember": "Añadir miembro",
       "addToComputer": "Añadir un miembro a {{name}}",
-      "remoteLeadWorkerOnly": "Si la tarea principal se ejecuta en otro equipo, solo puedes añadir Workers. Aquí no puedes elegir Buddies existentes.",
+      "remoteLeadWorkerOnly": "Si la tarea principal se ejecuta en otro equipo, solo puedes añadir Workers. Aquí no puedes elegir amigos existentes.",
       "removeMember": "Quitar a {{name}}",
       "removeComputer": "Quitar el equipo {{name}}",
       "anotherComputer": "Usar otro equipo",

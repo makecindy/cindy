@@ -27177,7 +27177,7 @@
       "computerCount_other": "{{count}} komputer",
       "addMember": "Tambah anggota",
       "addToComputer": "Tambah anggota ke {{name}}",
-      "remoteLeadWorkerOnly": "Jika tugas utama berjalan di komputer lain, Anda hanya dapat menambahkan Worker. Buddy yang sudah ada tidak dapat dipilih di sini.",
+      "remoteLeadWorkerOnly": "Jika tugas utama berjalan di komputer lain, Anda hanya dapat menambahkan Worker. Rekan yang sudah ada tidak dapat dipilih di sini.",
       "removeMember": "Hapus {{name}}",
       "removeComputer": "Hapus komputer {{name}}",
       "anotherComputer": "Gunakan komputer lain",
