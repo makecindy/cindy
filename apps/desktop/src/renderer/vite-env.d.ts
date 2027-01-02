@@ -3838,7 +3838,7 @@ interface ElectronAPI {
         | { type: 'installed-plugin'; ghostId?: string }
         | { type: 'ask'; plugin?: string; namespace?: string | null; prompt?: string }
         | { type: 'gift-card'; code: string }
-        | { type: 'settings-navigation'; target: import('@cindy/maker-shared/settings-navigation').SettingsNavigationTarget; orgImConnect?: 'wecom' | 'dingtalk' }
+        | { type: 'settings-navigation'; target: import('@cindy/maker-shared/settings-navigation').SettingsNavigationTarget; orgImConnect?: 'wecom' | 'dingtalk'; ownerStamp?: import('../shared/dataOwnerPush').DataOwnerPushStamp }
         | { type: 'plugin-engine-settings'; engineKey: string }
         | { type: 'device-management' }
         | { type: 'settings'; tab: 'voice-input' | 'providers' | 'billing' | 'remote-control' | 'builtin-tools' | 'im-bot' | 'model-groups'; focusDeviceId?: string; connect?: string; intent?: 'topup'; imGroup?: 'cindy' | 'personal'; imApp?: 'wechat' | 'feishu' | 'telegram' | 'slack' | 'discord' | 'wecom' | 'dingtalk' | 'x' },
@@ -3869,7 +3869,7 @@ interface ElectronAPI {
     | { type: 'installed-plugin'; ghostId?: string }
     | { type: 'ask'; plugin?: string; namespace?: string | null; prompt?: string }
     | { type: 'gift-card'; code: string }
-    | { type: 'settings-navigation'; target: import('@cindy/maker-shared/settings-navigation').SettingsNavigationTarget; orgImConnect?: 'wecom' | 'dingtalk' }
+    | { type: 'settings-navigation'; target: import('@cindy/maker-shared/settings-navigation').SettingsNavigationTarget; orgImConnect?: 'wecom' | 'dingtalk'; ownerStamp?: import('../shared/dataOwnerPush').DataOwnerPushStamp }
     | { type: 'plugin-engine-settings'; engineKey: string }
     | { type: 'device-management' }
     | { type: 'settings'; tab: 'voice-input' | 'providers' | 'billing' | 'remote-control' | 'builtin-tools' | 'im-bot' | 'model-groups'; focusDeviceId?: string; connect?: string; intent?: 'topup'; imGroup?: 'cindy' | 'personal'; imApp?: 'wechat' | 'feishu' | 'telegram' | 'slack' | 'discord' | 'wecom' | 'dingtalk' | 'x' }
@@ -4736,10 +4736,11 @@ interface ElectronAPI {
     source(kind: 'claude-code' | 'codex', action: 'get' | 'choose' | 'reset'): Promise<{ path: string; invalid: boolean }>;
     managedCli?(
       kind: 'claude-code' | 'codex',
-      action: 'get' | 'uninstall' | 'install',
+      action: 'get' | 'uninstall' | 'install' | 'wait-install',
     ): Promise<{
       disabled: boolean;
       lockedByEnv: boolean;
+      installing?: boolean;
       cleanupIncomplete?: boolean;
       hasResidualFiles?: boolean;
     }>;

@@ -39,6 +39,7 @@ import { createAttachmentBackgroundContinuation } from '@/session/attachmentBack
 import { buildOutboxItem } from '@/session/sessionOutbox';
 import { EMPTY_INPUT_PROJECTION } from '@/session/inputProjection';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import type { UploadFailurePoint } from '@/debug/uploadFailureEvidence';
 import { createChatOutboxDelivery, enqueueChatMessage, pendingChatMessage } from '@/chat/chatOutbox';
 import type { QueuedRemoteMessage, RemoteSerializedAttachment } from '@/session/types';
 
@@ -458,5 +459,19 @@ describe('concurrent outbox uploads and in-flight pre-upload adoption', () => {
     expect(releaseConn).toHaveBeenCalledTimes(2);
     expect(releaseWork).toHaveBeenCalledTimes(2);
     expect(onIdle).toHaveBeenCalledOnce();
+  });
+
+  it.each<[string, string, () => Promise<string | null>, string]>([
+    ['token', 'slot-0.jpg', async () => { throw new Error('signed out'); }, 'signed out'],
+    ['source', '../alice.jpg', async () => 'token', 'OUTBOX_FILE_INVALID'],
+  ])('records the %s step when an outbox upload fails before it starts', async (phase, fileName, getToken, message) => {
+    const record = {
+      accountId: 'alice:cn', deviceId: 'mac-1', item: { sessionId: 'session-1', clientId: 'client-1' },
+    } as unknown as DurableOutboxRecord;
+    const at: UploadFailurePoint = { phase: 'upload' };
+    await expect(uploadRetainedAttachment(
+      record, { ...makeUpload(0, 'p.jpg'), fileName }, getToken, () => true, undefined, undefined, at,
+    )).rejects.toThrow(message);
+    expect(at).toEqual({ phase });
   });
 });
