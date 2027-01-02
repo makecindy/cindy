@@ -4,7 +4,7 @@ import type { AccountLeavePreview, SharedExecutionConfirmation } from '../../sha
 import type { BillingPaymentHistoryRecord, BillingPaymentOrder, BillingSubscription } from '../../shared/billing';
 import { canAccessBillingSettings } from '@/components/settings/billingVisibility';
 import { getAccountActions, type AccountActions } from '@/contexts/accountActions';
-import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { isDataOwnerGenerationCurrent, getDataOwnerGeneration, type DataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { i18n } from '@/i18n';
 import { toast } from '@/lib/toast';
 import { hostProfileHoldI18nKey, mapIpcErrorToI18nKey } from '@/utils/ipcError';
@@ -35,10 +35,10 @@ async function listAccounts() {
 }
 
 let leaving = false;
-function startLeaving(leave: () => Promise<void>, failureKey: (error: unknown) => string) {
+function startLeaving(owner: DataOwnerGeneration, leave: () => Promise<void>, failureKey: (error: unknown) => string) {
+  if (!isDataOwnerGenerationCurrent(owner)) throw new AppActionError('OWNER_CHANGED', '账号已切换，没有开始退出或切换。');
   if (leaving) throw new AppActionError('BUSY', '正在退出或切换账号。');
   leaving = true;
-  const owner = getDataOwnerGeneration();
   setTimeout(() => {
     const run = async () => {
       if (isDataOwnerGenerationCurrent(owner)) await leave();
@@ -59,13 +59,14 @@ async function sharedUse(action: AccountLeavePreview, interrupt = false): Promis
 
 async function switchAccount({ accountKey, interruptSharedUse }: AppActionArgs<typeof accountActions['account.switch']>) {
   const account = signedIn();
+  const owner = getDataOwnerGeneration();
   const { accounts, mutationAllowed } = await account.listAccounts();
   if (!mutationAllowed) unavailable(i18n.t('sidebar.accountSwitcher.sharedDataRestriction'));
   const target = accounts.find(item => item.accountKey === accountKey);
   if (!target) throw new AppActionError('NOT_FOUND', '没有找到这个已登录账号。');
   if (target.isCurrent) return { status: 'already-current' };
   const shared = await sharedUse({ leaveAction: 'switch', accountKey }, interruptSharedUse);
-  return startLeaving(() => account.switchAccount(accountKey, { ...shared, interruptConfirmed: true }),
+  return startLeaving(owner, () => account.switchAccount(accountKey, { ...shared, interruptConfirmed: true }),
     error => hostProfileHoldI18nKey(error) ?? 'sidebar.accountSwitcher.switchFailed');
 }
 
@@ -110,8 +111,9 @@ export const accountHandlers: AppActionHandlers<typeof accountActions> = {
   },
   'account.sign-out': async ({ interruptSharedUse }) => {
     const account = signedIn();
+    const owner = getDataOwnerGeneration();
     const shared = await sharedUse({ leaveAction: 'logout' }, interruptSharedUse);
-    return startLeaving(() => account.logout(shared), error => mapIpcErrorToI18nKey(error, { fallback: 'ipcError.INTERNAL' }));
+    return startLeaving(owner, () => account.logout(shared), error => mapIpcErrorToI18nKey(error, { fallback: 'ipcError.INTERNAL' }));
   },
   'account.switch': switchAccount,
   'billing.read-balance': async () => {

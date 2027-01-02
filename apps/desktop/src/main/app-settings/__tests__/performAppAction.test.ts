@@ -29,4 +29,15 @@ describe('performing an app action in the window', () => {
     expect(vi.getTimerCount()).toBe(0);
     expect(send).toHaveBeenLastCalledWith(expect.any(String), expect.objectContaining({ operation: 'cancel', cancelRequestId: dispatched.requestId }));
   });
+
+  it('still stops waiting when the window can no longer be told about the cancellation', async () => {
+    vi.useFakeTimers();
+    const task = new AbortController();
+    const waiting = performAppAction('skills.delete', {}, 600_000, task.signal);
+    send.mockImplementation(() => { throw new Error('Object has been destroyed'); });
+    task.abort();
+    await expect(waiting).resolves.toEqual({ ok: false, code: 'OUTCOME_UNKNOWN' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
 });
