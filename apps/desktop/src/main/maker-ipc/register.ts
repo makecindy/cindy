@@ -11912,7 +11912,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       ? AbortSignal.any([reconnect.signal, taskCreationSignal])
       : reconnect?.signal ?? taskCreationSignal;
     const pinnedRun = remoteRunResume.getStore();
-    const remoteRunContinuation = pinnedRun && pinnedRun.sessionId === o.id ? pinnedRun : undefined;
+    const remoteRunContinuation = pinnedRun && !pinnedRun.released && pinnedRun.sessionId === o.id ? pinnedRun : undefined;
     if (remoteRunContinuation) nativeHistoryResume = true;
     const resumeRecoveryOwner = captureDataOwnerBroadcastScope();
     const assertResumeRecoveryCurrent = () => {
@@ -25715,13 +25715,20 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         }
       }
       if (!pending) {
-        await runDesktopModelGroupBeforeSend(sessionId, {
+        const store = remoteRunResume.getStore();
+        const pin = store?.sessionId === sessionId && !store.released ? store : undefined;
+        const routed = await runDesktopModelGroupBeforeSend(sessionId, {
           hasImages: options?.hasImages === true,
           autoResume: options?.autoResume === true,
           scheduled: scheduled === true,
           bootstrapAfterSwitch: false,
           signal: options?.signal,
+          ...(pin ? { resumingRemoteRun: true } : {}),
         });
+        if (pin && routed.switched) {
+          const row = await getSessionRowSnapshotStrict(sessionId);
+          if (row && (row.agentDeviceId !== pin.deviceId || row.sdkSessionId !== pin.nativeId)) pin.released = true;
+        }
       }
       await runProviderGroupBeforeSend({
         providerGroupService,
@@ -27082,15 +27089,21 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     workerInputs,
     sendToAgent: async (sessionId, message, createOpts, sendOpts) => {
+      const boundRun = readRemoteRunResume(createOpts);
+      const recoveryScope = activeOwnerScopeKey();
+      const keepEndedRunForRetry = () => {
+        if (!boundRun || boundRun.released || networkRecoverySuspended || recoveryScope !== activeOwnerScopeKey()) return;
+        endedRemoteRuns.set(sessionId, { scope: recoveryScope, read: boundRun });
+      };
       try {
         let runtimePreparationStarted = false;
-        const pin = readRemoteRunResume(createOpts);
+        const pin = boundRun?.released ? undefined : boundRun;
         const continuationContent = typeof message === 'string' ? message : message.content;
         const isRemoteContinuation = typeof continuationContent === 'string'
           ? isRemoteRunEndedContinuationPrompt(continuationContent)
           : continuationContent.some(part => part.type === 'text' && typeof part.text === 'string'
             && isRemoteRunEndedContinuationPrompt(part.text));
-        if (isRemoteContinuation && !pin) {
+        if (isRemoteContinuation && !boundRun) {
           throw new Error('[REMOTE_AGENT_HISTORY_UNAVAILABLE] The original remote conversation could not be verified.');
         }
         if (pin) {
@@ -27120,8 +27133,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           sendOpts,
           result.outcome,
         );
+        if (result.outcome.kind === 'host-send' ? !result.outcome.accepted : !result.outcome.dispatched) keepEndedRunForRetry();
         return result.outcome;
       } catch (err) {
+        keepEndedRunForRetry();
         const ids = queuedSendClientIds(sendOpts);
         for (const id of ids.reverse()) await orcaInterAgentDispatcher.rollbackQueuedOrcaInterAgentAcceptedCallback(
           sessionId, id, retainQueuedBatchCallbacks(sendOpts, err),

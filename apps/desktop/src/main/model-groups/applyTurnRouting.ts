@@ -279,6 +279,7 @@ export async function runModelGroupBeforeSend(
     scheduledOffline?: ScheduledOfflineRecovery;
     forceCurrentUnavailable?: boolean;
     hardDisabledOnly?: boolean;
+    resumingRemoteRun?: boolean;
     expectedScheduledBaseline?: string;
     signal?: AbortSignal;
   } = {},
@@ -488,6 +489,7 @@ export async function runModelGroupBeforeSend(
         ...(offline ? { scheduledOffline: offline } : {}),
         ...(options.forceCurrentUnavailable ? { forceCurrentUnavailable: true } : {}),
         ...(options.hardDisabledOnly ? { hardDisabledOnly: true } : {}),
+        ...(options.resumingRemoteRun ? { resumingRemoteRun: true } : {}),
       });
     }
 
@@ -747,6 +749,7 @@ export async function runModelGroupBeforeSend(
               ...(offline ? { scheduledOffline: offline } : {}),
               ...(options.forceCurrentUnavailable ? { forceCurrentUnavailable: true } : {}),
               ...(options.hardDisabledOnly ? { hardDisabledOnly: true } : {}),
+              ...(options.resumingRemoteRun ? { resumingRemoteRun: true } : {}),
             });
       } catch (error) {
         if (mustBlockOnSwitchFailure) throwReserveBlocked(blockGroupName);

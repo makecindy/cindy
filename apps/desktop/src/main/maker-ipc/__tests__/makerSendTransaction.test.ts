@@ -10,6 +10,7 @@ import { writeMessageRow } from '../../localDb/messageWrite.js';
 import { botProfiles, botRuntimeSnapshots, botSessionLinks } from '../../localDb/schema.js';
 import { hydrateQueuedAgentReferences } from '../agentInputReferences.js';
 import { runProviderGroupBeforeSend } from '../imSessionBootstrap.js';
+import { remoteRunResume } from '../../remote-agent/controller/readRecovery.js';
 import { buildMakerUserMessage } from '../../../shared/agentInputQueue.js';
 import { buildBotReferenceHref } from '@cindy/maker-shared/agent-input-projection';
 import { createXdtHelperMcpServer } from '../../../../../../packages/lizi-mcps/src/lizi_xdtHelperMcpServer.js';
@@ -10486,7 +10487,7 @@ describe('session-agent-switch handoff injection', () => {
         runProviderGroupBeforeSend,
         log: { warn: vi.fn() },
         replayPendingSessionContextWindowBudgetUnderLock: vi.fn(async () => undefined),
-        runDesktopModelGroupBeforeSend: vi.fn(async () => ({ switched: false })),
+        runDesktopModelGroupBeforeSend: vi.fn(async () => ({ switched: false })), remoteRunResume,
       };
       const compiled = ts.transpileModule(`return ({${adapter}}).applyPendingAgentSwitch;`,
         { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
