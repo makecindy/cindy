@@ -2185,6 +2185,7 @@ interface ElectronAPI {
   };
   pluginAuthor: import('../shared/pluginAuthor').PluginAuthorRendererApi;
   voiceConversation: import('../shared/voiceConversation').VoiceConversationApi;
+  wakeWord: import('../shared/wakeWordIpc').WakeWordApi;
   voiceInput: {
     supportsGlobalShortcut?: boolean;
     prewarm: (payload?: {
@@ -2207,6 +2208,7 @@ interface ElectronAPI {
       accessibility: { ok: true; status: string } | { ok: false; status: string; error: string };
     };
     requestMicrophonePermission: () => Promise<{ ok: true } | { ok: false; error: string }>;
+    setDictationCapture: (payload: { captureId: string; active: boolean }) => Promise<void>;
     setRendererMicrophonePermissionVerified: (verified: boolean) => Promise<{ ok: true }>;
     getSystemPermissions: () => Promise<{
       microphone: { ok: true; status: string } | { ok: false; status: string; error: string };

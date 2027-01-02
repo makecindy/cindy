@@ -32,6 +32,7 @@ import {
   type VoiceInputSettingsPatch,
 } from '../../shared/voiceInputData';
 import type { VoiceInputShortcut } from '@/voice-input/shortcut';
+import type { WakeWordSensitivity } from '../../shared/wakeWord';
 import { noteVoiceInputUse } from '@/voice-input/WebMicAudioEngine';
 import { findComposerVoiceInputConflict } from '@/voice-input/composerVoiceInputConflict';
 import { getComposerSendShortcutPreference } from './useComposerSendShortcutPreference';
@@ -239,6 +240,10 @@ export function useVoiceInputSettings(): {
   setSpeakerFilterEnabled: (enabled: boolean) => void;
   setOfflineAsrEnabled: (enabled: boolean) => void;
   setOfflineAsrAlwaysLocal: (enabled: boolean) => void;
+  setWakeWordEnabled: (enabled: boolean) => void;
+  setWakeWordContinuousMode: (enabled: boolean) => void;
+  setWakeWordSensitivity: (sensitivity: WakeWordSensitivity) => void;
+  setWakeWordPhrase: (botId: string, phrase: string | null) => void;
   setSpeakerFilterStrictness: (strictness: SpeakerGateStrictness) => void;
   resetSpeakerFilterStrictness: () => Promise<boolean>;
   addDictionaryEntry: (text: string) => Promise<boolean>;
@@ -390,6 +395,28 @@ export function useVoiceInputSettings(): {
     [updateSettings],
   );
 
+  const setWakeWordEnabled = useCallback(
+    (wakeWordEnabled: boolean) => updateSettings({ wakeWordEnabled }),
+    [updateSettings],
+  );
+
+  const setWakeWordContinuousMode = useCallback(
+    (wakeWordContinuousMode: boolean) => updateSettings({ wakeWordContinuousMode }),
+    [updateSettings],
+  );
+
+  const setWakeWordSensitivity = useCallback(
+    (wakeWordSensitivity: WakeWordSensitivity) => updateSettings({ wakeWordSensitivity }),
+    [updateSettings],
+  );
+
+  const setWakeWordPhrase = useCallback(
+    (botId: string, phrase: string | null) => {
+      updateSettings({ wakeWordPhrasePatch: { botId, phrase } });
+    },
+    [updateSettings],
+  );
+
   const setSpeakerFilterStrictness = useCallback(
     (speakerFilterStrictness: SpeakerGateStrictness) => {
       void updateSettings({ speakerFilterStrictness });
@@ -519,6 +546,10 @@ export function useVoiceInputSettings(): {
     setSpeakerFilterEnabled,
     setOfflineAsrEnabled,
     setOfflineAsrAlwaysLocal,
+    setWakeWordEnabled,
+    setWakeWordContinuousMode,
+    setWakeWordSensitivity,
+    setWakeWordPhrase,
     setSpeakerFilterStrictness,
     resetSpeakerFilterStrictness,
     addDictionaryEntry,

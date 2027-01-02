@@ -224,6 +224,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     }),
     requestMicrophonePermission: (): Promise<{ ok: true } | { ok: false; error: string }> =>
       ipcRenderer.invoke('voice-input:request-microphone-permission'),
+    setDictationCapture: (payload: { captureId: string; active: boolean }): Promise<void> =>
+      ipcRenderer.invoke('voice-input:set-dictation-capture', payload),
     setRendererMicrophonePermissionVerified: (verified: boolean): Promise<{ ok: true }> =>
       ipcRenderer.invoke('voice-input:set-renderer-microphone-permission-verified', verified),
     getSystemPermissions,

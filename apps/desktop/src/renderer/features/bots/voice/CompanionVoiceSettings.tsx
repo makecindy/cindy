@@ -36,6 +36,7 @@ import { resolveVoiceConfiguration } from './voiceConfiguration';
 import { useBotSettingsTarget } from '../useBotSettingsTarget';
 import { CompanionVoiceOverrideSettings } from './CompanionVoiceOverrideSettings';
 import { RealtimeVoiceSettings } from './RealtimeVoiceSettings';
+import { CompanionWakeWordSettings } from './CompanionWakeWordSettings';
 
 const PREVIEW_UNAVAILABLE = {
   preview: () => Promise.reject(new Error('preview_unavailable')),
@@ -86,6 +87,10 @@ export function CompanionVoiceSettings(props: Props) {
   const realtimeLeaveRef = useRef<(() => Promise<boolean>) | null>(null);
   const callOpen = useVoiceCallSummary().open;
   const previewBlocked = blocked || callOpen;
+  const wakeWordSettings =
+    target.kind === 'local' ? (
+      <CompanionWakeWordSettings botId={props.botId} disabled={blocked} />
+    ) : null;
   const supportsGlobalOverrides = Boolean(
     target.kind === 'local' &&
       window.electronAPI?.voiceConversation?.globalPreference &&
@@ -94,15 +99,18 @@ export function CompanionVoiceSettings(props: Props) {
   );
   if (supportsGlobalOverrides) {
     return (
-      <CompanionVoiceOverrideSettings
-        key={props.botId}
-        botId={props.botId}
-        disabled={blocked}
-        preview={preview}
-        previewDisabled={previewBlocked || !target.voice.previewApi}
-        beforeLeaveRef={props.beforeLeaveRef}
-        onOpenGlobalVoiceSettings={props.onOpenGlobalVoiceSettings}
-      />
+      <div className="space-y-4 pt-3">
+        <CompanionVoiceOverrideSettings
+          key={props.botId}
+          botId={props.botId}
+          disabled={blocked}
+          preview={preview}
+          previewDisabled={previewBlocked || !target.voice.previewApi}
+          beforeLeaveRef={props.beforeLeaveRef}
+          onOpenGlobalVoiceSettings={props.onOpenGlobalVoiceSettings}
+        />
+        {wakeWordSettings}
+      </div>
     );
   }
   const speechControls = (readAloudOnly: boolean, hidden: boolean) => (
@@ -117,6 +125,7 @@ export function CompanionVoiceSettings(props: Props) {
           {speechControls}
         </RealtimeVoiceSettings>
       ) : speechControls(false, false)}
+      {wakeWordSettings}
       <footer className="border-t border-[var(--border-default)] pt-3 text-12 text-[var(--text-tertiary)]">
         {t('bots.voiceMode.preferenceHint')}
       </footer>

@@ -4,7 +4,7 @@ import { BUNDLED_CATALOG, buildUserProvider } from '@cindy/model-providers';
 import { speechModels, resolveSpeechConnection, type SpeechCatalogDeps } from '../models.js';
 import { VoiceConversationService } from '../service.js';
 import type { SpeechConnection } from '../speech.js';
-import { hasVoiceConversationLease } from '../lease.js';
+import { hasVoiceConversationLease, isVoiceConversationSleeping } from '../lease.js';
 import type { VoiceExitDecision } from '../../../shared/voiceConversation.js';
 import type { VoiceExitClassification } from '../semanticExit.js';
 
@@ -856,5 +856,461 @@ it('triggers opening greeting at most once per conversation call and respects se
 
   await service.startPlayback(1, selection);
   expect(service.playOpeningGreeting(1, selection.callId)).toEqual({ played: false });
+  await service.end(1);
+});
+
+it('sleeps a speech call in place, drops audio, rejects synthesis, and resumes the same call', async () => {
+  const { service, deps, provider } = fixture();
+  await service.start(1, selection);
+  expect(hasVoiceConversationLease()).toBe(true);
+  expect(isVoiceConversationSleeping()).toBe(false);
+
+  const slept = await service.setCallSleeping(1, selection.callId, true);
+  expect(hasVoiceConversationLease()).toBe(true);
+  expect(isVoiceConversationSleeping()).toBe(true);
+  expect(provider.stop).toHaveBeenCalled();
+  await expect(service.speak(1, selection.callId, 'req-1', 'hello')).rejects.toThrow(
+    'call_sleeping',
+  );
+  expect(await service.readSpeech(1, selection.callId, 'req-1')).toEqual({
+    pcm: expect.any(ArrayBuffer),
+    done: true,
+  });
+  provider.appendAudio.mockClear();
+  service.audio(1, selection.callId, new ArrayBuffer(8), undefined, slept.inputGeneration);
+  await Promise.resolve();
+  expect(provider.appendAudio).not.toHaveBeenCalled();
+
+  const woke = await service.setCallSleeping(1, selection.callId, false);
+  expect(isVoiceConversationSleeping()).toBe(false);
+  expect(woke.inputGeneration).toBeGreaterThan(slept.inputGeneration);
+  expect(deps.createProvider).toHaveBeenCalledTimes(2);
+  service.audio(1, selection.callId, new ArrayBuffer(8), undefined, slept.inputGeneration);
+  await Promise.resolve();
+  expect(provider.appendAudio).not.toHaveBeenCalled();
+  service.audio(1, selection.callId, new ArrayBuffer(8), undefined, woke.inputGeneration);
+  await vi.waitFor(() => expect(provider.appendAudio).toHaveBeenCalled());
+
+  await service.end(1);
+  expect(hasVoiceConversationLease()).toBe(false);
+  expect(isVoiceConversationSleeping()).toBe(false);
+});
+
+it('keeps the replacement speech input current when wake overtakes an unfinished sleep teardown', async () => {
+  const { service, deps, provider } = fixture();
+  await service.start(1, selection);
+  let releaseStop!: () => void;
+  provider.stop.mockImplementationOnce(
+    () =>
+      new Promise<void>((resolve) => {
+        releaseStop = resolve;
+      }),
+  );
+  const sleeping = service.setCallSleeping(1, selection.callId, true);
+  await vi.waitFor(() => expect(provider.stop).toHaveBeenCalledOnce());
+  const waking = service.setCallSleeping(1, selection.callId, false);
+  await Promise.resolve();
+  expect(deps.createProvider).toHaveBeenCalledTimes(1);
+  releaseStop();
+  const [slept, woke] = await Promise.all([sleeping, waking]);
+
+  expect(isVoiceConversationSleeping()).toBe(false);
+  expect(deps.createProvider).toHaveBeenCalledTimes(2);
+  expect(woke.inputGeneration).toBeGreaterThan(slept.inputGeneration);
+  service.audio(1, selection.callId, new ArrayBuffer(8), undefined, woke.inputGeneration);
+  await vi.waitFor(() =>
+    expect(deps.createProvider.mock.results[1]!.value).resolves.toBeDefined(),
+  );
+  const replacement = await deps.createProvider.mock.results[1]!.value;
+  await vi.waitFor(() => expect(replacement.appendAudio).toHaveBeenCalled());
+  await service.end(1);
+});
+
+it('restores input on wake even when the call was muted when it fell asleep', async () => {
+  const { service, deps } = fixture();
+  await service.start(1, selection);
+  await service.setInputMuted(1, selection.callId, true);
+
+  await service.setCallSleeping(1, selection.callId, true);
+  await service.setCallSleeping(1, selection.callId, false);
+
+  expect(deps.createProvider).toHaveBeenCalledTimes(2);
+  expect(isVoiceConversationSleeping()).toBe(false);
+  const current = await service.setCallSleeping(1, selection.callId, false);
+  const replacement = await deps.createProvider.mock.results.at(-1)!.value;
+  service.audio(1, selection.callId, new ArrayBuffer(8), undefined, current.inputGeneration);
+  await vi.waitFor(() => expect(replacement.appendAudio).toHaveBeenCalled());
+  await service.end(1);
+});
+
+it('keeps the call asleep when the wake authorization is revoked during the sleep teardown wait', async () => {
+  const { service, deps, provider } = fixture();
+  await service.start(1, selection);
+  let releaseStop!: () => void;
+  provider.stop.mockImplementationOnce(
+    () =>
+      new Promise<void>((resolve) => {
+        releaseStop = resolve;
+      }),
+  );
+  const sleeping = service.setCallSleeping(1, selection.callId, true);
+  await vi.waitFor(() => expect(provider.stop).toHaveBeenCalledOnce());
+  let authorized = true;
+  const waking = service.setCallSleeping(1, selection.callId, false, () => authorized);
+  await Promise.resolve();
+  authorized = false;
+  releaseStop();
+  await sleeping;
+  await expect(waking).rejects.toThrow('VOICE_WAKE_REVOKED');
+
+  expect(deps.createProvider).toHaveBeenCalledTimes(1);
+  expect(isVoiceConversationSleeping()).toBe(true);
+  await service.end(1);
+});
+
+it('re-sleeps when the wake authorization is revoked while the replacement ASR provider resolves', async () => {
+  const { service, deps, provider } = fixture();
+  await service.start(1, selection);
+  await service.setCallSleeping(1, selection.callId, true);
+  const replacement = { ...provider, start: vi.fn(async () => {}), appendAudio: vi.fn() };
+  let releaseProvider!: () => void;
+  deps.createProvider.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        releaseProvider = () => resolve(replacement);
+      }),
+  );
+  let authorized = true;
+  const waking = service.setCallSleeping(1, selection.callId, false, () => authorized);
+  await vi.waitFor(() => expect(deps.createProvider).toHaveBeenCalledTimes(2));
+  authorized = false;
+  releaseProvider();
+  await expect(waking).rejects.toThrow('VOICE_WAKE_REVOKED');
+
+  expect(isVoiceConversationSleeping()).toBe(true);
+  await vi.waitFor(() => expect(replacement.stop ?? provider.stop).toHaveBeenCalled());
+  await service.end(1);
+});
+
+it('tears down a hotword start whose authorization is revoked while the provider resolves', async () => {
+  const { service, deps, provider } = fixture();
+  let releaseProvider!: () => void;
+  deps.createProvider.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        releaseProvider = () => resolve(provider);
+      }),
+  );
+  let authorized = true;
+  const opening = service.start(1, selection, { isWakeAuthorized: () => authorized });
+  await vi.waitFor(() => expect(deps.createProvider).toHaveBeenCalledOnce());
+  authorized = false;
+  releaseProvider();
+
+  await expect(opening).rejects.toThrow('VOICE_WAKE_REVOKED');
+  expect(hasVoiceConversationLease()).toBe(false);
+  await vi.waitFor(() => expect(provider.stop).toHaveBeenCalled());
+});
+
+describe('dictation during ASR startup', () => {
+  function pendingAsr({ deps, provider }: ReturnType<typeof fixture>) {
+    const entered = Promise.withResolvers<void>();
+    const ready = Promise.withResolvers<void>();
+    const pending = {
+      ...provider,
+      start: vi.fn(() => {
+        entered.resolve();
+        return ready.promise;
+      }),
+      stop: vi.fn(async () => {
+        ready.reject(new Error('Realtime ASR stopped before the session was ready.'));
+      }),
+      dispose: vi.fn(async () => {}),
+      appendAudio: vi.fn(),
+    };
+    deps.createProvider.mockResolvedValueOnce(pending);
+    return { pending, started: entered.promise, reject: ready.reject };
+  }
+
+  it.each(['on stop', 'after resume'])(
+    'preserves a manual wake when ASR rejects %s',
+    async (timing) => {
+      const f = fixture();
+      await f.service.start(1, selection);
+      const slept = await f.service.setCallSleeping(1, selection.callId, true);
+      const { pending, started, reject } = pendingAsr(f);
+      if (timing === 'after resume') pending.stop.mockResolvedValueOnce(undefined);
+      const waking = f.service
+        .setCallSleeping(1, selection.callId, false)
+        .catch((error: unknown) => ({ error }));
+      await started;
+      const staleSegment = pending.onSegment.mock.calls.at(-1)![0];
+      expect(await f.service.suspendForDictation()).toBe(true);
+      if (timing === 'after resume') {
+        await f.service.resumeFromDictation();
+        reject(new Error('ElevenLabs Scribe stopped before the session was ready.'));
+      }
+      const result = await waking;
+      expect(hasVoiceConversationLease()).toBe(true);
+      expect(isVoiceConversationSleeping()).toBe(false);
+      if (timing === 'on stop') await f.service.resumeFromDictation();
+      const events = f.deps.emit.mock.calls.map(([, e]) => e);
+      expect(events.map((e) => e.event)).toEqual([
+        { type: 'ready' },
+        { type: 'dictation-suspended', suspended: true },
+        { type: 'ready' },
+        { type: 'dictation-suspended', suspended: false },
+      ]);
+      expect(result).toEqual({
+        inputGeneration: events[timing === 'on stop' ? 1 : 3].inputGeneration,
+      });
+      staleSegment({ id: 'late', text: 'stale', final: true });
+      expect(f.deps.emit).toHaveBeenCalledTimes(4);
+      f.service.audio(1, selection.callId, new ArrayBuffer(8), undefined, slept.inputGeneration);
+      expect(f.provider.appendAudio).not.toHaveBeenCalled();
+      f.service.audio(
+        1,
+        selection.callId,
+        new ArrayBuffer(8),
+        undefined,
+        events[3].inputGeneration,
+      );
+      expect(f.provider.appendAudio).toHaveBeenCalledOnce();
+      expect(pending.appendAudio).not.toHaveBeenCalled();
+      expect(pending.stop).toHaveBeenCalledOnce();
+      expect(pending.dispose).toHaveBeenCalledOnce();
+      expect(f.deps.createProvider).toHaveBeenCalledTimes(3);
+    },
+  );
+
+  it.each(['start', 'wake'])(
+    'revokes a hotword %s even before the dictation pause is published',
+    async (action) => {
+      const f = fixture();
+      if (action === 'wake') {
+        await f.service.start(1, selection);
+        await f.service.setCallSleeping(1, selection.callId, true);
+      }
+      const { pending, started } = pendingAsr(f);
+      let authorized = true;
+      const isWakeAuthorized = () => authorized;
+      const opening =
+        action === 'start'
+          ? f.service.start(1, selection, { isWakeAuthorized })
+          : f.service.setCallSleeping(1, selection.callId, false, isWakeAuthorized);
+      const outcome = opening.catch((error: unknown) => error);
+      await started;
+      expect(await f.service.suspendForDictation()).toBe(true);
+      authorized = false;
+      expect(await outcome).toMatchObject({ code: 'VOICE_WAKE_REVOKED' });
+      await f.service.resumeFromDictation();
+      expect(pending.stop).toHaveBeenCalledOnce();
+      expect(pending.dispose).toHaveBeenCalledOnce();
+      expect(hasVoiceConversationLease()).toBe(action === 'wake');
+      expect(isVoiceConversationSleeping()).toBe(action === 'wake');
+      expect(f.deps.emit.mock.calls.filter(([, e]) => e.event.type === 'ended')).toHaveLength(
+        action === 'start' ? 1 : 0,
+      );
+      expect(f.deps.emit.mock.calls.some(([, e]) => e.event.type === 'error')).toBe(false);
+      expect(f.deps.createProvider).toHaveBeenCalledTimes(action === 'start' ? 1 : 2);
+    },
+  );
+
+  it.each([true, false])(
+    'checks hotword authorization on ASR failure (authorized=%s)',
+    async (authorized) => {
+      const f = fixture();
+      const { started, reject } = pendingAsr(f);
+      let valid = true;
+      const opening = f.service.start(1, selection, { isWakeAuthorized: () => valid });
+      await started;
+      valid = authorized;
+      const failure = new Error('connection failed');
+      reject(failure);
+      if (authorized) await expect(opening).rejects.toBe(failure);
+      else await expect(opening).rejects.toMatchObject({ code: 'VOICE_WAKE_REVOKED' });
+      expect(hasVoiceConversationLease()).toBe(false);
+    },
+  );
+
+  it('does not report a provider error event before a revoked opening returns', async () => {
+    const f = fixture();
+    const { pending, started, reject } = pendingAsr(f);
+    let authorized = true;
+    const opening = f.service.start(1, selection, { isWakeAuthorized: () => authorized });
+    await started;
+    authorized = false;
+    pending.onEvent.mock.calls[0]![0]({ type: 'disconnected' });
+    reject(new Error('disconnected'));
+    await expect(opening).rejects.toMatchObject({ code: 'VOICE_WAKE_REVOKED' });
+    expect(f.deps.emit.mock.calls.map(([, e]) => e.event.type)).toEqual(['ended']);
+  });
+
+  it('notifies the controller of dictation before a manual wake can reopen the mic', async () => {
+    const f = fixture();
+    await f.service.start(1, selection);
+    await f.service.setCallSleeping(1, selection.callId, true);
+    const { pending, started, reject } = pendingAsr(f);
+    const stopped = Promise.withResolvers<void>();
+    pending.stop.mockImplementationOnce(() => {
+      reject(new Error('cancelled'));
+      return stopped.promise;
+    });
+    const order: string[] = [];
+    f.deps.emit.mockImplementation((_, { event }) => order.push(event.type));
+    const waking = f.service.setCallSleeping(1, selection.callId, false).then(
+      () => order.push('awake'),
+      () => order.push('failed'),
+    );
+    await started;
+    const suspended = f.service.suspendForDictation();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    stopped.resolve();
+    await Promise.all([waking, suspended]);
+    expect(order).toEqual(['dictation-suspended', 'awake']);
+  });
+
+  it('does not open a replacement input when dictation finishes before a revoked wake rejects', async () => {
+    const f = fixture();
+    await f.service.start(1, selection);
+    await f.service.setCallSleeping(1, selection.callId, true);
+    const { pending, started, reject } = pendingAsr(f);
+    pending.stop.mockResolvedValueOnce(undefined);
+    let authorized = true;
+    const waking = f.service.setCallSleeping(1, selection.callId, false, () => authorized);
+    await started;
+    await f.service.suspendForDictation();
+    authorized = false;
+    await f.service.resumeFromDictation();
+    reject(new Error('cancelled'));
+    await expect(waking).rejects.toMatchObject({ code: 'VOICE_WAKE_REVOKED' });
+    expect(isVoiceConversationSleeping()).toBe(true);
+    expect(f.deps.createProvider).toHaveBeenCalledTimes(2);
+    expect(f.deps.emit.mock.calls.map(([, e]) => e.event.type)).toEqual([
+      'ready',
+      'dictation-suspended',
+      'dictation-suspended',
+    ]);
+  });
+
+  it('preserves a queued sleep when an immediate hotword wake is revoked', async () => {
+    const f = fixture();
+    await f.service.start(1, selection);
+    const sleeping = f.service.setCallSleeping(1, selection.callId, true);
+    const waking = f.service.setCallSleeping(1, selection.callId, false, () => false);
+    await sleeping;
+    await expect(waking).rejects.toMatchObject({ code: 'VOICE_WAKE_REVOKED' });
+    expect(isVoiceConversationSleeping()).toBe(true);
+    expect(f.provider.stop).toHaveBeenCalledOnce();
+    expect(f.deps.createProvider).toHaveBeenCalledOnce();
+  });
+
+  it('does not end a later call with the same id when a stale opening rejects', async () => {
+    const f = fixture();
+    const { pending, started, reject } = pendingAsr(f);
+    pending.stop.mockResolvedValueOnce(undefined);
+    const opening = f.service.start(1, selection, { isWakeAuthorized: () => true });
+    await started;
+    await f.service.end(1);
+    await f.service.start(1, selection);
+    const failure = new Error('stale startup');
+    reject(failure);
+    await expect(opening).rejects.toBe(failure);
+    expect(hasVoiceConversationLease()).toBe(true);
+    expect(f.provider.stop).not.toHaveBeenCalled();
+  });
+
+  it('propagates a live ASR failure even if dictation begins during error cleanup', async () => {
+    const f = fixture();
+    await f.service.start(1, selection);
+    await f.service.setCallSleeping(1, selection.callId, true);
+    const { pending, started, reject } = pendingAsr(f);
+    const stopping = Promise.withResolvers<void>();
+    const stopped = Promise.withResolvers<void>();
+    pending.stop.mockImplementationOnce(() => {
+      stopping.resolve();
+      return stopped.promise;
+    });
+    const waking = f.service.setCallSleeping(1, selection.callId, false);
+    await started;
+    const failure = new Error('upstream unavailable');
+    reject(failure);
+    await stopping.promise;
+    const suspended = f.service.suspendForDictation();
+    stopped.resolve();
+    await expect(waking).rejects.toBe(failure);
+    expect(await suspended).toBe(true);
+  });
+});
+
+it('keeps the call asleep when dictation cancels a revoked wake setup', async () => {
+  const { service, deps, provider } = fixture();
+  await service.start(1, selection);
+  await service.setCallSleeping(1, selection.callId, true);
+  let releaseProvider!: () => void;
+  deps.createProvider.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        releaseProvider = () => resolve(provider);
+      }),
+  );
+  let authorized = true;
+  const waking = service.setCallSleeping(1, selection.callId, false, () => authorized);
+  await vi.waitFor(() => expect(deps.createProvider).toHaveBeenCalledTimes(2));
+  authorized = false;
+  await service.suspendForDictation();
+  releaseProvider();
+
+  await expect(waking).rejects.toThrow('VOICE_WAKE_REVOKED');
+  expect(isVoiceConversationSleeping()).toBe(true);
+  await service.end(1);
+});
+
+it('keeps a manually woken call when dictation cancels the replacement ASR setup', async () => {
+  const { service, deps, provider } = fixture();
+  await service.start(1, selection);
+  await service.setCallSleeping(1, selection.callId, true);
+  let releaseProvider!: () => void;
+  deps.createProvider.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        releaseProvider = () => resolve(provider);
+      }),
+  );
+  const waking = service.setCallSleeping(1, selection.callId, false);
+  await vi.waitFor(() => expect(deps.createProvider).toHaveBeenCalledTimes(2));
+  expect(await service.suspendForDictation()).toBe(true);
+  releaseProvider();
+
+  await expect(waking).resolves.toEqual({ inputGeneration: expect.any(Number) });
+  expect(isVoiceConversationSleeping()).toBe(false);
+  expect(hasVoiceConversationLease()).toBe(true);
+  await service.resumeFromDictation();
+  await vi.waitFor(() => expect(deps.createProvider).toHaveBeenCalledTimes(3));
+  await service.end(1);
+});
+
+it('retains the restored input when a cancelled wake fails after dictation resumes', async () => {
+  const { service, deps, provider } = fixture();
+  await service.start(1, selection);
+  await service.setCallSleeping(1, selection.callId, true);
+  let releaseProvider!: () => void;
+  deps.createProvider.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        releaseProvider = () => resolve(provider);
+      }),
+  );
+  const waking = service.setCallSleeping(1, selection.callId, false);
+  await vi.waitFor(() => expect(deps.createProvider).toHaveBeenCalledTimes(2));
+  expect(await service.suspendForDictation()).toBe(true);
+  await service.resumeFromDictation();
+  expect(deps.createProvider).toHaveBeenCalledTimes(3);
+  releaseProvider();
+
+  await expect(waking).resolves.toEqual({ inputGeneration: expect.any(Number) });
+  expect(isVoiceConversationSleeping()).toBe(false);
+  expect(hasVoiceConversationLease()).toBe(true);
+  expect(deps.createProvider).toHaveBeenCalledTimes(3);
   await service.end(1);
 });

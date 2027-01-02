@@ -24,6 +24,7 @@ import { onQuit } from '../lifecycle.js';
 import { ownerScopedUserDataPath, getActiveAppSession, isAppSessionBoundaryPending, onAppSessionStable } from '../appSessionState.js';
 import { requireNonNegativeInt, requireObject, requireString, throwIpcError } from '../utils/ipcValidate.js';
 import { assertTrustedAppRendererEvent, isTrustedTopLevelCindyRendererEvent } from '../security/trustedAppRenderer.js';
+import { setWakeWordPhrase } from '../../shared/wakeWord.js';
 import { voiceDictionarySyncStore } from './VoiceDictionarySyncStore.js';
 import {
   MAX_VOICE_INPUT_DICTIONARY_ALIASES,
@@ -205,9 +206,19 @@ export class VoiceInputDataStore {
     const current = this.load();
     const syncEnabledBefore = current.settings.dictionarySyncEnabled;
     const normalizationOptions = getVoiceInputNormalizationOptions();
+    const wakeWordPhrasePatch = stripWakeWordPhrasePatch(patch);
     const nextSettings = normalizeVoiceInputSettings({
       ...current.settings,
       ...translateSpeakerFilterStrictnessPatch(translateComposerLongPressPatch(stripDictionaryFields(patch))),
+      ...(wakeWordPhrasePatch
+        ? {
+            wakeWordPhrases: setWakeWordPhrase(
+              current.settings.wakeWordPhrases ?? {},
+              wakeWordPhrasePatch.botId,
+              wakeWordPhrasePatch.phrase,
+            ),
+          }
+        : {}),
     }, process.platform, undefined, normalizationOptions);
     this.replaceState({
       ...current,
@@ -1220,6 +1231,7 @@ function projectMaterializedDictionary(
 function stripDictionaryFields(patch: unknown): Record<string, unknown> {
   if (!isRecord(patch)) return {};
   const next = { ...patch };
+  delete next.wakeWordPhrasePatch;
   delete next.dictionaryEntries;
   delete next.dictionaryCandidates;
   delete next.suppressedAutomaticDictionaryTexts;
@@ -1231,6 +1243,16 @@ function stripDictionaryFields(patch: unknown): Record<string, unknown> {
     delete next.dictionarySyncEnabled;
   }
   return next;
+}
+
+function stripWakeWordPhrasePatch(patch: unknown): { botId: string; phrase: string | null } | null {
+  if (!isRecord(patch)) return null;
+  const value = patch.wakeWordPhrasePatch;
+  if (!isRecord(value) || typeof value.botId !== 'string' || !value.botId.trim()) return null;
+  return {
+    botId: value.botId.trim().slice(0, 256),
+    phrase: typeof value.phrase === 'string' ? value.phrase.slice(0, 64) : null,
+  };
 }
 
 function translateSpeakerFilterStrictnessPatch(patch: Record<string, unknown>): Record<string, unknown> {

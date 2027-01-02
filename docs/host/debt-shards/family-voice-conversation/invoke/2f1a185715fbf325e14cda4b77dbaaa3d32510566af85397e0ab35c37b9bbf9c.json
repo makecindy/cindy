@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "voice-conversation:set-call-sleeping",
+  "row": "| `voice-conversation:set-call-sleeping` | invoke | B（本机输入设备与语音） | 两次快照都未注册（按需注册或未走到） | 0 | `voice-conversation/index.ts` |",
+  "retiredDebt": false
+}

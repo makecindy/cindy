@@ -3,7 +3,7 @@ import { EventEmitter, once } from 'node:events';
 import { createServer } from 'node:http';
 import WebSocket, { WebSocketServer } from 'ws';
 import { VoiceConversationService } from '../service.js';
-import { hasVoiceConversationLease } from '../lease.js';
+import { hasVoiceConversationLease, isVoiceConversationSleeping } from '../lease.js';
 import { SpeechError } from '../speechError.js';
 import {
   VoiceCallContext,
@@ -59,6 +59,7 @@ async function fixture(
     nativeHandoff: vi.fn(async () => true),
     nativeInterrupt: vi.fn(),
   };
+  let nativeResultCb: ((taskId: string, text: string) => void) | undefined;
   server.on('connection', (socket) => {
     peer = socket;
     socket.on('message', (bytes) => {
@@ -75,7 +76,14 @@ async function fixture(
     hasDictation: () => false,
     assertCompanion: vi.fn(async () => {}),
     models: () => [],
-    createDialogue: () => dialogue as unknown as CompanionCallDialogue,
+    createDialogue: (
+      _sel: unknown,
+      _emitRecord: unknown,
+      onResult: (taskId: string, text: string) => void,
+    ) => {
+      nativeResultCb = onResult;
+      return dialogue as unknown as CompanionCallDialogue;
+    },
     realtimeConnection: (): RealtimeConnection => ({
       protocol,
       url: `ws://127.0.0.1:${address.port}`,
@@ -119,8 +127,201 @@ async function fixture(
     handshakeLocales,
     server,
     send: (e: object) => peer.send(JSON.stringify(e)),
+    emitTaskResult: (taskId: string, text: string) => nativeResultCb?.(taskId, text),
   };
 }
+
+it('sleeps a live realtime call in place, ignores audio and task results, and resumes on the same lease', async () => {
+  const f = await fixture();
+  await f.service.start(1, f.selection);
+  expect(f.server.clients.size).toBe(1);
+  expect(isVoiceConversationSleeping()).toBe(false);
+
+  const slept = await f.service.setCallSleeping(1, f.selection.callId, true);
+  expect(hasVoiceConversationLease()).toBe(true);
+  expect(isVoiceConversationSleeping()).toBe(true);
+  await vi.waitFor(() => expect(f.server.clients.size).toBe(0));
+  const receivedWhileSleeping = f.received.length;
+  f.service.audio(1, f.selection.callId, new ArrayBuffer(640), undefined, slept.inputGeneration);
+  f.emitTaskResult('task-sleep-1', '后台巡检完成');
+  await new Promise((resolve) => setImmediate(resolve));
+  expect(f.server.clients.size).toBe(0);
+  expect(f.received.length).toBe(receivedWhileSleeping);
+  expect(f.received.some((event) => event.item?.content?.[0]?.text?.includes('后台巡检完成'))).toBe(
+    false,
+  );
+
+  const woke = await f.service.setCallSleeping(1, f.selection.callId, false);
+  expect(isVoiceConversationSleeping()).toBe(false);
+  expect(woke.inputGeneration).toBeGreaterThan(slept.inputGeneration);
+  await vi.waitFor(() => expect(f.server.clients.size).toBe(1));
+  await vi.waitFor(() =>
+    expect(
+      f.received.some((event) => event.item?.content?.[0]?.text?.includes('后台巡检完成')),
+    ).toBe(true),
+  );
+  f.service.audio(1, f.selection.callId, new ArrayBuffer(640), undefined, slept.inputGeneration);
+  await new Promise((resolve) => setImmediate(resolve));
+  expect(f.received.filter((event) => event.type === 'input_audio_buffer.append')).toHaveLength(0);
+  f.service.audio(1, f.selection.callId, new ArrayBuffer(640), undefined, woke.inputGeneration);
+  await vi.waitFor(() =>
+    expect(f.received.filter((event) => event.type === 'input_audio_buffer.append')).toHaveLength(1),
+  );
+});
+
+it('tears down a hotword realtime start whose authorization is revoked during initialization', async () => {
+  const f = await fixture();
+  let authorized = true;
+  const opening = f.service.start(1, f.selection, { isWakeAuthorized: () => authorized });
+  authorized = false;
+  await expect(opening).rejects.toThrow('VOICE_WAKE_REVOKED');
+  expect(hasVoiceConversationLease()).toBe(false);
+  await vi.waitFor(() => expect(f.server.clients.size).toBe(0));
+});
+
+it.each(['start', 'wake'])(
+  'cancels a revoked realtime hotword %s before reporting a failed dial',
+  async (action) => {
+    let authorized = true;
+    let rejectDial = action === 'start';
+    const f = await fixture('qwen-audio-realtime', undefined, (socket, update) => {
+      if (!rejectDial) {
+        socket.send(JSON.stringify({ type: 'session.updated', session: update.session }));
+        return;
+      }
+      authorized = false;
+      socket.close(1008);
+    });
+    if (action === 'wake') {
+      await f.service.start(1, f.selection);
+      await f.service.setCallSleeping(1, f.selection.callId, true);
+      rejectDial = true;
+    }
+    const isWakeAuthorized = () => authorized;
+    const opening =
+      action === 'start'
+        ? f.service.start(1, f.selection, { isWakeAuthorized })
+        : f.service.setCallSleeping(1, f.selection.callId, false, isWakeAuthorized);
+    await expect(opening).rejects.toMatchObject({ code: 'VOICE_WAKE_REVOKED' });
+    expect(f.deps.emit.mock.calls.some(([, e]) => e.event.type === 'error')).toBe(false);
+    expect(hasVoiceConversationLease()).toBe(action === 'wake');
+    expect(isVoiceConversationSleeping()).toBe(action === 'wake');
+    expect(f.handshakeLocales).toHaveLength(action === 'start' ? 1 : 2);
+    await vi.waitFor(() => expect(f.server.clients.size).toBe(0));
+  },
+);
+
+it.each(['ready', 'failed'])(
+  'keeps results queued when a revoked realtime hotword reconnect ends %s',
+  async (outcome) => {
+    let authorized = true;
+    let attempts = 0;
+    const f = await fixture('openai-realtime', undefined, (socket, update) => {
+      attempts++;
+      if (attempts === 2) return socket.close(1011);
+      if (attempts === 3) {
+        authorized = false;
+        if (outcome === 'failed') return socket.close(1008);
+      }
+      socket.send(JSON.stringify({ type: 'session.updated', session: update.session }));
+    });
+    const service = new VoiceConversationService({ ...f.deps, realtimeReconnectDelaysMs: [0, 0] });
+    cleanups.unshift(async () => {
+      await service.end(1);
+    });
+    await service.start(1, f.selection);
+    await service.setCallSleeping(1, f.selection.callId, true);
+    f.emitTaskResult('queued', 'pending-result');
+    f.deps.emit.mockClear();
+    const waking = service.setCallSleeping(1, f.selection.callId, false, () => authorized);
+    await expect(waking).rejects.toMatchObject({ code: 'VOICE_WAKE_REVOKED' });
+    expect(isVoiceConversationSleeping()).toBe(true);
+    expect(f.handshakeLocales).toHaveLength(3);
+    expect(f.deps.emit).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(f.server.clients.size).toBe(0));
+    const results = () =>
+      f.received.filter((e) => e.item?.content?.[0]?.text?.includes('pending-result'));
+    expect(results()).toHaveLength(0);
+    await service.setCallSleeping(1, f.selection.callId, false);
+    await vi.waitFor(() => expect(results()).toHaveLength(1));
+  },
+);
+
+it.each(['reconnect', 'standby'] as const)(
+  'retires a pending %s before a new wake even if the old guide finishes late',
+  async (source) => {
+    const { deps, server, selection, emitTaskResult, received } = await fixture('openai-realtime');
+    const guide = Promise.withResolvers<undefined>();
+    const realtimeGuide = vi.fn(async () => undefined);
+    const service = new VoiceConversationService({
+      ...deps,
+      realtimeGuide,
+      realtimeReconnectDelaysMs: [0, 0],
+    });
+    cleanups.unshift(() => service.end(1));
+    const { callId } = selection;
+    await service.start(1, { ...selection, providerId: 'xd', agent: undefined });
+    realtimeGuide.mockReturnValueOnce(guide.promise);
+    if (source === 'standby') await service.setInputMuted(1, callId, true);
+    for (const socket of server.clients) socket.close(1011);
+    if (source === 'standby') {
+      await vi.waitFor(() =>
+        expect(deps.log.info).toHaveBeenCalledWith('realtime muted standby entered', expect.anything()),
+      );
+      emitTaskResult('task', 'standby-result');
+    }
+    await vi.waitFor(() => expect(realtimeGuide).toHaveBeenCalledTimes(2));
+    await service.setCallSleeping(1, callId, true);
+    deps.emit.mockClear();
+    const fresh = Promise.withResolvers<undefined>();
+    if (source === 'standby') realtimeGuide.mockReturnValueOnce(fresh.promise);
+    const waking = service.setCallSleeping(1, callId, false);
+    await vi.waitFor(() => expect(realtimeGuide).toHaveBeenCalledTimes(3));
+    if (source === 'reconnect') {
+      await waking;
+      guide.reject(new Error('obsolete guide'));
+      await new Promise((resolve) => setImmediate(resolve));
+    } else {
+      guide.resolve(undefined);
+      await new Promise((resolve) => setImmediate(resolve));
+      fresh.resolve(undefined);
+      await waking;
+      await vi.waitFor(() =>
+        expect(received.filter((event) => event.item?.content?.[0]?.text?.includes('standby-result')))
+          .toHaveLength(1),
+      );
+    }
+    expect(realtimeGuide).toHaveBeenCalledTimes(3);
+    expect(deps.emit.mock.calls.map(([, update]) => update.event.type)).toEqual(['realtime-model']);
+    expect(server.clients.size).toBe(1);
+    await service.end(1, callId);
+    await vi.waitFor(() => expect(server.clients.size).toBe(0));
+  },
+);
+
+it('forgets the hotword authorization after a successful wake so normal reconnects still work', async () => {
+  const f = await fixture('openai-realtime');
+  const service = new VoiceConversationService({ ...f.deps, realtimeReconnectDelaysMs: [0] });
+  cleanups.unshift(async () => {
+    await service.end(1);
+  });
+  await service.start(1, f.selection);
+  await service.setCallSleeping(1, f.selection.callId, true);
+  await vi.waitFor(() => expect(f.server.clients.size).toBe(0));
+  const authorized = vi.fn(() => true);
+  await service.setCallSleeping(1, f.selection.callId, false, authorized);
+  authorized.mockClear().mockReturnValue(false);
+  f.deps.emit.mockClear();
+  for (const socket of f.server.clients) socket.close(1011);
+  await vi.waitFor(() =>
+    expect(f.deps.emit.mock.calls.map(([, e]) => e.event.type)).toEqual([
+      'realtime-reconnecting',
+      'realtime-model',
+      'realtime-reconnected',
+    ]),
+  );
+  expect(authorized).not.toHaveBeenCalled();
+});
 
 it('uses the native production call entrance with exact ownership, mute generations and lease cleanup', async () => {
   const f = await fixture();

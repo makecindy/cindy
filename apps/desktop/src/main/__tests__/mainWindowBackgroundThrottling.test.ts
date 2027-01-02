@@ -77,7 +77,7 @@ describe('主 BrowserWindow 后台节流', () => {
 
   it('active turn 期间通过 webContents 运行态切换后台节流', () => {
     expect(source).toContain('function setMainWindowBackgroundThrottlingForActiveTurn(hasRunningTurn: boolean): void');
-    expect(source).toContain('const nextAllowed = !mainWindowHasRunningTurn && !mainWindowHasVoiceCall && !mainWindowHasLiveProjection;');
+    expect(source).toContain('const nextAllowed = !mainWindowHasRunningTurn && !mainWindowHasVoiceCall && !mainWindowHasWakeListener && !mainWindowHasLiveProjection;');
     expect(source).toMatch(/setBackgroundThrottling\(\s*mainWindowBackgroundThrottlingAllowed,?\s*\)/);
     expect(source).not.toContain('isRemoteDesktopVideoActive');
     expect(source).toMatch(/registerRemoteDesktopIpc\(\s*isGlobalVoiceInputOverlaySender,\s*\{/);
@@ -86,7 +86,7 @@ describe('主 BrowserWindow 后台节流', () => {
     expect(source).toContain('notifyUpdateAutoRelaunchBusyStateChanged();');
   });
 
-  it.each(['turn', 'voice'] as const)('restores a hidden main window after the last %s keepalive', (last) => {
+  it.each(['turn', 'voice', 'wake'] as const)('restores a hidden main window after the last %s keepalive', (last) => {
     let allowed = true;
     const setBackgroundThrottling = vi.fn((value: boolean) => { allowed = value; });
     const mainWindowRef = {
@@ -96,23 +96,33 @@ describe('主 BrowserWindow 后台节流', () => {
     const restoreHiddenWindowVisibility = vi.fn(() => { expect(allowed).toBe(true); });
     const start = source.indexOf('function applyMainWindowBackgroundThrottling');
     const end = source.indexOf('function focusMainWindow', start);
+    const wakeListener = source.match(/getWakeWordService\(\)\.onListeningChanged\(([\s\S]*?\n  \})\);/);
+    if (!wakeListener) throw new Error('wake listener not found');
     const policy = runInNewContext(stripTypeScriptTypes(source.slice(start, end)) + `
       ({ apply: applyMainWindowBackgroundThrottling,
          turn: setMainWindowBackgroundThrottlingForActiveTurn,
-         voice: setMainWindowBackgroundThrottlingForVoiceCall })
+         voice: setMainWindowBackgroundThrottlingForVoiceCall,
+         wake: ${wakeListener[1]} })
     `, {
       mainWindowRef,
       mainWindowBackgroundThrottlingAllowed: true,
       mainWindowHasRunningTurn: false,
       mainWindowHasVoiceCall: false,
+      mainWindowHasWakeListener: false,
       mainWindowHasLiveProjection: false,
       restoreHiddenWindowVisibility,
-    }) as { apply(): void; turn(active: boolean): void; voice(active: boolean): void };
+    }) as { apply(): void; turn(active: boolean): void; voice(active: boolean): void; wake(active: boolean): void };
 
     policy.apply();
     policy.turn(true);
     policy.voice(true);
-    policy[last === 'turn' ? 'voice' : 'turn'](false);
+    if (last === 'wake') {
+      policy.wake(true);
+      policy.voice(false);
+      policy.turn(false);
+    } else {
+      policy[last === 'turn' ? 'voice' : 'turn'](false);
+    }
     expect(allowed).toBe(false);
     expect(restoreHiddenWindowVisibility).not.toHaveBeenCalled();
 

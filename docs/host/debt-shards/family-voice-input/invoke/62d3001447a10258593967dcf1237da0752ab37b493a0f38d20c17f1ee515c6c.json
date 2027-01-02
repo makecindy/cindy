@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "voice-input:set-dictation-capture",
+  "row": "| `voice-input:set-dictation-capture` | invoke | B（本机输入设备与语音） | 两次快照都未注册（按需注册或未走到） | 0 | `voice-input/index.ts` |",
+  "retiredDebt": false
+}

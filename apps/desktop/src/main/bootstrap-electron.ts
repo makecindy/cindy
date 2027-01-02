@@ -1838,8 +1838,9 @@ import {
 } from './scheduler-host/index.desktop.js';
 import { createSchedulerStartupRetry } from './scheduler-host/scheduler-startup-lifecycle.js';
 import { voiceCallCoordinator } from './voice-conversation/callCoordinator.js';
+import { getWakeWordService } from './voice-input/wake-word/index.js';
 import { configureDesktopRemoteVoiceTransport } from './voice-conversation/index.js';
-import { hasVoiceConversationLease } from './voice-conversation/lease.js';
+import { hasVoiceConversationLease, onVoiceConversationLeaseChanged } from './voice-conversation/lease.js';
 import {
   registerScheduleHandlers,
   awaitAccountSchedulerReady,
@@ -3821,9 +3822,15 @@ voiceCallCoordinator.configure({
     const target = webContents.fromId(sender);
     if (target && !target.isDestroyed()) target.send(channel, payload);
   },
-  onActiveChange: (active) => setMainWindowBackgroundThrottlingForVoiceCall(active),
+  onActiveChange: (active) => {
+    setMainWindowBackgroundThrottlingForVoiceCall(active);
+  },
+  onWakeWordBlockedChange: (blocked) => {
+    getWakeWordService().setPaused('voice-call', blocked);
+  },
   leaseHeld: hasVoiceConversationLease,
 });
+onVoiceConversationLeaseChanged(() => voiceCallCoordinator.refreshWakeWordBlock());
 
 configureDesktopRemoteVoiceTransport({
   invoke: (deviceId, channel, args) =>
@@ -5668,6 +5675,7 @@ const providerModelFocusRefreshTracker = createAppFocusAutoRefreshTracker({
 let mainWindowBackgroundThrottlingAllowed = true;
 let mainWindowHasRunningTurn = false;
 let mainWindowHasVoiceCall = false;
+let mainWindowHasWakeListener = false;
 let mainWindowHasLiveProjection = false;
 const isUpdateRelaunchCandidate =
   process.platform === 'darwin' && isMacOSUpdateRelaunch(process.argv);
@@ -6343,7 +6351,7 @@ function setMainWindowBackgroundThrottlingForVoiceCall(active: boolean): void {
 }
 
 function syncMainWindowBackgroundThrottling(): void {
-  const nextAllowed = !mainWindowHasRunningTurn && !mainWindowHasVoiceCall && !mainWindowHasLiveProjection;
+  const nextAllowed = !mainWindowHasRunningTurn && !mainWindowHasVoiceCall && !mainWindowHasWakeListener && !mainWindowHasLiveProjection;
   if (mainWindowBackgroundThrottlingAllowed === nextAllowed) return;
   mainWindowBackgroundThrottlingAllowed = nextAllowed;
   applyMainWindowBackgroundThrottling();
@@ -12727,6 +12735,10 @@ async function initializeReadyDesktop(): Promise<void> {
   registerLocalThemesIpc();
   registerCindyFileIpc();
   registerVoiceInputIpc();
+  getWakeWordService().onListeningChanged((listening) => {
+    mainWindowHasWakeListener = listening;
+    syncMainWindowBackgroundThrottling();
+  });
   registerGlobalVoiceInputIpc({
     getMainWindow: () => mainWindowRef,
     isSecondaryAppWindow,

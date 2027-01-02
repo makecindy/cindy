@@ -31,6 +31,7 @@ const status = (open = true): VoiceCallStatus => ({
 const send = vi.fn();
 let leaseHeld = false;
 const onActiveChange = vi.fn();
+const onWakeWordBlockedChange = vi.fn();
 let coordinator: VoiceCallCoordinator;
 beforeEach(() => {
   vi.clearAllMocks();
@@ -40,6 +41,7 @@ beforeEach(() => {
     hostSender: () => HOST,
     send,
     onActiveChange,
+    onWakeWordBlockedChange,
     leaseHeld: () => leaseHeld,
   });
   coordinator.publish(HOST, { ready: true });
@@ -153,4 +155,50 @@ it('clears a call whose main window is gone but not when another window closes',
   expect(send).toHaveBeenLastCalledWith(OTHER, 'voice-conversation:call-status-changed', {
     status: null,
   });
+});
+
+it('keeps wake word listening during a sleeping call and pauses it again after waking', () => {
+  coordinator.publish(HOST, { status: status() });
+  expect(onWakeWordBlockedChange).toHaveBeenLastCalledWith(true);
+  coordinator.publish(HOST, {
+    status: { ...status(), state: { ...status().state, phase: 'sleeping' } },
+  });
+  expect(onWakeWordBlockedChange).toHaveBeenLastCalledWith(false);
+  coordinator.publish(HOST, { status: status() });
+  expect(onWakeWordBlockedChange).toHaveBeenLastCalledWith(true);
+  coordinator.publish(HOST, { status: null });
+  expect(onWakeWordBlockedChange).toHaveBeenLastCalledWith(false);
+});
+
+it('restores wake capture for an ended error while keeping the panel and retry available', () => {
+  const failed: VoiceCallStatus = {
+    ...status(), callId: null, state: { ...status().state, phase: 'error', error: 'quota' },
+  };
+  coordinator.publish(HOST, { status: status() });
+  coordinator.publish(HOST, { status: { ...failed, callId: 'ending' } });
+  coordinator.publish(HOST, { status: { ...failed, blocked: true } });
+  coordinator.publish(HOST, { status: { ...failed, state: { ...failed.state, unsent: 'draft' } } });
+  coordinator.publish(HOST, { status: { ...failed, state: { ...failed.state, questionDraft: 'draft' } } });
+  coordinator.publish(HOST, { status: { ...failed, loading: true } });
+  expect(onWakeWordBlockedChange.mock.calls).toEqual([[true]]);
+  coordinator.publish(HOST, { status: failed });
+  expect(onWakeWordBlockedChange.mock.calls).toEqual([[true], [false]]);
+  expect(coordinator.subscribe(HOST)).toEqual(failed);
+  expect(onActiveChange.mock.calls).toEqual([[true]]);
+  coordinator.publish(HOST, { status: { ...failed, loading: true } });
+  expect(onWakeWordBlockedChange).toHaveBeenLastCalledWith(true);
+});
+
+it('rechecks the current call when its lease releases after the error was published', () => {
+  leaseHeld = true;
+  coordinator.publish(HOST, {
+    status: { ...status(), callId: null, state: { ...status().state, phase: 'error', error: 'connection' } },
+  });
+  expect(onWakeWordBlockedChange.mock.calls).toEqual([[true]]);
+  leaseHeld = false;
+  coordinator.refreshWakeWordBlock();
+  expect(onWakeWordBlockedChange.mock.calls).toEqual([[true], [false]]);
+  coordinator.publish(HOST, { status: status() });
+  coordinator.refreshWakeWordBlock();
+  expect(onWakeWordBlockedChange.mock.calls).toEqual([[true], [false], [true]]);
 });
