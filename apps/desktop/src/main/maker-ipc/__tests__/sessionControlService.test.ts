@@ -229,7 +229,7 @@ function setup(opts?: {
       displayText: 'before',
     });
   const deps = {
-    getPluginCaller: vi.fn<() => { source: { pluginId: string }; assertCurrent(): void } | undefined>(() => undefined),
+    getPluginCaller: vi.fn<() => { source: { pluginId: string }; assertCurrent(): void; assertDeliveryCurrent?(): void } | undefined>(() => undefined),
     runSessionAction: vi.fn<NonNullable<SessionControlServiceDeps['runSessionAction']>>(async () => ({ ok: true, result: { executionPaused: true } })),
     sessionExists: vi.fn(async () => opts?.exists ?? true),
     isPluginEngineTask: vi.fn(async () => opts?.pluginEngine ?? false),
@@ -390,6 +390,55 @@ describe('session control domain service', () => {
       targetSessionId: 'pi-task', action: 'compact', instructions: 'Keep decisions',
     }));
   });
+
+  it.each(['valid', 'revoked', 'remote-no-delivery-guard'] as const)(
+    'uses assertDeliveryCurrent for delayed plugin retry delivery (%s)',
+    async scenario => {
+      const { service, deps } = setup();
+      let pageCurrent = true;
+      let installationCurrent = true;
+      let delayed: (() => Promise<void>) | undefined;
+      deps.getPluginCaller.mockImplementation(() => {
+        const caller = getPluginHostToolCaller();
+        return caller && {
+          source: { pluginId: caller.caller.pluginId },
+          assertCurrent: caller.assertCurrent,
+          ...(scenario === 'remote-no-delivery-guard'
+            ? {}
+            : { assertDeliveryCurrent: caller.assertDeliveryCurrent ?? caller.assertCurrent }),
+        };
+      });
+      deps.runSessionAction.mockImplementationOnce(async ({ beforeMutation, beforeDelivery }) => {
+        await beforeMutation();
+        delayed = beforeDelivery;
+        return { ok: true, result: { status: 'requested' } };
+      });
+      const data = await handlePluginHostToolRequest('plugin', {
+        type: 'host-tool-request', server: 'cindy_helper', tool: 'control_session',
+        args: { session_id: 'target', action: 'retry' },
+      }, () => pageCurrent, {
+        owner: () => ({ dataOwnerId: 'owner', ownerGeneration: 1 }),
+        getGhost: () => installationCurrent ? {
+          enabled: true, dir: '/plugin', approval: { state: 'approved', revision: 'r1' },
+          manifest: { schemaVersion: 3, id: 'plugin', name: 'Plugin', version: '1.0.0',
+            kind: 'chip', entry: 'main.js', agent: { hostTools: ['control'] } },
+        } : undefined,
+        createRuntime: (_server, caller) => {
+          const server = createXdtHelperMcpServer({ sessionControl: service, authorizeCall: authorizePluginHostToolCall },
+            { agentKind: 'claude-code', workingDir: '', hostCaller: caller });
+          return { ...server.hostTools, close: () => server.close() };
+        },
+      });
+      expect(data.isError ?? false).toBe(false);
+      pageCurrent = false;
+      if (scenario === 'revoked') installationCurrent = false;
+      if (scenario === 'valid') {
+        await expect(delayed!()).resolves.toBeUndefined();
+      } else {
+        await expect(delayed!()).rejects.toThrow();
+      }
+    },
+  );
 
   it.each([
     { kind: 'session' as const, senderSessionId: 'other', displayText: 'before' },
