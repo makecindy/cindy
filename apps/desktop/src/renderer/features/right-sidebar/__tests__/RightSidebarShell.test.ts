@@ -98,6 +98,8 @@ import {
   addGlobalPluginTab,
   getActiveGlobalTabId,
   requestRevealSessionTab,
+  setActiveGlobalTabId,
+  setActiveSidebarSessionId,
 } from '../globalTabs';
 import { __resetTabGroupsForTest, getTabGroup, setTabGroup } from '../tabGroups';
 import { toast } from '@/lib/toast';
@@ -2774,5 +2776,116 @@ describe('RightSidebarShell 全局页签跨任务存活', () => {
       Object.defineProperty(window, 'requestIdleCallback', { configurable: true, value: realRequestIdle });
       Object.defineProperty(window, 'cancelIdleCallback', { configurable: true, value: realCancelIdle });
     }
+  });
+
+  it('reveals tabs added or focused from the add dropdown over a restored same-group global plugin', async () => {
+    registerTabKind({
+      kind: 'review',
+      menu: { kind: 'review', labelKey: 'review', icon: Globe, order: 3, enabled: true, singleton: true },
+      TabPillTitle: () => createElement('span', null, 'review-pill'),
+      TabBody: LifecycleBody,
+      defaultState: () => ({}),
+    });
+    try {
+      const alpha = addGlobalPluginTab('alpha')!;
+      const sessionId = 'add-dropdown-reveal-b';
+      tabsIpc.list.mockResolvedValueOnce({
+        tabs: [{ id: 'review-1', kind: 'review', state: null }],
+        activeTabId: 'review-1',
+      });
+      setActiveSidebarSessionId(sessionId, { restoreSelection: true });
+      setActiveGlobalTabId(alpha.id);
+      setActiveSidebarSessionId('add-dropdown-reveal-a', { restoreSelection: true });
+      setActiveSidebarSessionId(sessionId, { restoreSelection: true });
+      expect(getActiveGlobalTabId()).toBe(alpha.id);
+
+      let shown: string | null = null;
+      render(createElement(RightSidebarShell, {
+        sessionId,
+        workdir: '/tmp/repo',
+        remoteHostId: null,
+        deviceLinkDeviceId: null,
+        isMac: false,
+        subagentsAvailable: true,
+        onActiveTabChange: (id: string | null) => { shown = id; },
+      }));
+      await waitFor(() => expect(getBucket(sessionId).hydrated).toBe(true));
+      expect(shown).toBe(alpha.id);
+
+      const openAddMenu = () => {
+        const addButton = screen.getByRole('button', { name: 'rightSidebar.tabs.addAria' });
+        vi.spyOn(addButton.parentElement as HTMLElement, 'getBoundingClientRect').mockReturnValue({
+          x: 20, y: 20, top: 20, right: 44, bottom: 44, left: 20, width: 24, height: 24, toJSON: () => ({}),
+        });
+        fireEvent.pointerDown(addButton, { button: 0, ctrlKey: false });
+      };
+
+      openAddMenu();
+      fireEvent.click(screen.getByRole('menuitem', { name: 'terminal' }));
+      await waitFor(() => expect(getActiveGlobalTabId()).toBeNull());
+      const createdTerminal = getBucket(sessionId).tabs.find((tab) => tab.kind === 'terminal');
+      expect(createdTerminal).toBeDefined();
+      expect(shown).toBe(createdTerminal!.id);
+
+      act(() => { setActiveGlobalTabId(alpha.id); });
+      expect(shown).toBe(alpha.id);
+
+      openAddMenu();
+      fireEvent.click(screen.getByRole('menuitem', { name: 'review' }));
+      await waitFor(() => expect(getActiveGlobalTabId()).toBeNull());
+      expect(shown).toBe('review-1');
+    } finally {
+      unregisterTabKind('review');
+    }
+  });
+
+  it('does not clobber a newer global selection when an in-flight add dropdown creation resolves late', async () => {
+    const alpha = addGlobalPluginTab('alpha')!;
+    const beta = addGlobalPluginTab('beta')!;
+    const sessionId = 'add-dropdown-stale-b';
+    tabsIpc.list.mockResolvedValueOnce({ tabs: [], activeTabId: null });
+    let finishUpsert!: () => void;
+    tabsIpc.upsert.mockImplementationOnce(() => new Promise((resolve) => {
+      finishUpsert = () => resolve({ ok: true });
+    }));
+    let resolveSetActiveDone!: () => void;
+    const setActiveDone = new Promise<void>((resolve) => { resolveSetActiveDone = resolve; });
+    tabsIpc.setActive.mockImplementationOnce(async () => {
+      resolveSetActiveDone();
+      return { ok: true };
+    });
+
+    setActiveSidebarSessionId(sessionId, { restoreSelection: true });
+    setActiveGlobalTabId(alpha.id);
+    let shown: string | null = null;
+    render(createElement(RightSidebarShell, {
+      sessionId,
+      workdir: '/tmp/repo',
+      remoteHostId: null,
+      deviceLinkDeviceId: null,
+      isMac: false,
+      subagentsAvailable: true,
+      onActiveTabChange: (id: string | null) => { shown = id; },
+    }));
+    await waitFor(() => expect(getBucket(sessionId).hydrated).toBe(true));
+    expect(shown).toBe(alpha.id);
+
+    const addButton = screen.getByRole('button', { name: 'rightSidebar.tabs.addAria' });
+    vi.spyOn(addButton.parentElement as HTMLElement, 'getBoundingClientRect').mockReturnValue({
+      x: 20, y: 20, top: 20, right: 44, bottom: 44, left: 20, width: 24, height: 24, toJSON: () => ({}),
+    });
+    fireEvent.pointerDown(addButton, { button: 0, ctrlKey: false });
+    fireEvent.click(screen.getByRole('menuitem', { name: 'terminal' }));
+    await waitFor(() => expect(tabsIpc.upsert).toHaveBeenCalledTimes(1));
+
+    act(() => { setActiveGlobalTabId(beta.id); });
+    expect(shown).toBe(beta.id);
+
+    await act(async () => {
+      finishUpsert();
+      await setActiveDone;
+    });
+    expect(getActiveGlobalTabId()).toBe(beta.id);
+    expect(shown).toBe(beta.id);
   });
 });

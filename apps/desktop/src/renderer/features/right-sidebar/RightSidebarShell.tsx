@@ -63,8 +63,10 @@ import {
 } from '@/lib/sidebarTabWindowState';
 import { getHostedTabIds } from './lib/tabHosting';
 import {
+  captureSidebarSelection,
   isGlobalTabId,
   removeGlobalTab,
+  requestRevealSessionTab,
   setActiveGlobalTabId,
   subscribeRevealSessionTab,
   useActiveGlobalTabId,
@@ -492,6 +494,7 @@ export const RightSidebarShell = memo(function RightSidebarShell({
           return;
         }
       }
+      const selectionCurrent = soloMode ? null : captureSidebarSelection();
       const addOpts = soloMode
         ? {
             onOptimisticAdd: (tabId: string) => {
@@ -505,7 +508,13 @@ export const RightSidebarShell = memo(function RightSidebarShell({
       const action = isSingleton
         ? addOrFocusSingletonTab(sessionId, kind, initialState, addOpts)
         : addTab(sessionId, kind, initialState, addOpts);
-      void action.catch((err) => {
+      void action
+        .then((tab) => {
+          if (selectionCurrent?.() && getBucket(sessionId).activeTabId === tab.id) {
+            requestRevealSessionTab(sessionId, tab.id);
+          }
+        })
+        .catch((err) => {
         toast.error(
           t(
             mapIpcErrorToI18nKey(err, {
