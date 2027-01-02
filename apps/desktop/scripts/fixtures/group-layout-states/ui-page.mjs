@@ -68,14 +68,19 @@ export default {
         el.style.maxWidth = '100%';
         el.style.flex = 'none';
       }, width);
-      if (ui.case === 'reply-composer') {
-        const input = subject.locator('textarea');
-        await input.fill(`Reply at ${width}px`);
-        assert.equal(await input.inputValue(), `Reply at ${width}px`);
+      if (data.replyComposer) {
+        const input = subject.getByRole('textbox');
+        if (ui.case === 'reply-composer') {
+          await input.fill(`Reply at ${width}px`);
+          assert.equal(await input.inputValue(), `Reply at ${width}px`);
+        } else {
+          assert.deepEqual(await input.locator('ol[start="7"] > li').allTextContents(), ['第一项', '第二项续行']);
+          assert.deepEqual(await input.locator('ul > li').allTextContents(), ['无序第一项', '无序第二项续行']);
+        }
         const geometry = await subject.evaluate(el => {
           const limit = el.getBoundingClientRect();
           return { overflow: el.scrollWidth - el.clientWidth,
-            outside: [...el.querySelectorAll('textarea, button')].filter(node => {
+            outside: [...el.querySelectorAll('textarea, [role="textbox"], li, button')].filter(node => {
               const r = node.getBoundingClientRect();
               return r.width > 0 && r.height > 0 && (r.left < limit.left - 1 || r.right > limit.right + 1);
             }).length };
@@ -91,6 +96,47 @@ export default {
         const width = main.getBoundingClientRect().width;
         return Math.abs(timeline.firstElementChild.getBoundingClientRect().width - Math.min(914, width - (width < 700 ? 40 : 100))) < 1;
       });
+      if (ui.case === 'topic-mode-v2-slowmode') {
+        const divider = timeline.getByTestId('bot-group-chat-mode-divider');
+        await ui.capture(`divider-${width}`, { locator: divider });
+        assert.ok(await divider.evaluate(el => el.scrollWidth <= el.clientWidth + 1),
+          `Chat mode divider must fit its column at ${width}px`);
+        const badge = timeline.getByTestId('bot-group-topic-locked-badge');
+        assert.ok(await badge.evaluate(el => {
+          const header = el.parentElement.getBoundingClientRect();
+          const box = el.getBoundingClientRect();
+          return box.width > 0 && box.left >= header.left - 1 && box.right <= header.right + 1;
+        }), `Locked badge must fit the topic header at ${width}px`);
+      }
+      if (ui.case === 'reaction-hover') {
+        const row = timeline.locator('[data-bot-group-message-id="hover-stacked"]');
+        const more = row.getByRole('button', { name: await ui.t('chat.messageActionBar.moreActions'), exact: true });
+        if (width === 540) {
+          await page.mouse.move(0, 0);
+          await more.focus();
+          assert.equal(await row.locator('.chat-bubble-layout').getAttribute('data-narrow-toolbar'), 'side');
+        }
+        const position = await more.evaluate(async button => {
+          await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+          const pane = button.closest('main').getBoundingClientRect();
+          const box = button.getBoundingClientRect();
+          const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+          return { focused: document.activeElement === button, reachable: button.contains(hit),
+            width: box.width, offset: box.right - pane.right };
+        });
+        if (width === 400) await ui.capture('resized-actions', { locator: row });
+        assert.ok(position.focused && position.reachable && position.width > 0 && position.offset <= 1,
+          `Focused action must stay in the resized chat pane: ${JSON.stringify(position)}`);
+      }
+      if (data.threadWork || ui.case === 'thread-follow') {
+        const previews = await timeline.locator('[data-thread-variant="in-bubble"]').evaluateAll(buttons =>
+          buttons.map(button => button.scrollWidth - button.clientWidth));
+        if (width === 400 && ui.case === 'thread-follow') {
+          await ui.capture('resized-preview', { locator: timeline.locator('[data-bot-group-message-id="a1"]') });
+        }
+        assert.ok(previews.length > 0 && previews.every(overflow => overflow <= 1),
+          `Thread preview contents must fit their buttons at ${width}px: ${JSON.stringify(previews)}`);
+      }
       const geometry = await timeline.evaluate(el => {
         const main = el.closest('main'), limit = main.getBoundingClientRect();
         const violations = [...main.querySelectorAll('[data-testid="bot-group-bubble"], [data-testid="bot-group-self-bubble"], [data-testid="bot-group-plan"], [data-testid="bot-group-task"], [data-teammate-process], [data-bot-task-card], .chat-bubble-toolbar')].flatMap(node => {
@@ -164,6 +210,33 @@ export default {
         `${ui.case} at ${width}px must keep content and controls in its pane: ${JSON.stringify(geometry)}`);
       if (geometry.card && geometry.column <= 480) assert.ok(geometry.card >= geometry.column - 39,
         `A narrow queue card must not reserve an unused toolbar gutter: ${JSON.stringify(geometry)}`);
+    }
+    if (ui.case === 'read-receipts-mask') {
+      const row = timeline.locator('[data-bot-group-message-id="mk-short-sent"]');
+      const more = row.getByRole('button', { name: await ui.t('chat.messageActionBar.moreActions'), exact: true });
+      await page.mouse.move(0, 0);
+      await more.focus();
+      await more.press('Enter');
+      const menu = page.getByRole('menu');
+      await menu.waitFor();
+      await subject.evaluate(el => { el.style.width = '500px'; });
+      const placement = await row.evaluate(async el => {
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        const layout = el.querySelector('.chat-bubble-layout');
+        const toolbar = layout.querySelector('.chat-bubble-toolbar');
+        const bubble = layout.querySelector('[data-testid="bot-group-self-bubble"]').getBoundingClientRect();
+        const box = toolbar.getBoundingClientRect();
+        return {
+          active: el.querySelector('article').matches(':hover, :focus-within'),
+          expanded: !!toolbar.querySelector('[aria-haspopup="menu"][aria-expanded="true"]'),
+          placement: layout.dataset.narrowToolbar,
+          fitsBeside: box.width > bubble.width && box.right <= bubble.left && box.left >= layout.getBoundingClientRect().left - 1,
+        };
+      });
+      assert.ok(await menu.evaluate(el => el.contains(el.ownerDocument.activeElement)));
+      assert.deepEqual(placement, { active: false, expanded: true, placement: 'side', fitsBeside: true });
+      await page.keyboard.press('Escape');
+      await menu.waitFor({ state: 'detached' });
     }
   },
 };
