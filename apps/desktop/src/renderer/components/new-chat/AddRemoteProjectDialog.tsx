@@ -177,6 +177,7 @@ export function AddRemoteProjectDialog({
   const isComposingRef = useRef(false);
   const blurredDuringCompositionRef = useRef(false);
   const autocompleteSeqRef = useRef(0);
+  const autocompleteCacheEpochRef = useRef(0);
   const autocompleteTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const autocompleteCacheRef = useRef<Map<string, { resolvedPath: string; entries: BrowseEntry[] }>>(new Map());
   const listedSymlinksRef = useRef<string[]>([]);
@@ -196,6 +197,7 @@ export function AddRemoteProjectDialog({
     setSuggestionsOpen(false);
     setActiveSuggestionIndex(-1);
     if (options?.clearCache) {
+      autocompleteCacheEpochRef.current += 1;
       autocompleteCacheRef.current.clear();
     }
   }, []);
@@ -437,12 +439,12 @@ export function AddRemoteProjectDialog({
   const applySuggestion = useCallback(
     (entry: BrowseEntry) => {
       const nextPath = formatFilledAutocompletePath(entry, pathSyntaxRef.current);
-      setPath({ value: nextPath, typed: true });
+      selectPath(nextPath);
       setActiveSuggestionIndex(-1);
       pathInputRef.current?.focus();
       scheduleAutocomplete(nextPath, true);
     },
-    [scheduleAutocomplete],
+    [selectPath, scheduleAutocomplete],
   );
 
   const refreshList = useCallback(
@@ -451,6 +453,7 @@ export function AddRemoteProjectDialog({
     }: { root?: string | null; fromInput?: boolean } = {}) => {
       if (browseApi.selectProject && !withinProject(root, targetPath)) return;
       const mySeq = ++requestSeqRef.current;
+      const cacheEpoch = autocompleteCacheEpochRef.current;
       const isCurrent = () => mySeq === requestSeqRef.current && currentBrowseRef.current.open
         && currentBrowseRef.current.adapter === browseApi;
       setLoadingList(true);
@@ -471,7 +474,9 @@ export function AddRemoteProjectDialog({
           const listing = res;
           setListedSymlinks(links => replaceListedSymlinks(links, listing));
         }
-        cacheAutocompleteListing(targetPath, { resolvedPath: res.resolvedPath, entries: res.entries });
+        if (cacheEpoch === autocompleteCacheEpochRef.current) {
+          cacheAutocompleteListing(targetPath, { resolvedPath: res.resolvedPath, entries: res.entries });
+        }
         setDrives(res.drives ?? []);
         const resolvedPath = res.resolvedPath;
         if (resolvedPath) {
@@ -582,7 +587,7 @@ export function AddRemoteProjectDialog({
       return;
     }
     const targetPath = selectedTarget?.kind === 'device' && pathWasTyped ? normalizedInput.trim() : normalizedInput;
-    if (targetPath !== path) setPath({ value: targetPath, typed: true });
+    if (targetPath !== path) setPath((current) => ({ ...current, value: targetPath }));
     void refreshList(adapter, targetPath, { fromInput: true });
   }
 
