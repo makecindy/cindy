@@ -6025,7 +6025,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                 current,
                 isUploadCurrent,
                 discard: (r, files) => discardOutboxUploads(r, authOwnerAtCreate, auth.getAccessToken, files),
-                upload: (r, source, isCurrent) => uploadRetainedAttachment(r, source, auth.getAccessToken, isCurrent, signal),
+                upload: (r, source, isCurrent, at) => uploadRetainedAttachment(r, source, auth.getAccessToken, isCurrent, signal, undefined, at),
                 update: async (r, patch) => {
                   const updated = await mobileDurableOutbox.update(r, patch);
                   outboxRecoveryRef.current = updated;

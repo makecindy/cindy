@@ -531,6 +531,9 @@
     "forkConfirm": "Iniciar nova tarefa",
     "forkCancel": "Cancelar",
     "preparing": "A preparar…",
+    "stopping": "A parar…",
+    "stopAfterUpload": "Pausa após o envio",
+    "stopNotDelivered": "Não foi possível enviar a paragem para o dispositivo remoto. Esta tarefa ainda pode estar em execução.",
     "modelSwitchPreparation": {
       "preparing": "A preparar…",
       "failed": "Falha ao mudar",

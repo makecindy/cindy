@@ -23,6 +23,8 @@ const fail = () => {
 };
 const text = (value, locale) => (value ? resolveRemoteText(value, locale) : '');
 const row = (id, title, detail = '', actions = []) => ({ id, title, detail, actions });
+const scheduleRow = (id, name, status) =>
+  row(id, name, status, ['history', 'edit', 'run', status === 'paused' ? 'resume' : 'pause', 'delete']);
 const formatRunTime = (value, locale) => {
   if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
     return new Date(value).toLocaleString(locale);
@@ -362,7 +364,7 @@ class ManagementView {
       const schedules = normalizeScheduleList(await this.peer('maker:schedule:list', [null, { summaryOnly: true }]));
       this.rows = new Map(schedules.map((s) => [s.id, s]));
       return schedules.map((s) =>
-        row(s.id, s.name, s.status, ['history', 'edit', 'run', s.status === 'paused' ? 'resume' : 'pause', 'delete']),
+        scheduleRow(s.id, s.name, s.status),
       );
     }
     if (this.kind === 'plugins') {
@@ -519,6 +521,10 @@ class ManagementView {
       this.unconfirmedCreate = { previous, request: { name, prompt, cron: cronExpr, zone: timezone, workingDir, model } };
       throw feedbackError('schedule_uncertain');
     }
+  }
+  scheduleRowsAfter(rows, action, id) {
+    if (!['pause', 'resume'].includes(action)) return rows;
+    return rows.map((r) => (r.id === id ? scheduleRow(id, r.title, action === 'pause' ? 'paused' : 'active') : r));
   }
   async scheduleAction(action, id) {
     if (!this.rows.has(id) || !['history', 'pause', 'resume', 'run', 'delete'].includes(action)) fail();

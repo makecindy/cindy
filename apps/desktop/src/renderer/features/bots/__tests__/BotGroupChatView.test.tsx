@@ -2892,6 +2892,20 @@ describe('BotGroupChatView', () => {
   });
 
   it.each([
+    [['stopping', 'stopping'], true], [['stopping', 'running'], false],
+  ] as const)('keeps the stop button busy only while every reply is already stopping (%s)', async (statuses, busy) => {
+    mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({
+      speakingBotIds: ['mimi', 'xiaoman'],
+      round: { status: 'running', canContinue: false, speakers: (['mimi', 'xiaoman'] as const).map((botId, index) => ({
+        botId, sessionId: `lane-${botId}`, activity: 'reply' as const, executionStatus: statuses[index]!,
+      })) },
+    }) });
+    renderView();
+    const stop = await screen.findByRole('button', { name: 'bots.groupChat.composer.stop' });
+    expect((stop as HTMLButtonElement).disabled).toBe(busy);
+  });
+
+  it.each([
     ['STOP_OWNERSHIP_UNKNOWN', 'stopOwnershipUnknown'],
     ['NOTHING_TO_STOP', 'nothingToStop'],
     ['REVISION_CONFLICT', 'revisionConflict'],

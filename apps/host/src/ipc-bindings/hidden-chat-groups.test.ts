@@ -94,6 +94,7 @@ async function fixture(context: TestContext) {
     locale: () => 'en', log: { debug() {}, error() {}, warn() {} },
   }) });
   const group = createHostGroupEntry({
+    translate: key => key,
     request: (route, ...args) => chat(upstream, route, ...args), endpoint: () => upstream,
     captureAccess() { throw new Error('unexpected remote call'); },
     profileHeld: () => state.held, profileHoldGeneration: () => state.holdEpoch,

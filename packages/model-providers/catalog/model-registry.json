@@ -1,6 +1,6 @@
 {
   "schemaVersion": 6,
-  "updatedAt": "2027-01-01T13:08:25.380Z",
+  "updatedAt": "2027-01-01T22:26:45.631Z",
   "models": [
     {
       "id": "openai/gpt-6.2-sol",
@@ -4956,7 +4956,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 262144
     },
     {
       "id": "siliconflow-cn/PaddlePaddle/PaddleOCR-VL-1.5",
@@ -4985,7 +4986,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 16384
     },
     {
       "id": "siliconflow-cn/Pro/Qwen/Qwen2.5-7B-Instruct",
@@ -5014,7 +5016,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 32768
     },
     {
       "id": "siliconflow-cn/Pro/deepseek-ai/DeepSeek-R1",
@@ -5044,7 +5047,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 163840
     },
     {
       "id": "siliconflow-cn/Pro/deepseek-ai/DeepSeek-V3",
@@ -5074,7 +5078,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 163840
     },
     {
       "id": "siliconflow-cn/Pro/deepseek-ai/DeepSeek-V3.1-Terminus",
@@ -5104,7 +5109,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 163840
     },
     {
       "id": "siliconflow-cn/Pro/moonshotai/Kimi-K2.6",
@@ -5134,7 +5140,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 262144
     },
     {
       "id": "siliconflow-cn/Qwen/Qwen2.5-14B-Instruct",
@@ -5163,7 +5170,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 32768
     },
     {
       "id": "siliconflow-cn/Qwen/Qwen2.5-32B-Instruct",
@@ -5192,7 +5200,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 32768
     },
     {
       "id": "siliconflow-cn/Qwen/Qwen2.5-72B-Instruct",
@@ -5221,7 +5230,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 32768
     },
     {
       "id": "siliconflow-cn/Qwen/Qwen2.5-72B-Instruct-128K",
@@ -5250,7 +5260,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 131072
     },
     {
       "id": "siliconflow-cn/Qwen/Qwen2.5-7B-Instruct",
@@ -5279,7 +5290,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 32768
     },
     {
       "id": "siliconflow-cn/Qwen/Qwen3-14B",
@@ -5308,7 +5320,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 131072
     },
     {
       "id": "siliconflow-cn/Qwen/Qwen3-30B-A3B-Instruct-2507",
@@ -5337,7 +5350,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 262144
     },
     {
       "id": "siliconflow-cn/Qwen/Qwen3-32B",
@@ -5366,7 +5380,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 131072
     },
     {
       "id": "siliconflow-cn/Qwen/Qwen3-8B",
@@ -5395,7 +5410,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 131072
     },
     {
       "id": "siliconflow-cn/Qwen/Qwen3-Coder-30B-A3B-Instruct",
@@ -5424,7 +5440,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 262144
     },
     {
       "id": "siliconflow-cn/Qwen/Qwen3-Omni-30B-A3B-Captioner",
@@ -5453,7 +5470,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 65536
     },
     {
       "id": "siliconflow-cn/Qwen/Qwen3-Omni-30B-A3B-Instruct",
@@ -5482,7 +5500,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 65536
     },
     {
       "id": "siliconflow-cn/Qwen/Qwen3-Omni-30B-A3B-Thinking",
@@ -5511,7 +5530,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 65536
     },
     {
       "id": "siliconflow-cn/Qwen/Qwen3-VL-30B-A3B-Instruct",
@@ -5540,7 +5560,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 262144
     },
     {
       "id": "siliconflow-cn/Qwen/Qwen3-VL-32B-Instruct",
@@ -5569,7 +5590,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 262144
     },
     {
       "id": "siliconflow-cn/Qwen/Qwen3-VL-32B-Thinking",
@@ -5598,7 +5620,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 262144
     },
     {
       "id": "siliconflow-cn/Qwen/Qwen3-VL-8B-Instruct",
@@ -5627,7 +5650,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 262144
     },
     {
       "id": "siliconflow-cn/Qwen/Qwen3-VL-8B-Thinking",
@@ -5656,7 +5680,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 262144
     },
     {
       "id": "siliconflow-cn/Qwen/Qwen3.5-4B",
@@ -5685,7 +5710,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 262144
     },
     {
       "id": "siliconflow-cn/Qwen/Qwen3.6-27B",
@@ -5714,7 +5740,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 262144
     },
     {
       "id": "siliconflow-cn/Qwen/Qwen3.6-35B-A3B",
@@ -5743,7 +5770,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 262144
     },
     {
       "id": "siliconflow-cn/Qwen/Qwen3.8-27B",
@@ -5772,7 +5800,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 262144
     },
     {
       "id": "siliconflow-cn/THUDM/GLM-4-32B-0414",
@@ -5801,7 +5830,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 32768
     },
     {
       "id": "siliconflow-cn/THUDM/GLM-4-9B-0414",
@@ -5830,7 +5860,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 32768
     },
     {
       "id": "siliconflow-cn/THUDM/GLM-Z1-9B-0414",
@@ -5859,7 +5890,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 131072
     },
     {
       "id": "siliconflow-cn/XingChenAGI/Xing4.0-29B",
@@ -5888,7 +5920,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 262144
     },
     {
       "id": "siliconflow-cn/deepseek-ai/DeepSeek-OCR",
@@ -5917,7 +5950,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 8192
     },
     {
       "id": "siliconflow-cn/deepseek-ai/DeepSeek-R1",
@@ -5947,7 +5981,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 163840
     },
     {
       "id": "siliconflow-cn/deepseek-ai/DeepSeek-R1-0528-Qwen3-8B",
@@ -5976,7 +6011,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 131072
     },
     {
       "id": "siliconflow-cn/deepseek-ai/DeepSeek-V3",
@@ -6006,7 +6042,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 163840
     },
     {
       "id": "siliconflow-cn/deepseek-ai/DeepSeek-V3.1-Terminus",
@@ -6036,7 +6073,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 163840
     },
     {
       "id": "siliconflow-cn/deepseek-ai/DeepSeek-V4-Pro",
@@ -6066,7 +6104,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1048576
     },
     {
       "id": "siliconflow-cn/inclusionAI/Ling-flash-2.0",
@@ -6095,7 +6134,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 131072
     },
     {
       "id": "siliconflow-cn/meituan-longcat/LongCat-2.0",
@@ -6125,7 +6165,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1048576
     },
     {
       "id": "siliconflow-cn/moonshotai/Kimi-K2.7-Code",
@@ -6155,7 +6196,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 262144
     },
     {
       "id": "siliconflow-cn/tencent/Hunyuan-MT-7B",
@@ -6184,7 +6226,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 32768
     },
     {
       "id": "siliconflow-cn/tencent/Hy4-preview",
@@ -6214,7 +6257,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1048576
     },
     {
       "id": "siliconflow-cn/zai-org/GLM-4.5-Air",
@@ -6243,7 +6287,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 131072
     },
     {
       "id": "siliconflow-cn/zai-org/GLM-5.2",
@@ -6273,7 +6318,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1048576
     },
     {
       "id": "siliconflow-cn/zai-org/GLM-5.3",
@@ -6303,7 +6349,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1048576
     },
     {
       "id": "siliconflow-cn/zai-org/GLM-5.3-Flash",
@@ -6333,7 +6380,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1048576
     },
     {
       "id": "aliyun-model-studio-cn/MiniMax-M2.5",
@@ -6394,7 +6442,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 204800
     },
     {
       "id": "aliyun-model-studio-cn/MiniMax/MiniMax-M2.5",
@@ -6424,7 +6473,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 204800
     },
     {
       "id": "aliyun-model-studio-cn/MiniMax/MiniMax-M2.7",
@@ -6454,7 +6504,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 204800
     },
     {
       "id": "aliyun-model-studio-cn/MiniMax/MiniMax-M3.1-Flash",
@@ -6484,7 +6535,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1000000
     },
     {
       "id": "aliyun-model-studio-cn/ZHIPU/GLM-5",
@@ -6514,7 +6566,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 200000
     },
     {
       "id": "aliyun-model-studio-cn/ZHIPU/GLM-5.1",
@@ -6544,7 +6597,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 200000
     },
     {
       "id": "aliyun-model-studio-cn/ZHIPU/GLM-5.2",
@@ -6574,7 +6628,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1000000
     },
     {
       "id": "aliyun-model-studio-cn/ZHIPU/GLM-5.3",
@@ -6604,7 +6659,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1000000
     },
     {
       "id": "aliyun-model-studio-cn/ZHIPU/GLM-5.3-Flash",
@@ -6634,7 +6690,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1000000
     },
     {
       "id": "aliyun-model-studio-cn/ZHIPU/GLM-5.3-FlashX",
@@ -6664,7 +6721,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1000000
     },
     {
       "id": "aliyun-model-studio-cn/deepseek-v4-pro",
@@ -6725,7 +6783,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1000000
     },
     {
       "id": "aliyun-model-studio-cn/glm-5.2-fast-preview",
@@ -6755,7 +6814,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1000000
     },
     {
       "id": "aliyun-model-studio-cn/glm-5.3",
@@ -6816,7 +6876,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1000000
     },
     {
       "id": "aliyun-model-studio-cn/gui-plus",
@@ -6845,7 +6906,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 256000
     },
     {
       "id": "aliyun-model-studio-cn/gui-plus-2026-02-26",
@@ -6874,7 +6936,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 256000
     },
     {
       "id": "aliyun-model-studio-cn/kimi-k2.5",
@@ -6905,7 +6968,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 262144
     },
     {
       "id": "aliyun-model-studio-cn/kimi-k2.6",
@@ -6936,7 +7000,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 262144
     },
     {
       "id": "aliyun-model-studio-cn/kimi-k2.7-code",
@@ -7028,7 +7093,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 262144
     },
     {
       "id": "aliyun-model-studio-cn/kimi/kimi-k2.6",
@@ -7058,7 +7124,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 262144
     },
     {
       "id": "aliyun-model-studio-cn/kimi/kimi-k2.7-code-highspeed",
@@ -7088,7 +7155,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 262144
     },
     {
       "id": "aliyun-model-studio-cn/kimi/kimi-k2.7-code",
@@ -7118,7 +7186,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 262144
     },
     {
       "id": "aliyun-model-studio-cn/kimi/kimi-k3.1-pro-highspeed",
@@ -7148,7 +7217,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1048576
     },
     {
       "id": "aliyun-model-studio-cn/kimi/kimi-k3.1-pro",
@@ -7178,7 +7248,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1048576
     },
     {
       "id": "aliyun-model-studio-cn/kimi/kimi-k3",
@@ -7208,7 +7279,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1048576
     },
     {
       "id": "aliyun-model-studio-cn/qwen-doc-turbo",
@@ -7239,7 +7311,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 262144
     },
     {
       "id": "aliyun-model-studio-cn/qwen-flash-character",
@@ -7269,7 +7342,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 32768
     },
     {
       "id": "aliyun-model-studio-cn/qwen-flash-character-2026-02-26",
@@ -7299,7 +7373,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 32768
     },
     {
       "id": "aliyun-model-studio-cn/qwen-long",
@@ -7328,7 +7403,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1000000
     },
     {
       "id": "aliyun-model-studio-cn/qwen-max",
@@ -7358,7 +7434,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 32768
     },
     {
       "id": "aliyun-model-studio-cn/qwen-mt-flash",
@@ -7387,7 +7464,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 16384
     },
     {
       "id": "aliyun-model-studio-cn/qwen-mt-lite",
@@ -7416,7 +7494,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 16384
     },
     {
       "id": "aliyun-model-studio-cn/qwen-mt-plus",
@@ -7445,7 +7524,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 16384
     },
     {
       "id": "aliyun-model-studio-cn/qwen-plus-2024-12-20",
@@ -7474,7 +7554,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 131072
     },
     {
       "id": "aliyun-model-studio-cn/qwen-plus-2025-01-12",
@@ -7503,7 +7584,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 131072
     },
     {
       "id": "aliyun-model-studio-cn/qwen-plus-2025-01-25",
@@ -7532,7 +7614,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 131072
     },
     {
       "id": "aliyun-model-studio-cn/qwen-plus-character",
@@ -7563,7 +7646,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 32768
     },
     {
       "id": "aliyun-model-studio-cn/qwen-vl-ocr",
@@ -7592,7 +7676,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 38192
     },
     {
       "id": "aliyun-model-studio-cn/qwen-vl-ocr-2024-10-28",
@@ -7650,7 +7735,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 38192
     },
     {
       "id": "aliyun-model-studio-cn/qwen3-omni-flash",
@@ -7679,7 +7765,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 65536
     },
     {
       "id": "aliyun-model-studio-cn/qwen3.5-ocr",
@@ -7708,7 +7795,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 65536
     },
     {
       "id": "aliyun-model-studio-cn/qwen3.5-omni-flash",
@@ -7737,7 +7825,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 262144
     },
     {
       "id": "aliyun-model-studio-cn/qwen3.5-omni-flash-2026-03-15",
@@ -7766,7 +7855,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 262144
     },
     {
       "id": "aliyun-model-studio-cn/qwen3.5-omni-plus",
@@ -7795,7 +7885,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 262144
     },
     {
       "id": "aliyun-model-studio-cn/qwen3.5-omni-plus-2026-03-15",
@@ -7824,7 +7915,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 262144
     },
     {
       "id": "aliyun-model-studio-cn/qwen3.6-27b",
@@ -7854,7 +7946,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 256000
     },
     {
       "id": "aliyun-model-studio-cn/qwen3.6-35b-a3b",
@@ -7884,7 +7977,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 256000
     },
     {
       "id": "aliyun-model-studio-cn/qwen3.7-max-2026-05-17",
@@ -7914,7 +8008,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 992000
     },
     {
       "id": "aliyun-model-studio-cn/qwen3.7-max-2026-05-20",
@@ -7946,7 +8041,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 992000
     },
     {
       "id": "aliyun-model-studio-cn/qwen3.7-max-2026-06-08",
@@ -7978,7 +8074,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 992000
     },
     {
       "id": "aliyun-model-studio-cn/qwen3.7-max-preview",
@@ -8008,7 +8105,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 992000
     },
     {
       "id": "aliyun-model-studio-cn/qwen3.8-2.4t-a95b",
@@ -8040,7 +8138,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1000000
     },
     {
       "id": "aliyun-model-studio-cn/qwen3.8-27b",
@@ -8072,7 +8171,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 991808
     },
     {
       "id": "aliyun-model-studio-cn/qwen3.8-max-0902",
@@ -8104,7 +8204,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1000000
     },
     {
       "id": "aliyun-model-studio-cn/qwen3.8-omni-flash",
@@ -8134,7 +8235,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1000000
     },
     {
       "id": "aliyun-model-studio-cn/siliconflow/deepseek-r1-0528",
@@ -8163,7 +8265,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 163840
     },
     {
       "id": "aliyun-model-studio-cn/siliconflow/deepseek-v3-0324",
@@ -8192,7 +8295,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 163840
     },
     {
       "id": "aliyun-model-studio-cn/siliconflow/deepseek-v3.1-terminus",
@@ -8221,7 +8325,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 163840
     },
     {
       "id": "aliyun-model-studio-cn/siliconflow/deepseek-v3.2",
@@ -8250,7 +8355,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 163840
     },
     {
       "id": "aliyun-model-studio-cn/stepfun/step-3.7-flash",
@@ -8280,7 +8386,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 256000
     },
     {
       "id": "aliyun-model-studio-cn/stepfun/step-5-preview",
@@ -8310,7 +8417,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1000000
     },
     {
       "id": "aliyun-model-studio-cn/tongyi-intent-detect-v3",
@@ -8339,7 +8447,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 8192
     },
     {
       "id": "aliyun-model-studio-cn/tongyi-xiaomi-analysis-flash",
@@ -8369,7 +8478,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 32768
     },
     {
       "id": "aliyun-model-studio-cn/tongyi-xiaomi-analysis-pro",
@@ -8399,7 +8509,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 32768
     },
     {
       "id": "aliyun-model-studio-cn/unisound/unisound-u2",
@@ -8428,7 +8539,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 163840
     },
     {
       "id": "aliyun-model-studio-cn/vanchin/deepseek-ocr",
@@ -8457,7 +8569,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 8192
     },
     {
       "id": "aliyun-model-studio-cn/vanchin/deepseek-r1",
@@ -8487,7 +8600,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 131072
     },
     {
       "id": "aliyun-model-studio-cn/vanchin/deepseek-v3",
@@ -8517,7 +8631,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 131072
     },
     {
       "id": "aliyun-model-studio-cn/vanchin/deepseek-v3.1-terminus",
@@ -8547,7 +8662,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 131072
     },
     {
       "id": "aliyun-model-studio-cn/vanchin/deepseek-v3.2-think",
@@ -8577,7 +8693,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 131072
     },
     {
       "id": "aliyun-model-studio-cn/vanchin/deepseek-v4-pro",
@@ -8607,7 +8724,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1048576
     },
     {
       "id": "aliyun-model-studio-cn/vanchin/deepseek-v4-pro-0813",
@@ -8637,7 +8755,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1048576
     },
     {
       "id": "aliyun-model-studio-cn/vanchin/deepseek-v4.1-flash",
@@ -8667,7 +8786,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1048576
     },
     {
       "id": "aliyun-model-studio-cn/xiaomi/mimo-v2.6-pro-ultraspeed",
@@ -8728,7 +8848,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1000000
     },
     {
       "id": "ant-ling/Ling-3.1-flash",
@@ -8758,7 +8879,8 @@
           ]
         }
       ],
-      "nativeApi": "openai-completions"
+      "nativeApi": "openai-completions",
+      "contextWindow": 1000000
     },
     {
       "id": "ant-ling/Ling-3.0-flash-VL",
@@ -8788,7 +8910,8 @@
           ]
         }
       ],
-      "nativeApi": "openai-completions"
+      "nativeApi": "openai-completions",
+      "contextWindow": 262144
     },
     {
       "id": "ant-ling/Ling-3.0-flash",
@@ -8818,7 +8941,8 @@
           ]
         }
       ],
-      "nativeApi": "openai-completions"
+      "nativeApi": "openai-completions",
+      "contextWindow": 1000000
     },
     {
       "id": "zhipu-glm-cn/glm-4.6v",
@@ -8862,7 +8986,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 128000
     },
     {
       "id": "zhipu-glm-cn/glm-4.6v-flash",
@@ -8892,7 +9017,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 128000
     },
     {
       "id": "zhipu-glm-cn/glm-4.7-flash",
@@ -8922,7 +9048,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 200000
     },
     {
       "id": "zhipu-glm-cn/glm-5.3-flashx",
@@ -8952,7 +9079,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1000000
     },
     {
       "id": "zhipu-glm-cn/glm-5v-turbo",
@@ -8995,7 +9123,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 200000
     },
     {
       "id": "zhipu-glm-cn/glm-5.4",
@@ -9025,7 +9154,8 @@
           ]
         }
       ],
-      "nativeApi": "openai-completions"
+      "nativeApi": "openai-completions",
+      "contextWindow": 1000000
     },
     {
       "id": "zhipu-glm-global/glm-5.4",
@@ -9055,7 +9185,8 @@
           ]
         }
       ],
-      "nativeApi": "openai-completions"
+      "nativeApi": "openai-completions",
+      "contextWindow": 1000000
     },
     {
       "id": "zhipu-glm-global/glm-5.3-flashx",
@@ -9085,7 +9216,8 @@
           ]
         }
       ],
-      "nativeApi": "openai-completions"
+      "nativeApi": "openai-completions",
+      "contextWindow": 1000000
     },
     {
       "id": "stepfun/step-5",
@@ -9113,7 +9245,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1000000
     },
     {
       "id": "stepfun/step-5-preview",
@@ -9141,7 +9274,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1000000
     },
     {
       "id": "stepfun/step-3.7-flash",
@@ -9169,7 +9303,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 256000
     },
     {
       "id": "stepfun/step-3.5-flash",
@@ -9197,7 +9332,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 256000
     },
     {
       "id": "stepfun/step-3.5-flash-2603",
@@ -9225,7 +9361,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 256000
     },
     {
       "id": "stepfun/step-1o-turbo-vision",
@@ -9253,7 +9390,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 32000
     },
     {
       "id": "stepfun/stepaudio-2.5-realtime",
@@ -9421,7 +9559,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1048576
     },
     {
       "id": "volcengine-api/doubao-seed-2-1-pro-260915",
@@ -9450,7 +9589,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1048576
     },
     {
       "id": "volcengine-api/doubao-seed-2-1-pro-260628",
@@ -9492,7 +9632,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 256000
     },
     {
       "id": "volcengine-api/doubao-seed-2-1-lite-260915",
@@ -9534,7 +9675,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1048576
     },
     {
       "id": "volcengine-api/doubao-seed-2-1-turbo-260628",
@@ -9589,7 +9731,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 256000
     },
     {
       "id": "volcengine-api/doubao-seed-2-0-pro-260215",
@@ -9737,7 +9880,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 256000
     },
     {
       "id": "volcengine-api/doubao-seed-2-0-lite-260428",
@@ -9885,7 +10029,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 256000
     },
     {
       "id": "volcengine-api/doubao-seed-2-0-mini-260428",
@@ -10033,7 +10178,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 256000
     },
     {
       "id": "volcengine-api/doubao-seed-character-260628",
@@ -10078,7 +10224,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 128000
     },
     {
       "id": "volcengine-api/doubao-seed-character-251128",
@@ -10123,7 +10270,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 128000
     },
     {
       "id": "volcengine-api/glm-5-3-flash-260828",
@@ -10152,7 +10300,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1048576
     },
     {
       "id": "volcengine-api/glm-5-2-260617",
@@ -10181,7 +10330,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1048576
     },
     {
       "id": "volcengine-api/kimi-k3-1-pro-261024",
@@ -10210,7 +10360,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1048576
     },
     {
       "id": "volcengine-api/deepseek-v4-pro-ga-260813",
@@ -10252,7 +10403,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1048576
     },
     {
       "id": "volcengine-api/deepseek-v4-flash-ga-260731",
@@ -10281,7 +10433,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1048576
     },
     {
       "id": "tokenrhythm/glm-5.1",
@@ -10309,7 +10462,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 200000
     },
     {
       "id": "tokenrhythm/glm-5.2",
@@ -10338,7 +10492,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1000000
     },
     {
       "id": "tokenrhythm/glm-5.3",
@@ -10406,7 +10561,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1048576
     },
     {
       "id": "tokenrhythm/kimi-k2.6",
@@ -10434,7 +10590,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 256000
     },
     {
       "id": "tokenrhythm/kimi-k3",
@@ -10500,7 +10657,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1000000
     },
     {
       "id": "tokenrhythm/minimax-m2.7",
@@ -10527,7 +10685,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 204800
     },
     {
       "id": "tokenrhythm/minimax-m3.1-flash",
@@ -10556,7 +10715,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1000000
     },
     {
       "id": "tokenrhythm/qwen3.7-max",
@@ -10584,7 +10744,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1000000
     },
     {
       "id": "tokenrhythm/qwen3.8-27b",
@@ -10612,7 +10773,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1000000
     },
     {
       "id": "tokenrhythm/qwen3.8-flash",
@@ -10678,7 +10840,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1000000
     },
     {
       "id": "tokenrhythm/seed-2.1-pro",
@@ -10706,7 +10869,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 262144
     },
     {
       "id": "tokenrhythm/seed-2.1-turbo",
@@ -10734,7 +10898,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 262144
     },
     {
       "id": "aliyun-model-studio-global/qwen3.8-max",
@@ -10764,7 +10929,8 @@
           ]
         }
       ],
-      "sortOrder": 108
+      "sortOrder": 108,
+      "contextWindow": 983616
     },
     {
       "id": "aliyun-model-studio-global/qwen3.8-max-0902",
@@ -10793,7 +10959,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1000000
     },
     {
       "id": "aliyun-model-studio-global/qwen3.7-max",
@@ -10822,7 +10989,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 992000
     },
     {
       "id": "aliyun-model-studio-global/qwen3.7-max-2026-06-08",
@@ -10851,7 +11019,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 992000
     },
     {
       "id": "aliyun-model-studio-global/qwen3.7-max-2026-05-20",
@@ -10880,7 +11049,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 992000
     },
     {
       "id": "aliyun-model-studio-global/qwen3.7-max-preview",
@@ -10909,7 +11079,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 992000
     },
     {
       "id": "aliyun-model-studio-global/qwen3.7-max-2026-05-17",
@@ -10938,7 +11109,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 992000
     },
     {
       "id": "aliyun-model-studio-global/qwen-max",
@@ -10967,7 +11139,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 32768
     },
     {
       "id": "aliyun-model-studio-global/qwen3.7-plus-2026-05-26",
@@ -11010,7 +11183,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 991808
     },
     {
       "id": "aliyun-model-studio-global/qwen3.6-plus-2026-04-02",
@@ -11053,7 +11227,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 991808
     },
     {
       "id": "aliyun-model-studio-global/qwen3.5-plus",
@@ -11096,7 +11271,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1000000
     },
     {
       "id": "aliyun-model-studio-global/qwen3.5-plus-2026-04-20",
@@ -11139,7 +11315,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1000000
     },
     {
       "id": "aliyun-model-studio-global/qwen3.5-plus-2026-02-15",
@@ -11182,7 +11359,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1000000
     },
     {
       "id": "aliyun-model-studio-global/qwen3.7-flash-2026-07-15",
@@ -11239,7 +11417,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 991808
     },
     {
       "id": "aliyun-model-studio-global/qwen3.6-flash-2026-04-16",
@@ -11282,7 +11461,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 991808
     },
     {
       "id": "aliyun-model-studio-global/qwen3.5-flash",
@@ -11311,7 +11491,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1000000
     },
     {
       "id": "aliyun-model-studio-global/qwen3.5-flash-2026-02-23",
@@ -11340,7 +11521,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1000000
     },
     {
       "id": "aliyun-model-studio-global/qwen-flash",
@@ -11383,7 +11565,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1000000
     },
     {
       "id": "aliyun-model-studio-global/qwen-flash-2025-07-28",
@@ -11426,7 +11609,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1000000
     },
     {
       "id": "aliyun-model-studio-global/qwen3.8-omni-flash",
@@ -11456,7 +11640,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1000000
     },
     {
       "id": "aliyun-model-studio-global/qwen3-vl-plus",
@@ -11513,7 +11698,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 262144
     },
     {
       "id": "aliyun-model-studio-global/qwen-vl-ocr",
@@ -11542,7 +11728,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 38192
     },
     {
       "id": "aliyun-model-studio-global/qwen-vl-ocr-2025-11-20",
@@ -11571,7 +11758,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 38192
     },
     {
       "id": "aliyun-model-studio-global/qwen3-coder-flash",
@@ -11642,7 +11830,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1000000
     },
     {
       "id": "aliyun-model-studio-global/qwen3-coder-flash-2025-07-28",
@@ -11713,7 +11902,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1000000
     },
     {
       "id": "aliyun-model-studio-global/qwen4-35b-a3b",
@@ -11780,7 +11970,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1000000
     },
     {
       "id": "aliyun-model-studio-global/qwen3.8-27b",
@@ -11809,7 +12000,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 991808
     },
     {
       "id": "aliyun-model-studio-global/qwen3.6-35b-a3b",
@@ -11838,7 +12030,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 256000
     },
     {
       "id": "aliyun-model-studio-global/qwen3.6-27b",
@@ -11867,7 +12060,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 256000
     },
     {
       "id": "aliyun-model-studio-global/qwen3.5-397b-a17b",
@@ -11896,7 +12090,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 262144
     },
     {
       "id": "aliyun-model-studio-global/qwen3.5-122b-a10b",
@@ -11925,7 +12120,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 262144
     },
     {
       "id": "aliyun-model-studio-global/qwen3.5-27b",
@@ -11954,7 +12150,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 262144
     },
     {
       "id": "aliyun-model-studio-global/qwen3.5-35b-a3b",
@@ -11983,7 +12180,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 262144
     },
     {
       "id": "aliyun-model-studio-global/deepseek-v4.1-flash-1017",
@@ -12012,7 +12210,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1048576
     },
     {
       "id": "aliyun-model-studio-global/deepseek-v4.1-flash",
@@ -12041,7 +12240,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1048576
     },
     {
       "id": "aliyun-model-studio-global/deepseek-v4-pro",
@@ -12109,7 +12309,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1048576
     },
     {
       "id": "aliyun-model-studio-global/deepseek-v4-flash-0731",
@@ -12138,7 +12339,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1048576
     },
     {
       "id": "aliyun-model-studio-global/kimi-k3.1-pro",
@@ -12319,7 +12521,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1000000
     },
     {
       "id": "aliyun-model-studio-global/glm-5.2-fast-preview",
@@ -12348,7 +12551,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1000000
     },
     {
       "id": "aliyun-model-studio-global/glm-5.3-prime",
@@ -12377,7 +12581,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1000000
     },
     {
       "id": "aliyun-model-studio-global/glm-5.1",
@@ -12406,7 +12611,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 200000
     },
     {
       "id": "aliyun-model-studio-global/ZHIPU/GLM-5.3",
@@ -12435,7 +12641,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1000000
     },
     {
       "id": "aliyun-model-studio-global/ZHIPU/GLM-5.2",
@@ -12464,7 +12671,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1000000
     },
     {
       "id": "aliyun-model-studio-global/mindlab/macaron-v1-tall",
@@ -12493,7 +12701,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 262144
     },
     {
       "id": "aliyun-model-studio-global/mindlab/macaron-v1.1-venti",
@@ -12522,7 +12731,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1000000
     },
     {
       "id": "aliyun-model-studio-global/mindlab/macaron-v1.1-coding-venti",
@@ -12551,7 +12761,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1000000
     },
     {
       "id": "aliyun-model-studio-global/mindlab/macaron-v1.1-venti-pro",
@@ -12580,7 +12791,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1000000
     },
     {
       "id": "iflytek-maas/spark-x2.6-4b",
@@ -12609,7 +12821,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1000000
     },
     {
       "id": "iflytek-maas/spark-x2.6-1.7b",
@@ -12638,7 +12851,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1000000
     },
     {
       "id": "iflytek-maas/spark-x2.5-4b",
@@ -12667,7 +12881,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1000000
     },
     {
       "id": "iflytek-maas/spark-x2.5-1.7b",
@@ -12696,7 +12911,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1000000
     },
     {
       "id": "iflytek-maas/xopglm53",
@@ -12726,7 +12942,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1000000
     },
     {
       "id": "iflytek-maas/xopdeepseekv4pro0813",
@@ -12756,7 +12973,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1000000
     },
     {
       "id": "iflytek-maas/xopdeepseekv4flash0731",
@@ -12786,7 +13004,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1000000
     },
     {
       "id": "iflytek-maas/xopkimik27code",
@@ -12815,7 +13034,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 262144
     },
     {
       "id": "iflytek-maas/xopglm52",
@@ -12845,7 +13065,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1000000
     },
     {
       "id": "iflytek-maas/xopkimik26",
@@ -12875,7 +13096,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 262144
     },
     {
       "id": "iflytek-maas/xopqwen36v35b",
@@ -12904,7 +13126,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 131072
     },
     {
       "id": "iflytek-maas/xophunyuan7bmt",
@@ -12933,7 +13156,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 32768
     },
     {
       "id": "iflytek-maas/xoppaddleocrv16",
@@ -12962,7 +13186,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 32768
     },
     {
       "id": "iflytek-maas/xsparkx2flash",
@@ -12991,7 +13216,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1000000
     },
     {
       "id": "iflytek-maas/xopglm51",
@@ -13021,7 +13247,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 200000
     },
     {
       "id": "iflytek-maas/xop35qwen2b",
@@ -13050,7 +13277,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 262144
     },
     {
       "id": "iflytek-maas/xopqwen35397b",
@@ -13079,7 +13307,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 262144
     },
     {
       "id": "iflytek-maas/xminimaxm25",
@@ -13108,7 +13337,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 204800
     },
     {
       "id": "iflytek-maas/xopglm5",
@@ -13138,7 +13368,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 200000
     },
     {
       "id": "iflytek-maas/xopkimik25",
@@ -13167,7 +13398,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 131072
     },
     {
       "id": "iflytek-maas/xopglmv47flash",
@@ -13196,7 +13428,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 200000
     },
     {
       "id": "iflytek-maas/xop3qwen32bvl",
@@ -13225,7 +13458,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 32768
     },
     {
       "id": "iflytek-maas/xopdeepseekocr",
@@ -13254,7 +13488,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 8192
     },
     {
       "id": "iflytek-maas/xophunyuanocr",
@@ -13283,7 +13518,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 32768
     },
     {
       "id": "iflytek-maas/xop3qwen80bnext",
@@ -13312,7 +13548,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 262144
     },
     {
       "id": "iflytek-maas/xop3qwen235b2507",
@@ -13341,7 +13578,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 65536
     },
     {
       "id": "iflytek-maas/xop3qwen30b",
@@ -13370,7 +13608,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 32768
     },
     {
       "id": "iflytek-maas/xop3qwen32b",
@@ -13399,7 +13638,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 32768
     },
     {
       "id": "iflytek-maas/xdeepseekr1qwen32b",
@@ -13428,7 +13668,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 8192
     },
     {
       "id": "iflytek-maas/xop3qwen0b6",
@@ -13457,7 +13698,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 32768
     },
     {
       "id": "iflytek-maas/xop3qwen4b",
@@ -13486,7 +13728,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 16384
     },
     {
       "id": "iflytek-maas/xqwen257bchat",
@@ -13515,7 +13758,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 32768
     },
     {
       "id": "iflytek-maas/xop3qwen14b",
@@ -13544,7 +13788,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 16384
     },
     {
       "id": "iflytek-maas/xop3qwen8b",
@@ -13573,7 +13818,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 16384
     },
     {
       "id": "iflytek-maas/xsqwenv2s1b5c",
@@ -13602,7 +13848,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 8192
     },
     {
       "id": "iflytek-maas/xsqwenv2s0b5c",
@@ -13631,7 +13878,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 8192
     },
     {
       "id": "iflytek-maas/xqwen14bchat",
@@ -13660,7 +13908,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 8192
     },
     {
       "id": "siliconflow-global/deepseek-ai/DeepSeek-V4.1-Flash-1017",
@@ -13690,7 +13939,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1048576
     },
     {
       "id": "siliconflow-global/deepseek-ai/DeepSeek-V4.1-Flash",
@@ -13720,7 +13970,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1048576
     },
     {
       "id": "siliconflow-global/deepseek-ai/DeepSeek-V4-Flash-Vision-Exp",
@@ -13750,7 +14001,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1048576
     },
     {
       "id": "siliconflow-global/deepseek-ai/DeepSeek-V4-Pro-0813",
@@ -13780,7 +14032,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1048576
     },
     {
       "id": "siliconflow-global/deepseek-ai/DeepSeek-V4-Flash-0731",
@@ -13810,7 +14063,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1048576
     },
     {
       "id": "siliconflow-global/Qwen/Qwen3.8-2.4T-A95B",
@@ -13840,7 +14094,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1048576
     },
     {
       "id": "siliconflow-global/Qwen/Qwen3.8-27B",
@@ -13870,7 +14125,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 262144
     },
     {
       "id": "siliconflow-global/Qwen/Qwen3.6-27B",
@@ -13899,7 +14155,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 262144
     },
     {
       "id": "siliconflow-global/Qwen/Qwen3.6-35B-A3B",
@@ -13929,7 +14186,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 262144
     },
     {
       "id": "siliconflow-global/Qwen/Qwen3.5-9B",
@@ -13958,7 +14216,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 262144
     },
     {
       "id": "siliconflow-global/zai-org/GLM-5.3",
@@ -13988,7 +14247,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1048576
     },
     {
       "id": "siliconflow-global/zai-org/GLM-5.3-Flash",
@@ -14018,7 +14278,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1048576
     },
     {
       "id": "siliconflow-global/zai-org/GLM-5.2",
@@ -14048,7 +14309,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1048576
     },
     {
       "id": "siliconflow-global/zai-org/GLM-5.1",
@@ -14078,7 +14340,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 204800
     },
     {
       "id": "siliconflow-global/zai-org/GLM-5",
@@ -14108,7 +14371,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 204800
     },
     {
       "id": "siliconflow-global/moonshotai/Kimi-K2.5",
@@ -14138,7 +14402,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 262144
     },
     {
       "id": "siliconflow-global/moonshotai/Kimi-K2.6",
@@ -14168,7 +14433,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 262144
     },
     {
       "id": "siliconflow-global/moonshotai/Kimi-K2.7-Code",
@@ -14198,7 +14464,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 262144
     },
     {
       "id": "siliconflow-global/moonshotai/Kimi-K3",
@@ -14228,7 +14495,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1048576
     },
     {
       "id": "siliconflow-global/moonshotai/Kimi-K3.1-Pro",
@@ -14258,7 +14526,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1048576
     },
     {
       "id": "siliconflow-global/MiniMaxAI/MiniMax-M3",
@@ -14288,7 +14557,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1048576
     },
     {
       "id": "siliconflow-global/MiniMaxAI/MiniMax-M3.1-Flash",
@@ -14318,7 +14588,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1048576
     },
     {
       "id": "siliconflow-global/openai/gpt-oss-120b",
@@ -14347,7 +14618,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 131072
     },
     {
       "id": "siliconflow-global/openai/gpt-oss-20b",
@@ -14376,7 +14648,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 131072
     },
     {
       "id": "siliconflow-global/google/gemma-4-26B-A4B-it",
@@ -14406,7 +14679,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 262144
     },
     {
       "id": "siliconflow-global/google/gemma-4-31B-it",
@@ -14436,7 +14710,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 262144
     },
     {
       "id": "siliconflow-global/tencent/Hunyuan-A13B-Instruct",
@@ -14465,7 +14740,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 131072
     },
     {
       "id": "siliconflow-global/tencent/Hy3",
@@ -14495,7 +14771,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 262144
     },
     {
       "id": "siliconflow-global/tencent/Hy4-preview",
@@ -14525,7 +14802,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1048576
     },
     {
       "id": "ollama-cloud/beam",
@@ -14555,7 +14833,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1000000
     },
     {
       "id": "ollama-cloud/deepseek-v4.1-flash",
@@ -14585,7 +14864,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1048576
     },
     {
       "id": "ollama-cloud/deepseek-v4.1-flash:1017",
@@ -14615,7 +14895,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1048576
     },
     {
       "id": "ollama-cloud/deepseek-v4-pro:0813",
@@ -14645,7 +14926,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1048576
     },
     {
       "id": "ollama-cloud/ergo",
@@ -14675,7 +14957,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1000000
     },
     {
       "id": "ollama-cloud/gemma4:31b",
@@ -14705,7 +14988,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 131072
     },
     {
       "id": "ollama-cloud/glm-5.4",
@@ -14735,7 +15019,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1000000
     },
     {
       "id": "ollama-cloud/glm-5.3",
@@ -14845,7 +15130,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1000000
     },
     {
       "id": "ollama-cloud/gpt-oss:120b",
@@ -14875,7 +15161,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 131072
     },
     {
       "id": "ollama-cloud/gpt-oss:20b",
@@ -14905,7 +15192,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 131072
     },
     {
       "id": "ollama-cloud/hy4",
@@ -14935,7 +15223,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1000000
     },
     {
       "id": "ollama-cloud/inkling-2-small",
@@ -14965,7 +15254,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1000000
     },
     {
       "id": "ollama-cloud/kimi-k3.1-pro",
@@ -15110,7 +15400,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 262144
     },
     {
       "id": "ollama-cloud/mimo-v2.6-flash",
@@ -15214,7 +15505,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1000000
     },
     {
       "id": "ollama-cloud/minimax-m3",
@@ -15244,7 +15536,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1000000
     },
     {
       "id": "ollama-cloud/mistral-large-4",
@@ -15274,7 +15567,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1000000
     },
     {
       "id": "ollama-cloud/muse-spark-open",
@@ -15304,7 +15598,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1000000
     },
     {
       "id": "ollama-cloud/nemotron-3-super",
@@ -15334,7 +15629,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 262144
     },
     {
       "id": "ollama-cloud/nemotron-3-ultra",
@@ -15364,7 +15660,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 262144
     },
     {
       "id": "longcat/LongCat-2.5",
@@ -15394,7 +15691,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1048576
     },
     {
       "id": "longcat/LongCat-2.0",
@@ -15424,7 +15722,8 @@
             }
           ]
         }
-      ]
+      ],
+      "contextWindow": 1048576
     },
     {
       "id": "ant-ling/Ling-3.2-air",
@@ -15439,7 +15738,8 @@
             "codex"
           ]
         }
-      ]
+      ],
+      "contextWindow": 1000000
     },
     {
       "id": "siliconflow-cn/deepseek-ai/DeepSeek-V4.1-Flash",
@@ -15454,7 +15754,8 @@
             "codex"
           ]
         }
-      ]
+      ],
+      "contextWindow": 1048576
     },
     {
       "id": "iflytek-maas/spark-x2.6-preview",
@@ -23262,14 +23563,16 @@
       "id": "qwen/qwen3.5-4b",
       "aliases": [],
       "defaults": {
-        "name": "Qwen3.5 4B"
+        "name": "Qwen3.5 4B",
+        "contextWindow": 262144
       }
     },
     {
       "id": "qwen/qwen3.5-9b",
       "aliases": [],
       "defaults": {
-        "name": "Qwen3.5 9B"
+        "name": "Qwen3.5 9B",
+        "contextWindow": 262144
       }
     },
     {
@@ -23290,7 +23593,8 @@
       "id": "nvidia/nemotron-3.5-lightning",
       "aliases": [],
       "defaults": {
-        "name": "Nemotron 3.5 Lightning 30B"
+        "name": "Nemotron 3.5 Lightning 30B",
+        "contextWindow": 262144
       }
     },
     {
@@ -24774,7 +25078,8 @@
         "spark-x2.6"
       ],
       "defaults": {
-        "name": "Spark X2.6"
+        "name": "Spark X2.6",
+        "contextWindow": 1000000
       },
       "referencePriceGroups": [
         {
@@ -28364,6 +28669,7 @@
       "aliyun-model-studio-cn",
       "aliyun-model-studio-global",
       "antigravity",
+      "builditomi",
       "command-code",
       "google-gemini-api",
       "hinoki",
@@ -28380,6 +28686,7 @@
       "open-design",
       "openhubs",
       "openrouter",
+      "quicksilverpro",
       "siliconflow-cn",
       "siliconflow-global",
       "stepfun-plan-cn",
