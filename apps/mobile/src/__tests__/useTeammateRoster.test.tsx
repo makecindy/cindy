@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 const h = vi.hoisted(() => ({
   auth: { user: { id: 'owner' }, accountGeneration: 1 }, revoked: new Set<string>(),
   snapshot: vi.fn(),
-  app: { state: 'active' as 'active' | 'background', listeners: new Set<(state: 'active' | 'background') => void>() },
+  app: { state: 'active' as 'active' | 'inactive' | 'background', listeners: new Set<(state: 'active' | 'inactive' | 'background') => void>() },
   translation: { t: (key: string) => key, i18n: { language: 'en' } },
   link: { status: 'online', connectionEpoch: 1, presenceVersion: 1, availabilityVersion: 1, invoke: vi.fn(), openLink: vi.fn(), readDeviceList: vi.fn() },
   list: {
@@ -22,7 +22,7 @@ const h = vi.hoisted(() => ({
 vi.mock('react-native', () => ({ AppState: { get currentState() { return h.app.state; }, addEventListener: () => ({ remove() {} }) } }));
 vi.mock('@/platform/appForegroundState', () => ({
   getEffectiveAppState: () => h.app.state,
-  subscribeAppForegroundState: (listener: (state: 'active' | 'background') => void) => {
+  subscribeAppForegroundState: (listener: (state: 'active' | 'inactive' | 'background') => void) => {
     h.app.listeners.add(listener);
     return { remove: () => h.app.listeners.delete(listener) };
   },
@@ -699,11 +699,23 @@ it('keeps a newly discovered host pending via list layer even after provisional 
   expect(result.isHostPending(absentMac)).toBe(false);
 
   listPendingHosts.add('main-mac');
+  let resolveMainManifest!: (value: unknown) => void;
+  h.link.invoke.mockImplementation((device) => device === 'main-mac'
+    ? new Promise(resolve => { resolveMainManifest = resolve; })
+    : Promise.resolve({ protocolVersion: 1, collections: [] }));
   h.link.readDeviceList.mockResolvedValue({
     devices: [{ device: { deviceId: 'main-mac', name: 'Main Mac' }, canOpen: true, state: 'online' }],
     partial: true,
   });
   await act(async () => vi.advanceTimersByTimeAsync(8_000));
+  expect(result.targets).toEqual([]);
+  expect(result.isHostPending(mainMac)).toBe(true);
+  expect(result.isHostPending(absentMac)).toBe(false);
+
+  await act(async () => resolveMainManifest({
+    protocolVersion: 1,
+    collections: [{ id: 'teammates', title: 'Buddies', resourceKind: 'bot', placement: 'home-scope' }],
+  }));
   expect(result.targets.map(target => target.deviceId)).toEqual(['main-mac']);
   expect(result.isHostPending(mainMac)).toBe(true);
   expect(result.isHostPending(absentMac)).toBe(false);
@@ -714,6 +726,37 @@ it('keeps a newly discovered host pending via list layer even after provisional 
   expect(result.isOnline(mainMac)).toBe(true);
   expect(result.isHostPending(mainMac)).toBe(false);
   expect(result.isHostPending(absentMac)).toBe(false);
+});
+
+it('pauses recovery deadlines during inactive intervals and resumes cleanly on active return', async () => {
+  vi.useFakeTimers();
+  const host = { deviceId: 'old', deviceName: 'Old' };
+  h.list.isOnline.mockReturnValue(false);
+  h.list.isHostPending.mockReturnValue(false);
+  h.link.readDeviceList.mockResolvedValue({
+    devices: [{ device: { deviceId: 'old', name: 'Old' }, canOpen: true, state: 'online' }],
+  });
+  h.link.invoke.mockRejectedValue(new Error('[DEVICE_UNRESPONSIVE] fast fail'));
+
+  await render();
+  expect(result.isHostPending(host)).toBe(true);
+
+  await act(async () => {
+    h.app.state = 'inactive';
+    h.app.listeners.forEach(listener => listener('inactive'));
+  });
+  await act(async () => vi.advanceTimersByTimeAsync(REMOTE_RESOURCE_RECOVERY_PENDING_MS * 2));
+
+  let finishResumeRead!: (value: unknown) => void;
+  h.link.readDeviceList.mockImplementation(() => new Promise(resolve => { finishResumeRead = resolve; }));
+  await act(async () => {
+    h.app.state = 'active';
+    h.app.listeners.forEach(listener => listener('active'));
+  });
+  expect(result.isHostPending(host)).toBe(true);
+
+  await act(async () => finishResumeRead({ devices: [] }));
+  expect(result.isHostPending(host)).toBe(false);
 });
 
 it('does not re-probe a host with a non-retryable manifest error while another host auto-retries', async () => {

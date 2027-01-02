@@ -90,7 +90,7 @@ export function useRemoteResourceList(collectionId: string, rawTargets: readonly
     ? readRemoteCollectionCache(owner, collectionId) : peekRemoteResourceSnapshot(user?.id ?? '')?.items[collectionId] ?? [];
   const [hydrated, setHydrated] = useState('');
   const [foregroundWindow, setForegroundWindow] = useState(() => ({
-    backgrounded: getEffectiveAppState() === 'background', generation: 0,
+    backgrounded: getEffectiveAppState() !== 'active', generation: 0,
   }));
   const [state, setState] = useState<{
     binding: string; items: HostedRemoteCollectionItem[]; replies: Record<string, number>;
@@ -335,11 +335,11 @@ export function useRemoteResourceList(collectionId: string, rawTargets: readonly
       }
     });
     const app = subscribeAppForegroundState(next => {
-      if (next !== 'active') changes.current++;
-      if (next === 'background') {
+      if (next !== 'active') {
+        changes.current++;
         setForegroundWindow(current => current.backgrounded
           ? current : { backgrounded: true, generation: current.generation + 1 });
-      } else if (next === 'active') {
+      } else {
         setForegroundWindow(current => current.backgrounded ? { ...current, backgrounded: false } : current);
       }
     });

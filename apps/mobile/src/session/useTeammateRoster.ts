@@ -42,21 +42,23 @@ export function useTeammateRoster(enabled = true) {
   const validatedHosts = useRef<{ key: string; at: Map<string, { at: number; epoch: number }> }>({ key: '', at: new Map() });
   const nonRetryableHosts = useRef<{ key: string; epochs: Map<string, number> }>({ key: '', epochs: new Map() });
   const foregroundWindowRef = useRef({
-    backgrounded: getEffectiveAppState() === 'background', generation: 0,
+    backgrounded: getEffectiveAppState() !== 'active', generation: 0,
   });
   const [foregroundWindow, setForegroundWindow] = useState(() => foregroundWindowRef.current);
   useEffect(() => {
     const app = subscribeAppForegroundState((next) => {
-      if (next === 'background') {
+      if (next !== 'active') {
         validatedDiscovery.current = null;
-        validatedHosts.current = { key: '', at: new Map() };
-        nonRetryableHosts.current = { key: '', epochs: new Map() };
+        if (next === 'background') {
+          validatedHosts.current = { key: '', at: new Map() };
+          nonRetryableHosts.current = { key: '', epochs: new Map() };
+        }
         if (!foregroundWindowRef.current.backgrounded) {
           const updated = { backgrounded: true, generation: foregroundWindowRef.current.generation + 1 };
           foregroundWindowRef.current = updated;
           setForegroundWindow(updated);
         }
-      } else if (next === 'active') {
+      } else {
         if (foregroundWindowRef.current.backgrounded) {
           const updated = { backgrounded: false, generation: foregroundWindowRef.current.generation };
           foregroundWindowRef.current = updated;
@@ -117,7 +119,7 @@ export function useTeammateRoster(enabled = true) {
     }
     const publish = (home: RemoteHomeCollection[], capabilities?: {
       createTargets: RemoteResourceHostTarget[]; groupTargets: RemoteResourceHostTarget[];
-    }) => {
+    }, answeredDeviceId?: string) => {
       if (!current()) return;
       const targets = home.find(collection => collection.id === TEAMMATE_COLLECTION_ID && collection.resourceKind === 'bot')?.targets ?? NO_TARGETS;
       lastCollections.current = { binding, home };
@@ -126,7 +128,11 @@ export function useTeammateRoster(enabled = true) {
         lastGroupTargets.current = { binding, targets: capabilities.groupTargets };
       }
       const filtered = targets.filter(host => !revoked.has(host.deviceId));
-      setDiscovery(old => ({ ...old, binding, ready: true, loading: true, settled: old.binding === binding && old.settled,
+      setDiscovery(old => ({ ...old, binding, ready: true, loading: true,
+        loadingHosts: answeredDeviceId && old.loadingHosts?.has(answeredDeviceId)
+          ? new Set([...old.loadingHosts].filter(id => id !== answeredDeviceId))
+          : old.loadingHosts,
+        settled: old.binding === binding && old.settled,
         createTargets: capabilities?.createTargets ?? (old.binding === binding ? old.createTargets : NO_TARGETS),
         groupTargets: capabilities && (old.binding !== binding || JSON.stringify(old.groupTargets) !== JSON.stringify(capabilities.groupTargets))
           ? capabilities.groupTargets : old.binding === binding ? old.groupTargets : NO_TARGETS,
@@ -189,6 +195,16 @@ export function useTeammateRoster(enabled = true) {
       const creating = new Set([...previousCreateIds].filter(reuseValidatedTarget));
       const selected = targets.map(target => skipTargetProbe(target.deviceId)
         ? { ...target, offline: true } : target);
+      const probingHosts = selected.filter(target => !target.offline).map(target => target.deviceId);
+      if (isRetryRun && probingHosts.length) {
+        setDiscovery((old) => {
+          if (!old.loading || old.loadingHosts === null) return old;
+          if (probingHosts.every(deviceId => old.loadingHosts!.has(deviceId))) return old;
+          const nextLoadingHosts = new Set(old.loadingHosts);
+          for (const deviceId of probingHosts) nextLoadingHosts.add(deviceId);
+          return { ...old, loadingHosts: nextLoadingHosts };
+        });
+      }
       const answered = new Set<string>();
       const advertisingGroups = new Set(previousGroupTargets.map(host => host.deviceId));
       collections = await discoverRemoteHomeCollections(async <T,>(deviceId: string, channel: string, args?: unknown[]) => {
@@ -231,7 +247,7 @@ export function useTeammateRoster(enabled = true) {
           createTargets: targets.filter(host => creating.has(host.deviceId)
             || (!answered.has(host.deviceId) && previousCreateIds.has(host.deviceId))),
           groupTargets,
-        });
+        }, deviceId);
         if (validatedHosts.current.key === baseDiscoveryKey) {
           validatedHosts.current.at.set(deviceId, { at: Date.now(), epoch: hostEpoch(deviceId) });
         }
