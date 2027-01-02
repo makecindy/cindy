@@ -2,9 +2,11 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { StrictMode } from 'react';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, useLocation } from 'react-router-dom';
 
 import { DEFAULT_PEER_INBOX_PREFERENCES, type PeerInboxActionResult, type PeerInboxSnapshot } from '@/../shared/peerInbox';
+import { NEW_MAKER_DRAFT_KEY } from '@/features/cc-agent/newMakerDraftKeys';
+import { clearDraft, getDraft, plainTextToTiptapDoc, saveDraft } from '@/lib/composerDraftStore';
 import { PeerInboxPeople } from '../PeerInboxPeople';
 
 const h = vi.hoisted(() => ({ action: vi.fn(), cards: [] as Array<(result: PeerInboxActionResult<{ token: string }>) => void> }));
@@ -123,4 +125,65 @@ it('ignores a late card response after the owner view is remounted', async () =>
   });
   expect(await screen.findByText('TOKEN-B')).toBeTruthy();
   expect(screen.queryByText('TOKEN-A')).toBeNull();
+});
+
+it('preserves existing unsent new-task text, attachments, and workspace when starting a peer message', () => {
+  clearDraft(NEW_MAKER_DRAFT_KEY);
+  const existingAttachment = {
+    id: 'att-1',
+    name: 'spec.md',
+    ext: '.md',
+    category: 'text' as const,
+    mimeType: 'text/markdown',
+    path: '/tmp/spec.md',
+    size: 128,
+  };
+  saveDraft(NEW_MAKER_DRAFT_KEY, {
+    text: plainTextToTiptapDoc('未发送的草稿'),
+    attachments: [existingAttachment],
+  });
+
+  let latestLocation: { pathname: string; state: unknown } | null = null;
+  function LocationSpy() {
+    const location = useLocation();
+    latestLocation = { pathname: location.pathname, state: location.state };
+    return null;
+  }
+
+  const withFriend: PeerInboxSnapshot = {
+    ...snapshot,
+    contacts: [{
+      id: '00000000-0000-4000-8000-000000000002',
+      name: 'Alice',
+      relation: 'accepted',
+      receiving: true,
+      createdAt: '2026-01-01T00:00:00.000Z',
+    }],
+  };
+
+  try {
+    render(
+      <MemoryRouter>
+        <PeerInboxPeople snapshot={withFriend} onBack={() => undefined} />
+        <LocationSpy />
+      </MemoryRouter>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'peerInbox.people.send' }));
+
+    const next = getDraft(NEW_MAKER_DRAFT_KEY);
+    expect(next?.attachments).toEqual([existingAttachment]);
+    expect(JSON.stringify(next?.text)).toContain('未发送的草稿');
+    expect(JSON.stringify(next?.text)).toContain('peerInbox.people.sendDraft');
+    expect(latestLocation).toMatchObject({
+      pathname: '/cc-agent/new',
+      state: {
+        workspaceTargetRequest: {
+          preserveWorkspaceIfSameDevice: true,
+        },
+      },
+    });
+  } finally {
+    clearDraft(NEW_MAKER_DRAFT_KEY);
+  }
 });
