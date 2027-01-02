@@ -2,7 +2,8 @@ import type { RemoteCredentialHost } from './credentialHost';
 
 export const REMOTE_UNLOCK_NOTES = Object.freeze([
   'The signed unlock helper only answers the Cindy app, so after the switch Host passes each unlock message to the attached window. The password stays encrypted between the viewer and the helper; Host and the window only carry it.',
-  'Host decides which devices may ask. The window only answers for the account it is signed in to, and ends every unlock when Host withdraws a device or the connection closes.',
+  'Host decides which devices may ask. The window only answers for the account it is signed in to, and ends the unlocks of a device that Host withdraws, or every unlock when the connection closes.',
+  'Ending one device cancels only what that device still has waiting. Devices share the start of the helper and its session checks, so a check that began before a device ended no longer counts for that device, but still counts for the others.',
 ]);
 
 export const REMOTE_UNLOCK_METHOD = 'remoteDesktop.unlock';
@@ -22,7 +23,7 @@ export async function answerCredentialRequest(
   if (version === 1 && kind === 'prepare') {
     const identity = helper.currentIdentity?.();
     if (!identity) throw new Error('CREDENTIAL_INVALID_IDENTITY');
-    const descriptor = await helper.configure(identity.realm, identity.membership, identity.authDevice);
+    const descriptor = await helper.configure(identity.realm, identity.membership, identity.authDevice, '', peer);
     return { version: 1, ready: true, descriptor };
   }
   return helper.request(peer, value, execute);

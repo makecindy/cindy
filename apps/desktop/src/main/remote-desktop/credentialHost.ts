@@ -123,6 +123,7 @@ export class RemoteCredentialHost {
   private polling: Promise<void> | null = null;
   private authorizations = new Set<Promise<unknown>>();
   private epoch = 0;
+  private closes = new Map<unknown, number>();
   private configuredOwner = '';
   private configuredRealm: 'global' | 'cn' | null = null;
   currentIdentity:
@@ -164,6 +165,7 @@ export class RemoteCredentialHost {
     membership: string,
     authDevice: string,
     token = '',
+    peer?: string,
   ): Promise<string> {
     const owner = JSON.stringify([realm, membership, authDevice]);
     if (owner !== this.configuredOwner) {
@@ -171,7 +173,7 @@ export class RemoteCredentialHost {
       this.configuredOwner = owner;
     }
     this.configuredRealm = realm;
-    const result = await this.authorizeCall('configure', { realm, membership, authDevice, token });
+    const result = await this.authorizeCall('configure', { realm, membership, authDevice, token }, peer);
     if (typeof result !== 'string') throw new Error('CREDENTIAL_INVALID_IDENTITY');
     return result;
   }
@@ -203,7 +205,7 @@ export class RemoteCredentialHost {
       handle: request.handle,
       ciphertext: request.ciphertext,
     })) as Record<string, unknown>;
-    await this.refresh(true);
+    await this.refresh(true, peer);
     if (received.kind === 'closed') return { closed: true };
     if (received.kind === 'reply' && typeof received.ciphertext === 'string')
       return { ciphertext: received.ciphertext };
@@ -238,10 +240,10 @@ export class RemoteCredentialHost {
     return { ciphertext };
   }
   async close(peer: string): Promise<void> {
-    this.epoch += 1;
+    this.closes.set(peer, (this.closes.get(peer) ?? 0) + 1);
     delete this.sessions[peer];
     this.updatePolling();
-    if (this.child) await this.call('close', { peer });
+    if (this.child) await this.call('close', { peer }, undefined, this.cancellation());
   }
   async closeAll(): Promise<void> {
     this.epoch += 1;
@@ -284,13 +286,22 @@ export class RemoteCredentialHost {
       }, 1000);
     }
   }
-  private async refresh(afterCommand = false): Promise<void> {
+  private cancellation(peer?: unknown): () => void {
     const epoch = this.epoch;
+    const closes = this.closes.get(peer);
+    return () => {
+      if (this.epoch !== epoch || this.closes.get(peer) !== closes) throw new Error('CREDENTIAL_CANCELLED');
+    };
+  }
+  private async refresh(afterCommand = false, peer?: string): Promise<void> {
+    const epoch = this.epoch;
+    const throwIfCancelled = this.cancellation(peer);
     while (this.authorizations.size || this.polling) {
       if (!afterCommand) return;
       await Promise.allSettled([...this.authorizations, this.polling]);
-      if (this.epoch !== epoch) throw new Error('CREDENTIAL_CANCELLED');
+      throwIfCancelled();
     }
+    const closes = new Map(this.closes);
     const refresh = (async () => {
       if (this.currentIdentity) {
         const identity = this.currentIdentity();
@@ -305,7 +316,8 @@ export class RemoteCredentialHost {
         Object.values(result).some((v) => typeof v !== 'string')
       )
         throw new Error('CREDENTIAL_INVALID_MESSAGE');
-      this.sessions = result as Record<string, string>;
+      this.sessions = Object.fromEntries(Object.entries(result as Record<string, string>)
+        .filter(([id]) => this.closes.get(id) === closes.get(id)));
       this.validUntil = performance.now() + 2500;
       this.updatePolling();
     })();
@@ -383,12 +395,13 @@ export class RemoteCredentialHost {
   private async authorizeCall(
     method: 'configure' | 'begin',
     args: Record<string, unknown>,
+    peer = args.peer,
   ): Promise<unknown> {
-    const epoch = this.epoch;
+    const throwIfCancelled = this.cancellation(peer);
     const authorization = (async () => {
       await this.polling;
-      if (epoch !== this.epoch) throw new Error('CREDENTIAL_CANCELLED');
-      return this.call(method, args, 50_000);
+      throwIfCancelled();
+      return this.call(method, args, 50_000, throwIfCancelled);
     })();
     this.authorizations.add(authorization);
     try {
@@ -401,13 +414,13 @@ export class RemoteCredentialHost {
     method: string,
     args: Record<string, unknown> = {},
     timeout = 35_000,
+    throwIfCancelled = this.cancellation(args.peer),
   ): Promise<unknown> {
     if (process.platform !== 'darwin' && process.platform !== 'linux')
       throw new Error('CREDENTIAL_UNAVAILABLE');
-    const epoch = this.epoch;
     await this.start();
     const child = this.child;
-    if (epoch !== this.epoch) throw new Error('CREDENTIAL_CANCELLED');
+    throwIfCancelled();
     if (!child || this.pending.size >= 128) throw new Error('CREDENTIAL_UNAVAILABLE');
     const id = randomUUID();
     return new Promise((resolve, reject) => {
