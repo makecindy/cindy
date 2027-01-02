@@ -132,6 +132,7 @@ export const mediaHandlers: AppActionHandlers<typeof mediaActions> = {
   'voice.update': async (patch) => {
     const sameAccount = pinAccount();
     const voice = api().voiceInput;
+    sameAccount();
     const before = await readVoice();
     if (patch.microphoneDeviceId && !before.microphones.some(device => device.id === patch.microphoneDeviceId))
       throw new AppActionError('NOT_FOUND', '找不到这个麦克风。');
@@ -139,7 +140,9 @@ export const mediaHandlers: AppActionHandlers<typeof mediaActions> = {
     if ((patch.offlineAsrEnabled || patch.offlineAsrAlwaysLocal) && !before.offlineAsr.supported) unavailable('这台电脑不支持离线识别。');
     sameAccount();
     requireApplied(matches(patch, await voice.updateSettings(patch)));
+    sameAccount();
     if (patch.speakerFilterEnabled && voiceModelNeedsDownload(before.speakerFilter)) await voice.speakerFilter.downloadModels();
+    sameAccount();
     if (patch.offlineAsrEnabled && voiceModelNeedsDownload(before.offlineAsr)) await voice.localAsr.downloadModel();
     return readVoice();
   },
@@ -196,6 +199,7 @@ export const mediaHandlers: AppActionHandlers<typeof mediaActions> = {
     const sameAccount = pinAccount();
     if (ids) requireDictionaryEntries(ids);
     if (candidate) requireCandidate(candidate);
+    sameAccount();
     if (ids) await api().voiceInput.deleteDictionaryEntries(ids);
     sameAccount();
     if (candidate) await api().voiceInput.deleteDictionaryCandidate(candidate);
@@ -224,6 +228,7 @@ export const mediaHandlers: AppActionHandlers<typeof mediaActions> = {
     const sameAccount = pinAccount();
     const voice = api().voiceInput;
     const own = patch.asrProvider || patch.refinerProvider || patch.refinerModel || patch.customAsr || refinerFallbackProvider;
+    sameAccount();
     if (own && patch.serviceMode === undefined && (await voice.getModelSelection()).selection.serviceMode !== 'byok')
       throw new AppActionError('PRECONDITION_FAILED', '现在用的是 Cindy 语音服务，需要同时把 serviceMode 设为 byok。');
     sameAccount();
@@ -271,6 +276,7 @@ export const mediaHandlers: AppActionHandlers<typeof mediaActions> = {
     const call = api().voiceConversation;
     if (args.mode === 'realtime') {
       if (!call.setGlobalRealtimePreference) unavailable();
+      sameAccount();
       const next = await call.setGlobalRealtimePreference(args.selection && { mode: 'realtime', ...args.selection });
       requireApplied(!args.selection || matches({ modelId: args.selection.modelId, providerId: args.selection.providerId }, next.realtimeSelection ?? {}));
       return next;
@@ -318,11 +324,13 @@ export const mediaHandlers: AppActionHandlers<typeof mediaActions> = {
   'terminal-shell.read': readShell,
   'terminal-shell.set': async ({ shell }) => {
     const sameAccount = pinAccount();
+    sameAccount();
     const { available } = await readShell();
     const choice = shell === 'auto' ? shell : available.find(item => item.id === shell)?.id;
     if (!choice) throw new AppActionError('NOT_FOUND', '这台电脑上没有这个 Shell。');
     sameAccount();
     await api().terminal.setDefaultShellPref(choice);
+    sameAccount();
     const next = await readShell();
     requireApplied(next.current === choice);
     return next;
@@ -330,12 +338,16 @@ export const mediaHandlers: AppActionHandlers<typeof mediaActions> = {
   'labs.read': readLabs,
   'labs.update': async ({ silentRetry, semanticIndex, lsp }) => {
     const sameAccount = pinAccount();
+    sameAccount();
     if (semanticIndex && (await api().maker.chatEmbeddingGet()).available === false) unavailable('当前账号或运行方式不支持对话语义索引。');
     sameAccount();
     if (silentRetry !== undefined) await saveSilentEncryptedRetry(silentRetry);
+    sameAccount();
     if (semanticIndex !== undefined && await saveChatEmbedding(semanticIndex) === 'superseded')
       throw new AppActionError('CONFLICT', '对话语义索引刚被改过，请重新读取。');
+    sameAccount();
     if (lsp !== undefined) await saveLspMode(lsp);
+    sameAccount();
     const next = await readLabs();
     requireApplied((silentRetry == null || next.silentRetry.enabled === silentRetry)
       && (semanticIndex == null || (next.semanticIndex.configuredEnabled ?? next.semanticIndex.enabled) === semanticIndex)
@@ -346,6 +358,7 @@ export const mediaHandlers: AppActionHandlers<typeof mediaActions> = {
   'collaboration.update': async ({ workerSoftLimit, workerHardLimit, workerIdleReleaseMinutes, remoteWorkerModel, botRotation }) => {
     const sameAccount = pinAccount();
     const workflows = api().localDb.orcaWorkflows;
+    sameAccount();
     const current = await readCollaboration();
     const limits = [['workerHardLimit', workerHardLimit], ['workerSoftLimit', workerSoftLimit]] as const;
     for (const [key, value] of (workerHardLimit ?? 20) < current.workerSoftLimit ? [...limits].reverse() : limits)
@@ -366,6 +379,7 @@ export const mediaHandlers: AppActionHandlers<typeof mediaActions> = {
       sameAccount();
       await workflows.setCollaborationSetting('botRotation', botRotation && { ...merged, ...(contextTokens ? { contextTokens } : {}) });
     }
+    sameAccount();
     const next = await readCollaboration();
     requireApplied(matches({ workerSoftLimit, workerHardLimit, workerIdleReleaseMinutes }, next)
       && (remoteWorkerModel === undefined || next.remoteWorkerModel?.model === remoteWorkerModel?.model)
@@ -402,10 +416,12 @@ export const mediaHandlers: AppActionHandlers<typeof mediaActions> = {
   'keypad.codex-guard': async ({ type }) => {
     const sameAccount = pinAccount();
     const guard = api().codexMicroGuard;
+    sameAccount();
     const state = await guard.getState();
     if (!state.supported) unavailable('这项保护只在 macOS 上可用。');
     if (type === 'recover') {
       if (state.status !== 'recovery-required') unavailable('现在不需要恢复。');
+      sameAccount();
       const next = await guard.recover();
       requireApplied(next.status !== 'recovery-required' && next.status !== 'error');
       return next;
@@ -433,10 +449,12 @@ export const mediaHandlers: AppActionHandlers<typeof mediaActions> = {
   'beta.read': () => api().getUpdateChannelSettings(),
   'beta.set': async ({ enabled }) => {
     const sameAccount = pinAccount();
+    sameAccount();
     const before = await api().getUpdateChannelSettings();
     if (before.enableBeta === enabled) return before;
     sameAccount();
     if (await saveBetaChannel(enabled) === 'unavailable') unavailable('暂时连不上 Beta 更新服务器。');
+    sameAccount();
     const next = await api().getUpdateChannelSettings();
     requireApplied(next.enableBeta === enabled);
     return { ...next, pending: true, message: '已保存，重启 Cindy 后生效。' };

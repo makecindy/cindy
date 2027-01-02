@@ -620,11 +620,13 @@ export const tasksHandlers: AppActionHandlers<typeof tasksActions> = {
   'session-import.cancel': async ({ requestId }) => {
     const sameAccount = pinAccount();
     const { sessionImport } = api().localDb;
+    sameAccount();
     const job = await sessionImport.status(requestId);
     if (!job) throw new AppActionError('IMPORT_NOT_FOUND', '没有找到这次导入。');
     if (job.status !== 'running') throw new AppActionError('NOT_AVAILABLE', '这次导入已经结束，不需要停止。');
     sameAccount();
     if (!await sessionImport.cancel(requestId)) throw new AppActionError('NOT_APPLIED', '没能停止这次导入，它可能刚刚结束。');
+    sameAccount();
     const next = await sessionImport.status(requestId);
     return { requestId, status: next?.status === 'running' ? 'stopping' : next?.status ?? 'cancelled',
       imported: next?.items.filter(item => item.status === 'ready' || item.status === 'action').length ?? null };

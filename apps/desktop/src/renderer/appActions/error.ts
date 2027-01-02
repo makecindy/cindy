@@ -22,6 +22,6 @@ export function requireAccount(): void {
 export function pinAccount(): () => void {
   const owner = getDataOwnerGeneration();
   return () => {
-    if (!isDataOwnerGenerationCurrent(owner)) throw new AppActionError('OWNER_CHANGED', '账号已切换，没有修改。');
+    if (!isDataOwnerGenerationCurrent(owner)) throw new AppActionError('OWNER_CHANGED', '账号已切换，这次操作已中止；之前的步骤可能已经生效，请重新读取当前状态确认。');
   };
 }

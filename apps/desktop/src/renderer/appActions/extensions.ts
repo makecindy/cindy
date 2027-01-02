@@ -450,8 +450,10 @@ export const extensionsHandlers: AppActionHandlers<typeof extensionsActions> = {
     if (enabled && (ghost.approval.state !== 'approved' || ghost.retirement))
       missing('APPROVAL_REQUIRED', '这个插件需要用户先在「插件」里打开它并确认权限。');
     if (workingDir) {
+      sameAccount();
       const { disabled } = await api().ghosts.setWorkdirDisabled(workingDir, instance, !enabled);
       requireApplied(disabled.includes(instance) !== enabled);
+      sameAccount();
       return { ...await readPlugin(findPlugin(id)), disabledInProject: !enabled };
     }
     sameAccount();
@@ -465,9 +467,11 @@ export const extensionsHandlers: AppActionHandlers<typeof extensionsActions> = {
     const ghost = findPlugin(id);
     const instance = installedGhostStoragePart(ghost);
     if (sidebarVisible !== undefined && !ghost.manifest.mainView) unavailable('这个插件没有可以显示在侧栏的页面。');
+    sameAccount();
     if (fileOpener !== undefined && !(await api().ghosts.fileOpener(instance)).declared) unavailable('这个插件不能用来打开文件。');
     sameAccount();
     if (sidebarVisible !== undefined) requireApplied(await writeMainViewSidebarVisible(currentMainViewVisibilityOwner(), instance, sidebarVisible));
+    sameAccount();
     if (fileOpener !== undefined) requireApplied((await api().ghosts.setFileOpener(instance, fileOpener)).enabled === fileOpener);
     return readPlugin(findPlugin(id));
   },
@@ -489,6 +493,7 @@ export const extensionsHandlers: AppActionHandlers<typeof extensionsActions> = {
     const sameAccount = pinAccount();
     if (looksLikeLocalPath(source)) missing('LOCAL_FOLDER', '本机文件夹需要用户自己挑选，请用 plugin-markets.choose-folder。');
     rejectEmbeddedCredentials(source);
+    sameAccount();
     if (!(await api().pluginMarket.gitPreflight()).ok) unavailable('这台电脑没有可用的 Git，不能添加插件市场。');
     sameAccount();
     return marketView(await api().pluginMarket.addSource({ source, ...(ref ? { ref } : {}), ...(sparsePaths?.length ? { sparsePaths } : {}) }));
@@ -500,9 +505,11 @@ export const extensionsHandlers: AppActionHandlers<typeof extensionsActions> = {
   'plugin-markets.refresh': async ({ name }) => { await findMarket(name); return marketView(await api().pluginMarket.refreshSource(name)); },
   'plugin-markets.remove': async ({ name }) => {
     const sameAccount = pinAccount();
+    sameAccount();
     await findMarket(name);
     sameAccount();
     await api().pluginMarket.removeSource(name);
+    sameAccount();
     return (await api().pluginMarket.listSources()).map(marketView);
   },
 
@@ -513,6 +520,7 @@ export const extensionsHandlers: AppActionHandlers<typeof extensionsActions> = {
   },
   'skills.set-enabled': async ({ id, enabled }) => {
     const sameAccount = pinAccount();
+    sameAccount();
     const skill = await findSkill(id);
     if (skill.managedByPlugin) unavailable('这个技能由插件提供，请改为启用或停用那个插件。');
     sameAccount();
@@ -569,6 +577,7 @@ export const extensionsHandlers: AppActionHandlers<typeof extensionsActions> = {
   },
   'mcp.delete': async ({ id }) => {
     const sameAccount = pinAccount();
+    sameAccount();
     await findMcp(id);
     sameAccount();
     await deleteCustomMcpServer(id);
@@ -585,16 +594,20 @@ export const extensionsHandlers: AppActionHandlers<typeof extensionsActions> = {
   'builtin-tools.update': async ({ id, enabled, workingDir }) => {
     const sameAccount = pinAccount();
     const dir = projectDir(workingDir);
+    sameAccount();
     const tool = (await api().maker.plugins.list(dir, true)).find(item => item.id === id)
       ?? missing('TOOL_NOT_FOUND', '没有找到这个内置工具，请重新读取。');
     if (tool.essential) unavailable('这个工具是 Cindy 运行所必需的，不能修改。');
     const turnsOn = enabled ?? tool.productDefaultEnabled;
+    sameAccount();
     if (id === 'computer' && turnsOn) await requireComputerReady();
     sameAccount();
     const result = id === 'android' && enabled !== null && !dir ? await setAndroidAutomationEnabled(enabled)
       : await saveBuiltinToolSwitch(id, enabled, dir);
+    sameAccount();
     if (id === 'android' && enabled && dir) await api().maker.android.prepareAdb();
     announceBuiltinToolSwitch();
+    sameAccount();
     const tools = await readBuiltinTools(dir);
     const next = tools.find(item => item.id === id);
     if (enabled !== null) requireApplied(next?.enabled === enabled);
@@ -605,14 +618,17 @@ export const extensionsHandlers: AppActionHandlers<typeof extensionsActions> = {
   'browser-control.update': async ({ target, useMyLogin }) => {
     const sameAccount = pinAccount();
     const browser = api().browserBackend;
+    sameAccount();
     const current = await browser.getState();
     const nextTarget = target === undefined ? current.active : target ?? current.systemDefault;
     if (useMyLogin !== undefined && nextTarget !== 'external') unavailable('只有使用独立浏览器时才能设置用户的登录态。');
+    sameAccount();
     if (useMyLogin && (await browser.probeSourceRead()).readable === false)
       missing('PERMISSION_REQUIRED', '无法读取浏览器资料；需要用户先在系统设置里允许 Cindy 完全磁盘访问。');
     sameAccount();
     if (target === null) await browser.reset();
     else if (target !== undefined) await browser.setKind(target);
+    sameAccount();
     if (useMyLogin !== undefined) requireApplied((await browser.setUseRealProfile(useMyLogin)).enabled === useMyLogin);
     return readBrowser();
   },
@@ -625,15 +641,20 @@ export const extensionsHandlers: AppActionHandlers<typeof extensionsActions> = {
   'android-control.update': async ({ defaultDevice, adbPath }) => {
     const sameAccount = pinAccount();
     const android = api().maker.android;
+    sameAccount();
     const previous = (await android.getConfig()).value.adbPathOverride;
+    sameAccount();
     const savePath = async (path: string | null) =>
       saveAndroidAdbPath(path, (await api().maker.plugins.getState('android')).effectiveEnabled);
     sameAccount();
     if (adbPath !== undefined) await savePath(adbPath);
+    sameAccount();
     if (defaultDevice && !(await android.status()).devices.some(device => device.device_serial === defaultDevice)) {
+      sameAccount();
       if (adbPath !== undefined) await savePath(previous);
       missing('DEVICE_NOT_FOUND', '没有找到这台 Android 设备，请确认已连接。没有做任何修改。');
     }
+    sameAccount();
     if (defaultDevice !== undefined) await android.setDefaultDevice(defaultDevice);
     return readAndroid();
   },
@@ -675,7 +696,9 @@ export const extensionsHandlers: AppActionHandlers<typeof extensionsActions> = {
   'im-defaults.read': async ({ channel }) => readImDefaults(channel),
   'im-defaults.update': async ({ channel, route, permissionMode, groupPermissionMode }) => {
     const sameAccount = pinAccount();
+    sameAccount();
     const current = await api().maker.imDefaultSettingsGet(channel);
+    sameAccount();
     const choice = route && await resolveRoute(route);
     if (channel === 'wechat' && (isWechatUnsupportedPermissionMode(permissionMode) || isWechatUnsupportedPermissionMode(groupPermissionMode)))
       unavailable('微信不支持这一档权限。');
@@ -696,7 +719,9 @@ export const extensionsHandlers: AppActionHandlers<typeof extensionsActions> = {
   },
   'im-models.change-all': async ({ route }) => {
     const sameAccount = pinAccount();
+    sameAccount();
     const choice = await resolveRoute(route);
+    sameAccount();
     const bots: ImBotTarget[] = (await Promise.all(PERSONAL_BOTS.map(async channel =>
       (await readPersonalConnection(channel)).configured ? [{ channel, name: PERSONAL_BOT_NAMES[channel] }] : []))).flat();
     sameAccount();
@@ -742,6 +767,7 @@ export const extensionsHandlers: AppActionHandlers<typeof extensionsActions> = {
   },
   'personal-bots.go-offline': async () => {
     const sameAccount = pinAccount();
+    sameAccount();
     await requirePersonalBot('telegram');
     sameAccount();
     requireApplied((await api().telegramBot.setOnline({ online: false })).status.kind === 'offline');
@@ -756,6 +782,7 @@ export const extensionsHandlers: AppActionHandlers<typeof extensionsActions> = {
   },
   'personal-bots.update': async ({ channel, projectDir: project, companionId, onlineNotice, syncDesktopReplies, longTaskNotice, resetWorkingDirectory }) => {
     const sameAccount = pinAccount();
+    sameAccount();
     const current = await requirePersonalBot(channel);
     const im = api().botImConnection;
     const wechat = api().wechatBot;
@@ -765,14 +792,17 @@ export const extensionsHandlers: AppActionHandlers<typeof extensionsActions> = {
     if (onlineNotice !== undefined && channel !== 'feishu' && channel !== 'discord' && channel !== 'wecom') unavailable('这个机器人不支持上下线提示。');
     if (project && !current.projects.some(item => item.dir === project)) missing('PROJECT_NOT_FOUND', '没有找到这个项目，请重新读取。');
     if (project !== undefined) {
+      sameAccount();
       const state = await im.setPersonalChannelProject?.({ channel, projectDir: project }) ?? unavailable();
       requireApplied(state.projectDir === project);
     }
     if (companionId !== undefined && channel !== 'wechat') {
+      sameAccount();
       const state = await im.setPersonalReplyTarget?.({ channel, companionBotId: companionId }) ?? unavailable();
       requireApplied(state.companionBotId === companionId);
     }
     if (onlineNotice !== undefined) {
+      sameAccount();
       if (channel === 'feishu') await api().feishuBot.setLifecycleAnnouncement(onlineNotice);
       else if (channel === 'discord') requireApplied((await api().discordBot.setLifecycleAnnouncement(onlineNotice)).lifecycleAnnouncement === onlineNotice);
       else await (api().wecomBot.setLifecycleAnnouncement?.(onlineNotice) ?? unavailable());
@@ -780,10 +810,12 @@ export const extensionsHandlers: AppActionHandlers<typeof extensionsActions> = {
     sameAccount();
     if (resetWorkingDirectory) await wechat.resetWorkingDirectory();
     if (syncDesktopReplies !== undefined) {
+      sameAccount();
       const state = await wechat.setSyncDesktopReplies?.(syncDesktopReplies) ?? unavailable();
       requireApplied((state.syncDesktopReplies ?? false) === syncDesktopReplies);
     }
     if (longTaskNotice !== undefined) {
+      sameAccount();
       const state = await wechat.setLongTaskProcessingNotice?.(longTaskNotice) ?? unavailable();
       if (state.longTaskProcessingNotice === undefined) unavailable();
       requireApplied(state.longTaskProcessingNotice === longTaskNotice);
@@ -793,9 +825,11 @@ export const extensionsHandlers: AppActionHandlers<typeof extensionsActions> = {
   'telegram-bot.read': async ({ bindingId }) => readTelegram(bindingId),
   'telegram-bot.update': async ({ bindingId, group, botName, soul, ...behavior }) => {
     const sameAccount = pinAccount();
+    sameAccount();
     const current = await readTelegram(bindingId);
     if (bindingId && (botName !== undefined || soul !== undefined)) unavailable('官方机器人的名字和人设不能修改。');
     if (group && !current.groups.some(item => item.chatId === group.chatId)) missing('CHAT_NOT_FOUND', '没有找到这个群聊，请重新读取。');
+    sameAccount();
     if (Object.values(behavior).some(value => value !== undefined))
       await (bindingId ? api().hookControl.setTelegramBehavior(bindingId, behavior) : api().telegramBot.setBehavior(behavior));
     sameAccount();
@@ -803,17 +837,21 @@ export const extensionsHandlers: AppActionHandlers<typeof extensionsActions> = {
       : api().telegramBot.setGroupActivation({ chatId: group.chatId, mode: group.activation }));
     let profileSynced: boolean | undefined;
     if ((botName !== undefined || soul !== undefined) && 'soul' in current) {
+      sameAccount();
       const result = await api().telegramBot.setPersona({ botName: botName ?? current.botName, soul: soul ?? current.soul,
         ...(botName === undefined ? {} : { syncProfile: true }) });
       if (botName !== undefined) profileSynced = result.profileSynced === true;
     }
+    sameAccount();
     return { ...await readTelegram(bindingId), ...(profileSynced === undefined ? {} : { publicProfileUpdated: profileSynced }) };
   },
   'discord-bot.read-channels': readDiscordChannels,
   'discord-bot.update-access': async ({ guildId, channelId, allowed, members, allChannels }) => {
     const sameAccount = pinAccount();
+    sameAccount();
     const { servers } = await readDiscordChannels();
     const server = servers.find(item => item.guildId === guildId) ?? missing('SERVER_NOT_FOUND', '没有找到这个 Discord 服务器，请重新读取。');
+    sameAccount();
     let access = await api().discordBot.getChannelAccess();
     if (channelId) {
       if (!server.channels.some(item => item.channelId === channelId)) missing('CHANNEL_NOT_FOUND', '没有找到这个频道，请重新读取。');
@@ -830,6 +868,7 @@ export const extensionsHandlers: AppActionHandlers<typeof extensionsActions> = {
     }
     sameAccount();
     await api().discordBot.setChannelAccess(access);
+    sameAccount();
     const next = (await readDiscordChannels()).servers.find(item => item.guildId === guildId);
     const applied = channelId ? next?.channels.find(item => item.channelId === channelId) : next;
     requireApplied(applied !== undefined && (allowed === undefined || applied.allowed === allowed) && (members === undefined || applied.members === members)
@@ -839,6 +878,7 @@ export const extensionsHandlers: AppActionHandlers<typeof extensionsActions> = {
   'wecom-notice.read': readWecomNotice,
   'wecom-notice.set-enabled': async ({ enabled }) => {
     const sameAccount = pinAccount();
+    sameAccount();
     await requireWecomNotice();
     sameAccount();
     requireApplied((await api().wecomGroupNotification.setEnabled(enabled)).enabled === enabled);
@@ -858,16 +898,19 @@ export const extensionsHandlers: AppActionHandlers<typeof extensionsActions> = {
   'official-bots.read': async () => readOfficial(),
   'official-bots.set-enabled': async ({ provider, enabled }) => {
     const sameAccount = pinAccount();
+    sameAccount();
     if (enabled && provider !== 'slack' && !providerOf(await officialView(), provider).available) unavailable('这个官方机器人现在不可用。');
     sameAccount();
     const { hook } = provider === 'slack' ? await api().hookControl.setEnabled(enabled) : await api().hookControl.setProviderEnabled(provider, enabled);
     requireApplied((provider === 'slack' ? hook.enabled : providerOf(hook, provider).enabled) === enabled);
     const linked = provider === 'slack' ? hook.bindings.some(team => !team.displaced) || hook.binding?.state === 'confirmed'
       : [providerOf(hook, provider).binding, ...(providerOf(hook, provider).bindings ?? [])].some(row => row?.state === 'confirmed');
+    sameAccount();
     return { ...await readOfficial(hook), ...(enabled && !linked ? { waitingForUser: true, next: '需要用户在设置里完成授权或关联。' } : {}) };
   },
   'official-bots.update': async ({ defaultProject, onlineNotice }) => {
     const sameAccount = pinAccount();
+    sameAccount();
     let hook = await officialView();
     const alias = defaultProject === HOOK_CHAT_WORKSPACE_ALIAS ? null : defaultProject;
     if (alias && !Object.hasOwn(hook.workspaces, alias)) missing('PROJECT_NOT_FOUND', '没有找到这个项目，请重新读取。');
@@ -893,17 +936,21 @@ export const extensionsHandlers: AppActionHandlers<typeof extensionsActions> = {
   'official-bots.update-project': async ({ project, route, permissionMode, worktreeMode }) => {
     const sameAccount = pinAccount();
     const chat = project === HOOK_CHAT_WORKSPACE_ALIAS;
+    sameAccount();
     if (!chat && !Object.hasOwn((await officialView()).workspaces, project)) missing('PROJECT_NOT_FOUND', '没有找到这个项目，请重新读取。');
     if (chat && worktreeMode !== undefined) unavailable('对话不使用 Git worktree。');
     sameAccount();
     if (route) await saveImProjectModel(api(), project, await resolveRoute(route));
+    sameAccount();
     if (permissionMode !== undefined || worktreeMode !== undefined)
       await api().hookControl.setSharedProjectPrefs(project, { ...(permissionMode ? { permissionMode } : {}),
         ...(worktreeMode ? { worktreeMode: worktreeMode === 'direct' ? 'direct' : null } : {}) });
+    sameAccount();
     return (await readOfficial()).projects.find(item => item.name === project);
   },
   'official-bots.slack-receive': async ({ teamId, enabled }) => {
     const sameAccount = pinAccount();
+    sameAccount();
     const current = await officialView();
     if (!current.serverSlackCommunications) unavailable('当前 Slack 连接不支持这项设置。');
     if (!current.bindings.some(team => team.teamId === teamId)) missing('TEAM_NOT_FOUND', '没有找到这个 Slack 工作区，请重新读取。');
@@ -912,6 +959,7 @@ export const extensionsHandlers: AppActionHandlers<typeof extensionsActions> = {
     const { hook } = await api().hookControl.setSlackCommunications(teamId, enabled);
     const applied = hook.bindings.find(team => team.teamId === teamId)?.communicationsEnabled === enabled;
     if (!applied && hook.pendingBind?.state !== 'pending') requireApplied(false);
+    sameAccount();
     return { ...await readOfficial(hook), ...(applied ? {} : { waitingForUser: true }) };
   },
   'official-bots.use-this-device': async ({ bindingId }) => {
@@ -922,6 +970,7 @@ export const extensionsHandlers: AppActionHandlers<typeof extensionsActions> = {
   },
   'official-bots.disconnect': async ({ provider, bindingId }) => {
     const sameAccount = pinAccount();
+    sameAccount();
     const current = await officialView();
     if (provider === 'slack') {
       if (!bindingId && current.bindings.length > 1) missing('BINDING_AMBIGUOUS', '有多个 Slack 工作区，请填写 teamId。');
@@ -929,6 +978,7 @@ export const extensionsHandlers: AppActionHandlers<typeof extensionsActions> = {
       if (!team) return missing('TEAM_NOT_FOUND', '没有找到这个 Slack 工作区，请重新读取。');
       sameAccount();
       const { hook } = await api().hookControl.revokeTeam(team.teamId);
+      sameAccount();
       return { ...await readOfficial(hook), ...(hook.bindings.some(item => item.teamId === team.teamId) ? { stillDisconnecting: true } : {}) };
     }
     const binding = confirmedBinding(providerOf(current, provider), bindingId);
@@ -936,11 +986,13 @@ export const extensionsHandlers: AppActionHandlers<typeof extensionsActions> = {
     const { hook } = bindingId ? await api().hookControl.providerBindRevoke(provider, bindingId) : await api().hookControl.providerBindRevoke(provider);
     const view = providerOf(hook, provider);
     const remains = [view.binding, ...(view.bindings ?? [])].some(row => row?.state === 'confirmed' && row.bindingId === binding.bindingId);
+    sameAccount();
     return { ...await readOfficial(hook), ...(remains ? { stillDisconnecting: true } : {}) };
   },
   'feishu-groups.read': async ({ appId }) => readFeishuGroups(appId),
   'feishu-groups.update': async ({ appId, requireMention, alwaysUseThread, group }) => {
     const sameAccount = pinAccount();
+    sameAccount();
     const { settings, groups } = await readFeishuGroups(appId);
     if (group && !groups.some(item => item.chatId === group.chatId)) missing('CHAT_NOT_FOUND', '没有找到这个群聊，请重新读取。');
     const overrides = { ...settings.overrides };
@@ -955,6 +1007,7 @@ export const extensionsHandlers: AppActionHandlers<typeof extensionsActions> = {
   'privacy.read': readPrivacy,
   'privacy.set-usage-statistics': async ({ enabled }) => {
     const sameAccount = pinAccount();
+    sameAccount();
     if (enabled) await requirePrivacyConsent();
     sameAccount();
     if (enabled === null) await api().resetAnalyticsEnabled();
@@ -963,7 +1016,9 @@ export const extensionsHandlers: AppActionHandlers<typeof extensionsActions> = {
   },
   'privacy.set-crash-diagnostics': async ({ enabled }) => {
     const sameAccount = pinAccount();
+    sameAccount();
     if (enabled) await requirePrivacyConsent();
+    sameAccount();
     if (enabled !== false && !(await api().getLogUploadSettings()).targetConfigured) unavailable('当前版本没有配置日志上传。');
     sameAccount();
     if (enabled === null) await api().resetLogUploadCrashAuto();
@@ -972,6 +1027,7 @@ export const extensionsHandlers: AppActionHandlers<typeof extensionsActions> = {
   },
   'privacy.send-snapshot': async () => {
     const sameAccount = pinAccount();
+    sameAccount();
     const current = await readPrivacy();
     if (!current.crashDiagnostics.available) unavailable('当前版本没有配置日志上传。');
     sameAccount();
