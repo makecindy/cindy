@@ -993,4 +993,61 @@ describe('RsbWebviewAutomation act', () => {
       ]);
     }
   });
+
+  it('cleans up ref-based evaluate probes in the target frame context before releasing objectId on timeout', async () => {
+    const iframeGlobal: Record<string, unknown> = {};
+    const cdpCalls: Array<{ method: string; objectId?: string }> = [];
+    let evalAttempted = false;
+    const harness = debuggerHarness(async (method, params) => {
+      cdpCalls.push({ method, objectId: params?.objectId as string | undefined });
+      if (method === 'Accessibility.getFullAXTree') {
+        return {
+          nodes: [
+            { nodeId: '1', role: { value: 'RootWebArea' }, childIds: ['2'] },
+            { nodeId: '2', role: { value: 'button' }, name: { value: 'Export' }, backendDOMNodeId: 42 },
+          ],
+        };
+      }
+      if (method === 'DOM.resolveNode') {
+        return { object: { objectId: 'iframe-obj-42' } };
+      }
+      if (method === 'Runtime.callFunctionOn') {
+        const decl = String(params?.functionDeclaration ?? '');
+        if (!evalAttempted) {
+          evalAttempted = true;
+          const match = /__cindyEvalProbeCleanup_[a-z0-9_]+/.exec(decl);
+          expect(match).not.toBeNull();
+          iframeGlobal[match![0]] = () => {
+            delete iframeGlobal[match![0]];
+            iframeGlobal.restored = true;
+          };
+          throw new Error('CDP timeout');
+        }
+        const fn = new Function('globalThis', `return (${decl})();`);
+        const cleaned = fn(iframeGlobal);
+        return { result: { value: cleaned } };
+      }
+      return {};
+    });
+
+    const auto = automation();
+    await auto.snapshot('tab-iframe', harness.wc, { action: 'snapshot' });
+    cdpCalls.length = 0;
+
+    const onDownloadActivity = vi.fn();
+    await expect(
+      auto.evaluate('tab-iframe', harness.wc, { kind: 'evaluate', ref: 'e1', fn: '(el) => el.id' }, { onDownloadActivity }),
+    ).rejects.toThrow('CDP timeout');
+
+    expect(iframeGlobal.restored).toBe(true);
+    const cleanupCallIndex = cdpCalls.findIndex(
+      (call, idx) => idx > 0 && call.method === 'Runtime.callFunctionOn' && call.objectId === 'iframe-obj-42' && cdpCalls.slice(0, idx).some((prev) => prev.method === 'Runtime.callFunctionOn'),
+    );
+    const releaseCallIndex = cdpCalls.findIndex(
+      (call) => call.method === 'Runtime.releaseObject' && call.objectId === 'iframe-obj-42',
+    );
+    expect(cleanupCallIndex).toBeGreaterThan(-1);
+    expect(releaseCallIndex).toBeGreaterThan(cleanupCallIndex);
+    expect(cdpCalls.some((call) => call.method === 'Runtime.evaluate')).toBe(false);
+  });
 });

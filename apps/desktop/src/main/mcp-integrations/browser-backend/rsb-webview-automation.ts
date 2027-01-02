@@ -166,6 +166,8 @@ function buildEvaluateDownloadProbeRunner(cleanupKey: string): string {
     }
     if (typeof MessagePort !== "undefined") patch(MessagePort.prototype, "postMessage", markAndForward);
     if (typeof BroadcastChannel !== "undefined") patch(BroadcastChannel.prototype, "postMessage", markAndForward);
+    if (typeof Worker !== "undefined") patch(Worker.prototype, "postMessage", markAndForward);
+    if (typeof ServiceWorker !== "undefined") patch(ServiceWorker.prototype, "postMessage", markAndForward);
     if (host) {
       patch(host, "open", markAndForward);
       patch(host, "postMessage", markAndForward);
@@ -424,6 +426,10 @@ function buildProbeCleanupExpression(cleanupKey: string): string {
     }
     return false;
   })()`;
+}
+
+function buildProbeCleanupFunctionDeclaration(cleanupKey: string): string {
+  return `function() { return ${buildProbeCleanupExpression(cleanupKey)}; }`;
 }
 
 function buildProbedEvaluateExpression(fnSource: string, cleanupKey: string): string {
@@ -2708,12 +2714,13 @@ export class RsbWebviewAutomation {
       ? `__cindyEvalProbeCleanup_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`
       : '';
     return this.withDebugger(wc, async (send) => {
+      let probeAttempted = false;
       let probeCleaned = false;
       try {
         let response: {
           result?: { value?: unknown };
           exceptionDetails?: { text?: string; exception?: { description?: string } };
-        };
+        } | undefined;
         if (request.ref) {
           const snapshotRef = this.refsByTab.get(tabId)?.get(request.ref);
           if (!snapshotRef) {
@@ -2721,6 +2728,7 @@ export class RsbWebviewAutomation {
           }
           const target = await resolveRef(send, snapshotRef);
           try {
+            probeAttempted = trackDownloadActivity;
             response = (await send('Runtime.callFunctionOn', {
               objectId: target.objectId,
               functionDeclaration: trackDownloadActivity
@@ -2738,9 +2746,26 @@ export class RsbWebviewAutomation {
               timeout: timeoutMs,
             })) as typeof response;
           } finally {
+            const rawVal = response && !response.exceptionDetails ? response.result?.value : undefined;
+            const hasEnvelope = Boolean(
+              rawVal
+              && typeof rawVal === 'object'
+              && Object.prototype.hasOwnProperty.call(rawVal, EVALUATE_DOWNLOAD_ENVELOPE_KEY)
+              && typeof (rawVal as { mayStartDownload?: unknown }).mayStartDownload === 'boolean',
+            );
+            if (trackDownloadActivity && !hasEnvelope) {
+              await send('Runtime.callFunctionOn', {
+                objectId: target.objectId,
+                functionDeclaration: buildProbeCleanupFunctionDeclaration(probeCleanupKey),
+                returnByValue: true,
+                timeout: 1_000,
+              }).catch(() => undefined);
+              probeCleaned = true;
+            }
             await releaseObject(send, target.objectId);
           }
         } else {
+          probeAttempted = trackDownloadActivity;
           response = (await send('Runtime.evaluate', {
             expression: trackDownloadActivity
               ? buildProbedEvaluateExpression(fnSource, probeCleanupKey)
@@ -2756,14 +2781,14 @@ export class RsbWebviewAutomation {
             timeout: timeoutMs,
           })) as typeof response;
         }
-        if (response.exceptionDetails) {
+        if (response?.exceptionDetails) {
           throw new Error(
             response.exceptionDetails.exception?.description ??
               response.exceptionDetails.text ??
               'evaluate failed',
           );
         }
-        const rawValue = response.result?.value;
+        const rawValue = response?.result?.value;
         if (trackDownloadActivity) {
           if (
             rawValue
@@ -2780,7 +2805,7 @@ export class RsbWebviewAutomation {
         }
         return rawValue;
       } finally {
-        if (trackDownloadActivity && !probeCleaned) {
+        if (probeAttempted && !probeCleaned) {
           await send('Runtime.evaluate', {
             expression: buildProbeCleanupExpression(probeCleanupKey),
             returnByValue: true,

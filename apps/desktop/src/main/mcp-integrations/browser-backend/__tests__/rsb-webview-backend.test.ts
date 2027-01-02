@@ -3201,6 +3201,43 @@ describe('RsbWebviewBackend — uploads and page dialogs', () => {
             downloads: [{ fileName: 'report.csv', state: 'completed' }],
           },
         });
+
+        const prevWorker = (globalThis as Record<string, unknown>).Worker;
+        class FakeWorker {
+          postMessage(_msg: unknown) {}
+        }
+        (globalThis as Record<string, unknown>).Worker = FakeWorker;
+        try {
+          let workerSettled = false;
+          const workerDone = waitEvalDone();
+          const workerCall = backend.call({
+            action: 'act',
+            targetId: 't1',
+            request: {
+              kind: 'evaluate',
+              fn: '() => { new Worker().postMessage("export"); return "worker"; }',
+            },
+          } as never).then((res) => {
+            workerSettled = true;
+            return res;
+          });
+          await workerDone;
+          await vi.advanceTimersByTimeAsync(400);
+          expect(workerSettled).toBe(false);
+          emitDownload('https://example.test/worker-export.csv');
+          await vi.advanceTimersByTimeAsync(1_600);
+          await expect(workerCall).resolves.toMatchObject({
+            ok: true,
+            data: {
+              kind: 'evaluate',
+              result: 'worker',
+              downloads: [{ fileName: 'report.csv', state: 'completed' }],
+            },
+          });
+        } finally {
+          if (prevWorker === undefined) delete (globalThis as Record<string, unknown>).Worker;
+          else (globalThis as Record<string, unknown>).Worker = prevWorker;
+        }
       } finally {
         delete (globalThis as Record<string, unknown>).__cindyCanvasGate;
         if (prevCanvas === undefined) delete (globalThis as Record<string, unknown>).HTMLCanvasElement;
