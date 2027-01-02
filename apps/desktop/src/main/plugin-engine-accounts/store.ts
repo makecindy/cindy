@@ -3,7 +3,6 @@ import { taskAccountRestore, type TaskAccountBindingOptions } from '../model-gro
 import { activeOwnerScopeKey, ownerScopedUserDataPath } from '../appSessionState.js';
 import { createOverrideSettingsFile } from '../maker-host/override-settings-file.js';
 import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
-import { forgetPluginModelCacheOfPlugin } from '../maker-host/pluginEngineModelCache.js';
 import { DEFAULT_ROUTE_STRATEGY, routeStrategyOf, type RouteStrategy } from '../../shared/routeStrategy.js';
 import { MAX_SUBSCRIPTION_ACCOUNTS } from '../../shared/subscriptionAccounts.js';
 import { isPluginEngineAccountId, removePluginEngineAccountsOfPlugin } from './paths.js';
@@ -220,18 +219,6 @@ export async function forgetPluginEngineAccountsOfPlugin(ghostId: string, assert
     return Object.keys(engines).length === Object.keys(value.engines).length
       && Object.keys(bindings).length === Object.keys(value.bindings).length ? null : { engines, bindings };
   });
-  let firstError: unknown;
   assertCurrent?.();
-  try {
-    forgetPluginModelCacheOfPlugin(ghostId);
-  } catch (error) {
-    firstError = error;
-  }
-  assertCurrent?.();
-  try {
-    await removePluginEngineAccountsOfPlugin(ghostId);
-  } catch (error) {
-    firstError ??= error;
-  }
-  if (firstError !== undefined) throw firstError;
+  await removePluginEngineAccountsOfPlugin(ghostId);
 }

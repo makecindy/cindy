@@ -55,10 +55,8 @@ import { readTurnUsageResetAt } from '../goal-host/usageLimit.js';
 import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
 import {
   forgetPluginAccountModels,
-  forgetPluginAccountsModels,
   getCachedPluginHarnessModels,
   hasCachedPluginAccountModels,
-  prunePluginEngineAccountModels,
   rememberPluginHarnessModels,
   type CachedPluginEngineModel,
 } from '../maker-host/pluginEngineModelCache.js';
@@ -444,14 +442,7 @@ export async function warmPluginEnginePoolAccounts(providerId: string): Promise<
   if (!ref || !pluginEngineHasAccountPool(ref.engineKey)) return;
   const state = currentRuntime();
   if (runtime !== state || state.owner !== activeOwnerScopeKey() || isAppSessionBoundaryPending()) return;
-  const savedPool = readPluginEnginePool(ref.engineKey);
-  const pool = savedPool ?? effectivePluginEnginePool(ref.engineKey);
-  if (savedPool) {
-    try {
-      prunePluginEngineAccountModels(ref.engineKey, new Set(savedPool.accounts.map(account => account.id)));
-    } catch {
-    }
-  }
+  const pool = effectivePluginEnginePool(ref.engineKey);
   const now = Date.now();
   const reportsUsage = Boolean(liveEngine(ref.engineKey)?.reportsUsage);
   const reads = providerAccounts(pool, ref.suffix)
@@ -2963,7 +2954,18 @@ export async function runPluginEngineAccountCommand(
         return { ...current, accounts: current.accounts.filter(entry => entry.id !== command.accountId), placement };
       });
       assertOwner(state);
-      cleanupRemovedAccount(state, ref, command.accountId);
+      clearPluginEngineAccountCapacity(ref.engineKey, command.accountId);
+      const key = accountKey(ref.engineKey, command.accountId);
+      state.modelCatalogs.delete(key);
+      forgetPluginAccountModels(key);
+      if (command.accountId === 'default') rememberPluginHarnessModels(ref.engineKey, []);
+      const login = state.status.get(key)?.quotaLogin;
+      if (login) login.recent = undefined;
+      state.cooling.delete(key);
+      state.coolingRecordedAt.delete(key);
+      void clearPluginEngineAccountCooling(ref.engineKey, command.accountId);
+      invalidateAccountHarnessUsage(ref, command.accountId);
+      invalidatePoolAccountUsage(state, ref.engineKey, command.accountId);
       return readPluginEnginePoolView(command.providerId);
     }
     case 'reorder': {
@@ -3033,15 +3035,8 @@ export async function runPluginEngineAccountCommand(
       return readPluginEnginePoolView(command.target);
     }
     case 'remove-provider': {
-      const savedPool = readPluginEnginePool(ref.engineKey);
-      const pool = savedPool ?? effectivePluginEnginePool(ref.engineKey);
-      if (ref.suffix === null) throw new Error('Account not found');
-      if (!pool.providers?.[ref.suffix]) {
-        if (savedPool && prunePluginEngineAccountModels(ref.engineKey, new Set(savedPool.accounts.map(account => account.id)))) {
-          return readPluginEnginePoolView(pluginEngineProviderId(ref.engineKey));
-        }
-        throw new Error('Account not found');
-      }
+      const pool = effectivePluginEnginePool(ref.engineKey);
+      if (ref.suffix === null || !pool.providers?.[ref.suffix]) throw new Error('Account not found');
       const ids = new Set(providerAccounts(pool, ref.suffix).map(account => account.id));
       if ([...ids].some(id => (state.running.get(accountKey(ref.engineKey, id))?.size ?? 0) > 0)) throw new Error('Account is in use');
       await withPool(ref, current => {
@@ -3050,46 +3045,22 @@ export async function runPluginEngineAccountCommand(
         delete providers[ref.suffix!];
         return { ...current, accounts: current.accounts.filter(account => !ids.has(account.id)), placement, providers };
       });
-      assertOwner(state);
-      const removedAccountKeys: string[] = [];
       for (const id of ids) {
-        cleanupRemovedAccountRuntime(state, ref, id);
-        removedAccountKeys.push(accountKey(ref.engineKey, id));
+        clearPluginEngineAccountCapacity(ref.engineKey, id);
+        const key = accountKey(ref.engineKey, id);
+        const login = state.status.get(key)?.quotaLogin;
+        if (login) login.recent = undefined;
+        state.cooling.delete(key);
+        state.coolingRecordedAt.delete(key);
+        void clearPluginEngineAccountCooling(ref.engineKey, id);
+        invalidateAccountHarnessUsage(ref, id);
+        invalidatePoolAccountUsage(state, ref.engineKey, id);
       }
-      forgetPluginAccountsModels(removedAccountKeys, ids.has('default') ? [ref.engineKey] : []);
       return readPluginEnginePoolView(pluginEngineProviderId(ref.engineKey));
     }
     default:
       throw new Error('Account not found');
   }
-}
-
-function cleanupRemovedAccountRuntime(
-  state: RuntimeState,
-  ref: { engineKey: string; ghostId: string; harnessId: string },
-  accountId: string,
-): void {
-  const { engineKey } = ref;
-  clearPluginEngineAccountCapacity(engineKey, accountId);
-  const key = accountKey(engineKey, accountId);
-  state.modelCatalogs.delete(key);
-  const login = state.status.get(key)?.quotaLogin;
-  if (login) login.recent = undefined;
-  state.cooling.delete(key);
-  state.coolingRecordedAt.delete(key);
-  void clearPluginEngineAccountCooling(engineKey, accountId);
-  invalidateAccountHarnessUsage(ref, accountId);
-  invalidatePoolAccountUsage(state, engineKey, accountId);
-}
-
-function cleanupRemovedAccount(
-  state: RuntimeState,
-  ref: { engineKey: string; ghostId: string; harnessId: string },
-  accountId: string,
-): void {
-  cleanupRemovedAccountRuntime(state, ref, accountId);
-  forgetPluginAccountModels(accountKey(ref.engineKey, accountId));
-  if (accountId === 'default') rememberPluginHarnessModels(ref.engineKey, []);
 }
 
 export function resetPluginEngineAccountsRuntimeForTests(): void {

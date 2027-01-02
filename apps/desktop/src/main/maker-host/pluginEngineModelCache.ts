@@ -32,9 +32,7 @@ const MAX_REPORTED_CONTEXT_WINDOW = 4_000_000;
 
 const harnessModels = new Map<string, CachedPluginEngineModel[]>();
 const harnessResumeSupport = new Map<string, boolean>();
-const pendingDeletedModelKeys = new Set<string>();
 let harnessModelsFile: string | null = null;
-let harnessModelsLoaded = false;
 const listeners = new Set<() => void>();
 const detailsListeners = new Set<() => void>();
 const liveDetails = new Map<string, Map<symbol, PluginEngineReportedModelDetails>>();
@@ -163,124 +161,62 @@ function fileExceedsLimit(filePath: string): boolean {
   return false;
 }
 
-function load(options?: { throwOnReadError?: boolean }): void {
+function load(): void {
   const file = ownerScopedUserDataPath(MODELS_FILE);
-  if (harnessModelsFile !== file) {
-    harnessModelsFile = file;
-    harnessModelsLoaded = false;
-    harnessModels.clear();
-    harnessResumeSupport.clear();
-    pendingDeletedModelKeys.clear();
-  }
-  if (harnessModelsLoaded) return;
-  if (fileExceedsLimit(file)) {
-    harnessModelsLoaded = true;
-    return;
-  }
-  let text: string | null;
-  try {
-    text = readAtomicFileSync(file);
-  } catch (error) {
-    if (options?.throwOnReadError) throw error;
-    return;
-  }
-  const pendingModels = new Map(harnessModels);
-  const pendingResume = new Map(harnessResumeSupport);
+  if (harnessModelsFile === file) return;
+  harnessModelsFile = file;
   harnessModels.clear();
   harnessResumeSupport.clear();
-  harnessModelsLoaded = true;
-  if (text) {
-    try {
-      const parsed = JSON.parse(text) as { harnesses?: unknown; resumeSupport?: unknown };
-      const entries = parsed?.harnesses && typeof parsed.harnesses === 'object' ? Object.entries(parsed.harnesses) : [];
-      for (const [key, models] of entries.slice(-MAX_MODEL_CATALOGS)) {
-        if (!key || key.length > MAX_CATALOG_KEY_LEN) continue;
-        const list = toCachedModels(models);
-        if (list.length) harnessModels.set(key, list);
-      }
-      const resumeEntries = parsed?.resumeSupport && typeof parsed.resumeSupport === 'object'
-        ? Object.entries(parsed.resumeSupport as Record<string, unknown>)
-        : [];
-      for (const [key, supported] of resumeEntries.slice(-MAX_HARNESSES)) {
-        const normalized = normalizeHarnessResumeKey(key);
-        if (normalized && typeof supported === 'boolean') harnessResumeSupport.set(normalized, supported);
-      }
-    } catch {
-      harnessModels.clear();
-      harnessResumeSupport.clear();
+  if (fileExceedsLimit(file)) return;
+  try {
+    const text = readAtomicFileSync(file);
+    const parsed = text ? (JSON.parse(text) as { harnesses?: unknown; resumeSupport?: unknown }) : null;
+    const entries = parsed?.harnesses && typeof parsed.harnesses === 'object' ? Object.entries(parsed.harnesses) : [];
+    for (const [key, models] of entries.slice(-MAX_MODEL_CATALOGS)) {
+      if (!key || key.length > MAX_CATALOG_KEY_LEN) continue;
+      const list = toCachedModels(models);
+      if (list.length) harnessModels.set(key, list);
     }
-  }
-  if (pendingDeletedModelKeys.size || pendingModels.size || pendingResume.size) {
-    const nextModels = new Map(harnessModels);
-    for (const key of pendingDeletedModelKeys) nextModels.delete(key);
-    for (const [key, value] of pendingModels) { nextModels.delete(key); nextModels.set(key, value); }
-    while (nextModels.size > MAX_MODEL_CATALOGS) nextModels.delete(nextModels.keys().next().value!);
-    const nextResume = new Map(harnessResumeSupport);
-    for (const [key, value] of pendingResume) { nextResume.delete(key); nextResume.set(key, value); }
-    while (nextResume.size > MAX_HARNESSES) nextResume.delete(nextResume.keys().next().value!);
-    try {
-      commitModelsUpdate(nextModels, nextResume, true, pendingResume.size > 0);
-      pendingDeletedModelKeys.clear();
-    } catch (error) {
-      if (options?.throwOnReadError) {
-        harnessModelsLoaded = false;
-        harnessModels.clear();
-        for (const [key, value] of pendingModels) harnessModels.set(key, value);
-        harnessResumeSupport.clear();
-        for (const [key, value] of pendingResume) harnessResumeSupport.set(key, value);
-        throw error;
-      }
-      harnessModels.clear();
-      for (const [key, value] of nextModels) harnessModels.set(key, value);
-      harnessResumeSupport.clear();
-      for (const [key, value] of nextResume) harnessResumeSupport.set(key, value);
-      pendingDeletedModelKeys.clear();
+    const resumeEntries = parsed?.resumeSupport && typeof parsed.resumeSupport === 'object'
+      ? Object.entries(parsed.resumeSupport as Record<string, unknown>)
+      : [];
+    for (const [key, supported] of resumeEntries.slice(-MAX_HARNESSES)) {
+      const normalized = normalizeHarnessResumeKey(key);
+      if (normalized && typeof supported === 'boolean') harnessResumeSupport.set(normalized, supported);
     }
+  } catch {
+    harnessModels.clear();
+    harnessResumeSupport.clear();
   }
-}
-
-function serializePayload(
-  models: ReadonlyMap<string, CachedPluginEngineModel[]>,
-  resume: ReadonlyMap<string, boolean>,
-): { payload: string; droppedKeys: string[] } {
-  const resumeSupport = Object.fromEntries([...resume].slice(-MAX_HARNESSES));
-  const resumeSuffix = Object.keys(resumeSupport).length
-    ? `},"resumeSupport":${JSON.stringify(resumeSupport)}}`
-    : '}}';
-  const prefix = '{"version":1,"harnesses":{';
-  const baseBytes = Buffer.byteLength(prefix, 'utf8') + Buffer.byteLength(resumeSuffix, 'utf8');
-  const entries = [...models].slice(-MAX_MODEL_CATALOGS);
-  const droppedKeys = [...models.keys()].slice(0, Math.max(0, models.size - entries.length));
-  const keptReversed: string[] = [];
-  let totalBytes = baseBytes;
-  for (let i = entries.length - 1; i >= 0; i -= 1) {
-    const [key, value] = entries[i]!;
-    const encoded = `${JSON.stringify(key)}:${JSON.stringify(value)}`;
-    const nextBytes = totalBytes + Buffer.byteLength(encoded, 'utf8') + (keptReversed.length > 0 ? 1 : 0);
-    if (nextBytes > MAX_MODELS_FILE_BYTES) {
-      for (let j = 0; j <= i; j += 1) droppedKeys.push(entries[j]![0]);
-      break;
-    }
-    totalBytes = nextBytes;
-    keptReversed.push(encoded);
-  }
-  keptReversed.reverse();
-  return { payload: `${prefix}${keptReversed.join(',')}${resumeSuffix}`, droppedKeys };
-}
-
-function writePayloadSync(
-  models: Map<string, CachedPluginEngineModel[]>,
-  resume: ReadonlyMap<string, boolean>,
-): void {
-  if (!harnessModelsFile || !harnessModelsLoaded) return;
-  const { payload, droppedKeys } = serializePayload(models, resume);
-  atomicWriteFileSync(harnessModelsFile, payload);
-  for (const key of droppedKeys) models.delete(key);
 }
 
 function save(): void {
+  if (!harnessModelsFile) return;
   try {
-    writePayloadSync(harnessModels, harnessResumeSupport);
+    const resumeSupport = Object.fromEntries([...harnessResumeSupport].slice(-MAX_HARNESSES));
+    const resumeSuffix = Object.keys(resumeSupport).length
+      ? `},"resumeSupport":${JSON.stringify(resumeSupport)}}`
+      : '}}';
+    const prefix = '{"version":1,"harnesses":{';
+    const baseBytes = Buffer.byteLength(prefix, 'utf8') + Buffer.byteLength(resumeSuffix, 'utf8');
+    const entries = [...harnessModels].slice(-MAX_MODEL_CATALOGS);
+    const droppedKeys = [...harnessModels.keys()].slice(0, Math.max(0, harnessModels.size - entries.length));
+    const keptReversed: string[] = [];
+    let totalBytes = baseBytes;
+    for (let i = entries.length - 1; i >= 0; i -= 1) {
+      const [key, value] = entries[i]!;
+      const encoded = `${JSON.stringify(key)}:${JSON.stringify(value)}`;
+      const nextBytes = totalBytes + Buffer.byteLength(encoded, 'utf8') + (keptReversed.length > 0 ? 1 : 0);
+      if (nextBytes > MAX_MODELS_FILE_BYTES) {
+        for (let j = 0; j <= i; j += 1) droppedKeys.push(entries[j]![0]);
+        break;
+      }
+      totalBytes = nextBytes;
+      keptReversed.push(encoded);
+    }
+    keptReversed.reverse();
+    atomicWriteFileSync(harnessModelsFile, `${prefix}${keptReversed.join(',')}${resumeSuffix}`);
+    for (const key of droppedKeys) harnessModels.delete(key);
   } catch {
   }
 }
@@ -322,7 +258,7 @@ export function hasCachedPluginAccountModels(accountKey: string): boolean {
 export function forgetPluginAccountModels(accountKey: string, keepKey?: string): void {
   load();
   let changed = false;
-  for (const key of [...harnessModels.keys()]) {
+  for (const key of harnessModels.keys()) {
     if (key === keepKey || !key.startsWith(`${accountKey}|`)) continue;
     harnessModels.delete(key);
     changed = true;
@@ -330,87 +266,10 @@ export function forgetPluginAccountModels(accountKey: string, keepKey?: string):
   if (changed) saveAndNotifyModelsChanged();
 }
 
-function commitModelsUpdate(
-  nextModels: Map<string, CachedPluginEngineModel[]>,
-  nextResume: ReadonlyMap<string, boolean>,
-  modelsChanged: boolean,
-  resumeChanged: boolean,
-): void {
-  if (!modelsChanged && !resumeChanged) return;
-  writePayloadSync(nextModels, nextResume);
-  harnessModels.clear();
-  for (const [key, value] of nextModels) harnessModels.set(key, value);
-  if (resumeChanged) {
-    harnessResumeSupport.clear();
-    for (const [key, value] of nextResume) harnessResumeSupport.set(key, value);
-  }
-}
-
-function removeMatchingModels(shouldDelete: (key: string) => boolean): boolean {
-  load({ throwOnReadError: true });
-  const nextModels = new Map(harnessModels);
-  let changed = false;
-  for (const key of [...nextModels.keys()]) {
-    if (!shouldDelete(key)) continue;
-    nextModels.delete(key);
-    changed = true;
-  }
-  if (!changed) return false;
-  commitModelsUpdate(nextModels, harnessResumeSupport, true, false);
-  notifyModelsChanged();
-  return true;
-}
-
-export function forgetPluginAccountsModels(accountKeys: readonly string[], exactKeys: readonly string[] = []): void {
-  if (!accountKeys.length && !exactKeys.length) return;
-  const prefixes = accountKeys.map((key) => `${key}|`);
-  const exact = new Set(exactKeys);
-  removeMatchingModels((key) => exact.has(key) || prefixes.some((prefix) => key.startsWith(prefix)));
-}
-
-export function prunePluginEngineAccountModels(engineKey: string, liveAccountIds: ReadonlySet<string>): boolean {
-  if (!engineKey) return false;
-  const prefix = `${engineKey}|`;
-  return removeMatchingModels((key) => {
-    if (!key.startsWith(prefix)) return false;
-    const rest = key.slice(prefix.length);
-    const sep = rest.indexOf('|');
-    return !liveAccountIds.has(sep === -1 ? rest : rest.slice(0, sep));
-  });
-}
-
-export function forgetPluginModelCacheOfPlugin(ghostId: string): void {
-  if (!ghostId || ghostId.includes(':')) return;
-  load({ throwOnReadError: true });
-  const prefix = `${ghostId}:`;
-  const nextModels = new Map(harnessModels);
-  let modelsChanged = false;
-  for (const key of [...nextModels.keys()]) {
-    if (!key.startsWith(prefix)) continue;
-    nextModels.delete(key);
-    modelsChanged = true;
-  }
-  const nextResume = new Map(harnessResumeSupport);
-  let resumeChanged = false;
-  for (const key of [...nextResume.keys()]) {
-    if (!key.startsWith(prefix)) continue;
-    nextResume.delete(key);
-    resumeChanged = true;
-  }
-  commitModelsUpdate(nextModels, nextResume, modelsChanged, resumeChanged);
-  const providerPrefix = `acp-plugin:${prefix}`;
-  for (const key of [...handoffWindows.keys()]) {
-    if (key.startsWith(providerPrefix)) handoffWindows.delete(key);
-  }
-  if (modelsChanged) notifyModelsChanged();
-}
-
 export function resetPluginHarnessModelCacheForTests(): void {
   harnessModels.clear();
   harnessResumeSupport.clear();
-  pendingDeletedModelKeys.clear();
   harnessModelsFile = null;
-  harnessModelsLoaded = false;
   liveDetails.clear();
   handoffWindows.clear();
   reportedModelsOwner = -1;
@@ -502,10 +361,6 @@ export function rememberPluginHarnessModels(key: string, offered: unknown): void
   load();
   const previous = harnessModels.get(key);
   const next = withLastSeenSpeeds(withLastSeenEfforts(toCachedModels(offered), offered, previous), offered, previous);
-  if (!harnessModelsLoaded) {
-    if (next.length) pendingDeletedModelKeys.delete(key);
-    else pendingDeletedModelKeys.add(key);
-  }
   if (JSON.stringify(previous ?? []) === JSON.stringify(next)) {
     if (previous) {
       harnessModels.delete(key);
@@ -523,13 +378,9 @@ export function rememberPluginHarnessModels(key: string, offered: unknown): void
   saveAndNotifyModelsChanged();
 }
 
-function notifyModelsChanged(): void {
+function saveAndNotifyModelsChanged(): void {
+  save();
   for (const listener of listeners) {
     try { listener(); } catch { }
   }
-}
-
-function saveAndNotifyModelsChanged(): void {
-  save();
-  notifyModelsChanged();
 }
