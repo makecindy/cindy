@@ -422,10 +422,7 @@ export function createHostNetworkRecovery(ports: HostNetworkRecoveryPorts) {
     },
     noteProjection(sessionId: string): void {
       const entry = saved.get(sessionId);
-      if (entry && entry.token > 0 && !candidate(sessionId, entry.token)) {
-        leases.delete(entry.token);
-        forget(sessionId, entry.token);
-      }
+      if (entry && entry.token > 0 && !candidate(sessionId, entry.token)) forget(sessionId, entry.token);
     },
     noteUserAction(sessionId: string): void {
       reinstate.delete(sessionId);
