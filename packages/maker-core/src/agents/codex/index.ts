@@ -1,4 +1,5 @@
 import { isOrcaWorkerVendorOptions, ORCA_WORKER_USER_QUESTION_DENIAL } from '@cindy/maker-shared/session-identity';
+import { clarifyAsyncQuestionReplyForModel } from '@cindy/maker-shared/interaction';
 import { GITHUB_QUERY_UNAVAILABLE_TEXT, isGithubProjectQuery, PROJECT_QUERY_TOOL, SNAPSHOT_QUERY_TOOL, runProjectQuery } from '../shared/project-query.js';
 import { SNAPSHOT_CHECKOUT_DESCRIPTION, SNAPSHOT_CHECKOUT_HINT, SNAPSHOT_TASK_ACTIONS, snapshotCheckoutConfirmation } from '../shared/snapshot-checkout-text.js';
 import { isDeepStrictEqual } from 'node:util';
@@ -600,6 +601,7 @@ async function awaitCodexRouteSelection<T>(pending: Promise<T>, signal?: AbortSi
 const CODEX_MODEL_LIST_RPC_TIMEOUT_MS = 20_000;
 const CODEX_MODEL_REFRESH_DEADLINE_MS = 20_000;
 const DEFAULT_IDLE_HOST_TTL_MS = 5 * 60_000;
+const MAX_ACCOUNT_HOST_STARTS = 3;
 
 export interface CodexAgentOptions {
   idleHostTtlMs?: number;
@@ -1492,6 +1494,7 @@ async function resolveVerifiedLocalAudioPath(resolvedPath: string, mimeType?: st
 export interface ToAppServerInputOptions {
   supportsLocalAudio?: boolean;
   includeUnmanagedResizedOriginalPaths?: boolean;
+  asyncQuestionAnswer?: boolean;
 }
 
 export async function toAppServerInput(
@@ -1499,8 +1502,9 @@ export async function toAppServerInput(
   workingDir?: string,
   options?: ToAppServerInputOptions,
 ): Promise<UserInput[]> {
+  const modelText = options?.asyncQuestionAnswer ? clarifyAsyncQuestionReplyForModel : (text: string) => text;
   if (typeof content === 'string') {
-    return [{ type: 'text', text: content }];
+    return [{ type: 'text', text: modelText(content) }];
   }
 
   const resizer = getDefaultImageResizer();
@@ -1546,9 +1550,10 @@ export async function toAppServerInput(
 
   content.forEach((block, idx) => {
     if (block.type === 'text') {
-      requestTexts.push(block.text);
+      const text = modelText(block.text);
+      requestTexts.push(text);
       insertPreambleOnce();
-      plannedInputs.push({ type: 'requestText', text: block.text });
+      plannedInputs.push({ type: 'requestText', text });
     } else if (block.type === 'image') {
       imageNumber += 1;
       const raw = block.path;
@@ -2080,6 +2085,7 @@ export class CodexAgent extends BaseAgent {
 
   private hosts = new Map<string, AppServerHost>();
   private readonly hostBinaryPaths = new WeakMap<AppServerHost, string>();
+  private readonly controlPlaneAccountKeys = new WeakMap<AppServerHost, string>();
   private skillDiscoveryHosts = new Set<AppServerHost>();
   private archiveHostKeys = new Set<string>();
   private inFlightMemoryPreps = new Set<Promise<unknown>>();
@@ -3227,16 +3233,33 @@ assertRouteCurrent();
   private async withStartedAccountHost<T>(providerId: string | undefined, operation: (host: AppServerHost) => Promise<T>, startupTimeoutMs?: number): Promise<T> {
     const credentialMode = 'oauth-bearer';
     const key = providerId ? `local-account:${providerId}:control-plane` : localControlPlaneHostKey(credentialMode);
-    return this.withHostOperation(async () => ({
-      key,
-      host: await this.getHost(undefined, credentialMode, { providerId, keyOverride: key, hostPurpose: 'control-plane' }),
-    }), async (host) => {
-      const init = startupTimeoutMs
-        ? await host.ensureStartedWithTimeout(startupTimeoutMs, 'account token refresh')
-        : await host.ensureStarted();
-      if (init.codexHome && !providerId) this.codexHome = init.codexHome;
-      return operation(host);
-    });
+    let accountBeforeStart: string | undefined;
+    for (let attempt = 0; attempt < MAX_ACCOUNT_HOST_STARTS; attempt += 1) {
+      const outcome = await this.withHostOperation(async () => ({
+        key,
+        host: await this.getHost(undefined, credentialMode, { providerId, keyOverride: key, hostPurpose: 'control-plane' }),
+      }), async (host): Promise<{ result: T } | { previousAccountHost: AppServerHost; accountKey: string }> => {
+        const init = startupTimeoutMs
+          ? await host.ensureStartedWithTimeout(startupTimeoutMs, 'account token refresh')
+          : await host.ensureStarted();
+        const accountKey = await this.deps.auth.getSignedInAccountKey?.({ credentialMode, ...(providerId ? { providerId } : {}) });
+        if (accountKey !== undefined) {
+          const startedFor = this.controlPlaneAccountKeys.get(host) ?? accountBeforeStart;
+          if (accountKey !== startedFor) return { previousAccountHost: host, accountKey };
+          this.controlPlaneAccountKeys.set(host, accountKey);
+        }
+        if (init.codexHome && !providerId) this.codexHome = init.codexHome;
+        return { result: await operation(host) };
+      });
+      if ('result' in outcome) return outcome.result;
+      accountBeforeStart = outcome.accountKey;
+      await this.retireHostKey(key, 'Codex signed-in account changed', {
+        failIfActive: false,
+        logPrefix: 'codex account host cleanup',
+        expectedHost: outcome.previousAccountHost,
+      });
+    }
+    throw new Error('Codex signed-in account kept changing');
   }
 
   async listRemoteModels(remoteHostId: string): Promise<CodexModelListResponse['data']> {
@@ -3450,6 +3473,7 @@ assertRouteCurrent();
       ? ['--disable', 'plugins', '--disable', 'remote_plugin']
       : [];
     let effectiveMode: AgentCredentialMode | undefined;
+    let signedInAccountKey: string | undefined;
     let env: Record<string, string> = {};
     let extraArgs = [...baseExtraArgs];
     let codexProxyActive = false;
@@ -3490,6 +3514,8 @@ assertRouteCurrent();
       }
       effectiveMode =
         spawnCredentialMode ?? resolveEffectiveCredentialModeFromAuthSource(undefined, state.authSource);
+      signedInAccountKey = !remoteHostId && hostPurpose === 'control-plane' && spawnCredentialMode === 'oauth-bearer' && !nativeSubscriptionAccount
+        ? await this.deps.auth.getSignedInAccountKey?.(authOptions) : undefined;
       env = await buildCodexEnv(this.deps.auth, this.deps.runtimeConfig, authOptions);
       assertCurrentGeneration('env');
       runtimeCodexHome = linkedSessions && sqliteHome && historyHome && env.CODEX_HOME
@@ -3815,6 +3841,7 @@ assertRouteCurrent();
     if (localBinaryPath !== undefined) {
       this.hostBinaryPaths.set(host, localBinaryPath);
     }
+    if (signedInAccountKey !== undefined) this.controlPlaneAccountKeys.set(host, signedInAccountKey);
     try {
       assertCurrentGeneration('registration');
     } catch (error) {
@@ -7527,6 +7554,7 @@ assertRouteCurrent();
     ): Promise<UserInput[]> => {
       const inputOptions: ToAppServerInputOptions = {
         supportsLocalAudio: supportsLocalAudioInput(),
+        asyncQuestionAnswer: sendOpts?.[ASYNC_QUESTION_ANSWER],
         includeUnmanagedResizedOriginalPaths:
           !hosted && !hostedGuest && !opts.deviceHosted && !opts.remoteHostId && !hardReadOnly && !reviewMode,
       };
@@ -7584,7 +7612,7 @@ assertRouteCurrent();
         ? context.rawChannelText
         : undefined;
       const slash = localSource === undefined ? wireSlash : parseLeadingSlashToken(localSource.trim());
-      if (!slash) return toAppServerInput(content, opts.workingDir);
+      if (!slash) return toAppServerInput(content, opts.workingDir, inputOptions);
 
       const timeout = localSource === undefined ? undefined : new AbortController();
       const lookupSignal = timeout && sendOpts?.signal
@@ -12455,12 +12483,16 @@ assertRouteCurrent();
 
       if (turn.status === 'failed' || turn.status === 'interrupted') {
         settlePlanCycleForTerminalTurn(turn.id, wasCurrentTurn);
+        let rawTurn = turn;
         if (turn.error?.message) {
           const classified = classifyCodexError(turn.error, downshiftRejection,
             turn.status === 'failed' && observedUpstreamServerError(params.threadId, turn.id),
             turn.status === 'failed' && observedRequestBudgetExceeded(params.threadId, turn.id, turn.error),
             turn.status === 'failed', wasCompacting,
             turn.status === 'failed' ? observedLocalRequestBodyLimit(params.threadId, turn.id, turn.error) : undefined);
+          if (turn.status === 'failed' && classified.reason === CONTEXT_OVERFLOW_REASON && turn.error.additionalDetails) {
+            rawTurn = { ...turn, error: { ...turn.error, additionalDetails: null } };
+          }
           eventQueue.push({
             type: 'error',
             data: {
@@ -12494,7 +12526,7 @@ assertRouteCurrent();
             ...(assistantAttemptFailure ? { assistantAttemptFailure } : {}),
             usage: codexDoneUsage,
             requestUsage: usageTracker.getRequestMetering(),
-            raw: turn,
+            raw: rawTurn,
           },
           source: 'codex',
         });
@@ -16929,6 +16961,11 @@ assertRouteCurrent();
     const keys = new Set([...this.hosts.keys(), ...this.hostPromises.keys()]);
     await Promise.all([...keys].filter((key) => key.startsWith(prefix)).map((key) =>
       this.retireHostKey(key, 'Codex account credentials changed', { failIfActive: false, logPrefix: 'codex account', throwOnShutdownFailure: true })));
+  }
+
+  async disposeAccountUsageHost(providerId: string): Promise<void> {
+    await this.retireHostKey(`local-account:${providerId}:control-plane`, 'Codex account credentials changed',
+      { failIfActive: false, logPrefix: 'codex account usage' });
   }
 
   async disposeRemoteHostAfterRestart(remoteHostId: string): Promise<void> {

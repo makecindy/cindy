@@ -130,6 +130,33 @@ export function isOpenHubsModelsUrl(value: string): boolean {
   } catch { return false; }
 }
 
+const quickSilverSpecializedModes: ReadonlyMap<string, NonNullable<ModelMetadata['mode']>> = new Map([
+  ['images.generations', 'image_generation'],
+  ['audio.speech', 'audio_speech'],
+  ['audio.transcriptions', 'audio_transcription'],
+  ['videos', 'video_generation'],
+  ['systemone', 'evaluation'],
+]);
+
+function quickSilverModelMode(apis: unknown, outputs: unknown): ModelMetadata['mode'] {
+  if (!Array.isArray(apis)) return undefined;
+  const specialized = apis.length === 1 ? quickSilverSpecializedModes.get(apis[0]) : undefined;
+  if (specialized) return specialized;
+  if (!apis.includes('chat.completions') && !apis.includes('responses')) return undefined;
+  if (!Array.isArray(outputs) || outputs.includes('text')) return 'chat';
+  if (outputs.length === 1 && outputs[0] === 'image') return 'image_generation';
+  return undefined;
+}
+
+function isQuickSilverModelsUrl(value: string): boolean {
+  try {
+    const url = new URL(value);
+    return url.origin === 'https://api.quicksilverpro.io'
+      && url.pathname.replace(/\/+$/, '') === '/v1/models'
+      && !url.search && !url.hash && !url.username && !url.password;
+  } catch { return false; }
+}
+
 const openCodeModelGroups = new Map([
   ['decision', 'decision'],
   ['embedding', 'embedding'],
@@ -260,6 +287,7 @@ export function parseModelsListResponse(
   const copilot = sourceUrl && copilotModelsUrl(sourceUrl);
   const magpieCatalog = list.some(item => !!item && typeof item === "object" && !!discoveredMagpieSource(item as Record<string, unknown>));
   const openCode = openCodeModelsChannel(sourceUrl);
+  const quickSilver = sourceUrl !== undefined && isQuickSilverModelsUrl(sourceUrl);
   const out: DiscoveredModel[] = [];
   const seen = new Set<string>();
   for (const item of list) {
@@ -422,6 +450,8 @@ export function parseModelsListResponse(
     const openRouterSpeech = outputs.includes('speech');
     const openRouterImage = discoverOpenRouterImages && outputs.includes('image');
     const openRouterMode = openRouterSpeech ? 'audio_speech' : openRouterImage ? 'image_generation' : undefined;
+    const quickSilverMode = quickSilver
+      ? quickSilverModelMode(record.supported_apis, architecture?.output_modalities) : undefined;
     const nativeApi = record.nativeApi !== undefined ? record.nativeApi
       : record.native_api !== undefined ? record.native_api
       : copilot ? copilotEndpointApi(record.supported_endpoints) : undefined;
@@ -484,7 +514,7 @@ export function parseModelsListResponse(
       )
         ? { name }
         : {}),
-      mode: record.mode ?? info.mode ?? (liveRealtime ? 'realtime' : undefined) ?? elevenLabsMode ?? openRouterMode ??
+      mode: record.mode ?? info.mode ?? (liveRealtime ? 'realtime' : undefined) ?? elevenLabsMode ?? openRouterMode ?? quickSilverMode ??
         (isVercel && record.type === 'language' ? 'chat' : isVercel ? record.type : undefined),
       modalities: modalities ?? (liveRealtime && (record.mode ?? info.mode ?? 'realtime') === 'realtime'
         ? { input: ['audio', 'text'], output: ['audio', 'text'] } : undefined),

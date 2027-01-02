@@ -28,7 +28,7 @@ import { accountDirectory, readAccountBinding, updatePool, writeAccountBindings 
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import { parseScheduledModelBaseline } from '../../../desktop/src/shared/scheduledModelBaseline.ts';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
-import { createHostClaudeProxyRuntime } from '../agent/claude-proxy-runtime.ts';
+import { createClaudeTaskLookup, createHostClaudeProxyRuntime } from '../agent/claude-proxy-runtime.ts';
 import { createHostCodexRuntime } from '../agent/codex-runtime.ts';
 import { HOST_TEST_SYSTEM_CODEX_AUTH_ENV } from '../agent/codex-system-login.ts';
 import { createHostContextRecoveryRollover } from '../agent/context-recovery-assembly.ts';
@@ -370,7 +370,7 @@ async function createJointFixture(
     profileDir: profile, gateway: () => modelAccess.gateway, fastRequestPolicy: codexRuntime.fastRequestPolicy,
     isOpenAiSubscriptionProviderId: (id: string) => config.codexAccounts.isOpenAiSubscriptionProviderId(id),
     subscriptions: codexRuntime.subscriptions,
-    resolveTaskId: (sdkSessionId: string) => graph.maker.listActiveSessions().find(session => session.requestSessionId === sdkSessionId)?.id ?? null,
+    resolveTaskId: createClaudeTaskLookup({ activeTasks: () => graph.maker.listActiveSessions(), hostedTask: () => null }),
   } as never);
   t.after(() => claudeProxy.close());
   await claudeProxy.ready();
@@ -378,7 +378,7 @@ async function createJointFixture(
   graph = createHostAgentGraph({
     userDataDir: profile, harnessRoot, gateway: null, getManagedSkills: () => [],
     binaryPath: () => claudeBinary, codexBinaryPath: () => codexBinary,
-    codexRuntime, claudeProxy, mcpRuntime, mcpProviders: [],
+    codexRuntime, fastPolicies: codexRuntime.fastPolicies, claudeProxy, mcpRuntime, mcpProviders: [],
     storage: new OwnerSessionStorage({ db: () => client }),
     isProfileHeld: () => held, providerConfig: config,
     isProviderGroupTask,
@@ -496,6 +496,7 @@ async function createJointFixture(
   const groupOwner = wireHostProviderGroupOwner(ownerServices, groupStore, {
     ...accountPorts,
     codexRuntime: () => codexRuntime as never,
+    fastPolicies: () => codexRuntime.fastPolicies,
     nativeHistoryLink: () => null,
     deviceLink: () => null,
     isProfileHeld: () => held,

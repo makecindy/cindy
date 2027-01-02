@@ -8,6 +8,7 @@ import { isFocusedRecoverySession } from '@/device-link/foregroundRecovery';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import type { RemoteTaskPages } from './remoteTaskPages';
 import { readCachedCompanionHomeTarget, type ResolvedCompanionHomeTarget } from './companionHomeResolution';
+import type { RemoteCollectionConnection } from '@/device-link/remoteResourceAvailability';
 import { isMobileOverloadError } from './chatErrorExplain';
 import type { MobileLinkedTaskStatus } from './companionStartedTasks';
 import { applyMobileSessionRebalancePreferencePatch } from './sessionRebalanceCache';
@@ -167,6 +168,11 @@ let inboxCompletePreviewIdsSnapshot: ReadonlySet<string> = EMPTY_INBOX_COMPLETE_
 
 export const sessionMetaWriteGuard = createLatestWriteGuard();
 export const sessionMetaWriteQueue = createSessionWriteQueue();
+export const SESSION_CONTROL_WRITES = ['controls'] as const;
+
+export function whenSessionControlsWritten(sessionId: string): Promise<void> {
+  return sessionMetaWriteQueue.enqueue(sessionId, SESSION_CONTROL_WRITES, async () => undefined);
+}
 
 function noteModelEffortSnapshot(
   incoming: RemoteSession,
@@ -5060,6 +5066,7 @@ export const remoteSessionStore = {
     sessionId: string,
     routeBotId?: string | null,
     collectionOwner?: string,
+    connection?: RemoteCollectionConnection,
   ): ResolvedCompanionHomeTarget | null {
     if (!routeBotId && sessionId && pinnedLegacyHistorySessions.has(sessionId)) return null;
     const { devices: identityDevices, directoryDevices, identity } = sessionDeviceIdentity();
@@ -5075,7 +5082,7 @@ export const remoteSessionStore = {
         ?? directoryDevices.find((device) => device.deviceId === id);
       return matched?.online ?? null;
     };
-    const resolved = readCachedCompanionHomeTarget(sessionId, routeBotId, onlineLookup, collectionOwner);
+    const resolved = readCachedCompanionHomeTarget(sessionId, routeBotId, onlineLookup, collectionOwner, connection);
     if (!resolved || !identity) return resolved;
     const canonicalDeviceId = resolveCanonicalDeviceId(
       resolved.deviceId,
@@ -9166,6 +9173,14 @@ export function useSessionRunning(sessionId: string): boolean {
     () => remoteSessionStore.isSessionRunning(sessionId),
     subscribe,
   );
+}
+
+export function useSessionStarting(sessionId: string): boolean {
+  const subscribe = useCallback(
+    (cb: () => void) => remoteSessionStore.subscribeSessionRunning(sessionId, cb),
+    [sessionId],
+  );
+  return useSyncExternalStore(subscribe, () => remoteSessionStore.isSessionStarting(sessionId));
 }
 
 export function useSessionRunningOrStarting(sessionId: string): boolean {

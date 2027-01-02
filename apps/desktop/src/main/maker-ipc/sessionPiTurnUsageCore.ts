@@ -1,6 +1,6 @@
 import { recordCompanyPiRoots } from '../usage/companyPiReceipts.js';
 import { takeCompanyTurn } from '../usage/companyTokenFacts.js';
-import { piModelBilling, captureTurnUsageContext, sshTokenAttribution, tokenAttribution, turnBillingSource, type TurnUsageContext } from './turnUsageContextCore.js';
+import { captureSessionTurnUsageContext, decideSessionTurnUsageContext, piModelBilling, sshTokenAttribution, tokenAttribution, turnBillingSource, type TurnUsageContext } from './turnUsageContextCore.js';
 import { isOpenAiSubscriptionProviderId } from './turnUsagePorts.js';
 import { isClaudeSubscriptionProviderId, isXaiSubscriptionProviderId } from '../maker-host/subscription-account-kind.js';
 import type { AgentEvent, Session } from '@cindy/maker-core';
@@ -67,9 +67,11 @@ export function recordSessionPiTurnUsage(
 ) {
   const raw = (event.data as { usage?: unknown } | undefined)?.usage;
   const identified = event.source === 'pi' && isPiReceiptPayload(raw);
+  if (!identified && (event.type !== 'done' || event.source !== 'pi')) return;
+  const captured = deps.turnUsageContextBySession.get(session.id) ?? captureSessionTurnUsageContext(session, 'pi');
+  const decision = decideSessionTurnUsageContext(session, 'pi', captured);
   if (identified) {
-    const context = deps.turnUsageContextBySession.get(session.id) ?? captureTurnUsageContext(session.id, undefined, 'pi', session.model);
-    recordPiUsageReceipts(session, raw, context);
+    recordPiUsageReceipts(session, raw, decision);
     if (event.type === 'account_usage') return;
     if (event.type !== 'done' && !isTerminalAgentErrorEvent(event)) return;
     const completed = completedReceipts.get(session) ?? new Set<string>();
@@ -79,7 +81,7 @@ export function recordSessionPiTurnUsage(
     completedReceipts.set(session, completed);
   }
   if ((event.type === 'done' || (identified && isTerminalAgentErrorEvent(event))) && event.source === 'pi') {
-    const turnContext = deps.turnUsageContextBySession.get(session.id) ?? captureTurnUsageContext(session.id, undefined, 'pi', session.model);
+    let turnContext = captured;
     const sessionProvider = turnContext.providerId;
     const piPriceVariant =
       turnContext.piFastMode
@@ -122,6 +124,7 @@ export function recordSessionPiTurnUsage(
         tokens.cacheCreateTokens;
       if (!identified) trackPiUsageWrite(recordSessionTurnTokens(session.id, totalTokens));
       const capacityBooking = (async () => {
+        if (decision instanceof Promise) turnContext = await decision;
         let turnModel = 'unknown';
         try {
           turnModel = await modelPromise;
@@ -144,7 +147,9 @@ export function recordSessionPiTurnUsage(
           ? 'provider-api'
           : isSubscriptionValue
             ? 'subscription'
-            : 'xd-gateway';
+            : turnContext.deviceRouteUnknown
+              ? 'unknown'
+              : 'xd-gateway';
         const effectiveSegments = piSegmentsReliable ? piUsageSegments : [];
         const groupedSegments = new Map<
           string,

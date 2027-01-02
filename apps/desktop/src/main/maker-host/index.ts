@@ -39,6 +39,7 @@ import { createMediaDownloadContext } from '../cindy-media/mediaDownloadApproval
 import { setPluginModelPickerAgentProvider, setPluginRouteAgentStatusProvider } from '../cindy-brain/ghostModelPicker.js';
 import { isCodexAccountProvider, setCodexAccountRetirement } from './codex-account-auth.desktop.js';
 import { withSubscriptionAccounts } from '../subscription-accounts/agent.js';
+import { refreshAutoModelGroupRoutes } from '../model-groups/desktopResolver.js';
 import { readModelGroupRoutedAccount } from '../model-groups/sessionBindings.js';
 import { prepareLegacyOpenAiPool } from '../subscription-accounts/openAiPoolMerge.js';
 import { onSubscriptionPoolCodexModelsChanged, onSubscriptionPoolClaudeModelsChanged } from '../subscription-accounts/runtime.js';
@@ -319,6 +320,7 @@ import { disposeLocalAgentHost, installLocalAgentHost } from '../local-agent/ser
 import {
   getClaudeEndpoint,
   resolveClaudeAgentEndpoint,
+  trackClaudeRequestSession,
   setClaudeProxyGatewayKeyReader,
 } from './anthropic-compat-proxy-host.js';
 import { resolveRemoteClaudeRoute } from './remote-claude-route.js';
@@ -1429,6 +1431,7 @@ export function getMaker(): Maker {
       },
       registerLocalAgentProcess: ({ pid, kind, role, sessionId }) =>
         registerAgentProcess(pid, kind, role, sessionId),
+      trackClaudeRequestSession,
       reviewAutoPermissionAction,
       toolLoopReviewer: reviewToolLoop,
       resolveCcDebugFile: resolveSessionCcDebugFile,
@@ -2674,6 +2677,7 @@ export function getMaker(): Maker {
           getDesktopProviderModelAccessCatalog(), kind, providerId, model, budget, undefined,
           settleOptions?.guest ? { ignoreHostModelLimit: true } : undefined,
         ),
+      refreshModelCatalog: () => refreshAutoModelGroupRoutes(),
       managedSkills: async () => (await listCindyManagedSkills()).flatMap((skill) =>
         skill.path ? [{ command: skill.claudeCommandName, dir: path.dirname(skill.path) }] : []),
     });

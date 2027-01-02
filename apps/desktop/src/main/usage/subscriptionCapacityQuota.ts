@@ -832,6 +832,12 @@ export function reconcileCodexProviderCapacityAccount(providerId: string | undef
   return !!id && defaultStore.reconcileCodexAccount(codexCapacityAccountKey(id), accountId, cachedAccountId);
 }
 
+export function codexProviderCapacityObservedAt(providerId: string | undefined, store: SubscriptionCapacityStore = defaultStore): number {
+  const accountId = codexCapacityProviderAccount(providerId ?? 'openai');
+  const records = accountId ? store.readPoolRecords(codexCapacityAccountKey(accountId)) : [];
+  return Math.max(0, ...records.map(record => record.active?.lastObservedAtMs ?? 0));
+}
+
 export function clearCodexProviderCapacityQuota(
   providerId: string | null | undefined,
   store: SubscriptionCapacityStore = defaultStore,
