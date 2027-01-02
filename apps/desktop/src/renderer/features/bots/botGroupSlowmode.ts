@@ -151,9 +151,11 @@ export function useBotGroupSlowmodeCooldown(input: {
     const intervalChanged = current.knownIntervalSeconds !== interval;
     const nextShortenedCapAt =
       nextRetryInterval !== undefined && interval < nextRetryInterval
-        ? intervalChanged || current.shortenedCapAt === undefined
+        ? current.shortenedCapAt === undefined
           ? Date.now() + interval * 1_000
-          : current.shortenedCapAt
+          : intervalChanged
+            ? Math.min(current.shortenedCapAt, Date.now() + interval * 1_000)
+            : current.shortenedCapAt
         : undefined;
     if (
       intervalChanged ||

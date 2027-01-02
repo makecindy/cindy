@@ -168,3 +168,25 @@ it('counts down monotonically without stalling when a shortened cap clamps an ov
   act(() => { vi.advanceTimersByTime(5_000); });
   expect(hook.result.current.active).toBe(false);
 });
+
+it('never extends an existing shortened cooldown when the interval is shortened again before it lifts', () => {
+  const hook = renderHook(
+    ({ intervalSeconds }: { intervalSeconds: number }) =>
+      useBotGroupSlowmodeCooldown({ groupId: 'room-consecutive-shorten', scope: 'message', intervalSeconds }),
+    { initialProps: { intervalSeconds: 60 } },
+  );
+  act(() => recordBotGroupSlowmodeLimit('room-consecutive-shorten', 'message', Date.now() + 90_000));
+  expect(hook.result.current.remainingSeconds).toBe(90);
+
+  hook.rerender({ intervalSeconds: 30 });
+  expect(hook.result.current.remainingSeconds).toBe(30);
+
+  act(() => { vi.advanceTimersByTime(25_000); });
+  expect(hook.result.current.remainingSeconds).toBe(5);
+
+  hook.rerender({ intervalSeconds: 10 });
+  expect(hook.result.current.remainingSeconds).toBe(5);
+
+  act(() => { vi.advanceTimersByTime(5_000); });
+  expect(hook.result.current.active).toBe(false);
+});
