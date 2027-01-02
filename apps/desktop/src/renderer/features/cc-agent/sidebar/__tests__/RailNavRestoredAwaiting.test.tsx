@@ -30,7 +30,7 @@ function nav() {
         sessions={[project]}
         activeSessionId={undefined}
         manualPinnedOrder={[]}
-        pinnedSortBy="recent"
+        pinnedSortBy="recency"
         runningSessionIds={new Set()}
         notifications={new Set()}
         attentionKinds={new Map()}
