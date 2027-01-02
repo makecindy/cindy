@@ -7133,13 +7133,14 @@ export interface SessionRouteSelection {
   fastMode: boolean | 'ultrafast';
 }
 type CompanionSessionRouteSelection = SessionRouteSelection;
+type ImSessionRouteSelection = SessionRouteSelection & { preserveModelGroupBinding?: boolean };
 
 let readPendingAgentSwitchRouteHolder:
   ((sessionId: string) => PendingAgentSwitchRouteRead | undefined) | null = null;
 let applySessionRouteUnderSendLockHolder:
   ((
     sessionId: string,
-    route: SessionRouteSelection | null,
+    route: ImSessionRouteSelection | null,
     currentAgentKind: EngineKind,
     currentProviderId?: string | null,
   ) => Promise<'applied' | 'staged'>) | null = null;
@@ -7705,7 +7706,7 @@ export function readPendingAgentSwitchRoute(
 
 export async function applySessionRouteUnderSendLock(
   sessionId: string,
-  route: SessionRouteSelection | null,
+  route: ImSessionRouteSelection | null,
   currentAgentKind: EngineKind,
   currentProviderId?: string | null,
 ): Promise<'applied' | 'staged'> {
@@ -23075,7 +23076,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     let staged = agentSwitchPending.get(sessionId);
     try {
       if (route) {
-        await stageSessionRouteSelection(sessionId, route, currentAgentKind, currentProviderId);
+        const { preserveModelGroupBinding, ...selection } = route;
+        await stageSessionRouteSelection(sessionId, selection, currentAgentKind, currentProviderId, {
+          preserveModelGroupBinding,
+        });
         staged = agentSwitchPending.get(sessionId);
       }
       if (!staged) return 'applied';

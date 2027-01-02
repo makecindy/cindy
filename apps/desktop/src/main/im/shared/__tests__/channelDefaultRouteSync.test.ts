@@ -1176,6 +1176,23 @@ describe('默认换了但模型相同时，任务的智能路由也要换过去'
   });
   afterEach(() => registerModelGroupStartBridge(null));
 
+  it.each([true, false])('同型号 Codex 切换订阅时仅为模型组保留绑定 (模型组=%s)', async (group) => {
+    const target = { ...NEW, providerId: 'openai-sub-12345678' };
+    mocks.resolveDefaults.mockResolvedValue({
+      ...target, fingerprint: 'fp-new', ...(group ? { modelGroupStart: 'route-new' } : {}),
+    });
+    await insertTask('t1', NEW, { record: buildImDefaultRouteRecord('fp-old', NEW) });
+    await sync().syncUnderLock('t1');
+
+    expect(mocks.applyRoute).toHaveBeenCalledWith(
+      't1',
+      { ...target, agentDeviceId: null, fastMode: false, ...(group ? { preserveModelGroupBinding: true } : {}) },
+      'codex',
+      NEW.providerId,
+    );
+    expect(attach.mock.calls).toEqual(group ? [['t1', 'route-new']] : []);
+  });
+
   it('新默认是另一个智能路由：绑到新的', async () => {
     mocks.resolveDefaults.mockResolvedValue({ ...OLD, fingerprint: 'fp-new', modelGroupStart: 'route-new' });
     await insertTask('t1', OLD);
