@@ -45,6 +45,7 @@ function unwrapMcpBridgeCall(toolName: string, input: unknown): { toolName: stri
   if (toolName !== 'cindy_mcp_call_tool' || !isPlainObject(input)) return null;
   if (!Object.keys(input).every((key) => key === 'server' || key === 'tool' || key === 'args')) return null;
   if (typeof input.server !== 'string' || typeof input.tool !== 'string') return null;
+  if (input.args !== undefined && !isPlainObject(input.args)) return null;
   const server = input.server.trim();
   const tool = input.tool.trim();
   if (!server || !tool) return null;
