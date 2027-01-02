@@ -16,6 +16,8 @@ interface FakeWindow {
   restore: ReturnType<typeof vi.fn>;
   isMinimized: () => boolean;
   isVisible: () => boolean;
+  isFullScreen: () => boolean;
+  setFullScreen: ReturnType<typeof vi.fn>;
   isDestroyed: () => boolean;
   destroyed: boolean;
   visible: boolean;
@@ -37,6 +39,7 @@ function fakeWindow(id = 1): FakeWindow {
   let destroyed = false;
   let visible = false;
   let minimized = false;
+  let fullScreen = false;
   const webContentsOn = vi.fn((event: string, cb: (...args: unknown[]) => void) => {
     wcListeners.set(event, cb);
   });
@@ -67,6 +70,8 @@ function fakeWindow(id = 1): FakeWindow {
     }),
     isMinimized: () => minimized,
     isVisible: () => visible,
+    isFullScreen: () => fullScreen,
+    setFullScreen: vi.fn(),
     isDestroyed: () => destroyed,
     destroyed: false,
     visible: false,
@@ -86,6 +91,8 @@ function fakeWindow(id = 1): FakeWindow {
       if (event === 'minimize') minimized = true;
       if (event === 'restore') minimized = false;
       if (event === 'hide') visible = false;
+      if (event === 'enter-full-screen') fullScreen = true;
+      if (event === 'leave-full-screen') fullScreen = false;
       if (event === 'show') visible = true;
       winListeners.get(event)?.(...args);
     },
@@ -267,6 +274,222 @@ describe('prewarm', () => {
     expect(h.controller.markPresentationReady(win.webContents as unknown as WebContents)).toBe(true);
     expect(win.show).toHaveBeenCalled();
     expect(win.focus).toHaveBeenCalled();
+  });
+});
+
+describe('closing a fullscreen sidebar', () => {
+  function fullscreenSidebar(
+    platform: 'darwin' | 'win32' = 'darwin',
+    resolveHostContext?: RsbWindowControllerDeps['resolveHostContext'],
+  ) {
+    vi.spyOn(process, 'platform', 'get').mockReturnValue(platform);
+    const h = makeHarness({ detached: true }, { resolveHostContext });
+    h.controller.setContext(ctx);
+    h.controller.open();
+    const win = h.windows[0];
+    markReady(h.controller, win);
+    win.emitWindowEvent('enter-full-screen');
+    return { ...h, win };
+  }
+
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  it('exits macOS fullscreen and waits for leave-full-screen before hiding on close', () => {
+    const h = fullscreenSidebar();
+    h.win.close();
+    h.win.close();
+    expect(h.win.setFullScreen).toHaveBeenCalledExactlyOnceWith(false);
+    expect(h.win.hide).not.toHaveBeenCalled();
+    expect(h.windowHiddenTargets).toEqual([]);
+    expect(h.getSettings().lastOpen).toBe(true);
+
+    h.win.emitWindowEvent('leave-full-screen');
+    expect(h.win.hide).toHaveBeenCalledOnce();
+    expect(h.getSettings().lastOpen).toBe(false);
+    vi.advanceTimersByTime(2_000);
+    expect(h.windowHiddenTargets).toEqual([h.win.webContents.id]);
+  });
+
+  it('finishes a programmatic close once if the native event never arrives', () => {
+    const h = fullscreenSidebar();
+    h.controller.close({ userClose: false });
+    vi.advanceTimersByTime(1_999);
+    expect(h.win.hide).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(h.win.hide).toHaveBeenCalledOnce();
+    expect(h.broadcasts.at(-1)).toMatchObject({ open: false, userClose: false });
+    h.win.emitWindowEvent('leave-full-screen');
+    expect(h.windowHiddenTargets).toHaveLength(1);
+  });
+
+  it.each(['reopen', 'replace'])('does not hide the reopened sidebar after a late exit (%s)', action => {
+    const h = fullscreenSidebar();
+    h.win.close();
+    if (action === 'replace') h.controller.destroyWindow();
+    h.controller.open();
+    const current = h.windows.at(-1)!;
+    if (current !== h.win) markReady(h.controller, current);
+    h.win.emitWindowEvent('leave-full-screen');
+    vi.advanceTimersByTime(2_000);
+    expect(h.win.hide).not.toHaveBeenCalled();
+    expect(current.isVisible()).toBe(true);
+    expect(h.getSettings().lastOpen).toBe(true);
+  });
+
+  it.each(['event', 'timeout'])('keeps a user-opened terminal visible during fullscreen exit (%s)', async completion => {
+    const h = fullscreenSidebar();
+    h.win.close();
+    const command = { type: 'open-terminal' as const, sessionId: ctx.sessionId };
+    const result = await h.controller.routeCommand({ command, allowOpen: true, userInitiated: true });
+    expect(result).toBe('routed');
+    expect(h.sends).toContainEqual({ channel: 'cmd-channel', payload: command });
+    if (completion === 'event') h.win.emitWindowEvent('leave-full-screen');
+    vi.advanceTimersByTime(2_000);
+    expect(h.win.isVisible()).toBe(true);
+    expect(h.controller.getState().open).toBe(true);
+    expect(h.getSettings().lastOpen).toBe(true);
+  });
+
+  it.each([
+    { allowOpen: false, userInitiated: true },
+    { allowOpen: true, userInitiated: false },
+  ])('does not cancel close for a passive route during fullscreen exit (%o)', async options => {
+    const h = fullscreenSidebar();
+    h.win.close();
+    const command = { type: 'open-terminal' as const, sessionId: ctx.sessionId };
+    await expect(h.controller.routeCommand({ command, ...options })).resolves.toBe('routed');
+    expect(h.sends).toContainEqual({ channel: 'cmd-channel', payload: command });
+    h.win.emitWindowEvent('leave-full-screen');
+    expect(h.win.isVisible()).toBe(false);
+    expect(h.getSettings().lastOpen).toBe(false);
+  });
+
+  it('does not reopen for a background plugin view during fullscreen exit', async () => {
+    const h = fullscreenSidebar();
+    h.win.close();
+    const command = { type: 'open-plugin-view' as const, instanceId: 'sim', resourceViewId: 'board' };
+    await expect(h.controller.routeCommand({ command, allowOpen: true, userInitiated: false })).resolves.toBe('routed');
+    h.win.emitWindowEvent('leave-full-screen');
+    expect(h.win.isVisible()).toBe(false);
+  });
+
+  it.each([true, false])('honors a newer close while resolving a command (userInitiated=%s)', async userInitiated => {
+    const h = fullscreenSidebar('darwin', async sessionId => ({ ...ctx, sessionId }));
+    const command = { type: 'open-terminal' as const, sessionId: 's2' };
+    const routed = h.controller.routeCommand({ command, allowOpen: true, userInitiated });
+    h.win.close();
+    h.win.emitWebContentsEvent('did-start-navigation', {}, 'app://cindy/sidebar-window', false, true);
+    await vi.advanceTimersByTimeAsync(0);
+    markReady(h.controller, h.win);
+    await expect(routed).resolves.toBe('queued');
+    h.win.emitWindowEvent('leave-full-screen');
+    expect(h.win.isVisible()).toBe(false);
+    expect(h.getSettings().lastOpen).toBe(false);
+  });
+
+  it('keeps a closed sidebar closed after main-frame reload during fullscreen exit', () => {
+    const h = fullscreenSidebar();
+    h.win.close();
+    h.win.emitWebContentsEvent('did-start-navigation', {}, 'app://cindy/sidebar-window', false, true);
+    expect(h.win.hide).not.toHaveBeenCalled();
+    expect(h.windowHiddenTargets).toEqual([]);
+    h.win.emitWindowEvent('leave-full-screen');
+    markReady(h.controller, h.win);
+    vi.advanceTimersByTime(2_000);
+    expect(h.win.isVisible()).toBe(false);
+    expect(h.controller.getState().open).toBe(false);
+    expect(h.windowHiddenTargets).toEqual([h.win.webContents.id]);
+  });
+
+  it('keeps a command for an unavailable session queued during fullscreen exit', async () => {
+    const h = fullscreenSidebar();
+    h.win.close();
+    h.win.emitWebContentsEvent('did-start-navigation', {}, 'app://cindy/sidebar-window', false, true);
+    const command = { type: 'open-terminal' as const, sessionId: 's2' };
+    await expect(h.controller.routeCommand({ command, allowOpen: true, userInitiated: true })).resolves.toBe('queued');
+    h.win.emitWindowEvent('leave-full-screen');
+    markReady(h.controller, h.win);
+    h.controller.setContext({ ...ctx, sessionId: 's2' });
+    expect(h.win.isVisible()).toBe(false);
+    expect(h.sends).not.toContainEqual({ channel: 'cmd-channel', payload: command });
+    h.controller.open();
+    expect(h.sends).toContainEqual({ channel: 'cmd-channel', payload: command });
+  });
+
+  it('waits for a reloading renderer on explicit reopen during fullscreen exit', async () => {
+    const h = fullscreenSidebar();
+    h.win.close();
+    h.win.emitWebContentsEvent('did-start-navigation', {}, 'app://cindy/sidebar-window', false, true);
+    const command = { type: 'open-terminal' as const, sessionId: ctx.sessionId };
+    const routed = h.controller.routeCommand({ command, allowOpen: true, userInitiated: true });
+    h.win.emitWindowEvent('leave-full-screen');
+    expect(h.sends).not.toContainEqual({ channel: 'cmd-channel', payload: command });
+    markReady(h.controller, h.win);
+    await expect(routed).resolves.toBe('routed');
+    expect(h.sends).toContainEqual({ channel: 'cmd-channel', payload: command });
+    vi.advanceTimersByTime(2_000);
+    expect(h.win.hide).not.toHaveBeenCalled();
+    expect(h.win.isVisible()).toBe(true);
+  });
+
+  it('keeps a closed sidebar closed after renderer loss during fullscreen exit', () => {
+    const h = fullscreenSidebar();
+    h.win.close();
+    h.win.emitWebContentsEvent('render-process-gone', {}, { reason: 'crashed' });
+    expect(h.windows).toHaveLength(1);
+    h.win.emitWindowEvent('leave-full-screen');
+    vi.advanceTimersByTime(2_000);
+    expect(h.controller.getState().open).toBe(false);
+    expect(h.windows.some(win => win.isVisible())).toBe(false);
+    expect(h.getSettings().lastOpen).toBe(false);
+
+    h.controller.open();
+    markReady(h.controller, h.windows[1]);
+    expect(h.windows[1].isVisible()).toBe(true);
+  });
+
+  it.each(['ordinary', 'fullscreen', 'terminal'])('retains bounded recovery if a reopened sidebar never becomes ready (%s)', async mode => {
+    const h = fullscreenSidebar();
+    if (mode === 'ordinary') h.win.emitWindowEvent('leave-full-screen');
+    h.win.close();
+    h.win.emitWebContentsEvent('did-start-navigation', {}, 'app://cindy/sidebar-window', false, true);
+    if (mode === 'terminal') {
+      const command = { type: 'open-terminal' as const, sessionId: ctx.sessionId };
+      const routed = h.controller.routeCommand({ command, allowOpen: true, userInitiated: true });
+      const timedOut = expect(routed).rejects.toThrow(/ready timeout/);
+      h.win.emitWindowEvent('leave-full-screen');
+      await vi.advanceTimersByTimeAsync(10_000);
+      await timedOut;
+    } else {
+      h.controller.open();
+      h.win.emitWindowEvent('leave-full-screen');
+      await vi.advanceTimersByTimeAsync(5_000);
+    }
+    expect(h.windows).toHaveLength(2);
+    expect(h.win.isDestroyed()).toBe(true);
+    markReady(h.controller, h.windows[1]);
+    expect(h.windows[1].isVisible()).toBe(true);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(h.windows).toHaveLength(2);
+  });
+
+  it.each([false, true])('limits recovery of a stalled reload during fullscreen exit (reopen=%s)', reopen => {
+    const h = fullscreenSidebar();
+    h.win.close();
+    h.win.emitWebContentsEvent('did-start-navigation', {}, 'app://cindy/sidebar-window', false, true);
+    if (reopen) h.controller.open();
+    h.win.emitWindowEvent('leave-full-screen');
+    vi.advanceTimersByTime(15_000);
+    expect(h.windows).toHaveLength(reopen ? 2 : 1);
+    expect(h.win.isDestroyed()).toBe(reopen);
+    expect(h.windows.every(win => !win.isVisible())).toBe(true);
+  });
+
+  it('hides immediately on Windows', () => {
+    const h = fullscreenSidebar('win32');
+    h.win.close();
+    expect(h.win.setFullScreen).not.toHaveBeenCalled();
+    expect(h.win.hide).toHaveBeenCalledOnce();
   });
 });
 
